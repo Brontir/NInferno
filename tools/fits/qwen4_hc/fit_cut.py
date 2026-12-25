@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """The law that cuts a call of Qwen4's int8 hyper-connection mix into CTAs (src/ops/qwen4_hc/
-int8_cut.h: cut_of and its costs) from tools/fits/data/qwen4_hc/cuts.csv: the mix of 9 to 4096
-columns, up in Q8_0 and in Q4_K, timed in the cuts a call can take on nine boards. A cut is
+int8_cut.h: cut_of and its four costs) from tools/fits/data/qwen4_hc/cuts.csv: the mix of 9 to 4096
+columns, up in Q8_0 and in Q4_K, timed in the cuts a call can take. A cut is
 eights:slices:bands:tiles, as in the header. Microseconds, medians of a benchmark that runs the
 mixes one behind another.
 
 The data has every cut of down and every one of up, not every pair: a pair's time is the sum of what
 its two halves add to a pair that was timed. The loss of a call: how much slower the cut of the
-fewest steps is than the call's best one. The costs are the least mean loss on a grid, one set for
-the boards whose kernels start before their input is there (RTX 50) and one for the others. The
-boards of HELD are left out of the fit.
+fewest steps is than the call's best one. Each call counts twice, with tiles of up to 32 columns and
+of up to 16, which is what the shared memory of an RTX 20 takes: a law that is right only while the
+widest tile wins would not show otherwise. One set of costs for every board: the least mean loss, a
+board weighing one, of the set and its neighbours on a grid, so that it stands on a plateau and not
+at an edge. The boards of HELD are left out of the fit.
 
     python tools/fits/qwen4_hc/fit_cut.py             the fit, and the stated costs' loss by board
     python tools/fits/qwen4_hc/fit_cut.py --holdout   the stated costs' loss on the boards left out
@@ -29,7 +31,11 @@ DATA = ROOT / "tools/fits/data/qwen4_hc/cuts.csv"
 HEADER = ROOT / "src/ops/qwen4_hc/int8_cut.h"
 FACTS = ROOT / "src/core/data/gpu_facts.json"
 HELD = ("RTX 5090", "RTX 3090", "RTX 2080 Ti")
-COSTS = ("up_start", "down_start", "band_start", "slice_load", "read_again")
+COSTS = ("kDownStart", "kSliceLoad", "kUpStart", "kReadAgain")
+GRID = ((0.5, 1.0, 1.5, 2.0, 2.5), (0.5, 1.0, 1.5, 2.0, 2.5, 3.0), (0.25, 0.5, 0.75, 1.0, 1.25),
+        (0.5, 1.0, 1.5))
+# The widest tile, in eights: what most boards take, and what an RTX 20 does.
+WIDEST = (4, 2)
 # The mix of Qwen4: 4 streams of 2048 channels, 256 + 4 rows of down, whose K go in slices of 512.
 SLICES, TURN, GROUPS = 16, 4, 32
 DOWN_BYTES, UP_BYTES = 8192 * 260, {"q8": 8192 * 256, "q4k": 8192 * 144}
@@ -80,9 +86,9 @@ def calls(facts):
     return out
 
 
-def cut_of(board, up, tokens, costs):
+def cut_of(board, up, tokens, costs, most=4):
     """The header's cut_of."""
-    up_start, down_start, band_start, slice_load, read_again = costs
+    down_start, slice_load, up_start, read_again = costs
 
     def busiest(ctas, steps):
         return ceil_div(ctas, board.sms) * steps
@@ -93,7 +99,7 @@ def cut_of(board, up, tokens, costs):
     def runs(side, tiles):
         return ceil_div(tiles, max(1, board.sms // side))
 
-    best, least, eights = None, float("inf"), board.eights
+    best, least, eights = None, float("inf"), min(board.eights, most)
     while eights:
         tiles = ceil_div(tokens, 8 * eights)
         offers = [(1, 1), (1, 2)]
@@ -103,8 +109,7 @@ def cut_of(board, up, tokens, costs):
         down, half = float("inf"), None
         for in_turn, bands in offers:
             side, share = SLICES // in_turn * bands, in_turn / bands
-            start = band_start if bands > 1 else down_start
-            steps = busiest(side * tiles, start + share * (slice_load + eights))
+            steps = busiest(side * tiles, down_start + share * (slice_load + eights))
             steps += again(DOWN_BYTES, runs(side, tiles))
             steps += again(tokens * COLUMN_BYTES, bands if side * tiles > board.sms else 1)
             if steps < down:
@@ -124,14 +129,13 @@ def cut_of(board, up, tokens, costs):
     return best
 
 
-def loss(call, cuts, costs):
+def loss(call, cuts, costs, most=4):
     """How much slower the law's cut is than the best; the nearest timed one stands for a cut that
     was not timed."""
-    board, up, tokens = call
-    cut = cut_of(board, up, tokens, costs)
+    cut = cut_of(*call, costs, most)
     if cut not in cuts:
         cut = min(cuts, key=lambda c: (c[0] != cut[0], c[1:3] != cut[1:3], abs(c[3] - cut[3])))
-    return cuts[cut] / min(cuts.values()) - 1
+    return cuts[cut] / min(us for c, us in cuts.items() if c[0] <= most) - 1
 
 
 def mean(values):
@@ -139,23 +143,33 @@ def mean(values):
     return sum(values) / len(values)
 
 
-def stated():
-    """{early: the costs in the header}"""
-    text = HEADER.read_text(encoding="utf-8")
+def score(data, costs):
+    """The mean loss of a board's calls, by board."""
     out = {}
-    for early, name in ((False, "kCutCosts"), (True, "kEarlyCutCosts")):
-        values = re.search(r"CutCosts %s\{([^}]*)\}" % name, text).group(1)
-        out[early] = tuple(float(v.strip().rstrip("F")) for v in values.split(","))
-    return out
+    for call, cuts in data.items():
+        out.setdefault(call[0].name, []).extend(loss(call, cuts, costs, m) for m in WIDEST)
+    return {name: mean(losses) for name, losses in out.items()}
 
 
-def fitted(data, early):
-    """The five least mean losses on the grid, by costs."""
-    seen = {c: cuts for c, cuts in data.items() if c[0].early == early and c[0].name not in HELD}
-    grid = itertools.product((0.5, 1.0, 1.5), (1.0, 2.0, 3.0, 4.0, 5.0), (0.0, 1.0, 2.0, 3.0),
-                             (0.0, 0.25, 0.5, 0.75, 1.0, 2.0), (0.0, 0.5, 1.0, 1.5))
-    scored = sorted((mean(loss(c, cuts, costs) for c, cuts in seen.items()), costs) for costs in grid)
-    return scored[:5]
+def stated():
+    text = HEADER.read_text(encoding="utf-8")
+    return tuple(float(re.search(name + r" *= ([0-9.]+)F", text).group(1)) for name in COSTS)
+
+
+def fitted(data):
+    """The sets of costs by their loss and their neighbours', the least first."""
+    seen = {c: cuts for c, cuts in data.items() if c[0].name not in HELD}
+    alone = {costs: mean(score(seen, costs).values()) for costs in itertools.product(*GRID)}
+
+    def around(costs):
+        near = [alone[costs]]
+        for i, axis in enumerate(GRID):
+            at = axis.index(costs[i])
+            near += [alone[(*costs[:i], axis[k], *costs[i + 1:])] for k in (at - 1, at + 1)
+                     if 0 <= k < len(axis)]
+        return mean(near)
+
+    return sorted((around(costs), alone[costs], costs) for costs in alone)
 
 
 def main(args):
@@ -163,32 +177,32 @@ def main(args):
     costs = stated()
     if args == ["--cuts"]:
         sys.stdout.reconfigure(newline="\n")
-        print("board,sms,l2_bytes,early,eights,four_bands_tokens,up_bytes,tokens,cut")
+        print("board,sms,l2_bytes,eights,four_bands_tokens,up_bytes,tokens,cut")
         for name in ("RTX 5090", "RTX 5070 Ti", "RTX 5070", "RTX 5060 Ti", "RTX 4090", "RTX 4080",
                      "RTX 4070 Ti SUPER", "RTX 4070 Ti", "RTX 4060 Ti", "RTX 3090", "RTX 3070",
                      "RTX 3060", "RTX 2080 Ti"):
             b = facts[name]
             for up, tokens in itertools.product(UP_BYTES, WIDTHS):
-                cut = ":".join(map(str, cut_of(b, up, tokens, costs[b.early])))
-                print(f"{name},{b.sms},{b.l2},{int(b.early)},{b.eights},{b.four_bands},"
+                cut = ":".join(map(str, cut_of(b, up, tokens, costs)))
+                print(f"{name},{b.sms},{b.l2},{b.eights},{b.four_bands},"
                       f"{UP_BYTES[up]},{tokens},{cut}")
         return
     data = calls(facts)
     if args == ["--holdout"]:
         held = {c: cuts for c, cuts in data.items() if c[0].name in HELD}
-        score = mean(loss(c, cuts, costs[c[0].early]) for c, cuts in held.items())
         print(f"{len(held)} calls of {', '.join(sorted({c[0].name for c in held}))}")
-        print(f"holdout: {100 * score:.1f} %")
+        print(f"holdout: {100 * mean(loss(c, cuts, costs) for c, cuts in held.items()):.1f} %")
         return
-    for early in (False, True):
-        print("RTX 50:" if early else "the others:", ", ".join(COSTS))
-        for score, values in fitted(data, early):
-            print(f"  {100 * score:.2f} %  {values}")
-        print(f"  stated {costs[early]}")
+    print(", ".join(COSTS), "- the mean loss with the neighbours', and alone")
+    for near, alone, values in fitted(data)[:5]:
+        print(f"  {values}  {100 * near:.2f} %  {100 * alone:.2f} %")
+    print(f"  stated {costs}")
     for name in dict.fromkeys(c[0].name for c in data):
-        losses = [loss(c, cuts, costs[c[0].early]) for c, cuts in data.items() if c[0].name == name]
-        print(f"{name:18s} {'left out' if name in HELD else 'fitted  '} {len(losses):3d} calls, "
-              f"mean loss {100 * mean(losses):.1f} %, worst {100 * max(losses):.0f} %")
+        row = f"{name:18s} {'left out' if name in HELD else 'fitted  '}"
+        for most in WIDEST:
+            losses = [loss(c, cuts, costs, most) for c, cuts in data.items() if c[0].name == name]
+            row += f"  to {8 * most:2d} columns: {100 * mean(losses):.1f} %, worst {100 * max(losses):2.0f} %"
+        print(row)
 
 
 if __name__ == "__main__":

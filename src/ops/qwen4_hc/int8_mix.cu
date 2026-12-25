@@ -889,9 +889,7 @@ Cut cut_for(const Int8Mix& mix, int most_eights) {
                        .column_bytes =
                            mix.hidden * (S * sizeof(*mix.residual) + sizeof(*mix.block))};
     const DeviceClass& board = device_class();
-    return cut_of(call, CutBoard{.sms      = board.sms,
-                                 .l2_bytes = class_l2_bytes(board),
-                                 .costs    = kEarly ? kEarlyCutCosts : kCutCosts});
+    return cut_of(call, {.sms = board.sms, .l2_bytes = class_l2_bytes(board)});
 }
 
 template <Fmt F>

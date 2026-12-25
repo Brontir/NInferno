@@ -54,13 +54,11 @@ void check_fixture() {
         std::vector<std::string> v;
         std::stringstream fields(line);
         for (std::string field; std::getline(fields, field, ',');) { v.push_back(field); }
-        if (v.size() != 9) { return fail("not nine fields: " + line); }
-        const hc::CutBoard board{.sms      = std::stoi(v[1]),
-                                 .l2_bytes = std::stoull(v[2]),
-                                 .costs    = v[3] == "1" ? hc::kEarlyCutCosts : hc::kCutCosts};
-        const hc::Cut cut = hc::cut_of(
-            qwen4(std::stoi(v[7]), std::stoi(v[4]), std::stoi(v[5]), std::stoull(v[6])), board);
-        if (text(cut) != v[8]) { fail("the law cuts " + text(cut) + ": " + line); }
+        if (v.size() != 8) { return fail("not eight fields: " + line); }
+        const hc::Cut cut =
+            hc::cut_of(qwen4(std::stoi(v[6]), std::stoi(v[3]), std::stoi(v[4]), std::stoull(v[5])),
+                       {.sms = std::stoi(v[1]), .l2_bytes = std::stoull(v[2])});
+        if (text(cut) != v[7]) { fail("the law cuts " + text(cut) + ": " + line); }
         ++rows;
     }
     if (rows != 13 * 2 * 20) { fail(std::to_string(rows) + " rows of the fixture"); }
@@ -69,22 +67,19 @@ void check_fixture() {
 void check_legal() {
     for (int sms = 1; sms <= 200; ++sms) {
         for (const std::size_t l2 : {std::size_t{2} << 20, std::size_t{64} << 20}) {
-            for (const hc::CutCosts& costs : {hc::kCutCosts, hc::kEarlyCutCosts}) {
-                for (const int eights : {2, 4}) {
-                    for (const int tokens : {1, 2, 5, 8, 9, 17, 31, 33, 64, 100, 257, 1024, 4096}) {
-                        const hc::Cut c =
-                            hc::cut_of(qwen4(tokens, eights, 8, std::size_t{8192} * 256),
-                                       {.sms = sms, .l2_bytes = l2, .costs = costs});
-                        const int tiles = (tokens + 8 * c.eights - 1) / (8 * c.eights);
-                        const bool wide = c.eights == 1 || c.eights == 2 || c.eights == 4;
-                        const bool down =
-                            (c.slices == 1 && (c.bands == 1 || c.bands == 2 ||
-                                               (c.bands == 4 && c.eights == 1 && tokens <= 8))) ||
-                            (c.slices == 4 && c.bands == 1);
-                        if (!wide || c.eights > eights || !down || c.tiles < 1 || c.tiles > tiles) {
-                            fail(text(c) + " at " + std::to_string(tokens) + " tokens on " +
-                                 std::to_string(sms) + " SMs");
-                        }
+            for (const int eights : {2, 4}) {
+                for (const int tokens : {1, 2, 5, 8, 9, 17, 31, 33, 64, 100, 257, 1024, 4096}) {
+                    const hc::Cut c = hc::cut_of(qwen4(tokens, eights, 8, std::size_t{8192} * 256),
+                                                 {.sms = sms, .l2_bytes = l2});
+                    const int tiles = (tokens + 8 * c.eights - 1) / (8 * c.eights);
+                    const bool wide = c.eights == 1 || c.eights == 2 || c.eights == 4;
+                    const bool down =
+                        (c.slices == 1 && (c.bands == 1 || c.bands == 2 ||
+                                           (c.bands == 4 && c.eights == 1 && tokens <= 8))) ||
+                        (c.slices == 4 && c.bands == 1);
+                    if (!wide || c.eights > eights || !down || c.tiles < 1 || c.tiles > tiles) {
+                        fail(text(c) + " at " + std::to_string(tokens) + " tokens on " +
+                             std::to_string(sms) + " SMs");
                     }
                 }
             }
