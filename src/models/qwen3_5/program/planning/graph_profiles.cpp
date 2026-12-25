@@ -1,12 +1,20 @@
 #include "models/qwen3_5/program/planning/graph_profiles.h"
+
+#include "core/device_class.h"
+#include "core/graph_memory.h"
+#include "models/qwen3_5/program/planning/sequence_plan.h"
+#include "ops/softmax_attention/captured_launches.h"
+#include "ops/softmax_attention/sliding_window/route.h"
+
 #include <algorithm>
+#include <cmath>
+#include <iterator>
 #include <stdexcept>
 
 namespace ninferno::models::qwen3_5::detail {
 namespace {
 std::vector<GraphExecutionProfile>
-graph_profiles_through(std::uint32_t max_frontier,
-                       const std::vector<std::uint32_t>& preferred_ends) {
+ranges_through(std::uint32_t max_frontier, const std::vector<std::uint32_t>& preferred_ends) {
     std::vector<GraphExecutionProfile> out;
     std::uint32_t begin = 0;
     for (const std::uint32_t preferred_end : preferred_ends) {
@@ -20,8 +28,8 @@ graph_profiles_through(std::uint32_t max_frontier,
     return out;
 }
 
-std::vector<GraphExecutionProfile> dflash_base_profiles(std::uint32_t capacity,
-                                                        std::uint32_t draft_window) {
+std::vector<GraphExecutionProfile> dflash_base_ranges(std::uint32_t capacity,
+                                                      std::uint32_t draft_window) {
     if (draft_window == 0 || capacity == 0) { return {}; }
     const std::uint32_t block        = draft_window + 1;
     const std::uint32_t max_frontier = capacity - 1;
@@ -39,28 +47,17 @@ std::vector<GraphExecutionProfile> dflash_base_profiles(std::uint32_t capacity,
     }
     std::sort(ends.begin(), ends.end());
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
-    return graph_profiles_through(max_frontier, ends);
+    return ranges_through(max_frontier, ends);
 }
 
-bool dflash_target_uses_chunked_small_t(std::uint32_t draft_window, std::uint32_t batch_size,
-                                        std::uint32_t max_visible_keys) {
-    const std::uint32_t tokens = draft_window + 1;
-    if (tokens <= 6) { return false; }
-    if (batch_size > 1) { return true; }
-    const std::uint32_t prompt_visible_limit = tokens <= 12 ? 512U : 1024U;
-    return max_visible_keys > prompt_visible_limit;
-}
-
-} // namespace
-
-std::vector<GraphExecutionProfile> ordinary_graph_profiles(std::uint32_t capacity) {
+std::vector<GraphExecutionProfile> plain_ranges(std::uint32_t capacity) {
     // E+1 is the one-token visible window. Early ranges limit empty producer CTAs; later ranges
     // follow measured split-policy transitions until the producer grid reaches its fixed cap.
-    return graph_profiles_through(capacity - 1, {127, 511, 2047, 4095, 8197, 16389, 32767});
+    return ranges_through(capacity - 1, {127, 511, 2047, 4095, 8197, 16389, 32767});
 }
 
-std::vector<GraphExecutionProfile> mtp_graph_profiles(std::uint32_t capacity,
-                                                      std::uint32_t draft_window) {
+std::vector<GraphExecutionProfile> chain_ranges(std::uint32_t capacity,
+                                                std::uint32_t draft_window) {
     if (draft_window == 0 || capacity == 0) { return {}; }
     // Bound the final AR window E+2K at split-policy transitions until the grid reaches its cap.
     std::vector<std::uint32_t> ends;
@@ -85,39 +82,207 @@ std::vector<GraphExecutionProfile> mtp_graph_profiles(std::uint32_t capacity,
     }
     std::sort(ends.begin(), ends.end());
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
-    return graph_profiles_through(capacity - 1, ends);
+    return ranges_through(capacity - 1, ends);
 }
 
-std::vector<GraphExecutionProfile> dflash_graph_profiles(SpeculativeBackend backend,
-                                                         std::uint32_t capacity,
-                                                         std::uint32_t draft_window,
-                                                         std::uint32_t batch_size) {
+std::vector<GraphExecutionProfile> masked_draft_ranges(SpeculativeBackend backend,
+                                                       std::uint32_t capacity,
+                                                       std::uint32_t draft_window) {
     if (capacity == 0 || draft_window == 0 || draft_window > 15) {
         throw std::invalid_argument("invalid masked draft graph dimensions");
     }
     if (backend == SpeculativeBackend::DFlash2) {
-        // One topology a batch, as an MTP round's: one executable takes every range in place. The
-        // drafter's sliding attention runs direct to 96 or 128 visible keys (below); a range that
-        // ended there would need an executable of its own for a context's first hundred tokens.
-        return graph_profiles_through(capacity - 1, {511, 2047, 8191, 32767});
+        // The drafter's sliding attention runs direct to 96 or 128 visible keys: a range that ended
+        // there would need an executable of its own for a context's first hundred tokens.
+        return ranges_through(capacity - 1, {511, 2047, 8191, 32767});
     }
-    std::vector<GraphExecutionProfile> profiles = dflash_base_profiles(capacity, draft_window);
-    for (GraphExecutionProfile& profile : profiles) {
-        const std::uint32_t target_max = static_cast<std::uint32_t>(std::min<std::uint64_t>(
-            capacity, static_cast<std::uint64_t>(profile.max) + draft_window + 1ULL));
-        const bool split_swa           = profile.max > 96U;
-        // The drafter's sliding attention runs direct (one kernel, no reduce) through 96 visible
-        // keys, and through 128 at 6+ rows of more than 8 query columns on a 2048-key window
-        // (sliding_window_attention_resolve_plan). The dense drafter queries its whole block (16
-        // columns) at every depth, so at 6+ rows the (96, 128] range may be direct while the
-        // ranges after it split: it gets a topology of its own.
-        const bool wide_direct_swa = batch_size >= 6 && split_swa && profile.max <= 128U;
-        const bool chunked_target =
-            dflash_target_uses_chunked_small_t(draft_window, batch_size, target_max);
-        profile.topology_class = (chunked_target ? 2U : 0U) | (split_swa ? 1U : 0U) |
-                                 (wide_direct_swa ? 4U : 0U);
+    return dflash_base_ranges(capacity, draft_window);
+}
+
+// The kernels a round launches a layer of the model, its once-a-round share apart: the most of the
+// captures of decision 187 (eleven models on nine boards). The norms, the mixers' own kernels and
+// the attention are the family's; a linear takes one to three by its format and route, and those
+// alone differ between boards and formats: a plain step of Qwen3.8 27B has 735 to 1077 nodes.
+struct RoundKernels {
+    double plain;  // a plain step's
+    double verify; // a round's verify, with its share of the acceptance
+    double exact;  // the same under --activations exact, to 48 columns
+    double wide;   // and past them, where its linears go in parts
+    double step;   // not a layer's: a step of an MTP drafter
+    double block;  // not a layer's: a masked drafter's block
+};
+
+RoundKernels round_kernels(const StateShape& model) {
+    switch (model.family) {
+    case StateFamily::Gemma4:
+        if (model.experts) { return {14.6, 21.6, 21.6, 30, 46, 0}; }
+        return model.layer_inputs ? RoundKernels{14.9, 16.6, 16.6, 26, 46, 0}
+                                  : RoundKernels{13.3, 15.2, 15.2, 24, 46, 0};
+    case StateFamily::DenseDecoder:
+        return model.experts ? RoundKernels{11.6, 12.5, 14, 24, 0, 240}
+                             : RoundKernels{12.5, 12.5, 14, 24, 0, 130};
+    case StateFamily::NemotronH:
+        return {12.9, 14, 14, 24, 25, 0};
+    case StateFamily::Qwen4:
+        return {22.6, 35, 35, 40, 43, 0};
+    case StateFamily::Qwen35:
+    case StateFamily::Inkling2: // not captured: the largest of the families without experts
+        break;
     }
-    return profiles;
+    return {17, 18, 20, 34, 24, 170};
+}
+
+constexpr std::uint32_t kOnceKernels      = 12; // the gather, the last norm, the head, the sampling
+constexpr std::uint32_t kAcceptKernels    = 10; // a round's own, its copies included
+constexpr std::uint32_t kExactPartColumns = 48;
+
+// The launches of a round that follow the length of the text.
+struct FrontierLaunches {
+    int target  = 0; // a full layer's attention in the verify, or that a QSA or DSA selects
+    int drafter = 0; // a sliding layer's in the drafter's block, or its steps that select
+
+    friend bool operator==(const FrontierLaunches&, const FrontierLaunches&) = default;
+};
+
+FrontierLaunches frontier_launches(const GraphRules& rules, const CapturedRound& round,
+                                   std::uint32_t max_frontier) {
+    const StateShape& model = rules.model;
+    const auto keys         = [&](std::uint64_t past) { // the most a call sees
+        return static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(rules.capacity, max_frontier + 1ULL + past));
+    };
+    const ops::CapturedAttention call{.compute_capability = rules.compute_capability,
+                                      .sms                = rules.multiprocessors,
+                                      .query_heads        = model.query_heads,
+                                      .kv_heads           = model.kv_heads,
+                                      .head_dim           = model.head_dim,
+                                      .batch              = static_cast<int>(round.batch),
+                                      .tokens             = static_cast<int>(round.drafts + 1U),
+                                      .keys               = static_cast<int>(keys(round.drafts)),
+                                      .exact              = rules.exact};
+    // An indexer's layers attend as without one until a call may see more than it keeps; under
+    // --activations exact Qwen4's always select (execution/text.cpp qwen4_qsa_attention).
+    const auto selects = [&](std::uint32_t visible) {
+        return model.indexer_dense_keys != 0 && visible > model.indexer_dense_keys &&
+               !(rules.exact && model.family == StateFamily::Qwen4);
+    };
+    FrontierLaunches out;
+    if (model.indexer_dense_keys != 0) {
+        out.target = selects(keys(round.drafts)) ? 1 : 0;
+        for (std::uint32_t step = 0; step + 1U < round.steps; ++step) { // context_work.cpp
+            out.drafter += selects(keys(round.drafts + step + 1ULL)) ? 1 : 0;
+        }
+    } else if (model.family == StateFamily::Qwen35 || model.family == StateFamily::Qwen4) {
+        out.target = ops::causal_captured_launches(call, rules.kv_storage);
+    } else {
+        const bool gemma      = model.family == StateFamily::Gemma4;
+        const bool coded_rows = gemma && rules.kv_storage != KvCacheStorage::BFloat16;
+        out.target            = ops::gemma4_captured_launches(call, coded_rows);
+        if (gemma && round.drafts != 0 && rules.backend == SpeculativeBackend::Mtp) {
+            // Its drafter's steps attend to the same rows, a round of copies alone has one too.
+            ops::CapturedAttention step = call;
+            step.tokens                 = 1;
+            out.drafter                 = ops::gemma4_captured_launches(step, coded_rows);
+        }
+    }
+    if (round.steps != 0 && is_masked_draft_backend(rules.backend) && model.drafter &&
+        model.drafter->local_layers != 0) {
+        // The dense family's drafter queries its whole block, Qwen 3.6's the round's columns.
+        const int columns =
+            model.family == StateFamily::DenseDecoder ? 16 : static_cast<int>(round.chain + 1U);
+        const auto direct = ops::detail::sliding_window_direct_context(
+            model.drafter->window, columns, static_cast<int>(round.batch));
+        out.drafter = max_frontier <= direct ? 1 : 2;
+    }
+    return out;
+}
+
+std::uint32_t round_nodes(const GraphRules& rules, const CapturedRound& round,
+                          const FrontierLaunches& launches) {
+    const RoundKernels k       = round_kernels(rules.model);
+    const std::uint32_t tokens = round.batch * (round.drafts + 1U);
+    const double layer         = round.drafts == 0                           ? k.plain
+                                 : rules.exact && tokens > kExactPartColumns ? k.wide
+                                 : rules.exact                               ? k.exact
+                                                                             : k.verify;
+    double nodes               = kOnceKernels + layer * rules.model.layers;
+    if (rules.model.indexer_dense_keys == 0) {
+        // The table has an attention of two kernels.
+        nodes += std::max(launches.target - 2, 0) * static_cast<double>(rules.model.full_layers);
+    }
+    if (round.drafts != 0) {
+        nodes += kAcceptKernels;
+        if (round.steps != 0) {
+            nodes += is_masked_draft_backend(rules.backend) ? k.block : k.step * round.steps;
+        }
+    }
+    return static_cast<std::uint32_t>(std::ceil(nodes));
+}
+
+} // namespace
+
+GraphRules graph_rules(const SequencePlanImpl& plan) {
+    GraphRules out{.model      = plan.persistent.model,
+                   .capacity   = plan.capacity,
+                   .backend    = plan.speculative_backend,
+                   .kv_storage = plan.kv_storage,
+                   .exact      = plan.features.activations == ActivationMode::Exact};
+    if (plan.compute_capability != 0) {
+        out.compute_capability = plan.compute_capability;
+        out.multiprocessors    = plan.multiprocessor_count;
+        return out;
+    }
+    try {
+        const DeviceClass& card = device_class();
+        out.compute_capability  = card.compute_capability();
+        out.multiprocessors     = card.sms;
+    } catch (const std::exception&) {} // a plan on a host without a card, for none in particular
+    return out;
+}
+
+CapturedRound captured_round(std::span<const LaunchWindowShape> windows, std::size_t w,
+                             std::uint32_t batch) {
+    const LaunchWindowShape& window = windows[w];
+    return {.batch  = batch,
+            .drafts = window.drafts,
+            .chain  = window_chain(window),
+            .steps  = window.alone ? 0U : launch_window_depth(windows, w)};
+}
+
+std::vector<GraphExecutionProfile> graph_profiles(const GraphRules& rules,
+                                                  const CapturedRound& round) {
+    std::vector<GraphExecutionProfile> out =
+        round.drafts == 0 ? plain_ranges(rules.capacity)
+        : round.steps != 0 && is_masked_draft_backend(rules.backend)
+            ? masked_draft_ranges(rules.backend, rules.capacity, round.chain)
+            : chain_ranges(rules.capacity, round.drafts);
+    std::vector<FrontierLaunches> classes;
+    for (GraphExecutionProfile& profile : out) {
+        const FrontierLaunches launches = frontier_launches(rules, round, profile.max);
+        const auto known                = std::ranges::find(classes, launches);
+        profile.topology_class = static_cast<std::uint32_t>(std::distance(classes.begin(), known));
+        profile.nodes          = round_nodes(rules, round, launches);
+        if (known == classes.end()) { classes.push_back(launches); }
+    }
+    return out;
+}
+
+std::size_t graph_classes(std::span<const GraphExecutionProfile> profiles) {
+    std::uint32_t classes = 0;
+    for (const GraphExecutionProfile& profile : profiles) {
+        classes = std::max(classes, profile.topology_class + 1U);
+    }
+    return classes;
+}
+
+std::size_t graph_bytes(const GraphRules& rules, std::span<const GraphExecutionProfile> profiles) {
+    std::vector<std::uint32_t> nodes(graph_classes(profiles));
+    for (const GraphExecutionProfile& profile : profiles) {
+        nodes[profile.topology_class] = std::max(nodes[profile.topology_class], profile.nodes);
+    }
+    std::size_t out = 0;
+    for (const std::uint32_t n : nodes) { out += graph_device_bytes(n, rules.compute_capability); }
+    return out;
 }
 
 } // namespace ninferno::models::qwen3_5::detail

@@ -496,7 +496,7 @@ std::uint64_t plan_workspace_estimate(const PlanModelFacts& model, const PlanRun
 
 PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,
                               const EngineOptions& options, std::uint32_t concurrency,
-                              bool kv_explicit) {
+                              bool kv_explicit, const DeviceClass* card) {
     namespace detail = models::qwen3_5::detail;
     if (!model.offline_bytes) {
         throw std::logic_error("plan_rung_bytes needs the facts of the model's state");
@@ -525,7 +525,12 @@ PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,
             "kv_capacity is outside the usable range for max_context and max_concurrency");
     }
     const auto plan                       = detail::sequence_plan_shell(inputs, pages);
-    const detail::PersistentLayout layout = detail::plan_persistent_layout(model.state, *plan);
+    plan->persistent                       = detail::plan_persistent_layout(model.state, *plan);
+    const detail::PersistentLayout& layout = plan->persistent;
+    if (card != nullptr) {
+        plan->compute_capability   = card->compute_capability();
+        plan->multiprocessor_count = card->sms;
+    }
     detail::plan_graph_allowance(*plan, false);
 
     PlanRungBytes out;
@@ -762,7 +767,7 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     const auto bytes_of = [&](const PlanRung& rung, std::uint32_t concurrency,
                               bool kv_explicit) -> std::optional<PlanRungBytes> {
         if (!family_planner) { return plan_rung_estimate(model, rung, options, concurrency); }
-        return plan_rung_bytes(model, rung, options, concurrency, kv_explicit);
+        return plan_rung_bytes(model, rung, options, concurrency, kv_explicit, &card);
     };
 
     struct Built {

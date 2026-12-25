@@ -27,6 +27,7 @@
 namespace {
 
 namespace q36 = ninferno::models::qwen3_5;
+namespace m   = ninferno::models;
 
 int failures = 0;
 
@@ -696,42 +697,122 @@ void test_neutral_cache_opportunities() {
     }
 }
 
-// DFlash graph profiles of one topology class share one executable, switched by
-// cudaGraphExecUpdate: the drafter's sliding attention must take the same route (direct, or split
-// with its reduce kernel) at every profile of a class. The Qwen3.6 drafter queries k + 1 columns,
-// the dense drafter its whole 16-column block; its local envelope is [0, the profile's max]. The
-// ranges of a DFlash2 round are one class.
+q36::detail::GraphRules rules_of(m::StateFamily family, std::uint32_t capacity) {
+    q36::detail::GraphRules rules;
+    rules.model              = {.family           = family,
+                                .full_layers      = 8,
+                                .kv_heads         = 1,
+                                .head_dim         = 512,
+                                .sliding_layers   = 40,
+                                .sliding_kv_heads = 8,
+                                .sliding_head_dim = 256,
+                                .window           = 1024,
+                                .layers           = 48,
+                                .query_heads      = 16};
+    rules.capacity           = capacity;
+    rules.kv_storage         = ninferno::KvCacheStorage::Fp8E4M3Row256;
+    rules.compute_capability = 89;
+    rules.multiprocessors    = 128;
+    return rules;
+}
+
+std::vector<std::uint32_t> classes_of(const q36::detail::GraphRules& rules,
+                                      const q36::detail::CapturedRound& round) {
+    std::vector<std::uint32_t> out;
+    for (const auto& profile : q36::detail::graph_profiles(rules, round)) {
+        out.push_back(profile.topology_class);
+    }
+    return out;
+}
+
+// The graphs of a round are of one topology class where their launches are the same along the
+// context. The classes below are the shapes captured on boards (decision 187): Gemma 4 12B's copy
+// of 63 tokens on an RTX 4090, whose full layers' keys go in one, two and four launches of the
+// prompt kernel, and Qwen4's rounds, whose layers select their keys past 2051.
+void test_graph_classes_follow_launches() {
+    const std::uint32_t capacity = 262'144;
+    const auto gemma             = rules_of(m::StateFamily::Gemma4, capacity);
+    const std::vector<std::uint32_t> plain(8, 0);
+    expect(classes_of(gemma, {}) == plain, "a plain step has one shape at every length");
+    expect(classes_of(gemma, {.batch = 4, .drafts = 3, .chain = 3, .steps = 3}) ==
+               std::vector<std::uint32_t>(9, 0),
+           "a round of the decode kernels' widths has one shape");
+    const auto copy = q36::detail::graph_profiles(gemma, {.drafts = 63, .chain = 63});
+    expect(copy.size() == 8 && q36::detail::graph_classes(copy) > 1 &&
+               copy.back().nodes > copy.front().nodes &&
+               copy[0].topology_class == copy[2].topology_class &&
+               copy[2].topology_class != copy.back().topology_class,
+           "a copy's full layers take more launches as their keys fill more blocks");
+    auto older               = gemma;
+    older.compute_capability = 86;
+    expect(q36::detail::graph_classes(
+               q36::detail::graph_profiles(older, {.drafts = 63, .chain = 63})) > 1,
+           "and so they do over the INT8 rows of an RTX 30");
+    older.compute_capability = 75;
+    expect(classes_of(older, {.drafts = 63, .chain = 63}) == std::vector<std::uint32_t>(8, 0),
+           "a card without the prompt kernel has one shape");
+    auto exact    = gemma;
+    exact.exact   = true;
+    exact.backend = ninferno::SpeculativeBackend::Mtp;
+    expect(classes_of(exact, {.drafts = 63, .chain = 63}) ==
+               std::vector<std::uint32_t>{0, 1, 1, 1, 1, 1, 1, 1},
+           "the drafter's step beside a copy is one kernel over a context's first keys alone");
+
+    auto qwen4                     = rules_of(m::StateFamily::Qwen4, capacity);
+    qwen4.model.indexer_dense_keys = 2051;
+    qwen4.backend                  = ninferno::SpeculativeBackend::Mtp;
+    expect(classes_of(qwen4, {.batch = 2}) == std::vector<std::uint32_t>{0, 0, 0, 1, 1, 1, 1, 1},
+           "Qwen4 selects its keys past the dense context");
+    for (const std::uint32_t k : {1U, 2U, 3U, 4U, 5U, 15U}) {
+        const auto profiles =
+            q36::detail::graph_profiles(qwen4, {.drafts = k, .chain = k, .steps = k});
+        expect(q36::detail::graph_classes(profiles) == 2,
+               "a round of Qwen4 has two shapes at K=" + std::to_string(k));
+    }
+    // Every byte the plan keeps is for a class: the plain step's by the driver's law.
+    expect(q36::detail::graph_bytes(gemma, q36::detail::graph_profiles(gemma, {})) ==
+               3 * (2112U << 10),
+           "651 nodes take three steps of the driver's");
+}
+
+// DFlash graphs of one topology class share one executable, switched by cudaGraphExecUpdate: the
+// drafter's sliding attention must take the same route (direct, or split with its reduce kernel) at
+// every profile of a class. The Qwen3.6 drafter queries k + 1 columns, the dense drafter its whole
+// 16-column block; its local envelope is [0, the profile's max]. The ranges of a DFlash2 round are
+// one class.
 void test_dflash_graph_classes_follow_sliding_routes(ninferno::SpeculativeBackend backend) {
     namespace ops = ninferno::ops::detail;
-    for (const std::uint32_t capacity : {2048U, 8192U}) {
-        for (std::uint32_t batch = 1; batch <= 8; ++batch) {
-            for (const std::uint32_t k : {1U, 3U, 7U, 8U, 15U}) {
-                const auto profiles =
-                    q36::detail::dflash_graph_profiles(backend, capacity, k, batch);
-                expect(backend != ninferno::SpeculativeBackend::DFlash2 ||
-                           std::ranges::all_of(profiles,
-                                               [](const auto& p) { return p.topology_class == 0; }),
-                       "a DFlash2 round's ranges share one topology");
-                for (const std::uint32_t window : {2048U, 4096U}) {
-                    for (const std::int32_t tokens : {static_cast<std::int32_t>(k + 1), 16}) {
+    for (const auto family : {m::StateFamily::Qwen35, m::StateFamily::DenseDecoder}) {
+        for (const std::uint32_t capacity : {2048U, 8192U}) {
+            for (const std::uint32_t window : {2048U, 4096U}) {
+                auto rules          = rules_of(family, capacity);
+                rules.backend       = backend;
+                rules.model.drafter = m::DrafterStateShape{.local_layers = 8, .window = window};
+                for (std::uint32_t batch = 1; batch <= 8; ++batch) {
+                    for (const std::uint32_t k : {1U, 3U, 7U, 8U, 15U}) {
+                        const auto profiles = q36::detail::graph_profiles(
+                            rules, {.batch = batch, .drafts = k, .chain = k, .steps = 1});
+                        const std::string what = "DFlash capacity " + std::to_string(capacity) +
+                                                 " batch " + std::to_string(batch) +
+                                                 " K=" + std::to_string(k) + " window " +
+                                                 std::to_string(window);
+                        expect(q36::detail::graph_classes(profiles) ==
+                                   (backend == ninferno::SpeculativeBackend::DFlash2 ? 1U : 2U),
+                               what + ": a class for each route its ranges take");
+                        const auto tokens = family == m::StateFamily::DenseDecoder
+                                                ? 16
+                                                : static_cast<std::int32_t>(k + 1);
                         const auto route = [&](const auto& profile) {
                             return ops::sliding_window_attention_resolve_plan(
                                        window, tokens, static_cast<std::int32_t>(batch),
                                        {0, profile.max})
                                 .route;
                         };
-                        for (std::size_t i = 0; i < profiles.size(); ++i) {
-                            for (std::size_t j = i + 1; j < profiles.size(); ++j) {
-                                if (profiles[i].topology_class != profiles[j].topology_class) {
-                                    continue;
-                                }
-                                expect(route(profiles[i]) == route(profiles[j]),
-                                       "DFlash capacity " + std::to_string(capacity) + " batch " +
-                                           std::to_string(batch) + " K=" + std::to_string(k) +
-                                           " T=" + std::to_string(tokens) + " window " +
-                                           std::to_string(window) + ": profiles ending " +
-                                           std::to_string(profiles[i].max) + " and " +
-                                           std::to_string(profiles[j].max) +
+                        for (const auto& a : profiles) {
+                            for (const auto& b : profiles) {
+                                expect(a.topology_class != b.topology_class || route(a) == route(b),
+                                       what + ": profiles ending " + std::to_string(a.max) +
+                                           " and " + std::to_string(b.max) +
                                            " share a topology class across sliding routes");
                             }
                         }
@@ -817,6 +898,7 @@ void test_truncated_reuse_frontier() {
 }
 
 int main() {
+    test_graph_classes_follow_launches();
     test_dflash_graph_classes_follow_sliding_routes(ninferno::SpeculativeBackend::DFlash);
     test_dflash_graph_classes_follow_sliding_routes(ninferno::SpeculativeBackend::DFlash2);
     test_decoder_layout();

@@ -28,6 +28,7 @@ set(ninferno_op_tests
   rope
   gemma4_attention
   gemma4_kv_bindings
+  captured_launches
   vision_pos_embed
   sampling
   scalar

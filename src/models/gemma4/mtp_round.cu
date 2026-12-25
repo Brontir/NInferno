@@ -8,6 +8,7 @@
 #include "ninferno/ops/gemma4_fused.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/rmsnorm.h"
+#include "ninferno/ops/scatter.h"
 #include "ninferno/ops/speculative_round.h"
 
 #include <cuda_bf16.h>
@@ -128,8 +129,7 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
     const std::int32_t batch = tokens.ne[0];
     auto scope               = work_.scope();
     // Each column's input is [target embedding of its token; its hidden state].
-    Tensor input          = work_.alloc(DType::BF16, {2 * b, batch});
-    const std::size_t row = bf16_bytes(b);
+    Tensor input = work_.alloc(DType::BF16, {2 * b, batch});
     if (batch == 1) {
         // One column: its embedding is the input's first half, so it is written where it is
         // read. The copy was a node of the step's graph with nothing running around it (two
@@ -139,11 +139,9 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
     } else {
         Tensor embedded = work_.alloc(DType::BF16, {b, batch});
         target_.embed(tokens, embedded, s);
-        CUDA_CHECK(cudaMemcpy2DAsync(input.data, 2 * row, embedded.data, row, row, batch,
-                                     cudaMemcpyDeviceToDevice, s));
+        ops::copy_bf16_rows(embedded, input.slice(0, 0, b), s);
     }
-    CUDA_CHECK(cudaMemcpy2DAsync(static_cast<char*>(input.data) + row, 2 * row, hidden_in.data, row,
-                                 row, batch, cudaMemcpyDeviceToDevice, s));
+    ops::copy_bf16_rows(hidden_in.view({b, batch}), input.slice(0, b, b), s);
     Tensor x  = work_.alloc(DType::BF16, {h, batch});
     Tensor hn = work_.alloc(DType::BF16, {h, batch});
     project(input, dw.pre_projection, x, work_, s);

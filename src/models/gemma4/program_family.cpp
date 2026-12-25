@@ -659,8 +659,7 @@ private:
                     {.max_visible_keys = envelopes.target_verify.max_visible_keys,
                      .max_tokens       = width},
                     Activations::Verify);
-                CUDA_CHECK(cudaMemcpyAsync(fb.target_hidden.data, normed.data,
-                                           fb.target_hidden.bytes(), cudaMemcpyDeviceToDevice, s));
+                ops::copy_bf16_rows(normed, fb.target_hidden.view({normed.ne[0], columns}), s);
             }
             const ops::SpeculativeSideDrafts sides{.valid_columns = fb.target_valid_columns,
                                                    .places        = fb.target_places,
@@ -911,6 +910,10 @@ StateShape state_shape(const Config& config, std::int32_t public_tokens) {
         .sliding_head_dim = config.sliding.head_dim,
         .window           = static_cast<std::uint32_t>(config.sliding_window),
         .ring_call        = config.short_rings() ? kRingCallTokens : 0U,
+        .layers           = static_cast<std::uint32_t>(config.layers),
+        .query_heads      = config.query_heads,
+        .experts          = config.moe(),
+        .layer_inputs     = config.ple(),
         .hidden           = config.hidden_size,
         .output_rows      = config.vocab_size,
         .public_tokens    = public_tokens,

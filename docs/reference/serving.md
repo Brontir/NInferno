@@ -461,8 +461,13 @@ memory reserved for them (an automatic plan's kernel warm-up measures it instead
 - A depth only a bound asks is captured from that bound's lanes. A smaller speculative batch runs
   the next wider depth.
 - A depth deeper than every bound a batch of that many rows can meet is not captured for it. With
-  `2:3` at C=8, depths 5, 7 and 11 are captured for one row only: about 0.6 instead of 1.3 GiB of
-  planned graph allowance for Qwen3.6 DFlash on a 16 GB card.
+  `2:3` at C=8, depths 5, 7 and 11 are captured for one row only, and the plan keeps no memory for
+  the others.
+- One graph serves every stretch of the context whose rounds launch the same kernels. The plan
+  counts these shapes for each depth and batch and keeps what the driver takes for one: 2 to 6 MiB
+  on cards up to the RTX 40, 1 to 4 on an RTX 50, by its number of kernels. The debug log's
+  `memory ledger` names the shapes planned and captured, and a shape the plan does not have is a
+  warning at the start.
 - A round's workspace and the memory of its columns follow the same batches. A DFlash row that ran
   a wider round alone appends what that round brought in a launch of its own before its first round
   beside others.

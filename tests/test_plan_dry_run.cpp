@@ -702,7 +702,12 @@ void test_properties() {
                                           (wider.fits == live.fits && wider.rung == live.rung &&
                                            wider.reserve == live.reserve &&
                                            wider.weight_bytes == live.weight_bytes),
-                                      what + ": another board's SMs move the stack alone");
+                                      what + ": another board's SMs move the stack alone (rung " +
+                                          std::to_string(live.rung) + " and " +
+                                          std::to_string(wider.rung) + ", " +
+                                          std::to_string(live.margins.allowance >> 20) + " and " +
+                                          std::to_string(wider.margins.allowance >> 20) +
+                                          " MiB for the warm-up)");
                             }
                             // Total: a rung, or a refusal with a reason.
                             check(plan.planned && !plan.ladder.empty(), what + ": planned");
@@ -1551,7 +1556,7 @@ void test_automatic_start_keeps_the_drafter() {
     // One request beside weights that leave MTP its context and beside ones that hardly do: it
     // holds 32K or half of what plain decode does, at the widest prefill chunk that leaves it so.
     bool wide = false, narrow = false;
-    for (const double gib : {12.0, 13.5, 14.0}) {
+    for (const double gib : {12.0, 13.5, 14.0, 14.2}) {
         const auto start       = start_of("RTX 4070 Ti SUPER", "UD-IQ4_XS",
                                           static_cast<std::uint64_t>(gib * kGiB), 1, std::nullopt);
         const std::string what = "one request beside " + std::to_string(gib) + " GiB: ";

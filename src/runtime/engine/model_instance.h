@@ -91,9 +91,10 @@ struct ContextResolution {
 // every width is its own class, above that the classes come from the route layer's own choice
 // points - the compiled C++ band edges, the loaded route table's breakpoints and the tile variants,
 // warmup_widths.h), the probe Programs that captured every decode graph class at the fitted
-// context, its time, the free Device memory it took for good (kernel code and the stack's local
-// memory, from a zero stack limit), and the CUDA stack limit before it (the driver's default) and
-// after it (S, the largest frame the plan launched) with the warm-up step that last raised it.
+// context, its time, the free Device memory it took for good (kernel code, the stack's local
+// memory, from a zero stack limit, and the graphs a driver keeps), and the CUDA stack limit before
+// it (the driver's default) and after it (S, the largest frame the plan launched) with the warm-up
+// step that last raised it.
 struct KernelWarmUpResolution {
     bool ran                             = false;
     std::uint32_t prefill_widths         = 0; // the covered range's upper edge (1..N)
@@ -101,6 +102,7 @@ struct KernelWarmUpResolution {
     std::uint32_t graph_passes           = 0;
     double seconds                       = 0.0;
     std::size_t lasting_bytes            = 0;
+    std::size_t planned_bytes             = 0; // the selected rung's allowances for them
     std::size_t stack_limit_before_bytes = 0;
     std::size_t stack_limit_bytes         = 0;
     std::size_t stack_limit_planned_bytes = 0; // plan_frame_bytes

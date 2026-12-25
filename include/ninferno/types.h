@@ -1800,6 +1800,10 @@ struct MemorySummary {
     std::size_t planned_slack_bytes               = 0;
     std::size_t workspace_logical_peak_bytes      = 0;
     std::size_t cuda_graph_allowance_bytes        = 0;
+    // The executables of the captured graphs, one for each shape of a batch's round, and how many
+    // of them the allowance is for (docs/reference/serving.md, "Graphs and workspace").
+    std::size_t cuda_graphs         = 0;
+    std::size_t cuda_graphs_planned = 0;
     // The speculative graphs each launch window takes of that allowance: its draft depth and the
     // speculative batches it is captured for (a depth only a load bound asks runs from the bound's
     // lanes; no window runs from a bound of 0's lanes on).
@@ -1851,6 +1855,7 @@ struct MemorySummary {
     std::uint32_t kernel_warm_up_graph_passes     = 0;
     double kernel_warm_up_seconds                 = 0.0;
     std::size_t kernel_warm_up_lasting_bytes      = 0;
+    std::size_t kernel_warm_up_planned_bytes      = 0; // of them, by the selected plan
     std::size_t stack_limit_before_bytes          = 0;
     std::size_t stack_limit_bytes                 = 0;
     std::size_t stack_limit_planned_bytes         = 0; // the frame the plan keeps memory for

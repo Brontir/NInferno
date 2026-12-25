@@ -1621,6 +1621,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         }
         const std::size_t free_after = current_free_device_bytes();
         warm_up.lasting_bytes = free_before_warm > free_after ? free_before_warm - free_after : 0;
+        warm_up.planned_bytes     = margins.allowance + graph_allowance_of(served, selected->rung);
         warm_up.stack_limit_bytes = current_stack_limit_bytes();
         warm_up.seconds = std::chrono::duration<double>(Clock::now() - warm_started).count();
         warming.complete();

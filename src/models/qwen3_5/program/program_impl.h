@@ -1,4 +1,5 @@
 #pragma once
+#include "models/qwen3_5/program/planning/graph_profiles.h"
 #include "models/qwen3_5/program/internal.h"
 
 #include "core/arena.h"
@@ -408,6 +409,7 @@ struct DecodeGraphProfile {
 
 struct DecodeGraphTopology {
     std::uint32_t topology_class = 0;
+    std::uint32_t batch_size     = 1;
     DecodeGraphExecutable executable;
     std::optional<std::size_t> installed_profile;
     // CUDA refused an update between its profiles once (reported once; install_graph_profile).
@@ -830,6 +832,9 @@ public:
     const bool causal_scoring;
     const std::size_t kv_payload_bytes;
     const std::size_t graph_allowance_bytes;
+    const GraphRules graph_rules;         // of the graphs it captures (planning/graph_profiles.h)
+    std::size_t graph_shapes         = 0; // the executables they took
+    std::size_t graph_shapes_planned = 0; // and the plan has memory for
     const WorkspacePlan workspace_plan;
     const WeightWalkMode weight_walk_mode;
 

@@ -693,11 +693,12 @@ void set_plan_prefill_route_query(PlanPrefillRouteQuery query);
 // A rung's bytes by the family planner's byte functions (model.offline_bytes): the persistent
 // layout and the CUDA graph allowance a start plans for `options` (normalized) at the rung's
 // context, cached states, chunk and `concurrency`, its pages clamped to the plan's range as a
-// start clamps an automatic pool's (`kv_explicit`: kept), and plan_workspace_estimate. Throws
-// std::invalid_argument (or std::overflow_error) for a plan the family cannot lay out.
+// start clamps an automatic pool's (`kv_explicit`: kept), and plan_workspace_estimate. `card`:
+// whose driver keeps the graphs (null: this thread's device_class()). Throws std::invalid_argument
+// (or std::overflow_error) for a plan the family cannot lay out.
 [[nodiscard]] PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,
                                             const EngineOptions& options, std::uint32_t concurrency,
-                                            bool kv_explicit);
+                                            bool kv_explicit, const DeviceClass* card = nullptr);
 
 // ---- The dry run.
 

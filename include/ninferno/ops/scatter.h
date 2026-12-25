@@ -52,6 +52,20 @@ void scatter_bf16_batch(const Tensor& source, const Tensor& lanes, const Tensor&
                         Tensor& destination, cudaStream_t stream);
 
 /**
+ * Op: copy_bf16_rows
+ *
+ *   destination[r,t] = source[r,t], 0<=r<R, 0<=t<T: exact BF16 copies of [R,T] views with dense
+ *   rows, either of which may be a row slice of a wider tensor (its own column stride). The views
+ * do not overlap. No workspace.
+ *
+ * A captured graph takes this copy by a kernel, one launch: CUDA refuses to update a copy node of
+ * two dimensions in place even to an equal one while it is small (a DFlash2 round of eight columns
+ * on an RTX 4090), and a kernel does not wait on the copy engine. Views of rows that are not whole
+ * vectors of 16 bytes go through cudaMemcpy2DAsync.
+ */
+void copy_bf16_rows(const Tensor& source, const Tensor& destination, cudaStream_t stream);
+
+/**
  * Op: extract_bf16_columns
  *
  * Math / indexing:
