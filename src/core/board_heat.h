@@ -31,8 +31,9 @@ public:
 [[nodiscard]] std::unique_ptr<HeatSource> board_heat(int device);
 
 // Takes a measurement again when heat slowed it, after a rest of ten seconds that doubles with
-// each slowed one in a row. Four tries a measurement and five minutes of rest in all: a board that
-// never cools is measured as it is, and slowed() says how often.
+// each slowed one in a row. What runs first after a rest is not kept: a board comes back from its
+// idle clocks in 80 to 300 ms (tools/bench/board_wake). Four tries a measurement and five minutes
+// of rest in all: a board that never cools is measured as it is, and slowed() says how often.
 class CoolRuns {
 public:
     using Milliseconds                   = std::chrono::milliseconds;
@@ -50,7 +51,7 @@ public:
     template <class Run>
     auto operator()(Run&& run) {
         Milliseconds rest = kRest;
-        if (heat_->slowed()) { cool(rest); }
+        if (heat_->slowed() && cool(rest)) { (void)run(); }
         for (int tried = 1;; ++tried) {
             const auto before = heat_->seconds();
             auto result       = run();
@@ -59,6 +60,7 @@ public:
                 ++slowed_;
                 return result;
             }
+            (void)run();
             ++again_;
             rest *= 2;
         }

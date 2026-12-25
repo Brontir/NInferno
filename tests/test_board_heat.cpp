@@ -65,21 +65,24 @@ int main() {
         const int result = cool([&] {
             ++ran;
             if (ran == 1) { *board.seconds += 0.5; }
-            if (ran == 2) { board.slowed = true; }
+            if (ran == 3) { board.slowed = true; }
             return ran;
         });
-        expect(result == 3 && board.rests == std::vector<double>{10, 20} && cool.again() == 2 &&
+        expect(result == 5 && board.rests == std::vector<double>{10, 20} && cool.again() == 2 &&
                    cool.slowed() == 0 && cool.rested_seconds() == 30,
-               "a slowed request runs again after 10 s and 20 s of rest");
+               "a slowed request runs again after 10 s and 20 s of rest, the first of each not "
+               "kept: ran " +
+                   std::to_string(ran));
     }
     {
         // Hot before it starts: the engine's own start heated it.
         Board board;
         board.slowed = true;
         auto cool    = runs_on(board);
-        expect(cool([] { return 7; }) == 7 && board.rests == std::vector<double>{10} &&
+        int ran      = 0;
+        expect(cool([&] { return ++ran; }) == 2 && board.rests == std::vector<double>{10} &&
                    cool.again() == 0,
-               "a board that is slowed already rests before the first try");
+               "a board that is slowed already rests and wakes before the first try");
     }
     {
         Board board;
@@ -89,8 +92,8 @@ int main() {
             *board.seconds += 1;
             return ++ran;
         };
-        expect(cool(slowed) == CoolRuns::kTries && cool.slowed() == 1 && cool.again() == 3 &&
-                   cool.rested_seconds() == 70,
+        expect(cool(slowed) == 2 * CoolRuns::kTries - 1 && cool.slowed() == 1 &&
+                   cool.again() == 3 && cool.rested_seconds() == 70,
                "a board that never cools keeps its fourth try");
         for (int i = 0; i < 20; ++i) { (void)cool(slowed); }
         expect(cool.rested_seconds() <= 300 && cool.slowed() == 21,
@@ -107,7 +110,7 @@ int main() {
         expect(cool([&] {
                    board.slowed = ran++ == 0;
                    return ran;
-               }) == 2,
+               }) == 3,
                "no counters, a slowdown at the end");
     }
     if (failures != 0) { return 1; }
