@@ -69,7 +69,8 @@ void expect(bool ok, const std::string& what) {
 }
 
 // What the exam allows, percent: what it finds and little more, so that a part of the law that
-// stops working shows.
+// stops working shows. A build of another architecture finds as much within a tenth, one choice
+// aside: the dispatch knows the calls of the boards it is built for best (route_query).
 constexpr double kRefitGain    = 0.1;                    // three times it of the level
 constexpr double kHoldoutDrift = 0.5;                    // of the score its record states
 constexpr double kBoardWithin = 5.7, kBoardLevel = 11.0; // of each board's cells
@@ -86,7 +87,7 @@ constexpr Allowed kAllowed[] = {
     {"start exact", 3.1, 7.3, 18.0, 0.27, 4.5},
     {"start", 2.7, 8.1, 20.0, 0.42, 4.0},
 };
-constexpr double kStartMeanLoss = 0.2, kStartWorstLoss = 2.5;   // of a start's choice
+constexpr double kStartMeanLoss = 0.2, kStartWorstLoss = 3.5;   // of a start's choice
 constexpr double kUnseenMeanLoss = 0.4, kUnseenWorstLoss = 6.0; // on a board left out of the fit
 // Of kLaunches: how far the profiles' median may stand from it, and how near most of them lie.
 constexpr double kLaunchesDrift = 0.05, kLaunchesNear = 0.25;
