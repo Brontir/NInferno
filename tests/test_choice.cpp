@@ -5269,6 +5269,11 @@ void a_looped_schedule_is_priced_by_its_visits() {
               "a looped schedule's prefill: that of its visits as layers" + at);
         check(a.decode_per_stream < 0.6 * one.decode_per_stream && a.prefill < 0.6 * one.prefill,
               "and not that of its layers once" + at);
+        // No exam holds a looped schedule's error: its estimate is a transferred one, whatever
+        // the rows of its board say of the layers once.
+        check(a.basis == ch::SpeedBasis::Transferred && a.transferred &&
+                  b.basis == ch::SpeedBasis::Own && one.basis == ch::SpeedBasis::Own,
+              "a looped schedule's estimate is transferred, one of its layers once is not" + at);
     }
     // A tied head has no table to tell its bytes: its parameters at the file's bits.
     ch::ModelFacts tied = looped, tied_deep = deep;
@@ -5281,6 +5286,62 @@ void a_looped_schedule_is_priced_by_its_visits() {
                            .decode_per_stream -
                    1) < 1e-9,
           "a looped schedule with a tied head: the head's bytes once");
+    // Routed experts: every visit reads the banks its rows route to, so the looped layers' banks
+    // cost what the banks of twice the layers cost.
+    constexpr double kBank = 3e9, kPick = 8.0 / 128;
+    const auto routed = [&](std::uint32_t layers, double revisit_share) {
+        ch::ModelFacts m       = model(layers, revisit_share);
+        m.family               = "qwen3_5_moe_text";
+        m.experts              = 128;
+        m.experts_per_token    = 8;
+        m.routed_expert_params = layers * kBank;
+        m.params += m.routed_expert_params;
+        m.active_params += layers * kBank * kPick;
+        return m;
+    };
+    const auto banks = [&](const ch::ModelFacts& m) {
+        ch::QuantOption q     = quant(m);
+        q.routed_expert_bytes = m.routed_expert_params * kBits / 8;
+        return q;
+    };
+    const ch::ModelFacts moe = routed(16, 1), moe_deep = routed(32, 0), moe_once = routed(16, 0);
+    for (const std::uint32_t rows : {1U, 8U}) {
+        const std::string at = " (" + std::to_string(rows) + " rows)";
+        const auto decode    = [&](const ch::ModelFacts& m) {
+            return ch::speed_of(m, card, banks(m), c, rows, 4096, 2048).decode_per_stream;
+        };
+        check(decode(moe) > 0 && std::abs(decode(moe) / decode(moe_deep) - 1) < 1e-9,
+              "a looped schedule's routed banks: read at every visit" + at);
+        check(decode(moe) < 0.7 * decode(moe_once), "and not once a layer" + at);
+    }
+}
+
+// The looped schedule goes through the replay record: written as text and read back, the choice
+// replays to the same; a record without it replays the schedule of its layers once, another
+// choice.
+void a_looped_schedule_replays(const json& fixture) {
+    Bench b                   = nine_b(fixture, "RTX 4090");
+    b.model.revisit_share     = 1;
+    b.model.head_params       = b.model.hidden * 151936;
+    const ch::Allowed allowed = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    const ch::ChoiceRecord record =
+        ch::record_choice(b.model, b.card, b.quants[0], allowed, {}, {}, oracle(b, 40e9));
+    const std::string text = record.inputs.dump();
+    check(text.find("\"revisit_share\"") != std::string::npos &&
+              text.find("\"head_params\"") != std::string::npos,
+          "the record holds the schedule's revisits and the head's parameters");
+    const ch::Choice again = ch::replay_choice(nlohmann::ordered_json::parse(text));
+    check(ch::choice_summary(again) == ch::choice_summary(record.choice),
+          "a choice of a looped schedule replays to the same");
+    nlohmann::ordered_json once = nlohmann::ordered_json::parse(text);
+    once["model"].erase("revisit_share");
+    // The layers once make another choice, or one that weighs candidates the looped one never
+    // asked the room of.
+    bool other = false;
+    try {
+        other = ch::choice_summary(ch::replay_choice(once)) != ch::choice_summary(record.choice);
+    } catch (const ch::ReplayIncomplete&) { other = true; }
+    check(other, "and a record without the revisits is another choice: the layers once");
 }
 
 int main() {
@@ -5346,6 +5407,7 @@ int main() {
     joint_price_scales_the_gain(fixture);
     joint_price_keeps_the_gain_monotone();
     joint_price_replays(fixture);
+    a_looped_schedule_replays(fixture);
     axis_order_does_not_decide(fixture);
     board_facts_do_not_decide(fixture);
     board_route_answers_do_not_decide(fixture);
