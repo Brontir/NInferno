@@ -101,51 +101,6 @@ void launch_recurrent_batch_update_fixed(const Tensor& q, const Tensor& k, const
                            recurrent_batch_update_kernel<NormalizeInputs, StateT>, access));
 }
 
-template <bool Masked, class StateT>
-void launch_recurrent_record_fixed(const Tensor& q, const Tensor& k, const Tensor& v,
-                                   const Tensor& g, const Tensor& beta, float scale,
-                                   const Tensor& ssm_states, const Tensor& valid_columns,
-                                   const Tensor& initial_state_slots, Tensor& key_record,
-                                   Tensor& value_record, Tensor& gate_record, Tensor& out,
-                                   cudaStream_t stream, const GdnSideColumns* sides) {
-    const auto heads = head_map::of(q.ne[1], v.ne[1]);
-    const dim3 grid(static_cast<unsigned>(v.ne[1]), static_cast<unsigned>(q.ne[3]),
-                    static_cast<unsigned>(kStateDim / kBlockDv));
-    const dim3 block(kWarpSize, kNumWarps, 1);
-    const std::int64_t state_slot_stride =
-        static_cast<std::int64_t>(kStateDim) * kStateDim * ssm_states.ne[2];
-    const RecordAccess<Masked, StateT> access{
-        static_cast<const __nv_bfloat16*>(q.data),
-        static_cast<const __nv_bfloat16*>(k.data),
-        static_cast<const __nv_bfloat16*>(v.data),
-        static_cast<const float*>(g.data),
-        static_cast<const float*>(beta.data),
-        static_cast<const StateT*>(ssm_states.data),
-        Masked ? static_cast<const std::int32_t*>(valid_columns.data) : nullptr,
-        static_cast<const std::int32_t*>(initial_state_slots.data),
-        static_cast<__nv_bfloat16*>(key_record.data),
-        static_cast<__nv_bfloat16*>(value_record.data),
-        reinterpret_cast<uint2*>(gate_record.data),
-        static_cast<__nv_bfloat16*>(out.data),
-        heads,
-        q.ne[2],
-        state_slot_stride,
-        scale,
-    };
-    // Where the device has PDL the state loads go out under the previous kernel's tail.
-    const pdl::LaunchConfig config{grid, block, 0, stream};
-    const bool early = device_class().features.pdl;
-    if constexpr (Masked) {
-        if (sides != nullptr) {
-            CUDA_CHECK(pdl::launch(config, early, false, recurrent_record_sides_kernel<StateT>,
-                                   access, static_cast<const std::int32_t*>(sides->places.data),
-                                   static_cast<const std::int32_t*>(sides->chain_columns.data)));
-            return;
-        }
-    }
-    CUDA_CHECK(pdl::launch(config, early, false, recurrent_record_kernel<Masked, StateT>, access));
-}
-
 } // namespace
 
 void launch_recurrent(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& g,
@@ -189,25 +144,6 @@ void launch_recurrent_batch_update(const Tensor& q, const Tensor& k, const Tenso
             launch_recurrent_batch_update_fixed<false, StateT>(
                 q, k, v, g, beta, scale, ssm_states, source_state_slots, destination_state_slots,
                 out, stream, state_loads_early);
-        }
-    });
-}
-
-void launch_recurrent_record(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& g,
-                             const Tensor& beta, float scale, const Tensor& ssm_states,
-                             const Tensor& valid_columns, const Tensor& initial_state_slots,
-                             Tensor& key_record, Tensor& value_record, Tensor& gate_record,
-                             Tensor& out, cudaStream_t stream, const GdnSideColumns* sides) {
-    with_state_type(ssm_states.dtype, [&](auto* tag) {
-        using StateT = std::remove_pointer_t<decltype(tag)>;
-        if (valid_columns.data == nullptr) {
-            launch_recurrent_record_fixed<false, StateT>(
-                q, k, v, g, beta, scale, ssm_states, valid_columns, initial_state_slots, key_record,
-                value_record, gate_record, out, stream, nullptr);
-        } else {
-            launch_recurrent_record_fixed<true, StateT>(
-                q, k, v, g, beta, scale, ssm_states, valid_columns, initial_state_slots, key_record,
-                value_record, gate_record, out, stream, sides);
         }
     });
 }

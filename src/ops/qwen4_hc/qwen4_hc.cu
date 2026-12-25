@@ -60,7 +60,16 @@ bool is_bf16(const Tensor& t) {
     return t.data != nullptr && t.dtype == DType::BF16 && t.is_contiguous();
 }
 
-__device__ __forceinline__ float sigmoidf_(float x) { return 1.0F / (1.0F + expf(-x)); }
+// 1 / (1 + exp(-x)), below 2^-120 that instead. The quotient is the division's fast path alone, an
+// approximate reciprocal and a Newton step, which rounds correctly up to there. Its slow path is a
+// function call, and a kernel with one keeps few registers across its loops and spills the rest.
+__device__ __forceinline__ float sigmoidf_(float x) {
+    constexpr float kMost = 0x1p120F;
+    const float sum = 1.0F + expf(-x), d = sum > kMost ? kMost : sum; // a NaN stays one
+    float r;
+    asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(d));
+    return fmaf(r, fmaf(-d, r, 1.0F), r);
+}
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -652,15 +661,22 @@ __device__ __forceinline__ void mma_chunk(const MDec& d, const __nv_bfloat16* ac
     }
 }
 
-// The values 2 pair, 2 pair + 1 of a column's staged slice: hi + lo BF16, and for the formats with
-// mins the sum of each 32-value chunk, whose sixteen pairs are half a warp's lanes.
-template <Fmt F, int NB, int Pitch, int Chunks>
-__device__ __forceinline__ void stage_pair(__nv_bfloat16 (&act)[2][NB][Pitch],
-                                           float (&sums)[NB][Chunks], int t, int pair, float2 a) {
+// The values 2 pair, 2 pair + 1 of a column's staged slice: hi + lo BF16.
+template <int NB, int Pitch>
+__device__ __forceinline__ void split_pair(__nv_bfloat16 (&act)[2][NB][Pitch], int t, int pair,
+                                           float2 a) {
     const float hx                                     = __bfloat162float(__float2bfloat16(a.x));
     const float hy                                     = __bfloat162float(__float2bfloat16(a.y));
     *reinterpret_cast<unsigned*>(&act[0][t][2 * pair]) = bf16_pair(hx, hy);
     *reinterpret_cast<unsigned*>(&act[1][t][2 * pair]) = bf16_pair(a.x - hx, a.y - hy);
+}
+
+// split_pair, and for the formats with mins the sum of each 32-value chunk, whose sixteen pairs are
+// half a warp's lanes.
+template <Fmt F, int NB, int Pitch, int Chunks>
+__device__ __forceinline__ void stage_pair(__nv_bfloat16 (&act)[2][NB][Pitch],
+                                           float (&sums)[NB][Chunks], int t, int pair, float2 a) {
+    split_pair(act, t, pair, a);
     if constexpr (has_min(F)) {
         float s = a.x + a.y;
 #pragma unroll
@@ -898,8 +914,15 @@ template <Fmt F>
 struct WideStage {
     __nv_bfloat16 act[2][kWideColumns][kMPitch];
     float asum[kWideColumns][kMChunks];
-    float warp_ss[8][kWideColumns];
+    // four lanes' parts of the squares of 64 values and of an asum
+    float squares[kWideColumns][8][4];
+    float sums[has_min(F) ? kWideColumns : 1][kMChunks][4];
 };
+
+// The last two steps of a reduce over 4 j + q, by q.
+__device__ __forceinline__ float last_steps(const float (&v)[4]) {
+    return (v[0] + v[2]) + (v[1] + v[3]);
+}
 
 template <Fmt F>
 struct Quarter { // 128 values of the lane's two rows
@@ -940,7 +963,6 @@ template <Fmt F, bool kBands>
 __global__ void __launch_bounds__(32 * (kBands ? kBandWarps : kWideWarps), 1)
     down_wide_kernel(DownParams p) {
     constexpr int NT = kWideTiles, NB = kWideColumns;
-    constexpr int kPieces = 8 * NB, kBatch = 8; // a warp stages 64 values of a column a piece
     extern __shared__ __align__(16) char shared[];
     auto& stage   = *reinterpret_cast<WideStage<F>*>(shared);
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, q = lane & 3;
@@ -954,40 +976,56 @@ __global__ void __launch_bounds__(32 * (kBands ? kBandWarps : kWideWarps), 1)
     pdl::trigger_dependents();
     pdl::wait_for_dependencies();
 
+    // A warp stages a column. A lane has every fourth pair of 64 values, so that it adds up alone
+    // what reduce_scatter and stage_pair add by shuffles, in their order. (For sm_8x a shuffle in a
+    // loop is also a function call, for a warp that may be split, and what lives across one is
+    // spilled: that was half of this kernel's DRAM writes.)
     const bool writes = blockIdx.z == 0; // the residual and the norms' parts, once
-    for (int piece0 = warp; piece0 < kPieces; piece0 += kBatch * warps) {
-        float2 r[kBatch];
+    for (int column = warp; column < NB; column += warps) {
+        const int t       = first + column;
+        const bool inside = t < p.tokens;
+        float2 r[8];
 #pragma unroll
-        for (int i = 0; i < kBatch; ++i) {
-            const int piece = piece0 + i * warps, t = first + piece / 8;
-            r[i] = make_float2(0.0F, 0.0F);
-            if (piece < kPieces && t < p.tokens) {
-                r[i] = entry_pair(p, t, k_base + 64 * (piece % 8) + 2 * lane, stream);
-            }
+        for (int j = 0; j < 8; ++j) {
+            r[j] = inside ? entry_pair(p, t, k_base + 64 * g + 2 * (4 * j + q), stream)
+                          : make_float2(0.0F, 0.0F);
         }
+        float squares[8], sums[8];
 #pragma unroll
-        for (int i = 0; i < kBatch; ++i) {
-            const int piece = piece0 + i * warps, t = piece / 8, pair = 32 * (piece % 8) + lane;
-            if (piece >= kPieces) { break; }
-            const int k = k_base + 2 * pair;
-            if (writes && p.res_out != nullptr && first + t < p.tokens) {
-                *reinterpret_cast<float2*>(p.res_out + static_cast<long long>(first + t) * K + k) =
-                    r[i];
+        for (int j = 0; j < 8; ++j) {
+            const int pair = 32 * g + 4 * j + q, k = k_base + 2 * pair;
+            if (writes && inside && p.res_out != nullptr) {
+                *reinterpret_cast<float2*>(p.res_out + static_cast<long long>(t) * K + k) = r[j];
             }
-            float ss[1] = {fmaf(r[i].x, r[i].x, r[i].y * r[i].y)};
-            ss[0]       = reduce_scatter<1>(ss, lane);
-            if (lane == 0) { stage.warp_ss[piece % 8][t] = ss[0]; }
             const float2 gm = *reinterpret_cast<const float2*>(p.gamma + k);
-            stage_pair<F>(stage.act, stage.asum, t, pair,
-                          make_float2(r[i].x * gm.x, r[i].y * gm.y));
+            const float2 a  = make_float2(r[j].x * gm.x, r[j].y * gm.y);
+            split_pair(stage.act, column, pair, a);
+            squares[j] = fmaf(r[j].x, r[j].x, r[j].y * r[j].y);
+            sums[j]    = a.x + a.y;
+        }
+        stage.squares[column][g][q] = ((squares[0] + squares[4]) + (squares[2] + squares[6])) +
+                                      ((squares[1] + squares[5]) + (squares[3] + squares[7]));
+        if constexpr (has_min(F)) {
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                stage.sums[column][2 * g + h][q] =
+                    (sums[4 * h] + sums[4 * h + 2]) + (sums[4 * h + 1] + sums[4 * h + 3]);
+            }
         }
     }
     __syncthreads();
     if (writes && tid < NB && first + tid < p.tokens) {
         float sum = 0.0F;
 #pragma unroll
-        for (int w = 0; w < 8; ++w) { sum += stage.warp_ss[w][tid]; }
+        for (int w = 0; w < 8; ++w) { sum += last_steps(stage.squares[tid][w]); }
         p.ss_part[(first + tid) * gridDim.x + blockIdx.x] = sum;
+    }
+    if constexpr (has_min(F)) {
+        for (int i = tid; i < NB * kMChunks; i += blockDim.x) {
+            stage.asum[i / kMChunks][i % kMChunks] =
+                last_steps(stage.sums[i / kMChunks][i % kMChunks]);
+        }
+        __syncthreads();
     }
 
     const auto quarter_sums = [&](const Quarter<F>& now, int kq, float (&acc)[NT][4]) {

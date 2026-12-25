@@ -128,18 +128,6 @@ void launch_active_cols_conv_snapshot(const Tensor& x, const Weight& weight,
         stream);
 }
 
-template <int ActiveCols>
-void launch_active_cols_conv_record(const Tensor& x, const Weight& weight,
-                                    const Tensor& conv_weight, const Tensor& conv_states,
-                                    const Tensor& valid_columns, const Tensor& initial_slot,
-                                    Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value,
-                                    Tensor& z, cudaStream_t stream) {
-    launch_active_cols_conv<ActiveCols>(
-        x, weight, conv_weight, conv_states, valid_columns, initial_slot, query, key, value, z,
-        RecordColumnPublish{static_cast<__nv_bfloat16*>(conv_record.data), 8192, ActiveCols},
-        stream);
-}
-
 template <int TileCols, int KSplits, int NGroups, int MinBlocks>
 void launch_medium_cols(const Tensor& x, const Weight& weight, Tensor& qkv, Tensor& z,
                         cudaStream_t stream) {
@@ -155,9 +143,6 @@ using ProjectionLauncher = void (*)(const Tensor&, const Weight&, Tensor&, Tenso
 using SnapshotLauncher   = void (*)(const Tensor&, const Weight&, const Tensor&, Tensor&,
                                   const Tensor&, const Tensor&, const Tensor&, Tensor&, Tensor&,
                                   Tensor&, Tensor&, cudaStream_t);
-using RecordLauncher     = void (*)(const Tensor&, const Weight&, const Tensor&, const Tensor&,
-                                const Tensor&, const Tensor&, Tensor&, Tensor&, Tensor&, Tensor&,
-                                Tensor&, cudaStream_t);
 
 template <std::size_t... Offsets>
 constexpr auto make_projection_launchers(std::index_sequence<Offsets...>) {
@@ -171,18 +156,10 @@ constexpr auto make_snapshot_launchers(std::index_sequence<Offsets...>) {
         &launch_active_cols_conv_snapshot<kFirstExactCols + static_cast<int>(Offsets)>...};
 }
 
-template <std::size_t... Offsets>
-constexpr auto make_record_launchers(std::index_sequence<Offsets...>) {
-    return std::array<RecordLauncher, sizeof...(Offsets)>{
-        &launch_active_cols_conv_record<kFirstExactCols + static_cast<int>(Offsets)>...};
-}
-
 constexpr auto kProjectionLaunchers = make_projection_launchers(
     std::make_index_sequence<kLastProjectionExactCols - kFirstExactCols + 1>{});
 constexpr auto kSnapshotLaunchers = make_snapshot_launchers(
     std::make_index_sequence<kLastSnapshotExactCols - kFirstExactCols + 1>{});
-constexpr auto kRecordLaunchers =
-    make_record_launchers(std::make_index_sequence<kLastSnapshotExactCols - kFirstExactCols + 1>{});
 
 } // namespace
 
@@ -215,21 +192,6 @@ void q8_gdn_input_splitk_conv_snapshot_launch(
     kSnapshotLaunchers[cols - kFirstExactCols](x, weight, conv_weight, conv_states, valid_columns,
                                                initial_slot, snapshot_base_slot, query, key, value,
                                                z, stream);
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void q8_gdn_input_splitk_conv_record_launch(const Tensor& x, const Weight& weight,
-                                            const Tensor& conv_weight, const Tensor& conv_states,
-                                            const Tensor& valid_columns, const Tensor& initial_slot,
-                                            Tensor& conv_record, Tensor& query, Tensor& key,
-                                            Tensor& value, Tensor& z, cudaStream_t stream) {
-    const std::int32_t cols = x.ne[1];
-    if (cols < kFirstExactCols || cols > kLastSnapshotExactCols) {
-        throw std::invalid_argument("Q8 fused GDN input record requires T=2..16");
-    }
-    kRecordLaunchers[cols - kFirstExactCols](x, weight, conv_weight, conv_states, valid_columns,
-                                             initial_slot, conv_record, query, key, value, z,
-                                             stream);
     CUDA_CHECK(cudaGetLastError());
 }
 

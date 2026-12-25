@@ -1,5 +1,3 @@
-#include "ninferno/ops/gated_delta_net.h"
-#include "ninferno/ops/gdn_input_proj.h"
 #include "ninferno/ops/gdn_replay.h"
 
 #include "core/decode_graph.h"
@@ -7,8 +5,6 @@
 #include "core/gdn_replay_records.h"
 #include "core/layout.h"
 #include "core/linear_attention_state.h"
-#include "core/weight.h"
-#include "ops/input_projection_test_common.h"
 #include "ops/linear_attention/gated_delta_net/launch.h"
 #include "ops/op_tester.h"
 
@@ -511,250 +507,6 @@ int run_case(const FoldProfile profile, std::int32_t width, std::int32_t rows,
     return failures;
 }
 
-int run_record_fold_rounds() {
-    using ninferno::test::input_projection::DevicePackedWeight;
-    using ninferno::test::input_projection::make_bf16_activation;
-
-    constexpr FoldProfile kProfile{48, 48, 10240};
-    constexpr std::int32_t kHidden       = 5120;
-    constexpr std::int32_t kValueRows    = 6144;
-    constexpr std::int32_t kZRows        = 6144;
-    constexpr std::int32_t kWidth        = 16;
-    constexpr std::int32_t kStateSlots   = kWidth + 1;
-    constexpr std::int32_t kInitialSlot  = kWidth;
-    constexpr std::int32_t kSnapshotBase = 0;
-    constexpr float kScale               = 1.0F / std::sqrt(128.0F);
-
-    DevicePackedWeight qk_parent(
-        quantized_weight::make_patterned_weight(QType::Q4_G64_FP16, 4096, kHidden, 1901U));
-    DevicePackedWeight vz_parent(
-        quantized_weight::make_patterned_weight(QType::Q5_G64_FP16, 12288, kHidden, 1902U));
-    const std::vector<float> activation = make_bf16_activation(kHidden, kWidth, 1903U);
-    DeviceBuffer device_x               = to_device_bf16(activation);
-    std::vector<std::uint16_t> conv_weight_bits(static_cast<std::size_t>(kProfile.conv_channels) *
-                                                4);
-    for (std::size_t index = 0; index < conv_weight_bits.size(); ++index) {
-        conv_weight_bits[index] = bf16_pattern(1907U + static_cast<std::uint32_t>(index), 0.02F);
-    }
-    DeviceBuffer device_conv_weight = to_device(conv_weight_bits);
-    DeviceBuffer device_initial     = to_device(std::vector<std::int32_t>{kInitialSlot});
-    DeviceBuffer device_snapshot    = to_device(std::vector<std::int32_t>{kSnapshotBase});
-
-    LayoutBuilder record_builder;
-    const GdnReplayRecordLayout record_layout =
-        plan_gdn_replay_records(record_builder, {.layers          = kProfile.layers,
-                                                 .record_capacity = 1,
-                                                 .width           = kWidth,
-                                                 .conv_channels   = kProfile.conv_channels,
-                                                 .qk_heads        = kQkHeads,
-                                                 .value_heads     = kProfile.value_heads,
-                                                 .key_dim         = kStateDim,
-                                                 .value_dim       = kStateDim});
-    DeviceBuffer record_storage(record_builder.finish(256));
-    record_storage.fill(0xff);
-    GdnReplayRecords records({record_storage.p, record_storage.bytes}, record_layout);
-
-    LayoutBuilder state_builder;
-    const LinearAttentionStatePoolLayout state_layout = plan_linear_attention_state_pool(
-        state_builder, {.layers         = static_cast<std::uint32_t>(kProfile.layers),
-                        .conv_channels  = kProfile.conv_channels,
-                        .conv_width     = 3,
-                        .value_heads    = kProfile.value_heads,
-                        .value_head_dim = kStateDim,
-                        .key_head_dim   = kStateDim,
-                        .slot_count     = kStateSlots,
-                        .conv_dtype     = DType::BF16});
-    DeviceBuffer state_storage(state_builder.finish(256));
-    state_storage.fill(0);
-    LinearAttentionStatePool state_pool({state_storage.p, state_storage.bytes}, state_layout);
-    const ops::GdnReplayFoldPlan fold_plan(records, state_pool.all_layers_view());
-
-    const std::size_t recurrent_slot_elements =
-        static_cast<std::size_t>(kStateDim) * kStateDim * kProfile.value_heads;
-    const std::size_t conv_slot_elements = static_cast<std::size_t>(kProfile.conv_channels) * 3;
-    for (std::int32_t layer = 0; layer < kProfile.layers; ++layer) {
-        const float initial_value = signed_pattern(1911U + layer * 47U, 0.01F);
-        const std::vector<float> recurrent(recurrent_slot_elements, initial_value);
-        const Tensor recurrent_slot =
-            state_pool.recurrent_slot(static_cast<std::uint32_t>(layer), kInitialSlot);
-        cuda_check(cudaMemcpy(recurrent_slot.data, recurrent.data(), recurrent_slot.bytes(),
-                              cudaMemcpyHostToDevice),
-                   "upload pair initial recurrent state");
-
-        std::vector<std::uint16_t> conv(conv_slot_elements);
-        for (std::int32_t history = 0; history < 3; ++history) {
-            for (std::int32_t channel = 0; channel < kProfile.conv_channels; ++channel) {
-                conv[static_cast<std::size_t>(history) * kProfile.conv_channels + channel] =
-                    bf16_pattern(1913U + layer * 53U + history * 11U + channel, 0.04F);
-            }
-        }
-        const Tensor conv_slot =
-            state_pool.conv_slot(static_cast<std::uint32_t>(layer), kInitialSlot);
-        cuda_check(
-            cudaMemcpy(conv_slot.data, conv.data(), conv_slot.bytes(), cudaMemcpyHostToDevice),
-            "upload pair initial conv state");
-    }
-
-    DeviceBuffer snapshot_q(static_cast<std::size_t>(2048) * kWidth * sizeof(std::uint16_t));
-    DeviceBuffer snapshot_k(static_cast<std::size_t>(2048) * kWidth * sizeof(std::uint16_t));
-    DeviceBuffer snapshot_v(static_cast<std::size_t>(kValueRows) * kWidth * sizeof(std::uint16_t));
-    DeviceBuffer snapshot_z(static_cast<std::size_t>(kZRows) * kWidth * sizeof(std::uint16_t));
-    DeviceBuffer record_q(snapshot_q.bytes);
-    DeviceBuffer record_k(snapshot_k.bytes);
-    DeviceBuffer record_v(snapshot_v.bytes);
-    DeviceBuffer record_z(snapshot_z.bytes);
-    DeviceBuffer snapshot_out(snapshot_v.bytes);
-    DeviceBuffer record_out(snapshot_v.bytes);
-    DeviceBuffer device_g(static_cast<std::size_t>(kProfile.value_heads) * kWidth * sizeof(float));
-    DeviceBuffer device_beta(device_g.bytes);
-
-    Tensor x(device_x.p, DType::BF16, {kHidden, kWidth, 1});
-    Tensor conv_weight(device_conv_weight.p, DType::BF16, {kProfile.conv_channels, 4});
-    Tensor initial_selector(device_initial.p, DType::I32, {1});
-    Tensor snapshot_selector(device_snapshot.p, DType::I32, {1});
-    Tensor valid;
-    Tensor snapshot_query(snapshot_q.p, DType::BF16, {2048, kWidth, 1});
-    Tensor snapshot_key(snapshot_k.p, DType::BF16, {2048, kWidth, 1});
-    Tensor snapshot_value(snapshot_v.p, DType::BF16, {kValueRows, kWidth, 1});
-    Tensor snapshot_z_tensor(snapshot_z.p, DType::BF16, {kZRows, kWidth, 1});
-    Tensor record_query(record_q.p, DType::BF16, {2048, kWidth, 1});
-    Tensor record_key(record_k.p, DType::BF16, {2048, kWidth, 1});
-    Tensor record_value(record_v.p, DType::BF16, {kValueRows, kWidth, 1});
-    Tensor record_z_tensor(record_z.p, DType::BF16, {kZRows, kWidth, 1});
-    Tensor snapshot_output(snapshot_out.p, DType::BF16,
-                           {kStateDim, kProfile.value_heads, kWidth, 1});
-    Tensor record_output(record_out.p, DType::BF16, {kStateDim, kProfile.value_heads, kWidth, 1});
-    Tensor g(device_g.p, DType::FP32, {kProfile.value_heads, kWidth, 1});
-    Tensor beta(device_beta.p, DType::FP32, {kProfile.value_heads, kWidth, 1});
-
-    const std::size_t snapshot_workspace_bytes =
-        ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(2048, 2048, kValueRows, 1,
-                                                                   kWidth, kWidth);
-    const std::size_t record_workspace_bytes =
-        ops::gdn_input_proj_conv_record_workspace_capacity_bytes(2048, 2048, kValueRows, 1, kWidth,
-                                                                 kWidth);
-    WorkspaceArena snapshot_workspace(std::max<std::size_t>(256, snapshot_workspace_bytes));
-    WorkspaceArena record_workspace(std::max<std::size_t>(256, record_workspace_bytes));
-
-    std::vector<std::int32_t> source_steps(kWidth), destination_steps(kWidth);
-    for (int token = 0; token < kWidth; ++token) {
-        source_steps[token]      = token == 0 ? kInitialSlot : token - 1;
-        destination_steps[token] = token;
-    }
-    DeviceBuffer device_sources      = to_device(source_steps),
-                 device_destinations = to_device(destination_steps);
-
-    int failures = 0;
-    for (std::int32_t round = 0; round < 3; ++round) {
-        const std::int32_t commit = round == 0 ? 1 : round == 1 ? kWidth - 1 : kWidth;
-        std::vector<float> g_host(static_cast<std::size_t>(kProfile.value_heads) * kWidth);
-        std::vector<float> beta_host(g_host.size());
-        for (std::size_t index = 0; index < g_host.size(); ++index) {
-            g_host[index]    = -0.04F - static_cast<float>((index + round * 17) % 80) / 100.0F;
-            beta_host[index] = 0.08F + static_cast<float>((index * 7 + round * 13) % 80) / 100.0F;
-        }
-        device_g.copy_from_host(g_host.data(), device_g.bytes);
-        device_beta.copy_from_host(beta_host.data(), device_beta.bytes);
-
-        for (std::int32_t layer = 0; layer < kProfile.layers; ++layer) {
-            GdnReplayRecordLayer layer_records = records.layer(layer, 1);
-            Tensor conv_states = state_pool.layer_view(static_cast<std::uint32_t>(layer)).conv;
-            ops::gdn_input_proj_conv_snapshot(
-                x, qk_parent.view(), vz_parent.view(), conv_weight, conv_states, valid,
-                initial_selector, snapshot_selector, snapshot_query, snapshot_key, snapshot_value,
-                snapshot_z_tensor, snapshot_workspace, nullptr);
-            ops::gdn_input_proj_conv_record(
-                x, qk_parent.view(), vz_parent.view(), conv_weight, conv_states, valid,
-                initial_selector, layer_records.conv, record_query, record_key, record_value,
-                record_z_tensor, record_workspace, nullptr);
-
-            Tensor snapshot_q_view = snapshot_query.view({kStateDim, kQkHeads, kWidth, 1});
-            Tensor snapshot_k_view = snapshot_key.view({kStateDim, kQkHeads, kWidth, 1});
-            Tensor snapshot_v_view =
-                snapshot_value.view({kStateDim, kProfile.value_heads, kWidth, 1});
-            Tensor record_q_view = record_query.view({kStateDim, kQkHeads, kWidth, 1});
-            Tensor record_k_view = record_key.view({kStateDim, kQkHeads, kWidth, 1});
-            Tensor record_v_view = record_value.view({kStateDim, kProfile.value_heads, kWidth, 1});
-            Tensor recurrent_states =
-                state_pool.layer_view(static_cast<std::uint32_t>(layer)).recurrent;
-            // The projection is computed at W once above. Materialize all W recurrent
-            // snapshots from those exact q/k/v columns, then select N-1 after folding.
-            for (int token = 0; token < kWidth; ++token) {
-                Tensor q_step = snapshot_q_view.slice(2, token, 1);
-                Tensor k_step = snapshot_k_view.slice(2, token, 1);
-                Tensor v_step = snapshot_v_view.slice(2, token, 1);
-                Tensor g_step = g.slice(1, token, 1), beta_step = beta.slice(1, token, 1);
-                Tensor out_step = snapshot_output.slice(2, token, 1);
-                Tensor source(static_cast<std::int32_t*>(device_sources.p) + token, DType::I32,
-                              {1});
-                Tensor destination(static_cast<std::int32_t*>(device_destinations.p) + token,
-                                   DType::I32, {1});
-                ops::gated_delta_net_batch_update(q_step, k_step, v_step, g_step, beta_step, kScale,
-                                                  true, recurrent_states, source, destination,
-                                                  out_step, nullptr);
-            }
-            ops::gated_delta_net_replay_record(record_q_view, record_k_view, record_v_view, g, beta,
-                                               kScale, recurrent_states, valid, initial_selector,
-                                               layer_records.key, layer_records.value,
-                                               layer_records.gate, record_output, nullptr);
-            cuda_synchronize();
-
-            const std::string label = "record-fold pair round=" + std::to_string(round) +
-                                      " layer=" + std::to_string(layer);
-            const auto compare_bf16 = [&](const DeviceBuffer& lhs, const DeviceBuffer& rhs,
-                                          std::size_t elements, const char* field) {
-                if (from_device<std::uint16_t>(lhs, elements) !=
-                    from_device<std::uint16_t>(rhs, elements)) {
-                    std::cerr << label << " " << field << " differs\n";
-                    return 1;
-                }
-                return 0;
-            };
-            failures += compare_bf16(snapshot_q, record_q, static_cast<std::size_t>(2048) * kWidth,
-                                     "query");
-            failures +=
-                compare_bf16(snapshot_k, record_k, static_cast<std::size_t>(2048) * kWidth, "key");
-            failures += compare_bf16(snapshot_v, record_v,
-                                     static_cast<std::size_t>(kValueRows) * kWidth, "value");
-            failures +=
-                compare_bf16(snapshot_z, record_z, static_cast<std::size_t>(kZRows) * kWidth, "z");
-            failures +=
-                compare_bf16(snapshot_out, record_out,
-                             static_cast<std::size_t>(kValueRows) * kWidth, "recurrent output");
-            if (failures != 0) { return failures; }
-        }
-
-        const std::array fold_rows{ops::GdnReplayFoldRow{kInitialSlot, kInitialSlot, commit}};
-        fold_plan.execute(fold_rows, nullptr);
-        cuda_synchronize();
-        for (std::int32_t layer = 0; layer < kProfile.layers; ++layer) {
-            const Tensor folded_recurrent =
-                state_pool.recurrent_slot(static_cast<std::uint32_t>(layer), kInitialSlot);
-            const Tensor snapshot_recurrent =
-                state_pool.recurrent_slot(static_cast<std::uint32_t>(layer), commit - 1);
-            if (from_device<std::uint32_t>(folded_recurrent.data, recurrent_slot_elements) !=
-                from_device<std::uint32_t>(snapshot_recurrent.data, recurrent_slot_elements)) {
-                std::cerr << "record-fold recurrent mismatch round=" << round << " layer=" << layer
-                          << "\n";
-                return failures + 1;
-            }
-            const Tensor folded_conv =
-                state_pool.conv_slot(static_cast<std::uint32_t>(layer), kInitialSlot);
-            const Tensor snapshot_conv =
-                state_pool.conv_slot(static_cast<std::uint32_t>(layer), commit - 1);
-            if (from_device<std::uint16_t>(folded_conv.data, conv_slot_elements) !=
-                from_device<std::uint16_t>(snapshot_conv.data, conv_slot_elements)) {
-                std::cerr << "record-fold conv mismatch round=" << round << " layer=" << layer
-                          << "\n";
-                return failures + 1;
-            }
-        }
-    }
-    failures += qk_parent.verify_preserved("record-fold Q4 parent");
-    failures += vz_parent.verify_preserved("record-fold Q5 parent");
-    return failures;
-}
-
 } // namespace
 
 int main() {
@@ -782,7 +534,13 @@ int main() {
     failures += run_case({18, 16, 6144}, 16, 8, {0, 1, 2, 3, 16, 7, 12, 5}, 1875U);
     failures += run_case({24, 32, 8192}, 4, 2, {3, 4}, 1877U);
     failures += run_case({24, 32, 8192}, 16, 8, {16, 0, 1, 2, 9, 11, 13, 15}, 1879U, true);
-    failures += run_record_fold_rounds();
+    // One row's copy alone: up to 64 columns, through the compiled and the runtime geometry.
+    failures += run_case({48, 48, 10240}, 32, 1, {32}, 1881U, true);
+    failures += run_case({48, 48, 10240}, 64, 1, {64}, 1883U, true);
+    failures += run_case({48, 48, 10240}, 64, 1, {23}, 1885U);
+    failures += run_case({30, 32, 8192}, 64, 1, {64}, 1887U);
+    failures += run_case({24, 32, 8192}, 32, 1, {17}, 1889U);
+    failures += run_case({24, 32, 8192}, 64, 1, {64}, 1891U, true);
     std::cout << (failures == 0 ? "OK" : "FAIL") << " gdn_replay_fold\n";
     return failures == 0 ? 0 : 1;
 }

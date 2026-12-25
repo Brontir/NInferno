@@ -223,7 +223,7 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
         pass.experts_used = facts.shape.experts_per_token;
         mtp_read          = pass.bytes + pass.expert_bytes * spec::moe_read_fraction(pass, 1);
     }
-    if (inputs.proposal_drafter_bytes <= 0 && mtp_bytes <= 0) { return {}; }
+    if (inputs.proposal_drafter.bytes <= 0 && mtp_bytes <= 0) { return {}; }
     const double head = static_cast<double>(
         inputs.proposal_row_head_bytes != 0 ? inputs.proposal_row_head_bytes : m.head_bytes);
     // The target's verify pass as the converter prices it (Codex on #199): its weights less the
@@ -253,10 +253,9 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
             target     = pass;
         }
     }
-    return convert::planned_proposal(head, static_cast<double>(m.weight_bytes), mtp_bytes,
-                                     inputs.proposal_drafter_bytes, m.vocab, m.hidden,
-                                     facts.shape.experts > 0, mtp_read,
-                                     target ? &*target : nullptr);
+    return convert::planned_proposal(
+        head, static_cast<double>(m.weight_bytes), mtp_bytes, inputs.proposal_drafter, m.vocab,
+        m.hidden, facts.shape.experts > 0, mtp_read, target ? &*target : nullptr);
 }
 
 void complete_split_gguf_head(PlanSourceFacts& facts, const std::string& spec,
@@ -297,8 +296,9 @@ PlannedSpeculation plan_model(const PlanSourceFacts& facts, const DryRunInputs& 
     if (const auto proposal = proposal_at(facts, inputs); proposal.bytes != 0) {
         at.model.weight_bytes += proposal.bytes;
         at.model.proposal_bytes += proposal.bytes;
-        at.model.proposal_serves_mtp    = proposal.mtp;
-        at.model.proposal_serves_dflash = proposal.dflash;
+        at.model.proposal_serves_mtp     = proposal.rows.of("mtp") != 0;
+        at.model.proposal_serves_dflash  = proposal.rows.of("dflash") != 0;
+        at.model.proposal_serves_dflash2 = proposal.rows.of("dflash2") != 0;
     }
     at.model.drafter_geometry = inputs.drafter_geometry;
     return plan_with_speculation(at, inputs.device, inputs.options, inputs.subject, inputs.ask,
@@ -560,8 +560,8 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
                         const convert::FetchOptions* fetch) {
     AttachedDrafterMemory out;
     // A Qwen target (Qwen 3.5 and Qwen4: the families whose Engine drafts through the ranked
-    // proposal head) takes the default proposal head where it has MTP layers or a DFlash companion
-    // (convert::default_proposal), priced per quantization (proposal_bytes_at).
+    // proposal head) takes the default proposal head where it has MTP layers or a DFlash or DFlash2
+    // companion (convert::default_proposal), priced per quantization (proposal_bytes_at).
     out.proposal_planned = spec::engine_support(target_model_type).proposal_head;
     for (const spec::DrafterDecl& d : subject.attached_drafters) {
         // One converted here is counted from its file, the one the plan names.
@@ -602,12 +602,18 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
             const bool restricted = restrict_published_head(d, published);
             bytes                 = published.bytes;
             if (!d.component.empty()) {
-                bytes = convert::companion_drafter_bytes(target_model_type, d.kind, d.quant, bytes);
-                // A Qwen target converted with a DFlash companion takes the proposal head the
-                // converter's default_proposal chooses: priced per quantization from that row's
-                // weights (proposal_bytes_at), so here only the companion's bytes it rests on.
-                if (out.proposal_planned && d.kind == "dflash") {
-                    out.proposal_drafter_bytes = static_cast<double>(bytes);
+                const std::uint64_t tables =
+                    d.kind == "dflash2" && published.config
+                        ? convert::dflash2_codebook_bytes(*published.config)
+                        : 0;
+                bytes = convert::companion_drafter_bytes(target_model_type, d.kind, d.quant, bytes,
+                                                         tables);
+                // A Qwen target converted with a DFlash or DFlash2 companion takes the proposal
+                // head the converter's default_proposal chooses: priced per quantization from that
+                // row's weights (proposal_bytes_at), so here only what the companion's pass reads.
+                if (out.proposal_planned && dflash) {
+                    out.proposal_drafter = {static_cast<double>(bytes - std::min(bytes, tables)),
+                                            d.kind};
                 }
             } else if (const std::string declared = declared_drafter_quant(d);
                        !declared.empty() && published.config && !published.encoded) {

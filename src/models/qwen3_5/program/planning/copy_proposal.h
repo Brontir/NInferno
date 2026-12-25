@@ -9,16 +9,22 @@
 
 namespace ninferno::models::qwen3_5::detail {
 
-// A copy proposal (SpeculativeOptions::ngram_draft_tokens): the tokens that followed the most
-// recent earlier occurrence of the longest suffix of `history` that recurs, at least `min_match`
-// and at most kLongestCopyMatch tokens long; at most `limit` of them, written to `out`. One pass
-// from the end: a candidate must end in the history's last token.
+// The tokens that followed an earlier occurrence of a history's last `match` tokens.
+struct CopyProposal {
+    std::size_t tokens = 0;
+    std::size_t match  = 0;
+};
+
+// A copy proposal (SpeculativeOptions::ngram_draft_tokens): what followed the most recent earlier
+// occurrence of the longest suffix of `history` that recurs, at least `min_match` and at most
+// kLongestCopyMatch tokens long; at most `limit` of its tokens, written to `out`. One pass from the
+// end: a candidate must end in the history's last token.
 inline constexpr std::size_t kLongestCopyMatch = 32;
 
-inline std::size_t copy_proposal(std::span<const std::int32_t> history, std::size_t min_match,
-                                 std::size_t limit, std::int32_t* out) {
+inline CopyProposal copy_proposal(std::span<const std::int32_t> history, std::size_t min_match,
+                                  std::size_t limit, std::int32_t* out) {
     const std::size_t size = history.size();
-    if (limit == 0 || min_match == 0 || size <= min_match) { return 0; }
+    if (limit == 0 || min_match == 0 || size <= min_match) { return {}; }
     const std::int32_t* h   = history.data();
     const std::int32_t last = h[size - 1];
     std::size_t best        = 0;
@@ -34,23 +40,27 @@ inline std::size_t copy_proposal(std::span<const std::int32_t> history, std::siz
             if (n == kLongestCopyMatch) { break; }
         }
     }
-    if (best == 0) { return 0; }
+    if (best == 0) { return {}; }
     const std::size_t from = best_end + 1;
     const std::size_t take = std::min(limit, size - from);
     std::copy_n(h + from, take, out);
-    return take;
+    return {.tokens = take, .match = best};
 }
 
-// The widest speculative launch whose rows copy (launch_window_batches' masks hold 32 batches).
-inline constexpr std::size_t kMaximumCopyLaunchRows = 32;
-
-// Whether a launch of `rows` rows runs its copy rounds, `copying` of its rows holding an agreeing
-// copy longer than their drafts: one row alone, else at least half the rows. The launch window is
-// the batch's, so every row verifies at the copy's width: a lone copying row among four costs the
-// other three more than it gains (RTX 3090, Qwen4-35B-A3B IQ3_XXS, one rename among three
-// summaries: -18 % chars/s with any row copying), while two rows of two gain +18..+30 % (#1559).
-[[nodiscard]] constexpr bool copy_launch_runs(std::size_t copying, std::size_t rows) noexcept {
-    return copying != 0 && 2 * copying >= rows;
+// Whether a launch of `rows` rows takes the copy window, whose copies promise `gain` tokens in all
+// past the drafts of the launch's own window (copy_tokens at both widths). Every row verifies at
+// that window's width, so the round is dearer for each: by 4 to 15 % of the own window's at one
+// request (a mixture of experts' by 44 to 61 %), by some 30 % at two and 50 % at four, of rounds
+// that bring about four tokens a row. One row's copy has to promise a token and a half: over the
+// prices of eleven pairs of a board and a model that loses 1.9 % at most against each one's own
+// best threshold, one token 3.9 %. Several rows have to promise rows^2 / 2: a file written again
+// beside three chats does not take the window, two of them beside two chats do. Tokens a second
+// against the drafter alone, launches drawn from the rounds of Qwen3.8 27B at one, two and four
+// rows: files written again 2.68, 2.18 and 1.88, parts of one and diffs 1.32, 1.21 and 1.11, chats
+// 1.003, 1.001 and 1.001.
+[[nodiscard]] constexpr bool copy_window_pays(float gain, std::size_t rows) noexcept {
+    const auto n = static_cast<float>(rows);
+    return gain >= std::max(1.5F, n * n / 2.0F);
 }
 
 } // namespace ninferno::models::qwen3_5::detail
