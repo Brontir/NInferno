@@ -303,6 +303,32 @@ void volta_forms() {
         "no room for x converted: the CTAs convert it");
 }
 
+// What a plan reserves for a prompt's decoded weights on Volta (generic_volta_cutlass_sizes.cpp)
+// holds the widest chunk of rows, and no less does: the launch takes its chunk by the same layout.
+void volta_copy() {
+    int calls = 0;
+    for (const int k : {1024, 4096, 5120, 12288, 17408}) {
+        for (const int rows : {2048, 8192, 34816}) {
+            for (const int tokens : {17, 33, 2048}) {
+                for (const bool swiglu : {false, true}) {
+                    const std::size_t planned =
+                        gen::volta_cutlass_workspace_bytes(rows, k, tokens, swiglu);
+                    if (planned == 0) continue; // built without the route
+                    const auto taken = [&](std::size_t room) {
+                        return gen::volta_cutlass_chunk_bytes(rows, k, tokens, swiglu, room);
+                    };
+                    const std::string what = std::to_string(rows) + " x " + std::to_string(k) +
+                                             " T " + std::to_string(tokens);
+                    check(taken(planned) == planned, what + ": the planned room holds the chunk");
+                    check(taken(planned - 1) < planned, what + ": and no less does");
+                    ++calls;
+                }
+            }
+        }
+    }
+    check(calls == 0 || calls == 90, "every call of the decoded copy has its room");
+}
+
 } // namespace
 
 int main() {
@@ -376,6 +402,7 @@ int main() {
     ring_ctas_leave_the_companion_room();
     wide_grids();
     volta_forms();
+    volta_copy();
 
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
