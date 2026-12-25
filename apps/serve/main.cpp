@@ -2,6 +2,7 @@
 #include "convert/fetch.h"
 #include "core/removed_environment.h"
 #include "core/device_class.h"
+#include "core/sys.h"
 #include "ops/generic/build_manifest.h"
 #include "ops/generic/price_tool.h"
 #include "ops/generic/route_analyzer_tool.h"
@@ -177,9 +178,8 @@ int print_version() {
     return count > 0 ? 0 : 1;
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
+// The whole program: main ends the process with the code this returns.
+int run(int argc, char** argv) {
     std::set_terminate(log_terminate);
     // The measurement tools a release ships in this program, so the dispatcher runs them on the
     // GPU's own engine (tools/kit/measure.py): the route tuner and the speculation tune.
@@ -591,8 +591,7 @@ int main(int argc, char** argv) {
             // through a context with a sticky error, which can block or abort before the exit
             // code reaches the supervisor. The driver reclaims a process that just ends.
             logger->flush();
-            std::fflush(nullptr);
-            std::_Exit(1);
+            ninferno::sys::leave(1);
         }
         return 0;
     } catch (const ninferno::convert::HubTransportError& exception) {
@@ -607,3 +606,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 }
+
+} // namespace
+
+// Not by exit(): the check for a newer release may be in the middle of its request and a grammar
+// still compiling, on threads nobody waits for (#1715).
+int main(int argc, char** argv) { ninferno::sys::leave(run(argc, argv)); }
