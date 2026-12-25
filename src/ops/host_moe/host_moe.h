@@ -10,11 +10,13 @@
 //
 // A CPU expert's arithmetic is ggml's (activations quantized to its vec_dot type, FP32 sums), not
 // the GPU kernels', so a call with CPU experts is close to, not equal to, the all-GPU one.
+#include "core/arena.h"
 #include "core/weight.h"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -71,7 +73,7 @@ public:
     // The mailbox (host view) and its device pointer; x and y offsets from its start.
     [[nodiscard]] Mailbox* mailbox() const noexcept { return box_; }
 
-    [[nodiscard]] void* device_mailbox() const noexcept { return device_box_; }
+    [[nodiscard]] void* device_mailbox() const { return box_memory_->device(); }
 
     [[nodiscard]] std::size_t x_offset() const noexcept { return x_offset_; }
 
@@ -91,8 +93,8 @@ private:
     void run_call(int id, int n);
 
     std::vector<Layer> layers_;
+    std::optional<PinnedHostBuffer> box_memory_;
     Mailbox* box_         = nullptr;
-    void* device_box_     = nullptr;
     std::size_t x_offset_ = 0, y_offset_ = 0, max_hidden_ = 0;
     int threads_ = 0;
     std::vector<std::thread> workers_;

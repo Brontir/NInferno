@@ -216,6 +216,10 @@ The weights are most of a start, and nearly all of that is the disk, so a thread
 kernel warm-up's Program, the kernels of its prompts, which are recorded and not run, and the pages of the pinned Host tier (`core/host_pages.h`). `FamilyLoad::finish_weights` is called before the first thing that runs the model.
 A Program makes its graphs at the start and runs none: instantiating one takes all the device memory and the stack it will ever need, and its first replay, which uploads it, is 0.2 ms longer than the next.
 
+Host memory that the GPU reads in bulk is a `PinnedHostBuffer` (`core/arena.h`), whatever it holds: the experts and tables that stay on the host, the Host tier, the buffers of an upload. That one class decides who makes the pages
+(threads of ours, 2 MiB each where the host has them, or the driver), refuses more than the host has left, and counts what the process holds. An object that stays on the host is read from the disk straight into its buffer,
+where it lies at the offset it has in the file, while the pages of the next one are made.
+
 The Planner and actual execution borrow the same Parameters. The Planner queries the requirements of each layer and the selected backends according to the startup scope,
 builds the capacity curve of each rung of the declared plan ladder, takes the first rung the Device memory remaining after weight residency fits ([plan levels](deterministic-decisions.md#plan-levels)), and then constructs the Program's final layout.
 GenerationCore or CausalScoreCore uses it once instance preparation is complete.

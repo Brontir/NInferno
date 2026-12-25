@@ -175,17 +175,25 @@ private:
 
 class HostPages;
 
+// Page-locked memory of the host. Whatever of it copies or kernels read in bulk comes from here:
+// the context cache's Host tier, a MoE model's experts under the offload, the buffers a file is
+// read into.
+//
+// From 2 MiB on, threads make its pages and the driver then pins them (core/host_pages.h): pages of
+// 2 MiB while the host has such pieces free, which the board reads up to twice as fast as the
+// driver's own of 4 KiB. A smaller buffer is the driver's, and so is any where the driver pins no
+// memory but its own (it may refuse under WSL 2), the system has no such pages (Windows), or the
+// host has too little memory left: then the driver decides, and says so.
 class PinnedHostBuffer {
 public:
-    // Throws PinnedHostError when the driver refuses the pin.
+    // Throws PinnedHostError when the driver refuses the pin, or the host has less memory left.
     explicit PinnedHostBuffer(std::size_t size_bytes);
-    // Over memory that threads have made or still make (core/host_pages.h). A copy takes it by the
-    // host's address, a kernel by the device's own (cudaHostGetDevicePointer).
-    explicit PinnedHostBuffer(std::unique_ptr<HostPages> pages);
-    // `size_bytes` over `pages`, if there are any, as many, and the driver takes them, else over
-    // memory of the driver's own.
-    [[nodiscard]] static PinnedHostBuffer over(std::unique_ptr<HostPages> pages,
-                                               std::size_t size_bytes);
+
+    // The same over the pages that `begin` started to make for it, if any.
+    PinnedHostBuffer(std::size_t size_bytes, std::unique_ptr<HostPages> begun);
+    // Starts making the pages of a buffer of so many bytes, for a caller with something to do
+    // meanwhile. Null where the driver will make them. The calling thread's device is the board's.
+    [[nodiscard]] static std::unique_ptr<HostPages> begin(std::size_t size_bytes);
     ~PinnedHostBuffer();
 
     PinnedHostBuffer(const PinnedHostBuffer&)            = delete;
@@ -193,7 +201,9 @@ public:
     PinnedHostBuffer(PinnedHostBuffer&& other) noexcept;
     PinnedHostBuffer& operator=(PinnedHostBuffer&& other) noexcept;
 
-    void* data() const noexcept;
+    void* data() const noexcept; // the host's address, and a copy's
+    // The board's own address of it, for a kernel. Throws where the driver maps none.
+    [[nodiscard]] void* device() const;
     std::size_t size() const noexcept;
 
 private:
@@ -204,8 +214,10 @@ private:
     std::unique_ptr<HostPages> pages_; // the memory, where the driver did not make it
 };
 
-// Pinned bytes this process holds in PinnedHostBuffers (the live ones).
+// Pinned bytes this process holds in PinnedHostBuffers (the live ones), and those of them that lie
+// in pages of 2 MiB.
 [[nodiscard]] std::size_t pinned_host_bytes() noexcept;
+[[nodiscard]] std::size_t pinned_host_large_bytes() noexcept;
 
 // The pins of the context cache's Host tier, owned by whoever measured them: the engine pins the
 // tier once while it plans (under the host's pin lock) and hands the pins on to the Program, which

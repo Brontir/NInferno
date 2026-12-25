@@ -4,7 +4,6 @@
 #include "artifact/reader.h"
 #include "core/cuda_error.h"
 #include "core/host_memory.h"
-#include "core/host_pages.h"
 #include "core/debug_poison.h"
 #include "core/startup.h"
 #include "core/units.h"
@@ -49,23 +48,17 @@ void check_cuda(cudaError_t status, const char* operation) {
     if (status != cudaSuccess) { throw ArtifactError(cuda_error_message(operation, status)); }
 }
 
-// Over pages of 2 MiB where the host has them (core/host_pages.h). An RTX 4090 copies those at 23
-// GiB/s, and the driver's own, scattered ones of 4 KiB, at 11 on the same host and at 6 on a busy
-// one. A copy out of such a slot also held back the disk's writes into the other: 15.4 GiB of
-// weights took 3.8 s for 3.1.
-//
-// Direct reads need a kPayloadAlignment destination, which a small page-locked allocation of the
-// driver's does not always get (it may lie inside an earlier small one's pages), so the slot aligns
-// its own start.
+// Where `buffer` has its first payload boundary, which direct reads need: a small page-locked
+// allocation of the driver's may lie inside an earlier small one's pages.
+std::byte* payload_boundary(const PinnedHostBuffer& buffer) {
+    auto* const start = static_cast<std::byte*>(buffer.data());
+    return start + -reinterpret_cast<std::uintptr_t>(start) % kPayloadAlignment;
+}
+
 class Slot {
 public:
     explicit Slot(std::size_t bytes)
-        : buffer(PinnedHostBuffer::over(HostPages::make(bytes + kPayloadAlignment),
-                                        bytes + kPayloadAlignment)),
-          data(static_cast<std::byte*>(buffer.data()) +
-               (kPayloadAlignment -
-                reinterpret_cast<std::uintptr_t>(buffer.data()) % kPayloadAlignment) %
-                   kPayloadAlignment) {
+        : buffer(bytes + kPayloadAlignment), data(payload_boundary(buffer)) {
         check_cuda(cudaEventCreateWithFlags(&event, cudaEventDisableTiming),
                    "create weight staging completion event");
     }
@@ -472,8 +465,6 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
         if (geometry.bytes > std::numeric_limits<std::size_t>::max()) {
             throw ArtifactError(descriptor.id + ": mapped object exceeds size_t");
         }
-        // Pinned memory is mapped into the device address space; with unified addressing the
-        // device pointer cudaHostGetDevicePointer returns is what kernels read through.
         storage.mapped.emplace(static_cast<std::size_t>(geometry.bytes));
         const std::span<std::byte> bytes(static_cast<std::byte*>(storage.mapped->data()),
                                          static_cast<std::size_t>(geometry.bytes));
@@ -481,12 +472,9 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
         out.stats_.read_bytes = checked_add(out.stats_.read_bytes, geometry.bytes, "mapped read");
         out.stats_.mapped_host_bytes =
             checked_add(out.stats_.mapped_host_bytes, geometry.bytes, "mapped bytes");
-        void* device_pointer = nullptr;
-        check_cuda(cudaHostGetDevicePointer(&device_pointer, storage.mapped->data(), 0),
-                   "map pinned weight into the device address space");
         const auto divisor = read_divisor(reader, handle, geometry, bytes, out.stats_);
-        storage.device =
-            WeightParent{geometry, static_cast<const std::byte*>(device_pointer), divisor};
+        storage.device     = WeightParent{
+            geometry, static_cast<const std::byte*>(storage.mapped->device()), divisor};
     }
     out.stats_.mapped_object_count = plan.mapped_objects.size();
     // Remote objects (#1574): one reserved address range up to the last one's end, an object's

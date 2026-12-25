@@ -138,6 +138,8 @@ int main() {
     memory.host_state_occupied_slots         = 1;
     memory.host_kv_capacity_bytes            = 64ULL << 20;
     memory.host_kv_occupied_bytes            = 8ULL << 20;
+    memory.pinned_host_bytes                 = 9ULL << 20;
+    memory.pinned_host_large_bytes           = 6ULL << 20;
     memory.kernel_warm_up                    = true;
     memory.kernel_warm_up_prefill_widths     = 1024;
     memory.kernel_warm_up_widths_run         = {1, 2, 48, 49, 1024};
@@ -334,6 +336,9 @@ int main() {
                           server.at("memory").at("host_kv_capacity_bytes") == (64ULL << 20) &&
                           server.at("memory").at("host_kv_occupied_bytes") == (8ULL << 20),
                       "Host context-cache memory ledger missing");
+    failures += check(server.at("memory").at("pinned_host_bytes") == (9ULL << 20) &&
+                          server.at("memory").at("pinned_host_large_bytes") == (6ULL << 20),
+                      "page-locked host memory missing");
     failures += check(server.dump().find("must-not-appear") == std::string::npos,
                       "server JSON leaked the API key");
     failures += check(server.at("argv").at(3) == "<redacted>",
@@ -974,6 +979,27 @@ int main() {
                               !render_kv_shortfall(explicit_pool, 8),
                           "a KV shortfall line for a full pool, an automatic context or an "
                           "explicit --kv-capacity");
+    }
+
+    // The host memory that the GPU reads: how much of it lies in large pages, and what small ones
+    // cost where they are many. Nothing for the small buffers that every start has.
+    {
+        ninferno::MemorySummary memory;
+        memory.pinned_host_bytes       = std::size_t{22} << 30;
+        memory.pinned_host_large_bytes = std::size_t{21} << 30;
+        const auto large               = render_host_memory(memory);
+        memory.pinned_host_large_bytes = std::size_t{2} << 30;
+        const auto small               = render_host_memory(memory);
+        memory.pinned_host_bytes       = std::size_t{5} << 20;
+        memory.pinned_host_large_bytes = 0;
+        failures += check(large && large->message == "host memory | 22.0 GiB page-locked for the "
+                                                     "GPU, 21.0 GiB of it in pages of 2 MiB",
+                          "host memory line");
+        failures += check(small && small->message.ends_with("2.00 GiB of it in pages of 2 MiB; the "
+                                                            "GPU may read the rest, in pages of 4 "
+                                                            "KiB, at half the speed"),
+                          "host memory line with small pages");
+        failures += check(!render_host_memory(memory), "a host memory line for small buffers");
     }
 
     // The plan lines: the rung on INFO, a warning only below what the options ask for.

@@ -41,6 +41,10 @@ render_tool_call_fallback(const RequestLogContext& context, const GenerationOutc
 // None when the pool holds every slot's context or the capacity is not that default.
 [[nodiscard]] std::optional<OperationalRecord>
 render_kv_shortfall(const ninferno::MemorySummary& memory, std::uint32_t max_concurrency);
+// The start's line of the host memory that the GPU reads: how much of it lies in pages of 2 MiB.
+// None where there is too little to tell of.
+[[nodiscard]] std::optional<OperationalRecord>
+render_host_memory(const ninferno::MemorySummary& memory);
 
 class OperationalLog {
 public:
