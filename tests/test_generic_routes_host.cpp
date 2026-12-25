@@ -29,6 +29,8 @@ namespace kf  = ninferno::ops::detail::generic::kernel_facts;
 
 namespace {
 
+using ninferno::WeightCodec;
+
 int failures = 0;
 
 void check(bool ok, const std::string& what) {
@@ -259,8 +261,6 @@ void wide_grids() {
               std::to_string(launches));
 }
 
-} // namespace
-
 // Volta's tile of up to eight columns (volta_hmma_form.cpp) on a Quadro GV100's 80 SMs.
 void volta_forms() {
     const auto rows = kf::section_rows("70", "vhmma");
@@ -289,6 +289,8 @@ void volta_forms() {
             .own,
         "no room for x converted: the CTAs convert it");
 }
+
+} // namespace
 
 int main() {
     // Route names: one name a route, parsed back to it.
