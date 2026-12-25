@@ -319,6 +319,7 @@ const std::vector<Spec>& specs() {
              "kMoeChunkVerified",        // the generations a sweep verified the carried curve on
              "kDefaultChunk",
              "kMoeChunks",
+             "kNarrowChunks",
              // the kernels' own geometry and thresholds, read off their source
              "kW4a8KquantTokens",
              "kW4a8KquantRows",

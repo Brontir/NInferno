@@ -152,8 +152,9 @@ enum class OwnContext : std::uint8_t { Exact, Steps, Unbounded };
 // (plan_quants): a drafter of no own context is admitted only on an automatic pool above the
 // floor quality, as before DECISIONS 116, so the rule's tiers do not move for a drafter only the
 // start admits; a start's choice (the default) admits it on any rung that serves it at the asked
-// context (below the floor quality, one stream's plan; DECISIONS 116), and plan_quants plans the
-// row it chose at that choice.
+// context (below the floor quality, one stream's plan; DECISIONS 116), or at a shorter one of
+// Auto's steps than plain decode holds (choice::Task::first_step, DECISIONS 188), and plan_quants
+// plans the row it chose at that choice.
 [[nodiscard]] std::optional<ServedChoice>
 choose_at_weights(const PlanSourceFacts& facts, const DryRunInputs& inputs, const ChoicePins& pins,
                   const std::string& label = "", OwnContext memory = OwnContext::Exact,

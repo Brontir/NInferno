@@ -1032,6 +1032,10 @@ struct VerifiedChunkCurve {
 inline constexpr VerifiedChunkCurve kMoeChunkVerified[] = {{"gb20x", 2}};
 inline constexpr std::uint32_t kDefaultChunk = 1024;
 inline constexpr std::uint32_t kMoeChunks[] = {1024, 2048, 4096};
+// Narrower than the default: a drafter takes one for the room its working memory gives back, where
+// it has none at the default (DECISIONS 188). Down to the narrowest the engine prefills in
+// (runtime::kNarrowestAutomaticPrefillChunk).
+inline constexpr std::uint32_t kNarrowChunks[] = {512, 256, 128};
 
 // ---- Accuracy.
 
