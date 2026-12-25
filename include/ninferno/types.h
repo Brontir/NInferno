@@ -545,6 +545,11 @@ struct EngineOptions {
     // choice's chunk, ninferno-serve), so the top rungs start at it and never at the MoE's wider
     // one; it may still narrow as above.
     bool prefill_chunk_widens = true;
+    // Where the configuration choice narrowed an automatic prefill_chunk for a drafter without
+    // room at the usual one: that usual one (0: it did not). The choice reads an estimate of an
+    // idle card. The memory plan, on the memory measured beside the weights, goes back as far as
+    // this one where it costs no context and no KV pool.
+    std::uint32_t prefill_chunk_narrowed_from = 0;
     // Output tokens of KV a request reserves past its prompt at admission (0: its whole output
     // budget). A request then extends its reservation as it decodes, releasing idle cached
     // context when the pool is short; when that frees no page, the request admitted last leaves

@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -81,51 +82,64 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
     const SequenceState& sequence = active_sequence(lane);
     if (!sequence.kv) { throw std::logic_error("capture source has no KV bundle"); }
     const std::size_t anchor_limit = context_cache.max_long_anchors_per_continuation.value_or(0);
-    const bool anchor_replacement_required =
-        group.long_anchor && anchor_limit != 0 && sequence.long_anchors.size() == anchor_limit;
     const LongAnchorCheckpoint* selected_anchor_replacement = nullptr;
-    if (anchor_replacement_required) {
-        assessment.private_replacement_candidates.reserve(sequence.long_anchors.size());
+    if (publish_private) {
+        assessment.private_replacement_required =
+            group.long_anchor && anchor_limit != 0 && sequence.long_anchors.size() == anchor_limit;
+        assessment.last_of_prompt = std::none_of(
+            prefill.capture_groups.begin() + static_cast<std::ptrdiff_t>(prefill.next_capture) + 1,
+            prefill.capture_groups.end(),
+            [](const CaptureGroup& later) { return later.rewrite.has_value(); });
+        assessment.own_anchors.reserve(sequence.long_anchors.size());
         for (const LongAnchorCheckpoint& anchor : sequence.long_anchors) {
-            assessment.private_replacement_candidates.push_back(runtime::CheckpointRef{
-                .kind     = runtime::CheckpointKind::LongAnchor,
-                .frontier = anchor.frontier,
-                .ordinal  = anchor.ordinal,
+            assessment.own_anchors.push_back({
+                .ref          = {.kind     = runtime::CheckpointKind::LongAnchor,
+                                 .frontier = anchor.frontier,
+                                 .ordinal  = anchor.ordinal},
+                .rebuild_work = anchor.rebuild_work,
             });
-            if (private_replacement &&
-                *private_replacement == assessment.private_replacement_candidates.back()) {
+            if (private_replacement && *private_replacement == assessment.own_anchors.back().ref) {
                 selected_anchor_replacement = &anchor;
             }
         }
-        if (private_replacement && selected_anchor_replacement == nullptr) {
-            throw std::logic_error("private capture replacement is stale");
-        }
-        if (!private_replacement) { return assessment; }
-    } else if (private_replacement) {
-        throw std::invalid_argument("capture has no replaceable private anchor");
+        std::sort(assessment.own_anchors.begin(), assessment.own_anchors.end(),
+                  [](const CaptureOwnAnchor& lhs, const CaptureOwnAnchor& rhs) {
+                      return std::tie(lhs.ref.frontier, lhs.ref.ordinal) <
+                             std::tie(rhs.ref.frontier, rhs.ref.ordinal);
+                  });
     }
+    if (private_replacement && selected_anchor_replacement == nullptr) {
+        throw std::logic_error("private capture replacement is stale");
+    }
+    if (assessment.private_replacement_required && !private_replacement) { return assessment; }
 
-    const bool replaces_rewrite =
-        group.rewrite && sequence.rewrite_state && sequence.rewrite_checkpoint.valid;
-    assessment.recycles_private_state =
-        replaces_rewrite && *sequence.rewrite_state != sequence.state.write &&
-        state_store->can_recycle_checkpoint_destination(*sequence.rewrite_state);
+    // The image of a checkpoint that goes with this capture takes the sequence on: the old rewrite
+    // checkpoint's, else that of the anchor which gives up its place.
+    const auto recyclable = [&](StateImageHandle state) {
+        return state != sequence.state.write &&
+               state_store->can_recycle_checkpoint_destination(state);
+    };
+    std::optional<StateImageHandle> recycled;
+    if (group.rewrite && sequence.rewrite_state && sequence.rewrite_checkpoint.valid &&
+        recyclable(*sequence.rewrite_state)) {
+        recycled = sequence.rewrite_state;
+    } else if (selected_anchor_replacement != nullptr &&
+               recyclable(selected_anchor_replacement->state)) {
+        recycled = selected_anchor_replacement->state;
+    }
     detail::PhysicalResources added;
-    detail::PhysicalResources active_removed;
     std::optional<KVActiveSnapshotShape> text_snapshot_shape;
     std::optional<KVActiveSnapshotShape> backend_snapshot_shape;
     if (publish_shared) {
         if (!sequence.kv) { throw std::logic_error("capture source has no KV bundle"); }
         text_snapshot_shape =
             text_kv_addresses->active_snapshot_shape(sequence.kv->text, sequence.text_kv_valid);
-        active_removed.device.main_kv_pages = text_snapshot_shape->unique_full_pages;
         added.device.main_kv_pages          = text_snapshot_shape->copied_pages();
 
         if (sequence.kv->backend) {
             const std::uint32_t backend_frontier = backend_kv_valid(sequence);
             backend_snapshot_shape               = backend_kv_addresses->active_snapshot_shape(
                 *sequence.kv->backend, backend_frontier);
-            active_removed.device.backend_kv_pages = backend_snapshot_shape->unique_full_pages;
             added.device.backend_kv_pages          = backend_snapshot_shape->copied_pages();
         }
     }
@@ -142,6 +156,7 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
     if (publish_shared && replacement != nullptr) {
         replacements.states[2] = shared_prefix_states[ContractAccess::index(*replacement)].state;
     }
+    replacements.recycled = recycled;
     if (host_state_images != nullptr &&
         !checkpoint_has_place(kept_checkpoints(sequence, replacements),
                               state_store->device_capacity() - max_concurrency,
@@ -189,7 +204,7 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
     }
     const auto movable = static_cast<std::uint32_t>(movable_checkpoints(replacements).size());
     if (capture_prefers_device(free_device_images, movable, idle_lanes, waiting_admissions,
-                               host_state_images != nullptr, assessment.recycles_private_state)) {
+                               host_state_images != nullptr, recycled.has_value())) {
         assessment.state_placement = qwen3_5::CaptureStatePlacement::DeviceFork;
         added.device.state_slots   = 1;
     } else {
@@ -209,12 +224,12 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
                               .final_removed      = replaced,
                               .final_added        = added,
     };
-    if (assessment.recycles_private_state) {
+    if (recycled) {
         if (assessment.state_placement != qwen3_5::CaptureStatePlacement::DeviceFork) {
-            throw std::logic_error("recycled rewrite capture selected Host placement");
+            throw std::logic_error("recycling capture selected Host placement");
         }
         if (replaced_private.device.state_slots == 0) {
-            throw std::logic_error("recycled rewrite capture has no Device state replacement");
+            throw std::logic_error("recycling capture has no Device state replacement");
         }
         if (assessment.implementation->demand.reservation_credit.device.state_slots ==
             std::numeric_limits<std::uint32_t>::max()) {
@@ -228,11 +243,6 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
         positive_resource_difference(assessment.implementation->demand.reservation_added,
                                      assessment.implementation->demand.reservation_credit);
     plan_checkpoint_moves(assessment.implementation->demand, moves);
-    assessment.implementation->active_entitlement_delta.removed =
-        checked_resource_sum(active_removed, replaced_private);
-    if (publish_private && !publish_shared) {
-        assessment.implementation->active_entitlement_delta.added = added;
-    }
     std::vector<runtime::ContextTransferRequirement>& transfers =
         assessment.implementation->transfers;
     transfers.reserve(3);
@@ -337,6 +347,16 @@ ProgramImpl::make_capture_physical_candidate(const CaptureAssessment& assessment
     return details;
 }
 
+void ProgramImpl::release_sources(const CaptureOffer& offer) {
+    if (!valid_capture_offer(offer)) { throw std::logic_error("capture offer is stale"); }
+    SequenceState& sequence = active_sequence(ContractAccess::lane(offer).value);
+    if (sequence.state.fork_pending) {
+        throw std::logic_error("a request still reads the checkpoint it was forked from");
+    }
+    release_active_shared_references_strict(sequence);
+    advance_resource_revision();
+}
+
 void ProgramImpl::skip_capture(CaptureOffer&& offer) {
     if (!valid_capture_offer(offer)) { throw std::logic_error("capture offer is not skippable"); }
     const std::uint32_t lane = ContractAccess::lane(offer).value;
@@ -410,7 +430,7 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
     // A shared victim that shares its StateImage with a checkpoint this capture drops would hand
     // that image to the sequence mid-capture, after the assessment priced the drop without it
     // (#317). The capture is optional: it waits for another round. A victim aliasing a checkpoint
-    // the sequence keeps is transferred to its request at the release and needs no abort.
+    // the sequence keeps leaves it the image and needs no abort.
     if (pressure_details != nullptr && assessment.publishes_private) {
         const std::uint32_t capture_lane = ContractAccess::lane(offer).value;
         const SequenceState& owner       = active_sequence(capture_lane);
@@ -452,13 +472,11 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
              .removed = assessment.implementation->demand.final_removed,
              .added   = assessment.implementation->demand.final_added,
     };
-    transaction.active_entitlement_delta = assessment.implementation->active_entitlement_delta;
     transaction.capacity_preparation_removed =
         assessment.implementation->capacity_preparation_removed;
-    transaction.recycles_private_state = assessment.recycles_private_state;
-    transaction.state_placement        = assessment.state_placement;
-    transaction.transfer_requirements  = assessment.implementation->transfers;
-    transaction.replacements           = assessment.implementation->replacements;
+    transaction.state_placement       = assessment.state_placement;
+    transaction.transfer_requirements = assessment.implementation->transfers;
+    transaction.replacements          = assessment.implementation->replacements;
     transaction.planned_checkpoint_moves =
         (pressure_details != nullptr ? pressure_details->checkpoint_moves
                                      : assessment.implementation->checkpoint_moves)
@@ -592,6 +610,20 @@ ProgramImpl::install_private_capture(SequenceState& sequence, const CaptureGroup
                                      StateImageHandle checkpoint,
                                      std::optional<runtime::CheckpointRef> replacement) {
     detail::PhysicalResources removed;
+    if (replacement) {
+        const auto victim =
+            std::find_if(sequence.long_anchors.begin(), sequence.long_anchors.end(),
+                         [&](const LongAnchorCheckpoint& anchor) {
+                             return replacement->kind == runtime::CheckpointKind::LongAnchor &&
+                                    anchor.frontier == replacement->frontier &&
+                                    anchor.ordinal == replacement->ordinal;
+                         });
+        if (victim == sequence.long_anchors.end()) {
+            throw std::logic_error("selected long-anchor replacement changed");
+        }
+        removed = release_checkpoint_reference(victim->state);
+        sequence.long_anchors.erase(victim);
+    }
     if (group.rewrite) {
         if (sequence.rewrite_state && *sequence.rewrite_state != checkpoint) {
             removed = checked_resource_sum(removed,
@@ -611,38 +643,17 @@ ProgramImpl::install_private_capture(SequenceState& sequence, const CaptureGroup
         const std::size_t capacity_limit = context_cache.max_long_anchors_per_continuation.value();
         validate_long_anchor_ordinals(sequence.long_anchors, capacity_limit);
         std::uint32_t ordinal = 0;
-        if (sequence.long_anchors.size() == capacity_limit) {
-            if (!replacement || replacement->kind != runtime::CheckpointKind::LongAnchor) {
-                throw std::logic_error("full long-anchor set has no selected replacement");
-            }
-            const auto victim =
-                std::find_if(sequence.long_anchors.begin(), sequence.long_anchors.end(),
-                             [&](const LongAnchorCheckpoint& anchor) {
-                                 return anchor.frontier == replacement->frontier &&
-                                        anchor.ordinal == replacement->ordinal;
-                             });
-            if (victim == sequence.long_anchors.end()) {
-                throw std::logic_error("selected long-anchor replacement changed");
-            }
-            ordinal = victim->ordinal;
-            removed = checked_resource_sum(removed, release_checkpoint_reference(victim->state));
-            sequence.long_anchors.erase(victim);
-        } else {
-            if (replacement) {
-                throw std::logic_error("non-full long-anchor set has a replacement");
-            }
-            for (std::size_t candidate = 1; candidate <= capacity_limit; ++candidate) {
-                if (std::none_of(sequence.long_anchors.begin(), sequence.long_anchors.end(),
-                                 [candidate](const LongAnchorCheckpoint& anchor) {
-                                     return anchor.ordinal == candidate;
-                                 })) {
-                    ordinal = static_cast<std::uint32_t>(candidate);
-                    break;
-                }
+        for (std::size_t candidate = 1; candidate <= capacity_limit; ++candidate) {
+            if (std::none_of(sequence.long_anchors.begin(), sequence.long_anchors.end(),
+                             [candidate](const LongAnchorCheckpoint& anchor) {
+                                 return anchor.ordinal == candidate;
+                             })) {
+                ordinal = static_cast<std::uint32_t>(candidate);
+                break;
             }
         }
-        if (ordinal == 0 || ordinal > capacity_limit) {
-            throw std::logic_error("long-anchor capture has no valid ordinal");
+        if (ordinal == 0) {
+            throw std::logic_error("full long-anchor set has no selected replacement");
         }
         state_store->retain_checkpoint_reference(checkpoint);
         sequence.long_anchors.push_back(LongAnchorCheckpoint{
@@ -678,12 +689,14 @@ void ProgramImpl::prepare_active_capture(ActiveCaptureTransaction& transaction) 
                                                  SharedPrefixSlotRole::ReservedReplacement)) {
                 throw std::logic_error("shared capture replacement is not strictly releasable");
             }
+            // At least what it held alone when the capture was planned: what it shared with the
+            // victims of the capture's own pressure goes with it, now that they are gone.
             const detail::PhysicalResources removed = release_shared_prefix_state_strict(
-                *transaction.shared_index, SharedPrefixSlotRole::ReservedReplacement,
-                transaction.lane, &transaction.deferred_kv_transfer);
-            // What the prefix held alone, as the plan counts it, and what it shared with a victim
-            // of this capture alone, which is gone by now.
-            (void)checked_resource_difference(removed, transaction.capacity_preparation_removed);
+                *transaction.shared_index, SharedPrefixSlotRole::ReservedReplacement);
+            if (positive_resource_difference(transaction.capacity_preparation_removed, removed) !=
+                detail::PhysicalResources{}) {
+                throw std::logic_error("shared capture preparation release changed");
+            }
             transaction.replacement_removed    = true;
             transaction.replacement_generation = slot.generation;
             slot.role                          = SharedPrefixSlotRole::ReservedCapture;
@@ -697,7 +710,7 @@ void ProgramImpl::prepare_active_capture(ActiveCaptureTransaction& transaction) 
 
     transaction.source_state = sequence.state.write;
     if (transaction.state_placement == qwen3_5::CaptureStatePlacement::HostSnapshot) {
-        if (transaction.recycles_private_state || host_state_images == nullptr) {
+        if (transaction.replacements.recycled || host_state_images == nullptr) {
             throw std::logic_error("Host capture placement has no valid backing");
         }
         std::optional<StateImageHandle> destination = state_store->reserve_logical_destination();
@@ -705,11 +718,8 @@ void ProgramImpl::prepare_active_capture(ActiveCaptureTransaction& transaction) 
             throw std::logic_error("selected capture has no prepared logical State capacity");
         }
         transaction.destination_state = *destination;
-    } else if (transaction.recycles_private_state) {
-        if (!sequence.rewrite_state) {
-            throw std::logic_error("recycled rewrite destination is unavailable");
-        }
-        transaction.destination_state = *sequence.rewrite_state;
+    } else if (transaction.replacements.recycled) {
+        transaction.destination_state = *transaction.replacements.recycled;
         transaction.recycled_state_epoch =
             state_store->recycle_checkpoint_destination(transaction.destination_state);
     } else {
@@ -773,7 +783,7 @@ void ProgramImpl::enqueue_active_capture_transfers(ActiveCaptureTransaction& tra
         transaction.transfer_timer_mask |=
             1U << context_resource_index(runtime::ContextResourceClass::State);
     } else if (is_masked_draft_backend(speculative_backend) &&
-               state_images->dflash_local() != nullptr) {
+               state_images->dflash_local() != nullptr && !transaction.replacements.recycled) {
         const StateImageSelectors state_fork =
             state_store->selectors(transaction.source_state, transaction.destination_state);
         start_context_transfer_timer(runtime::ContextResourceClass::State);
@@ -814,15 +824,6 @@ void ProgramImpl::abort_active_capture(ActiveCaptureTransaction& transaction) no
     abort_checkpoint_moves(transaction.checkpoint_moves);
     if (transaction.lane < max_concurrency &&
         active_continuations[transaction.lane] < continuation_capacity) {
-        // Pages the released owners shared with this sequence are not shared again: they are its
-        // request's (kv_alias_transfers).
-        if (transaction.deferred_kv_transfer != detail::PhysicalResources{}) {
-            try {
-                requests[transaction.lane].active_resources = checked_resource_sum(
-                    requests[transaction.lane].active_resources, transaction.deferred_kv_transfer);
-            } catch (...) { std::terminate(); }
-            transaction.deferred_kv_transfer = {};
-        }
         SequenceState& sequence = active_sequence(transaction.lane);
         if (transaction.backend_snapshot) {
             backend_kv_addresses->abort_active_snapshot(*transaction.backend_snapshot);
@@ -858,7 +859,7 @@ void ProgramImpl::abort_active_capture(ActiveCaptureTransaction& transaction) no
                         sequence.state = ActiveStateBinding{.read  = transaction.source_state,
                                                             .write = transaction.source_state};
                     }
-                    if (transaction.recycles_private_state) {
+                    if (transaction.replacements.recycled) {
                         state_store->restore_recycled_checkpoint(transaction.destination_state,
                                                                  transaction.recycled_state_epoch);
                     } else {
@@ -950,16 +951,34 @@ ActiveCaptureResult ProgramImpl::publish_active_capture(ActiveCaptureTransaction
         state_store->retain_checkpoint_reference(transaction.source_state);
     }
     if (transaction.publish_private) {
-        if (transaction.recycles_private_state) {
-            if (!sequence.rewrite_state ||
-                *sequence.rewrite_state != transaction.destination_state ||
-                !sequence.rewrite_checkpoint.valid) {
-                throw std::logic_error("recycled rewrite metadata changed before publication");
+        if (transaction.replacements.recycled) {
+            // The sequence went on in this image: the checkpoint it held is gone already.
+            const auto anchor = std::find_if(
+                sequence.long_anchors.begin(), sequence.long_anchors.end(),
+                [&](const auto& item) { return item.state == transaction.destination_state; });
+            if (sequence.rewrite_state && sequence.rewrite_checkpoint.valid &&
+                *sequence.rewrite_state == transaction.destination_state) {
+                sequence.rewrite_state.reset();
+                sequence.rewrite_checkpoint        = {};
+                sequence.rewrite_checkpoint_hidden = {};
+            } else if (anchor != sequence.long_anchors.end() && transaction.private_replacement &&
+                       anchor->frontier == transaction.private_replacement->frontier &&
+                       anchor->ordinal == transaction.private_replacement->ordinal) {
+                sequence.long_anchors.erase(anchor);
+                transaction.private_replacement.reset();
+            } else {
+                throw std::logic_error("recycled checkpoint metadata changed before publication");
             }
-            sequence.rewrite_state.reset();
-            sequence.rewrite_checkpoint        = {};
-            sequence.rewrite_checkpoint_hidden = {};
-            removed.device.state_slots         = 1;
+            // Beside the shared prefix's, where this capture took the place of one too.
+            ++removed.device.state_slots;
+            // A cancel up to here gives the old checkpoint back, with the drafter's rows in its
+            // image: they give way only now, not with the capture's other copies.
+            if (is_masked_draft_backend(speculative_backend) &&
+                state_images->dflash_local() != nullptr) {
+                const StateImageSelectors fork =
+                    state_store->selectors(transaction.source_state, transaction.destination_state);
+                state_images->copy_dflash_local(fork.source, fork.destination, device.stream);
+            }
         }
         removed = checked_resource_sum(
             removed, install_private_capture(sequence, transaction.group, transaction.source_state,
@@ -979,19 +998,6 @@ ActiveCaptureResult ProgramImpl::publish_active_capture(ActiveCaptureTransaction
     if (removed != transaction.resource_delta.removed) {
         throw std::logic_error("active capture replacement effect changed after reservation");
     }
-
-    const detail::PhysicalResources private_replacement_removed =
-        checked_resource_difference(removed, transaction.capacity_preparation_removed);
-    request.optional_resources =
-        checked_resource_difference(request.optional_resources, private_replacement_removed);
-    if (transaction.publish_private && !transaction.publish_shared) {
-        request.optional_resources =
-            checked_resource_sum(request.optional_resources, transaction.resource_delta.added);
-    }
-    request.active_resources = checked_resource_sum(
-        checked_resource_difference(request.active_resources,
-                                    transaction.active_entitlement_delta.removed),
-        transaction.active_entitlement_delta.added);
 
     if (transaction.state_placement == qwen3_5::CaptureStatePlacement::DeviceFork) {
         ++transaction.operations.state_forks;
@@ -1121,11 +1127,8 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
                     throw std::logic_error(
                         "capture shared pressure victim is not strictly releasable");
                 }
-                const detail::PhysicalResources released = release_shared_prefix_state_strict(
-                    index, SharedPrefixSlotRole::Catalogued,
-                    transaction.publish_shared ? std::optional<std::uint32_t>(transaction.lane)
-                                               : std::nullopt,
-                    &transaction.deferred_kv_transfer);
+                const detail::PhysicalResources released =
+                    release_shared_prefix_state_strict(index, SharedPrefixSlotRole::Catalogued);
                 if (released != exclusive ||
                     work.option.effect.added != detail::PhysicalResources{}) {
                     throw std::logic_error("capture shared pressure eviction changed");
@@ -1168,11 +1171,7 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
                 }
                 const detail::PhysicalResources exclusive =
                     owner_exclusive_resources(continuation_states[index]);
-                release_continuation_slot_strict(
-                    index,
-                    transaction.publish_shared ? std::optional<std::uint32_t>(transaction.lane)
-                                               : std::nullopt,
-                    &transaction.deferred_kv_transfer);
+                release_continuation_slot_strict(index);
                 work.committed_delta    = detail::PhysicalDelta{.removed = exclusive};
                 work.completed          = true;
                 work.mutation_published = true;

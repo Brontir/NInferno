@@ -367,10 +367,18 @@ Host tier, none with one. From the top:
    last rung without speculation was dropped, #1442). A survival rung keeps the axis it
    stepped in its label (`survival chunk`, `survival states`, `survival context`).
 
+A chunk the configuration choice narrowed for a drafter (512, 256 or 128 in place of 1024,
+`EngineOptions::prefill_chunk_narrowed_from`) has the top's context and pool at 1024 tokens above
+this ladder, then at each half of that down to the narrowed chunk, each with fewer and fewer cached
+states. An explicit pool so gets the widest chunk that fits beside it, and an automatic one under
+pressure keeps its context at the narrowed chunk: every start has the context and the pool it had
+without the wider rungs, and the cached states alone give way to them (DECISIONS 197).
+
 Every step lowers one axis and keeps the others, so the content (context, KV tokens, cached states,
-chunk) never grows down the ladder. With the selection's first fit, more free memory never selects
-less on any axis. The warm-up's check may then move the rung by what the warm-up kept for good,
-which differs per rung, so the served content is monotone only as far as that is; what holds at
+chunk) never grows down the ladder, but for the cached states a narrower chunk just named gets back.
+With the selection's first fit, more free memory never selects less context, pool or chunk, nor
+fewer states but for those. The warm-up's check may then move the rung by what the warm-up kept for
+good, which differs per rung, so the served content is monotone only as far as that is; what holds at
 every check is that a free size served is never followed by a larger one refused (the check falls
 back to the last rung on its held bytes, as the selection does). That holds while the probe's
 lasting graph memory does not grow with the probed rung's context; when it does, a refusal band of

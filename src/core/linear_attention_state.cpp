@@ -107,11 +107,12 @@ plan_linear_attention_state_pool(LayoutBuilder& builder, const LinearAttentionSt
     layout.spec = spec;
     layout.conv.reserve(spec.layers);
     layout.recurrent.reserve(spec.layers);
+    const std::size_t conv_bytes      = conv_shape.bytes();
+    const std::size_t recurrent_bytes = recurrent_shape.bytes();
     for (std::uint32_t layer = 0; layer < spec.layers; ++layer) {
-        const std::string prefix = "Linear Attention layer " + std::to_string(layer);
-        layout.conv.push_back(builder.add(conv_shape.bytes(), kArenaAlign, prefix + " conv"));
+        layout.conv.push_back(builder.add(conv_bytes, kArenaAlign, "Linear Attention conv"));
         layout.recurrent.push_back(
-            builder.add(recurrent_shape.bytes(), kArenaAlign, prefix + " recurrent"));
+            builder.add(recurrent_bytes, kArenaAlign, "Linear Attention recurrent"));
     }
     return layout;
 }

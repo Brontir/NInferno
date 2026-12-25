@@ -82,7 +82,6 @@ TestWeight make_weight(QType q, int n, int k, std::uint32_t seed) {
     }
     qw::PatternedWeightOptions options;
     options.row_split_scale = qw::RowSplitScalePattern::Tiny;
-    options.row_split_codes = qw::RowSplitCodePattern::Hashed;
     const auto packed       = qw::make_patterned_weight(q, n, k, seed, options);
     w.buffer                = to_device(packed.payload);
     w.weight                = packed.device_weight(w.buffer.p);

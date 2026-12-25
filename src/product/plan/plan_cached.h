@@ -7,7 +7,6 @@
 // hub cache root is the caller's (convert::default_hub_cache for ninferno-serve; ninferno-ui's
 // --hub-cache, which it passes to the servers it starts as HF_HUB_CACHE).
 
-#include "convert/gguf.h"
 #include "product/plan/plan_quants.h"
 
 #include <cstdint>
@@ -19,8 +18,6 @@
 
 namespace ninferno::product {
 
-// A GGUF header from the first bytes of a file, read longer until its metadata fits.
-[[nodiscard]] convert::GgufFile read_local_head(const std::filesystem::path& path);
 // Every part of a split GGUF beside `path` ("x-00001-of-00003.gguf"), or the file alone.
 [[nodiscard]] std::uint64_t local_gguf_bytes(const std::filesystem::path& path);
 // The last part of a split GGUF beside `path` (where a Qwen4 quantization keeps its engram:

@@ -181,7 +181,10 @@ nor half of the longest one without it (`kDrafterKeepsRequest`). A pool the user
 streams' whatever context each takes, so there is no step to go down to: the worth is between the
 candidates whose plan fits beside it. Where no drafter has room on any step, the
 walk is taken once more with the drafters at narrower prefill chunks (`kNarrowChunks`: 512, 256 and
-128 tokens a call, whose working memory is smaller), and the worth prices their slower prompts. The quantization rule compares its rows by the longest step each holds, whatever holds it
+128 tokens a call, whose working memory is smaller), and the worth prices their slower prompts. That
+chunk rests on the estimate of an idle card, so the start takes a wider one where the memory it
+measures beside the weights has room for it (`chunk_narrowed_from`, DECISIONS 197). The
+quantization rule compares its rows by the longest step each holds, whatever holds it
 (`Task::first_step`), and the row it picks is planned at its start's choice. Where the worth decides, a narrower KV
 codec is a memory lever of its own: at a step where the largest quantization fits only with it,
 that pair is taken before the next step; under the family's defaults only the automatic codec

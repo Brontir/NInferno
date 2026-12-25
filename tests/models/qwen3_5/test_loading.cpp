@@ -185,8 +185,13 @@ void logical_data_and_instances() {
     require(plan.config().text.architecture == Architecture::Qwen3_5 &&
                 plan.config().text.hidden_size == 128,
             "binding chose a checkpoint-specific geometry");
-    require(plan.resources().public_token_count == 265 &&
-                plan.resources().tokenizer->encode("<|video_pad|>") == std::vector<int>{264},
+    // The files tell the tokenizer's ids, so the load leaves building it for after the weights.
+    qwen::FrontendResources built = plan.resources();
+    require(!built.tokenizer && built.public_token_count == 265,
+            "plan_load did not count the tokenizer's ids alone");
+    qwen::parse_resources(built, plan.config());
+    require(built.public_token_count == 265 &&
+                built.tokenizer->encode("<|video_pad|>") == std::vector<int>{264},
             "tokenizer_config added tokens were not included in the public domain");
     // The plan without the weights (#615 W2) reads the same public ids from the tokenizer
     // resources alone (265 of the embedding's 272 rows), and binds the directory without its

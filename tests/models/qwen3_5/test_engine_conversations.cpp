@@ -1,0 +1,549 @@
+// What the turns of a conversation compute on a server with few states: the engine, the scheduler
+// and the context cache over a model that is nothing but its state (state_only_engine.h), which
+// finds every wrong state itself. One lane, the two kept states a server of one lane gets, no host
+// memory: one person on a small card.
+//
+// The prompts are those of a chat template that writes an answer into the history another way than
+// it was generated, as Qwen3.5's does. So the next turn goes on from the end of the last question,
+// and an edited question from the point before it.
+
+#include "state_only_engine.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <exception>
+#include <initializer_list>
+#include <iostream>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace ninferno::test::state_only;
+using ninferno::PromptCacheMarkerKind;
+using ninferno::SharedCandidateEvidence;
+using ninferno::TokenId;
+
+constexpr std::uint32_t kAnswer = 200; // tokens generated a turn, more than most questions have
+
+struct Text {
+    std::uint32_t seed   = 0;
+    std::uint32_t tokens = 0;
+};
+
+Text new_text(std::uint32_t tokens) {
+    static std::uint32_t seed = 0;
+    return {.seed = ++seed * 7919U, .tokens = tokens};
+}
+
+struct Chat {
+    std::uint32_t id     = 0;
+    bool keyed           = false; // the client names its conversations
+    std::uint32_t system = 0;     // tokens of a system prompt that every chat begins with
+    std::vector<Text> texts;      // a question and an answer in turns, the last one a question
+    // Of the prompt asked last: its length, where its last question ends and where that begins.
+    std::uint32_t prompt = 0, question = 0, before = 0;
+
+    void question_of(std::uint32_t tokens) {
+        if (!texts.empty()) { texts.push_back(new_text(90)); }
+        texts.push_back(new_text(tokens));
+    }
+
+    void other_question_of(std::uint32_t tokens) { texts.back() = new_text(tokens); }
+};
+
+// The chat as the frontend hands it over with the marks the server sets: the end of the system
+// prompt, the end of the prompt, and the point before the last question.
+qwen::PreparedPromptData render(Chat& chat) {
+    qwen::PreparedPromptData out;
+    const auto append = [&](const std::vector<TokenId>& tokens) {
+        out.token_ids.insert(out.token_ids.end(), tokens.begin(), tokens.end());
+        out.identity.rewrite_execution_frontiers.push_back(
+            static_cast<std::uint32_t>(out.token_ids.size()));
+    };
+    std::uint32_t order = 0;
+    const auto mark     = [&](PromptCacheMarkerKind kind, std::uint32_t frontier) {
+        out.context_cache.opportunities.push_back(
+            {.kind        = kind,
+                 .evidence    = kind == PromptCacheMarkerKind::SharedStablePrefix
+                                    ? SharedCandidateEvidence::DefaultAutomatic
+                                    : SharedCandidateEvidence::None,
+                 .frontier    = frontier,
+                 .input_order = order++});
+    };
+    const std::vector<TokenId> turn_end{'<', '|', '>'};
+    if (chat.system != 0) {
+        append(prompt(1, chat.system).token_ids);
+        append(turn_end);
+        mark(PromptCacheMarkerKind::SharedStablePrefix,
+             static_cast<std::uint32_t>(out.token_ids.size()));
+    }
+    for (const Text& text : chat.texts) {
+        chat.before = static_cast<std::uint32_t>(out.token_ids.size());
+        append(prompt(text.seed, text.tokens).token_ids);
+        chat.question = static_cast<std::uint32_t>(out.token_ids.size());
+        append(turn_end);
+    }
+    out.token_ids.insert(out.token_ids.end(), {'a', 'n', 's', ':'});
+    chat.prompt = static_cast<std::uint32_t>(out.token_ids.size());
+    out.token_types.assign(chat.prompt, 0);
+    for (int axis = 0; axis < 3; ++axis) {
+        for (std::uint32_t i = 0; i < chat.prompt; ++i) {
+            out.positions.push_back(static_cast<std::int32_t>(i));
+        }
+    }
+    out.identity.rewrite_checkpoint = qwen::RewriteCheckpointSpec{
+        .kind = qwen::RewriteCheckpointKind::TurnClosure, .frontier = chat.question};
+    mark(PromptCacheMarkerKind::SharedStablePrefix, chat.question);
+    if (chat.texts.size() > 1) { mark(PromptCacheMarkerKind::PrivateLongAnchor, chat.before); }
+    if (chat.keyed) {
+        const std::string name = "chat " + std::to_string(chat.id);
+        qwen::PreparedSessionKey key;
+        key.size = static_cast<std::uint16_t>(name.size());
+        std::copy(name.begin(), name.end(), key.bytes.begin());
+        out.context_cache.session_key = key;
+        out.context_cache.retention   = rt::RetentionClass::LiveSession;
+    }
+    return out;
+}
+
+ninferno::EngineOptions small_server(std::uint32_t lanes, std::uint32_t states,
+                                     std::uint32_t host_states = 0) {
+    ninferno::EngineOptions options = engine_options(lanes, states);
+    options.max_context             = 16384;
+    options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(lanes * 16384U);
+    options.context_cache.max_private_continuations = 9;
+    options.context_cache.max_shared_prefixes       = 7;
+    options.context_cache.host_state_slots          = host_states;
+    options.context_cache.host_kv_capacity_bytes    = host_states != 0 ? 64U << 20U : 0U;
+    return options;
+}
+
+// A server, and what a turn on it computes of its prompt.
+class Server {
+public:
+    explicit Server(std::string name, ninferno::EngineOptions options,
+                    std::uint32_t answer = kAnswer)
+        : name_(std::move(name)), answer_(answer), engine_(std::move(options)) {}
+
+    // Asks the chat's last question; `known` tokens of its prompt at least need no computing.
+    void ask(Chat& chat, std::uint32_t known, const char* what) {
+        check(chat, engine_.run(render(chat), answer_), known, what);
+    }
+
+    // The tokens it computes of the chat's prompt.
+    std::uint32_t computed(Chat& chat, const char* what) {
+        const ninferno::GenerationResult answer = engine_.run(render(chat), answer_);
+        check(chat, answer, 0, what);
+        return chat.prompt - answer.reused_prompt_tokens;
+    }
+
+    void next(Chat& chat, std::uint32_t tokens) {
+        const std::uint32_t known = chat.question;
+        chat.question_of(tokens);
+        ask(chat, known, "a next turn");
+    }
+
+    // Where states are short a brief question may be read again: the point before it serves an
+    // edit too.
+    void next_or_question_again(Chat& chat, std::uint32_t tokens) {
+        const std::uint32_t known = chat.before;
+        chat.question_of(tokens);
+        ask(chat, known, "a next turn");
+    }
+
+    // The same of two chats at once.
+    void next_or_question_again(Chat& one, std::uint32_t tokens, Chat& other,
+                                std::uint32_t other_tokens) {
+        const std::uint32_t known = one.before, other_known = other.before;
+        one.question_of(tokens);
+        other.question_of(other_tokens);
+        auto first  = engine_.submit(render(one), answer_);
+        auto second = engine_.submit(render(other), answer_);
+        check(one, first.wait(nullptr, {}), known, "a next turn");
+        check(other, second.wait(nullptr, {}), other_known, "a next turn beside it");
+    }
+
+    void again(Chat& chat) { ask(chat, chat.question, "the same question again"); }
+
+    void edit(Chat& chat, std::uint32_t tokens) {
+        const std::uint32_t known = chat.before;
+        chat.other_question_of(tokens);
+        ask(chat, known, "the question in other words");
+    }
+
+private:
+    void check(const Chat& chat, const ninferno::GenerationResult& answer, std::uint32_t known,
+               const char* what) {
+        ++turn_;
+        if (answer.reused_prompt_tokens < known) {
+            throw std::runtime_error(
+                name_ + ", request " + std::to_string(turn_) + ", " + what + ": " +
+                std::to_string(chat.prompt - answer.reused_prompt_tokens) + " tokens computed of " +
+                std::to_string(chat.prompt) + ", not " + std::to_string(chat.prompt - known));
+        }
+        const std::vector<std::string> faults = engine_.model().texts.take_faults();
+        if (!faults.empty()) { throw std::runtime_error(name_ + ": " + faults.front()); }
+    }
+
+    std::string name_;
+    std::uint32_t answer_;
+    Served engine_;
+    int turn_ = 0;
+};
+
+constexpr std::initializer_list<std::uint32_t> kQuestions = {400, 120, 40,  300, 60,  900,
+                                                             45,  80,  200, 35,  150, 60};
+
+std::string with(const char* name, bool keyed) {
+    return std::string(name) + (keyed ? " with a session key" : " without a session key");
+}
+
+// Twelve turns, some asked again and some edited: each goes on from the nearest point there was.
+void test_one_person(bool keyed) {
+    Server server(with("one person", keyed), small_server(1, 2));
+    Chat chat{.id = 1, .keyed = keyed};
+    for (const std::uint32_t tokens : kQuestions) { server.next(chat, tokens); }
+    server.again(chat);
+    server.again(chat);
+    server.next(chat, 70);
+    server.edit(chat, 90);
+    server.edit(chat, 60);
+    server.next(chat, 110);
+    server.again(chat);
+    server.next(chat, 50);
+    server.edit(chat, 130);
+}
+
+// Two conversations in turns, one long and one short: each keeps the state its next turn needs.
+void test_two_people(bool keyed) {
+    Server server(with("two people", keyed), small_server(1, 2));
+    Chat one{.id = 1, .keyed = keyed}, other{.id = 2, .keyed = keyed};
+    for (const std::uint32_t tokens : kQuestions) {
+        server.next_or_question_again(one, tokens);
+        server.next_or_question_again(other, 30U + tokens / 10U);
+    }
+}
+
+// A long system prompt and two chats, one after the other: the second begins behind the prompt.
+void test_new_chat(bool keyed) {
+    Server server(with("a new chat", keyed), small_server(1, 2));
+    Chat first{.id = 1, .keyed = keyed, .system = 4000},
+        second{.id = 2, .keyed = keyed, .system = 4000};
+    for (const std::uint32_t tokens : kQuestions) { server.next_or_question_again(first, tokens); }
+    second.question_of(150);
+    server.ask(second, 4003, "the first turn of a new chat");
+}
+
+// Several people in turns behind one system prompt, longer than what any of them adds to it, and
+// more people than there are states for. Whoever has no state of their own left goes on from the
+// prompt's end: nobody reads it again.
+void test_shared_prompt(bool keyed) {
+    for (const std::uint32_t people : {2U, 3U}) {
+        Server server(
+            with(people == 2 ? "two behind one system prompt" : "three behind one system prompt",
+                 keyed),
+            small_server(1, 2));
+        std::vector<Chat> chats;
+        for (std::uint32_t person = 0; person < people; ++person) {
+            chats.push_back({.id = person + 1, .keyed = keyed, .system = 6000});
+        }
+        for (const std::uint32_t tokens : kQuestions) {
+            for (Chat& chat : chats) {
+                const bool first = chat.id == 1 && chat.texts.empty();
+                chat.question_of(tokens + 17 * chat.id);
+                server.ask(chat, first ? 0U : 6003U, "a turn");
+            }
+        }
+    }
+}
+
+// Three and four people in turns, behind a system prompt shorter than what they come to say. Two of
+// them have a state, or one beside the prompt's, and it is the same ones at every turn: a server
+// that keeps nothing but the system prompt computes more.
+void test_people_in_turns(bool keyed) {
+    for (const std::uint32_t people : {3U, 4U}) {
+        for (const std::uint32_t system : {300U, 1500U}) {
+            const std::string name = std::to_string(people) + " people in turns behind " +
+                                     std::to_string(system) + " tokens";
+            Server server(with(name.c_str(), keyed), small_server(1, 2), 16);
+            std::vector<Chat> chats;
+            for (std::uint32_t person = 0; person < people; ++person) {
+                chats.push_back({.id = person + 1, .keyed = keyed, .system = system});
+            }
+            std::uint32_t computed = 0, behind_the_prompt = 0;
+            for (const std::uint32_t tokens : kQuestions) {
+                for (Chat& chat : chats) {
+                    chat.question_of(tokens + 7U * chat.id);
+                    computed += server.computed(chat, "a turn");
+                    behind_the_prompt += chat.prompt - system - 3U;
+                }
+            }
+            if (computed > behind_the_prompt / 10U * 9U) {
+                throw std::runtime_error(with(name.c_str(), keyed) + ": " +
+                                         std::to_string(computed) + " tokens computed, " +
+                                         std::to_string(behind_the_prompt) +
+                                         " with the prompt's state alone");
+            }
+        }
+    }
+}
+
+// The same two at once, on two lanes with two kept states each.
+void test_two_lanes(bool keyed) {
+    Server server(with("two people at once", keyed), small_server(2, 4));
+    Chat one{.id = 1, .keyed = keyed}, other{.id = 2, .keyed = keyed};
+    for (const std::uint32_t tokens : kQuestions) {
+        server.next_or_question_again(one, tokens, other, 30U + tokens / 10U);
+    }
+}
+
+// A text fills the KV memory, and nearly all of it is a shared prefix too. The next text leaves it
+// early and has room only without that prefix. The pages of both are free when both have let go, no
+// sooner: the plan has to count them, or the engine stops at what it did not expect.
+void test_both_let_go(bool keyed) {
+    ninferno::EngineOptions options = small_server(1, 4);
+    options.max_context             = 2048;
+    options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(2048);
+    Served engine(options);
+    const auto text = [&](std::uint32_t seed, std::uint32_t tokens) {
+        qwen::PreparedPromptData out = prompt(seed, tokens, {384});
+        if (keyed) { out.context_cache.session_key.emplace().size = 1; }
+        out.context_cache.update_session_index = keyed;
+        return out;
+    };
+    auto first = text(7000, 1940), second = text(7001, 500);
+    first.context_cache.opportunities.push_back(
+        {.kind        = PromptCacheMarkerKind::SharedStablePrefix,
+         .evidence    = SharedCandidateEvidence::ExplicitBoundary,
+         .frontier    = 1930,
+         .input_order = 1});
+    first.identity.rewrite_execution_frontiers = {1930};
+    std::copy_n(first.token_ids.begin(), 394, second.token_ids.begin());
+    (void)engine.run(first, 8);
+    const std::uint32_t reused = engine.run(second, 8).reused_prompt_tokens;
+    if (reused != 384) {
+        throw std::runtime_error(with("both let go", keyed) + ": the text went on from " +
+                                 std::to_string(reused) + ", not 384");
+    }
+    const std::vector<std::string> faults = engine.model().texts.take_faults();
+    if (!faults.empty()) { throw std::runtime_error("both let go: " + faults.front()); }
+}
+
+// A long question of somebody else sends a conversation's pages to the Host. Then its last question
+// is asked in other words, from a point inside a page that the old question's shared prefix holds
+// too. The prefix gives way, and the page is the turn's alone, but on the Host: it has to be
+// restored and copied, not cut where it lies.
+void test_page_on_the_host(bool keyed) {
+    ninferno::EngineOptions options           = small_server(1, 2, 8);
+    options.max_context                       = 2048;
+    options.kv_capacity                       = ninferno::KvCapacityPolicy::explicit_capacity(2048);
+    options.context_cache.max_shared_prefixes = 2;
+    Server server(with("a page on the Host", keyed), options);
+    Chat chat{.id = 1, .keyed = keyed, .system = 300},
+        other{.id = 2, .keyed = keyed, .system = 300};
+    chat.question_of(505);
+    (void)server.computed(chat, "the first turn");
+    chat.question_of(413);
+    (void)server.computed(chat, "a next turn");
+    other.question_of(1098);
+    (void)server.computed(other, "somebody else");
+    server.edit(chat, 70);
+}
+
+// A client marks its prompt where the server puts the conversation's anchor. The conversation has
+// as many anchors as it may keep and the server as many shared prefixes, so one capture takes the
+// place of one of each: it frees two images, and the plan of the capture counts both.
+void test_mark_on_the_anchor(bool keyed) {
+    for (const std::uint32_t anchors : {1U, 2U}) {
+        ninferno::EngineOptions options                         = small_server(1, 6);
+        options.context_cache.max_shared_prefixes               = 1;
+        options.context_cache.max_long_anchors_per_continuation = anchors;
+        Served engine(options);
+        std::vector<TokenId> text = prompt(9000, 700).token_ids;
+        const auto turn           = [&](PromptCacheMarkerKind kind, std::uint32_t frontier,
+                              bool shared_too = false) {
+            qwen::PreparedPromptData out = prompt(9000, static_cast<std::uint32_t>(text.size()));
+            out.token_ids                = text;
+            const auto mark              = [&](PromptCacheMarkerKind at, std::uint32_t order) {
+                out.context_cache.opportunities.push_back(
+                    {.kind        = at,
+                                            .evidence    = at == PromptCacheMarkerKind::SharedStablePrefix
+                                                               ? SharedCandidateEvidence::ExplicitBoundary
+                                                               : SharedCandidateEvidence::None,
+                                            .frontier    = frontier,
+                                            .input_order = order});
+            };
+            mark(kind, 0);
+            if (shared_too) { mark(PromptCacheMarkerKind::SharedStablePrefix, 1); }
+            if (keyed) { out.context_cache.session_key.emplace().size = 1; }
+            out.context_cache.update_session_index = keyed;
+            const auto answer                      = engine.run(std::move(out), 4);
+            text.insert(text.end(), answer.generated_token_ids.begin(),
+                                  answer.generated_token_ids.end());
+            const auto more = prompt(static_cast<std::uint32_t>(text.size()), 400).token_ids;
+            text.insert(text.end(), more.begin(), more.end());
+            return answer.reused_prompt_tokens;
+        };
+        (void)turn(PromptCacheMarkerKind::SharedStablePrefix, 320);
+        for (std::uint32_t kept = 0; kept < anchors; ++kept) {
+            (void)turn(PromptCacheMarkerKind::PrivateLongAnchor, 704U + 448U * kept);
+        }
+        const auto before = static_cast<std::uint32_t>(text.size()) - 401U;
+        const std::uint32_t reused =
+            turn(PromptCacheMarkerKind::PrivateLongAnchor, (before + 63U) / 64U * 64U, true);
+        if (reused != before) {
+            throw std::runtime_error(with("a mark on the anchor", keyed) +
+                                     ": the turn went on from " + std::to_string(reused) +
+                                     ", not " + std::to_string(before));
+        }
+        const std::vector<std::string> faults = engine.model().texts.take_faults();
+        if (!faults.empty()) {
+            throw std::runtime_error("a mark on the anchor: " + faults.front());
+        }
+    }
+}
+
+// A conversation that keeps one anchor. The next turn's takes the image of the old one, and
+// somebody closes the page while that capture is made, beside another's answer: the old anchor
+// comes back as it was, the rows of the drafter's sliding layer too, and the question behind it,
+// asked in other words, goes on from there.
+void test_closed_in_a_capture(bool keyed) {
+    ninferno::EngineOptions options                         = small_server(2, 4);
+    options.context_cache.max_long_anchors_per_continuation = 1;
+    options.speculative.backend                             = ninferno::SpeculativeBackend::DFlash;
+    options.speculative.draft_tokens                        = 3;
+    rt::ResolvedRequestOptions request; // the model drafts nothing
+    request.execution.speculation = ninferno::RequestSpeculation{.draft_tokens = 0};
+    Served engine(options);
+    std::mutex mutex;
+    std::optional<Served::Core::Submission> leaving;
+    bool in_capture          = false; // closed before the capture was whole
+    engine.model().in_decode = [&] {  // the other's rounds come between two steps of a capture
+        const std::lock_guard lock(mutex);
+        if (leaving && engine.program().has_unsettled_state_fork()) {
+            in_capture = engine.program().has_context_transaction();
+            leaving.reset();
+        }
+    };
+    const Served::Core::Submission beside = engine.submit(prompt(1, 64), 300, true, request);
+    while (engine.stats().decode_rounds == 0) { std::this_thread::yield(); }
+    const auto ask = [&](Chat& chat) {
+        return engine.run(render(chat), 4, true, request).reused_prompt_tokens;
+    };
+    Chat chat{.id = 1, .keyed = keyed};
+    chat.question_of(400);
+    (void)ask(chat);
+    chat.question_of(300);
+    (void)ask(chat);
+    Chat next = chat;
+    next.question_of(200);
+    auto asked = render(next);
+    // A shared prefix there as well: its page is a copy to wait for.
+    asked.context_cache.opportunities.push_back(
+        {.kind        = PromptCacheMarkerKind::SharedStablePrefix,
+         .evidence    = SharedCandidateEvidence::ExplicitBoundary,
+         .frontier    = next.before,
+         .input_order = 9});
+    {
+        const std::lock_guard lock(mutex);
+        leaving.emplace(engine.submit(std::move(asked), 4, true, request));
+    }
+    chat.other_question_of(250);
+    const std::uint32_t reused = ask(chat);
+    const std::lock_guard lock(mutex);
+    const std::string name = with("closed in a capture", keyed);
+    if (leaving) { throw std::runtime_error(name + ": no round came between"); }
+    if (in_capture && reused != chat.before) {
+        throw std::runtime_error(name + ": the other question went on from " +
+                                 std::to_string(reused) + ", not " + std::to_string(chat.before));
+    }
+    const std::vector<std::string> faults = engine.model().texts.take_faults();
+    if (!faults.empty()) { throw std::runtime_error(name + ": " + faults.front()); }
+}
+
+// The last question sent again while somebody else's answer runs and every state is in use: the
+// turn may have to go on from an anchor well before it, and what the conversation holds past that
+// anchor goes. The page is closed before the question is read again. The next one has to find a
+// conversation that is whole: no point of it past its keys.
+void test_closed_on_the_way_back(bool keyed) {
+    ninferno::EngineOptions options                         = small_server(2, 4);
+    options.prefill_chunk                                   = 128;
+    options.context_cache.max_long_anchors_per_continuation = 2;
+    Served engine(options);
+    std::mutex mutex;
+    std::optional<Served::Core::Submission> leaving;
+    engine.model().after_call = [&](std::uint32_t, std::uint32_t, std::size_t) {
+        const std::lock_guard lock(mutex);
+        leaving.reset();
+    };
+    const auto ask = [&](Chat& chat) { return engine.run(render(chat), 4).reused_prompt_tokens; };
+    Chat chat{.id = 1, .keyed = keyed}, other{.id = 2, .keyed = keyed};
+    chat.question_of(900);
+    (void)ask(chat);
+    chat.question_of(300);
+    (void)ask(chat);
+    for (const std::uint32_t tokens : {290U, 280U}) {
+        chat.other_question_of(tokens);
+        (void)ask(chat);
+    }
+    const std::uint32_t anchor = chat.before;
+    chat.question_of(10);
+    (void)ask(chat);
+    other.question_of(300);
+    (void)ask(other);
+    const std::uint64_t rounds            = engine.stats().decode_rounds;
+    const Served::Core::Submission beside = engine.submit(render(other), 4000);
+    while (engine.stats().decode_rounds < rounds + 2U) { std::this_thread::yield(); }
+    {
+        const std::lock_guard lock(mutex);
+        leaving.emplace(engine.submit(render(chat), 4));
+    }
+    chat.question_of(50);
+    const std::uint32_t reused = ask(chat);
+    const std::string name     = with("closed on the way back", keyed);
+    if (reused < anchor) {
+        throw std::runtime_error(name + ": the next turn went on from " + std::to_string(reused) +
+                                 ", not from " + std::to_string(anchor) + " at least");
+    }
+    const std::vector<std::string> faults = engine.model().texts.take_faults();
+    if (!faults.empty()) { throw std::runtime_error(name + ": " + faults.front()); }
+}
+
+} // namespace
+
+int main() {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
+        std::cout << "SKIP: no CUDA device\n";
+        return 77;
+    }
+    int failed      = 0;
+    const auto test = [&](void (*body)(bool)) {
+        for (const bool keyed : {true, false}) {
+            try {
+                body(keyed);
+            } catch (const std::exception& error) {
+                std::cerr << "FAIL " << error.what() << "\n";
+                ++failed;
+            }
+        }
+    };
+    test(test_one_person);
+    test(test_two_people);
+    test(test_new_chat);
+    test(test_shared_prompt);
+    test(test_people_in_turns);
+    test(test_two_lanes);
+    test(test_both_let_go);
+    test(test_page_on_the_host);
+    test(test_mark_on_the_anchor);
+    test(test_closed_in_a_capture);
+    test(test_closed_on_the_way_back);
+    if (failed == 0) { std::cout << "OK conversations\n"; }
+    return failed == 0 ? 0 : 1;
+}

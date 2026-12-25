@@ -196,24 +196,11 @@ bool skip_download(PlannedDrafter& d, const AttachOptions& options) {
 // downloaded whole. False when the mapping needs tensor bytes the head does not hold.
 bool gguf_head_config(const PlannedDrafter& d, const AttachOptions& options, Json& config,
                       std::string& fingerprint, std::string& commit, std::string& file) {
-    constexpr std::uint64_t kFirstHead = 16ULL << 20; // Muse's DFlash metadata: about 9 MiB
-    constexpr std::uint64_t kLastHead  = 256ULL << 20;
-    const auto fetch                   = drafter_fetch(d, options);
-    GgufHead head;
-    std::optional<GgufFile> parsed;
-    for (std::uint64_t want = kFirstHead; !parsed; want *= 4) {
-        head = fetch_gguf_head(d.decl.repo, fetch, want);
-        try {
-            parsed = parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
-                                     head.bytes.size(), head.size, head.path);
-        } catch (const GgufTruncated&) {
-            if (head.bytes.size() >= head.size || want >= kLastHead) { throw; }
-        }
-    }
-    commit = head.commit;
-    file   = fs::path(head.path).filename().string();
+    const GgufHeader header = fetch_gguf_header(d.decl.repo, drafter_fetch(d, options));
+    commit                  = header.commit;
+    file                    = fs::path(header.path).filename().string();
     std::map<std::string, TensorInfo> tensors;
-    for (const auto& tensor : parsed->tensors) {
+    for (const auto& tensor : header.file.tensors) {
         TensorInfo info;
         info.name       = tensor.name;
         info.shape      = tensor.shape();
@@ -230,7 +217,7 @@ bool gguf_head_config(const PlannedDrafter& d, const AttachOptions& options, Jso
         throw std::runtime_error(tensor.name + ": its bytes are not in the metadata");
     };
     try {
-        config = Json::parse(map_gguf_model(*parsed, lookup, read, head.path).config.dump());
+        config = Json::parse(map_gguf_model(header.file, lookup, read, header.path).config.dump());
     } catch (const std::exception& error) {
         // A refusal by name (a DSpine file) stands: the whole file would only be fetched to be
         // refused again.
@@ -239,7 +226,7 @@ bool gguf_head_config(const PlannedDrafter& d, const AttachOptions& options, Jso
                                   "); reading the whole file");
         return false;
     }
-    const auto rebuilt = gguf_frontend_resources(*parsed);
+    const auto rebuilt = gguf_frontend_resources(header.file);
     if (const auto it = rebuilt.files.find("tokenizer.json"); it != rebuilt.files.end()) {
         fingerprint = spec::vocab_fingerprint_text(it->second).value;
     }
@@ -1160,18 +1147,7 @@ std::string hub_vocab_fingerprint(const std::string& spec, const std::string& qu
         }
         auto at  = fetch;
         at.quant = quant;
-        GgufHead head;
-        std::optional<GgufFile> parsed;
-        for (std::uint64_t want = 16ULL << 20; !parsed; want *= 4) {
-            head = fetch_gguf_head(spec, at, want);
-            try {
-                parsed = parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
-                                         head.bytes.size(), head.size, head.path);
-            } catch (const GgufTruncated&) {
-                if (head.bytes.size() >= head.size || want >= (256ULL << 20)) { throw; }
-            }
-        }
-        const auto rebuilt = gguf_frontend_resources(*parsed);
+        const auto rebuilt = gguf_frontend_resources(fetch_gguf_header(spec, at).file);
         if (const auto it = rebuilt.files.find("tokenizer.json"); it != rebuilt.files.end()) {
             return spec::vocab_fingerprint_text(it->second).value;
         }

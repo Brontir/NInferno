@@ -3,7 +3,7 @@
 #include "convert/acquire.h"
 #include "convert/cache.h"
 #include "convert/fetch.h"
-#include "convert/gguf.h"
+#include "convert/gguf_headers.h"
 #include "core/hub_revision.h"
 #include "core/quant_label.h"
 #include "product/plan/plan_facts.h"
@@ -38,24 +38,6 @@ std::string utf8(const fs::path& path) {
 }
 
 } // namespace
-
-// A GGUF header from the first bytes of a file, read longer until its metadata fits.
-convert::GgufFile read_local_head(const fs::path& path) {
-    const std::uint64_t size = fs::file_size(path);
-    for (std::uint64_t want : {8ULL << 20, 64ULL << 20, 512ULL << 20}) {
-        const std::uint64_t n = std::min(want, size);
-        std::string bytes(static_cast<std::size_t>(n), '\0');
-        std::ifstream in(path, std::ios::binary);
-        in.read(bytes.data(), static_cast<std::streamsize>(n));
-        try {
-            return convert::parse_gguf_head(reinterpret_cast<const std::byte*>(bytes.data()),
-                                            bytes.size(), size, utf8(path));
-        } catch (const convert::GgufTruncated&) {
-            if (n == size) { throw; }
-        }
-    }
-    throw std::runtime_error(utf8(path) + ": the GGUF metadata runs past 512 MiB");
-}
 
 namespace {
 
@@ -214,7 +196,8 @@ std::optional<GgufTensorTable> read_tensor_table(const fs::path& path) {
     try {
         if (ascii_lower(path.extension().string()) == ".gguf") {
             return gguf_tensor_table(
-                plan_facts_of_gguf(read_local_head(path), local_gguf_bytes(path)));
+                plan_facts_of_gguf(convert::read_gguf_header(path, convert::GgufArrays::Short),
+                                   local_gguf_bytes(path)));
         }
         return tensor_table_of_artifact(plan_facts_of_artifact(path));
     } catch (const std::exception&) { return std::nullopt; }

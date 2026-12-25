@@ -3,7 +3,7 @@
 
 namespace ninferno::models::qwen3_5::loading {
 
-FrontendResources bind_resources(artifact::Binder& binder, const Config& config) {
+FrontendResources bind_resources(artifact::Binder& binder, const Config& config, bool tokenizer) {
     const auto resource = [&](std::string_view component, std::string_view role) {
         const auto bytes = binder.host_object(binder.resource(component, role));
         return std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -17,7 +17,9 @@ FrontendResources bind_resources(artifact::Binder& binder, const Config& config)
         out.preprocessor_config_json       = resource("vision", "preprocessor_config.json");
         out.video_preprocessor_config_json = resource("vision", "video_preprocessor_config.json");
     }
-    parse_resources(out, config);
+    if (tokenizer || !parse_resources_without_tokenizer(out, config)) {
+        parse_resources(out, config);
+    }
     return out;
 }
 

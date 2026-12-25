@@ -66,6 +66,9 @@ struct PressureTargetProjection {
     PhysicalDelta ownership_transfer_delta;
     PhysicalDelta active_entitlement_delta;
     PhysicalResources source_optional_resources_added;
+    // What a consumed source lets go of as it starts and shares with nobody but the victims: free
+    // only then, with the last of them.
+    PhysicalResources source_release_added;
     std::optional<bool> source_state_fork_required;
     std::optional<bool> source_text_prefix_fork_required;
     std::optional<bool> source_backend_prefix_fork_required;

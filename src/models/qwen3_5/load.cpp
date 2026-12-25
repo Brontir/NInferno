@@ -116,7 +116,9 @@ LoadPlan plan_load(const artifact::Reader& reader, LoadOptions options) {
     out->options = options;
     out->config  = parse_config(reader.directory(), options);
     artifact::Binder binder(reader);
-    out->resources = loading::bind_resources(binder, out->config);
+    // The tokenizer takes a third of a second to build: materialize_model attaches it, after the
+    // weights it can be built beside (runtime::build_start_tokenizer).
+    out->resources = loading::bind_resources(binder, out->config, false);
     loading::Bindings bindings(binder);
     const auto& text = out->config.text;
     out->weights     = bind_model(bindings, reader.directory(), out->config, options,
@@ -138,6 +140,13 @@ std::unique_ptr<Model> materialize_model(LoadPlan&& plan, DeviceContext& device,
     auto data    = std::move(plan.impl_);
     auto backing = artifact::materialize(*data->materialization.source,
                                          std::move(data->materialization), device, observer);
+    if (!data->resources.tokenizer) {
+        const std::uint32_t counted = data->resources.public_token_count;
+        parse_resources(data->resources, data->config);
+        if (data->resources.public_token_count != counted) {
+            throw artifact::ArtifactError("the tokenizer has other ids than its files count");
+        }
+    }
     auto bound =
         loading::resolve_weights(std::move(data->pending), backing, *data->materialization.source);
     DeviceBuffer yarn;
@@ -168,7 +177,12 @@ ops::WeightInput DescribedModel::input(WeightId id) const {
 std::uint32_t public_token_count(const artifact::Reader& reader) {
     const Config config = parse_config(reader.directory(), {});
     artifact::Binder binder(reader);
-    return loading::bind_resources(binder, config).public_token_count;
+    return loading::bind_resources(binder, config, false).public_token_count;
+}
+
+void build_tokenizer(const artifact::Reader& reader) {
+    artifact::Binder binder(reader);
+    (void)loading::bind_resources(binder, parse_config(reader.directory(), {}));
 }
 
 std::unique_ptr<DescribedModel> describe_model(const artifact::Directory& directory,

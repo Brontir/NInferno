@@ -182,7 +182,6 @@ Matrix make_matrix(QType qtype, std::int32_t n, std::int32_t k, std::uint32_t se
                qtype != QType::FP8_E4M3FN_ROW_F32 && !u4_zp_group(qtype) &&
                !is_ggml_block(qtype)) {
         options.row_split_scale = qw::RowSplitScalePattern::Small;
-        options.row_split_codes = qw::RowSplitCodePattern::Hashed;
     }
     options.mxfp4_exponent_shift = mx_shift;
     m.packed = qw::make_patterned_weight(qtype, n, k, seed, options);

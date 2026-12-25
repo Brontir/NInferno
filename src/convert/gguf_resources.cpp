@@ -457,9 +457,8 @@ std::optional<std::uint64_t> id_of(const GgufFile& file, const char* key, std::s
     return static_cast<std::uint64_t>(id);
 }
 
-} // namespace
-
-RebuiltResources gguf_frontend_resources(const GgufFile& file) {
+// gguf_frontend_resources; without `texts` the tokenizer's two files are named and left empty.
+RebuiltResources frontend_resources(const GgufFile& file, bool texts) {
     RebuiltResources out;
     if (const auto* tmpl = file.find("tokenizer.chat_template"); tmpl && tmpl->is_string()) {
         out.files["chat_template.jinja"] = tmpl->get<std::string>();
@@ -468,23 +467,15 @@ RebuiltResources gguf_frontend_resources(const GgufFile& file) {
         out.notes.push_back("chat_template.jinja: the GGUF has no tokenizer.chat_template");
     }
     const auto* model_name = file.find("tokenizer.ggml.model");
-    const auto* tokens     = file.find("tokenizer.ggml.tokens");
-    if (!model_name || !model_name->is_string() || !tokens || !tokens->is_array()) {
+    if (!model_name || !model_name->is_string() || !file.holds_array("tokenizer.ggml.tokens")) {
         out.notes.push_back("tokenizer files: the GGUF has no tokenizer.ggml vocabulary");
         return out;
     }
     Vocabulary v;
-    v.tokens.reserve(tokens->size());
-    for (const auto& token : *tokens) { v.tokens.push_back(token.get<std::string>()); }
-    v.types.assign(v.tokens.size(), kNormal);
-    if (const auto* types = file.find("tokenizer.ggml.token_type"); types && types->is_array()) {
-        for (std::size_t i = 0; i < types->size() && i < v.types.size(); ++i) {
-            v.types[i] = (*types)[i].get<int>();
-        }
-    }
-    if (const auto* merges = file.find("tokenizer.ggml.merges"); merges && merges->is_array()) {
-        for (const auto& merge : *merges) { v.merges.push_back(merge.get<std::string>()); }
-    }
+    v.tokens = file.array<std::string>("tokenizer.ggml.tokens");
+    v.types  = file.array<int>("tokenizer.ggml.token_type");
+    v.types.resize(v.tokens.size(), kNormal);
+    if (texts) { v.merges = file.array<std::string>("tokenizer.ggml.merges"); }
     const auto count  = v.tokens.size();
     const auto token  = [&](std::optional<std::uint64_t> id) {
         return id ? OJson(v.tokens[*id]) : OJson(nullptr);
@@ -524,20 +515,20 @@ RebuiltResources gguf_frontend_resources(const GgufFile& file) {
             return out;
         }
         out.files["tokenizer.json"] =
-            gpt2_tokenizer(v, added, *gpt2, adds_bos ? bos : std::nullopt);
+            texts ? gpt2_tokenizer(v, added, *gpt2, adds_bos ? bos : std::nullopt) : std::string();
         out.notes.push_back("tokenizer.json rebuilt from tokenizer.ggml (gpt2 BPE, pre " + pre_s +
                             (adds_bos ? ", BOS prepended" : "") + ")");
     } else if (kind == "gemma4") {
         std::uint64_t unresolved = 0;
         out.files["tokenizer.json"] =
-            gemma4_tokenizer(v, added, unk ? v.tokens[*unk] : std::string(), unresolved);
+            texts ? gemma4_tokenizer(v, added, unk ? v.tokens[*unk] : std::string(), unresolved)
+                  : std::string();
         out.notes.push_back("tokenizer.json rebuilt from tokenizer.ggml (gemma4 byte-fallback BPE)" +
                             (unresolved ? ", " + std::to_string(unresolved) +
                                               " merges not resolvable into vocabulary pairs"
                                         : std::string()));
     } else if (kind == "llama") {
-        const auto* score_list = file.find("tokenizer.ggml.scores");
-        if (!score_list || !score_list->is_array() || score_list->size() != count) {
+        if (file.array_length("tokenizer.ggml.scores") != count) {
             out.notes.push_back("tokenizer.json: a SentencePiece vocabulary without one score "
                                 "per token is not rebuilt; supply the Hugging Face tokenizer files");
             return out;
@@ -547,9 +538,7 @@ RebuiltResources gguf_frontend_resources(const GgufFile& file) {
                                 "rebuilt; supply the Hugging Face tokenizer files");
             return out;
         }
-        std::vector<float> scores;
-        scores.reserve(count);
-        for (const auto& s : *score_list) { scores.push_back(s.get<float>()); }
+        const std::vector<float> scores = file.array<float>("tokenizer.ggml.scores");
         if (std::adjacent_find(scores.begin(), scores.end(), std::not_equal_to<>()) ==
             scores.end()) {
             // Converted from a tokenizer.json (TheBloke's TinyLlama): the merge ranks are gone.
@@ -561,8 +550,9 @@ RebuiltResources gguf_frontend_resources(const GgufFile& file) {
         const auto* prefix = file.find("tokenizer.ggml.add_space_prefix");
         const bool prefix_space = !(prefix && prefix->is_boolean()) || prefix->get<bool>();
         out.files["tokenizer.json"] =
-            spm_tokenizer(v, scores, added, unk ? v.tokens[*unk] : std::string(),
-                          adds_bos ? bos : std::nullopt, prefix_space);
+            texts ? spm_tokenizer(v, scores, added, unk ? v.tokens[*unk] : std::string(),
+                                  adds_bos ? bos : std::nullopt, prefix_space)
+                  : std::string();
         out.notes.push_back(std::string("tokenizer.json rebuilt from tokenizer.ggml (SentencePiece "
                                         "BPE, merges from the piece scores") +
                             (prefix_space ? ", space prefix" : "") +
@@ -616,7 +606,7 @@ RebuiltResources gguf_frontend_resources(const GgufFile& file) {
             config["pad_token"] = "<|endoftext|>";
         }
     }
-    out.files["tokenizer_config.json"] = compact(config);
+    out.files["tokenizer_config.json"] = texts ? compact(config) : std::string();
     out.notes.push_back("tokenizer_config.json rebuilt: " + std::to_string(added.size()) +
                         " added tokens, " + std::to_string(specials) +
                         " special (from CONTROL token types)");
@@ -667,6 +657,18 @@ RebuiltResources gguf_frontend_resources(const GgufFile& file) {
     }
     out.files["generation_config.json"] = compact(generation);
     out.notes.push_back("generation_config.json rebuilt from the tokenizer.ggml token ids");
+    return out;
+}
+
+} // namespace
+
+RebuiltResources gguf_frontend_resources(const GgufFile& file) {
+    return frontend_resources(file, true);
+}
+
+std::set<std::string> gguf_frontend_roles(const GgufFile& file) {
+    std::set<std::string> out;
+    for (const auto& [role, text] : frontend_resources(file, false).files) { out.insert(role); }
     return out;
 }
 
