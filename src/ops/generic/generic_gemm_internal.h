@@ -242,19 +242,9 @@ bool volta_hmma_codec(WeightCodec codec);
 int volta_hmma_k_multiple(WeightCodec codec);
 bool volta_hmma_takes(WeightCodec codec, const GemmArgs& args);
 
-// The tile a call of the route runs, by eight-token column groups (1, 2 or 4) and by the teams of
-// four warps of a CTA. The figures: a GV100, ggml's formats and Q8.
+// The tile of a launch of the route: its eight-token column groups (1, 2 or 4), and the teams of
+// four warps that share a CTA's 32 rows. The figures: a GV100, ggml's formats and Q8.
 constexpr int volta_hmma_groups(int tokens) { return tokens <= 8 ? 1 : tokens <= 16 ? 2 : 4; }
-
-// A team a half of K, else a team goes through both. Half the way pays where the SMs then hold as
-// many warps: 9 to 28 % less time at 5120 x 14336. A warp with both sides of a SwiGLU takes more
-// than 128 registers at eight columns unless its format is a light one: 11 % less at 14336 x 5120
-// with IQ2_XXS, 3 to 14 % more with the K-quants and Q8.
-constexpr bool volta_hmma_halves(WeightCodec codec, Epilogue epilogue, int groups) {
-    return groups == 1 && (epilogue != Epilogue::SwiGlu || codec == WeightCodec::GgmlIq2Xxs ||
-                           codec == WeightCodec::GgmlIq2Xs || codec == WeightCodec::GgmlIq2S ||
-                           codec == WeightCodec::GgmlIq3Xxs || codec == WeightCodec::GgmlIq1M);
-}
 
 // A team a side of a SwiGLU, else a warp holds both: with 32 columns the registers of these formats
 // do not suffice for that (IQ2_S and Q5_K 10 to 25 % less time so, Q3_K and Q6_K half).
@@ -264,18 +254,21 @@ constexpr bool volta_hmma_sides(WeightCodec codec, Epilogue epilogue, int groups
             codec == WeightCodec::GgmlQ5K || codec == WeightCodec::GgmlQ6K);
 }
 
-// Whether each CTA of a call of at most eight columns converts the activation it reads, which on a
-// short row costs less than a launch that converts it once: 9.0 against 10.8 us at 2048 x 1024; at
-// 4096 rows even at K = 2048 with eight columns and at 3072 with four, 3 to 13 % more at K = 4096
-// with eight. With a byte a weight on longer ones too, where a CTA waits for the weights: 2 to 8 %
-// less at 4096 x 5120.
-constexpr bool volta_hmma_own_stage(WeightCodec codec, int k, int tokens) {
-    return tokens <= 8 && k <= (codec == WeightCodec::Q8 ? 5120 : tokens <= 4 ? 3072 : 2048);
-}
+// Up to eight columns: whether two teams take a half of K each (else one takes both), and whether
+// each CTA converts the activation it reads (else a launch converts it once for all). By the call's
+// CTAs an SM, volta_hmma_form.cpp; without room for a converted activation the CTAs convert it.
+struct VoltaHmmaForm {
+    bool halves = false;
+    bool own    = false;
+};
 
-// The workspace of a call's activation as the kernel stages it, a launch's columns at a time; 0
-// where the CTAs convert their own.
-[[nodiscard]] std::size_t volta_hmma_room_bytes(WeightCodec codec, int k, int tokens);
+[[nodiscard]] VoltaHmmaForm volta_hmma_form(WeightCodec codec, Epilogue epilogue, int rows, int k,
+                                            int tokens, int sms, bool room = true);
+// The format's name in the kernel's rows of facts (compiled_codecs.h).
+[[nodiscard]] std::string_view volta_hmma_format(WeightCodec codec);
+
+// The workspace of a call's activation as the kernel stages it, a launch's columns at a time.
+[[nodiscard]] std::size_t volta_hmma_room_bytes(int k, int tokens);
 // room: those bytes, or null (the call then takes launches of eight columns, whose CTAs convert
 // their own; the same bytes come out).
 void launch_volta_hmma(WeightCodec codec, Epilogue epilogue, const GemmArgs& args, void* room,

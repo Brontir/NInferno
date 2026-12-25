@@ -1207,17 +1207,11 @@ VoltaKind volta_takes(QType q, int k, int T) {
 
 // The formats' names in the kernels' rows (compiled_codecs.h).
 std::string_view volta_fmt(WeightCodec codec, VoltaKind kind) {
-    if (kind == VoltaKind::Hmma) {
-        switch (codec) {
+    if (kind == VoltaKind::Hmma) return detail::generic::volta_hmma_format(codec);
+    switch (codec) {
 #define NINFERNO_VOLTA_NAME(CODEC, TYPE)                                                           \
     case WeightCodec::CODEC:                                                                       \
         return #TYPE;
-            NINFERNO_VOLTA_HMMA_CODECS(NINFERNO_VOLTA_NAME)
-        default:
-            return "";
-        }
-    }
-    switch (codec) {
         NINFERNO_VOLTA_GEMV_CODECS(NINFERNO_VOLTA_NAME)
 #undef NINFERNO_VOLTA_NAME
     default:
@@ -1261,9 +1255,11 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
             return whole * *a + *b;
         }
         const int t = static_cast<int>(T), groups = g::volta_hmma_groups(t);
-        const bool halves = g::volta_hmma_halves(*codec, ep, groups);
-        const bool sides  = g::volta_hmma_sides(*codec, ep, groups);
-        const bool own    = g::volta_hmma_own_stage(*codec, static_cast<int>(k), t);
+        const bool sides = g::volta_hmma_sides(*codec, ep, groups);
+        const auto [halves, own] =
+            groups == 1 ? g::volta_hmma_form(*codec, ep, static_cast<int>(n), static_cast<int>(k),
+                                             t, static_cast<int>(c.sms))
+                        : g::VoltaHmmaForm{};
         warps = 4.0 * (halves ? 2 : 1) * (sides ? 2 : 1), rows_cta = kVoltaCtaRows;
         ctas = std::ceil(n / rows_cta);
         r    = section_row(c, "vhmma",

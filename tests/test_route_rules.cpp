@@ -896,7 +896,7 @@ const std::vector<NotRule>& not_rules() {
         {"route_analyzer.cpp", "kL1MinKib", 1,
          "a price input: the L1 an SM keeps beside its shared memory (no call is compared to it)"},
         {"generic_volta_hmma.cuh", "kCtaRows", 1, "a kernel's rows per CTA (a tile shape)"},
-        {"generic_volta_hmma.cuh", "kMin", 7,
+        {"generic_volta_hmma.cuh", "kMin", 11,
          "a template parameter of a kernel (does the codec carry a min)"},
         {"generic_volta_hmma.cuh", "kWarpRows", 1, "a kernel's rows per warp (a tile shape)"},
         {"generic_w4a4.cu", "kRowsPerBlock", 1, "a kernel's tile rows (a tile shape, counted)"},

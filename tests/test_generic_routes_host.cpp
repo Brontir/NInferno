@@ -4,7 +4,9 @@
 // committed kernel-facts snapshot is readable. CPU, no toolkit.
 
 #include "core/machine_facts.h"
+#include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring_compiled.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/generic_variant_rules.h"
@@ -259,6 +261,35 @@ void wide_grids() {
 
 } // namespace
 
+// Volta's tile of up to eight columns (volta_hmma_form.cpp) on a Quadro GV100's 80 SMs.
+void volta_forms() {
+    const auto rows = kf::section_rows("70", "vhmma");
+    const auto form = [](WeightCodec codec, gen::Epilogue epilogue, int n, int k, int tokens) {
+        return gen::volta_hmma_form(codec, epilogue, n, k, tokens, 80);
+    };
+    // Every form has its facts: without them the law would not know it.
+    for (const WeightCodec codec : gen::kCompiledVoltaHmmaCodecs) {
+        for (const char* tile :
+             {" 0 1 0 0 ", " 0 1 1 0 ", " 1 1 0 0 ", " 1 1 1 0 ", " 2 1 0 0 ", " 2 1 1 0 "}) {
+            for (const char* own : {"0", "1"}) {
+                const std::string key = std::string(gen::volta_hmma_format(codec)) + tile + own;
+                check(std::ranges::any_of(rows, [&](const auto& row) { return row.first == key; }),
+                      "facts of vhmma " + key);
+            }
+        }
+    }
+    const auto head = form(WeightCodec::GgmlQ6K, gen::Epilogue::Store, 248320, 2048, 1);
+    check(!head.halves && !head.own, "a head: one team, x converted once");
+    check(form(WeightCodec::GgmlIq2Xxs, gen::Epilogue::AddResidual, 5120, 14336, 8).halves,
+          "two CTAs an SM of a long row: two teams");
+    check(form(WeightCodec::GgmlQ3K, gen::Epilogue::Store, 2048, 1024, 1).own,
+          "a short row of few: the CTAs convert x");
+    check(
+        gen::volta_hmma_form(WeightCodec::GgmlQ6K, gen::Epilogue::Store, 248320, 2048, 1, 80, false)
+            .own,
+        "no room for x converted: the CTAs convert it");
+}
+
 int main() {
     // Route names: one name a route, parsed back to it.
     const FamilyCount families[] = {
@@ -329,6 +360,7 @@ int main() {
     ring_ctas_by_memory();
     ring_ctas_leave_the_companion_room();
     wide_grids();
+    volta_forms();
 
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";

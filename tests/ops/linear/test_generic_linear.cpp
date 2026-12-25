@@ -1146,8 +1146,7 @@ int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, s
     DeviceBuffer x(activation.size() * 2);
     x.copy_from_host(activation.data(), x.bytes);
     const auto residual = make_linear_activation(out_rows, wide, seed + 5U, ActivationCompute::A16);
-    const WeightCodec codec = format_facts(f.qtype).codec.value();
-    DeviceArena roomy(generic::volta_hmma_room_bytes(codec, k, wide) + 256), bare(256);
+    DeviceArena roomy(generic::volta_hmma_room_bytes(k, wide) + 256), bare(256);
     const generic::Problem problem{f.qtype, policy, out_rows, k,
                                    gated(op)       ? generic::Epilogue::SwiGlu
                                    : op == Op::Add ? generic::Epilogue::AddResidual
@@ -1250,8 +1249,7 @@ int check_volta_hmma_accuracy(const Format& f, std::int32_t k, float mean, std::
     x.copy_from_host(activation.data(), x.bytes);
     DeviceBuffer out(static_cast<std::size_t>(rows) * t * 2);
     cuda_check(cudaMemset(out.p, 0, out.bytes), "zero");
-    DeviceArena workspace(
-        generic::volta_hmma_room_bytes(format_facts(f.qtype).codec.value(), k, t) + 256);
+    DeviceArena workspace(generic::volta_hmma_room_bytes(k, t) + 256);
     const generic::Problem problem{f.qtype, ops::LinearPolicy::A16Only, rows, k,
                                    generic::Epilogue::Store};
     const generic::Route route = generic::select_route(problem, device.weight, t, false);
@@ -3778,10 +3776,12 @@ int main() {
                 check_volta_hmma_invariance(f, Op::Add, 72, 512, ops::LinearPolicy::AllowA8, 81U);
             failures += check_volta_hmma_invariance(f, Op::SwiGlu, 40, 768,
                                                     ops::LinearPolicy::A16Only, 83U);
-            // One superblock, whose second half is empty, and a K long enough for a launch that
-            // stages the activation of a narrow call, of halves that differ by a superblock.
-            failures += check_volta_hmma_invariance(f, Op::Linear, 72, 256,
-                                                    ops::LinearPolicy::A16Only, 101U);
+            // The forms of a narrow call (volta_hmma_form): one superblock, which one team of
+            // warps takes, and a K long enough for a launch that converts the activation, of halves
+            // that differ by a superblock.
+            for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu})
+                failures +=
+                    check_volta_hmma_invariance(f, op, 72, 256, ops::LinearPolicy::A16Only, 101U);
             for (const Op op : {Op::Linear, Op::SwiGlu})
                 failures +=
                     check_volta_hmma_invariance(f, op, 72, 5376, ops::LinearPolicy::A16Only, 103U);

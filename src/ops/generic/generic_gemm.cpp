@@ -1052,10 +1052,10 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         args.add_sums   = rmma_add_sums() ? 1 : 0;
         if (!current_features().mma_tensor && volta_hmma_takes(codec, args)) {
             // The activation as the kernel stages it, where the workspace has room for it.
-            const std::size_t bytes = volta_hmma_room_bytes(codec, w.k, args.tokens);
+            const std::size_t bytes = volta_hmma_room_bytes(w.k, args.tokens);
             std::optional<WorkspaceArena::Scope> room_scope;
             void* room = nullptr;
-            if (bytes > 0 && workspace_free(workspace).value_or(0) >= bytes) {
+            if (workspace_free(workspace).value_or(0) >= bytes) {
                 room_scope.emplace(workspace->scope());
                 room = workspace->alloc_bytes(bytes, 256).data;
             }

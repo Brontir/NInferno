@@ -139,16 +139,15 @@ std::size_t rmma_group_sums_bytes(WeightCodec codec, std::int32_t k, std::int32_
 }
 
 namespace {
-// The codec of a weight the HMMA kernel reads (its format, whole K runs), nullopt for another.
-std::optional<WeightCodec> volta_hmma_reads(QType qtype, std::int32_t k) {
-    if (current_features().mma_tensor) return std::nullopt;
+// Whether the HMMA kernel reads a weight: its format, whole K runs.
+bool volta_hmma_reads(QType qtype, std::int32_t k) {
+    if (current_features().mma_tensor) return false;
     Weight w{};
     w.qtype = qtype;
     try {
         const WeightCodec codec = codec_of(w);
-        if (volta_hmma_codec(codec) && (k % volta_hmma_k_multiple(codec)) == 0) return codec;
-    } catch (const std::exception&) {}
-    return std::nullopt;
+        return volta_hmma_codec(codec) && (k % volta_hmma_k_multiple(codec)) == 0;
+    } catch (const std::exception&) { return false; }
 }
 
 // Every width of an interval up to max_tokens runs the HMMA kernel, which reads the quantized
@@ -156,7 +155,7 @@ std::optional<WeightCodec> volta_hmma_reads(QType qtype, std::int32_t k) {
 // inside a prefill every call takes the tiled route, prefill_route_tokens).
 bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
     return prefill_route_tokens(max_tokens) <= volta_hmma_max_tokens() &&
-           volta_hmma_reads(qtype, k).has_value();
+           volta_hmma_reads(qtype, k);
 }
 } // namespace
 
@@ -377,8 +376,8 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
             : 0;
     mmq = std::max(mmq, volta);
     // Volta's HMMA kernel takes the activation of a call of its widths staged as f16 fragments.
-    if (const auto codec = volta_hmma_reads(problem.qtype, problem.k)) {
-        mmq = std::max(mmq, volta_hmma_room_bytes(*codec, problem.k, max_tokens));
+    if (volta_hmma_reads(problem.qtype, problem.k)) {
+        mmq = std::max(mmq, volta_hmma_room_bytes(problem.k, max_tokens));
     }
     // The register MMA's group-sums plane of a min-term format (rmma_group_sums): at any width of
     // the interval, since a prefill profile's last chunk takes it below kPrefillBandMinTokens too.

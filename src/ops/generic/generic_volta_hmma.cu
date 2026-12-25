@@ -24,13 +24,14 @@
 // fragments of a warp's 32 lanes side by side, which a load takes without a bank conflict. A CTA
 // works on one superblock (or one of each half of K) while it stages the next.
 //
-// Who shares the work of a CTA's 32 rows is the format's and the width's (volta_hmma_halves and
-// volta_hmma_sides). A lone warp waits: for its lookups, for each MMA of a chain, for the other
-// warps at the end of a superblock - about 2,000 clocks a superblock whatever its 360 instructions
-// - and a grid of 5120 rows is two warps a scheduler. A second team of four warps takes the other
-// half of K at up to eight columns (GV100, IQ2_XXS 5120 x 14336: 83 -> 63 us; gate and up of 14336
-// rows, whose grid does fill the SMs, 113 -> 108). At 32 columns the sums of both sides of a SwiGLU
-// leave some formats too few registers: there each side has a team.
+// Who shares the work of a CTA's 32 rows goes by the call. A lone warp waits: for its lookups, for
+// each MMA of a chain, for the other warps at the end of a superblock - about 2,000 clocks a
+// superblock whatever its 360 instructions - and a grid of 5120 rows is two warps a scheduler. A
+// second team of four warps takes the other half of K at up to eight columns where the SMs have
+// room for it (GV100, IQ2_XXS 5120 x 14336: 83 -> 63 us), and not where thousands of CTAs fill
+// them (Q6_K, a head of 248320 x 2048: 677 -> 776 us; volta_hmma_form.cpp). At 32 columns the sums
+// of both sides of a SwiGLU leave some formats too few registers: there each side has a team
+// (volta_hmma_sides).
 //
 // Arithmetic: the A operand is the code itself (less its zero point, or with kBias in it), an
 // exact f16 integer, so the tensor cores sum exact products of codes and f16 activations in FP32
@@ -47,6 +48,7 @@
 // token's bytes depend on its own column only, never on the call's T or its other tokens, and
 // repeat run to run.
 #include "core/device.h"
+#include "core/device_class.h"
 #include "ops/common/mma.cuh"
 #include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm.cuh"
@@ -470,32 +472,31 @@ __global__ __launch_bounds__((Split ? 2 : 1) * (Apart ? 2 : 1) * kWarps *
 #endif
 }
 
-template <class H, WeightCodec Codec, Epilogue E, int NG, bool Self>
+template <class H, WeightCodec Codec, Epilogue E, int NG, bool Split, bool Self>
 void launch_tile(const GemmArgs& args, cudaStream_t stream) {
-    constexpr bool kHalves = volta_hmma_halves(Codec, E, NG);
-    constexpr bool kApart  = volta_hmma_sides(Codec, E, NG);
-    volta_hmma_kernel<H, E, NG, kHalves, kApart, Self>
+    constexpr bool kApart = volta_hmma_sides(Codec, E, NG);
+    volta_hmma_kernel<H, E, NG, Split, kApart, Self>
         <<<static_cast<unsigned>((args.rows + kCtaRows - 1) / kCtaRows),
-           (kHalves ? 2 : 1) * (kApart ? 2 : 1) * kWarps * 32, 0, stream>>>(args);
+           (Split ? 2 : 1) * (kApart ? 2 : 1) * kWarps * 32, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }
 
-template <class H, WeightCodec Codec, int NG, bool Self>
+template <class H, WeightCodec Codec, int NG, bool Split, bool Self>
 void launch_epilogue(Epilogue epilogue, const GemmArgs& args, cudaStream_t stream) {
     switch (epilogue) {
     case Epilogue::Store:
-        launch_tile<H, Codec, Epilogue::Store, NG, Self>(args, stream);
+        launch_tile<H, Codec, Epilogue::Store, NG, Split, Self>(args, stream);
         return;
     case Epilogue::AddResidual:
-        launch_tile<H, Codec, Epilogue::AddResidual, NG, Self>(args, stream);
+        launch_tile<H, Codec, Epilogue::AddResidual, NG, Split, Self>(args, stream);
         return;
     case Epilogue::SwiGlu:
-        launch_tile<H, Codec, Epilogue::SwiGlu, NG, Self>(args, stream);
+        launch_tile<H, Codec, Epilogue::SwiGlu, NG, Split, Self>(args, stream);
         return;
     }
 }
 
-template <class H, WeightCodec Codec, int NG>
+template <class H, WeightCodec Codec, int NG, bool Split>
 void launch_staged(Epilogue epilogue, GemmArgs args, void* room, cudaStream_t stream) {
     const int runs      = ((args.k + 255) >> 8) * NG * 8; // a warp each, two a CTA
     const int blocks    = std::min((runs + 1) / 2, 640);
@@ -505,7 +506,17 @@ void launch_staged(Epilogue epilogue, GemmArgs args, void* room, cudaStream_t st
                                     args.tokens, static_cast<uint4*>(room));
     CUDA_CHECK(cudaGetLastError());
     args.x = room;
-    launch_epilogue<H, Codec, NG, false>(epilogue, args, stream);
+    launch_epilogue<H, Codec, NG, Split, false>(epilogue, args, stream);
+}
+
+template <class H, WeightCodec Codec, bool Split>
+void launch_narrow(bool own, Epilogue epilogue, const GemmArgs& args, void* room,
+                   cudaStream_t stream) {
+    if (own) {
+        launch_epilogue<H, Codec, 1, Split, true>(epilogue, args, stream);
+    } else {
+        launch_staged<H, Codec, 1, Split>(epilogue, args, room, stream);
+    }
 }
 
 template <class H, WeightCodec Codec>
@@ -522,14 +533,17 @@ void launch_format(Epilogue epilogue, const GemmArgs& args, void* room, cudaStre
             part.out[s] = static_cast<__nv_bfloat16*>(args.out[s]) +
                           static_cast<std::int64_t>(t) * args.ld[s];
         }
-        if (room == nullptr || volta_hmma_own_stage(Codec, part.k, part.tokens)) {
-            launch_epilogue<H, Codec, 1, true>(epilogue, part, stream);
-        } else if (const int groups = volta_hmma_groups(part.tokens); groups == 1) {
-            launch_staged<H, Codec, 1>(epilogue, part, room, stream);
+        if (const int groups = volta_hmma_groups(part.tokens); groups == 4) {
+            launch_staged<H, Codec, 4, false>(epilogue, part, room, stream);
         } else if (groups == 2) {
-            launch_staged<H, Codec, 2>(epilogue, part, room, stream);
+            launch_staged<H, Codec, 2, false>(epilogue, part, room, stream);
+        } else if (const auto form =
+                       volta_hmma_form(Codec, epilogue, part.rows, part.k, part.tokens,
+                                       current_device_class().sms, room != nullptr);
+                   form.halves) {
+            launch_narrow<H, Codec, true>(form.own, epilogue, part, room, stream);
         } else {
-            launch_staged<H, Codec, 4>(epilogue, part, room, stream);
+            launch_narrow<H, Codec, false>(form.own, epilogue, part, room, stream);
         }
     }
 }
