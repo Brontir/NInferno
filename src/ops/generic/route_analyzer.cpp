@@ -1328,10 +1328,11 @@ std::optional<int> ring_schedule_of(std::string_view route) {
 // with four 6.6 and 5.8.
 //
 // Over 38 matrices of nine formats at 8 to 32 tokens, calls of 25 us and more on seven boards, RTX
-// 3060 to 5090, in a graph (2026-12-25), the price is 5.7 % off with int8 activations and 7.9 with
-// 16-bit ones, 3.8 and 6.3 within a board. With the MMA's own 16 clocks, the reference clock
-// (kRingClock) and no unit more: 6.7 and 7.6, 4.7 and 6.6, and an RTX 5070 Ti, whose DRAM brings an
-// SM the most bytes a clock of the RTX 40 and 50, has 24 int8 tokens 6.4 % over 16, for 2.2.
+// 3060 to 5090, in a graph (2026-12-25), the price is 5.9 % off with int8 activations and 9.9 with
+// 16-bit ones, 3.8 and 7.1 within a board. With the MMA's own 16 clocks, the reference clock
+// (kRingClock) and no unit more: 6.9 and 9.4, 4.7 and 7.1, and an RTX 5070 Ti, whose DRAM brings an
+// SM the most bytes a clock of the RTX 40 and 50, has 24 int8 tokens 6.4 % over 16; measured they
+// take 2.2 more, here 4.9. Q3_K at 32 tokens of 16 bits is a third too cheap on an RTX 50.
 //
 // What the SMs of an RTX 40 or 50 do of it in a clock of the board's reference rate: under the tile
 // they run a tenth over that, 1.06 to 1.17 of it in these calls and 1.05 to 1.14 in a server's
