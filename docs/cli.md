@@ -543,6 +543,11 @@ cells measured with the same wait).
 this GPU over the built-in corpus and writes a profile; `ninferno spec-reselect <profile.json>`
 selects again over a saved tune's measurements with this build's rules, without measuring. Both
 take `--key value` pairs and refuse unknown keys. The full rules are in `apps/cli/spec_tune.cpp`.
+The corpus is 32 requests of the kinds people send (code, mathematics, prose, thinking), 256 tokens
+an answer. Half of each kind is asked greedily, half with the model's own sampling. Plain decode
+writes 64 tokens of an answer: it yields a token a step whatever the text is.
+On a board whose driver reports a thermal slowdown the tune lets it cool and takes the slowed
+requests again, with five minutes of rest at most; what stayed slowed is named in the profile's settings.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -550,9 +555,10 @@ take `--key value` pairs and refuse unknown keys. The full rules are in `apps/cl
 | `--budget-seconds S` | `900` | Stop starting new configurations after `S` seconds. |
 | `--repeat R` | `1` | Corpus passes per configuration. |
 | `--kv-dtype`, `--max-context N`, `--prefill-chunk N` | `bf16`, `4096`, `1024` | The engine settings measured with. |
-| `--corpus FILE` | built in | Prompt corpus. |
+| `--corpus FILE` | built in | Prompt corpus (`src/spec/data/spec_corpus.json` shows its form; `"greedy": false` asks a prompt with the model's own sampling). |
 | `--decode-wait auto\|spin\|block` | `spin` | How the tune's engines wait for their rounds ([decode round pacing](#decode-round-pacing)). |
 | `--cuda-sync MODE`, `--route-table FILE`, `--route-dir DIR`, `--drafter-registry FILE` | `spin`, the shipped tables, the compiled-in registry | The CUDA synchronization schedule, the route tables the tune's engines run (a lab tunes against tables under test) and the drafter registry; recorded in the settings when given, the files by content (one that cannot be read is refused). |
+| `--weight-walk auto\|on\|off`, `--start-timing on\|off\|retune` | `auto`, `on` | As a server takes them ([route selection](maintainer/environment.md#route-tables-and-lab-tuners)): the tune's engines start as a server does, with the companion of the rounds and the first start's timing. Recorded in the settings when given. |
 | `--device N\|pci:BUSID\|GPU-UUID` | `0` | The GPU, as `ninferno` takes it: N counts GPUs in PCI bus order. |
 | `--out PROFILE` | `<model>.ninferno.spec_profile.json` | Where the profile goes. Serving reads it only when named: `ninferno-serve ... --spec-profile PROFILE` (likewise `ninferno` and the Gemma 4 app); a named tune that does not serve (unreadable, or another artifact, GPU class or drafters) refuses start-up. |
 | `--profile PROFILE` | `<model>.ninferno.spec_profile.json` | With `--load`: the tune whose choices the load bounds are measured for. |

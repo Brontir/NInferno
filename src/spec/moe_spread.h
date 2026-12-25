@@ -1,9 +1,10 @@
 #pragma once
 
-// The distinct routed experts one decode call reads, for the price of a decode step
-// (spec/round_cost.cpp moe_read_fraction).
+// The distinct routed experts one decode call reads and the rows each of them gets, for the price
+// of a decode step (spec/round_cost.cpp moe_read_fraction, experts).
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -42,6 +43,35 @@ inline constexpr double kMoeRowPower   = 0.77;
     const double unread =
         std::exp(std::lgamma(b + n) - std::lgamma(b) + std::lgamma(a + b) - std::lgamma(a + b + n));
     return (1 - unread) / pick;
+}
+
+// The rows a tile of an expert's grouped kernel takes at most.
+inline constexpr std::int32_t kMoeTileRows = 8;
+
+// The tiles an expert read runs, by their rows ([r]: of r rows), on the average over the experts of
+// a call that gives each `mean` rows. The rows fall on the experts as chance spreads them:
+// Poisson's counts of one and more with that mean, a count past eight in whole tiles of eight and
+// the rest. The mean alone, rounded, priced a round of three drafts a tenth above one of two or
+// four: a call has experts of one row and of eight, not all of the same three.
+[[nodiscard]] inline std::array<double, kMoeTileRows + 1> moe_expert_tiles(double mean) noexcept {
+    std::array<double, kMoeTileRows + 1> tiles{};
+    if (!(mean > 1)) {
+        tiles[1] = 1;
+        return tiles;
+    }
+    // The rate r of the counts whose mean above zero is `mean`: r = mean x (1 - e^-r).
+    double rate = mean;
+    for (int i = 0; i < 200; ++i) { rate = mean * -std::expm1(-rate); }
+    const auto most = static_cast<std::int32_t>(std::ceil(mean + 10 * std::sqrt(mean) + 10));
+    double share    = 1 / std::expm1(rate); // of a count of `rows`, among the counts above zero
+    for (std::int32_t rows = 1; rows <= most; ++rows) {
+        share *= rate / rows;
+        tiles[kMoeTileRows] += share * (rows / kMoeTileRows);
+        if (const auto rest = rows % kMoeTileRows; rest > 0) {
+            tiles[static_cast<std::size_t>(rest)] += share;
+        }
+    }
+    return tiles;
 }
 
 } // namespace ninferno::spec

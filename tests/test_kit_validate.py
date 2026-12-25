@@ -370,18 +370,25 @@ class Spec(unittest.TestCase):
         self.assertTrue(r["verdict"].startswith("not used: S3 unknown"))
 
     def test_no_reference_cases(self):
-        # Another target, another engine key, other settings, one lab card, a +head configuration.
+        # Another target, another engine key, other settings, a configuration no lab pair measured.
         self.assertIn("no lab pair", " ".join(judge(spec_run(), pairs=[]).get("notes")))
         out = judge(spec_run(), pairs=[lab_pair(engine="ninferno-spec-2"), lab_pair("ad102:128sm", engine="x")])
         self.assertTrue(row(out, "acceptance mtp:3")["verdict"].startswith("no reference"))
         out = judge(spec_run(), pairs=[lab_pair(settings="max context 8192, greedy"), lab_pair("ad102:128sm", settings="x")])
         self.assertTrue(row(out, "acceptance mtp:3")["verdict"].startswith("no reference"))
         self.assertTrue(out["candidate"].startswith("no: the tune's settings"))
-        self.assertTrue(row(judge(spec_run(), pairs=[lab_pair()]), "acceptance mtp:3")["verdict"]
-                        .startswith("no reference: fewer than 2 lab cards"))
         run = spec_run()
         run["profile"]["measurements"] = measurements(configs=("mtp:3+head",))
-        self.assertIn("proposal head", row(judge(run), "acceptance mtp:3+head")["verdict"])
+        self.assertEqual("no reference: the lab measured no mtp:3+head",
+                         row(judge(run), "acceptance mtp:3+head")["verdict"])
+
+    def test_one_lab_card_that_added_up_its_runs(self):
+        # The registry holds one card a model, and its pair adds up the runs of a tune: 24 or 32
+        # prompts a section of plain decode where the user's one run has 8 (DECISIONS 220).
+        pair = lab_pair()
+        for m in pair["tune"]["measurements"]:
+            m["prompts"] *= 4 if m["config"] == "plain" else 1
+        self.assertIn("confirms", row(judge(spec_run(), pairs=[pair]), "acceptance mtp:3")["verdict"])
 
     def test_lab_pairs_of_other_menus_are_left_out(self):
         # The registry's pairs of one target need not share a menu: one without the label is no
@@ -391,7 +398,7 @@ class Spec(unittest.TestCase):
         out = judge(spec_run(), pairs=[lab_pair(), lab_pair("ad102:128sm", t=3.45), third])
         self.assertIn("lab cards 2", " ".join(row(out, "acceptance mtp:3")["notes"]))
         lone = judge(spec_run(), pairs=[lab_pair(), third])
-        self.assertIn("fewer than 2 lab cards", row(lone, "acceptance mtp:3")["verdict"])
+        self.assertIn("lab cards 1", " ".join(row(lone, "acceptance mtp:3")["notes"]))
         none = judge(spec_run(), pairs=[third, third])
         self.assertIn("the lab measured no mtp:3", row(none, "acceptance mtp:3")["verdict"])
 

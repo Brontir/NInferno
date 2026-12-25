@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -223,8 +224,8 @@ int main() {
         expect(extra(sp::ProposalRows{{{"dflash", 400}}}) == 0,
                "another drafter's rows are not its own");
     }
-    // A MoE: the experts a call reads are priced as one matrix of them all, each over the tokens
-    // routed to it; a bank without a price, by the bytes it reads at the DRAM's rate.
+    // A MoE: the experts a call reads are priced as one matrix of them all, over the rows of the
+    // tiles they run; a bank without a price, by the bytes it reads at the DRAM's rate.
     {
         // Two matrices an expert.
         const sp::LinearGroup bank{
@@ -237,11 +238,20 @@ int main() {
         moe.target.linears.push_back(bank);
         const sp::StepPrices dense(facts, card), prices(moe, card);
         const auto routed = [&](std::int32_t rows, std::int32_t streams) {
-            const double read = std::round(256 * sp::moe_read_fraction(moe.target, rows, streams));
-            sp::LinearGroup all = bank;
-            all.n               = bank.n * std::int64_t(read);
-            all.count           = 2;
-            return ms(all, std::int32_t(std::max(1.0, std::round(rows * streams * 8 / read))));
+            const double read = 256 * sp::moe_read_fraction(moe.target, rows, streams);
+            const auto tiles  = sp::moe_expert_tiles(rows * streams * 8 / read);
+            const auto below  = std::int64_t(std::bit_floor(std::uint64_t(read)));
+            const auto of     = [&](std::int64_t size) {
+                sp::LinearGroup all = bank;
+                all.n               = bank.n * size;
+                all.count           = 2;
+                double sum          = 0;
+                for (std::int32_t r = 1; r <= sp::kMoeTileRows; ++r) {
+                    if (tiles[std::size_t(r)] > 0) { sum += tiles[std::size_t(r)] * ms(all, r); }
+                }
+                return sum;
+            };
+            return std::lerp(of(below), of(2 * below), read / double(below) - 1);
         };
         expect(near(prices.terms({})->experts, routed(1, 1)) &&
                    near(prices.terms({})->matrices, dense.terms({})->matrices + routed(1, 1)) &&
@@ -249,7 +259,7 @@ int main() {
                         dense.terms({}, {}, 4)->matrices + routed(1, 4)) &&
                    near(prices.terms(config("mtp:3"), {}, 2)->matrices,
                         dense.terms(config("mtp:3"), {}, 2)->matrices + routed(4, 2)),
-               "a MoE's step: the experts its rows read, each over its own rows");
+               "a MoE's step: the experts its rows read, over the rows of their tiles");
         const auto one = prices.terms({}), round = prices.terms(config("mtp:3"), {}, 2);
         expect(near(one->row_work, (70000 + 2e6 * 8 / 256) / clocks) &&
                    near(one->expert_row, 2e6 * 8 / 256 / clocks) &&
@@ -303,6 +313,33 @@ int main() {
                "one request: the same");
         expect(sp::moe_read_fraction(sp::PassFacts{.bytes = 1, .params = 1}, 8) == 1.0,
                "a dense pass reads all its weights");
+    }
+    // The tiles of an expert read: one of one row where a call gives each a single one, no row lost
+    // whatever the mean, and a price that grows with it row by row.
+    {
+        const auto rows_of = [](double mean) {
+            const auto tiles = sp::moe_expert_tiles(mean);
+            double rows = 0, run = 0;
+            for (std::size_t r = 1; r < tiles.size(); ++r) {
+                rows += double(r) * tiles[r];
+                run += tiles[r];
+            }
+            return std::pair(rows, run);
+        };
+        const auto alone = sp::moe_expert_tiles(1);
+        expect(alone[1] == 1 && rows_of(1) == std::pair(1.0, 1.0),
+               "one row an expert: one tile of it");
+        double last = 1;
+        for (double mean = 1.1; mean < 40; mean *= 1.1) {
+            const auto [rows, run] = rows_of(mean);
+            expect(near(rows, mean, 1e-6), "every row of an expert is in one of its tiles");
+            expect(run >= last && run < 1 + mean / sp::kMoeTileRows + 0.01,
+                   "more rows an expert run as many tiles or more, eight rows in one");
+            last = run;
+        }
+        const auto some = sp::moe_expert_tiles(2.5);
+        expect(some[1] > 0.2 && some[2] > 0.2 && some[3] > 0.15 && some[8] > 0,
+               "experts of one call get different counts of rows");
     }
     // Nothing to price: a card of unknown rates, facts without matrices, a matrix without a price,
     // no price registered.

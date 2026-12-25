@@ -42,15 +42,14 @@ namespace ninferno::spec {
 
 struct RoundFacts; // spec/round_cost.h
 
-// Bumped whenever an engine change moves speculation speed or acceptance enough to invalidate
-// earlier profiles (verify routes, drafter kernels, round structure). 2: a tune's rounds hold the
-// drafter's drafts alone, no copies from the context (DECISIONS 173), and drafters are stored in
-// Q4.
-inline constexpr const char* kSpecEngineVersion = "ninferno-spec-2";
-// The version whose registry records still serve a model without one of today's: their rounds'
-// tokens hold what copies from the context brought (5.2 a round of three drafts on code), so they
-// are never pooled with today's, and what their rounds took is an earlier engine's.
-inline constexpr const char* kSpecEngineFormer = "ninferno-spec-1";
+// Bumped whenever a change of the engine or of the corpus moves speculation speed or acceptance
+// enough to invalidate earlier profiles (verify routes, drafter kernels, round structure, what is
+// asked). 2: a tune's rounds hold the drafter's drafts alone, no copies from the context
+// (DECISIONS 173), and drafters are stored in Q4. 3: the corpus asks what people ask; its code
+// had been eight textbook functions, where a round of eleven DFlash drafts yielded nine tokens
+// and yields four on a request for a class with its tests (DECISIONS 220). A record of another
+// version answers nothing: the registry's are all of this one (tests/test_spec.cpp).
+inline constexpr const char* kSpecEngineVersion = "ninferno-spec-3";
 
 // A corpus section's share of the mix every choice is judged on: the lab's benchmark tasks
 // (examples/cli/messages, the text ones that decode an answer, each one request of its section,
@@ -227,6 +226,11 @@ struct Profile {
     // every other source) or "none" (set_unpriced_load: nothing to price it from); "" where unsaid.
     // Not written to a profile file.
     std::string load_basis;
+    // Whether its rounds give their columns to the likeliest places of the draft tree
+    // (EngineSupport::draft_columns, in a mode that has them): what a round takes and yields is
+    // then that of the round a server runs (columns_served), in the measurements, the scales below
+    // and all that is chosen by them. Not written to a profile file.
+    bool draft_columns = false;
     // What the requests decoded together do to a round's price (#303), by configuration label and
     // number of streams: R_1(k) / R_C(k), a round over a plain step at one request over the same at
     // C (spec::StepPrices::round_cost), for the depths 1..k of each choice, served, portable and
@@ -236,9 +240,11 @@ struct Profile {
     // nobody priced it: the one-request gain then stands as a ceiling.
     std::map<std::string, std::map<std::int32_t, double>> joint_scale;
     // One request's round price at each configuration and depth joint_scale prices (R_1), by
-    // label. Only the ratio of two depths is read: a depth the profile did not measure is priced
-    // from a deeper one it did
-    // (priced_gain, #1486). Not written to a profile file; empty where nobody priced it.
+    // label, in plain steps; with columns (draft_columns) the served round's over what they add to
+    // the chain's tokens, so that it is a price of those. A depth the profile did not measure is
+    // priced from a deeper one it did by the ratio of the two (priced_gain, #1486), and the
+    // expert offload adds its misses (price_expert_offload). Not written to a profile file; empty
+    // where nobody priced it.
     std::map<std::string, double> round_price_one;
     // What side drafts do to a round's price (SpeculativeOptions::side_draft_tokens), by
     // configuration label (MTP's) and number of streams, 1..kPricedStreams: entry m - 1 is the
@@ -386,6 +392,20 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // gives the tokens of a round within 0.7 % (rms), where one drafter differs from the mean of the
 // others by 0.8; the easy and the hard half of the chats lie within 0.04 of one curve.
 [[nodiscard]] double mended_share(std::int32_t sides, std::int32_t depth) noexcept;
+
+// The columns a server gives a round of `config` at `streams` requests (priced_side_drafts' count
+// of them beside the chain's, chosen over the draft tree), against the round of the chain alone:
+// over the mix of the measured sections, or for the tokens of one of them (`section`, a
+// measurement of a depth of `config`). 1 and 1 where its rounds verify their chains
+// (Profile::draft_columns, drafts_beside_chains).
+struct ColumnsServed {
+    double over  = 1.0; // the round's time
+    double yield = 1.0; // its tokens
+};
+
+[[nodiscard]] ColumnsServed columns_served(const Profile& profile, const SpecConfig& config,
+                                           std::int32_t streams,
+                                           const Measurement* section = nullptr);
 
 // The side drafts of a row beside a chain of `config` in a launch of `streams` rows, its verify
 // columns past the chain's length: the count m, from 0, whose rounds take the least time over the

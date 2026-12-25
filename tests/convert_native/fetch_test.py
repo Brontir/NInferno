@@ -87,6 +87,10 @@ def main() -> int:
     hub.add_repo("org/gguf", ggufs)
     hub.add_repo("org/gguf-twice", {"m-Q8_0.gguf": blob(1600, 30), "mtp-m-Q4_0.gguf": blob(1601, 31),
                                      "old/mtp-m-Q4_0.gguf": blob(1602, 32)})
+    # Two builds without their second part, which is one of the n-gram tables kept beside them.
+    ngram = {"m-Q4_K_M-00001-of-00002.gguf": blob(1700, 33), "m-Q6_K-00001-of-00002.gguf": blob(1701, 34),
+             "ngram/m-ngram-BF16.gguf": blob(1900, 35), "ngram/m-ngram-Q8_0.gguf": blob(1800, 36)}
+    hub.add_repo("org/gguf-ngram", ngram)
     ggufhead = {"m-Q4_K_M.gguf": blob(3 * MIB + 5, 50), "m-Q8_0.gguf": blob(2 * MIB, 51)}
     hub.add_repo("org/ggufhead", ggufhead)
     hub.repos["org/ggufhead"]["no_sizes"] = True
@@ -436,6 +440,22 @@ def main() -> int:
             fetch("org/gguf", "--quant", width, cache=f"cache-{width}")
             picked[width] = sorted(p.name for p in (work / f"cache-{width}" / "models--org--gguf" / "snapshots" /
                                                      "c0ffee0123456789abcdef0123456789abcdef01").iterdir())
+        # A build's missing second part is the smaller table, under the part's own name; the other
+        # build takes the one that is there, and both start again without the hub.
+        shared = work / "cache-ngram" / "models--org--gguf-ngram"
+        fetch("org/gguf-ngram", "--quant", "Q6_K", cache="cache-ngram")
+        fetch("org/gguf-ngram", "--quant", "Q4_K_M", cache="cache-ngram")
+        offline = fetch("org/gguf-ngram", "--quant", "Q4_K_M", cache="cache-ngram", check=False,
+                        env={"HF_HUB_OFFLINE": "1"})
+        snapshot = next((shared / "snapshots").iterdir())
+        table = ngram["ngram/m-ngram-Q8_0.gguf"]
+        case("gguf shared n-gram table",
+             sorted(p.name for p in snapshot.rglob("*.gguf")) ==
+             ["m-Q4_K_M-00001-of-00002.gguf", "m-Q4_K_M-00002-of-00002.gguf",
+              "m-Q6_K-00001-of-00002.gguf", "m-Q6_K-00002-of-00002.gguf"]
+             and (snapshot / "m-Q6_K-00002-of-00002.gguf").read_bytes() == table
+             and (snapshot / "m-Q4_K_M-00002-of-00002.gguf").read_bytes() == table
+             and len(list((shared / "blobs").iterdir())) == 3 and offline.returncode == 0)
         case("gguf quantization choice",
              default_pick == ["m-Q8_0.gguf"]
              and q6 == ["m-Q6_K-00001-of-00002.gguf", "m-Q6_K-00002-of-00002.gguf"]
@@ -465,10 +485,10 @@ def main() -> int:
         if len(sys.argv) > 3:
             probe = Path(sys.argv[3]).resolve()
 
-            def head(quant, count, repo="org/ggufhead", begin=None):
+            def head(quant, count, repo="org/ggufhead", begin=None, cache="cache-head"):
                 environment = {k: v for k, v in os.environ.items() if k not in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")}
                 environment["HF_ENDPOINT"] = base
-                result = subprocess.run([str(probe), repo, quant, str(count), str(work / "cache-head")]
+                result = subprocess.run([str(probe), repo, quant, str(count), str(work / cache)]
                                         + ([str(begin)] if begin is not None else []),
                                         capture_output=True, text=True, env=environment)
                 return json.loads(result.stdout) if result.returncode == 0 else {"error": result.stderr}
@@ -480,6 +500,16 @@ def main() -> int:
                  and first.get("bytes") == MIB and ranges == [f"bytes=0-{MIB - 1}"])
             whole = head("Q8_0", 8 * MIB)
             case("gguf head of a short file", whole.get("size") == 2 * MIB and whole.get("bytes") == 2 * MIB)
+            # A read the connection ends inside is asked again (a hub's CDN closes one on which many
+            # reads were stopped early).
+            sha = hub.sha(ggufhead["m-Q4_K_M.gguf"])
+            hub.behavior[sha] = {"cut_once"}
+            reset()
+            again = head("Q4_K_M", MIB, cache="cache-head-cut")
+            hub.behavior.pop(sha)
+            ranges = [r[1] for r in stats()["requests"] if r[0].startswith("/cdn/")]
+            case("gguf head cut short: asked again", again.get("first") == first.get("first") and
+                 again.get("bytes") == MIB and ranges == [f"bytes=0-{MIB - 1}"] * 2)
             # A window from an offset (gguf_quants_head_bytes): the slice asked for, also from a CDN
             # that ignores the range and answers 200 with the whole file (Codex on #170).
             data = ggufhead["m-Q4_K_M.gguf"]

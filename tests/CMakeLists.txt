@@ -39,6 +39,10 @@ if(TARGET ninferno_connect)
     LIBRARIES ninferno_connect PkgConfig::NGHTTP2 OpenSSL::SSL OpenSSL::Crypto)
 endif()
 
+# A tune's measurement that heat slowed is taken again after a rest (core/board_heat.h): no GPU.
+ninferno_add_test(ninferno_board_heat_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_board_heat.cpp")
+
 # Speculation support (registry, corpus, fingerprints, profiles, watchdog, manifests): no GPU.
 ninferno_add_test(ninferno_spec_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec.cpp"

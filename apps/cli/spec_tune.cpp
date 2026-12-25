@@ -13,6 +13,7 @@
 #include "spec_tune.h"
 
 #include "artifact/reader.h"
+#include "core/board_heat.h"
 #include "core/clock.h"
 #include "core/decode_graph.h"
 #include "core/sha256.h"
@@ -92,6 +93,13 @@ RequestOptions greedy(std::uint32_t budget) {
     return r;
 }
 
+// A request of the corpus as a server runs it: greedily, or with the model's own sampling.
+RequestOptions asked(const spec::CorpusPrompt& prompt, std::int32_t tokens) {
+    RequestOptions r = greedy(static_cast<std::uint32_t>(tokens));
+    if (!prompt.greedy) { r.execution.sampling = {.seed = 1}; }
+    return r;
+}
+
 // A request's speculation under a bound of `bound` drafts, as a step of the server's engine bounded
 // at `bound` runs it: at its own depth when that is no deeper (with its watchdog), else at the
 // bound with no watchdog (a load-capped round is not judged); 0: plain decode.
@@ -105,8 +113,9 @@ RequestSpeculation bounded(RequestSpeculation speculation, std::uint32_t bound) 
 std::string corpus_digest(const spec::Corpus& corpus) {
     std::string bytes;
     for (const auto& p : corpus.prompts) {
-        bytes += p.id + '\n' + p.family + '\n' + (p.thinking ? "1" : "0") + '\n' +
-                 std::to_string(p.max_tokens) + '\n' + p.text + '\0';
+        bytes += p.id + '\n' + p.family + '\n' + (p.thinking ? "1" : "0") +
+                 (p.greedy ? "" : " own sampling") + '\n' + std::to_string(p.max_tokens) + '\n' +
+                 p.text + '\0';
     }
     return ninferno::sha256_hex(bytes);
 }
@@ -168,6 +177,12 @@ TuneEngine tune_engine(const std::map<std::string, std::string>& flags) {
     if (const auto it = flags.find("drafter-registry"); it != flags.end()) {
         engine.drafter_registry = it->second;
     }
+    if (const auto it = flags.find("weight-walk"); it != flags.end()) {
+        engine.maintainer.weight_walk = parse_weight_walk(it->second);
+    }
+    if (const auto it = flags.find("start-timing"); it != flags.end()) {
+        engine.maintainer.start_timing = parse_tune_mode(it->second, "--start-timing");
+    }
     if (const auto it = flags.find("expert-offload"); it != flags.end()) {
         const std::string& value = it->second;
         if (value == "auto") {
@@ -205,6 +220,12 @@ void name_tune_engine(nlohmann::json& settings, const TuneEngine& engine) {
     }
     if (!engine.drafter_registry.empty()) {
         settings["drafter_registry"] = product::drafter_registry_label(engine.drafter_registry);
+    }
+    if (engine.maintainer.weight_walk != WeightWalkMode::Auto) {
+        settings["weight_walk"] = weight_walk_name(engine.maintainer.weight_walk);
+    }
+    if (engine.maintainer.start_timing != TuneMode::On) {
+        settings["start_timing"] = tune_mode_name(engine.maintainer.start_timing);
     }
 }
 
@@ -860,24 +881,42 @@ int run_spec_tune(int argc, char** argv) {
         }
         flags[key.substr(2)] = argv[++i];
     }
-    static const std::set<std::string, std::less<>> kKnown = {
-        "applies-to",       "budget-seconds",
-        "configs",          "corpus",
-        "cuda-sync",        "decode-wait",
-        "device",           "draft-width",
-        "drafter-registry", "expert-cpu",
-        "expert-offload",   "gpu-class",
-        "kv-dtype",         "load",
-        "load-depths",      "max-context",
-        "max-tokens",       "measured-on",
-        "min-gain",         "out",
-        "prefill-chunk",    "profile",
-        "passes",           "publish",
-        "repeat",           "requires",
-        "resume",           "route-dir",
-        "route-table",      "sliding-kv-dtype",
-        "temperature",      "thinking",
-        "tolerance",        "top-p"};
+    static const std::set<std::string, std::less<>> kKnown = {"applies-to",
+                                                              "budget-seconds",
+                                                              "configs",
+                                                              "corpus",
+                                                              "cuda-sync",
+                                                              "decode-wait",
+                                                              "device",
+                                                              "draft-width",
+                                                              "drafter-registry",
+                                                              "expert-cpu",
+                                                              "expert-offload",
+                                                              "gpu-class",
+                                                              "kv-dtype",
+                                                              "load",
+                                                              "load-depths",
+                                                              "max-context",
+                                                              "max-tokens",
+                                                              "measured-on",
+                                                              "min-gain",
+                                                              "out",
+                                                              "prefill-chunk",
+                                                              "profile",
+                                                              "passes",
+                                                              "publish",
+                                                              "repeat",
+                                                              "requires",
+                                                              "resume",
+                                                              "route-dir",
+                                                              "route-table",
+                                                              "sliding-kv-dtype",
+                                                              "start-timing",
+                                                              "temperature",
+                                                              "thinking",
+                                                              "tolerance",
+                                                              "top-p",
+                                                              "weight-walk"};
     for (const auto& [key, value] : flags) {
         if (!kKnown.contains(key)) {
             throw std::invalid_argument("spec-tune: unknown flag --" + key);
@@ -971,11 +1010,14 @@ int run_spec_tune(int argc, char** argv) {
     }
     profile.key.drafters   = spec::drafter_key(ids);
     const auto max_context = parse_u32(text("max-context", "4096").c_str(), "max-context");
+    // The corpus's own word on it: half of its questions name no sampling (DECISIONS 220).
+    const bool sampled = std::any_of(corpus.prompts.begin(), corpus.prompts.end(),
+                                     [](const spec::CorpusPrompt& p) { return !p.greedy; });
     char settings[160];
     std::snprintf(settings, sizeof(settings),
-                  "max context %u, prefill chunk %s, KV %s, greedy, wait %s", max_context,
+                  "max context %u, prefill chunk %s, KV %s, %s, wait %s", max_context,
                   text("prefill-chunk", "1024").c_str(), text("kv-dtype", "bf16").c_str(),
-                  decode_wait.c_str());
+                  sampled ? "greedy and the model's sampling" : "greedy", decode_wait.c_str());
     profile.settings = settings;
     if (engine.pacing.cuda_sync != CudaSyncSchedule::Spin) {
         profile.settings +=
@@ -992,10 +1034,21 @@ int run_spec_tune(int argc, char** argv) {
         profile.settings +=
             ", drafter registry " + product::drafter_registry_label(engine.drafter_registry);
     }
+    if (engine.maintainer.weight_walk != WeightWalkMode::Auto) {
+        profile.settings +=
+            std::string(", weight walk ") + weight_walk_name(engine.maintainer.weight_walk);
+    }
+    if (engine.maintainer.start_timing != TuneMode::On) {
+        profile.settings +=
+            std::string(", start timing ") + tune_mode_name(engine.maintainer.start_timing);
+    }
 
+    // A request that heat slowed runs again once the board has rested: the configurations are
+    // timed one after another, and the later ones would lose to the first by the fan.
+    CoolRuns cool(board_heat(device));
     std::map<std::string, std::vector<TokenId>> reference;
     for (const auto& config : configs) {
-        if (config.enabled() && ninferno::seconds_since(started) > budget) {
+        if (config.enabled() && ninferno::seconds_since(started) - cool.rested_seconds() > budget) {
             profile.skipped.push_back(config.label());
             continue;
         }
@@ -1004,7 +1057,11 @@ int run_spec_tune(int argc, char** argv) {
         engine.apply(options);
         options.device         = device;
         options.max_context    = max_context;
-        options.kv_capacity    = KvCapacityPolicy::explicit_capacity(max_context);
+        // The pool is sized as a server's is: a start whose sizes are all given does not warm its
+        // kernels up, and without the warm-up no round is raced (model_instance.cpp). The rounds of
+        // 12B on an RTX 4070 Ti then took 4 % longer than a server's at one width and not at the
+        // next.
+        options.kv_capacity    = KvCapacityPolicy::automatic();
         options.prefill_chunk  = parse_u32(text("prefill-chunk", "1024").c_str(), "prefill-chunk");
         // The KV storage serve runs (EngineOptions: BF16) unless asked; the dense family and
         // nemotron_h keep BF16 only.
@@ -1035,8 +1092,9 @@ int run_spec_tune(int argc, char** argv) {
         }
         const auto run = [&](const spec::CorpusPrompt& p) {
             auto prepared = engine->prepare(user_prompt(p));
-            return engine->generate(std::move(prepared),
-                                    greedy(static_cast<std::uint32_t>(p.max_tokens)));
+            const auto tokens =
+                config.enabled() ? p.max_tokens : std::min(p.max_tokens, spec::kPlainTuneTokens);
+            return engine->generate(std::move(prepared), asked(p, tokens));
         };
         (void)run(corpus.prompts.front()); // warm routes and graphs
         for (const char* family : spec::kFamilies) {
@@ -1046,8 +1104,11 @@ int run_spec_tune(int argc, char** argv) {
             for (const auto& p : corpus.prompts) {
                 if (p.family != family) { continue; }
                 for (int r = 0; r < repeat; ++r) {
-                    const std::uint64_t kernels = graph_kernels_launched();
-                    const auto result           = run(p);
+                    std::uint64_t kernels = 0;
+                    const auto result     = cool([&] {
+                        kernels = graph_kernels_launched();
+                        return run(p);
+                    });
                     // The kernels its graphs launched, a round's (its rounds and the fallback
                     // steps replaying the round's graph) or a plain step's; a request that tripped
                     // its watchdog or decoded plain steps is left out.
@@ -1070,6 +1131,7 @@ int run_spec_tune(int argc, char** argv) {
                     m.rounds += static_cast<std::int64_t>(result.speculative.rounds);
                     m.drafted += static_cast<std::int64_t>(result.speculative.drafted_tokens);
                     m.accepted += static_cast<std::int64_t>(result.speculative.accepted_tokens);
+                    if (!p.greedy) { continue; } // sampled: each configuration its own answer
                     if (!config.enabled() && r == 0) { reference[p.id] = ids; }
                     const auto& ref = reference[p.id];
                     const auto n    = std::min(ref.size(), ids.size());
@@ -1087,6 +1149,16 @@ int run_spec_tune(int argc, char** argv) {
                          static_cast<long long>(m.compared));
             profile.measurements.push_back(m);
         }
+    }
+    if (cool.again() + cool.slowed() > 0) {
+        std::fprintf(stderr,
+                     "spec-tune: heat lowered the board's clocks: %d requests taken again after "
+                     "%.0f s of rest, %d kept as they were slowed\n",
+                     cool.again(), cool.rested_seconds(), cool.slowed());
+    }
+    if (cool.slowed() > 0) {
+        profile.settings +=
+            ", " + std::to_string(cool.slowed()) + " requests slowed by the board's heat";
     }
     spec::select(profile);
     profile.tune_seconds = ninferno::seconds_since(started);
