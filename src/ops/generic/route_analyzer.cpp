@@ -1330,8 +1330,13 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const g::RingWork work   = g::ring_work(codec);
     const g::RingTile tile =
         g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T), k, c.cc);
-    const g::RingBoard board{static_cast<int>(c.sms), static_cast<int>(c.smem_sm), c.bpc, c.banks,
-                             c.cc};
+    const int banks = static_cast<int>(memory_of(c).banks);
+    const g::RingBoard board{static_cast<int>(c.sms),
+                             static_cast<int>(c.smem_sm),
+                             c.bpc,
+                             banks,
+                             c.cc,
+                             g::ring_rows_a_clock(banks, static_cast<int>(c.sms), c.clk)};
     const g::RingGrid grid = g::ring_grid(shape, work, tile, static_cast<int>(rows), k, board);
     const double eights    = tile.columns / 8.0;
     const double products  = g::ring_products(work);
@@ -1345,7 +1350,10 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
         g::ring_warp_instructions(work, tile) + (direct ? g::kRingQuantizeInstructions : 0);
     const double sm =
         load.units * (tile.threads() / 32.0) / kPartitions * (instructions + mma) / c.clk;
-    const double read = bytes / (c.bus * c.ceil);
+    // The weight at the rate its runs get of DRAM, two units' at once where the tile reads ahead.
+    const double read =
+        bytes / (c.bus * c.ceil) *
+        g::ring_read_slowdown(shape, tile.superblocks * (grid.ahead ? 2 : 1), k, board);
     const int parts   = grid.ctas * tile.columns * tile.rows / 4;
     // The quantizer's launch and the tile's behind it, each at the mode's: a graph's node is half a
     // stream's launch.
