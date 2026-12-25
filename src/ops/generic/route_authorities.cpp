@@ -42,6 +42,19 @@ RouteAnswer measured_here(Route route, std::string_view source) {
     return RouteAnswer{route, Evidence{Evidence::Kind::Measured, Evidence::Ranker::None, source}};
 }
 
+// What a start's own timing gave the call: the tile its rounds took beside their companion
+// (--round-tiles: a verdict of theirs, or the maintainer's `on`), else the winner of its duel
+// (--start-timing).
+std::optional<RouteAnswer> timed_here(const Ask& ask, const Problem& problem,
+                                      const Weight& weight) {
+    if (const auto tile = given_tile(ask, problem, weight)) {
+        return round_tiles() == RoundTiles::On ? by_pin(*tile, "round-tiles")
+                                               : measured_here(*tile, "round-tiles");
+    }
+    if (const auto won = dueled_route(ask, problem, weight)) return measured_here(*won, "duel");
+    return std::nullopt;
+}
+
 // "8.9:128sm": a measured gate's donor, which the gate tables name by their board alone.
 std::string board_label(const Board& b) {
     return std::to_string(b.major) + "." + std::to_string(b.minor) + ":" + std::to_string(b.sms) +
@@ -175,8 +188,8 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
             return measured_here(*r, "shortlist");
     }
     if (ask.policy == RoutePolicy::Relative) {
-        // The ranking's first routes timed on this board (--start-timing) before their order.
-        if (const auto r = dueled_route(ask, problem, weight)) return measured_here(*r, "duel");
+        // What this board's own timing of the call's routes gave it, before their order.
+        if (const auto timed = timed_here(ask, problem, weight)) return *timed;
         if (const auto r = relative_route(ask, problem, weight)) {
             return RouteAnswer{
                 *r, Evidence{Evidence::Kind::Predicted, Evidence::Ranker::None, "relative"}};
@@ -202,7 +215,7 @@ std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
     if (ask.prefill()) return std::nullopt;
     const auto ring = ring_verify_route(problem, weight, ask.tokens);
     if (!ring) return std::nullopt;
-    if (const auto won = dueled_route(ask, problem, weight)) return measured_here(*won, "duel");
+    if (const auto timed = timed_here(ask, problem, weight)) return *timed;
     return by_rule(*ring, "ring-verify-rule");
 }
 
@@ -828,7 +841,10 @@ RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, b
     auto ask          = resolve_ask(call.tokens, prefill);
     auto answer       = select_for_ask(ask, problem, weight);
     const auto source = answer.evidence.source;
-    if (source != "shortlist" && source != "relative" && source != "duel") { return answer; }
+    if (source != "shortlist" && source != "relative" && source != "duel" &&
+        source != "round-tiles") {
+        return answer;
+    }
 
     const auto r = answer.route;
     if (workspace_free_route(r, problem, weight, call.tokens, prefill,
@@ -886,9 +902,11 @@ std::optional<std::array<Launch, 2>> gated_pair_launches(Family family, const Pa
         call.workspace_free = workspace_capacity_bytes(alone, h.weight, call.tokens, call.tokens);
         halves[i]           = launch_answer(alone, *h.weight, prefill, call);
         if (halves[i].executed.family == family) continue;
-        // Rounds were timed with the tile for the pair's halves.
-        if (halves[i].executed.family == Family::RingMma && duels_for_companion())
+        // The rounds gave the half the tile, by their times with the pair's halves on it or by
+        // the pin: the pair leaves it there. Where no round gives the tile the walk has the half.
+        if (halves[i].executed.family == Family::RingMma && round_tiles() != RoundTiles::Off) {
             return std::nullopt;
+        }
         const Ask walk = without_isolated_overrides(resolve_ask(call.tokens, prefill));
         halves[i] =
             launched(select_for_ask(walk, alone, *h.weight), alone, *h.weight, prefill, call);

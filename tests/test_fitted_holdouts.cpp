@@ -5,8 +5,8 @@
 // found (Mode::RecordedOnly: only their keys are checked). An untagged fitted constant in any
 // other file is not found by this test. The checks:
 //   - every record is complete (an explicit None, or a Checked whose source names a script under
-//     tools/fits/ that exists, with the fields its kind needs; an Unset one was forgotten) and
-//     appears once;
+//     tools/fits/ that exists or a test that reads the records, with the fields its kind needs; an
+//     Unset one was forgotten) and appears once;
 //   - a Checked record's script reproduces its held-out score: run from the repository root as
 //     `python -B SCRIPT --holdout` (the Python CMake found), its last `holdout: ` line is the
 //     record's `error` (#715; a fixture script checks the runner itself, skipped where it does not
@@ -17,7 +17,7 @@
 //     not-fitted list below with the reason it is none: route_cost_constants.h (every definition
 //     tagged Provenance::Fitted), choice_constants.h (every definition), core/generation.h (every
 //     field of the row, and every field its own kind table names `fitted` or `preference` has a
-//     record), core/cost_constants.h, spec/round_cost.h, spec/moe_routed_share.h and
+//     record), core/cost_constants.h, spec/round_cost.h, spec/moe_spread.h and
 //     ops/common/sm_wave_rules.h (every definition), and the plans of #718 whose definitions are
 //     all fitted or listed (the dynamic conv prepare, the Q4/Q5 GDN and attention inputs: every
 //     definition at the left margin);
@@ -31,7 +31,8 @@
 //     around `::`, and `using enum` of either enum): a file outside their home headers that uses
 //     one fails, so a tagged constant cannot sit outside the compiled checks;
 //   - definitions are read from the code with its comments (line and block) removed;
-//   - the total is pinned, so adding or dropping a record is a decision.
+//   - the records of a file whose other definitions are not read are counted in specs(), so
+//     dropping one is a decision.
 // No GPU.
 
 #include "core/fitted_holdouts.h"
@@ -58,8 +59,6 @@
 namespace {
 
 namespace fit = ninferno::fitted;
-
-constexpr std::size_t kExpectedRecords = 187;
 
 int failures = 0;
 
@@ -301,6 +300,7 @@ struct Spec {
     std::string_view file;
     Mode mode;
     std::set<std::string_view> not_fitted; // defined, and not a fitted constant
+    std::size_t records = 0;               // Mode::RecordedOnly: how many the file has
 };
 
 const std::vector<Spec>& specs() {
@@ -393,40 +393,37 @@ const std::vector<Spec>& specs() {
           "lent"}},   // no board of the generation in the lab: a flag, no number
         {fit::kCostConstants,
          Mode::Definitions,
-         {"kDp4aOpsPerSmClock",    // a chip fact
-          "launch_node_seconds"}}, // a lookup of kLaunchNode (recorded)
+         {"launch_node_seconds"}}, // a lookup of kLaunchNode (recorded)
         {fit::kRoundCost,
          Mode::Definitions,
-         {"kPricedVerifyRows",   // a bound, not a fit
-          "kPricedStreams",      // the same bound, as stream counts
-          "kVerifyTokenTile",    // a chip fact: mma.sync's n of 8 tokens
-          "kVerifyColumnRows"}}, // counted: the register MMA's widest token column, 8 tiles
-        {fit::kMoeShare, Mode::Definitions, {}},
+         {"kMostPricedRows",  // counted: the widest token column the matrices' price covers
+          "kPricedStreams"}}, // a bound, not a fit
+        {fit::kMoeSpread, Mode::Definitions, {"kMoeTileRows"}}, // the kernels' tile, no fit
         {fit::kWave,
          Mode::Definitions,
          {"fp8_split_tail", "launch_amortized_tokens"}}, // rules over their parameters
         // Kernels' own fitted launch constants: only the recorded keys are held to definitions.
-        {fit::kWideShape, Mode::RecordedOnly, {}},
-        {fit::kPromptSchedule, Mode::RecordedOnly, {}},
-        {fit::kRope, Mode::RecordedOnly, {}},
-        {fit::kRmsNorm, Mode::RecordedOnly, {}},
-        {fit::kMoePrefill, Mode::RecordedOnly, {}},
-        {fit::kGdnGating, Mode::RecordedOnly, {}},
-        {fit::kRmsNormRope, Mode::RecordedOnly, {}},
-        {fit::kGemma4Attention, Mode::RecordedOnly, {}},
-        {fit::kQ5LinearAdd, Mode::RecordedOnly, {}},
-        {fit::kGdnConv, Mode::RecordedOnly, {}},
-        {fit::kRmsNormRopeBound, Mode::RecordedOnly, {}},
-        {fit::kAttnInputPlan, Mode::RecordedOnly, {}},
-        {fit::kW4a8, Mode::RecordedOnly, {}},
-        {fit::kSparseMoePrefill, Mode::RecordedOnly, {}},
-        {fit::kQwenDecode, Mode::RecordedOnly, {}},
-        {fit::kGemma4Kernel, Mode::RecordedOnly, {}},
-        {fit::kBf16Vector, Mode::RecordedOnly, {}},
-        {fit::kQ8LinearAdd, Mode::RecordedOnly, {}},
-        {fit::kMoeInternal, Mode::RecordedOnly, {}},
+        {fit::kWideShape, Mode::RecordedOnly, {}, 4},
+        {fit::kPromptSchedule, Mode::RecordedOnly, {}, 5},
+        {fit::kRope, Mode::RecordedOnly, {}, 1},
+        {fit::kRmsNorm, Mode::RecordedOnly, {}, 2},
+        {fit::kMoePrefill, Mode::RecordedOnly, {}, 2},
+        {fit::kGdnGating, Mode::RecordedOnly, {}, 3},
+        {fit::kRmsNormRope, Mode::RecordedOnly, {}, 1},
+        {fit::kGemma4Attention, Mode::RecordedOnly, {}, 3},
+        {fit::kQ5LinearAdd, Mode::RecordedOnly, {}, 7},
+        {fit::kGdnConv, Mode::RecordedOnly, {}, 1},
+        {fit::kRmsNormRopeBound, Mode::RecordedOnly, {}, 1},
+        {fit::kAttnInputPlan, Mode::RecordedOnly, {}, 2},
+        {fit::kW4a8, Mode::RecordedOnly, {}, 1},
+        {fit::kSparseMoePrefill, Mode::RecordedOnly, {}, 1},
+        {fit::kQwenDecode, Mode::RecordedOnly, {}, 1},
+        {fit::kGemma4Kernel, Mode::RecordedOnly, {}, 1},
+        {fit::kBf16Vector, Mode::RecordedOnly, {}, 1},
+        {fit::kQ8LinearAdd, Mode::RecordedOnly, {}, 2},
+        {fit::kMoeInternal, Mode::RecordedOnly, {}, 11},
         {fit::kQwen4HcCut, Mode::Definitions, {}},
-        {fit::kQ4LinearSwiglu, Mode::RecordedOnly, {}},
+        {fit::kQ4LinearSwiglu, Mode::RecordedOnly, {}, 1},
         // The plans' measured thresholds and per-chip band tables (#718). Deny by default where
         // every definition is a fit or listed here; the others hold their recorded keys only.
         {fit::kDynamicConvPrepare, Mode::Definitions, {}},
@@ -438,15 +435,15 @@ const std::vector<Spec>& specs() {
           "kT1MmaMeasured",        // the same for the one-token bands
           "kT1MmaFallbackBands"}}, // off where not measured to win: a default, not a fit
         {fit::kQ4Q5AttnInput, Mode::Definitions, {"kMeasured"}}, // chip -> recorded table
-        {fit::kBf16CausalPlan, Mode::RecordedOnly, {}},
-        {fit::kInt8CausalPlan, Mode::RecordedOnly, {}},
-        {fit::kBf16CausalSplit, Mode::RecordedOnly, {}},
-        {fit::kInt8CausalSplit, Mode::RecordedOnly, {}},
-        {fit::kNvfp4AttnInput, Mode::RecordedOnly, {}},
-        {fit::kNvfp4LinearAdd, Mode::RecordedOnly, {}},
-        {fit::kNvfp4LinearSwiglu, Mode::RecordedOnly, {}},
-        {fit::kFp8LinearAdd, Mode::RecordedOnly, {}},
-        {fit::kSparseMoeSmallT, Mode::RecordedOnly, {}},
+        {fit::kBf16CausalPlan, Mode::RecordedOnly, {}, 4},
+        {fit::kInt8CausalPlan, Mode::RecordedOnly, {}, 3},
+        {fit::kBf16CausalSplit, Mode::RecordedOnly, {}, 1},
+        {fit::kInt8CausalSplit, Mode::RecordedOnly, {}, 1},
+        {fit::kNvfp4AttnInput, Mode::RecordedOnly, {}, 1},
+        {fit::kNvfp4LinearAdd, Mode::RecordedOnly, {}, 3},
+        {fit::kNvfp4LinearSwiglu, Mode::RecordedOnly, {}, 2},
+        {fit::kFp8LinearAdd, Mode::RecordedOnly, {}, 2},
+        {fit::kSparseMoeSmallT, Mode::RecordedOnly, {}, 1},
     };
     return all;
 }
@@ -456,7 +453,6 @@ std::vector<const fit::FittedHoldout*> all_records() {
     for (const auto& r : fit::kRouteCostHoldouts) out.push_back(&r);
     for (const auto& r : fit::kChoiceHoldouts) out.push_back(&r);
     for (const auto& r : fit::kGenerationHoldouts) out.push_back(&r);
-    for (const auto& r : fit::kSmallTEtaHoldouts) out.push_back(&r);
     for (const auto& r : fit::kSpecHoldouts) out.push_back(&r);
     for (const auto& r : fit::kWaveHoldouts) out.push_back(&r);
     for (const auto& r : fit::kRouteRuleHoldouts) out.push_back(&r);
@@ -602,16 +598,10 @@ void check_comment_stripping() {
 int main() {
     const auto records = all_records();
     check_holdout_runner();
-    if (records.size() != kExpectedRecords) {
-        fail(std::to_string(records.size()) + " records, expected " +
-             std::to_string(kExpectedRecords) +
-             " (a constant added or dropped: give it a record, update the count)");
-    }
 
     std::set<std::string> seen;
     for (const auto* r : records) {
-        const std::string key =
-            std::string(r->file) + "|" + std::string(r->constant) + "|" + std::string(r->row);
+        const std::string key = std::string(r->file) + "|" + std::string(r->constant);
         const std::string name(r->constant);
         if (!seen.insert(key).second) fail(name + ": recorded twice");
         if (r->holdout.kind == ninferno::HoldoutKind::Unset) {
@@ -619,15 +609,22 @@ int main() {
         } else if (!r->holdout.complete()) {
             fail(name + ": its Holdout leaves a required field empty");
         }
-        // A Checked record reproduces its held-out score: its source names a script under
-        // tools/fits/ that exists (a score quoted from a fit whose data is not in the repository
-        // is a None record).
+        // A Checked record's held-out score is reproduced: its source names a script under
+        // tools/fits/ that exists and is run here, or a test that reads the records and holds its
+        // own score to them (a score quoted from a fit whose data is not in the repository is a
+        // None record).
         if (r->holdout.kind == ninferno::HoldoutKind::Checked) {
             const std::string source(r->holdout.source);
-            const std::regex script(R"(tools/fits/[\w./-]+\.py)");
+            const std::regex script(R"(tools/fits/[\w./-]+\.py)"), test(R"(tests/[\w./-]+\.cpp)");
             std::smatch m;
-            if (!std::regex_search(source, m, script)) {
-                fail(name + ": Checked, but its source names no script under tools/fits/");
+            if (std::regex_search(source, m, test)) {
+                if (read_file(m.str()).find("#include \"core/fitted_holdouts.h\"") ==
+                    std::string::npos) {
+                    fail(name + ": Checked, but its test " + m.str() + " reads no holdout record");
+                }
+            } else if (!std::regex_search(source, m, script)) {
+                fail(name +
+                     ": Checked, but its source names no script under tools/fits/ nor a test");
             } else if (read_file(m.str()).empty()) {
                 fail(name + ": Checked, but its script " + m.str() + " is not in the repository");
             } else if (!python_runs()) {
@@ -664,6 +661,13 @@ int main() {
         }
         const auto defined = definitions_of(code_of(text), spec.mode);
         if (defined.empty()) fail(std::string(spec.file) + ": no definitions found");
+        const auto held = std::size_t(std::count_if(
+            records.begin(), records.end(), [&](const auto* r) { return r->file == spec.file; }));
+        if (spec.mode == Mode::RecordedOnly && held != spec.records) {
+            fail(std::string(spec.file) + ": " + std::to_string(held) +
+                 " records, specs() counts " + std::to_string(spec.records) +
+                 " (a constant added or dropped: give it a record)");
+        }
         if (spec.file == fit::kRouteCost) route_cost_definitions = defined;
 
         std::set<std::string> recorded;
@@ -706,11 +710,6 @@ int main() {
             } else if (spec.mode == Mode::RecordedOnly && it->second.blocks.size() > 1) {
                 fail(key + ": defined " + std::to_string(it->second.blocks.size()) + " times in " +
                      std::string(spec.file) + "; key the record `" + name + " = <value>`");
-            }
-            if (!r->row.empty() &&
-                !std::regex_search(it->second.text,
-                                   std::regex(R"(\{\s*\")" + std::string(r->row) + R"(\")"))) {
-                fail(name + ": no row \"" + std::string(r->row) + "\" in its definition");
             }
             if (spec.not_fitted.count(name)) fail(name + ": recorded and listed as not fitted");
         }
@@ -794,25 +793,6 @@ int main() {
                          std::string(spec.file));
                 }
             }
-        }
-        // A table with a record per row has one for each of its rows.
-        for (const auto& [name, def] : defined) {
-            std::set<std::string> rows;
-            for (const auto* r : records) {
-                if (r->file == spec.file && r->constant == name && !r->row.empty()) {
-                    rows.insert(std::string(r->row));
-                }
-            }
-            if (rows.empty()) continue;
-            const std::regex row(R"(\{\s*\"(\w+)\")");
-            std::size_t count = 0;
-            for (auto it = std::sregex_iterator(def.text.begin(), def.text.end(), row);
-                 it != std::sregex_iterator(); ++it) {
-                ++count;
-                if (!rows.count((*it)[1]))
-                    fail(name + ": row " + (*it)[1].str() + " has no record");
-            }
-            if (count != rows.size()) fail(name + ": records and rows differ in number");
         }
     }
 

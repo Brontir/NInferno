@@ -78,9 +78,15 @@ ninferno_add_test(ninferno_convert_consume_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_consume.cpp"
   LIBRARIES ninferno_convert)
 
-# Which cached artifacts conversion revisions 4 to 7 convert again (convert/cache.h cache_current).
+# Which cached artifacts later conversion revisions convert again (convert/cache.h cache_current).
 ninferno_add_test(ninferno_convert_cache_revision_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_cache_revision.cpp"
+  LIBRARIES ninferno_convert)
+
+# A model converted where the token ranking is not found (DECISIONS 230): said, and mended by the
+# first start that finds it. A small checkpoint in a hub cache on disk. CPU, no hub.
+ninferno_add_test(ninferno_convert_lost_ranking_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_lost_ranking.cpp"
   LIBRARIES ninferno_convert)
 
 # Gemma 4 model properties (attention scale, GELU-tanh, plain-w RMSNorm, k_eq_v, KV sharing,

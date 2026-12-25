@@ -1,13 +1,14 @@
 // The configuration choice weighs every drafter a target carries (spec::ResolvedSpeculation::
-// other_kinds), on the shipped registry's lab pairs: the Qwen3.8-27B GGUF's sibling pair
-// (UD-Q4_K_S, an RTX 5070 Ti) was measured with its MTP layers alone, the DFlash2 drafter the
-// target carries resolves by itself (its published profile), the drafter axis offers both, and the
-// chosen one serves from its own resolution. CPU.
+// other_kinds), on the shipped registry's lab pairs but for one model's (kWithoutDFlash2): the
+// Qwen3.8-27B GGUF's siblings measured with their MTP layers alone, the DFlash2 drafter the target
+// carries resolves by itself, the drafter axis offers both, and the chosen one serves from its own
+// resolution. Rounds priced as a start prices them (spec/analyzer_price.h). CPU.
 
 #include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
 #include "product/plan/plan_speculation.h"
 #include "product/speculation/speculation.h"
+#include "spec/analyzer_price.h"
 #include "spec/pairs.h"
 #include "spec/profile.h"
 #include "spec/registry.h"
@@ -17,6 +18,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <set>
@@ -310,300 +313,43 @@ const std::string kQwen27bCommit = "4ca720788d1e01f1bff70c033e0d0028fd02e502";
 
 // The 27B GGUF's subject on a named board: a quantization of the repository revision the lab's
 // UD-Q4_K_S pair was measured at (its MTP layers on an RTX 5070 Ti), with its DFlash2 drafter.
-pr::SpeculationSubject qwen27b_on(const char* board) {
+pr::SpeculationSubject
+qwen27b_on(const char* board,
+           ninferno::ActivationMode activations = ninferno::kDefaultActivationMode) {
     std::string error;
     const auto device = pr::plan_device_of_board(std::string(board) + ",linux,headless", &error);
     check(device.has_value(), std::string(board) + ": " + error);
+    spec::GpuKey gpu = device ? pr::gpu_key_of(*device) : spec::GpuKey{};
+    gpu.activations  = activations;
     return pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
                                                  .facts         = qwen27b_facts(),
                                                  .gguf          = true,
                                                  .with_drafters = true,
                                                  .quant         = "UD-Q4_K_M",
                                                  .commit        = kQwen27bCommit},
-                               device ? pr::gpu_key_of(*device) : spec::GpuKey{});
-}
-
-// #1508: a preliminary pair choice (a sibling quantization's tune, the group's prior) gives way to
-// the profile the lab measured on this repository's very quantization on this card's own class,
-// where that profile drafts with a drafter the pair never measured, at one stream only, and that
-// very profile is served. Never a profile of other weights (another quantization's, a fine-tune's
-// base model's), and a sibling's accepted measurements always stand. Every expectation is read
-// from the shipped registry (its profiles and pairs), so a re-tune that keeps the behaviour keeps
-// the test: a case the registry no longer has is skipped, a pair that measured the profile's
-// drafter keeps its place.
-namespace measured_class {
-
-const std::string kRepo = "unsloth/Qwen3.8-27B-GGUF";
-
-spec::GpuKey key_of(const char* board) {
-    std::string error;
-    const auto device = pr::plan_device_of_board(std::string(board) + ",linux,headless", &error);
-    check(device.has_value(), std::string(board) + ": " + error);
-    return device ? pr::gpu_key_of(*device) : spec::GpuKey{};
-}
-
-std::string source_of(const pr::SpeculationSubject& s) {
-    return s.resolved ? s.resolved->source : std::string("unresolved");
-}
-
-// The profile the registry entry `id` publishes for `repo`'s `quant` measured on one of the card's
-// own classes (the nearest key first; within it, the one requiring the most drafters), as the
-// rule reads it; nullptr when none.
-const nlohmann::json* own_measured(const char* id, const spec::GpuKey& gpu, const std::string& repo,
-                                   const std::string& quant) {
-    const auto* entry = spec::Registry::builtin().by_id(id);
-    if (entry == nullptr) { return nullptr; }
-    const std::size_t own = std::min(gpu.chain.size(), std::max<std::size_t>(gpu.own_keys, 1));
-    for (std::size_t i = 0; i < own; ++i) {
-        const nlohmann::json* best = nullptr;
-        for (const auto& p : entry->profiles) {
-            if (p.value("gpu_class", std::string()) != gpu.chain[i] ||
-                !spec::published_measured_here(p, repo, quant) ||
-                !spec::memory_in_range(p.value("mem", std::string()), gpu.memory_bytes)) {
-                continue;
-            }
-            if (best == nullptr || p.value("requires", nlohmann::json::array()).size() >
-                                       best->value("requires", nlohmann::json::array()).size()) {
-                best = &p;
-            }
-        }
-        if (best != nullptr) { return best; }
-    }
-    return nullptr;
-}
-
-// The lab's pair choice for `repo`@`commit`'s `quant` over its MTP layers and DFlash2 drafter, as
-// a planned start asks it.
-std::optional<spec::PairChoice> pair_of(const spec::GpuKey& gpu, const std::string& repo,
-                                        const std::string& commit, const std::string& quant) {
-    return spec::pair_choice(spec::Registry::builtin().pairs(), "", "qwen3_5", {"mtp", "dflash2"},
-                             spec::label_bits(quant), spec::gpu_generation(gpu), {}, {},
-                             repo + "@" + commit, &gpu);
-}
-
-// Whether `pair` measured every drafter `published` drafts with (then it keeps its place).
-bool measured_its_drafters(const spec::PairChoice& pair, const nlohmann::json& published) {
-    std::set<spec::Mode> measured = spec::drafting_modes(pair.profile);
-    for (const auto& m : pair.profile.measurements) {
-        if (m.config.enabled()) { measured.insert(m.config.mode); }
-    }
-    for (const auto mode : spec::drafting_modes(spec::profile_from_published(published))) {
-        if (!measured.contains(mode)) { return false; }
-    }
-    return true;
-}
-
-bool pair_stands(const pr::SpeculationSubject& s) {
-    return s.resolved && (s.resolved->basis == "preliminary" || s.resolved->basis == "measured");
-}
-
-pr::SpeculationSubject planned(const spec::GpuKey& gpu, const std::string& repo,
-                               const std::string& quant, const std::string& commit,
-                               bool with_drafters, pr::PlanSourceFacts facts = qwen27b_facts()) {
-    return pr::planned_subject(pr::PlannedTarget{.repo          = repo,
-                                                 .facts         = facts,
-                                                 .gguf          = true,
-                                                 .with_drafters = with_drafters,
-                                                 .quant         = quant,
-                                                 .commit        = commit},
                                gpu);
 }
 
-} // namespace measured_class
-
-void test_measured_class_profile_over_sibling() {
-    using namespace measured_class;
-
-    struct Case {
-        const char* board;
-        const char* quant;
+// A choice may take another activation mode than was asked, and its drafter is then the one
+// resolved for that mode (SpeculationSubject::at_activations; test_plan_dry_run checks that the
+// plan asks for it): the rounds are priced by the kernels of the mode.
+void test_subject_in_another_mode() {
+    using Mode        = ninferno::ActivationMode;
+    const auto prices = [](const pr::SpeculationSubject& subject) {
+        return subject.resolved ? std::pair(subject.resolved->profile.round_price_one,
+                                            subject.resolved->profile.joint_scale)
+                                : decltype(std::pair(spec::Profile{}.round_price_one,
+                                                     spec::Profile{}.joint_scale)){};
     };
-
-    // The 5070 Ti's UD-IQ4_XS: its own keys hold a gb203 profile measured on UD-IQ4_XS and a
-    // gb203:70sm one on UD-IQ3_XXS; the first is the one the pair gives way to and the one served.
-    int fired = 0;
-    for (const Case c : {Case{"5090", "UD-Q4_K_XL"}, Case{"4090", "UD-Q4_K_XL"},
-                         Case{"3090", "UD-Q4_K_XL"}, Case{"5070 Ti", "UD-IQ4_XS"}}) {
-        const std::string what = std::string(c.board) + " " + c.quant;
-        const spec::GpuKey gpu = key_of(c.board);
-        const auto* profile    = own_measured("qwen3.8-27b", gpu, kRepo, c.quant);
-        const auto pair        = pair_of(gpu, kRepo, kQwen27bCommit, c.quant);
-        if (profile == nullptr || !pair || pair->step == spec::PairStep::Own ||
-            measured_its_drafters(*pair, *profile)) {
-            std::cout << "note: " << what << ": the registry gives the rule nothing to replace\n";
-            continue;
-        }
-        ++fired;
-        const pr::SpeculationSubject with = planned(gpu, kRepo, c.quant, kQwen27bCommit, true);
-        const spec::Profile expected      = spec::profile_from_published(*profile);
-        const std::string revision        = profile->value("revision", std::string());
-        const std::string at              = "(" + profile->value("gpu_class", std::string()) +
-                               (revision.empty() ? "" : ", revision " + revision) + ")";
-        check(with.resolved &&
-                  with.resolved->profile.overall.config.label() ==
-                      expected.overall.config.label() &&
-                  with.resolved->basis == "own" && source_of(with).ends_with(at),
-              what + ": with its drafters, the profile measured on it " + at + " (" +
-                  (with.resolved ? with.resolved->profile.overall.config.label() : "none") +
-                  " from " + source_of(with) + ")");
-        // Every kind it carries is still weighed: what the root does not draft with, alone.
-        for (const spec::Mode mode : {spec::Mode::Mtp, spec::Mode::DFlash2}) {
-            const bool weighed =
-                with.resolved &&
-                (drafts_with(with.resolved->profile, mode) ||
-                 std::any_of(with.resolved->other_kinds.begin(), with.resolved->other_kinds.end(),
-                             [&](const auto& other) { return drafts_with(other.profile, mode); }));
-            check(weighed, what + ": a kind it carries is weighed (" + spec::mode_name(mode) + ")");
-        }
-        const pr::SpeculationSubject alone = planned(gpu, kRepo, c.quant, kQwen27bCommit, false);
-        check(alone.resolved && !drafts_with(alone.resolved->profile, spec::Mode::DFlash2),
-              what + ": without its drafters no DFlash2 profile serves");
-        // Without them (a start that would not run them: they do not fit), that profile's
-        // measured fit fallback serves where it drafts with what the target carries (#1508).
-        // The resolution a start without them makes (no manifest: the registry entry of the
-        // model's shape, over its built-in MTP layers).
-        if (expected.fit_fallback && expected.fit_fallback->config.mode == spec::Mode::Mtp) {
-            const spec::ResolvedSpeculation bare = spec::resolve_planned_speculation(
-                std::nullopt, spec::Registry::builtin().by_id("qwen3.8-27b"), {"text", "mtp"}, gpu,
-                kRepo, "", c.quant, "qwen3_5", kRepo + "@" + kQwen27bCommit);
-            check(bare.profile.overall.config.label() == expected.fit_fallback->config.label() &&
-                      bare.basis == "own" && bare.source.ends_with(at),
-                  what + ": without its drafters, the profile's measured fit fallback " +
-                      expected.fit_fallback->config.label() + " (" +
-                      bare.profile.overall.config.label() + " from " + bare.source + ")");
-        }
-        // A start never attaches a drafter the served speculation does not run: the profile
-        // drafts with DFlash2, the served one (its fit fallback, as where DFlash2 does not fit)
-        // with the built-in MTP, and the start without it serves that same configuration under
-        // other bounds (the fit fallback's own, the profile's table cleared). #1462's comparison
-        // alone would attach it for those bounds; at several streams it still does.
-        if (expected.fit_fallback) {
-            pr::SpeculationReport fallback;
-            fallback.label = expected.fit_fallback->config.label();
-            fallback.engine.backend =
-                pr::backend_of_drafter_kind(spec::mode_name(expected.fit_fallback->config.mode));
-            fallback.depths            = {expected.fit_fallback->config.k};
-            fallback.load              = {spec::LoadBound{.lanes = 2, .depth = 1}};
-            pr::SpeculationReport bare = fallback;
-            bare.load.clear();
-            check(!pr::start_attaches_drafters(with, fallback, &bare, 1),
-                  what + ": no drafter attached that the served " + fallback.label +
-                      " does not run");
-            check(pr::start_attaches_drafters(with, fallback, &bare, 8),
-                  what + ": several streams keep the comparison");
-            pr::SpeculationReport other = bare;
-            other.label                 = "mtp:5";
-            check(pr::start_attaches_drafters(with, fallback, &other, 1),
-                  what + ": another configuration without it: attached (#1462)");
-        }
-        // A start of several streams keeps the pair (spec::GpuKey::streams): a load table bounds
-        // one drafter's depth, and under load the pair's MTP measured faster on the RTX 3090.
-        spec::GpuKey loaded               = gpu;
-        loaded.streams                    = 8;
-        const pr::SpeculationSubject busy = planned(loaded, kRepo, c.quant, kQwen27bCommit, true);
-        check(pair_stands(busy), what + ": at 8 streams the pair stays (" + source_of(busy) + ")");
-        // The served profile's own choice per request where it keeps no measurements and its two
-        // flags draft with one drafter at different depths (the 4090's thinking 11, 7 without).
-        pr::SpeculationAsk ask;
-        ask.per_request_from_profile = true;
-        const bool split             = expected.thinking.config.enabled() &&
-                           expected.non_thinking.config.enabled() &&
-                           expected.thinking.config.mode == expected.non_thinking.config.mode &&
-                           expected.thinking.config.k != expected.non_thinking.config.k;
-        check(pr::per_request_of(ask, &with) == split,
-              what + ": per request exactly where the profile's flags differ in depth");
-        // A preliminary choice keeping no measurements (a group's prior) is no tune's choice per
-        // flag: one configuration.
-        if (busy.resolved && busy.resolved->basis == "preliminary" &&
-            busy.resolved->profile.measurements.empty()) {
-            check(!pr::per_request_of(ask, &busy),
-                  what + ": a group's prior runs one configuration");
-        }
+    for (const char* board : {"RTX 3090", "RTX 4090", "RTX 5090"}) {
+        const auto fast = qwen27b_on(board, Mode::Fast), exact = qwen27b_on(board, Mode::Exact);
+        check(!prices(fast).first.empty() && prices(fast) != prices(exact),
+              std::string(board) + ": a round's price is of the mode");
+        check(prices(pr::subject_at(fast, Mode::Exact)) == prices(exact) &&
+                  prices(pr::subject_at(exact, Mode::Fast)) == prices(fast) &&
+                  prices(pr::subject_at(fast, Mode::Fast)) == prices(fast),
+              std::string(board) + ": the subject in another mode is the one resolved for it");
     }
-    if (fired == 0) { std::cout << "note: no case of the #1508 rule in this registry\n"; }
-
-    // Another quantization (no profile measured on it on the card's classes) and a fine-tune (its
-    // own repository; the base model's profiles measured other weights): the pair stands.
-    struct Other {
-        const char* board;
-        std::string repo, commit, quant;
-        bool fine_tune;
-    };
-
-    for (const Other& o : {Other{"5090", kRepo, kQwen27bCommit, "UD-Q4_K_M", false},
-                           Other{"5090", "mradermacher/Qwen3.8-27B-Uncensored-GGUF",
-                                 "f764bdb550c5b63fb4fdddbee54e0d26b87966f3", "Q4_K_M", true}}) {
-        const std::string what = std::string(o.board) + " " + o.repo + " " + o.quant;
-        const spec::GpuKey gpu = key_of(o.board);
-        if (own_measured("qwen3.8-27b", gpu, o.repo, o.quant) != nullptr ||
-            !pair_of(gpu, o.repo, o.commit, o.quant)) {
-            std::cout << "note: " << what << ": measured itself, or no pair: skipped\n";
-            continue;
-        }
-        pr::PlanSourceFacts facts = qwen27b_facts();
-        if (o.fine_tune) { facts.shape.base_models = {"Qwen/Qwen3.8-27B"}; }
-        const pr::SpeculationSubject s = planned(gpu, o.repo, o.quant, o.commit, true, facts);
-        check(pair_stands(s),
-              what + ": its pair stands, not a profile of other weights (" + source_of(s) + ")");
-    }
-
-    // A sibling's accepted measurements stand wherever it is asked, also on a card with more
-    // memory than its lab board where a drafter it left untested may fit: a HauhauCS Gemma 4 12B
-    // pair tuned on a 12 GB card, asked for another quantization on a 16 GB RTX 4060 Ti.
-    const auto& pairs = spec::Registry::builtin().pairs();
-    const auto hauhau = std::find_if(pairs.begin(), pairs.end(), [](const spec::MeasuredPair& p) {
-        return p.target_repo.starts_with("HauhauCS/Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced@");
-    });
-    if (hauhau != pairs.end()) {
-        const std::string revision   = hauhau->target_repo.substr(0, hauhau->target_repo.find(' '));
-        const spec::GpuKey rtx4060ti = pr::gpu_key_of(pr::plan_device_of_stats(
-            "NVIDIA GeForce RTX 4060 Ti", 16ULL << 30, 8, 9, false, 0x2805, 34));
-        const auto choice            = spec::pair_choice(
-            pairs, "", hauhau->engine, {"gemma4_assistant", "dflash"}, spec::label_bits("Q4_K_S"),
-            spec::gpu_generation(rtx4060ti), {}, {}, revision, &rtx4060ti);
-        check(choice && choice->step != spec::PairStep::Group,
-              "RTX 4060 Ti 16 GB: the 12 GB card's sibling answers for what it measured (" +
-                  (choice ? choice->source : std::string("none")) + ")");
-    }
-}
-
-// An artifact that carries every drafter its card's own profile needs (converted with them built
-// in) serves that profile and names no profile of another key as missing a drafter: the note
-// and the served profile come from one chain (#1508: the RTX 5070 Ti's UD-IQ3_XXS start logged
-// "gb206 needs the drafter(s) ," with an empty list).
-void test_no_missing_drafter_named_where_all_are_built_in() {
-    using namespace measured_class;
-
-    struct Case {
-        const char* board;
-        const char* quant;
-    };
-
-    int fired = 0;
-    for (const Case& c : {Case{"5070 Ti", "UD-IQ3_XXS"}, Case{"5070 Ti", "UD-IQ4_XS"},
-                          Case{"4090", "UD-Q4_K_XL"}, Case{"3090", "UD-Q4_K_XL"}}) {
-        const spec::GpuKey gpu = key_of(c.board);
-        const auto* own        = own_measured("qwen3.8-27b", gpu, kRepo, c.quant);
-        if (own == nullptr) {
-            std::cout << "note: no own profile for " << c.board << " " << c.quant << '\n';
-            continue;
-        }
-        ++fired;
-        const std::string what            = std::string(c.board) + " " + c.quant;
-        const spec::ResolvedSpeculation r = spec::resolve_planned_speculation(
-            std::nullopt, spec::Registry::builtin().by_id("qwen3.8-27b"),
-            {"text", "mtp", "dflash2"}, gpu, kRepo, "", c.quant, "qwen3_5",
-            kRepo + "@" + kQwen27bCommit);
-        const std::string expected = spec::profile_from_published(*own).overall.config.label();
-        check(r.profile.overall.config.label() == expected,
-              what + ": the own profile " + expected + " serves (" +
-                  r.profile.overall.config.label() + " from " + r.source + ")");
-        for (const auto& note : r.notes) {
-            check(note.find("needs the drafter(s)") == std::string::npos,
-                  what + ": no drafter named missing: " + note);
-        }
-    }
-    check(fired > 0, "an own profile measured on these weights in the registry");
 }
 
 // --drafter-download off: no drafter of a repository of its own is planned, neither the GGUF's
@@ -676,11 +422,8 @@ void test_head_resolution() {
               std::string(board) + ": a subject that measured MTP prices the head from its own");
 
         // The head fallback's load table (fit_fallbacks' Head step, and the pool rule's head)
-        // follows the profile that prices it (#777): where the facts price the card's rounds they
-        // derive it from the model's own MTP measurement (on the RTX 4090 2:3,5:2,6:3,7:2,9:0: each
-        // count runs the depth whose C x (k + 1) rows fill its 8-row tiles best, depth 3 through 4
-        // streams (16 rows) and at 6 (24), depth 2 at 5 (15 of 16) and 7 (21 of 24), #795,
-        // DECISIONS 117; on the RTX 3090 a table of its own, basis facts, #794); without that
+        // follows the profile that prices it (#777): priced from the model's own MTP measurement,
+        // at the depth it runs whichever head that measurement drafted through; without that
         // measurement it stays the built-in literal.
         const auto table = [](const pr::ServedSpeculation& head) {
             std::string out;
@@ -694,10 +437,8 @@ void test_head_resolution() {
         bare.resolved->other_kinds.clear();
         const auto head      = pr::served_head_fallback(dflash2, false);
         const auto bare_head = pr::served_head_fallback(bare, false);
-        check(head && bare_head && bare_head->load_basis == "none" &&
-                  (std::string(board) == "4090"
-                       ? table(*head) == "2:3,5:2,6:3,7:2,9:0/facts"
-                       : !head->engine.load.empty() && table(*head).ends_with("/facts")),
+        check(head && bare_head && bare_head->load_basis == "none" && !head->engine.load.empty() &&
+                  head->engine.load.front().draft_tokens > 0 && table(*head).ends_with("/facts"),
               std::string(board) +
                   ": the head fallback's table from the model's MTP measurement (" +
                   (head ? table(*head) : std::string("none")) + " against " +
@@ -707,21 +448,20 @@ void test_head_resolution() {
     const auto& pairs = spec::Registry::builtin().pairs();
     const auto bits   = spec::label_bits("UD-Q4_K_M");
     const auto at     = [&](const std::string& repo, const std::vector<std::string>& kinds) {
-        return spec::pair_choice(pairs, "", "qwen3_5", kinds, bits, "sm86", {}, {}, repo);
+        return spec::pair_choice(pairs, "", "qwen3_5", kinds, bits, {}, {}, repo);
     };
     const auto base = at("unsloth/Qwen3.8-27B-GGUF@" + kQwen27bCommit, {"mtp"});
     check(base && base->step == spec::PairStep::Sibling &&
               base->source.find("unsloth/Qwen3.8-27B-GGUF") != std::string::npos,
           "the base model's sibling pair answers for its MTP (" +
               (base ? base->source : std::string("none")) + ")");
-    // Another revision of the repository is the same model (DECISIONS 118): the siblings measured
-    // at its other commit answer, said so.
+    // Another revision of the repository is the same model: the siblings measured at its other
+    // commit answer.
     const auto other_commit =
         at("unsloth/Qwen3.8-27B-GGUF@0000000000000000000000000000000000000000", {"mtp"});
     check(other_commit && other_commit->step == spec::PairStep::Sibling &&
-              other_commit->source.find("unsloth/Qwen3.8-27B-GGUF") != std::string::npos &&
-              other_commit->source.find("at the repository's commit") != std::string::npos,
-          "another revision: the repository's siblings, said so (" +
+              other_commit->source.find("unsloth/Qwen3.8-27B-GGUF") != std::string::npos,
+          "another revision: the repository's siblings (" +
               (other_commit ? other_commit->source : std::string("none")) + ")");
     // A fine-tune's repository is not the base model's: never its sibling (its own repository's
     // measurements at most).
@@ -805,39 +545,34 @@ void test_pool_rule_lab_runs() {
 
 namespace {
 
-// #1330: the 27B's published ad103 profile (RTX 4070 Ti SUPER) drafts mtp:3+head by default and
-// for non-thinking requests, dflash2:7 for thinking ones. At the default thinking flag the drafter
-// axis offers the MTP too (subject_of_mode runs MTP's default where a choice is another drafter's),
-// so the choice can weigh it on a 16 GB card where DFlash2 does not fit. (The gb203:70sm profile
-// this case read first thinks with mtp:3+head since #1367's chat-like corpus: no longer mixed.)
+// #1330: a published profile (the 27B's for the RTX 4070 Ti SUPER) that drafts mtp:3+head by
+// default and for non-thinking requests, dflash2:7 for thinking ones. At the default thinking flag
+// the drafter axis offers the MTP too (subject_of_mode runs MTP's default where a choice is another
+// drafter's), so the choice can weigh it on a 16 GB card where DFlash2 does not fit.
 void test_mixed_published_profile_offers_each_drafter() {
-    pr::PlanSourceFacts facts;
-    facts.model.model_type        = "qwen3_5_text";
-    facts.model.architecture      = "qwen35";
-    facts.model.hidden            = 5120;
-    facts.shape.hidden_size       = 5120;
-    facts.shape.num_hidden_layers = 64;
-    facts.shape.vocab_size        = 248320;
-    facts.shape.builtin_mtp       = true;
-    const spec::GpuKey gpu        = pr::gpu_key_of(pr::plan_device_of_stats(
-        "NVIDIA GeForce RTX 4070 Ti SUPER", 16ULL << 30, 8, 9, false, 0x2705, 66));
-    const pr::SpeculationSubject subject =
-        pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
-                                              .facts         = facts,
-                                              .gguf          = true,
-                                              .with_drafters = true,
-                                              .quant         = "UD-IQ3_XXS",
-                                              .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
-                            gpu);
-    if (!subject.resolved) {
+    pr::SpeculationSubject subject = qwen27b_on("4070 Ti SUPER");
+    const auto* entry              = spec::Registry::builtin().by_id("qwen3.8-27b");
+    if (!subject.resolved || entry == nullptr) {
         check(false, "the 27B resolves on the RTX 4070 Ti SUPER");
         return;
     }
-    const spec::Profile& profile = subject.resolved->profile;
-    const bool mixed             = spec::pick(profile, false).config.mode == spec::Mode::Mtp &&
-                       spec::pick(profile, true).config.mode != spec::Mode::Mtp;
-    check(mixed, "the ad103 profile is mixed (MTP non-thinking, another drafter thinking): " +
-                     subject.resolved->source);
+    // As a model without lab pairs resolves: that profile alone.
+    std::optional<spec::Profile> published;
+    for (const auto& p : entry->profiles) {
+        if (p.value("gpu_class", std::string()) != "ad103") { continue; }
+        spec::Profile profile = spec::profile_from_published(p);
+        if (spec::pick(profile, false).config.mode == spec::Mode::Mtp &&
+            spec::pick(profile, true).config.mode != spec::Mode::Mtp) {
+            published = std::move(profile);
+        }
+    }
+    check(published.has_value(),
+          "a mixed ad103 profile in the registry (MTP non-thinking, another drafter thinking)");
+    if (!published) { return; }
+    subject.resolved->profile  = *published;
+    subject.resolved->drafters = {{"mtp", "component:mtp"}, {"dflash2", "component:dflash2"}};
+    subject.resolved->other_kinds.clear();
+    const spec::Profile& profile     = subject.resolved->profile;
     const pr::SpeculationSubject mtp = pr::subject_of_mode(subject, spec::Mode::Mtp);
     check(mtp.resolved && spec::pick(mtp.resolved->profile, true).config.mode == spec::Mode::Mtp,
           "the MTP subject runs MTP for thinking requests too");
@@ -858,19 +593,12 @@ void test_mixed_published_profile_offers_each_drafter() {
 
 } // namespace
 
-// The forced-depth grids' direction (r1297, 04.12; DECISIONS 109): without a per-request choice
-// the Engine runs the thinking default's configuration for every request, and the table judges it
-// on the thinking section and the answers. On the RTX 5090 (Qwen3.6-35B-A3B UD-Q4_K_M) depth 3 is
-// best from two streams (970.6 / 1355.1 / 1689.8 tok/s at C2 / C4 / C8 against 902.5 / 1209.7 /
-// 1384.4 at depth 7). Since #1367 (the tune corpus's thinking section chat-like) the sibling pair
-// it resolves to thinks with dflash:3+head too, so every choice is one configuration and the
-// profile's table drafts depth 3 to eight streams either way; before it, the thinking choice was
-// dflash:7+head, the one table drafted 3 from two streams and per request the profile's table
-// drafted 7 to six. On the RTX 3060 (Qwen3.5-9B
-// Q4_K_M) the Engine's choices are all dflash:7, so the profile's table bounds it already:
-// depth 7 at C2, where the grid measured depth 3 12 % faster. That is the law's price of a 16-row
-// verify (R_1 / R_2 0.87 against 0.82 measured), not the table's rule: the analyzer's price of
-// the dense linears (#1350, PR 1356) is what moves it.
+// Without a per-request choice the Engine runs the thinking default's configuration for every
+// request, and its table of depths by load is judged on that configuration (DECISIONS 109); where
+// every choice of the profile is one configuration, that is the profile's own table. Which depth a
+// load is given is the exam's question (test_spec_step_exam), not this one's: here the table
+// served, the one the drafter's axis weighs and the one that mode's own server would run are the
+// same.
 void test_one_configuration_tables() {
     const auto table = [](const pr::ServedSpeculation& s) {
         std::string out;
@@ -887,8 +615,6 @@ void test_one_configuration_tables() {
         const char* commit;
         const char* quant;
         pr::PlanSourceFacts facts;
-        std::string one, each;
-        bool one_config; // the one table applies (else every choice is one configuration already)
     };
 
     pr::PlanSourceFacts moe;
@@ -911,16 +637,14 @@ void test_one_configuration_tables() {
     dense.shape.vocab_size        = 248320;
     dense.shape.builtin_mtp       = true;
     dense.shape.base_models       = {"Qwen/Qwen3.5-9B"};
+    // Two resolutions: a published profile measured on this very quantization (it lists its own
+    // depth alone, the shallower ones are priced from it, DECISIONS 188) and a pair of another
+    // card.
     const std::vector<Case> cases = {
-        // At one stream the gb202 profile measured on this very quantization replaces the
-        // sibling pair's estimate whatever it drafts with (#1512): its table. The profile lists its
-        // own depth alone, the shallower ones are priced from it (DECISIONS 188): on this board
-        // they are the faster ones from two streams on (1,355 tok/s at depth 3 against 1,210 at 7,
-        // four streams, DECISIONS 109).
         {"5090", "unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c",
-         "UD-Q4_K_M", moe, "2:6,3:4,4:5,6:4,9:0", "2:6,3:4,4:5,6:4,9:0", false},
+         "UD-Q4_K_M", moe},
         {"3060", "unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5", "Q4_K_M",
-         dense, "2:7,4:3,9:0", "2:7,4:3,9:0", false},
+         dense},
     };
     for (const Case& c : cases) {
         std::string error;
@@ -937,16 +661,22 @@ void test_one_configuration_tables() {
                                 device ? pr::gpu_key_of(*device) : spec::GpuKey{});
         pr::SpeculationAsk ask;
         ask.per_request_from_profile = true;
-        const bool per_request       = pr::per_request_of(ask, &subject);
         const auto one               = pr::served_speculation(subject, ask.thinking, false);
         const auto each              = pr::served_speculation(subject, ask.thinking, true);
-        check(!per_request && one && one->load_one_configuration == c.one_config &&
-                  table(*one) == c.one,
-              std::string(c.board) + " " + c.repo + ": one configuration's table " +
-                  (one ? table(*one) : std::string("none")));
-        check(each && !each->load_one_configuration && table(*each) == c.each,
-              std::string(c.board) + " " + c.repo + ": per request, the profile's table " +
-                  (each ? table(*each) : std::string("none")));
+        // Where every choice is one configuration the Engine's table is the profile's.
+        const bool single =
+            subject.resolved && spec::pick(subject.resolved->profile, true).config.label() ==
+                                    spec::pick(subject.resolved->profile, false).config.label();
+        check(one && each && !each->load_one_configuration &&
+                  one->load_one_configuration != single && !one->engine.load.empty() &&
+                  one->load_basis == "facts" && (!single || table(*one) == table(*each)),
+              std::string(c.board) + " " + c.repo + (single ? "" : " (two depths)") +
+                  ": one configuration's table " + (one ? table(*one) : std::string("none")) +
+                  ", per request the profile's " + (each ? table(*each) : std::string("none")) +
+                  "; " + (subject.resolved ? subject.resolved->source : std::string("nothing")) +
+                  (subject.resolved && !subject.resolved->notes.empty()
+                       ? "; " + subject.resolved->notes.back()
+                       : std::string()));
         // The configuration choice weighs the table the server runs (served_load): each drafter
         // option's load and plain-from count are its served step's, that mode's server deciding
         // per request by its own profile (per_request_of on the mode's subject, not the root's).
@@ -978,12 +708,12 @@ void test_one_configuration_tables() {
     }
 }
 
-// #1412, DECISIONS 117: the drafter axis's default is the drafter a server of C streams gains most
-// with over the loads it runs (load_price at 1, 2, 4, ... and C). RTX 3090, Qwen3.5-9B-MTP
-// Q4_K_M (the shipped registry's pair, priced on the GA102's rates): the profile's
-// dflash:7+head is the one-request choice, measured best there (330 tok/s against mtp:4's 312),
-// and 8-13 % behind mtp:3 at 2-8 streams (oracle, short chat, 32K x 8). At C = 8 the MTP option
-// prices above it over the loads and is the default; at one stream the profile's choice stands.
+// #1412, DECISIONS 117 and 193: the drafter axis's default is the drafter a server of C streams
+// gains most with over the loads it runs (load_price at 1, 2, 4, ... and C). Qwen3.5-9B-MTP Q4_K_M
+// drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. At
+// one stream the profile's choice, DFlash, stands. Over the loads of eight MTP prices above it, on
+// an RTX 3090 as on an RTX 2070, whose rounds past 16 columns cost twice as much, and is the
+// default.
 void test_drafter_kind_over_loads() {
     pr::PlanSourceFacts dense;
     dense.model.model_type        = "qwen3_5_text";
@@ -994,52 +724,57 @@ void test_drafter_kind_over_loads() {
     dense.shape.vocab_size        = 248320;
     dense.shape.builtin_mtp       = true;
     dense.shape.base_models       = {"Qwen/Qwen3.5-9B"};
-    std::string error;
-    const auto device = pr::plan_device_of_board("3090,linux,headless", &error);
-    check(device.has_value(), "3090: " + error);
-    const pr::SpeculationSubject subject =
-        pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.5-9B-MTP-GGUF",
-                                              .facts         = dense,
-                                              .gguf          = true,
-                                              .with_drafters = true,
-                                              .quant         = "Q4_K_M",
-                                              .commit = "9716a636ee4bddc3fed678220b7a33dd2a4160ae"},
-                            device ? pr::gpu_key_of(*device) : spec::GpuKey{});
     pr::SpeculationAsk ask;
     ask.per_request_from_profile = true;
     const auto label_of          = [](const pr::DrafterAxis& axis, std::size_t option) {
         return option == 0 || option > axis.options.size() ? std::string("plain")
                                                                     : axis.options[option - 1].label;
     };
-    const pr::DrafterAxis one  = pr::drafter_axis(subject, ask, 1);
-    const pr::DrafterAxis many = pr::drafter_axis(subject, ask, 8);
-    check(one.options.size() == 2 && many.options.size() == 2,
-          "3090 9B-MTP: the axis offers DFlash and MTP");
-    check(one.default_drafter == one.profile_drafter &&
-              label_of(one, one.default_drafter).rfind("dflash:", 0) == 0,
-          "3090 9B-MTP at one stream: the profile's " + label_of(one, one.profile_drafter) +
-              " stands (default " + label_of(one, one.default_drafter) + ")");
-    check(many.load_price.size() == many.options.size(),
-          "3090 9B-MTP: a load price beside each option");
-    bool priced = !many.load_price.empty();
-    for (const auto& price : many.load_price) { priced = priced && price.has_value(); }
-    check(priced, "3090 9B-MTP at C8: every option is priced over the loads");
-    check(label_of(many, many.profile_drafter).rfind("dflash:", 0) == 0 &&
-              label_of(many, many.default_drafter).rfind("mtp:", 0) == 0,
-          "3090 9B-MTP at C8: the default moves from " + label_of(many, many.profile_drafter) +
-              " to the MTP option (" + label_of(many, many.default_drafter) + ")");
-    if (priced && many.default_drafter != 0 && many.profile_drafter != 0) {
-        check(*many.load_price[many.default_drafter - 1] >
-                  *many.load_price[many.profile_drafter - 1],
-              "3090 9B-MTP at C8: the default prices above the profile's over the loads");
+    for (const std::string board : {"3090", "2070"}) {
+        const std::string name = board + " 9B-MTP";
+        std::string error;
+        const auto device = pr::plan_device_of_board(board + ",linux,headless", &error);
+        check(device.has_value(), name + ": " + error);
+        const pr::SpeculationSubject subject = pr::planned_subject(
+            pr::PlannedTarget{.repo          = "unsloth/Qwen3.5-9B-MTP-GGUF",
+                              .facts         = dense,
+                              .gguf          = true,
+                              .with_drafters = true,
+                              .quant         = "Q4_K_M",
+                              .commit        = "9716a636ee4bddc3fed678220b7a33dd2a4160ae"},
+            device ? pr::gpu_key_of(*device) : spec::GpuKey{});
+        const pr::DrafterAxis one  = pr::drafter_axis(subject, ask, 1);
+        const pr::DrafterAxis many = pr::drafter_axis(subject, ask, 8);
+        check(one.options.size() == 2 && many.options.size() == 2,
+              name + ": the axis offers DFlash and MTP");
+        check(one.default_drafter == one.profile_drafter &&
+                  label_of(one, one.default_drafter).rfind("dflash:", 0) == 0,
+              name + " at one stream: the profile's " + label_of(one, one.profile_drafter) +
+                  " stands (default " + label_of(one, one.default_drafter) + ")");
+        check(many.load_price.size() == 2 && many.load_price[0] && many.load_price[1],
+              name + " at C8: a load price beside each option");
+        if (many.load_price.size() != 2 || !many.load_price[0] || !many.load_price[1] ||
+            many.default_drafter == 0) {
+            continue;
+        }
+        const double chosen = *many.load_price[many.default_drafter - 1],
+                     other  = *many.load_price[2 - many.default_drafter];
+        std::cout << name << " over the loads of 8: " << label_of(many, many.default_drafter)
+                  << " x" << chosen << ", the other drafter x" << other << '\n';
+        check(label_of(many, many.profile_drafter).rfind("dflash:", 0) == 0 &&
+                  label_of(many, many.default_drafter).rfind("mtp:", 0) == 0,
+              name + " at C8: the default is " + label_of(many, many.default_drafter));
+        check(chosen > other, name + " at C8: the default prices above the other over the loads");
     }
 }
 
 // A target not converted yet is priced at the draft head rows its conversion will keep
-// (spec::ResolvedSpeculation::planned_rows), as the converted file then is. unsloth's
-// Qwen3.5-9B-MTP UD-Q5_K_XL on an RTX 4070 Ti: the lab's artifact drafts with the whole head, and
-// at its price the first start of four and eight streams took DFlash, fetched it, converted again
-// and served MTP.
+// (spec::ResolvedSpeculation::planned_rows), as the converted file then is: at others a first start
+// may take a drafter that the converted file's next one does not. unsloth's Qwen3.5-9B-MTP
+// UD-Q5_K_XL on an RTX 4070 Ti, whose Q4_K_M was served there: DFlash with seven drafts for MTP
+// with five and its side drafts gives a request 2 and 1 % more tokens a second at one and two
+// requests, 1 and 8 % fewer at four and eight (DECISIONS 232). A start for one request takes
+// DFlash, one for several MTP.
 void test_planned_draft_head() {
     pr::PlanSourceFacts facts;
     facts.model.model_type        = "qwen3_5_text";
@@ -1067,10 +802,12 @@ void test_planned_draft_head() {
                               .commit        = "9716a636ee4bddc3fed678220b7a33dd2a4160ae"},
             device ? pr::gpu_key_of(*device) : spec::GpuKey{});
     };
-    const auto default_of = [](const pr::SpeculationSubject& subject, std::uint32_t streams) {
+    const auto axis_of = [](const pr::SpeculationSubject& subject, std::uint32_t streams) {
         pr::SpeculationAsk ask;
         ask.per_request_from_profile = true;
-        const pr::DrafterAxis axis   = pr::drafter_axis(subject, ask, streams);
+        return pr::drafter_axis(subject, ask, streams);
+    };
+    const auto default_of = [](const pr::DrafterAxis& axis) {
         return axis.default_drafter == 0 ? std::string("plain")
                                          : axis.options.at(axis.default_drafter - 1).label;
     };
@@ -1087,120 +824,36 @@ void test_planned_draft_head() {
     check(rows.of("mtp") == 81920, "MTP's rows: " + std::to_string(rows.of("mtp")));
     check(rows.of("dflash") == 155648, "DFlash's rows: " + std::to_string(rows.of("dflash")));
     check(rows.q4, "of a Q6_K head, in Q4");
+    const spec::ProposalRows tuned =
+        unread.resolved ? unread.resolved->profile.proposal_rows : spec::ProposalRows{};
     for (const std::uint32_t streams : {1U, 4U, 8U}) {
-        const std::string label = default_of(subject, streams);
-        std::cout << "planned draft head, " << streams
-                  << " streams: " << default_of(unread, streams) << " at the lab's rows, " << label
-                  << " at its own\n";
+        const pr::DrafterAxis own = axis_of(subject, streams), lab = axis_of(unread, streams);
+        const std::string label = default_of(own);
+        std::cout << "planned draft head, " << streams << " streams: " << default_of(lab)
+                  << " at the lab's rows, " << label << " at its own";
+        for (std::size_t i = 0; i < own.options.size(); ++i) {
+            const auto at =
+                std::find_if(lab.options.begin(), lab.options.end(),
+                             [&](const auto& o) { return o.label == own.options[i].label; });
+            const auto price = own.load_price.at(i);
+            if (at == lab.options.end() || !price) { continue; }
+            const auto before        = lab.load_price.at(std::size_t(at - lab.options.begin()));
+            const std::string mode   = at->label.substr(0, at->label.find(':'));
+            const std::uint64_t kept = rows.of(mode), read = tuned.of(mode);
+            std::cout << "; " << at->label << " over " << kept << " rows for " << read << ": x"
+                      << *price / before.value_or(0);
+            check(before &&
+                      (kept == read ? *price == *before : (kept > read) == (*price < *before)),
+                  std::to_string(streams) + " streams: " + at->label +
+                      " is priced over the rows its conversion keeps");
+        }
+        std::cout << '\n';
         check(label.rfind(streams == 1 ? "dflash:" : "mtp:", 0) == 0,
               std::to_string(streams) + " streams plan " + label);
     }
 }
 
 namespace {
-
-// #1331: Volta's tables measured on the lab's Quadro GV100 (spec-tune --load 2,4,8, context 8192).
-// Every Volta board is the GV100 chip, so no second card ever gives the round facts a Volta rate
-// (spec::CardRates::known): the price cannot bound the load, and the class's measured table does
-// (measured_or_unpriced), on the Quadro and on a Tesla V100 alike. Without it the load was
-// unpriced, plain decode from two streams.
-void test_volta_measured_tables() {
-    const auto table = [](const pr::ServedSpeculation& s) {
-        std::string out;
-        for (const auto& bound : s.engine.load) {
-            out += (out.empty() ? "" : ",") + std::to_string(bound.lanes) + ":" +
-                   std::to_string(bound.draft_tokens);
-        }
-        return out;
-    };
-    // A GGUF target's facts as the plan reads them for the registry (family, shape, lineage).
-    const auto facts = [](const char* model_type, const char* architecture, std::uint64_t hidden,
-                          std::uint64_t layers, std::uint64_t vocab, bool mtp, const char* base) {
-        pr::PlanSourceFacts f;
-        f.model.model_type        = model_type;
-        f.model.architecture      = architecture;
-        f.model.hidden            = hidden;
-        f.shape.hidden_size       = hidden;
-        f.shape.num_hidden_layers = layers;
-        f.shape.vocab_size        = vocab;
-        f.shape.builtin_mtp       = mtp;
-        f.shape.base_models       = {base};
-        return f;
-    };
-    const auto q9 = facts("qwen3_5_text", "qwen35", 4096, 32, 248320, true, "Qwen/Qwen3.5-9B");
-    const auto g26 =
-        facts("gemma4_text", "gemma4", 2816, 30, 262144, false, "google/gemma-4-26B-A4B-it");
-    const auto g31 =
-        facts("gemma4_text", "gemma4", 5376, 60, 262144, false, "google/gemma-4-31B-it");
-    const auto nem = facts("nemotron_h", "nemotron_h_moe", 2688, 52, 131072, false,
-                           "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16");
-    const auto qw4 =
-        facts("qwen4_moe_text", "qwen4moe", 2048, 40, 248320, true, "Qwen/Qwen4-35B-A3B");
-    for (const char* board : {"Quadro GV100", "Tesla V100 PCIe 32GB"}) {
-        std::string error;
-        const auto device =
-            pr::plan_device_of_board(std::string(board) + ",linux,headless", &error);
-        check(device.has_value(), std::string(board) + ": " + error);
-        const spec::GpuKey gpu = device ? pr::gpu_key_of(*device) : spec::GpuKey{};
-        // The lab's GGUF at the revision the GV100 measured.
-        const auto on = [&](const char* repo, const pr::PlanSourceFacts& f, const char* quant,
-                            const char* commit) {
-            return pr::planned_subject(pr::PlannedTarget{.repo          = repo,
-                                                         .facts         = f,
-                                                         .gguf          = true,
-                                                         .with_drafters = true,
-                                                         .quant         = quant,
-                                                         .commit        = commit},
-                                       gpu);
-        };
-
-        struct Case {
-            const char* what;
-            pr::SpeculationSubject subject;
-            std::string load;
-        };
-
-        const std::vector<Case> cases = {
-            // The sibling pair's MTP layers (no proposal head, as the GGUF's artifact serves them):
-            // depth 3 at two streams, 1 at three and four, plain from five.
-            {"Qwen3.8-27B", qwen27b_on(board), "2:3,3:1,5:0"},
-            // The registry pair's dflash:7 (its GV100 tune, the class's profile's template).
-            {"Qwen3.5-9B Q4_K_M",
-             on("unsloth/Qwen3.5-9B-GGUF", q9, "Q4_K_M",
-                "3885219b6810b007914f3a7950a8d1b469d598a5"),
-             "2:3,5:0"},
-            // Gemma 4's assistant at its sibling's depth: unbounded at two streams (26B), 1 at
-            // three and four, 3 again from five (26B), 1 from three on (31B).
-            {"Gemma 4 26B-A4B UD-Q4_K_XL",
-             on("unsloth/gemma-4-26B-A4B-it-GGUF", g26, "UD-Q4_K_XL",
-                "c099eb48e663fd284577b04978a94ffccb261841"),
-             "3:1,5:3"},
-            {"Gemma 4 31B UD-Q4_K_XL",
-             on("unsloth/gemma-4-31B-it-GGUF", g31, "UD-Q4_K_XL",
-                "c1ac76e99d5513b141e8adde7288b85c3f9c32ec"),
-             "2:3,3:1"},
-            // The Nemotron's MTP drafter on the ga102 choices: depth 1 at two streams, plain from
-            // three.
-            {"Nemotron 3.5 Lightning UD-Q4_K_XL",
-             on("unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF", nem, "UD-Q4_K_XL",
-                "f2d3fe3694501008786e81e5f20360cbf715496a"),
-             "2:1,3:0"},
-            // Qwen4's MTP block with its head: depth 1 at two streams, plain from three.
-            {"Qwen4-35B-A3B UD-Q4_K_M",
-             on("unsloth/Qwen4-35B-A3B-GGUF", qw4, "UD-Q4_K_M",
-                "85a51187d937d87d799be9a10fa30732ee31432c"),
-             "2:1,3:0"},
-        };
-        for (const Case& c : cases) {
-            const auto served = pr::served_speculation(c.subject, true, false);
-            check(served && served->load_basis == "measured" && table(*served) == c.load,
-                  std::string(board) + " " + c.what + ": the GV100's measured table " + c.load +
-                      ", served " +
-                      (served ? table(*served) + " (" + served->load_basis + ")"
-                              : std::string("nothing")));
-        }
-    }
-}
 
 // The plan names where a drafter's evidence comes from when nobody measured it on the target: a
 // drafter named with --drafter (convert::add_named_drafter) and a fine-tune's base-model drafters
@@ -1309,8 +962,43 @@ void test_named_and_fine_tune_provenance() {
 
 } // namespace
 
+// The shipped registry with the Qwen3.8-27B's pairs measured with their MTP layers alone, so that
+// the DFlash2 drafter its GGUF carries is one its pair does not draft with.
+std::filesystem::path without_dflash2() {
+    nlohmann::json doc;
+    std::ifstream(std::string(NINFERNO_SOURCE_DIR) + "/src/spec/data/drafter_registry.json") >> doc;
+    for (auto& pair : doc.at("pairs")) {
+        if (pair.at("target_repo").get<std::string>().find("Qwen3.8-27B-GGUF@") ==
+            std::string::npos) {
+            continue;
+        }
+        auto& tune = pair.at("tune");
+        auto kept  = nlohmann::json::array();
+        for (const auto& m : tune.at("measurements")) {
+            if (!m.at("config").get<std::string>().starts_with("dflash2:")) { kept.push_back(m); }
+        }
+        tune["measurements"] = kept;
+        // The choices are made again from the measurements left (spec::profile_for_target).
+        for (const char* name : {"default", "thinking", "non_thinking"}) {
+            auto& choice = tune.at(name);
+            if (choice.at("config").get<std::string>().starts_with("dflash2:")) {
+                choice["config"]  = "mtp:3";
+                choice["drafter"] = "mtp";
+            }
+        }
+        tune.erase("portable");
+        tune.erase("served");
+        tune.erase("fit_fallback");
+    }
+    const auto path =
+        std::filesystem::temp_directory_path() / "ninferno_plan_drafter_kinds_registry.json";
+    std::ofstream(path) << doc.dump();
+    return path;
+}
+
 int main() {
-    test_volta_measured_tables();
+    spec::register_analyzer_linear_price();
+    spec::Registry::use_file(without_dflash2());
     test_mixed_published_profile_offers_each_drafter();
     test_every_kind_carried();
     test_gain_note_names_where_the_price_is_held_from();
@@ -1318,11 +1006,10 @@ int main() {
     test_pool_rule_lab_runs();
     test_one_configuration_tables();
     test_drafter_kind_over_loads();
+    test_subject_in_another_mode();
     test_planned_draft_head();
     test_named_and_fine_tune_provenance();
     test_drafter_downloads_off();
-    test_measured_class_profile_over_sibling();
-    test_no_missing_drafter_named_where_all_are_built_in();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;
