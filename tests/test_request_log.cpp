@@ -997,7 +997,7 @@ int main() {
                           "host memory line");
         failures += check(small && small->message.ends_with("2.00 GiB of it in pages of 2 MiB; the "
                                                             "GPU may read the rest, in pages of 4 "
-                                                            "KiB, at half the speed"),
+                                                            "KiB, more slowly"),
                           "host memory line with small pages");
         failures += check(!render_host_memory(memory), "a host memory line for small buffers");
     }

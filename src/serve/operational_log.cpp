@@ -393,7 +393,7 @@ std::optional<OperationalRecord> render_host_memory(const ninferno::MemorySummar
                         product::format_pretty_bytes(memory.pinned_host_bytes),
                         product::format_pretty_bytes(memory.pinned_host_large_bytes),
                         small > memory.pinned_host_bytes / 10
-                            ? "; the GPU may read the rest, in pages of 4 KiB, at half the speed"
+                            ? "; the GPU may read the rest, in pages of 4 KiB, more slowly"
                             : "")};
 }
 
