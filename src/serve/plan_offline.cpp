@@ -695,10 +695,12 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
                 const auto* cuda         = dynamic_cast<const product::PlanDeviceError*>(&measured);
                 const bool out_of_memory = cuda != nullptr && cuda->out_of_memory;
                 // The cap first, then the context's reserve, as on a card that reads its own.
-                device.free_bytes = out_of_memory
-                                        ? product::plan_free_now_of_nvml(std::min<std::uint64_t>(
-                                              *options.plan_free_now, device.total_bytes))
-                                        : 0;
+                device.free_bytes =
+                    out_of_memory
+                        ? product::plan_free_now_of_nvml(
+                              std::min<std::uint64_t>(*options.plan_free_now, device.total_bytes),
+                              device)
+                        : 0;
                 if (!out_of_memory) refused_now = measured.what();
             }
         }

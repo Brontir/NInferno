@@ -1087,7 +1087,7 @@ void test_drafting_file_is_read() {
     const auto [on_16, read_16] =
         reads_on("RTX 4070 Ti SUPER",
                  {{.quant = "IQ4_XS", .format = "gguf", .bytes = 15214000000, .bits = 4},
-                  {.quant = "Q3_K_M", .format = "gguf", .bytes = 13679000000, .bits = 3},
+                  {.quant = "Q3_K_M", .format = "gguf", .bytes = 14180000000, .bits = 3},
                   {.quant = "IQ3_S", .format = "gguf", .bytes = 12520000000, .bits = 3},
                   {.quant = "IQ3_XXS", .format = "gguf", .bytes = 11145000000, .bits = 3}});
     check(on_16.pick && on_16.rows[on_16.pick->index].listing.quant == "IQ3_S" &&

@@ -1189,7 +1189,9 @@ bool host_ram_verdict_moved(const Json& doc, std::optional<std::uint64_t> limit)
 std::optional<std::uint64_t> free_now_of(const std::vector<GpuStat>& stats, int gpu) {
     for (const auto& stat : stats) {
         if (stat.index == gpu && stat.memory_total > 0) {
-            return product::plan_free_now_of_nvml(static_cast<std::uint64_t>(stat.memory_free));
+            const auto device = plan_device(stats, gpu);
+            return product::plan_free_now_of_nvml(static_cast<std::uint64_t>(stat.memory_free),
+                                                  device ? *device : runtime::PlanDeviceFacts{});
         }
     }
     return std::nullopt;

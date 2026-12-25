@@ -2484,12 +2484,14 @@ table (`core/data/gpu_facts.json`). A named board is a what-if:
 - optional facts after commas: `headless` or `display`, `linux` or `wddm`;
 - by default the board has this host's driver model, and a display under WDDM.
 
-Its memory is 97.5 % of the marketed VRAM. The free memory is the device's now, less the weights,
+Its memory is the marketed VRAM less what the driver keeps, 440 MiB or 1.8 %. The free memory is the device's now, less the weights,
 when the device is real, read as a start reads it: with the CUDA stack limit at 0 when the plan
 has an automatic axis (`plan_automatic_fit`: the driver's default per-thread stack reservation,
 0.09-0.19 GiB on the lab's cards, returned first). On a named board, and in ninferno-ui, the dry run takes an idle card: the
-memory less 512 MiB for the CUDA context, and less a desktop's share when the card drives one
-(Linux 256 MiB, Windows and WSL 2 1.5 GiB). These shares are declared, not measured.
+memory less the CUDA context (88 MiB and 1.5 for each SM: 130 MiB on an RTX 3060, 343 on a 5090;
+512 MiB on Windows and WSL 2 and on an architecture not measured), and less a desktop's share when
+the card drives one (Linux 256 MiB, Windows and WSL 2 1.5 GiB). A headless Linux start on the lab's
+ten cards finds 48 to 97 MiB more than the plan of its own card (DECISIONS 231).
 With `--plan-idle` a real device's plan is the idle card's too, and the document's `now` (with
 `device.free_now_bytes` and `device.fits_now`) is what a start right now would get at the free
 memory: ninferno-ui runs `ninferno-serve <artifact> --plan --no-load --plan-idle --json` for a model

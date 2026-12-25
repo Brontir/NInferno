@@ -507,16 +507,24 @@ struct PlanDeviceFacts {
 // otherwise than on the real card.
 [[nodiscard]] DeviceClass plan_device_class(const PlanDeviceFacts& device);
 
-// What a CUDA context and the driver take of an idle card before any weights (declared, not
-// measured: 448-600 MiB with lazy loading on the lab's cards), and what a desktop the card drives
-// holds (Linux 256 MiB; Windows and WSL 2 1.5 GiB: 1.0-1.9 measured on the RTX 5090 desktop).
-inline constexpr std::uint64_t kPlanIdleContextBytes        = std::uint64_t{512} << 20;
+// What a CUDA context takes of an idle card before any weights (DECISIONS 231): its save areas go
+// by the SMs. What a start of a headless Linux card has free with its weights is short of the
+// driver's total by 73 MiB on an RTX 3060 (28 SMs), 76 on a 4060 Ti (34), 128 on a 4070 Ti (60),
+// 123 on a 4070 Ti SUPER (66), 93 on a 2080 Ti (68), 133 on a 5070 Ti (70), 153 on a Quadro GV100
+// (80), 163 on a 3090 (82), 212 on a 4090 (128) and 264 on a 5090 (170). 88 MiB and 1.5 for each SM
+// leave the start 48 to 97 MiB more than the plan, and the least any of 3,325 starts had 5 more. A
+// board of an architecture none of these has, of an unknown SM count, sharing the host's memory or
+// under WDDM: 512 MiB, unmeasured.
+[[nodiscard]] std::uint64_t plan_idle_context_bytes(const PlanDeviceFacts& device) noexcept;
+// What a desktop the card drives holds (Linux 256 MiB; Windows and WSL 2 1.5 GiB: 1.0-1.9 measured
+// on the RTX 5090 desktop).
 inline constexpr std::uint64_t kPlanIdleLinuxDesktopBytes   = std::uint64_t{256} << 20;
 inline constexpr std::uint64_t kPlanIdleWindowsDesktopBytes = std::uint64_t{1536} << 20;
 [[nodiscard]] std::uint64_t plan_idle_free_bytes(const PlanDeviceFacts& device) noexcept;
 
-// A named board's memory as the driver reports it: 97.5 % of the marketed VRAM (an RTX 5090's
-// 32 GiB reads 31.36 GiB under Linux, 31.84 under WDDM: the low side, rounded down).
+// A named board's memory as the driver reports it: the marketed VRAM less what the driver keeps,
+// 440 MiB or 1.8 %. Eight of the ten boards read up to 114 MiB more under Linux, an RTX 5070 Ti 11
+// less (15.56 GiB), a Quadro GV100 312 more.
 [[nodiscard]] std::uint64_t plan_board_total_bytes(double vram_gib) noexcept;
 
 // ---- The estimate of a rung's bytes.

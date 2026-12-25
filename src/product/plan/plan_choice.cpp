@@ -1037,10 +1037,10 @@ void refuse_unrun_pins(const PlanSourceFacts& facts, const DryRunInputs& inputs,
     planned.plan.fits_instead.clear();
 }
 
-std::uint64_t plan_free_now_of_nvml(std::uint64_t nvml_free_bytes) noexcept {
-    return nvml_free_bytes > runtime::kPlanIdleContextBytes
-               ? nvml_free_bytes - runtime::kPlanIdleContextBytes
-               : 0;
+std::uint64_t plan_free_now_of_nvml(std::uint64_t nvml_free_bytes,
+                                    const runtime::PlanDeviceFacts& device) noexcept {
+    const std::uint64_t own = runtime::plan_idle_context_bytes(device);
+    return nvml_free_bytes > own ? nvml_free_bytes - own : 0;
 }
 
 PlannedSpeculation plan_now(const PlanSourceFacts& facts, const DryRunInputs& inputs,

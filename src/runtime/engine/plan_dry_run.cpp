@@ -7,6 +7,7 @@
 #include "runtime/engine/kv_capacity.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -307,8 +308,19 @@ std::string_view weight_basis_name(WeightBasis basis) noexcept {
     return "unknown";
 }
 
+std::uint64_t plan_idle_context_bytes(const PlanDeviceFacts& device) noexcept {
+    constexpr std::array<int, 5> kMeasured{70, 75, 86, 89, 120}; // compute capabilities
+    const bool measured =
+        std::find(kMeasured.begin(), kMeasured.end(), device.compute_capability) != kMeasured.end();
+    if (!measured || device.sms <= 0 || device.paravirtual || device.integrated) {
+        return std::uint64_t{512} << 20;
+    }
+    return (std::uint64_t{88} << 20) +
+           static_cast<std::uint64_t>(device.sms) * (std::uint64_t{3} << 19);
+}
+
 std::uint64_t plan_idle_free_bytes(const PlanDeviceFacts& device) noexcept {
-    std::uint64_t taken = kPlanIdleContextBytes;
+    std::uint64_t taken = plan_idle_context_bytes(device);
     if (device.drives_display) {
         taken += device.paravirtual ? kPlanIdleWindowsDesktopBytes : kPlanIdleLinuxDesktopBytes;
     }
@@ -331,9 +343,9 @@ DeviceClass plan_device_class(const PlanDeviceFacts& device) {
 
 std::uint64_t plan_board_total_bytes(double vram_gib) noexcept {
     if (!(vram_gib > 0)) { return 0; }
-    const long double bytes = static_cast<long double>(vram_gib) * 0.975L * kGiB;
-    // Down to whole MiB.
-    return static_cast<std::uint64_t>(bytes) >> 20 << 20;
+    const std::uint64_t mib  = static_cast<std::uint64_t>(vram_gib * 1024);
+    const std::uint64_t kept = std::max<std::uint64_t>(440, mib * 18 / 1000);
+    return mib > kept ? (mib - kept) << 20 : 0;
 }
 
 // ---- Estimate.
