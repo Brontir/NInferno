@@ -417,8 +417,8 @@ under a steady load and 1,875 to 1,965 in its duels, an RTX 3090 at 1,725 to 1,7
 1,995. On the RTX 3090 the rows took the same at either: 17 calls that a first start timed at
 1,710 MHz, before the limit let go, lie within 2 % of the same calls at 1,965, most within 0.5.
 
-On the RTX 2080 Ti the winners of the duels win under the load as well, by less than their rows
-say. Gemma 4 12B Q4_K_M, the winners of two calls replaced in the file by hand, three servers an
+On the RTX 2080 Ti the winners of the duels won under the load in a first check, by less than
+their rows say. Gemma 4 12B Q4_K_M, the winners of two calls replaced in the file by hand, three servers an
 arm in turn, ms a decode step (the three arms that differ at four tokens alone agree within
 0.05 % at one request):
 
@@ -432,10 +432,35 @@ arm in turn, ms a decode step (the three arms that differ at four tokens alone a
 By the rows the head's winner would save 0.16 % of a step, and it saves 0.08 %. The SwiGLU call's
 would save 2.3 % of one over `r8.w4r1` and 1.8 % over `rmma.m1.n1.w1x4` in the model's 48 layers,
 and saves 0.65 % and 0.14 %. Of a lead in the rows service kept a half at best there and under a
-tenth at worst. The clock is not what the rows miss: with a turn's rows launched back to back for
-3 or 8 ms before each turn the board stayed at its limit (247 to 267 W, the limit named in every
-sample of the driver, 1,850 MHz at the median for 1,935), and the routes of the SwiGLU call took
-under 1 % longer (`ggml_vec` 134.1 us for 133.3, `rmma.m1.n1.w1x4` 140.6 for 140.0).
+tenth at worst.
+
+The clock is what takes it. The SwiGLU call timed inside the graph it runs in (two events of the
+graph around its launches, in a duel's rows and in the served rounds, 85,000 launches a server),
+us a call:
+
+| Where the call runs | Clock, MHz | `ggml_vec` | `rmma.m1.n1.w1x4` | `r8.w4r1` |
+| --- | --- | ---: | ---: | ---: |
+| a duel's row | 1,800 to 1,965 | 129.9 | 137.4 | 138.9 |
+| one round of service on an idle board | 1,950 | 131.0 | 135.9 | 136.4 |
+| service under a steady load of four requests | 1,725 | 135.6 | 137.6 | 139.6 |
+| | 1,695 | 138.0 | 138.2 | 140.9 |
+| | 1,680 | 139.1 | 138.6 | 141.4 |
+
+At four tokens the vector kernel waits for its arithmetic below about 1,790 MHz and follows the
+clock one to one (18 + 104 x 1950 / f us), where the register MMA has 31 us that follow it and
+`r8.w4r1` 55. So the rows' winner leads the register MMA by 7.5 us a call in the rows, by 2.0 at
+1,725 MHz under the load, by nothing at 1,695, and trails it by 0.5 at 1,680, where the board's
+heat puts its clock. A third of the rows' lead at most is the round's other kernels (4.9 us of
+the 7.5 are left in a round on an idle board). At one token, a quarter of the dot products for
+the same bytes, the rows' lead arrives whole: `r8.w4r1` is 3.7 to 4.3 us ahead of `ggml_vec` in
+the rows and 3.7 us a call in service (1.18 % of a step).
+
+A load of the duel's own rows does not show this: launched back to back for 3 or 8 ms before each
+turn they hold the board at its limit (247 to 267 W, the limit named in every sample of the
+driver) at 1,850 MHz, where the routes of the SwiGLU call take under 1 % longer than at 1,935
+(`ggml_vec` 134.1 us for 133.3, `rmma.m1.n1.w1x4` 140.6 for 140.0) and the vector kernel still
+waits for the memory. A start does not time at the clock of service; for a kernel that waits for
+its arithmetic there, the lead of its rows is not the lead service keeps.
 
 #### What a start keeps
 
