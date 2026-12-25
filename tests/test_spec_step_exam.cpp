@@ -898,6 +898,21 @@ void exam_activations() {
            "exact keeps every matrix at 16 bits");
 }
 
+// A matrix whose input the ring tile does not take (generic::ring_k) goes to another kernel, and is
+// priced by that one: by its bytes no dearer than its neighbor of a width the tile does take.
+void exam_widths() {
+    for (const std::uint32_t board : {0x2204U, 0x2B85U}) { // RTX 3090, RTX 5090
+        const auto a_byte = [&](std::int64_t k) {
+            return matrix_ns({.format = "gguf:Q8_0", .n = 2816, .k = k, .count = 1}, board,
+                             ninferno::ActivationMode::Exact, 1) /
+                   double(k);
+        };
+        const double beside = a_byte(2688) / a_byte(2816);
+        expect(beside > 0.9 && beside < 1.1, "2,688 columns by their bytes over 2,816 on " +
+                                                 board_name(board) + ": " + std::to_string(beside));
+    }
+}
+
 // Every format the engine multiplies has a price, one without kernel facts by its nearest: a
 // four-bit integer weight with a zero point a 32 values reads 13 % more than one with a zero point
 // a 128 and takes as much longer.
@@ -1011,6 +1026,7 @@ int main(int argc, char** argv) {
     exam_launches(full);
     exam_spread(full);
     exam_activations();
+    exam_widths();
     exam_formats();
     exam_priced();
     std::cout << "spec step exam: " << (failures == 0 ? "PASS" : "FAILED") << '\n';

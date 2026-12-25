@@ -253,6 +253,28 @@ int main() {
                        with_full.overall.config.enabled() &&
                        !with_full.overall.config.proposal_head,
                    "one configuration, through the head of the artifact that starts");
+            // So the fit fallback of a target, and the choice of a group nobody measured.
+            auto falls = headed;
+            for (const auto& m : falls.tune.measurements) {
+                if (m.config.enabled() && m.config.k == 3) {
+                    falls.tune.fit_fallback         = sp::Choice{};
+                    falls.tune.fit_fallback->config = m.config;
+                }
+            }
+            for (const bool head : {true, false}) {
+                const auto rows       = head ? headed.tune.proposal_rows : sp::ProposalRows{};
+                started.proposal_rows = rows;
+                const auto fallback = sp::profile_for_target({&falls}, started, &gpu).fit_fallback;
+                expect(fallback && fallback->config.k == 3 &&
+                           fallback->config.proposal_head == head,
+                       "the fit fallback through the head of the artifact that starts");
+                const sp::StepPrices prices(*pair.round_facts, sp::card_rates(gpu));
+                const auto group =
+                    sp::profile_for_group({&pair, &headed}, "dflash", nullptr, &prices, &rows);
+                expect(group && group->overall.config.enabled() &&
+                           group->overall.config.proposal_head == head,
+                       "a group's choice through the head of the artifact that starts");
+            }
         }
         // The side drafts of a drafter that takes them: what each count of columns adds to the
         // round, at every count of requests.
