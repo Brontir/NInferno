@@ -143,19 +143,6 @@ ConvGeometry require_snapshot_input(const Tensor& x, std::int32_t hidden) {
     return {width, batch, width * batch};
 }
 
-ConvGeometry require_record_input(const Tensor& x, std::int32_t hidden) {
-    constexpr std::int32_t kMaximumBatch = 8;
-    constexpr std::int32_t kMinimumWidth = 2;
-    constexpr std::int32_t kMaximumWidth = 16;
-    const std::int32_t width             = x.ne[1];
-    const std::int32_t batch             = x.ne[2];
-    if (width < kMinimumWidth || width > kMaximumWidth || batch <= 0 || batch > kMaximumBatch) {
-        throw std::invalid_argument("gdn_input_proj_conv_record: unsupported B/T domain");
-    }
-    require_conv_tensor(x, hidden, width, batch, "gdn_input_proj_conv_record", "x");
-    return {width, batch, width * batch};
-}
-
 void require_snapshot_operands(const Tensor& conv_weight, const Tensor& conv_states,
                                const Tensor& valid_columns, const Tensor& initial_state_slots,
                                const Tensor& snapshot_base_slots, std::int32_t channels,
@@ -187,56 +174,11 @@ Tensor flatten_columns(const Tensor& tensor, std::int32_t rows, ConvGeometry geo
     return Tensor(tensor.data, tensor.dtype, {rows, geometry.aggregate_columns});
 }
 
-void require_record_operands(const Tensor& conv_weight, const Tensor& conv_states,
-                             const Tensor& valid_columns, const Tensor& initial_state_slots,
-                             std::int32_t channels, ConvGeometry geometry) {
-    require_matrix(conv_weight, channels, 4, "conv weight");
-    if (conv_states.dtype != DType::BF16 || conv_states.ne[0] != channels ||
-        conv_states.ne[1] != 3 || conv_states.ne[2] <= 0 || conv_states.ne[3] != 1 ||
-        !conv_states.is_contiguous() || !aligned_to(conv_states.data, 16)) {
-        throw std::invalid_argument("gdn_input_proj_conv_record: invalid convolution state");
-    }
-    const auto valid_selector = [batch = geometry.batch](const Tensor& selector) {
-        return selector.dtype == DType::I32 && selector.ne[0] == batch && selector.ne[1] == 1 &&
-               selector.ne[2] == 1 && selector.ne[3] == 1 && selector.is_contiguous() &&
-               selector.data != nullptr;
-    };
-    if (!valid_selector(initial_state_slots)) {
-        throw std::invalid_argument("gdn_input_proj_conv_record: invalid initial state selector");
-    }
-    if (valid_columns.data != nullptr && !valid_selector(valid_columns)) {
-        throw std::invalid_argument("gdn_input_proj_conv_record: invalid valid columns");
-    }
-}
-
 bool overlaps_range(const Tensor& tensor, const void* base, std::size_t bytes) {
     if (tensor.data == nullptr || base == nullptr || bytes == 0) { return false; }
     const auto tensor_begin = reinterpret_cast<std::uintptr_t>(tensor.data);
     const auto range_begin  = reinterpret_cast<std::uintptr_t>(base);
     return tensor_begin < range_begin + bytes && range_begin < tensor_begin + tensor.bytes();
-}
-
-void require_record_nonoverlap(const Tensor& x, const Tensor& conv_weight,
-                               const Tensor& conv_states, const Tensor& valid_columns,
-                               const Tensor& initial_state_slots, const Tensor& conv_record,
-                               const Tensor& query, const Tensor& key, const Tensor& value,
-                               const Tensor& z, const WorkspaceArena& workspace) {
-    const std::array<const Tensor*, 10> tensors{
-        &x,           &conv_weight, &conv_states, &valid_columns, &initial_state_slots,
-        &conv_record, &query,       &key,         &value,         &z};
-    for (std::size_t lhs = 0; lhs < tensors.size(); ++lhs) {
-        if (tensors[lhs]->data == nullptr) { continue; }
-        for (std::size_t rhs = lhs + 1; rhs < tensors.size(); ++rhs) {
-            if (tensors[rhs]->data != nullptr && overlaps(*tensors[lhs], *tensors[rhs])) {
-                throw std::invalid_argument(
-                    "gdn_input_proj_conv_record: tensor operands must not overlap");
-            }
-        }
-        if (overlaps_range(*tensors[lhs], workspace.base(), workspace.capacity())) {
-            throw std::invalid_argument(
-                "gdn_input_proj_conv_record: tensor operand overlaps live workspace");
-        }
-    }
 }
 
 void require_snapshot_nonoverlap(const Tensor& x, const Tensor& conv_weight,
@@ -303,17 +245,6 @@ void require_snapshot_capacity_domain(std::int32_t batch_size, std::int32_t min_
     if (batch_size <= 0 || batch_size > kMaximumBatch || min_width <= 0 || max_width < min_width ||
         (batch_size > 1 && max_width > kMaximumWidth)) {
         throw std::invalid_argument("gdn_input_proj_conv_snapshot workspace: invalid B/W domain");
-    }
-}
-
-void require_record_capacity_domain(std::int32_t batch_size, std::int32_t min_width,
-                                    std::int32_t max_width) {
-    constexpr std::int32_t kMaximumBatch = 8;
-    constexpr std::int32_t kMinimumWidth = 2;
-    constexpr std::int32_t kMaximumWidth = 16;
-    if (batch_size <= 0 || batch_size > kMaximumBatch || min_width < kMinimumWidth ||
-        max_width < min_width || max_width > kMaximumWidth) {
-        throw std::invalid_argument("gdn_input_proj_conv_record workspace: invalid B/T domain");
     }
 }
 
@@ -531,21 +462,6 @@ void compose_batched_snapshot(const Tensor& x, const Tensor& conv_weight, Tensor
                                                value, stream);
 }
 
-template <class Project>
-void compose_record(const Tensor& x, const Tensor& conv_weight, const Tensor& conv_states,
-                    const Tensor& valid_columns, const Tensor& initial_state_slots,
-                    Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value, Tensor& z,
-                    ConvGeometry geometry, WorkspaceArena& workspace, cudaStream_t stream,
-                    Project&& project) {
-    auto scope         = workspace.scope();
-    Tensor x_flat      = flatten_columns(x, x.ne[0], geometry);
-    Tensor record_flat = flatten_columns(conv_record, conv_record.ne[0], geometry);
-    Tensor z_flat      = flatten_columns(z, z.ne[0], geometry);
-    project(x_flat, record_flat, z_flat);
-    detail::gdn_projected_conv_record_launch(conv_record, conv_weight, conv_states, valid_columns,
-                                             initial_state_slots, query, key, value, stream);
-}
-
 void dispatch_single_parent_snapshot(const Tensor& x, const Weight& weight,
                                      const Tensor& conv_weight, Tensor& conv_states,
                                      const Tensor& valid_columns, const Tensor& initial_state_slots,
@@ -694,150 +610,6 @@ void dispatch_single_parent_snapshot(const Tensor& x, const Weight& weight,
     detail::gdn_projected_conv_snapshot_launch(scratch.projected, conv_weight, conv_states,
                                                valid_columns, initial_state_slots,
                                                snapshot_base_slots, query, key, value, stream);
-}
-
-void dispatch_single_parent_record(const Tensor& x, const Weight& weight, const Tensor& conv_weight,
-                                   const Tensor& conv_states, const Tensor& valid_columns,
-                                   const Tensor& initial_state_slots, Tensor& conv_record,
-                                   Tensor& query, Tensor& key, Tensor& value, Tensor& z,
-                                   LinearPolicy policy, WorkspaceArena& workspace,
-                                   cudaStream_t stream) {
-    validate_policy(policy);
-
-    if (weight.qtype == QType::NVFP4) {
-#ifdef NINFERNO_WITHOUT_NVFP4
-        detail::no_native_nvfp4("gdn_input_proj");
-#else
-        constexpr std::int32_t kHidden     = 5120;
-        constexpr std::int32_t kQueryRows  = 2048;
-        constexpr std::int32_t kKeyRows    = 2048;
-        constexpr std::int32_t kValueRows  = 6144;
-        constexpr std::int32_t kZRows      = 6144;
-        constexpr std::int32_t kChannels   = kQueryRows + kKeyRows + kValueRows;
-        constexpr std::int32_t kParentRows = kChannels + kZRows;
-        const ConvGeometry geometry        = require_record_input(x, kHidden);
-        detail::validate_nvfp4_weight(weight, "nvfp4 gdn_input_proj_conv_record");
-        if (weight.n != kParentRows || weight.k != kHidden) {
-            throw std::invalid_argument(
-                "nvfp4 gdn_input_proj_conv_record: unsupported weight shape");
-        }
-        require_record_operands(conv_weight, conv_states, valid_columns, initial_state_slots,
-                                kChannels, geometry);
-        require_conv_tensor(conv_record, kChannels, geometry.width, geometry.batch,
-                            "gdn_input_proj_conv_record", "conv record");
-        require_conv_tensor(query, kQueryRows, geometry.width, geometry.batch,
-                            "gdn_input_proj_conv_record", "query");
-        require_conv_tensor(key, kKeyRows, geometry.width, geometry.batch,
-                            "gdn_input_proj_conv_record", "key");
-        require_conv_tensor(value, kValueRows, geometry.width, geometry.batch,
-                            "gdn_input_proj_conv_record", "value");
-        require_conv_tensor(z, kZRows, geometry.width, geometry.batch, "gdn_input_proj_conv_record",
-                            "z");
-        require_record_nonoverlap(x, conv_weight, conv_states, valid_columns, initial_state_slots,
-                                  conv_record, query, key, value, z, workspace);
-
-        const detail::Nvfp4GdnConvPlan plan =
-            detail::nvfp4_gdn_conv_resolve_plan(policy, geometry.width, geometry.batch);
-        if (plan.schedule == detail::Nvfp4GdnConvScheduleId::Materialized && geometry.batch > 1) {
-            compose_record(x, conv_weight, conv_states, valid_columns, initial_state_slots,
-                           conv_record, query, key, value, z, geometry, workspace, stream,
-                           [&](const Tensor& x_flat, Tensor& record_flat, Tensor& z_flat) {
-                               gdn_input_proj(x_flat, weight, record_flat, z_flat, policy,
-                                              workspace, stream);
-                           });
-            return;
-        }
-        if (plan.schedule == detail::Nvfp4GdnConvScheduleId::SmallTFusedA16) {
-            detail::nvfp4_gdn_record_small_t_launch(x, weight, conv_weight, conv_states,
-                                                    valid_columns, initial_state_slots, conv_record,
-                                                    query, key, value, z, stream);
-            return;
-        }
-
-        auto scope = workspace.scope();
-        gdn_input_proj(x, weight, conv_record, z, policy, workspace, stream);
-        detail::nvfp4_gdn_record_post_launch(conv_record, conv_weight, conv_states, valid_columns,
-                                             initial_state_slots, query, key, value, stream);
-        return;
-#endif
-    }
-
-    if (weight.qtype == QType::FP8_E4M3FN_ROW_BF16) {
-        constexpr std::int32_t kHidden     = 5120;
-        constexpr std::int32_t kQueryRows  = 2048;
-        constexpr std::int32_t kKeyRows    = 2048;
-        constexpr std::int32_t kValueRows  = 6144;
-        constexpr std::int32_t kZRows      = 6144;
-        constexpr std::int32_t kChannels   = kQueryRows + kKeyRows + kValueRows;
-        constexpr std::int32_t kParentRows = kChannels + kZRows;
-        const ConvGeometry geometry        = require_record_input(x, kHidden);
-        detail::validate_fp8_weight(weight, "fp8 gdn_input_proj_conv_record");
-        if (weight.n != kParentRows || weight.k != kHidden) {
-            throw std::invalid_argument("fp8 gdn_input_proj_conv_record: unsupported weight shape");
-        }
-        require_record_operands(conv_weight, conv_states, valid_columns, initial_state_slots,
-                                kChannels, geometry);
-        require_conv_tensor(conv_record, kChannels, geometry.width, geometry.batch,
-                            "gdn_input_proj_conv_record", "conv record");
-        require_conv_tensor(query, kQueryRows, geometry.width, geometry.batch,
-                            "gdn_input_proj_conv_record", "query");
-        require_conv_tensor(key, kKeyRows, geometry.width, geometry.batch,
-                            "gdn_input_proj_conv_record", "key");
-        require_conv_tensor(value, kValueRows, geometry.width, geometry.batch,
-                            "gdn_input_proj_conv_record", "value");
-        require_conv_tensor(z, kZRows, geometry.width, geometry.batch, "gdn_input_proj_conv_record",
-                            "z");
-        require_record_nonoverlap(x, conv_weight, conv_states, valid_columns, initial_state_slots,
-                                  conv_record, query, key, value, z, workspace);
-        const std::array<const Tensor*, 10> tensors{
-            &x,           &conv_weight, &conv_states, &valid_columns, &initial_state_slots,
-            &conv_record, &query,       &key,         &value,         &z};
-        require_parent_nonoverlap(weight, tensors, workspace, "fp8 gdn_input_proj_conv_record");
-        detail::fp8_gdn_record_dispatch(x, weight, conv_weight, conv_states, valid_columns,
-                                        initial_state_slots, conv_record, query, key, value, z,
-                                        policy, workspace, stream);
-        return;
-    }
-
-    constexpr std::int32_t kHidden    = 2048;
-    constexpr std::int32_t kQueryRows = 2048;
-    constexpr std::int32_t kKeyRows   = 2048;
-    constexpr std::int32_t kValueRows = 4096;
-    constexpr std::int32_t kZRows     = 4096;
-    constexpr std::int32_t kChannels  = kQueryRows + kKeyRows + kValueRows;
-    const ConvGeometry geometry       = require_record_input(x, kHidden);
-    require_q8_rowsplit(weight, kChannels + kZRows, "query/key/value/z weight");
-    require_record_operands(conv_weight, conv_states, valid_columns, initial_state_slots, kChannels,
-                            geometry);
-    require_conv_tensor(conv_record, kChannels, geometry.width, geometry.batch,
-                        "gdn_input_proj_conv_record", "conv record");
-    require_conv_tensor(query, kQueryRows, geometry.width, geometry.batch,
-                        "gdn_input_proj_conv_record", "query");
-    require_conv_tensor(key, kKeyRows, geometry.width, geometry.batch, "gdn_input_proj_conv_record",
-                        "key");
-    require_conv_tensor(value, kValueRows, geometry.width, geometry.batch,
-                        "gdn_input_proj_conv_record", "value");
-    require_conv_tensor(z, kZRows, geometry.width, geometry.batch, "gdn_input_proj_conv_record",
-                        "z");
-    require_record_nonoverlap(x, conv_weight, conv_states, valid_columns, initial_state_slots,
-                              conv_record, query, key, value, z, workspace);
-
-    const detail::Q8GdnInputConvPlan plan = resolve_q8_conv_plan(geometry.width, geometry.batch);
-    if (plan.schedule == detail::Q8GdnInputConvScheduleId::Materialized) {
-        compose_record(x, conv_weight, conv_states, valid_columns, initial_state_slots, conv_record,
-                       query, key, value, z, geometry, workspace, stream,
-                       [&](const Tensor& x_flat, Tensor& record_flat, Tensor& z_flat) {
-                           gdn_input_proj(x_flat, weight, record_flat, z_flat, policy, workspace,
-                                          stream);
-                       });
-        return;
-    }
-    if (plan.schedule != detail::Q8GdnInputConvScheduleId::SplitKMmaFused) {
-        throw std::logic_error("Q8 ReplaySSM record domain selected a non-record schedule");
-    }
-    detail::q8_gdn_input_splitk_conv_record_launch(x, weight, conv_weight, conv_states,
-                                                   valid_columns, initial_state_slots, conv_record,
-                                                   query, key, value, z, stream);
 }
 
 } // namespace
@@ -1023,68 +795,6 @@ std::size_t gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
 #endif
 }
 
-std::size_t gdn_input_proj_conv_record_workspace_capacity_bytes(
-    std::int32_t query_rows, std::int32_t key_rows, std::int32_t value_rows,
-    std::int32_t batch_size, std::int32_t min_width, std::int32_t max_width) {
-    if (query_rows != 2048 || key_rows != 2048 || value_rows != 6144) {
-        throw std::invalid_argument("gdn_input_proj_conv_record workspace: unregistered shape");
-    }
-    require_record_capacity_domain(batch_size, min_width, max_width);
-    (void)resolve_q4_q5_conv_plan(min_width, batch_size);
-    (void)resolve_q4_q5_conv_plan(max_width, batch_size);
-    return pair_prefill_a8_workspace_bytes(batch_size * min_width, batch_size * max_width);
-}
-
-std::size_t gdn_input_proj_conv_record_workspace_capacity_bytes(
-    QType parent_qtype, std::int32_t parent_rows, std::int32_t input_rows, LinearPolicy policy,
-    std::int32_t batch_size, std::int32_t min_width, std::int32_t max_width) {
-    validate_policy(policy);
-    require_record_capacity_domain(batch_size, min_width, max_width);
-    if (parent_qtype == QType::FP8_E4M3FN_ROW_BF16 &&
-        parent_rows == detail::Fp8N16384K5120::kOutputRows &&
-        input_rows == detail::Fp8N16384K5120::kInputRows) {
-        return detail::fp8_gdn_record_workspace_capacity_bytes(policy, batch_size, min_width,
-                                                               max_width);
-    }
-    if (q8_parent(parent_qtype, parent_rows, input_rows)) {
-        (void)resolve_q8_conv_plan(min_width, batch_size);
-        (void)resolve_q8_conv_plan(max_width, batch_size);
-        // One sequence's record comes from a fused kernel, where the board takes one.
-        if (batch_size == 1 && !q8_materializes_every_width()) { return 0; }
-        return gdn_input_proj_workspace_capacity_bytes(parent_qtype, parent_rows, input_rows,
-                                                       policy, batch_size * min_width,
-                                                       batch_size * max_width);
-    }
-#ifdef NINFERNO_WITHOUT_NVFP4
-    if (parent_qtype == QType::NVFP4) { detail::no_native_nvfp4("gdn_input_proj"); }
-#endif
-    if (parent_qtype != QType::NVFP4 || parent_rows != detail::Nvfp4N16384K5120::kOutputRows ||
-        input_rows != detail::Nvfp4N16384K5120::kInputRows) {
-        throw std::invalid_argument(
-            "gdn_input_proj_conv_record workspace: unsupported single-parent profile");
-    }
-#ifdef NINFERNO_WITHOUT_NVFP4
-    detail::no_native_nvfp4("gdn_input_proj");
-#else
-    const detail::Nvfp4GdnConvPlan minimum_plan =
-        detail::nvfp4_gdn_conv_resolve_plan(policy, min_width, batch_size);
-    const detail::Nvfp4GdnConvPlan maximum_plan =
-        detail::nvfp4_gdn_conv_resolve_plan(policy, max_width, batch_size);
-    if (batch_size == 1) {
-        if (minimum_plan.schedule == detail::Nvfp4GdnConvScheduleId::DecodeFusedA16) {
-            throw std::logic_error("ReplaySSM record planner admitted NVFP4 decode");
-        }
-        if (maximum_plan.schedule == detail::Nvfp4GdnConvScheduleId::SmallTFusedA16) { return 0; }
-        // The record materializes from width 4 under A4 routes and at every width under
-        // A16Only (whose projection needs no workspace).
-        return detail::nvfp4_gdn_input_workspace_capacity_bytes(
-            policy, std::min(std::max(min_width, 4), max_width), max_width);
-    }
-    return detail::nvfp4_gdn_input_workspace_capacity_bytes(policy, batch_size * min_width,
-                                                            batch_size * max_width);
-#endif
-}
-
 void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& qk_weight,
                                   const Weight& value_z_weight, const Tensor& conv_weight,
                                   Tensor& conv_states, const Tensor& valid_columns,
@@ -1145,56 +855,6 @@ void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& qk_weight,
                                                snapshot_base_slots, query, key, value, stream);
 }
 
-void gdn_input_proj_conv_record(const Tensor& x, const Weight& qk_weight,
-                                const Weight& value_z_weight, const Tensor& conv_weight,
-                                const Tensor& conv_states, const Tensor& valid_columns,
-                                const Tensor& initial_state_slots, Tensor& conv_record,
-                                Tensor& query, Tensor& key, Tensor& value, Tensor& z,
-                                WorkspaceArena& workspace, cudaStream_t stream) {
-    constexpr std::int32_t kHidden     = 5120;
-    constexpr std::int32_t kQueryRows  = 2048;
-    constexpr std::int32_t kKeyRows    = 2048;
-    constexpr std::int32_t kValueRows  = 6144;
-    constexpr std::int32_t kZRows      = 6144;
-    constexpr std::int32_t kChannels   = kQueryRows + kKeyRows + kValueRows;
-    constexpr std::int32_t kParentRows = kValueRows + kZRows;
-    const ConvGeometry geometry        = require_record_input(x, kHidden);
-    require_rowsplit(qk_weight, QType::Q4_G64_FP16, kQueryRows + kKeyRows, "qk weight");
-    require_rowsplit(value_z_weight, QType::Q5_G64_FP16, kParentRows, "value/z weight");
-    require_record_operands(conv_weight, conv_states, valid_columns, initial_state_slots, kChannels,
-                            geometry);
-    require_conv_tensor(conv_record, kChannels, geometry.width, geometry.batch,
-                        "gdn_input_proj_conv_record", "conv record");
-    require_conv_tensor(query, kQueryRows, geometry.width, geometry.batch,
-                        "gdn_input_proj_conv_record", "query");
-    require_conv_tensor(key, kKeyRows, geometry.width, geometry.batch, "gdn_input_proj_conv_record",
-                        "key");
-    require_conv_tensor(value, kValueRows, geometry.width, geometry.batch,
-                        "gdn_input_proj_conv_record", "value");
-    require_conv_tensor(z, kZRows, geometry.width, geometry.batch, "gdn_input_proj_conv_record",
-                        "z");
-    require_record_nonoverlap(x, conv_weight, conv_states, valid_columns, initial_state_slots,
-                              conv_record, query, key, value, z, workspace);
-
-    const detail::Q4Q5GdnInputConvPlan plan =
-        resolve_q4_q5_conv_plan(geometry.width, geometry.batch);
-    const bool prefill_a8 = detail::generic::q8_prefill_a8(
-        qk_weight, pair_prefill_a8_policy(qk_weight.qtype), geometry.aggregate_columns);
-    if (!prefill_a8 &&
-        plan.schedule == detail::Q4Q5GdnInputConvScheduleId::ProjectionEpilogueFused) {
-        detail::q4_q5_gdn_input_conv_record_launch(x, qk_weight, value_z_weight, conv_weight,
-                                                   conv_states, valid_columns, initial_state_slots,
-                                                   conv_record, query, key, value, z, stream);
-        return;
-    }
-    compose_record(x, conv_weight, conv_states, valid_columns, initial_state_slots, conv_record,
-                   query, key, value, z, geometry, workspace, stream,
-                   [&](const Tensor& x_flat, Tensor& record_flat, Tensor& z_flat) {
-                       gdn_input_proj(x_flat, qk_weight, value_z_weight, record_flat, z_flat,
-                                      &workspace, stream);
-                   });
-}
-
 void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& query_key_value_z_weight,
                                   const Tensor& conv_weight, Tensor& conv_states,
                                   const Tensor& valid_columns, const Tensor& initial_state_slots,
@@ -1204,26 +864,6 @@ void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& query_key_value
     dispatch_single_parent_snapshot(x, query_key_value_z_weight, conv_weight, conv_states,
                                     valid_columns, initial_state_slots, snapshot_base_slots, query,
                                     key, value, z, policy, ws, stream);
-}
-
-void gdn_input_proj_conv_record(const Tensor& x, const Weight& query_key_value_z_weight,
-                                const Tensor& conv_weight, const Tensor& conv_states,
-                                const Tensor& valid_columns, const Tensor& initial_state_slots,
-                                Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value,
-                                Tensor& z, LinearPolicy policy, WorkspaceArena& workspace,
-                                cudaStream_t stream) {
-    dispatch_single_parent_record(x, query_key_value_z_weight, conv_weight, conv_states,
-                                  valid_columns, initial_state_slots, conv_record, query, key,
-                                  value, z, policy, workspace, stream);
-}
-
-void gdn_side_columns_conv(const Tensor& conv_record, const Tensor& conv_weight,
-                           const Tensor& conv_states, const Tensor& valid_columns,
-                           const GdnSideColumns& sides, const Tensor& initial_state_slots,
-                           Tensor& query, Tensor& key, Tensor& value, cudaStream_t stream) {
-    detail::gdn_projected_conv_sides_launch(conv_record, conv_weight, conv_states, valid_columns,
-                                            sides, initial_state_slots, query, key, value, false,
-                                            stream);
 }
 
 } // namespace ninferno::ops

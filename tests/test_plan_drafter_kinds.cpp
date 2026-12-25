@@ -913,9 +913,12 @@ void test_one_configuration_tables() {
     dense.shape.base_models       = {"Qwen/Qwen3.5-9B"};
     const std::vector<Case> cases = {
         // At one stream the gb202 profile measured on this very quantization replaces the
-        // sibling pair's estimate whatever it drafts with (#1512): its table.
+        // sibling pair's estimate whatever it drafts with (#1512): its table. The profile lists its
+        // own depth alone, the shallower ones are priced from it (DECISIONS 188): on this board
+        // they are the faster ones from two streams on (1,355 tok/s at depth 3 against 1,210 at 7,
+        // four streams, DECISIONS 109).
         {"5090", "unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c",
-         "UD-Q4_K_M", moe, "2:7,9:0", "2:7,9:0", false},
+         "UD-Q4_K_M", moe, "2:6,3:4,4:5,6:4,9:0", "2:6,3:4,4:5,6:4,9:0", false},
         {"3060", "unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5", "Q4_K_M",
          dense, "2:7,4:3,9:0", "2:7,4:3,9:0", false},
     };
@@ -1078,11 +1081,12 @@ void test_planned_draft_head() {
     const pr::SpeculationSubject subject = subject_of(facts);
     check(subject.resolved && subject.resolved->planned_rows.has_value(), "the rows are planned");
     if (!subject.resolved || !subject.resolved->planned_rows) { return; }
-    // What the converter keeps: 65,536 rows for MTP, 147,456 for DFlash by its bytes, which this
+    // What the converter keeps: 81,920 rows for MTP, 163,840 for DFlash by its bytes, which this
     // plan does not know yet (a step of 8,192 less).
     const spec::ProposalRows& rows = *subject.resolved->planned_rows;
-    check(rows.of("mtp") == 65536, "MTP's rows: " + std::to_string(rows.of("mtp")));
-    check(rows.of("dflash") == 139264, "DFlash's rows: " + std::to_string(rows.of("dflash")));
+    check(rows.of("mtp") == 81920, "MTP's rows: " + std::to_string(rows.of("mtp")));
+    check(rows.of("dflash") == 155648, "DFlash's rows: " + std::to_string(rows.of("dflash")));
+    check(rows.q4, "of a Q6_K head, in Q4");
     for (const std::uint32_t streams : {1U, 4U, 8U}) {
         const std::string label = default_of(subject, streams);
         std::cout << "planned draft head, " << streams

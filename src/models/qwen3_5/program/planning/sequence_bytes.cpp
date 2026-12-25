@@ -135,7 +135,7 @@ DFlashPersistentLayout plan_drafter_state(LayoutBuilder& builder, const DrafterS
         add_tensor(builder, DType::I32, {chunk}, "DFlash prefill target positions");
     out.pending_features =
         add_tensor(builder, DType::BF16,
-                   {draft.feature_rows, static_cast<std::int32_t>(plan.draft_window + 1U),
+                   {draft.feature_rows, static_cast<std::int32_t>(widest_window(plan) + 1U),
                     static_cast<std::int32_t>(plan.max_concurrency)},
                    "DFlash pending target features");
     return out;
@@ -291,8 +291,8 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
         out.replay_records = plan_gdn_replay_records(
             builder, GdnReplayRecordSpec{
                          .layers          = dimension(shape.recurrent_layers),
-                         .record_capacity = static_cast<std::int32_t>(plan.max_concurrency),
-                         .width           = static_cast<std::int32_t>(plan.draft_window + 1U),
+                         .record_capacity = 1, // of all the columns; a window lays out its rows
+                         .width           = static_cast<std::int32_t>(frame_columns(plan)),
                          .conv_channels   = conv_channels,
                          .qk_heads        = shape.key_heads,
                          .value_heads     = shape.value_heads,
@@ -482,13 +482,13 @@ PersistentLayout nemotron_h_layout(const StateShape& shape, const SequencePlanIm
         out.replay_records = plan_gdn_replay_records(
             builder,
             GdnReplayRecordSpec{.layers = static_cast<std::int32_t>(shape.recurrent_layers),
-                                .record_capacity = static_cast<std::int32_t>(plan.max_concurrency),
-                                .width         = static_cast<std::int32_t>(plan.draft_window + 1U),
-                                .conv_channels = conv_channels,
-                                .qk_heads      = 1,
-                                .value_heads   = 1,
-                                .key_dim       = shape.value_heads,
-                                .value_dim     = conv_channels});
+                                .record_capacity = 1,
+                                .width           = static_cast<std::int32_t>(frame_columns(plan)),
+                                .conv_channels   = conv_channels,
+                                .qk_heads        = 1,
+                                .value_heads     = 1,
+                                .key_dim         = shape.value_heads,
+                                .value_dim       = conv_channels});
     }
     plan_program_buffers(builder, plan, program_buffers_of(shape), out);
     out.kv_payload_bytes = out.decoder.kv_payload_bytes();
@@ -506,6 +506,7 @@ void plan_program_buffers(LayoutBuilder& builder, const SequencePlanImpl& plan,
                                          .output_rows    = traits.output_rows,
                                          .batch_capacity = plan.max_concurrency,
                                          .draft_window   = plan.draft_window,
+                                         .columns        = frame_columns(plan),
                                          .backend        = plan.speculative_backend,
                                          .causal_scoring = plan.causal_scoring});
     out.prefill_hidden = add_tensor(builder, DType::BF16, {traits.hidden, effective_prefill_chunk},
@@ -693,23 +694,18 @@ SpeculativeOptions resolve_copy_window(SpeculativeOptions speculative, bool copy
     if (speculative.ngram_draft_tokens != SpeculativeOptions::kCopyWindowAuto) {
         return speculative;
     }
-    std::uint32_t deepest = speculative.draft_tokens;
-    for (const std::uint32_t k : speculative.request_draft_tokens) {
-        deepest = std::max(deepest, k);
-    }
-    const bool runs = speculative.backend == SpeculativeBackend::Mtp && copy_rounds &&
-                      deepest < kMtpDecodeMaximumDrafts && speculative.ngram_min_match != 0;
-    speculative.ngram_draft_tokens = runs ? kMtpDecodeMaximumDrafts : 0U;
+    const bool runs = copies_run(speculative, copy_rounds) && speculative.ngram_min_match != 0;
+    speculative.ngram_draft_tokens = runs ? static_cast<std::uint32_t>(kMaximumCopyDrafts) : 0U;
     return speculative;
 }
 
 SpeculativeOptions resolve_windows(const EngineOptions& options, bool copy_rounds,
                                    bool side_drafts) {
-    SpeculativeOptions speculative = resolve_copy_window(options.speculative, copy_rounds);
+    SpeculativeOptions speculative = options.speculative;
     if (!side_drafts || options.activations == ActivationMode::Exact) {
         speculative.side_draft_tokens = 0;
     }
-    return speculative;
+    return resolve_copy_window(std::move(speculative), copy_rounds);
 }
 
 SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bool copy_rounds,
@@ -719,10 +715,11 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
     const std::vector<LaunchWindowShape> shapes =
         launch_window_shapes(speculative, options.max_concurrency);
     std::vector<std::uint32_t> launch_windows;
-    std::uint32_t draft_window = 0;
+    std::uint32_t draft_window = 0, copy_window = 0;
     for (const LaunchWindowShape& window : shapes) {
         launch_windows.push_back(window.drafts);
-        draft_window = std::max(draft_window, window.drafts);
+        std::uint32_t& widest = window.alone ? copy_window : draft_window;
+        widest                = std::max(widest, window.drafts);
     }
     const std::uint32_t batch_limit =
         launch_windows.empty() ? 0U
@@ -733,11 +730,11 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .max_concurrency      = options.max_concurrency,
         .prefill_chunk        = std::min(options.prefill_chunk, options.max_context),
         .draft_window         = draft_window,
+        .copy_window          = copy_window,
         .launch_windows       = launch_windows,
         .launch_window_shapes = shapes,
         .launch_window_batches =
-            launch_window_batches(shapes, speculative.load, options.max_concurrency, batch_limit,
-                                  speculative.ngram_draft_tokens != 0),
+            launch_window_batches(shapes, speculative.load, options.max_concurrency, batch_limit),
         .speculative_batch_limit = batch_limit,
         .default_draft_depth     = speculative.draft_tokens,
         .speculative_backend     = speculative.backend,
@@ -796,6 +793,7 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->max_concurrency         = inputs.max_concurrency;
     impl->prefill_chunk           = inputs.prefill_chunk;
     impl->draft_window            = inputs.draft_window;
+    impl->copy_window             = inputs.copy_window;
     impl->launch_windows          = inputs.launch_windows;
     impl->launch_window_shapes    = inputs.launch_window_shapes;
     impl->launch_window_batches   = inputs.launch_window_batches;
@@ -833,17 +831,16 @@ void plan_graph_allowance(SequencePlanImpl& plan, bool graph_memory_held) {
     plan.graph_allowance_bytes = 0;
     plan.launch_window_graph_bytes.clear();
     if (!plan.use_cuda_graph || graph_memory_held) { return; }
-    // Definitions remain per execution profile, but only one executable is instantiated for
-    // each reachable node-topology class: the allowance is a bound per instantiated class.
-    // Measured (ninferno-serve's startup ledger: allowance - (free after startup - planned
-    // slack); every graph is captured at startup, memory does not grow while serving): an
-    // ordinary class takes 2-9 MiB, an MTP or DFlash class 3-7 MiB, whatever the visible
-    // length (Qwen 3.6 35B MTP C=8 at 262,144 tokens: 34 MiB in all; Qwen 3.8 27B DFlash2
-    // depths 5/11/15 at C=8: 370 MiB for 64 classes; Gemma 4 26B MTP C=8: 103 MiB). The bounds
-    // keep about twice the largest. The driver and module state every engine materializes
-    // besides (7-31 MiB) is the automatic KV headroom's (kDefaultKvCapacityHeadroomBytes).
-    // Every generation engine captures the plain decode graphs (a speculative engine runs a
-    // request whose acceptance watchdog tripped through them).
+    // Definitions remain per execution profile, but only one executable is instantiated for each
+    // reachable node-topology class: the allowance is a bound per instantiated class. Measured
+    // (ninferno-serve's startup ledger: allowance - (free after startup - planned slack); every
+    // graph is captured at startup, memory does not grow while serving): an ordinary class takes
+    // 2-9 MiB, an MTP or DFlash class 3-7 MiB, whatever the visible length (Qwen 3.6 35B MTP C=8 at
+    // 262,144 tokens: 34 MiB in all; Gemma 4 26B MTP C=8: 103 MiB). The bounds keep about twice the
+    // largest. The driver and module state every engine materializes besides (7-31 MiB) is the
+    // automatic KV headroom's (kDefaultKvCapacityHeadroomBytes). Every generation engine captures
+    // the plain decode graphs (a speculative engine runs a request whose acceptance watchdog
+    // tripped through them).
     constexpr std::uint64_t kOrdinaryClassBytes    = 12ULL * kMiB;
     constexpr std::uint64_t kSpeculativeClassBytes = 16ULL * kMiB;
     plan.graph_allowance_bytes =
@@ -871,8 +868,11 @@ void plan_graph_allowance(SequencePlanImpl& plan, bool graph_memory_held) {
         } else {
             for (std::uint32_t batch_size = 1; batch_size <= last; ++batch_size) {
                 if (!window_runs_batch(mask, batch_size)) { continue; }
-                const auto profiles = dflash_graph_profiles(plan.speculative_backend, plan.capacity,
-                                                            window, batch_size);
+                const auto profiles =
+                    plan.launch_window_shapes.at(w).alone // graphs.cpp window_profiles
+                        ? mtp_graph_profiles(plan.capacity, window)
+                        : dflash_graph_profiles(plan.speculative_backend, plan.capacity, window,
+                                                batch_size);
                 window_bytes        = checked_add(
                     window_bytes,
                     graph_topology_allowance(
@@ -888,13 +888,13 @@ void plan_graph_allowance(SequencePlanImpl& plan, bool graph_memory_held) {
 
 std::uint32_t ring_decoder_widest_call(const SequencePlanImpl& plan) noexcept {
     // A prefill chunk, or a speculative verify of the draft window.
-    return std::max(std::min(plan.prefill_chunk, plan.capacity), plan.draft_window + 1U);
+    return std::max(std::min(plan.prefill_chunk, plan.capacity), widest_window(plan) + 1U);
 }
 
 std::uint32_t ring_widest_call(std::uint32_t ring_call, const SequencePlanImpl& plan) noexcept {
     const std::uint32_t widest = ring_decoder_widest_call(plan);
     if (ring_call == 0) return widest;
-    return std::max(std::min(widest, ring_call), plan.draft_window + 1U);
+    return std::max(std::min(widest, ring_call), widest_window(plan) + 1U);
 }
 
 } // namespace ninferno::models::qwen3_5::detail

@@ -27,10 +27,10 @@ inline constexpr int kSamplerCandidateCap        = 64;
 inline constexpr int kSamplerPartialsPerGroup    = kSamplerGroupTileItems / kSamplerCandidateCap;
 // The single-block fallback (a vocabulary within one tile, or a launch without the multi-block
 // workspace) keeps a per-thread top list in registers and shared memory, which holds 20: a top_k
-// above it is served at 20 there. ops::sample runs a call of more than sixteen columns as slices of
-// the multi-block route, not through it.
+// above it is served at 20 there. ops::sample runs a call of more than kSamplerMaxColumns columns
+// as slices of the multi-block route, not through it.
 inline constexpr int kSamplerFastCandidates      = 20;
-inline constexpr int kSamplerMaxColumns          = 16;
+inline constexpr int kSamplerMaxColumns          = 64;
 
 static_assert(kSamplerPartialsPerGroup * kSamplerCandidateCap <= kSamplerGroupTileItems,
               "group merge tile must hold one group's candidates");
@@ -40,8 +40,8 @@ __host__ __device__ inline int sampler_group_count(int partial_blocks) {
 }
 
 // The multi-block route is deliberately finite. A single final merge tile must
-// hold every group candidate and the registered sampling/speculative routes use at most sixteen
-// columns.
+// hold every group candidate and the registered sampling/speculative routes use at most
+// kSamplerMaxColumns columns.
 __host__ __device__ inline bool sampler_multiblock_ok(int vocab, int cols, int partial_blocks,
                                                       int group_count) {
     return vocab > kSamplerTileItems && cols > 0 && cols <= kSamplerMaxColumns &&

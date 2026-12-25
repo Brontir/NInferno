@@ -7,7 +7,8 @@
 // Usage: ninferno_moe_bench --format F [--down-format F] --experts E --topk K
 //                         --hidden H --inter F [--act swiglu|geglu|clamped|relu2]
 //                         [--layout concatenated|interleaved] [--tokens 1,2,4,...]
-//                         [--plans auto|sweep|gate-up|down] [--prefill] [--repeat 20] [--passes 3]
+//                         [--plans auto|sweep|gate-up|down|widths] [--prefill] [--repeat 20]
+//                         [--passes 3]
 //                         [--flush-mib 256] [--graph 0|1] [--stages 0|1] [--a8 0|1]
 //                         [--frag 0|1] [--waits 0|1]
 //
@@ -39,7 +40,9 @@
 // --plans auto times the route the Op selects (under the prefill profile with --prefill); sweep
 // times every (gate/up schedule, down schedule) pair the compiled list allows, the router on its
 // selected schedule; gate-up and down every schedule of that stage, the other on its selected one
-// (tools/fits/moe reads those rows). Output: one CSV row per (T, plan): median and minimum
+// (tools/fits/moe reads those rows); widths the plan of a prefill call, whose tiles take 64 slots,
+// and the streaming plans of a decode call, the gate/up on R8 and on the register MMA
+// (narrow_mean_slots). Output: one CSV row per (T, plan): median and minimum
 // microseconds, and the weight bytes the call streams (selected experts' distinct rows) as a
 // read-bandwidth figure.
 
@@ -281,7 +284,7 @@ int main(int argc, char** argv) {
             a[k.substr(2)] = argv[++i];
         }
         if (const std::string& p = a["plans"];
-            p != "auto" && p != "sweep" && p != "gate-up" && p != "down") {
+            p != "auto" && p != "sweep" && p != "gate-up" && p != "down" && p != "widths") {
             throw std::invalid_argument("bad --plans " + p);
         }
         const QType q   = parse_format(a["format"]);
@@ -373,7 +376,13 @@ int main(int argc, char** argv) {
         for (const int t : tokens) {
             std::vector<moe::MoePlan> plans;
             const auto selected = moe::select_plan(w, c, t, prefill);
-            if (a["plans"] != "auto") {
+            if (a["plans"] == "widths") {
+                plans.push_back(moe::select_plan(w, c, std::max(t, moe::kMoeBandEdgeTokens), true));
+                moe::MoePlan narrow     = moe::with_r8(moe::select_plan(w, c, 1, false), -1, -1);
+                narrow.gate_up_schedule = moe::streaming_schedule(static_cast<int>(w.gate_up.k));
+                if (moe::r8_admits(w, w.gate_up, t)) plans.push_back(moe::with_r8(narrow, 0, -1));
+                plans.push_back(narrow);
+            } else if (a["plans"] != "auto") {
                 // A stage's candidates: every register-MMA schedule, and every R8 schedule where
                 // the layer admits R8 at this T (--a8 1).
                 struct Candidate {

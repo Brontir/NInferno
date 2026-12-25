@@ -123,6 +123,9 @@ struct LaunchWindowShape {
     std::uint32_t sides     = 0; // of the drafts, side drafts (side_draft_columns)
     // The batches its side drafts are for, bit (batch - 1); every batch in a depth without any.
     std::uint32_t rows = std::numeric_limits<std::uint32_t>::max();
+    bool copies        = false; // a copy window: no depth picks it (launch_window_of)
+    // A copy window whose chain is one row's copy alone, without a drafter and side drafts.
+    bool alone = false;
 };
 
 // The deepest chain of drafts a launch in `window` verifies.
@@ -178,12 +181,35 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
                            .rows      = rows});
         }
     }
-    // The copy window (SpeculativeOptions::ngram_draft_tokens): a round that verifies a request's
-    // copy proposal, deeper than every depth, from one row on. The widest window.
-    if (speculative.backend == SpeculativeBackend::Mtp &&
+    // The copy windows (SpeculativeOptions::ngram_draft_tokens), after every other: rounds whose
+    // rows verify copies deeper than every depth. In the first, of one row to four, a copy is one
+    // more drafter of the tree: an MTP round's chain is any draft the host has; a DFlash round's
+    // drafter drafts the deepest depth, and the columns past it, side drafts in the other windows,
+    // hold the copies. The second, for copies past kMaximumRowDrafts, is one row's copy alone.
+    if (speculative.backend != SpeculativeBackend::DFlash &&
         speculative.ngram_draft_tokens != SpeculativeOptions::kCopyWindowAuto &&
         speculative.ngram_draft_tokens > depths.back()) {
-        out.push_back({.drafts = speculative.ngram_draft_tokens, .min_batch = 1});
+        // At more rows than this the first pays only where most of them copy at once
+        // (copy_window_pays), and its graphs and workspace would cost every start their memory.
+        constexpr std::uint32_t kMostCopyRows = 4;
+        const std::uint32_t drafts =
+            std::min(speculative.ngram_draft_tokens, std::uint32_t{kMaximumRowDrafts});
+        if (drafts > depths.back()) {
+            out.push_back({.drafts    = drafts,
+                           .min_batch = 1,
+                           .sides     = speculative.backend == SpeculativeBackend::DFlash2
+                                            ? drafts - depths.back()
+                                            : 0U,
+                           .rows      = (1U << kMostCopyRows) - 1U,
+                           .copies    = true});
+        }
+        if (speculative.ngram_draft_tokens > drafts) {
+            out.push_back({.drafts    = speculative.ngram_draft_tokens,
+                           .min_batch = 1,
+                           .rows      = 1U,
+                           .copies    = true,
+                           .alone     = true});
+        }
     }
     return out;
 }
@@ -192,15 +218,15 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
 // the first of `windows` (ascending by chain, with LaunchWindowShape's members) whose chain covers
 // it and whose graphs cover `batch` rows (a depth only a load bound asks is captured from the
 // bound's lanes on; one with side drafts for the batches that have so many). None when no window
-// does. ProgramImpl::launch_window_for, the masks of launch_window_batches and the riding budget
-// (stopped_rows_ride) all take this one.
+// does; never one row's copy alone. ProgramImpl::launch_window_for, the masks of
+// launch_window_batches and the riding budget (stopped_rows_ride) all take this one.
 template <class Window>
 [[nodiscard]] std::optional<std::size_t>
 launch_window_of(const std::vector<Window>& windows, std::uint32_t drafts,
                  std::uint32_t batch) noexcept {
     for (std::size_t i = 0; i < windows.size(); ++i) {
-        if (window_chain(windows[i]) >= drafts && windows[i].min_batch <= batch &&
-            window_runs_batch(windows[i].rows, batch)) {
+        if (!windows[i].alone && window_chain(windows[i]) >= drafts &&
+            windows[i].min_batch <= batch && window_runs_batch(windows[i].rows, batch)) {
             return i;
         }
     }
@@ -221,26 +247,34 @@ template <class Window>
 // launch of `batch` rows in a step of `rows` >= batch rows (the rest decode plainly) verifies
 // at most the step's bound per row (speculation_load_bound; 0 launches nothing), and takes the
 // window launch_window_of picks for its deepest row. Batches up to `batch_limit` (at most 32).
-// `copy_window`: the last window is the copy window (SpeculativeOptions::ngram_draft_tokens),
-// which runs every batch: a copy round is not bounded by the load (copy_launch_runs decides it).
+// The copy windows (SpeculativeOptions::ngram_draft_tokens) run every batch they are for: a copy
+// round is not bounded by the load (copy_window_pays decides it).
 [[nodiscard]] inline std::vector<std::uint32_t>
 launch_window_batches(const std::vector<LaunchWindowShape>& windows,
                       const std::vector<SpeculationLoad>& load, std::uint32_t max_concurrency,
-                      std::uint32_t batch_limit, bool copy_window = false) {
+                      std::uint32_t batch_limit) {
     std::vector<std::uint32_t> out(windows.size(), 0U);
     if (windows.empty()) { return out; }
+    std::uint32_t widest = 0; // the deepest chain a depth takes
+    for (const LaunchWindowShape& window : windows) {
+        if (!window.alone) { widest = std::max(widest, window_chain(window)); }
+    }
     for (std::uint32_t batch = 1; batch <= std::min(batch_limit, 32U); ++batch) {
         std::uint32_t deepest = 0;
         for (std::uint32_t rows = batch; rows <= max_concurrency; ++rows) {
-            deepest = std::max(deepest, std::min(speculation_load_bound(load, rows),
-                                                 window_chain(windows.back())));
+            deepest = std::max(deepest, std::min(speculation_load_bound(load, rows), widest));
         }
         for (std::uint32_t depth = 1; depth <= deepest; ++depth) {
             if (const auto w = launch_window_of(windows, depth, batch)) {
                 out[*w] |= 1U << (batch - 1U);
             }
         }
-        if (copy_window && windows.back().min_batch <= batch) { out.back() |= 1U << (batch - 1U); }
+        for (std::size_t w = 0; w < windows.size(); ++w) {
+            if (windows[w].copies && windows[w].min_batch <= batch &&
+                window_runs_batch(windows[w].rows, batch)) {
+                out[w] |= 1U << (batch - 1U);
+            }
+        }
     }
     return out;
 }

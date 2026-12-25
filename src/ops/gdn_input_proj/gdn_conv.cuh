@@ -24,23 +24,6 @@ struct SnapshotHistoryPublish {
     }
 };
 
-struct RecordColumnPublish {
-    __nv_bfloat16* record;
-    std::int32_t channels;
-    std::int32_t width;
-
-    __device__ __forceinline__ void publish(std::int32_t token, std::int32_t batch,
-                                            std::int32_t row, float, float, float p) const {
-        const std::int64_t column       = static_cast<std::int64_t>(batch) * width + token;
-        record[column * channels + row] = __float2bfloat16_rn(p);
-    }
-};
-
-struct NoHistoryPublish {
-    __device__ __forceinline__ void publish(std::int32_t, std::int32_t, std::int32_t, float, float,
-                                            float) const {}
-};
-
 // Device-side implementation detail shared by exact packed projection kernels. Projection
 // accumulators stay in the route's existing private precision; Publish changes only the side
 // effect after the convolution has consumed that accumulator.

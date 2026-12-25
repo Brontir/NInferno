@@ -17,6 +17,7 @@
 #include "structured/vocabulary.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -60,10 +61,10 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
       continuation_capacity(normalized_private_capacity(plan.context_cache)),
       shared_prefix_capacity(plan.context_cache.max_shared_prefixes.value_or(0)),
       prefill_chunk(plan.prefill_chunk), kv_lease_window(plan.kv_lease_window),
-      draft_window(plan.draft_window), default_draft_depth(plan.default_draft_depth),
-      speculative_backend(plan.speculative_backend), kv_storage(plan.kv_storage),
-      kv_rows_int8(plan_kv_rows_int8(plan)), proposal_head(plan.proposal_head),
-      draft_width(plan.draft_width),
+      draft_window(plan.draft_window), own_window(drafter_window(plan)),
+      default_draft_depth(plan.default_draft_depth), speculative_backend(plan.speculative_backend),
+      kv_storage(plan.kv_storage), kv_rows_int8(plan_kv_rows_int8(plan)),
+      proposal_head(plan.proposal_head), draft_width(plan.draft_width),
       watchdog_policy{plan.acceptance_floor, plan.watchdog_window, plan.watchdog_min_rounds},
       shared_trip_floor(plan.shared_trip_floor), copy_window_drafts(plan.ngram_draft_tokens),
       copy_min_match(plan.ngram_min_match), side_drafts(plan.side_drafts),
@@ -170,8 +171,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                     "the engram table read from the disk (--host-table disk) runs MTP or plain "
                     "decode: a DFlash round drafts inside the round, past the host's staging");
             }
-            const std::uint32_t verify_columns =
-                (draft_window + 1U) * std::max(speculative_batch_limit, 1U);
+            const std::uint32_t verify_columns = speculative_round_columns(plan);
             const std::uint32_t max_columns =
                 std::max({prefill_chunk, verify_columns, max_concurrency});
             const std::uint64_t cache_rows =
@@ -263,15 +263,11 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     pressure_state_scratch_.reserve(static_cast<std::size_t>(logical_state_capacity));
     if (plan.persistent.replay_records) {
         replay_records.emplace(backing, *plan.persistent.replay_records);
-        if (!model.replay_fold(*replay_records, state_images->linear())) {
-            replay_fold.emplace(*replay_records, state_images->linear().all_layers_view());
-        }
     }
     // A family whose state images must be replayed to the accepted prefix plans replay records;
     // one whose speculative rows leave nothing to undo (rings: rejected rows are never visible)
     // plans none.
-    if ((replay_records.has_value() && speculative_backend == SpeculativeBackend::None) ||
-        (replay_fold.has_value() && !replay_records.has_value())) {
+    if (replay_records.has_value() && speculative_backend == SpeculativeBackend::None) {
         throw std::logic_error("ReplaySSM records do not match the sequence plan");
     }
     if (plan.persistent.dflash) {
@@ -353,7 +349,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         plan.launch_window_shapes.size() != plan.launch_windows.size() ||
         (!plan.launch_windows.empty() &&
          *std::max_element(plan.launch_windows.begin(), plan.launch_windows.end()) !=
-             draft_window)) {
+             widest_window(plan))) {
         throw std::logic_error("speculative launch windows do not match the sequence plan");
     }
     launch_windows.reserve(plan.launch_windows.size());
@@ -367,26 +363,33 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         window.drafts        = drafts;
         window.sides         = shape.sides;
         window.depth         = window_chain(shape);
-        if (copy_window_drafts != 0 && w + 1 == plan.launch_windows.size()) {
-            if (w == 0 || drafts != copy_window_drafts) {
-                throw std::logic_error("the copy window does not match the sequence plan");
+        window.append        = window.depth + 1U;
+        if (shape.copies) {
+            if (w == 0 || drafts > copy_window_drafts) {
+                throw std::logic_error("a copy window does not match the sequence plan");
             }
-            window.copy  = true;
-            window.depth = window_chain(plan.launch_window_shapes[w - 1]);
+            window.copy   = true;
+            window.alone  = shape.alone;
+            window.depth  = shape.alone ? 1U : window_chain(plan.launch_window_shapes[w - 1]);
+            window.append = drafts + 1U;
         }
         window.min_batch = shape.min_batch;
         window.rows      = shape.rows;
         window.batches   = plan.launch_window_batches.at(w);
         window.graph_bytes =
             w < plan.launch_window_graph_bytes.size() ? plan.launch_window_graph_bytes[w] : 0;
-        if (io.mtp_decode) { window.mtp = io.mtp_decode->narrowed(drafts); }
+        // Its frame and records hold as many rows as its widest launch has.
+        const auto rows = static_cast<std::uint32_t>(std::max(std::bit_width(window.batches), 1));
+        if (io.mtp_decode) { window.mtp = io.mtp_decode->laid_out(rows, drafts, window.depth); }
         if (io.dflash_decode) {
-            window.dflash = io.dflash_decode->narrowed(drafts, window_chain(shape));
+            window.dflash = io.dflash_decode->laid_out(
+                rows, drafts, shape.alone ? 0U : window_chain(shape), window.append);
             window.dflash->pending_features =
                 dflash->pending_features.slice(1, 0, static_cast<std::int32_t>(drafts) + 1);
         }
         if (replay_records) {
-            window.records     = replay_records->narrowed(static_cast<std::int32_t>(drafts) + 1);
+            window.records     = replay_records->laid_out(static_cast<std::int32_t>(rows),
+                                                          static_cast<std::int32_t>(drafts) + 1);
             window.family_fold = model.replay_fold(*window.records, state_images->linear());
             if (!window.family_fold) {
                 window.fold.emplace(*window.records, state_images->linear().all_layers_view());
@@ -469,7 +472,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         }
         decode_pacing =
             DecodePacingFacts{.steps_per_round        = paced ? pacing.steps() : 1U,
-                              .verify_tokens_per_lane = speculative ? draft_window + 1U : 1U,
+                              .verify_tokens_per_lane = speculative ? own_window + 1U : 1U,
                               .cpu_quota_us           = cpu_quota.quota_us,
                               .cpu_period_us          = cpu_quota.period_us};
         // A step count this engine cannot run is reported once per process.
@@ -853,12 +856,13 @@ MemorySummary ProgramImpl::memory_summary() const noexcept {
             if (!window_runs_batch(window.batches, batch)) { continue; }
             first = first == 0 ? batch : first;
             last  = batch;
-            if (window.sides != 0) {
+            if (window.sides != 0 && !window.copy) {
                 out.side_drafts.push_back(
                     {.draft_tokens = window_chain(window), .rows = batch, .columns = window.sides});
             }
         }
-        out.speculative_graph_windows.push_back({.draft_tokens    = window_chain(window),
+        const std::uint32_t drafts = window.copy ? window.drafts : window_chain(window);
+        out.speculative_graph_windows.push_back({.draft_tokens    = drafts,
                                                  .first_batch     = first,
                                                  .last_batch      = last,
                                                  .allowance_bytes = window.graph_bytes});

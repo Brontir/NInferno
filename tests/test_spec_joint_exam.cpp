@@ -114,11 +114,6 @@ constexpr const char* kBlackwellColumns =
     "(RTX 5070 Ti: a round's linears take 9 % less than their price at 36 to 40 tokens, 13 % "
     "less at 42 to 48), so the price keeps mtp:3 at six and seven streams where mtp:5 and mtp:4 "
     "lead by 3.2 and 3.0 %";
-constexpr const char* kLeastGain3060 =
-    "the least gains of depths 3 and 4 lie 2.3 % apart by the price (a round of 28 tokens is "
-    "priced 16.6 % over its time, one of 35 tokens 14.0 %) and the table takes the least gain's "
-    "depth: mtp:4 at seven and eight streams of the RTX 3060 where its rounds' own runs mtp:3, "
-    "8.5 and 7.9 % (#1668)";
 
 constexpr Known kKnown[] = {
     // Families: a host's sweeps of one model share the cell's name, and only the per-depth
@@ -141,10 +136,6 @@ constexpr Known kKnown[] = {
     {"l5070 Q4_K_M mtp pr1471 mtp:5+head R_1",
      "the facts +6 % over the stand at 6 rows on the RTX 5070 Ti (gb20x's one small-T eta; the "
      "audit's item 1 exception): step 2's route times"},
-    {"l5090 Q4_K_M fast start rounds C4 table",
-     "the least gains of depths 3 and 5 are 0.35 % apart by the price, and the table takes the "
-     "least gain's depth: a tie of a hundredth meets this cell and opens five others (RTX 4070 Ti "
-     "SUPER dflash C2, the RTX 3090's 35B-A3B C6-C8)"},
     {"l3060 Q4_K_M mtp pr1471 mtp:3+head C2 R1/RC",
      "the stand's plain step at C2 (1.12 one-request steps) above its C3's (1.11): R_1 / R_C 1.03 "
      "measured, a noisy cell"},
@@ -331,10 +322,6 @@ constexpr Known kKnown[] = {
      "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
      "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
      "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
-    {"l4070 unsloth/Qwen3.5-9B-GGUF Q4_K_M C6 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l4070 unsloth/gemma-4-12b-it-GGUF Q4_K_M C2 *",
      "a regression of the merged law (#1526): it runs depth 5 at two streams on the RTX 4070 "
      "Ti, where master ran 3 and mtp:3 is the fastest; measured -6.2 % (A/B i4070, 225.9 "
@@ -357,9 +344,6 @@ constexpr Known kKnown[] = {
     {"l5070 Q4_K_M fast start rounds C6", kBlackwellColumns},
     {"l5070 Q4_K_M fast start rounds C6 table", kBlackwellColumns},
     {"l5070 Q4_K_M fast start rounds C7", kBlackwellColumns},
-    {"l5070 Q4_K_M fast start rounds C7 table", kBlackwellColumns},
-    {"l3060 Q4_K_M fast start rounds C7 table", kLeastGain3060},
-    {"l3060 Q4_K_M fast start rounds C8 table", kLeastGain3060},
 };
 int known_open = 0;
 std::map<std::string, int> known_family_open; // a family's failing cells

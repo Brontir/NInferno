@@ -3,6 +3,7 @@
 
 #include "ops/linear_attention/gated_delta_net/common.h"
 #include "ops/linear_attention/gated_delta_net/launch.h"
+#include "ops/linear_attention/gated_delta_net/mixer.h"
 
 #include <algorithm>
 #include <array>
@@ -90,76 +91,85 @@ void require_scale(float scale, const char* op) {
     }
 }
 
-void validate_replay_record(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& g,
-                            const Tensor& beta, float scale, const Tensor& states,
-                            const Tensor& valid_columns, const Tensor& initial_slots,
-                            const Tensor& key_record, const Tensor& value_record,
-                            const Tensor& gate_record, const Tensor& out,
-                            const GdnSideColumns* sides) {
-    constexpr const char* kOp      = "gated_delta_net_replay_record";
-    const std::int32_t qk_heads    = q.ne[1];
-    const std::int32_t value_heads = v.ne[1];
-    const std::int32_t width       = q.ne[2];
-    const std::int32_t rows        = q.ne[3];
-    const bool heads_ok = qk_heads > 0 && value_heads > 0 && value_heads % qk_heads == 0;
-    if (!heads_ok || width < 2 || width > 16 || rows <= 0 || rows > kMaximumRows) {
+void validate_mix_record(const GdnMixRecord& r) {
+    constexpr const char* kOp      = "gated_delta_net_mix_record";
+    const std::int32_t qk_heads    = r.query.ne[1];
+    const std::int32_t value_heads = r.value.ne[1];
+    const std::int32_t width       = r.query.ne[2];
+    const std::int32_t rows        = r.query.ne[3];
+    const std::int32_t slots       = r.ssm_states.ne[3];
+    const bool heads_ok            = qk_heads > 0 && value_heads > 0 &&
+                          value_heads <= detail::gated_delta_net::mixer::kMostHeads &&
+                          value_heads % qk_heads == 0 && r.groups >= 0 &&
+                          (r.groups == 0 || value_heads % r.groups == 0);
+    if (!heads_ok || rows <= 0 || rows > kMaximumRows || slots <= 0 || width < 2 ||
+        width > detail::gated_delta_net::mixer::most_tokens(rows)) {
         throw std::invalid_argument(std::string(kOp) + ": unsupported geometry");
     }
-    if (states.ne[3] <= 0) {
-        throw std::invalid_argument(std::string(kOp) + ": state slot count must be positive");
+    if (!std::isfinite(r.eps) || r.eps <= 0.0F) {
+        throw std::invalid_argument(std::string(kOp) + ": eps must be positive");
     }
+    require_scale(r.scale, kOp);
 
-    require_tensor(q, DType::BF16, {kStateDim, qk_heads, width, rows}, 8, kOp, "q");
-    require_tensor(k, DType::BF16, {kStateDim, qk_heads, width, rows}, 8, kOp, "k");
-    require_tensor(v, DType::BF16, {kStateDim, value_heads, width, rows}, 2, kOp, "v");
-    require_tensor(g, DType::FP32, {value_heads, width, rows}, 4, kOp, "g");
-    require_tensor(beta, DType::FP32, {value_heads, width, rows}, 4, kOp, "beta");
-    if (states.dtype != DType::FP32 && states.dtype != DType::BF16 && states.dtype != DType::FP16) {
+    const std::int32_t channels = (2 * qk_heads + value_heads) * kStateDim;
+    const auto bf16 = [&](const Tensor& tensor, std::initializer_list<std::int32_t> shape,
+                          const char* label) {
+        require_tensor(tensor, DType::BF16, shape, 16, kOp, label);
+    };
+    bf16(r.projected, {channels, width, rows}, "projected rows");
+    bf16(r.conv_weight, {channels, 4}, "convolution weight");
+    bf16(r.conv_states, {channels, 3, slots}, "convolution states");
+    bf16(r.norm, {kStateDim}, "norm weight");
+    for (const Tensor* heads : {&r.query, &r.key, &r.key_record}) {
+        bf16(*heads, {kStateDim, qk_heads, width, rows}, "query, key or key record");
+    }
+    for (const Tensor* heads : {&r.value, &r.recurrent, &r.gate, &r.value_record, &r.out}) {
+        bf16(*heads, {kStateDim, value_heads, width, rows}, "value, gate, value record or out");
+    }
+    require_tensor(r.g, DType::FP32, {value_heads, width, rows}, 4, kOp, "g");
+    require_tensor(r.beta, DType::FP32, {value_heads, width, rows}, 4, kOp, "beta");
+    require_tensor(r.gate_record, DType::FP32, {2, value_heads, width, rows}, 8, kOp,
+                   "gate record");
+    if (r.ssm_states.dtype != DType::FP32 && r.ssm_states.dtype != DType::BF16 &&
+        r.ssm_states.dtype != DType::FP16) {
         throw std::invalid_argument(std::string(kOp) + ": states must be FP32, BF16 or FP16");
     }
-    require_tensor(states, states.dtype, {kStateDim, kStateDim, value_heads, states.ne[3]}, 16, kOp,
-                   "states");
-    require_tensor(initial_slots, DType::I32, {rows}, 4, kOp, "initial state slots");
-    if (valid_columns.data != nullptr) {
-        require_tensor(valid_columns, DType::I32, {rows}, 4, kOp, "valid columns");
+    require_tensor(r.ssm_states, r.ssm_states.dtype, {kStateDim, kStateDim, value_heads, slots}, 16,
+                   kOp, "states");
+    require_tensor(r.initial_state_slots, DType::I32, {rows}, 4, kOp, "initial state slots");
+
+    std::vector<const Tensor*> tensors{&r.projected,
+                                       &r.conv_weight,
+                                       &r.conv_states,
+                                       &r.g,
+                                       &r.beta,
+                                       &r.ssm_states,
+                                       &r.norm,
+                                       &r.gate,
+                                       &r.key_record,
+                                       &r.value_record,
+                                       &r.gate_record,
+                                       &r.out,
+                                       &r.query,
+                                       &r.key,
+                                       &r.value,
+                                       &r.recurrent,
+                                       &r.initial_state_slots};
+    if (r.valid_columns.data != nullptr) {
+        require_tensor(r.valid_columns, DType::I32, {rows}, 4, kOp, "valid columns");
+        tensors.push_back(&r.valid_columns);
     }
-    if (sides != nullptr) {
-        if (valid_columns.data == nullptr) {
+    if (r.sides != nullptr) {
+        if (r.valid_columns.data == nullptr) {
             throw std::invalid_argument(std::string(kOp) + ": side columns need valid columns");
         }
-        require_tensor(sides->places, DType::I32, {width, rows}, 4, kOp, "places");
-        require_tensor(sides->chain_columns, DType::I32, {rows}, 4, kOp, "chain columns");
+        require_tensor(r.sides->places, DType::I32, {width, rows}, 4, kOp, "places");
+        require_tensor(r.sides->chain_columns, DType::I32, {rows}, 4, kOp, "chain columns");
+        tensors.insert(tensors.end(), {&r.sides->places, &r.sides->chain_columns});
     }
-    require_tensor(key_record, DType::BF16, {kStateDim, qk_heads, width, rows}, 8, kOp,
-                   "key record");
-    require_tensor(value_record, DType::BF16, {kStateDim, value_heads, width, rows}, 2, kOp,
-                   "value record");
-    require_tensor(gate_record, DType::FP32, {2, value_heads, width, rows}, 8, kOp, "gate record");
-    require_tensor(out, DType::BF16, {kStateDim, value_heads, width, rows}, 2, kOp, "out");
-    require_scale(scale, kOp);
-
-    const std::array<const Tensor*, 12> tensors{&q,
-                                                &k,
-                                                &v,
-                                                &g,
-                                                &beta,
-                                                &states,
-                                                &valid_columns,
-                                                &initial_slots,
-                                                &key_record,
-                                                &value_record,
-                                                &gate_record,
-                                                &out};
     std::vector<MemoryRange> ranges;
-    ranges.reserve(tensors.size());
-    for (const Tensor* tensor : tensors) {
-        if (tensor->data != nullptr) { ranges.push_back(tensor_range(*tensor, kOp)); }
-    }
-    if (sides != nullptr) {
-        ranges.push_back(tensor_range(sides->places, kOp));
-        ranges.push_back(tensor_range(sides->chain_columns, kOp));
-    }
-    require_pairwise_disjoint(ranges, "gated_delta_net_replay_record: tensors must not overlap");
+    for (const Tensor* tensor : tensors) { ranges.push_back(tensor_range(*tensor, kOp)); }
+    require_pairwise_disjoint(ranges, "gated_delta_net_mix_record: tensors must not overlap");
 }
 
 // Any GDN stack the fold kernel can cover: whole 128-channel conv tiles, and no more conv tiles
@@ -175,8 +185,9 @@ void validate_fold_records(const GdnReplayRecords& records) {
     constexpr const char* kOp       = "gdn_replay_fold";
     const GdnReplayRecordSpec& spec = records.spec;
     if (!is_registered_fold_geometry(spec) || spec.record_capacity <= 0 ||
-        spec.record_capacity > kMaximumRows || spec.width < 2 || spec.width > 16 ||
-        spec.key_dim != kStateDim || spec.value_dim != kStateDim) {
+        spec.record_capacity > kMaximumRows || spec.width < 2 ||
+        spec.width > detail::gated_delta_net::mixer::most_tokens(1) || spec.key_dim != kStateDim ||
+        spec.value_dim != kStateDim) {
         throw std::invalid_argument(std::string(kOp) + ": unsupported record geometry");
     }
     if (spec.layers > std::numeric_limits<std::int32_t>::max() / spec.record_capacity) {
@@ -311,17 +322,10 @@ validate_fold_rows(const GdnReplayRecords& records, LinearAttentionStateAllLayer
 
 } // namespace
 
-void gated_delta_net_replay_record(const Tensor& q, const Tensor& k, const Tensor& v,
-                                   const Tensor& g, const Tensor& beta, float scale,
-                                   const Tensor& ssm_states, const Tensor& valid_columns,
-                                   const Tensor& initial_state_slots, Tensor& key_record,
-                                   Tensor& value_record, Tensor& gate_record, Tensor& out,
-                                   cudaStream_t stream, const GdnSideColumns* sides) {
-    validate_replay_record(q, k, v, g, beta, scale, ssm_states, valid_columns, initial_state_slots,
-                           key_record, value_record, gate_record, out, sides);
-    detail::gated_delta_net::launch_recurrent_record(q, k, v, g, beta, scale, ssm_states,
-                                                     valid_columns, initial_state_slots, key_record,
-                                                     value_record, gate_record, out, stream, sides);
+void gated_delta_net_mix_record(const GdnMixRecord& call, WorkspaceArena& workspace,
+                                cudaStream_t stream) {
+    validate_mix_record(call);
+    detail::gated_delta_net::launch_mix_record(call, workspace, stream);
 }
 
 GdnReplayFoldPlan::GdnReplayFoldPlan(const GdnReplayRecords& records,

@@ -293,7 +293,6 @@ Json speculative_json(const GenerationMetrics& metrics) {
              {"constraint_fallback_steps", metrics.speculative_constraint_fallback_steps},
              {"plain_steps", metrics.speculative_plain_steps},
              {"wide_rounds", metrics.speculative_wide_rounds},
-             {"ungraphed_rounds", metrics.speculative_ungraphed},
              {"capped_rounds", metrics.speculative_capped_rounds},
              {"copy_rounds", metrics.speculative_copy_rounds},
              {"copy_accepted_tokens", metrics.speculative_copy_accepted},
