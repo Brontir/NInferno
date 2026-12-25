@@ -84,7 +84,9 @@ constexpr double kRingGain = 0.02;
 // longer (Qwen3.8 27B UD-IQ3_XXS, RTX 5070 Ti).
 constexpr double kWorth = 0.0025;
 
-constexpr std::string_view kSchema = "ninferno-route-duel/2";
+// The number stands for the rules that judged the entries of a file: a build that would judge the
+// same times otherwise raises it, and its first start times them again.
+constexpr std::string_view kSchema = "ninferno-route-duel/3";
 constexpr const char* kSection     = "duels";
 
 using Json = nlohmann::json;

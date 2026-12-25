@@ -290,10 +290,12 @@ calls took 1.0 s.
 #### What a start keeps
 
 The winners are kept in `route_duel.json` of NInferno's cache directory under the board, the
-display driver and the build's projection kernels, for every model the board runs. A later
-start takes them from there and times only what is still worth it: nothing, unless the three
-seconds ended before the list did. `--start-timing retune` times all of them again. The decision
-fingerprint names the winners of the model's calls (`sources.route_duel`).
+display driver and the build's projection kernels, for every model the board runs. The file's
+`schema` stands for the rules that judged them: a build that would judge the same times otherwise
+raises it, and its first start times every call again. A later start takes the winners from there
+and times only what is still worth it: nothing, unless the three seconds ended before the list did.
+`--start-timing retune` times all of them again. The decision fingerprint names the winners of the
+model's calls (`sources.route_duel`).
 
 The start's log has a line on it: `route duel: 4 rounds timed in 0.1 s gave 44 calls the tile a
 companion reads ahead for; 7 calls timed in 0.3 s, 5 took another route`.

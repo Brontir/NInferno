@@ -251,6 +251,15 @@ void check_file(const std::filesystem::path& directory) {
     save_duel_results();
     next_start(directory, "1.0");
     check(duel_result({p, 1}).has_value(), "and the next start writes a whole one");
+    std::ifstream whole_file(directory / "route_duel.json");
+    std::string judged{std::istreambuf_iterator<char>(whole_file), {}};
+    whole_file.close();
+    const auto rules = judged.find("ninferno-route-duel/");
+    check(rules != judged.npos, "a file names the rules that judged it");
+    if (rules != judged.npos) judged.replace(judged.find('/', rules) + 1, 1, "0");
+    std::ofstream(directory / "route_duel.json") << judged;
+    next_start(directory, "1.0");
+    check(!duel_result({p, 1}), "winners that other rules judged do not answer");
 
     // Where the file cannot be written the winners serve the process that timed them.
     next_start(directory / "route_duel.json", "1.0"); // a file in the directory's place
