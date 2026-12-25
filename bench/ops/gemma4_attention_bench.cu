@@ -335,6 +335,7 @@ public:
                 };
                 cache.k_scale = scales(k_scale_);
                 cache.v_scale = scales(v_scale_);
+                cache.turned  = ops::kGemma4RowsTurned; // random rows are the same in any basis
             }
             ops::gemma4_attention(q, positions, cache, scale_of(g_), envelope_, workspace_, out,
                                   stream, mask_);
@@ -410,8 +411,9 @@ void run_decode(const Options& options, cudaStream_t stream) {
                     const Timing timing = measure(layers, options, stream);
                     const int keys =
                         g.window > 0 ? std::min(context, g.window + tokens - 1) : context;
-                    const double bytes =
-                        2.0 * 2.0 * static_cast<double>(g.head_dim) * g.kv_heads * keys * g_lanes;
+                    const double bytes = (g_fp8 ? 1.0 : 2.0) * 2.0 *
+                                         static_cast<double>(g.head_dim) * g.kv_heads * keys *
+                                         g_lanes;
                     const double gbps = bytes / (timing.us * 1.0e-6) / 1.0e9;
                     double visible    = 0.0;
                     for (int t = 0; t < tokens; ++t) {

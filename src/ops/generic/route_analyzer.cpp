@@ -1593,42 +1593,70 @@ std::optional<double> explain_ns(const Card& card, const Call& call, std::string
     return price_ns(card, call, route, s);
 }
 
-std::vector<std::string> candidates(const Card& card, const Call& call, const Settings& s) {
-    std::set<std::string> names;
-    const double T = std::max<double>(call.tokens, 1.0);
-    if (T >= 5 && mmq_takes(call)) names.insert("ggml_mmq");
-    if (T <= 8) names.insert("ggml_vec");
-    const std::string dec = rmma_decoder(card, call.qtype, call.k);
-    // The register-MMA rows of the snapshot (key: decoder w_m w_k m n cluster epilogue latency
-    // sums).
-    for (const std::string& key : kf::rmma_row_keys(card.arch)) {
+namespace {
+
+// The routes an architecture's kernels give each decoder (the register MMA's) and each R8 codec, by
+// name: read once from the keys of its snapshot's rows, some thousand of them.
+struct ArchRoutes {
+    std::map<std::string, std::set<std::string>> rmma, clustered, r8; // clustered: sm_90's
+};
+
+const ArchRoutes& arch_routes(const std::string& arch) {
+    static std::mutex mutex;
+    static std::map<std::string, ArchRoutes> read;
+    const std::lock_guard lock(mutex);
+    const auto [it, first] = read.try_emplace(arch);
+    if (!first) return it->second;
+    // Key: decoder w_m w_k m n cluster epilogue latency sums.
+    for (const std::string& key : kf::rmma_row_keys(arch)) {
         std::istringstream in(key);
         std::string d;
         int wm = 0, wk = 0, m = 0, nn = 0, cl = 0, epi = 0, lat = 0, sums = 0;
         in >> d >> wm >> wk >> m >> nn >> cl >> epi >> lat >> sums;
-        if (cl != 1 && card.cc < 90) continue;
-        if (!dec.empty() && d == dec && lat == 0 && sums == 0) {
-            std::string name = "rmma.m" + std::to_string(m) + ".n" + std::to_string(nn) + ".w" +
-                               std::to_string(wm) + "x" + std::to_string(wk);
-            if (cl != 1) name += ".c" + std::to_string(cl);
-            names.insert(name);
-        }
+        if (lat != 0 || sums != 0) continue;
+        std::string name = "rmma.m" + std::to_string(m) + ".n" + std::to_string(nn) + ".w" +
+                           std::to_string(wm) + "x" + std::to_string(wk);
+        if (cl != 1) name += ".c" + std::to_string(cl);
+        (cl == 1 ? it->second.rmma : it->second.clustered)[d].insert(std::move(name));
     }
-    if (T <= 8) {
-        const std::string codec = r8_codec(call.qtype);
-        for (const auto& [key, f] : kf::section_rows(card.arch, "r8")) {
-            (void)f;
-            std::istringstream in(key);
-            std::string cd;
-            int w = 0, rows = 0;
-            in >> cd >> w >> rows;
-            if (!codec.empty() && cd == codec)
-                names.insert("r8.w" + std::to_string(w) + "r" + std::to_string(rows));
-        }
+    for (const auto& [key, f] : kf::section_rows(arch, "r8")) {
+        (void)f;
+        std::istringstream in(key);
+        std::string codec;
+        int w = 0, rows = 0;
+        in >> codec >> w >> rows;
+        it->second.r8[codec].insert("r8.w" + std::to_string(w) + "r" + std::to_string(rows));
     }
-    std::vector<std::string> out;
+    return it->second;
+}
+
+// The routes that take a call and have a price on the card, by name.
+std::vector<Priced> priced_routes(const Card& card, const Call& call, const Settings& s) {
+    std::set<std::string> names;
+    const auto add = [&](const std::map<std::string, std::set<std::string>>& of,
+                         const std::string& codec) {
+        if (const auto it = of.find(codec); !codec.empty() && it != of.end())
+            names.insert(it->second.begin(), it->second.end());
+    };
+    const double T = std::max<double>(call.tokens, 1.0);
+    if (T >= 5 && mmq_takes(call)) names.insert("ggml_mmq");
+    if (T <= 8) names.insert("ggml_vec");
+    const ArchRoutes& routes = arch_routes(card.arch);
+    const std::string dec    = rmma_decoder(card, call.qtype, call.k);
+    add(routes.rmma, dec);
+    if (card.cc >= 90) add(routes.clustered, dec);
+    if (T <= 8) add(routes.r8, r8_codec(call.qtype));
+    std::vector<Priced> out;
     for (const std::string& r : names)
-        if (price_ns(card, call, r, s)) out.push_back(r);
+        if (const auto t = price_ns(card, call, r, s)) out.push_back({r, *t});
+    return out;
+}
+
+} // namespace
+
+std::vector<std::string> candidates(const Card& card, const Call& call, const Settings& s) {
+    std::vector<std::string> out;
+    for (Priced& p : priced_routes(card, call, s)) out.push_back(std::move(p.route));
     return out;
 }
 
@@ -1688,9 +1716,7 @@ std::vector<detail::generic::Route> device_routes(const detail::generic::Problem
 }
 
 std::vector<Priced> rank(const Card& card, const Call& call, const Settings& s) {
-    std::vector<Priced> v;
-    for (const std::string& r : candidates(card, call, s))
-        if (const auto t = price_ns(card, call, r, s)) v.push_back({r, *t});
+    std::vector<Priced> v = priced_routes(card, call, s);
     std::stable_sort(v.begin(), v.end(), [](const Priced& a, const Priced& b) {
         return a.ns < b.ns || (a.ns == b.ns && a.route < b.route);
     });

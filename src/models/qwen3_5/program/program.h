@@ -224,6 +224,9 @@ public:
     prefix_shortlist_key(std::uint32_t frontier) const noexcept;
     [[nodiscard]] std::optional<runtime::PrefillWork>
     shared_candidate_rebuild_work(std::uint32_t frontier) const noexcept;
+    // Where the next turn of the conversation goes on: behind its last question, or behind the
+    // whole prompt when that is no conversation.
+    [[nodiscard]] std::uint32_t question_end() const noexcept;
 
 public:
     explicit RequestBasePlan(std::unique_ptr<detail::RequestBasePlanImpl> impl) noexcept;
@@ -772,6 +775,12 @@ enum class CaptureStatePlacement : std::uint8_t {
     HostSnapshot,
 };
 
+// An anchor of the sequence that a private capture may take the place of.
+struct CaptureOwnAnchor {
+    runtime::CheckpointRef ref;
+    runtime::PrefillWork rebuild_work;
+};
+
 struct CaptureAssessment {
     CaptureAssessment();
 
@@ -782,13 +791,17 @@ struct CaptureAssessment {
     runtime::PrefillWork protected_rebuild_work;
     std::vector<runtime::ContextTransferRequirement> transfer_requirements;
     std::vector<runtime::CheckpointRecoveryAlternativeWork> projected_recovery_work;
-    std::vector<runtime::CheckpointRef> private_replacement_candidates;
+    // The sequence's anchors, the oldest first. One must go when the capture is an anchor itself
+    // and the sequence has as many as it may.
+    std::vector<CaptureOwnAnchor> own_anchors;
+    bool private_replacement_required = false;
+    // Whether the next turn goes on from here: a capture further on in the prompt is not to come.
+    bool last_of_prompt                   = true;
     std::uint32_t frontier                = 0;
     bool publishes_private                = false;
     bool publishes_shared                 = false;
     bool needs_transfer                   = false;
     bool physically_feasible              = false;
-    bool recycles_private_state           = false;
     CaptureStatePlacement state_placement = CaptureStatePlacement::DeviceFork;
 };
 
@@ -984,6 +997,8 @@ public:
                                     std::span<const runtime::PlanningOwnerId> shared_owner_ids);
     [[nodiscard]] bool shared_capture_matches(const CaptureOffer& offer,
                                               const SharedPrefixHandle& shared) const;
+    // The request of the offer no longer needs the checkpoint it was forked from.
+    void release_sources(const CaptureOffer& offer);
     void skip_capture(CaptureOffer&& offer);
     [[nodiscard]] runtime::ContextTransactionReserveStatus
     reserve_active_capture(CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
@@ -1017,9 +1032,9 @@ public:
            runtime::ExecutionTiming* failed_timing = nullptr);
     [[nodiscard]] DiscardResult abort_pending(PendingBatch&& pending) noexcept;
     [[nodiscard]] FinishResult finish(SequenceHandle sequence) noexcept;
-    // A cancelled request at a decode boundary, catalogued at its committed frontier like a
-    // finished one so the conversation it consumed stays reusable. Not Consumed when the sequence
-    // cannot publish there (mid-prefill, a plain request, frontiers out of step): abort it then.
+    // A cancelled request between two calls, catalogued at its committed frontier like a finished
+    // one so the conversation it consumed stays reusable. Not Consumed when the sequence cannot
+    // publish there (nothing read yet, a borrowed image, inside an image's tokens): abort it then.
     [[nodiscard]] FinishResult finish_cancelled(SequenceHandle sequence) noexcept;
     [[nodiscard]] AbortResult abort(SequenceHandle sequence) noexcept;
     // KV lease (EngineOptions::kv_lease_window). An active sequence extends its entitlement at a
@@ -1056,6 +1071,7 @@ private:
     explicit Program(std::unique_ptr<detail::ProgramImpl> impl) noexcept;
     std::unique_ptr<detail::ProgramImpl> impl_;
 
+    friend class ProgramTestAccess;
     friend std::unique_ptr<Program> create_program(const detail::ModelExecution&, SequencePlan&&,
                                                    DeviceContext&, const StartupObserver&,
                                                    HostTierPins, const RoundTrial&);

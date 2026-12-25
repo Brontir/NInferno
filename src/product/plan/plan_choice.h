@@ -152,8 +152,9 @@ enum class OwnContext : std::uint8_t { Exact, Steps, Unbounded };
 // (plan_quants): a drafter of no own context is admitted only on an automatic pool above the
 // floor quality, as before DECISIONS 116, so the rule's tiers do not move for a drafter only the
 // start admits; a start's choice (the default) admits it on any rung that serves it at the asked
-// context (below the floor quality, one stream's plan; DECISIONS 116), and plan_quants plans the
-// row it chose at that choice.
+// context (below the floor quality, one stream's plan; DECISIONS 116), or at a shorter one of
+// Auto's steps than plain decode holds (choice::Task::first_step, DECISIONS 188), and plan_quants
+// plans the row it chose at that choice.
 [[nodiscard]] std::optional<ServedChoice>
 choose_at_weights(const PlanSourceFacts& facts, const DryRunInputs& inputs, const ChoicePins& pins,
                   const std::string& label = "", OwnContext memory = OwnContext::Exact,
@@ -172,6 +173,9 @@ struct StartAxes {
     // (EngineOptions::prefill_chunk_widens, #1483). Else `chunk` is the default that stood, and
     // the ladder's widest automatic chunk still applies.
     bool chunk_by_speed = false;
+    // The usual chunk where the choice narrowed `chunk` for the drafter: the start may widen it up
+    // to that (EngineOptions::prefill_chunk_narrowed_from, DECISIONS 197).
+    std::uint32_t chunk_narrowed_from = 0;
     // The speculation mode the choice took (None: plain decode), where it chose a drafter: a
     // --spec auto start serves its profile chosen again for that mode (subject_of_mode).
     std::optional<spec::Mode> drafter;

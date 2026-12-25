@@ -176,7 +176,8 @@ rows' selections nearly independent, 0.1 strongly overlapping):
 | indexer (prepare + score + select) | 7.2 ms | 7.2 | 7.2 |
 | INT8 KV (by a row's place: the dense prompt kernel to key 2051, the row kernel past it; with the cheaper of the two for a chunk, before DECISIONS 163, 19.3 to 19.5) | 20.4 | 20.6 | 20.6 |
 | masked attention, BF16 KV (dense kernels + key mask) | 86.0 | 86.0 | 86.0 |
-| masked attention, FP8 KV (shape rule: the dense prompt kernel + key mask on every chunk) | 61.9 | 61.9* | 61.9* |
+| masked attention, FP8 KV (the rule of section 7: the dense prompt kernel + key mask for the first eight chunks, the union-sparse kernel for the last four) | 68.7 | 52.4 | 44.6 |
+| FP8 KV, the dense prompt kernel + key mask on every chunk (the rule before) | 61.9 | 61.9* | 61.9* |
 | FP8 KV forced to the union-sparse kernel (8-row groups) | 86.6 | 55.0 | |
 | plain dense causal attention: BF16 / INT8 / FP8 (not QSA) | 70.6 / 43.3 / 55.4 | | |
 
@@ -185,8 +186,11 @@ rows' selections nearly independent, 0.1 strongly overlapping):
 Per 2048-row chunk the dense prompt kernels with the key mask cost 1.1-1.2x their unmasked time
 whatever the selections (a warp skips a tile only when none of its 16 rows admits a block of it).
 The union-sparse kernel is tensor-core bound on the union of a group's blocks (BF16/F16 MMA, FP32
-accumulation): it wins with overlapping selections and loses with independent ones; FP8's rule of
-section 7 takes it from about N = 30K keys on, where it is no slower even for independent rows.
+accumulation): it wins with overlapping selections and loses with independent ones. FP8's rule of
+section 7 takes it from 17.6K keys on for a 2048-row chunk: at 24K keys such a chunk takes 3.7 ms at
+spread 0.1, 5.8 at 0.3 and 10.1 at 1.0, on the dense kernel 8.8 at any. Real text is on the side of
+the overlapping rows: whole prompts of 28 672 tokens are read 5 to 10 % faster than with the dense
+kernel kept to 30K keys (Qwen4-35B-A3B, RTX 4060 Ti and 3090).
 The row kernel multiplies a row's own 2052 keys alone, by the INT8 kernels' cheap MMA, so its time
 follows neither the context nor the overlap.
 
@@ -212,9 +216,10 @@ follows neither the context nor the overlap.
   the rule below.
 - The FP8 choice is a fixed rule of the call's shape (`dense_masked_takes` in
   `masked_attention.cu`), never of the data, for 16 heads, sm_80 on, outside the invariant route
-  profile. With N the envelope's max visible keys it takes the dense kernel for W >= 64 unless
-  2.2 x N (1 - (1 - min(N, 2052) / N)^8) < N - W / 2 (the union-sparse kernel's cost for rows
-  choosing independently against the dense kernel's; from N of about 30K on with W = 2048).
+  profile. With N the envelope's max visible keys it takes the dense kernel while its products of a
+  row and a key, max(W, 64) x (N - W / 2), are at most 1.5 times the union-sparse kernel's, W in
+  groups of 8 rows x N (1 - (1 - min(N, 2052) / N)^8) for rows that choose independently: never up
+  to 40 rows, to 8.6K keys at 48 and to 16K from 57 rows on (17.6K at 2048).
 - Rows with r + 1 <= 2051 select every key, and the plain `causal_softmax_attention` serves them
   with any storage. Over INT8 keys a prompt's call that passes that length is cut there in the
   attention alone (`TextContext::qwen4_dense_rows`): a row's kernel follows its place in the

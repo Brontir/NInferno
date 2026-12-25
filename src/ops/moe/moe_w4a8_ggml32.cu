@@ -7,16 +7,16 @@ bool launch_moe_w4a8_ggml32(generic::WeightCodec codec, Stage stage, const GemmA
                             const MoeW4a8Activation& act, dim3 grid, cudaStream_t stream) {
     switch (codec) {
     case generic::WeightCodec::GgmlQ40:
-        moe_w4a8_launch_codec<generic::W4a8Ggml32<generic::Ggml32::Q4_0>>(stage, args, act, grid,
-                                                                          stream);
+        moe_w4a8_launch_codec<W4a8TopNibbles<generic::Ggml32::Q4_0>>(stage, args, act, grid,
+                                                                     stream);
         return true;
     case generic::WeightCodec::GgmlQ41:
         moe_w4a8_launch_codec<generic::W4a8Ggml32<generic::Ggml32::Q4_1>>(stage, args, act, grid,
                                                                           stream);
         return true;
     case generic::WeightCodec::GgmlQ50:
-        moe_w4a8_launch_codec<generic::W4a8Ggml32<generic::Ggml32::Q5_0>>(stage, args, act, grid,
-                                                                          stream);
+        moe_w4a8_launch_codec<W4a8TopNibbles<generic::Ggml32::Q5_0>>(stage, args, act, grid,
+                                                                     stream);
         return true;
     case generic::WeightCodec::GgmlQ51:
         moe_w4a8_launch_codec<generic::W4a8Ggml32<generic::Ggml32::Q5_1>>(stage, args, act, grid,
@@ -31,7 +31,7 @@ bool launch_moe_w4a8_ggml32(generic::WeightCodec codec, Stage stage, const GemmA
         return true;
     // Every build: with the native NVFP4 kernels only for banks without A4 (w4a8_bank_refusal).
     case generic::WeightCodec::Nvfp4:
-        moe_w4a8_launch_codec<generic::W4a8Nvfp4>(stage, args, act, grid, stream);
+        moe_w4a8_launch_codec<W4a8Nvfp4Rows>(stage, args, act, grid, stream);
         return true;
     default:
         return false;

@@ -14,6 +14,17 @@
 
 namespace ninferno::runtime {
 
+// The requests to come that checkpoints are kept for, each a bit of a mask, and how often each is
+// expected, in 1/kPaceUnit: once unless told otherwise.
+using PortfolioDemandMask                      = std::uint64_t;
+inline constexpr std::size_t kPortfolioDemands = 64;
+
+struct PortfolioDemandUses {
+    std::array<std::uint32_t, kPortfolioDemands> of;
+
+    constexpr PortfolioDemandUses() noexcept { of.fill(kPaceUnit); }
+};
+
 struct ContextPortfolioOwnerPolicy {
     PlanningOwnerId owner;
     std::uint32_t expected_uses = 0; // of a private owner (conversation_pace.h)
@@ -22,8 +33,10 @@ struct ContextPortfolioOwnerPolicy {
 
 struct ContextPortfolioCheckpointValue {
     PlanningOwnerId owner;
-    std::uint32_t demand_mask          = 0;
-    std::uint32_t own_demand           = 0; // of it, the last turn of the owner's own conversation
+    PortfolioDemandMask demand_mask = 0;
+    PortfolioDemandMask own_demand  = 0; // of it, the next turns of the owner's own conversation
+    // Of the private owner's uses, those that would go on from this checkpoint, in 1/kPaceUnit.
+    std::uint32_t use_share            = kPaceUnit;
     std::uint64_t rebuild_ns           = 0;
     std::uint64_t baseline_recovery_ns = 0;
     std::uint64_t target_recovery_ns   = 0;
@@ -65,26 +78,59 @@ constexpr void portfolio_add_uses(std::uint64_t& value, std::uint64_t increment,
     portfolio_add(value, part * uses / kPaceUnit, saturated);
 }
 
+// `share` in 1/kPaceUnit, at most one; the product rounded down.
+[[nodiscard]] constexpr std::uint64_t portfolio_share(std::uint64_t value,
+                                                      std::uint32_t share) noexcept {
+    return value / kPaceUnit * share + value % kPaceUnit * share / kPaceUnit;
+}
+
+// What one of the requests to come saves before and after a transition: by the prefixes of others,
+// and by the checkpoints of its own conversation, each as often as a turn goes on from it. Those
+// stand in for the prefixes, and count for no more than the best of them would save: the rest is
+// the owner's private loss or gain.
+struct PortfolioDemandSavings {
+    struct Best {
+        std::uint64_t others = 0, own = 0;
+
+        constexpr void add(std::uint64_t saving, bool is_own) noexcept {
+            std::uint64_t& best = is_own ? own : others;
+            best                = std::max(best, saving);
+        }
+    };
+
+    Best baseline, target;
+
+    [[nodiscard]] constexpr std::uint64_t baseline_value() const noexcept {
+        return value(baseline);
+    }
+
+    [[nodiscard]] constexpr std::uint64_t target_value() const noexcept { return value(target); }
+
+private:
+    [[nodiscard]] constexpr std::uint64_t value(const Best& best) const noexcept {
+        return std::max(best.others, std::min(best.own, std::max(baseline.others, target.others)));
+    }
+};
+
 // Folds one complete inactive checkpoint portfolio. Empirical demands and explicit shared credit
 // form public portfolio values. A private owner contributes the largest loss of one concrete
 // checkpoint capability, so a surviving later checkpoint cannot mask damage to an earlier one.
 // The same rule read in the other direction is the private gain: an owner whose checkpoint saves
 // more in the target than in the baseline (a checkpoint being published) contributes its largest
 // gain. Pressure only ever lowers an existing owner's saving, so gains come from new publications
-// and losses from their victims. Both count once for every use expected of the owner, as a public
-// value counts once for every request that asked for it. The last turn of an owner's conversation
-// asked for its checkpoints too, but the next turn is expected already: there they only stand in
-// for the prefixes of others that the turn asked for, and save no more than those did.
+// and losses from their victims. Both count once for every use expected of the owner. The next
+// turns of its conversation may go on from the prefixes of others too: there the owner's own
+// checkpoints stand in for them, and count for no more than those would save, the rest being the
+// private loss and gain.
 class ContextPortfolioValue {
 public:
     ContextPortfolioValue() { owner_scratch_.reserve(32U); }
 
     [[nodiscard]] ContextPortfolioValueResult
     fold(std::span<const ContextPortfolioOwnerPolicy> owners,
-         std::span<const ContextPortfolioCheckpointValue> checkpoints) {
-        std::array<std::uint64_t, 32> baseline_demand{};
-        std::array<std::uint64_t, 32> target_demand{};
-        std::array<std::uint64_t, 32> target_own{};
+         std::span<const ContextPortfolioCheckpointValue> checkpoints,
+         const PortfolioDemandUses& uses = {}) {
+        std::array<PortfolioDemandSavings, kPortfolioDemands> demands{};
         owner_scratch_.clear();
         for (const ContextPortfolioOwnerPolicy& policy : owners) {
             if (std::find_if(owner_scratch_.begin(), owner_scratch_.end(), [&](const auto& item) {
@@ -113,28 +159,29 @@ public:
             owner->target_best   = std::max(owner->target_best, target_saving);
             owner->private_transition_loss =
                 std::max(owner->private_transition_loss,
-                         baseline_saving > target_saving ? baseline_saving - target_saving : 0);
+                         portfolio_share(
+                             baseline_saving > target_saving ? baseline_saving - target_saving : 0,
+                             checkpoint.use_share));
             owner->private_transition_gain =
                 std::max(owner->private_transition_gain,
-                         target_saving > baseline_saving ? target_saving - baseline_saving : 0);
-            for (std::uint32_t bit = 0; bit < 32U; ++bit) {
-                if ((checkpoint.demand_mask & (1U << bit)) == 0) { continue; }
-                if ((checkpoint.own_demand & (1U << bit)) != 0) {
-                    target_own[bit] = std::max(target_own[bit], target_saving);
-                    continue;
-                }
-                baseline_demand[bit] = std::max(baseline_demand[bit], baseline_saving);
-                target_demand[bit]   = std::max(target_demand[bit], target_saving);
+                         portfolio_share(
+                             target_saving > baseline_saving ? target_saving - baseline_saving : 0,
+                             checkpoint.use_share));
+            for (PortfolioDemandMask mask = checkpoint.demand_mask; mask != 0; mask &= mask - 1U) {
+                const auto bit            = static_cast<std::size_t>(std::countr_zero(mask));
+                const bool own            = (checkpoint.own_demand >> bit & 1U) != 0;
+                const std::uint32_t share = own ? checkpoint.use_share : kPaceUnit;
+                demands[bit].baseline.add(portfolio_share(baseline_saving, share), own);
+                demands[bit].target.add(portfolio_share(target_saving, share), own);
             }
         }
 
         ContextPortfolioValueResult result;
-        for (std::size_t bit = 0; bit < baseline_demand.size(); ++bit) {
-            portfolio_add(result.baseline_public_value, baseline_demand[bit], result.saturated);
-            portfolio_add(
-                result.target_public_value,
-                std::max(target_demand[bit], std::min(target_own[bit], baseline_demand[bit])),
-                result.saturated);
+        for (std::size_t bit = 0; bit < kPortfolioDemands; ++bit) {
+            portfolio_add_uses(result.baseline_public_value, demands[bit].baseline_value(),
+                               uses.of[bit], result.saturated);
+            portfolio_add_uses(result.target_public_value, demands[bit].target_value(),
+                               uses.of[bit], result.saturated);
         }
         for (const OwnerValue& owner : owner_scratch_) {
             if (owner.expected_uses != 0) {
@@ -172,17 +219,16 @@ class ContextPortfolioLoss {
 public:
     // The checkpoints of an owner are side by side; their `target_recovery_ns` is not read.
     void begin(std::span<const ContextPortfolioOwnerPolicy> owners,
-               std::span<const ContextPortfolioCheckpointValue> checkpoints) {
+               std::span<const ContextPortfolioCheckpointValue> checkpoints,
+               const PortfolioDemandUses& uses = {}) {
+        uses_ = uses;
         owners_.clear();
         for (const ContextPortfolioOwnerPolicy& policy : owners) {
             owners_.push_back({.policy = policy});
         }
         checkpoints_.clear();
         changed_.clear();
-        for (Demand& demand : demands_) {
-            demand.baseline = 0;
-            demand.checkpoints.clear();
-        }
+        for (std::vector<std::uint32_t>& demand : demands_) { demand.clear(); }
         for (const ContextPortfolioCheckpointValue& value : checkpoints) {
             const auto index        = static_cast<std::uint32_t>(checkpoints_.size());
             const std::size_t place = place_of(value.owner);
@@ -198,13 +244,8 @@ public:
                 portfolio_saving(value.rebuild_ns, value.baseline_recovery_ns);
             owner.baseline = std::max(owner.baseline, saving);
             checkpoints_.push_back({.value = value, .baseline = saving, .target = saving});
-            for (std::uint32_t mask = value.demand_mask; mask != 0; mask &= mask - 1U) {
-                const int bit  = std::countr_zero(mask);
-                Demand& demand = demands_[static_cast<std::size_t>(bit)];
-                demand.checkpoints.push_back(index);
-                if ((value.own_demand >> bit & 1U) == 0) {
-                    demand.baseline = std::max(demand.baseline, saving);
-                }
+            for (PortfolioDemandMask mask = value.demand_mask; mask != 0; mask &= mask - 1U) {
+                demands_[static_cast<std::size_t>(std::countr_zero(mask))].push_back(index);
             }
         }
     }
@@ -242,7 +283,7 @@ public:
     [[nodiscard]] Loss take() {
         Loss loss;
         std::uint64_t baseline = 0, target = 0;
-        std::uint32_t demands = 0;
+        PortfolioDemandMask demands = 0;
         for (const std::size_t place : changed_) {
             const Owner& owner    = owners_[place];
             std::uint64_t largest = 0, best = 0;
@@ -251,9 +292,11 @@ public:
                 best                         = std::max(best, checkpoint.target);
                 if (checkpoint.target == checkpoint.baseline) { continue; }
                 demands |= checkpoint.value.demand_mask;
-                largest = std::max(largest, checkpoint.baseline > checkpoint.target
-                                                ? checkpoint.baseline - checkpoint.target
-                                                : 0);
+                largest =
+                    std::max(largest, portfolio_share(checkpoint.baseline > checkpoint.target
+                                                          ? checkpoint.baseline - checkpoint.target
+                                                          : 0,
+                                                      checkpoint.value.use_share));
             }
             portfolio_add_uses(loss.ns, largest, owner.policy.expected_uses, loss.saturated);
             if (owner.policy.explicit_shared_credit) {
@@ -262,17 +305,17 @@ public:
             }
         }
         for (; demands != 0; demands &= demands - 1U) {
-            const int bit        = std::countr_zero(demands);
-            const Demand& demand = demands_[static_cast<std::size_t>(bit)];
-            std::uint64_t others = 0, own = 0;
-            for (const std::uint32_t index : demand.checkpoints) {
+            const auto bit = static_cast<std::size_t>(std::countr_zero(demands));
+            PortfolioDemandSavings demand;
+            for (const std::uint32_t index : demands_[bit]) {
                 const Checkpoint& checkpoint = checkpoints_[index];
-                std::uint64_t& saving =
-                    (checkpoint.value.own_demand >> bit & 1U) != 0 ? own : others;
-                saving = std::max(saving, checkpoint.target);
+                const bool own               = (checkpoint.value.own_demand >> bit & 1U) != 0;
+                const std::uint32_t share    = own ? checkpoint.value.use_share : kPaceUnit;
+                demand.baseline.add(portfolio_share(checkpoint.baseline, share), own);
+                demand.target.add(portfolio_share(checkpoint.target, share), own);
             }
-            portfolio_add(baseline, demand.baseline, loss.saturated);
-            portfolio_add(target, std::max(others, std::min(own, demand.baseline)), loss.saturated);
+            portfolio_add_uses(baseline, demand.baseline_value(), uses_.of[bit], loss.saturated);
+            portfolio_add_uses(target, demand.target_value(), uses_.of[bit], loss.saturated);
         }
         portfolio_add(loss.ns, baseline > target ? baseline - target : 0, loss.saturated);
         for (const std::size_t place : changed_) {
@@ -296,14 +339,10 @@ private:
         std::uint64_t baseline = 0, target = 0; // what it saves
     };
 
-    struct Demand {
-        std::uint64_t baseline = 0;
-        std::vector<std::uint32_t> checkpoints;
-    };
-
     std::vector<Owner> owners_;
     std::vector<Checkpoint> checkpoints_;
-    std::array<Demand, 32> demands_;
+    std::array<std::vector<std::uint32_t>, kPortfolioDemands> demands_; // the checkpoints of each
+    PortfolioDemandUses uses_;
     std::vector<std::size_t> changed_;
 };
 

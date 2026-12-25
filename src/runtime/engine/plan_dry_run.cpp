@@ -3,17 +3,23 @@
 #include "core/device_class.h"
 #include "core/per_device.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 #include "runtime/engine/kv_capacity.h"
 
 #include <algorithm>
-#include <numeric>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace ninferno::runtime {
@@ -112,8 +118,9 @@ HostTierSpec resolve_host_tier_spec(const ContextCacheOptions& cache, std::uint3
 }
 
 PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
-                   bool host_states_configured, std::uint64_t class_reserve, std::uint32_t experts,
-                   std::uint32_t experts_per_token, std::string_view model_type) {
+                   bool host_states_configured, std::uint64_t class_reserve, std::uint64_t warm_up,
+                   std::uint32_t experts, std::uint32_t experts_per_token,
+                   std::string_view model_type) {
     PlanAxes axes;
     axes.context_ceiling    = plan_context_ceiling(options, native_context);
     axes.context_automatic  = options.max_context_automatic;
@@ -132,7 +139,9 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                                 plan_family_widens(model_type)
                                   ? plan_widest_chunk(experts, experts_per_token)
                                   : 0U;
+    axes.narrowed_from = options.prefill_chunk_automatic ? options.prefill_chunk_narrowed_from : 0U;
     axes.class_reserve      = class_reserve;
+    axes.warm_up            = warm_up;
     axes.round_tokens       = plan_round_tokens(options.speculative);
     return axes;
 }
@@ -143,7 +152,7 @@ PlanMargins plan_margins(const PlanAxes& axes) {
     return PlanMargins{
         .base      = axes.kv_automatic ? axes.headroom_bytes : 0,
         .reserve   = axes.kv_automatic ? axes.class_reserve : 0,
-        .allowance = automatic_fit ? kPlanWarmUpAllowanceBytes : 0,
+        .allowance = automatic_fit ? axes.warm_up : 0,
     };
 }
 
@@ -151,7 +160,7 @@ PlanMargins plan_advice_margins(const PlanAxes& axes) {
     return PlanMargins{
         .base      = axes.kv_automatic ? axes.headroom_bytes : kDefaultKvCapacityHeadroomBytes,
         .reserve   = axes.class_reserve,
-        .allowance = kPlanWarmUpAllowanceBytes,
+        .allowance = axes.warm_up,
     };
 }
 
@@ -172,6 +181,8 @@ PlanLadderInputs plan_ladder_inputs(const PlanAxes& axes, std::uint32_t concurre
         .chunk_pinned     = chunk_pinned,
         // One stream at a time: a wider automatic chunk stalls no other stream's decode (#1483).
         .widest_chunk = !chunk_pinned && concurrency == 1 ? axes.widest_chunk : 0U,
+        // The served ladder alone: the advice's name the longest context, at the narrowest chunk.
+        .narrowed_from = pins ? axes.narrowed_from : 0U,
         // A class reserve beside the pool (a discrete fact: the driver model, the display, an
         // integrated GPU): the survival range then has its rungs without it.
         .class_reserve = margins.reserve > margins.base,
@@ -225,8 +236,8 @@ namespace {
 
 // The families' automatic storages: the one table (family_registry.cpp's Engine reads it through
 // family_storage too). Qwen 3.5 / 3.6 keep INT8 K/V groups and an FP16 recurrent state under
-// --activations fast; Gemma 4 keeps its full layers' pool in FP8 rows (the sliding rings stay
-// BF16: RTX 5090 long1 26B at 218K decodes 173 -> 221 t/s, 31B at 98K 55 -> 63); the dense
+// --activations fast; Gemma 4 keeps its full layers' pool in FP8 rows (RTX 5090 long1 26B at
+// 218K decodes 173 -> 221 t/s, 31B at 98K 55 -> 63), int8 codes on RTX 30; the dense
 // decoders keep FP8 rows (E4M3 and a scale per row): half the K/V a long decode step reads
 // (gpt-oss ~24.6 KB a context token in BF16). Nemotron-H keeps the defaults.
 struct FamilyStorageRow {
@@ -238,7 +249,8 @@ struct FamilyStorageRow {
 constexpr FamilyStorageRow kFamilyStorage[] = {
     {"qwen3_5_text", {KvCacheStorage::Int8Group64, RecurrentStateStorage::FP16}},
     {"qwen3_5_moe_text", {KvCacheStorage::Int8Group64, RecurrentStateStorage::FP16}},
-    {"gemma4_text", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
+    {"gemma4_text",
+     {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32, /*int8_prompt=*/true}},
     {"dense_decoder", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
     {"moe_decoder", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
     {"nemotron_h", {KvCacheStorage::BFloat16, RecurrentStateStorage::FP32}},
@@ -257,21 +269,25 @@ std::optional<PlanFamilyStorage> family_storage(std::string_view model_type) {
     return std::nullopt;
 }
 
-KvCacheStorage kv_storage_on(KvCacheStorage family_kv, int compute_capability) {
+KvCacheStorage kv_storage_on(const PlanFamilyStorage& family, int compute_capability,
+                             ActivationMode activations) {
     // FP8 rows halve the K/V bytes a long step reads only where the GPU converts E4M3 in hardware
     // (the codec's cvt, ops/common/fp8_e4m3.cuh: sm_89 on, the same instruction set as the E4M3
     // mma.sync, so DeviceFeatures::mma_fp8 stands for both); below it the attention widens
     // every code in software and the step slows down (RTX 3090, gpt-oss-20b at 88K: 136 -> 91
     // t/s, short requests 233 -> 208).
     const bool e4m3 = device_features_for(compute_capability / 10, compute_capability % 10).mma_fp8;
-    return family_kv == KvCacheStorage::Fp8E4M3Row256 && !e4m3 ? KvCacheStorage::BFloat16
-                                                               : family_kv;
+    const bool int8 = family.int8_prompt && activations != ActivationMode::Exact &&
+                      ops::gemma4_rows_turned_on(compute_capability);
+    return family.kv == KvCacheStorage::Fp8E4M3Row256 && !e4m3 && !int8 ? KvCacheStorage::BFloat16
+                                                                        : family.kv;
 }
 
 std::optional<PlanFamilyStorage> plan_family_storage(std::string_view model_type,
-                                                     int compute_capability) {
+                                                     int compute_capability,
+                                                     ActivationMode activations) {
     std::optional<PlanFamilyStorage> out = family_storage(model_type);
-    if (out) { out->kv = kv_storage_on(out->kv, compute_capability); }
+    if (out) { out->kv = kv_storage_on(*out, compute_capability, activations); }
     return out;
 }
 
@@ -395,26 +411,56 @@ PlanWorkspaceQuery& workspace_query() {
     static PlanWorkspaceQuery query;
     return query;
 }
+
+PlanSizingState& workspace_state() {
+    static PlanSizingState state;
+    return state;
+}
+
+// What a ladder's layouts read of the calling thread (PlanSizingState), nullopt: not to be kept.
+std::optional<std::string> sizing_state() {
+    if (const PlanSizingState& state = workspace_state(); state) { return state(); }
+    const std::string* board = substituted_device_class_key();
+    return board != nullptr ? std::optional<std::string>(*board) : std::nullopt;
+}
 } // namespace
 
-void set_plan_workspace_query(PlanWorkspaceQuery query) { workspace_query() = std::move(query); }
+void set_plan_workspace_query(PlanWorkspaceQuery query, PlanSizingState state) {
+    workspace_query() = std::move(query);
+    workspace_state() = std::move(state);
+}
 
 namespace {
-thread_local std::shared_ptr<void>* t_workspace_memo = nullptr; // the outermost scope's
+// The outermost scope's.
+thread_local std::shared_ptr<void>* t_workspace_memo = nullptr;
+thread_local std::shared_ptr<void>* t_ladder_memo    = nullptr;
 } // namespace
 
 ScopedPlanWorkspaceMemo::ScopedPlanWorkspaceMemo() {
     if (t_workspace_memo == nullptr) {
         t_workspace_memo = &memo_;
+        t_ladder_memo    = &ladders_;
         outermost_       = true;
     }
 }
 
 ScopedPlanWorkspaceMemo::~ScopedPlanWorkspaceMemo() {
-    if (outermost_) { t_workspace_memo = nullptr; }
+    if (outermost_) {
+        t_workspace_memo = nullptr;
+        t_ladder_memo    = nullptr;
+    }
 }
 
 std::shared_ptr<void>* plan_workspace_memo() noexcept { return t_workspace_memo; }
+
+namespace {
+thread_local bool t_plan_probe    = false;
+thread_local bool t_whole_ladders = false; // a probe's plan needs them (place_expert_offload)
+} // namespace
+
+ScopedPlanProbe::ScopedPlanProbe() noexcept : outer_(std::exchange(t_plan_probe, true)) {}
+
+ScopedPlanProbe::~ScopedPlanProbe() { t_plan_probe = outer_; }
 
 namespace {
 PlanTokenizerQuery& tokenizer_query() {
@@ -463,7 +509,7 @@ std::uint64_t plan_workspace_estimate(const PlanModelFacts& model, const PlanRun
     if (regions != nullptr) { regions->clear(); }
     if (signals != nullptr) { *signals = 0; }
     std::string why;
-    std::uint64_t added = 0; // the family's own terms beside the formula (PlanWorkspaceAnswer)
+    std::uint64_t added = 0, at_least = 0; // the family's own terms (PlanWorkspaceAnswer)
     if (const PlanWorkspaceQuery& query = workspace_query(); query) {
         PlanWorkspaceAnswer answer = query(model, rung, options, concurrency, plan);
         if (signals != nullptr) { *signals = answer.signals; }
@@ -472,23 +518,42 @@ std::uint64_t plan_workspace_estimate(const PlanModelFacts& model, const PlanRun
             if (regions != nullptr) { *regions = std::move(answer.regions); }
             return *answer.bytes;
         }
-        why   = std::move(answer.why);
-        added = answer.added;
+        why      = std::move(answer.why);
+        added    = answer.added;
+        at_least = answer.at_least;
     }
     if (basis != nullptr) { *basis = why.empty() ? "formula" : "formula: " + why; }
     const std::uint64_t chunk = std::min(rung.prefill_chunk, rung.max_context);
     const std::uint64_t round = workspace_round_columns(options.speculative, concurrency);
-    if (model.hidden == 0) { return (std::uint64_t{256} << 20) + added; }
     // About twelve hidden-wide BF16 rows a token (norms, residual, attention projections) and
     // three of the widest feed-forward it runs (catalog.h's estimate, checked on the RTX 4090
-    // log of Qwen3.6 35B: 79 MiB at chunk 1024), and FP32 logits of every decode column.
-    return chunk * (12ULL * model.hidden + 3ULL * model.ffn_active) * 2ULL +
-           round * model.vocab * 4ULL + added;
+    // log of Qwen3.6 35B: 79 MiB at chunk 1024), and FP32 logits of a decode column. A prompt's
+    // chunk, whose last token alone has logits, and a round share the arena.
+    const std::uint64_t column = (12ULL * model.hidden + 3ULL * model.ffn_active) * 2ULL;
+    const std::uint64_t logits = model.vocab * 4ULL;
+    const std::uint64_t scratch =
+        model.hidden == 0 ? std::uint64_t{256} << 20
+                          : std::max(chunk * column + logits, round * (column + logits));
+    return std::max(scratch + added, at_least);
 }
 
-PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,
-                              const EngineOptions& options, std::uint32_t concurrency,
-                              bool kv_explicit) {
+namespace {
+
+// The workspaces of one ladder's rungs: a rung's is its context's, chunk's and concurrency's
+// (PlanWorkspaceQuery), and most rungs step neither.
+struct RungWorkspace {
+    std::uint32_t max_context   = 0;
+    std::uint32_t prefill_chunk = 0;
+    std::uint64_t bytes         = 0;
+    std::uint64_t signals       = 0;
+    std::string basis;
+    std::vector<WorkspaceRegion> regions;
+};
+
+PlanRungBytes laid_out_rung(const PlanModelFacts& model, const PlanRung& rung,
+                            const EngineOptions& options, std::uint32_t concurrency,
+                            bool kv_explicit, std::vector<RungWorkspace>& workspaces,
+                            bool whole = true) {
     namespace detail = models::qwen3_5::detail;
     if (!model.offline_bytes) {
         throw std::logic_error("plan_rung_bytes needs the facts of the model's state");
@@ -542,13 +607,32 @@ PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,
     if (held > layout.bytes) { throw std::logic_error("the persistent layout's regions overlap"); }
     out.fixed            = layout.bytes - held;
     out.graphs           = plan->graph_allowance_bytes;
-    // The workspace's round logits over the resolved window's columns, as the start's are.
-    std::uint64_t signals = 0;
-    out.workspace         = plan_workspace_estimate(model, rung, planned, concurrency, plan.get(),
-                                                    &out.workspace_basis, &out.workspace_regions, &signals);
-    out.fixed += signals;
     out.host_state_image = images.host.image_bytes;
+    if (!whole) { return out; }
+    // The workspace's round logits over the resolved window's columns, as the start's are.
+    auto known = std::find_if(workspaces.begin(), workspaces.end(), [&](const RungWorkspace& w) {
+        return w.max_context == rung.max_context && w.prefill_chunk == rung.prefill_chunk;
+    });
+    if (known == workspaces.end()) {
+        RungWorkspace own{.max_context = rung.max_context, .prefill_chunk = rung.prefill_chunk};
+        own.bytes = plan_workspace_estimate(model, rung, planned, concurrency, plan.get(),
+                                            &own.basis, &own.regions, &own.signals);
+        known     = workspaces.insert(workspaces.end(), std::move(own));
+    }
+    out.workspace         = known->bytes;
+    out.workspace_basis   = known->basis;
+    out.workspace_regions = known->regions;
+    out.fixed += known->signals;
     return out;
+}
+
+} // namespace
+
+PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,
+                              const EngineOptions& options, std::uint32_t concurrency,
+                              bool kv_explicit) {
+    std::vector<RungWorkspace> workspaces;
+    return laid_out_rung(model, rung, options, concurrency, kv_explicit, workspaces);
 }
 
 // ---- Dry run.
@@ -582,7 +666,7 @@ EngineOptions normalized_for_plan(EngineOptions options, const PlanModelFacts& m
         throw std::invalid_argument("prefill chunk must be nonzero");
     }
     const std::optional<PlanFamilyStorage> family =
-        plan_family_storage(model.model_type, compute_capability);
+        plan_family_storage(model.model_type, compute_capability, options.activations);
     if (options.recurrent_state_automatic) {
         options.recurrent_state           = options.activations == ActivationMode::Exact || !family
                                                 ? RecurrentStateStorage::FP32
@@ -644,6 +728,448 @@ std::optional<DeviceClass> sizing_class(const PlanDeviceFacts& device) {
     } catch (const std::exception&) {
         return std::nullopt; // a device that cannot be read now: the queries read as they find it
     }
+}
+
+// ---- The ladders.
+
+// The facts a ladder is laid out from: `model` without what the weights' side of a plan alone
+// reads, which is most of what a repository's quantizations differ in. A field not named here
+// stays, and with it a ladder for each value of it. The formats of the trunk's linears, of the
+// routed banks and of the head size Gemma 4's workspace (plan_workspace.cpp gemma4_workspace); no
+// other family's query reads them.
+PlanModelFacts ladder_facts(const PlanModelFacts& model) {
+    PlanModelFacts out = model;
+    out.architecture.clear();
+    out.params = out.weight_elements = 0;
+    out.weight_bytes = out.drafter_bytes = out.mtp_bytes = out.own_drafter_bytes = 0;
+    out.weight_basis                                                             = {};
+    out.proposal_bytes = out.head_bytes = out.embedding_bytes = out.token_table_bytes = 0;
+    out.proposal_serves_mtp = out.proposal_serves_dflash = out.proposal_serves_dflash2 = false;
+    out.routed_expert_bytes = out.mtp_routed_expert_bytes = 0;
+    out.vision_bytes = out.host_table_bytes = out.gguf_data_offset = 0;
+    out.expert_prefill = out.expert_prefill_int8 = ExpertPrefill::Unknown;
+    out.expert_prefill_assumed                   = false;
+    out.expert_layers.clear();
+    out.routed_layer_bytes.clear();
+    if (model.model_type != "gemma4_text") {
+        out.linears.clear();
+        out.expert_up_formats.clear();
+        out.expert_down_formats.clear();
+        out.head_format.clear();
+        out.head_rows = 0;
+    }
+    return out;
+}
+
+// Whether two values of the options are one. (types.h compares neither struct: the kernels are
+// compiled over it.) The members are bound one by one, so a new one stops the build here.
+bool same_options(const SpeculationStep& a, const SpeculationStep& b) {
+    const auto& [draft_tokens, acceptance_floor] = a;
+    return std::tie(draft_tokens, acceptance_floor) == std::tie(b.draft_tokens, b.acceptance_floor);
+}
+
+bool same_options(const SpeculationLoad& a, const SpeculationLoad& b) {
+    const auto& [lanes, draft_tokens, draft_width] = a;
+    return std::tie(lanes, draft_tokens, draft_width) ==
+           std::tie(b.lanes, b.draft_tokens, b.draft_width);
+}
+
+template <class Bound>
+bool same_options(const std::vector<Bound>& a, const std::vector<Bound>& b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                      [](const Bound& x, const Bound& y) { return same_options(x, y); });
+}
+
+bool same_options(const SpeculativeOptions& a, const SpeculativeOptions& b) {
+    const auto& [backend, draft_tokens, request_draft_tokens, ngram_draft_tokens, ngram_min_match,
+                 side_draft_tokens, side_drafts, proposal_head, draft_width, drafter,
+                 acceptance_floor, step_down, load, context_limit, watchdog_window,
+                 watchdog_min_rounds, shared_trip_floor, decision_sources] = a;
+    return std::tie(backend, draft_tokens, request_draft_tokens, ngram_draft_tokens,
+                    ngram_min_match, side_draft_tokens, side_drafts, proposal_head, draft_width,
+                    drafter, acceptance_floor, context_limit, watchdog_window, watchdog_min_rounds,
+                    shared_trip_floor, decision_sources) ==
+               std::tie(b.backend, b.draft_tokens, b.request_draft_tokens, b.ngram_draft_tokens,
+                        b.ngram_min_match, b.side_draft_tokens, b.side_drafts, b.proposal_head,
+                        b.draft_width, b.drafter, b.acceptance_floor, b.context_limit,
+                        b.watchdog_window, b.watchdog_min_rounds, b.shared_trip_floor,
+                        b.decision_sources) &&
+           same_options(step_down, b.step_down) && same_options(load, b.load);
+}
+
+bool same_options(const ContextCacheOptions& a, const ContextCacheOptions& b) {
+    const auto& [enabled, device_state_slots, host_state_slots, host_kv_capacity_bytes,
+                 host_tier_automatic, max_private_continuations, max_shared_prefixes,
+                 max_long_anchors_per_continuation, kept_tokens] = a;
+    return std::tie(enabled, device_state_slots, host_state_slots, host_kv_capacity_bytes,
+                    host_tier_automatic, max_private_continuations, max_shared_prefixes,
+                    max_long_anchors_per_continuation, kept_tokens) ==
+           std::tie(b.enabled, b.device_state_slots, b.host_state_slots, b.host_kv_capacity_bytes,
+                    b.host_tier_automatic, b.max_private_continuations, b.max_shared_prefixes,
+                    b.max_long_anchors_per_continuation, b.kept_tokens);
+}
+
+// The options it is laid out from: those the family planner (sequence_planning_inputs) and the
+// workspace queries read. A rung brings its own context, chunk, cached states and concurrency.
+// The layouts are given these over an EngineOptions' defaults (laid_out_options), never the
+// start's own: an option missing here is one no byte can follow.
+struct LadderOptions {
+    // A SpeculativeOptions or a ContextCacheOptions, compared (same_options).
+    template <class Options>
+    struct Compared : Options {
+        friend bool operator==(const Compared& a, const Compared& b) {
+            return same_options(static_cast<const Options&>(a), static_cast<const Options&>(b));
+        }
+    };
+
+    EnginePurpose purpose                  = EnginePurpose::Generation;
+    int device                             = -1;
+    std::uint32_t kv_lease_window          = 0;
+    KvCacheStorage kv_cache                = KvCacheStorage::BFloat16;
+    KvCacheStorage sliding_kv_cache        = KvCacheStorage::BFloat16;
+    RecurrentStateStorage recurrent_state  = RecurrentStateStorage::FP32;
+    ActivationMode activations             = kDefaultActivationMode;
+    float rope_yarn_factor                 = 1.0F;
+    HostTablePlacement host_table          = HostTablePlacement::Auto;
+    std::uint32_t host_table_cache_percent = 0;
+    ExpertOffload expert_offload           = ExpertOffload::Off;
+    std::uint32_t expert_cache_mib         = 0;
+    std::uint32_t expert_file_layers       = 0;
+    bool expert_cpu                        = false;
+    bool enable_vision                     = false;
+    bool use_cuda_graph                    = true;
+    Compared<SpeculativeOptions> speculative;
+    Compared<ContextCacheOptions> context_cache;
+    DecodePacingOptions pacing;
+    MaintainerOptions maintainer;
+
+    friend bool operator==(const LadderOptions&, const LadderOptions&) = default;
+};
+
+LadderOptions ladder_options(const EngineOptions& options) {
+    LadderOptions out{.purpose                  = options.purpose,
+                      .device                   = options.device,
+                      .kv_lease_window          = options.kv_lease_window,
+                      .kv_cache                 = options.kv_cache,
+                      .sliding_kv_cache         = options.sliding_kv_cache,
+                      .recurrent_state          = options.recurrent_state,
+                      .activations              = options.activations,
+                      .rope_yarn_factor         = options.rope_yarn_factor,
+                      .host_table               = options.host_table,
+                      .host_table_cache_percent = options.host_table_cache_percent,
+                      .expert_offload           = options.expert_offload,
+                      .expert_cache_mib         = options.expert_cache_mib,
+                      .expert_file_layers       = options.expert_file_layers,
+                      .expert_cpu               = options.expert_cpu,
+                      .enable_vision            = options.enable_vision,
+                      .use_cuda_graph           = options.use_cuda_graph,
+                      .speculative              = {options.speculative},
+                      .context_cache            = {options.context_cache},
+                      .pacing                   = options.pacing,
+                      .maintainer               = options.maintainer};
+    out.speculative.decision_sources.clear(); // what chose them
+    return out;
+}
+
+EngineOptions laid_out_options(const LadderOptions& options) {
+    EngineOptions out;
+    out.purpose                  = options.purpose;
+    out.device                   = options.device;
+    out.kv_lease_window          = options.kv_lease_window;
+    out.kv_cache                 = options.kv_cache;
+    out.sliding_kv_cache         = options.sliding_kv_cache;
+    out.recurrent_state          = options.recurrent_state;
+    out.activations              = options.activations;
+    out.rope_yarn_factor         = options.rope_yarn_factor;
+    out.host_table               = options.host_table;
+    out.host_table_cache_percent = options.host_table_cache_percent;
+    out.expert_offload           = options.expert_offload;
+    out.expert_cache_mib         = options.expert_cache_mib;
+    out.expert_file_layers       = options.expert_file_layers;
+    out.expert_cpu               = options.expert_cpu;
+    out.enable_vision            = options.enable_vision;
+    out.use_cuda_graph           = options.use_cuda_graph;
+    out.speculative              = options.speculative;
+    out.context_cache            = options.context_cache;
+    out.pacing                   = options.pacing;
+    out.maintainer               = options.maintainer;
+    return out;
+}
+
+// Everything a ladder follows from.
+struct LadderKey {
+    PlanLadderInputs inputs;
+    // The served concurrency's ladder: its top rung's refusal is the plan's, and its rungs are
+    // reported with what each needs beside these margins.
+    bool served         = false;
+    bool kv_explicit    = false;
+    bool family_planner = false;
+    std::uint64_t base = 0, reserve = 0, allowance = 0;
+    LadderOptions options;
+    PlanModelFacts model;
+    std::string state; // sizing_state
+
+    friend bool operator==(const LadderKey&, const LadderKey&) = default;
+};
+
+// The Host tier's pinning (2 MiB of page tables per pinned GiB), from a rung's StateImage as the
+// planner's host_state_image_bytes gives it.
+std::uint64_t pin_bytes_of(const ContextCacheOptions& cache, const PlanRungBytes& rung) {
+    if (!cache.enabled) { return 0; }
+    const std::uint64_t pinned =
+        cache.host_kv_capacity_bytes +
+        (cache.host_state_slots != 0
+             ? rung.host_state_image * static_cast<std::uint64_t>(cache.host_state_slots)
+             : 0ULL);
+    return pinned >> 9;
+}
+
+// A ladder as a start builds it. Its rungs are laid out as they are asked for: a plan that reports
+// the ladder needs all of them (pruned), one that is only asked what it serves (a ScopedPlanProbe)
+// few (select).
+class Ladder {
+public:
+    // The rungs a start selects from, with their bytes and what the selection reads of them. A
+    // shape the family cannot lay out has none (nullopt).
+    struct Pruned {
+        std::vector<PlanRung> rungs;
+        std::vector<std::optional<PlanRungCost>> costs;
+        std::shared_ptr<const std::vector<DryRunRung>> laid_out; // DryRunPlan::ladder
+
+        [[nodiscard]] PlanRungCostFn cost() const {
+            return [this](std::size_t rung) { return costs.at(rung); };
+        }
+    };
+
+    struct Selected {
+        DryRunRung rung;
+        PlanReserve reserve = PlanReserve::Kept;
+    };
+
+    // Throws where the served ladder's top rung is refused: a shape the family cannot lay out is
+    // the user's option there, and is skipped anywhere else.
+    explicit Ladder(LadderKey key)
+        : key_(std::move(key)), options_(laid_out_options(key_.options)),
+          margins_{.base = key_.base, .reserve = key_.reserve, .allowance = key_.allowance},
+          candidates_(plan_ladder(key_.inputs)), laid_(candidates_.size()) {
+        if (key_.served && !candidates_.empty()) { (void)at(0, true); }
+    }
+
+    [[nodiscard]] const LadderKey& key() const noexcept { return key_; }
+
+    [[nodiscard]] const Pruned& pruned() const {
+        if (pruned_) { return *pruned_; }
+        Pruned out;
+        out.rungs     = prune_plan_ladder(candidates_, [&](std::size_t index) {
+            const PlanRungBytes* bytes = at(index, true);
+            return bytes != nullptr ? std::optional<std::uint64_t>(bytes->total()) : std::nullopt;
+        });
+        auto laid_out = std::make_shared<std::vector<DryRunRung>>();
+        laid_out->reserve(out.rungs.size());
+        out.costs.reserve(out.rungs.size());
+        std::size_t next = 0;
+        for (const PlanRung& rung : out.rungs) {
+            // The pruning leaves rungs out and keeps the others as they are, in their order.
+            while (candidates_[next] != rung) { ++next; }
+            const PlanRungBytes* bytes = at(next, true);
+            out.costs.push_back(bytes != nullptr ? std::optional(cost_of(*bytes)) : std::nullopt);
+            laid_out->push_back(bytes != nullptr ? rung_of(next) : DryRunRung{.rung = rung});
+        }
+        out.laid_out = std::move(laid_out);
+        pruned_      = std::move(out);
+        return *pruned_;
+    }
+
+    // What select_plan_rung picks of the pruned ladder in `free_bytes`. A rung whose persistent
+    // state alone does not fit is passed over without its workspace, by far the longest to size.
+    [[nodiscard]] std::optional<Selected> select(std::uint64_t free_bytes) const {
+        const auto fits = [&](std::size_t rung, bool whole) {
+            const PlanRungBytes* bytes = at(rung, whole);
+            return bytes != nullptr && needed(rung, *bytes) <= free_bytes;
+        };
+        for (std::size_t i = 0; i < candidates_.size(); ++i) {
+            if (!fits(i, false) || !fits(i, true) || !kept(i)) { continue; }
+            const auto one = select_plan_rung(
+                {candidates_[i]}, [&](std::size_t) { return cost_of(*at(i, true)); }, free_bytes,
+                margins_);
+            return Selected{rung_of(i), one.value().reserve};
+        }
+        // Nothing fits with the allowance: the last rung without it, if one may.
+        const auto held_fits = [&](std::size_t rung) {
+            const PlanRungBytes* bytes = at(rung, false);
+            return bytes != nullptr &&
+                   plan_needed_bytes(cost_of(*bytes), margins_, PlanReserve::WarmUp) <= free_bytes;
+        };
+        bool may = false;
+        for (std::size_t i = 0; margins_.allowance != 0 && !may && i < candidates_.size(); ++i) {
+            may = held_fits(i);
+        }
+        if (!may) { return std::nullopt; }
+        const Pruned& all   = pruned();
+        const auto selected = select_plan_rung(all.rungs, all.cost(), free_bytes, margins_);
+        if (!selected) { return std::nullopt; }
+        return Selected{(*all.laid_out)[selected->rung], selected->reserve};
+    }
+
+private:
+    struct Laid {
+        std::optional<PlanRungBytes> bytes; // without the workspace until `whole`
+        bool whole   = false;
+        bool refused = false;
+    };
+
+    // Candidate `rung`'s bytes, laid out once; without `whole` maybe short of the workspace's.
+    // nullptr: the family refuses its shape.
+    const PlanRungBytes* at(std::size_t rung, bool whole) const {
+        Laid& laid = laid_[rung];
+        if (laid.refused) { return nullptr; }
+        if (laid.bytes && (laid.whole || !whole)) { return &*laid.bytes; }
+        const std::uint32_t concurrency = key_.inputs.concurrency;
+        const bool top                  = key_.served && rung == 0;
+        try {
+            // (The approximate estimate has no part that takes long.)
+            laid.whole = whole || !key_.family_planner;
+            laid.bytes =
+                key_.family_planner
+                    ? laid_out_rung(key_.model, candidates_[rung], options_, concurrency,
+                                    key_.kv_explicit, workspaces_, whole)
+                    : plan_rung_estimate(key_.model, candidates_[rung], options_, concurrency);
+            return &*laid.bytes;
+        } catch (const std::invalid_argument&) {
+            if (top) { throw; }
+        } catch (const std::overflow_error&) {
+            if (top) { throw; }
+        }
+        laid.refused = true;
+        return nullptr;
+    }
+
+    [[nodiscard]] PlanRungCost cost_of(const PlanRungBytes& bytes) const {
+        return {.bytes      = bytes.total(),
+                .held_bytes = bytes.total() - bytes.graphs,
+                .pin_bytes  = pin_bytes_of(key_.options.context_cache, bytes)};
+    }
+
+    [[nodiscard]] std::uint64_t needed(std::size_t rung, const PlanRungBytes& bytes) const {
+        return plan_needed_bytes(cost_of(bytes), margins_,
+                                 candidates_[rung].survival ? PlanReserve::Soft
+                                                            : PlanReserve::Kept);
+    }
+
+    [[nodiscard]] DryRunRung rung_of(std::size_t rung) const {
+        const PlanRungBytes& bytes = *at(rung, true);
+        return {.rung = candidates_[rung], .bytes = bytes, .needed = needed(rung, bytes)};
+    }
+
+    // Whether prune_plan_ladder keeps the candidate, laid out whole: none above it in its range
+    // (the survival one is pruned on its own) takes as little.
+    [[nodiscard]] bool kept(std::size_t rung) const {
+        const std::uint64_t own = laid_[rung].bytes->total();
+        for (std::size_t i = 0; i < rung; ++i) {
+            if (candidates_[i].survival != candidates_[rung].survival) { continue; }
+            const auto takes_as_little = [&](bool whole) {
+                const PlanRungBytes* bytes = at(i, whole);
+                return bytes != nullptr && bytes->total() <= own;
+            };
+            if (takes_as_little(false) && takes_as_little(true)) { return false; }
+        }
+        return true;
+    }
+
+    LadderKey key_;
+    EngineOptions options_;
+    PlanMargins margins_;
+    std::vector<PlanRung> candidates_;
+    mutable std::vector<Laid> laid_;
+    mutable std::vector<RungWorkspace> workspaces_;
+    mutable std::optional<Pruned> pruned_;
+};
+
+// The ladders of a planning scope (ScopedPlanWorkspaceMemo), by their keys. A plan of a repository
+// asks for some hundreds; the bound holds a caller's that plans on and on in one scope.
+struct LadderMemo {
+    static constexpr std::size_t kMost = 8192;
+    std::unordered_multimap<std::size_t, std::shared_ptr<const Ladder>> kept;
+};
+
+std::size_t hash_of(const LadderKey& key) {
+    std::size_t h = 0;
+    for (const std::size_t v :
+         {std::size_t{key.inputs.context_ceiling}, std::size_t{key.inputs.concurrency},
+          std::size_t{key.inputs.prefill_chunk}, std::size_t{key.inputs.chunk_pinned},
+          std::size_t{key.inputs.context_pinned}, std::size_t{key.served},
+          static_cast<std::size_t>(key.options.kv_cache),
+          static_cast<std::size_t>(key.options.sliding_kv_cache),
+          static_cast<std::size_t>(key.options.recurrent_state),
+          static_cast<std::size_t>(key.options.activations),
+          static_cast<std::size_t>(key.options.speculative.backend),
+          std::size_t{key.options.speculative.draft_tokens}, key.model.linears.size(),
+          std::hash<std::string>{}(key.model.model_type), std::hash<std::string>{}(key.state)}) {
+        h ^= v + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+    }
+    for (const PlanLinear& l : key.model.linears) {
+        h = h * 31 + std::hash<std::string>{}(l.format);
+    }
+    return h;
+}
+
+bool same_rung(const DryRunRung& x, const DryRunRung& y) {
+    const auto same_region = [](const WorkspaceRegion& r, const WorkspaceRegion& q) {
+        return r.op == q.op && r.offset == q.offset && r.bytes == q.bytes && r.scratch == q.scratch;
+    };
+    const PlanRungBytes &p = x.bytes, &q = y.bytes;
+    return x.rung == y.rung && x.needed == y.needed && p.kv == q.kv && p.states == q.states &&
+           p.rings == q.rings && p.workspace == q.workspace && p.graphs == q.graphs &&
+           p.fixed == q.fixed && p.host_state_image == q.host_state_image &&
+           p.workspace_basis == q.workspace_basis &&
+           std::equal(p.workspace_regions.begin(), p.workspace_regions.end(),
+                      q.workspace_regions.begin(), q.workspace_regions.end(), same_region);
+}
+
+bool same_ladder(const Ladder::Pruned& a, const Ladder::Pruned& b) {
+    return std::equal(a.laid_out->begin(), a.laid_out->end(), b.laid_out->begin(),
+                      b.laid_out->end(), same_rung);
+}
+
+// The ladder of `model` and `options` at `inputs`, from the scope's memo where one is open.
+std::shared_ptr<const Ladder> ladder_of(const PlanModelFacts& model, const EngineOptions& options,
+                                        const PlanLadderInputs& inputs, const PlanMargins& margins,
+                                        bool served, bool kv_explicit, bool family_planner) {
+    LadderKey key{.inputs         = inputs,
+                  .served         = served,
+                  .kv_explicit    = kv_explicit,
+                  .family_planner = family_planner,
+                  .base           = margins.base,
+                  .reserve        = margins.reserve,
+                  .allowance      = margins.allowance,
+                  .options        = ladder_options(options),
+                  .model          = ladder_facts(model)};
+    std::optional<std::string> state;
+    if (t_ladder_memo != nullptr) { state = sizing_state(); }
+    if (!state) { return std::make_shared<const Ladder>(std::move(key)); }
+    key.state = std::move(*state);
+    if (!*t_ladder_memo) { *t_ladder_memo = std::make_shared<LadderMemo>(); }
+    LadderMemo& memo         = *static_cast<LadderMemo*>(t_ladder_memo->get());
+    const std::size_t hash   = hash_of(key);
+    const auto [first, last] = memo.kept.equal_range(hash);
+    const auto found =
+        std::find_if(first, last, [&](const auto& entry) { return entry.second->key() == key; });
+    if (found == last) {
+        auto out = std::make_shared<const Ladder>(std::move(key));
+        if (memo.kept.size() >= LadderMemo::kMost) { memo.kept.clear(); }
+        memo.kept.emplace(hash, out);
+        return out;
+    }
+    if (plan_memo_checked() && !same_ladder(found->second->pruned(), Ladder(key).pruned())) {
+        std::fprintf(stderr,
+                     "FATAL: the plan's ladder memo holds another ladder of %s than the facts and "
+                     "options give (context %u, chunk %u, concurrency %u): a layout reads what "
+                     "ladder_facts or LadderOptions leave out\n",
+                     model.model_type.c_str(), inputs.context_ceiling, inputs.prefill_chunk,
+                     inputs.concurrency);
+        std::abort();
+    }
+    return found->second;
 }
 
 } // namespace
@@ -734,110 +1260,52 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     const bool host_states            = tier.slots != 0;
     const std::uint64_t class_reserve = plan_class_reserve(
         device.total_bytes, device.paravirtual, device.drives_display, device.integrated);
-    out.axes = plan_axes(options, model.native_context, host_states, class_reserve, model.experts,
-                         model.experts_used, model.model_type);
-    out.margins = plan_margins(out.axes);
-
-    // The Host tier's pinning (2 MiB of page tables per pinned GiB), from a rung's StateImage as
-    // the planner's host_state_image_bytes gives it.
-    const auto pin_bytes_of = [&](const PlanRungBytes& b) -> std::uint64_t {
-        if (!cache.enabled) { return 0; }
-        const std::uint64_t pinned =
-            cache.host_kv_capacity_bytes +
-            (cache.host_state_slots != 0
-                 ? b.host_state_image * static_cast<std::uint64_t>(cache.host_state_slots)
-                 : 0ULL);
-        return pinned >> 9;
-    };
-    const auto bytes_of = [&](const PlanRung& rung, std::uint32_t concurrency,
-                              bool kv_explicit) -> std::optional<PlanRungBytes> {
-        if (!family_planner) { return plan_rung_estimate(model, rung, options, concurrency); }
-        return plan_rung_bytes(model, rung, options, concurrency, kv_explicit);
-    };
-
-    struct Built {
-        std::vector<PlanRung> rungs;
-        std::vector<std::optional<PlanRungBytes>> bytes;
-    };
-
-    // A ladder of a concurrency (`pins`: the served one), as a start builds it: a shape the family
-    // cannot lay out is the user's option at the top rung of the served ladder (refused), and is
-    // skipped anywhere else.
-    const auto build = [&](std::uint32_t concurrency, bool pins, bool chunk_pinned) {
-        const bool kv_explicit = pins && !out.axes.kv_automatic;
-        const std::vector<PlanRung> candidates =
-            plan_ladder(plan_ladder_inputs(out.axes, concurrency, pins, chunk_pinned));
-        const auto bytes_at = [&](const PlanRung& rung, bool top) -> std::optional<PlanRungBytes> {
-            try {
-                return bytes_of(rung, concurrency, kv_explicit);
-            } catch (const std::invalid_argument&) {
-                if (top) { throw; }
-            } catch (const std::overflow_error&) {
-                if (top) { throw; }
-            }
-            return std::nullopt;
-        };
-        std::vector<std::optional<PlanRungBytes>> candidate_bytes;
-        candidate_bytes.reserve(candidates.size());
-        for (std::size_t i = 0; i < candidates.size(); ++i) {
-            candidate_bytes.push_back(bytes_at(candidates[i], pins && i == 0));
-        }
-        Built built;
-        built.rungs = prune_plan_ladder(candidates, [&](std::size_t index) {
-            return candidate_bytes[index]
-                       ? std::optional<std::uint64_t>(candidate_bytes[index]->total())
-                       : std::nullopt;
-        });
-        // A kept rung that is a candidate as it was takes the bytes laid out for it above (#1400:
-        // each layout is a family planner's whole persistent layout); a rung the pruning changed,
-        // or one without bytes at the top of the served ladder (its refusal is thrown there), is
-        // laid out again.
-        for (std::size_t i = 0; i < built.rungs.size(); ++i) {
-            const bool top  = pins && i == 0;
-            const auto same = std::find(candidates.begin(), candidates.end(), built.rungs[i]) -
-                              candidates.begin();
-            if (static_cast<std::size_t>(same) < candidates.size() &&
-                candidate_bytes[static_cast<std::size_t>(same)] && (!top || same == 0)) {
-                built.bytes.push_back(candidate_bytes[static_cast<std::size_t>(same)]);
-                continue;
-            }
-            built.bytes.push_back(bytes_at(built.rungs[i], top));
-        }
-        return built;
-    };
-    const auto cost_of = [&](const Built& built) {
-        return PlanRungCostFn(
-            [&built, &pin_bytes_of](std::size_t index) -> std::optional<PlanRungCost> {
-                const std::optional<PlanRungBytes>& b = built.bytes.at(index);
-                if (!b) { return std::nullopt; }
-                return PlanRungCost{.bytes      = b->total(),
-                                    .held_bytes = b->total() - b->graphs,
-                                    .pin_bytes  = pin_bytes_of(*b)};
-            });
-    };
+    const DeviceClass card = plan_device_class(device);
+    out.axes               = plan_axes(options, model.native_context, host_states, class_reserve,
+                                       plan_warm_up_allowance(card, model.experts != 0), model.experts,
+                                       model.experts_used, model.model_type);
+    out.margins            = plan_margins(out.axes);
 
     const bool chunk_pinned = !out.axes.chunk_automatic;
-    Built served;
+    const bool probed       = t_plan_probe && !t_whole_ladders;
+    std::shared_ptr<const Ladder> served;
     try {
-        served = build(out.axes.concurrency, true, chunk_pinned);
+        served = ladder_of(model, options,
+                           plan_ladder_inputs(out.axes, out.axes.concurrency, true, chunk_pinned),
+                           out.margins, true, !out.axes.kv_automatic, family_planner);
+        if (probed) {
+            if (auto rung = served->select(out.free_after_weights)) {
+                out.fits    = true;
+                out.reserve = rung->reserve;
+                out.probed  = std::move(rung->rung);
+            }
+        } else {
+            (void)served->pruned();
+        }
     } catch (const std::exception& refusal) { // the family refuses the asked shape
         out.reason = refusal.what();
         return out;
     }
-    const PlanRungCostFn cost = cost_of(served);
-    for (std::size_t index = 0; index < served.rungs.size(); ++index) {
-        const PlanRung& rung = served.rungs[index];
-        const std::optional<PlanRungCost> c = cost(index);
-        out.ladder.push_back(DryRunRung{
-            .rung   = rung,
-            .bytes  = served.bytes[index].value_or(PlanRungBytes{}),
-            .needed = c ? plan_needed_bytes(*c, out.margins,
-                                            rung.survival ? PlanReserve::Soft : PlanReserve::Kept)
-                        : 0});
-    }
     out.planned = true;
+    if (probed && !plan_memo_checked()) { return out; }
+    const Ladder::Pruned& ladder = served->pruned();
+    const PlanRungCostFn cost    = ladder.cost();
     const std::optional<PlanSelection> selected =
-        select_plan_rung(served.rungs, cost, out.free_after_weights, out.margins);
+        select_plan_rung(ladder.rungs, cost, out.free_after_weights, out.margins);
+    if (probed) {
+        if (selected.has_value() != out.fits ||
+            (selected && (selected->reserve != out.reserve ||
+                          !same_rung((*ladder.laid_out)[selected->rung], *out.probed)))) {
+            std::fprintf(stderr,
+                         "FATAL: a probe of %s (context %u, chunk %u, concurrency %u) takes "
+                         "another rung than the whole ladder\n",
+                         model.model_type.c_str(), out.axes.context_ceiling, out.axes.prefill_chunk,
+                         out.axes.concurrency);
+            std::abort();
+        }
+        return out;
+    }
+    out.ladder = DryRunLadder(ladder.laid_out);
     if (selected) {
         out.fits    = true;
         out.rung    = selected->rung;
@@ -845,26 +1313,29 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
         return out;
     }
     // Nothing fits: why, and what fits instead as a start's refusal advises it.
-    const PlanMargins advice = plan_advice_margins(out.axes);
-    const bool pinned =
-        !out.axes.context_automatic || !out.axes.kv_automatic || out.axes.states_pinned.has_value();
-    out.fits_instead =
-        plan_fits_instead(
-            out.axes.concurrency, out.axes.context_ceiling, pinned, chunk_pinned,
-            [&](std::uint32_t concurrency, bool chunk_kept) -> std::optional<std::uint32_t> {
-                const Built ladder = build(concurrency, false, chunk_kept);
-                const std::optional<PlanSelection> fit =
-                    select_plan_rung(ladder.rungs, cost_of(ladder), out.free_after_weights, advice);
-                if (!fit) { return std::nullopt; }
-                return ladder.rungs[fit->rung].max_context;
-            })
-            .fits;
+    if (!t_plan_probe) {
+        const PlanMargins advice = plan_advice_margins(out.axes);
+        const bool pinned        = !out.axes.context_automatic || !out.axes.kv_automatic ||
+                            out.axes.states_pinned.has_value();
+        const auto longest = [&](std::uint32_t concurrency,
+                                 bool chunk_kept) -> std::optional<std::uint32_t> {
+            const auto lower = ladder_of(
+                model, options, plan_ladder_inputs(out.axes, concurrency, false, chunk_kept),
+                advice, false, false, family_planner);
+            const auto fit = lower->select(out.free_after_weights);
+            if (!fit) { return std::nullopt; }
+            return fit->rung.rung.max_context;
+        };
+        out.fits_instead = plan_fits_instead(out.axes.concurrency, out.axes.context_ceiling, pinned,
+                                             chunk_pinned, longest)
+                               .fits;
+    }
     const DryRunRung& last = out.ladder.back();
     if (out.weight_bytes >= out.free_bytes) {
         out.reason = "the weights (" + gib_text(out.weight_bytes) + ") do not fit the " +
                      gib_text(out.free_bytes) + " the card has free";
     } else {
-        const std::optional<PlanRungCost> low = cost(served.rungs.size() - 1);
+        const std::optional<PlanRungCost> low = cost(ladder.rungs.size() - 1);
         const std::uint64_t tier =
             low ? plan_needed_bytes(*low, out.margins,
                                     out.margins.allowance != 0 ? PlanReserve::WarmUp
@@ -926,7 +1397,9 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
         bare.mtp_bytes         = model.mtp_bytes > model.mtp_routed_expert_bytes
                                      ? model.mtp_bytes - model.mtp_routed_expert_bytes
                                      : 0;
+        const bool outer       = std::exchange(t_whole_ladders, true);
         const DryRunPlan probe = dry_run_plan_tables(bare, device, options);
+        t_whole_ladders        = outer;
         const std::uint32_t target =
             probe.axes.context_ceiling != 0
                 ? std::min(kExpertOffloadContext, probe.axes.context_ceiling)

@@ -7,9 +7,10 @@
 // Usage: ninferno_moe_bench --format F [--down-format F] --experts E --topk K
 //                         --hidden H --inter F [--act swiglu|geglu|clamped|relu2]
 //                         [--layout concatenated|interleaved] [--tokens 1,2,4,...]
-//                         [--plans auto|sweep|gate-up|down] [--prefill] [--repeat 20] [--passes 3]
+//                         [--plans auto|sweep|gate-up|down|widths|tiles] [--prefill] [--repeat 20]
+//                         [--passes 3]
 //                         [--flush-mib 256] [--graph 0|1] [--stages 0|1] [--a8 0|1]
-//                         [--frag 0|1] [--waits 0|1]
+//                         [--frag 0|1] [--waits 0|1] [--ctas n]
 //
 // Formats: mxfp4 nvfp4 bf16 fp8 q4 q5 q6 q8, and ggml's blocks as published: q4_k q5_k q6_k q3_k
 // q2_k iq4_xs iq3_xxs iq3_s iq2_xxs iq2_xs iq2_s and the 32-value q4_0 q4_1 q5_0 q5_1 iq4_nl.
@@ -33,15 +34,19 @@
 // (--repeat rounded up to sixteens) less the mean of the waits alone; the mean's standard error
 // stands in place of the minimum.
 //
+// --ctas n has an SM hold n CTAs of the W4A8 tiles, 0 as many as fit (moe_w4a8_ctas chooses).
+//
 // Every row ends with a digest of the plan's output (one eager call): two builds whose digests
 // match computed bit-identical outputs.
 //
 // --plans auto times the route the Op selects (under the prefill profile with --prefill); sweep
 // times every (gate/up schedule, down schedule) pair the compiled list allows, the router on its
 // selected schedule; gate-up and down every schedule of that stage, the other on its selected one
-// (tools/fits/moe reads those rows). Output: one CSV row per (T, plan): median and minimum
-// microseconds, and the weight bytes the call streams (selected experts' distinct rows) as a
-// read-bandwidth figure.
+// (tools/fits/moe reads those rows); widths the plan of a prefill call and the streaming plans of a
+// decode call, the gate/up on R8 and on the register MMA (narrow_mean_slots); tiles the plan of a
+// prefill call on each of its tiles (kMoeNarrowTileSlots). Output: one CSV row per (T, plan):
+// median and minimum microseconds, and the weight bytes the call streams (selected experts'
+// distinct rows) as a read-bandwidth figure.
 
 #include "core/device.h"
 #include "core/ggml_frag.h"
@@ -223,9 +228,11 @@ StageGraph stage_graph(cudaGraphNode_t node) {
 }
 
 // The gate/up and down launches of a captured call: its kernel nodes are the stream's launches
-// in order, and every call ends with gate/up, down and, unless an R8 down stage carries it
-// (GemmArgs::combine_tickets), combine. The grid widths check the pick.
-std::array<cudaGraphNode_t, 2> grouped_nodes(cudaGraph_t g, unsigned gate_up_x, unsigned down_x) {
+// in order, and every call ends with gate/up, down (behind the quantization of what it multiplies
+// where it is W4A8) and, unless an R8 down stage carries it (GemmArgs::combine_tickets), combine.
+// The grid widths check the pick.
+std::array<cudaGraphNode_t, 2> grouped_nodes(cudaGraph_t g, unsigned gate_up_x, unsigned down_x,
+                                             bool down_quantizes) {
     std::size_t n = 0;
     CUDA_CHECK(cudaGraphGetNodes(g, nullptr, &n));
     std::vector<cudaGraphNode_t> nodes(n);
@@ -237,9 +244,10 @@ std::array<cudaGraphNode_t, 2> grouped_nodes(cudaGraph_t g, unsigned gate_up_x, 
         if (type == cudaGraphNodeTypeKernel) kernels.push_back(node);
     }
     for (const std::size_t after : {std::size_t{1}, std::size_t{0}}) {
-        if (kernels.size() < after + 3) continue;
+        const std::size_t before = down_quantizes ? 2 : 1;
+        if (kernels.size() < after + before + 2) continue;
         const std::size_t down = kernels.size() - 1 - after;
-        const std::array<cudaGraphNode_t, 2> picked{kernels[down - 1], kernels[down]};
+        const std::array<cudaGraphNode_t, 2> picked{kernels[down - before], kernels[down]};
         cudaKernelNodeParams gu{}, dn{};
         CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[0], &gu));
         CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[1], &dn));
@@ -280,8 +288,8 @@ int main(int argc, char** argv) {
             if (k.rfind("--", 0) != 0 || i + 1 >= argc) throw std::invalid_argument("bad argument " + k);
             a[k.substr(2)] = argv[++i];
         }
-        if (const std::string& p = a["plans"];
-            p != "auto" && p != "sweep" && p != "gate-up" && p != "down") {
+        if (const std::string& p = a["plans"]; p != "auto" && p != "sweep" && p != "gate-up" &&
+                                               p != "down" && p != "widths" && p != "tiles") {
             throw std::invalid_argument("bad --plans " + p);
         }
         const QType q   = parse_format(a["format"]);
@@ -365,6 +373,7 @@ int main(int argc, char** argv) {
             waits_us = mean(alone);
         }
         const ops::ScopedPrefillRoutes profile(prefill);
+        if (a.count("ctas")) moe::set_w4a8_ctas(std::stoi(a["ctas"]));
 
         const double expert_bytes =
             static_cast<double>(gate_up.weight.payload_bytes + down.weight.payload_bytes) / E;
@@ -373,7 +382,25 @@ int main(int argc, char** argv) {
         for (const int t : tokens) {
             std::vector<moe::MoePlan> plans;
             const auto selected = moe::select_plan(w, c, t, prefill);
-            if (a["plans"] != "auto") {
+            if (a["plans"] == "widths") {
+                plans.push_back(moe::select_plan(w, c, std::max(t, moe::kMoeBandEdgeTokens), true));
+                moe::MoePlan narrow     = moe::with_r8(moe::select_plan(w, c, 1, false), -1, -1);
+                narrow.gate_up_schedule = moe::streaming_schedule(static_cast<int>(w.gate_up.k));
+                if (moe::r8_admits(w, w.gate_up, t)) plans.push_back(moe::with_r8(narrow, 0, -1));
+                plans.push_back(narrow);
+            } else if (a["plans"] == "tiles") {
+                // The tiles of a wide call: 16, 32 and 64 slots on the W4A8 tier, 8, 32 and 64 on
+                // the register MMA.
+                const auto wide =
+                    moe::select_plan(w, c, std::max(t, moe::kMoeBandEdgeTokens), true);
+                for (const auto& [columns, schedule] :
+                     {std::pair{16, 3}, std::pair{32, 4}, std::pair{64, moe::kPrefillSchedule}}) {
+                    moe::MoePlan p     = wide;
+                    p.gate_up_schedule = p.down_schedule = schedule;
+                    p.job_columns = p.w4a8() ? columns : moe::plan_job_columns(p);
+                    if (!p.w4a8() || moe::w4a8_tile_admitted(w, columns)) plans.push_back(p);
+                }
+            } else if (a["plans"] != "auto") {
                 // A stage's candidates: every register-MMA schedule, and every R8 schedule where
                 // the layer admits R8 at this T (--a8 1).
                 struct Candidate {
@@ -440,12 +467,16 @@ int main(int argc, char** argv) {
                                                  moe::r8_lanes(bank)
                                            : moe::schedule_info(schedule).rows_per_cta();
                         };
-                        const int gu =
-                            rows(plans[i].gate_up_schedule, plans[i].gate_up_r8, w.gate_up);
-                        const int dn = rows(plans[i].down_schedule, plans[i].down_r8, w.down);
+                        const auto& p  = plans[i];
+                        const int tile = moe::moe_w4a8_tile_rows(p.job_columns);
+                        const int gu   = p.w4a8_gate_up
+                                             ? tile / gate_up_rows
+                                             : rows(p.gate_up_schedule, p.gate_up_r8, w.gate_up);
+                        const int dn =
+                            p.w4a8_down ? tile : rows(p.down_schedule, p.down_r8, w.down);
                         const auto nodes =
                             grouped_nodes(captured[i], static_cast<unsigned>((F + gu - 1) / gu),
-                                          static_cast<unsigned>((H + dn - 1) / dn));
+                                          static_cast<unsigned>((H + dn - 1) / dn), p.w4a8_down);
                         stage_graphs[i] = {stage_graph(nodes[0]), stage_graph(nodes[1])};
                     }
                 }

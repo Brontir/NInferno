@@ -38,7 +38,7 @@ namespace {
 // credentials, update checks, self-checks and where a tool finds its inputs (the desktop UI's
 // access key, catalog and updater, apps/ui). Every decision is an option. The <dump>_ROWS names are
 // built at run time from their dump's name (models/common/layer_dump.h).
-constexpr std::array<std::string_view, 28> kNonDecisionVariables{
+constexpr std::array<std::string_view, 27> kNonDecisionVariables{
     "NINFERNO_DENSE_DUMP_ROWS",
     "NINFERNO_GEMMA4_DUMP_ROWS",
     "NINFERNO_QWEN_DUMP_ROWS",
@@ -65,8 +65,7 @@ constexpr std::array<std::string_view, 28> kNonDecisionVariables{
     "NINFERNO_CATALOG_URL",
     "NINFERNO_HUB_REVISION_TTL",
     "NINFERNO_UPDATER",
-    "NINFERNO_WARMUP_CACHE",
-    "NINFERNO_PLAN_MEMO_CHECK", // checks the plan's workspace memo, aborts on a difference
+    "NINFERNO_PLAN_MEMO_CHECK", // checks the plan's memos, aborts on a difference
 };
 
 // The maintainer options' keys in the options section with their release values: one given
@@ -397,6 +396,10 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     // Only where false (the choice's chunk): the fingerprints of every other start stay as they
     // were.
     if (!o.prefill_chunk_widens) { out["prefill_chunk_widens"] = flag(o.prefill_chunk_widens); }
+    // Likewise, only where the choice narrowed it.
+    if (o.prefill_chunk_narrowed_from != 0) {
+        out["prefill_chunk_narrowed_from"] = number(o.prefill_chunk_narrowed_from);
+    }
     out["kv_lease_window"]           = number(o.kv_lease_window);
     out["kv_cache"]                  = std::string(kv_cache_storage_name(o.kv_cache));
     out["kv_cache_automatic"]        = flag(o.kv_cache_automatic);

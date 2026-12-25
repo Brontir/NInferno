@@ -171,7 +171,21 @@ outside the lab cards' span (the RTX 4060 and 4070 above it): the byte class rea
 (B1), and the estimate, priced on the board, shows the difference.
 
 **Auto's steps.** Each own-context step (`quant_own_targets`: min(native, 32K), 16K, 8K) is tried
-above the quality floor before any quantization below it. Where the worth decides, a narrower KV
+above the quality floor before any quantization below it. The steps are the rule's own, not the
+user's ask, so a start does not settle on one that plain decode holds alone: it goes on to the first
+shorter step a drafter holds, and serves the drafter from there where it beats plain decode there
+(DECISIONS 188; RTX 5070 Ti, Qwen3.8 27B UD-IQ3_XXS, four streams: 32K each without a drafter, 16K
+beside one that decodes 1.9 times as fast). The pool stays shared, so one long request may still take
+most of it: a start does not go down for a drafter whose pool holds neither a request of 64K tokens
+nor half of the longest one without it (`kDrafterKeepsRequest`). A pool the user pinned (`--kv-capacity`) is the
+streams' whatever context each takes, so there is no step to go down to: the worth is between the
+candidates whose plan fits beside it. Where no drafter has room on any step, the
+walk is taken once more with the drafters at narrower prefill chunks (`kNarrowChunks`: 512, 256 and
+128 tokens a call, whose working memory is smaller), and the worth prices their slower prompts. That
+chunk rests on the estimate of an idle card, so the start takes a wider one where the memory it
+measures beside the weights has room for it (`chunk_narrowed_from`, DECISIONS 197). The
+quantization rule compares its rows by the longest step each holds, whatever holds it
+(`Task::first_step`), and the row it picks is planned at its start's choice. Where the worth decides, a narrower KV
 codec is a memory lever of its own: at a step where the largest quantization fits only with it,
 that pair is taken before the next step; under the family's defaults only the automatic codec
 counts.
@@ -328,7 +342,9 @@ A caller re-runs `choose` with another task (context, streams, request shape) to
 changes.
 
 `record_choice` records the inputs to one choice for `replay_choice` to evaluate without a device,
-model file or registered selector. Schema `ninferno-choice-replay/5` includes the pool the pool rule
+model file or registered selector. Schema `ninferno-choice-replay/6` includes the longest request a
+candidate's start takes and whether the task is a row of the quantization rule (`pool.longest`,
+`task.first_step`, DECISIONS 188), since /5 the pool the pool rule
 keeps for a drafter of no own context (`pool`, #1349; with the admitting plan's narrower `chunk`
 where it has one, DECISIONS 116, absent in older records), and since /4 the prefill and MoE
 route answers for every query made, as well as the storage and capacity answers. An absent callback

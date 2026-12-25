@@ -49,19 +49,24 @@ struct Gemma4PromptSchedule {
 };
 
 // A call of `tokens` with `group` rows a KV head each, over at most `keys` keys, on `slots` SMs.
-// Heads of 256 are a sliding layer's: its window is a single block.
-[[nodiscard]] constexpr Gemma4PromptSchedule
-gemma4_prompt_schedule(int head_dim, int tokens, int group, int kv_heads, int keys, int slots) {
+// Heads of 256 are a sliding layer's: its window is a single block. `int8`: the rows are of int8
+// codes (prompt_int8.cuh), not of E4M3 ones.
+[[nodiscard]] constexpr Gemma4PromptSchedule gemma4_prompt_schedule(int head_dim, int tokens,
+                                                                    int group, int kv_heads,
+                                                                    int keys, int slots,
+                                                                    bool int8) {
     const bool full  = head_dim == kGemma4PromptCutHeadDim;
     const int blocks = full ? gemma4_prompt_blocks(keys) : 1;
     const int wide   = gemma4_prompt_row_blocks(tokens, group) * kv_heads;
     const int narrow = gemma4_prompt_row_blocks(tokens, group, kGemma4PromptNarrowRows) * kv_heads;
-    // A wave of items of 16 rows takes two fifths of the time of one of 64, but there are four for
-    // one, and an SM runs two of 64 side by side where the heads are of 256. So those of 16 are for
-    // a call that leaves much of the board idle. The last block counts if it is more than half of
-    // one.
+    // A wave of items of 16 rows takes two fifths of the time of one of 64, in a full layer over
+    // int8 rows three, but there are four for one, and an SM runs two of 64 side by side where the
+    // heads are of 256. So those of 16 are for a call that leaves much of the board idle. The last
+    // block counts if it is more than half of one.
+    const int fifths = int8 && full ? 3 : 2;
     const int whole = blocks > 1 ? (keys + kGemma4PromptBlockKeys / 2) / kGemma4PromptBlockKeys : 1;
-    if (2 * div_up(narrow * whole, slots) < 5 * div_up(wide * whole, full ? slots : 2 * slots)) {
+    if (fifths * div_up(narrow * whole, slots) <
+        5 * div_up(wide * whole, full ? slots : 2 * slots)) {
         const int parts = blocks > 1 ? narrow * blocks : 0;
         return {kGemma4PromptNarrowRows, narrow, 0, parts, std::min(parts, 3 * slots)};
     }
@@ -78,6 +83,35 @@ gemma4_prompt_schedule(int head_dim, int tokens, int group, int kv_heads, int ke
         return {kGemma4PromptItemRows, wide, blocks > 1 ? wide : 0, 0, 0};
     }
     return {kGemma4PromptItemRows, wide, wide - tail, parts, a_launch};
+}
+
+// A decode call over int8 rows takes items of 16 rows as well, one an SM, and cuts the keys of each
+// into splits: into as many as let all of them, over the call's KV heads and batch rows, run at
+// once. But
+//   - a sliding layer's has two tiles at least;
+//   - a full layer's first items, one of each KV head and batch row, read as fast as the DRAM gives
+//     from 9/20 of the SMs on, and past them a split is more sums to join;
+//   - where a full layer's fill less than 7/10 of the SMs for as long as they run, an item is cut
+//     into up to three.
+// On the RTX 3060 and 3090 this is 1.9 % off the best of eight counts in the mean of 231 calls (1
+// to 8 batch rows of 1 to 6 tokens after 128 to 16K). Splits by the SMs a batch row are 25 % off.
+inline constexpr int kGemma4StepFill = 3;
+
+// `heads`: KV heads by batch rows.
+[[nodiscard]] constexpr int gemma4_step_splits(int row_blocks, int heads, int window, int tokens,
+                                               int slots) {
+    const int items = row_blocks * heads;
+    int splits      = std::max(slots / items, 1);
+    if (window > 0) {
+        const int tiles = div_up(window + tokens - 1, kGemma4PromptTileKeys);
+        return std::min(splits, std::max(tiles / 2, 1));
+    }
+    splits = std::min(splits, div_up(9 * slots, 20 * heads));
+    while (splits < kGemma4StepFill &&
+           10 * items * splits < 7 * slots * div_up(items * splits, slots)) {
+        ++splits;
+    }
+    return splits;
 }
 
 // The sums of an item in memory: 17 vectors a lane, its rows' `head_dim` values in FP16 and, of

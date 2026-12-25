@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -123,7 +124,8 @@ ops::LinearPolicy policy_of(QType qtype) {
 std::optional<std::uint64_t> gemma_drafter_pass(const gemma4::Config& c,
                                                 const std::optional<PlanDrafterGeometry>& d,
                                                 std::int32_t context, std::int32_t rows,
-                                                bool choices, std::string& why) {
+                                                bool choices, gemma4::CodedRows coded,
+                                                std::string& why) {
     if (!d || d->hidden == 0 || d->intermediate == 0 || d->head_rows == 0) {
         why = "the assistant's dimensions are not in the facts";
         return std::nullopt;
@@ -176,7 +178,8 @@ std::optional<std::uint64_t> gemma_drafter_pass(const gemma4::Config& c,
         if (!head) { head = linear; }
         projections.push_back(linear);
     }
-    return gemma4::drafter_pass_bytes(dc, projections, *head, context, std::max(rows, 1), choices) +
+    return gemma4::drafter_pass_bytes(dc, projections, *head, context, std::max(rows, 1), choices,
+                                      coded) +
            1024;
 }
 
@@ -232,6 +235,10 @@ std::optional<std::size_t> generic_moe_bytes(const PlanModelFacts& m, const mode
     }
     return widest;
 }
+
+// gemma4::projection_op_bytes, from the planning scope's memo: a plan asks it at every rung.
+std::size_t projection_op_bytes(const std::vector<models::gemma4::WorkspaceLinear>& linears,
+                                std::int32_t columns);
 
 // Gemma 4's arena (models/gemma4/program_family.cpp workspace_plan) from the facts: the text
 // prefill, the ordinary round and, under MTP, its prefill and round; nullopt where the facts lack
@@ -311,12 +318,14 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
             return {std::nullopt, why};
         }
     }
+    const gemma4::CodedRows coded = gemma4::coded_rows(options.kv_cache, options.sliding_kv_cache);
     const auto target = [&](std::int32_t columns, std::int32_t head_columns) -> std::uint64_t {
         std::string why;
         const std::size_t routed = c.experts > 0 ? generic_moe_bytes(m, c, columns, why).value_or(0) : 0;
         return gemma4::target_activation_bytes(c, columns, head_columns) +
-               gemma4::target_op_bytes(c, linears, head, context, columns, head_columns, routed,
-                                       static_cast<std::int32_t>(m.state.ring_call)) +
+               gemma4::target_op_bytes(c, {}, head, context, columns, head_columns,
+                                                   std::max(routed, projection_op_bytes(linears, columns)),
+                                                   static_cast<std::int32_t>(m.state.ring_call), coded) +
                gemma4::kTargetWorkspaceReserve;
     };
     const ops::ScopedInvariantRoutes routes(options.activations == ActivationMode::Exact);
@@ -367,9 +376,9 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         // The prefill drafts one row; a round drafts its rows (program_family.cpp mtp_prefill,
         // mtp_round).
         std::string why;
-        const auto one = gemma_drafter_pass(c, m.drafter_geometry, context, 1, false, why);
+        const auto one = gemma_drafter_pass(c, m.drafter_geometry, context, 1, false, coded, why);
         const auto round =
-            gemma_drafter_pass(c, m.drafter_geometry, context, rows, plan->side_drafts, why);
+            gemma_drafter_pass(c, m.drafter_geometry, context, rows, plan->side_drafts, coded, why);
         if (!one || !round) { return {std::nullopt, why}; }
         general = std::max(general, text_prefill + *one);
         if (columns > 0) {
@@ -439,18 +448,35 @@ described_start(const std::shared_ptr<const artifact::Directory>& directory,
 // address, and its forms stay as they are, while the scope lasts.
 struct ArenaContext {
     const detail::DescribedStart* start = nullptr;
-    std::string board;
-    int device     = 0;
-    int current    = -1; // the current CUDA device under a substitute of its own class
-    bool foreign   = false;
-    bool invariant = false;
-    // The route profile the call runs under (the planner sets its own inside; these are the
-    // caller's): a substitute's queries read them as a start's do.
-    bool prefill_routes = false;
-    int round_lanes     = 0;
+    std::string state; // sizing_state
 
     bool operator==(const ArenaContext&) const = default;
 };
+
+// What the Op capacity queries read of this thread (PlanSizingState): the device class by its
+// content and its ordinal, the current CUDA device under a substitute of its own class (such a one
+// reads that device's tuned routes and tables, route_table.cpp here()), and the route profile the
+// call runs under (the planner sets its own inside; these are the caller's). nullopt, not to be
+// kept: a process route pin (a pinned family notes the calls it takes in the ledger a start's
+// coverage check reads) and no device class (the queries then throw as they would).
+std::optional<std::string> sizing_state() {
+    if (ops::route_pins().any()) { return std::nullopt; }
+    try {
+        const DeviceClass& board       = device_class();
+        const std::string* substituted = substituted_device_class_key();
+        const bool foreign             = substituted_foreign_class();
+        std::string out = substituted != nullptr ? *substituted : device_class_key(board);
+        for (const int v :
+             {board.device,
+              substituted != nullptr && !foreign ? current_device_ordinal_or_none() : -1,
+              int{foreign}, int{ops::invariant_routes_active()}, int{ops::prefill_routes_active()},
+              int{ops::round_lanes()}}) {
+            out += ',';
+            out += std::to_string(v);
+        }
+        return out;
+    } catch (const std::exception&) { return std::nullopt; }
+}
 
 struct ArenaKey {
     ArenaContext context;
@@ -463,16 +489,48 @@ struct ArenaMemo {
     std::vector<std::shared_ptr<const detail::DescribedStart>> starts;
     std::unordered_multimap<std::size_t, std::pair<ArenaKey, detail::WorkspacePlan>> arenas;
     std::vector<std::pair<ArenaContext, std::unique_ptr<detail::CapacityMemo>>> capacities;
+
+    // Gemma 4's projections by the call's columns, under a sizing_state.
+    struct Projections {
+        std::string state;
+        std::vector<models::gemma4::WorkspaceLinear> linears;
+        std::map<std::int32_t, std::size_t> bytes;
+    };
+
+    std::vector<Projections> projections;
 };
+
+std::size_t projection_op_bytes(const std::vector<models::gemma4::WorkspaceLinear>& linears,
+                                std::int32_t columns) {
+    const auto anew = [&] { return models::gemma4::projection_op_bytes(linears, columns); };
+    std::shared_ptr<void>* slot = plan_workspace_memo();
+    std::optional<std::string> state;
+    if (slot != nullptr) { state = sizing_state(); }
+    if (!state) { return anew(); }
+    if (!*slot) { *slot = std::make_shared<ArenaMemo>(); }
+    auto& kept = static_cast<ArenaMemo*>(slot->get())->projections;
+    auto of    = std::find_if(kept.begin(), kept.end(), [&](const ArenaMemo::Projections& p) {
+        return p.state == *state && p.linears == linears;
+    });
+    if (of == kept.end()) { of = kept.insert(of, {std::move(*state), linears, {}}); }
+    const auto [bytes, first] = of->bytes.try_emplace(columns, 0);
+    if (first) { bytes->second = anew(); }
+    if (!first && plan_memo_checked() && bytes->second != anew()) {
+        std::fprintf(stderr,
+                     "FATAL: the plan's workspace memo (projections) answered %zu bytes where the "
+                     "queries give %zu (%d columns): an input they read is not in its key\n",
+                     bytes->second, anew(), columns);
+        std::abort();
+    }
+    return bytes->second;
+}
 
 std::size_t hash_of(const ArenaKey& k) {
     std::size_t h = std::hash<const void*>{}(k.context.start);
     for (const std::size_t v :
          {std::size_t{k.plan.capacity}, std::size_t{k.plan.prefill_chunk},
           std::size_t{k.plan.max_concurrency}, std::size_t{k.plan.draft_window},
-          static_cast<std::size_t>(k.plan.kv_storage),
-          static_cast<std::size_t>(k.context.invariant),
-          std::hash<std::string>{}(k.context.board)}) {
+          static_cast<std::size_t>(k.plan.kv_storage), std::hash<std::string>{}(k.context.state)}) {
         h ^= v + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
     }
     return h;
@@ -503,42 +561,19 @@ bool same_arenas(const detail::WorkspacePlan& a, const detail::WorkspacePlan& b)
                       b.text_prefill_regions.begin(), b.text_prefill_regions.end(), same_region);
 }
 
-// NINFERNO_PLAN_MEMO_CHECK=1: every answer of the memo laid out again and compared.
-bool memo_checked() {
-    static const bool on = [] {
-        const char* value = std::getenv("NINFERNO_PLAN_MEMO_CHECK");
-        return value != nullptr && std::string_view(value) == "1";
-    }();
-    return on;
-}
-
 // `start`'s arenas for `plan` (DescribedStart::workspace_plan), from this thread's planning memo
-// where a scope is open. Laid out afresh outside one, under a process route pin (a pinned family
-// notes the calls it takes in the ledger a start's coverage check reads) and without a device class
-// (the capacity queries then throw as they would). The memo holds `start` from its first ask on,
+// where a scope is open. Laid out afresh outside one and where sizing_state says so. The memo
+// holds `start` from its first ask on,
 // before any answer is keyed by its address: a layout that throws leaves no answer keyed by a
 // start the scope could free (described_start keeps only a few).
 detail::WorkspacePlan start_arenas(const std::shared_ptr<const detail::DescribedStart>& start,
                                    const detail::SequencePlanImpl& plan) {
     std::shared_ptr<void>* slot = plan_workspace_memo();
-    if (slot == nullptr || ops::route_pins().any()) { return start->workspace_plan(plan); }
-    ArenaKey key{.context = {.start          = start.get(),
-                             .invariant      = ops::invariant_routes_active(),
-                             .prefill_routes = ops::prefill_routes_active(),
-                             .round_lanes    = ops::round_lanes()},
+    std::optional<std::string> state;
+    if (slot != nullptr) { state = sizing_state(); }
+    if (!state) { return start->workspace_plan(plan); }
+    ArenaKey key{.context = {.start = start.get(), .state = std::move(*state)},
                  .plan    = detail::workspace_plan_key(plan)};
-    try {
-        const DeviceClass& board       = device_class();
-        const std::string* substituted = substituted_device_class_key();
-        key.context.board   = substituted != nullptr ? *substituted : device_class_key(board);
-        key.context.device  = board.device;
-        key.context.foreign = substituted_foreign_class();
-        // A substitute of the current device's own class reads that device's tuned routes and
-        // tables (route_table.cpp here()): which device is current is part of the answer.
-        if (substituted != nullptr && !key.context.foreign) {
-            key.context.current = current_device_ordinal_or_none();
-        }
-    } catch (const std::exception&) { return start->workspace_plan(plan); }
     if (!*slot) { *slot = std::make_shared<ArenaMemo>(); }
     ArenaMemo& memo = *static_cast<ArenaMemo*>(slot->get());
     if (std::find(memo.starts.begin(), memo.starts.end(), start) == memo.starts.end()) {
@@ -559,7 +594,7 @@ detail::WorkspacePlan start_arenas(const std::shared_ptr<const detail::Described
     const auto [first, last] = memo.arenas.equal_range(hash);
     for (auto it = first; it != last; ++it) {
         if (it->second.first != key) { continue; }
-        if (memo_checked()) { differs(it->second.second, "arenas"); }
+        if (plan_memo_checked()) { differs(it->second.second, "arenas"); }
         return it->second.second;
     }
     // Not laid out yet: the planner, under the capacity queries' memo of this start and context.
@@ -574,7 +609,7 @@ detail::WorkspacePlan start_arenas(const std::shared_ptr<const detail::Described
         const detail::ScopedCapacityMemo remembered(*capacities->second);
         arenas = start->workspace_plan(plan);
     }
-    if (memo_checked()) { differs(arenas, "capacity queries"); }
+    if (plan_memo_checked()) { differs(arenas, "capacity queries"); }
     memo.arenas.emplace(hash, std::make_pair(std::move(key), arenas));
     return arenas;
 }
@@ -630,7 +665,7 @@ PlanWorkspaceAnswer qwen3_5_start_workspace(const PlanModelFacts& m, const Engin
 }
 
 // Qwen4's text geometry from the facts (a GGUF header's, a text config's): what its
-// context-dependent workspace terms read (detail::qwen4_context_workspace_bytes): the residual
+// context-dependent workspace terms read (detail::qwen4_context_workspace): the residual
 // width and the hyper-connection streams, the attention layers' count, heads and head width, the
 // PLE gather, the MTP block. nullopt with why where the facts lack it.
 std::optional<models::qwen3_5::TextConfig> qwen4_text_of(const PlanModelFacts& m,
@@ -707,7 +742,9 @@ PlanWorkspaceAnswer qwen3_5_workspace(const PlanModelFacts& m, const EngineOptio
         }
     }
     const ops::ScopedInvariantRoutes routes(options.activations == ActivationMode::Exact);
-    answer.added = detail::qwen4_context_workspace_bytes(*config, planned);
+    const auto terms = detail::qwen4_context_workspace(*config, planned);
+    answer.added     = terms.with_layers;
+    answer.at_least  = terms.mtp_prefill;
     answer.why += "; Qwen4's context-dependent terms (QSA selection and attention, roots, PLE, the "
                   "MTP call) added by the start's own functions";
     return answer;
@@ -940,28 +977,53 @@ PlanWorkspaceAnswer family_workspace(const PlanModelFacts& model, const PlanRung
 
 } // namespace
 
+namespace {
+
+// The family of an artifact's text component; nullopt without one.
+std::optional<std::string> text_family(const artifact::Reader& reader) {
+    const auto& directory = reader.directory();
+    const auto text       = directory.components.find("text");
+    if (text == directory.components.end()) { return std::nullopt; }
+    return text->second.config.value("model_type", std::string());
+}
+
+// The families beside Gemma 4 whose start reads its tokenizer through the HF text frontend
+// (hf_text_frontend.h): the dense decoder's, NemotronH's and Inkling 2's.
+bool hf_tokenizer_family(std::string_view type) {
+    return hf_decoder_family(type) || type == "inkling2_text";
+}
+
+} // namespace
+
+void build_start_tokenizer(const std::filesystem::path& artifact) {
+    const artifact::Reader reader(artifact);
+    const std::optional<std::string> type = text_family(reader);
+    if (!type) { return; }
+    if (hf_tokenizer_family(*type) || *type == "gemma4_text") {
+        build_hf_tokenizer(reader);
+    } else {
+        models::qwen3_5::build_tokenizer(reader);
+    }
+}
+
 void register_plan_workspace_queries() {
-    set_plan_workspace_query([](const PlanModelFacts& model, const PlanRung& rung,
-                                const EngineOptions& options, std::uint32_t concurrency,
-                                const detail::SequencePlanImpl* plan) -> PlanWorkspaceAnswer {
-        PlanWorkspaceAnswer answer = family_workspace(model, rung, options, concurrency, plan);
-        answer.signals             = std::max(answer.signals, ops::linear_signal_bytes());
-        return answer;
-    });
+    set_plan_workspace_query(
+        [](const PlanModelFacts& model, const PlanRung& rung, const EngineOptions& options,
+           std::uint32_t concurrency, const detail::SequencePlanImpl* plan) -> PlanWorkspaceAnswer {
+            PlanWorkspaceAnswer answer = family_workspace(model, rung, options, concurrency, plan);
+            answer.signals             = std::max(answer.signals, ops::linear_signal_bytes());
+            return answer;
+        },
+        sizing_state);
     // An artifact's public tokens, from its tokenizer resources, as its family's start reads them:
     // Qwen 3.5's (load.h; what its start samples over and checks an indexed proposal head
     // against), and the HF text frontend's of the dense decoder and NemotronH (hf_text_frontend.h).
     set_plan_tokenizer_query([](const artifact::Reader& reader) -> std::optional<std::uint32_t> {
         try {
-            const auto& directory = reader.directory();
-            const auto text       = directory.components.find("text");
-            if (text == directory.components.end()) { return std::nullopt; }
-            const std::string type = text->second.config.value("model_type", std::string());
-            // Inkling 2's start reads the HF text frontend too (inkling2_family.cpp).
-            if (hf_decoder_family(type) || type == "inkling2_text") {
-                return hf_public_token_count(reader);
-            }
-            return models::qwen3_5::public_token_count(reader);
+            const std::optional<std::string> type = text_family(reader);
+            if (!type) { return std::nullopt; }
+            return hf_tokenizer_family(*type) ? hf_public_token_count(reader)
+                                              : models::qwen3_5::public_token_count(reader);
         } catch (const std::exception&) { return std::nullopt; }
     });
 }

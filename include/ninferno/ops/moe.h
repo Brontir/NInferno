@@ -139,7 +139,7 @@ struct MoeWeights {
     /// The routed experts' policy (the artifact's, where both banks allow it; moe_policy). NVFP4
     /// banks under AllowA8 (A8 without A4) take the grouped int8 W4A8 on a prefill call of 17
     /// tokens or more (the prefill route profile) on every build; on builds without the native
-    /// NVFP4 kernels also on a wide call of the speed profile (from kMoeW4a8SpeedMinTokens), which
+    /// NVFP4 kernels also on a wide call of the speed profile (past narrow_mean_slots), which
     /// sm_120a keeps on its A16 plan. AllowA4 (either bank recorded for A4) keeps NVFP4 banks on
     /// A16 at every width where the build has W4A4 kernels (sm_120a) and otherwise reads as
     /// AllowA8. Under AllowA8 a codebook bank (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S) may compute
@@ -325,11 +325,6 @@ struct MoeTuneReport {
 /// nothing) and where its file lives (MaintainerOptions::tune_cache: <dir>/moe_tune.json; empty:
 /// NInferno's cache directory). The engine sets both at construction.
 void set_moe_tune(TuneMode mode, const std::filesystem::path& cache_dir);
-
-/// The engine's kernel warm-up (#1618), on the current device: while on, a staged call copies no
-/// expert; a routed expert the cache does not hold reads MoeWeights::zero_expert (its result is
-/// the warm-up's, discarded). Read by the staging kernels at each launch.
-void set_moe_warm_up(bool on);
 
 /**
  * Tunes this layer's decode routes on this GPU: at T = 1..max_tokens (at most 16), every widths a

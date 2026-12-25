@@ -8,10 +8,12 @@
 // reference id sequence must decode to exactly the reference string. Exit status is non-zero
 // on any mismatch. Without arguments only the built-in refusal and pattern checks run.
 
+#include "text/kept_build.h"
 #include "text/onig_unicode.h"
 #include "text/onig_unicode_tables.h"
 #include "text/pattern.h"
 #include "text/tokenizer.h"
+#include "text/tokenizer_ids.h"
 #include "support/files.h"
 
 #include <nlohmann/json.hpp>
@@ -19,13 +21,17 @@
 #include <utf8proc/utf8proc.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -126,6 +132,11 @@ bool check_model(const fs::path& dir) {
     }
     const Tokenizer& tokenizer = *loaded;
     const double load_secs     = seconds_since(load_start);
+    const auto ids = ninferno::text::tokenizer_id_count(read_file(dir / "tokenizer.json"), "");
+    if (ids && *ids != tokenizer.vocab_size()) {
+        std::cout << name << ": " << *ids << " ids counted, " << tokenizer.vocab_size() << " are\n";
+        return false;
+    }
     const Json fixture         = Json::parse(read_file(dir / "fixture.json"));
 
     ModelCheck check(tokenizer, name);
@@ -436,8 +447,80 @@ bool check_template_prefix() {
     return ok;
 }
 
+// The ids counted in one pass over the files (text/tokenizer_ids.h).
+bool check_id_count() {
+    using ninferno::text::tokenizer_id_count;
+    const std::string added = R"([{"id": 3, "content": "<a>", "special": true},{"content":"\\\"}",)"
+                              R"("id" : 4 , "lstrip":false, "x": [1, {"id": 90}, "]"]}])";
+    const std::string text  = R"({ "version" : "1.0", "added_tokens" : )" + added + R"(,
+      "normalizer": {"type": "NFC", "vocab": {"z": 70}}, "none": null, "empty": {}, "list": [ ],
+      "model": {"type":"BPE", "vocab": {"a": 0, "\"": 1, "b\\\\": 2}, "merges": ["a b", ["c", "d"]]}})";
+    bool ok                 = true;
+    const auto want         = [&](const char* what, std::string_view json, std::string_view config,
+                          std::optional<std::uint32_t> count) {
+        const auto got = tokenizer_id_count(json, config);
+        if (got == count) { return; }
+        std::cout << "id count, " << what << ": " << (got ? std::to_string(*got) : "none") << "\n";
+        ok = false;
+    };
+    want("vocabulary and added tokens", text, "", 5);
+    want("a decoder's ids too", text,
+         R"({"x": {"9": 1}, "added_tokens_decoder": {"4": {"content": "y"}, "5": {}}})", 6);
+    want("a gap", text, R"({"added_tokens_decoder": {"6": {}}})", std::nullopt);
+    want("no vocabulary", R"({"model": {"type": "BPE"}})", "", std::nullopt);
+    want("a list of pieces", R"({"model": {"vocab": [["a", -1.5]]}})", "", std::nullopt);
+    want("an empty vocabulary", R"({"model": {"vocab": {}}})", "", std::nullopt);
+    want("an id that is none", R"({"model": {"vocab": {"a": -1}}})", "", std::nullopt);
+    want("an id out of reach", R"({"model": {"vocab": {"a": 4000000000}}})", "", std::nullopt);
+    want("an added token without a text",
+         R"({"model": {"vocab": {"a": 0}},)"
+         R"("added_tokens": [{"id": 1, "content": ""}]})",
+         "", std::nullopt);
+    for (std::size_t cut = 0; cut + 1 < text.size(); ++cut) {
+        want("a file cut short", std::string_view(text).substr(0, cut), "", std::nullopt);
+    }
+    std::string holed        = text;
+    holed[text.find("null")] = '\0';
+    want("a zero byte", holed, "", std::nullopt);
+    return ok;
+}
+
+// What a start builds beside its choice and then loads (text/kept_build.h).
+bool check_kept_build() {
+    ninferno::text::KeptBuild<std::string> kept;
+    std::atomic<int> builds = 0;
+    const auto of           = [&](std::string_view json) {
+        return kept.of(json, "config", "generation", [&] {
+            ++builds;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            if (json == "broken") { throw std::runtime_error("broken"); }
+            return std::make_shared<const std::string>(json);
+        });
+    };
+    std::vector<std::shared_ptr<const std::string>> got(8);
+    std::vector<std::thread> threads;
+    for (auto& out : got) {
+        threads.emplace_back([&] { out = of("a"); });
+    }
+    for (auto& thread : threads) { thread.join(); }
+    bool ok = builds == 1;
+    for (const auto& out : got) { ok = ok && out == got.front() && *out == "a"; }
+    ok = ok && *of("b") == "b" && builds == 2 && *of("a") == "a" && builds == 3; // the last alone
+    for (int i = 0; i < 2; ++i) {
+        try {
+            (void)of("broken");
+            ok = false;
+        } catch (const std::runtime_error&) {}
+    }
+    ok = ok && builds == 5 && *of("a") == "a" && builds == 6;
+    if (!ok) { std::cout << "kept build: " << builds << " builds\n"; }
+    return ok;
+}
+
 int main(int argc, char** argv) {
     bool ok = true;
+    ok &= check_id_count();
+    ok &= check_kept_build();
     ok &= check_patterns();
     ok &= check_unicode_tables();
     ok &= check_template_prefix();

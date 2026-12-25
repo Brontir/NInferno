@@ -759,7 +759,10 @@ inline constexpr double kVoltaCopyMinDramBps  = 870e9 / 1.13; // kVoltaCopyMinDr
 // An MoE's expert grid: the host launches the bound on the jobs (ops/moe max_jobs: a job is an
 // expert's run of up to kExpertJobSlots of the chunk's slots, token x pick; at most one partial job
 // an expert), ceil(slots / 64) + min(slots, experts) rows of tiles, before the routing is known.
-inline constexpr double kExpertJobSlots = 64; // ops/moe kJobColumns at prefill widths
+// These are the jobs and the tile of a chunk that gives an expert more than 32 slots, on a board
+// but Turing's: narrower tiles run a shorter one (moe.cpp w4a8_columns, DECISIONS 195) in 0.6 to
+// 0.97 of the time this prices.
+inline constexpr double kExpertJobSlots = 64; // ops/moe kJobColumns
 
 // The prompt kernel of Qwen 3.5's full layers (ops/softmax_attention
 // causal_cache/prompt/kernel.cuh, sm_80 on, a head width of 256, BF16, INT8 and FP8 keys and
@@ -812,14 +815,15 @@ inline constexpr GemmaAttentionCost kGemmaAttentionCost[] = {
     {"ada", 186, 250, 1}, {"ga10x", 180, 255, 1}, {"gb20x", 157, 222, 2}, {"turing", 430, 575, 1},
     {"volta", 615, 805, 1}};
 
-// Gemma 4's prompt kernel over FP8 rows (gemma4/prompt.cuh, from sm_89 on, fast activations;
-// DECISIONS 139, 155 and 170), its CTAs dealt as the launch deals them (gemma4/prompt_cut.h). An SM
-// of full work gives each of its CTAs `start` SM-clocks and `key` a key, for the heads of 256
-// (sliding) and of 512 (full). A CTA of the first fills half of an SM and takes `lone` times that
-// with nothing beside it. Of the second a sweep takes `turn` more for every key block after its
-// first. A CTA of 16 rows has an SM to itself and takes `narrow` times the clocks of one of 64. No
-// call is shorter than the reads of its keys and values, once each at kGemmaPromptDramShare of the
-// DRAM's rate: a few tokens over many KV heads are. fit_gemma_prompt.py.
+// Gemma 4's prompt kernels over one-byte rows under fast activations (gemma4/prompt.cuh from sm_89
+// on, DECISIONS 139, 155 and 170; gemma4/prompt_int8.cuh on RTX 30, DECISIONS 144), their CTAs
+// dealt as the launch deals them (gemma4/prompt_cut.h). An SM of full work gives each of its CTAs
+// `start` SM-clocks and `key` a key, for the heads of 256 (sliding) and of 512 (full). A CTA of the
+// first fills half of an SM and takes `lone` times that with nothing beside it. Of the second a
+// sweep takes `turn` more for every key block after its first. A CTA of 16 rows has an SM to itself
+// and takes `narrow` times the clocks of one of 64. No call is shorter than the reads of its keys
+// and values, once each at kGemmaPromptDramShare of the DRAM's rate: a few tokens over many KV
+// heads are. fit_gemma_prompt.py.
 struct GemmaPromptCost {
     std::string_view generation;
     double sliding_start, sliding_key, sliding_lone, sliding_narrow;
@@ -830,6 +834,7 @@ struct GemmaPromptCost {
 inline constexpr double kGemmaPromptLaunchSeconds   = 5e-6;
 inline constexpr double kGemmaPromptDramShare       = 0.9;
 inline constexpr GemmaPromptCost kGemmaPromptCost[] = {
+    {"ga10x", 8360, 56.0, 1.32, 0.484, 18390, 102.8, 24320, 0.428, 2},
     {"ada", 13350, 75.8, 1.25, 0.354, 19930, 153.3, 31470, 0.355, 3},
     {"gb20x", 14860, 57.9, 1.34, 0.410, 16490, 126.0, 41880, 0.411, 2}};
 
@@ -933,19 +938,22 @@ inline constexpr KvReadFactor kKvReadFactor[] = {
 // 2026-10-31, the RTX 2080 Ti: 68 SMs, 1545 MHz reference, 1770 held): its BF16 full layer
 // (gemma4_attention_kernel, 512-wide heads) 545 us a call for the 153 MB the 75K tokens between
 // add: 281 GB/s, 46 % of the card's 616.
-// Gemma 4 12B's 8-bit rows on sm_75..88 (the int8 row kernel, #619 steps 9-10; g4cen.sh, the nsys
-// census of one stream's decode at 8K and 32K, the full layer's per-call time between them over the
-// 24576 tokens' rows, 2 x (512 + 2) = 1028 B a token (the planner's vector bytes, as the row is
-// priced; the FP32 scale makes it 1032 in memory), 2026-11-18):
-//   turing  RTX 2080 Ti: 256.1 us for 25.3 MB, 98.7 GB/s (16 % of 616), 0.94 a reference
-//           SM-clock; its BF16 full layer in the same census 185.8 us for 50.3 MB, 271 GB/s (2.58,
-//           3.4 % under the 2.67 row above)
-//   ga10x   RTX 3090: 615 GB/s (66 % of 936), 4.43; its BF16 read is DRAM-bound (858 GB/s, 92 %),
-//           so it has no row. The RTX 3060 (28 SMs, 1777 MHz reference) confirms it: 117.4 us for
-//           25.3 MB, 215 GB/s, 4.33 (2.3 % apart; its BF16 read 340 GB/s, 94 %, DRAM-bound too).
-//           The row stays one card's on purpose: two cards would let the choice decide the KV
-//           codec on ga10x (kv_decides), and the choice has no term for the rows' prefill cost
-//           (+14 % a full-layer call, #989), so it would flip the default by decode alone
+// Gemma 4 12B's 8-bit rows on the RTX 2080 Ti (the int8 row kernel, #619 steps 9-10; g4cen.sh, the
+// nsys census of one stream's decode at 8K and 32K, the full layer's per-call time between them
+// over the 24576 tokens' rows, 2 x (512 + 2) = 1028 B a token (the planner's vector bytes, as the
+// row is priced; the FP32 scale makes it 1032 in memory), 2026-11-18): 256.1 us for 25.3 MB, 98.7
+// GB/s (16 % of 616), 0.94 a reference SM-clock; its BF16 full layer in the same census 185.8 us
+// for 50.3 MB, 271 GB/s (2.58, 3.4 % under the 2.67 row above).
+//
+// Those of RTX 30 at the family's three geometries: a decode call multiplies the codes as they lie
+// (DECISIONS 144) and reads at the DRAM's rate, what a further token takes from 8K to 64K tokens
+// (ninferno_gemma4_attention_bench, 2026-12-24): RTX 3060 338 to 340 GB/s (94 % of 360), RTX 3090
+// 837 to 876 (89 to 94 % of 936). As with NVFP4 above, no board showed the bound of its SMs and the
+// rate is the fastest seen, the RTX 3060's. The rows count as one card's on purpose: two would let
+// the choice decide the KV codec on ga10x (kv_decides) before Gemma 4 has accuracy terms (#1700).
+// What the rows cost a prompt is in kGemmaPromptCost. Under --activations exact the rows are read
+// by the kernel that widens every code first (`exact`): the RTX 3090 (the census above at 8K and
+// 32K) 615 GB/s, 4.43 a reference SM-clock; the RTX 3060 4.33.
 struct KvSmRate {
     std::string_view generation;
     std::string_view family;
@@ -953,6 +961,7 @@ struct KvSmRate {
     double head_dim, heads, kv_heads; // a full layer's
     double bytes_per_sm_clock;
     int cards;
+    double exact = 0; // under --activations exact, where another kernel reads the rows; 0: the same
 };
 
 inline constexpr KvSmRate kKvSmRate[] = {
@@ -985,7 +994,11 @@ inline constexpr KvSmRate kKvSmRate[] = {
     {"ga10x", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 6.93, 2},
     {"ada", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 6.93, 3},
     {"gb20x", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 6.93, 1},
-    {"ga10x", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 16, 1, 4.43, 1}, // the 3090's
+    {"ga10x", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 16, 1, 6.81, 1,
+     4.43}, // Gemma 4 12B
+    {"ga10x", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 16, 2, 6.80, 1,
+     4.43}, // the 26B-A4B
+    {"ga10x", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 32, 4, 6.84, 1, 4.43}, // the 31B
 };
 
 // The prefill chunk. An MoE's prefill grows with the tokens each expert takes from a chunk (chunk x
@@ -1029,6 +1042,10 @@ struct VerifiedChunkCurve {
 inline constexpr VerifiedChunkCurve kMoeChunkVerified[] = {{"gb20x", 2}};
 inline constexpr std::uint32_t kDefaultChunk = 1024;
 inline constexpr std::uint32_t kMoeChunks[] = {1024, 2048, 4096};
+// Narrower than the default: a drafter takes one for the room its working memory gives back, where
+// it has none at the default (DECISIONS 188). Down to the narrowest the engine prefills in
+// (runtime::kNarrowestAutomaticPrefillChunk).
+inline constexpr std::uint32_t kNarrowChunks[] = {512, 256, 128};
 
 // ---- Accuracy.
 

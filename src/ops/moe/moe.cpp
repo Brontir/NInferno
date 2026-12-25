@@ -6,6 +6,7 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "core/ggml_frag.h"
+#include "core/kernel_recording.h"
 #include "core/layout.h"
 #include "core/moe_w4a8_blocks.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -14,6 +15,7 @@
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/route_table.h"
 #include "ops/host_moe/host_moe.h"
@@ -124,6 +126,7 @@ namespace {
 // The two route choices tests compare against their alternatives (set_mx8, set_fused_combine).
 std::atomic<bool> g_mx8{true};
 std::atomic<bool> g_fused_combine{true};
+std::atomic<int> g_w4a8_ctas{-1}; // a sweep's (set_w4a8_ctas)
 
 } // namespace
 
@@ -356,9 +359,9 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
     return g;
 }
 
-// Route choice. Decode widths (T <= 16, or any T outside the prefill profile below 64) stream
-// weights with K split across warps; the prefill profile's calls of 17 tokens or more take one
-// WarpsK == 1 schedule, so a token's bytes do not depend on the call.
+// Route choice. Decode and verify calls stream weights with K split across warps while an expert
+// has few slots; the prefill profile's calls of 17 tokens or more take one WarpsK == 1 schedule, so
+// a token's bytes do not depend on the call.
 
 constexpr int kWideSplit8      = 7; // 1 x 8 warps, 16 rows x 32 columns
 constexpr int kWideSplit4      = 8; // 1 x 4 warps, 16 rows x 32 columns
@@ -420,9 +423,18 @@ int down_schedule_of(const MoeWeights& w, const Geometry& g) {
     return down_streaming_schedule(twice ? 2 * steps : steps);
 }
 
-MoePlan plan_for(const MoeWeights& w, const Geometry& g, std::int32_t tokens, bool prefill) {
+// Whether a call takes the tiles of kJobColumns slots: a prefill call from the band edge, so that
+// every width of it does, and one of the speed profile where its experts have the slots for them
+// (a call of fewer tokens fills no tile, whatever the experts it goes to).
+bool wide_call(const MoeWeights& w, const Geometry& g, std::int32_t top_k, std::int32_t tokens,
+               bool prefill) {
+    if (prefill) { return tokens >= kMoeBandEdgeTokens; }
+    return tokens >= kJobColumns && static_cast<double>(tokens) * top_k >
+                                        narrow_mean_slots(expert_bytes_per_weight(w)) * g.experts;
+}
+
+MoePlan plan_for(const MoeWeights& w, const Geometry& g, bool wide) {
     MoePlan p;
-    const bool wide = (prefill && tokens >= kMoeBandEdgeTokens) || tokens >= 64;
     if (wide) {
         p.router_schedule = p.gate_up_schedule = p.down_schedule = kPrefillSchedule;
         p.job_columns = kJobColumns;
@@ -694,6 +706,51 @@ bool mx8_banks(const MoeWeights& w) {
            generic::codec_of(w.down) == generic::WeightCodec::Mxfp4;
 }
 
+} // namespace
+
+bool w4a8_tile_admitted(const MoeWeights& w, int columns) {
+    const bool whole = mx8_banks(w) || w.gate_up_experts != nullptr || w.down_experts != nullptr;
+    return moe_w4a8_tile(columns) && (columns == kJobColumns || !whole);
+}
+
+namespace {
+
+double bank_values(const Weight& bank) { return static_cast<double>(bank.n) * bank.k; }
+
+// A bank of some rows of a larger weight has the whole weight's payload (Weight::priced_bytes).
+double bank_bytes(const Weight& bank) {
+    return static_cast<double>(bank.priced_bytes ? bank.priced_bytes : bank.payload_bytes);
+}
+
+// The W4A8 tile of a wide call by the slots an expert has on average.
+int w4a8_columns(const MoeWeights& w, double slots) {
+    constexpr bool kWidePays = moe_w4a8_wide_pays(kSharedBytesPerSm, kSharedBytesReservedPerBlock);
+    const int columns        = slots <= kMoeNarrowTileSlots                 ? 16
+                               : slots <= kMoeMiddleTileSlots || !kWidePays ? 32
+                                                                            : kJobColumns;
+    return w4a8_tile_admitted(w, columns) ? columns : kJobColumns;
+}
+
+// What moe_w4a8_ctas asks of the board for a stage of `bank`.
+void set_sm_memory(GemmArgs& args, const Weight& bank) {
+    const generic::RingBoard board = generic::ring_board(device_class());
+    if (board.sms < 1 || board.bytes_a_clock <= 0) { return; }
+    args.w4a8_sum_clocks = static_cast<float>(bank_bytes(bank) / bank_values(bank) /
+                                              board.bytes_a_clock / moe_w4a8_sums(bank.qtype));
+    args.w4a8_banks      = static_cast<float>(board.banks) / static_cast<float>(board.sms);
+}
+
+// `plan`, a wide one, with its tiles by the slots an expert has on average. A stage of it on the
+// register MMA takes as many columns as the other stage's jobs have slots, or eight.
+MoePlan with_wide_tiles(MoePlan plan, const MoeWeights& w, double slots) {
+    if (!plan.w4a8()) { return plan; }
+    plan.job_columns   = w4a8_columns(w, slots);
+    const int schedule = plan.job_columns == 16 ? 3 : plan.job_columns == 32 ? 4 : kPrefillSchedule;
+    if (!plan.w4a8_gate_up) { plan.gate_up_schedule = schedule; }
+    if (!plan.w4a8_down) { plan.down_schedule = schedule; }
+    return plan;
+}
+
 MoeW4a8Buffers w4a8_buffers(const Tensor& codes, const Tensor& scales, const Tensor& sums) {
     return {static_cast<std::int8_t*>(codes.data), static_cast<float*>(scales.data),
             static_cast<float*>(sums.data), static_cast<int>(codes.ne[0])};
@@ -898,6 +955,11 @@ bool gate_up_r8_rule(const MoeWeights& w, const MoeConfig& c, std::int32_t token
             static_cast<double>(tokens) * c.top_k <= r8_mean_slots(w.gate_up.qtype) * w.router.n);
 }
 
+double expert_bytes_per_weight(const MoeWeights& w) {
+    return (bank_bytes(w.gate_up) + bank_bytes(w.down)) /
+           (bank_values(w.gate_up) + bank_values(w.down));
+}
+
 bool down_r8_rule(const MoeWeights& w, std::int32_t tokens) {
     return !build_features().mma_tensor && r8_admits(w, w.down, tokens);
 }
@@ -1033,6 +1095,7 @@ struct MoeCall {
     std::int32_t tokens;
     bool prefill;
     Geometry g;
+    bool wide; // wide_call
     MoePlan p; // the plan's own schedules for this width (plan_for)
     // Whether the answers carry their Evidence (moe_plan_query); select_plan, called on every
     // moe() call, leaves the lookups the evidence needs out.
@@ -1040,29 +1103,32 @@ struct MoeCall {
 
     [[nodiscard]] bool prefill_band() const { return prefill && tokens >= kMoeBandEdgeTokens; }
 
+    // The slots an expert has on average over the layer's.
+    [[nodiscard]] double slots() const {
+        return static_cast<double>(tokens) * config.top_k / g.experts;
+    }
+
     // A prefill call of 17 tokens or more that admits the grouped W4A8 takes it, as a dense W4A8
     // call does (generic_select.cpp select_route): the tables' prefill plans are A16 schedules,
     // measured before the grouped W4A8 was the default, and one would hide it (RTX 5080, gpt-oss
     // MXFP4 experts: the gb203 entry 2950 us at T=1024, the W4A8 2110 us).
     [[nodiscard]] bool w4a8_prefill() const {
-        return prefill_band() && w4a8_bank_admitted(weights) && p.job_columns % kMoeW4a8BlockM == 0;
+        return prefill_band() && w4a8_bank_admitted(weights) && p.job_columns == kJobColumns;
     }
 
     // A wide call outside the prefill profile takes the grouped W4A8 on the plan's own
     // register-MMA schedules where the banks admit it, as the prefill profile does from T=17: the
     // int8 tier is 2-4x BF16 on every card (ad102 op bench, Gemma 4 26B Q4_0 experts: T=64 947 ->
-    // 771 us, T=8192 7776 -> 6054 us), and Gemma 4 prefills in the speed profile. Not NVFP4 banks
-    // where the build has the W4A4 kernels: there the grouped W4A8 is the int8 prefill of a
-    // W4A16 checkpoint (prefill profile only, as owned_prefill_w4a8 for the dense projections),
-    // and a wide verify keeps its A16 plan.
+    // 771 us, T=8192 7776 -> 6054 us). Not NVFP4 banks where the build has the W4A4 kernels: there
+    // the grouped W4A8 is the int8 prefill of a W4A16 checkpoint (prefill profile only, as
+    // owned_prefill_w4a8 for the dense projections), and a wide verify keeps its A16 plan.
     [[nodiscard]] MoePlan speed_w4a8(MoePlan plan) const {
         const bool nvfp4_native =
             generic::w4a4_schedule_count() > 0 &&
             (weights.gate_up.qtype == QType::NVFP4 || weights.down.qtype == QType::NVFP4);
         return with_w4a8(plan, weights,
-                         !prefill && !nvfp4_native && tokens >= kMoeW4a8SpeedMinTokens &&
-                             !plan.a16 && plan.gate_up_r8 < 0 && plan.down_r8 < 0 &&
-                             plan.job_columns % kMoeW4a8BlockM == 0);
+                         !prefill && !nvfp4_native && wide && !plan.a16 && plan.gate_up_r8 < 0 &&
+                             plan.down_r8 < 0 && plan.job_columns == kJobColumns);
     }
 };
 
@@ -1140,7 +1206,7 @@ std::optional<MoeAnswer> table_authority(const MoeCall& c) {
                          c.want_evidence ? table_evidence(key) : Evidence{}};
     };
     if (const MoePlan wide = c.speed_w4a8(*tuned); wide.w4a8()) {
-        return answer(wide, MoeAuthority::TableW4a8);
+        return answer(with_wide_tiles(wide, c.weights, c.slots()), MoeAuthority::TableW4a8);
     }
     // A table's R8 stages run only where this layer admits them (the streaming register MMA
     // otherwise). A band of register-MMA stages takes an R8 gate/up on top unless it is marked A16;
@@ -1161,15 +1227,15 @@ std::optional<MoeAnswer> table_authority(const MoeCall& c) {
 // register MMA run emulated there).
 std::optional<MoeAnswer> volta_authority(const MoeCall& c) {
     if (!volta_hmma_admitted_at(c.weights, c.g, c.tokens)) { return std::nullopt; }
-    MoePlan v    = plan_for(c.weights, c.g, c.tokens, true);
+    MoePlan v    = plan_for(c.weights, c.g, true);
     v.volta_hmma = true;
     return MoeAnswer{v, MoeAuthority::VoltaHmma, by_rule("volta-hmma")};
 }
 
 std::optional<MoeAnswer> prefill_w4a8_authority(const MoeCall& c) {
     if (!c.w4a8_prefill()) { return std::nullopt; }
-    return MoeAnswer{with_w4a8(c.p, c.weights, true), MoeAuthority::PrefillW4a8,
-                     by_rule("prefill-w4a8")};
+    return MoeAnswer{with_wide_tiles(with_w4a8(c.p, c.weights, true), c.weights, c.slots()),
+                     MoeAuthority::PrefillW4a8, by_rule("prefill-w4a8")};
 }
 
 // One register-MMA schedule for every board (kPrefillSchedule): a literal, no board in it.
@@ -1182,18 +1248,19 @@ std::optional<MoeAnswer> prefill_schedule_authority(const MoeCall& c) {
 std::optional<MoeAnswer> speed_w4a8_authority(const MoeCall& c) {
     const MoePlan wide = c.speed_w4a8(c.p);
     if (!wide.w4a8()) { return std::nullopt; }
-    return MoeAnswer{wide, MoeAuthority::SpeedW4a8, by_rule("speed-w4a8")};
+    return MoeAnswer{with_wide_tiles(wide, c.weights, c.slots()), MoeAuthority::SpeedW4a8,
+                     by_rule("speed-w4a8")};
 }
 
 // Decode widths: the streaming schedules by K, and R8 on top where the layer admits it.
 std::optional<MoeAnswer> decode_authority(const MoeCall& c) {
     const MoePlan decode = with_decode_r8(c.weights, c.config, c.p, c.tokens);
     if (decode.gate_up_r8 < 0 && decode.down_r8 < 0) {
-        // plan_for's wide schedule (T >= 64 outside the prefill band, the grouped W4A8 refused) is
-        // not a decode schedule.
-        return MoeAnswer{
-            decode, c.tokens >= 64 ? MoeAuthority::SpeedSchedule : MoeAuthority::DecodeStreaming,
-            by_rule("decode")};
+        // plan_for's wide schedule outside the prefill band, the grouped W4A8 refused, is not a
+        // decode schedule.
+        return MoeAnswer{decode,
+                         c.wide ? MoeAuthority::SpeedSchedule : MoeAuthority::DecodeStreaming,
+                         by_rule("decode")};
     }
     return MoeAnswer{decode, MoeAuthority::DecodeR8, by_rule("decode")};
 }
@@ -1215,8 +1282,9 @@ MoePlanQuery walk(const MoeWeights& weights, const MoeConfig& config, std::int32
     const Geometry g = validate(weights, config);
     // A prefill call below the band plans as its first width (prefill_route_tokens).
     if (prefill && !invariant_routes_active()) { tokens = std::max(tokens, kMoeBandEdgeTokens); }
-    const MoeCall call{
-        weights, config, tokens, prefill, g, plan_for(weights, g, tokens, prefill), want_evidence};
+    const bool wide = wide_call(weights, g, config.top_k, tokens, prefill);
+    const MoeCall call{weights,      config, tokens, prefill, g, wide, plan_for(weights, g, wide),
+                       want_evidence};
     for (const NamedMoeAuthority& a : kAuthorities) {
         if (!with_tuner && a.name == "tuner") { continue; }
         if (auto answer = a.answer(call)) {
@@ -1363,11 +1431,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         fail("the job width must be at most 64 columns, a multiple of both grouped schedules' "
              "columns or within one tile of them, and at most kR8JobColumns beside an R8 stage");
     }
-    if (p.w4a8() &&
-        (p.job_columns % kMoeW4a8BlockM != 0 || !w4a8_stages_admitted(p, w) ||
-         p.gate_up_r8 >= 0 || p.down_r8 >= 0)) {
+    if (p.w4a8() && (!w4a8_tile_admitted(w, p.job_columns) || !w4a8_stages_admitted(p, w) ||
+                     p.gate_up_r8 >= 0 || p.down_r8 >= 0)) {
         fail("a W4A8 stage needs its bank admitted (and no A4 NVFP4 partner), no R8 stage and a "
-             "job width of whole W4A8 tiles");
+             "job width of 16, 32 or 64 slots (64 for the block-scaled MMA and relocated experts)");
     }
     if (p.volta_hmma && (!volta_hmma_admitted(w, g) || p.job_columns % kVoltaHmmaSlots != 0 ||
                          p.w4a8() || p.gate_up_r8 >= 0 || p.down_r8 >= 0)) {
@@ -1607,8 +1674,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             if (MoePrestage* pre = w.prestage; pre != nullptr) {
                 cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
                 CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
-                const bool wide = capture == cudaStreamCaptureStatusNone &&
-                                  a >= pre->min_assignments_per_expert * g.experts;
+                // The kernel warm-up records an eager call: its kernels are that call's.
+                const bool wide =
+                    (capture == cudaStreamCaptureStatusNone || KernelRecording::on(stream)) &&
+                    a >= pre->min_assignments_per_expert * g.experts;
                 if (pre->pending != nullptr) {
                     // Copies into the bank (this call's or, never taken, another layer's): no
                     // staging writes it before they have landed.
@@ -1633,7 +1702,6 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.arena_begin   = w.held_begin;
             s.arena_end     = w.held_end;
             s.staging       = w.staging;
-            s.zero          = w.zero_expert;
             s.stats         = w.stage_stats;
             s.plan          = w.stage_plan;
             // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be
@@ -1723,9 +1791,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         } else if (p.w4a8_gate_up) {
             const auto xq  = w4a8_buffers(ws.x_codes, ws.x_scales, ws.x_sums);
             const bool mx  = mx8_banks(w);
-            args.sub_tiles = p.job_columns / kMoeW4a8BlockM;
-            const dim3 grid(blocks(g.inter, gated ? kMoeW4a8BlockN / 2 : kMoeW4a8BlockN),
-                            static_cast<unsigned>(jobs * args.sub_tiles));
+            const int rows = moe_w4a8_tile_rows(p.job_columns);
+            const dim3 grid(blocks(g.inter, gated ? rows / 2 : rows), static_cast<unsigned>(jobs));
+            args.w4a8_columns = p.job_columns;
+            args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
+            set_sm_memory(args, w.gate_up);
             if (mx) {
                 launch_moe_mx8_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
                 if (!launch_moe_w4a8_mx(generic::codec_of(w.gate_up), first, args, xq.view(), grid,
@@ -1783,9 +1853,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                                   stream);
         } else if (p.w4a8_down) {
             const auto mq  = w4a8_buffers(ws.mid_codes, ws.mid_scales, ws.mid_sums);
-            args.sub_tiles = p.job_columns / kMoeW4a8BlockM;
-            const dim3 grid(blocks(g.hidden, kMoeW4a8BlockN),
-                            static_cast<unsigned>(jobs * args.sub_tiles));
+            const dim3 grid(blocks(g.hidden, moe_w4a8_tile_rows(p.job_columns)),
+                            static_cast<unsigned>(jobs));
+            args.w4a8_columns = p.job_columns;
+            args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
+            set_sm_memory(args, w.down);
             if (mx8_banks(w)) {
                 launch_moe_mx8_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
                 if (!launch_moe_w4a8_mx(generic::codec_of(w.down), Stage::Down, args, mq.view(),
@@ -1855,7 +1927,6 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         p.arena_begin   = n.held_begin;
         p.arena_end     = n.held_end;
         p.staging       = pre.bank;
-        p.zero          = n.zero_expert; // the kernel warm-up prestages nothing (#1618)
         p.plan          = pre.plan;
         p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
         if (n.device_cache != nullptr) p.cache = *n.device_cache;
@@ -1881,6 +1952,8 @@ MoeRouterKernel moe_router_kernel(const MoeWeights& weights, const MoeConfig& co
 void set_mx8(bool enabled) { g_mx8.store(enabled, std::memory_order_relaxed); }
 
 void set_fused_combine(bool enabled) { g_fused_combine.store(enabled, std::memory_order_relaxed); }
+
+void set_w4a8_ctas(int ctas) { g_w4a8_ctas.store(ctas, std::memory_order_relaxed); }
 
 void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
                    MoeEpilogue epilogue, Tensor& out, WorkspaceArena& workspace,
@@ -2073,7 +2146,6 @@ bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, 
     s.ids         = ids;
     s.assignments = assignments;
     s.experts     = g.experts;
-    s.zero        = w.zero_expert; // the kernel warm-up prefetches nothing (#1618)
     s.tables[0]   = w.gate_up_experts;
     s.tables[1]   = w.down_experts;
     s.arena_begin = w.held_begin;

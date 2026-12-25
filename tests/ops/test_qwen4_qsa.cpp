@@ -28,6 +28,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -393,6 +394,8 @@ struct Fixture {
         DeviceBuffer d_query(std::size_t(batch) * width * 512 * 4);
         Tensor query(d_query.p, DType::FP32, {128, 4, width, batch});
         const auto cache = index_cache();
+        const std::size_t pool_values = std::size_t(128) * 16 * physical_pages;
+        const auto pools_before       = from_device<std::uint16_t>(d_pooled.p, pool_values);
         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, batch}),
                                      Tensor(d_ik.p, DType::BF16, {128, width, batch}), norms(),
                                      rows, cache, query, stream);
@@ -432,8 +435,16 @@ struct Fixture {
         }();
         const int pools = e[0], words = e[2];
         auto h_query = from_device<float>(d_query.p, std::size_t(batch) * width * 512);
-        auto h_pooled =
-            from_device<std::uint16_t>(d_pooled.p, std::size_t(128) * 16 * physical_pages);
+        auto h_pooled = from_device<std::uint16_t>(d_pooled.p, pool_values);
+        // Keys without queries (a prompt's columns no attention asks for) leave the same pools.
+        CUDA_CHECK(cudaMemcpyAsync(d_pooled.p, pools_before.data(), 2 * pool_values,
+                                   cudaMemcpyHostToDevice, stream));
+        Tensor no_query;
+        ops::qwen4_qsa_index_prepare(Tensor{}, Tensor(d_ik.p, DType::BF16, {128, width, batch}),
+                                     norms(), rows, cache, no_query, stream);
+        cuda_synchronize(stream);
+        check(from_device<std::uint16_t>(d_pooled.p, pool_values) == h_pooled,
+              label + ": the pools of a call without queries");
         auto h_scores                = from_device<float>(selection.scores.data,
                                                           std::size_t(std::max(pools, 1)) * width * batch);
         auto h_bits                  = from_device<std::uint32_t>(selection.row_blocks.data,
@@ -1067,10 +1078,30 @@ int main(int argc, char** argv) {
             c.seed     = seed++;
             cases.push_back(c);
         }
-        // Wide quantized prefill: INT8 on the row kernel, FP8 above on the dense prompt kernel with
-        // the key mask (masked_attention.cu dense_masked_takes); on sm < 80 the union-sparse kernel
-        // serves both (240 groups of 8 rows: one split a group on 60 SMs, the output written by the
-        // main kernel, no merge).
+        // FP8 on both sides of masked_attention.cu's dense_masked_takes: the union-sparse kernel
+        // has the first call of a pair, the dense prompt kernel with the key mask the second.
+        for (const auto [context, width] : {std::pair{3000, 40},
+                                            {3000, 48},
+                                            {9000, 48},
+                                            {8000, 48},
+                                            {20000, 2048},
+                                            {17000, 2048}}) {
+            c.name     = "fp8_prefill_ctx" + std::to_string(context) + "_T" + std::to_string(width);
+            c.width    = width;
+            c.contexts = {context};
+            c.valid    = {};
+            if (width < 64) { // a second row, shorter, with an inert tail
+                c.contexts.push_back(context - 900);
+                c.valid = {width, width / 2};
+            }
+            c.storage = KvCacheStorage::Fp8E4M3Row256;
+            c.gate    = true;
+            c.seed    = seed++;
+            cases.push_back(c);
+        }
+        // Wide quantized prefill: INT8 on the row kernel; on sm < 80 the union-sparse kernel serves
+        // it (240 groups of 8 rows: one split a group on 60 SMs, the output written by the main
+        // kernel, no merge).
         c.name     = "int8_prefill_ctx2600_T1920_B1";
         c.width    = 1920;
         c.contexts = {2600};

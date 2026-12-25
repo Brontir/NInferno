@@ -48,7 +48,7 @@ inline constexpr std::int32_t kFullReferenceSamples = 1 << 20;
 
 std::int32_t snapshot_sample_count(std::int32_t tokens, bool full_reference = false) {
     if (full_reference) { return kFullReferenceSamples; }
-    return tokens <= 4 ? 32 : 7;
+    return enough_rows(static_cast<std::size_t>(tokens));
 }
 
 double silu_fp64(double value) {

@@ -2,6 +2,7 @@
 
 #include "core/device.h"
 #include "core/device_class.h"
+#include "core/kernel_recording.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/route_duel.h"
@@ -194,13 +195,16 @@ DenseCallRecorder::DenseCallRecorder() {
 
 DenseCallRecorder::~DenseCallRecorder() { recorder = nullptr; }
 
+bool records_dense_calls() noexcept { return recorder != nullptr; }
+
 void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
                  cudaStream_t stream) {
     if (recorder == nullptr || prefill_routes_active()) return;
     auto status                = cudaStreamCaptureStatusNone;
     unsigned long long capture = 0;
     CUDA_CHECK(cudaStreamGetCaptureInfo(stream, &status, &capture));
-    if (status != cudaStreamCaptureStatusActive) return; // no round replays it
+    // No round replays an eager call, or what the kernel warm-up records.
+    if (status != cudaStreamCaptureStatusActive || KernelRecording::on(stream)) return;
     const int lanes = std::max(1, round_lanes());
     auto& graphs    = recorder->graphs_;
     if (graphs.empty() || graphs.back().capture != capture) {

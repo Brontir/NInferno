@@ -352,8 +352,9 @@ endif()
 #   keeps a value there once a thread's registers are all named, and only the loop's SASS shows
 #   it: an edit of the loop, of what a lane carries or of a codec moves every kernel's
 #   allocation. On the binary the kernel-facts check reads, where it holds every family's
-#   kernels and a list of the architecture is kept. Skips (77) under another nvcc than the
-#   list's, its last line `FRAME READS NOT CHECKED: ...` then (tools/audit/ctest_skips.sh).
+#   kernels and a list of the architecture is kept. Under another nvcc than the list's it holds
+#   each family to the mean families.txt allows any compiler, and within it skips (77), its last
+#   line `FRAME READS NOT CHECKED: ...` then (tools/audit/ctest_skips.sh).
 #   `ninja ninferno_frame_reads_update` rewrites the list from the binary; a new line has to be
 #   given its reason by hand before the check passes.
 if((TARGET ninferno-serve OR NINFERNO_SHARED_OP_TESTS) AND EXISTS
