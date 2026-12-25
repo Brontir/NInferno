@@ -175,6 +175,8 @@ struct PlanLadderInputs {
     // GPU sharing the host's memory). The survival range then starts with the floor quality
     // without it; without one that rung would repeat the one above.
     bool class_reserve = false;
+
+    friend bool operator==(const PlanLadderInputs&, const PlanLadderInputs&) = default;
 };
 
 // The pages one request's context takes, and the pool bounds of C of them.

@@ -582,8 +582,11 @@ void inkling2_visits(const std::vector<bool>& full, std::uint32_t start, std::ui
 }
 
 // `has_tensor` (the file's tensor table, when read): a layer without its own value projection keeps
-// its keys as its values (Gemma 4's full layers, attention_k_eq_v: gguf_model.cpp).
-Geometry geometry_of_gguf(const json& md, const std::function<bool(const std::string&)>& has_tensor = nullptr) {
+// its keys as its values (Gemma 4's full layers, attention_k_eq_v: gguf_model.cpp). `tokens`: how
+// many the tokenizer has, where `md` leaves their list out.
+Geometry geometry_of_gguf(const json& md,
+                          const std::function<bool(const std::string&)>& has_tensor = nullptr,
+                          std::uint64_t tokens                                      = 0) {
     Geometry g;
     g.architecture = md.value("general.architecture", std::string());
     if (g.architecture.empty()) { return g; }
@@ -601,6 +604,8 @@ Geometry geometry_of_gguf(const json& md, const std::function<bool(const std::st
     if (const auto it = md.find("tokenizer.ggml.tokens");
         g.vocab == 0 && it != md.end() && it->is_array()) {
         g.vocab = static_cast<std::uint32_t>(it->size());
+    } else if (g.vocab == 0) {
+        g.vocab = static_cast<std::uint32_t>(tokens);
     }
     const std::size_t layers = g.layers;
     const bool has_kv        = md.contains(p + "attention.head_count_kv");
@@ -1549,7 +1554,10 @@ std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& 
 PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t file_bytes) {
     std::set<std::string> names;
     for (const auto& t : head.tensors) { names.insert(t.name); }
-    Geometry g      = geometry_of_gguf(head.metadata, [&names](const std::string& n) { return names.count(n) > 0; });
+    const auto left = head.left_out.find("tokenizer.ggml.tokens");
+    Geometry g      = geometry_of_gguf(
+        head.metadata, [&names](const std::string& n) { return names.count(n) > 0; },
+        left != head.left_out.end() ? left->second.count : 0);
     bool has_output = false;
     std::set<std::string> formats, layer_formats, rest_formats;
     std::uint64_t tensor_bytes = 0;

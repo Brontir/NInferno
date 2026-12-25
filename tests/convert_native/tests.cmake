@@ -26,6 +26,10 @@ ninferno_add_test(ninferno_convert_gguf_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gguf.cpp"
   LIBRARIES ninferno_convert)
 
+ninferno_add_test(ninferno_convert_gguf_headers_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gguf_headers.cpp"
+  LIBRARIES ninferno_convert)
+
 # The parity test runs the Python converter, which needs torch; point this at an interpreter
 # that has it (e.g. -DNINFERNO_CONVERT_PYTHON=<venv>/bin/python). Without torch it is skipped.
 set(NINFERNO_CONVERT_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH

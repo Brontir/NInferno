@@ -65,7 +65,7 @@ constexpr std::array<std::string_view, 27> kNonDecisionVariables{
     "NINFERNO_CATALOG_URL",
     "NINFERNO_HUB_REVISION_TTL",
     "NINFERNO_UPDATER",
-    "NINFERNO_PLAN_MEMO_CHECK", // checks the plan's workspace memo, aborts on a difference
+    "NINFERNO_PLAN_MEMO_CHECK", // checks the plan's memos, aborts on a difference
 };
 
 // The maintainer options' keys in the options section with their release values: one given

@@ -33,6 +33,10 @@ inline constexpr std::size_t kTargetWorkspaceReserve = std::size_t(64) << 20;
 [[nodiscard]] std::size_t target_activation_bytes(const Config& c, std::int32_t columns,
                                                   std::int32_t head_columns);
 
+// The widest transient capacity of the projections in a call of up to `columns` tokens.
+[[nodiscard]] std::size_t projection_op_bytes(std::span<const WorkspaceLinear> linears,
+                                              std::int32_t columns);
+
 // Which layers' rows of keys and values are one-byte codes (Gemma4AttentionEnvelope::coded_rows):
 // the full ones' by the KV cache's storage, the sliding ones' by their rings'.
 struct CodedRows {
@@ -46,14 +50,14 @@ struct CodedRows {
 
 // The widest Op's transient capacity in a call of up to `columns` tokens: the projections given,
 // the attention of either kind over `max_context`, the Gemma MoE kernel, the head (its policy and
-// A16 for the exact logits) and the sampler. `routed_experts`: a generic MoE layer's own capacity
-// (moe_workspace_bytes over its weights; 0 when none or unknown). `ring_call`: the widest call the
-// lanes' sliding rings hold, 0 for every one; the keys and values of a wider one lie beside its
-// attention.
+// A16 for the exact logits) and the sampler. `beside`: what else the layers ask for, a generic MoE
+// layer's own capacity (moe_workspace_bytes over its weights; 0 when none or unknown) or the
+// projections' where `linears` leaves them out. `ring_call`: the widest call the lanes' sliding
+// rings hold, 0 for every one; the keys and values of a wider one lie beside its attention.
 [[nodiscard]] std::size_t target_op_bytes(const Config& c, std::span<const WorkspaceLinear> linears,
                                           const WorkspaceLinear& head, std::int32_t max_context,
                                           std::int32_t columns, std::int32_t head_columns,
-                                          std::size_t routed_experts, std::int32_t ring_call,
+                                          std::size_t beside, std::int32_t ring_call,
                                           CodedRows coded);
 
 // The signals (ArenaPage::signals) of the attention of either kind in rounds of `batch` rows of up
