@@ -395,8 +395,8 @@ A start left none to two calls to the next one (eight in the six starts), so 15 
 in all six. The calls that still differ are no errors of the timer. Two starts on the quiet board
 (the measures kept, 0.4 s of duels, no wait) differ in four of the 21 calls as well: their routes
 lie within 1 to 2 % of each other, and a lead of 2 % over the call's own route does not order
-rivals among themselves. And the two routes of the model's head change places with the board's
-clocks (below).
+rivals among themselves. The two routes of the model's head are such a pair: 2 % apart in a
+start's rows, and no different under a load (below).
 
 On an RTX 3090 the pace costs 0.3 s (76 calls of Qwen3.8-27B in 1.1 s, 0.8 before; one turn of 288
 taken again in two starts of four, no call left), on an RTX 4090 and an RTX 5090 no turn was taken
@@ -410,9 +410,26 @@ ones than a start's duels run at, whose rows draw less: the RTX 2080 Ti at 1,680
 under a steady load and 1,875 to 1,965 in its duels, an RTX 3090 at 1,725 to 1,755 and 1,950 to
 1,995. On the RTX 3090 the rows took the same at either: 17 calls that a first start timed at
 1,710 MHz, before the limit let go, lie within 2 % of the same calls at 1,965, most within 0.5.
-On the RTX 2080 Ti they do not. Of the head's two routes `rmma.m1.n1.w1x8` leads by 2 % at the higher clocks (985 us
-to 1,005) and trails by 6.5 % at the lower (1,190 to 1,112), so a first start gives the head now
-one and now the other.
+
+On the RTX 2080 Ti the winners of the duels win under the load as well, by less than their rows
+say. Gemma 4 12B Q4_K_M, the winners of two calls replaced in the file by hand, three servers an
+arm in turn, ms a decode step (the three arms that differ at four tokens alone agree within
+0.05 % at one request):
+
+| The head, 262144x3840 | SwiGLU 15360x3840 at four tokens, once a layer | One request | Four requests |
+| --- | --- | --- | --- |
+| `rmma.m1.n1.w1x8`, 2.5 % ahead in the rows | `ggml_vec`, the winner | 15.167 | 18.148 |
+| `rmma.m1.n1.w1x4` | `ggml_vec` | 15.179 (+0.08 %) | 18.139 (-0.05 %) |
+| `rmma.m1.n1.w1x4` | `rmma.m1.n1.w1x4`, 5 % behind in the rows | 15.181 | 18.164 (+0.14 % on the line above) |
+| `rmma.m1.n1.w1x4` | `r8.w4r1`, the call's route without a duel, 6 % behind | 15.174 | 18.256 (+0.65 %) |
+
+By the rows the head's winner would save 0.16 % of a step, and it saves 0.08 %. The SwiGLU call's
+would save 2.3 % of one over `r8.w4r1` and 1.8 % over `rmma.m1.n1.w1x4` in the model's 48 layers,
+and saves 0.65 % and 0.14 %. Of a lead in the rows service kept a half at best there and under a
+tenth at worst. The clock is not what the rows miss: with a turn's rows launched back to back for
+3 or 8 ms before each turn the board stayed at its limit (253 to 267 W, 1,830 to 1,890 MHz, the
+memory at 6,800 MHz for 7,000), and the routes of the SwiGLU call took under 1 % longer
+(`ggml_vec` 134.1 us for 133.3, `rmma.m1.n1.w1x4` 140.6 for 140.0).
 
 #### What a start keeps
 
