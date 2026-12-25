@@ -313,17 +313,43 @@ const std::string kQwen27bCommit = "4ca720788d1e01f1bff70c033e0d0028fd02e502";
 
 // The 27B GGUF's subject on a named board: a quantization of the repository revision the lab's
 // UD-Q4_K_S pair was measured at (its MTP layers on an RTX 5070 Ti), with its DFlash2 drafter.
-pr::SpeculationSubject qwen27b_on(const char* board) {
+pr::SpeculationSubject
+qwen27b_on(const char* board,
+           ninferno::ActivationMode activations = ninferno::kDefaultActivationMode) {
     std::string error;
     const auto device = pr::plan_device_of_board(std::string(board) + ",linux,headless", &error);
     check(device.has_value(), std::string(board) + ": " + error);
+    spec::GpuKey gpu = device ? pr::gpu_key_of(*device) : spec::GpuKey{};
+    gpu.activations  = activations;
     return pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
                                                  .facts         = qwen27b_facts(),
                                                  .gguf          = true,
                                                  .with_drafters = true,
                                                  .quant         = "UD-Q4_K_M",
                                                  .commit        = kQwen27bCommit},
-                               device ? pr::gpu_key_of(*device) : spec::GpuKey{});
+                               gpu);
+}
+
+// A choice may take another activation mode than was asked, and its drafter is then the one
+// resolved for that mode (SpeculationSubject::at_activations; test_plan_dry_run checks that the
+// plan asks for it): the rounds are priced by the kernels of the mode.
+void test_subject_in_another_mode() {
+    using Mode        = ninferno::ActivationMode;
+    const auto prices = [](const pr::SpeculationSubject& subject) {
+        return subject.resolved ? std::pair(subject.resolved->profile.round_price_one,
+                                            subject.resolved->profile.joint_scale)
+                                : decltype(std::pair(spec::Profile{}.round_price_one,
+                                                     spec::Profile{}.joint_scale)){};
+    };
+    for (const char* board : {"RTX 3090", "RTX 4090", "RTX 5090"}) {
+        const auto fast = qwen27b_on(board, Mode::Fast), exact = qwen27b_on(board, Mode::Exact);
+        check(!prices(fast).first.empty() && prices(fast) != prices(exact),
+              std::string(board) + ": a round's price is of the mode");
+        check(prices(pr::subject_at(fast, Mode::Exact)) == prices(exact) &&
+                  prices(pr::subject_at(exact, Mode::Fast)) == prices(fast) &&
+                  prices(pr::subject_at(fast, Mode::Fast)) == prices(fast),
+              std::string(board) + ": the subject in another mode is the one resolved for it");
+    }
 }
 
 // --drafter-download off: no drafter of a repository of its own is planned, neither the GGUF's
@@ -982,6 +1008,7 @@ int main() {
     test_pool_rule_lab_runs();
     test_one_configuration_tables();
     test_drafter_kind_over_loads();
+    test_subject_in_another_mode();
     test_planned_draft_head();
     test_named_and_fine_tune_provenance();
     test_drafter_downloads_off();

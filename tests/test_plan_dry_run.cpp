@@ -1726,11 +1726,8 @@ void test_automatic_start_keeps_the_drafter() {
 // drafter in that mode, whose rounds are priced by other kernels, and the plan of the choice reads
 // the same subject.
 void test_choice_activations() {
-    using Mode        = ninferno::ActivationMode;
-    const auto rounds = [](const pr::SpeculationSubject& subject) {
-        return subject.resolved->profile.round_price_one;
-    };
-    int others = 0, priced_apart = 0;
+    using Mode = ninferno::ActivationMode;
+    int others = 0;
     for (const char* board : {"RTX 3090", "RTX 4090", "RTX 5090"}) {
         std::string error;
         const auto device = pr::plan_device_of_board(board, &error);
@@ -1757,12 +1754,6 @@ void test_choice_activations() {
                 return pr::planned_subject(target, gpu);
             };
             pr::SpeculationSubject subject = in(asked);
-            const Mode other               = asked == Mode::Fast ? Mode::Exact : Mode::Fast;
-            check(rounds(pr::subject_at(subject, other)) == rounds(in(other)) &&
-                      rounds(pr::subject_at(subject, asked)) == rounds(subject),
-                  what + "the subject in another mode is the one resolved for it");
-            priced_apart += rounds(in(other)) != rounds(subject) ? 1 : 0;
-
             std::vector<Mode> resolved;
             subject.at_activations = [&](Mode mode) {
                 resolved.push_back(mode);
@@ -1793,7 +1784,6 @@ void test_choice_activations() {
         }
     }
     check(others > 0, "a choice took another mode than was asked");
-    check(priced_apart > 0, "a round's price is of the mode");
 }
 
 // DECISIONS 197. The choice plans an idle RTX 5070 Ti on 15.06 GiB, by its estimate, and the start
