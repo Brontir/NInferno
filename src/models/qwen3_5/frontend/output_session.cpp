@@ -109,9 +109,9 @@ constexpr bool is_quote_byte(char byte) noexcept {
 // line break is text: models quote the marker while thinking about code that contains it
 // (7 times in 4 of 6 agent runs), and the end of the thinking is followed by a line
 // break. Such a close at the end of `text` is `undecided` until its next byte arrives.
-// `control`: `text` ends with the close as a control token (Mistral's [/THINK], Gemma 4's
-// <channel|>), which the model writes only to end its reasoning, with the answer right behind it: a
-// quotation of the marker is spelled in ordinary tokens.
+// `control`: `text` ends with the close as a control token (Mistral's [/THINK], harmony's <|end|>),
+// which the model writes only to end its reasoning, with the answer or its header right behind it:
+// a quotation of the marker is spelled in ordinary tokens.
 struct ReasoningClose {
     std::size_t position = std::string_view::npos;
     bool undecided       = false;
@@ -487,12 +487,6 @@ void feed_token_bytes(DecoderState& state, std::string_view bytes, const StopPol
                       control_close);
 }
 
-// Whether `token` is the reasoning close as a control token (find_reasoning_close's `control`).
-bool is_control_close(TokenId token, const text::DecodedTokenView& decoded,
-                      const OutputConventions& conventions) noexcept {
-    return decoded.special && conventions.reasoning_close_token == token;
-}
-
 void terminalize(DecoderState& state, const StopPolicy& policy,
                  const OutputConventions& conventions, PublishedOutput& emitted,
                  std::uint32_t committed_tokens) {
@@ -749,7 +743,7 @@ runtime::OutputDecision OutputSession::preview_model(std::span<const TokenId> to
                 throw std::logic_error("model output exceeded the licensed thinking budget");
             }
             feed_semantic_thinking(semantic, thinking_bytes, conventions.reasoning_close,
-                                   is_control_close(token, decoded, conventions));
+                                   conventions.control_close_token == token);
         }
 
         const bool stop_token =
@@ -795,7 +789,7 @@ runtime::OutputDecision OutputSession::preview_model(std::span<const TokenId> to
         const ReasoningSpanProbe span(impl_->preview_state);
         feed_token_bytes(impl_->preview_state, bytes, impl_->policy, conventions,
                          impl_->preview_output, count, &match,
-                         is_control_close(token, decoded, conventions));
+                         conventions.control_close_token == token);
         span.after(impl_->preview_state);
 
         if (match.found) {

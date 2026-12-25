@@ -2680,6 +2680,32 @@ Frontend harmony_frontend(bool thinking_switch = false) {
     return make_frontend(source, false);
 }
 
+// gpt-oss writes the answer's header right behind the <|end|> of its analysis: an analysis that
+// ends with a quotation ends there all the same.
+int test_harmony_analysis_ending_in_a_quotation() {
+    const Frontend frontend = harmony_frontend();
+    ninferno::ChatMessage message;
+    message.role = ninferno::ChatRole::User;
+    message.parts.push_back({.text = "What is a baby kangaroo?"});
+    ninferno::PromptInput input;
+    input.messages.push_back(std::move(message));
+    input.options.continuation = ninferno::PromptContinuationMode::NewAssistantTurn;
+    const auto prompt          = frontend.prepare(std::move(input));
+    auto session               = frontend.make_output_session(prompt, {}, {}, {}, true);
+    std::string reasoning, content;
+    for (const int id : frontend.tokenize_text(
+             "<|channel|>analysis<|message|>Answer with \"joey.\"<|end|><|start|>assistant"
+             "<|channel|>final<|message|>A joey.")) {
+        (void)session.preview_model(std::array<ninferno::TokenId, 1>{id}, 4096U,
+                                    ninferno::FinishReason::OutputLimit);
+        const auto part = session.commit_preview();
+        reasoning += channel_text(part, ninferno::OutputChannel::Reasoning);
+        content += channel_text(part, ninferno::OutputChannel::Content);
+    }
+    return check(reasoning == "Answer with \"joey.\"" && content == "A joey.",
+                 "an analysis ending in a quotation kept the answer");
+}
+
 // tool_choice none on harmony (#578): the prompt carries the header steer (the harmony refusal
 // tag) where the model may open its analysis at the first token, never for a continuation nor on
 // another template; the request's constraint, built from this frontend's own grammar vocabulary,
@@ -4352,6 +4378,7 @@ int main() {
     failures += test_none_drop_tools_keeps_the_contract();
     failures += test_steering_after_tool_result_keeps_the_prefix();
     failures += test_none_gemma_channel_head_token();
+    failures += test_harmony_analysis_ending_in_a_quotation();
     failures += test_none_harmony_header_steer();
     failures += test_explicit_leading_instruction_cache_boundary();
     failures += test_last_part_boundary_at_turn_end();

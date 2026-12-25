@@ -45,6 +45,10 @@ struct OutputConventions {
     std::vector<TokenId> reasoning_tokens;
     // The reasoning close, when it is one token.
     std::optional<TokenId> reasoning_close_token;
+    // The same when it is a control token, and also where the answer opens with a header that
+    // shares its tokens (harmony's <|end|>, Muse Glimmer's <|eom|>; ::reasoning_tokens is empty
+    // there): written by the model, it ends the reasoning whatever stands before it.
+    std::optional<TokenId> control_close_token;
 
     [[nodiscard]] bool structural(TokenId token) const noexcept;
 };
