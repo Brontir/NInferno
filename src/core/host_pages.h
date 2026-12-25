@@ -43,6 +43,12 @@ public:
     // After wait(): how much of it lies in pages of kLargePage.
     [[nodiscard]] std::size_t large_bytes() const noexcept { return large_; }
 
+    // Whether the host had places left, before the pages were made, that a pin moves them out of
+    // (host_pages_may_need_moving). Once they are made it may have none: these pages took them.
+    [[nodiscard]] bool may_need_moving() const noexcept { return may_need_moving_; }
+
+    void expect_moving() noexcept { may_need_moving_ = true; } // for a test, on any host
+
 private:
     HostPages(void* mapped, std::size_t bytes);
     void make_pieces() noexcept;
@@ -50,6 +56,7 @@ private:
     void* mapped_; // the address range
     char* data_;   // the memory in it, from a boundary of 2 MiB on
     std::size_t size_;
+    bool may_need_moving_;
     std::atomic<std::size_t> next_{0};  // the first piece nobody makes yet
     std::atomic<std::size_t> large_{0}; // bytes in large pages
     std::vector<std::thread> makers_;

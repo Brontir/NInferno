@@ -13,6 +13,7 @@
 #    include <fcntl.h>
 #    include <sys/file.h>
 #    include <sys/stat.h>
+#    include <sys/utsname.h>
 #    include <unistd.h>
 #endif
 
@@ -460,6 +461,57 @@ std::string pin_refusal_hint() {
         return hint;
     } catch (...) { return {}; }
 #endif
+}
+
+bool pages_may_need_moving(std::string_view meminfo, std::string_view zoneinfo) {
+    for (const std::string_view key : {"CmaTotal", "CmaFree"}) {
+        if (meminfo_value(meminfo, key).value_or(0) != 0) { return true; }
+    }
+    bool movable = false; // the zone whose lines follow
+    for (std::size_t at = 0; at < zoneinfo.size();) {
+        const std::size_t end = std::min(zoneinfo.find('\n', at), zoneinfo.size());
+        std::string_view line = trim(zoneinfo.substr(at, end - at));
+        at                    = end + 1;
+        if (line.starts_with("Node ")) {
+            movable = line.ends_with("Movable");
+        } else if (movable && line.starts_with("managed")) {
+            line.remove_prefix(std::string_view("managed").size());
+            if (leading_number(line).value_or(0) != 0) { return true; }
+        }
+    }
+    return false;
+}
+
+bool host_pages_may_need_moving() {
+    try {
+        return pages_may_need_moving(read_text("/proc/meminfo").value_or(""),
+                                     read_text("/proc/zoneinfo").value_or(""));
+    } catch (const std::exception&) { return false; }
+}
+
+std::string slow_pin_text(std::uint64_t bytes, std::uint64_t seconds) {
+    std::string kernel = "of this system";
+    std::string pages;
+#ifndef _WIN32
+    utsname name{};
+    if (::uname(&name) == 0) { kernel = std::string(name.sysname) + " " + name.release; }
+    try {
+        const std::string meminfo = read_text("/proc/meminfo").value_or("");
+        for (const char* key : {"CmaTotal", "CmaFree", "MemFree", "Cached"}) {
+            if (const auto value = meminfo_value(meminfo, key)) {
+                pages +=
+                    (pages.empty() ? " (" : ", ") + std::string(key) + " " + format_gib(*value);
+            }
+        }
+        if (!pages.empty()) { pages += ")"; }
+    } catch (const std::exception&) {}
+#endif
+    return "page-locking " + format_gib(bytes) + " of host memory for the GPU has taken " +
+           std::to_string(seconds) + " s and goes on: the kernel, " + kernel +
+           ", is still finding or moving its pages" + pages +
+           ". A start with less of it (--host-kv-mib, --host-state-slots) takes less time; one "
+           "that "
+           "does not end is a fault to report with this line";
 }
 
 std::uint64_t automatic_host_tier_budget(const HostMemory& memory, int host_gpus) noexcept {

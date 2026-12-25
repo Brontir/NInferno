@@ -178,6 +178,24 @@ void free_pages_checks() {
     check(!zoneinfo_free_above_watermark(zones, {5}), "a node with no zone");
     check(!zoneinfo_free_above_watermark("", {}), "empty zoneinfo");
 
+    // Places a pin moves pages out of: CMA's by its total or by its free pages alone, the Movable
+    // zone's where it holds any.
+    using ninferno::pages_may_need_moving;
+    const std::string no_movable = "Node 0, zone   Normal\n  pages free 9\n        managed  4096\n"
+                                   "Node 0, zone  Movable\n  pages free 0\n        managed  0\n"
+                                   "Node 0, zone   Device\n        managed  7\n";
+    const std::string movable =
+        "Node 0, zone  Movable\n  pages free 5\n        present  4096\n        managed  4096\n";
+    check(!pages_may_need_moving("CmaTotal: 0 kB\nCmaFree: 0 kB\n", no_movable), "no such pages");
+    check(!pages_may_need_moving("", ""), "neither file");
+    check(pages_may_need_moving("CmaTotal: 65536 kB\nCmaFree: 0 kB\n", ""), "CMA in use");
+    check(pages_may_need_moving("CmaTotal: 0 kB\nCmaFree: 6922832 kB\n", no_movable),
+          "CMA that its total does not name");
+    check(pages_may_need_moving("CmaTotal: 0 kB\n", movable), "a Movable zone");
+    const std::string slow = ninferno::slow_pin_text(std::uint64_t{34} << 30, 78);
+    check(slow.find("34.00 GiB") != std::string::npos && slow.find("78 s") != std::string::npos,
+          "a slow pin names its bytes and its time");
+
     // The issue's host: MemFree 1.0 GiB, MemAvailable 190.6 GiB (page cache), 204.5 GiB total.
     auto host = parse_meminfo("MemTotal:       214433792 kB\nMemFree:          1048576 kB\n"
                               "MemAvailable:   199860634 kB\nCached:         198496256 kB\n");

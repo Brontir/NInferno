@@ -5,12 +5,18 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <limits>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
 
 namespace ninferno {
@@ -317,6 +323,66 @@ void check_pin(cudaError_t err, const char* what, std::size_t bytes) {
                           bytes);
 }
 
+// Says so where a pin of a GiB or more takes much longer than the slowest that ended (2 GiB a
+// second, the driver's own memory where the kernel had to move pages): nothing can stop the
+// driver's call, and a start that says nothing looks dead.
+class PinWatch {
+public:
+    explicit PinWatch(std::size_t bytes) {
+        const std::uint64_t gib = bytes >> 30;
+        if (gib == 0) { return; }
+        try {
+            watch_ = std::thread([this, bytes, patience = std::chrono::seconds(10 + 2 * gib)] {
+                std::unique_lock lock(mutex_);
+                if (over_.wait_for(lock, patience, [&] { return done_; })) { return; }
+                const auto spent = static_cast<std::uint64_t>(patience.count());
+                std::fprintf(stderr, "warning: %s\n", slow_pin_text(bytes, spent).c_str());
+            });
+        } catch (const std::system_error&) {} // no thread to spare: unwatched
+    }
+
+    ~PinWatch() {
+        if (!watch_.joinable()) { return; }
+        {
+            const std::lock_guard lock(mutex_);
+            done_ = true;
+        }
+        over_.notify_one();
+        watch_.join();
+    }
+
+    PinWatch(const PinWatch&)            = delete;
+    PinWatch& operator=(const PinWatch&) = delete;
+
+private:
+    std::mutex mutex_;
+    std::condition_variable over_;
+    bool done_ = false;
+    std::thread watch_;
+};
+
+// cudaHostRegister of memory the driver did not make. With `move_first` a small piece at a time is
+// pinned and let go before the whole.
+//
+// A page may lie where a pin may not hold it (host_pages_may_need_moving), and Linux then moves it
+// first. It takes all such pages of a call off its lists at once. Where a new place has to be put
+// together from smaller ones it waits, before it does, until no more than a sixteenth of the listed
+// pages are off: with more of them in one call it waits for itself, for ever. So stood a pin of
+// 40 GiB on a host of 128 with 7.1 GiB of them in such places. A piece's are far fewer, and once
+// moved they stay: the same 40 GiB in 5.6 s.
+cudaError_t register_host_pages(void* memory, std::size_t bytes, bool move_first) noexcept {
+    // A sixteenth of the pages in use, on a host that uses one GiB.
+    constexpr std::size_t kPiece = std::size_t{64} << 20;
+    for (std::size_t from = 0; move_first && bytes > kPiece && from < bytes; from += kPiece) {
+        void* const piece = static_cast<char*>(memory) + from;
+        cudaError_t err =
+            cudaHostRegister(piece, std::min(kPiece, bytes - from), cudaHostRegisterDefault);
+        if (err == cudaSuccess) { err = cudaHostUnregister(piece); }
+        if (err != cudaSuccess) { return err; }
+    }
+    return cudaHostRegister(memory, bytes, cudaHostRegisterDefault);
+}
+
 // Refuses a buffer of more than the host has left. Nobody else would: a page is made by writing to
 // it, by our threads or by the driver, and past the host's memory the kernel kills processes (a
 // tier of more than an RTX 4070 Ti's host had took the machine down).
@@ -332,8 +398,8 @@ void check_host_has(std::size_t bytes) {
 // Pins memory that the driver did not make. Whoever holds a buffer gives the GPU and the CPU one
 // address of it, which CUDA promises for the driver's own memory only: where the two differ for
 // this memory, it is not pinned.
-bool pin_in_place(void* memory, std::size_t bytes) {
-    if (cudaHostRegister(memory, bytes, cudaHostRegisterDefault) != cudaSuccess) {
+bool pin_in_place(void* memory, std::size_t bytes, bool move_first) {
+    if (register_host_pages(memory, bytes, move_first) != cudaSuccess) {
         (void)cudaGetLastError();
         return false;
     }
@@ -350,7 +416,7 @@ bool pin_in_place(void* memory, std::size_t bytes) {
 bool driver_pins_any_memory() {
     static const bool answer = [] {
         const std::unique_ptr<HostPages> page = HostPages::make(kLargePage);
-        if (page == nullptr || !pin_in_place(page->wait(), page->size())) { return false; }
+        if (page == nullptr || !pin_in_place(page->wait(), page->size(), false)) { return false; }
         log_cuda_error("cudaHostUnregister", cudaHostUnregister(page->wait()));
         return true;
     }();
@@ -376,9 +442,11 @@ PinnedHostBuffer::PinnedHostBuffer(std::size_t size_bytes, std::unique_ptr<HostP
         if (size_bytes >= kLargePage) { check_host_has(size_bytes); }
         pages_ = begin(size_bytes);
     }
+    const PinWatch watch(size_bytes);
     if (pages_ != nullptr) {
-        void* const memory = pages_->wait();
-        if (pin_in_place(memory, size_bytes)) {
+        void* const memory    = pages_->wait();
+        const bool move_first = pages_->may_need_moving() || host_pages_may_need_moving();
+        if (pin_in_place(memory, size_bytes, move_first)) {
             data_ = memory;
             g_pinned_large_bytes += pages_->large_bytes();
         } else {
