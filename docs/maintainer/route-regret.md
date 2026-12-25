@@ -419,9 +419,9 @@ one and now the other.
 The winners are kept in `route_duel.json` and the rounds' verdicts in `round_tiles.json` of
 NInferno's cache directory, under the board, the display driver and the build's projection
 kernels, for every model the board runs. A later start takes them from there and times only what
-is still worth it: nothing, unless the seconds ended before the list did. To time everything
-again, remove the two files. The decision fingerprint names the winners and the verdicts of the
-model's calls (`sources.route_duel`, `sources.round_tiles`).
+is still worth it: nothing, unless the seconds ended before the list did. `--start-timing retune`
+times all of them again, calls and rounds. The decision fingerprint names the winners and the
+verdicts of the model's calls (`sources.route_duel`, `sources.round_tiles`).
 
 The start's log has a line on each: `round tiles: 4 rounds timed in 0.1 s gave 44 calls the tile a
 companion reads ahead for` and `route duel: 7 calls timed in 0.3 s, 5 took another route`. A start
