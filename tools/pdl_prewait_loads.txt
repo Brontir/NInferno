@@ -150,6 +150,11 @@ q4_ksplit_mma_kernel<.*> ?
 # is that table's address. The activations, the weight and the outputs are read after the wait.
 ggml_mmq::detail::vec_kernel< ?
 
+# The wide tile (generic_wide.cuh): a codebook format's grid (Codec::grid(), a static device table
+# complete before any call) into shared memory, before the wait for the tile's preparation; '?' is
+# its address. What the first CTAs ask for there as well, weight rows, are prefetches into the L2.
+generic::wide::wide_kernel< ?
+
 # The int8 ring tile (generic_ring.cuh ring_kernel): before the wait a CTA copies its first unit of
 # the weight into shared memory: the planes - codes (24), high (32), scales (40) - at K (12), placed
 # by row_begin (76), rows (80), SwiGLU's up_offset (84) and the launch's grid (248, 252). '?': the
