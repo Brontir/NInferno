@@ -68,6 +68,9 @@ src/core/generation.*
 src/core/board_facts.h
 # the occupancy rule of the register-MMA variants (generic_rmma_describe.cpp) counts resident CTAs
 src/core/kernel_occupancy.*
+# the boards that run a companion beside their decode graphs: past eight tokens the calls it reads
+# ahead for are the ring tile's (generic_select.cpp ring_verify_schedule)
+src/core/weight_walk_shape.*
 src/ops/generic/data/kernel_facts/**
 # headers the selector sources compile in (checked by tests/test_golden_gate.py: every file in
 # their include closure is listed here or named there as not deciding)

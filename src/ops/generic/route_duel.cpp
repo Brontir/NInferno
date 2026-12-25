@@ -248,7 +248,7 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     // Where the rule gives the ring tile the call, another kernel can still be the faster one to
     // eight tokens (a matrix of 1024 rows on an RTX 5070 Ti, Q3_K on an RTX 3090). Past them none
     // was, and none is beside a companion (rounds_tile).
-    const auto ruled = ring_verify_route(problem, weight, ask.tokens);
+    const auto ruled = ring_verify_route(problem, weight, ask.tokens, ask.followed);
     if (ruled && (ask.tokens > kRingContestedTokens || followed(ruled))) return menu;
     auto ranked = relative_shortlist(ask, problem, weight);
     if (ranked.empty()) return menu;
@@ -279,7 +279,8 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
 }
 
 std::optional<Route> rounds_tile(const Ask& ask, const Problem& problem, const Weight& weight) {
-    if (ask.tokens > kRingContestedTokens || ring_verify_route(problem, weight, ask.tokens))
+    if (ask.tokens > kRingContestedTokens ||
+        ring_verify_route(problem, weight, ask.tokens, ask.followed))
         return std::nullopt;
     const auto tile = ring_of(problem, weight, ask.tokens);
     return followed(tile) ? tile : std::nullopt;
