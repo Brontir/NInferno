@@ -203,6 +203,9 @@ is released only once. The ResourceManager does not compute or sum per-owner rec
 Move, Fork, partial-tail COW, and source placement are likewise determined by the complete post-state. That a source has multiple references in the initial state
 does not mean it will necessarily be Forked in the end; conversely, after retaining the references required by any checkpoint it also cannot be treated as a Move.
 
+A capture that replaces a shared prefix and evicts victims as well releases the victims first. The prefix then frees what it held alone when the capture was
+assessed, and what it shared with those victims alone: at least the assessed resources, not exactly them.
+
 ### 3.4 Ordered Stage Peaks
 
 A physical plan is an ordered sequence of stages between stable states:
@@ -1049,6 +1052,18 @@ A legal pressure degradation completed after a replacement has been published do
 adopts the actual terminal state in the abort result, rather than replaying intermediate receipts.
 
 If the Program can no longer form an interpretable stable state, it enters Engine-wide failure.
+
+### 9.6 A Request That Ends Early
+
+A request that its client closes between two calls, or that gives its lane up for want of KV, is catalogued as a finished one: its endpoint is the end of
+the last call. An endpoint owns its StateImage without a checkpoint reference, and whoever releases the last reference frees the image. So an endpoint
+stays only in an image that is its sequence's alone:
+
+- between two calls, in a decode round, or after a capture to Host the lane has such an image;
+- right after a capture on the Device it stands in the captured image. That is still the sequence's alone when the capture published its own checkpoints.
+  When it published a shared prefix as well, no endpoint is kept: the prefix stands at this very token, and the same prompt goes on from it;
+- before its first call a lane may still read an image it borrowed (a shared prefix, a retained conversation, an anchor). Nothing is catalogued then, and
+  the owner keeps the image.
 
 ---
 
