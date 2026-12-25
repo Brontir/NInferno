@@ -72,6 +72,7 @@
 #include <deque>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -1476,7 +1477,7 @@ void append_scratch(const DeviceClass& device, const detail::WorkspacePlan& plan
     namespace gen       = ninferno::ops::detail::generic;
     const auto room_for = [&](const std::string& op) {
         std::size_t room = 0;
-        for (const WorkspaceRegion& r : plan.mtp_append_regions) {
+        for (const WorkspaceRegion& r : plan.mtp_chunk_regions) {
             if (r.scratch && r.op == op) { room = std::max(room, r.bytes); }
         }
         return room;
@@ -1521,6 +1522,37 @@ void append_scratch(const DeviceClass& device, const detail::WorkspacePlan& plan
     check(plan.mtp_prefill <= plan.text_prefill,
           at + ": the drafter's prompt calls, " + std::to_string(plan.mtp_prefill) +
               " bytes, fit the text's arena of " + std::to_string(plan.text_prefill));
+}
+
+// A prompt with images gives the block its columns embedded, and the embeddings and the places of
+// the images in them are held to the end of the chunk (TextContext::prefill): every call of the
+// block, the last column's and the drafts' too, is laid out behind them.
+void images_held(const std::string& at, const detail::WorkspaceInputs& view,
+                 detail::SequencePlanImpl plan, std::int32_t hidden, std::int32_t chunk) {
+    const auto held_to = [&](bool vision) {
+        plan.features.vision             = vision;
+        const detail::WorkspacePlan laid = detail::build_workspace_plan(view, plan);
+        std::size_t begin = std::numeric_limits<std::size_t>::max(), end = 0, first_call = begin;
+        for (const WorkspaceRegion& r : laid.mtp_chunk_regions) {
+            if (r.op == "mtp.chunk" && first_call == std::numeric_limits<std::size_t>::max()) {
+                begin = std::min(begin, r.offset);
+                end   = std::max(end, r.offset + r.bytes);
+            } else {
+                first_call = std::min(first_call, r.offset);
+            }
+        }
+        check(end > begin && first_call >= end,
+              at + (vision ? ", images" : "") + ": the block's calls begin at " +
+                  std::to_string(first_call) + ", what the chunk holds ends at " +
+                  std::to_string(end));
+        return end - begin;
+    };
+    const std::size_t embeddings =
+        static_cast<std::size_t>(hidden) * static_cast<std::size_t>(chunk) * 2;
+    const std::size_t text = held_to(false), images = held_to(true);
+    check(images >= text + embeddings,
+          at + ": a chunk with images holds " + std::to_string(images - text) +
+              " bytes more, its embeddings alone take " + std::to_string(embeddings));
 }
 
 // Qwen4 (#1386). A converted Qwen4-35B-A3B artifact's directory (Qwen4DirectoryOf): its facts keep
@@ -1618,11 +1650,15 @@ void qwen4(const DeviceClass& device, const Layout& layout, const std::string& n
                 unread_members(at, view, plan, laid);
                 keyed_members(at, plan);
                 throw_mid_layout(at, view, plan, laid);
+                if (mtp) {
+                    images_held(at, view, plan, static_cast<std::int32_t>(config.text.hidden_size),
+                                static_cast<std::int32_t>(kChunk));
+                }
                 EngineOptions streams   = options;
                 streams.max_concurrency = 4;
                 memo_answers(at, facts, streams, rung, device, &plan);
             }
-            check(start.mtp_append_regions.empty() == !mtp,
+            check(start.mtp_chunk_regions.empty() == !mtp,
                   at + ": the MTP block's prompt chunk is laid out under MTP alone");
             if (mtp) {
                 check(described->forms.qwen4_mtp.has_value(), at + ": the start binds the block");

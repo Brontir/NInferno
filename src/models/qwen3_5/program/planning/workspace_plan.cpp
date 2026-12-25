@@ -256,6 +256,7 @@ void qwen4_mtp_call(WorkspaceLayoutBuilder& layout, const TextConfig& config,
     const auto hc      = dimension(config.qwen4->hc.residual_width(config.hidden_size));
     const auto streams = dimension(config.qwen4->hc.count);
     auto call          = layout.scope();
+    layout.op("mtp.call");
     alloc_matrix(layout, DType::BF16, hc, tokens); // the block's hidden out
     alloc_matrix(layout, DType::FP32, hc, tokens);
     alloc_matrix(layout, DType::FP32, hc, tokens);
@@ -299,24 +300,17 @@ void qwen4_mtp_call(WorkspaceLayoutBuilder& layout, const TextConfig& config,
 
 // The columns of a prompt that leave Qwen4's MTP block their keys alone
 // (TextContext::qwen4_mtp_append): the block's stem into its attention's input, a part of the
-// columns at a time, the keys and values, the indexer's keys. `vision`: the columns may come
-// embedded, images scattered into them.
+// columns at a time, the keys and values, the indexer's keys. `preembedded`: the columns come
+// embedded.
 void qwen4_mtp_append_call(WorkspaceLayoutBuilder& layout, const TextConfig& config,
                            const execution::Qwen4MtpParameters* mtp, std::int32_t tokens,
-                           bool vision) {
+                           bool preembedded) {
     const auto h       = dimension(config.hidden_size);
     const auto hc      = dimension(config.qwen4->hc.residual_width(config.hidden_size));
     const auto streams = dimension(config.qwen4->hc.count);
     const auto kv      = dimension(config.attention->key_width());
     auto call          = layout.scope();
     layout.op("mtp.append");
-    if (vision) {
-        alloc_matrix(layout, DType::BF16, h, tokens);
-        (void)workspace::visual_scatter_indices(layout, tokens);
-    }
-    alloc_matrix(layout, DType::I32, 1, 1);      // committed rows
-    alloc_matrix(layout, DType::I32, 1, 1);      // the state's slot
-    alloc_matrix(layout, DType::I32, 3, tokens); // the columns' rope positions
     alloc_matrix(layout, DType::BF16, h, tokens);
     {
         auto stem       = layout.scope();
@@ -324,7 +318,7 @@ void qwen4_mtp_append_call(WorkspaceLayoutBuilder& layout, const TextConfig& con
         layout.op("mtp.stem");
         alloc_matrix(layout, DType::FP32, hc, part);
         alloc_matrix(layout, DType::FP32, streams, part);
-        qwen4_mtp_stem(layout, config, mtp, part, vision);
+        qwen4_mtp_stem(layout, config, mtp, part, preembedded);
     }
     {
         auto append = layout.scope();
@@ -340,6 +334,41 @@ void qwen4_mtp_append_call(WorkspaceLayoutBuilder& layout, const TextConfig& con
     alloc_matrix(layout, DType::BF16, ops::kQwen4QsaIndexDim, tokens);
     const auto* indexer = mtp != nullptr ? bound(mtp->block.indexer) : nullptr;
     if (indexer != nullptr) { linear_scratch(layout, indexer->key, 1, tokens); }
+}
+
+// Qwen4's MTP block over a prompt chunk of `tokens` columns, after the trunk's call and beside its
+// roots (TextContext::prefill, mtp_prefill_chunk). To the chunk's end it holds the ids and, under
+// `vision`, the columns' embeddings and the places of the images in them. The columns before the
+// last leave their keys, the last one goes through the whole block (`call` lays out one of `tokens`
+// columns of `batch` sequences by `width` rows), and so does each of the `drafts` after the first,
+// beside the hidden rows of those before it.
+template <class Call>
+void qwen4_mtp_chunk(WorkspaceLayoutBuilder& layout, const TextConfig& config,
+                     const execution::Qwen4MtpParameters* mtp, std::int32_t tokens,
+                     std::int32_t drafts, bool vision, const Call& call) {
+    layout.op("mtp.chunk");
+    alloc_matrix(layout, DType::I32, 1, tokens);
+    if (vision) {
+        alloc_matrix(layout, DType::BF16, dimension(config.hidden_size), tokens);
+        (void)workspace::visual_scatter_indices(layout, tokens);
+    }
+    {
+        auto columns = layout.scope();
+        layout.op("mtp.columns");
+        alloc_matrix(layout, DType::I32, 1, 1);      // committed rows
+        alloc_matrix(layout, DType::I32, 1, 1);      // the state's slot
+        alloc_matrix(layout, DType::I32, 3, tokens); // the columns' rope positions
+        qwen4_mtp_append_call(layout, config, mtp, tokens, vision);
+        layout.op("mtp.columns");
+        alloc_matrix(layout, DType::I32, 3, 1);
+        call(layout, 1, 1, 1);
+    }
+    for (std::int32_t i = 1; i < drafts; ++i) {
+        layout.op("mtp.chunk");
+        alloc_matrix(layout, DType::BF16,
+                     dimension(config.qwen4->hc.residual_width(config.hidden_size)), 1);
+        call(layout, 1, 1, 1);
+    }
 }
 
 } // namespace
@@ -395,9 +424,9 @@ Qwen4ContextWorkspace qwen4_context_workspace(const TextConfig& config,
         {
             WorkspaceLayoutBuilder mtp_prefill;
             trunk(mtp_prefill, chunk, true, 1, chunk);
-            alloc_matrix(mtp_prefill, DType::I32, 1, chunk);
-            qwen4_mtp_append_call(mtp_prefill, config, nullptr, chunk, plan.features.vision);
-            mtp_call(mtp_prefill, 1, 1, 1);
+            qwen4_mtp_chunk(mtp_prefill, config, nullptr, chunk,
+                            static_cast<std::int32_t>(plan.draft_window), plan.features.vision,
+                            mtp_call);
             out.mtp_prefill = finish(mtp_prefill);
         }
         for (std::int32_t batch = 1;
@@ -817,7 +846,7 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
 
     if (qwen4_mtp) {
         // Qwen4's MTP block (TextContext::qwen4_mtp_forward, proposal_argmax) over the forms its
-        // own weights take: the drafts' calls, and a prompt chunk's (qwen4_mtp_append_call).
+        // own weights take: the drafts' calls, and a prompt chunk's (qwen4_mtp_chunk).
         const auto& mtp     = *inputs.qwen4_mtp;
         const auto mtp_call = [&](WorkspaceLayoutBuilder& layout, std::int32_t tokens,
                                   std::int32_t batch, std::int32_t width) {
@@ -837,11 +866,9 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         text_common_root(mtp_prefill, chunk);
         target_body(mtp_prefill, 1, chunk, qwen3_5::TextPhase::Prefill, GdnWorkspacePath::Prefill,
                     1, 1, chunk, text_envelope);
-        matrix(mtp_prefill, DType::I32, 1, chunk);
-        mtp_prefill.record(&out.mtp_append_regions);
-        qwen4_mtp_append_call(mtp_prefill, config, &mtp, chunk, plan.features.vision);
+        mtp_prefill.record(&out.mtp_chunk_regions);
+        qwen4_mtp_chunk(mtp_prefill, config, &mtp, chunk, drafts, plan.features.vision, mtp_call);
         mtp_prefill.record(nullptr);
-        mtp_call(mtp_prefill, 1, 1, 1);
         out.mtp_prefill = finish(mtp_prefill);
         out.mtp_round   = 0;
         for (std::int32_t batch = 1;

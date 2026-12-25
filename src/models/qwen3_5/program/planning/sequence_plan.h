@@ -126,8 +126,9 @@ struct WorkspacePlan {
     // activation and scratch region with the op that takes it ("L03.gdn.output", "output_head").
     std::vector<WorkspaceRegion> text_prefill_regions;
     // The regions of Qwen4's MTP block over a prompt chunk, within the MTP prefill arena, named the
-    // same way ("mtp.stem", "mtp.indexer"); empty for every other model.
-    std::vector<WorkspaceRegion> mtp_append_regions;
+    // same way ("mtp.stem", "mtp.indexer"; "mtp.chunk": held to the chunk's end); empty for every
+    // other model.
+    std::vector<WorkspaceRegion> mtp_chunk_regions;
 };
 
 struct SequencePlanningInputs {
