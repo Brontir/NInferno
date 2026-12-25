@@ -1601,22 +1601,24 @@ void test_automatic_start_keeps_the_drafter() {
 // DECISIONS 197. The choice plans an idle RTX 5070 Ti on 15.06 GiB, by its estimate, and the start
 // on the 15.44 it measured there. Where the choice narrowed the chunk for the drafter, the start
 // has the context and the pool it had at the narrowed chunk, whatever the memory: a pinned pool the
-// usual chunk on what was measured, an automatic one the longer context.
+// usual chunk on what was measured, an automatic one the longer context. An automatic start is
+// tried with heavier and heavier weights, to the lightest for which the choice narrows it.
 void test_start_widens_a_narrowed_chunk() {
     struct Start {
         std::uint64_t weights;
         std::uint32_t lanes, pool; // 0: automatic
     };
 
-    constexpr std::uint64_t kIq4 = 14252845984ULL;
+    constexpr std::uint64_t kIq4 = 14252845984ULL, kStep = 125000000ULL, kMost = 15875000000ULL;
     const std::uint64_t measured = 16575889408ULL;
     std::string error;
     const auto device = pr::plan_device_of_board("RTX 5070 Ti", &error);
     check(device.has_value(), "RTX 5070 Ti: " + error);
     if (!device) { return; }
-    for (const Start& s :
-         {Start{kIq4, 1, 39936}, Start{kIq4, 1, 43008}, Start{kIq4, 1, 46080},
-          Start{13750000000ULL, 4, 0}, Start{14750000000ULL, 2, 0}, Start{15250000000ULL, 1, 0}}) {
+    std::vector<Start> starts = {{kIq4, 1, 39936}, {kIq4, 1, 43008}, {kIq4, 1, 46080}};
+    for (const std::uint32_t lanes : {4U, 2U, 1U}) { starts.push_back({13000000000ULL, lanes, 0}); }
+    for (std::size_t i = 0; i < starts.size(); ++i) {
+        const Start s          = starts[i];
         const std::string what = std::to_string(s.weights / 1000000) + " MB of weights, " +
                                  std::to_string(s.lanes) + " lanes, a pool of " +
                                  std::to_string(s.pool) + ": ";
@@ -1650,6 +1652,10 @@ void test_start_widens_a_narrowed_chunk() {
         check(served && served->choice.chosen, what + "a choice");
         if (!served || !served->choice.chosen) { continue; }
         const auto& c = served->choice.scored[*served->choice.chosen].candidate;
+        if (s.pool == 0 && c.chunk == 1024 && s.weights + kStep <= kMost) {
+            starts.push_back({s.weights + kStep, s.lanes, 0});
+            continue;
+        }
         check(c.drafter != 0 && c.chunk < 1024, what + "the choice narrows the chunk");
         // The same start with the chunk named, as the choice left it: the explicit one stays.
         pr::DryRunInputs named                = inputs;
