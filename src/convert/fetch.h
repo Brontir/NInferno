@@ -237,6 +237,12 @@ struct GgufHeader {
                                            std::size_t part  = 0,
                                            GgufArrays arrays = GgufArrays::All);
 
+// The same of the whole model: a split one's parts as one (join_gguf_parts), `file_bytes` all of
+// theirs.
+[[nodiscard]] GgufHeader fetch_gguf_model_header(const std::string& spec,
+                                                 const FetchOptions& options,
+                                                 GgufArrays arrays = GgufArrays::All);
+
 // Reads the headers of `quants`' files (FetchOptions::quant each) ahead, several at a time, for
 // the reads of them that follow. One that cannot be read is skipped. Worth it where all are asked
 // for, once one of them was read.

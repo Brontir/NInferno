@@ -200,20 +200,14 @@ void set_prompt_tail_calls_files_source(PromptTailCallsFilesSource source);
 [[nodiscard]] std::optional<models::DrafterStateShape>
 plan_drafter_state_of_config(const nlohmann::json& config, std::uint32_t target_hidden);
 
-// Every weight's parameters by the geometry (finish's count), the token table once more when the
-// head is untied: a split GGUF's, whose part 0 table leaves the tie and so the count unknown
-// (complete_split_gguf_head settles it). 0 without the geometry's active parameters.
-[[nodiscard]] double params_of_geometry(const PlanSourceFacts& facts, bool tied);
 // The same model at another quantization of `bytes` (a hub listing's row): the shape kept, the
 // weights replaced (basis as given), the bits-per-weight of the rule from the parameter count.
 [[nodiscard]] PlanSourceFacts with_weights(PlanSourceFacts facts, std::uint64_t bytes,
                                            runtime::WeightBasis basis);
 
-// A split GGUF's host table (PlanModelFacts::host_table_bytes) where the facts' model has one and
-// its tensor table did not say (a part 0 header): a Qwen4 quantization keeps its per-layer token
-// table (the engram) alone in its last part, `last_part_bytes` (unsloth's -0000N-of-0000N; its
-// header's few hundred bytes counted with it). Unchanged for any other model.
-[[nodiscard]] PlanSourceFacts with_host_table(PlanSourceFacts facts, std::uint64_t last_part_bytes);
+// Whether the model keeps a table a start places in host memory (PlanModelFacts::
+// host_table_bytes): Qwen4's engram.
+[[nodiscard]] bool has_host_table(const runtime::PlanModelFacts& model);
 
 // Whether this host shares its GPUs through WDDM (native Windows; WSL 2, /dev/dxg).
 [[nodiscard]] bool host_paravirtual();

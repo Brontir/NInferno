@@ -1663,8 +1663,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
         tensor_bytes += t.bytes;
         if (starts_with(t.name, "per_layer_token_embd.") && g.model_type == "qwen4_moe_text") {
             host_table_bytes += t.bytes;
-            elements += static_cast<double>(t.elements());
-            continue; // a table, not a layer's weights
+            continue; // a table, not a layer's weights (PlanModelFacts::weight_elements)
         }
         if (t.name == "output.weight") { output_bytes = t.bytes; }
         if (t.name == "token_embd.weight") { embedding_bytes = t.bytes; }
@@ -1741,6 +1740,12 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     g.tied                   = whole && !has_output;
     auto out                 = finish(g, whole ? tensor_bytes : file_bytes,
                       whole ? runtime::WeightBasis::GgufTensors : runtime::WeightBasis::FileSize);
+    // A file without a layer is no model, whatever its header names: Qwen4's engram by itself has
+    // the geometry of the model it was cut from.
+    if (whole && std::none_of(head.tensors.begin(), head.tensors.end(),
+                              [&](const auto& t) { return block_of(t.name).has_value(); })) {
+        out.model.full_layers = out.model.sliding_layers = 0;
+    }
     out.shape.weight_formats = std::vector<std::string>(formats.begin(), formats.end());
     out.shape.layer_formats  = std::vector<std::string>(layer_formats.begin(), layer_formats.end());
     out.shape.rest_layer_formats = std::vector<std::string>(rest_formats.begin(), rest_formats.end());
@@ -2211,9 +2216,9 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
     }
     std::uint64_t bytes = 0, vision_bytes = 0, mtp_bytes = 0, drafter_bytes = 0, proposal_bytes = 0,
                   routed_bytes = 0, mtp_routed_bytes = 0, host_table_bytes = 0;
-    // The weights' elements the bytes cover, the own drafter and the proposal head left out: as a
-    // GGUF's tensor table counts the model it converts from (bits_per_weight's denominator on both
-    // paths).
+    // The weights' elements the bytes cover, the own drafter, the proposal head and the engram
+    // left out: as a GGUF's tensor table counts the model it converts from (bits_per_weight's
+    // denominator on both paths).
     double elements = 0;
     std::set<std::string> formats, layer_formats, rest_formats;
     for (std::size_t i = 0; i < dir.objects.size(); ++i) {
@@ -2256,7 +2261,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
             drafter_bytes += tensor->bytes;
         } else if (alone && m[Proposal]) {
             proposal_bytes += tensor->bytes;
-        } else {
+        } else if (table[i] != 4) {
             double n = tensor->shape.empty() ? 0 : 1;
             for (const std::uint64_t d : tensor->shape) { n *= static_cast<double>(d); }
             elements += n;
@@ -2325,19 +2330,6 @@ PlanSourceFacts plan_facts_of_directory(const artifact::Directory& dir, const st
     return out;
 }
 
-double params_of_geometry(const PlanSourceFacts& facts, bool tied) {
-    const auto& s = facts.shape;
-    if (!(s.active_params > 0)) { return 0; }
-    // finish: params = active + the routed experts a token does not take + the untied head.
-    const double idle =
-        s.experts > 0 && s.experts_per_token > 0
-            ? s.routed_expert_params * (1.0 - static_cast<double>(s.experts_per_token) /
-                                                  static_cast<double>(s.experts))
-            : 0.0;
-    const double vocab = s.vocab_size > 0 ? s.vocab_size : 152064; // finish's default
-    return s.active_params + idle + (tied ? 0.0 : vocab * static_cast<double>(facts.model.hidden));
-}
-
 PlanSourceFacts with_weights(PlanSourceFacts facts, std::uint64_t bytes,
                              runtime::WeightBasis basis) {
     // The speculation-only shares at the other quantization: in proportion (a listing names only
@@ -2364,7 +2356,7 @@ PlanSourceFacts with_weights(PlanSourceFacts facts, std::uint64_t bytes,
         facts.model.expert_layers.clear();
         facts.model.artifact_directory.reset(); // its bindings are this file's too
         // Nor its host table (one table beside many quantizations, not in proportion: a listed
-        // row's own from with_host_table).
+        // row's own from row_host_table).
         facts.model.host_table_bytes = 0;
     }
     facts.model.weight_bytes      = bytes;
@@ -2432,13 +2424,8 @@ std::uint32_t plan_expert_file_layers(const EngineOptions& options) {
     }
 }
 
-PlanSourceFacts with_host_table(PlanSourceFacts facts, std::uint64_t last_part_bytes) {
-    auto& m = facts.model;
-    if (m.model_type == "qwen4_moe_text" && m.state.ple_conv_rows > 1 && m.host_table_bytes == 0 &&
-        last_part_bytes != 0 && last_part_bytes < m.weight_bytes) {
-        m.host_table_bytes = last_part_bytes;
-    }
-    return facts;
+bool has_host_table(const runtime::PlanModelFacts& model) {
+    return model.model_type == "qwen4_moe_text" && model.state.ple_conv_rows > 1;
 }
 
 bool host_paravirtual() {
