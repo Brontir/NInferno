@@ -3418,6 +3418,31 @@ int test_special_token_reasoning_markers() {
     failures += check(channel_text(empty_output, ninferno::OutputChannel::Content) == "answer" &&
                           empty.reasoning_span_tokens() == empty_close,
                       "an empty thought's markers were not the reasoning span");
+    // A thought that ends with a quotation: the close behind it is a control token, so it ends the
+    // reasoning though the answer follows without a line break. A quotation of the marker itself is
+    // spelled in ordinary tokens and stays reasoning. In one round and token by token.
+    const std::string thought = "<|channel>thought\nend with \"<channel|>\", reply \"Hello!\"";
+    const std::string text    = thought + "<channel|>Hello!";
+    const std::size_t spelled = text.find("<channel|>");
+    const std::array<ninferno::text::ByteSpan, 1> literal{{{spelled, spelled + 10}}};
+    const std::vector<ninferno::TokenId> quoted =
+        tokenizer.encode_with_boundaries(text, {}, {}, literal).input_ids;
+    failures += check(std::count(quoted.begin(), quoted.end(), 103) == 1,
+                      "the fixture did not spell the quoted marker in ordinary tokens");
+    for (const std::size_t round : {quoted.size(), std::size_t{1}}) {
+        auto by_round = frontend.make_output_session(prompt, {}, {}, {}, true);
+        std::string reasoning, content;
+        for (std::size_t at = 0; at < quoted.size(); at += round) {
+            (void)by_round.preview_model(std::span(quoted).subspan(at, round), 4096U,
+                                         ninferno::FinishReason::OutputLimit);
+            const auto part = by_round.commit_preview();
+            reasoning += channel_text(part, ninferno::OutputChannel::Reasoning);
+            content += channel_text(part, ninferno::OutputChannel::Content);
+        }
+        failures +=
+            check(reasoning == "end with \"<channel|>\", reply \"Hello!\"" && content == "Hello!",
+                  "a control-token close behind a quote mark did not end the reasoning");
+    }
     return failures;
 }
 

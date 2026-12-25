@@ -56,7 +56,8 @@ struct OutputStart {
     bool reasoning_open_allowed = false;
     // A reasoning close the model writes right after a quote mark or backtick, and follows with
     // anything but a line break, is it quoting the marker (code or prose about the format), not
-    // ending its reasoning. Off under an output constraint, whose grammar opens at the first close.
+    // ending its reasoning; a close that is a control token always ends it. Off under an output
+    // constraint, whose grammar opens at the first close.
     bool quoted_close_is_text = false;
     // The call is refused (tool_choice none): outside reasoning, a token of
     // OutputConventions::call_tokens or ::reasoning_tokens ends the turn instead of reaching the
