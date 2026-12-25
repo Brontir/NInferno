@@ -48,8 +48,8 @@ const RingCompiledCodec& compiled_of(WeightCodec codec) {
 // (Here, not beside the struct: the kernels are compiled over its header.)
 bool same_board(const RingBoard& a, const RingBoard& b) noexcept {
     const auto fields = [](const RingBoard& board) {
-        const auto& [sms, shared_per_sm, bytes_a_clock, banks, arch, rows_a_clock] = board;
-        return std::tuple(sms, shared_per_sm, bytes_a_clock, banks, arch, rows_a_clock);
+        const auto& [sms, shared_per_sm, bytes_a_clock, banks, arch] = board;
+        return std::tuple(sms, shared_per_sm, bytes_a_clock, banks, arch);
     };
     return fields(a) == fields(b);
 }
@@ -77,8 +77,7 @@ std::array<std::int32_t, 3> plane_bytes_of(WeightCodec codec) {
 
 RingCodec ring_codec(WeightCodec codec) {
     const RingCompiledCodec& c = compiled_of(codec);
-    const auto planes          = plane_bytes_of(codec);
-    return {c.row_bytes, c.mins, c.table_bytes, planes[0], planes[1], planes[2]};
+    return {c.row_bytes, c.mins, c.table_bytes};
 }
 
 RingWork ring_work(WeightCodec codec) {

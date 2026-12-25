@@ -41,10 +41,6 @@ struct RingCodec {
     int row_bytes   = 0;
     int mins        = 0;
     int table_bytes = 0;
-    // The bytes of 256 values of a row in each plane of the format as it lies in memory
-    // (core/format_facts.h PlaneBytes), for what DRAM takes to read them (ring_read_slowdown). The
-    // kernels do not ask and say none.
-    int code = 0, high = 0, scale = 0;
 
     friend constexpr bool operator==(const RingCodec&, const RingCodec&) = default;
 };
@@ -302,15 +298,13 @@ inline constexpr int kRingSplitLight        = 1140;
 // brings an SM a clock, the board's DRAM rate over its SMs and its SM clock (RTX 4090 3.1, RTX 5090
 // 4.4, RTX 5070 Ti 5.2, RTX 3090 6.7, RTX 3060 7.2), and the banks of its DRAM (ring_dram_banks);
 // 0 where the board's facts do not say. And the architecture of the kernels it runs: a launch's
-// are this build's. Last the rows those banks open a clock for an SM (ring_rows_a_clock), 0 where
-// nothing is to count them.
+// are this build's.
 struct RingBoard {
     int sms              = 0;
     int shared_per_sm    = 0;
     double bytes_a_clock = 0.0;
     int banks            = 0;
     int arch             = kRingBuildArch;
-    double rows_a_clock  = 0.0;
 };
 
 // The banks of a board's DRAM, each with one row of the memory open at a time: sixteen a channel,
@@ -329,78 +323,6 @@ int ring_dram_banks(int bus_bits, double gbps) = delete;
 static_assert(ring_dram_banks(384, 16) == 384 && ring_dram_banks(512, 8) == 1024 &&
               ring_dram_banks(192, 16) == 192 && ring_dram_banks(0, 16) == 0 &&
               ring_dram_banks(192, 0) == 0);
-
-// A bank goes from one row of its memory to the next in this many ns, and addresses go from bank to
-// bank by this many bytes: a run of a weight row's bytes opens a row for every such block it
-// touches, whatever it reads there. Runs of weight rows that lie in one block share it.
-//
-// From a probe that only reads: units of 8 and 16 KiB, runs of 32 to 384 bytes, rows 0.5 to 16 KiB
-// apart, eight boards (2026-12-25). GB/s of runs of 32, 64, 144 and 288 bytes, rows 4352 apart:
-//   RTX 4060 Ti        128 banks   121  250  272  271
-//   RTX 4070 Ti        192         134  273  418  474
-//   RTX 4070 Ti SUPER  256         173  341  542  628
-//   RTX 4090           384         257  501  790  932
-//   RTX 5070 Ti        512         327  588  763  806
-// The law is 17 % off over 2928 such cells. The probe alone would have 48 ns, 12 % off; at 40 the
-// prices of the 16-bit tiles that read one superblock a unit and of those that read two are off
-// alike (route_analyzer.cpp price_ring_pass).
-inline constexpr double kRingRowNs  = 40.0;
-inline constexpr int kRingBankBytes = 256;
-
-// The rows of its banks a board opens a clock for each of its SMs.
-[[nodiscard]] constexpr double ring_rows_a_clock(int banks, int sms, double ghz) noexcept {
-    return sms > 0 && ghz > 0.0 ? banks / (kRingRowNs * ghz * sms) : 0.0;
-}
-
-// The longer of two times that overlap, and what they cost one another: their 2^n-norm.
-[[nodiscard]] constexpr double ring_norm(double a, double b, int n) noexcept {
-    const double longer = a > b ? a : b;
-    if (longer <= 0.0) return 0.0;
-    double sum = (a > b ? b : a) / longer;
-    for (int i = 0; i < n; ++i) sum *= sum;
-    sum += 1.0;
-    for (int i = 0; i < n; ++i) { // its square root, from 1 to 2, by Newton's steps
-        double root = (1.0 + sum) / 2;
-        for (int step = 0; step < 4; ++step) root = (root + sum / root) / 2;
-        sum = root;
-    }
-    return longer * sum;
-}
-
-// How many times as long as its bus the DRAM takes for a weight of which `superblocks` superblocks
-// of a row are read at once. A plane of 2 bytes a superblock costs next to nothing: a sector is
-// read once for sixteen of them.
-[[nodiscard]] constexpr double ring_read_slowdown(const RingCodec& codec, int superblocks, int k,
-                                                  const RingBoard& board) noexcept {
-    if (board.rows_a_clock <= 0.0 || board.bytes_a_clock <= 0.0) return 1.0;
-    double opened      = 0.0;
-    int bytes          = 0;
-    const int planes[] = {codec.code, codec.high, codec.scale};
-    for (const int plane : planes) {
-        if (plane <= 0) continue;
-        const int run    = superblocks * plane;
-        const int apart  = run & -run; // the runs' offsets are multiples of it
-        const int across = apart < kRingBankBytes ? kRingBankBytes - apart : 0;
-        const double rows =
-            run < 32 ? run / 32.0 : static_cast<double>(run + across) / kRingBankBytes;
-        const double near = kRingBankBytes / (static_cast<double>(k / kRingStageK) * plane);
-        opened += rows / (1.0 + near / 2 + near * near / 12);
-        bytes += run;
-    }
-    return bytes > 0
-               ? ring_norm(1.0, opened * board.bytes_a_clock / (bytes * board.rows_a_clock), 3)
-               : 1.0;
-}
-
-// IQ3_XXS keeps its codes, high bits and scales apart, 64, 32 and 2 bytes: one superblock of a row
-// opens DRAM as often as two. Q4_K's 144 bytes lie together.
-static_assert(ring_read_slowdown({100, 0, 1152, 64, 32, 2}, 1, 17408,
-                                 {128, 102400, 3.12, 384, 89, ring_rows_a_clock(384, 128, 2.52)}) >
-              2.0);
-static_assert(ring_read_slowdown({100, 0, 1152, 64, 32, 2}, 2, 17408,
-                                 {128, 102400, 3.12, 384, 89, ring_rows_a_clock(384, 128, 2.52)}) <
-              1.3);
-static_assert(ring_read_slowdown({144, 8, 0, 144}, 1, 17408, {128, 102400, 3.12, 384, 89}) == 1.0);
 
 // The shared memory of an SM on the boards of an architecture the tile is compiled for, the
 // architecture table's (generic_ring.cpp holds the two equal): what a kernel's CTAs share.
