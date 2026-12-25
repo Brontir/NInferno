@@ -547,6 +547,10 @@ def main() -> int:
             answer, asked = models("org/ggufmodels", "cache-models")
             case("gguf headers: the first whole, the others by their ends",
                  right(answer) and spans(first) == (0, 1) and spans(asked) == (6, 1))
+            # One file asked for twice at once: the second waits, and finds what the first has read.
+            twice, asked = models("org/ggufmodels", "cache-models-twice", "--headers=Q4_K_M,Q4_K_M")
+            case("one gguf header asked for by two threads: read once",
+                 twice == {"Q4_K_M": answer.get("Q4_K_M")} and spans(asked) == (0, 1))
             again, asked = models("org/ggufmodels", "cache-models")
             case("gguf headers kept: no request at all", right(again) and asked == [])
             headers = sorted((work / "cache-models").glob("models--org--ggufmodels/ninferno/*/gguf_headers.v1/*.header"))

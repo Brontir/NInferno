@@ -141,6 +141,7 @@ public:
     // asked for at once one is read whole, and the others wait to be read beside it.
     [[nodiscard]] std::unique_lock<std::mutex> alone() { return std::unique_lock(alone_); }
 
+    // Does nothing to a header that is here whole: a commit's files do not change.
     void keep(const std::string& path, std::uint64_t file_bytes, std::string whole);
     // One read by its ends beside reference().
     void keep(const std::string& path, std::uint64_t file_bytes, GgufHeaderEnds ends);
@@ -160,6 +161,7 @@ private:
     explicit GgufHeaders(std::filesystem::path dir) : dir_(std::move(dir)) {}
 
     void load();
+    [[nodiscard]] bool is_whole(const std::string& path) const;
     void write(const std::string& path, const Header& header) const;
     bool refer_to(const std::string& path, const std::string& whole, std::string arrays = {});
 

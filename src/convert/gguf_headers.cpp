@@ -399,11 +399,18 @@ GgufHeaders::Reference GgufHeaders::reference() {
     return {headers_.at(reference_).whole, reference_at_};
 }
 
+// Whether the header is here whole. Nothing takes such a one's place: it may be the reference,
+// whose arrays stand between the others' ends.
+bool GgufHeaders::is_whole(const std::string& path) const {
+    const auto it = headers_.find(path);
+    return it != headers_.end() && it->second.whole != nullptr;
+}
+
 void GgufHeaders::keep(const std::string& path, std::uint64_t file_bytes, std::string whole) {
     const std::lock_guard lock(mutex_);
     load();
     starts_.erase(path);
-    if (!refer_to(path, whole)) { return; }
+    if (is_whole(path) || !refer_to(path, whole)) { return; }
     Header& header = headers_[path];
     header         = {.file_bytes = file_bytes,
                       .whole      = std::make_shared<const std::string>(std::move(whole))};
@@ -413,6 +420,7 @@ void GgufHeaders::keep(const std::string& path, std::uint64_t file_bytes, std::s
 void GgufHeaders::keep(const std::string& path, std::uint64_t file_bytes, GgufHeaderEnds ends) {
     const std::lock_guard lock(mutex_);
     starts_.erase(path);
+    if (is_whole(path)) { return; }
     Header& header = headers_[path];
     header         = {.file_bytes = file_bytes, .ends = std::move(ends)};
     write(path, header);

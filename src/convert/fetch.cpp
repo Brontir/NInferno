@@ -2275,14 +2275,20 @@ std::string read_gguf_start(Hub& hub, const std::string& repo, const std::string
         return of.substr(0, static_cast<std::size_t>(bytes));
     };
     std::string out;
-    if (kept != nullptr) {
-        if (auto start = kept->find(file.path, file.size, 0, bytes)) { return std::move(*start); }
+    const auto known = [&]() -> std::optional<std::string> {
+        if (auto start = kept->find(file.path, file.size, 0, bytes)) { return start; }
         out = kept->start_of(file.path);
         if (size != 0 && out.size() >= bytes) { return first(out); }
+        return std::nullopt;
+    };
+    if (kept != nullptr) {
+        if (auto start = known()) { return std::move(*start); }
     }
     std::unique_lock<std::mutex> alone;
     if (kept != nullptr && header_alone && !kept->reference().whole) {
         alone = kept->alone();
+        // The reader it waited for may have read this very file.
+        if (auto start = known()) { return std::move(*start); }
         if (kept->reference().whole) { alone.unlock(); }
     }
     const Resolved resolved = hub.resolve(repo, commit, file);

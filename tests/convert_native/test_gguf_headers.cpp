@@ -235,6 +235,18 @@ void test_store(const fs::path& dir) {
           "any window of a kept header");
     check(!kept->find("m-Q4.gguf", first.bytes.size() + 1, 0, 100), "a file of another size: none");
 
+    // A second reader of the reference's own file, by its ends beside itself or whole: it stays.
+    auto own = header_by_ends(
+        *reference.whole, std::string_view(first.bytes).substr(0, 9000), first.bytes.size(),
+        [&](std::uint64_t begin, std::uint64_t bytes) { return first.bytes.substr(begin, bytes); });
+    check(own.has_value(), "the reference's own file by its ends");
+    if (own) { kept->keep("m-Q4.gguf", first.bytes.size(), std::move(*own)); }
+    check(kept->reference().whole == reference.whole, "the reference stays whole");
+    kept->keep("m-Q4.gguf", first.bytes.size(), first.bytes.substr(0, first.header));
+    check(kept->reference().whole == reference.whole && holds(*kept, "m-Q4.gguf", first) &&
+              holds(*kept, "sub/m-Q6.gguf", second),
+          "and the others with it");
+
     // Another process reads them from the disk.
     const auto copied = [&](const char* name) {
         fs::copy(dir / "a", dir / name, fs::copy_options::recursive);
