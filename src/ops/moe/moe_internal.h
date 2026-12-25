@@ -663,9 +663,9 @@ inline constexpr double kMoeNarrowTileSlots = 12;
 inline constexpr double kMoeMiddleTileSlots = 32;
 
 // The FP32 sums the W4A8 tile closes for a block of 32 weights: one, two at a scale per 16 of them,
-// four at a scale and a minimum per 16. Q6_K has a scale per 16 too, but counts as one: at 212
-// registers a thread four of its 16-slot CTAs fill an SM, and more shared memory for them only
-// takes the L1 cache's.
+// four at a scale and a minimum per 16. Q6_K has a scale per 16 too, but its six bits a weight keep
+// a CTA waiting for the memory all the same: as one its layers lose 0.2 % to the best counts on
+// average and 3.6 at most, as two 1.5 and 12.3 (Q3_K 1.7 and 7.5 as one, 0.6 and 3.7 as two).
 [[nodiscard]] constexpr int moe_w4a8_sums(QType format) {
     switch (format) {
     case QType::GGML_Q2_K:

@@ -133,7 +133,7 @@ def count_loss(rows, light, heavy, narrow, middle):
         if tile == 64:
             continue
         best = min(v for k, v in r["us"].items() if k.startswith(f"t{tile}_"))
-        loss.append(tile_us(r, tile, light, heavy) / best * 100 - 100)
+        loss.append(max(0.0, tile_us(r, tile, light, heavy) / best * 100 - 100))  # the shares round
     return sum(loss) / len(loss), max(loss)
 
 
