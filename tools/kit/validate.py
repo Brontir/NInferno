@@ -200,7 +200,7 @@ HERE = Path(__file__).resolve().parent
 REGISTRY = HERE.parents[1] / "src/spec/data/drafter_registry.json"
 HARD_REFERENCE = HERE / "hard50_reference.json"
 ACCEPT_TOLERANCE = 0.10   # pooled tokens a round against the lab cards' median (S5)
-ACCEPT_MIN_CARDS = 2      # lab cards a configuration's reference needs (S5)
+ACCEPT_MIN_CARDS = 1      # lab cards a configuration's reference needs (S5): the tokens a round are no card's
 ROUND_TOLERANCE = 0.10    # measured R(k) against the plan's round_cost (S6)
 PLAIN_STEADY = 0.05       # the tune's plain decode across its sections (S4)
 HARD_SDS = 2.0            # binomial standard deviations below the lab's lowest card (H3)
@@ -227,8 +227,9 @@ def acceptance_settings(text):
 
 
 def sections_of(measurements):
-    """The corpus sections plain decode measured, with their prompt counts."""
-    return {m.get("family"): m.get("prompts") for m in measurements
+    """The corpus sections plain decode measured. Not their prompt counts: a lab pair adds up its
+    runs, and an engine key has one corpus."""
+    return {m.get("family") for m in measurements
             if m.get("config") == "plain" and (m.get("tokens") or 0) > 0}
 
 
@@ -409,13 +410,13 @@ def judge_spec(doc, run, out, capped, registry, tolerance):
             if not pairs or not same_settings:
                 why = "no lab pair to compare with"
             elif not measured_it:
-                why = "the lab measured no " + label + (" (it measures no proposal head)" if "+head" in label else "")
+                why = "the lab measured no " + label
             elif not same_drafter:
                 why = "the lab measured " + label + " with another drafter (repo@revision)"
             elif len(lab_t) < len(same_drafter):
-                why = "the lab measured other sections or prompt counts"
+                why = "the lab measured other sections"
             else:
-                why = f"fewer than {ACCEPT_MIN_CARDS} lab cards"
+                why = f"fewer than {ACCEPT_MIN_CARDS} lab card(s)"
             row["status"] = "accepted"
             row["verdict"] = f"no reference: {why}"
             row["measured"] = round(user_t, 3)

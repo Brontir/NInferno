@@ -259,7 +259,8 @@ Asked& asked() {
 // Null where the pass lists no dense matrix (facts written before they were listed).
 std::shared_ptr<Matrices> matrices_of(const PassFacts& pass, const CardRates& card) {
     std::vector<LinearGroup> dense;
-    std::string key = std::to_string(card.compute_capability) + ":" + std::to_string(card.sms) +
+    std::string key = std::to_string(card.pci_device_id) + ":" +
+                      std::to_string(card.compute_capability) + ":" + std::to_string(card.sms) +
                       ":" + std::to_string(card.clock_hz) + ":" +
                       std::to_string(card.dram_bytes_per_s) + ":" + std::to_string(card.l2_bytes) +
                       ":" + std::to_string(int(card.activations));
@@ -375,6 +376,8 @@ StepPrices::StepPrices(StepPrices&&) noexcept            = default;
 StepPrices& StepPrices::operator=(StepPrices&&) noexcept = default;
 
 bool StepPrices::known() const { return matrices(1).has_value(); }
+
+ActivationMode StepPrices::activations() const { return impl_->card.activations; }
 
 std::optional<double> StepPrices::matrices(std::int32_t rows) const {
     return impl_->target ? impl_->target->over(rows) : std::nullopt;

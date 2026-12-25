@@ -226,6 +226,8 @@ public:
     // Whether it prices a plain step: the card's rates are known and its price covers the target's
     // matrices.
     [[nodiscard]] bool known() const;
+    // The activation mode its steps are priced in (the card's).
+    [[nodiscard]] ActivationMode activations() const;
     // The target's matrices over `rows` rows, seconds; nullopt where one has no price.
     [[nodiscard]] std::optional<double> matrices(std::int32_t rows) const;
     // A step of `streams` requests decoded together: a plain one for a configuration that drafts
