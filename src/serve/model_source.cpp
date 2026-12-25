@@ -129,11 +129,11 @@ void check_fits(const ServeOptions& options, const convert::FetchPlan& fetch,
     for (const auto& file : fetch.files) {
         const auto name = ascii_lower(fs::path(file).filename().string());
         if (name.ends_with(".gguf") && !name.starts_with("mmproj")) {
-            asked.quant = convert::gguf_quant_label(fs::path(file).filename().string());
+            // By its whole name: another file of the repository may carry its label.
+            asked.quant = convert::gguf_model_name(file);
             gguf        = true;
-            // A name without a quantization label (model.gguf): the plan could not name this
-            // file, so the start checks it.
-            if (asked.quant.empty()) { return; }
+            // A name without a quantization label (model.gguf): the start checks it.
+            if (convert::gguf_quant_label(fs::path(file).filename().string()).empty()) { return; }
             break;
         }
     }

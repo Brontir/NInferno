@@ -1169,6 +1169,32 @@ int test_registry_and_corpus() {
                       profile_from_published(*published).overall.config.label() == "dflash2:7",
                   "Muse Glimmer 1.5 on the RTX 5090 serves dflash2:7");
     }
+    // Google trained Gemma 4 a second time for four bits (QAT) and published an assistant for each
+    // of those weights: with the first model's one, half of the drafts are refused. A file finds
+    // its entry by its repository or by the base model its card names; one that nothing names is
+    // taken for the first model, by its shape.
+    for (const auto& [first, qat, assistant] :
+         {std::tuple{"google/gemma-4-31B-it", "google/gemma-4-31B-it-qat-q4_0-gguf",
+                     "google/gemma-4-31B-it-qat-q4_0-unquantized-assistant"},
+          std::tuple{"google/gemma-4-26B-A4B-it", "unsloth/gemma-4-26B-A4B-it-qat-GGUF",
+                     "google/gemma-4-26B-A4B-it-qat-q4_0-unquantized-assistant"},
+          std::tuple{"google/gemma-4-12B-it",
+                     "HauhauCS/Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced",
+                     "google/gemma-4-12B-it-qat-q4_0-unquantized-assistant"}}) {
+        const auto* model   = registry.by_repo(first);
+        const auto* trained = registry.by_repo(qat);
+        const std::string weights =
+            std::string(assistant).substr(0, std::string_view(assistant).rfind("-assistant"));
+        failures +=
+            check(model != nullptr && trained != nullptr && trained != model &&
+                      trained->drafters.size() == 1 && trained->drafters[0].repo == assistant &&
+                      trained->drafters[0].revision.size() == 40 &&
+                      registry.by_lineage(weights) == trained &&
+                      registry.by_lineage(first) == model && model->drafters[0].repo != assistant &&
+                      registry.nearest(model->engine, model->geometry, model->vocab_fingerprint,
+                                       false) == model,
+                  std::string(qat) + " drafts with the assistant of its own weights");
+    }
     // Muse Glimmer: the dense engine's DFlash, its drafter published only as a GGUF file.
     if (const auto* muse = registry.by_repo("unsloth/Muse-Glimmer-30B-GGUF")) {
         failures += check(muse->engine == "dense" && registry.supported("dflash", "dense") &&
@@ -1448,7 +1474,13 @@ int test_registry_and_corpus() {
                                   model.id + ": " + d.repo + " is pinned to a commit");
             }
         }
-        failures += check(!model.profiles.empty(), model.id + " publishes a profile");
+        // A profile of its own, or a pair the lab measured (spec/pairs.h).
+        const bool paired = std::ranges::any_of(registry.pairs(), [&](const auto& pair) {
+            return registry.by_repo(pair.target_repo.substr(0, pair.target_repo.find('@'))) ==
+                   &model;
+        });
+        failures +=
+            check(paired || !model.profiles.empty(), model.id + " was measured with its drafters");
         for (const auto& published : model.profiles) {
             // A chip (with an optional SM variant), an architecture, or "*": never a memory size.
             const auto cls = published.value("gpu_class", std::string());

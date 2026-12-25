@@ -71,7 +71,8 @@ void expect(bool ok, const std::string& what) {
 
 // What the exam allows, percent: what it finds and little more, so that a part of the law that
 // stops working shows. A build of another architecture finds as much within a tenth, one choice
-// aside: the dispatch knows the calls of the boards it is built for best (route_query).
+// aside: the dispatch knows the calls of the boards it is built for best (route_query). Under
+// "steady exact" are the light formats at 16 bits, whose price is that much too low.
 constexpr double kRefitGain    = 0.1;                    // three times it of the level
 constexpr double kHoldoutDrift = 0.5;                    // of the score its record states
 constexpr double kBoardWithin = 5.7, kBoardLevel = 11.0; // of each board's cells
@@ -83,9 +84,9 @@ struct Allowed {
 };
 
 constexpr Allowed kAllowed[] = {
-    {"tune", 2.7, 5.6, 23.0, 0.45, 3.3},  {"registry", 2.9, 5.2, 24.0, 0.6, 4.6},
-    {"steady", 4.1, 6.7, 27.0, 0.3, 4.8}, {"start exact", 3.1, 7.3, 18.0, 0.48, 5.9},
-    {"start", 2.7, 8.1, 20.0, 0.35, 4.3},
+    {"tune", 2.7, 5.6, 23.0, 0.45, 3.3},         {"registry", 2.9, 5.2, 24.0, 0.6, 4.6},
+    {"steady exact", 4.6, 16.6, 25.0, 0.8, 4.4}, {"steady", 4.1, 6.7, 27.0, 0.3, 4.8},
+    {"start exact", 3.4, 7.3, 18.0, 0.48, 5.9},  {"start", 2.7, 8.1, 20.0, 0.35, 4.3},
 };
 constexpr double kStartMeanLoss = 0.6, kStartWorstLoss = 4.9;    // of a start's choice
 constexpr double kUnseenMeanLoss = 0.35, kUnseenWorstLoss = 4.8; // on a board left out of the fit
@@ -211,6 +212,11 @@ terms_of(const Model& file, std::uint32_t board, const std::string& label, std::
     return prices.terms(config, config.proposal_head ? file.rows : sp::ProposalRows{}, streams);
 }
 
+// The activations a row of rounds ran with: "fast", the default, or "exact".
+ninferno::ActivationMode activations_of(const std::string& name) {
+    return name == "fast" ? ninferno::ActivationMode::Fast : ninferno::ActivationMode::Exact;
+}
+
 std::vector<Cell> cells() {
     std::vector<Cell> out;
     int unpriced   = 0;
@@ -251,6 +257,7 @@ std::vector<Cell> cells() {
     for (const auto& [source, name] : kMeasured) {
         const auto measured = fixture(name);
         for (const auto& row : measured.at("rows")) {
+            const auto activations = row.value("activations", std::string("fast"));
             for (const auto& [label, by_streams] : row.at("ms").items()) {
                 const Model* file = file_of(row, label == "plain" ? "" : mode_of(label));
                 if (file == nullptr) {
@@ -259,13 +266,15 @@ std::vector<Cell> cells() {
                 }
                 for (const auto& [streams, ms] : by_streams.items()) {
                     add({.source  = source,
-                         .model   = file->name(),
+                         .model   = file->name() + (activations == "fast" ? "" : " " + activations),
                          .config  = label,
                          .board   = board_of(row),
                          .streams = std::int32_t(std::stoi(streams)),
                          .ms      = ms.get<double>(),
-                         .file    = file},
-                        terms_of(*file, board_of(row), label, std::stoi(streams)));
+                         .every_mode = activations != "fast",
+                         .file       = file},
+                        terms_of(*file, board_of(row), label, std::stoi(streams),
+                                 activations_of(activations)));
                 }
             }
         }
@@ -290,8 +299,7 @@ std::vector<Cell> cells() {
                      .every_mode = activations != "fast",
                      .file       = file},
                     terms_of(*file, board_of(row), label, std::int32_t(i) + 1,
-                             activations == "fast" ? ninferno::ActivationMode::Fast
-                                                   : ninferno::ActivationMode::Exact));
+                             activations_of(activations)));
             }
         }
     }

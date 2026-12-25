@@ -161,6 +161,15 @@ int language_semantics() {
          "{{ 4 is divisibleby(2) }}{{ s is eq 'q' }}{{ s is in ['q', 'r'] }}",
          {{"f", false}, {"s", "q"}},
          "TrueFalseTrueTrueTrueTrueTrueFalse|bce|TrueTrueTrue"},
+        // llama.cpp #29244 and further: a sign wherever an operand is expected, after `else`, `and`
+        // or an operator too (Mistral 5 Nano's GGUF template: "x if c else -1"); filters and tests
+        // bind outside it.
+        {"{{ -n }}{{ +n }}{{ - n }}|{{ 7 if f else -1 }}|{{ -n if f else -n - 1 }}|{{ 5 - -n }}|"
+         "{{ -n|abs }}|{{ -n is number }}|{{ s[:-n] }}|{{ s[(s | length) - (s[-1] | length) - 1:] "
+         "}}|"
+         "{{ (true and -n) }}|{{ [-n, -1] | join(',') }}|{{ n -1 }}|{{ -x.y }}",
+         {{"n", 2}, {"f", false}, {"s", "abcd"}, {"x", {{"y", 1.5}}}},
+         "-22-2|-1|-3|7|2|True|ab|cd|-2|-2,-1|1|-1.5"},
         // llama.cpp #30929: \xHH escapes, two digits, code point HH as UTF-8.
         {"{{ message.content | replace(\"\\x00\", \"\") }}|{{ '\\xE9' }}|{{ '\\x414' }}|"
          "{{ '\\\\xE9' }}",

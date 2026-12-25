@@ -24,7 +24,7 @@ struct PromptLayout {
 };
 
 // Turns and reasoning sections follow the template's conventions; a template without turn markup
-// has no message layout.
+// has no message layout, only where its generation prompt leaves the reasoning.
 [[nodiscard]] PromptLayout inspect_prompt_layout(const text::TemplateOutput& rendered,
                                                  std::span<const Modality> media,
                                                  const chat::ChatConventions& conventions);
