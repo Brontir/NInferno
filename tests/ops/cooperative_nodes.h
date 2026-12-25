@@ -13,13 +13,14 @@
 #include <cstddef>
 #include <functional>
 #include <iostream>
+#include <set>
 #include <string>
 #include <vector>
 
 namespace ninferno::test {
 
 struct KernelNodes {
-    std::vector<const void*> kernels; // in the order of their launches
+    std::set<const void*> kernels;
     int cooperative = 0;
     std::string too_wide; // the first cooperative grid without a place for every CTA
 };
@@ -38,7 +39,7 @@ inline KernelNodes kernel_nodes(cudaGraph_t graph, int sms) {
         cudaKernelNodeParams kernel{};
         CUDA_CHECK(cudaGraphKernelNodeGetParams(node, &kernel));
         const auto* const entry = reinterpret_cast<const void*>(kernel.func);
-        out.kernels.push_back(entry);
+        out.kernels.insert(entry);
         cudaLaunchAttributeValue value{};
         CUDA_CHECK(cudaGraphKernelNodeGetAttribute(node, cudaLaunchAttributeCooperative, &value));
         if (value.cooperative == 0) { continue; }
@@ -63,7 +64,7 @@ inline int check_cooperative_grids(const std::string& what,
                                    const std::function<void(const DeviceContext&)>& body) {
     const DeviceContext device(0);
     const int sms = device.multiprocessor_count();
-    std::vector<const void*> alone;
+    std::set<const void*> alone;
     int failures = 0;
     for (const int blocks : {0, std::max(sms * 9 / 16, 1), sms - 2}) {
         WeightWalk walk(
