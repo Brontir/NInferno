@@ -161,6 +161,8 @@ NOT_DECIDING = {
     "src/core/arena.cu", "src/core/arena.h", "src/core/cache_file.h", "src/core/checked.h",
     "src/core/cuda_error.h", "src/core/device.cu", "src/core/device.h", "src/core/file_io.h",
     "src/core/hex.h", "src/core/host_pages.cpp", "src/core/host_pages.h", "src/core/per_device.h",
+    # what the host has left, which a page-locked buffer asks before it takes its pages
+    "src/core/host_memory.cpp", "src/core/host_memory.h", "src/core/parse.h",
     "src/core/sha256.cpp", "src/core/sha256.h",
     "src/core/per_device.cpp",  # the current device's ordinal (cudaGetDevice) for PerDevice (#620)
     "src/core/device_class_asks.h",  # how often a thread asked for its board, for the tests
