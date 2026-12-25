@@ -302,21 +302,35 @@ inline constexpr int kWideSpillTenths  = 11;
 inline constexpr int kWideWarpWords   = 32 * 8 + kWideWarpRows;
 inline constexpr int kWideOutputBytes = kWideWarps * kWideWarpWords * 4;
 
-// The CTAs of the activation's preparation: each takes tokens q and q + 8 of a sixteen.
+// The CTAs that prepare `tokens` tokens of the activation: each takes tokens q and q + 8 of a
+// sixteen.
 [[nodiscard]] constexpr int wide_prepare_ctas(int tokens) noexcept {
     const int rest = tokens % 16;
     return tokens / 16 * 8 + (rest < 8 ? rest : 8);
 }
 
+[[nodiscard]] NINFERNO_WIDE_HD constexpr int wide_prepared_token(int cta) noexcept {
+    return cta / 8 * 16 + cta % 8;
+}
+
+// The tokens of the call's units, all of which its preparation writes, zeros past the call's last
+// one. The tile asks for its activation only a few steps ahead: what no CTA had written came from
+// the DRAM, and it waited for that at every step. So calls of 40 to 52 tokens took 4 to 12 % longer
+// in the mean on six boards of RTX 40 and 50, calls of 72 or 80 tokens 5 to 14 % (45 % at most).
+[[nodiscard]] constexpr int wide_unit_tokens(int tokens, int columns) noexcept {
+    return (tokens + columns - 1) / columns * columns;
+}
+
 // Whether the tile of a pass begins while its preparation still runs, on a device that lets one
 // kernel begin under another (generic_wide.cuh, kCarveout): where each of the two has a CTA an SM
-// at most. Under the split of an SM's memory that the tile needs, an SM holds one CTA at a time, of
-// either kernel, where the driver's split holds six (RTX 5090 and 5070 Ti, CTAs of 9 216 and of
-// 15 424 bytes of shared memory: 1 at 12 % shared, 6 at the driver's). So a kernel of more CTAs
-// than SMs runs in turns there. 1 024 tokens of K 3840 were prepared in 18.4 us for 12.0 on an RTX
-// 5070 Ti and in 9.9 for 8.3 on an RTX 5090. Of the plans of five calls timed both ways, those of
-// a CTA an SM took 1.2 to 4.1 % less under the preparation on the RTX 5070 Ti (3.4 to 6.7 on the
-// RTX 5090, the median plan of a call) and those of two CTAs an SM 0.8 to 1.1 % more (0.0 to 1.3).
+// at most (of the preparation those with a token of the call, not the few that only write zeros).
+// Under the split of an SM's memory that the tile needs, an SM holds one CTA at a time, of either
+// kernel, where the driver's split holds six (RTX 5090 and 5070 Ti, CTAs of 9 216 and of 15 424
+// bytes of shared memory: 1 at 12 % shared, 6 at the driver's). So a kernel of more CTAs than SMs
+// runs in turns there. 1 024 tokens of K 3840 were prepared in 18.4 us for 12.0 on an RTX 5070 Ti
+// and in 9.9 for 8.3 on an RTX 5090. Of the plans of five calls timed both ways, those of a CTA an
+// SM took 1.2 to 4.1 % less under the preparation on the RTX 5070 Ti (3.4 to 6.7 on the RTX 5090,
+// the median plan of a call) and those of two CTAs an SM 0.8 to 1.1 % more (0.0 to 1.3).
 [[nodiscard]] constexpr bool wide_begins_under(const WideGrid& g, int tokens, int sms) noexcept {
     return wide_prepare_ctas(tokens) <= sms && g.ctas() <= sms;
 }
