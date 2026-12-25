@@ -14,8 +14,11 @@
 #include <exception>
 #include <initializer_list>
 #include <iostream>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -405,6 +408,64 @@ void test_mark_on_the_anchor(bool keyed) {
     }
 }
 
+// A conversation that keeps one anchor. The next turn's takes the image of the old one, and somebody
+// closes the page while that capture is made, beside another's answer: the old anchor comes back as
+// it was, the rows of the drafter's sliding layer too, and the question behind it, asked in other
+// words, goes on from there.
+void test_closed_in_a_capture(bool keyed) {
+    ninferno::EngineOptions options                         = small_server(2, 4);
+    options.context_cache.max_long_anchors_per_continuation = 1;
+    options.speculative.backend                             = ninferno::SpeculativeBackend::DFlash;
+    options.speculative.draft_tokens                        = 3;
+    rt::ResolvedRequestOptions request; // the model drafts nothing
+    request.execution.speculation = ninferno::RequestSpeculation{.draft_tokens = 0};
+    Served engine(options);
+    std::mutex mutex;
+    std::optional<Served::Core::Submission> leaving;
+    bool in_capture          = false; // closed before the capture was whole
+    engine.model().in_decode = [&] {  // the other's rounds come between two steps of a capture
+        const std::lock_guard lock(mutex);
+        if (leaving && engine.program().has_unsettled_state_fork()) {
+            in_capture = engine.program().has_context_transaction();
+            leaving.reset();
+        }
+    };
+    const Served::Core::Submission beside = engine.submit(prompt(1, 64), 300, true, request);
+    while (engine.stats().decode_rounds == 0) { std::this_thread::yield(); }
+    const auto ask = [&](Chat& chat) {
+        return engine.run(render(chat), 4, true, request).reused_prompt_tokens;
+    };
+    Chat chat{.id = 1, .keyed = keyed};
+    chat.question_of(400);
+    (void)ask(chat);
+    chat.question_of(300);
+    (void)ask(chat);
+    Chat next = chat;
+    next.question_of(200);
+    auto asked = render(next);
+    // A shared prefix there as well: its page is a copy to wait for.
+    asked.context_cache.opportunities.push_back(
+        {.kind        = PromptCacheMarkerKind::SharedStablePrefix,
+         .evidence    = SharedCandidateEvidence::ExplicitBoundary,
+         .frontier    = next.before,
+         .input_order = 9});
+    {
+        const std::lock_guard lock(mutex);
+        leaving.emplace(engine.submit(std::move(asked), 4, true, request));
+    }
+    chat.other_question_of(250);
+    const std::uint32_t reused = ask(chat);
+    const std::lock_guard lock(mutex);
+    const std::string name = with("closed in a capture", keyed);
+    if (leaving) { throw std::runtime_error(name + ": no round came between"); }
+    if (in_capture && reused != chat.before) {
+        throw std::runtime_error(name + ": the other question went on from " +
+                                 std::to_string(reused) + ", not " + std::to_string(chat.before));
+    }
+    const std::vector<std::string> faults = engine.model().texts.take_faults();
+    if (!faults.empty()) { throw std::runtime_error(name + ": " + faults.front()); }
+}
+
 } // namespace
 
 int main() {
@@ -433,6 +494,7 @@ int main() {
     test(test_both_let_go);
     test(test_page_on_the_host);
     test(test_mark_on_the_anchor);
+    test(test_closed_in_a_capture);
     if (failed == 0) { std::cout << "OK conversations\n"; }
     return failed == 0 ? 0 : 1;
 }
