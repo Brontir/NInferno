@@ -37,7 +37,7 @@ struct CutCosts {
     float read_again; // a pass over weights that have left the L2
 };
 
-// Fitted by tools/fits/qwen4_hc/fit_cut.py on 9 to 4096 columns in every cut (decision 195). Where
+// Fitted by tools/fits/qwen4_hc/fit_cut.py on 9 to 4096 columns in every cut (decision 207). Where
 // a call's kernels start before their input is there (programmatic dependent launch), a CTA of all
 // rows loads its slices behind the products, and one of a band starts with its weights loaded.
 inline constexpr CutCosts kCutCosts{1.0F, 2.0F, 2.0F, 0.75F, 2.0F};
