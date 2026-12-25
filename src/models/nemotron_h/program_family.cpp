@@ -383,7 +383,6 @@ private:
             const auto index =
                 index_bindings(state.text_cache, state.text_cache.batch_layer_view(0).block_tables,
                                fb.text_kv_table_rows, fb.target_valid_columns);
-            const GdnReplayRecords records = core.replay_records->narrowed(width);
             {
                 auto scope = core.work.scope();
                 const Bindings bound{.attention = layers,
@@ -391,7 +390,7 @@ private:
                                      .mamba     = &core.state_images.linear(),
                                      .slots     = fb.state_source_slots,
                                      .batch     = b,
-                                     .records   = &records};
+                                     .records   = core.replay_records};
                 const Tensor normed =
                     pass_.forward(core.work, fb.verify_ids.view({columns}),
                                   fb.target_positions.view({columns}), bound,

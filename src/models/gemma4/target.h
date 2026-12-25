@@ -8,6 +8,7 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "models/gemma4/model.h"
+#include "models/gemma4/workspace.h"
 #include "models/speculation/draft_target.h"
 #include "ninferno/ops/gemma4_attention.h"
 
@@ -114,10 +115,10 @@ public:
            std::int32_t prefill_chunk, bool kv_fp8 = false, bool kv_fp8_full = false);
 
     // Activations of one whole chunk and of a head over `head_columns` columns, plus every Op's
-    // own transient capacity taken at its worst T.
+    // own transient capacity taken at its worst T, over caches of `coded` rows.
     [[nodiscard]] static std::size_t workspace_bytes(const Model& model, std::int32_t max_context,
                                                      std::int32_t prefill_chunk,
-                                                     std::int32_t head_columns);
+                                                     std::int32_t head_columns, CodedRows coded);
 
     // Embeds the T ids already on the device and runs every layer over them at the absolute
     // positions `pos`; returns final_norm(x), the head's input, carved from the workspace.

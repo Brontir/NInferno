@@ -266,7 +266,10 @@ struct QuantRow {
     // an own fit the streams would otherwise share, the own context; the asked one when pinned;
     // 0 (automatic) otherwise.
     std::uint32_t launch_context = 0;
-    bool largest                 = false; // the rule's pick
+    // The own context of each stream beside the drafter the pick's start keeps, where shorter than
+    // what plain decode alone holds (choice::Choice::plain_context, DECISIONS 188); 0: not shorter.
+    std::uint32_t drafter_context = 0;
+    bool largest                  = false; // the rule's pick
     // The choice model's speed at the plan's storages (product/choice/choice.h): one stream of the
     // asked ones decoding at `estimate_depth` tokens in its window (a quarter of the asked context,
     // under Auto of its first step min(native, 32K); the same for every row, so the rows compare;
@@ -412,6 +415,11 @@ using PlanAt = std::function<PlannedSpeculation(const DryRunInputs&)>;
 [[nodiscard]] std::uint32_t own_context_of(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                                            const PlannedSpeculation& served,
                                            const PlanAt& plan_at = {});
+
+// Whether the streams share a pool the user pinned beside an automatic context (--kv-capacity): it
+// is theirs whatever context each takes, so no shorter context makes room for a candidate and none
+// is a stream's own (DECISIONS 188).
+[[nodiscard]] bool shares_pinned_pool(const EngineOptions& options) noexcept;
 
 // Whether every stream of `inputs` holds `context` of its own (the plan at that pinned context).
 [[nodiscard]] bool holds_own_context(const PlanSourceFacts& facts, const DryRunInputs& inputs,

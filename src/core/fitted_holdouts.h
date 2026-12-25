@@ -417,11 +417,11 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "DECISIONS 68")},
     {kChoice, "kGemmaPromptCost",
      Holdout::checked(
-         "190 calls of Gemma 4's prompt kernel over FP8 rows: 38 sets of layer, tokens and prefix "
-         "on the RTX 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a generation's boards "
-         "together",
+         "266 calls of Gemma 4's prompt kernels over one-byte rows: 38 sets of layer, tokens and "
+         "prefix on the RTX 3060, 3090, 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a "
+         "generation's boards together",
          "each board by the fit of its generation's others", "relative error of a call's time",
-         "7.3 % rms, -16 .. +22 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 170)")},
+         "6.9 % rms, -16 .. +22 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 144, 170)")},
     {kChoice, "kGemmaPromptLaunchSeconds",
      Holdout::none("the same calls: 0, 3, 5, 7 and 9 us tried, the costs fitted anew with each",
                    "3 and 5 give the smallest error of both generations together; none left out",
@@ -455,11 +455,12 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
     {kChoice, "kKvSmRate",
      Holdout::none(
          "Qwen3.5's geometry: one token's call over 8K to 64K tokens on nine boards "
-         "(tools/fits/kv_read/fit_kv_read.py); Gemma 4 12B's BF16 full layer on the RTX 2080 "
-         "Ti, its int8 rows there and on the 3090 (g4cen.sh at 8K and 32K; the RTX 3060 confirms "
-         "the ga10x row within 2.3 %); the dense D128 layer's BF16 and int8 rows on the RTX 2080 "
-         "Ti (dncen.sh at 8K and 32K, two censuses 1 % apart); Volta: the Quadro GV100's census at "
-         "7K and 82K (Gemma 4 12B's BF16 full layer 707 us a call for 153 MB)",
+         "(tools/fits/kv_read/fit_kv_read.py); Gemma 4 12B's BF16 full layer and its int8 rows on "
+         "the RTX 2080 Ti (g4cen.sh at 8K and 32K); the int8 rows of the 12B, 26B-A4B and 31B on "
+         "the RTX 3060 (the attention bench at 8K and 64K; at the DRAM's rate there and on the "
+         "RTX 3090); the dense D128 layer's BF16 and int8 rows on the RTX 2080 Ti (dncen.sh at 8K "
+         "and 32K, two censuses 1 % apart); Volta: the Quadro GV100's census at 7K and 82K (Gemma "
+         "4 12B's BF16 full layer 707 us a call for 153 MB)",
          "one card a Turing or Volta row, two or three another: nothing left out",
          "DECISIONS 140; choice_constants.h at KvSmRate")},
     {kChoice, "kMoeChunkShare",
@@ -875,6 +876,22 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
          "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
          "tools/fits/moe/expert_slots.py, DECISIONS 136",
          "4 is taken for its worst case: R8 at most 3.0 % behind the register MMA, 11.2 at 5")},
+    {kMoeInternal, "kMoeWideReadBytes",
+     Holdout::checked(
+         "moe_bench, a call on the streaming tiles against the ones of 64 slots at T = 64..512, "
+         "2310 cells of 39 layers in 15 formats, E 32 to 256: RTX 3060, 3090, 4060 Ti, 4090, "
+         "5070 Ti, 5090; 1428 of them were predicted first",
+         "each board in turn: the pair of least mean loss on the other five that leaves no call "
+         "there behind the wide tiles",
+         "a call kept on the streaming tiles over the wide ones, at most",
+         "a board left out loses 0.0 to 12.6 %", "tools/fits/moe/wide_slots.py, DECISIONS 184",
+         "five boards find the shipped pair without themselves; without the RTX 4060 Ti the "
+         "streaming tiles run on to 10.5 slots, too far for its gpt-oss")},
+    {kMoeInternal, "kMoeStreamReadBytes",
+     Holdout::checked("the same cells", "the same pairs",
+                      "a call kept on the streaming tiles over the wide ones, at most",
+                      "a board left out loses 0.0 to 12.6 %",
+                      "tools/fits/moe/wide_slots.py, DECISIONS 184")},
     {kMoeInternal, "kDownWarpSteps",
      Holdout::checked(
          "moe_bench, a call by the down stage's schedule, exact to 0.2 us: 41 formats and K "

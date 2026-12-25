@@ -106,14 +106,13 @@ struct ContextResolution {
 struct KernelWarmUpResolution {
     bool ran                             = false;
     std::uint32_t prefill_widths         = 0; // the covered range's upper edge (1..N)
-    std::vector<std::uint32_t> widths_run;    // the widths actually run, ascending (none when
-                                              // the loop was kept from an earlier start: then
-                                              // one decode request ran, #1299)
+    std::vector<std::uint32_t> widths_run;    // one width of every class of 1..N, ascending
     std::uint32_t graph_passes           = 0;
     double seconds                       = 0.0;
     std::size_t lasting_bytes            = 0;
     std::size_t stack_limit_before_bytes = 0;
-    std::size_t stack_limit_bytes        = 0;
+    std::size_t stack_limit_bytes         = 0;
+    std::size_t stack_limit_planned_bytes = 0; // plan_frame_bytes
     std::string stack_limit_source;
     // Device memory the Host tier's pinning takes (page tables for the pinned bytes), measured and
     // reserved in the fit.
@@ -123,16 +122,6 @@ struct KernelWarmUpResolution {
     std::size_t graph_returned_bytes = 0;
     // Reserve added after a probe's graphs did not fit under the allowance (0 when they did).
     std::size_t graph_shortfall_bytes = 0;
-    // The width loop kept from an earlier start (warmup_cache.h). The warm-up is priced at what
-    // the plan reserved for it (reserve_bytes): this is that less what the loop left (or, kept,
-    // what the probe left).
-    bool from_cache                  = false;
-    std::size_t allowance_reserve_bytes = 0;
-    // What the plan reserved for the warm-up (the allowance, or the larger cold loop's bytes a kept
-    // record names), and whether its process had launched no kernel before (warmup_cache.h).
-    std::size_t reserve_bytes = 0;
-    bool cold                 = false;
-    std::string key_text; // its record's key (warmup_cache.h; empty: none kept)
 };
 
 // One served model: whatever its family, one execution under the one Program.

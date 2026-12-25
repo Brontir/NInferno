@@ -12,10 +12,19 @@
 //   - Alone, with no more columns than the chain's length, with two more (behind MTP the 8 one tile
 //     of the verify kernels holds) and with all a row may have (16): the text, the counters, rounds
 //     that went on from a side draft, fewer rounds in all.
-//   - The same engine again, byte for byte: every output budget around the round's width, a stop
-//     token at every place of a stretch of the text, a context that ends inside a round.
+//   - The same engine again: every output budget around the round's width, up to near-ties too (a
+//     round short of room verifies other columns), a stop token at every place of a stretch of the
+//     text, a context that ends inside a round.
+//   - A text to write again, with copies on: rounds that verify the copy alone, wider than any with
+//     a drafter; output budgets and a context that end inside one; and a request takes the rounds
+//     it takes in a new engine, whatever the requests before it copied.
 //   - Four requests at once beside copy rounds, and a second turn that resumes from what mended
 //     rounds left in the context cache.
+//   - A request others join under a load bound: its rounds narrow and widen again, and a DFlash2
+//     drafter's context takes what the last wide one brought in a launch of its own.
+//   - A request alone in an engine for two and for eight: the text and the rounds of an engine for
+//     one, drafts and copies alike.
+//   - The same texts under a frequency penalty, up to near-ties of what is left after it.
 //   - A sampled request with penalties: its counters.
 // NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT names a Gemma 4, NINFERNO_TEST_GEMMA4_SIDE_DRAFTER its MTP
 // assistant; NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT a Qwen 3.5, 3.6 or 3.8 with its MTP layer;
@@ -46,6 +55,9 @@ constexpr std::uint32_t kOutputs = 192;
 // The columns chosen, none past the chain's length: what an automatic count without a price gives.
 constexpr std::uint32_t kNoMore = ninferno::SpeculativeOptions::kSideDraftsAuto;
 constexpr double kBugGap        = 1.0; // nats: a divergence this decisive is a defect
+// Twice that for each time the output already has a token: one counted twice or not at all is
+// decisive in half of the places where it changes the text.
+constexpr float kPenalty = 2.0F;
 
 // A model and the marks of its chat template without thinking.
 struct Subject {
@@ -75,24 +87,36 @@ void check(bool condition, const std::string& message) {
 }
 
 struct Divergence {
+    struct Pick {
+        TokenId token  = 0;
+        double penalty = 0; // what the request's penalty takes off its logit
+    };
+
     std::string label;
     std::vector<TokenId> prefix; // the prompt and the tokens both have
-    TokenId reference = 0;
-    TokenId candidate = 0;
+    Pick reference;
+    Pick candidate;
 };
 
 std::vector<Divergence> divergences;
 
-// Records the first token that differs from the reference's.
+// Records the first token that differs from the reference's, both under `penalty` for each time
+// the output already has a token.
 void compare_near(const std::vector<TokenId>& prompt, const std::vector<TokenId>& reference,
-                  const std::vector<TokenId>& candidate, const std::string& label) {
+                  const std::vector<TokenId>& candidate, const std::string& label,
+                  float penalty = 0.0F) {
     const auto [r, c] =
         std::mismatch(reference.begin(), reference.end(), candidate.begin(), candidate.end());
     if (r == reference.end() || c == candidate.end()) {
         check(r == reference.end() && c == candidate.end(), label + ": another length");
         return;
     }
-    Divergence d{.label = label, .prefix = prompt, .reference = *r, .candidate = *c};
+    const auto pick = [&](TokenId token) {
+        return Divergence::Pick{
+            .token   = token,
+            .penalty = penalty * static_cast<double>(std::count(reference.begin(), r, token))};
+    };
+    Divergence d{.label = label, .prefix = prompt, .reference = pick(*r), .candidate = pick(*c)};
     d.prefix.insert(d.prefix.end(), reference.begin(), r);
     divergences.push_back(std::move(d));
 }
@@ -124,10 +148,10 @@ ninferno::RequestOptions greedy(std::uint32_t outputs) {
     return options;
 }
 
-// The same under a penalty by how often the text already has a token.
+// The same under a penalty by how often the output already has a token.
 ninferno::RequestOptions penalized(std::uint32_t outputs) {
     ninferno::RequestOptions options             = greedy(outputs);
-    options.execution.sampling.frequency_penalty = 0.6F;
+    options.execution.sampling.frequency_penalty = kPenalty;
     return options;
 }
 
@@ -162,6 +186,24 @@ constexpr const char* kPrompts[] = {
     "northern pier at seven every morning, carries nine crates of lemons to the island, and comes "
     "back before the tide turns.",
 };
+
+constexpr const char* kPassage =
+    "Write the text below again, word for word, and nothing else.\n\n"
+    "The harbor master kept two ledgers. In the first he wrote the name of every ship, the hour it "
+    "tied up, what it carried and what it owed. In the second, which nobody had asked him to keep, "
+    "he wrote what the crews told him: that the lamp on Gull Rock had burned green for a week, "
+    "that "
+    "a whale had followed the mail boat as far as the second buoy, that the cook of the Petrel "
+    "could "
+    "tell the weather from the way his bread rose. When the new inspector came down from the city, "
+    "he read the first ledger in an afternoon and found three small mistakes. He asked for the "
+    "second one only because it lay on the same shelf. He sat with it until the oil ran out, and "
+    "in "
+    "the morning he asked whether he might take it back with him. The harbor master said no, but "
+    "he "
+    "gave him a pen, and showed him the first empty page. Years later both ledgers went to the "
+    "museum on the hill, where the first is kept in a drawer and the second lies open under glass, "
+    "turned to a new page on the first day of every month.";
 
 std::vector<TokenId> chat(const ninferno::Engine& engine, const Subject& subject,
                           const std::string& text) {
@@ -203,18 +245,20 @@ void alone(const Subject& subject, std::uint32_t sides, const std::vector<Refere
               << " mended\n";
     check(mended > 0 && rounds < chains, name + ": no round went on from a side draft");
 
-    // The penalty counts every token of a text once, whoever counts it: the chains' texts again,
-    // but for a near tie, which the scorer cannot tell under a penalty.
-    std::size_t same = 0;
-    for (const Reference& reference : references) {
+    // The penalty counts every token of a text once, whoever drafted it.
+    mended = 0;
+    for (std::size_t i = 0; i < references.size(); ++i) {
+        const Reference& reference = references[i];
+        const std::string label    = name + ", penalized, prompt " + std::to_string(i);
         const ninferno::GenerationResult result =
             engine.generate(engine.prepare_tokens(reference.prompt),
                             penalized(static_cast<std::uint32_t>(reference.penalized.size())));
-        check_counters(result, sides, name + ", penalized");
-        same += tokens_of(result) == reference.penalized ? 1 : 0;
+        check_counters(result, sides, label);
+        compare_near(reference.prompt, reference.penalized, tokens_of(result), label, kPenalty);
+        mended += result.speculative.mended_rounds;
     }
-    std::cout << name << ": " << same << " of " << references.size() << " penalized texts\n";
-    check(2 * same > references.size(), name + ": the penalized texts are not the chains'");
+    std::cout << name << ", penalized: " << mended << " mended rounds\n";
+    check(mended > 0, name + ", penalized: no round went on from a side draft");
 
     const std::vector<TokenId>& prompt = references.front().prompt;
     // Every budget around a round's width, and those whose last KV page (64 tokens) ends with the
@@ -228,9 +272,8 @@ void alone(const Subject& subject, std::uint32_t sides, const std::vector<Refere
         const ninferno::GenerationResult result =
             engine.generate(engine.prepare_tokens(prompt), greedy(budget));
         check_counters(result, sides, name + ", budget " + std::to_string(budget));
-        check(tokens_of(result) ==
-                  std::vector<TokenId>(own.begin(), own.begin() + std::ptrdiff_t(budget)),
-              name + ": an output budget of " + std::to_string(budget) + " changes the text");
+        compare_near(prompt, {own.begin(), own.begin() + std::ptrdiff_t(budget)}, tokens_of(result),
+                     name + ", an output budget of " + std::to_string(budget));
     }
     for (std::size_t at = 20; at < 40; ++at) {
         const TokenId stop               = own[at];
@@ -245,11 +288,12 @@ void alone(const Subject& subject, std::uint32_t sides, const std::vector<Refere
     }
 }
 
-// A context that ends inside a round: the chain and its side drafts keep within it. The text goes
-// on from every place of a stretch, so the rounds meet the end in every way.
-void context_end(const Subject& subject, const Reference& reference) {
-    ninferno::EngineOptions options = options_for(subject, subject.most());
-    options.max_context             = static_cast<std::uint32_t>(reference.prompt.size()) + 64;
+// A context that ends inside a round: the chain and its side drafts, or a copy alone, keep within
+// it. The text goes on from every place of a stretch, so the rounds meet the end in every way.
+void context_end(const Subject& subject, const Reference& reference, std::uint32_t copies) {
+    ninferno::EngineOptions options        = options_for(subject, subject.most());
+    options.speculative.ngram_draft_tokens = copies;
+    options.max_context   = static_cast<std::uint32_t>(reference.prompt.size()) + 64;
     options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(options.max_context);
     options.prefill_chunk = 128;
     ninferno::Engine engine(options);
@@ -260,22 +304,60 @@ void context_end(const Subject& subject, const Reference& reference) {
         const std::uint32_t room = 64 - from;
         const ninferno::GenerationResult result =
             engine.generate(engine.prepare_tokens(prompt), greedy(room));
-        const std::string label = "the context's end " + std::to_string(room) + " tokens on";
+        const std::string label = std::string(copies != 0 ? "a copy at " : "") +
+                                  "the context's end " + std::to_string(room) + " tokens on";
         check_counters(result, subject.most(), label);
         check(result.generated_token_ids.size() == room, label + ": another length");
         compare_near(prompt, {begin, begin + std::ptrdiff_t(room)}, tokens_of(result), label);
     }
 }
 
-// Four requests at once, copy rounds on behind MTP (a batch copies where half its rows do: the two
-// that repeat a text), and a second turn over the context cache.
+// One request at a time with copies on, up to 63 drafts of a copy alone: `passage` is a text to
+// write again, `other` one that is not.
+void copying(const Subject& subject, const Reference& passage, const Reference& other) {
+    ninferno::EngineOptions options        = options_for(subject, subject.most());
+    options.speculative.ngram_draft_tokens = 63;
+    ninferno::Engine engine(options);
+    const auto answer = [&](const Reference& reference, std::uint32_t outputs) {
+        return engine.generate(engine.prepare_tokens(reference.prompt), greedy(outputs));
+    };
+    const ninferno::GenerationResult fresh = answer(other, kOutputs);
+    const ninferno::GenerationResult wide  = answer(passage, kOutputs);
+    check_counters(wide, subject.most(), "a text again");
+    compare_near(passage.prompt, passage.tokens, tokens_of(wide), "a text again");
+    std::cout << "a text again: " << wide.speculative.rounds << " rounds against " << passage.rounds
+              << ", " << wide.speculative.copy_rounds << " with a copy\n";
+    // Rounds of sixteen columns would take twelve and more.
+    check(wide.speculative.copy_rounds > 0 && 16 * wide.speculative.rounds < kOutputs,
+          "a text again: no round verified a copy alone");
+    const ninferno::GenerationResult after = answer(other, kOutputs);
+    check(tokens_of(after) == tokens_of(fresh) &&
+              after.speculative.rounds == fresh.speculative.rounds &&
+              after.speculative.copy_rounds == fresh.speculative.copy_rounds &&
+              after.speculative.drafted_tokens == fresh.speculative.drafted_tokens,
+          "what a request's copies did outlives it (" + std::to_string(fresh.speculative.rounds) +
+              " rounds, " + std::to_string(fresh.speculative.copy_rounds) + " with a copy, then " +
+              std::to_string(after.speculative.rounds) + " and " +
+              std::to_string(after.speculative.copy_rounds) + ")");
+    const std::vector<TokenId> own = tokens_of(wide);
+    for (const std::uint32_t budget :
+         {1U, 2U, 31U, 32U, 33U, 62U, 63U, 64U, 65U, 66U, 127U, 128U, 129U, 191U}) {
+        const ninferno::GenerationResult result = answer(passage, budget);
+        const std::string label                 = "a text again, budget " + std::to_string(budget);
+        check_counters(result, subject.most(), label);
+        compare_near(passage.prompt, {own.begin(), own.begin() + std::ptrdiff_t(budget)},
+                     tokens_of(result), label);
+    }
+}
+
+// Four requests at once with copies on (two of them repeat a text, enough for the copy window at
+// four rows), and a second turn over the context cache.
 void together(const Subject& subject, std::span<const Reference> references) {
     const std::uint32_t sides              = subject.most();
-    const bool copying                     = subject.backend == ninferno::SpeculativeBackend::Mtp;
     ninferno::EngineOptions options        = options_for(subject, sides);
     options.max_concurrency                = 4;
     options.kv_capacity                    = ninferno::KvCapacityPolicy::explicit_capacity(16384);
-    options.speculative.ngram_draft_tokens = copying ? 15 : 0;
+    options.speculative.ngram_draft_tokens = 15;
     options.context_cache.enabled          = true;
     options.context_cache.host_state_slots = 4;
     options.context_cache.host_kv_capacity_bytes = std::size_t{256} << 20;
@@ -297,7 +379,7 @@ void together(const Subject& subject, std::span<const Reference> references) {
         copies += first.back().speculative.copy_rounds;
     }
     std::cout << "four at once: " << mended << " mended rounds, " << copies << " copy rounds\n";
-    check(mended > 0 && (copies > 0) == copying, "four at once: no mended round or no copy round");
+    check(mended > 0 && copies > 0, "four at once: no mended round or no copy round");
     for (std::size_t i = 0; i < references.size(); ++i) {
         // The next turn resumes from what the first one's rounds left, and says the same as a
         // request that computes it all.
@@ -345,27 +427,101 @@ void score_divergences(const Subject& subject) {
     options.context_cache.host_kv_capacity_bytes = 0;
     ninferno::Engine scorer(options);
     for (const Divergence& d : divergences) {
-        const auto score = [&](TokenId token) {
+        const auto score = [&](const Divergence::Pick& pick) {
             std::vector<TokenId> sequence = d.prefix;
-            sequence.push_back(token);
+            sequence.push_back(pick.token);
             return static_cast<double>(
-                scorer.score_tokens(sequence, static_cast<std::uint32_t>(d.prefix.size())).back());
+                       scorer.score_tokens(sequence, static_cast<std::uint32_t>(d.prefix.size()))
+                           .back()) -
+                   pick.penalty;
         };
         const double reference = score(d.reference);
         const double candidate = score(d.candidate);
         std::cout << subject.name << ", a divergence, " << d.label << ", after " << d.prefix.size()
-                  << " tokens: " << d.reference << " (" << reference << ") against " << d.candidate
-                  << " (" << candidate << ")\n";
+                  << " tokens: " << d.reference.token << " (" << reference << ") against "
+                  << d.candidate.token << " (" << candidate << ")\n";
         check(std::abs(reference - candidate) <= kBugGap, d.label + ": a decisive divergence");
     }
     divergences.clear();
+}
+
+// One request decodes on while others join it for a few tokens each, and a load bound keeps the
+// rounds they share two drafts deep.
+void joined(const Subject& subject, const Reference& longer, std::span<const Reference> joiners) {
+    ninferno::EngineOptions options = options_for(subject, subject.most());
+    options.max_concurrency         = 2;
+    options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(8192);
+    options.speculative.load        = {{.lanes = 2, .draft_tokens = 2}};
+    ninferno::Engine engine(options);
+    ninferno::GenerationHandle held =
+        engine.submit(engine.prepare_tokens(longer.prompt), greedy(kOutputs));
+    constexpr std::uint32_t kFew = 16;
+    for (const Reference& reference : joiners) {
+        const ninferno::GenerationResult result =
+            engine.generate(engine.prepare_tokens(reference.prompt), greedy(kFew));
+        compare_near(reference.prompt,
+                     {reference.tokens.begin(), reference.tokens.begin() + std::ptrdiff_t(kFew)},
+                     tokens_of(result), "a request that joins");
+    }
+    const ninferno::GenerationResult result = held.wait();
+    compare_near(longer.prompt, longer.tokens, tokens_of(result), "a request others join");
+    std::cout << "a request others join: " << result.speculative.capped_rounds << " rounds of "
+              << result.speculative.rounds << " under the bound\n";
+    check(result.speculative.capped_rounds > 0 &&
+              result.speculative.capped_rounds < result.speculative.rounds,
+          "a request others join: its rounds did not narrow and widen");
+}
+
+// A request alone in an engine for more has the text and the rounds it has in an engine for one: a
+// round's frame is laid out for the rows of its window, which the next round's drafts are read by.
+// Its side drafts are of rounds of one row alone, as the products' tables have them, so those
+// rounds have a window of one row in an engine for any number.
+void roomy(const Subject& subject, std::span<const Reference> references) {
+    struct Alone {
+        std::vector<TokenId> tokens;
+        std::uint64_t rounds = 0, accepted = 0, mended = 0, copies = 0;
+
+        bool operator==(const Alone&) const = default;
+    };
+
+    std::vector<Alone> one;
+    for (const std::uint32_t places : {1U, 2U, 8U}) {
+        ninferno::EngineOptions options =
+            options_for(subject, ninferno::SpeculativeOptions::kSideDraftsAuto);
+        options.speculative.side_drafts = {
+            {.draft_tokens = subject.depth, .rows = 1, .columns = 4}};
+        options.speculative.ngram_draft_tokens = 63;
+        options.max_concurrency                = places;
+        // Two contexts at most: one request runs, and the 27B's eight lanes fit a card of 16 GB.
+        options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(std::min(places, 2U) *
+                                                                            options.max_context);
+        ninferno::Engine engine(options);
+        for (std::size_t i = 0; i < references.size(); ++i) {
+            const ninferno::GenerationResult result =
+                engine.generate(engine.prepare_tokens(references[i].prompt), greedy(kOutputs));
+            const ninferno::SpeculativeStats& s = result.speculative;
+            Alone now{tokens_of(result), s.rounds, s.accepted_tokens, s.mended_rounds,
+                      s.copy_rounds};
+            if (places == 1) {
+                one.push_back(std::move(now));
+                continue;
+            }
+            check(now == one[i], "alone in an engine for " + std::to_string(places) + ", prompt " +
+                                     std::to_string(i) + ": " + std::to_string(now.rounds) +
+                                     " rounds against " + std::to_string(one[i].rounds) +
+                                     " in an engine for one, " + std::to_string(now.accepted) +
+                                     " drafts accepted against " + std::to_string(one[i].accepted));
+        }
+    }
 }
 
 void run(const Subject& subject) {
     std::vector<Reference> references;
     {
         ninferno::Engine chains(options_for(subject, 0));
-        for (const char* text : kPrompts) {
+        std::vector<const char*> texts(std::begin(kPrompts), std::end(kPrompts));
+        texts.push_back(kPassage);
+        for (const char* text : texts) {
             Reference reference{.prompt = chat(chains, subject, text)};
             const ninferno::GenerationResult result =
                 chains.generate(chains.prepare_tokens(reference.prompt), greedy(kOutputs));
@@ -378,11 +534,18 @@ void run(const Subject& subject) {
             references.push_back(std::move(reference));
         }
     }
+    const Reference passage = std::move(references.back());
+    references.pop_back();
     for (const std::uint32_t sides : {kNoMore, 2U, subject.most()}) {
         alone(subject, sides, references);
     }
-    context_end(subject, references.front());
+    context_end(subject, references.front(), 0);
+    context_end(subject, passage, 63);
+    copying(subject, passage, references.front());
     together(subject, std::span<const Reference>(references).last(4));
+    joined(subject, references.front(), std::span<const Reference>(references).last(3));
+    references.push_back(passage);
+    roomy(subject, references);
     score_divergences(subject);
 }
 

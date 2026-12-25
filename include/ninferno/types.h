@@ -224,29 +224,33 @@ struct SpeculativeOptions {
     // at the smallest captured depth that covers the deepest of them; every row drafts at that
     // launch's width.
     std::vector<std::uint32_t> request_draft_tokens;
-    // Copy rounds (prompt lookup beside the MTP drafter; 0: off; kCopyWindowAuto, the default: a
-    // window of 15 on a family whose MTP round runs them, else off): before a round, a request
-    // whose last ngram_min_match or more tokens recur earlier in its context (prompt and output)
-    // verifies the up to ngram_draft_tokens tokens that followed their most recent longest
-    // occurrence instead of its MTP drafts, when there are more of them, in a launch window of its
-    // own (ngram_draft_tokens drafts, deeper than every draft depth). Its drafter still proposes
-    // its depth for the next round. The verify is the ordinary one, so the output is unchanged.
-    // Copy rounds feed no watchdog, and run only where every MTP draft agrees with the copy.
-    // Qwen 3.5/3.6 and Gemma 4 run them; other families refuse an explicit nonzero value. They pay
-    // most where the output repeats its context (summaries, edits of a given text).
+    // Copies (0: off; kCopyWindowAuto, the default: up to 63 where rounds verify them, else off):
+    // the tokens that followed the most recent longest occurrence of a request's last
+    // ngram_min_match or more tokens earlier in its context (prompt and output) are a second
+    // drafter beside the engine's own. A row verifies the likeliest places of both
+    // (models::qwen3_5::detail::choose_draft_columns), by what the request's copies did so far.
+    // Where copies promise tokens past the drafts of the launch, one of up to four rows runs in a
+    // window of its own, up to 15 drafts a row (deeper than every draft depth); where one request
+    // decodes and its copy promises many more, the round verifies the copy alone, up to
+    // ngram_draft_tokens (at most 63) of it, and runs no drafter. The verify is the ordinary one:
+    // greedy output is unchanged under --activations exact, and in the default mode but where a
+    // round of another width settles a near tie otherwise. A round whose chain holds copied drafts
+    // feeds no watchdog. MTP rounds of Qwen 3.5/3.6/3.8, Qwen4 and Gemma 4 verify them, and DFlash2
+    // rounds of those with side drafts; an explicit nonzero value is refused elsewhere. They pay
+    // most where the output repeats its context (edits of a given text, summaries).
     static constexpr std::uint32_t kCopyWindowAuto = 0xffffffffU;
     std::uint32_t ngram_draft_tokens = kCopyWindowAuto;
-    std::uint32_t ngram_min_match    = 12;
+    std::uint32_t ngram_min_match                  = 3;
     // Side drafts (MTP and DFlash2, on a family whose verify runs them: Qwen 3.5/3.6/3.8 and Gemma
     // 4): columns of a verify past a row's chain that hold the drafter's next best tokens for
     // places of that chain. Where the chain breaks at such a place and the target's token is the
-    // side draft, the round goes on from it and yields one more token. Verified as every draft is,
-    // so greedy output is unchanged. side_draft_tokens columns a row, as many of them as fit beside
-    // its chain in 15 drafts; 0: none. kSideDraftsAuto: what `side_drafts` says of the launch's
-    // depth and rows (the products fill it from the round's price; nothing said: none), and none
-    // where the family runs none or under --activations exact. In an engine with side drafts any
-    // column a row's chain leaves free in a launch holds one. A row with a token mask or a depth of
-    // its own (ExecutionOptions::speculation) has none, nor has a copy round.
+    // side draft, the round goes on from it and yields one more token. Verified as every draft is:
+    // greedy output is unchanged but for near ties. side_draft_tokens columns a row, as many of
+    // them as fit beside its chain in 15 drafts; 0: none. kSideDraftsAuto: what `side_drafts` says
+    // of the launch's depth and rows (the products fill it from the round's price; nothing said:
+    // none), and none where the family runs none or under --activations exact. In an engine with
+    // side drafts any column a row's chain leaves free in a launch holds one. A row with a token
+    // mask or a depth of its own (ExecutionOptions::speculation) has none.
     static constexpr std::uint32_t kSideDraftsAuto = 0xffffffffU;
     std::uint32_t side_draft_tokens                = kSideDraftsAuto;
     std::vector<SideDrafts> side_drafts;
@@ -775,9 +779,9 @@ struct RequestSpeculation {
     // depth the engine captured no window of its own for) it still drafts at most its depth (after
     // a step-down, that step's), so the depth it reports is the depth that ran. False (a depth the
     // server chose for it): such a round drafts at the launch's width, whose columns are verified
-    // anyway (SpeculativeStats::wide_rounds). Such a request takes no MTP copy round either (a copy
-    // verifies up to ngram_draft_tokens tokens). Not a load bound (SpeculationLoad), which caps
-    // the launch's depth for every row of a busy step (SpeculativeStats::capped_rounds).
+    // anyway (SpeculativeStats::wide_rounds). Such a request verifies no copies either (up to
+    // ngram_draft_tokens tokens). Not a load bound (SpeculationLoad), which caps the launch's depth
+    // for every row of a busy step (SpeculativeStats::capped_rounds).
     bool caps_drafts = false;
 };
 
@@ -1494,8 +1498,8 @@ struct SpeculativeStats {
     // (RequestSpeculation::caps_drafts) caps its drafts at that depth instead and counts no
     // capped round: its rounds are at its depth.
     std::uint64_t capped_rounds = 0;
-    // Rounds this request verified a copy proposal in (SpeculativeOptions::ngram_draft_tokens), and
-    // the drafts they accepted; both are also counted in rounds and accepted_tokens.
+    // Rounds whose chain held copied drafts (SpeculativeOptions::ngram_draft_tokens), and the
+    // drafts they accepted; both are also counted in rounds and accepted_tokens.
     std::uint64_t copy_rounds          = 0;
     std::uint64_t copy_accepted_tokens = 0;
     // Side drafts this request verified (SpeculativeOptions::side_draft_tokens), beside the chains
@@ -1503,10 +1507,6 @@ struct SpeculativeStats {
     // round's accepted_tokens.
     std::uint64_t side_drafted_tokens = 0;
     std::uint64_t mended_rounds       = 0;
-    // Rounds this request verified in a launch run without its CUDA graph: a DFlash window the
-    // load bounds leave out at the launch's batch, which a row still appending the features of a
-    // wider round from before its step grew needs (SpeculativeOptions::load).
-    std::uint64_t ungraphed_rounds = 0;
     // Tokens this request decoded plainly in a speculative engine, one per step (after its
     // watchdog tripped and no row of a step drafted, or after a load bound of 0 turned it plain:
     // load_plain). A request that
@@ -1734,8 +1734,8 @@ struct PlanRungSummary {
 struct PlanSummary {
     std::uint32_t rung  = 0; // 1-based; 0: no ladder (the causal-scoring Engine)
     std::uint32_t rungs = 0;
-    // The rung the measurement before the kernel warm-up picked; the warm-up may only move the
-    // plan to a lower rung, recorded here (equal to `rung` when it did not).
+    // The rung picked before the kernel warm-up, with allowances for what that takes; `rung` is
+    // picked once it is measured, higher or lower.
     std::uint32_t selected_rung = 0;
     // 1-based: the first rung at the configured prefill chunk. The rungs above it only widen an
     // MoE's automatic chunk (#1483), so a rung between them gives up no asked context, pool, state
@@ -1750,12 +1750,7 @@ struct PlanSummary {
     std::uint64_t free_bytes         = 0; // free after the weights, as the selection read it
     std::uint64_t base_margin_bytes  = 0;
     std::uint64_t reserve_bytes      = 0; // the class reserve (includes the base margin)
-    // The kernel warm-up's allowance: the declared one, or the larger residency a cold loop kept
-    // where the record lets the start skip the loop.
-    std::uint64_t allowance_bytes = 0;
-    // The key of the warm-up record the selection read for the chosen rung (warmup_cache.h; empty
-    // where none is kept): the dry run and the start name the same.
-    std::string warm_up_key;
+    std::uint64_t allowance_bytes    = 0; // the kernel warm-up's (0: none runs)
     // How much more free memory the top rung, and the rung above the chosen one, would need (0:
     // the chosen rung is the top).
     std::uint64_t top_shortfall_bytes  = 0;
@@ -1851,33 +1846,21 @@ struct MemorySummary {
     bool host_tier_pin_unserialized               = false;
     std::size_t host_kv_occupied_bytes            = 0;
     // The kernel warm-up construction ran before it measured the free memory for an automatic fit
-    // (the plan's kernels load their code and grow the per-thread local memory for good at their
-    // first launch): the prefill widths it ran (1..N), the probe Programs that captured every
-    // decode graph class, its time, the free Device memory it took for good, and the CUDA stack
-    // limit (cudaLimitStackSize, per resident thread) before and after it, with the warm-up step
-    // that last raised it (empty when none did).
+    // (the plan's kernels load their code and grow the per-thread local memory for good): the
+    // prefill widths it covers (1..N), the probe Programs that captured every decode graph class,
+    // its time, the free Device memory it took for good, and the CUDA stack limit
+    // (cudaLimitStackSize, per resident thread) before and after it, with the warm-up step that
+    // last raised it (empty when none did).
     bool kernel_warm_up                           = false;
     std::uint32_t kernel_warm_up_prefill_widths   = 0;
-    // The widths the warm-up ran (one per width class of 1..prefill_widths), ascending.
+    // The widths whose kernels it asked for (one per width class of 1..prefill_widths), ascending.
     std::vector<std::uint32_t> kernel_warm_up_widths_run;
     std::uint32_t kernel_warm_up_graph_passes     = 0;
     double kernel_warm_up_seconds                 = 0.0;
     std::size_t kernel_warm_up_lasting_bytes      = 0;
-    // The width loop kept from an earlier start (runtime/engine/warmup_cache.h): its widths were
-    // not run again. On every start the warm-up is priced at its declared allowance: the reserve
-    // is the allowance less what the loop (or, when kept, the probe) left.
-    bool kernel_warm_up_from_cache                = false;
-    std::size_t kernel_warm_up_allowance_reserve_bytes = 0;
-    // What the plan reserved for the warm-up: the allowance, or the larger bytes a cold loop kept
-    // where the record let the start skip the loop (#1484); and whether the loop that ran was the
-    // process's first launch of kernels (a cold one, the one a record keeps).
-    std::size_t kernel_warm_up_reserve_bytes = 0;
-    bool kernel_warm_up_cold                 = false;
-    // The key of the record the warm-up read (the text the record's file is the SHA-256 of; empty
-    // where none is kept): PlanSummary::warm_up_key names the selection's.
-    std::string kernel_warm_up_key;
     std::size_t stack_limit_before_bytes          = 0;
     std::size_t stack_limit_bytes                 = 0;
+    std::size_t stack_limit_planned_bytes         = 0; // the frame the plan keeps memory for
     std::string stack_limit_source;
     // Device memory pinning the context cache's Host tier takes (the driver's page tables for the
     // pinned bytes), measured by the warm-up and reserved in the fit.

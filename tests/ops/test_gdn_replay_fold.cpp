@@ -534,6 +534,13 @@ int main() {
     failures += run_case({18, 16, 6144}, 16, 8, {0, 1, 2, 3, 16, 7, 12, 5}, 1875U);
     failures += run_case({24, 32, 8192}, 4, 2, {3, 4}, 1877U);
     failures += run_case({24, 32, 8192}, 16, 8, {16, 0, 1, 2, 9, 11, 13, 15}, 1879U, true);
+    // One row's copy alone: up to 64 columns, through the compiled and the runtime geometry.
+    failures += run_case({48, 48, 10240}, 32, 1, {32}, 1881U, true);
+    failures += run_case({48, 48, 10240}, 64, 1, {64}, 1883U, true);
+    failures += run_case({48, 48, 10240}, 64, 1, {23}, 1885U);
+    failures += run_case({30, 32, 8192}, 64, 1, {64}, 1887U);
+    failures += run_case({24, 32, 8192}, 32, 1, {17}, 1889U);
+    failures += run_case({24, 32, 8192}, 64, 1, {64}, 1891U, true);
     std::cout << (failures == 0 ? "OK" : "FAIL") << " gdn_replay_fold\n";
     return failures == 0 ? 0 : 1;
 }
