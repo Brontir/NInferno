@@ -913,9 +913,12 @@ void test_one_configuration_tables() {
     dense.shape.base_models       = {"Qwen/Qwen3.5-9B"};
     const std::vector<Case> cases = {
         // At one stream the gb202 profile measured on this very quantization replaces the
-        // sibling pair's estimate whatever it drafts with (#1512): its table.
+        // sibling pair's estimate whatever it drafts with (#1512): its table. The profile lists its
+        // own depth alone, the shallower ones are priced from it (DECISIONS 188): on this board
+        // they are the faster ones from two streams on (1,355 tok/s at depth 3 against 1,210 at 7,
+        // four streams, DECISIONS 109).
         {"5090", "unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c",
-         "UD-Q4_K_M", moe, "2:7,9:0", "2:7,9:0", false},
+         "UD-Q4_K_M", moe, "2:6,3:4,4:5,6:4,9:0", "2:6,3:4,4:5,6:4,9:0", false},
         {"3060", "unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5", "Q4_K_M",
          dense, "2:7,4:3,9:0", "2:7,4:3,9:0", false},
     };
