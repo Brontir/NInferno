@@ -9,10 +9,10 @@
 //               config names (attention, sliding and recurrent layers, the widths a prefill chunk
 //               holds), the family's model_type and the weight bytes (the artifact's tensors, a
 //               GGUF's tensor table, else the listed file sizes: WeightBasis says which);
-//   the device  PlanDeviceFacts: the VRAM class, the compute capability (the automatic KV codec)
-//               and the discrete facts the class reserve reads (WDDM, a display, a GPU sharing the
-//               host's memory), from the CUDA device or from a named board of core/data/
-//               gpu_facts.json (a what-if);
+//   the device  PlanDeviceFacts: the VRAM class, the compute capability (the automatic KV codec),
+//               the SMs (plan_warm_up_allowance) and the discrete facts the class reserve reads
+//               (WDDM, a display, a GPU sharing the host's memory), from the CUDA device or from a
+//               named board of core/data/gpu_facts.json (a what-if);
 //   the options EngineOptions, as the server builds them.
 //
 // Each rung's bytes are a start's where the facts name the model's state whole
@@ -79,6 +79,7 @@ struct PlanAxes {
     // What the choice narrowed an automatic chunk from (EngineOptions).
     std::uint32_t narrowed_from  = 0;
     std::uint64_t class_reserve  = 0; // plan_class_reserve of the device
+    std::uint64_t warm_up        = 0; // plan_warm_up_allowance of the device
     std::uint32_t round_tokens   = 1; // the widest decode round: draft window + 1
 };
 
@@ -133,8 +134,9 @@ struct HostTierSpec {
 // family's (plan_family_widens).
 [[nodiscard]] PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                                  bool host_states_configured, std::uint64_t class_reserve,
-                                 std::uint32_t experts = 0, std::uint32_t experts_per_token = 0,
-                                 std::string_view model_type = {});
+                                 std::uint64_t warm_up, std::uint32_t experts = 0,
+                                 std::uint32_t experts_per_token = 0,
+                                 std::string_view model_type     = {});
 
 // The ladder inputs of a concurrency: `pins` false gives an advice ladder (every sizing axis
 // automatic but the chunk, which `chunk_pinned` keeps).
@@ -177,6 +179,7 @@ struct PlanFitsInstead {
 struct PlanFamilyStorage {
     KvCacheStorage kv               = KvCacheStorage::BFloat16;
     RecurrentStateStorage recurrent = RecurrentStateStorage::FP32;
+    bool int8_prompt = false; // a prompt kernel multiplies its rows' int8 codes (kv_storage_on)
 };
 
 // The family's own, whatever the GPU. nullopt: no family declares the model_type.
@@ -184,12 +187,16 @@ struct PlanFamilyStorage {
 
 // A family's KV codec on a GPU of `compute_capability` (major * 10 + minor): FP8 rows fall back to
 // BF16 where the chip has no E4M3 instructions (the cvt the codec decodes with; DeviceFeatures::
-// mma_fp8 marks the same sm_89 instruction set, a fact of the chip).
-[[nodiscard]] KvCacheStorage kv_storage_on(KvCacheStorage family_kv, int compute_capability);
+// mma_fp8 marks the same sm_89 instruction set, a fact of the chip). They stay where the card's
+// engine writes them as int8 codes and a prompt kernel multiplies those (Gemma 4 from sm_80 on;
+// DECISIONS 144): not in the exact mode, which reads them through BF16.
+[[nodiscard]] KvCacheStorage kv_storage_on(const PlanFamilyStorage& family, int compute_capability,
+                                           ActivationMode activations);
 
 // family_storage with its KV codec on a GPU of `compute_capability` (kv_storage_on).
 [[nodiscard]] std::optional<PlanFamilyStorage> plan_family_storage(std::string_view model_type,
-                                                                   int compute_capability);
+                                                                   int compute_capability,
+                                                                   ActivationMode activations);
 
 // ---- Facts.
 

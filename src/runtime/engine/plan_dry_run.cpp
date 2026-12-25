@@ -3,6 +3,7 @@
 #include "core/device_class.h"
 #include "core/per_device.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 #include "runtime/engine/kv_capacity.h"
 
 #include <algorithm>
@@ -112,8 +113,9 @@ HostTierSpec resolve_host_tier_spec(const ContextCacheOptions& cache, std::uint3
 }
 
 PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
-                   bool host_states_configured, std::uint64_t class_reserve, std::uint32_t experts,
-                   std::uint32_t experts_per_token, std::string_view model_type) {
+                   bool host_states_configured, std::uint64_t class_reserve, std::uint64_t warm_up,
+                   std::uint32_t experts, std::uint32_t experts_per_token,
+                   std::string_view model_type) {
     PlanAxes axes;
     axes.context_ceiling    = plan_context_ceiling(options, native_context);
     axes.context_automatic  = options.max_context_automatic;
@@ -134,6 +136,7 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                                   : 0U;
     axes.narrowed_from = options.prefill_chunk_automatic ? options.prefill_chunk_narrowed_from : 0U;
     axes.class_reserve      = class_reserve;
+    axes.warm_up            = warm_up;
     axes.round_tokens       = plan_round_tokens(options.speculative);
     return axes;
 }
@@ -144,7 +147,7 @@ PlanMargins plan_margins(const PlanAxes& axes) {
     return PlanMargins{
         .base      = axes.kv_automatic ? axes.headroom_bytes : 0,
         .reserve   = axes.kv_automatic ? axes.class_reserve : 0,
-        .allowance = automatic_fit ? kPlanWarmUpAllowanceBytes : 0,
+        .allowance = automatic_fit ? axes.warm_up : 0,
     };
 }
 
@@ -152,7 +155,7 @@ PlanMargins plan_advice_margins(const PlanAxes& axes) {
     return PlanMargins{
         .base      = axes.kv_automatic ? axes.headroom_bytes : kDefaultKvCapacityHeadroomBytes,
         .reserve   = axes.class_reserve,
-        .allowance = kPlanWarmUpAllowanceBytes,
+        .allowance = axes.warm_up,
     };
 }
 
@@ -228,8 +231,8 @@ namespace {
 
 // The families' automatic storages: the one table (family_registry.cpp's Engine reads it through
 // family_storage too). Qwen 3.5 / 3.6 keep INT8 K/V groups and an FP16 recurrent state under
-// --activations fast; Gemma 4 keeps its full layers' pool in FP8 rows (the sliding rings stay
-// BF16: RTX 5090 long1 26B at 218K decodes 173 -> 221 t/s, 31B at 98K 55 -> 63); the dense
+// --activations fast; Gemma 4 keeps its full layers' pool in FP8 rows (RTX 5090 long1 26B at
+// 218K decodes 173 -> 221 t/s, 31B at 98K 55 -> 63), int8 codes on RTX 30; the dense
 // decoders keep FP8 rows (E4M3 and a scale per row): half the K/V a long decode step reads
 // (gpt-oss ~24.6 KB a context token in BF16). Nemotron-H keeps the defaults.
 struct FamilyStorageRow {
@@ -241,7 +244,8 @@ struct FamilyStorageRow {
 constexpr FamilyStorageRow kFamilyStorage[] = {
     {"qwen3_5_text", {KvCacheStorage::Int8Group64, RecurrentStateStorage::FP16}},
     {"qwen3_5_moe_text", {KvCacheStorage::Int8Group64, RecurrentStateStorage::FP16}},
-    {"gemma4_text", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
+    {"gemma4_text",
+     {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32, /*int8_prompt=*/true}},
     {"dense_decoder", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
     {"moe_decoder", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
     {"nemotron_h", {KvCacheStorage::BFloat16, RecurrentStateStorage::FP32}},
@@ -260,21 +264,25 @@ std::optional<PlanFamilyStorage> family_storage(std::string_view model_type) {
     return std::nullopt;
 }
 
-KvCacheStorage kv_storage_on(KvCacheStorage family_kv, int compute_capability) {
+KvCacheStorage kv_storage_on(const PlanFamilyStorage& family, int compute_capability,
+                             ActivationMode activations) {
     // FP8 rows halve the K/V bytes a long step reads only where the GPU converts E4M3 in hardware
     // (the codec's cvt, ops/common/fp8_e4m3.cuh: sm_89 on, the same instruction set as the E4M3
     // mma.sync, so DeviceFeatures::mma_fp8 stands for both); below it the attention widens
     // every code in software and the step slows down (RTX 3090, gpt-oss-20b at 88K: 136 -> 91
     // t/s, short requests 233 -> 208).
     const bool e4m3 = device_features_for(compute_capability / 10, compute_capability % 10).mma_fp8;
-    return family_kv == KvCacheStorage::Fp8E4M3Row256 && !e4m3 ? KvCacheStorage::BFloat16
-                                                               : family_kv;
+    const bool int8 = family.int8_prompt && activations != ActivationMode::Exact &&
+                      ops::gemma4_rows_turned_on(compute_capability);
+    return family.kv == KvCacheStorage::Fp8E4M3Row256 && !e4m3 && !int8 ? KvCacheStorage::BFloat16
+                                                                        : family.kv;
 }
 
 std::optional<PlanFamilyStorage> plan_family_storage(std::string_view model_type,
-                                                     int compute_capability) {
+                                                     int compute_capability,
+                                                     ActivationMode activations) {
     std::optional<PlanFamilyStorage> out = family_storage(model_type);
-    if (out) { out->kv = kv_storage_on(out->kv, compute_capability); }
+    if (out) { out->kv = kv_storage_on(*out, compute_capability, activations); }
     return out;
 }
 
@@ -585,7 +593,7 @@ EngineOptions normalized_for_plan(EngineOptions options, const PlanModelFacts& m
         throw std::invalid_argument("prefill chunk must be nonzero");
     }
     const std::optional<PlanFamilyStorage> family =
-        plan_family_storage(model.model_type, compute_capability);
+        plan_family_storage(model.model_type, compute_capability, options.activations);
     if (options.recurrent_state_automatic) {
         options.recurrent_state           = options.activations == ActivationMode::Exact || !family
                                                 ? RecurrentStateStorage::FP32
@@ -737,9 +745,11 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     const bool host_states            = tier.slots != 0;
     const std::uint64_t class_reserve = plan_class_reserve(
         device.total_bytes, device.paravirtual, device.drives_display, device.integrated);
-    out.axes = plan_axes(options, model.native_context, host_states, class_reserve, model.experts,
-                         model.experts_used, model.model_type);
-    out.margins = plan_margins(out.axes);
+    const DeviceClass card = plan_device_class(device);
+    out.axes               = plan_axes(options, model.native_context, host_states, class_reserve,
+                                       plan_warm_up_allowance(card, model.experts != 0), model.experts,
+                                       model.experts_used, model.model_type);
+    out.margins            = plan_margins(out.axes);
 
     // The Host tier's pinning (2 MiB of page tables per pinned GiB), from a rung's StateImage as
     // the planner's host_state_image_bytes gives it.

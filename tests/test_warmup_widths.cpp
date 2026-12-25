@@ -25,6 +25,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -299,14 +300,10 @@ int main() {
     int failures = 0;
     try {
         ninferno::ops::clear_route_table();
-        failures += check(
-            [] {
-                try {
-                    (void)warmup::kernel_warm_up_widths(warmup::kWarmUpExactWidths);
-                } catch (const std::invalid_argument&) { return true; }
-                return false;
-            }(),
-            "a chunk inside the exact band is refused");
+        std::vector<std::uint32_t> every(warmup::kWarmUpExactWidths);
+        std::iota(every.begin(), every.end(), 1U);
+        failures += check(warmup::kernel_warm_up_widths(warmup::kWarmUpExactWidths) == every,
+                          "a chunk inside the exact band takes every width");
         for (const std::uint32_t chunk : {49U, 100U, 1000U, 1024U, 2048U, 4096U}) {
             const std::vector<std::uint32_t> widths = warmup::kernel_warm_up_widths(chunk);
             failures += check_shape(widths, chunk);

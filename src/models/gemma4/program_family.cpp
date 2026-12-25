@@ -22,6 +22,7 @@
 #include "ninferno/ops/scatter.h"
 #include "ninferno/ops/mtp_round.h"
 #include "ninferno/ops/speculative_round.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 #include "runtime/contract/timing.h"
 #include "spec/engine_support.h"
 
@@ -332,16 +333,17 @@ public:
         // (ninferno/ops/prefill_routes.h): the invariant one under --activations exact, and the
         // prefill one for a prefill chunk.
         const ops::ScopedInvariantRoutes routes(invariant_);
+        const gemma4::CodedRows coded = gemma4::coded_rows(plan.kv_storage, plan.ring_storage);
         WorkspacePlan out;
         // One call's activations and every Op's transient capacity (Target::workspace_bytes),
         // plus the sampler of the rows it draws for.
         {
             const ops::ScopedPrefillRoutes prefill(true);
-            out.text_prefill = Target::workspace_bytes(model_, context, chunk, 1) +
+            out.text_prefill = Target::workspace_bytes(model_, context, chunk, 1, coded) +
                                ops::sampling_workspace_capacity_bytes(traits_.public_tokens, 1, 1);
         }
         out.ordinary_round =
-            Target::workspace_bytes(model_, context, batch, batch) +
+            Target::workspace_bytes(model_, context, batch, batch, coded) +
             ops::sampling_workspace_capacity_bytes(traits_.public_tokens, 1, batch);
         if (drafter_ != nullptr) {
             const auto width = static_cast<std::int32_t>(qwen3_5::detail::widest_window(plan)) + 1;
@@ -353,13 +355,14 @@ public:
             const auto columns = static_cast<std::int32_t>(
                 qwen3_5::detail::speculative_round_columns(plan));
             const std::size_t draft_one =
-                DrafterPass::workspace_bytes(*drafter_, context, 1) + 1024;
+                DrafterPass::workspace_bytes(*drafter_, context, 1, false, coded) + 1024;
             out.mtp_prefill = out.text_prefill + draft_one;
             out.mtp_round =
-                Target::workspace_bytes(model_, context, columns, columns) +
+                Target::workspace_bytes(model_, context, columns, columns, coded) +
                 ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
                     traits_.public_tokens, 1, width - 1, 1, rows) +
-                DrafterPass::workspace_bytes(*drafter_, context, rows, plan.side_drafts) + 1024;
+                DrafterPass::workspace_bytes(*drafter_, context, rows, plan.side_drafts, coded) +
+                1024;
         }
         // Causal scoring (ninferno-perplexity): the Program's scoring tiles over the output head.
         if (plan.causal_scoring) {
@@ -727,10 +730,14 @@ private:
     bindings(const qwen3_5::PagedKVCache& cache, const qwen3_5::StateImageDevicePool& images,
              const Tensor& tables, const Tensor& rows_full, const Tensor& rows_ring,
              const Tensor& stored = {}) const {
-        return program::ring_decoder_bindings(
+        auto layers = program::ring_decoder_bindings(
             cache, images, index_,
             [&](std::size_t i) { return c_.kinds[i] == LayerKind::Full ? 0 : c_.sliding_window; },
             tables, rows_full, rows_ring, stored);
+        for (ops::Gemma4KvLayer& layer : layers) {
+            layer.turned = ops::kGemma4RowsTurned && !invariant_ && layer.k_scale.data != nullptr;
+        }
+        return layers;
     }
 
     std::function<void()> ordinary_body(program::OrdinaryBatchContext& state,

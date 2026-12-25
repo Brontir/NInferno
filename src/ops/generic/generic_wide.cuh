@@ -59,6 +59,33 @@ inline constexpr int kPrepareMost  = 99 * 1024;
     return kept <= kPrepareMost ? kept : kPrepareFound;
 }
 
+// Where a kernel may begin while the one before it still runs (pdl::supported), the tile of a
+// short pass begins under its preparation (wide_begins_under), and the second kernel under the
+// tile as everywhere. A kernel that begins on an SM before the one ahead has left it keeps that
+// one's split of the SM's memory between shared memory and the L1. Left to the driver, the
+// preparation's split is all shared, and the tile under it has no L1 for the activation that its
+// eight warps read together: an RTX 5090 took 163 us for 93 (3840x3840, 1024 tokens). So the three
+// kernels of such a pass ask for one split, kCarveout per cent of it shared (a hint: the
+// preparation of a long K gets what it needs), and the tile's CTAs that begin at once ask for
+// their first kAskedUnder superblocks of weights while they wait (wide_early_ctas). A cold call
+// of Q4_K behind the preparation and under it, us (the RTX 5090 has more CTAs than SMs in the
+// last and stays behind):
+//
+//                         RTX 5090        RTX 5070 Ti
+//   2048x3840,  84 tokens  17.1  16.2      26.7  22.7
+//   4096x3840,  84 tokens  27.1  25.7      35.5  33.8
+//   4096x3840, 128 tokens  26.6  24.7      39.7  39.0
+//   3840x15360, 84 tokens  60.6  58.3     100.8 100.0
+//   4096x12288, 84 tokens  50.5  48.5      81.9  79.7
+//   15360x3840, 84 tokens  51.6            83.3  78.8
+//
+// A fifth of the memory shared loses it again on the calls of many rows (15360x3840 on the RTX
+// 5090: 53.0), a half everywhere. Every other pass launches as it does where no kernel begins
+// under another, with the driver's split: the hint alone, behind a preparation without it, cost
+// 2048x3840 at 84 tokens 5 % on the RTX 5070 Ti.
+inline constexpr int kCarveout   = 12;
+inline constexpr int kAskedUnder = 2;
+
 // The CTAs that prepare a call's tokens: one takes tokens q and q + 8 of a sixteen.
 __device__ __forceinline__ int prepared_token(int cta) { return cta / 8 * 16 + cta % 8; }
 
@@ -323,6 +350,24 @@ __global__ void __launch_bounds__(kWideThreads, 1)
 
     WidePiece piece     = grid.piece(blockIdx.x);
     const bool hands    = piece.next > 0; // its parts are other CTAs' to add up
+#if NINFERNO_HAS_PDL
+    // One of the first CTAs of a tile under its preparation is on its SM while the activation is
+    // still being prepared (launch_pass). The weights wait for no one: it asks the L2 for the
+    // first superblocks it will read, a row a thread, and only then waits for the preparation. A
+    // CTA that begins when the preparation has left asks for nothing here: it reads at once, and
+    // the asks before its reads cost a call 3 to 12 % (Q4_K to Q6_K, RTX 5090). With every CTA
+    // asking, Q6_K 1024x4096 at 128 tokens took 15.4 us there for 15.1 behind the preparation,
+    // and takes 14.6 so.
+    if (static_cast<int>(blockIdx.x) < grid.early) {
+        const unsigned first = static_cast<unsigned>(a.row(grid.row_of(piece.unit) + thread)) *
+                                   static_cast<unsigned>(grid.superblocks) +
+                               static_cast<unsigned>(piece.first * grid.part);
+        const int many = min(kAskedUnder, min(piece.last * grid.part, grid.superblocks) -
+                                              piece.first * grid.part);
+        for (int s = 0; s < many; ++s) prefetch_superblock<C>(a, first + static_cast<unsigned>(s));
+    }
+    pdl::wait_for_dependencies();
+#endif
     Sums<kEights> total = {};             // of the unit's parts so far
     int row0 = 0, token0 = 0;
 #pragma unroll

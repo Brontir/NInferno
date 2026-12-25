@@ -1,5 +1,6 @@
 #include "runtime/engine/plan_ladder.h"
 
+#include "core/device_class.h"
 #include "core/paged_kv_cache.h"
 #include "runtime/engine/kv_capacity.h"
 
@@ -340,6 +341,12 @@ prune_plan_ladder(const std::vector<PlanRung>& candidates,
     return out;
 }
 
+std::uint64_t plan_warm_up_allowance(const DeviceClass& card, bool experts) noexcept {
+    return kPlanKernelCodeBytes + static_cast<std::uint64_t>(card.sms) *
+                                      static_cast<std::uint64_t>(card.max_threads_per_sm) *
+                                      plan_frame_bytes(card.compute_capability(), experts);
+}
+
 std::uint64_t plan_class_reserve(std::uint64_t total_bytes, bool paravirtual, bool drives_display,
                                  bool integrated) noexcept {
     constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;
@@ -356,13 +363,12 @@ std::uint64_t plan_class_reserve(std::uint64_t total_bytes, bool paravirtual, bo
 
 std::uint64_t plan_needed_bytes(const PlanRungCost& cost, const PlanMargins& margins,
                                 PlanReserve reserve) noexcept {
-    const std::uint64_t allowance =
-        margins.allowance == 0 ? 0 : std::max(margins.allowance, cost.warm_up_bytes);
     switch (reserve) {
     case PlanReserve::Kept:
-        return cost.bytes + cost.pin_bytes + allowance + std::max(margins.base, margins.reserve);
+        return cost.bytes + cost.pin_bytes + margins.allowance +
+               std::max(margins.base, margins.reserve);
     case PlanReserve::Soft:
-        return cost.bytes + cost.pin_bytes + allowance + margins.base;
+        return cost.bytes + cost.pin_bytes + margins.allowance + margins.base;
     case PlanReserve::WarmUp:
         return cost.held_bytes + cost.pin_bytes + margins.base;
     }
@@ -428,29 +434,37 @@ std::optional<PlanSelection> verify_plan_rung(const std::vector<PlanRung>& ladde
     // What the allowance was for is measured now.
     PlanMargins measured = margins;
     measured.allowance   = 0;
-    if (const std::optional<PlanSelection> kept =
-            select_plan_rung(ladder, cost, free_bytes, measured, chosen.rung)) {
-        return kept;
-    }
-    // Nothing from the chosen rung down fits on the margins: the last rung on its held bytes
-    // (WarmUp), as the selection would have taken it with this free memory. Without it a rung
-    // admitted Soft could be refused where a little less free memory was served WarmUp. Only a
-    // plan with a warm-up allowance has a WarmUp tier, as in select_plan_rung.
-    if (margins.allowance == 0) { return std::nullopt; }
-    const std::size_t last = ladder.size() - 1U;
-    if (const std::optional<PlanRungCost> rung_cost = cost(last);
-        rung_cost && plan_needed_bytes(*rung_cost, margins, PlanReserve::WarmUp) <= free_bytes) {
-        return PlanSelection{.rung = last, .reserve = PlanReserve::WarmUp};
-    }
-    return std::nullopt;
+    return select_plan_rung(ladder, cost, free_bytes, measured, chosen.rung);
 }
 
-std::optional<PlanSelection> plan_warm_up_check(const std::vector<PlanRung>& ladder,
-                                                const PlanRungCostFn& cost, std::uint64_t free_now,
-                                                std::uint64_t taken, const PlanMargins& margins,
-                                                PlanSelection chosen) {
-    const std::uint64_t measured = free_now > taken ? free_now - taken : 0;
-    return verify_plan_rung(ladder, cost, measured, margins, chosen);
+std::size_t plan_highest_measured_rung(const std::vector<PlanRung>& ladder, std::size_t chosen) {
+    std::size_t top = chosen;
+    while (top != 0 && ladder.at(top - 1U).prefill_chunk == ladder.at(chosen).prefill_chunk) {
+        --top;
+    }
+    return top;
+}
+
+PlanCheck plan_warm_up_check(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost,
+                             std::uint64_t free_now, std::uint64_t left, std::uint64_t taken,
+                             const PlanMargins& margins, PlanSelection chosen, bool held,
+                             std::size_t top) {
+    const std::uint64_t rest = held ? 0 : margins.allowance - std::min(margins.allowance, left);
+    const std::uint64_t out  = taken + rest;
+    PlanCheck check;
+    check.measured = free_now > out ? free_now - out : 0;
+    check.kept     = verify_plan_rung(ladder, cost, check.measured, margins,
+                                      {.rung = top, .reserve = chosen.reserve});
+    // Nothing from there down fits on the margins: the last rung on its held bytes (WarmUp), as
+    // the selection would have taken it with this free memory, which no allowance is kept from.
+    // Without it a rung admitted Soft could be refused where a little less free memory was served
+    // WarmUp. Only a plan with a warm-up allowance has a WarmUp tier, as in select_plan_rung.
+    if (!check.kept && chosen.reserve != PlanReserve::WarmUp && margins.allowance != 0) {
+        check.measured = free_now > taken ? free_now - taken : 0;
+        check.kept     = verify_plan_rung(ladder, cost, check.measured, margins,
+                                          {.rung = ladder.size() - 1U, .reserve = PlanReserve::WarmUp});
+    }
+    return check;
 }
 
 std::string describe_plan_rung(const PlanRung& rung, std::uint32_t concurrency) {

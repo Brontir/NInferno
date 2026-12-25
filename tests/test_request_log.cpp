@@ -1029,6 +1029,13 @@ int main() {
             check(informed.size() == 2 && informed[1].severity == OperationalSeverity::Info &&
                       informed[1].message.find("from rung 16 down to rung 17") != std::string::npos,
                   "a warm-up move alone is not one INFO line");
+        warm.plan.selected_rung = 19;
+        const auto raised       = render_plan(warm, false, 1);
+        failures +=
+            check(raised.size() == 2 && raised[1].severity == OperationalSeverity::Info &&
+                      raised[1].message.find("took less than") != std::string::npos &&
+                      raised[1].message.find("from rung 19 up to rung 17") != std::string::npos,
+                  "a move up is not one INFO line");
         // The rung above fits without the desktop reserve: the INFO line says so instead of a
         // shortfall, and a warning names the reserve and the override.
         ninferno::MemorySummary limited      = memory;

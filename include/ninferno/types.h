@@ -1732,8 +1732,8 @@ struct PlanRungSummary {
 struct PlanSummary {
     std::uint32_t rung  = 0; // 1-based; 0: no ladder (the causal-scoring Engine)
     std::uint32_t rungs = 0;
-    // The rung the measurement before the kernel warm-up picked; the warm-up may only move the
-    // plan to a lower rung, recorded here (equal to `rung` when it did not).
+    // The rung picked before the kernel warm-up, with allowances for what that takes; `rung` is
+    // picked once it is measured, higher or lower.
     std::uint32_t selected_rung = 0;
     // 1-based: the first rung at the configured prefill chunk. The rungs above it only widen an
     // MoE's automatic chunk (#1483), so a rung between them gives up no asked context, pool, state
@@ -1748,12 +1748,7 @@ struct PlanSummary {
     std::uint64_t free_bytes         = 0; // free after the weights, as the selection read it
     std::uint64_t base_margin_bytes  = 0;
     std::uint64_t reserve_bytes      = 0; // the class reserve (includes the base margin)
-    // The kernel warm-up's allowance: the declared one, or the larger residency a cold loop kept
-    // where the record lets the start skip the loop.
-    std::uint64_t allowance_bytes = 0;
-    // The key of the warm-up record the selection read for the chosen rung (warmup_cache.h; empty
-    // where none is kept): the dry run and the start name the same.
-    std::string warm_up_key;
+    std::uint64_t allowance_bytes    = 0; // the kernel warm-up's (0: none runs)
     // How much more free memory the top rung, and the rung above the chosen one, would need (0:
     // the chosen rung is the top).
     std::uint64_t top_shortfall_bytes  = 0;
@@ -1849,33 +1844,21 @@ struct MemorySummary {
     bool host_tier_pin_unserialized               = false;
     std::size_t host_kv_occupied_bytes            = 0;
     // The kernel warm-up construction ran before it measured the free memory for an automatic fit
-    // (the plan's kernels load their code and grow the per-thread local memory for good at their
-    // first launch): the prefill widths it ran (1..N), the probe Programs that captured every
-    // decode graph class, its time, the free Device memory it took for good, and the CUDA stack
-    // limit (cudaLimitStackSize, per resident thread) before and after it, with the warm-up step
-    // that last raised it (empty when none did).
+    // (the plan's kernels load their code and grow the per-thread local memory for good): the
+    // prefill widths it covers (1..N), the probe Programs that captured every decode graph class,
+    // its time, the free Device memory it took for good, and the CUDA stack limit
+    // (cudaLimitStackSize, per resident thread) before and after it, with the warm-up step that
+    // last raised it (empty when none did).
     bool kernel_warm_up                           = false;
     std::uint32_t kernel_warm_up_prefill_widths   = 0;
-    // The widths the warm-up ran (one per width class of 1..prefill_widths), ascending.
+    // The widths whose kernels it asked for (one per width class of 1..prefill_widths), ascending.
     std::vector<std::uint32_t> kernel_warm_up_widths_run;
     std::uint32_t kernel_warm_up_graph_passes     = 0;
     double kernel_warm_up_seconds                 = 0.0;
     std::size_t kernel_warm_up_lasting_bytes      = 0;
-    // The width loop kept from an earlier start (runtime/engine/warmup_cache.h): its widths were
-    // not run again. On every start the warm-up is priced at its declared allowance: the reserve
-    // is the allowance less what the loop (or, when kept, the probe) left.
-    bool kernel_warm_up_from_cache                = false;
-    std::size_t kernel_warm_up_allowance_reserve_bytes = 0;
-    // What the plan reserved for the warm-up: the allowance, or the larger bytes a cold loop kept
-    // where the record let the start skip the loop (#1484); and whether the loop that ran was the
-    // process's first launch of kernels (a cold one, the one a record keeps).
-    std::size_t kernel_warm_up_reserve_bytes = 0;
-    bool kernel_warm_up_cold                 = false;
-    // The key of the record the warm-up read (the text the record's file is the SHA-256 of; empty
-    // where none is kept): PlanSummary::warm_up_key names the selection's.
-    std::string kernel_warm_up_key;
     std::size_t stack_limit_before_bytes          = 0;
     std::size_t stack_limit_bytes                 = 0;
+    std::size_t stack_limit_planned_bytes         = 0; // the frame the plan keeps memory for
     std::string stack_limit_source;
     // Device memory pinning the context cache's Host tier takes (the driver's page tables for the
     // pinned bytes), measured by the warm-up and reserved in the fit.

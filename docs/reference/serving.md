@@ -123,47 +123,36 @@ Refusals come before any weight is downloaded. Each says what to do instead:
 
 ### Kernel warm-up
 
-Before an automatic choice measures the free GPU memory, the server runs the kernels its plan can
+Before an automatic choice measures the free GPU memory, the server loads the kernels its plan can
 choose for this model (`kernel warm-up | ...`). CUDA loads a kernel's code into GPU memory at its
 first launch, and a kernel with a larger stack frame grows the local memory the driver keeps for
 every resident thread. Neither is given back.
 
-- A probe engine with the plan rung's concurrency, speculation, KV formats and prefill chunk takes
-  one request of every prefill width up to the chunk. It captures every decode graph class at the
-  rung's context. The rung is checked again on the free memory left: it stays when it still fits,
-  else the plan moves to the first lower rung that does (never to a higher one).
+- A probe engine with the plan rung's concurrency, speculation, KV formats and prefill chunk runs
+  one request of one token with its decode round. Then it takes a prompt of every width class up to
+  the chunk, without running it: the stream records the prefill as CUDA records a graph, the server
+  reads the kernels from the recording and drops it, loads their code and raises the stack limit
+  to their largest frame. The probe captures every decode graph class at the rung's context. The
+  rung is then chosen again on the free memory left, with all of that measured: the first rung of
+  the same prefill chunk that fits, higher than the selected one where the allowances kept too
+  much. A higher rung's graphs are captured once more, and from there the plan only moves down.
 - The warm-up starts the CUDA stack limit from zero. It ends at the largest stack frame among the
-  kernels the plan launched, instead of the driver's 1 KiB default for every resident thread.
+  kernels of the plan, instead of the driver's 1 KiB default for every resident thread.
 - The log line names the memory this keeps: kernel code, the stack, and the memory of the probe's
   CUDA graphs. The driver keeps the graphs and the served graphs take them again, so the check after
-  it reserves no separate graph allowance (the selection before it kept the planner's bound and a
-  declared 64 MiB for the kernel code and the stack). The line also gives the limit, the driver's default, and the
-  warm-up step that raised it last.
+  it reserves no separate graph allowance (the selection before it kept the planner's bound, and
+  for the warm-up 64 MiB of code and the card's stack). The line also gives the limit, the frame
+  the plan kept memory for, the driver's default, and the warm-up step that raised the limit last.
 - Pinning the context cache's Host tier takes GPU memory too (the driver's page tables for the
   pinned bytes, about 2 MiB per GiB). The warm-up pins buffers of the Host tier's sizes once,
   measures the cost, and the check reserves it (`Host tier pinning takes ...`).
-- The width loop (one prefill of every width class) is most of the warm-up, and what it leaves
-  depends only on what runs: the binary (its commit and build type, and the file that holds the
-  device code by path, size and write time, so a rebuild with another compiler or flag misses), the GPU and driver, the model file, the probe's options,
-  the widths and the route data. So the server keeps it: after a loop it records the stack limit
-  it ended at and the memory it took under the cache directory (`warm-up/<sha256>.json`), and a
-  later start with the same inputs skips the loop. Every start prices the warm-up at the plan's
-  declared allowance (64 MiB), whether its loop ran or was kept: a loop that ran reserves the rest
-  of the allowance beside what it left, a kept one the allowance less what its probe left. So the
-  plan never reads a measurement from an earlier start, and does not depend on whether a record
-  exists (`kernel warm-up | ... | kept from an earlier start (… reserved up to its allowance): …`).
-  A loop that left more than the allowance is not recorded. The memory is a difference
-  of the GPU's free memory, which another program can move during one loop, so a record is used
-  only once two loops measured the same: the third start with the same inputs is the first to
-  skip it. The decode-graph probe and the memory check still run. On an RTX 4090 with Gemma 4 12B
-  this takes a start from 22.8 s to 13.9 s. The first requests then load the kernels' code once:
-  the first twenty short chats ran 0.4-0.7 % slower (about 40 ms in all), the next twenty as fast
-  as after a full warm-up. Any maintainer option but `--artifact-io` runs the loop, as does a build
-  from a changed tree or from no checkout, and `NINFERNO_WARMUP_CACHE=0` (`off`, `no`, `false`)
-  turns the record off.
-- The warm-up takes longer on larger models (one prefill of every width). Only an automatic choice
-  runs it: with `--max-context`, `--kv-capacity`, `--prefill-chunk` and `--device-state-slots` all
-  given, the ladder has one rung, which fits or is refused.
+- Every start does this anew, so no start depends on an earlier one. Recording the widths takes
+  half a second (Qwen3.8 27B on an RTX 4070 Ti SUPER); running them took 32 s. The first requests
+  find the code of their kernels loaded.
+- With `--dense-tune` the prompts run, as the tuner times them.
+- Only an automatic choice needs the warm-up: with `--max-context`, `--kv-capacity`,
+  `--prefill-chunk` and `--device-state-slots` all given, the ladder has one rung, which fits or
+  is refused.
 
 ## 2. Startup configuration
 
@@ -1983,7 +1972,7 @@ contract.
 |---|---|---|
 | Qwen 3.5/3.6/3.8 | `int8` | `bf16`, `int8`, `fp8`, `nvfp4`, `k8v4` |
 | dense decoders (gpt-oss, Llama, Mistral, Granite, Muse Glimmer, ...) | `fp8` on GPUs that convert FP8 in hardware (sm_89 on: Ada, Hopper, Blackwell); `bf16` below | `bf16`, `fp8` |
-| Gemma 4 | `fp8` for the full layers on sm_89 on, `bf16` below; sliding rings `bf16` | `bf16`, `fp8` |
+| Gemma 4 | `fp8` on sm_80 on (on RTX 30 int8 codes, and under `exact` `bf16`), `bf16` below; the sliding rings follow | `bf16`, `fp8` |
 | Nemotron-H | `bf16` | `bf16`, `fp8` |
 
 `int8`, `nvfp4` and `k8v4` are Qwen 3.5/3.6/3.8 formats. Other families refuse the formats they do
@@ -2380,7 +2369,7 @@ narrowed it to 128 for the drafter, ...)`.
 
 Every step lowers one axis and keeps the others, so more free memory never selects less context,
 pool or chunk, nor fewer cached states but for those a wider chunk took (the warm-up may then move
-the rung down by what it kept, never refusing a start that less free memory would serve).
+the rung by what it kept, never refusing a start that less free memory would serve).
 `ninferno-serve` configures a Host tier by default on Linux, WSL 2
 and native Windows (max(8, 2 x the private conversations) StateImages: 18, 24 and 32 at
 `--max-concurrency` 1, 4 and 8, and 8 GiB of KV, scaled down to what the host can pin); not on a
@@ -2410,11 +2399,13 @@ pinning) the selection keeps:
   alone keeps the rung above out, a warning names it and the override (`the 1.00 GiB kept for the
   Windows desktop limits the context to <k>; --max-context <n> (or --kv-capacity <n>)
   gives it up, and the desktop may stall when Windows pages the card out`);
-- 64 MiB for the kernel warm-up's code and stack. The warm-up then checks the rung on the memory it
-  left and may only move the plan down (`selected_rung` in `meta.plan` records the rung before
-  it). A rung
-  admitted only on the warm-up's measurement (`reserve warm_up`: nothing fits with the margins) keeps
-  that admission: its graphs are measured, not bounded, and no reserve is added back.
+- what the kernel warm-up takes: 64 MiB for the kernels' code, and the stack of every thread the
+  card can run, 512 bytes each (21 MiB on an RTX 3060, 96 on a 4090, 128 on a 5090) and less on an
+  RTX 20 (128 bytes, 336 for a model with routed experts: 9 and 22 MiB on an RTX 2080 Ti). Once
+  the warm-up has measured what they took, the rung is chosen again without them (`selected_rung` in
+  `meta.plan` records the first choice, the one `--plan` names). A rung admitted only on the warm-up's
+  measurement (`reserve warm_up`: nothing fits with the margins) keeps that admission: its graphs
+  are measured, not bounded, and no reserve is added back.
 
 The startup line names the rung, its sizes and how much more free memory the rung above and the top
 would need:
@@ -2517,7 +2508,7 @@ The documented exception is what the start measures and the dry run cannot:
 
 - the load-time route tuner runs before the start reads the free memory, and whatever it leaves
   resident;
-- the kernel warm-up, which may move the plan a rung down.
+- the kernel warm-up, after which the start chooses its rung again, up or down, on what is left.
 
 The CPU tests check that the dry run and a start build the same ladder inputs and margins from
 the same options (`tests/test_plan_dry_run.cpp`).

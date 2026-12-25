@@ -226,7 +226,9 @@ The duels are held before the served graphs are captured:
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in
-  `src/ops/generic/registered_claim.h`, which every such op asks). On a board without a BF16
+  `src/ops/generic/registered_claim.h`, which every such op asks). Without a duel it keeps the
+  calls of up to four tokens; from five on the ring tile has them, and what the tile's rule
+  leaves goes to the ranking, unless the shape's kernel won the duel. On a board without a BF16
   MMA (Turing) there is nothing to time: past one token these kernels take 2 to 5 times the
   best route's time there, and the generic path has their decode and verify calls outright.
 - *Which calls.* The time a duel is expected to save over what it costs. The saving is a share

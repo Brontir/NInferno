@@ -26,6 +26,7 @@ struct Gemma4DecodePlan {
     std::int32_t warp_rows  = 0; // WR: 16-row warp rows per CTA
     std::int32_t row_groups = 0; // CTAs sharing one key chunk
     std::int32_t splits     = 0; // key chunks per KV head (grid capacity; live count is on device)
+    bool line               = false; // the CTAs are lines of stages (gemma4_step_plan)
 };
 
 [[nodiscard]] Gemma4DecodePlan

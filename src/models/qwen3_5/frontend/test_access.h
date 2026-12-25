@@ -9,6 +9,7 @@ namespace ninferno::models::qwen3_5 {
 class FrontendTestAccess {
 public:
     [[nodiscard]] static const PreparedPromptData& inspect(const PreparedPrompt& prompt);
+    [[nodiscard]] static PreparedPrompt make(PreparedPromptData data);
 };
 
 } // namespace ninferno::models::qwen3_5
