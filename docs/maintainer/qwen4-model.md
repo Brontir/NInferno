@@ -49,7 +49,9 @@ dilation `ngram_size` = 3, history 9 tokens x 8192 FP32 a sequence), SiLU; `res 
 
 **MTP**: `eh_proj([enorm(emb) ; hnorm(h_s)])` for every stream s (`hidden_norm` is a stream's own
 gammas, `[hc x hidden]`), then one QSA attention block (its own hyper-connection mixers and MoE)
-and its own head mixer (`mtp/hc_head`).
+and its own head mixer (`mtp/hc_head`). A prompt's columns before the last leave it their keys and
+values and their indexer keys (`TextContext::qwen4_mtp_append`: `eh_proj`, the first mixer and the
+key slices of the projections); the last one goes through all of it, as a decode step's token does.
 
 ## Files and conversion
 

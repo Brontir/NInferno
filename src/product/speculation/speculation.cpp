@@ -192,9 +192,7 @@ std::set<std::string> artifact_components(const std::filesystem::path& artifact)
 // No price for `resolved`'s table (`why`): this GPU class's measured table where it has one
 // (ResolvedSpeculation::class_load), else spec::set_unpriced_load; a note either way.
 // A measured "none" (class_load_measured, class_load empty) keeps the choices unbounded: before,
-// it read as "no table" and served plain from two streams (2:0). On an RTX 4090 with unsloth
-// Muse Glimmer 1.5 UD-Q5_K_L, DFlash2 (which no round facts price) measured x2.66, x2.12 and x1.80
-// at C2, C4 and C8 and served x1.00.
+// it read as "no table" and served plain from two streams (2:0).
 void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string& why) {
     if (resolved.class_load_measured) {
         resolved.profile.load       = resolved.class_load;

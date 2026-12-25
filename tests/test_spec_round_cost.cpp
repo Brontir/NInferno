@@ -1426,6 +1426,14 @@ int main() {
                        df->second.head->bytes == 256,
                    "a separate DFlash drafter: its block's rows a round, the target's head");
         }
+        // A DFlash2 drafter of its own: the same model type, its architecture tells. A profile that
+        // drafts with it found no facts under "dflash", and its server decoded plainly from two
+        // requests on (Muse Glimmer 1.5).
+        dflash.components["text"].config["architectures"] = art::Json::array({"DFlash2DraftModel"});
+        const auto two                                    = sp::artifact_round_facts(dir, separate);
+        expect(two && two->drafters.contains("dflash2") && !two->drafters.contains("dflash") &&
+                   facts && two->drafters.at("dflash2") == facts->drafters.at("dflash"),
+               "a separate DFlash2 drafter is no DFlash one");
         // No target to read: nothing.
         art::Directory empty;
         expect(!sp::artifact_round_facts(empty).has_value(), "no target component: no facts");

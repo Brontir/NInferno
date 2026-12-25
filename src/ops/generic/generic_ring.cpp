@@ -13,7 +13,10 @@
 
 #include <algorithm>
 #include <exception>
+#include <optional>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 
 namespace ninferno::ops::detail::generic {
 namespace {
@@ -51,6 +54,15 @@ const RingCompiledCodec& compiled_of(WeightCodec codec) {
         if (c.codec == codec) return c;
     }
     throw std::invalid_argument("generic ring: the format has no ring codec");
+}
+
+// (Here, not beside the struct: the kernels are compiled over its header.)
+bool same_board(const RingBoard& a, const RingBoard& b) noexcept {
+    const auto fields = [](const RingBoard& board) {
+        const auto& [sms, shared_per_sm, bytes_a_clock, banks, arch] = board;
+        return std::tuple(sms, shared_per_sm, bytes_a_clock, banks, arch);
+    };
+    return fields(a) == fields(b);
 }
 
 // An SM's share of the board's memory, bytes a clock; 0 where the board's facts have no rates.
@@ -167,7 +179,11 @@ RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {
 std::size_t ring_signal_bytes() {
     if (!ring_on_device()) return 0;
     const RingBoard board = ring_board(device_class());
-    std::size_t most      = 0;
+    // Every codec, width and schedule for one number of the board: kept for the last one asked
+    // (a plan asks at each rung of each ladder).
+    thread_local std::optional<std::pair<RingBoard, std::size_t>> kept;
+    if (kept && same_board(kept->first, board)) return kept->second;
+    std::size_t most = 0;
     for (const RingCompiledCodec& c : kCompiledRingCodecs) {
         for (const int schedule : {kRingA8, kRingExact}) {
             for (int columns = 8; columns <= ring_max_columns(schedule); columns += 8) {
@@ -182,6 +198,7 @@ std::size_t ring_signal_bytes() {
             }
         }
     }
+    kept.emplace(board, most);
     return most;
 }
 

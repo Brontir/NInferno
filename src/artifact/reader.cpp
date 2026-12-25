@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <map>
 
 namespace ninferno::artifact {
 
@@ -14,9 +15,63 @@ namespace ninferno::artifact {
 // memory (the converter's largest directories are a few MiB).
 constexpr std::uint64_t kMaximumDirectoryBytes = 256ULL << 20;
 
+// The directories a scope has read.
+struct ScopedDirectories::Kept {
+    struct Entry {
+        std::array<std::byte, kHeaderBytes> header{};
+        std::uint64_t bytes = 0;
+        std::filesystem::file_time_type written;
+        std::shared_ptr<const Directory> directory;
+    };
+
+    std::map<std::filesystem::path, Entry> entries;
+};
+
+namespace {
+thread_local ScopedDirectories::Kept* t_directories = nullptr; // the outermost scope's
+} // namespace
+
+ScopedDirectories::ScopedDirectories() {
+    if (t_directories == nullptr) {
+        kept_         = std::make_unique<Kept>();
+        t_directories = kept_.get();
+    }
+}
+
+ScopedDirectories::~ScopedDirectories() {
+    if (kept_) { t_directories = nullptr; }
+}
+
+namespace {
+
+// The directory of the entry `file` at `path`, whose header is read: a scope's where it has it.
+std::shared_ptr<const Directory> read_directory(const std::filesystem::path& path,
+                                                const InputFile& file,
+                                                const std::array<std::byte, kHeaderBytes>& header,
+                                                std::uint64_t json_bytes) {
+    std::error_code error;
+    const auto written = std::filesystem::last_write_time(path, error);
+    const bool keeps   = t_directories != nullptr && !error;
+    if (keeps) {
+        const auto it = t_directories->entries.find(path);
+        if (it != t_directories->entries.end() && it->second.header == header &&
+            it->second.bytes == file.bytes() && it->second.written == written) {
+            return it->second.directory;
+        }
+    }
+    std::string text(static_cast<std::size_t>(json_bytes), '\0');
+    file.read_exact(kHeaderBytes, std::as_writable_bytes(std::span(text.data(), text.size())));
+    auto out = std::make_shared<const Directory>(
+        parse_directory(parse_json(text, "artifact directory"), path.filename().string()));
+    if (keeps) { t_directories->entries[path] = {header, file.bytes(), written, out}; }
+    return out;
+}
+
+} // namespace
+
 struct Reader::Impl {
     std::filesystem::path entry;
-    Directory directory;
+    std::shared_ptr<const Directory> directory;
     ArtifactId id{};
     std::uint64_t entry_payload_start = 0;
     std::uint64_t file_bytes          = 0;
@@ -24,8 +79,9 @@ struct Reader::Impl {
     mutable std::vector<std::optional<WeightGeometry>> geometries;
     bool detached = false; // Reader::detached: no files behind the directory
 
-    explicit Impl(Directory described) : directory(std::move(described)), detached(true) {
-        geometries.resize(directory.objects.size());
+    explicit Impl(Directory described)
+        : directory(std::make_shared<const Directory>(std::move(described))), detached(true) {
+        geometries.resize(directory->objects.size());
     }
 
     Impl(const std::filesystem::path& path, PendingRelayout pending) : entry(path) {
@@ -54,32 +110,29 @@ struct Reader::Impl {
                                 std::to_string(kMaximumDirectoryBytes) + ")");
         }
         std::copy_n(header.begin() + 16, id.size(), id.begin());
-        std::string text(static_cast<std::size_t>(json_bytes), '\0');
-        file->read_exact(kHeaderBytes, std::as_writable_bytes(std::span(text.data(), text.size())));
-        directory =
-            parse_directory(parse_json(text, "artifact directory"), entry.filename().string());
+        directory           = read_directory(entry, *file, header, json_bytes);
         entry_payload_start = align_up(checked_add(kHeaderBytes, json_bytes, "metadata end"),
                                        kPayloadAlignment, "entry payload start");
         const auto expected =
-            checked_add(entry_payload_start, directory.files[0].payload_bytes, "entry length");
+            checked_add(entry_payload_start, directory->files[0].payload_bytes, "entry length");
         if (expected != file->bytes()) {
             throw ArtifactError(entry.string() + ": entry length differs from directory");
         }
-        file_bytes = checked_add(entry_payload_start, directory.payload_bytes, "file bytes");
+        file_bytes = checked_add(entry_payload_start, directory->payload_bytes, "file bytes");
         file_bytes = checked_add(
             file_bytes,
-            checked_mul(directory.files.size() - 1, kPayloadAlignment, "continuation headers"),
+            checked_mul(directory->files.size() - 1, kPayloadAlignment, "continuation headers"),
             "file bytes");
-        files.resize(directory.files.size());
+        files.resize(directory->files.size());
         files[0] = std::move(file);
-        geometries.resize(directory.objects.size());
+        geometries.resize(directory->objects.size());
     }
 
     InputFile& file(std::size_t index) const {
         if (detached) { throw ArtifactError("a directory without its files has no payload"); }
         if (index >= files.size()) { throw ArtifactError("invalid continuation index"); }
         if (!files[index]) {
-            const auto& record = directory.files[index];
+            const auto& record = directory->files[index];
             auto input         = std::make_unique<InputFile>(entry.parent_path() / *record.path);
             std::array<std::byte, kHeaderBytes> header{};
             input->read_exact(0, header);
@@ -116,7 +169,7 @@ Reader::~Reader()                            = default;
 Reader::Reader(Reader&&) noexcept            = default;
 Reader& Reader::operator=(Reader&&) noexcept = default;
 
-const Directory& Reader::directory() const noexcept { return impl_->directory; }
+const Directory& Reader::directory() const noexcept { return *impl_->directory; }
 
 const ArtifactId& Reader::artifact_id() const noexcept { return impl_->id; }
 
@@ -199,7 +252,7 @@ std::vector<std::byte> Reader::read_object(ObjectHandle handle) const {
 
 std::filesystem::path Reader::file_path(std::size_t file_index) const {
     if (impl_->detached) { throw ArtifactError("a directory without its files has no payload"); }
-    const auto& files = impl_->directory.files;
+    const auto& files = impl_->directory->files;
     if (file_index >= files.size()) { throw ArtifactError("invalid continuation index"); }
     if (file_index == 0) { return impl_->entry; }
     return impl_->entry.parent_path() / *files[file_index].path;

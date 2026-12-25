@@ -1,5 +1,6 @@
 #include "ops/linear_attention/gated_delta_net/recurrent.cuh"
 
+#include "ops/linear_attention/gated_delta_net/fold.cuh"
 #include "ops/linear_attention/gated_delta_net/launch.h"
 
 #include "core/device.h"
@@ -8,6 +9,8 @@
 
 #include <cuda_bf16.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <type_traits>
@@ -173,7 +176,12 @@ void launch_replay_fold_with(const GdnReplayRecords& records,
                     static_cast<unsigned>(active_rows),
                     static_cast<unsigned>(records.spec.layers * (kStateDim / kBlockDv)));
     const dim3 block(kWarpSize, kNumWarps, 1);
-    recurrent_fold_kernel<StateT, Geometry><<<grid, block, 0, stream>>>(access);
+    int columns = 0;
+    for (std::int32_t row = 0; row < active_rows; ++row) {
+        columns = std::max(columns, static_cast<int>(rows.row[row].commit_columns));
+    }
+    const std::size_t shared = static_cast<std::size_t>(columns) * kFoldStageBytes;
+    recurrent_fold_kernel<StateT, Geometry><<<grid, block, shared, stream>>>(access);
     CUDA_CHECK(cudaGetLastError());
 }
 

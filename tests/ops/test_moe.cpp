@@ -182,7 +182,6 @@ Matrix make_matrix(QType qtype, std::int32_t n, std::int32_t k, std::uint32_t se
                qtype != QType::FP8_E4M3FN_ROW_F32 && !u4_zp_group(qtype) &&
                !is_ggml_block(qtype)) {
         options.row_split_scale = qw::RowSplitScalePattern::Small;
-        options.row_split_codes = qw::RowSplitCodePattern::Hashed;
     }
     options.mxfp4_exponent_shift = mx_shift;
     m.packed = qw::make_patterned_weight(qtype, n, k, seed, options);
@@ -941,10 +940,10 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
 
 const char* qname(QType q);
 
-// The grouped W4A8 (MoePlan::w4a8): the prefill plan with both expert stages on the int8 tile,
+// The grouped W4A8 (MoePlan::w4a8): the prefill plan with both expert stages on the int8 tier,
 // against the oracle with both stages' activations quantized per 32 values, and each token's bytes
-// those of the widest call at any T and position (no K split; a slot's sums do not depend on its
-// job). The widths cross a job (64 slots) and leave partial W4A8 tiles.
+// those of the widest call at any T and position and on every tile the layer admits (no K split; a
+// slot's sums do not depend on its job). The widths cross a job (64 slots) and leave partial tiles.
 int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths) {
     if (filtered_out(base.label)) return 0;
     namespace moe           = ops::detail::moe;
@@ -959,29 +958,34 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
     // (the generic path) are token-invariant only under it.
     const ops::ScopedPrefillRoutes profile(true);
     int failures      = 0;
-    const auto forced = [&](std::int32_t t) {
+    const auto forced = [&](std::int32_t t, int columns) {
         auto p = moe::select_plan(l.weights, c.config, t, true);
         p.w4a8_gate_up = p.w4a8_down = true;
         p.volta_hmma   = false; // the forced stages, not Volta's HMMA plan
+        p.job_columns                = columns;
         return p;
     };
-    const auto wide_plan = forced(wide);
+    const auto wide_plan = forced(wide, moe::kJobColumns);
     const Run wide_run   = run_op(c, l, x, 0, wide, residual, &wide_plan);
     failures += compare_run(c, l, x, residual, 0, wide, wide_run, a8,
                             c.label + " W4A8 T=" + std::to_string(wide));
-    for (const std::int32_t t : widths) {
-        if (t == wide) continue;
-        const std::int32_t offset = wide - t;
-        const auto p              = forced(t);
-        const Run run             = run_op(c, l, x, offset, t, residual, &p);
-        const std::string label =
-            c.label + " W4A8 T=" + std::to_string(t) + "+" + std::to_string(offset);
-        failures += compare_run(c, l, x, residual, offset, t, run, a8, label);
-        if (std::memcmp(run.out.data(),
-                        wide_run.out.data() + static_cast<std::size_t>(offset) * c.hidden,
-                        run.out.size() * 2) != 0) {
-            std::cerr << label << ": bytes differ from the T=" << wide << " call\n";
-            ++failures;
+    for (const int columns : {16, 32, moe::kJobColumns}) {
+        if (!moe::w4a8_tile_admitted(l.weights, columns)) continue;
+        for (const std::int32_t t : widths) {
+            if (t == wide && columns == moe::kJobColumns) continue;
+            const std::int32_t offset = wide - t;
+            const auto p              = forced(t, columns);
+            const Run run             = run_op(c, l, x, offset, t, residual, &p);
+            const std::string label   = c.label + " W4A8 T=" + std::to_string(t) + "+" +
+                                      std::to_string(offset) + " on tiles of " +
+                                      std::to_string(columns);
+            failures += compare_run(c, l, x, residual, offset, t, run, a8, label);
+            if (std::memcmp(run.out.data(),
+                            wide_run.out.data() + static_cast<std::size_t>(offset) * c.hidden,
+                            run.out.size() * 2) != 0) {
+                std::cerr << label << ": bytes differ from the T=" << wide << " call\n";
+                ++failures;
+            }
         }
     }
     // Each stage alone on the tier (#311: a layer whose other bank the tier does not read), the
@@ -1007,6 +1011,7 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
         auto p            = moe::select_plan(la.weights, a16.config, widths.front(), true);
         p.w4a8_gate_up    = p.w4a8_down = true;
         p.volta_hmma      = false;
+        p.job_columns                   = moe::kJobColumns;
         bool refused      = false;
         try {
             (void)run_op(a16, la, x, 0, widths.front(), residual, &p);
@@ -2032,6 +2037,7 @@ int check_relocation(const Case& base, std::uint32_t seed,
         if (call.w4a8) {
             p.w4a8_gate_up = p.w4a8_down = true;
             p.volta_hmma                 = false;
+            p.job_columns                = moe::kJobColumns; // the tile relocated experts have
         }
         return p;
     };
@@ -2055,6 +2061,14 @@ int check_relocation(const Case& base, std::uint32_t seed,
     l.weights.down_experts    = reinterpret_cast<const std::uint8_t* const*>(
         static_cast<const char*>(tables.p) + 3 * experts * sizeof(void*));
     int failures = 0;
+    for (const std::int32_t t : widths) {
+        const auto p = moe::select_plan(l.weights, c.config, t, true);
+        if (p.w4a8() && p.job_columns != moe::kJobColumns) {
+            std::cerr << c.label << " relocated T=" << t << ": a prompt's plan has jobs of "
+                      << p.job_columns << " slots\n";
+            ++failures;
+        }
+    }
     for (std::size_t i = 0; i < calls.size(); ++i) {
         const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
         const auto p  = plan_of(calls[i]);
@@ -3242,6 +3256,7 @@ int main(int argc, char** argv) {
                     }
                     p.w4a8_gate_up = p.w4a8_down = true;
                     p.volta_hmma   = false;
+                    p.job_columns                = moe::kJobColumns;
                     const auto x =
                         random_bf16(static_cast<std::size_t>(96) * c.hidden, 118U, -1.0, 1.0);
                     const auto residual = random_bf16(x.size(), 119U, -2.0, 2.0);

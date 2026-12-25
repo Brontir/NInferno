@@ -185,7 +185,6 @@ private:
 struct KVActiveSnapshotShape {
     std::uint32_t full_pages           = 0;
     std::uint32_t immutable_full_pages = 0;
-    std::uint32_t unique_full_pages    = 0;
     std::uint32_t tail_columns         = 0;
 
     [[nodiscard]] std::uint32_t copied_pages() const noexcept {
@@ -1243,7 +1242,6 @@ public:
             } else {
                 throw std::logic_error("active KV snapshot full page ownership is invalid");
             }
-            if (references == 1) { ++shape.unique_full_pages; }
         }
 
         if (shape.tail_columns != 0) {

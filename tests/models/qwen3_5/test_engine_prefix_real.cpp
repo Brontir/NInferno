@@ -86,6 +86,13 @@ ninferno::EngineOptions shared_replacement_engine_options(const char* artifact) 
     return options;
 }
 
+// With room for the conversations of two clients and the one that goes on from what they share.
+ninferno::EngineOptions shared_rewrite_engine_options(const char* artifact) {
+    ninferno::EngineOptions options                 = shared_replacement_engine_options(artifact);
+    options.context_cache.max_private_continuations = 3;
+    return options;
+}
+
 ninferno::EngineOptions anthropic_prefix_regression_engine_options(const char* artifact) {
     ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
@@ -1323,6 +1330,14 @@ int exercise_rewrite_checkpoints(ninferno::Engine& engine,
             R"({"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}}})");
         return input;
     };
+    // With a shared alias two clients ask the same word for word, and its end is a shared prefix.
+    auto asked_by = [&](const char* client, ninferno::PromptInput input) {
+        if (shared_alias) {
+            input.context_cache.session_key = client;
+            input.context_cache.retention   = ninferno::CacheRetentionHint::LiveSession;
+        }
+        return engine.prepare(std::move(input));
+    };
     auto options = [](bool reuse) {
         ninferno::RequestOptions result;
         result.execution.requested_output_tokens = 4;
@@ -1333,7 +1348,7 @@ int exercise_rewrite_checkpoints(ninferno::Engine& engine,
     };
 
     const ninferno::GenerationResult first =
-        engine.generate(engine.prepare(input_with_history(0, true)), options(true));
+        engine.generate(asked_by("first", input_with_history(0, true)), options(true));
     if (first.generated_token_ids.size() != 4 ||
         first.prefix_reuse_path != ninferno::PrefixReusePath::Root) {
         std::cerr << "response-checkpoint source request did not complete from a cold lane\n";
@@ -1341,7 +1356,7 @@ int exercise_rewrite_checkpoints(ninferno::Engine& engine,
     }
 
     const ninferno::GenerationResult exact_replay =
-        engine.generate(engine.prepare(input_with_history(0, false)), options(true));
+        engine.generate(asked_by("second", input_with_history(0, false)), options(true));
     if (exact_replay.generated_token_ids.size() != 4 ||
         exact_replay.prefix_reuse_path != ninferno::PrefixReusePath::PrivateResponseReplay ||
         exact_replay.reused_prompt_tokens == 0) {
@@ -1369,7 +1384,7 @@ int exercise_rewrite_checkpoints(ninferno::Engine& engine,
 
     const ninferno::RuntimeStats before_first_replay = engine.runtime_stats();
     const ninferno::GenerationResult first_replay =
-        engine.generate(engine.prepare(input_with_history(1, true)), options(true));
+        engine.generate(asked_by("first", input_with_history(1, true)), options(true));
     const ninferno::RuntimeStats after_first_replay = engine.runtime_stats();
     const ninferno::PrefixReusePath expected_first_replay =
         shared_alias ? ninferno::PrefixReusePath::SharedStablePrefix
@@ -1396,7 +1411,7 @@ int exercise_rewrite_checkpoints(ninferno::Engine& engine,
     }
 
     const ninferno::GenerationResult second_replay =
-        engine.generate(engine.prepare(input_with_history(2, true)), options(true));
+        engine.generate(asked_by("first", input_with_history(2, true)), options(true));
     if (second_replay.generated_token_ids.size() != 4 ||
         second_replay.prefix_reuse_path != ninferno::PrefixReusePath::PrivateResponseReplay ||
         second_replay.reused_prompt_tokens <= first_replay.reused_prompt_tokens) {
@@ -1410,7 +1425,7 @@ int exercise_rewrite_checkpoints(ninferno::Engine& engine,
     }
 
     const ninferno::GenerationResult mode_change =
-        engine.generate(engine.prepare(input_with_history(2, false)), options(true));
+        engine.generate(asked_by("first", input_with_history(2, false)), options(true));
     if (mode_change.generated_token_ids.size() != 4 ||
         mode_change.prefix_reuse_path != ninferno::PrefixReusePath::PrivateResponseReplay ||
         mode_change.reused_prompt_tokens == 0) {
@@ -2918,10 +2933,10 @@ int exercise_artifact(const char* artifact) {
     if (const int result = exercise_truncated_endpoint(artifact); result != 0) { return result; }
     if (const int result = exercise_cancel_after_capture(artifact); result != 0) { return result; }
     {
-        // Production C=1/H=1 topology: repeated exact use promotes the shared prefix under one
-        // cache Device slot; its Fork/Restore and the later ResponseReplay must then rotate
-        // without a session identity or dropping either owner.
-        ninferno::Engine engine(shared_replacement_engine_options(artifact));
+        // Production C=1/H=1 topology: a prompt that two clients ask word for word is promoted to a
+        // shared prefix under one cache Device slot; its Fork/Restore and the later ResponseReplay
+        // must then rotate without dropping either owner.
+        ninferno::Engine engine(shared_rewrite_engine_options(artifact));
         if (const int result =
                 exercise_rewrite_checkpoints(engine, RewriteCheckpointCacheTopology::SharedAlias);
             result != 0) {
@@ -3587,7 +3602,7 @@ int run_scenarios() {
     } else if (scenario == "private-long-anchor") {
         result = exercise_private_long_anchor_capture_and_replacement(artifact);
     } else if (scenario == "rewrite-checkpoint-shared") {
-        ninferno::Engine engine(shared_replacement_engine_options(artifact));
+        ninferno::Engine engine(shared_rewrite_engine_options(artifact));
         result = exercise_rewrite_checkpoints(engine, RewriteCheckpointCacheTopology::SharedAlias);
     } else if (scenario == "rewrite-checkpoint") {
         auto options                              = engine_options(artifact);

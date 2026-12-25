@@ -6,6 +6,7 @@
 #include "core/ascii.h"
 #include "core/quant_label.h"
 #include "convert/files.h"
+#include "convert/gguf_resources.h"
 #include "convert/options_key.h"
 
 #include "convert/cache.h"
@@ -29,6 +30,7 @@
 #include <exception>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <regex>
 #include <set>
 #include <stdexcept>
@@ -101,19 +103,24 @@ void say(const AcquireOptions& options, const std::string& line) {
 // checks.cpp load_resources) count as absent here too.
 void base_tokenizer(const FetchResult& fetched, const FetchOptions& fetch, ConvertOptions& options) {
     if (!fs::is_regular_file(fetched.model)) { return; }
-    std::map<std::string, std::string> rebuilt;
+    const fs::path dir           = fetched.model.parent_path();
+    const bool beside_vocabulary = fs::exists(dir / "tokenizer.json");
+    std::set<std::string> rebuilt; // the roles
+    std::optional<std::string> own_vocab;
     try {
-        rebuilt = Checkpoint(fetched.model).rebuilt_resources();
-    } catch (const std::exception&) {}
-    const fs::path dir   = fetched.model.parent_path();
-    bool foreign_beside  = false;
-    const auto own_vocab = rebuilt.find("tokenizer.json");
-    if (own_vocab != rebuilt.end() && fs::exists(dir / "tokenizer.json")) {
+        const Checkpoint checkpoint(fetched.model);
+        if (checkpoint.gguf() != nullptr) { rebuilt = gguf_frontend_roles(*checkpoint.gguf()); }
+        if (beside_vocabulary && rebuilt.contains("tokenizer.json")) {
+            own_vocab = checkpoint.rebuilt_resources().at("tokenizer.json");
+        }
+    } catch (const std::exception&) { rebuilt.clear(); }
+    bool foreign_beside = false;
+    if (own_vocab) {
         // The same test as load_resources'.
         std::string beside_vocab, gguf_vocab;
         try {
             beside_vocab = spec::vocab_fingerprint_file(dir / "tokenizer.json").value;
-            gguf_vocab   = spec::vocab_fingerprint_text(own_vocab->second).value;
+            gguf_vocab   = spec::vocab_fingerprint_text(*own_vocab).value;
         } catch (const std::exception&) {}
         foreign_beside = beside_vocab != gguf_vocab;
     }

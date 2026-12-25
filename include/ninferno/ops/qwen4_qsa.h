@@ -88,6 +88,8 @@ struct Qwen4QsaIndexNorms {
  * A = 3 and 0 for A = 1; dimensions 64..127 are unchanged. Inert rows get query 0. The pooled
  * slots of the completed pools are the only cache bytes written; their pages must be
  * materialized. CUDA Graph capturable for fixed W, B and tensor views; one launch.
+ *
+ * index_q and query both empty: the pools alone, for rows no attention of this call asks for.
  */
 void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
                              const Qwen4QsaIndexNorms& norms, const Qwen4QsaRows& rows,

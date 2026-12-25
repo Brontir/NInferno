@@ -25,6 +25,23 @@ struct ReadSegment {
 // Whether a Reader opens an artifact with a pending relayout: only the relayout itself does.
 enum class PendingRelayout { Refuse, Allow };
 
+// While one is open on this thread, its Readers of one artifact share a parsed directory (some
+// 30,000 bindings of a 35B-A3B, 0.1 s to parse, and a plan opens an artifact a dozen times). Kept
+// for the entry's length, write time and header, by its path. Nested scopes share the outermost
+// one's.
+class ScopedDirectories {
+public:
+    ScopedDirectories();
+    ~ScopedDirectories();
+    ScopedDirectories(const ScopedDirectories&)            = delete;
+    ScopedDirectories& operator=(const ScopedDirectories&) = delete;
+
+    struct Kept;
+
+private:
+    std::unique_ptr<Kept> kept_; // null: an inner scope
+};
+
 // Owns the cold directory and lazily opened files. Runtime views borrow materialized storage,
 // never this Reader. Encodings are interpreted only for requested objects.
 class Reader {

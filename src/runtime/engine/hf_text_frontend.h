@@ -30,6 +30,8 @@ struct HfTextFiles {
 // resources, the only objects read; the embedding rows are not checked): what the plan without
 // the weights sizes the sampler over (#615). Throws where the frontend would refuse the tokenizer.
 [[nodiscard]] std::uint32_t hf_public_token_count(const artifact::Reader& reader);
+// Builds the artifact's tokenizer and keeps it for the load.
+void build_hf_tokenizer(const artifact::Reader& reader);
 
 // Refuses the options only the Qwen 3.5 family implements, before the weights load, so a family
 // that would ignore one says so instead: --rope-yarn-factor (the checkpoint's own RoPE stays),

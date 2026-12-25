@@ -9,6 +9,7 @@
 #include "core/sha256.h"
 
 #include "convert/gguf.h"
+#include "convert/gguf_headers.h"
 
 #include "core/sys.h"
 #include "core/units.h"
@@ -133,9 +134,17 @@ struct Easy {
     CURL* handle        = nullptr;
     curl_slist* headers = nullptr;
 
-    Easy() {
+    // `kept`: the handle of this thread's last such request, with its connections: a plan asks one
+    // hub some hundred small things, each of which took a new handshake. (Not for a transfer: it
+    // hands its handles to other threads' code.)
+    explicit Easy(bool kept = false) : kept_(kept) {
         curl_init();
-        handle = curl_easy_init();
+        if (kept_) { std::swap(handle, spare().handle); }
+        if (handle) {
+            curl_easy_reset(handle);
+        } else {
+            handle = curl_easy_init();
+        }
         if (!handle) { throw std::runtime_error("curl_easy_init failed"); }
         curl_easy_setopt(handle, CURLOPT_USERAGENT, "ninferno-convert/1");
         curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
@@ -144,6 +153,10 @@ struct Easy {
     }
 
     ~Easy() {
+        if (kept_ && spare().handle == nullptr) {
+            curl_easy_reset(handle); // (it points at this request's headers and sinks)
+            std::swap(handle, spare().handle);
+        }
         if (headers) { curl_slist_free_all(headers); }
         if (handle) { curl_easy_cleanup(handle); }
     }
@@ -152,6 +165,22 @@ struct Easy {
     Easy& operator=(const Easy&) = delete;
 
     void header(const std::string& line) { headers = curl_slist_append(headers, line.c_str()); }
+
+private:
+    struct Spare {
+        CURL* handle = nullptr;
+
+        ~Spare() {
+            if (handle) { curl_easy_cleanup(handle); }
+        }
+    };
+
+    static Spare& spare() {
+        thread_local Spare own;
+        return own;
+    }
+
+    bool kept_ = false;
 };
 
 struct Response {
@@ -199,7 +228,7 @@ struct QuickWait {
 // `quick`'s limits.
 Response request_once(const std::string& url, const std::vector<std::string>& headers, bool head,
                       bool follow, long timeout_seconds = 120, QuickWait quick = {}) {
-    Easy easy;
+    Easy easy(true);
     Response response;
     for (const auto& line : headers) { easy.header(line); }
     curl_easy_setopt(easy.handle, CURLOPT_URL, url.c_str());
@@ -744,6 +773,13 @@ public:
     throw std::runtime_error(text);
 }
 
+// Whether a revision is a commit's name: what it holds never changes.
+bool names_commit(std::string_view revision) {
+    return revision.size() == 40 && std::all_of(revision.begin(), revision.end(), [](char c) {
+               return std::isxdigit(static_cast<unsigned char>(c)) != 0;
+           });
+}
+
 // How long a branch or tag's answer (its commit and files) is reused without asking the hub:
 // $NINFERNO_HUB_REVISION_TTL seconds, by default a day; 0 keeps nothing (every lookup asks the hub
 // and waits for it, as before answers were kept).
@@ -786,10 +822,7 @@ public:
         // asked the same commit's 28 times) and kept on disk for good (an immutable answer). A
         // branch or tag may move: its answer is kept for revision_ttl_seconds() (list_ref).
         // The token is part of the key: another one may not see a private commit.
-        const bool commit =
-            revision.size() == 40 && std::all_of(revision.begin(), revision.end(), [](char c) {
-                return std::isxdigit(static_cast<unsigned char>(c));
-            });
+        const bool commit     = names_commit(revision);
         const std::string key = endpoint_ + "\n" + repo + "\n" + revision + "\n" +
                                 (token_.empty() ? std::string() : sha256_hex(token_));
         static std::mutex listed_mutex;
@@ -1800,10 +1833,7 @@ fs::path cached_model(const fs::path& snapshot, const FetchOptions& options,
 void check_pinned(const FetchOptions& options, const std::string& repo,
                   const std::string& revision, const Listing& listing) {
     if (!is_hugging_face_hub(options.hub)) { return; }
-    const bool commit = revision.size() == 40 &&
-                        std::all_of(revision.begin(), revision.end(),
-                                    [](unsigned char c) { return std::isxdigit(c) != 0; });
-    if (commit && ascii_lower(listing.commit) != ascii_lower(revision)) {
+    if (names_commit(revision) && ascii_lower(listing.commit) != ascii_lower(revision)) {
         throw std::runtime_error(repo + "@" + revision +
                                  ": the hub resolved the pinned commit to " + listing.commit);
     }
@@ -1815,8 +1845,10 @@ void check_pinned(const FetchOptions& options, const std::string& repo,
 // does not start at `begin` is refused.
 // `total`: the whole file's bytes as the answer gives them (Content-Range, or the Content-Length
 // of a 200), 0 when it does not; a file shorter than `bytes` is returned whole.
+// `enough`: asked of the bytes so far as they arrive; the read ends where it says so.
 std::string range_prefix(const std::string& url, const std::vector<std::string>& headers,
-                         std::uint64_t bytes, std::uint64_t& total, std::uint64_t begin = 0) {
+                         std::uint64_t bytes, std::uint64_t& total, std::uint64_t begin = 0,
+                         const std::function<bool(const std::string&)>& enough = {}) {
     struct Sink {
         std::string data;
         std::uint64_t limit = 0;
@@ -1824,11 +1856,14 @@ std::string range_prefix(const std::string& url, const std::vector<std::string>&
         bool started        = false;
         std::uint64_t skip  = 0; // a 200's leading bytes before `begin`
         std::uint64_t begin = 0;
+        const std::function<bool(const std::string&)>* enough = nullptr;
+        bool stopped                                          = false; // by `enough`
     };
+
     const auto get = [&](const std::string& from, const std::vector<std::string>& lines,
                          bool follow, Response& response) {
-        Easy easy;
-        Sink sink{.limit = bytes, .handle = easy.handle, .begin = begin};
+        Easy easy(true);
+        Sink sink{.limit = bytes, .handle = easy.handle, .begin = begin, .enough = &enough};
         for (const auto& line : lines) { easy.header(line); }
         easy.header("Range: bytes=" + std::to_string(begin) + "-" +
                     std::to_string(begin + bytes - 1));
@@ -1852,7 +1887,10 @@ std::string range_prefix(const std::string& url, const std::vector<std::string>&
             offered -= dropped;
             const auto taken = std::min<std::uint64_t>(into.limit - into.data.size(), offered);
             into.data.append(data, taken);
-            return into.data.size() < into.limit ? size * count : 0; // full: stop the transfer
+            into.stopped = taken != 0 && *into.enough && (*into.enough)(into.data);
+            // Enough, or more than was asked for: stop the transfer. (One that ends by itself
+            // leaves its connection for the next.)
+            return taken == offered && !into.stopped ? size * count : 0;
         };
         curl_easy_setopt(easy.handle, CURLOPT_WRITEFUNCTION, write);
         curl_easy_setopt(easy.handle, CURLOPT_WRITEDATA, &sink);
@@ -1895,8 +1933,8 @@ std::string range_prefix(const std::string& url, const std::vector<std::string>&
         total = number(header("content-length"));
     }
     // Enough bytes, or the whole of a shorter file.
-    const bool full =
-        sink.data.size() >= bytes || (total != 0 && sink.data.size() + begin == total);
+    const bool full = sink.stopped || sink.data.size() >= bytes ||
+                      (total != 0 && sink.data.size() + begin == total);
     if ((response.code != CURLE_OK && !(full && response.code == CURLE_WRITE_ERROR)) ||
         (response.status != 200 && response.status != 206) || !full) {
         throw_hub_error("reading the first " + std::to_string(bytes) + " bytes of " + url, response,
@@ -2189,8 +2227,127 @@ FetchResult fetch_model(const std::string& spec, const FetchOptions& options) {
     return out;
 }
 
-GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
-                         std::uint64_t bytes, std::size_t part, std::uint64_t begin) {
+namespace {
+
+// The headers kept of a listing's commit; null where it names none (a hub that gives branches
+// only): nothing is kept of files that may change.
+std::shared_ptr<GgufHeaders> kept_headers(const Hub& hub, const fs::path& root,
+                                          const std::string& repo, const std::string& commit) {
+    return names_commit(commit) ? GgufHeaders::of(hub.cache_dir(root, repo) / "ninferno" / commit)
+                                : nullptr;
+}
+
+// The GGUF model `options` choose from a listing, as conversion opens it: `part` of its split, and
+// how many it has. Throws `none()` where they choose none.
+struct ChosenGguf {
+    RemoteFile file;
+    std::size_t parts = 1;
+};
+
+ChosenGguf chosen_gguf(const Listing& listing, const FetchOptions& options, const std::string& repo,
+                       std::size_t part, const std::function<std::runtime_error()>& none) {
+    auto files = choose_files(listing, options, repo);
+    std::erase_if(files,
+                  [](const RemoteFile& f) { return !ascii_lower(f.path).ends_with(".gguf"); });
+    if (files.empty()) { throw none(); }
+    std::sort(files.begin(), files.end(),
+              [](const auto& a, const auto& b) { return a.path < b.path; });
+    // The model conversion opens: the first file's, with the other parts of its split. Other
+    // GGUFs the --include globs matched (another quantization, a drafter) are not its parts.
+    const std::string model = gguf_group(files.front().path);
+    std::erase_if(files, [&](const RemoteFile& f) { return gguf_group(f.path) != model; });
+    if (part >= files.size()) {
+        throw std::out_of_range(repo + ": GGUF part " + std::to_string(part + 1) + " of " +
+                                std::to_string(files.size()));
+    }
+    return {files[part], files.size()};
+}
+
+// The first `bytes` of the hub's file `file`, or its header where that ends before them, and the
+// file's size into `size`. What the commit's headers keep is not read again: a header read before,
+// a read that ended inside one (it goes on from there) and, beside another file's, the arrays the
+// two share (header_by_ends). `header_alone`: a file that has no header is not read on.
+std::string read_gguf_start(Hub& hub, const std::string& repo, const std::string& commit,
+                            const RemoteFile& file, std::uint64_t bytes, bool header_alone,
+                            GgufHeaders* kept, std::uint64_t& size) {
+    size             = file.size;
+    const auto first = [&](const std::string& of) {
+        return of.substr(0, static_cast<std::size_t>(bytes));
+    };
+    std::string out;
+    const auto known = [&]() -> std::optional<std::string> {
+        if (auto start = kept->find(file.path, file.size, 0, bytes)) { return start; }
+        out = kept->start_of(file.path);
+        if (size != 0 && out.size() >= bytes) { return first(out); }
+        return std::nullopt;
+    };
+    if (kept != nullptr) {
+        if (auto start = known()) { return std::move(*start); }
+    }
+    std::unique_lock<std::mutex> alone;
+    if (kept != nullptr && header_alone && !kept->reference().whole) {
+        alone = kept->alone();
+        // The reader it waited for may have read this very file.
+        if (auto start = known()) { return std::move(*start); }
+        if (kept->reference().whole) { alone.unlock(); }
+    }
+    const Resolved resolved = hub.resolve(repo, commit, file);
+    const auto credentials  = resolved.authorized ? hub.credentials() : std::vector<std::string>{};
+    if (resolved.size != 0) { size = resolved.size; }
+    GgufHeaderScan scan;
+    bool refused    = false; // no header: the parser says why
+    const auto walk = [&](const std::string& here, std::size_t offset) {
+        try {
+            return !refused && scan.reach(here, offset);
+        } catch (const std::runtime_error&) {
+            refused = true;
+            return header_alone;
+        }
+    };
+    const auto read = [&](std::uint64_t begin, std::uint64_t asked) {
+        const auto want = size == 0 ? asked : std::min(asked, size - std::min(size, begin));
+        if (want == 0) { return std::string(); }
+        std::uint64_t total = 0;
+        auto got            = range_prefix(
+            resolved.url, credentials, want, total, begin,
+            [&](const std::string& here) { return begin == out.size() && walk(here, begin); });
+        // A listing without sizes: the answer says how large the file is.
+        if (size == 0) { size = total; }
+        return got;
+    };
+    // The read goes on from the first byte not walked.
+    const auto trim = [&] {
+        if (!refused && !scan.whole()) { out.resize(scan.next()); }
+    };
+    if (!out.empty()) {
+        walk(out, 0);
+    } else if (const auto other = kept != nullptr ? kept->reference() : GgufHeaders::Reference{};
+               other.whole && bytes >= other.whole->size()) {
+        // As far as the arrays; some of it is names, which differ in length.
+        out = read(0, other.front + (std::size_t{8} << 10));
+        if (const auto ends = scan.whole() || refused || size == 0
+                                  ? std::nullopt
+                                  : header_by_ends(*other.whole, out, size, read)) {
+            kept->keep(file.path, size, *ends);
+            if (auto start = kept->find(file.path, size, 0, bytes)) { return std::move(*start); }
+        }
+    }
+    if (!scan.whole() && !(refused && header_alone)) {
+        trim();
+        if (out.size() < bytes) { out += read(out.size(), bytes - out.size()); }
+    }
+    if (scan.whole()) {
+        out.resize(std::min(out.size(), scan.end()));
+        if (kept != nullptr && size != 0) { kept->keep(file.path, size, out); }
+    } else if (!refused && kept != nullptr) {
+        kept->keep_start(file.path, out);
+    }
+    return first(out);
+}
+
+// fetch_gguf_head; `header_alone`: read_gguf_start's.
+GgufHead gguf_head(const std::string& spec, const FetchOptions& options, std::uint64_t bytes,
+                   std::size_t part, std::uint64_t begin, bool header_alone) {
     if (bytes == 0) { throw std::invalid_argument("fetch_gguf_head: no bytes asked for"); }
     const auto root       = options.cache.empty() ? default_hub_cache() : options.cache;
     auto [repo, revision] = split_spec(spec, options);
@@ -2199,7 +2356,12 @@ GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
     GgufHead out;
     out.repo              = repo;
     const auto read_local = [&](const fs::path& file) {
-        out.size = fs::file_size(file);
+        out.size   = fs::file_size(file);
+        out.cached = true;
+        if (begin == 0) {
+            out.bytes = read_header_bytes(file, bytes);
+            return;
+        }
         out.bytes.resize(
             static_cast<std::size_t>(begin >= out.size ? 0 : std::min(bytes, out.size - begin)));
         std::ifstream stream(file, std::ios::binary);
@@ -2208,7 +2370,6 @@ GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
         if (stream.gcount() != static_cast<std::streamsize>(out.bytes.size())) {
             throw std::runtime_error("cannot read " + file.string());
         }
-        out.cached = true;
     };
     const auto no_gguf = [&](const std::string& where) {
         return std::runtime_error(repo + "@" + revision + ": no GGUF model" +
@@ -2232,29 +2393,42 @@ GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
         return out;
     }
     check_pinned(options, repo, revision, listing);
-    auto files = choose_files(listing, options, repo);
-    std::erase_if(files,
-                  [](const RemoteFile& f) { return !ascii_lower(f.path).ends_with(".gguf"); });
-    if (files.empty()) { throw no_gguf(""); }
-    std::sort(files.begin(), files.end(),
-              [](const auto& a, const auto& b) { return a.path < b.path; });
-    // The model conversion opens: the first file's, with the other parts of its split. Other
-    // GGUFs the --include globs matched (another quantization, a drafter) are not its parts.
-    const std::string model = gguf_group(files.front().path);
-    std::erase_if(files, [&](const RemoteFile& f) { return gguf_group(f.path) != model; });
-    out.parts = files.size();
-    if (part >= files.size()) {
-        throw std::out_of_range(repo + ": GGUF part " + std::to_string(part + 1) + " of " +
-                                std::to_string(files.size()));
-    }
-    const auto first = files.begin() + static_cast<std::ptrdiff_t>(part);
-    out.mtp_sidecar  = !mtp_sidecars(listing).empty();
-    out.commit      = listing.commit;
-    out.path        = first->path;
-    const auto link = repo_dir / "snapshots" / listing.commit / first->path;
+    const ChosenGguf chosen =
+        chosen_gguf(listing, options, repo, part, [&] { return no_gguf(""); });
+    const RemoteFile* first = &chosen.file;
+    out.parts               = chosen.parts;
+    out.mtp_sidecar         = !mtp_sidecars(listing).empty();
+    out.commit              = listing.commit;
+    out.path                = first->path;
+    const auto kept         = kept_headers(*hub, root, repo, listing.commit);
+    const auto link         = repo_dir / "snapshots" / listing.commit / first->path;
     if (fs::exists(link) && (!first->size || fs::file_size(link) == first->size)) {
         read_local(link);
+        // The others are read beside it.
+        if (header_alone && kept != nullptr && !kept->reference().whole) {
+            kept->keep(first->path, out.size, out.bytes);
+        }
         return out;
+    }
+    if (begin == 0) {
+        out.bytes = read_gguf_start(*hub, repo, listing.commit, *first, bytes, header_alone,
+                                    kept.get(), out.size);
+        if (out.size == 0 || out.bytes.size() > out.size) {
+            throw std::runtime_error(repo + "/" + out.path +
+                                     ": the hub does not say how large it is");
+        }
+        log_line(options, "read " + human(static_cast<double>(out.bytes.size())) + " of " + repo +
+                              "/" + out.path + " (" + human(static_cast<double>(out.size)) + ")");
+        return out;
+    }
+    // A window of a header read before (one past its end is the tensors').
+    if (kept != nullptr && first->size != 0) {
+        if (auto window = kept->find(first->path, first->size, begin, bytes);
+            window && !window->empty()) {
+            out.size  = first->size;
+            out.bytes = std::move(*window);
+            return out;
+        }
     }
     const auto resolved = hub->resolve(repo, listing.commit, *first);
     out.size            = resolved.size ? resolved.size : first->size;
@@ -2274,6 +2448,27 @@ GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
     log_line(options, "read " + human(static_cast<double>(out.bytes.size())) + " of " + repo + "/" +
                           out.path + " (" + human(static_cast<double>(out.size)) + ")");
     return out;
+}
+
+} // namespace
+
+GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options, std::uint64_t bytes,
+                         std::size_t part, std::uint64_t begin) {
+    return gguf_head(spec, options, bytes, part, begin, false);
+}
+
+GgufHeader fetch_gguf_header(const std::string& spec, const FetchOptions& options, std::size_t part,
+                             GgufArrays arrays) {
+    const auto head = gguf_head(spec, options, kMostHeaderBytes, part, 0, true);
+    if (head.bytes.size() == kMostHeaderBytes) {
+        throw GgufTruncated(spec + ": the GGUF metadata of " + head.path + " runs past 128 MiB");
+    }
+    return {.file       = parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
+                                          head.bytes.size(), head.size, head.path, arrays),
+            .file_bytes = head.size,
+            .path       = head.path,
+            .commit     = head.commit,
+            .parts      = head.parts};
 }
 
 std::map<std::string, std::uint64_t>
@@ -2349,6 +2544,25 @@ safetensors_dtype_bytes(const FetchPlan& plan, const FetchOptions& options,
     return out;
 }
 
+void read_gguf_headers(const std::string& spec, const FetchOptions& options,
+                       const std::vector<std::string>& quants) {
+    constexpr std::size_t kAtOnce = 8;
+    std::atomic<std::size_t> next{0};
+    std::vector<std::thread> threads;
+    for (std::size_t t = 0; t < std::min(kAtOnce, quants.size()); ++t) {
+        threads.emplace_back([&] {
+            for (std::size_t i = next++; i < quants.size(); i = next++) {
+                FetchOptions one = options;
+                one.quant        = quants[i];
+                try {
+                    (void)gguf_head(spec, one, kMostHeaderBytes, 0, 0, true);
+                } catch (const std::exception&) {} // who asks for it says why
+            }
+        });
+    }
+    for (auto& thread : threads) { thread.join(); }
+}
+
 std::map<std::string, std::uint64_t>
 gguf_quants_head_bytes(const std::string& spec, const FetchOptions& options,
                        const std::vector<std::string>& quants, std::uint64_t table_end,
@@ -2359,9 +2573,7 @@ gguf_quants_head_bytes(const std::string& spec, const FetchOptions& options,
     // Kept beside the commit's conversions: a commit's files do not change.
     auto [repo, revision] = split_spec(spec, options);
     const auto root       = options.cache.empty() ? default_hub_cache() : options.cache;
-    const bool commit     = revision.size() == 40 &&
-                        std::all_of(revision.begin(), revision.end(),
-                                    [](char c) { return std::isxdigit(static_cast<unsigned char>(c)); });
+    const bool commit         = names_commit(revision);
     std::string hub_revision  = revision;
     const fs::path cache_file = make_hub(options, hub_revision)->cache_dir(root, repo) /
                                 "ninferno" / revision / "gguf_heads.v4.json";
@@ -2698,10 +2910,7 @@ std::optional<Json> fetch_model_card(const std::string& spec, const FetchOptions
     const HuggingFace hub(endpoint);
     // A branch or tag's card is kept as its listing is (HuggingFace::list_ref): a day without
     // asking, then the quick wait before the kept card stands.
-    const bool commit =
-        revision.size() == 40 && std::all_of(revision.begin(), revision.end(), [](char c) {
-            return std::isxdigit(static_cast<unsigned char>(c));
-        });
+    const bool commit = names_commit(revision);
     // A commit's card never changes: kept for good once read.
     const std::int64_t ttl = revision_ttl_seconds() <= 0 ? 0
                              : commit                    ? std::numeric_limits<std::int64_t>::max()
@@ -2778,6 +2987,21 @@ Json fetch_repo_json(const std::string& spec, const FetchOptions& options,
     auto endpoint = options.endpoint.empty() ? sys::env("HF_ENDPOINT") : options.endpoint;
     if (endpoint.empty()) { endpoint = "https://huggingface.co"; }
     const HuggingFace hub(endpoint);
+    // A commit's file never changes: the snapshot's, or the one kept from the last time.
+    const fs::path repo_dir =
+        hub.cache_dir(options.cache.empty() ? default_hub_cache() : options.cache, repo);
+    std::string flat = file;
+    std::replace(flat.begin(), flat.end(), '/', '#');
+    const fs::path keep = repo_dir / "ninferno" / revision / "files.v1" / flat;
+    const bool keeps    = names_commit(revision) && revision_ttl_seconds() > 0;
+    if (keeps) {
+        for (const fs::path& here : {repo_dir / "snapshots" / revision / file, keep}) {
+            std::ifstream in(here);
+            if (!in) { continue; }
+            auto kept = Json::parse(in, nullptr, false);
+            if (kept.is_object()) { return kept; }
+        }
+    }
     const auto response = request(endpoint + "/" + repo + "/resolve/" + revision + "/" + file,
                                   hub.credentials(), false, true);
     if (response.code != CURLE_OK || response.status != 200) {
@@ -2786,6 +3010,12 @@ Json fetch_repo_json(const std::string& spec, const FetchOptions& options,
     auto parsed = Json::parse(response.body, nullptr, false);
     if (!parsed.is_object()) {
         throw std::runtime_error(repo + "'s " + file + " is not a JSON object");
+    }
+    if (keeps) {
+        try {
+            fs::create_directories(keep.parent_path());
+            write_file_atomic(keep, response.body);
+        } catch (const std::exception&) {} // not kept: the next start asks again
     }
     return parsed;
 }

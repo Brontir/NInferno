@@ -451,6 +451,14 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
 
         const bool preserve_rewrite =
             request_plan.rewrite_disposition == RewriteCheckpointDisposition::RetainExisting;
+        // Whether the image the sequence goes on from holds the hidden of the last token before
+        // `base`: the selected checkpoint's own word, for a source's endpoint flag says nothing
+        // about its anchors or its rewrite checkpoint, and a truncated endpoint's hidden is of its
+        // own frontier.
+        const auto resumed_tail = [&](const SequenceState& source) {
+            return request_plan.reuse != ReusePath::PrivateTruncatedEndpoint &&
+                   checkpoint_tail_hidden_valid(source, request_plan.selected_checkpoint);
+        };
         const auto activate_consumed_state = [&](StateImageHandle selected) {
             if (!request_plan.state_fork_required) {
                 if (transaction.state_fork_destination ||
@@ -549,15 +557,9 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                 }
                 sequence.dflash_context_frontier = base;
             }
-            // The tail is the selected checkpoint's own: its image holds the hidden of its
-            // frontier when it was captured with one (a source's endpoint flag says nothing about
-            // its anchors or its rewrite checkpoint, and is cleared when the endpoint is dropped).
-            sequence.tail_hidden_valid =
-                base == prompt_tokens &&
-                (private_source != nullptr
-                     ? checkpoint_tail_hidden_valid(*private_source,
-                                                    request_plan.selected_checkpoint)
-                     : shared_source->tail_hidden_valid);
+            sequence.tail_hidden_valid = private_source != nullptr
+                                             ? resumed_tail(*private_source)
+                                             : shared_source->tail_hidden_valid;
             if (shared_source != nullptr) {
                 if (shared_source->active_references == std::numeric_limits<std::uint32_t>::max()) {
                     throw std::overflow_error("shared-prefix active reference overflow");
@@ -569,6 +571,7 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
             refresh_state_views(sequence);
             bind_sequence_kv(sequence);
         } else if (is_endpoint_reuse(request_plan.reuse)) {
+            sequence.tail_hidden_valid = resumed_tail(sequence);
             if (!state_store->valid(sequence.state.read) ||
                 sequence.state.read != sequence.state.write || sequence.state.fork_pending ||
                 state_store->role(sequence.state.read) != StateImageRole::CheckpointImmutable) {
@@ -613,26 +616,29 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
             sequence.prefix_digests.truncate(base);
             reserve_state_entitlement(sequence, state_slots);
             refresh_state_views(sequence);
-        } else if (is_rewrite_checkpoint_restore(request_plan.reuse)) {
+        } else if (is_inner_checkpoint_restore(request_plan.reuse)) {
+            sequence.tail_hidden_valid = resumed_tail(sequence);
             if (!sequence.kv || sequence.text_kv_valid < base) {
-                throw std::logic_error("resident rewrite checkpoint has no complete KV allocation");
+                throw std::logic_error("resident checkpoint has no complete KV allocation");
             }
-            if (!sequence.rewrite_state || !state_store->valid(*sequence.rewrite_state) ||
-                state_store->role(*sequence.rewrite_state) != StateImageRole::CheckpointImmutable ||
+            const StateImageHandle checkpoint =
+                selected_state(sequence, request_plan.reuse, request_plan.selected_checkpoint);
+            if (state_store->role(checkpoint) != StateImageRole::CheckpointImmutable ||
                 (sequence.endpoint_valid &&
                  (!state_store->valid(sequence.state.read) ||
                   sequence.state.read != sequence.state.write || sequence.state.fork_pending ||
                   state_store->role(sequence.state.read) != StateImageRole::CheckpointImmutable))) {
-                throw std::logic_error("resident rewrite StateImage is not movable");
+                throw std::logic_error("resident checkpoint StateImage is not movable");
             }
-            const StateImageHandle checkpoint = *sequence.rewrite_state;
-            if (sequence.endpoint_valid && sequence.state.read == checkpoint) {
-                throw std::logic_error("resident endpoint aliases its rewrite StateImage");
-            }
-            if (sequence.endpoint_valid && !state_store->release(sequence.state.read)) {
+            // The endpoint of a request that ended right behind a capture lies in the anchor's own
+            // image: there is none to give back.
+            if (sequence.endpoint_valid && sequence.state.read != checkpoint &&
+                !state_store->release(sequence.state.read)) {
                 throw std::logic_error("superseded endpoint StateImage could not be released");
             }
-            if (!preserve_rewrite) {
+            // An anchor stays with the sequence (activate_consumed_state forks it), so the next
+            // edit of the same message finds it; a rewrite checkpoint is taken along.
+            if (!preserve_rewrite && is_rewrite_checkpoint_restore(request_plan.reuse)) {
                 state_store->release_checkpoint_reference(checkpoint);
                 sequence.rewrite_state.reset();
                 sequence.rewrite_checkpoint = {};
@@ -659,7 +665,6 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
             trim_sequence_kv(sequence, base, backend_kv_valid(sequence));
             resize_sequence_kv_entitlement(sequence, request_plan.text_kv_page_entitlement,
                                            request_plan.backend_kv_page_entitlement);
-            sequence.tail_hidden_valid = base == prompt_tokens;
             sequence.ledger.resize(base);
             sequence.prefix_digests.truncate(base);
             reserve_state_entitlement(sequence, state_slots);
@@ -699,7 +704,6 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
         request.pending              = {};
         request.publish_continuation = request_plan.summary.publish_continuation;
         sequence.mtp_draft_count     = 0;
-        sequence.tail_hidden_valid   = base == prompt_tokens && sequence.tail_hidden_valid;
         sequence.ledger.swap(materialization_ledger_);
         sequence.prefix_identity.swap(materialization_identity_);
         sequence.prefix_digests.swap(materialization_prefix_digests_);
@@ -1520,7 +1524,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 // ModelExecution contract; the image the sequence commits below). The image then
                 // carries the tail of its own frontier, and so does a checkpoint captured from it:
                 // a later prompt that ends there samples from it without a prefill (zero suffix).
-                // Any other call leaves that slot behind the frontier.
+                // Any other call leaves that slot behind the frontier, until the unit ends.
                 sequence.tail_hidden_valid = schedule_state.rewrite_checkpoint_hidden != nullptr &&
                                              split_frontier && staged.cursor == *split_frontier;
                 if (staged.prepare_mtp) { sequence.mtp_kv_valid = staged.cursor; }
@@ -1581,6 +1585,15 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             if (!finalized) {
                 if (staged.cursor == staged.prompt_tokens) {
                     throw std::logic_error("staged prefill reached the prompt without sampling");
+                }
+                // A request closed here keeps what it has read, and the prompt sent again goes on
+                // from it: an MTP drafter with the hidden of the token before (MtpBridgeMode). The
+                // next call, any lane's, writes over it.
+                if (!sequence.tail_hidden_valid) {
+                    timing.resume_submit();
+                    copy_tail(sequence,
+                              prefill_hidden.slice(
+                                  1, static_cast<std::int32_t>(final_chunk_tokens) - 1, 1));
                 }
                 staged.elapsed_seconds +=
                     std::chrono::duration<double>(Clock::now() - started).count();
