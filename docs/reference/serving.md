@@ -2572,9 +2572,15 @@ tie-break):
 
 1. own at the target, at or above 3.5 bits per weight;
 2. under an automatic context, own at 16K, then 8K (the context steps down before the quality);
-3. shared, at or above 3.5 bits;
+3. shared, at or above 3.5 bits: the largest whose pool holds the target for one request, then the
+   largest that holds 16K, 8K, and halves of that (a larger file never wins with a pool too short to
+   use);
 4. own below 3.5 bits (at the same targets), then shared below 3.5 bits;
-5. desktop.
+5. desktop, by the same steps.
+
+Where a larger quantization was passed over for a longer pool, the rule's line says which and what
+it would hold (`; the larger UD-Q4_K_XL would hold 8,192`), and `rule_params` carries `larger` and
+`larger_context`.
 
 A pick under 3 bits per weight is marked low quality. Above 8 bits per weight, drafters and
 sidecars are not served, nor NVFP4 weights on a card below compute capability 10.0. A safetensors
@@ -2600,7 +2606,8 @@ A start without `--quant` does the same before the download:
   4090 (24 GB) at auto context x 1 stream, 49,152`);
 - a quantization of the repository already in the hub cache that fits the ask is kept (`quant |
   using the cached Q4_K_M; Q5_K_M would be larger`, or, for a cached one larger than the pick,
-  `the rule's pick at this ask is ...`): other flags never download another file silently;
+  `the rule's pick at this ask is ...`): other flags never download another file silently. Of several
+  cached ones the rule picks;
 - when nothing fits, it refuses before anything is downloaded and names what fits instead;
 - when the hub cannot be reached, the cached quantizations are planned from their own headers and
   the rule picks among those that fit; when none fits it refuses (`can't reach the hub ...; pass
@@ -2654,7 +2661,7 @@ change.
 | `plan` | the plan of the chosen quantization (or of the model): PLAN with `ladder` |
 | `quants` | one row per listed quantization: `quant`, `format`, `bits`, `bits_per_weight` (`weights_bytes` × 8 over the model's weights: a whole GGUF tensor table's elements, else the parameter count its geometry gives), `weights_bytes` (what the plan counts: the converted size for a checkpoint), `weights_basis` (`gguf_tensors`, `file_size`, `artifact`, `converted`), `supported`, `unsupported_code` (`""`, `drafter_file`, `converted_size_unknown`, `above_8_bits`, `nvfp4_card`, `activations_not_run`: the `--activations` mode pinned is one the model's family does not run, `kv_not_run`: the `--kv-dtype` pinned is one the model does not take, `spec_not_run`: the explicit `--spec` is one its Engine family does not run, `expert_offload_not_run`: `--expert-offload` for a model whose experts stay on the GPU), `why_unsupported`, `state` (`own`, `shared`, `desktop`, `no`, `unknown`, `unsupported`), `own_context`, `launch_context` (what a launch passes as `--max-context`; 0 automatic), `below_floor` (< 3.5 bits per weight), `low_quality` (< 3), `drafter_bytes` (a separate drafter's weights counted), `fits` (`state == own`), `fits_shared` (`state == shared`), `largest` (the rule's pick), `quality_authority` (`direct`, `transfer`, `estimate`, `unknown`: whether its accuracy term may decide between quantizations; the trade weighs `direct` rows only), `plan` (PLAN without `ladder`, `null` when not planned), `estimate` (`null` when not planned, else the choice model's speeds at the plan's storages: `decode_tok_s` one stream of the asked ones at `depth` tokens in its window, a quarter of the asked context or of Auto's first step and the same for every row, `prefill_tok_s`, `request_seconds` of the request mix (a `prompt` + `answer` token request and, when `long_prompt` is not 0, a `long_prompt` + `answer` one, weighted 20 : 6 in the geometric mean), `transferred` true unless `speed_basis` is `own`, `speed_basis` as in ESTIMATES below: `own`, `transferred` or `lent_generation`, `speed_why` as in ESTIMATES below, present only where a rule names a reason); a single quantization's row when one was named; empty for a single model |
 | `chosen` | the rule's quantization, `null` when none fits or there is no listing |
-| `pick` | `null`, or `quant`, `tier` (`own`, `own_stepped`, `shared`, `own_below_floor`, `shared_below_floor`, `desktop`), `target_context` (own per stream; 0 shared), `context` (what the launch gets), `concurrency`, `card_gb`, `below_floor`, `low_quality` |
+| `pick` | `null`, or `quant`, `tier` (`own`, `own_stepped`, `shared`, `own_below_floor`, `shared_below_floor`, `desktop`), `target_context` (the step reached: of each stream's own context, or of the longest request where they share a pool), `context` (what the launch gets), `concurrency`, `card_gb`, `below_floor`, `low_quality` |
 | `rule` | the rule's line (English, for a terminal) |
 | `choice` | CHOICE: the configuration choice at the chosen quantization's weights |
 | `now` | what a start right now would get (`product::plan_now`): the same plan at the GPU's free memory now (another process's share counted), the choice's storages and drafter kept (they are the idle card's): `free_now_bytes`, `fits_now`, `context_now` (each stream's; 0 when it does not fit), `rung_now` of `rungs`, `private_contexts_now`, `survival_now`, `reason_now`, `reason_code_now`, `reason_params_now` (as `reason_params`; one code of its own, `card_refused` with `message`: the card takes no new process for another reason than memory, such as an exclusive compute mode another process holds, so `fits_now` is false at 0 free bytes. Two sources name it: serve's plan, where the card refused a new CUDA context and `message` / `reason_now` name the CUDA error; and ninferno-ui's in-process fallback, where NVML reports the compute mode (prohibited, or exclusive with a process on the card and no MPS server of this user) and `message` / `reason_now` give NVML's mode and the id of the process that holds the card). ninferno-ui computes it at each request from NVML's free bytes (≈ under WDDM); `--plan --no-load` for a hub table's pick. Absent when the free memory is not known |

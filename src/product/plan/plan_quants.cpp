@@ -816,23 +816,22 @@ bool quant_row_plain_unknown(const QuantRow& row) {
 
 const QuantRow* cached_quant_to_keep(const QuantPlan& plan,
                                      const std::function<bool(const std::string&)>& cached) {
-    const auto runs_here = [&](const QuantRow& r) {
-        return r.candidate.supported && cached(r.listing.quant) &&
-               (r.fit.state == runtime::QuantFitState::Own ||
-                r.fit.state == runtime::QuantFitState::Shared);
-    };
-    const bool drafting_first =
-        plan.plain_largest_index &&
-        std::any_of(plan.rows.begin(), plan.rows.end(),
-                    [&](const QuantRow& r) { return runs_here(r) && quant_row_drafts(r); });
-    const QuantRow* kept = nullptr;
-    for (const QuantRow& r : plan.rows) {
-        if (!runs_here(r) || (drafting_first && !quant_row_drafts(r))) { continue; }
-        if (kept == nullptr || runtime::quant_ranks_above(r.candidate, kept->candidate)) {
-            kept = &r;
+    const auto largest_of = [&](bool drafting) -> const QuantRow* {
+        std::vector<runtime::QuantCandidate> candidates;
+        std::vector<runtime::QuantFit> fits;
+        for (const QuantRow& r : plan.rows) {
+            const bool runs = r.fit.state == runtime::QuantFitState::Own ||
+                              r.fit.state == runtime::QuantFitState::Shared;
+            candidates.push_back(r.candidate);
+            fits.push_back(runs && cached(r.listing.quant) && (!drafting || quant_row_drafts(r))
+                               ? r.fit
+                               : runtime::QuantFit{});
         }
-    }
-    return kept;
+        const auto pick = runtime::largest_fitting_quant(candidates, fits, plan.ask);
+        return pick ? &plan.rows[pick->index] : nullptr;
+    };
+    const QuantRow* drafting = plan.plain_largest_index ? largest_of(true) : nullptr;
+    return drafting != nullptr ? drafting : largest_of(false);
 }
 
 QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
@@ -841,7 +840,8 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
     // memo of their arenas (#1505).
     const runtime::ScopedPlanWorkspaceMemo memo;
     QuantPlan out;
-    const runtime::QuantAsk ask = quant_ask_of(inputs, shape.model.native_context);
+    out.ask                     = quant_ask_of(inputs, shape.model.native_context);
+    const runtime::QuantAsk ask = out.ask;
     std::vector<runtime::QuantCandidate> candidates;
     std::vector<runtime::QuantFit> fits;
     // The speed of a typical request at the storages a row's plan serves with (the row's
@@ -1038,10 +1038,8 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             axis.rows.push_back(std::move(a));
         }
         axis.rule_pick          = out.pick->index;
-        axis.rule_pick_own_tier = out.pick->tier == runtime::QuantPickTier::Own ||
-                                  out.pick->tier == runtime::QuantPickTier::OwnStepped ||
-                                  out.pick->tier == runtime::QuantPickTier::OwnBelowFloor;
-        axis.target_context = out.pick->target_context;
+        axis.rule_pick_own_tier = runtime::own_tier(out.pick->tier);
+        axis.target_context     = out.pick->target_context;
         axis.ranks_above    = [&](std::size_t a, std::size_t b) {
             return runtime::quant_ranks_above(out.rows[a].candidate, out.rows[b].candidate);
         };
@@ -1198,6 +1196,21 @@ std::string trade_words(const std::optional<QuantPlan::Trade>& trade) {
     return out.str();
 }
 
+// The largest quantization the rule passed over for the pick's longer pool, where the streams share
+// one or the desktop's reserve is given up (nullptr: none).
+const QuantRow* passed_over(const QuantPlan& plan) {
+    const QuantRow& picked = plan.rows[plan.pick->index];
+    const QuantRow* out    = nullptr;
+    for (const QuantRow& r : plan.rows) {
+        if (r.candidate.supported && r.fit.state == picked.fit.state &&
+            r.fit.context < plan.pick->target_context &&
+            runtime::quant_ranks_above(r.candidate, (out ? out : &picked)->candidate)) {
+            out = &r;
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
@@ -1298,6 +1311,12 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
         case runtime::QuantPickTier::Desktop:
             line += ": only by giving up the memory kept for the desktop (the screen may stutter)";
             break;
+        }
+        if (const QuantRow* larger = runtime::own_tier(k.tier) ? nullptr : passed_over(plan)) {
+            line += "; the larger " + larger->listing.quant + " would hold " +
+                    grouped(larger->fit.context);
+            params["larger"]         = larger->listing.quant;
+            params["larger_context"] = larger->fit.context;
         }
         if (k.low_quality) {
             line += "; below 3 bits per weight: the answers lose quality";

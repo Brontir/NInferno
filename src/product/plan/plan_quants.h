@@ -294,6 +294,7 @@ struct QuantRow {
 };
 
 struct QuantPlan {
+    runtime::QuantAsk ask;      // what the rule was asked
     std::vector<QuantRow> rows; // the listing's order (drafters and sidecars left out)
     std::optional<std::size_t> chosen;
     std::optional<runtime::QuantPick> pick;
@@ -373,9 +374,9 @@ using ReadTensorTable = std::function<std::optional<GgufTensorTable>(const std::
 [[nodiscard]] bool quant_row_plain_unknown(const QuantRow& row);
 
 // The cached quantization a start without --quant keeps (other flags never download another file
-// silently): the largest cached one that runs at the ask (own or shared), and, where the pick
-// passed a plain largest over for one that drafts (#1437), the largest cached one that drafts
-// before any that would decode plainly. nullptr: none cached runs here.
+// silently): the rule's among the cached ones that run at the ask (own or shared), and, where the
+// pick passed a plain largest over for one that drafts (#1437), among those that draft before any
+// that would decode plainly. nullptr: none cached runs here.
 [[nodiscard]] const QuantRow*
 cached_quant_to_keep(const QuantPlan& plan, const std::function<bool(const std::string&)>& cached);
 

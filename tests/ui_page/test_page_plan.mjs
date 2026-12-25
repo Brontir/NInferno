@@ -299,6 +299,12 @@ ok(H.ruleText(pooledDoc, aCtx, EN).endsWith("room for 16K for each request at on
    "EN rule: a pool without a ceiling: " + H.ruleText(pooledDoc, aCtx, EN));
 whole(H.ruleText(pooledDoc, aCtx, RU), "RU rule: a pool without a ceiling");
 ok(cyr(H.ruleText(pooledDoc, aCtx, RU)), "RU rule: a pool without a ceiling: Russian");
+// A shared pool the rule kept long: the larger quantization it passed over, and what that one holds.
+const passedDoc = {...tierDoc("shared"), rule_params: {...tierDoc("shared").rule_params, larger: "Q6_K", larger_context: 1024}};
+ok(H.ruleText(passedDoc, aCtx, EN).endsWith("no quantization gives each request its own 32K; the larger Q6_K would hold only 1K"),
+   "EN rule: a larger one passed over: " + H.ruleText(passedDoc, aCtx, EN));
+whole(H.ruleText(passedDoc, aCtx, RU), "RU rule: a larger one passed over");
+ok(cyr(H.ruleText(passedDoc, aCtx, RU).split(";").pop()), "RU rule: a larger one passed over: Russian");
 const noneDoc = {...doc, pick: null, rule_code: "none_fits",
   rule_params: {context: 0, concurrency: 4, card_gb: 24, automatic: true, smallest: "UD-Q8_K_XL", reason_code: "smallest_plan_short", fits_instead: []}};
 for (const [name, W] of [["EN", EN], ["RU", RU]]) {

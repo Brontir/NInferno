@@ -842,8 +842,29 @@ void test_rule() {
     fits[2] = fit(QuantFitState::Shared, 0, 15000);
     pick    = rt::largest_fitting_quant(c, fits, auto4);
     check(pick && c[pick->index].label == "Q6_K" && pick->tier == QuantPickTier::Shared &&
-              !pick->below_floor,
+              !pick->below_floor && pick->target_context == 8192,
           "nothing at the floor holds 8K each: the shared pool of the largest, not 3 bits own");
+    // The pool's longest request has the steps of an own context: a larger file whose pool is
+    // shorter waits for the next one.
+    fits[2] = fit(QuantFitState::Shared, 0, 40000);
+    pick    = rt::largest_fitting_quant(c, fits, auto4);
+    check(pick && c[pick->index].label == "Q3_K_M" && pick->tier == QuantPickTier::Shared &&
+              pick->target_context == 32768,
+          "shared: 32K for one request before a larger file with 9,000");
+    fits[2] = fit(QuantFitState::Shared, 0, 30000);
+    fits[3] = fit(QuantFitState::Shared, 0, 17000);
+    pick    = rt::largest_fitting_quant(c, fits, auto4);
+    check(pick && c[pick->index].label == "Q4_K_M" && pick->target_context == 16384,
+          "shared: then the largest that holds 16K for one");
+    for (const QuantFitState state : {QuantFitState::Shared, QuantFitState::Desktop}) {
+        fits = {fit(QuantFitState::No), fit(QuantFitState::No), fit(state, 0, 7808),
+                fit(state, 0, 5504),    fit(state, 0, 1024),    fit(QuantFitState::No)};
+        pick = rt::largest_fitting_quant(c, fits, auto4);
+        check(pick && c[pick->index].label == "Q4_K_M" && pick->target_context == 4096,
+              "below 8K the steps go on by halves, the desktop's reserve given up too");
+    }
+    fits[0] = fit(QuantFitState::Own, 98304);
+    fits[1] = fit(QuantFitState::Own, 65536);
     for (std::size_t i = 2; i < 5; ++i) { fits[i] = fit(QuantFitState::No); }
     pick = rt::largest_fitting_quant(c, fits, auto4);
     check(pick && c[pick->index].label == "IQ3_XXS" && pick->tier == QuantPickTier::OwnBelowFloor &&
@@ -953,6 +974,11 @@ void test_rule() {
                     check(!(r.fit.state == QuantFitState::Own &&
                             r.fit.own_context >= plan.pick->target_context),
                           what + ": no larger quantization holds the target each: " +
+                              r.listing.quant + " over " + chosen.listing.quant);
+                } else {
+                    check(!(r.fit.state == chosen.fit.state &&
+                            r.fit.context >= plan.pick->target_context),
+                          what + ": no larger quantization holds the pick's step for one: " +
                               r.listing.quant + " over " + chosen.listing.quant);
                 }
             }
