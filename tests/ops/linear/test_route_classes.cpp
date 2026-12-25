@@ -628,7 +628,7 @@ LaunchedCodec probe_launch_files(WeightCodec codec, Fail&& fail) {
     }
     const auto no_epilogue = static_cast<g::Epilogue>(0x7f);
     {
-        const auto m = refusal_of([&] { g::launch_volta_hmma(codec, no_epilogue, args, nullptr); });
+        const auto m = refusal_of([&] { g::launch_volta_hmma(codec, no_epilogue, args, nullptr, nullptr); });
         out.volta_hmma = m.empty();
         if (!out.volta_hmma && !says(m, "unsupported codec")) unexpected("Volta HMMA", m);
     }

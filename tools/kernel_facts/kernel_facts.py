@@ -289,10 +289,15 @@ def mmq_key(demangled):
 VEC_NAMESPACE = "ninferno::ops::ggml_mmq::detail::(anonymousnamespace)::"
 
 
+# The 32-value blocks' names in compiled_codecs.h, by the struct they stand for.
+VOLTA_ALIASES = {"HG32<4,0>": "HQ40", "HG32<4,1>": "HQ41", "HG32<5,0>": "HQ50", "HG32<5,1>": "HQ51"}
+
+
 def volta_key(demangled, name, n):
     """The key of a Volta substitute kernel (generic_volta_hmma.cu / generic_volta_gemv.cu, in their
-    files' anonymous namespace): the format struct (HK45<4>, Q8G32, ...) and the integer template
-    arguments (epilogue, column groups or tokens, loads ahead or rows). None for other symbols."""
+    files' anonymous namespace): the format struct as compiled_codecs.h names it (HK45<4>,
+    HBook<BookIq2S>, HQ40, Q8G32, ...) and the integer and flag template arguments (epilogue,
+    column groups or tokens, the tile's teams or rows). None for other symbols."""
     unnamed = demangled.replace("(anonymous namespace)", "(anonymousnamespace)")
     args = template_args(unnamed.replace("<unnamed>", "(anonymousnamespace)"),
                          "void " + NAMESPACE + "(anonymousnamespace)::" + name)
@@ -300,10 +305,11 @@ def volta_key(demangled, name, n):
         return None
     if len(args) != n:
         fail(f"unexpected {name} arguments in {demangled}")
-    fmt = args[0].split("::")[-1].replace(" ", "")
+    fmt = re.sub(r"(?:\w+|\(anonymousnamespace\))::", "", args[0]).replace(" ", "")
+    fmt = VOLTA_ALIASES.get(re.sub(r"\(\w+\)", "", fmt).replace("false", "0").replace("true", "1"), fmt)
     ints = []
     for a in args[1:]:
-        m = re.search(r"(\d+)$", a)
+        m = re.search(r"(\d+)$", a.replace("false", "0").replace("true", "1"))
         if not m:
             fail(f"unexpected {name} arguments in {demangled}")
         ints.append(int(m.group(1)))
@@ -551,8 +557,8 @@ FAMILIES = {
                      lambda key: 1, True, False),
     # Volta's substitutes of the register MMA (generic_volta_hmma.cu, generic_volta_gemv.cu,
     # #1165): sm_70 alone. tiles 1: an iteration is one 256-value superblock of the warp's rows.
-    "vhmma": Family("vhmma", ("fmt", "E", "NG", "ahead"),
-                    lambda d: volta_key(d, "volta_hmma_kernel<", 4), "volta_hmma_kernel",
+    "vhmma": Family("vhmma", ("fmt", "E", "NG", "halves", "sides", "own"),
+                    lambda d: volta_key(d, "volta_hmma_kernel<", 6), "volta_hmma_kernel",
                     lambda key: 1, True, True, waits=True, archs=("70",)),
     "vgemv": Family("vgemv", ("fmt", "E", "NT"),
                     lambda d: volta_key(d, "volta_kquant_gemv_kernel<", 3),
@@ -1128,8 +1134,8 @@ def family_audit(family, rows, arch=""):
         elif family == "vhmma":
             # Volta's HMMA kernel: one K loop of mma.m8n8k4 over a 256-value superblock of the
             # warp's eight rows; k_iter its m16n8-equivalent work, 8 rows x 8 NG tokens x 256 / 128
-            # per set (SwiGLU: two sets in the one loop).
-            sets = 2 if int(k[1]) == 2 else 1
+            # per set of rows a warp holds (both sides of a SwiGLU unless they are teams apart).
+            sets = 2 if int(k[1]) == 2 and int(k[4]) == 0 else 1
             want = 128 * int(k[2]) * sets
             if c.loops != 1:
                 problems.append(f"{c.loops} candidate loops")
@@ -1323,11 +1329,13 @@ SECTION_NOTES = {
     ),
     "vhmma": (
         "# Volta's HMMA kernel of the decode and verify widths (src/ops/generic/generic_volta_hmma.cu,",
-        "# #1165), sm_70 alone: volta_hmma_kernel<format, epilogue, NG, ahead>, the kernel run_route",
-        "# takes for an rmma.* route of its formats there (volta_hmma_takes); NG the 8-token column",
-        "# groups, ahead the superblocks it loads ahead. A warp holds eight weight rows; one iteration",
-        "# of the counted loop is one 256-value superblock of them, both sets of a SwiGLU call in it;",
-        "# k_iter its m16n8-equivalent MMA work, 128 x NG x sets.",
+        "# #1165), sm_70 alone: volta_hmma_kernel<format, epilogue, NG, halves, sides, own>, the kernel",
+        "# run_route takes for an rmma.* route of its formats there (volta_hmma_takes); NG the 8-token",
+        "# column groups; halves, sides: a team of four warps a half of K, a side of a SwiGLU",
+        "# (volta_hmma_halves, volta_hmma_sides); own: each CTA converts its activation. A warp holds",
+        "# eight weight rows; one iteration of the counted loop is one 256-value superblock of them, of",
+        "# both sides of a SwiGLU where they are not apart; k_iter its m16n8-equivalent MMA work, 128",
+        "# x NG x sides held.",
     ),
     "vgemv": (
         "# Volta's decode GEMV (src/ops/generic/generic_volta_gemv.cu, #1165), sm_70 alone:",

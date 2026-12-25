@@ -159,34 +159,39 @@ template <class H>
 inline constexpr bool kQuarters = std::is_same_v<H, HK6>;
 
 // ---- The tile ----
-// 32 rows, four warps of eight. NG column groups of eight. Split: four more warps, a set of four a
-// half of K (else the CTA goes through both). Self: the CTA converts x itself (GemmArgs::x is the
-// call's bf16); else x is volta_x_kernel's.
-template <class H, Epilogue E, int NG, bool Split, bool Self>
-__global__ __launch_bounds__((Split ? 2 : 1) * kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
+// 32 rows, teams of four warps, eight rows a warp. NG column groups of eight. Split: a team a half
+// of K (else a team goes through both). Apart: a team a side of a SwiGLU (else a warp holds both).
+// Self: the CTA converts x itself (GemmArgs::x is the call's bf16); else x is volta_x_kernel's.
+template <class H, Epilogue E, int NG, bool Split, bool Apart, bool Self>
+__global__ __launch_bounds__((Split ? 2 : 1) * (Apart ? 2 : 1) * kWarps * 32) void
+volta_hmma_kernel(GemmArgs a) {
 #if NINFERNO_HMMA884
-    using F                = typename TileFormat<H>::type;
-    constexpr int kSets    = E == Epilogue::SwiGlu ? 2 : 1;
-    constexpr int kParts   = Split ? 2 : 1;
-    constexpr int kHalf    = F::kGroups / 2;   // scale groups a block
-    constexpr int kEntries = 4 / kHalf;        // entries a scale group
-    constexpr int kSums    = sum_runs<F>();
-    constexpr int kStage   = kStageWords<NG, kSums>;
-    constexpr int kSetSize = kWarps * 32;      // threads that stage a superblock
-    constexpr int kChunks  = kActWords<NG> / kSetSize; // words each of them stages
-    // Split CTAs (at most eight columns) keep a second superblock of weights in flight.
-    constexpr int kAhead   = Split ? 2 : 1;
+    using F                 = typename TileFormat<H>::type;
+    constexpr int kAllSets  = E == Epilogue::SwiGlu ? 2 : 1;
+    constexpr int kSets     = Apart ? 1 : kAllSets; // sets of rows a warp holds
+    constexpr int kParts    = Split ? 2 : 1;
+    constexpr int kHalf     = F::kGroups / 2;   // scale groups a block
+    constexpr int kEntries  = 4 / kHalf;        // entries a scale group
+    constexpr int kSums     = sum_runs<F>();
+    constexpr int kStage    = kStageWords<NG, kSums>;
+    constexpr int kTeam     = kWarps * 32;                    // threads
+    constexpr int kStagers  = (Apart ? 2 : 1) * kTeam;        // threads that stage a superblock
+    constexpr int kChunks   = kActWords<NG> / kStagers;       // words each of them stages
+    // At most eight columns: a second superblock of weights in flight.
+    constexpr int kAhead    = NG == 1 ? 2 : 1;
     static_assert(NG == 1 || NG == 2 || NG == 4, "volta_hmma_kernel: 8, 16 or 32 columns");
-    static_assert(!Self || NG == 1);
+    static_assert((!Self || NG == 1) && (!Apart || E == Epilogue::SwiGlu));
     __shared__ __align__(16) uint4 act[2][kParts][kStage];
-    // Half 0's sums while the same warps go through half 1; Split: where the sets meet.
-    __shared__ __align__(8) float2 first[kSets * NG][kSetSize];
+    // Where the parts of an output meet: each side's sums of K's first half, then the up side's.
+    __shared__ __align__(8) float2 meet[kAllSets * NG][kTeam];
 
     const int thread = static_cast<int>(threadIdx.x);
     const int lane   = thread & 31;
     const int warp   = (thread >> 5) & (kWarps - 1);
-    const int tid    = thread & (kSetSize - 1);
-    const int part   = thread / kSetSize;
+    const int tid    = thread & (kTeam - 1);
+    const int part   = Split ? (thread / kTeam) & 1 : 0;
+    const int side   = Apart ? thread / (kParts * kTeam) : 0;
+    const int stager = side * kTeam + tid;
     const int q      = (lane >> 2) & 3;
     const int f      = (lane & 3) + ((lane >> 4) << 2);
     const int l      = static_cast<int>(blockIdx.x) * kCtaRows + warp * kWarpRows + f; // A row
@@ -199,12 +204,12 @@ __global__ __launch_bounds__((Split ? 2 : 1) * kWarps * 32) void volta_hmma_kern
 
     // The word of the sums this thread stages (more threads than words: each word by several).
     constexpr int kSumWords = kSums > 0 ? kStage - kActWords<NG> : 1;
-    const int sum_word      = tid % kSumWords;
+    const int sum_word      = stager % kSumWords;
 
     const uint2* table = nullptr;
     if constexpr (F::kTableWords > 0) {
         __shared__ __align__(8) uint2 staged[F::kTableWords];
-        F::table(staged, thread, kParts * kSetSize);
+        F::table(staged, thread, kParts * kStagers);
         table = staged;
     }
 
@@ -213,7 +218,7 @@ __global__ __launch_bounds__((Split ? 2 : 1) * kWarps * 32) void volta_hmma_kern
 #    pragma unroll
         for (int s = 0; s < kSets; ++s) {
             if (live && sb < sbs) {
-                to[s].load(a, a.row_begin + l + (s == 1 ? a.up_offset : 0), sb, q);
+                to[s].load(a, a.row_begin + l + (s + side == 1 ? a.up_offset : 0), sb, q);
             } else {
                 to[s].clear();
             }
@@ -225,7 +230,7 @@ __global__ __launch_bounds__((Split ? 2 : 1) * kWarps * 32) void volta_hmma_kern
         if constexpr (Self) {
 #    pragma unroll
             for (int j = 0; j < kChunks; ++j) {
-                const int run = warp + kWarps * j, t = lane & 7;
+                const int run = (stager >> 5) + kStagers / 32 * j, t = lane & 7;
                 const int k0  = 256 * sb + 32 * source_run<kQuarters<H>>(run) + 8 * (lane >> 3);
                 xv[j]         = t < a.tokens && k0 < a.k
                                     ? *reinterpret_cast<const uint4*>(
@@ -239,10 +244,10 @@ __global__ __launch_bounds__((Split ? 2 : 1) * kWarps * 32) void volta_hmma_kern
             // of it (GV100, 32 columns: gate and up of 14336 x 5120 252 against 224 us).
             const bool in = Split ? sb < sbs : 256 * sb < a.k;
             const uint4* from =
-                static_cast<const uint4*>(a.x) + static_cast<std::int64_t>(sb) * kStage + tid;
+                static_cast<const uint4*>(a.x) + static_cast<std::int64_t>(sb) * kStage + stager;
 #    pragma unroll
-            for (int j = 0; j < kChunks; ++j) xv[j] = in ? from[j * kSetSize] : zero;
-            if constexpr (kSums > 0) xs = in ? from[kActWords<NG> - tid + sum_word] : zero;
+            for (int j = 0; j < kChunks; ++j) xv[j] = in ? from[j * kStagers] : zero;
+            if constexpr (kSums > 0) xs = in ? from[kActWords<NG> - stager + sum_word] : zero;
         }
     };
     const auto stage_store = [&](int slot) {
@@ -250,9 +255,10 @@ __global__ __launch_bounds__((Split ? 2 : 1) * kWarps * 32) void volta_hmma_kern
 #    pragma unroll
         for (int j = 0; j < kChunks; ++j) {
             if constexpr (Self) {
-                stage_run<NG, kSums>(to, 0, warp + kWarps * j, lane, entry_f16(xv[j]));
+                stage_run<NG, kSums>(to, 0, (stager >> 5) + kStagers / 32 * j, lane,
+                                     entry_f16(xv[j]));
             } else {
-                to[tid + j * kSetSize] = xv[j];
+                to[stager + j * kStagers] = xv[j];
             }
         }
         if constexpr (!Self && kSums > 0) to[kActWords<NG> + sum_word] = xs;
@@ -291,7 +297,7 @@ __global__ __launch_bounds__((Split ? 2 : 1) * kWarps * 32) void volta_hmma_kern
 #    pragma unroll
         for (int s = 0; s < kSets; ++s)
 #    pragma unroll
-            for (int g = 0; g < NG; ++g) first[s * NG + g][tid] = mine[s][g];
+            for (int g = 0; g < NG; ++g) meet[(s + side) * NG + g][tid] = mine[s][g];
     };
 
     // A set of a Split CTA goes through its half (the second one's last superblock may be past K),
@@ -397,61 +403,76 @@ __global__ __launch_bounds__((Split ? 2 : 1) * kWarps * 32) void volta_hmma_kern
     if constexpr (Split) {
         if (part == 0) put_aside();
         __syncthreads();
-        if (part == 0) return;
+    }
+    const bool last = part == kParts - 1; // the team that adds the halves
+    if (last) {
+#    pragma unroll
+        for (int s = 0; s < kSets; ++s)
+#    pragma unroll
+            for (int g = 0; g < NG; ++g) {
+                const float2 h = meet[(s + side) * NG + g][tid];
+                mine[s][g]     = make_float2(h.x + mine[s][g].x, h.y + mine[s][g].y);
+            }
+    }
+    if constexpr (Apart) {
+        if (last && side == 1) put_aside();
+        __syncthreads();
     }
     const int row = static_cast<int>(blockIdx.x) * kCtaRows + warp * kWarpRows + (lane & 1) +
                     ((q & 1) << 1) + ((lane >> 4) << 2);
-    if (row >= a.rows) return;
+    if (!last || side != 0 || row >= a.rows) return;
 #    pragma unroll
-    for (int g = 0; g < NG; ++g)
+    for (int g = 0; g < NG; ++g) {
+        const float2 up = Apart ? meet[NG + g][tid] : mine[kSets - 1][g];
 #    pragma unroll
         for (int i = 0; i < 2; ++i) {
             const int token = 8 * g + ((q >> 1) << 2) + (lane & 2) + i;
             if (token >= a.tokens) continue;
-            float value[kSets];
-#    pragma unroll
-            for (int s = 0; s < kSets; ++s) {
-                const float2 h0 = first[s * NG + g][tid];
-                value[s]        = i == 0 ? h0.x + mine[s][g].x : h0.y + mine[s][g].y;
-                // A format with a per-tensor scale (NVFP4's divisor): on each set's own row, as
-                // the register MMA applies it (Decoder::row_scale).
+            // A format with a per-tensor scale (NVFP4's divisor): on each side's own row, as the
+            // register MMA applies it (Decoder::row_scale).
+            float out = i == 0 ? mine[0][g].x : mine[0][g].y;
+            if constexpr (requires { F::row_scale(a, 0); })
+                out *= F::row_scale(a, a.row_begin + row);
+            if constexpr (E == Epilogue::SwiGlu) {
+                float u = i == 0 ? up.x : up.y;
                 if constexpr (requires { F::row_scale(a, 0); })
-                    value[s] *= F::row_scale(a, a.row_begin + row + (s == 1 ? a.up_offset : 0));
+                    u *= F::row_scale(a, a.row_begin + row + a.up_offset);
+                out = generic_gate(a, out) * u;
             }
-            float out = value[0];
-            if constexpr (E == Epilogue::SwiGlu) out = generic_gate(a, out) * value[kSets - 1];
             store_output<E>(a, row, token, out);
         }
+    }
 #else
     __trap();
 #endif
 }
 
-template <class H, Epilogue E, int NG, bool Self>
+template <class H, WeightCodec Codec, Epilogue E, int NG, bool Self>
 void launch_tile(const GemmArgs& args, cudaStream_t stream) {
-    constexpr bool kSplit = NG == 1;
-    volta_hmma_kernel<H, E, NG, kSplit, Self>
+    constexpr bool kHalves = volta_hmma_halves(Codec, E, NG);
+    constexpr bool kApart  = volta_hmma_sides(Codec, E, NG);
+    volta_hmma_kernel<H, E, NG, kHalves, kApart, Self>
         <<<static_cast<unsigned>((args.rows + kCtaRows - 1) / kCtaRows),
-           (kSplit ? 2 : 1) * kWarps * 32, 0, stream>>>(args);
+           (kHalves ? 2 : 1) * (kApart ? 2 : 1) * kWarps * 32, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }
 
-template <class H, int NG, bool Self>
+template <class H, WeightCodec Codec, int NG, bool Self>
 void launch_epilogue(Epilogue epilogue, const GemmArgs& args, cudaStream_t stream) {
     switch (epilogue) {
     case Epilogue::Store:
-        launch_tile<H, Epilogue::Store, NG, Self>(args, stream);
+        launch_tile<H, Codec, Epilogue::Store, NG, Self>(args, stream);
         return;
     case Epilogue::AddResidual:
-        launch_tile<H, Epilogue::AddResidual, NG, Self>(args, stream);
+        launch_tile<H, Codec, Epilogue::AddResidual, NG, Self>(args, stream);
         return;
     case Epilogue::SwiGlu:
-        launch_tile<H, Epilogue::SwiGlu, NG, Self>(args, stream);
+        launch_tile<H, Codec, Epilogue::SwiGlu, NG, Self>(args, stream);
         return;
     }
 }
 
-template <class H, int NG>
+template <class H, WeightCodec Codec, int NG>
 void launch_staged(Epilogue epilogue, GemmArgs args, void* room, cudaStream_t stream) {
     const int runs   = ((args.k + 255) >> 8) * NG * 8; // a warp each, two a CTA
     const int blocks = std::min((runs + 1) / 2, 640);
@@ -460,16 +481,14 @@ void launch_staged(Epilogue epilogue, GemmArgs args, void* room, cudaStream_t st
         static_cast<uint4*>(room));
     CUDA_CHECK(cudaGetLastError());
     args.x = room;
-    launch_epilogue<H, NG, false>(epilogue, args, stream);
+    launch_epilogue<H, Codec, NG, false>(epilogue, args, stream);
 }
 
-template <class H>
+template <class H, WeightCodec Codec>
 void launch_format(Epilogue epilogue, const GemmArgs& args, void* room, cudaStream_t stream) {
     // A call without room for its activation goes in parts of eight columns, whose CTAs convert
-    // their own, and so does a short row of eight columns, whose few superblocks cost less so than
-    // a launch does (GV100, IQ2_XXS 2048 x 1024: 9.0 against 10.8 us; 2048 x 5120: 19 to 22 against
-    // 19 to 20). The same sums either way.
-    if (room == nullptr || (args.tokens <= 8 && args.k <= kVoltaOwnStageMaxK)) {
+    // their own. The same sums either way.
+    if (room == nullptr || volta_hmma_own_stage(Codec, args.k, args.tokens)) {
         for (int t = 0; t < args.tokens; t += 8) {
             GemmArgs of = args;
             of.x        = static_cast<const __nv_bfloat16*>(args.x) +
@@ -478,24 +497,30 @@ void launch_format(Epilogue epilogue, const GemmArgs& args, void* room, cudaStre
             for (int s = 0; s < args.segments; ++s)
                 of.out[s] = static_cast<__nv_bfloat16*>(args.out[s]) +
                             static_cast<std::int64_t>(t) * args.ld[s];
-            launch_epilogue<H, 1, true>(epilogue, of, stream);
+            launch_epilogue<H, Codec, 1, true>(epilogue, of, stream);
         }
-    } else if (args.tokens <= 8) {
-        launch_staged<H, 1>(epilogue, args, room, stream);
-    } else if (args.tokens <= 16) {
-        launch_staged<H, 2>(epilogue, args, room, stream);
-    } else {
-        launch_staged<H, 4>(epilogue, args, room, stream);
+        return;
+    }
+    switch (volta_hmma_groups(args.tokens)) {
+    case 1:
+        launch_staged<H, Codec, 1>(epilogue, args, room, stream);
+        return;
+    case 2:
+        launch_staged<H, Codec, 2>(epilogue, args, room, stream);
+        return;
+    default:
+        launch_staged<H, Codec, 4>(epilogue, args, room, stream);
+        return;
     }
 }
 
 } // namespace
 
-std::size_t volta_hmma_room_bytes(int k, int tokens) {
-    if (tokens <= 8 && k <= kVoltaOwnStageMaxK) return 0;
-    const std::size_t groups = tokens <= 8 ? 1 : tokens <= 16 ? 2 : 4;
+std::size_t volta_hmma_room_bytes(WeightCodec codec, int k, int tokens) {
+    if (volta_hmma_own_stage(codec, k, tokens)) return 0;
     // The widest stage: Q2_K's sixteen sums a token.
-    return static_cast<std::size_t>((k + 255) >> 8) * groups * (8 * 32 + 16 * 2) * 16;
+    return static_cast<std::size_t>((k + 255) >> 8) * kStageWords<1, 16> * sizeof(uint4) *
+           static_cast<std::size_t>(volta_hmma_groups(tokens));
 }
 
 void launch_volta_hmma(WeightCodec codec, Epilogue epilogue, const GemmArgs& args, void* room,
@@ -503,7 +528,7 @@ void launch_volta_hmma(WeightCodec codec, Epilogue epilogue, const GemmArgs& arg
     switch (codec) {
 #define NINFERNO_VOLTA_HMMA_CASE(CODEC, TYPE)                                                      \
     case WeightCodec::CODEC:                                                                       \
-        launch_format<TYPE>(epilogue, args, room, stream);                                         \
+        launch_format<TYPE, WeightCodec::CODEC>(epilogue, args, room, stream);                      \
         return;
         NINFERNO_VOLTA_HMMA_CODECS(NINFERNO_VOLTA_HMMA_CASE)
 #undef NINFERNO_VOLTA_HMMA_CASE

@@ -209,9 +209,10 @@ bool volta_gemv_takes(WeightCodec codec, const GemmArgs& args);
 void launch_volta_gemv(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
                        cudaStream_t stream);
 
-// Volta's tensor-core route of the speculative-verify widths (generic_volta_hmma.cu): Q4_K / Q5_K
-// / Q6_K, Q8 G32 and NVFP4 at kVoltaHmmaMinTokens..32 tokens, in place of a lane-local register-MMA
-// call (and of ggml's vector kernel, volta_hmma_route). From one token: a lane-local call of one
+// Volta's tensor-core route of the decode and speculative-verify widths (generic_volta_hmma.cu):
+// ggml's K-quants, codebooks and 32-value blocks, Q8 G32 and NVFP4 (NINFERNO_VOLTA_HMMA_CODECS) at
+// kVoltaHmmaMinTokens..32 tokens, in place of a lane-local register-MMA call (and of ggml's vector
+// kernel, volta_hmma_route). From one token: a lane-local call of one
 // token ran Volta's FP32 decode GEMV (generic_volta_gemv.cu) and the same token in a wider call the
 // HMMA kernel, so an A16 projection's bytes depended on its call's width (an MoE's A16 shared
 // expert at T = 1 + 3 against T = 4, test_moe); a call of one token keeps R8 or the vector kernel
@@ -224,16 +225,46 @@ inline constexpr std::int32_t kVoltaHmmaMaxTokens = 32;
 // prefill width invariance the token-invariance tests hold; #1274).
 [[nodiscard]] std::int32_t volta_hmma_max_tokens(bool speed = volta_speed_profile()) noexcept;
 bool volta_hmma_codec(WeightCodec codec);
-// The K multiple a row needs: whole superblocks, or for Q8 G32 and NVFP4 whole 64-value runs.
+// The K multiple a row needs: whole superblocks, or for the formats of 32-value blocks and NVFP4
+// whole 64-value runs.
 int volta_hmma_k_multiple(WeightCodec codec);
 bool volta_hmma_takes(WeightCodec codec, const GemmArgs& args);
-// room: volta_hmma_room_bytes of workspace for the call's activation as the kernel stages it, or
-// null (the call then takes up to four launches of eight columns).
+
+// The tile a call of the route runs, by eight-token column groups (1, 2 or 4) and by the teams of
+// four warps of a CTA. The figures: a GV100, all thirteen formats of ggml's and Q8.
+constexpr int volta_hmma_groups(int tokens) { return tokens <= 8 ? 1 : tokens <= 16 ? 2 : 4; }
+// A team a half of K, else a team goes through both. Half the way pays where the SMs then hold as
+// many warps: 9 to 28 % less time at 5120 x 14336. A warp with both sides of a SwiGLU takes more
+// than 128 registers at eight columns unless its format is a light one: 11 % less at 14336 x 5120
+// with IQ2_XXS, 3 to 14 % more with the K-quants and Q8.
+constexpr bool volta_hmma_halves(WeightCodec codec, Epilogue epilogue, int groups) {
+    return groups == 1 &&
+           (epilogue != Epilogue::SwiGlu || codec == WeightCodec::GgmlIq2Xxs ||
+            codec == WeightCodec::GgmlIq2Xs || codec == WeightCodec::GgmlIq2S ||
+            codec == WeightCodec::GgmlIq3Xxs);
+}
+// A team a side of a SwiGLU, else a warp holds both: with 32 columns the registers of these formats
+// do not suffice for that (IQ2_S and Q5_K 10 to 25 % less time so, Q3_K and Q6_K half).
+constexpr bool volta_hmma_sides(WeightCodec codec, Epilogue epilogue, int groups) {
+    return groups == 4 && epilogue == Epilogue::SwiGlu &&
+           (codec == WeightCodec::GgmlIq2S || codec == WeightCodec::GgmlQ3K ||
+            codec == WeightCodec::GgmlQ5K || codec == WeightCodec::GgmlQ6K);
+}
+// Whether each CTA of a call of at most eight columns converts the activation it reads, which on a
+// short row costs less than a launch that converts it once: 9.0 against 10.8 us at 2048 x 1024; at
+// 4096 rows even at K = 2048 with eight columns and at 3072 with four, 3 to 13 % more at K = 4096
+// with eight. With a byte a weight on longer ones too, where a CTA waits for the weights: 2 to 8 %
+// less at 4096 x 5120.
+constexpr bool volta_hmma_own_stage(WeightCodec codec, int k, int tokens) {
+    return tokens <= 8 &&
+           k <= (codec == WeightCodec::Q8 ? 5120 : tokens <= 4 ? 3072 : 2048);
+}
+// The workspace of a call's activation as the kernel stages it; 0 where the CTAs convert their own.
+[[nodiscard]] std::size_t volta_hmma_room_bytes(WeightCodec codec, int k, int tokens);
+// room: those bytes, or null (the call then takes launches of eight columns, whose CTAs convert
+// their own; the same bytes come out).
 void launch_volta_hmma(WeightCodec codec, Epilogue epilogue, const GemmArgs& args, void* room,
                        cudaStream_t stream);
-[[nodiscard]] std::size_t volta_hmma_room_bytes(int k, int tokens);
-// The longest K whose CTAs stage at most eight columns themselves, without that launch.
-inline constexpr int kVoltaOwnStageMaxK = 2048;
 
 // Tiled A16 (generic_tiled.cu); the codec must be one tiled_supports() admits.
 void launch_tiled(int schedule, WeightCodec codec, Epilogue epilogue, const GemmArgs& args,

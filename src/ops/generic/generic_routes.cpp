@@ -336,10 +336,20 @@ bool tiled_supports(WeightCodec codec) { return compiled(Variant::Tiled, codec);
 
 bool volta_hmma_codec(WeightCodec codec) { return compiled(Variant::VoltaHmma, codec); }
 
-// Whole superblocks of the K-quants; Q8 G32 and NVFP4 in whole 64-value quad-pair runs (HQ8,
-// HNV4: a run past K holds zeros).
+// Whole superblocks of the K-quants and the codebooks; the formats of 32-value blocks and NVFP4 in
+// whole 64-value quad-pair runs (a run past K holds zeros).
 int volta_hmma_k_multiple(WeightCodec codec) {
-    return codec == WeightCodec::Q8 || codec == WeightCodec::Nvfp4 ? 64 : 256;
+    switch (codec) {
+    case WeightCodec::Q8:
+    case WeightCodec::Nvfp4:
+    case WeightCodec::GgmlQ40:
+    case WeightCodec::GgmlQ41:
+    case WeightCodec::GgmlQ50:
+    case WeightCodec::GgmlQ51:
+        return 64;
+    default:
+        return 256;
+    }
 }
 
 bool tiled_fits(int schedule, WeightCodec codec) {
@@ -384,11 +394,11 @@ bool volta_hmma_takes(WeightCodec codec, const GemmArgs& args) {
         args.tokens > volta_hmma_max_tokens()) {
         return false;
     }
-    // Whole superblocks, or for Q8 G32 whole pairs of groups (gpt-oss's K = 2880: its LM head ran
-    // the register-MMA tile on FP32 FMAs, 1.9 ms a token on the GV100); the staging reads four
-    // bf16 values at a time.
+    // Whole superblocks, or for the formats of 32-value blocks whole pairs of them (gpt-oss's K =
+    // 2880: its LM head ran the register-MMA tile on FP32 FMAs, 1.9 ms a token on the GV100); the
+    // staging reads eight bf16 values at a time.
     return volta_hmma_codec(codec) && (args.k % volta_hmma_k_multiple(codec)) == 0 &&
-           (args.ldx % 4) == 0 && (reinterpret_cast<std::uintptr_t>(args.x) % 8) == 0;
+           (args.ldx % 8) == 0 && (reinterpret_cast<std::uintptr_t>(args.x) % 16) == 0;
 }
 
 Route r8_rules_route(const Problem& problem, std::int32_t tokens) {

@@ -227,12 +227,12 @@ struct SnapshotHeader {
 //             loop (a trap stand-in, never launched).
 //   "vhmma" / "vgemv" / "vgemvr"  Volta's substitutes of the register MMA (#1165), in the sm_70
 //             snapshot alone (the HMMA kernel traps elsewhere; the GEMVs compile everywhere and
-//             are routed on sm_70 alone): volta_hmma_kernel<format, epilogue, NG,
-//             ahead> (generic_volta_hmma.cu; key "fmt E NG ahead", "HK45<4> 0 1 2"),
+//             are routed on sm_70 alone): volta_hmma_kernel<format, epilogue, NG, halves, sides,
+//             own> (generic_volta_hmma.cu; key "fmt E NG halves sides own", "HK45<4> 0 1 1 0 0"),
 //             volta_kquant_gemv_kernel<format, epilogue, NT> and its rows twin <..., NT, R>
 //             (generic_volta_gemv.cu; "Q8G32 0 1", "K6 0 4 4"). One iteration is one 256-value
 //             superblock of the warp's rows; k_iter the HMMA's m16n8-equivalent work (128 NG
-//             sets), 0 for the GEMVs, whose SwiGLU rows hold two K loops (loops 2, the heavier
+//             times the sides held), 0 for the GEMVs, whose SwiGLU rows hold two K loops (loops 2, the heavier
 //             counted). The route analyzer (route_analyzer.cpp) prices
 //             sm_70's rmma.* routes as the kernel the launch substitutes.
 inline constexpr std::string_view kSectionFamilies[] = {
