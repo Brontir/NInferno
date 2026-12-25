@@ -64,7 +64,8 @@ For a hub id:
   commit to take it at once, or set `NINFERNO_HUB_REVISION_TTL` (seconds; `0` keeps nothing and
   asks every time).
 - The served model id is the hub id, without an `@revision`.
-- `--prepare-only` downloads and converts, then exits.
+- `--prepare-only` downloads and converts what a start with the same options takes on this
+  machine's GPU, then exits. Without a GPU, name the quantization (`--quant`).
 - `--plan` prints the memory plan these options give on this GPU now (the plan ladder, every rung's
   bytes, the rung that fits and what would get more), then exits; `--plan --json` prints it as
   JSON for a UI's fit bar ([reference](reference/serving.md#automatic-context-selection)).
@@ -514,10 +515,9 @@ into their own file beside the model.
 - **With the flag:** every separate drafter of the model is fetched and converted, also one that
   `auto` will not run, and the start fails if one cannot be attached.
 - **When you need it:** rarely. Use it to have every drafter on disk before you go offline
-  (`--prepare-only --with-drafters`: `--prepare-only` fetches a separate drafter without the flag
-  only with `--quant` given and a GPU it can read, so on a machine without a GPU, or without
-  `--quant`, it fetches drafters only with the flag), or to make a missing drafter stop the start
-  rather than run without it.
+  (`--prepare-only --with-drafters`: `--prepare-only` fetches a separate drafter where a start
+  would, so on a machine without a GPU only with the flag), or to make a missing drafter stop the
+  start rather than run without it.
   MTP inside the model never needs it. Qwen4 does not need it: it would only add the DFlash2
   drafter, which `auto` does not run.
 

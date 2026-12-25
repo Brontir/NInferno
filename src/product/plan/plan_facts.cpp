@@ -2704,6 +2704,10 @@ runtime::PlanDeviceFacts plan_device_of_cuda(int device, bool measure_free, bool
     return out;
 }
 
+void release_plan_device(int device) noexcept {
+    if (cudaSetDevice(device) == cudaSuccess) { (void)cudaDeviceReset(); }
+}
+
 runtime::PlanDeviceFacts plan_device_of_stats(const std::string& name, std::uint64_t total_bytes,
                                               int cc_major, int cc_minor,
                                               std::optional<bool> display,

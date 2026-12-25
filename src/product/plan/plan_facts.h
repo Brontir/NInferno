@@ -245,6 +245,10 @@ struct PlanDeviceError : std::runtime_error {
 [[nodiscard]] runtime::PlanDeviceFacts plan_device_of_cuda(int device, bool measure_free,
                                                            bool stack_reset = true);
 
+// Gives back what reading the CUDA device `device` holds on the card (its context, a tenth of a GiB
+// and more), for a process that goes on without it. Nothing of this process may be on the device.
+void release_plan_device(int device) noexcept;
+
 // The device from what NVML says (ninferno-ui): total bytes, name, compute capability; the driver
 // model this host's; `display` as NVML reports it (nullopt: unknown, taken as driving one under
 // WDDM); the PCI product id and the multiprocessors when the caller read them (0: unknown).
