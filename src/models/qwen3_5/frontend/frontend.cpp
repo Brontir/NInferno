@@ -683,6 +683,8 @@ std::shared_ptr<const OutputConventions> output_conventions(const chat::ChatConv
         result->canonical_close         = chat.reasoning->canonical_close;
         result->canonical_close_failure = prefix_failure_table(result->canonical_close);
         result->content_open            = chat.reasoning->content_open;
+        const auto close                = marker_token(tokenizer, chat.reasoning->close, false);
+        if (close && tokenizer.is_special_token(*close)) { result->control_close_token = close; }
     }
     // Every special token a marker is spelled with is structural, including one that begins a
     // longer marker: Gemma 4 opens reasoning with the special token <|channel> followed by the
