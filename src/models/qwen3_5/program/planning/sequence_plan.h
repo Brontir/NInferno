@@ -130,12 +130,14 @@ struct SequencePlanningInputs {
     std::uint32_t capacity        = 0;
     std::uint32_t max_concurrency = 1;
     std::uint32_t prefill_chunk   = 0;
-    // The speculative window (the widest launch window) and the drafts a row verifies in every
-    // launch window, ascending by chain (launch_window_shapes): the draft depths whose speculative
-    // graphs are captured (SpeculativeOptions::draft_tokens, request_draft_tokens and the nonzero
-    // load bounds), each with its side drafts. default_draft_depth: a request's depth unless it
-    // chooses one.
+    // The speculative window (the widest launch window any batch runs) and the drafts a row
+    // verifies in every launch window, ascending by chain (launch_window_shapes): the draft depths
+    // whose speculative graphs are captured (SpeculativeOptions::draft_tokens, request_draft_tokens
+    // and the nonzero load bounds), each with its side drafts. default_draft_depth: a request's
+    // depth unless it chooses one.
     std::uint32_t draft_window = 0;
+    // The drafts of one row's copy alone (LaunchWindowShape::alone); 0: no such window.
+    std::uint32_t copy_window = 0;
     std::vector<std::uint32_t> launch_windows;
     // The shape of each: beside its drafts, how many of them are side drafts and the speculative
     // batches its graphs are for: from one row on for the menu's depths, from a load bound's lanes
@@ -143,9 +145,7 @@ struct SequencePlanningInputs {
     // batches with as many side drafts. Every window stops at speculative_batch_limit.
     std::vector<LaunchWindowShape> launch_window_shapes;
     // Per launch window, the speculative batches it runs under the load bounds, as bit (batch - 1)
-    // (launch_window_batches): its graphs are captured and allowed for those batches only. A
-    // DFlash row still appending the features of a wider round from before its step grew may need
-    // a window at a batch outside its mask: that launch runs without a graph.
+    // (launch_window_batches): its graphs, workspace and frame are for those batches only.
     std::vector<std::uint32_t> launch_window_batches;
     // The widest speculative launch: a load bound of 0 turns every row of a step that wide plain,
     // so no speculative graph or round workspace is planned from its lanes on (max_concurrency
@@ -165,7 +165,7 @@ struct SequencePlanningInputs {
     std::uint32_t watchdog_window     = 32;
     std::uint32_t watchdog_min_rounds = 16;
     double shared_trip_floor          = 1.4; // SpeculativeOptions::shared_trip_floor
-    std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the copy window
+    std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the deepest copy
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
     bool side_drafts                  = false; // rounds may have side drafts (choose_draft_columns)
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
@@ -191,7 +191,8 @@ struct SequencePlanImpl {
     std::uint32_t main_page_groups = 0;
     std::uint32_t max_concurrency  = 1;
     std::uint32_t prefill_chunk    = 0;
-    std::uint32_t draft_window     = 0;                  // the widest launch window
+    std::uint32_t draft_window     = 0;                  // SequencePlanningInputs
+    std::uint32_t copy_window      = 0;                  // SequencePlanningInputs
     std::vector<std::uint32_t> launch_windows;           // SequencePlanningInputs
     std::vector<LaunchWindowShape> launch_window_shapes; // SequencePlanningInputs
     std::vector<std::uint32_t> launch_window_batches;    // SequencePlanningInputs
@@ -211,7 +212,7 @@ struct SequencePlanImpl {
     std::uint32_t watchdog_window     = 32;
     std::uint32_t watchdog_min_rounds = 16;
     double shared_trip_floor          = 1.4; // SpeculativeOptions::shared_trip_floor
-    std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the copy window
+    std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the deepest copy
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
     DecodePacingOptions decode_pacing;       // EngineOptions::pacing
@@ -230,22 +231,36 @@ struct SequencePlanImpl {
     std::size_t device_reservation_bytes = 0;
 };
 
+// The most drafts a row verifies in any launch window.
+[[nodiscard]] inline std::uint32_t widest_window(const SequencePlanImpl& plan) noexcept {
+    return std::max(plan.draft_window, plan.copy_window);
+}
+
+// The most a row verifies in a round of the drafter's own: a copy window runs where a copy promises
+// more than that, so what most rounds cost, and what a row that takes no copies does, follows this.
+[[nodiscard]] inline std::uint32_t drafter_window(const SequencePlanImpl& plan) noexcept {
+    std::uint32_t widest = 0;
+    for (const LaunchWindowShape& window : plan.launch_window_shapes) {
+        if (!window.copies) { widest = std::max(widest, window.drafts); }
+    }
+    return widest;
+}
+
 // How many rows a speculative round's workspace is planned for: the widest speculative launch.
 [[nodiscard]] inline std::uint32_t
 speculative_round_batches(const SequencePlanImpl& plan) noexcept {
     return plan.speculative_batch_limit != 0 ? plan.speculative_batch_limit : plan.max_concurrency;
 }
 
-// The widest launch window a speculative round of `batch` rows is planned for (0: none runs). An
-// MTP launch's rows are all capped by the step's load bound, so a batch runs only the windows its
-// mask holds (launch_window_batches). A DFlash launch keeps the engine's window at every batch: a
-// row may still append the features of a wider round from before its step grew.
+// The widest launch window a speculative round of `batch` rows is planned for (0: none runs). The
+// rows of a launch are all capped by the step's load bound, so a batch runs only the windows whose
+// masks hold it (launch_window_batches); what a DFlash row still has to append of a wider round
+// goes in a launch of its own (ProgramImpl::append_past).
 [[nodiscard]] inline std::uint32_t speculative_round_window(const SequencePlanImpl& plan,
                                                             std::uint32_t batch) noexcept {
     if (batch == 0 || batch > speculative_round_batches(plan)) { return 0; }
-    if (plan.speculative_backend != SpeculativeBackend::Mtp ||
-        plan.launch_window_batches.size() != plan.launch_windows.size()) {
-        return plan.draft_window;
+    if (plan.launch_window_batches.size() != plan.launch_windows.size()) {
+        return batch == 1 ? widest_window(plan) : plan.draft_window;
     }
     std::uint32_t widest = 0;
     for (std::size_t w = 0; w < plan.launch_windows.size(); ++w) {
@@ -265,6 +280,28 @@ speculative_round_columns(const SequencePlanImpl& plan) noexcept {
         if (window != 0) { columns = std::max(columns, batch * (window + 1U)); }
     }
     return columns;
+}
+
+// The verify columns a round's frame and replay records hold, those of all its rows together: each
+// launch window lays its rows out in them. 0 without speculation.
+[[nodiscard]] inline std::uint32_t frame_columns(const SequencePlanImpl& plan) noexcept {
+    return plan.speculative_backend == SpeculativeBackend::None
+               ? 0U
+               : std::max(speculative_round_columns(plan), widest_window(plan) + 1U);
+}
+
+// The columns a launch that `rows` rows were in verified for each: those of every window with a
+// batch of so many or more. What the rows of it that end append to a DFlash drafter's context.
+[[nodiscard]] inline std::vector<std::uint32_t> launched_widths(const SequencePlanImpl& plan,
+                                                                std::uint32_t rows) {
+    std::vector<std::uint32_t> out;
+    for (std::size_t w = 0; w < plan.launch_windows.size(); ++w) {
+        if (w >= plan.launch_window_batches.size() ||
+            static_cast<std::uint32_t>(std::bit_width(plan.launch_window_batches[w])) >= rows) {
+            out.push_back(plan.launch_windows[w] + 1U);
+        }
+    }
+    return out;
 }
 
 } // namespace ninferno::models::qwen3_5::detail

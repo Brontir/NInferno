@@ -63,7 +63,7 @@ void sample(const Tensor& logits, Tensor& out, std::int32_t token_domain,
                                     scratch, stream);
         return;
     }
-    // Past kSamplerMaxColumns lanes (a decode of more than sixteen sequences) the multi-block
+    // Past kSamplerMaxColumns lanes (a decode of more than sixty-four sequences) the multi-block
     // route runs slice by slice instead of the single-block fallback, whose register list holds
     // only 20 candidates: every lane keeps the whole top-kMaximumTopK domain. A lane's draw is
     // keyed by its seed, position and purpose, not by its index, so slicing changes no token.

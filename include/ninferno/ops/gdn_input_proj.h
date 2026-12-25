@@ -5,7 +5,6 @@
 #include "core/weight.h"
 #include "core/arena.h"
 #include "core/tensor.h"
-#include "ninferno/ops/gated_delta_net.h"
 #include "ninferno/ops/linear.h"
 
 #include <cuda_runtime.h>
@@ -178,81 +177,5 @@ void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& query_key_value
                                   const Tensor& snapshot_base_slots, Tensor& query, Tensor& key,
                                   Tensor& value, Tensor& z, LinearPolicy policy, WorkspaceArena& ws,
                                   cudaStream_t stream);
-
-/**
- * Returns the transient capacity for the registered Q4/Q5 record-producing profile. `batch_size`
- * is exact, and the inclusive T interval must lie within ReplaySSM's B=1..8, T=2..16 execution
- * domain. The profile requires no transient storage because materialized projection writes
- * directly to caller-owned conv_record.
- */
-[[nodiscard]] std::size_t gdn_input_proj_conv_record_workspace_capacity_bytes(
-    std::int32_t query_rows, std::int32_t key_rows, std::int32_t value_rows,
-    std::int32_t batch_size, std::int32_t min_width, std::int32_t max_width);
-
-/**
- * Returns the transient capacity for a registered single-parent record-producing profile: Q8
- * [12288,2048], NVFP4 or row-scaled FP8 [16384,5120]. Fused and materialized A16 routes require no
- * storage. AllowA4/AllowA8 returns only the activation-quantization workspace selected by this
- * complete-Op route (NVFP4 AllowA8: the int8 W4A8 planes of a call of 17 tokens or more, reserved
- * whether or not the call runs inside a prefill); conv_record is caller-owned.
- */
-[[nodiscard]] std::size_t gdn_input_proj_conv_record_workspace_capacity_bytes(
-    QType parent_qtype, std::int32_t parent_rows, std::int32_t input_rows, LinearPolicy policy,
-    std::int32_t batch_size, std::int32_t min_width, std::int32_t max_width);
-
-/**
- * Op: gdn_input_proj_conv_record
- *
- * For each batch row, evaluates the registered projection, width-four causal convolution, SiLU,
- * and q/k/value/z split from the BF16 history selected by initial_state_slots. It writes each BF16
- * newest history column to conv_record [C,T,B]. Query, key,
- * and value are zero in each row's invalid tail; z is projected for every physical column.
- *
- * The execution domain is B=1..8 and T=2..16. valid_columns is empty for dense input or device
- * I32 [B], with each caller-supplied extent in [1,T]. conv_states is a read-only BF16 [C,3,S]
- * state-pool view, and initial_state_slots contains absolute slots in [0,S). Source state is not
- * modified. Only the valid prefix of conv_record is semantically defined. Outputs and valid
- * record columns are bit-identical to the corresponding snapshot execution from the same initial
- * history, inputs, physical T/B, format and policy; records equal its newest history columns.
- * A private convolution intermediate need not be rounded to BF16 before use.
- *
- * The two-parent form registers Q4 q/k [4096,5120] and the Q5 value/z parent [12288,5120]. All
- * tensor operands, outputs, conv_record, source state, and live workspace must be disjoint.
- */
-void gdn_input_proj_conv_record(const Tensor& x, const Weight& qk_weight,
-                                const Weight& value_z_weight, const Tensor& conv_weight,
-                                const Tensor& conv_states, const Tensor& valid_columns,
-                                const Tensor& initial_state_slots, Tensor& conv_record,
-                                Tensor& query, Tensor& key, Tensor& value, Tensor& z,
-                                WorkspaceArena& workspace, cudaStream_t stream);
-
-/**
- * Single-parent record-producing form. Registered parents are Q8_G32_FP16 [12288,2048], NVFP4
- * [16384,5120], and FP8_E4M3FN_ROW_BF16 [16384,5120]. Q8 projects as gdn_input_proj does under
- * the same policy at B=2..8, and in A16 inside the fused kernel at B=1; NVFP4 uses A16 under
- * A16Only, and under AllowA8 except a prefill call of 17 tokens or more (the
- * generic int8 W4A8, as gdn_input_proj), and may use A4 under AllowA4. FP8 may use A8 under
- * AllowA8/AllowA4. Record and snapshot share arithmetic route selection. Every tensor operand, the
- * complete FP8 parent, and live workspace must be mutually non-overlapping.
- */
-void gdn_input_proj_conv_record(const Tensor& x, const Weight& query_key_value_z_weight,
-                                const Tensor& conv_weight, const Tensor& conv_states,
-                                const Tensor& valid_columns, const Tensor& initial_state_slots,
-                                Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value,
-                                Tensor& z, LinearPolicy policy, WorkspaceArena& workspace,
-                                cudaStream_t stream);
-
-/**
- * Op: gdn_side_columns_conv
- *
- * After a gdn_input_proj_conv_record of the same block: writes query, key and value of the rows'
- * side columns (gated_delta_net.h GdnSideColumns) anew, from the inputs of their paths, the
- * column's own and the last three up to its parent, as conv_record and the initial history hold
- * them. No other column is written. valid_columns is required and counts the side columns.
- */
-void gdn_side_columns_conv(const Tensor& conv_record, const Tensor& conv_weight,
-                           const Tensor& conv_states, const Tensor& valid_columns,
-                           const GdnSideColumns& sides, const Tensor& initial_state_slots,
-                           Tensor& query, Tensor& key, Tensor& value, cudaStream_t stream);
 
 } // namespace ninferno::ops

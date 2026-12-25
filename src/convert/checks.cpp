@@ -533,6 +533,18 @@ double stored_bits(QType format) {
     }
 }
 
+// Whether the rows of a head stored at `bits` a value go to Q4 (proposal_requantized): where that
+// saves a fifth of their bytes. Q4_K's 4.5 bits would save a twentieth for a second rounding.
+bool proposal_in_q4(double bits) { return stored_bits(QType::Q4_G64_FP16) <= 0.8 * bits; }
+
+// The bytes of a proposal head's row of `width` values gathered from a head of `full_row` bytes a
+// row.
+double proposal_row_bytes(double full_row, std::uint64_t width) {
+    const double values = static_cast<double>(width);
+    return proposal_in_q4(8 * full_row / values) ? values * stored_bits(QType::Q4_G64_FP16) / 8
+                                                 : full_row;
+}
+
 // The bytes a parameter is stored in: its published encoding when it has one (kept as
 // published), else the recipe's format.
 double stored_bytes(const Model& model, const Recipe& recipe, std::size_t index) {
@@ -560,21 +572,24 @@ DefaultProposal default_proposal_of(const Model& model, const Recipe& recipe,
     if (type != "qwen3_5_text" && type != "qwen3_5_moe_text" && type != "qwen4_moe_text") {
         return out;
     }
-    const bool mtp    = model.components.contains("mtp");
-    const bool dflash = model.components.contains("dflash");
-    if ((!mtp && !dflash) || !model.index.contains("text/output_head")) { return out; }
+    const bool mtp = model.components.contains("mtp");
+    std::map<std::string, double> block; // what a pass of each block drafter it carries reads
+    for (const char* drafter : {"dflash", "dflash2"}) {
+        if (model.components.contains(drafter)) { block[drafter] = 0; }
+    }
+    if ((!mtp && block.empty()) || !model.index.contains("text/output_head")) { return out; }
     // A round as spec/round_cost.h prices it: the target's verify pass over depth + 1 rows (its
     // routed experts at that width), the drafters' passes, the draft head (MTP: once a draft,
     // with its layer; DFlash: once a round, after its block).
     spec::PassFacts target, mtp_pass;
-    double dflash_bytes = 0;
     for (std::size_t i = 0; i < model.parameters.size(); ++i) {
         const Parameter& p = model.parameters[i];
         // A parameter bound to another's objects is read once (a tied head is the head's read).
         if (recipe.alias[i] && p.name != "text/output_head") { continue; }
         const double bytes = stored_bytes(model, recipe, i);
-        if (p.residency == "dflash") {
-            dflash_bytes += bytes;
+        if (const auto it = block.find(p.residency); it != block.end()) {
+            // DFlash2's selector gathers a few rows of its codebooks.
+            if (!p.name.ends_with("_codebook")) { it->second += bytes; }
         } else if (p.residency == "mtp" ||
                    (p.residency == "text" && p.name != "text/token_embedding" &&
                     !p.name.starts_with("text/ple_table"))) {
@@ -598,8 +613,12 @@ DefaultProposal default_proposal_of(const Model& model, const Recipe& recipe,
     }
     const double mtp_bytes =
         mtp_pass.bytes + mtp_pass.expert_bytes * spec::moe_read_fraction(mtp_pass, 1);
-    const double head = stored_bytes(model, recipe, model.at("text/output_head"));
+    const std::size_t full = model.at("text/output_head");
+    const double head      = stored_bytes(model, recipe, full);
     if (!(head > 0)) { return out; }
+    const auto& shape     = model.parameters[full].shape; // [vocabulary, width]
+    const double full_row = head / static_cast<double>(shape[0]);
+    const double row      = proposal_row_bytes(full_row, shape[1]) / full_row;
     const auto verify = [&](std::int32_t depth) {
         return target.bytes + target.expert_bytes * spec::moe_read_fraction(target, depth + 1);
     };
@@ -609,7 +628,7 @@ DefaultProposal default_proposal_of(const Model& model, const Recipe& recipe,
     note.precision(3);
     note << "draft head:";
     const auto choose = [&](const char* drafter, std::int32_t depth, double share) {
-        const auto choice = spec::draft_head_rows(totals, share, depth);
+        const auto choice = spec::draft_head_rows(totals, share, depth, row);
         note << " " << drafter << ":" << depth << " reads the head as " << 100 * share
              << " % of a round, ";
         if (choice.rows == 0) {
@@ -627,18 +646,21 @@ DefaultProposal default_proposal_of(const Model& model, const Recipe& recipe,
         const double round   = verify(k) + k * (mtp_bytes + head);
         choose("mtp", k, k * head / round);
     }
-    if (dflash) {
+    for (const auto& [drafter, bytes] : block) {
         const std::int32_t k = spec::kDraftHeadDepth;
-        choose("dflash", k, head / (verify(k) + dflash_bytes + head));
+        choose(drafter.c_str(), k, head / (verify(k) + bytes + head));
     }
     // One head serves them: the rows the most demanding drafter's bound asks for; a drafter that
     // asks fewer reads its own rows, a prefix of the same head (add_official_proposal nests them).
+    // DFlash2 reads all of them (load/text.cpp bind_proposal).
     if (out.rows != 0) { note << " the head keeps " << out.rows << " rows"; }
     out.note = note.str();
     return out;
 }
 
 } // namespace
+
+bool proposal_requantized(QType published) { return proposal_in_q4(stored_bits(published)); }
 
 DefaultProposal default_proposal(const Model& model, const Recipe& recipe,
                                  const std::filesystem::path& ranking) {
@@ -652,21 +674,27 @@ DefaultProposal default_proposal(const Model& model, const Recipe& recipe,
 }
 
 PlannedProposal planned_proposal(double head_bytes, double target_bytes, double mtp_bytes,
-                                 double drafter_bytes, std::uint64_t vocab, std::uint64_t hidden,
-                                 bool moe, double mtp_read, const spec::PassFacts* target_pass) {
+                                 const BlockDrafter& drafter, std::uint64_t vocab,
+                                 std::uint64_t hidden, bool moe, double mtp_read,
+                                 const spec::PassFacts* target_pass) {
     if (vocab == 0 || hidden == 0 || target_bytes <= 0) { return {}; }
     // A plan prices many rows and probes: the ranking is read once per vocabulary, each answer
     // kept (the same facts, the same bytes).
     if (mtp_read < 0) { mtp_read = mtp_bytes; }
     const spec::PassFacts pass = target_pass ? *target_pass : spec::PassFacts{};
-    using Key = std::tuple<double, double, double, double, std::uint64_t, std::uint64_t, bool, double,
-                           bool, double, double, std::int32_t, std::int32_t>;
+    using Key =
+        std::tuple<double, double, double, double, std::string, std::uint64_t, std::uint64_t, bool,
+                   double, bool, double, double, std::int32_t, std::int32_t>;
     static std::mutex mutex;
     static std::map<std::uint64_t, std::vector<std::int64_t>> rankings; // by vocabulary
     static std::map<Key, PlannedProposal> answers;
-    const Key key{head_bytes, target_bytes, mtp_bytes, drafter_bytes, vocab, hidden, moe, mtp_read,
-                  target_pass != nullptr, pass.bytes, pass.expert_bytes, pass.experts,
-                  pass.experts_used};
+    const Key key{head_bytes,   target_bytes,
+                  mtp_bytes,    drafter.bytes,
+                  drafter.mode, vocab,
+                  hidden,       moe,
+                  mtp_read,     target_pass != nullptr,
+                  pass.bytes,   pass.expert_bytes,
+                  pass.experts, pass.experts_used};
     std::lock_guard lock(mutex);
     if (const auto it = answers.find(key); it != answers.end()) { return it->second; }
     auto ranking = rankings.find(vocab);
@@ -690,15 +718,15 @@ PlannedProposal planned_proposal(double head_bytes, double target_bytes, double 
     PlannedProposal out;
     if (!ranking->second.empty()) {
         // An unquantized checkpoint's head: in the round (the share) as its default recipe stores
-        // it (Codex on #170: the MoE's recipe stores it Q6, not BF16), its gathered rows the
-        // recipe's Q4.
+        // it (Codex on #170: the MoE's recipe stores it Q6, not BF16). The gathered rows are Q4.
         const double values = static_cast<double>(vocab) * static_cast<double>(hidden);
         const double full =
             head_bytes > 0
                 ? head_bytes
                 : values * stored_bits(qwen3_5_recipe_head_format(qwen3_5_checkpoint_recipe(moe))) / 8;
-        const double rows_bytes = head_bytes > 0 ? head_bytes / static_cast<double>(vocab)
-                                                 : hidden * stored_bits(QType::Q4_G64_FP16) / 8;
+        const double full_row  = full / static_cast<double>(vocab);
+        const double row_bytes = proposal_row_bytes(full_row, hidden);
+        const double row       = row_bytes / full_row;
         // The target's weights hold its head already (a GGUF's tensor table counts output.weight);
         // the rows the most demanding drafter asks for, as default_proposal keeps.
         const auto& totals  = ranking->second;
@@ -714,23 +742,28 @@ PlannedProposal planned_proposal(double head_bytes, double target_bytes, double 
         std::uint64_t rows = 0;
         if (mtp_bytes > 0) {
             const std::int32_t k = spec::kDraftHeadMtpDepth;
-            const auto asked =
-                spec::draft_head_rows(totals, k * full / (verify(k) + k * (mtp_read + full)), k).rows;
-            out.mtp = asked != 0;
-            rows    = std::max(rows, asked);
+            const auto asked     = spec::draft_head_rows(
+                                   totals, k * full / (verify(k) + k * (mtp_read + full)), k, row)
+                                   .rows;
+            rows = std::max(rows, asked);
             if (asked != 0) { out.rows.rows["mtp"] = asked; }
         }
-        if (drafter_bytes > 0) {
+        if (drafter.bytes > 0) {
             const std::int32_t k = spec::kDraftHeadDepth;
             const auto asked =
-                spec::draft_head_rows(totals, full / (verify(k) + drafter_bytes + full), k).rows;
-            out.dflash = asked != 0;
-            rows       = std::max(rows, asked);
-            if (asked != 0) { out.rows.rows["dflash"] = asked; }
+                spec::draft_head_rows(totals, full / (verify(k) + drafter.bytes + full), k, row)
+                    .rows;
+            rows = std::max(rows, asked);
+            if (asked != 0) { out.rows.rows[drafter.mode] = asked; }
+        }
+        // DFlash2 reads the whole head, whichever drafter asked the most of it.
+        if (const auto it = out.rows.rows.find("dflash2"); it != out.rows.rows.end()) {
+            it->second = rows;
         }
         // The gathered rows and their int32 token ids (proposal/token_ids).
-        out.bytes = static_cast<std::uint64_t>(static_cast<double>(rows) * rows_bytes) +
+        out.bytes = static_cast<std::uint64_t>(static_cast<double>(rows) * row_bytes) +
                     rows * sizeof(std::int32_t);
+        out.rows.q4 = row_bytes < full_row;
     }
     answers.emplace(key, out);
     return out;
@@ -791,8 +824,10 @@ void add_official_proposal(Model& model, Recipe& recipe, const std::filesystem::
         }
     }
     // The drafters' official proposal layout: NInferno's own Q4 matrix of the shortlist rows,
-    // decoded from the head's encoding where the checkpoint published the head quantized (an
-    // NVFP4 lm_head: nvidia/Qwen3.6-35B-A3B-NVFP4), as its plain rows would be quantized.
+    // decoded from the head's encoding where the file published the head quantized (a GGUF's Q6_K,
+    // the NVFP4 lm_head of nvidia/Qwen3.6-35B-A3B-NVFP4), as its plain rows would be quantized
+    // (proposal_requantized). It drafts only, and the target's verify decides every token
+    // (DECISIONS 158).
     auto head = gather_source(model.parameters[model.at("text/output_head")].source, ids,
                               "to gather the drafters' proposal rows");
     model.components["text"]["proposal"] = OJson{{"domain", "indexed"}, {"rows", rows}};

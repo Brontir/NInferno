@@ -26,7 +26,6 @@
 #include "ops/softmax_attention/common/causal_epilogue.cuh"
 #include "ops/softmax_attention/common/causal_operands.h"
 #include "ops/softmax_attention/common/causal_softmax.cuh"
-#include "ops/softmax_attention/common/key_block_mask.h"
 #include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 
 #include <cuda_bf16.h>
@@ -218,14 +217,11 @@ struct CausalPromptRows {
 // A sweep (Parallel false) takes its rows over every block in turn. Parallel: a CTA takes one block
 // of a KV head's rows, (token, query head) pairs side by side, 16 a warp, so that a call of a few
 // tokens still fills the warps that wait on the same key tile.
-// KeyMask: key_mask (Qwen4 QSA's selection, rows = the call's columns) restricts every row's keys
-// further; a warp skips a tile none of its rows admits. Its keys run as one block.
-template <class Shape, typename Geometry, bool KeyMask = false>
+template <class Shape, typename Geometry>
 __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_prompt_kernel(
     const __nv_bfloat16* __restrict__ q, typename Shape::Codec::Cache cache,
     CausalPromptMetadata metadata, const std::int32_t* __restrict__ positions, float scale,
-    __nv_bfloat16* __restrict__ out, std::int32_t width, CausalPromptBlocks blocks,
-    CausalKeyBlockMask key_mask) {
+    __nv_bfloat16* __restrict__ out, std::int32_t width, CausalPromptBlocks blocks) {
     using Codec                 = typename Shape::Codec;
     constexpr bool Parallel     = Shape::kParallel;
     constexpr int Warps         = Shape::kWarps;
@@ -376,24 +372,14 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
 
     // The halves [From, To) of a tile's QK, and with the last its softmax.
     CausalPromptScores score;
-    [[maybe_unused]] unsigned admit0 = 0U, admit1 = 0U;
     const auto qk_softmax = [&]<int From, int To>(int kb) {
         const int k0 = kb * Bc;
-        if constexpr (From == 0) {
-            tile_live = warp_active && k0 <= warp_max_qabs;
-            if constexpr (KeyMask) {
-                if (tile_live) {
-                    admit0    = qabs0 >= 0 ? key_mask.blocks<Bc / 4>(rows.token(gid), k0) : 0U;
-                    admit1    = qabs1 >= 0 ? key_mask.blocks<Bc / 4>(rows.token(gid + 8), k0) : 0U;
-                    tile_live = __any_sync(FullMask, (admit0 | admit1) != 0U);
-                }
-            }
-        }
+        if constexpr (From == 0) { tile_live = warp_active && k0 <= warp_max_qabs; }
         if (!tile_live) { return; }
         Codec::template scores<From, To>(score, smem_raw, stage_base(kb), queries, warp * 16, lane);
         if constexpr (To < 2) { return; }
 
-        const bool full_tile = !KeyMask && k0 + Bc - 1 <= warp_min_qabs;
+        const bool full_tile = k0 + Bc - 1 <= warp_min_qabs;
         float bm0            = -CUDART_INF_F;
         float bm1            = -CUDART_INF_F;
 #pragma unroll
@@ -401,14 +387,10 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
             if (!full_tile) {
                 const int key0 = k0 + nt * 8 + 2 * lid;
                 const int key1 = key0 + 1;
-                // key0 and key1 share a block: bit (key0 - k0) / 4.
-                const int blk = (nt * 8 + 2 * lid) >> 2;
-                const bool a0 = !KeyMask || ((admit0 >> blk) & 1U);
-                const bool a1 = !KeyMask || ((admit1 >> blk) & 1U);
-                score[nt][0]  = a0 && key0 <= qabs0 ? score[nt][0] : -CUDART_INF_F;
-                score[nt][1]  = a0 && key1 <= qabs0 ? score[nt][1] : -CUDART_INF_F;
-                score[nt][2]  = a1 && key0 <= qabs1 ? score[nt][2] : -CUDART_INF_F;
-                score[nt][3]  = a1 && key1 <= qabs1 ? score[nt][3] : -CUDART_INF_F;
+                score[nt][0]   = key0 <= qabs0 ? score[nt][0] : -CUDART_INF_F;
+                score[nt][1]   = key1 <= qabs0 ? score[nt][1] : -CUDART_INF_F;
+                score[nt][2]   = key0 <= qabs1 ? score[nt][2] : -CUDART_INF_F;
+                score[nt][3]   = key1 <= qabs1 ? score[nt][3] : -CUDART_INF_F;
             }
             bm0 = fmaxf(bm0, fmaxf(score[nt][0], score[nt][1]));
             bm1 = fmaxf(bm1, fmaxf(score[nt][2], score[nt][3]));
@@ -630,13 +612,12 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
                 for (int r = 0; r < 2; ++r) {
 #pragma unroll
                     for (int j = 0; j < 2; ++j) {
-                        const int i    = 2 * r + j;
-                        const float2 v = __half22float2(load_vec<__half2>(&pairs[r][j]));
-                        const float2 m = make_float2(a[0][i] * to_mean[r], a[1][i] * to_mean[r]);
-                        // A masked call's keys are one block, which goes through no memory.
-                        const float2 mean = KeyMask ? m : causal_prompt_halves(m);
+                        const int i       = 2 * r + j;
+                        const float2 v    = __half22float2(load_vec<__half2>(&pairs[r][j]));
+                        const float2 m    = make_float2(a[0][i] * to_mean[r], a[1][i] * to_mean[r]);
+                        const float2 mean = causal_prompt_halves(m);
                         const float2 to = make_float2(folds[r](v.x, mean.x), folds[r](v.y, mean.y));
-                        const float2 kept = KeyMask ? to : causal_prompt_halves(to);
+                        const float2 kept = causal_prompt_halves(to);
                         a[0][i]           = kept.x;
                         a[1][i]           = kept.y;
                     }
@@ -682,9 +663,8 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
         for (int block = 0;; ++block) {
             // From the block's number and the KV head alone: the same in every thread to the
             // compiler too, which then keeps the tile loop's addresses in uniform registers.
-            const int begin = KeyMask ? 0 : blocks.cuts.begin(block, kv_head);
-            const int end =
-                KeyMask ? end_tile : min(blocks.cuts.begin(block + 1, kv_head), end_tile);
+            const int begin = blocks.cuts.begin(block, kv_head);
+            const int end   = min(blocks.cuts.begin(block + 1, kv_head), end_tile);
             take_tiles(begin, end);
             // Warps with no key in the block only keep the barriers.
             if (block == 0 || (warp_active && warp_max_qabs >= begin * Bc)) fold(block, begin, end);

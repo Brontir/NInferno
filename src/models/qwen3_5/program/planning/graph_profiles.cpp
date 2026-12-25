@@ -96,11 +96,10 @@ std::vector<GraphExecutionProfile> dflash_graph_profiles(SpeculativeBackend back
         throw std::invalid_argument("invalid masked draft graph dimensions");
     }
     if (backend == SpeculativeBackend::DFlash2) {
-        auto profiles = graph_profiles_through(capacity - 1, {96, 511, 2047, 8191, 32767});
-        for (std::size_t i = 0; i < profiles.size(); ++i) {
-            profiles[i].topology_class = static_cast<std::uint32_t>(i);
-        }
-        return profiles;
+        // One topology a batch, as an MTP round's: one executable takes every range in place. The
+        // drafter's sliding attention runs direct to 96 or 128 visible keys (below); a range that
+        // ended there would need an executable of its own for a context's first hundred tokens.
+        return graph_profiles_through(capacity - 1, {511, 2047, 8191, 32767});
     }
     std::vector<GraphExecutionProfile> profiles = dflash_base_profiles(capacity, draft_window);
     for (GraphExecutionProfile& profile : profiles) {
