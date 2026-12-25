@@ -471,6 +471,8 @@ int main(int argc, char** argv) {
             }
             std::size_t ws_bytes = 0;
             for (const auto& p : plans) ws_bytes = std::max(ws_bytes, moe::plan_workspace_bytes(w, c, t, p));
+            // The shared expert's projections take theirs behind the Op's buffers.
+            if (shared > 0) ws_bytes = std::max(ws_bytes, 2 * ops::moe_workspace_bytes(w, c, t, t));
             DeviceArena workspace(std::max<std::size_t>(ws_bytes, 256));
             Tensor tx(x.p, DType::BF16, {H, t});
             Tensor tout(out.p, DType::BF16, {H, t});
