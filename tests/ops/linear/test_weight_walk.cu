@@ -492,7 +492,11 @@ void check_seam(const DeviceContext& device) {
         light_kernel<<<1, 32, 0, device.stream>>>(1);
     });
     expect(whole.graphs() == 1 && whole.kernel_nodes() == 2, "one graph without a walk");
-    expect(!crowd.graph.try_update(whole), "a graph less is another topology");
+    DecodeGraphDefinition half;
+    half.capture(device.stream, [&] {
+        opening_kernel<<<1, 32, 0, device.stream>>>(static_cast<Meeting*>(crowd.meeting.p));
+    });
+    expect(!crowd.graph.try_update(half), "its first graph alone is another topology");
     expect(crowd.graph.try_update(crowd.definition), "the same graphs are not");
 
     bool threw = false;
