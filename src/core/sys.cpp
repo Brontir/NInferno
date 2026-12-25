@@ -139,8 +139,8 @@ void aligned_free(void* data) noexcept {
 }
 
 void leave(int code) noexcept {
-    // A profiler in the process (nsys, ncu: the library CUDA loads by this variable) hands over the
-    // last of its records in an exit handler.
+    // nsys in the process (the library CUDA loads by this variable) hands over the last of its
+    // records in an exit handler.
     if (std::getenv("CUDA_INJECTION64_PATH") != nullptr) { std::exit(code); }
     std::fflush(nullptr);
     std::_Exit(code);

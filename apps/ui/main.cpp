@@ -107,7 +107,8 @@ bool executable(const std::filesystem::path& path) {
 
 // After an update: the installed version in place of this process, with the same arguments and
 // no second browser window (the open page reconnects by itself). A release install lives in
-// <home>/ninferno-<version>-.../bin with <home>/current pointing at the newest one.
+// <home>/ninferno-<version>-.../bin with <home>/current pointing at the newest one. The App's
+// threads are still at work when this process ends (sys::leave).
 [[noreturn]] void restart_installed(int argc, char** argv) {
     namespace fs = std::filesystem;
 #ifdef _WIN32
@@ -139,13 +140,13 @@ bool executable(const std::filesystem::path& path) {
 #ifdef _WIN32
     // No exec on Windows: the new process starts, this one leaves.
     const std::string program = next.string(); // the path itself, not its quoted form
-    if (_spawnv(_P_NOWAIT, program.c_str(), raw.data()) != -1) { std::exit(0); }
+    if (_spawnv(_P_NOWAIT, program.c_str(), raw.data()) != -1) { ninferno::sys::leave(0); }
 #else
     ::execv(raw[0], raw.data());
 #endif
     std::cerr << "ninferno-ui: cannot start " << next << ": " << std::strerror(errno)
               << "; start ninferno-ui again\n";
-    std::exit(1);
+    ninferno::sys::leave(1);
 }
 
 // This machine's host name, for the URL a wildcard listener (0.0.0.0, ::) prints; empty when

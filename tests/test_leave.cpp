@@ -1,7 +1,7 @@
 // How ninferno-serve ends (core/sys.h, leave): its own work is over while a thread nobody waits for
 // is still at work, here in OpenSSL, where the check for a newer release was when a stopped server
 // died of a segmentation fault (#1715). Every time the exit code is the program's, and what it
-// wrote is in its log. No exit handler runs but a profiler's. No network.
+// wrote is in its log. No exit handler runs, except under nsys. No network.
 
 #include "core/sys.h"
 #include "product/update/update_check.h"
