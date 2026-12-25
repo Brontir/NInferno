@@ -228,7 +228,9 @@ StageGraph stage_graph(cudaGraphNode_t node) {
     CUDA_CHECK(cudaGraphCreate(&s.graph, 0));
     cudaGraphNode_t copy = nullptr;
     CUDA_CHECK(cudaGraphAddKernelNode(&copy, s.graph, nullptr, 0, &params));
-    CUDA_CHECK(cudaGraphInstantiate(&s.exec, s.graph, 0));
+    // The nodes' own priorities, as the engine's graphs (core/decode_graph.cpp).
+    CUDA_CHECK(cudaGraphInstantiateWithFlags(&s.exec, s.graph,
+                                             cudaGraphInstantiateFlagUseNodePriority));
     return s;
 }
 
@@ -492,7 +494,9 @@ int main(int argc, char** argv) {
                     moe::moe_with_plan(tx, w, c, ops::MoeEpilogue::Store, tout, workspace,
                                        device.stream, plans[i]);
                     CUDA_CHECK(cudaStreamEndCapture(device.stream, &captured[i]));
-                    CUDA_CHECK(cudaGraphInstantiate(&execs[i], captured[i], 0));
+                    // The nodes' own priorities, as the engine's graphs (core/decode_graph.cpp).
+                    CUDA_CHECK(cudaGraphInstantiateWithFlags(
+                        &execs[i], captured[i], cudaGraphInstantiateFlagUseNodePriority));
                     if (stages) {
                         const auto rows = [](int schedule, int r8, const Weight& bank) {
                             return r8 >= 0 ? moe::r8_schedule_info(r8).rows_per_cta() * 32 /
