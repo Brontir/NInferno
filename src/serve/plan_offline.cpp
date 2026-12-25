@@ -53,6 +53,8 @@ struct ModelRead {
     // of the lab's speculation pairs. "" when the listing gives no digest for one of them.
     std::string weights;
     std::string commit; // the commit the hub listing was read at ("" unknown)
+    // The repository's GGUF models that a start takes only by name (convert::RepoQuant::by_name).
+    std::vector<std::string> by_name;
 };
 
 std::string weights_of(const convert::RepoQuant& q) { return spec::weights_identity(q.digests()); }
@@ -163,6 +165,10 @@ std::optional<product::GgufTensorTable> hub_tensor_table(const std::string& spec
         return product::gguf_tensor_table(
                    product::plan_facts_of_gguf(header.file, header.file_bytes))
             .value_or(product::GgufTensorTable{});
+    } catch (const convert::GgufUnreadable& error) {
+        product::GgufTensorTable table;
+        table.refused = error.what();
+        return table;
     } catch (const std::exception&) { return std::nullopt; }
 }
 
@@ -227,10 +233,14 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
     std::tie(out.repo, out.revision)  = convert::split_spec(spec, fetch);
     out.commit                        = listing.commit;
     std::optional<convert::RepoQuant> named; // the one --quant names (listed_quant_for)
-    const convert::RepoQuant* header  = nullptr;
+    std::vector<const convert::RepoQuant*> headers; // the GGUF models to read the shape of
     const convert::RepoQuant* weights = nullptr;
     const convert::RepoQuant* native  = nullptr;
     for (const auto& q : quants) {
+        if (q.by_name) {
+            out.by_name.push_back(q.quant);
+            if (quant.empty()) { continue; } // no row of the table, no choice of a start
+        }
         out.listing.push_back({.quant           = q.quant,
                                .format          = q.format,
                                .bytes           = q.bytes,
@@ -240,7 +250,7 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
                                .last_part_bytes = last_part_bytes(q)});
         if (q.drafter) { continue; }
         if (q.format == "gguf") {
-            if (quant.empty() && (header == nullptr || q.bytes < header->bytes)) { header = &q; }
+            if (quant.empty()) { headers.push_back(&q); }
         } else if (q.format == "safetensors") {
             weights = &q;
         } else if (q.format == "ninferno") {
@@ -252,23 +262,48 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
     if (!quant.empty() &&
         std::any_of(quants.begin(), quants.end(),
                     [](const auto& q) { return !q.drafter && q.format == "gguf"; })) {
-        named  = convert::listed_quant_for(quants, quant, out.repo);
-        header = &*named;
+        named   = convert::listed_quant_for(quants, quant, out.repo);
+        headers = {&*named};
     }
     // No --quant: a revision with top-level safetensors weights is fetched as them, whatever GGUF
     // files it also holds (convert/fetch.cpp choose_files), so the plan is theirs.
     if (quant.empty() && weights != nullptr) {
-        header = nullptr;
+        headers.clear();
         native = nullptr; // and not as a published .ninferno beside them
     }
-    if (header != nullptr) {
+    if (!headers.empty()) {
+        // The smallest, and where this build does not read it or its header names no shape (no
+        // model: an adapter, a part of one) the next, a few times over: that one is no choice.
+        std::sort(headers.begin(), headers.end(),
+                  [](const auto* x, const auto* y) { return x->bytes < y->bytes; });
+        const convert::RepoQuant* header = nullptr;
+        const std::size_t tries          = std::min<std::size_t>(headers.size(), 4);
+        for (std::size_t i = 0; i < tries && !(header != nullptr && out.facts.model.known()); ++i) {
+            const convert::RepoQuant& q = *headers[i];
+            const auto row              = [&](const product::QuantListing& l) {
+                return !l.drafter && l.quant == q.quant;
+            };
+            fetch.quant = q.quant;
+            try {
+                const auto file  = convert::fetch_gguf_header(spec, fetch).file;
+                const auto facts = product::with_host_table(
+                    product::plan_facts_of_gguf(file, q.bytes), last_part_bytes(q));
+                if (header == nullptr || facts.model.known()) {
+                    header    = &q;
+                    out.facts = facts;
+                }
+                if (!facts.model.known() && tries > 1) { std::erase_if(out.listing, row); }
+            } catch (const convert::GgufUnreadable& error) {
+                if (i + 1 == tries && header == nullptr) { throw; }
+                for (auto& l : out.listing) {
+                    if (row(l)) { l.table.emplace().refused = error.what(); }
+                }
+            }
+        }
         out.gguf    = true;
         out.quant   = header->quant;
         out.weights = weights_of(*header);
-        fetch.quant = header->quant;
-        const auto file = convert::fetch_gguf_header(spec, fetch).file;
-        out.facts       = product::with_host_table(product::plan_facts_of_gguf(file, header->bytes),
-                                                   last_part_bytes(*header));
+        fetch.quant             = header->quant;
         out.facts.shape.weights = out.weights;
         // The GGUF's own base model first, else the model card's; a fine-tune's one step further
         // (extend_lineage).
@@ -558,22 +593,6 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
             return it == read->end() ? std::nullopt : it->second;
         };
     }
-    // What a round of each quantization's own file reads, of those whose tensor table was read: the
-    // facts are the one file's (model.quant), another's the registry's.
-    product::PlannedSubjects::RoundFactsOf round_facts_of;
-    if (model.gguf && !model.listing.empty()) {
-        std::map<std::string, std::shared_ptr<const spec::RoundFacts>> tables;
-        for (const auto& q : model.listing) {
-            if (!q.drafter && q.table && q.table->round_facts) {
-                tables.emplace(q.quant, q.table->round_facts);
-            }
-        }
-        round_facts_of = [tables = std::move(tables)](
-                             const std::string& quant) -> std::shared_ptr<const spec::RoundFacts> {
-            const auto it = tables.find(quant);
-            return it == tables.end() ? nullptr : it->second;
-        };
-    }
     try {
         out.named = named_check(options, model);
         if (out.named) {
@@ -589,9 +608,9 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
             .drafter_downloads = options.drafter_download != DrafterDownload::Off,
             .commit            = model.commit,
             .named_drafter     = out.named && out.named->compatible ? out.named : std::nullopt},
-        gpu, std::move(conversion_of), options.spec_profile, std::move(mtp_of),
-        std::move(round_facts_of));
-    out.subject = out.subjects->of(quant_label_of(model), model.weights);
+        gpu, std::move(conversion_of), options.spec_profile, std::move(mtp_of));
+    // The model's facts are the file's of that label.
+    out.subject = out.subjects->of(quant_label_of(model), model.weights, model.facts.round_facts);
     // The separate drafters' weights and a DFlash drafter's state, uploaded beside the target
     // where the speculation served drafts with one: a drafter file given (--drafter), which
     // drafts in place of the model's own, else the model's.
@@ -786,6 +805,19 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
                                           quants ? &*quants : nullptr);
     out.text = product::render_dry_plan_text(facts, source, planning.inputs, planned,
                                              quants ? &*quants : nullptr);
+    if (quants && !model.by_name.empty()) {
+        // What else the repository holds: a few names, the rest counted.
+        constexpr std::size_t kNamed = 6;
+        std::string names;
+        for (std::size_t i = 0; i < std::min(model.by_name.size(), kNamed); ++i) {
+            names += (i == 0 ? "" : ", ") + model.by_name[i];
+        }
+        if (model.by_name.size() > kNamed) {
+            names += " and " + std::to_string(model.by_name.size() - kNamed) + " more";
+        }
+        out.text += "others | GGUF models here that only --quant NAME takes: " + names + "\n";
+        out.json["by_name"] = model.by_name;
+    }
     // The facts the plan stood on (tools/plan/bench_models.py records them for the bench-fits
     // test).
     out.json["source_facts"] = product::plan_facts_json(facts);

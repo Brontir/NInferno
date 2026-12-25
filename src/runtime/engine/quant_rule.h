@@ -41,7 +41,9 @@ inline constexpr double kPlanQualityFloorBits = 3.5;
 inline constexpr double kPlanLowQualityBits   = 3.0;
 // Under --spec auto the pick trades at most this many bits per weight (measured: the weights'
 // bytes over the parameters) for a drafter: a quantization that drafts may replace the largest
-// that fits only without one when it is no further below it (#1437, DECISIONS 113).
+// that fits only without one when it is no further below it (#1437, DECISIONS 113). Never one below
+// kPlanLowQualityBits: there half a bit doubles what is lost (Muse Glimmer 30B, KLD against Q8_0:
+// 0.18 at 3.2 bits, 0.51 at 2.6, 1.39 at 2.1), and no speed pays for it (DECISIONS 253).
 inline constexpr double kPlanDraftingBitsDrop = 1.0;
 // The drop counts bits per weight above this (Q8_0's) as this: past 8 bits the quality is
 // saturated (Q8_0 against BF16 KLD ~0.001), so 16-bit tensors kept beside Q8_0 add no precision.

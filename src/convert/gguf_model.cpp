@@ -3612,6 +3612,11 @@ const std::vector<std::string>& supported_gguf_architectures() {
 
 GgufMapping map_gguf_model(const GgufFile& file, const StoredLookup& stored, const StoredRead& read,
                            const std::string& label, GgufRequest request) {
+    if (gguf_rotated(file)) {
+        throw std::runtime_error(label + ": its weights are stored turned by a Walsh-Hadamard "
+                                         "transform (prism.hadamard.*), which the engine does not "
+                                         "run yet");
+    }
     Mapper m(file, stored, read, label);
     if (m.arch() == "qwen35" || m.arch() == "qwen35moe") {
         map_qwen35(m);

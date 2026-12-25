@@ -98,6 +98,12 @@ For a hub id:
   - a quantization already downloaded that fits is kept, so other flags do not download another
     file;
   - when none fits, nothing is downloaded and the refusal says what fits instead;
+  - a repository may hold more than one model's quantizations: a LoRA, patches, an older version in a
+    folder, the same file with MTP layers and without. The choice is among the whole models whose
+    names end with a quantization label. Of two with one label it takes the one at the top of the
+    repository, then the one with MTP layers (a start drafts with them), then the one whose name is
+    nearer the repository's. `--plan` names the others (`others | ...`), and `--quant NAME` takes
+    any of them;
   - when the hub cannot be reached, it takes the largest cached file that fits; with none it can
     plan, the fetch's own default applies;
   - the fetch's own default order (when no plan applies) now puts BF16 and F16 files last: the
@@ -496,7 +502,9 @@ server (`ninferno-convert --with-drafters` adds them, [drafters](weight-conversi
 | Nemotron 3.5 Lightning 30B-A3B | MTP, as its own `mtp-*.gguf` file | separate | 1.16 GB |
 
 The sizes are the Hugging Face files at the revision the
-[drafter registry](../src/spec/data/drafter_registry.json) pins. Qwen's DFlash and DFlash2 drafters
+[drafter registry](../src/spec/data/drafter_registry.json) pins. Google's QAT weights of Gemma 4
+(`...-qat-...`), and fine-tunes of them, draft with the assistants trained for them, of the same
+sizes. Qwen's DFlash and DFlash2 drafters
 are built into the converted model: a GGUF model is converted text first, then a second time with
 the drafter (`converting ... again with its companion drafters`), once. The others are converted
 into their own file beside the model.

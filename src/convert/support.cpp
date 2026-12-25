@@ -183,7 +183,7 @@ Support model_support(const SupportFacts& facts) {
     std::string unchecked;
     if (facts.gguf) {
         if (!facts.gguf_error.empty()) {
-            return refuse("model", "its GGUF header does not parse: " + facts.gguf_error);
+            return refuse("model", "its GGUF header cannot be read: " + facts.gguf_error);
         }
         const auto& arch = facts.gguf_architecture;
         if (arch.empty()) {
@@ -193,6 +193,11 @@ Support model_support(const SupportFacts& facts) {
         const auto& known = supported_gguf_architectures();
         if (std::find(known.begin(), known.end(), arch) == known.end()) {
             return refuse("model", "GGUF architecture '" + arch + "' is not one the engine runs");
+        }
+        if (facts.gguf_rotated) {
+            return refuse("model", "its weights are stored turned by a Walsh-Hadamard transform "
+                                   "(prism.hadamard.*): the engine does not turn a layer's input "
+                                   "yet, and without that the answers are noise");
         }
         // A Qwen3.5 GGUF that mixes NVFP4 matrices with other quantized GGML blocks (imatrix
         // NVFP4 releases: cdiamond/Qwen3.8-27B-iMatrix-NVFP4-MTP-GGUF): the NVFP4 recipes keep
@@ -312,6 +317,7 @@ namespace {
 
 // The header's matrices by encoding (SupportFacts::gguf_nvfp4_matrices, gguf_block_matrices).
 void count_gguf_matrices(const GgufFile& file, SupportFacts& out) {
+    out.gguf_rotated = out.gguf_rotated || gguf_rotated(file);
     for (const auto& tensor : file.tensors) {
         if (tensor.name == "dspine_codebook.weight") { out.dspine = true; }
         if (tensor.ne.size() < 2) { continue; }
@@ -434,8 +440,27 @@ std::optional<SupportFacts> hub_support_facts(const std::string& spec,
         out.config = Json();
         out.library.clear();
         out.weight_dtypes.clear();
+        // The start's own model, and the parts of one that is split.
+        FetchOptions one      = options;
+        const auto first_part = [&] {
+            try {
+                return fetch_gguf_header(spec, one, 0, GgufArrays::Short);
+            } catch (const GgufUnreadable&) {
+                // One file of a format this build does not read says nothing of the others.
+                if (!options.quant.empty() || !options.include.empty()) { throw; }
+                int tries = 0;
+                for (const RepoQuant& q : list_quants(spec, options).quants) {
+                    if (q.format != "gguf" || q.drafter || q.by_name || ++tries > 4) { continue; }
+                    one.quant = q.quant;
+                    try {
+                        return fetch_gguf_header(spec, one, 0, GgufArrays::Short);
+                    } catch (const GgufUnreadable&) {}
+                }
+                throw;
+            }
+        };
         try {
-            const GgufHeader header = fetch_gguf_header(spec, options, 0, GgufArrays::Short);
+            const GgufHeader header = first_part();
             const auto* arch        = header.file.find("general.architecture");
             out.gguf_architecture =
                 arch && arch->is_string() ? arch->get<std::string>() : std::string();
@@ -449,7 +474,7 @@ std::optional<SupportFacts> hub_support_facts(const std::string& spec,
             }
             // A split model's other parts: their matrices count too.
             for (std::size_t part = 1; part < header.parts; ++part) {
-                count_gguf_matrices(fetch_gguf_header(spec, options, part, GgufArrays::Short).file,
+                count_gguf_matrices(fetch_gguf_header(spec, one, part, GgufArrays::Short).file,
                                     out);
             }
         } catch (const std::exception& error) {
