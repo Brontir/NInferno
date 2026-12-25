@@ -969,6 +969,9 @@ const std::vector<NotRule>& not_rules() {
         {"round_timer.cpp", "kLargeBytes", 1,
          "the weight from which a timed row holds fewer launches, of a millisecond each; no route "
          "is chosen by it"},
+        {"route_duel.cpp", "kLevelRows", 1,
+         "the rows a quarter of the pace's last 50 ms holds before the timer calls a board "
+         "settled; no route is chosen by it"},
         {"route_tune_tool.cpp", "kCopiesMaxTokens", 1,
          "the tuner's timing protocol: calls up to the analyzer's widest timed over the weight "
          "copies"},

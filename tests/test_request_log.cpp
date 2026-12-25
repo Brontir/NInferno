@@ -839,6 +839,21 @@ int main() {
             single_decode_pretty.find("prefill") == std::string::npos &&
             single_decode_pretty.find("waiting") == std::string::npos,
         "single-request pretty throughput is noisy or incomplete");
+    // One line for the interval in which a graph's companion gives up for the first time.
+    failures += check(!render_companions_gave_up(throughput), "no companion gave up");
+    ThroughputReport given_up                    = throughput;
+    given_up.previous.weight_walk_gave_up        = 1;
+    given_up.previous.weight_walk_gave_up_graphs = 1;
+    given_up.current.weight_walk_gave_up         = 3;
+    given_up.current.weight_walk_gave_up_graphs  = 2;
+    const auto gave_up                           = render_companions_gave_up(given_up);
+    failures += check(gave_up && gave_up->message ==
+                                     "weight walk | the companion of a decode graph gave up: a "
+                                     "round took 70 ms or waited for it (2 graph(s), 3 round(s) so "
+                                     "far)",
+                      "a companion that gave up must be told of");
+    given_up.previous.weight_walk_gave_up_graphs = 2;
+    failures += check(!render_companions_gave_up(given_up), "and once a graph");
     const Json throughput_json =
         Json::parse(format_throughput_json("serve-test", 5000, throughput));
     failures += check(throughput_json.at("event") == "throughput", "throughput event mismatch");
