@@ -1045,6 +1045,7 @@ Object.assign(T.en, {
   rule_largest_fits:"{quant}, the largest that fits {card} at {at}",rule_largest_drafting:"{quant}, the largest that fits {card} at {at} with speculation ({plain} would decode plainly)",ruleQualityWithheld:"; its accuracy was not measured on these files, so speed is not traded for it",rule_best_worth:"{quant}, the best balance of speed and accuracy {card} at {at} (the largest that fits is {largest})",rule_none_fits:"Nothing fits {card} at {at}",ruleSmallest:"(not even {quant})",
   rule_none_served:"The engine runs none of this repository's quantizations",
   tier_own:"each request has its own {ctx}",tier_own_stepped:"each request has its own {ctx}; {want} each fits no quantization",
+  tier_own_stepped_pool:"room for {ctx} for each request at once, up to {longest} for one; {want} each fits no quantization",
   tier_shared:"{ctx} shared by {n}: no quantization gives each request its own {want}",
   tier_own_below_floor:"below 3.5 bits per weight: nothing more precise fits",
   tier_shared_below_floor:"below 3.5 bits per weight and one shared cache: nothing better fits",
@@ -1091,6 +1092,7 @@ Object.assign(T.ru, {
   rule_largest_fits:"{quant} — самый большой квант, который влезает на {card} при {at}",rule_largest_drafting:"{quant} — самый большой квант, который влезает на {card} при {at} со спекуляцией ({plain} работал бы без неё)",ruleQualityWithheld:"; его точность не измерена на этих файлах, поэтому скорость на неё не меняется",rule_best_worth:"{quant} — лучший баланс скорости и точности на {card} при {at} (самый большой, что влезает, — {largest})",rule_none_fits:"Ничего не влезает на {card} при {at}",ruleSmallest:"(даже {quant})",
   rule_none_served:"Движок не запускает ни один квант этого репозитория",
   tier_own:"у каждого запроса свои {ctx}",tier_own_stepped:"у каждого запроса свои {ctx}; по {want} на каждый не влезает ни один квант",
+  tier_own_stepped_pool:"всем запросам сразу хватает по {ctx}, одному до {longest}; по {want} на каждый не влезает ни один квант",
   tier_shared:"{ctx} на всех {n}: ни один квант не даёт каждому запросу свои {want}",
   tier_own_below_floor:"меньше 3,5 бит на вес: ничего точнее не влезает",
   tier_shared_below_floor:"меньше 3,5 бит на вес и общий кеш: ничего лучше не влезает",
@@ -2178,7 +2180,9 @@ function ruleText(doc, ask, tr) {
   const pick = doc.pick || {}, tier = v.tier || pick.tier || "";
   const want = planTok(Math.min(ask.native > 0 ? ask.native : PLAN_USEFUL_CTX, PLAN_USEFUL_CTX));
   const target = pick.target_context > 0 ? planTok(pick.target_context) : ctx;
-  const words = RULE_TIERS.includes(tier) ? tr("tier_" + tier, {ctx, n, want, target}) : "";
+  const longest = v.longest_context > 0 ? planTok(v.longest_context) : "";
+  const words = RULE_TIERS.includes(tier)
+    ? tr("tier_" + tier + (longest && tier === "own_stepped" ? "_pool" : ""), {ctx, n, want, target, longest}) : "";
   const quant = v.quant || pick.quant || doc.chosen || "";
   const head = c === "best_worth" ? tr("rule_best_worth", {quant, largest: v.largest || "", card, at})
     : c === "largest_drafting" ? tr("rule_largest_drafting", {quant, plain: v.plain_largest || "", card, at})

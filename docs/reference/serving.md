@@ -2589,6 +2589,11 @@ as `--max-context-cap`, and `ninferno-serve` without `--max-context` sets it bef
 (`quant | --max-context-cap 49152: each of the 4 streams keeps 49152 tokens of its own`): the
 context stays automatic under that ceiling, so a busy card steps down a rung as without it.
 
+The ceiling keeps the 32,768 tokens each request is promised. A pick at a shorter step (own at 16K
+or 8K) has none where the shared pool holds that much for every stream at once: one request may
+then be as long as the pool allows, instead of being refused. The rule's line says both (`8,192 for
+each stream at once, up to 131,072 for one`), and `rule_params` carries `longest_context`.
+
 A start without `--quant` does the same before the download:
 
 - it logs the rule's line (`quant | UD-Q4_K_XL: the largest that fits on this NVIDIA GeForce RTX

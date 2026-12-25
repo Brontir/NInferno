@@ -1603,6 +1603,113 @@ void test_automatic_start_keeps_the_drafter() {
     std::cout << "pinned pools: drafted " << drafted << ", plain " << plain << '\n';
 }
 
+// The ceiling a launch of several requests takes under an automatic context (DECISIONS 187), over
+// the free memory of a card. It keeps the 32,768 tokens each request is promised; below that there
+// is one only where the pool holds less for all of them at once than the plan under it, or leaves
+// no room for the drafter. So up to the promise more free memory never makes the longest request
+// of a plain start shorter.
+void test_launch_ceiling() {
+    struct Model {
+        const char* name;
+        rt::PlanModelFacts facts;
+        const char* kv;
+        bool drafts;
+    };
+
+    int pooled = 0, promised = 0, drafted = 0;
+    for (const Model& m : {Model{"gpt-oss", gptoss20b(12 * kGiB), "fp8", false},
+                           Model{"27B", qwen27b(12 * kGiB), "int8", false},
+                           Model{"27B behind its drafter", qwen27b(12 * kGiB), "int8", true}}) {
+        pr::PlanSourceFacts shape;
+        shape.model                   = m.facts;
+        shape.shape.hidden_size       = 5120;
+        shape.shape.num_hidden_layers = 64;
+        shape.shape.vocab_size        = 248320;
+        shape.shape.builtin_mtp       = m.drafts;
+        shape.shape.active_params     = 27e9;
+        const std::vector<pr::QuantListing> listing{
+            {.quant = "UD-IQ4_XS", .format = "gguf", .bytes = m.facts.weight_bytes, .bits = 4}};
+        for (const std::uint32_t streams : {2U, 4U, 8U}) {
+            if (m.drafts && streams != 4) { continue; } // a plan with drafters is a second's work
+            std::uint32_t longest = 0;
+            // 1 to 11 GiB beside the weights
+            for (int step = 10; step <= 110; step += m.drafts ? 20 : 4) {
+                pr::DryRunInputs inputs;
+                inputs.device            = card(24, 89);
+                inputs.device.free_bytes = static_cast<std::uint64_t>((12 + step * 0.1) * kGiB);
+                inputs.gpu               = pr::gpu_key_of(inputs.device);
+                inputs.gpu.streams       = streams;
+                const pr::LaunchPlanOptions o =
+                    pr::launch_options({.max_concurrency = streams,
+                                        .kv_dtype        = m.kv,
+                                        .spec            = m.drafts ? "auto" : "none"});
+                inputs.options = o.options;
+                inputs.ask     = o.ask;
+                inputs.pins.kv = true;
+                std::optional<pr::SpeculationSubject> subject;
+                if (m.drafts) {
+                    subject = pr::planned_subject(
+                        pr::PlannedTarget{.repo   = "unsloth/Qwen3.8-27B-GGUF",
+                                          .facts  = shape,
+                                          .gguf   = true,
+                                          .quant  = "UD-IQ4_XS",
+                                          .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
+                        inputs.gpu);
+                    inputs.subject = &*subject;
+                }
+                const pr::QuantPlan plan = pr::plan_quants(shape, listing, inputs);
+                const pr::QuantRow& row  = plan.rows.front();
+                const auto* chosen       = row.planned.plan.chosen();
+                if (chosen == nullptr || chosen->rung.survival) { continue; }
+                const std::string at = std::string(m.name) + " for " + std::to_string(streams) +
+                                       ", " + std::to_string(step) + " tenths of a GiB";
+                const bool own    = row.fit.state == rt::QuantFitState::Own;
+                const auto drafts = [](const pr::PlannedSpeculation& p) {
+                    return p.speculation.engine.backend != ninferno::SpeculativeBackend::None;
+                };
+                if (own && row.launch_context != 0 && row.launch_context < 32768) {
+                    const pr::PlannedSpeculation pool = pr::plan_model(shape, inputs);
+                    const auto* shared                = pool.plan.chosen();
+                    check(shared == nullptr || shared->rung.survival ||
+                              shared->rung.kv_pages < chosen->rung.kv_pages ||
+                              (drafts(row.planned) && !drafts(pool)),
+                          at + ": a ceiling that only refuses a longer request");
+                }
+                if (own && row.fit.own_context >= 32768) {
+                    ++promised;
+                    check(row.launch_context >= 32768 || own_fit(row.planned.plan),
+                          at + ": each keeps what it is promised");
+                    continue;
+                }
+                if (!m.drafts) {
+                    check(chosen->rung.max_context >= longest, at + ": a shorter longest request");
+                    longest = chosen->rung.max_context;
+                }
+                if (!own || own_fit(row.planned.plan) || row.launch_context != 0) { continue; }
+                ++(m.drafts ? drafted : pooled);
+                check(m.drafts ||
+                          chosen->rung.kv_pages >=
+                              std::uint64_t{streams} * rt::plan_context_pages(row.fit.own_context),
+                      at + ": without a ceiling the pool holds as much for all");
+                check(chosen->rung.max_context > row.fit.own_context,
+                      at + ": without a ceiling one may be longer");
+                check(plan.rule.find("for each stream at once") != std::string::npos &&
+                          plan.rule_params.value("longest_context", 0U) == chosen->rung.max_context,
+                      at + ": the rule's line says both (" + plan.rule + ")");
+                const nlohmann::json doc =
+                    pr::dry_plan_document(shape, "test/repo", "hub", inputs, row.planned, &plan);
+                check(doc["pick"]["context"] == chosen->rung.max_context &&
+                          doc["pick"]["target_context"].get<std::uint32_t>() <= row.fit.own_context,
+                      at + ": the pick's context is what the launch gets");
+            }
+        }
+    }
+    check(pooled > 0 && promised > 0 && drafted > 0,
+          "starts without a ceiling, plain and behind a drafter, and starts at the promise");
+    std::cout << "ceilings: " << pooled << " pools without one, " << drafted
+              << " behind a drafter, " << promised << " promised\n";
+}
+
 // Speculation by default in the quantization pick (#1437): under --spec auto, where the rule's
 // largest decodes plainly at the asked streams while a quantization of its tier drafts there, the
 // pick is the largest that drafts, and the rule says so; where none drafts, the largest stands.
@@ -3572,6 +3679,7 @@ int main() {
     test_start_attaches_drafters();
     test_start_attaches_only_drafters_it_runs();
     test_automatic_start_keeps_the_drafter();
+    test_launch_ceiling();
     test_properties();
     test_rows_at_choice();
     test_exact_reads_no_continuous_fact();

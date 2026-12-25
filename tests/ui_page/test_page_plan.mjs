@@ -293,6 +293,12 @@ for (const tier of H.RULE_TIERS) {
     if (name === "RU") ok(cyr(text), `RU rule, tier ${tier}: Russian`);
   }
 }
+// A pool without a ceiling: what all have at once, and what one may take.
+const pooledDoc = {...tierDoc("own_stepped"), rule_params: {...tierDoc("own_stepped").rule_params, longest_context: 131072}};
+ok(H.ruleText(pooledDoc, aCtx, EN).endsWith("room for 16K for each request at once, up to 128K for one; 32K each fits no quantization"),
+   "EN rule: a pool without a ceiling: " + H.ruleText(pooledDoc, aCtx, EN));
+whole(H.ruleText(pooledDoc, aCtx, RU), "RU rule: a pool without a ceiling");
+ok(cyr(H.ruleText(pooledDoc, aCtx, RU)), "RU rule: a pool without a ceiling: Russian");
 const noneDoc = {...doc, pick: null, rule_code: "none_fits",
   rule_params: {context: 0, concurrency: 4, card_gb: 24, automatic: true, smallest: "UD-Q8_K_XL", reason_code: "smallest_plan_short", fits_instead: []}};
 for (const [name, W] of [["EN", EN], ["RU", RU]]) {

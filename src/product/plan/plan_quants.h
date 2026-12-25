@@ -264,7 +264,8 @@ struct QuantRow {
     runtime::QuantFit fit;
     // What a launch passes as --max-context: under an automatic context with several streams and
     // an own fit the streams would otherwise share, the own context; the asked one when pinned;
-    // 0 (automatic) otherwise.
+    // 0 (automatic) otherwise, and where the pool they share holds an own context shorter than
+    // 32,768 tokens for each of them at once (one may then be longer, DECISIONS 187).
     std::uint32_t launch_context = 0;
     // The own context of each stream beside the drafter the pick's start keeps, where shorter than
     // what plain decode alone holds (choice::Choice::plain_context, DECISIONS 188); 0: not shorter.
