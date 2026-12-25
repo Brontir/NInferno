@@ -1,6 +1,7 @@
 #include "ops/generic/registered_claim.h"
 
 #include "core/device_class.h"
+#include "core/weight_walk.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
@@ -37,8 +38,9 @@ RegisteredClaim verify_claim(const Problem& problem, const Weight& weight, std::
         return RegisteredClaim::Owned;
     }
     if (owned_bf16_emulated(weight.qtype)) return RegisteredClaim::Bf16Emulated;
-    if (ring_verify_route(problem, weight, tokens)) return RegisteredClaim::RingVerify;
     const Ask ask = resolve_ask(tokens, false);
+    if (ring_verify_route(problem, weight, tokens, ask.followed))
+        return RegisteredClaim::RingVerify;
     if (dueled_over_own(ask, problem, weight)) return RegisteredClaim::Duel;
     return ranked_over_own(ask, problem, weight) ? RegisteredClaim::RingBand
                                                  : RegisteredClaim::Owned;
@@ -120,6 +122,7 @@ void run_own(const Call& call, LinearPolicy policy, const OwnLaunch& own, cudaSt
 
 void run_registered(const Call& call, LinearPolicy policy, WorkspaceArena* workspace,
                     const OwnLaunch& own, cudaStream_t stream) {
+    const ScopedFollowed followed(WeightWalk::reads_ahead(stream));
     const auto d = registered_decision(*call.weight, policy, call.x->ne[1], call.epilogue,
                                        !invariant_routes_active());
     if (d.claim == RegisteredClaim::Owned) {

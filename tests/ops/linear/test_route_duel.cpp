@@ -406,6 +406,22 @@ void check_ring(const std::filesystem::path& directory) {
     check(!far.routes.empty() && far.routes.front() != ring &&
               far.unranked == (std::ranges::find(far.routes, ring) != far.routes.end()),
           "and is ranked past them");
+    // Where a companion reads the weights ahead of the calls the tile has it there too, its int8
+    // activations and not those of 16 bits.
+    for (const auto policy : {ops::LinearPolicy::AllowA8, ops::LinearPolicy::A16Only}) {
+        small.policy     = policy;
+        const auto tiled = [&] {
+            const auto a = route_answer_query(board, small.qtype, policy, small.epilogue, small.n,
+                                              small.k, 12);
+            return a->route.family == Family::RingMma && a->evidence.source == "ring-verify-rule";
+        };
+        const bool alone = tiled();
+        const ScopedFollowed followed(true);
+        check(!alone && tiled() == (policy == ops::LinearPolicy::AllowA8),
+              "the calls a companion follows are the int8 tile's");
+        const ScopedFollowed other(false);
+        check(!tiled(), "and no others");
+    }
     const auto answer = [&] {
         return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 6);
     };

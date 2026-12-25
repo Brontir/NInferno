@@ -12,6 +12,7 @@
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
 
@@ -278,6 +279,55 @@ struct SmallCall {
         call.planes[0] = {static_cast<const std::uint8_t*>(weight.p), kRowBytes, kRowBytes / 2};
     }
 };
+
+// A matrix of too little work for the tile (ring_verify_pays) at twelve tokens, through the
+// dispatch: the tile's in a followed capture, the ranking's in another and past the companion's
+// end.
+void check_dispatch(const DeviceContext& device) {
+    constexpr int kTokens = 12, kRows = 256, kCols = 2048;
+    const qw::PackedWeight packed = qw::make_patterned_weight(QType::GGML_Q4_K, kRows, kCols, 5U);
+    DeviceBuffer payload(packed.payload.size()), x(std::size_t{kCols} * kTokens * 2),
+        y(std::size_t{kRows} * kTokens * 2);
+    payload.copy_from_host(packed.payload.data(), payload.bytes);
+    x.fill(0);
+    const Weight weight = packed.device_weight(payload.p);
+    Tensor in(x.p, DType::BF16, {kCols, kTokens}), out(y.p, DType::BF16, {kRows, kTokens});
+    generic::Call call;
+    call.x               = &in;
+    call.weight          = &weight;
+    call.rows            = kRows;
+    call.out[0]          = &out;
+    call.segment_rows[0] = kRows;
+    const generic::Problem problem{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, kRows, kCols,
+                                   generic::Epilogue::Store};
+    DeviceArena workspace(generic::workspace_capacity_bytes(problem, &weight, kTokens, kTokens) +
+                              4096,
+                          generic::ring_signal_bytes());
+    WeightWalk walk(WeightWalkShape{.blocks = 2, .warps = 2, .ahead_bytes = 1 << 20});
+    // Whether the companion of a graph of the call alone has a call to follow.
+    const auto followed = [&](bool ended) {
+        DecodeGraphDefinition graph;
+        graph.capture(
+            device.stream,
+            [&] {
+                if (ended) (void)WeightWalk::marks(device.stream, {}, false);
+                auto scope = workspace.scope();
+                generic::run(call, ops::LinearPolicy::AllowA8, &workspace, device.stream);
+            },
+            &walk);
+        DecodeGraphExecutable executable;
+        executable.instantiate(graph);
+        const auto before = walk.totals().launches;
+        executable.launch(device.stream);
+        return walk.totals().launches > before;
+    };
+    expect(!generic::ring_verify_route(problem, weight, kTokens, false),
+           "a matrix of too little work for the tile alone");
+    if (weight_walk_rule(device.device_class())) {
+        expect(followed(false), "a companion's calls are the tile's, whatever their work");
+    }
+    expect(!followed(true), "but not once it has ended");
+}
 
 // Behind other work on the graph's stream, longer than a companion waits: it begins with its graph.
 void check_behind(const DeviceContext& device) {
@@ -679,6 +729,7 @@ int main() {
         check_last(device);
         check_crowded(device);
         check_passed(device);
+        check_dispatch(device);
         check_late(device);
         check_gives_up(device);
     } catch (const std::exception& error) {

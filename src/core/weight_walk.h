@@ -25,32 +25,15 @@
 // trial, half of them without it, and it stays where they are shorter with it
 // (WeightWalkShape::trial).
 
+#include "core/weight_walk_shape.h"
+
 #include <cuda_runtime.h>
 
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <vector>
 
 namespace ninferno {
-
-struct DeviceClass;
-
-// How much of a device the companion takes, by the device's facts (weight_walk_rule).
-struct WeightWalkShape {
-    std::int32_t blocks = 0; // CTAs, one an SM
-    std::int32_t warps  = 0; // of a CTA
-    // The window: the weight it may be ahead of the graph's own reads. With what other kernels read
-    // in between, twice as much.
-    std::int64_t ahead_bytes = 0;
-    // The replays of a graph's trial, after which it stays or goes; none: it always runs.
-    std::int32_t trial = 0;
-
-    friend constexpr bool operator==(const WeightWalkShape&, const WeightWalkShape&) = default;
-};
-
-// The companion's shape on a board, none where it does not pay.
-[[nodiscard]] std::optional<WeightWalkShape> weight_walk_rule(const DeviceClass& board) noexcept;
 
 // A dense call as its CTAs read the weight. Unit u of the call's row of units is step u % steps of
 // tile u / steps; share i of `shares`, a CTA's, is the units [i U / shares, (i + 1) U / shares).
@@ -122,6 +105,9 @@ public:
 
     // Whether what is launched on `stream` belongs to a capture that asks for a companion.
     [[nodiscard]] static bool follows(cudaStream_t stream) noexcept;
+    // Whether it does and its companion goes on to read ahead there: no call has ended it yet
+    // (marks, `room`).
+    [[nodiscard]] static bool reads_ahead(cudaStream_t stream) noexcept;
     // The marks of a call launched on `stream`: none outside such a capture, and none for a call
     // it cannot follow. `room`: whether the call's CTAs leave a CTA of the companion a place on
     // their SMs. The companion ends before the first call that leaves none, most often a model's

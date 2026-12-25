@@ -173,10 +173,12 @@ bool ring_verify_reads(const Problem& problem, const Weight& weight, std::int32_
 // 16-bit one under an A16 policy. No ranking there: one kernel for every int8 call is within 0.1 %
 // of the best pick among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti). nullopt: the call is
 // ranked. Of the problem alone: whether the tile reads the weight is route_admits'.
-std::optional<int> ring_verify_schedule(const Problem& problem, std::int32_t tokens);
+//   `followed`: a companion of the graph reads the weight ahead of the call where the tile takes it
+// (Ask::followed). Past kRingContestedTokens the int8 tile takes such a call whatever its work.
+std::optional<int> ring_verify_schedule(const Problem& problem, std::int32_t tokens, bool followed);
 // Its route, where the tile reads the weight.
 std::optional<Route> ring_verify_route(const Problem& problem, const Weight& weight,
-                                       std::int32_t tokens);
+                                       std::int32_t tokens, bool followed);
 // Its route for a call of the prefill profile that one pass of it holds, where the policy has int8
 // activations: such a call waits for the weights, and the tile reads them in the longest runs. A
 // wider one is the wide tile's (generic_wide.h).
@@ -184,9 +186,9 @@ std::optional<Route> ring_prefill_route(const Problem& problem, const Weight& we
                                         std::int32_t tokens);
 // Whether the dispatch can give a call of the width to the schedule: under the invariant profile
 // the 16-bit one at every width; in a prefill the one of ring_prefill_route; else the one of
-// ring_verify_schedule where the tile takes the verify whole, and any of them on the tile's eight
-// columns, where it is a candidate of the ranking. A plan reserves the tile's workspace for these
-// widths alone (ring_capacity_bytes).
+// ring_verify_schedule where the tile takes the verify whole, on a board whose rounds may have a
+// companion as beside it, and any of them on the tile's eight columns, where it is a candidate of
+// the ranking. A plan reserves the tile's workspace for these widths alone (ring_capacity_bytes).
 bool ring_dispatched(int schedule, const Problem& problem, std::int32_t tokens);
 // Its int8 schedule for a call no fit ranks: kRingSplit on GA10x where its tiles fill the SMs,
 // else kRingA8.

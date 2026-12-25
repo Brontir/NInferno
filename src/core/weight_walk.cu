@@ -296,22 +296,6 @@ __global__ void weight_walk_wait_kernel(const std::int32_t* words, std::int32_t 
 
 } // namespace
 
-std::optional<WeightWalkShape> weight_walk_rule(const DeviceClass& board) noexcept {
-    constexpr double kLeastL2MiB = 32;
-    if (board.compute_capability() < 89 || board.facts.l2_mib < kLeastL2MiB) return std::nullopt;
-    // Four warps, one for each register file of an SM. The best counts of blocks were 0.50 of the
-    // SMs (RTX 5090, 5070 Ti), 0.57 (4070 Ti) and 0.62 (4090, 4070 Ti SUPER), and 9/16 costs at
-    // most 0.3 % of a round against each: more of them leave the light kernels that fill an SM too
-    // few free ones, fewer read less. Half or twice the window changes a round by 1 % at most. The
-    // L2 keeps what was read until about its own size has come after it (a probe: a knee there), so
-    // two windows are what it holds for sure.
-    return WeightWalkShape{.blocks = std::max(board.sms * 9 / 16, 1),
-                           .warps  = 4,
-                           .ahead_bytes =
-                               static_cast<std::int64_t>(board.facts.l2_mib * 1024 * 1024 * 0.4),
-                           .trial = 96};
-}
-
 struct WeightWalk::Impl {
     WeightWalkShape shape;
     cudaStream_t stream    = nullptr; // the companions'
@@ -538,6 +522,10 @@ void WeightWalk::abandon() noexcept {
 
 bool WeightWalk::follows(cudaStream_t stream) noexcept {
     return Impl::following != nullptr && stream == Impl::following->captured;
+}
+
+bool WeightWalk::reads_ahead(cudaStream_t stream) noexcept {
+    return follows(stream) && !Impl::following->ended;
 }
 
 WalkMarks WeightWalk::marks(cudaStream_t stream, const WalkCall& call, bool room,
