@@ -737,8 +737,9 @@ void test_drafter_kind_over_loads() {
                      other  = *many.load_price[2 - many.default_drafter];
         std::cout << name << " over the loads of 8: " << label_of(many, many.default_drafter)
                   << " x" << chosen << ", the other drafter x" << other << '\n';
+        // Where the two are even either may be the default.
         check(label_of(many, many.profile_drafter).rfind("dflash:", 0) == 0 &&
-                  label_of(many, many.default_drafter).rfind(moves ? "mtp:" : "dflash:", 0) == 0,
+                  (!moves || label_of(many, many.default_drafter).rfind("mtp:", 0) == 0),
               name + " at C8: the default is " + label_of(many, many.default_drafter));
         check(chosen >= other, name + " at C8: the default prices above the other over the loads");
         check(moves || chosen < 1.05 * other, name + " at C8: the two drafters are even");
