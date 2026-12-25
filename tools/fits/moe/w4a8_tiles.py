@@ -4,9 +4,10 @@ expert tile a wide call takes and how many CTAs of it an SM holds (DECISIONS 195
     python tools/fits/moe/w4a8_tiles.py [--holdout]
 
 The tile (moe.cpp w4a8_columns): 16 slots while an expert has up to kMoeNarrowTileSlots of them on
-average (T x top_k / E), 32 up to kMoeMiddleTileSlots, 64 past it. The count (moe_w4a8_ctas) goes by
-the clocks in which an SM's share of the memory brings a weight of the bank, for every sum a block of
-32 weights closes:
+average (T x top_k / E), 32 up to kMoeMiddleTileSlots, 64 past it on a board whose SM holds two such
+CTAs (moe_w4a8_wide_pays: not Turing's), 32 on the others. The count (moe_w4a8_ctas) goes by the
+clocks in which an SM's share of the memory brings a weight of the bank, for every sum a block of 32
+weights closes (moe_w4a8_sums):
 
     bytes a weight x SMs x clock / memory bandwidth / sums
 
@@ -18,12 +19,14 @@ shipped values are round ones beside it (kMoeFewBanks lies between the boards th
 and for each board the pair the other boards choose with its loss there.
 
 Rows (data/moe/w4a8_tiles.csv): the median microseconds of a call of moe_bench (one layer, --graph 1
---plans tiles --prefill, L2 flushed) on each tile: at the shipped counts (`law`), and by --ctas at as
-many CTAs as fit (`most`), at as many as fit in 64 KiB (`half`: four of 16 slots, two of 32) and at
-`three`.
+--plans tiles --prefill, L2 flushed) on each tile, by --ctas at as many CTAs as fit (`most`), at as
+many as fit in 64 KiB (`half`: four of 16 slots, two of 32) and at `three`. Turing's SM has 64 KiB:
+its `most` and `half` are one run. A call at the shipped counts is priced from these columns; where
+its stages take different counts, by their shares of the weights.
 """
 import argparse
 import csv
+import functools
 import json
 import re
 from pathlib import Path
@@ -37,73 +40,100 @@ BYTES = {"iq2_xxs": 66 / 256, "iq2_xs": 74 / 256, "iq2_s": 82 / 256, "q2_k": 84 
 BOARDS = {"ga106:28sm": "GeForce RTX 3060", "ga102:82sm": "GeForce RTX 3090",
           "ad106:34sm": "GeForce RTX 4060 Ti", "ad104:60sm": "GeForce RTX 4070 Ti",
           "ad103:66sm": "GeForce RTX 4070 Ti SUPER", "ad102:128sm": "GeForce RTX 4090",
-          "gb203:70sm": "GeForce RTX 5070 Ti", "gb202:170sm": "GeForce RTX 5090"}
-SUMS = {"nvfp4": 2, "q2_k": 4}  # the sums a block of 32 values closes; one otherwise
+          "gb203:70sm": "GeForce RTX 5070 Ti", "gb202:170sm": "GeForce RTX 5090",
+          "tu102:68sm": "GeForce RTX 2080 Ti"}
 NARROW = [x / 2 for x in range(16, 37)]     # 8 to 18 slots
 MIDDLE = [x for x in range(20, 50, 2)]      # 20 to 48
 LIGHT = [x / 200 for x in range(8, 31)]     # 0.04 to 0.15 clocks a weight
 HEAVY = [x / 1000 for x in range(140, 221)]  # 0.14 to 0.22
 
 
+@functools.cache
+def header():
+    return (ROOT / "src/ops/moe/moe_internal.h").read_text(encoding="utf-8")
+
+
+@functools.cache
 def shipped(name):
-    text = (ROOT / "src/ops/moe/moe_internal.h").read_text(encoding="utf-8")
-    return float(re.search(rf"{name}\s*=\s*([\d.]+)", text)[1])
+    return float(re.search(rf"{name}\s*=\s*([\d.]+)", header())[1])
+
+
+def sums():
+    """moe_w4a8_sums: the sums a block of 32 values closes, by the names of BYTES; one otherwise."""
+    body = re.search(r"int moe_w4a8_sums\(QType format\) \{(.*?)\n\}", header(), re.S)[1]
+    out, waiting = {}, []
+    for case, count in re.findall(r"case QType::(\w+):|return (\d+);", body):
+        if case:
+            waiting.append(case.removeprefix("GGML_").lower())
+        else:
+            out.update((f, int(count)) for f in waiting)
+            waiting = []
+    return out
 
 
 def boards():
-    """By the data's name of a board: the DRAM bytes an SM may draw a clock, and the DRAM's banks an
-    SM, sixteen a channel (generic_ring_shape.h ring_dram_banks)."""
+    """By the data's name of a board: the DRAM bytes an SM may draw a clock, the DRAM's banks an SM,
+    sixteen a channel (generic_ring_shape.h ring_dram_banks), and whether an SM's shared memory holds
+    two CTAs of the 64-slot tile (moe_w4a8_wide_pays: 40 KiB each and what the driver keeps)."""
     facts = json.loads((ROOT / "src/core/data/gpu_facts.json").read_text(encoding="utf-8"))
+    archs = {a["cc"]: a for a in facts["archs"]}
     out = {}
     for name, product in BOARDS.items():
         g = next(g for g in facts["gpus"] if g["name"] == product)
+        arch = archs[g["cc"]]
         channel = 8 if g["memory_type"] == "GDDR7" else 16
         out[name] = (g["gbps"] * 1e9 * g["bus_bits"] / 8 / (g["sms"] * g["boost_mhz"] * 1e6),
-                     16 * (g["bus_bits"] // channel) / g["sms"])
+                     16 * (g["bus_bits"] // channel) / g["sms"],
+                     2 * (40960 + arch["smem_reserved_per_block"]) <= arch["build_smem_per_sm_kib"] * 1024)
     return out
 
 
 def cells():
-    board = boards()
+    board, closed = boards(), sums()
     with open(ROOT / "tools/fits/data/moe/w4a8_tiles.csv", newline="") as f:
         for r in csv.DictReader(f):
             us = {k: float(v) for k, v in r.items() if k[0] == "t" and k[1].isdigit() and v}
-            rate, banks = board[r["board"]]
-            yield {"board": r["board"], "us": us, "banks": banks,
+            rate, banks, wide = board[r["board"]]
+            yield {"board": r["board"], "us": us, "banks": banks, "wide": wide,
                    "slots": int(r["tokens"]) * int(r["top_k"]) / int(r["experts"]),
                    # Clocks a sum of the two stages and their shares of the layer's weights: two of
                    # its three matrices are the gate/up's, or one of two where there is no gate
                    # (Nemotron's relu2 experts).
-                   "stages": [(BYTES[b] / rate / SUMS.get(b, 1), share) for b, share in
+                   "stages": [(BYTES[b] / rate / closed.get(b, 1), share) for b, share in
                               ((r["gate_up"], 2 / 3 if r["gated"] == "1" else 1 / 2),
                                (r["down"], 1 / 3 if r["gated"] == "1" else 1 / 2))]}
 
 
+def tile_us(r, tile, light, heavy):
+    """A call on the tile of 16 or 32 slots with its stages at the counts of the two limits."""
+    us = 0
+    for clocks, share in r["stages"]:
+        three = tile == 16 and clocks > heavy and r["banks"] < shipped("kMoeFewBanks")
+        count = "most" if clocks <= light else "three" if three else "half"
+        us += share * r["us"][f"t{tile}_{count}"]
+    return us
+
+
+def tile_of(r, narrow, middle):
+    return 16 if r["slots"] <= narrow else 32 if r["slots"] <= middle or not r["wide"] else 64
+
+
 def tile_loss(rows, narrow, middle):
-    """Percent over the best tile of each call: the mean, the worst."""
-    loss = []
-    for r in rows:
-        own = "t16_law" if r["slots"] <= narrow else "t32_law" if r["slots"] <= middle else "t64"
-        loss.append(r["us"][own] / min(r["us"][k] for k in ("t16_law", "t32_law", "t64")) * 100 - 100)
+    """Percent over the best tile of each call at the shipped counts: the mean, the worst."""
+    loss = [r["tiles"][tile_of(r, narrow, middle)] / min(r["tiles"].values()) * 100 - 100
+            for r in rows]
     return sum(loss) / len(loss), max(loss)
 
 
 def count_loss(rows, light, heavy, narrow, middle):
-    """The same over the best count of the call's own tile, for calls the narrow tiles serve; a
-    layer whose stages take different counts, by their shares of the weights."""
-    few = shipped("kMoeFewBanks")
+    """The same over the best count of the call's own tile, for calls the narrow tiles serve."""
     loss = []
     for r in rows:
-        if r["slots"] > middle:
+        tile = tile_of(r, narrow, middle)
+        if tile == 64:
             continue
-        small = r["slots"] <= narrow
-        tile = "t16_" if small else "t32_"
-        us = 0
-        for clocks, share in r["stages"]:
-            three = small and clocks > heavy and r["banks"] < few
-            us += share * r["us"][tile + ("most" if clocks <= light else "three" if three else "half")]
-        best = min(v for k, v in r["us"].items() if k.startswith(tile) and k != tile + "law")
-        loss.append(us / best * 100 - 100)
+        best = min(v for k, v in r["us"].items() if k.startswith(f"t{tile}_"))
+        loss.append(tile_us(r, tile, light, heavy) / best * 100 - 100)
     return sum(loss) / len(loss), max(loss)
 
 
@@ -114,6 +144,8 @@ def main():
     rows = list(cells())
     slots = (shipped("kMoeNarrowTileSlots"), shipped("kMoeMiddleTileSlots"))
     clocks = (shipped("kMoeLightReadClocks"), shipped("kMoeHeavyReadClocks"))
+    for r in rows:
+        r["tiles"] = {tile: tile_us(r, tile, *clocks) for tile in (16, 32)} | {64: r["us"]["t64"]}
     choose_tile = lambda some: min((tile_loss(some, n, m)[0], n, m) for n in NARROW for m in MIDDLE)[1:]
     choose_count = lambda some: min((count_loss(some, l, h, *slots)[0], l, h)
                                     for l in LIGHT for h in HEAVY)[1:]

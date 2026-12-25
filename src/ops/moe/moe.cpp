@@ -723,9 +723,10 @@ double bank_bytes(const Weight& bank) {
 
 // The W4A8 tile of a wide call by the slots an expert has on average.
 int w4a8_columns(const MoeWeights& w, double slots) {
-    const int columns = slots <= kMoeNarrowTileSlots   ? 16
-                        : slots <= kMoeMiddleTileSlots ? 32
-                                                       : kJobColumns;
+    constexpr bool kWidePays = moe_w4a8_wide_pays(kSharedBytesPerSm, kSharedBytesReservedPerBlock);
+    const int columns        = slots <= kMoeNarrowTileSlots                 ? 16
+                               : slots <= kMoeMiddleTileSlots || !kWidePays ? 32
+                                                                            : kJobColumns;
     return w4a8_tile_admitted(w, columns) ? columns : kJobColumns;
 }
 
@@ -733,8 +734,8 @@ int w4a8_columns(const MoeWeights& w, double slots) {
 void set_sm_memory(GemmArgs& args, const Weight& bank) {
     const generic::RingBoard board = generic::ring_board(device_class());
     if (board.sms < 1 || board.bytes_a_clock <= 0) { return; }
-    args.w4a8_read_clocks =
-        static_cast<float>(bank_bytes(bank) / bank_values(bank) / board.bytes_a_clock);
+    args.w4a8_sum_clocks = static_cast<float>(bank_bytes(bank) / bank_values(bank) /
+                                              board.bytes_a_clock / moe_w4a8_sums(bank.qtype));
     args.w4a8_banks = static_cast<float>(board.banks) / static_cast<float>(board.sms);
 }
 

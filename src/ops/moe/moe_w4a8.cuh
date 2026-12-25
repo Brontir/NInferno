@@ -272,13 +272,10 @@ void moe_w4a8_launch_tile(const GemmArgs& args, const MoeW4a8Activation& act, di
         }
         // How many CTAs an SM holds (moe_w4a8_ctas) goes by what each asks for and by how the SM
         // splits its memory. sm_75 has 64 KiB of shared memory an SM whatever the split.
-        constexpr int kSums = generic::w4a8_half_min<C>()                 ? 4
-                              : generic::w4a8_halves<C>() && !kSuperblock ? 2
-                                                                          : 1;
-        int smem            = kSmem;
-        const int ctas      = args.w4a8_ctas >= 0 ? args.w4a8_ctas
-                                                  : moe_w4a8_ctas(Columns, kSums, args.w4a8_read_clocks,
-                                                                  args.w4a8_banks);
+        int smem       = kSmem;
+        const int ctas = args.w4a8_ctas >= 0
+                             ? args.w4a8_ctas
+                             : moe_w4a8_ctas(Columns, args.w4a8_sum_clocks, args.w4a8_banks);
         if (ctas > 0) {
             smem = moe_w4a8_asked_bytes(kSmem, ctas);
             if constexpr (kSharedBytesPerSm > kMoeHalfSharedBytes) {

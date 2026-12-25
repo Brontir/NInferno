@@ -198,12 +198,12 @@ struct GemmArgs {
     float relu2_clamp = 0.0F;
     // Host only: the slots of a W4A8 CTA, which are its job's (moe_w4a8_tile); what the board's
     // memory has for an SM (moe_w4a8_ctas): the clocks in which its share brings a weight of the
-    // bank, and the DRAM's banks; and the CTAs an SM is to hold where a sweep asks for them
-    // (set_w4a8_ctas).
-    int w4a8_columns       = kJobColumns;
-    float w4a8_read_clocks = 0.0F;
-    float w4a8_banks       = 0.0F;
-    int w4a8_ctas          = -1;
+    // bank, for every sum a block closes, and the DRAM's banks; and the CTAs an SM is to hold where
+    // a sweep asks for them (set_w4a8_ctas).
+    int w4a8_columns      = kJobColumns;
+    float w4a8_sum_clocks = 0.0F;
+    float w4a8_banks      = 0.0F;
+    int w4a8_ctas         = -1;
 };
 
 // The compiled schedule list: (warps_m, warps_k, m_tiles, n_tiles) of the register MMA.
@@ -606,6 +606,23 @@ void launch_volta_x_f16(const void* x, int ldx, int rows, int live, int k, void*
 
 [[nodiscard]] constexpr int moe_w4a8_tile_rows(int columns) { return columns == 16 ? 32 : 64; }
 
+// The shared memory of a CTA of the tile: two K tiles of its slots and rows (generic_w4a8.cuh; a
+// format with minima per 16 values takes 32 bytes a row more).
+[[nodiscard]] constexpr int moe_w4a8_tile_bytes(int columns) {
+    return generic::kW4a8MmaFacts.stages * (columns + moe_w4a8_tile_rows(columns)) *
+           generic::kW4a8MmaFacts.stage_row_bytes;
+}
+
+// Whether an SM of `shared` bytes of shared memory holds two CTAs of the 64-slot tile, each with
+// the `reserved` bytes the driver keeps. Turing's 64 KiB hold one, whose four warps leave each of
+// the SM's schedulers a single one to wait out every load with. On jobs of few slots the tile then
+// takes twice as long as the 32-slot one, two of which fit (1.96 on average over eight layers on
+// the RTX 2080 Ti; 1.0 to 1.65 on boards of 100 KiB), so it never pays for the two jobs of 32 slots
+// that it replaces: 1.26 to 1.53 of their time from 64 slots an expert to 256.
+[[nodiscard]] constexpr bool moe_w4a8_wide_pays(std::size_t shared, int reserved) {
+    return 2 * static_cast<std::size_t>(moe_w4a8_tile_bytes(kJobColumns) + reserved) <= shared;
+}
+
 // Up to how many slots an expert, on average over the layer's experts (T x top_k / E), a call of
 // the speed profile (decode, verify) keeps the streaming tiles of eight columns, and past which it
 // takes the prefill's, if it has 64 tokens (moe.cpp wide_call). The streaming tiles read an expert
@@ -639,15 +656,34 @@ inline constexpr double kMoeStreamReadBytes = 0.7;
 
 [[nodiscard]] double expert_bytes_per_weight(const MoeWeights& weights);
 // The W4A8 tile of a wide call by the slots an expert has on average (T x top_k / E): 16 slots up
-// to the first, 32 up to the second, 64 past it (moe.cpp w4a8_columns). The register MMA's wide
-// plan keeps its 64 columns: fewer lose up to 46 % at FP8, BF16 and NVFP4.
+// to the first, 32 up to the second, 64 past it where an SM holds two such CTAs
+// (moe_w4a8_wide_pays; moe.cpp w4a8_columns). The register MMA's wide plan keeps its 64 columns:
+// fewer lose up to 46 % at FP8, BF16 and NVFP4.
 inline constexpr double kMoeNarrowTileSlots = 12;
 inline constexpr double kMoeMiddleTileSlots = 32;
 
+// The FP32 sums the W4A8 tile closes for a block of 32 weights: one, two at a scale per 16 of them,
+// four at a scale and a minimum per 16. Q6_K has a scale per 16 too, but counts as one: at 212
+// registers a thread four of its 16-slot CTAs fill an SM, and more shared memory for them only
+// takes the L1 cache's.
+[[nodiscard]] constexpr int moe_w4a8_sums(QType format) {
+    switch (format) {
+    case QType::GGML_Q2_K:
+        return 4;
+    case QType::NVFP4:
+    case QType::GGML_Q3_K:
+    case QType::GGML_IQ2_XS:
+    case QType::GGML_IQ2_S:
+    case QType::GGML_IQ1_M:
+        return 2;
+    default:
+        return 1;
+    }
+}
+
 // How many CTAs of a W4A8 tile an SM holds. The 64-slot tile: as many as fit, two (0). A narrower
 // one by the clocks in which the SM's share of the memory brings a weight of the stage's bank, for
-// every sum a block of 32 of them closes (`sums`: one; two at NVFP4's scale per 16 values, four at
-// Q2_K's scale and minimum per 16):
+// every sum a block of them closes (`clocks`, moe_w4a8_sums):
 //   - up to kMoeLightReadClocks the weights come faster than the arithmetic takes them, and more
 //     CTAs overlap more of it: as many as fit too, six of 16 slots or three of 32;
 //   - then as many as fit in half an SM's 128 KiB, four or two: the L1 cache keeps the other half
@@ -671,9 +707,8 @@ inline constexpr double kMoeLightReadClocks = 0.083;
 inline constexpr double kMoeHeavyReadClocks = 0.15;
 inline constexpr double kMoeFewBanks        = 3.5;
 
-// `banks`: the DRAM's an SM; 0 where the board's facts do not say, as `read_clocks`.
-[[nodiscard]] constexpr int moe_w4a8_ctas(int columns, int sums, double read_clocks, double banks) {
-    const double clocks = read_clocks / sums;
+// `banks`: the DRAM's an SM; 0 where the board's facts do not say, as `clocks`.
+[[nodiscard]] constexpr int moe_w4a8_ctas(int columns, double clocks, double banks) {
     if (columns == kJobColumns || clocks <= kMoeLightReadClocks) { return 0; }
     if (columns == 32) { return 2; }
     return clocks > kMoeHeavyReadClocks && banks > 0 && banks < kMoeFewBanks ? 3 : 4;

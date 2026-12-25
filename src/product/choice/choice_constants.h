@@ -759,7 +759,10 @@ inline constexpr double kVoltaCopyMinDramBps  = 870e9 / 1.13; // kVoltaCopyMinDr
 // An MoE's expert grid: the host launches the bound on the jobs (ops/moe max_jobs: a job is an
 // expert's run of up to kExpertJobSlots of the chunk's slots, token x pick; at most one partial job
 // an expert), ceil(slots / 64) + min(slots, experts) rows of tiles, before the routing is known.
-inline constexpr double kExpertJobSlots = 64; // ops/moe kJobColumns at prefill widths
+// These are the jobs and the tile of a chunk that gives an expert more than 32 slots, on a board
+// but Turing's: narrower tiles run a shorter one (moe.cpp w4a8_columns, DECISIONS 195) in 0.6 to
+// 0.97 of the time this prices.
+inline constexpr double kExpertJobSlots = 64; // ops/moe kJobColumns
 
 // The prompt kernel of Qwen 3.5's full layers (ops/softmax_attention
 // causal_cache/prompt/kernel.cuh, sm_80 on, a head width of 256, BF16, INT8 and FP8 keys and
