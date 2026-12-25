@@ -8,6 +8,7 @@
 #include <array>
 #include <bit>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -499,6 +500,19 @@ void payload_reads_in_every_mode() {
         std::size_t read = 0;
         try {
             const InputFile file(path);
+            // Into a destination that lies as the file does and into one that does not, from
+            // inside a block to inside the last, and within one block.
+            for (const std::size_t from : {std::size_t{100}, 3 * kBlock + 10}) {
+                for (const std::size_t at : {from % kBlock, from % kBlock + 1}) {
+                    const std::size_t count = bytes.size() - from;
+                    file.read_blocks(from, {buffer.get() + at, count});
+                    require(std::memcmp(buffer.get() + at, bytes.data() + from, count) == 0 &&
+                                buffer.get()[at + count] == std::byte{0},
+                            "a read of blocks and their ends returned different bytes");
+                    std::fill_n(buffer.get(), 4 * kBlock, std::byte{0});
+                }
+            }
+            file.drop_cached();
             read = file.read_direct(0, {buffer.get(), 4 * kBlock});
         } catch (const ArtifactError& error) {
             // A file system without O_DIRECT refuses a forced direct read; nothing else may fail.

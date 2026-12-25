@@ -225,12 +225,16 @@ std::vector<ReadSegment> Reader::segments(std::uint64_t offset, std::uint64_t by
     return result;
 }
 
+void Reader::drop_cached() const {
+    for (std::size_t i = 0; i < directory().files.size(); ++i) { impl_->file(i).drop_cached(); }
+}
+
 void Reader::read_into(std::uint64_t offset, std::span<std::byte> destination) const {
     for (const auto& segment : segments(offset, destination.size())) {
         impl_->file(segment.file_index)
-            .read_exact(segment.file_offset,
-                        destination.subspan(static_cast<std::size_t>(segment.destination_offset),
-                                            static_cast<std::size_t>(segment.bytes)));
+            .read_blocks(segment.file_offset,
+                         destination.subspan(static_cast<std::size_t>(segment.destination_offset),
+                                             static_cast<std::size_t>(segment.bytes)));
     }
 }
 

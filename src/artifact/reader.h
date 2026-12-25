@@ -66,6 +66,9 @@ public:
 
     [[nodiscard]] std::vector<ReadSegment> segments(std::uint64_t offset,
                                                     std::uint64_t bytes) const;
+    // InputFile::drop_cached of every file.
+    void drop_cached() const;
+    // Past the page cache where `destination` lies as the file does (InputFile::read_blocks).
     void read_into(std::uint64_t offset, std::span<std::byte> destination) const;
     [[nodiscard]] std::vector<std::byte> read_range(std::uint64_t offset,
                                                     std::uint64_t bytes) const;
