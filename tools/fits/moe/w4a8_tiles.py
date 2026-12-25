@@ -22,7 +22,10 @@ Rows (data/moe/w4a8_tiles.csv): the median microseconds of a call of moe_bench (
 --plans tiles --prefill, L2 flushed) on each tile, by --ctas at as many CTAs as fit (`most`), at as
 many as fit in 64 KiB (`half`: four of 16 slots, two of 32) and at `three`. Turing's SM has 64 KiB:
 its `most` and `half` are one run. A call at the shipped counts is priced from these columns; where
-its stages take different counts, by their shares of the weights.
+its two stages take different counts, by their shares of the weights. That is an estimate, good
+enough beside another tile but not beside another count (it put a Q3_K gate/up at as many as fit
+ahead by 1 %, and measured so it is 3 to 6 % behind), so the counts are judged by the calls whose
+stages take one count.
 """
 import argparse
 import csv
@@ -104,14 +107,17 @@ def cells():
                                (r["down"], 1 / 3 if r["gated"] == "1" else 1 / 2))]}
 
 
+def counts_of(r, tile, light, heavy):
+    """What each stage of a call on the tile of 16 or 32 slots takes at the two limits."""
+    three = tile == 16 and r["banks"] < shipped("kMoeFewBanks")
+    return ["most" if clocks <= light else "three" if three and clocks > heavy else "half"
+            for clocks, _ in r["stages"]]
+
+
 def tile_us(r, tile, light, heavy):
-    """A call on the tile of 16 or 32 slots with its stages at the counts of the two limits."""
-    us = 0
-    for clocks, share in r["stages"]:
-        three = tile == 16 and clocks > heavy and r["banks"] < shipped("kMoeFewBanks")
-        count = "most" if clocks <= light else "three" if three else "half"
-        us += share * r["us"][f"t{tile}_{count}"]
-    return us
+    """A call on that tile at those counts."""
+    return sum(share * r["us"][f"t{tile}_{count}"]
+               for count, (_, share) in zip(counts_of(r, tile, light, heavy), r["stages"]))
 
 
 def tile_of(r, narrow, middle):
@@ -146,6 +152,9 @@ def main():
     clocks = (shipped("kMoeLightReadClocks"), shipped("kMoeHeavyReadClocks"))
     for r in rows:
         r["tiles"] = {tile: tile_us(r, tile, *clocks) for tile in (16, 32)} | {64: r["us"]["t64"]}
+    # The calls that the columns price as they run.
+    even = [r for r in rows if (tile := tile_of(r, *slots)) < 64 and
+            len(set(counts_of(r, tile, *clocks))) == 1]
     choose_tile = lambda some: min((tile_loss(some, n, m)[0], n, m) for n in NARROW for m in MIDDLE)[1:]
     choose_count = lambda some: min((count_loss(some, l, h, *slots)[0], l, h)
                                     for l in LIGHT for h in HEAVY)[1:]
@@ -153,18 +162,20 @@ def main():
     print(f"{len(rows)} calls, each on three tiles")
     print(f"  tiles: 16 slots to {slots[0]:g}, 32 to {slots[1]:g}: {show(tile_loss(rows, *slots))}; "
           f"best pair {choose_tile(rows)}: {show(tile_loss(rows, *choose_tile(rows)))}")
-    print(f"  counts: light {clocks[0]:g}, heavy {clocks[1]:g}: {show(count_loss(rows, *clocks, *slots))}; "
-          f"best pair {choose_count(rows)}: {show(count_loss(rows, *choose_count(rows), *slots))}")
+    print(f"  counts, {len(even)} calls: light {clocks[0]:g}, heavy {clocks[1]:g}: "
+          f"{show(count_loss(even, *clocks, *slots))}; best pair {choose_count(even)}: "
+          f"{show(count_loss(even, *choose_count(even), *slots))}")
     for name, light, heavy in (("as many as fit", 9, 9), ("four of 16, two of 32", 0, 9)):
-        print(f"  counts, {name} everywhere: {show(count_loss(rows, light, heavy, *slots))}")
+        print(f"  counts, {name} everywhere: {show(count_loss(even, light, heavy, *slots))}")
     tiles, counts = [], []
+    of = lambda some, board, mine: [r for r in some if (r["board"] == board) == mine]
     for board in sorted({r["board"] for r in rows}):
-        others, here = [[r for r in rows if (r["board"] == board) == mine] for mine in (False, True)]
-        pair, count = choose_tile(others), choose_count(others)
+        pair, count = choose_tile(of(rows, board, False)), choose_count(of(even, board, False))
+        here, here_even = of(rows, board, True), of(even, board, True)
         tiles.append(tile_loss(here, *pair)[0])
-        counts.append(count_loss(here, *count, *slots)[0])
+        counts.append(count_loss(here_even, *count, *slots)[0])
         print(f"  {board}: tiles {show(tile_loss(here, *slots))} (the others choose {pair[0]:g}, "
-              f"{pair[1]:g}: {tiles[-1]:.2f}); counts {show(count_loss(here, *clocks, *slots))} "
+              f"{pair[1]:g}: {tiles[-1]:.2f}); counts {show(count_loss(here_even, *clocks, *slots))} "
               f"({count[0]:g}, {count[1]:g}: {counts[-1]:.2f})")
     if a.holdout:
         print(f"holdout: a board left out loses {min(tiles):.1f} to {max(tiles):.1f} % by the tiles, "

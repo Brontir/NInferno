@@ -662,16 +662,16 @@ inline constexpr double kMoeStreamReadBytes = 0.7;
 inline constexpr double kMoeNarrowTileSlots = 12;
 inline constexpr double kMoeMiddleTileSlots = 32;
 
-// The FP32 sums the W4A8 tile closes for a block of 32 weights: one, two at a scale per 16 of them,
-// four at a scale and a minimum per 16. Q6_K has a scale per 16 too, but its six bits a weight keep
-// a CTA waiting for the memory all the same: as one its layers lose 0.2 % to the best counts on
-// average and 3.6 at most, as two 1.5 and 12.3 (Q3_K 1.7 and 7.5 as one, 0.6 and 3.7 as two).
+// The FP32 sums that the W4A8 tile closes for a block of 32 weights and that count for how many
+// CTAs an SM takes: one, two at a scale per 16 of them, four at a scale and a minimum per 16. Q3_K
+// and Q6_K have a scale per 16 too, but a load brings four blocks of theirs, and they count as one:
+// as two, a layer with a Q3_K gate/up takes 3 to 6 % more on the RTX 5090, and Q6_K layers lose
+// 1.5 % to their best counts on average and 12.3 at most, not 0.2 and 3.6.
 [[nodiscard]] constexpr int moe_w4a8_sums(QType format) {
     switch (format) {
     case QType::GGML_Q2_K:
         return 4;
     case QType::NVFP4:
-    case QType::GGML_Q3_K:
     case QType::GGML_IQ2_XS:
     case QType::GGML_IQ2_S:
     case QType::GGML_IQ1_M:

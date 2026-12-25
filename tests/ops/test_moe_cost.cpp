@@ -109,7 +109,8 @@ static_assert(moe::moe_w4a8_ctas(16, 0.0, 0.0) == 0);       // rates unknown
 static_assert(moe::moe_w4a8_ctas(32, 0.18, 3.0) == 2 && moe::moe_w4a8_ctas(32, 0.05, 7.3) == 0 &&
               moe::moe_w4a8_ctas(64, 0.18, 3.0) == 0);
 static_assert(moe::moe_w4a8_sums(QType::NVFP4) == 2 && moe::moe_w4a8_sums(QType::GGML_Q2_K) == 4 &&
-              moe::moe_w4a8_sums(QType::GGML_Q3_K) == 2 &&
+              moe::moe_w4a8_sums(QType::GGML_IQ2_XS) == 2 &&
+              moe::moe_w4a8_sums(QType::GGML_Q3_K) == 1 &&
               moe::moe_w4a8_sums(QType::GGML_Q6_K) == 1);
 // An SM holds two CTAs of the 64-slot tile in 100 KiB of shared memory and in Volta's 96, one in
 // Turing's 64: there the 32-slot tile serves every wider call.
