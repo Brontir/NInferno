@@ -719,6 +719,7 @@ DENSE = {  # case -> (GGUF arch, architecture, model_type, tokenizer pre, q/k/v 
     "smollm2": ("llama", "LlamaForCausalLM", "llama", "smollm", False, None, True, False),
     "qwen2": ("qwen2", "Qwen2ForCausalLM", "qwen2", "qwen2", True, None, False, False),
     "qwen3": ("qwen3", "Qwen3ForCausalLM", "qwen3", "qwen2", False, "head", False, False),
+    "qwen3vl": ("qwen3vl", "Qwen3ForCausalLM", "qwen3", "qwen2", False, "head", False, False),
     "granite": ("granite", "GraniteForCausalLM", "granite", "refact", False, None, True, False),
     "olmo2": ("olmo2", "Olmo2ForCausalLM", "olmo2", "dbrx", False, "projection", False, True),
     "olmo3": ("olmo2", "Olmo3ForCausalLM", "olmo3", "dbrx", False, "projection", False, True),
@@ -811,6 +812,9 @@ def dense_case(work: Path, arch: str, quant: dict | None, seed: int, rebuilt: bo
         w.add_logit_scale(8.0)
         extra = {"attention_multiplier": 0.015625, "embedding_multiplier": 12.0,
                  "residual_multiplier": f32(0.22), "logits_scaling": 8.0}
+    elif arch == "qwen3vl":  # Qwen3VLTextModel: for text the sections turn as one
+        w.add_rope_dimension_sections([12, 10, 10, 0])
+        w.add_num_deepstack_layers(3)
     elif arch == "smollm3":
         extra = {"no_rope_layers": [int((i + 1) % 4 != 0) for i in range(layers)], "no_rope_layer_interval": 4}
     elif arch == "olmo3":
@@ -2559,6 +2563,9 @@ def main() -> int:
         "qwen3-kquants": (lambda w: dense_case(w, "qwen3", {"attention": Q.Q4_K, "mlp": Q.Q6_K,
                                                             "embedding": Q.Q5_K}, 36, rebuilt=True),
                           "dense_bf16", "text", {False}),
+        "qwen3vl-kquants": (lambda w: dense_case(w, "qwen3vl", {"attention": Q.Q4_K, "mlp": Q.Q6_K}, 37,
+                                                 rebuilt=True, tied=False),
+                            "dense_bf16", "text", {False}),
         # Round 3: granite's muP multipliers (refact tokenizer), OLMo 2's post-norms and projection
         # q/k norms (dbrx), OLMo 3's sliding layers with yarn on the full ones, SmolLM3's NoPE
         # layers (smaug-bpe), Ministral 3's yarn and attention temperature (tekken), and a
@@ -2609,11 +2616,11 @@ def main() -> int:
                                                      "down": Q.Q6_K}, 59),
                            "dflash_published", "text", {False}),
     }
-    # NINFERNO_GGUF_CASES=frag,kquant,...: only those groups of the cases after the table (a quick
-    # run of one area); unset, everything runs.
+    # NINFERNO_GGUF_CASES=qwen3-kquants,frag,...: only those cases of the table and groups after it
+    # (a quick run of one area); unset, everything runs.
     only = {c for c in os.environ.get("NINFERNO_GGUF_CASES", "").split(",") if c}
     if only:
-        cases = {}
+        cases = {name: case for name, case in cases.items() if name in only}
     with tempfile.TemporaryDirectory(prefix="ninferno-convert-gguf-") as tmp:
         root = Path(tmp)
         for name, (build, recipe, components, flags) in cases.items():
