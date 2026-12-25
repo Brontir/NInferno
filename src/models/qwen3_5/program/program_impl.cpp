@@ -100,6 +100,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                                                              sizeof(qwen3_5::DFlashDecodeEgress))
                       : std::nullopt),
       context_source_ready_(device_in), context_completion_(device_in),
+      copy_ahead_completion_(device_in), copy_ahead_timer_(device_in, device_in.transfer_stream),
       speculative_tail_ready_(device_in),
       context_transfer_timers_{CudaEventTimer(device_in, device_in.transfer_stream),
                                CudaEventTimer(device_in, device_in.transfer_stream),
@@ -239,7 +240,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                                            StartupProgressUnit::Bytes, host_state_bytes);
         host_state_images = std::make_unique<qwen3_5::HostStatePool>(
             state_images->host_layout(), plan.context_cache.host_state_slots,
-            std::move(host_pins.states));
+            std::move(host_pins.states), /*spare=*/true);
         host_state_phase.complete(host_state_bytes, host_state_bytes);
     }
     const std::uint64_t logical_state_capacity =

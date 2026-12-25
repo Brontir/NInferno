@@ -30,6 +30,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -208,16 +209,18 @@ private:
 class StateOnly final : public detail::ModelExecution {
 public:
     // With a DFlash drafter of one full and one sliding layer, with MTP heads, or without either.
-    explicit StateOnly(ninferno::SpeculativeBackend drafter) : drafter_(drafter) {
+    // A state takes 4 * state_dim * state_dim bytes and little more.
+    explicit StateOnly(ninferno::SpeculativeBackend drafter, std::int32_t state_dim = 8)
+        : drafter_(drafter) {
         shape_  = {.family           = ninferno::models::StateFamily::Qwen35,
                    .full_layers      = 1,
                    .kv_heads         = 1,
                    .head_dim         = 64,
                    .recurrent_layers = 1,
                    .value_heads      = 1,
-                   .value_dim        = 8,
+                   .value_dim        = state_dim,
                    .key_heads        = 1,
-                   .key_dim          = 8,
+                   .key_dim          = state_dim,
                    .conv_kernel      = 4,
                    .hidden           = kHidden,
                    .output_rows      = kTokens,
@@ -478,17 +481,39 @@ public:
     }
 
 private:
+    // Where a state holds its text: at both ends of its two parts, so that one copied while
+    // another is written over it shows.
+    static std::array<std::byte*, 4> places(const ninferno::LinearAttentionStatePool& states,
+                                            std::int32_t slot) {
+        std::array<std::byte*, 4> out{};
+        std::size_t at = 0;
+        for (const Tensor& part : {states.recurrent_slot(0, slot), states.conv_slot(0, slot)}) {
+            auto* const first = static_cast<std::byte*>(part.data);
+            out[at++]         = first;
+            out[at++]         = first + part.bytes() - sizeof(Text);
+        }
+        return out;
+    }
+
     static Text load(const ninferno::LinearAttentionStatePool& states, std::int32_t slot,
                      cudaStream_t stream) {
-        const auto bytes = read<Text>(states.recurrent_slot(0, slot), stream);
-        const auto conv  = read<Text>(states.conv_slot(0, slot), stream);
-        return bytes.front() == conv.front() ? bytes.front() : 1; // half of a state is none
+        std::array<Text, 4> found{};
+        const auto from = places(states, slot);
+        for (std::size_t i = 0; i < from.size(); ++i) {
+            CUDA_CHECK(
+                cudaMemcpyAsync(&found[i], from[i], sizeof(Text), cudaMemcpyDeviceToHost, stream));
+        }
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        const bool whole = std::count(found.begin(), found.end(), found[0]) == 4;
+        return whole ? found[0] : 1; // half of a state is none
     }
 
     static void store(const ninferno::LinearAttentionStatePool& states, std::int32_t slot,
                       Text text, cudaStream_t stream) {
-        write(states.recurrent_slot(0, slot).data, &text, sizeof(text), stream);
-        write(states.conv_slot(0, slot).data, &text, sizeof(text), stream);
+        for (std::byte* const to : places(states, slot)) {
+            CUDA_CHECK(cudaMemcpyAsync(to, &text, sizeof(text), cudaMemcpyHostToDevice, stream));
+        }
+        CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 
     // The answer stands four above the next letter and eight above the rest.
@@ -586,9 +611,9 @@ class Served {
 public:
     using Core = rt::EngineCore<rt::ModelInstance>;
 
-    explicit Served(ninferno::EngineOptions options)
+    explicit Served(ninferno::EngineOptions options, std::int32_t state_dim = 8)
         : options_(rt::normalize_engine_options(std::move(options))) {
-        auto model = std::make_unique<StateOnly>(options_.speculative.backend);
+        auto model = std::make_unique<StateOnly>(options_.speculative.backend, state_dim);
         model_     = model.get();
         model->validate_options(device_, options_);
         instance_ = std::make_unique<rt::ModelInstance>(

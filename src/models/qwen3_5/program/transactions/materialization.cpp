@@ -1654,19 +1654,61 @@ void ProgramImpl::abort_pressure_work(MaterializationTransaction::PressureWork& 
     } catch (...) { std::terminate(); }
 }
 
-std::uint32_t ProgramImpl::begin_checkpoint_moves(std::vector<StateImageHandle> states,
-                                                  std::uint32_t planned,
-                                                  std::vector<CheckpointMove>& moves,
-                                                  PressureTransition& transition) {
+void ProgramImpl::end_copy_ahead() {
+    state_store->end_copy_ahead();
+    ++copies_ahead_;
+    copies_ahead_seconds_ += static_cast<double>(copy_ahead_timer_.elapsed_ms()) * 1e-3;
+}
+
+void ProgramImpl::report_copies_ahead(RuntimeStats& out) const noexcept {
+    if (copies_ahead_ == 0) { return; }
+    out.state_d2h_count += moves_ahead_;
+    out.state_d2h_ahead_count = moves_ahead_;
+    out.state_d2h_bytes +=
+        copies_ahead_ * state_image_transfer_work(state_images->host_layout()).payload_bytes;
+    out.state_d2h_seconds += copies_ahead_seconds_;
+    out.actual_context_transfer_seconds += copies_ahead_seconds_;
+}
+
+void ProgramImpl::copy_checkpoint_ahead() {
+    if (!state_store) { return; }
+    if (state_store->copying_ahead()) {
+        if (!copy_ahead_completion_.ready()) { return; }
+        end_copy_ahead();
+    }
+    // An open transaction gives images away and takes them: what is next to go shows behind it.
+    if (has_context_transaction()) { return; }
+    const std::optional<StateImageHandle> next = state_store->next_copy_ahead();
+    if (!next) { return; }
+    // The capture that wrote the image may still be on the compute stream.
+    context_source_ready_.record(device.stream);
+    context_source_ready_.wait(device.transfer_stream);
+    copy_ahead_timer_.start();
+    state_store->begin_copy_ahead(*next, device.transfer_stream);
+    copy_ahead_timer_.record_stop();
+    copy_ahead_completion_.record(device.transfer_stream);
+}
+
+bool ProgramImpl::begin_checkpoint_moves(std::vector<StateImageHandle> states,
+                                         std::uint32_t planned, std::vector<CheckpointMove>& moves,
+                                         PressureTransition& transition) {
     if (states.size() < planned) {
         throw std::logic_error("the plan counted a StateImage as movable that is not");
     }
     states.resize(planned);
-    const auto copied = [&](StateImageHandle state) {
+    if (state_store->copying_ahead() && copy_ahead_completion_.ready()) { end_copy_ahead(); }
+    const auto on_device_alone = [&](StateImageHandle state) {
         return state_store->residency(state) == StateReplicaResidency::DeviceOnly;
     };
-    const auto copies =
-        static_cast<std::uint32_t>(std::count_if(states.begin(), states.end(), copied));
+    const auto copied_ahead = [&](StateImageHandle state) {
+        return state_store->has_copy_ahead(state);
+    };
+    const auto copies = static_cast<std::uint32_t>(
+        std::count_if(states.begin(), states.end(), [&](StateImageHandle state) {
+            return on_device_alone(state) && !copied_ahead(state);
+        }));
+    const bool ahead      = std::any_of(states.begin(), states.end(), copied_ahead);
+    const bool ahead_runs = ahead && state_store->copying_ahead();
     constexpr runtime::ContextResourceClass kState = runtime::ContextResourceClass::State;
     if (copies != 0) {
         // The capture of a running sequence may still be on the compute stream.
@@ -1676,13 +1718,14 @@ std::uint32_t ProgramImpl::begin_checkpoint_moves(std::vector<StateImageHandle> 
     }
     for (const StateImageHandle state : states) {
         moves.push_back({.state = state, .transfer = std::nullopt});
-        if (!copied(state)) { continue; }
+        if (!on_device_alone(state)) { continue; }
         std::optional<StateImageTransfer> transfer =
             state_store->begin_device_to_host(state, device.transfer_stream);
         if (!transfer) { throw std::bad_alloc(); }
         moves.back().transfer.emplace(std::move(*transfer));
     }
-    if (copies == 0) { return 0; }
+    moves_ahead_ += ahead ? 1U : 0U;
+    if (copies == 0) { return ahead_runs; }
     stop_context_transfer_timer(kState);
     const std::size_t index  = context_resource_index(kState);
     const TransferWork image = state_image_transfer_work(state_images->host_layout());
@@ -1690,7 +1733,7 @@ std::uint32_t ProgramImpl::begin_checkpoint_moves(std::vector<StateImageHandle> 
     transition.transfer_work[index] = {.payload_bytes   = image.payload_bytes * copies,
                                        .copy_operations = image.copy_operations * copies};
     transition.state_images         = copies;
-    return copies;
+    return true;
 }
 
 void ProgramImpl::recount_moved_checkpoint(const SequenceState& sequence,
@@ -2000,10 +2043,9 @@ ProgramImpl::progress_materialization_transaction(runtime::CancellationFlagView 
         bool copies_submitted                   = false;
         try {
             if (admission.checkpoint_moves.planned() != 0) {
-                copies_submitted =
-                    begin_checkpoint_moves(movable_checkpoints(admission),
-                                           admission.checkpoint_moves.planned(),
-                                           transaction.checkpoint_moves, pressure_transition) != 0;
+                copies_submitted = begin_checkpoint_moves(
+                    movable_checkpoints(admission), admission.checkpoint_moves.planned(),
+                    transaction.checkpoint_moves, pressure_transition);
             }
             for (const runtime::ContextResourceClass resource : pressure_resources) {
                 bool has_copy = false;

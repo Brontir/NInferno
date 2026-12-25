@@ -1970,6 +1970,10 @@ struct RuntimeStats {
     double state_d2h_seconds      = 0.0;
     double state_h2d_seconds      = 0.0;
     double state_d2d_seconds      = 0.0;
+    // Of state_d2h_count, the moves to Host whose copy was made ahead of the request that needed
+    // the place on Device: for each of the others a request waited. The bytes and seconds out hold
+    // those copies too, also one that no move took.
+    std::uint64_t state_d2h_ahead_count = 0;
 
     std::uint64_t main_kv_d2h_pages    = 0;
     std::uint64_t main_kv_h2d_pages    = 0;

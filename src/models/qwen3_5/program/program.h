@@ -1060,6 +1060,13 @@ public:
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
 
+    // Copies the checkpoint that moves to Host next before a request waits for it
+    // (storage/state_store.h, CopyAhead). To be called at every worker boundary, also when there is
+    // nothing else to do: a call starts a copy, and a later one finds its end.
+    void copy_checkpoint_ahead();
+    // Adds those copies to `out`'s StateImage transfers.
+    void report_copies_ahead(RuntimeStats& out) const noexcept;
+
     [[nodiscard]] bool isolated_request_feasible(const RequestBasePlan& base) const noexcept;
     [[nodiscard]] runtime::ProgramResourceRevision resource_revision() const noexcept;
     [[nodiscard]] PhysicalUsageSnapshot physical_usage() const noexcept;

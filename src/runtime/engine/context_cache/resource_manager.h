@@ -1518,6 +1518,9 @@ public:
         if constexpr (requires { program.report_expert_cache(out); }) {
             program.report_expert_cache(out);
         }
+        if constexpr (requires { program.report_copies_ahead(out); }) {
+            program.report_copies_ahead(out);
+        }
         const auto usage                     = program.physical_usage();
         out.device_state_occupied_slots      = usage.device_state_slots;
         out.host_state_occupied_slots        = usage.host_state_slots;

@@ -915,6 +915,10 @@ ReleaseResult ProgramImpl::release_shared_prefix(SharedPrefixHandle&& handle) no
 }
 
 void ProgramImpl::fail_all_cleanup() noexcept {
+    if (state_store && state_store->copying_ahead()) {
+        (void)cudaStreamSynchronize(device.transfer_stream); // it writes into the Host pool
+        state_store->end_copy_ahead();
+    }
     pending_transaction_.reset();
     if (auto* transaction = std::get_if<ActiveCaptureTransaction>(&context_transaction_)) {
         if (transaction->transfer_submitted && device.transfer_stream != nullptr) {
