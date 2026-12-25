@@ -1857,8 +1857,13 @@ std::optional<bool> gguf_carries_mtp(const std::string& spec, const FetchOptions
             const auto prefix = parse_gguf_metadata_prefix(
                 reinterpret_cast<const std::byte*>(head.bytes.data()), head.bytes.size(), head.path);
             if (const auto carries = gguf_metadata_carries_mtp(prefix)) {
+                // Mistral 5 Nano's MTP block is not read from a GGUF yet: its sidecar (3.5 GB)
+                // completes nothing. Drop this with the mapping of that block (#1608).
+                const bool completes =
+                    prefix.metadata.value("general.architecture", std::string()) != "nemochonk";
+                if (!*carries && !completes && !with_sidecar) { return std::nullopt; }
                 // A file without the block that the repository's MTP sidecar completes (#1588).
-                return *carries || (with_sidecar && head.mtp_sidecar);
+                return *carries || (with_sidecar && completes && head.mtp_sidecar);
             }
             if (head.bytes.size() >= head.size) { return std::nullopt; } // the whole file read
         } catch (const std::exception&) { return std::nullopt; }

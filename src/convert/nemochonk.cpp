@@ -444,6 +444,12 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
                 kept = encoded->encoded_format();
             } catch (const std::exception& error) { why = std::string(": ") + error.what(); }
             if (kept != QType::MXFP4) {
+                // A GGUF's bank in Q8_0 or a K- or IQ-quant: kept word for word by convert()
+                // (keep_published), as every other matrix the file quantizes.
+                const auto published = parameter.source->dequantizes()
+                                           ? parameter.source->encoded_format()
+                                           : std::nullopt;
+                if (published && kept_where_decoded(*published)) { continue; }
                 const auto& leaf = parameter.probe_leaf;
                 const auto seen  = [&](const std::string& t) {
                     return base.has(t) ? t + " " + base.describe(t).dtype_name : t + " absent";
@@ -462,9 +468,10 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
 // The trunk in grouped Q6, the head in Q8 (#1608, RTX 5090, quick corpus at 4096 against Q8: mean
 // KLD 0.0062, top-1 96.7 %, perplexity x1.003; plain decode +6.5 % over Q8, which is ~+30 % over
 // the published BF16 trunk). nemochonk_q4 is the faster choice (+22 %, KLD 0.047, top-1 90.7 %).
-std::string default_nemochonk_recipe(const OJson& config) {
+// A GGUF runs as its publisher quantized it, down to the matrices left in BF16.
+std::string default_nemochonk_recipe(const OJson& config, bool gguf) {
     (void)nemochonk_text_config(config);
-    return "nemochonk_q6";
+    return gguf ? "nemochonk_published" : "nemochonk_q6";
 }
 
 } // namespace ninferno::convert

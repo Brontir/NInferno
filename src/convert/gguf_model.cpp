@@ -36,7 +36,13 @@ namespace {
 // ---------------------------------------------------------------------------------------------
 // Views over GGUF tensors.
 
-enum class Transform { None, Subtract1, NegExpLog };
+enum class Transform {
+    None,
+    Subtract1,
+    NegExpLog,
+    Logit,    // sigmoid(x) stored
+    HalfLogit // 2 sigmoid(x) stored
+};
 
 struct Part {
     const TensorInfo* tensor = nullptr;
@@ -478,8 +484,23 @@ private:
             return value - 1.0F;
         case Transform::NegExpLog:
             return static_cast<float>(std::log(-static_cast<double>(value)));
+        case Transform::Logit:
+            return logit(value);
+        case Transform::HalfLogit:
+            return logit(0.5 * static_cast<double>(value));
         }
         return value;
+    }
+
+    // The logit of a stored sigmoid. One that rounded to 1 (a logit past 17.3 in binary32, as
+    // Mistral 5 Nano has) or to 0 takes a logit whose sigmoid rounds back to it.
+    float logit(double p) const {
+        if (!(p >= 0.0 && p <= 1.0)) {
+            throw std::runtime_error(encoding_ + ": a stored sigmoid is not between 0 and 1");
+        }
+        if (p == 1.0) { return 40.0F; }
+        if (p == 0.0) { return -200.0F; }
+        return static_cast<float>(std::log(p / (1.0 - p)));
     }
 
     // MXFP4 maps onto NVFP4 when one power-of-two divisor puts every block exponent within
@@ -3305,11 +3326,284 @@ void map_inkling2(Mapper& m) {
     m.note("expert banks split into per-expert matrices (NVFP4 per-expert scales kept)");
 }
 
+// Mistral 5 Nano (NemoChonkForCausalLM, llama.cpp's nemochonk) as Mistral's own checkpoint
+// (tools/convert/mistral_native.py: params.json and the consolidated names).
+//
+// llama.cpp folds a mixer and the FFN after it, if any, into one block; the checkpoint numbers them
+// apart by the letters of hybrid_layer_pattern: M a gated delta product mixer, * an attention, - a
+// dense MLP at its own index, E a MoE stored at its mixer's index (its own index holds nothing).
+//
+// Undone here, all of it exact but the logits' rounding:
+//  - the householder updates of k, v and beta come (update, head, dim) and are (head, update, dim)
+//    in the checkpoint, in the projections' rows and in the convolution's channels;
+//  - the convolution of q, k and v is one tensor;
+//  - the wide residual's gains are activated: read sigmoid(r), write 2 sigmoid(w), and the
+//    retention folded into a diagonal matrix, 1 - max_forget sigmoid(-x);
+//  - the decay's A is -exp(A_log);
+//  - the experts are stacked into banks.
+void map_nemochonk(Mapper& m) {
+    const auto fail = [](const std::string& what) {
+        throw std::runtime_error("nemochonk: " + what);
+    };
+    // The MTP head is published in a file of its own (mtp-*.gguf: its block, the embedding and the
+    // head again), under the trunk's architecture and with the trunk's counts.
+    if (m.count_or("nextn_predict_layers", 0) != 0 && m.find("blk.0.attn_norm.weight") == nullptr) {
+        fail("this file holds the MTP head alone, which the converter does not read yet; give it "
+             "the model's own file");
+    }
+    const auto& embd   = m.need("token_embd.weight");
+    const auto vocab   = embd.shape[0];
+    const auto hidden  = m.count("embedding_length");
+    const auto blocks  = trunk_blocks(m, "nemochonk");
+    const auto heads   = m.count("attention.head_count");
+    const auto dim     = m.count("attention.key_length");
+    const auto experts = m.count("expert_count");
+    const auto latent  = m.count("moe_latent_size");
+    const auto gdp     = m.count("ssm.time_step_rank");
+    const auto inner   = m.count("ssm.inner_size");
+    const auto state   = m.count("ssm.state_size");
+    // Householder updates a step: not a key, llama.cpp's constant; beta's rows confirm it.
+    constexpr std::uint64_t kUpdates = 3;
+    constexpr std::uint64_t kStreams = 3;
+    if (!heads || !dim || !experts || !latent || !gdp || !inner || inner % gdp || !state) {
+        fail("invalid geometry");
+    }
+    if (m.count_or("attention.value_length", dim) != dim) { fail("value heads unlike key heads"); }
+    if (m.count("hyper_connection.count") != kStreams) { fail("three residual streams only"); }
+    if (m.count("ssm.conv_kernel") != 4) { fail("a convolution of four taps only"); }
+    if (m.count_or("ssm.group_count", gdp) != gdp) { fail("value heads unlike key heads"); }
+    if (m.meta("ssm.decay_min") != nullptr) {
+        fail("a lower bound of the decay (ssm.decay_min) is not implemented");
+    }
+    if (m.count_or("expert_shared_count", 1) != 1 || m.count_or("expert_group_count", 1) != 1) {
+        fail("one shared expert and one expert group only");
+    }
+    if (m.count_or("expert_gating_func", 2) != 2) { fail("a sigmoid router only"); }
+    if (const auto* norm = m.meta("expert_weights_norm"); norm != nullptr && !flag(*norm)) {
+        fail("normalized expert weights only");
+    }
+    const auto* space = m.meta("router_bias_space");
+    if (space != nullptr && (!space->is_string() || space->get<std::string>() != "score")) {
+        fail("a router bias on the scores only");
+    }
+    // One value over the blocks that have it (0: the block has none of that kind).
+    const auto shared_value = [&](const char* key) {
+        std::uint64_t value = 0;
+        for (std::uint64_t i = 0; i < blocks; ++i) {
+            const auto one = m.per_layer(key, i);
+            if (one == 0) { continue; }
+            if (value != 0 && value != one) { fail(std::string("blocks differ in ") + key); }
+            value = one;
+        }
+        if (value == 0) { fail(std::string("no block has ") + key); }
+        return value;
+    };
+    const auto kv = shared_value("attention.head_count_kv");
+    const auto ff = shared_value("feed_forward_length");
+    const auto fe = shared_value("expert_feed_forward_length");
+    std::string pattern;
+    std::vector<std::uint64_t> index(blocks); // a block's mixer in the checkpoint's numbering
+    for (std::uint64_t i = 0; i < blocks; ++i) {
+        index[i] = pattern.size();
+        pattern += m.per_layer("attention.head_count_kv", i) != 0 ? '*' : 'M';
+        const bool dense  = m.per_layer("feed_forward_length", i) != 0;
+        const bool routed = m.per_layer("expert_feed_forward_length", i) != 0;
+        if (dense && routed) { fail("a block with a dense and a routed FFN"); }
+        if (dense) { pattern += '-'; }
+        if (routed) { pattern += 'E'; }
+    }
+
+    OJson dsa{{"n_heads", m.count("attention.indexer.head_count")},
+              {"head_dim", m.count("attention.indexer.key_length")},
+              {"topk", m.count("attention.indexer.top_k")},
+              {"norm_eps", m.real("attention.layer_norm_epsilon")}};
+    const auto ix_heads = dsa["n_heads"].get<std::uint64_t>();
+    const auto ix_dim   = dsa["head_dim"].get<std::uint64_t>();
+    OJson params;
+    params["dim"]                     = hidden;
+    params["n_layers"]                = pattern.size();
+    params["head_dim"]                = dim;
+    params["hidden_dim"]              = ff;
+    params["n_heads"]                 = heads;
+    params["n_kv_heads"]              = kv;
+    params["norm_eps"]                = m.real("attention.layer_norm_rms_epsilon");
+    params["vocab_size"]              = vocab;
+    params["tied_embeddings"]         = m.find("output.weight") == nullptr;
+    params["max_position_embeddings"] = m.count("context_length");
+    params["nope"]                    = "nope";
+    params["dsa"]                     = std::move(dsa);
+    params["moe"]                     = OJson{
+                            {"num_experts", experts},      {"num_experts_per_tok", m.count("expert_used_count")},
+                            {"num_expert_groups", 1U},     {"routed_scale", m.real_or("expert_weights_scale", 1.0)},
+                            {"expert_hidden_dim", fe},     {"num_shared_experts", 1U},
+                            {"expert_latent_dim", latent}, {"expert_latent_rms_norm", true},
+                            {"shortcut_moe_pos1", true},   {"renorm_strategy", "NORMALIZED_SIGMOID"},
+                            {"router_bias_space", "score"}};
+    params["hybrid_layer_pattern"]          = pattern;
+    params["ffn_type"]                      = "squared_relu";
+    params["squared_relu_tanh_clamp_scale"] = 16.0;
+    params["gdp"] =
+        OJson{{"n_qk_heads", gdp},          {"n_v_heads", gdp},       {"qk_head_dim", state},
+              {"v_head_dim", inner / gdp},  {"conv_kernel_size", 4U}, {"output_gate", "mamba2"},
+              {"num_householder", kUpdates}};
+    params["gdp"]["decay"]["activation"] = "softplus";
+    auto& wide                           = params["residual"]["wide_residual"];
+    wide                            = OJson{{"num_residuals", kStreams}, {"wide_embedding", false}};
+    wide["retention"]["max_forget"] = 1.0; // folded into the stored gains (port, below)
+    OJson config                    = OJson::object();
+    config["architectures"]         = OJson::array({"NemoChonkForCausalLM"});
+    config["model_type"]            = "nemochonk";
+    config["mistral_params"]        = std::move(params);
+    m.out.config                    = std::move(config);
+    m.out.mapper                    = "nemochonk/1";
+    m.note("hybrid_layer_pattern " + pattern + " from the blocks' kv heads and FFN widths");
+    m.note("relu2 clamp 16 and three householder updates (not stored in the GGUF)");
+
+    const auto logits = [&](Spec spec, Transform transform, const char* note) {
+        spec.transform = transform;
+        spec.note      = note;
+        return spec;
+    };
+    // A port of the wide residual: what a sublayer reads from and writes to the streams, and what
+    // each stream keeps of itself where the sublayer writes. The matrix is diagonal, its gain
+    // 1 - max_forget sigmoid(-x): with max_forget 1 it is sigmoid(x), so x is the gain's logit
+    // whatever max_forget the checkpoint was trained with.
+    const auto port = [&](const std::string& s, const std::string& p) {
+        m.add(p + ".reader.read_logit", {kStreams},
+              logits(m.whole(m.need(s + "_read.weight")), Transform::Logit, "sigmoid stored"));
+        m.add(
+            p + ".writer.write_logit", {kStreams},
+            logits(m.whole(m.need(s + "_write.weight")), Transform::HalfLogit, "2 sigmoid stored"));
+        const auto& mix = m.need(s + "_mix.weight");
+        if (mix.elements() != kStreams * kStreams) { fail(mix.name + " is not 3 x 3"); }
+        std::vector<std::pair<std::uint32_t, std::uint64_t>> diagonal;
+        for (std::uint64_t r = 0; r < kStreams; ++r) {
+            for (std::uint64_t c = 0; c < kStreams; ++c) {
+                if (r == c) {
+                    diagonal.emplace_back(0, r * kStreams + c);
+                } else if (m.element(mix, r * kStreams + c) != 0.0F) {
+                    fail(mix.name + " mixes the streams: only a diagonal is implemented");
+                }
+            }
+        }
+        m.add(p + ".writer.discount.retention_logit", {kStreams},
+              logits(elements({&mix}, std::move(diagonal)), Transform::Logit,
+                     "retention gain stored"));
+    };
+
+    m.add("tok_embeddings.weight", {vocab, hidden}, m.whole(embd));
+    if (const auto* output = m.find("output.weight")) {
+        m.add("output.weight", {vocab, hidden}, m.whole(*output));
+    }
+    m.add("norm.weight", {hidden}, m.whole(m.need("output_norm.weight")));
+    m.add("wide_residual_readout.read_logit", {kStreams},
+          logits(m.whole(m.need("hc_head_read.weight")), Transform::Logit, "sigmoid stored"));
+    for (std::uint64_t i = 0; i < blocks; ++i) {
+        const auto s      = "blk." + std::to_string(i) + ".";
+        const auto l      = "layers." + std::to_string(index[i]) + ".";
+        const auto x      = l + "attention.";
+        const auto vector = [&](const std::string& from, const std::string& to, std::uint64_t n) {
+            m.add(to, {n}, m.whole(m.need(s + from)));
+        };
+        const auto matrix = [&](const std::string& from, const std::string& to, std::uint64_t n,
+                                std::uint64_t k) {
+            m.add(to + ".weight", {n, k}, m.whole(m.need(s + from + ".weight")));
+        };
+        port(s + "hc_attn", l + "attention_connection");
+        vector("attn_norm.weight", l + "attention_norm.weight", hidden);
+        if (m.per_layer("attention.head_count_kv", i) == 0) {
+            const auto dv = inner / gdp;
+            matrix("attn_q", x + "wq", gdp * state, hidden);
+            matrix("attn_gate", x + "wo_gate", inner, hidden);
+            matrix("ssm_alpha", x + "w_decay", gdp, hidden);
+            matrix("attn_output", x + "wo", hidden, inner);
+            for (const auto& [from, to, width] :
+                 {std::tuple{"attn_k", "wk", state}, std::tuple{"attn_v", "wv", dv},
+                  std::tuple{"ssm_beta", "w_beta", std::uint64_t{1}}}) {
+                const auto& stored = m.need(s + from + ".weight");
+                if (Mapper::rows_of(stored) != gdp * kUpdates * width) {
+                    fail(stored.name + " is not heads x updates x dim rows");
+                }
+                auto rows = m.whole(stored);
+                reorder_rows(rows, 0, gdp, kUpdates, width);
+                m.add(x + to + ".weight", {gdp * kUpdates * width, hidden}, std::move(rows));
+            }
+            const auto& conv = m.need(s + "ssm_conv1d.weight");
+            std::uint64_t at = 0;
+            for (const auto& [to, per, width] :
+                 {std::tuple{"q_conv1d", std::uint64_t{1}, state},
+                  std::tuple{"k_conv1d", kUpdates, state}, std::tuple{"v_conv1d", kUpdates, dv}}) {
+                const auto count = gdp * per * width;
+                auto rows        = m.slice(conv, at, count);
+                reorder_rows(rows, 0, gdp, per, width);
+                m.add(x + to + ".weight", {count, 4}, std::move(rows));
+                at += count;
+            }
+            if (at != Mapper::rows_of(conv)) {
+                fail(conv.name + " has more channels than q, k, v");
+            }
+            m.add(x + "decay.A_log", {gdp},
+                  logits(m.whole(m.need(s + "ssm_a.weight")), Transform::NegExpLog,
+                         "-exp(A_log) stored"));
+            vector("ssm_dt.bias", x + "decay.dt_bias", gdp);
+            vector("ssm_norm.weight", x + "o_norm.weight", inner);
+        } else {
+            matrix("attn_q", x + "wq", heads * dim, hidden);
+            matrix("attn_k", x + "wk", kv * dim, hidden);
+            matrix("attn_v", x + "wv", kv * dim, hidden);
+            matrix("attn_output", x + "wo", hidden, heads * dim);
+            const auto y = x + "indexer.";
+            matrix("indexer.attn_q_b", y + "wq_b", ix_heads * ix_dim, hidden);
+            matrix("indexer.attn_k", y + "wk", ix_dim, hidden);
+            matrix("indexer.proj", y + "weights_proj", ix_heads, hidden);
+            vector("indexer.k_norm.weight", y + "k_norm.weight", ix_dim);
+            vector("indexer.k_norm.bias", y + "k_norm.bias", ix_dim);
+            vector("indexer.q_norm.weight", y + "q_input_norm.weight", hidden);
+            vector("indexer.q_norm.bias", y + "q_input_norm.bias", hidden);
+        }
+        if (m.per_layer("feed_forward_length", i) != 0) {
+            const auto f = "layers." + std::to_string(index[i] + 1) + ".";
+            port(s + "hc_ffn", f + "ffn_connection");
+            vector("ffn_norm.weight", f + "ffn_norm.weight", hidden);
+            matrix("ffn_up", f + "ffn.ffn.w1", ff, hidden);
+            matrix("ffn_down", f + "ffn.ffn.w2", hidden, ff);
+        } else if (m.per_layer("expert_feed_forward_length", i) != 0) {
+            port(s + "hc_ffn", l + "ffn_connection");
+            vector("ffn_norm.weight", l + "ffn_norm.weight", hidden);
+            m.add(l + "shortcut_moe_reader.read_logit", {kStreams},
+                  logits(m.whole(m.need(s + "hc_moe_read.weight")), Transform::Logit,
+                         "sigmoid stored"));
+            vector("ffn_pre_exp_norm.weight", l + "shortcut_moe_pre_norm.weight", hidden);
+            matrix("ffn_gate_inp", l + "gate", experts, hidden);
+            vector("exp_probs_b.bias", l + "router_biases", experts);
+            matrix("ffn_latent_down", l + "routed_expert_down_proj", latent, hidden);
+            vector("ffn_routed_norm.weight", l + "routed_expert_norm.weight", latent);
+            matrix("ffn_latent_up", l + "routed_expert_up_proj", hidden, latent);
+            matrix("ffn_up_shexp", l + "shared_experts.w1", fe, hidden);
+            matrix("ffn_down_shexp", l + "shared_experts.w2", hidden, fe);
+            const auto& up   = m.need(s + "ffn_up_exps.weight");
+            const auto& down = m.need(s + "ffn_down_exps.weight");
+            if (Mapper::rows_of(up) != experts * fe || Mapper::rows_of(down) != experts * latent) {
+                fail(up.name + " / " + down.name + " are not stacked expert banks");
+            }
+            for (std::uint64_t e = 0; e < experts; ++e) {
+                const auto ep = l + "experts." + std::to_string(e) + ".";
+                m.add(ep + "w1.weight", {fe, latent}, m.slice(up, e * fe, fe));
+                m.add(ep + "w2.weight", {latent, fe}, m.slice(down, e * latent, latent));
+            }
+        } // else a mixer alone
+    }
+    m.note("the householder updates of k, v and beta regrouped by head, the convolution split");
+    m.note("the residual gains' logits from their stored values (max_forget folded in)");
+    m.note("expert banks split per expert from ffn_up_exps / ffn_down_exps");
+}
+
 const std::vector<std::string>& supported_gguf_architectures() {
     static const std::vector<std::string> names = [] {
-        std::vector<std::string> out = {
-            "qwen35", "qwen35moe",      "qwen4exp",      "gemma4",   "gpt-oss", "gemma4-assistant",
-            "dflash", "nemotron_h_moe", "inkling2_loop", "inkling2", "clip"};
+        std::vector<std::string> out = {"qwen35",        "qwen35moe",      "qwen4exp",
+                                        "gemma4",        "gpt-oss",        "gemma4-assistant",
+                                        "dflash",        "nemotron_h_moe", "nemochonk",
+                                        "inkling2_loop", "inkling2",       "clip"};
         for (const auto& arch : kDenseArchs) { out.emplace_back(arch.gguf); }
         return out;
     }();
@@ -3340,6 +3634,8 @@ GgufMapping map_gguf_model(const GgufFile& file, const StoredLookup& stored, con
         map_clip(m);
     } else if (m.arch() == "inkling2_loop" || m.arch() == "inkling2") {
         map_inkling2(m);
+    } else if (m.arch() == "nemochonk") {
+        map_nemochonk(m);
     } else if (m.arch() == "nemotron_h_moe") {
         // llama.cpp writes the sidecar under the same architecture string as the trunk: the
         // nextn_predict_layers count and the absent trunk block tell the two apart. A trunk file

@@ -159,6 +159,7 @@ select kernels. Recipes are Python functions in
 | Gemma 4 DFlash drafter | `gemma4_dflash_published` (default), `gemma4_dflash_q8` | BF16 as is; attached from the registry: Q8 | (a drafter for the `ninferno-gemma4` tool; the server runs Gemma 4 with its assistant) |
 | Dense decoders (Llama, Mistral, Granite, OLMo, Phi-3, SmolLM3, Gemma 3, Seed-OSS, Qwen2/Qwen3, ...) | `dense_published`, `dense_encoded`, `dense_bf16`, `dense_q8`, `dense_fp8`, `dense_nvfp4` | `dense_published` quantizes nothing; `dense_encoded` (the default for a quantized checkpoint) keeps its NVFP4 or FP8 projections and takes Q8 for the projections the checkpoint left unquantized; the last three are NInferno's own quantization | DFlash |
 | MoE decoders (gpt-oss, Qwen3-MoE, Nemotron-H) | `moe_published`, `moe_q8` | `moe_published` keeps MXFP4 and NVFP4 experts as published | DFlash |
+| Mistral 5 Nano (GGUF) | `nemochonk_published` (default) | Every matrix as published: K- and I-quants, a Q8_0 trunk, MXFP4 experts | none yet |
 | NemotronH MTP sidecar | `nemotron_h_mtp_published` (default) | GGUF Q4_0/Q8_0 blocks kept word for word, rest as stored | (is a drafter) |
 | Block-diffusion drafter (Muse Glimmer assistant, Muse Glimmer 1.5 DFlash2 assistant, `dflash` GGUF) | `dflash_published`, `dflash_q8` | Quantizes nothing; `dflash_q8`: Q8 projections, a DFlash2 drafter's convolution and selector projections BF16 | (is a drafter) |
 
@@ -351,6 +352,7 @@ Supported GGUF architectures:
 | `mistral3` | Ministral 3. |
 | `phi3` | Phi-3.x, Phi-4-mini. Fused `attn_qkv` and `ffn_up` are split by rows. |
 | `muse-glimmer` | Muse Glimmer. The 1 + w norms, Q/K permutation and the `qk_scale_factor` held in `attn_q_norm` are read back. |
+| `nemochonk` | Mistral 5 Nano (NemoChonk-Nano-95B-A7B): every matrix in the file's own format, the experts and the trunk. The MTP head, published in a file of its own (`mtp-*.gguf`), is not read yet. The relu² clamp (16) and the three householder updates come from the architecture, not the file; `max_forget` is folded into the stored gains. |
 | `inkling2_loop`, `inkling2` | Inkling 2 (Inkling-2-Mini): the looped hybrid of full and sliding attention with SITU MoE experts, as llama.cpp names its tensors; text only (no vision tower, no MTP block), KV in BF16. |
 | `dflash` | llama.cpp's DFlash drafter (the Muse Glimmer drafter of the official GGUF): no table and no head; `target_layers` read one past as `target_layer_ids`; block mask bidirectional on every layer. A file with DFlash2's convolutions and candidate selector is read as DFlash2. |
 | `gpt-oss` | gpt-oss-20b/120b as ggml-org publishes them. MXFP4 experts are kept as mxfp4 (each block's nibbles put back in natural order; gate and up banks interleaved again as transformers stores them). The Q8_0 attention, embedding and output head are kept as `q8_g32_fp16`. The sliding window on even layers, `swiglu_limit` 7 and the unrounded YaRN range come from the architecture, not the file. |
@@ -362,8 +364,8 @@ the ternary TQ1_0 and TQ2_0; Q1_0 and Q2_0.
 A GGUF without tokenizer files next to it gets them rebuilt from `tokenizer.ggml`:
 
 - byte-level BPE for the pre-tokenizers `qwen35`, `qwen2`, `llama-bpe`, `dbrx`, `smaug-bpe`,
-  `tekken`, `pixtral` (the Llama 3 regex; tekken's for Nemotron 3), `gpt-4o`, `llama4`, `smollm`
-  and `refact`;
+  `tekken`, `tekken-num3`, `pixtral` (the Llama 3 regex; tekken's for Nemotron 3), `gpt-4o`,
+  `llama4`, `smollm` and `refact`;
 - the Gemma 4 vocabulary;
 - SentencePiece BPE, with merges taken from the piece scores. A file whose scores are all equal no
   longer holds the merge order; it needs the Hugging Face tokenizer files.

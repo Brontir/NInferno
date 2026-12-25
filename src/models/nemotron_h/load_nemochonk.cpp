@@ -7,6 +7,7 @@
 
 #include "artifact/reader.h"
 #include "core/weight_view.h"
+#include "ninferno/ops/weight_input.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -278,11 +279,13 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
                 GdpWeights m;
                 const std::array packed{l.gdp_q,    l.gdp_k,     l.gdp_v,
                                         l.gdp_beta, l.gdp_decay, l.gdp_gate};
-                auto joined = prepare.packed(packed);
-                if (!joined) {
-                    throw std::runtime_error("the GDP projections are not one packed parent");
+                if (auto joined = prepare.packed(packed)) {
+                    m.in_proj = *std::move(joined);
+                } else {
+                    std::vector<ops::WeightInput> rows;
+                    for (const Id id : packed) { rows.push_back(prepare.input(id)); }
+                    m.in_proj = ops::prepare_segmented_projection_weights(rows);
                 }
-                m.in_proj = *std::move(joined);
                 // [C, 4] stored; the Op reads [4, C] (HF's conv1d.weight [C, 1, 4]).
                 m.conv_weight = weight_tensor(prepare.view(l.conv), {4, g.conv_channels()});
                 m.a_log       = prepare.tensor(l.a_log);
