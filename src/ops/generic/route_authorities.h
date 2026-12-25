@@ -59,6 +59,7 @@
 #include "ninferno/option_enums.h"
 #include "ops/generic/generic_gemm.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -288,9 +289,6 @@ struct NamedAuthority {
 // select_route, auto_route and heuristic_route with the evidence of the answer.
 [[nodiscard]] RouteAnswer select_answer(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens, bool prefill);
-// Gate/up pairs have their own kernels. Isolated Store timings cannot decide their fusion.
-[[nodiscard]] Route select_gated_pair_route(const Problem& problem, const Weight& weight,
-                                            std::int32_t tokens, bool prefill);
 // Decline a ranked or shortlisted pick if the actual call would run a different route or
 // preparation, and take the evidence walk's answer.
 // The workspace-only adapter describes an aligned, contiguous, single-segment call.
@@ -299,6 +297,27 @@ struct NamedAuthority {
 [[nodiscard]] RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight,
                                                std::int32_t tokens, bool prefill,
                                                std::optional<std::size_t> workspace_free);
+
+// What run() launches a call on, and why.
+struct Launch {
+    RouteAnswer answer;
+    Route executed; // past the launch's own demotions (resolve_route)
+};
+
+[[nodiscard]] Launch launch_answer(const Problem& problem, const Weight& weight, bool prefill,
+                                   const CallLayout& call);
+// The launches of a gate's and an up weight's calls on one x, each a Store alone, laid out as
+// `call` says but for its first row and with the workspace such a call is given, where the two run
+// as a pair on ggml's kernel `family`; nullopt where they run apart. A pair saves a quantization of
+// x and the kernel that multiplies the two planes, and the timing of a half alone sees neither:
+// with the quickest kernel of each half two calls and silu_mul take 1 % less to 3 % more than the
+// pair on the vector kernel (the means of four to six pairs of formats at one to four tokens, four
+// boards of three generations). So a half that the ranking, a duel or a measured table sends to
+// another kernel does not part the pair: the evidence walk's answer keeps it. The tile beside a
+// companion does, for a start gave it to the half by the time of whole rounds, pairs and all.
+[[nodiscard]] std::optional<std::array<Launch, 2>>
+gated_pair_launches(Family family, const PairHalf& gate, const PairHalf& up, bool prefill,
+                    CallLayout call);
 [[nodiscard]] RouteAnswer auto_answer(const Ask& ask, const Problem& problem, const Weight& weight);
 // workspace_free_route (generic_gemm.h) with the evidence of the walk that gave the route it hands
 // on: the selection's own where the call keeps its route.
