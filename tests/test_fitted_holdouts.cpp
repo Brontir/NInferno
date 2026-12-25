@@ -59,7 +59,7 @@ namespace {
 
 namespace fit = ninferno::fitted;
 
-constexpr std::size_t kExpectedRecords = 188;
+constexpr std::size_t kExpectedRecords = 187;
 
 int failures = 0;
 
@@ -424,7 +424,6 @@ const std::vector<Spec>& specs() {
         {fit::kGemma4Kernel, Mode::RecordedOnly, {}},
         {fit::kBf16Vector, Mode::RecordedOnly, {}},
         {fit::kQ8LinearAdd, Mode::RecordedOnly, {}},
-        {fit::kCapturePlanner, Mode::RecordedOnly, {}},
         {fit::kMoeInternal, Mode::RecordedOnly, {}},
         {fit::kQwen4HcCut, Mode::Definitions, {}},
         {fit::kQ4LinearSwiglu, Mode::RecordedOnly, {}},

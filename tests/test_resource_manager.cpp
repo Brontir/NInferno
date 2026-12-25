@@ -68,14 +68,16 @@ void run_test(const char* name, Test&& test) {
     }
 }
 
-ninferno::runtime::ContextMachineCostModel test_cost_model() {
+// 100 ns a token, for sums that are easy to read; `scale` 1000 as on a card, and more where few
+// tokens stand for many: a search does no more than there is to win.
+ninferno::runtime::ContextMachineCostModel test_cost_model(std::uint64_t scale = 1) {
     ninferno::runtime::ContextMachineCostModel model;
     for (auto& transfer : model.transfer) {
         transfer.batch_ns        = 0;
         transfer.operation_ns    = 0;
         transfer.ns_per_byte_q32 = ninferno::runtime::kContextCostQ32One;
     }
-    model.prefill.token_ns_q32          = 100ULL * ninferno::runtime::kContextCostQ32One;
+    model.prefill.token_ns_q32          = scale * 100ULL * ninferno::runtime::kContextCostQ32One;
     model.prefill.attention_pair_ns_q32 = ninferno::runtime::kContextCostQ32One;
     model.prefill.vision_item_ns        = 1;
     model.prefill.vision_patch_ns_q32   = ninferno::runtime::kContextCostQ32One;
@@ -1153,6 +1155,7 @@ public:
         bool publish_shared, std::uint32_t waiting_admissions, FakeResourcePlan&& pressure,
         CancellationFlagView cancellation) {
         pending_capture_replaces_shared_ = replacement != nullptr;
+        replaced_prefix                  = replacement != nullptr ? replacement->content_key : 0;
         pressured_capture_waiting        = waiting_admissions;
         if (cancellation.requested() || abort_capture_start || pressure.revision != revision_) {
             return ContextTransactionReserveStatus::Aborted;
@@ -1301,6 +1304,7 @@ public:
     bool retained_source_fits = true;             // beside the request that goes on from it
     std::vector<std::uint32_t> anchors_that_free; // room for a capture, by their frontiers
     std::optional<CheckpointRef> reserved_replacement;
+    std::uint32_t replaced_prefix = 0; // content of the shared one whose place a capture took
     std::uint32_t started_source_id           = 0;
     PrivateSourceMode started_source_mode     = PrivateSourceMode::ConsumeToActive;
     std::vector<std::uint32_t> inspected_private_sources;
@@ -1947,9 +1951,10 @@ struct FakeModelContract {
 using FakeManager = ninferno::runtime::ResourceManager<FakeModelContract>;
 
 FakeManager make_manager(std::uint32_t lanes = 1, std::uint32_t private_capacity = 4,
-                         std::uint32_t shared_capacity = 0, bool cache_enabled = true) {
+                         std::uint32_t shared_capacity = 0, bool cache_enabled = true,
+                         std::uint64_t cost_scale = 1) {
     return FakeManager(lanes, private_capacity, shared_capacity, cache_enabled, 2,
-                       test_cost_model());
+                       test_cost_model(cost_scale));
 }
 
 struct ActiveRequest {
@@ -2285,8 +2290,7 @@ void test_shared_capture_subtracts_private_transition_loss() {
                                          .checkpoint_policies  = checkpoint_policies,
                                          .candidate_rebuild_ns = 1000,
                                      });
-    require(result && result->baseline_value == 0 && result->target_value == 1000 &&
-                result->immediate_ns == 0 && result->net_gain == 600,
+    require(result && result->immediate_ns == 0 && result->net_gain == 600,
             "shared capture gain did not subtract the private capability transition loss");
 }
 
@@ -2347,124 +2351,60 @@ void test_private_capture_is_priced_by_the_shared_rule() {
     require(!plan(500), "a private checkpoint worth less than its victim evicted it");
 }
 
-void test_shared_capture_budget_bounds_committed_canonical_targets() {
+// A capture short of room takes the place of the cheapest of all the owners, however many there
+// are. Once the options of forty conversations were more than the search would look at, and it kept
+// nothing from then on. Where nobody can make room, the search ends with its work.
+void test_a_capture_looks_at_every_owner() {
     using Planner = ninferno::runtime::CapturePublicationPlanner<FakeModelContract>;
+    constexpr std::uint32_t kOwners = 80, kCheapest = 53;
+    constexpr std::uint64_t kMs = 1'000'000;
 
-    constexpr std::size_t private_owner_count = 16;
-    constexpr std::size_t shared_owner_count  = 4;
-    constexpr std::uint32_t target_budget     = 64;
-
-    FakeProgram program;
-    program.required_pressure_actions         = private_owner_count + shared_owner_count + 1U;
-    program.pressure_optional_target_capacity = target_budget;
-
-    std::array<FakeContinuationHandle, private_owner_count> private_handles;
-    std::array<const FakeContinuationHandle*, private_owner_count> private_owners;
-    std::array<PlanningOwnerId, private_owner_count> private_owner_ids;
-    for (std::size_t index = 0; index < private_owner_count; ++index) {
-        private_handles[index] = FakeContinuationHandle(static_cast<std::uint32_t>(index + 1U), 0);
-        private_owners[index]  = &private_handles[index];
-        private_owner_ids[index] = PlanningOwnerId{.value = static_cast<std::uint32_t>(index)};
+    std::vector<FakeContinuationHandle> conversations;
+    for (std::uint32_t id = 1; id <= kOwners; ++id) { conversations.emplace_back(id, 0U); }
+    std::vector<const FakeContinuationHandle*> owners;
+    std::vector<PlanningOwnerId> owner_ids;
+    std::vector<Planner::OwnerPolicy> owner_policies;
+    std::vector<Planner::CheckpointPolicy> checkpoint_policies;
+    for (std::uint32_t index = 0; index < kOwners; ++index) {
+        const PlanningOwnerId owner{.value = index};
+        owners.push_back(&conversations[index]);
+        owner_ids.push_back(owner);
+        owner_policies.push_back({.owner = owner, .expected_uses = 4 * kPaceUnit});
+        checkpoint_policies.push_back(
+            {.owner      = owner,
+             .checkpoint = {.kind = CheckpointKind::SessionEndpoint, .frontier = 16},
+             .rebuild_ns = index == kCheapest ? 10 * kMs : (100 + index) * kMs});
     }
-
-    std::array<FakeSharedPrefixHandle, shared_owner_count> shared_handles;
-    std::array<const FakeSharedPrefixHandle*, shared_owner_count> shared_owners;
-    std::array<PlanningOwnerId, shared_owner_count> shared_owner_ids;
-    for (std::size_t index = 0; index < shared_owner_count; ++index) {
-        shared_handles[index].id = static_cast<std::uint32_t>(index + 1U);
-        shared_owners[index]     = &shared_handles[index];
-        shared_owner_ids[index] =
-            PlanningOwnerId{.value = static_cast<std::uint32_t>(private_owner_count + index)};
-    }
-
-    const FakeCaptureAssessment capture{
-        .shortlist_key       = FakeShortlistKey{.digest = 91, .frontier = 64},
-        .publishes_shared    = true,
-        .physically_feasible = false,
+    const auto search = [&](std::size_t needed, Planner& planner) {
+        FakeProgram program;
+        program.required_pressure_actions             = needed;
+        program.require_evictions                     = true;
+        program.private_pressure_alternatives         = 0;
+        program.pressure_target_immediate_ns_override = 0;
+        program.pressure_checkpoint_recovery_ns       = 1000 * kMs;
+        const FakeCaptureAssessment capture{.publishes_private   = true,
+                                            .physically_feasible = false};
+        return planner.plan(program, test_cost_model(),
+                            {.capture                 = &capture,
+                             .private_owners          = owners,
+                             .private_owner_ids       = owner_ids,
+                             .owner_policies          = owner_policies,
+                             .checkpoint_policies     = checkpoint_policies,
+                             .candidate_rebuild_ns    = 500 * kMs,
+                             .candidate_expected_uses = 4 * kPaceUnit,
+                             .candidate_recompute_ns  = 500 * kMs});
     };
     Planner planner;
-    const auto result = planner.plan(program, test_cost_model(),
-                                     Planner::Input{
-                                         .capture           = &capture,
-                                         .private_owners    = private_owners,
-                                         .private_owner_ids = private_owner_ids,
-                                         .shared_owners     = shared_owners,
-                                         .shared_owner_ids  = shared_owner_ids,
-                                         .target_budget     = target_budget,
-                                     });
-    require(!result, "bounded infeasible shared-capture search unexpectedly found a plan");
-    require(program.pressure_target_count_peak <= target_budget,
-            "shared-capture search committed more canonical targets than its budget");
-}
-
-void test_capture_search_grant_counts_targets() {
-    using Planner = ninferno::runtime::CapturePublicationPlanner<FakeModelContract>;
-    require(Planner::economic_grant_targets(0, 0) == 20, "capture grant floor");
-    require(Planner::economic_grant_targets(6'000'000, 0) == 30,
-            "capture grant is a twentieth of the saving at the nominal target cost");
-    require(Planner::economic_grant_targets(20'000'000, 3) == 25,
-            "capture grant is shared by the waiting requests");
-    require(Planner::economic_grant_targets(1'000'000'000, 0) == Planner::kDecisionTargets,
-            "capture grant ceiling is the decision's target count");
-    // Whatever the grant, a capture decision assesses at most kDecisionTargets over all its
-    // scenarios: 10 ms at a worst 200 us a target.
-    require(Planner::kDecisionTargets == 50 &&
-                Planner::kDecisionTargets * Planner::kWorstTargetUs <= 10'000,
-            "a capture decision's targets are not bounded to 10 ms");
-
-    constexpr std::size_t private_owner_count = 16;
-    constexpr std::size_t shared_owner_count  = 4;
-    constexpr std::uint32_t target_budget     = 64;
-
-    const auto search = [&](std::uint32_t grant_targets) {
-        FakeProgram program;
-        program.required_pressure_actions         = private_owner_count + shared_owner_count + 1U;
-        program.pressure_optional_target_capacity = target_budget;
-        std::array<FakeContinuationHandle, private_owner_count> private_handles;
-        std::array<const FakeContinuationHandle*, private_owner_count> private_owners;
-        std::array<PlanningOwnerId, private_owner_count> private_owner_ids;
-        for (std::size_t index = 0; index < private_owner_count; ++index) {
-            private_handles[index] =
-                FakeContinuationHandle(static_cast<std::uint32_t>(index + 1U), 0);
-            private_owners[index]    = &private_handles[index];
-            private_owner_ids[index] = PlanningOwnerId{.value = static_cast<std::uint32_t>(index)};
-        }
-        std::array<FakeSharedPrefixHandle, shared_owner_count> shared_handles;
-        std::array<const FakeSharedPrefixHandle*, shared_owner_count> shared_owners;
-        std::array<PlanningOwnerId, shared_owner_count> shared_owner_ids;
-        for (std::size_t index = 0; index < shared_owner_count; ++index) {
-            shared_handles[index].id = static_cast<std::uint32_t>(index + 1U);
-            shared_owners[index]     = &shared_handles[index];
-            shared_owner_ids[index] =
-                PlanningOwnerId{.value = static_cast<std::uint32_t>(private_owner_count + index)};
-        }
-        const FakeCaptureAssessment capture{
-            .shortlist_key       = FakeShortlistKey{.digest = 92, .frontier = 64},
-            .publishes_shared    = true,
-            .physically_feasible = false,
-        };
-        Planner planner;
-        const auto result = planner.plan(program, test_cost_model(),
-                                         Planner::Input{
-                                             .capture              = &capture,
-                                             .private_owners       = private_owners,
-                                             .private_owner_ids    = private_owner_ids,
-                                             .shared_owners        = shared_owners,
-                                             .shared_owner_ids     = shared_owner_ids,
-                                             .target_budget        = target_budget,
-                                             .search_grant_targets = grant_targets,
-                                         });
-        require(!result, "infeasible capture search unexpectedly found a plan");
-        return program.pressure_target_assessments;
-    };
-    // With no selectable target the grant does not stop the search: the target budget (the
-    // decision's share of kDecisionTargets in the engine) alone bounds the walk, whatever the
-    // machine's speed.
-    const std::uint64_t unbounded = search(0);
-    require(unbounded > 8 && unbounded <= target_budget,
-            "the unbounded capture search did not walk its target budget");
-    require(search(1) == unbounded && search(2) == unbounded,
-            "a grant stopped a search with no selectable target");
+    const auto found = search(1, planner);
+    require(found && found->owner_outcomes.size() == 1 &&
+                found->owner_outcomes.front().owner.value == kCheapest &&
+                found->net_gain == 4 * 500 * kMs - 4 * 10 * kMs,
+            "a capture did not take the place of the cheapest of eighty owners");
+    require(planner.last_work() <= Planner::kDecisionWork,
+            "the cheapest owner took more work than a decision has");
+    require(!search(1000, planner), "a capture was planned where nobody can make room");
+    require(planner.last_work() <= Planner::kDecisionWork,
+            "a search without an end did not stop with its work");
 }
 
 void test_equal_lower_bound_does_not_short_circuit_tie_break() {
@@ -4506,8 +4446,41 @@ void test_repeated_private_reuse_selects_zero_prefill_shared_promotion() {
 }
 
 // A capture decision with three replacement scenarios and a private fallback, none of which can
-// find a feasible target, assesses at most kDecisionTargets targets over all of them: the bound
-// that keeps a capture decision within 10 ms at a worst 200 us a target.
+// find a feasible target, ends with the work of one decision over all of them (kDecisionWork: as
+// much as a busy admission boundary, about 10 ms on the slowest host).
+// A full catalog of shared prefixes gives up the one worth least: the last of thirty here, a
+// quarter as long as the others. One decision has work for a dozen of them; in the order of their
+// places it never got there, and a longer one went.
+void test_the_prefix_worth_least_of_many_is_replaced() {
+    constexpr auto kExplicit         = ninferno::SharedCandidateEvidence::ExplicitBoundary;
+    constexpr std::uint32_t kSources = 30;
+    FakeManager manager              = make_manager(1, 4, kSources, true, 1000);
+    FakeProgram program;
+    for (std::uint32_t source = 1; source <= kSources; ++source) {
+        const std::uint32_t key = 100 + source, frontier = source == kSources ? 4 : 16;
+        const ActiveRequest seed =
+            start_active(manager, program, key, shared_base(key, kExplicit, frontier), source);
+        publish_shared_capture(manager, program, seed, key, kExplicit, key, frontier);
+        (void)finish_active(manager, program, seed);
+    }
+    const ActiveRequest active =
+        start_active(manager, program, 90, shared_base(90, kExplicit), kSources + 1U);
+    program.pressure_target_immediate_ns_override = 0;
+    program.capture_assessment                    = FakeCaptureAssessment{
+                           .shortlist_key          = FakeShortlistKey{.digest = 90, .frontier = 64},
+                           .shared_evidence        = kExplicit,
+                           .protected_rebuild_work = PrefillWork{.tokens = 64},
+                           .publishes_private      = true,
+                           .publishes_shared       = true,
+                           .physically_feasible    = false,
+    };
+    require(manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 90}, 0, 0,
+                                           {}) == FakeManager::ActiveCaptureReserveResult::Reserved,
+            "a new prefix found no place among thirty");
+    require(program.replaced_prefix == 100 + kSources,
+            "it took the place of one worth more than another");
+}
+
 void test_capture_decision_targets_are_bounded_over_scenarios() {
     using Planner       = ninferno::runtime::CapturePublicationPlanner<FakeModelContract>;
     FakeManager manager = make_manager(1, 4, 3);
@@ -4547,7 +4520,6 @@ void test_capture_decision_targets_are_bounded_over_scenarios() {
     });
     const ActiveRequest active                = start_active(manager, program, 120, base, 10);
     program.required_pressure_actions         = 1000; // no target is ever selectable
-    program.pressure_optional_target_capacity = Planner::kTargetBudget;
     program.capture_assessment                = FakeCaptureAssessment{
                        .shortlist_key          = FakeShortlistKey{.digest = 120, .frontier = 64},
                        .shared_evidence        = ninferno::SharedCandidateEvidence::ExplicitBoundary,
@@ -4563,8 +4535,9 @@ void test_capture_decision_targets_are_bounded_over_scenarios() {
     const std::uint64_t assessed = program.pressure_target_assessments - assessed_before;
     require(program.capture_inspections >= 3,
             "the bounded-decision fixture did not offer three replacement scenarios");
-    require(assessed > 0 && assessed <= Planner::kDecisionTargets,
-            "a capture decision assessed more than kDecisionTargets targets over its scenarios");
+    require(assessed > 0 &&
+                assessed * ninferno::runtime::PlanningWork::kAssessment <= Planner::kDecisionWork,
+            "a capture decision assessed more over its scenarios than it has work for");
     require(manager.last_capture_targets() == assessed,
             "the capture decision's target count is not what it assessed");
     program.required_pressure_actions = 0;
@@ -4782,7 +4755,8 @@ void test_shared_fanout_keeps_owner_edges_live_across_summary_refresh() {
 }
 
 void test_full_cache_private_capture_evicts_lower_value_owner() {
-    FakeManager manager = make_manager(1, 4);
+    constexpr std::uint64_t kScale = 100'000;
+    FakeManager manager            = make_manager(1, 4, 0, true, kScale);
     FakeProgram program;
     const ActiveRequest first = start_active(manager, program, 51, make_base(51), 1);
     (void)finish_active(manager, program, first);
@@ -4790,12 +4764,13 @@ void test_full_cache_private_capture_evicts_lower_value_owner() {
     (void)finish_active(manager, program, second);
 
     // The cache is full: the checkpoint of the running request does not fit as it is. Its
-    // saving (64 tokens, 6400 ns) is larger than an evicted owner's (16 tokens rebuilt from
-    // scratch, 1600 ns) at the same retention weight, so it takes a slot.
+    // saving (64 tokens, 640 ms) is larger than an evicted owner's (16 tokens rebuilt from
+    // scratch, 160 ms) at the same retention weight, so it takes a slot.
     const ActiveRequest active              = start_active(manager, program, 53, make_base(53), 3);
     program.required_pressure_actions       = 1;
     program.pressure_action_immediate_ns    = 0;
-    program.pressure_checkpoint_recovery_ns = 1600;
+    program.pressure_checkpoint_recovery_ns       = 1600 * kScale;
+    program.private_pressure_alternatives         = 0;
     program.require_evictions               = true;
     program.pressure_target_immediate_ns_override = 0;
     program.capture_assessment           = FakeCaptureAssessment{
@@ -4821,14 +4796,15 @@ void test_full_cache_private_capture_evicts_lower_value_owner() {
     (void)finish_active(manager, program, active, 64);
 
     // A checkpoint worth less than the owner it would displace is skipped.
-    FakeManager small_manager = make_manager(1, 4);
+    FakeManager small_manager = make_manager(1, 4, 0, true, kScale);
     FakeProgram small;
     const ActiveRequest owner = start_active(small_manager, small, 61, make_base(61), 1);
     (void)finish_active(small_manager, small, owner, 64);
     const ActiveRequest small_active      = start_active(small_manager, small, 62, make_base(62), 2);
     small.required_pressure_actions       = 1;
     small.pressure_action_immediate_ns    = 0;
-    small.pressure_checkpoint_recovery_ns = 6400;
+    small.pressure_checkpoint_recovery_ns = 6400 * kScale;
+    small.private_pressure_alternatives   = 0;
     small.require_evictions               = true;
     small.pressure_target_immediate_ns_override = 0;
     small.capture_assessment           = FakeCaptureAssessment{
@@ -5556,9 +5532,8 @@ int main() {
              test_private_capture_is_priced_by_the_shared_rule);
     run_test("full cache private capture evicts a lower-value owner",
              test_full_cache_private_capture_evicts_lower_value_owner);
-    run_test("shared capture committed target budget",
-             test_shared_capture_budget_bounds_committed_canonical_targets);
-    run_test("capture search grant counts targets", test_capture_search_grant_counts_targets);
+    run_test("capture looks at every owner", test_a_capture_looks_at_every_owner);
+    run_test("cheapest prefix of many", test_the_prefix_worth_least_of_many_is_replaced);
     run_test("capture decision targets bounded over scenarios",
              test_capture_decision_targets_are_bounded_over_scenarios);
     run_test("equal lower-bound tie-break",

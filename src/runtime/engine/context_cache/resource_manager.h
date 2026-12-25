@@ -654,7 +654,7 @@ public:
     }
 
     // Targets the last capture decision assessed over all its scenarios and the private fallback
-    // (at most CapturePlanner::kDecisionTargets).
+    // (CapturePlanner::kDecisionWork bounds their work).
     [[nodiscard]] std::uint32_t last_capture_targets() const noexcept {
         return last_capture_targets_;
     }
@@ -738,6 +738,7 @@ public:
             const SharedPrefixHandle* replacement = nullptr;
             std::uint64_t replacement_id          = 0;
             std::uint64_t replacement_revision    = 0;
+            std::uint64_t replacement_worth       = 0;
             std::uint32_t stable_ordinal          = 0;
         };
 
@@ -859,7 +860,7 @@ public:
         const auto plan_scenario =
             [&](const CaptureScenario& scenario, bool consider_victims,
                 std::uint32_t candidate_uses, std::uint64_t baseline_immediate_ns,
-                std::uint32_t budget) -> std::optional<typename CapturePlanner::Result> {
+                std::uint64_t budget) -> std::optional<typename CapturePlanner::Result> {
             std::vector<const ContinuationHandle*> private_owners;
             std::vector<PlanningOwnerId> private_owner_ids;
             std::vector<const SharedPrefixHandle*> shared_owners;
@@ -918,9 +919,7 @@ public:
                 .private_baseline_immediate_ns = baseline_immediate_ns,
                 .blocked_runnable_requests     = blocked_runnable_requests,
                 .stable_scenario_ordinal       = scenario.stable_ordinal,
-                .target_budget                 = budget,
-                .search_grant_targets =
-                    CapturePlanner::economic_grant_targets(rebuild_ns, blocked_runnable_requests),
+                .work_budget                   = budget,
             };
             auto planned = capture_planner_.plan(program, cost_model_, input);
             last_capture_targets_ += capture_planner_.last_targets_evaluated();
@@ -944,17 +943,16 @@ public:
                                                       private_baseline.transfer_requirements)
                 : 0U;
         bool portfolio_built = false;
-        // Every scenario and the private fallback share one count of targets
-        // (CapturePlanner::kDecisionTargets), so a capture decision holds the lanes for a bounded
-        // worst time; the fallback keeps half when it may run. Each scenario gets an equal part
-        // (at least one target) in stable slot order, so when scenarios outnumber the shared
-        // targets the late ones get none: deterministic, but biased to the low slots.
+        // Every scenario and the private fallback share the work of one decision
+        // (CapturePlanner::kDecisionWork), so that it holds the lanes for a bounded worst time; the
+        // fallback keeps half when it may run. The scenario that replaces the prefix worth least
+        // comes first, and each may take half of what is left: an equal part of thirty was one
+        // target, and none was found where room is short as well.
         const bool private_fallback =
             private_baseline.publishes_private && !private_baseline.physically_feasible;
-        std::uint32_t decision_targets_left = CapturePlanner::kDecisionTargets;
-        const std::uint32_t shared_targets  = private_fallback
-                                                  ? CapturePlanner::kDecisionTargets / 2U
-                                                  : CapturePlanner::kDecisionTargets;
+        const std::uint64_t shared_work =
+            private_fallback ? CapturePlanner::kDecisionWork / 2U : CapturePlanner::kDecisionWork;
+        std::uint64_t work = 0;
         if (candidate.publishes_shared) {
             const bool pressure_evidence =
                 has_shared_candidate_evidence(candidate.shared_evidence,
@@ -1000,36 +998,30 @@ public:
                         .replacement          = &*entry.handle,
                         .replacement_id       = entry.id,
                         .replacement_revision = entry.revision,
+                        .replacement_worth    = shared_worth_ns(demands, entry),
                         .stable_ordinal       = 1U + slot,
                     });
                 }
+                std::stable_sort(scenarios.begin(), scenarios.end(),
+                                 [](const CaptureScenario& left, const CaptureScenario& right) {
+                                     return left.replacement_worth < right.replacement_worth;
+                                 });
             }
 
             build_portfolio();
             portfolio_built = true;
-            const std::uint32_t scenario_budget =
-                scenarios.empty()
-                    ? 0
-                    : std::max<std::uint32_t>(1U, shared_targets /
-                                                      static_cast<std::uint32_t>(scenarios.size()));
-            std::uint32_t shared_left = shared_targets;
             for (CaptureScenario& scenario : scenarios) {
-                if (shared_left == 0) { break; }
+                if (work >= shared_work) { break; }
                 std::optional<typename CapturePlanner::Result> planned = plan_scenario(
                     scenario, pressure_evidence,
                     scenario.assessment.publishes_private ? private_candidate_uses : 0U,
-                    private_baseline_immediate_ns, std::min(scenario_budget, shared_left));
-                const std::uint32_t used =
-                    std::min(shared_left, capture_planner_.last_targets_evaluated());
-                shared_left -= used;
-                decision_targets_left -= used;
+                    private_baseline_immediate_ns, (shared_work - work + 1U) / 2U);
+                work += capture_planner_.last_work();
                 if (!planned) { continue; }
                 const bool better =
                     !selected || planned->net_gain > selected->plan.net_gain ||
                     (planned->net_gain == selected->plan.net_gain &&
-                     std::tie(planned->stable_scenario_ordinal, planned->stable_target_ordinal) <
-                         std::tie(selected->plan.stable_scenario_ordinal,
-                                  selected->plan.stable_target_ordinal));
+                     planned->stable_scenario_ordinal < selected->plan.stable_scenario_ordinal);
                 if (better) {
                     selected.emplace(SelectedCapture{
                         .scenario = std::move(scenario),
@@ -1043,14 +1035,15 @@ public:
         // for the uses expected of the continuation, against what its pressure takes from the
         // inactive owners. The request's own lineage is the evidence a private checkpoint needs,
         // so every eligible owner may be a victim.
-        if (!selected && private_fallback && decision_targets_left != 0) {
+        if (!selected && private_fallback) {
             if (!portfolio_built) { build_portfolio(); }
             CaptureScenario scenario{
                 .assessment     = private_baseline,
                 .stable_ordinal = 0,
             };
             std::optional<typename CapturePlanner::Result> planned =
-                plan_scenario(scenario, true, private_candidate_uses, 0U, decision_targets_left);
+                plan_scenario(scenario, true, private_candidate_uses, 0U,
+                              CapturePlanner::kDecisionWork - std::min(work, shared_work));
             if (planned) {
                 selected.emplace(SelectedCapture{
                     .scenario = std::move(scenario),
@@ -1553,11 +1546,7 @@ public:
     // The requests to come that a prefix is expected to serve, in 1/kPaceUnit.
     [[nodiscard]] std::uint64_t prefix_expected_uses(const PrefixShortlistKey& key) const {
         const Demands demands = demands_of_window();
-        std::uint64_t uses    = 0;
-        for (PortfolioDemandMask mask = demand_mask(demands, key); mask != 0; mask &= mask - 1U) {
-            uses += demands.uses.of[static_cast<std::size_t>(std::countr_zero(mask))];
-        }
-        return uses;
+        return uses_of(demands, demand_mask(demands, key));
     }
 
     [[nodiscard]] bool catalog_kept(std::uint32_t slot) const noexcept {
@@ -1936,6 +1925,29 @@ private:
             last = &demand;
         }
         return (asked_by_two ? matched : asked) & demands.counted;
+    }
+
+    [[nodiscard]] static std::uint64_t uses_of(const Demands& demands,
+                                               PortfolioDemandMask mask) noexcept {
+        std::uint64_t uses = 0;
+        for (; mask != 0; mask &= mask - 1U) {
+            uses += demands.uses.of[static_cast<std::size_t>(std::countr_zero(mask))];
+        }
+        return uses;
+    }
+
+    // What a shared prefix saves the requests that are expected to ask for it.
+    [[nodiscard]] std::uint64_t shared_worth_ns(const Demands& demands,
+                                                const SharedCatalogEntry& entry) const {
+        const auto& checkpoint = entry.summary.checkpoint;
+        const std::uint64_t uses =
+            uses_of(demands, demand_mask(demands, checkpoint.shortlist_key)) +
+            (entry.explicit_credit ? kPaceUnit : 0U);
+        std::uint64_t worth = 0;
+        bool saturated      = false;
+        portfolio_add_uses(worth, cost_model_.prefill_ns(checkpoint.rebuild_work),
+                           static_cast<std::uint32_t>(uses), saturated);
+        return worth;
     }
 
     // Those that the entry's own checkpoints serve: the next turns of its conversation.

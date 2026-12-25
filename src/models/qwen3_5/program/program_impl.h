@@ -1878,6 +1878,7 @@ struct PressurePlanningSessionImpl {
     std::uint32_t scratch_generation = 1;
     std::vector<PhysicalCandidateBinding> candidates;
     std::vector<runtime::PlanningCandidateId> candidate_ids;
+    std::unique_ptr<const CapturePressureCandidateImpl> own_capture; // the one of a capture session
     std::vector<Owner> owners;
     std::vector<JointHolding> joint_holdings;
     std::vector<CandidateOptions> candidate_options;

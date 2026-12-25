@@ -149,7 +149,6 @@ class Program;
 
 class PressurePlanningSession;
 
-class CapturePressurePlanningSession;
 
 class CapturePressurePlan;
 
@@ -631,41 +630,6 @@ private:
     friend class Program;
 };
 
-// Typed pressure domain for one active capture. The capture candidate remains Program-owned and
-// cannot be inspected, sealed, or executed as a request admission candidate.
-
-class CapturePressurePlanningSession {
-public:
-    CapturePressurePlanningSession(CapturePressurePlanningSession&&) noexcept;
-    CapturePressurePlanningSession& operator=(CapturePressurePlanningSession&&) noexcept;
-    ~CapturePressurePlanningSession();
-
-    CapturePressurePlanningSession(const CapturePressurePlanningSession&)            = delete;
-    CapturePressurePlanningSession& operator=(const CapturePressurePlanningSession&) = delete;
-
-    [[nodiscard]] PressureTargetHandle identity_target() const;
-    [[nodiscard]] runtime::PressureTargetGuidance guidance(PressureTargetHandle target);
-    [[nodiscard]] AssessedPressureTarget assess(PressureTargetHandle target);
-    [[nodiscard]] PreparedPressureExpansion prepare_expansion(PressureTargetHandle parent);
-    [[nodiscard]] PressureExpansionView commit_expansion(PreparedPressureExpansion&& prepared);
-    void discard_expansion(PreparedPressureExpansion&& prepared) noexcept;
-    [[nodiscard]] std::optional<CapturePressurePlan> seal(AssessedPressureTarget&& assessed);
-
-    [[nodiscard]] static constexpr runtime::PlanningCandidateId candidate_id() noexcept {
-        return runtime::PlanningCandidateId{.value = 0};
-    }
-
-private:
-    CapturePressurePlanningSession(CapturePressureCandidate&& candidate,
-                                   PressurePlanningSession&& session) noexcept
-        : candidate_(std::move(candidate)), session_(std::move(session)) {}
-
-    CapturePressureCandidate candidate_;
-    PressurePlanningSession session_;
-
-    friend class Program;
-};
-
 class CaptureOffer {
 public:
     CaptureOffer() noexcept = default;
@@ -990,7 +954,8 @@ public:
     [[nodiscard]] std::vector<runtime::CheckpointRecoveryAlternativeWork>
     checkpoint_recovery_work(const SharedPrefixHandle& owner,
                              runtime::CheckpointRef checkpoint) const;
-    [[nodiscard]] CapturePressurePlanningSession
+    // The same over one capture (seal_capture), which is its candidate 0 and stays the session's.
+    [[nodiscard]] PressurePlanningSession
     begin_capture_pressure_planning(const CaptureAssessment& assessment,
                                     std::span<const ContinuationHandle* const> private_owners,
                                     std::span<const runtime::PlanningOwnerId> private_owner_ids,

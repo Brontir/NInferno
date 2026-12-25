@@ -69,8 +69,6 @@ inline constexpr std::string_view kQwenDecode   = "src/models/qwen3_5/program/de
 inline constexpr std::string_view kGemma4Kernel = "src/ops/softmax_attention/gemma4/kernel.cuh";
 inline constexpr std::string_view kBf16Vector   = "src/ops/common/bf16_vector.cuh";
 inline constexpr std::string_view kQ8LinearAdd  = "src/ops/linear_add/q8/q8_linear_add_plan.cpp";
-inline constexpr std::string_view kCapturePlanner =
-    "src/runtime/engine/context_cache/capture_planner.h";
 inline constexpr std::string_view kMoeInternal = "src/ops/moe/moe_internal.h";
 inline constexpr std::string_view kQwen4HcCut  = "src/ops/qwen4_hc/int8_cut.h";
 inline constexpr std::string_view kQ4LinearSwiglu =
@@ -873,11 +871,6 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                    "decode's gain",
                    "fitted on the two boards: none left out; every board takes the width",
                    "q8_linear_add_plan.cpp at kK4096DecodeMaxT")},
-    {kCapturePlanner, "kNominalTargetNs",
-     Holdout::none("one measurement on the RTX 5090 (Qwen3.6-35B C=8): up to 4096 targets in "
-                   "39-43 ms a capture, about 10 us a target; the nominal cost is its mean",
-                   "one board, one measurement: none left out; it awaits calibration",
-                   "context_cache/capture_planner.h at kNominalTargetNs")},
     {kMoeInternal, "kR8MeanSlots",
      Holdout::checked(
          "moe_bench, a call's gate/up on R8 against the register MMA at T = 10..62, 770 cells of "
