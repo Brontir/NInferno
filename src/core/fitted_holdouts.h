@@ -855,6 +855,22 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
          "a call's time over the better of the two", "a board left out loses 0.0 to 2.3 %",
          "tools/fits/moe/expert_slots.py, DECISIONS 136",
          "4 is taken for its worst case: R8 at most 3.0 % behind the register MMA, 11.2 at 5")},
+    {kMoeInternal, "kMoeWideReadBytes",
+     Holdout::checked(
+         "moe_bench, a call on the streaming tiles against the ones of 64 slots at T = 64..512, "
+         "2310 cells of 39 layers in 15 formats, E 32 to 256: RTX 3060, 3090, 4060 Ti, 4090, "
+         "5070 Ti, 5090; 1428 of them were predicted first",
+         "each board in turn: the pair of least mean loss on the other five that leaves no call "
+         "there behind the wide tiles",
+         "a call kept on the streaming tiles over the wide ones, at most",
+         "a board left out loses 0.0 to 12.6 %", "tools/fits/moe/wide_slots.py, DECISIONS 184",
+         "five boards find the shipped pair without themselves; without the RTX 4060 Ti the "
+         "streaming tiles run on to 10.5 slots, too far for its gpt-oss")},
+    {kMoeInternal, "kMoeStreamReadBytes",
+     Holdout::checked("the same cells", "the same pairs",
+                      "a call kept on the streaming tiles over the wide ones, at most",
+                      "a board left out loses 0.0 to 12.6 %",
+                      "tools/fits/moe/wide_slots.py, DECISIONS 184")},
     {kMoeInternal, "kDownWarpSteps",
      Holdout::checked(
          "moe_bench, a call by the down stage's schedule, exact to 0.2 us: 41 formats and K "

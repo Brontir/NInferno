@@ -733,6 +733,8 @@ std::uint32_t own_context_of(const PlanSourceFacts& facts, const DryRunInputs& i
     // a probe at a pinned context takes an explicit capacity, which keeps no class reserve, so it
     // would call own a context the start serves on a survival rung without the reserve.
     if (!inputs.options.max_context_automatic || inputs.options.max_concurrency <= 1) { return 0; }
+    // The streams share a pool the user pinned, whatever context each takes: none is their own.
+    if (shares_pinned_pool(inputs.options)) { return 0; }
     // An automatic context: the longest pinned context that keeps every stream's own (the plan
     // is monotone in the context: a shorter one fits whenever a longer one does).
     const std::vector<std::uint32_t> probes = probe_contexts(facts.model.native_context);
@@ -750,6 +752,10 @@ std::uint32_t own_context_of(const PlanSourceFacts& facts, const DryRunInputs& i
         }
     }
     return best;
+}
+
+bool shares_pinned_pool(const EngineOptions& options) noexcept {
+    return options.max_context_automatic && options.kv_capacity.mode == KvCapacityMode::Explicit;
 }
 
 bool holds_own_context(const PlanSourceFacts& facts, const DryRunInputs& inputs,
@@ -1112,16 +1118,21 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
         out.chosen                        = out.pick->index;
         out.rows[out.pick->index].largest = true;
     }
-    // The row chosen, planned at the choice its start makes (DECISIONS 116): at an explicit
-    // context that choice may admit a drafter on a rung the rule's tiers do not count (below the
-    // floor quality, or one stream's plan); the row keeps its tier, and the plan shown is the
-    // start's.
-    if (out.chosen && inputs.ask.automatic && !ask.automatic) {
+    // The row chosen, planned at the choice its start makes: at an explicit context that choice may
+    // admit a drafter on a rung the rule's tiers do not count (below the floor quality, or one
+    // stream's plan: DECISIONS 116), under an automatic one a drafter that holds a shorter step
+    // than plain decode does (DECISIONS 188). The row keeps its tier, and the plan shown is the
+    // start's, under the ceiling the launch passes.
+    if (out.chosen && inputs.ask.automatic) {
         QuantRow& row               = out.rows[*out.chosen];
         const PlanSourceFacts facts = row_facts(shape, row);
-        const DryRunInputs own      = inputs_for(inputs, row.listing);
+        DryRunInputs own            = inputs_for(inputs, row.listing);
+        if (ask.automatic && row.launch_context != 0) {
+            own = under_context_cap(own, row.launch_context);
+        }
         if (const auto served = choose_at_weights(facts, own, inputs.pins, row.listing.quant)) {
             const DryRunInputs at = inputs_at_choice(own, *served, inputs.pins);
+            if (served->choice.plain_context != 0) { row.drafter_context = served->choice.context; }
             PlannedSpeculation planned =
                 plan_at_choice(facts, at, *served, inputs.pins, plan_model(facts, at));
             if (planned.speculation.engine.backend != row.planned.speculation.engine.backend ||
@@ -1220,6 +1231,10 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
         case runtime::QuantPickTier::OwnStepped:
         case runtime::QuantPickTier::OwnBelowFloor:
             line += ", " + grouped(context) + (streams == 1 ? "" : " for each stream on its own");
+            if (row.drafter_context != 0) {
+                line += " (" + grouped(row.drafter_context) + " beside the drafter it starts with)";
+                params["drafter_context"] = row.drafter_context;
+            }
             if (k.tier == runtime::QuantPickTier::OwnStepped && automatic) {
                 line += " (no larger quantization holds " +
                         grouped(runtime::quant_own_targets(
@@ -1230,9 +1245,12 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
             break;
         case runtime::QuantPickTier::Shared:
         case runtime::QuantPickTier::SharedBelowFloor:
-            line += ": the " + std::to_string(streams) + " streams share one pool of " +
-                    grouped(row.fit.context) +
-                    " tokens (no quantization gives each its own context)";
+            line += ": the " + std::to_string(streams) + " streams share " +
+                    (shares_pinned_pool(inputs.options)
+                         ? "the pool of " + grouped(inputs.options.kv_capacity.explicit_tokens) +
+                               " tokens asked (--kv-capacity)"
+                         : "one pool of " + grouped(row.fit.context) +
+                               " tokens (no quantization gives each its own context)");
             break;
         case runtime::QuantPickTier::Desktop:
             line += ": only by giving up the memory kept for the desktop (the screen may stutter)";
@@ -1448,32 +1466,32 @@ Json ask_json(const EngineOptions& options, const SpeculationAsk& ask, bool kv_a
 Json quant_plan_json(const QuantPlan& plan) {
     Json rows = Json::array();
     for (const QuantRow& row : plan.rows) {
-        Json item    = {{"quant", row.listing.quant},
-                        {"format", row.listing.format},
-                        {"bits", row.listing.bits},
-                        {"bits_per_weight", round_to(row.candidate.bits_per_weight, 0.01)},
-                        {"weights_bytes", row.weight_bytes},
-                        {"weights_basis", row.converted
-                                              ? std::string("converted")
-                                              : std::string(runtime::weight_basis_name(row.basis))},
-                        {"supported", row.candidate.supported},
-                        {"unsupported_code", row.unsupported_code},
-                        {"why_unsupported", row.why_unsupported},
-                        {"state", std::string(runtime::quant_fit_state_name(row.fit.state))},
-                        {"own_context", row.fit.own_context},
-                        {"launch_context", row.launch_context},
-                        {"below_floor",
-                         row.candidate.supported && runtime::below_quality_floor(row.candidate)},
-                        {"low_quality",
-                         row.candidate.supported && runtime::quant_rank_bits(row.candidate) > 0 &&
-                             runtime::quant_rank_bits(row.candidate) < runtime::kPlanLowQualityBits},
-                        {"proposal_head_assumed", row.proposal_head_assumed},
-                        {"drafter_bytes", row.planned.plan.weight_bytes > row.weight_bytes
-                                              ? row.planned.plan.weight_bytes - row.weight_bytes
-                                              : 0},
-                        {"fits", row.fit.state == runtime::QuantFitState::Own},
-                        {"fits_shared", row.fit.state == runtime::QuantFitState::Shared},
-                        {"largest", row.largest}};
+        Json item = {
+            {"quant", row.listing.quant},
+            {"format", row.listing.format},
+            {"bits", row.listing.bits},
+            {"bits_per_weight", round_to(row.candidate.bits_per_weight, 0.01)},
+            {"weights_bytes", row.weight_bytes},
+            {"weights_basis", row.converted ? std::string("converted")
+                                            : std::string(runtime::weight_basis_name(row.basis))},
+            {"supported", row.candidate.supported},
+            {"unsupported_code", row.unsupported_code},
+            {"why_unsupported", row.why_unsupported},
+            {"state", std::string(runtime::quant_fit_state_name(row.fit.state))},
+            {"own_context", row.fit.own_context},
+            {"launch_context", row.launch_context},
+            {"drafter_context", row.drafter_context},
+            {"below_floor", row.candidate.supported && runtime::below_quality_floor(row.candidate)},
+            {"low_quality",
+             row.candidate.supported && runtime::quant_rank_bits(row.candidate) > 0 &&
+                 runtime::quant_rank_bits(row.candidate) < runtime::kPlanLowQualityBits},
+            {"proposal_head_assumed", row.proposal_head_assumed},
+            {"drafter_bytes", row.planned.plan.weight_bytes > row.weight_bytes
+                                  ? row.planned.plan.weight_bytes - row.weight_bytes
+                                  : 0},
+            {"fits", row.fit.state == runtime::QuantFitState::Own},
+            {"fits_shared", row.fit.state == runtime::QuantFitState::Shared},
+            {"largest", row.largest}};
         item["quality_authority"] =
             std::string(choice::quality_authority_name(row.quality_authority));
         item["plan"] = row.planned.plan.planned ? planned_json(row.planned, false) : Json(nullptr);

@@ -715,6 +715,40 @@ int main() {
         expect(!sp::priced_gain(p, at1, std::nullopt),
                "no price at the measured depth: the shallower one is not derived");
     }
+    // A published profile has no measurements, but the choice each kind of request runs, with its
+    // speeds and its tokens a round: a shallower depth is derived from that one (DECISIONS 188).
+    {
+        sp::Profile p;
+        const auto choice = [](const char* label, double tok_s, double tokens) {
+            sp::Choice c;
+            c.config           = sp::SpecConfig::parse(label);
+            c.drafter          = "dflash2";
+            c.tok_s            = tok_s;
+            c.plain_tok_s      = 50.0;
+            c.tokens_per_round = tokens;
+            return c;
+        };
+        p.overall = p.non_thinking = choice("dflash2:3", 150.0, 3.439); // a = 0.9
+        p.thinking                 = choice("dflash2:1", 80.0, 1.6);
+        p.round_price_one          = {{"dflash2:1", 1.0}, {"dflash2:2", 1.1}, {"dflash2:3", 1.2}};
+        const auto at2             = sp::SpecConfig::parse("dflash2:2");
+        for (const std::optional<bool> thinking :
+             {std::optional<bool>{}, std::optional<bool>{false}}) {
+            const auto two = sp::priced_gain(p, at2, thinking);
+            expect(two && std::abs(*two - 3.0 * 2.71 / 3.439 * 1.2 / 1.1) < 1e-6,
+                   "a published choice at a shallower depth: its gain at that depth's tokens and "
+                   "round price");
+        }
+        const auto own = sp::priced_gain(p, sp::SpecConfig::parse("dflash2:3"), std::nullopt);
+        expect(own && std::abs(*own - 3.0) < 1e-9, "at its own depth, its own gain");
+        expect(!sp::priced_gain(p, at2, true),
+               "deeper than the choice those requests run: unknown");
+        expect(!sp::priced_gain(p, sp::SpecConfig::parse("mtp:1"), std::nullopt),
+               "another drafter's configuration: unknown");
+        p.overall.tok_s = 0;
+        expect(!sp::priced_gain(p, at2, std::nullopt),
+               "a choice published without its speed: unknown");
+    }
     std::cout << (failures == 0 ? "spec pairs: ok\n" : "spec pairs: FAILED\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

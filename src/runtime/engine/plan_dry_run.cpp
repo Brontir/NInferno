@@ -42,23 +42,20 @@ std::uint64_t vector_bytes(KvCacheStorage storage, std::uint64_t width, bool key
     return 2 * width;
 }
 
-// The widest round's logits columns the workspace estimate counts: the deepest draft depth, a
-// chain with its side drafts or an MTP copy window wider still, and the anchor. The windows are
-// resolved (models::qwen3_5::detail::resolve_windows): an automatic copy window counts for
-// nothing. Not the axes' round_tokens (plan_round_tokens), which a start's warm-up reads as the
-// draft window + 1.
-std::uint64_t workspace_round_columns(const SpeculativeOptions& speculative) {
-    std::uint32_t window = speculative.draft_tokens;
+// The logits columns of the widest round of `rows` rows the workspace estimate counts: for each the
+// deepest draft depth, a chain with its side drafts or a copy window wider still, and the anchor;
+// or those of one row's copy alone. The windows are resolved
+// (models::qwen3_5::detail::resolve_windows): an automatic copy window counts for nothing. Not the
+// axes' round_tokens (plan_round_tokens), which a start's warm-up reads as the draft window + 1.
+std::uint64_t workspace_round_columns(const SpeculativeOptions& speculative, std::uint64_t rows) {
+    std::uint32_t window = speculative.draft_tokens, alone = 0;
     for (const std::uint32_t k : speculative.request_draft_tokens) { window = std::max(window, k); }
-    if (speculative.backend == SpeculativeBackend::Mtp &&
-        speculative.ngram_draft_tokens != SpeculativeOptions::kCopyWindowAuto) {
-        window = std::max(window, speculative.ngram_draft_tokens);
-    }
     for (const auto& shape :
          models::qwen3_5::detail::launch_window_shapes(speculative, kMaximumConcurrency)) {
-        window = std::max(window, shape.drafts);
+        std::uint32_t& widest = shape.alone ? alone : window;
+        widest                = std::max(widest, shape.drafts);
     }
-    return window + 1U;
+    return std::max(rows * (window + 1U), std::uint64_t{alone} + 1U);
 }
 
 std::string gib_text(std::uint64_t bytes) {
@@ -358,10 +355,11 @@ PlanRungBytes plan_rung_estimate(const PlanModelFacts& model, const PlanRung& ru
         // allocates it (the attention requires them, #1266).
         // A round's columns as the layout's draft window takes them: the widest launch window
         // (resolved as the plan resolves them) and the anchor.
-        const std::uint64_t round =
-            workspace_round_columns(models::qwen3_5::detail::resolve_windows(
+        const std::uint64_t round = workspace_round_columns(
+            models::qwen3_5::detail::resolve_windows(
                 options, models::qwen3_5::detail::family_copy_rounds(model.state.family),
-                models::qwen3_5::detail::family_side_drafts(model.state.family)));
+                models::qwen3_5::detail::family_side_drafts(model.state.family)),
+            1);
         const std::uint64_t widest = std::max<std::uint64_t>(chunk, round); // chunk <= context
         const std::uint64_t ring_call =
             model.state.ring_call != 0
@@ -479,13 +477,13 @@ std::uint64_t plan_workspace_estimate(const PlanModelFacts& model, const PlanRun
     }
     if (basis != nullptr) { *basis = why.empty() ? "formula" : "formula: " + why; }
     const std::uint64_t chunk = std::min(rung.prefill_chunk, rung.max_context);
-    const std::uint64_t round = workspace_round_columns(options.speculative);
+    const std::uint64_t round = workspace_round_columns(options.speculative, concurrency);
     if (model.hidden == 0) { return (std::uint64_t{256} << 20) + added; }
     // About twelve hidden-wide BF16 rows a token (norms, residual, attention projections) and
     // three of the widest feed-forward it runs (catalog.h's estimate, checked on the RTX 4090
     // log of Qwen3.6 35B: 79 MiB at chunk 1024), and FP32 logits of every decode column.
     return chunk * (12ULL * model.hidden + 3ULL * model.ffn_active) * 2ULL +
-           static_cast<std::uint64_t>(concurrency) * round * model.vocab * 4ULL + added;
+           round * model.vocab * 4ULL + added;
 }
 
 PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,

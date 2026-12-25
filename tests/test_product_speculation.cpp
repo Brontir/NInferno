@@ -1843,14 +1843,20 @@ int main() {
                                                               batches({5, 6}),
                                                               batches({1, 2, 3, 4})},
                           "a non-monotone table keeps the windows its bounds reach at each batch");
-        // The copy window (the last, 15 drafts) runs every batch the launches reach, its load
-        // bound notwithstanding (#1559): the same 2:3 table at C=8 with copy rounds.
-        const std::vector<std::uint32_t> copying = plan::launch_window_batches(
-            chains({{2, 1}, {3, 2}, {15, 1}}), {{.lanes = 2, .draft_tokens = 3}}, 8, 8, true);
-        failures += check(copying == std::vector<std::uint32_t>{batches({1, 2, 3, 4, 5, 6, 7, 8}),
-                                                                batches({2, 3, 4, 5, 6, 7, 8}),
-                                                                batches({1, 2, 3, 4, 5, 6, 7, 8})},
-                          "the copy window runs every batch");
+        // The copy window (15 drafts) runs one row to four, the launches' load bound
+        // notwithstanding (#1559), and that of one row's copy alone the batch of one: the same 2:3
+        // table at C=8 with copy rounds.
+        std::vector<plan::LaunchWindowShape> with_copies = chains({{2, 1}, {3, 2}, {15, 1}});
+        with_copies.back().rows                          = batches({1, 2, 3, 4});
+        with_copies.back().copies                        = true;
+        with_copies.push_back({.drafts = 63, .rows = 1U, .copies = true, .alone = true});
+        const std::vector<std::uint32_t> copying =
+            plan::launch_window_batches(with_copies, {{.lanes = 2, .draft_tokens = 3}}, 8, 8);
+        failures +=
+            check(copying == std::vector<std::uint32_t>{batches({1, 2, 3, 4, 5, 6, 7, 8}),
+                                                        batches({2, 3, 4, 5, 6, 7, 8}),
+                                                        batches({1, 2, 3, 4}), batches({1})},
+                  "the copy window runs up to four rows, a copy alone one row's");
         failures += check(plan::window_runs_batch(batches({2}), 2) &&
                               !plan::window_runs_batch(batches({2}), 1) &&
                               !plan::window_runs_batch(batches({2}), 0),
@@ -1862,12 +1868,8 @@ int main() {
         // every depth up to the step's bound (the engine's window when unbounded). The window is
         // checked against its definition, not against launch_window_of's own loop: windows
         // ascend, it covers the depth and the batch, and no narrower one does; it verifies as many
-        // side drafts as its depth has at that batch. The layouts do not
-        // depend on the backend (the options below say MTP), so the launches up to the bound hold
-        // for MTP and DFlash alike. Deeper launches come from DFlash only: a row still appending
-        // the features of a wider round launches deeper than the bound (up to the engine's window,
-        // ProgramImpl::launch_depth); such a launch still finds a window, whose graphs may leave
-        // it out (it then runs without one, ungraphed_rounds). MTP rows never exceed the bound.
+        // side drafts as its depth has at that batch. The layouts do not depend on the backend
+        // (the options below say MTP), so the launches hold for MTP and DFlash alike.
         const auto covers = [](const plan::LaunchWindowShape& shape, std::uint32_t depth,
                                std::uint32_t batch) {
             return shape.drafts - shape.sides >= depth && shape.min_batch <= batch &&
@@ -1917,11 +1919,6 @@ int main() {
                             return -1;
                         }
                         ++launches;
-                    }
-                    // DFlash rows appending a wider round's features (not MTP): past the bound.
-                    for (std::uint32_t depth = bound + 1; bound > 0 && depth <= deepest; ++depth) {
-                        const auto w = plan::launch_window_of(shapes, depth, batch);
-                        if (!w || !narrowest(*w, depth, batch)) { return -1; }
                     }
                 }
             }
@@ -2034,12 +2031,41 @@ int main() {
                               plan::launch_window_of(copy_shapes, 15, 1) == 2U,
                           "the copy window comes last, from one row");
         failures += check(plan::launch_window_batches(copy_shapes, copies.load, 4, 4).back() ==
-                              batches({1}),
-                          "a load bound below the copy window keeps it to the rows it allows");
+                              batches({1, 2, 3, 4}),
+                          "a load bound below the copy window does not keep rows from it");
+        failures += check(
+            plan::launch_window_batches(plan::launch_window_shapes(copies, 8), copies.load, 8, 8)
+                    .back() == batches({1, 2, 3, 4}),
+            "past four rows no start keeps the copy window's graphs");
+        // Past fifteen drafts a copy is one row's alone: a window more, after the tree's, that no
+        // depth takes and whose columns one row finds in the frames of all of them.
+        ninferno::SpeculativeOptions longer = copies;
+        longer.ngram_draft_tokens           = 63;
+        const auto alone_shapes             = plan::launch_window_shapes(longer, 4);
+        failures += check(
+            alone_shapes.size() == 4 && alone_shapes[2].drafts == 15 && !alone_shapes[2].alone &&
+                alone_shapes[3].drafts == 63 && alone_shapes[3].alone && alone_shapes[3].copies &&
+                plan::window_chain(alone_shapes[3]) == 63 &&
+                plan::launch_window_of(alone_shapes, 15, 1) == 2U &&
+                !plan::launch_window_of(alone_shapes, 16, 1) &&
+                plan::launch_window_batches(alone_shapes, copies.load, 4, 4).back() == batches({1}),
+            "one row's copy alone has the last window");
         ninferno::SpeculativeOptions dflash_copies = copies;
         dflash_copies.backend                    = SpeculativeBackend::DFlash;
         failures += check(plan::launch_window_shapes(dflash_copies, 4).back().drafts == 3,
                           "a DFlash engine has no copy window");
+        // A DFlash2 drafter drafts the deepest depth in it, beside its copies; the depths and the
+        // batches of the other windows are what they are without it.
+        dflash_copies.backend      = SpeculativeBackend::DFlash2;
+        const auto dflash2_shapes  = plan::launch_window_shapes(dflash_copies, 4);
+        const auto dflash2_batches = plan::launch_window_batches(dflash2_shapes, copies.load, 4, 4);
+        failures += check(
+            dflash2_shapes.size() == 3 && dflash2_shapes[2].drafts == 15 &&
+                plan::window_chain(dflash2_shapes[2]) == 3 && dflash2_shapes[2].min_batch == 1 &&
+                plan::launch_window_of(dflash2_shapes, 3, 1) == 1U &&
+                dflash2_batches[0] == batches({2, 3, 4}) && dflash2_batches[1] == batches({1}) &&
+                dflash2_batches[2] == batches({1, 2, 3, 4}),
+            "a DFlash2 engine's copy window runs up to four rows beside its depths");
 
         // Side drafts (SpeculativeOptions::side_drafts): MTP 5 at C=4 with ten of them for one
         // row, two for two and three, and copy rounds. Depth 5 has a window for each number of
@@ -2068,10 +2094,10 @@ int main() {
                               plan::launch_window_of(side_shapes, 1, 4) == 0U &&
                               plan::launch_window_of(side_shapes, 6, 1) == 3U,
                           "a launch takes its batch's window, a longer chain the copy window");
-        failures += check(plan::launch_window_batches(side_shapes, {}, 4, 4, true) ==
+        failures += check(plan::launch_window_batches(side_shapes, {}, 4, 4) ==
                               std::vector<std::uint32_t>{batches({4}), batches({2, 3}),
                                                          batches({1}), batches({1, 2, 3, 4})},
-                          "each window runs its own batches, the copy window every batch");
+                          "each window runs its own batches, the copy window up to four rows");
         // A count asked for goes to every depth and batch, as much of it as fits; a DFlash engine
         // has none, nor has a depth of 15.
         ninferno::SpeculativeOptions counted = beside_chains;
@@ -2096,9 +2122,15 @@ int main() {
         // Which places a row's columns hold: the likeliest to bring a token, a place's chance being
         // that the target takes every draft before it and then it (choose_draft_columns).
         {
-            using plan::choose_draft_columns;
             using plan::DraftStepChoices;
             using plan::SideDraft;
+            std::array<ninferno::TokenId, plan::kMaximumRowDrafts> chain_out{};
+            const auto choose_draft_columns =
+                [&](const std::vector<DraftStepChoices>& of, std::uint32_t columns,
+                    std::array<SideDraft, plan::kMaximumRowDrafts>& to,
+                    const plan::CopyDrafts& copy = {}, bool beside = true) {
+                    return plan::choose_draft_columns(of, copy, columns, beside, to, chain_out);
+                };
             const std::vector<DraftStepChoices> steps{
                 {{10, 11, 12, 13, 14, 15, 16, 17}, {0.5F, 0.25F, 0.125F, 0.0625F, 0, 0, 0, 0}},
                 {{20, 21, 22, 23, 24, 25, 26, 27}, {0.5F, 0.5F, 0, 0, 0, 0, 0, 0}},
@@ -2143,6 +2175,61 @@ int main() {
                                   choose_draft_columns(unknown, 15, out).sides == 0 &&
                                   choose_draft_columns(unknown, 2, out).chain == 2,
                               "a step without probabilities leaves the chain whole");
+            // A copy is a second chain. Agreeing with a sure drafter it goes on past the
+            // drafter's last step; where the drafter wavers and the copy has long held, the chain
+            // is the copy's and the drafter's token stands beside it; a copy behind few equal
+            // tokens of a request whose copies missed is at most a side draft; without side
+            // drafts the likelier chain alone.
+            const std::vector<ninferno::TokenId> agreeing{10, 20, 30, 41, 42, 43};
+            const std::vector<ninferno::TokenId> leaving{10, 99, 98, 97, 96, 95};
+            const auto verified = [&] {
+                return std::vector<ninferno::TokenId>(chain_out.begin(), chain_out.begin() + 6);
+            };
+            plan::DraftColumns got = choose_draft_columns(sure, 6, out, {agreeing, 32, 0.1F});
+            failures +=
+                check(got.chain == 6 && got.sides == 0 && got.copied == 3 && verified() == agreeing,
+                      "a copy goes on past the drafter's chain");
+            std::vector<DraftStepChoices> wavers = steps;
+            wavers[1].probabilities              = {0.5F, 0.3F, 0.2F, 0, 0, 0, 0, 0};
+            got = choose_draft_columns(wavers, 7, out, {leaving, 32, 0.1F});
+            failures += check(got.chain == 6 && got.sides == 1 && got.copied == 5 &&
+                                  verified() == leaving && out[0] == SideDraft{20, 1},
+                              "a copy that held takes the chain from a drafter that wavers");
+            got = choose_draft_columns(sure, 6, out, {leaving, 3, 3.0F});
+            failures += check(got.chain == 3 && got.copied == 0 && chain_out[1] == 20,
+                              "a doubtful copy leaves a sure drafter its chain");
+            got = choose_draft_columns(steps, 15, out, {leaving, 32, 0.1F}, false);
+            failures += check(got.chain == 6 && got.sides == 0 && verified() == leaving,
+                              "a row without side drafts takes the likelier chain alone");
+            got = choose_draft_columns({}, 15, out, {leaving, 32, 0.1F});
+            failures += check(got.chain == 6 && got.copied == 6 && verified() == leaving,
+                              "a copy is a chain without a drafter");
+            // What a request's copies did decides how far the next is believed.
+            plan::CopyRecord record;
+            const float fresh = record.miss();
+            record.learn(agreeing, 32, agreeing);
+            const float held = record.miss();
+            record.learn(leaving, 32, agreeing);
+            failures += check(fresh == plan::kCopyMiss && held < fresh && record.miss() > held &&
+                                  record.missed == 1.0F,
+                              "a request's copies are believed by what they did");
+            const auto copied = [&](float miss) {
+                const plan::CopyDrafts copy{agreeing, 32, miss};
+                return plan::copy_tokens(copy, 15) - plan::copy_tokens(copy, 3);
+            };
+            failures += check(copied(0.0F) > 2.99F && copied(0.0F) <= 3.0F && copied(1.0F) < 2.9F &&
+                                  plan::copy_tokens({agreeing, 32, 0.0F}, 0) == 1.0F,
+                              "a copy promises the tokens past the launch's drafts");
+            // Alone where it brings enough past the tree and past what a drafter brings anyway.
+            const std::vector<ninferno::TokenId> passage(63, 7);
+            const auto alone = [&](std::size_t length, std::uint32_t match, float miss) {
+                return plan::copy_alone_pays({std::span(passage).first(length), match, miss}, 15,
+                                             63);
+            };
+            failures += check(alone(63, 32, 0.1F) && alone(45, 32, 0.1F) && !alone(30, 32, 0.1F) &&
+                                  !alone(5, 32, 0.0F) && !alone(63, 3, plan::kCopyMiss),
+                              "a copy goes alone where it is long and holds");
+
             // Room: the launch's columns, within the places of the row's KV cache.
             using plan::draft_columns_room;
             failures += check(
@@ -2157,30 +2244,33 @@ int main() {
         // The copy proposal: the continuation of the most recent occurrence of the longest
         // recurring suffix, at most `limit` tokens; nothing below the minimum match.
         {
-            using ninferno::models::qwen3_5::detail::copy_launch_runs;
             using ninferno::models::qwen3_5::detail::copy_proposal;
-            // A launch copies alone, or where at least half its rows hold a copy (#1559).
-            failures += check(copy_launch_runs(1, 1) && !copy_launch_runs(0, 1) &&
-                                  copy_launch_runs(1, 2) && copy_launch_runs(2, 4) &&
-                                  !copy_launch_runs(1, 4) && !copy_launch_runs(1, 3) &&
-                                  copy_launch_runs(2, 3) && !copy_launch_runs(0, 4),
-                              "a launch copies where at least half its rows copy");
+            using ninferno::models::qwen3_5::detail::copy_window_pays;
+            // A copy that holds promises some seven tokens past eight columns: one is enough at one
+            // row or two, two of them at four rows and five at eight (#1559).
+            failures += check(copy_window_pays(1.5F, 1) && !copy_window_pays(1.4F, 1) &&
+                                  copy_window_pays(7.0F, 2) && !copy_window_pays(7.0F, 4) &&
+                                  copy_window_pays(14.0F, 4) && !copy_window_pays(28.0F, 8) &&
+                                  copy_window_pays(35.0F, 8) && !copy_window_pays(0.0F, 4),
+                              "a launch takes the copy window where its copies pay for it");
             std::int32_t out[16] = {};
             // 1 2 3 4 5 6 | 9 | 1 2 3 4 5 6 | 7 8 | 3 4 5 6: suffix 3 4 5 6 recurs twice; the
             // most recent occurrence of the longest match (4) continues with 7 8 3 4 5 6.
             const std::vector<std::int32_t> h{1, 2, 3, 4, 5, 6, 9, 1, 2, 3,
                                               4, 5, 6, 7, 8, 3, 4, 5, 6};
-            const std::size_t n = copy_proposal(h, 3, 4, out);
-            failures += check(n == 4 && out[0] == 7 && out[1] == 8 && out[2] == 3 && out[3] == 4,
+            const auto n = copy_proposal(h, 3, 4, out);
+            failures += check(n.tokens == 4 && n.match == 4 && out[0] == 7 && out[1] == 8 &&
+                                  out[2] == 3 && out[3] == 4,
                               "a copy proposal follows the most recent longest match");
             // A longer match earlier wins over a shorter recent one: x 1 2 3 4 a | 4 b | 1 2 3 4.
             const std::vector<std::int32_t> l{0, 1, 2, 3, 4, 50, 4, 60, 1, 2, 3, 4};
-            failures += check(copy_proposal(l, 2, 3, out) == 3 && out[0] == 50 && out[1] == 4 &&
-                                  out[2] == 60,
+            failures += check(copy_proposal(l, 2, 3, out).tokens == 3 && out[0] == 50 &&
+                                  out[1] == 4 && out[2] == 60,
                               "the longest recurring suffix decides the copy");
             failures +=
-                check(copy_proposal(l, 5, 3, out) == 0 && copy_proposal(l, 2, 0, out) == 0 &&
-                          copy_proposal(std::vector<std::int32_t>{7}, 1, 3, out) == 0,
+                check(copy_proposal(l, 5, 3, out).tokens == 0 &&
+                          copy_proposal(l, 2, 0, out).tokens == 0 &&
+                          copy_proposal(std::vector<std::int32_t>{7}, 1, 3, out).tokens == 0,
                       "no copy below the minimum match, without a limit or a history");
         }
     }

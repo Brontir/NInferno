@@ -38,6 +38,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -62,7 +63,8 @@ public:
           traits_{.hidden        = shape.hidden,
                   .output_rows   = shape.output_rows,
                   .public_tokens = shape.public_tokens,
-                  .copy_rounds   = family_copy_rounds(shape.family)} {}
+                  .copy_rounds   = family_copy_rounds(shape.family),
+                  .side_drafts   = family_side_drafts(shape.family)} {}
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
 
@@ -770,11 +772,52 @@ void test_bytes(const std::vector<Subject>& all) {
     }
 }
 
+// A round's frame holds the columns of the launch that verifies the most of them, whichever
+// window it runs in: depth 5 of every row, with ten side drafts at one row, the copies' tree of up
+// to four rows, or one row's copy alone.
+void test_frame_columns() {
+    for (const auto& [rows, chains, copies] : {std::tuple{1U, 16U, 64U},
+                                               {2U, 16U, 64U},
+                                               {3U, 18U, 64U},
+                                               {4U, 24U, 64U},
+                                               {8U, 48U, 64U}}) {
+        for (const auto backend : {SpeculativeBackend::Mtp, SpeculativeBackend::DFlash2}) {
+            for (const std::uint32_t copied : {0U, 63U}) {
+                EngineOptions options;
+                options.max_context                    = 8192;
+                options.max_concurrency                = rows;
+                options.speculative.backend            = backend;
+                options.speculative.draft_tokens       = 5;
+                options.speculative.ngram_draft_tokens = copied;
+                options.speculative.side_drafts = {{.draft_tokens = 5, .rows = 1, .columns = 10}};
+                const auto inputs = detail::sequence_planning_inputs(options, true, 0, false, true);
+                const auto plan   = detail::sequence_plan_shell(inputs, 128);
+                const std::uint32_t columns = detail::frame_columns(*plan);
+                check(columns == (copied == 0 ? chains : copies),
+                      std::to_string(rows) + " rows, copies of " + std::to_string(copied) +
+                          ": the frame holds " + std::to_string(columns) + " columns");
+                for (std::size_t w = 0; w < plan->launch_windows.size(); ++w) {
+                    const auto most =
+                        static_cast<std::uint32_t>(std::bit_width(plan->launch_window_batches[w]));
+                    check(most * (plan->launch_windows[w] + 1U) <= columns,
+                          "the frame holds every window's rows");
+                    for (std::uint32_t ended = 1; ended <= most; ++ended) {
+                        check(std::ranges::count(detail::launched_widths(*plan, ended),
+                                                 plan->launch_windows[w] + 1U) != 0,
+                              "the rows of a launch that end append its width");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // The copy window a server's default options leave automatic (ngram_draft_tokens
-// kCopyWindowAuto, copy rounds on): a start plans MTP on a family whose round runs copy rounds
-// with the 15-draft window (its 16-column round logits, replay width, MTP pages and graphs), and
-// the dry run now plans the same (the round-2 review's M1: it planned the depth's window alone).
-// Under none and DFlash, and with the window off, no copy window.
+// kCopyWindowAuto): a start plans MTP on a family whose rounds verify copies, and DFlash2 on one
+// whose rounds verify side drafts too, with the 15-draft window and one row's copy alone of 63 (a
+// round's logits, replay width, drafter pages and graphs), and the dry run plans the same (the
+// round-2 review's M1: it planned the depth's window alone). Under none and DFlash, and with the
+// window off, no copy window.
 void test_default_copy_window(const std::vector<Subject>& all) {
     std::size_t windows = 0;
     bool regions        = false; // the planner's prefill regions, checked on the first start
@@ -808,8 +851,10 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                 o.speculative.request_draft_tokens = shaped.speculative.request_draft_tokens;
                 EngineOptions off                  = o;
                 off.speculative.ngram_draft_tokens = 0;
-                const bool copies =
-                    spec == SpeculativeBackend::Mtp && detail::family_copy_rounds(s.family.family);
+                const bool copies                  = detail::family_copy_rounds(s.family.family) &&
+                                    (spec == SpeculativeBackend::Mtp ||
+                                     (spec == SpeculativeBackend::DFlash2 &&
+                                      detail::family_side_drafts(s.family.family)));
                 for (const std::uint32_t cached : {0U, 2U}) {
                     const std::uint32_t logical = rt::plan_context_pages(32768);
                     const std::uint32_t low     = std::max(logical, concurrency);
@@ -846,17 +891,18 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                           where + ": copy window off: dry run " +
                               std::to_string(dry_off.total() - dry_off.workspace) + " != start " +
                               std::to_string(start_off.bytes));
-                    check(start.copy_window == (copies ? 15U : 0U) && start_off.copy_window == 0,
+                    check(start.copy_window == (copies ? 63U : 0U) && start_off.copy_window == 0,
                           where + ": the start resolves the copy window by the family's rule");
                     if (copies) {
                         ++windows;
-                        check(start.draft_window == 15 && start_off.draft_window == 3,
-                              where + ": the start's widest window is the copy window");
+                        check(start.draft_window == 15 &&
+                                  start_off.draft_window == o.speculative.draft_tokens,
+                              where + ": the widest window of any batch is the tree's");
                         check(start.bytes > start_off.bytes && dry.workspace > dry_off.workspace,
                               where + ": the copy window's bytes and round logits are planned");
                     } else {
                         check(start.bytes == start_off.bytes && dry.workspace == dry_off.workspace,
-                              where + ": no copy window outside MTP on a copy-round family");
+                              where + ": no copy window where no round verifies copies");
                     }
                     // An explicit copy window deeper than the draft (validate_program_options
                     // requires one): the start and the dry run plan the same bytes, and the axes'
@@ -1914,6 +1960,7 @@ int main() {
     test_shapes(all);
     test_bytes(all);
     test_kv_rows_int8(all);
+    test_frame_columns();
     test_default_copy_window(all);
     test_estimate_rings_copy_round(all);
     test_what_the_estimate_missed();
