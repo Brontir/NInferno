@@ -31,9 +31,9 @@
 #include "core/per_device.h"
 #include "ops/common/arch_limits.h"
 #include "ops/common/mma.cuh"
+#include "ops/qwen4_hc/int8_cut.h"
 
 #include <algorithm>
-#include <limits>
 #include <stdexcept>
 #include <type_traits>
 
@@ -817,70 +817,6 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
     }
 }
 
-// How a call is cut: the columns of a tile, in eights; of down, the slices of K a CTA takes in turn
-// and the bands of its rows, a CTA each; of up, the tiles a CTA takes in turn.
-struct Cut {
-    int eights = 1, slices = 1, bands = 1, tiles = 1;
-};
-
-// What the kernels cost beside the products, in steps of cut_of: the start of a CTA of either, the
-// load of a slice's weights by a down CTA, and a pass over weights that have left the L2. Where a
-// call's kernels start before their input is there (kEarly), a CTA of all rows loads its slices
-// behind the products, and one of a band of rows starts with its weights loaded (kWholeSlice).
-constexpr float kUpStart = 1.0F, kDownStart = kEarly ? 4.0F : 2.0F,
-                kBandStart = kEarly ? 1.0F : kDownStart, kSliceLoad = kEarly ? 0.0F : 0.75F,
-                kReadAgain = 2.0F;
-
-// The cut whose busiest SM has the fewest steps. A step is eight columns through a CTA: all rows of
-// down by a slice, or the channels of an up CTA. Tiles that do not run side by side read the
-// weights again, from the DRAM where the L2 does not hold them twice. The costs are fitted on six
-// boards, 9 to 4096 columns in every cut (decision 195).
-Cut cut_of(const Int8Mix& mix, int most_eights) {
-    const DeviceClass& board = device_class();
-    const auto ceil_div      = [](int a, int b) { return (a + b - 1) / b; };
-    const auto busiest       = [&](int ctas, float steps) {
-        return static_cast<float>(ceil_div(ctas, board.sms)) * steps;
-    };
-    // The steps of reading the weights again: `side` CTAs of a tile, `tiles` of them.
-    const auto again = [&](const WRef& w, long long rows, int side, int tiles) {
-        const bool held = 2 * w.row_stride * rows <= static_cast<long long>(class_l2_bytes(board));
-        return held ? 0.0F
-                    : kReadAgain *
-                          static_cast<float>(ceil_div(tiles, std::max(1, board.sms / side)) - 1);
-    };
-    const int slices = S * mix.hidden / kSlice, groups = mix.hidden / kChannels;
-    Cut best;
-    float least = std::numeric_limits<float>::max();
-    for (int eights = most_eights; eights > 0; eights /= 2) {
-        const int tiles  = ceil_div(mix.tokens, 8 * eights);
-        const auto width = static_cast<float>(eights);
-        Cut cut{.eights = eights};
-        float down = std::numeric_limits<float>::max(), up = down;
-        const auto offer = [&](int in_turn, int bands) {
-            const int side    = slices / in_turn * bands;
-            const float share = static_cast<float>(in_turn) / static_cast<float>(bands);
-            const float cta = (bands > 1 ? kBandStart : kDownStart) + share * (kSliceLoad + width);
-            const float steps = busiest(side * tiles, cta) + again(mix.down, mix.rows, side, tiles);
-            if (steps < down) { down = steps, cut.slices = in_turn, cut.bands = bands; }
-        };
-        offer(1, 1);
-        offer(1, 2);
-        // Four bands are for the narrowest tile: of a wider one a quarter's threads would stage
-        // four pieces.
-        if (eights == 1 && mix.tokens <= kQuarteredColumns) { offer(1, 4); }
-        if (mix.hidden / kSlice % kTurn == 0) { offer(kTurn, 1); }
-        for (int run = 1; run < 2 * tiles; run *= 2) {
-            const int in_turn = std::min(run, tiles), side = ceil_div(tiles, in_turn);
-            const float steps =
-                busiest(groups * side, kUpStart + width * static_cast<float>(in_turn)) +
-                again(mix.up, static_cast<long long>(S) * mix.hidden, groups, side);
-            if (steps < up) { up = steps, cut.tiles = in_turn; }
-        }
-        if (down + up < least) { least = down + up, best = cut; }
-    }
-    return best;
-}
-
 template <Fmt F, int NT, Qwen4HcEntry E>
 void launch(Params a, int bands, cudaStream_t stream) {
     const int tokens = a.mix.tokens, hidden = a.mix.hidden;
@@ -941,10 +877,25 @@ constexpr int most_eights() {
     return stage <= kMaxSharedBytesPerBlock ? 4 : 2;
 }
 
+Cut cut_for(const Int8Mix& mix, int most_eights) {
+    const CutCall call{.tokens            = mix.tokens,
+                       .slices            = S * mix.hidden / kSlice,
+                       .turn              = mix.hidden / kSlice % kTurn == 0 ? kTurn : 1,
+                       .groups            = mix.hidden / kChannels,
+                       .eights            = most_eights,
+                       .four_bands_tokens = kQuarteredColumns,
+                       .down_bytes = static_cast<std::size_t>(mix.down.row_stride) * mix.rows,
+                       .up_bytes   = static_cast<std::size_t>(mix.up.row_stride) * S * mix.hidden};
+    const DeviceClass& board = device_class();
+    return cut_of(call, CutBoard{.sms      = board.sms,
+                                 .l2_bytes = class_l2_bytes(board),
+                                 .costs    = kEarly ? kEarlyCutCosts : kCutCosts});
+}
+
 template <Fmt F>
 void launch(Params a, cudaStream_t stream) {
     if constexpr (most_eights<F>() > 0) {
-        const Cut cut = cut_of(a.mix, most_eights<F>());
+        const Cut cut = cut_for(a.mix, most_eights<F>());
         a.slices      = cut.slices;
         a.tiles       = cut.tiles;
         a.per_value   = 1.0F / static_cast<float>(a.mix.hidden);
