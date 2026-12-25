@@ -433,12 +433,12 @@ class PairTest(unittest.TestCase):
         self.assertIn("org/m@def Q4_K_M", [p["target_repo"] for p in pairs])
 
 
-class FormerRecords(unittest.TestCase):
-    """A tune of today's engine takes out the former engine's records nothing reads any more."""
+class OutdatedRecords(unittest.TestCase):
+    """A tune of today's engine takes out another version's records of its model."""
 
     @staticmethod
     def pair(repo: str, modes: list[str], today: bool, gpu: str = "ad104:60sm") -> dict:
-        engine = registry_add.spec_engine() if today else "ninferno-spec-1"
+        engine = registry_add.spec_engine() if today else "ninferno-spec-0"
         return {"target": repo, "engine": "qwen3_5", "target_repo": repo,
                 "tune": {"key": {"engine": engine, "gpu": gpu},
                          "measurements": [{"config": c} for c in ["plain"] + modes]}}
@@ -453,14 +453,14 @@ class FormerRecords(unittest.TestCase):
                                 "qwen3.5-9b-uncensored-hauhaucs-aggressive"}.items():
             self.assertEqual(registry_add.repo_model(repo), model, repo)
 
-    def test_a_record_every_mode_of_which_is_measured_today_goes(self):
+    def test_another_versions_records_of_the_model_go(self):
         old = self.pair("a/Qwen3.8-27B-GGUF@1 Q4_K_M", ["mtp:3"], False, "ga102:82sm")
-        kept = self.pair("a/Qwen3.8-27B-GGUF@1 Q4_K_M", ["mtp:3", "dflash2:7"], False, "ad102:128sm")
+        deeper = self.pair("a/Qwen3.8-27B-GGUF@1 Q4_K_M", ["mtp:3", "dflash2:7"], False, "ad102:128sm")
         other = self.pair("a/Qwen3.5-9B-GGUF@1 Q4_K_M", ["mtp:3"], False)
         new = self.pair("b/Qwen3.8-27B-NVFP4@1 bf16", ["mtp:2", "mtp:3"], True)
-        self.assertEqual(registry_add.put_pair([old, kept, other], new), [kept, other, new])
+        self.assertEqual(registry_add.put_pair([old, deeper, other], new), [other, new])
 
-    def test_a_former_tune_takes_nothing_out(self):
+    def test_an_outdated_tune_takes_nothing_out(self):
         old = self.pair("a/Qwen3.8-27B-GGUF@1 Q4_K_M", ["mtp:3"], False)
         late = self.pair("a/Qwen3.8-27B-GGUF@1 Q5_K_M", ["mtp:3"], False)
         self.assertEqual(registry_add.put_pair([old], late), [old, late])

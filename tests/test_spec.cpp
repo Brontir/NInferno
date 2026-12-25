@@ -12,6 +12,7 @@
 #include "spec/load_tune.h"
 #include "spec/manifest.h"
 #include "spec/menu.h"
+#include "spec/pairs.h"
 #include "spec/profile.h"
 #include "spec/registry.h"
 #include "spec/watchdog.h"
@@ -1514,10 +1515,26 @@ int test_registry_and_corpus() {
                           "qwen3.8-27b: the DFlash2 profile with DFlash2 attached, MTP without");
     }
     const auto& corpus = builtin_corpus();
+    // As people ask: half of a section's requests greedily, half with the model's own sampling.
     for (const char* family : kFamilies) {
-        int n = 0;
-        for (const auto& p : corpus.prompts) { n += p.family == family; }
-        failures += check(n >= 8, std::string("corpus family ") + family);
+        int n = 0, greedy = 0;
+        for (const auto& p : corpus.prompts) {
+            n += p.family == family;
+            greedy += p.family == family && p.greedy;
+        }
+        failures += check(n >= 8 && 2 * greedy == n, std::string("corpus family ") + family);
+    }
+    failures +=
+        check(parse_corpus(R"({"schema": 1, "prompts": [{"id": "a", "family": "code", "text": "x"},
+                          {"id": "b", "family": "code", "text": "x", "greedy": false}]})")
+                      .prompts[1]
+                      .greedy == false,
+              "a request asked with the model's own sampling");
+    // One engine version's records: no other answers a start (spec/pairs.h pair_current).
+    for (const auto& pair : registry.pairs()) {
+        failures +=
+            check(pair_current(pair), pair.target_repo + " was measured by " +
+                                          pair.tune.key.engine + ", not by " + kSpecEngineVersion);
     }
     const auto* gemma = corpus.tokens_for("v1:9a7777576d37749e");
     failures += check(gemma != nullptr && gemma->prompts.size() == corpus.prompts.size() &&

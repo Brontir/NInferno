@@ -638,7 +638,7 @@ int spec_tune(const Arguments& args, const Model& model, DeviceContext& device, 
                 // Plain decode to the first stop id: one pass finds the length, the timed pass
                 // decodes exactly that many tokens in one call.
                 if (!timed) {
-                    out = session.decode(p.max_tokens);
+                    out = session.decode(std::min(p.max_tokens, spec::kPlainTuneTokens));
                     for (std::size_t i = 0; i < out.size(); ++i) {
                         if (std::find(stops.begin(), stops.end(), out[i]) != stops.end()) {
                             out.resize(i + 1);

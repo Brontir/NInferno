@@ -4,6 +4,7 @@
 
 #include "core/quant_label.h"
 #include "core/hub_revision.h"
+#include "spec/engine_support.h"
 #include "spec/manifest.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
@@ -37,10 +38,13 @@ void expect(bool ok, const std::string& what) {
     }
 }
 
+// A fixture as a record of this build's engine, whatever version measured it.
 sp::MeasuredPair load(const std::string& name) {
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/spec_pairs/" + name +
                      ".json");
-    return sp::parse_pair(nlohmann::json::parse(in));
+    auto pair            = sp::parse_pair(nlohmann::json::parse(in));
+    pair.tune.key.engine = sp::kSpecEngineVersion;
+    return pair;
 }
 
 } // namespace
@@ -277,6 +281,73 @@ int main() {
             }
             expect(sp::profile_for_target({&pair}, {}, &gpu).side_price.empty(),
                    "none of a drafter that drafts a block");
+
+            // Where the Engine's rounds choose their columns, a configuration is weighed as the
+            // round a server runs: the chains' time and tokens with those of its side drafts, each
+            // count of requests with its own (DECISIONS 232).
+            sp::SelectOptions qwen;
+            qwen.served         = sp::engine_support("qwen3_5_text");
+            const auto served   = sp::profile_for_target({&mtp}, qwen, &gpu);
+            const auto alone    = sp::profile_for_target({&mtp}, {}, &gpu);
+            const auto best     = served.overall.config;
+            const auto gain     = sp::measured_gain(served, best, std::nullopt),
+                       chains   = sp::measured_gain(alone, best, std::nullopt);
+            const auto at_one   = sp::columns_served(served, best, 1),
+                       at_eight = sp::columns_served(served, best, 8);
+            expect(served.draft_columns && !alone.draft_columns && at_one.yield > 1.05 &&
+                       at_one.over > 1 && at_one.over < at_one.yield && gain && chains &&
+                       std::abs(*gain / (*chains * at_one.yield / at_one.over) - 1) < 0.02,
+                   "a round with its side drafts yields more for its time");
+            expect(sp::columns_served(alone, best, 1).yield == 1 &&
+                       sp::columns_served(alone, best, 1).over == 1,
+                   "the chains alone where the Engine's rounds have none");
+            const auto cost = [&](std::int32_t streams, const sp::ColumnsServed& columns) {
+                return *prices.round_cost(best, {}, streams) * columns.over / columns.yield;
+            };
+            expect(std::abs(served.joint_scale.at(best.label()).at(8) /
+                                (cost(1, at_one) / cost(8, at_eight)) -
+                            1) < 1e-9,
+                   "under load each count's round has its own columns");
+            sp::GpuKey exact  = gpu;
+            exact.activations = ninferno::ActivationMode::Exact;
+            expect(sp::to_json(sp::profile_for_target({&mtp}, qwen, &exact)).dump() ==
+                       sp::to_json(sp::profile_for_target({&mtp}, {}, &exact)).dump(),
+                   "no side drafts under exact activations");
+
+            // Two drafters of one price a round: the one whose chains hold 2 % more tokens drafts
+            // no columns beside them, and gives way where the other's are counted.
+            auto two                            = mtp;
+            two.round_facts->drafters["dflash"] = layer;
+            std::erase_if(two.tune.measurements, [](const sp::Measurement& m) {
+                return m.config.enabled() && m.config.k != 3;
+            });
+            auto rival = two.tune.measurements;
+            std::erase_if(rival, [](const sp::Measurement& m) { return !m.config.enabled(); });
+            for (auto& m : rival) {
+                m.config.mode = sp::Mode::DFlash;
+                m.tokens += m.tokens / 50;
+                m.accepted += m.tokens / 50;
+            }
+            two.tune.measurements.insert(two.tune.measurements.end(), rival.begin(), rival.end());
+            two.tune.drafters.push_back({.name = "dflash", .kind = "dflash"});
+            expect(
+                sp::profile_for_target({&two}, {}, &gpu).overall.config.mode == sp::Mode::DFlash &&
+                    sp::profile_for_target({&two}, qwen, &gpu).overall.config.mode == sp::Mode::Mtp,
+                "the choice between drafters counts the side drafts");
+
+            // A model nobody measured: one card's records are its group where its own rounds are
+            // priced, two cards' or more where they are not.
+            const std::vector<sp::MeasuredPair> one = {mtp};
+            sp::SelectOptions file;
+            file.facts        = std::make_shared<const sp::RoundFacts>(*mtp.round_facts);
+            const auto priced = sp::pair_choice(one, "", "qwen3_5", {"mtp"}, 4.9, file, {},
+                                                "somebody/another-model@1", &gpu);
+            expect(priced && priced->step == sp::PairStep::Group &&
+                       priced->profile.overall.config.enabled(),
+                   "a group of one card where the rounds are priced");
+            expect(!sp::pair_choice(one, "", "qwen3_5", {"mtp"}, 4.9, file, {},
+                                    "somebody/another-model@1", nullptr),
+                   "no group of one card where nothing prices a round");
         }
         // A row as dear as the pass: no draft pays.
         sp::set_linear_price([](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t rows) {
@@ -571,36 +642,28 @@ int main() {
         expect(q6x && q6x->source.find("sibling org/m-GGUF Q8_0 (") != std::string::npos,
                "a nearer sibling of another drafter: the next one of the attached drafter");
     }
-    // The former engine's records (their rounds hold more than the drafter's drafts) answer only
-    // where no record of today does, whichever is nearer, and are never pooled with one.
+    // A record of another engine version answers nothing, neither its target nor a sibling.
     {
-        const auto of_former = [](sp::MeasuredPair pair) {
-            pair.tune.key.engine = sp::kSpecEngineFormer;
-            return pair;
-        };
-        auto q4           = mtp_q4;
-        q4.target         = "sha:q4";
-        q4.target_repo    = "org/m-GGUF@c0ffee Q4_K_M";
-        q4.target_bits    = 4;
-        auto q8           = q4;
-        q8.target         = "sha:q8";
-        q8.target_repo    = "org/m-GGUF@c0ffee Q8_0";
-        q8.target_bits    = 8;
-        const auto source = [&](const std::vector<sp::MeasuredPair>& pairs, const char* target,
-                                double bits) {
-            const auto choice = sp::pair_choice(pairs, target, "qwen3_5", {"mtp"}, bits, {}, {},
-                                                "org/m-GGUF@c0ffee");
+        auto q4             = mtp_q4;
+        q4.target           = "sha:q4";
+        q4.target_repo      = "org/m-GGUF@c0ffee Q4_K_M";
+        q4.target_bits      = 4;
+        auto old            = q4;
+        old.tune.key.engine = "ninferno-spec-2";
+        auto q8             = q4;
+        q8.target           = "sha:q8";
+        q8.target_repo      = "org/m-GGUF@c0ffee Q8_0";
+        q8.target_bits      = 8;
+        const auto source   = [&](const std::vector<sp::MeasuredPair>& pairs) {
+            const auto choice = sp::pair_choice(pairs, "sha:q4", "qwen3_5", {"mtp"}, 4, {}, {},
+                                                  "org/m-GGUF@c0ffee");
             return choice ? choice->source : std::string("none");
         };
-        expect(source({of_former(q4), q8}, "sha:q4", 4).find("sibling org/m-GGUF Q8_0 (1 lab") !=
-                   std::string::npos,
-               "today's sibling before the target's own former record");
-        const std::string own = source({of_former(q4), of_former(q8)}, "sha:q4", 4);
-        expect(own.find("registry pair org/m-GGUF@c0ffee Q4_K_M (1 lab card(s) of an earlier") == 0,
-               "the former records where there is none of today: " + own);
-        auto third            = q4;
-        third.tune.key.engine = "ninferno-spec-0";
-        expect(source({third}, "sha:q4", 4) == "none", "a version before that answers nothing");
+        expect(source({q4}).starts_with("registry pair org/m-GGUF@c0ffee Q4_K_M (1 lab card(s))"),
+               "a target's own record: " + source({q4}));
+        expect(source({old, q8}).starts_with("registry sibling org/m-GGUF Q8_0 (1 lab"),
+               "its record of another version gives way to a sibling's");
+        expect(source({old}) == "none", "a record of another version answers nothing");
     }
     // A group's records with the very drafter attached before its other ones.
     {
