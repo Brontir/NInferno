@@ -689,9 +689,12 @@ void ProgramImpl::prepare_active_capture(ActiveCaptureTransaction& transaction) 
                                                  SharedPrefixSlotRole::ReservedReplacement)) {
                 throw std::logic_error("shared capture replacement is not strictly releasable");
             }
+            // At least what it held alone when the capture was planned: what it shared with the
+            // victims of the capture's own pressure goes with it, now that they are gone.
             const detail::PhysicalResources removed = release_shared_prefix_state_strict(
                 *transaction.shared_index, SharedPrefixSlotRole::ReservedReplacement);
-            if (removed != transaction.capacity_preparation_removed) {
+            if (positive_resource_difference(transaction.capacity_preparation_removed, removed) !=
+                detail::PhysicalResources{}) {
                 throw std::logic_error("shared capture preparation release changed");
             }
             transaction.replacement_removed    = true;

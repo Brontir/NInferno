@@ -291,6 +291,27 @@ void test_both_let_go(bool keyed) {
     if (!faults.empty()) { throw std::runtime_error("both let go: " + faults.front()); }
 }
 
+// A long question of somebody else sends a conversation's pages to the Host. Then its last question
+// is asked in other words, from a point inside a page that the old question's shared prefix holds
+// too. The prefix gives way, and the page is the turn's alone, but on the Host: it has to be
+// restored and copied, not cut where it lies.
+void test_page_on_the_host(bool keyed) {
+    ninferno::EngineOptions options           = small_server(1, 2, 8);
+    options.max_context                       = 2048;
+    options.kv_capacity                       = ninferno::KvCapacityPolicy::explicit_capacity(2048);
+    options.context_cache.max_shared_prefixes = 2;
+    Server server(with("a page on the Host", keyed), options);
+    Chat chat{.id = 1, .keyed = keyed, .system = 300},
+        other{.id = 2, .keyed = keyed, .system = 300};
+    chat.question_of(505);
+    (void)server.computed(chat, "the first turn");
+    chat.question_of(413);
+    (void)server.computed(chat, "a next turn");
+    other.question_of(1098);
+    (void)server.computed(other, "somebody else");
+    server.edit(chat, 70);
+}
+
 // A client marks its prompt where the server puts the conversation's anchor. The conversation has
 // as many anchors as it may keep and the server as many shared prefixes, so one capture takes the
 // place of one of each: it frees two images, and the plan of the capture counts both.
@@ -369,6 +390,7 @@ int main() {
     test(test_shared_prompt);
     test(test_two_lanes);
     test(test_both_let_go);
+    test(test_page_on_the_host);
     test(test_mark_on_the_anchor);
     if (failed == 0) { std::cout << "OK conversations\n"; }
     return failed == 0 ? 0 : 1;

@@ -1477,8 +1477,10 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
                     // The only protected page outside the transferable full-page prefix is a
                     // partial tail. Once the complete victim set leaves it with one address
                     // reference, the consumed source can mutate that page in place and the COW
-                    // destination/copy disappear from the direct target transition.
+                    // destination/copy disappear from the direct target transition. Not one that
+                    // is on the Host alone: the source is cut before its pages are restored.
                     if (offset + 1U != protected_pages) { return false; }
+                    if (!device_resident) { continue; }
                     std::optional<bool>& prefix_fork =
                         resource == runtime::ContextResourceClass::MainKV
                             ? projection.source_text_prefix_fork_required
@@ -1488,12 +1490,11 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
 
                     detail::PhysicalResources transferred;
                     if (resource == runtime::ContextResourceClass::MainKV) {
-                        if (device_resident) { transferred.device.main_kv_pages = 1; }
-                    } else if (device_resident) {
+                        transferred.device.main_kv_pages = 1;
+                    } else {
                         transferred.device.backend_kv_pages = 1;
                     }
                     if (host_resident) { transferred.host.kv_bytes = stride; }
-                    if (transferred == detail::PhysicalResources{}) { return false; }
                     projection.ownership_transfer_delta.removed = checked_resource_sum(
                         projection.ownership_transfer_delta.removed, transferred);
                     projection.ownership_transfer_delta.added = checked_resource_sum(
@@ -2036,9 +2037,9 @@ bool ProgramImpl::compose_pressure_candidate(
         }
         const std::uint32_t required = paged_kv_pages(frontier);
         if (required == 0 || required > addresses.mapped_pages(address)) { return false; }
-        const LogicalKVPageHandle tail = addresses.logical_page(address, required - 1U);
-        const bool device_resident     = pages.device_resident(tail);
-        if (!device_resident && !pages.host_resident(tail)) { return false; }
+        if (!pages.device_resident(addresses.logical_page(address, required - 1U))) {
+            return false;
+        }
 
         std::uint32_t& added  = resource == runtime::ContextResourceClass::MainKV
                                     ? details.demand.reservation_added.device.main_kv_pages
@@ -2052,12 +2053,10 @@ bool ProgramImpl::compose_pressure_candidate(
         if (added == 0 || peak == 0) { return false; }
         --added;
         --peak;
-        if (device_resident) {
-            if (credit == std::numeric_limits<std::uint32_t>::max()) {
-                throw std::overflow_error("source KV Move credit overflow");
-            }
-            ++credit;
+        if (credit == std::numeric_limits<std::uint32_t>::max()) {
+            throw std::overflow_error("source KV Move credit overflow");
         }
+        ++credit;
 
         const auto copy = std::find_if(
             details.transfer_requirements.begin(), details.transfer_requirements.end(),
