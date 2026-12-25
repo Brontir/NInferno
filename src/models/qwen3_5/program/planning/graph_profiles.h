@@ -27,6 +27,9 @@ struct GraphRules {
     bool exact                   = false; // --activations exact
     int compute_capability       = 0;     // the card's, major * 10 + minor (0: not known)
     std::int32_t multiprocessors = 0;
+    // One may run beside the rounds (core/weight_walk.h): a masked drafter's are cut in two there
+    // (DecodeGraphDefinition::seam).
+    bool companion = false;
 };
 
 // Of a plan with its persistent layout, on the plan's card.
