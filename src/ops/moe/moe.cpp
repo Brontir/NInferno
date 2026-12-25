@@ -6,6 +6,7 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "core/ggml_frag.h"
+#include "core/kernel_recording.h"
 #include "core/layout.h"
 #include "core/moe_w4a8_blocks.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -1625,8 +1626,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             if (MoePrestage* pre = w.prestage; pre != nullptr) {
                 cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
                 CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
-                const bool wide = capture == cudaStreamCaptureStatusNone &&
-                                  a >= pre->min_assignments_per_expert * g.experts;
+                // The kernel warm-up records an eager call: its kernels are that call's.
+                const bool wide =
+                    (capture == cudaStreamCaptureStatusNone || KernelRecording::on(stream)) &&
+                    a >= pre->min_assignments_per_expert * g.experts;
                 if (pre->pending != nullptr) {
                     // Copies into the bank (this call's or, never taken, another layer's): no
                     // staging writes it before they have landed.
@@ -1651,7 +1654,6 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.arena_begin   = w.held_begin;
             s.arena_end     = w.held_end;
             s.staging       = w.staging;
-            s.zero          = w.zero_expert;
             s.stats         = w.stage_stats;
             s.plan          = w.stage_plan;
             // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be
@@ -1873,7 +1875,6 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         p.arena_begin   = n.held_begin;
         p.arena_end     = n.held_end;
         p.staging       = pre.bank;
-        p.zero          = n.zero_expert; // the kernel warm-up prestages nothing (#1618)
         p.plan          = pre.plan;
         p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
         if (n.device_cache != nullptr) p.cache = *n.device_cache;
@@ -2091,7 +2092,6 @@ bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, 
     s.ids         = ids;
     s.assignments = assignments;
     s.experts     = g.experts;
-    s.zero        = w.zero_expert; // the kernel warm-up prefetches nothing (#1618)
     s.tables[0]   = w.gate_up_experts;
     s.tables[1]   = w.down_experts;
     s.arena_begin = w.held_begin;
