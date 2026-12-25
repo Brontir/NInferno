@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <mutex>
 #include <stdexcept>
@@ -210,7 +211,7 @@ LinearPriceNs& linear_price() {
     return price;
 }
 
-// One pass's dense matrices on one board: seconds by rows, each width asked once.
+// Matrices a pass runs one after another, on one board: seconds by rows, each width asked once.
 class Matrices {
 public:
     Matrices(CardRates card, std::vector<LinearGroup> groups)
@@ -256,25 +257,43 @@ Asked& asked() {
     return matrices;
 }
 
-// Null where the pass lists no dense matrix (facts written before they were listed).
-std::shared_ptr<Matrices> matrices_of(const PassFacts& pass, const CardRates& card) {
-    std::vector<LinearGroup> dense;
+// Null where there is none.
+std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const CardRates& card) {
+    std::erase_if(groups,
+                  [](const LinearGroup& g) { return g.count <= 0 || g.n <= 0 || g.k <= 0; });
+    if (groups.empty()) { return nullptr; }
     std::string key = std::to_string(card.pci_device_id) + ":" +
                       std::to_string(card.compute_capability) + ":" + std::to_string(card.sms) +
                       ":" + std::to_string(card.clock_hz) + ":" +
                       std::to_string(card.dram_bytes_per_s) + ":" + std::to_string(card.l2_bytes) +
                       ":" + std::to_string(int(card.activations));
-    for (const LinearGroup& g : pass.linears) {
-        if (g.expert || g.count <= 0 || g.n <= 0 || g.k <= 0) { continue; }
-        dense.push_back(g);
+    for (const LinearGroup& g : groups) {
         key += "|" + g.format + ":" + std::to_string(g.n) + ":" + std::to_string(g.k) + ":" +
-               std::to_string(g.count) + (g.a16 ? ":a16" : "");
+               std::to_string(g.count) + (g.a16 ? ":a16" : "") + (g.expert ? ":expert" : "");
     }
-    if (dense.empty()) { return nullptr; }
     const std::lock_guard<std::mutex> lock(asked().mutex);
     auto& at = asked().by_key[key];
-    if (!at) { at = std::make_shared<Matrices>(card, std::move(dense)); }
+    if (!at) { at = std::make_shared<Matrices>(card, std::move(groups)); }
     return at;
+}
+
+// A pass's dense matrices: null where it lists none (facts written before they were listed).
+std::shared_ptr<Matrices> dense_of(const PassFacts& pass, const CardRates& card) {
+    auto groups = pass.linears;
+    std::erase_if(groups, [](const LinearGroup& g) { return g.expert; });
+    return matrices_of(std::move(groups), card);
+}
+
+// `size` of each layer's routed experts as one matrix a bank: null where the pass lists no bank.
+std::shared_ptr<Matrices> experts_of(const PassFacts& pass, std::int64_t size,
+                                     const CardRates& card) {
+    auto groups = pass.linears;
+    std::erase_if(groups, [](const LinearGroup& g) { return !g.expert; });
+    for (LinearGroup& g : groups) {
+        g.n *= size;
+        g.count /= pass.experts;
+    }
+    return matrices_of(std::move(groups), card);
 }
 
 } // namespace
@@ -299,9 +318,9 @@ struct StepPrices::Impl {
         node = launch_seconds(card.compute_capability / 10, card.compute_capability % 10,
                               LaunchKind::GraphNode)
                    .value_or(0);
-        target = matrices_of(facts.target, card);
+        target = dense_of(facts.target, card);
         for (const auto& [mode, d] : facts.drafters) {
-            drafters.emplace(mode, matrices_of(d.pass, card));
+            drafters.emplace(mode, dense_of(d.pass, card));
         }
     }
 
@@ -324,28 +343,34 @@ struct StepPrices::Impl {
 
     [[nodiscard]] double clocks_per_s() const { return double(card.sms) * card.clock_hz; }
 
-    // The routed experts a call of `rows` rows reads, seconds. A call reads and decodes each once
-    // over the rows routed to it, so they are priced as one matrix of them all; at the DRAM rate of
-    // their bytes where that has no price.
+    // The routed experts a call of `rows` rows reads, seconds. A call reads and decodes each once a
+    // tile of the rows routed to it, so they are priced as one matrix of them all over the rows of
+    // the tiles they run; at the DRAM rate of their bytes where that has no price. The matrix is
+    // asked at the powers of two beside their number: a price is a launch and a rate past it, and
+    // every width of a round reads another number of them.
     [[nodiscard]] double experts(const PassFacts& pass, std::int32_t rows,
                                  std::int32_t streams) const {
         const double share = moe_read_fraction(pass, rows / streams, streams);
-        const auto read    = std::max<std::int64_t>(1, std::llround(share * pass.experts));
-        const auto each    = std::max<std::int64_t>(
-            1, std::llround(double(rows) * pass.experts_used / double(read)));
-        double seconds = 0;
-        for (LinearGroup bank : pass.linears) {
-            if (!bank.expert) { continue; }
-            const double calls = double(bank.count) / pass.experts;
-            bank.n *= read;
-            const double ns = linear_price() ? linear_price()(card, bank, std::int32_t(each)) : 0;
-            if (!(ns > 0)) {
-                seconds = 0;
-                break;
+        const double read  = std::max(1.0, share * pass.experts);
+        const auto tiles   = moe_expert_tiles(double(rows) * pass.experts_used / read);
+        const auto seconds = [&](std::int64_t size) {
+            const auto banks = experts_of(pass, size, card);
+            double sum       = 0;
+            for (std::int32_t r = 1; r <= kMoeTileRows; ++r) {
+                const double some = tiles[static_cast<std::size_t>(r)];
+                if (some <= 0) { continue; }
+                const auto one = banks ? banks->over(r) : std::nullopt;
+                if (!one) { return 0.0; }
+                sum += some * *one;
             }
-            seconds += calls * ns * 1e-9;
-        }
-        return seconds > 0 ? seconds : share * pass.expert_bytes / card.dram_bytes_per_s;
+            return sum;
+        };
+        const auto below =
+            static_cast<std::int64_t>(std::bit_floor(static_cast<std::uint64_t>(read)));
+        const double few  = seconds(below);
+        const double more = few > 0 ? seconds(2 * below) : 0;
+        return more > 0 ? std::lerp(few, more, read / double(below) - 1)
+                        : share * pass.expert_bytes / card.dram_bytes_per_s;
     }
 
     // A pass's matrices, its routed experts apart.
@@ -363,7 +388,7 @@ struct StepPrices::Impl {
     [[nodiscard]] std::shared_ptr<Matrices> head_of(const std::string& mode, const PassFacts& head,
                                                     const ProposalRows& rows) const {
         auto& at = heads[{mode + (rows.q4 ? "q4" : ""), rows.of(mode)}];
-        if (!at) { at = matrices_of(head_over_rows(head, rows.of(mode), rows.q4), card); }
+        if (!at) { at = dense_of(head_over_rows(head, rows.of(mode), rows.q4), card); }
         return at;
     }
 };
