@@ -44,8 +44,9 @@ public:
     struct CheckpointPolicy {
         PlanningOwnerId owner;
         CheckpointRef checkpoint;
-        std::uint32_t demand_mask          = 0;
-        std::uint32_t own_demand           = 0;
+        PortfolioDemandMask demand_mask    = 0;
+        PortfolioDemandMask own_demand     = 0;
+        std::uint32_t use_share            = kPaceUnit; // ContextPortfolioCheckpointValue's
         std::uint64_t rebuild_ns           = 0;
         std::uint64_t baseline_recovery_ns = 0;
     };
@@ -59,13 +60,19 @@ public:
         std::span<const OwnerPolicy> owner_policies;
         std::span<const CheckpointPolicy> checkpoint_policies;
         std::optional<PlanningOwnerId> direct_shared_victim;
-        std::uint32_t candidate_demand_mask         = 0;
-        std::uint32_t candidate_own_demand          = 0;
+        PortfolioDemandUses demand_uses;
+        PortfolioDemandMask candidate_demand_mask = 0;
+        // The running request itself: it asks for the shared prefix it publishes.
+        PortfolioDemandMask candidate_request       = 0;
         std::uint64_t candidate_rebuild_ns          = 0;
         // The uses the candidate's checkpoint is valued with: those expected of the private
         // continuation it is published into when the baseline does not already publish it, 0 when
         // the baseline publishes it too (the private part is then no gain).
         std::uint32_t candidate_expected_uses       = 0;
+        // What a turn that goes on from the checkpoint computes up to it without the capture: all,
+        // or the way from the last checkpoint below it that the continuation keeps.
+        std::uint64_t candidate_recompute_ns        = 0;
+        std::uint32_t candidate_use_share           = kPaceUnit; // OwnerPolicy's uses that do so
         std::uint64_t private_baseline_immediate_ns = 0;
         std::uint32_t blocked_runnable_requests     = 0;
         std::uint32_t stable_scenario_ordinal       = 0;
@@ -373,18 +380,20 @@ private:
                 .explicit_shared_credit = policy.explicit_shared_credit,
             });
         }
-        const PlanningOwnerId candidate_owner = next_candidate_owner(input.owner_policies);
+        // The capture's checkpoint is up to two owners': the running continuation's, which goes on
+        // from another of its own without it, and a shared prefix, which nobody has without it.
+        const PlanningOwnerId shared_candidate = next_candidate_owner(input.owner_policies);
+        const PlanningOwnerId private_candidate{.value = shared_candidate.value + 1U};
         const bool candidate_credit =
             input.capture->publishes_shared &&
             (has_shared_candidate_evidence(input.capture->shared_evidence,
                                            SharedCandidateEvidence::ExplicitBoundary) ||
              has_shared_candidate_evidence(input.capture->shared_evidence,
                                            SharedCandidateEvidence::RequestedAutomatic));
-        owner_scratch_.push_back(ContextPortfolioOwnerPolicy{
-            .owner                  = candidate_owner,
-            .expected_uses          = input.candidate_expected_uses,
-            .explicit_shared_credit = candidate_credit,
-        });
+        owner_scratch_.push_back(
+            {.owner = shared_candidate, .explicit_shared_credit = candidate_credit});
+        owner_scratch_.push_back(
+            {.owner = private_candidate, .expected_uses = input.candidate_expected_uses});
 
         checkpoint_scratch_.clear();
         for (const CheckpointPolicy& policy : input.checkpoint_policies) {
@@ -403,23 +412,36 @@ private:
                 .owner                = policy.owner,
                 .demand_mask          = policy.demand_mask,
                 .own_demand           = policy.own_demand,
+                .use_share            = policy.use_share,
                 .rebuild_ns           = policy.rebuild_ns,
                 .baseline_recovery_ns = policy.baseline_recovery_ns,
                 .target_recovery_ns   = target_recovery,
             });
         }
-        checkpoint_scratch_.push_back(ContextPortfolioCheckpointValue{
-            .owner                = candidate_owner,
-            .demand_mask          = input.candidate_demand_mask,
-            .own_demand           = input.candidate_own_demand,
-            .rebuild_ns           = input.candidate_rebuild_ns,
-            .baseline_recovery_ns = input.candidate_rebuild_ns,
-            .target_recovery_ns   = price_checkpoint_recovery_work(
-                machine_cost, input.capture->projected_recovery_work),
-        });
+        const std::uint64_t captured_ns =
+            price_checkpoint_recovery_work(machine_cost, input.capture->projected_recovery_work);
+        if (input.capture->publishes_shared) {
+            checkpoint_scratch_.push_back({
+                .owner                = shared_candidate,
+                .demand_mask          = input.candidate_demand_mask | input.candidate_request,
+                .rebuild_ns           = input.candidate_rebuild_ns,
+                .baseline_recovery_ns = input.candidate_rebuild_ns,
+                .target_recovery_ns   = captured_ns,
+            });
+        }
+        if (input.capture->publishes_private) {
+            checkpoint_scratch_.push_back({
+                .owner                = private_candidate,
+                .demand_mask          = input.candidate_demand_mask,
+                .use_share            = input.candidate_use_share,
+                .rebuild_ns           = input.candidate_rebuild_ns,
+                .baseline_recovery_ns = input.candidate_recompute_ns,
+                .target_recovery_ns   = std::min(input.candidate_recompute_ns, captured_ns),
+            });
+        }
 
         const ContextPortfolioValueResult portfolio =
-            portfolio_value_.fold(owner_scratch_, checkpoint_scratch_);
+            portfolio_value_.fold(owner_scratch_, checkpoint_scratch_, input.demand_uses);
         const std::uint64_t multiplier =
             static_cast<std::uint64_t>(input.blocked_runnable_requests) + 1U;
         const std::uint64_t target_immediate = saturating_multiply(

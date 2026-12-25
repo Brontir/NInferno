@@ -1323,7 +1323,7 @@ std::uint64_t computed_tokens(const Stream& stream, bool paced) {
     std::vector<Idle> idle;
     std::vector<std::uint32_t> held(4096); // the tokens a conversation has come to
     std::vector<std::uint32_t> systems;    // the system prompt of each request so far
-    rt::UsualPause usual;
+    rt::UsualPace usual;
     std::uint32_t next_page = 0, next_image = 0;
     std::uint64_t computed = 0;
     for (std::uint64_t now = 0; now < stream.requests.size(); ++now) {
@@ -1442,10 +1442,7 @@ std::uint64_t computed_tokens(const Stream& stream, bool paced) {
             .pace         = {.first = now, .latest = now},
             .owner = {.checkpoints = {checkpoint(kEndpoint, total), checkpoint(kClosure, prompt)},
                       .pages       = pages}};
-        if (source) {
-            left.pace.first   = source->pace.first;
-            left.pace.returns = source->pace.returns + 1U;
-        }
+        if (source) { left.pace = rt::next_turn(source->pace, now); }
         idle.push_back(std::move(left));
         if (begins) {
             pages.resize(pages_of(request.system));

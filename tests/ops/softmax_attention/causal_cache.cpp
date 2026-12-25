@@ -2340,6 +2340,30 @@ int run_batch_case(DeviceExecutionView execution, const Geometry& geometry, KvCa
             ++failures;
         }
 
+        // The prompt kernel and the invariant routes know one chain a row: the Op refuses the
+        // side columns there, whatever the storage.
+        if (beside) {
+            const auto refused = [&] {
+                try {
+                    launch();
+                } catch (const std::invalid_argument&) { return true; }
+                return false;
+            };
+            const bool prefill = [&] {
+                const ops::ScopedPrefillRoutes profile(true);
+                return refused();
+            }();
+            const bool invariant = [&] {
+                const ops::ScopedInvariantRoutes profile(true);
+                return refused();
+            }();
+            if (!prefill || !invariant) {
+                std::cerr << label << ": side columns accepted under the "
+                          << (prefill ? "invariant" : "prefill") << " route profile\n";
+                ++failures;
+            }
+        }
+
         // Handing the Op a gate must produce exactly what applying sigmoid_mul afterwards
         // produces -- on the route that folds the multiply into the reduce epilogue and on the
         // routes that fall back to the standalone kernel alike. Re-running the Op is safe:

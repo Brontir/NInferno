@@ -1466,11 +1466,12 @@ void every_board(const std::vector<Case>& cases) {
 // mtp:2+head; the plain arena grows with the context (the QSA bitmap and attention: pools = keys /
 // 4 a row; its scores are tiled to a budget since #1577). The same model from a hub GGUF's header
 // (no artifact): the facts name the same Qwen4 geometry as the artifact's config, and the dry run
-// adds Qwen4's context-dependent terms to the formula (detail::qwen4_context_workspace_bytes, the
+// adds Qwen4's context-dependent terms to the formula (detail::qwen4_context_workspace, the
 // start's own functions): between 262,144 and 370,688 tokens, where the QSA call is the peak stage
 // of the widest arena in both, the workspace grows by exactly the start's; at 370,688 it is at
 // least the start's and within a quarter above it (the formula's route scratch and activations
-// stand beside the terms: ~330 MB at chunk 4096).
+// stand beside the terms: ~330 MB at chunk 4096), under MTP too, whose prompt's block runs after
+// the layers and takes none of theirs.
 void qwen4(const DeviceClass& device, const Layout& layout, const std::string& name) {
     const ScopedDeviceClass substitute(device);
     constexpr std::uint32_t kProposalRows = 32768;

@@ -896,6 +896,50 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
                       "a call kept on the streaming tiles over the wide ones, at most",
                       "a board left out loses 0.0 to 12.6 %",
                       "tools/fits/moe/wide_slots.py, DECISIONS 184")},
+    {kMoeInternal, "kMoeNarrowTileSlots",
+     Holdout::checked(
+         "moe_bench, 1997 calls on the int8 tiles of 16, 32 and 64 slots at 1 to 64 slots an "
+         "expert (RTX 2080 Ti to 256), 18 layers in 15 formats, E 32 to 256: RTX 2080 Ti, 3060, "
+         "3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti, 5090; the RTX 4070 Ti, IQ4_NL and "
+         "Q5_1 were predicted first",
+         "each board in turn: the pair of least mean loss on the other eight (12 and 34)",
+         "a call's time over the best of the three tiles; a tile's over its best count",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
+         "tools/fits/moe/w4a8_tiles.py, DECISIONS 195")},
+    {kMoeInternal, "kMoeMiddleTileSlots",
+     Holdout::checked(
+         "the same runs", "the same pairs",
+         "a call's time over the best of the three tiles; a tile's over its best count",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
+         "tools/fits/moe/w4a8_tiles.py, DECISIONS 195",
+         "for boards whose SM holds two CTAs of the 64-slot tile; an RTX 2080 Ti's holds one and "
+         "has no such limit (moe_w4a8_wide_pays)")},
+    {kMoeInternal, "kMoeLightReadClocks",
+     Holdout::checked(
+         "the same runs, the tiles of 16 and 32 slots with 3 or 4 CTAs an SM and as many as fit",
+         "each board in turn: the pair of least mean loss on the other eight (0.083 or 0.108, and "
+         "0.14)",
+         "a call's time over the best of the three tiles; a tile's over its best count",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
+         "tools/fits/moe/w4a8_tiles.py, DECISIONS 195",
+         "0.082 loses 0.1 % more on average, 0.084 too (the RTX 3090's Q4, 9 to 13 % by as many as "
+         "fit)")},
+    {kMoeInternal, "kMoeHeavyReadClocks",
+     Holdout::checked(
+         "the same runs", "the same pairs",
+         "a call's time over the best of the three tiles; a tile's over its best count",
+         "a board left out loses 0.1 to 0.6 % by the tiles, 0.0 to 1.8 % by the counts",
+         "tools/fits/moe/w4a8_tiles.py, DECISIONS 195")},
+    {kMoeInternal, "kMoeFewBanks",
+     Holdout::none(
+         "the same runs: three CTAs of 16 slots over four where both banks of a layer are heavy, "
+         "-8.6 % of the time on the RTX 4090 (3.0 DRAM banks an SM), -4.3 % on the 4070 Ti (3.2), "
+         "+1.9 % on the 4060 Ti (3.8), +1.7 % on the 4070 Ti SUPER (3.9), +5.4 % on the 5090 (6.0)",
+         "placed between 3.2 and 3.8: no measured board lies there; the RTX 4080 (3.37) and 4070 "
+         "SUPER (3.43) do, on the side of three CTAs, where an error costs less: 1.9 % of the "
+         "experts' time on average and 4.2 % at most, as on the 4060 Ti; four would cost the 4070 "
+         "Ti 4.8 and 13.7 %",
+         "moe_internal.h at moe_w4a8_ctas; DECISIONS 195")},
     {kMoeInternal, "kDownWarpSteps",
      Holdout::checked(
          "moe_bench, a call by the down stage's schedule, exact to 0.2 us: 41 formats and K "

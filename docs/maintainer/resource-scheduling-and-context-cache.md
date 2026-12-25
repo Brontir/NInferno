@@ -68,7 +68,10 @@ but it keeps no copy of physical occupancy, refcounts, free pages, or Host arena
 
 The ResourceManager's logical protection of an active request is stored as an owner edge, not as a catalog capability or a refcount mirror.
 A capability generation is a transient structural snapshot for planning/transactions; an owner edge is a logical lease that lasts until the active request's terminal
-settlement. When another reader changes the Device/Host residency of the same owner, the generation may advance, but this does
+settlement, or to the first capture of a conversation's later turns: no Fork is open then, so the request runs on a state of its own, and the
+checkpoint it went on from may go (`Program::release_sources`). Held to the end, a system prompt kept its image from the state that the
+conversation's next turn needs, and that turn began at the system prompt again, and so did every one after it. A conversation's first turn does
+hold its beginning to the end: another conversation has just asked for it. When another reader changes the Device/Host residency of the same owner, the generation may advance, but this does
 not make existing owner edges stale. All active logical reference counts are derived from these edges.
 
 ### 2.3 Program
@@ -396,7 +399,7 @@ only its image is left, or the requests already waiting take all the others (`ca
 Host itself and the sequence goes on in that image: a Snapshot instead of a Fork. Without a Host tier nothing moves: the
 Fork is the only placement, and a request that lacks an image waits for a finish.
 
-What running requests keep (their checkpoints, and those of the owners they resumed from) can move but not be evicted.
+What running requests keep (their checkpoints, and those of the owners they resumed from, while they hold them) can move but not be evicted.
 So all of it must fit in the cached images and the Host slots (`checkpoint_has_place`): a capture beyond that is
 skipped, and every idle lane finds an image for the next request.
 
@@ -482,6 +485,11 @@ through the primary binding: if it is retained by another surviving owner it exi
 checkpoint of the active lineage it is counted once through that checkpoint. Otherwise the same allocation would be charged twice, and a legal
 Fork would be misjudged as exceeding the active guarantee.
 
+What a running request holds is counted when it is asked for (`lane_resources`): its owner-exclusive pages and images, and its lane. No tally is kept beside
+them. A request shares pages with idle owners, and any of those may go while it runs: evicted or cut by a capture's pressure, taken over by another
+request, cleared with a cancelled one. The last page reference left is then the request's, and a tally has to be told so at each of these places. One that
+was not told underflowed at the next capture, and the Engine reset.
+
 ### 6.2 Terminal and Capture
 
 A TerminalPending request keeps holding its `SequenceHandle` and complete reservation until the Program completes either:
@@ -527,6 +535,15 @@ The ResourceManager builds a bounded candidate set for the selected request:
 When the same capability is hit through different indexes, it is deduplicated first. The Program performs exact verification on each shortlist entry
 and produces an `AdmissionCandidate`. A candidate fixes the source, destination, prompt, and request work, but does not decide in advance
 Move/Fork, victims, or final placements.
+
+A request that goes on from a long anchor (an edited question, or a next turn whose closure found no place) leaves behind what its conversation
+holds past that anchor. The candidate retains the source, so that this branch stays while there is room for both. Where it does not fit, a second
+candidate takes the conversation over (`ConsumeToActive`), and the branch is the first to go; the conversation of another session is only ever
+retained. On a server of one lane and two cached images all three belong to one conversation, and beside a retained source there is never room:
+without the second candidate every second turn of a person alone began at the root.
+
+A conversation taken over keeps no point past the anchor, not even the turn closure that the prompt reads up to again: its keys are cut at the
+anchor, and a request that ends on the way there would leave the closure without them. The request captures it anew when it comes to it.
 
 Root always exists. It does not reuse continuation state and represents normal prefill from the start of the prompt.
 
@@ -576,9 +593,12 @@ target with strictly positive gain exists, the private baseline or Skip is execu
 
 Private checkpoints (TurnClosure, ResponseReplay, long anchor) use the same planner and the same rule:
 if private-only capture is feasible in spare capacity it is published directly; if not feasible (the Device/Host State slots are full of inactive owners),
-it enters the planner as a scenario, where the candidate is the new checkpoint of the active continuation it joins, counted by the uses
+it enters the planner as a scenario, where the candidate is the new checkpoint of the active continuation it joins, counted by the turns
 expected of that continuation, and the victims are all legal inactive owners (the request's own lineage is the evidence for a private
-checkpoint and does not need the pressure evidence that shared requires). Only with a strictly positive gain does it evict/demote; otherwise Skip.
+checkpoint and does not need the pressure evidence that shared requires). A turn that goes on from it saves the way from the last checkpoint
+below it that the conversation keeps, or from a shared beginning, not the way from root. Only with a strictly positive gain does it evict/demote; otherwise Skip.
+An anchor of the conversation's own may give up its image as well (`own_replacements`), when the turns expected save more by the new checkpoint
+than the edits expected lose by the old one.
 Without this path, once the catalog fills all State slots, every new request would skip its own checkpoint, while its endpoint would still evict an old owner
 at finish: the old owner would stay forever and the new checkpoint would never be saved (repeated requests and the next conversation turn
 would all re-prefill from root for a recurrent-state model).
@@ -678,10 +698,22 @@ independently; a binding the machine did not measure takes the machine's class p
 
 ### 8.3 Portfolio Value and Future Loss
 
-The ResourceManager stores the most recent 32 requests that were successfully materialized as Active. Each demand record stores the reuse domain
-and the prefix keys that request exact-matched, selected, or could create; it does not store the prompt, media content, raw session text, or API
-cache keys. A request with an Engine session key uses its stable digest as the domain; each request without a session key forms an independent
-domain.
+The ResourceManager stores the most recent 32 requests that were successfully materialized as Active. Each demand record stores the reuse domain,
+the pace of its conversation (below), a key of the prompt up to the end of its last question and one up to the end of the answer, and the prefix keys that
+request exact-matched, selected, or could create; it does not store the prompt, media content, raw session text, or API cache keys. A request with an Engine session key uses its stable
+digest as the domain; each request without a session key forms an independent domain.
+
+The records tell of the requests to come (`demands_of_window`):
+
+- a conversation that began in the window, of another that begins the same way: one use of each prefix it asked for, but not of the end of its own
+  question, behind which only the conversation itself goes on, unless two conversations have asked for it word for word: that is a beginning as well,
+  and it takes no number of requests to tell;
+- the last turn of an idle conversation, of its next turns: as many uses as are expected of it (\(u_o\) below). They go on from the conversation's own
+  checkpoints or, with none left, from the deepest prefix of others that this turn asked for.
+
+So a system prompt is worth one use for every conversation begun with it, however many turns that one had, and all the turns of the conversations that
+have no state of their own any more. Counted by all the requests that began with it, it took the place of the states of the very conversations that asked
+for it; counted by the new conversations alone, it was given up under three people who shared it, and two of them read it anew at every turn.
 
 For a checkpoint \(p\) and the complete portfolio state \(S\):
 
@@ -694,8 +726,10 @@ the common runner prices them with the same immutable machine cost model of this
 a recipe for the policy layer. Each demand takes only the maximum saving over all matching checkpoints:
 
 \[
-EmpiricalValue(S)=\sum_q\max_{p\ matches\ q}Saving(p,S)
+EmpiricalValue(S)=\sum_q w_q\max_{p\ matches\ q}Saving(p,S)
 \]
+
+with \(w_q\) the uses expected of the demand, 1 or \(u_o\).
 
 Thus nested prefixes such as tools, instructions, and the full prompt are not priced repeatedly for the same future request. Adding the not-yet-expired
 explicit shared credit gives the public value:
@@ -710,37 +744,67 @@ within the owner:
 
 \[
 PrivateLoss_o(S_b,S_t)=u_o\max_{p\in o}
-\max(0,Saving(p,S_b)-Saving(p,S_t))
+s_p\max(0,Saving(p,S_b)-Saving(p,S_t))
 \]
+
+\(s_p\) is the share of the turns that would go on from \(p\) with all the points of the conversation there (`TurnPoints`), measured on this
+server: of the end of an answer, the share of turns that hand it back as it was generated (begun with a half); of the end of the last question, 1; of an
+anchor, the share of turns that ask the question after it in other words (begun with one in sixteen), once more for each further question back. A turn
+tells both by its text, whatever state it goes on from (`tell_where_it_begins`): it begins with the last question and the last answer, with the last
+question alone, or only with an earlier one. Told by the state it went on from, the answers' ends of a template that never hands one back kept their
+images: no turn was seen to pass them by once nothing else was left of a conversation.
 
 `PrivateLoss` of different owners is summed. This way, nested checkpoints of the same continuation are not all treated as future requests,
 nor does a still-usable end checkpoint mask the loss of an earlier TurnClosure or long anchor.
 
-The turn that left a checkpoint matches it as well: the end of its own prompt is a place it could have started from. The next turn is
-expected already, so for the last turn of an owner's conversation the owner's own checkpoints (`own_demand`) only stand in for a prefix of
-someone else's that this turn matches: while they are there, a lost system prompt costs this turn nothing; once they are gone, it asks for
-the prompt as any other request does; and their own loss is the private loss alone. Counted twice, a one-time request that had just been
-answered weighed more than several short sessions, for 32 requests.
+Where the next turns of an idle conversation count for a prefix of others, its own checkpoints (`own_demand`) stand in for it, each as often as a turn
+goes on from it (\(s_p\)), and count for no more than that prefix would save: while they are there, a lost system prompt costs these turns nothing; once
+they are gone, the turns ask for it; and their own loss is the private loss alone.
 
 \(u_o\) is the number of uses expected of the conversation among the next 32 requests, as the public value counts the uses of a prefix among the last
 32 (`conversation_pace.h`):
 
 \[
-u_o=\frac{32}{\max(g_o,\ n_o)}
+u_o=\frac{32}{\max(g_o,\ n_o)}\cdot\frac{a_o+a}{r_o+1}
 \]
+
+The first factor is the number of turns expected (`expected_turns`), the second the share of them that go on from a state that has waited while
+others were served:
 
 - \(n_o\) is its silence: the requests admitted since its last turn.
 - \(g_o\) is its usual pause, in requests as well: the mean of its own pauses and of one to begin with. That one is what the server is used
   to, measured on the conversations that come back (a running mean, a sixteenth of the way to each pause); four times that for an owner
   without a session key (RecentPrivate). The mean starts at 8, which is soon forgotten: started at 2 or at 32, the streams below change by
   2 % at most.
+- \(r_o\) counts the turns after its first, \(a_o\) those of them that others were admitted before, and \(a\) is their share on this server. A turn that
+  follows the last one at once goes on from what that one has just left. A person who asks ten questions in a row and then begins another chat has needed no
+  state to wait; counted by all the ten turns, the old chat pushed the system prompt out, and every new chat read it again. A private checkpoint that is
+  about to be captured counts by all the turns, the next one included.
 
 A conversation that comes back every other request counts 16 times, one that has been silent for 64 requests half a time. Until it is late
 it counts in full, however long its pauses are. Three owners do not follow their own pace:
 
 - of a Disposable one nothing is expected, whatever it did before: 1/65536 of a use, which tells only between two of them;
 - a session a router keeps (`CacheRetentionHint::Kept`) is never late: until it is released, \(n_o\) does not count;
-- the branch a session has left begins again, as a RecentPrivate owner that never came back.
+- the branch a conversation has left begins again, as an owner that never came back: RecentPrivate, or Disposable without a session key.
+
+A pace belongs to a conversation, not to an entry of the catalog. A request is the next turn of its session's conversation or, without a key, of the one
+in the window with the latest question that its prompt begins with (`earlier_turns_of`), whatever state it goes on from and even if none is left. Known by
+the state it went on from alone, a conversation that had lost its states was a new one at every turn, and never got a place for one.
+
+Where a capture of the running request asks for a place, an idle conversation is weighed as long as it is after its next turn, if that turn adds what
+its last one did (`uses_beside_running`):
+
+\[
+u'_o=u_o\left(1+\frac{d_o}{L_o}\right)
+\]
+
+- \(L_o\) is its length up to the end of its last question, \(d_o\) the length its last turn added to that.
+
+The running conversation has just had the turn that the idle ones are still to have, so its state is a turn longer than theirs. Weighed as they are, each
+new state was the longest among conversations of about one length that take turns, and it took the place of the one whose turn was next: with two images,
+three people behind a system prompt of 300 to 1,500 tokens read their conversations from the first token at every turn, once these had outgrown the prompt.
+Now the places stay with the same conversations, and only the others are read again.
 
 The numbers 16, 4 and 1 of the three classes were the whole weight before. A conversation then kept its price long after it was over: the
 long ones, the dearest to rebuild, stayed, and one that had spoken a moment ago went, so that a better search computed more in a steady mix
@@ -754,11 +818,17 @@ conversations take turns and all but one fit, the one silent for longest is the 
 |---|---:|---:|---:|
 | a mix of sessions and one-time requests | 7,994,027 | +2.3 % | −17.4 % |
 | six conversations in strict turn where five fit | 4,557,123 | −0.5 % | −0.5 % |
-| bursts of long one-time requests over four conversations | 11,758,791 | −0.1 % | −22.5 % |
-| forty short conversations under one system prompt | 1,608,614 | −4.1 % | −20.5 % |
+| bursts of long one-time requests over four conversations | 11,758,791 | −0.1 % | −21.6 % |
+| forty short conversations under one system prompt | 1,608,614 | −4.1 % | −20.4 % |
 
-A server that has just started has no pauses of its own yet. Over its first 32 requests, 1,000 streams of each kind, the four are at −0.01, +0.38
-(±0.15, one standard error), −16.2 and 0.00 %, over its first 64 at −0.19, −0.18 (±0.13), −28.5 and −0.84 %.
+A server that has just started has no pauses of its own yet. Over its first 32 requests, 1,000 streams of each kind, the four are at 0.00, +0.24
+(±0.15, one standard error), −14.0 and 0.00 %, over its first 64 at −0.13, −0.05 (±0.13), −28.6 and −0.04 %.
+
+Those streams have one state a conversation. What several states of one are worth beside each other shows in simulated people: one, two and three of
+them on one lane with two cached images and no Host tier, with session keys and without, with edited questions, behind a system prompt of 4,000 tokens or
+none, 20 mixes in all. They compute 1,260,172 prompt tokens, 2,549,907 when only the states of other conversations gave way, and 410,632 if every state
+were kept. `ninferno_qwen3_5_engine_conversations_test` holds the engine to the cases with one right answer: a person alone, two in turns, a new chat, and
+three behind one system prompt never read a prompt again that a state could have saved.
 
 Of a shared owner no uses are expected beyond those counted. `ExplicitBoundary` or `RequestedAutomatic` brings an owner-scoped credit at publication time;
 it is consumed on the first later exact match, or expires after 32 successful materializations.
@@ -781,8 +851,8 @@ NetGain=PublicValue(S_t)-PublicValue(S_b)
 \]
 
 \(PrivateGain_o\) is the same expression in the opposite direction:
-\(u_o\max_{p\in o}\max(0,Saving(p,S_t)-Saving(p,S_b))\). Pressure can only lower the saving of existing owners,
-so the gain comes only from the published candidate checkpoint: it counts by the uses expected of the continuation it joins;
+\(u_o\max_{p\in o}s_p\max(0,Saving(p,S_t)-Saving(p,S_b))\). Pressure can only lower the saving of existing owners,
+so the gain comes only from the published candidate checkpoint: it counts by the turns expected of the continuation it joins;
 when the baseline has already published that private checkpoint, by none (not counted twice).
 
 Before execution, the candidate subset additionally subtracts the exact `SplitCost`; after the capture offer arrives the split has already happened and is not charged again.
@@ -790,7 +860,9 @@ Before execution, the candidate subset additionally subtracts the exact `SplitCo
 and the other requests blocked by this global transition. Publication happens only if `NetGain>0`; if equality, overflow, or saturation prevents proving a strictly
 positive gain, the baseline is kept.
 
-A legal `ConsumedToActive` of the selected source is an ownership transfer and is not counted as eviction. Other checkpoints that are deleted
+A legal `ConsumedToActive` of the selected source is an ownership transfer and is not counted as eviction. What the source gives up with it (a closure
+past the anchor it goes on from, the images and pages it shares only with the plan's victims) is counted among the resources that the plan frees
+(`source_release_added`). Other checkpoints that are deleted
 or degraded along with the pressure enter the future loss through the public value and the private transition loss.
 
 ### 8.4 Ordering Hints Are Not Proofs
@@ -1064,6 +1136,20 @@ stays only in an image that is its sequence's alone:
   When it published a shared prefix as well, no endpoint is kept: the prefix stands at this very token, and the same prompt goes on from it;
 - before its first call a lane may still read an image it borrowed (a shared prefix, a retained conversation, an anchor). Nothing is catalogued then, and
   the owner keeps the image.
+
+The next prompt's drafter has to go on from the endpoint as well. Whether it can is told by the place the drafter itself has come to, not by whether the
+request drafts: every prompt takes the drafter along, an answer only while it is drafted.
+
+| The drafter of the lane | What is catalogued |
+|---|---|
+| none | the endpoint and the checkpoints |
+| MTP heads, at most one token behind the lane, with that token's hidden state | the same; the next prompt makes the key of that token again (`MtpBridgeMode`) |
+| DFlash, level with the lane | the same |
+| further behind: in an answer decoded plainly, or DFlash between two rounds | the checkpoints it has reached |
+
+The hidden state is one column of the last call, kept in the sequence's image. A unit that does not end its prompt leaves it there with a copy of a few
+KB on the card, because the next call of any lane writes over it. To read the last token once more at the resume instead would not do: the recurrent
+state has taken it in already (DECISIONS 209).
 
 ---
 
