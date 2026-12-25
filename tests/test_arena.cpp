@@ -262,10 +262,15 @@ int main() {
         failures += expect_ptr(whole.data(), bytes, "a pin after its pieces");
         void* device_copy = nullptr;
         CUDA_CHECK(cudaMalloc(&device_copy, kPieces));
-        CUDA_CHECK(cudaMemcpyAsync(device_copy, whole.data(), kPieces, cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaDeviceSynchronize());
         std::vector<unsigned char> back(kPieces);
-        CUDA_CHECK(cudaMemcpy(back.data(), device_copy, kPieces, cudaMemcpyDeviceToHost));
+        cudaStream_t stream = nullptr;
+        CUDA_CHECK(cudaStreamCreate(&stream));
+        CUDA_CHECK(
+            cudaMemcpyAsync(device_copy, whole.data(), kPieces, cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(
+            cudaMemcpyAsync(back.data(), device_copy, kPieces, cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        CUDA_CHECK(cudaStreamDestroy(stream));
         CUDA_CHECK(cudaFree(device_copy));
         for (std::size_t i = 0; i < kPieces; i += 4093) {
             if (back[i] == static_cast<unsigned char>(i)) { continue; }
