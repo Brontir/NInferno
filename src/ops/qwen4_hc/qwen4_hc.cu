@@ -1123,15 +1123,16 @@ __global__ void __launch_bounds__(kThreads) down_reduce_kernel(DownParams p) {
     if ((tid & 31) == 0) { p.lo_sums[t * (L / 32) + (tid >> 5)] = sum; }
 }
 
-constexpr int kUpWarps   = 4; // a warp's tile is 4 channels
-constexpr int kUpPitch   = L + 16;
-constexpr int kUpChunks  = L / 32;
+constexpr int kUpWarps     = 4;  // a warp's tile is 4 channels
+constexpr int kTileUpWarps = 16; // of a call of one wide tile (up_in_a_tile)
+constexpr int kUpPitch     = L + 16;
+constexpr int kUpChunks    = L / 32;
 
 // The up projection on tensor cores. A warp: one m16 tile, rows s * H + c for 4 channels c and
 // the 4 streams s (tile row i = 4 s + j), all of K = 256. The epilogue: the lane's two streams,
 // the other two from lane ^ 16, the gate times the norm, the streams' mean.
-template <Fmt F, int TB>
-__global__ void __launch_bounds__(32 * kUpWarps, TB > 8 ? 1 : kUpMinBlocks)
+template <Fmt F, int TB, int Warps = kUpWarps>
+__global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks)
     up_mma_kernel(UpParams call) {
     const UpParams p = call.pass<TB>();
     constexpr int NT = TB > 8 ? TB / 8 : 1, NB = 8 * NT;
@@ -1139,7 +1140,7 @@ __global__ void __launch_bounds__(32 * kUpWarps, TB > 8 ? 1 : kUpMinBlocks)
     __shared__ float lsum[NB][kUpChunks];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int g = lane >> 2, q = lane & 3;
-    const int c  = (blockIdx.x * kUpWarps + warp) * 4 + (g & 3);
+    const int c  = (blockIdx.x * Warps + warp) * 4 + (g & 3);
     const int sa = g >> 2, sb = sa + 2;
     const int ra = sa * p.hidden + c, rb = sb * p.hidden + c;
     const MHead<F> ha = load_mhead<F>(p.w, ra, 0);
@@ -1160,12 +1161,12 @@ __global__ void __launch_bounds__(32 * kUpWarps, TB > 8 ? 1 : kUpMinBlocks)
 
     // lo, a warp 64 values of a column a piece, and the epilogue's normalized inputs, loads
     // together.
-    constexpr int kLoads = 4 * TB / kUpWarps;
-    static_assert(kLoads * kUpWarps == 4 * TB, "whole pieces");
+    constexpr int kLoads = 4 * TB / Warps;
+    static_assert(kLoads * Warps == 4 * TB, "whole pieces");
     float2 lv[kLoads];
 #pragma unroll
     for (int i = 0; i < kLoads; ++i) {
-        const int piece = i * kUpWarps + warp, t = min(piece / 4, p.tokens - 1);
+        const int piece = i * Warps + warp, t = min(piece / 4, p.tokens - 1);
         lv[i] = __ldcg(reinterpret_cast<const float2*>(p.lo + static_cast<long long>(t) * L +
                                                        64 * (piece % 4) + 2 * lane));
     }
@@ -1183,8 +1184,8 @@ __global__ void __launch_bounds__(32 * kUpWarps, TB > 8 ? 1 : kUpMinBlocks)
         }
     }
 #pragma unroll
-    for (int i = 0; i < 4 * NB / kUpWarps; ++i) {
-        const int piece = i * kUpWarps + warp, t = piece / 4;
+    for (int i = 0; i < 4 * NB / Warps; ++i) {
+        const int piece = i * Warps + warp, t = piece / 4;
         const bool on = i < kLoads && t < p.tokens;
         stage_pair<F>(los, lsum, t, 32 * (piece % 4) + lane,
                       on ? lv[i < kLoads ? i : 0] : make_float2(0.0F, 0.0F));
@@ -1723,8 +1724,10 @@ UpFn up_mma_fn(int tb) {
         return up_mma_kernel<F, 4>;
     case 8:
         return up_mma_kernel<F, 8>;
-    default:
+    case 16:
         return up_mma_kernel<F, 16>;
+    default:
+        return up_mma_kernel<F, kWideColumns, kTileUpWarps>;
     }
 }
 
@@ -1908,6 +1911,15 @@ int up_wide_ctas(int groups, int passes, int sms) {
     return ceil_div(passes, parts) <= ceil_div(groups * passes, even) ? groups * parts : even;
 }
 
+// Whether a wide call goes to up_mma_kernel: one tile, with an SM for each group of channels but
+// not two. A CTA of that kernel multiplies while its weights arrive. up_wide_kernel's waits for all
+// of them and has two units to multiply then. On an RTX 4060 Ti (34 SMs) a mix of 24 columns takes
+// 50 us, 53 with up_wide_kernel.
+bool up_in_a_tile(int hidden, int tokens) {
+    const int groups = hidden / (4 * kTileUpWarps), sms = device_class().sms;
+    return tokens <= kWideColumns && sms >= groups && sms < 2 * groups;
+}
+
 template <Fmt F>
 void launch_up_wide(const UpParams& p, cudaStream_t stream) {
     constexpr int kChannels = 4 * kUwWarps;
@@ -2070,7 +2082,12 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
             launch_down_wide<Mma>(fd, d, dim3(splits, passes, bands), stream);
             CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kThreads), 0, stream},
                                              down_reduce_kernel, d));
-            launch_up_wide<Mma>(fu, u, stream);
+            if (up_in_a_tile(hidden, tokens)) {
+                launch_decode(up_mma_for<Mma>(fu, kWideColumns), dim3(hidden / (4 * kTileUpWarps)),
+                              dim3(32 * kTileUpWarps), 0, stream, u);
+            } else {
+                launch_up_wide<Mma>(fu, u, stream);
+            }
         } else {
             const int mrgs = (n + kMRows - 1) / kMRows;
             DownFn fn      = down_mma_for<true, Mma>(fd, tb);
