@@ -1318,11 +1318,27 @@ std::optional<int> ring_schedule_of(std::string_view route) {
 // The share has two sides: the SM's, its units' instructions, one a clock on each of its four
 // partitions, with the partitions' MMAs; and the read of the weight at the die's ceiling. A CTA
 // reads a unit while it multiplies the one before, so the first unit's read and the last one's
-// product stand alone and the rest take both at once: their 4-norm, the longer side and little more
-// (other kernels' rounds take the root of squares). Over a round's matrices of Gemma 4 12B Q4_K_M
-// and Qwen3.8 27B UD-Q4_K_S at 1, 6, 12, 24 and 32 tokens on eight boards, RTX 3060 to 5090, the
-// price is 2.9 % off with int8 activations and 4.6 with 16-bit ones; with a 2.5-norm 5.6 and 7.2,
-// with the longer side alone 3.9 and 6.3.
+// product stand alone, a unit's product more ends the call (the sums, the slowest CTA), and the
+// rest take both at once: their 4-norm, the longer side and little more (other kernels' rounds take
+// the root of squares).
+//
+// An MMA of 16 values holds its partition for half of what one of 32 does. Alone it takes 16
+// clocks on an RTX 50 and 8 on an RTX 30 or 40 (isa_probe 19), but other warps' instructions go on
+// meanwhile: beside 24 of them an MMA, with two warps a partition, it adds 11.9 clocks and 10.4,
+// with four 6.6 and 5.8.
+//
+// Over 38 matrices of nine formats at 8 to 32 tokens, calls of 25 us and more on seven boards, RTX
+// 3060 to 5090, in a graph (2026-12-25), the price is 5.9 % off with int8 activations and 9.9 with
+// 16-bit ones, 3.8 and 7.1 within a board. With the MMA's own 16 clocks, the reference clock
+// (kRingClock) and no unit more: 6.9 and 9.4, 4.7 and 7.1, and an RTX 5070 Ti, whose DRAM brings an
+// SM the most bytes a clock of the RTX 40 and 50, has 24 int8 tokens 6.4 % over 16; measured they
+// take 2.2 more, here 4.9. Q3_K at 32 tokens of 16 bits is a third too cheap on an RTX 50.
+//
+// What the SMs of an RTX 40 or 50 do of it in a clock of the board's reference rate: under the tile
+// they run a tenth over that, 1.06 to 1.17 of it in these calls and 1.05 to 1.14 in a server's
+// rounds. An RTX 30's do as well, and take the more for the tile's work.
+constexpr double kRingClock = 1.1;
+
 double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, double rows, int k,
                        int T, double bytes, int schedule) {
     namespace g              = detail::generic;
@@ -1335,16 +1351,18 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const g::RingGrid grid = g::ring_grid(shape, work, tile, static_cast<int>(rows), k, board);
     const double eights    = tile.columns / 8.0;
     const double products  = g::ring_products(work);
-    const double mma       = eights * (products * (work.group == 32 ? *c.imma_w : *c.imma_n) +
-                                 shape.mins / 8.0 * c.hmma);
+    const double narrow    = std::min(*c.imma_n, *c.imma_w / 2);
+    const double mma =
+        eights * (products * (work.group == 32 ? *c.imma_w : narrow) + shape.mins / 8.0 * c.hmma);
     const double share     = std::ceil(static_cast<double>(grid.tiles) * grid.steps / grid.ctas);
     const g::RingLoad load = g::ring_load(grid, grid.ctas, static_cast<int>(c.sms));
     const bool direct      = g::ring_direct(tile, c.cc) &&
                         (tile.planes == 2 || g::ring_hides_quantizer(shape, work, tile, board));
     const double instructions =
         g::ring_warp_instructions(work, tile) + (direct ? g::kRingQuantizeInstructions : 0);
+    const double clock = c.cc >= 89 ? kRingClock * c.clk : c.clk;
     const double sm =
-        load.units * (tile.threads() / 32.0) / kPartitions * (instructions + mma) / c.clk;
+        load.units * (tile.threads() / 32.0) / kPartitions * (instructions + mma) / clock;
     const double read = bytes / (c.bus * c.ceil);
     const int parts   = grid.ctas * tile.columns * tile.rows / 4;
     // The quantizer's launch and the tile's behind it, each at the mode's: a graph's node is half a
@@ -1365,7 +1383,7 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
         note("sums of a tile's other CTAs", gather);
         note_round("share", share, sm / share, read / share, both / share);
     }
-    return launch + quantizer + c.l0 + gather + (sm + read + (share - 1) * both) / share;
+    return launch + quantizer + c.l0 + gather + (2 * sm + read + (share - 1) * both) / share;
 }
 
 // A call of any width: the passes of the schedule's widest tile, then the rest.
