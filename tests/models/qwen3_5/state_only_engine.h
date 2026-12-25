@@ -565,6 +565,9 @@ public:
 
     [[nodiscard]] StateOnly& model() { return *model_; }
 
+    // To look at on the engine's thread alone: in the model's hooks.
+    [[nodiscard]] const qwen::Program& program() const { return *instance_->program; }
+
     [[nodiscard]] Core::Submission submit(qwen::PreparedPromptData prompt, std::uint32_t tokens,
                                           bool reuse                         = true,
                                           rt::ResolvedRequestOptions request = {}) {
