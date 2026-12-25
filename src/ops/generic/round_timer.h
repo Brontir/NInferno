@@ -99,7 +99,7 @@ private:
     TuneTimer timer_;
     std::optional<DeviceArena> scratch_;           // grows to the largest call timed
     std::chrono::steady_clock::time_point busy_{}; // when the last timed row ended
-    std::optional<RoundRow> own_;                  // the row that tells the pace
+    std::optional<RoundRow> paced_;                // the row that tells the pace
     Pace pace_;
     std::chrono::steady_clock::time_point born_ = std::chrono::steady_clock::now();
     double waited_ms_                           = 0; // by the turns taken again

@@ -25,8 +25,8 @@ constexpr std::size_t kScratchAlign = 256;
 // A board that has rested this long has lowered its clocks: its pace is found again.
 constexpr std::chrono::milliseconds kRest{50};
 // The timer's own row lasts about this long, for an event's tick to be half a percent of it.
-constexpr double kOwnRowUs = 200.0;
-constexpr int kOwnLaunches = 16; // at most
+constexpr double kPaceRowUs = 200.0;
+constexpr int kPaceLaunches = 16; // at most
 // A wait for a settled pace ends after this long, settled or not: a board that other work loads
 // keeps none, and a start does not wait for it. A turn that began off the pace is taken again this
 // many times, while the waits of the timer's turns together took less than kWaitsMs or than
@@ -104,18 +104,18 @@ RoundTimer::RoundTimer(cudaStream_t stream, std::size_t signal_bytes)
 
 void RoundTimer::settle(DecodeGraphExecutable& row) {
     using Clock = std::chrono::steady_clock;
-    if (!own_) {
+    if (!paced_) {
         // What a model's round leaves of a kernel's traces, and nothing of any call: as many of
-        // them as last kOwnRowUs.
+        // them as last kPaceRowUs.
         auto us = timer_.each_us(
             4, [&](std::size_t i, cudaStream_t) { timer_.evict(static_cast<int>(i)); });
         const double one   = std::max(*std::ranges::min_element(us), 1.0);
-        const int launches = std::clamp(static_cast<int>(kOwnRowUs / one + 0.5), 1, kOwnLaunches);
-        own_.emplace();
-        own_->definition.capture(stream_, [&] {
+        const int launches = std::clamp(static_cast<int>(kPaceRowUs / one + 0.5), 1, kPaceLaunches);
+        paced_.emplace();
+        paced_->definition.capture(stream_, [&] {
             for (int i = 0; i < launches; ++i) timer_.evict(i);
         });
-        own_->graph.instantiate(own_->definition);
+        paced_->graph.instantiate(paced_->definition);
     }
     const auto start = Clock::now();
     const auto ms    = [&] {
@@ -126,7 +126,7 @@ void RoundTimer::settle(DecodeGraphExecutable& row) {
     while (!settled && ms() < kSettleMostMs) {
         // The call's row between two of the timer's keeps the board at the work it is timed at.
         const auto us = timer_.each_us(
-            2, [&](std::size_t i, cudaStream_t s) { (i == 0 ? own_->graph : row).launch(s); });
+            2, [&](std::size_t i, cudaStream_t s) { (i == 0 ? paced_->graph : row).launch(s); });
         settled = pace_.add(ms(), us.front());
     }
     if (!settled) {
@@ -142,7 +142,7 @@ bool RoundTimer::waits() const {
 
 bool RoundTimer::at_pace() {
     const auto us =
-        timer_.each_us(kChecks, [&](std::size_t, cudaStream_t s) { own_->graph.launch(s); });
+        timer_.each_us(kChecks, [&](std::size_t, cudaStream_t s) { paced_->graph.launch(s); });
     const auto kept = std::ranges::count_if(us, [&](double row) { return pace_.keeps(row); });
     return 2 * static_cast<std::size_t>(kept) > kChecks;
 }
@@ -153,7 +153,7 @@ std::vector<double> RoundTimer::time(std::span<DecodeGraphExecutable* const> row
     std::vector<double> us;
     for (int take = 0;; ++take) {
         us    = timer_.each_us(rows.size() + 1, [&](std::size_t i, cudaStream_t s) {
-            (i == 0 ? own_->graph : *rows[i - 1]).launch(s);
+            (i == 0 ? paced_->graph : *rows[i - 1]).launch(s);
         });
         busy_ = Clock::now();
         if (pace_.keeps(us.front())) break;
