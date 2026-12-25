@@ -1916,9 +1916,8 @@ Json App::plan_json_idle(const std::string& repo, const std::string& hub, int gp
             return gguf_mtp(repo, hub, commit, label);
         };
     }
-    // What a round of each quantization's own file reads, of those whose tensor table is known: the
-    // facts are the smallest file's (kv_json's), the others' tables those kept.
-    product::PlannedSubjects::RoundFactsOf round_facts_of;
+    // The file the facts are of: a repository's smallest (kv_json's).
+    std::string facts_quant;
     if (gguf) {
         const product::QuantListing* smallest = nullptr;
         for (const auto& q : listing) {
@@ -1926,27 +1925,20 @@ Json App::plan_json_idle(const std::string& repo, const std::string& hub, int gp
                 smallest = &q;
             }
         }
-        round_facts_of = [this, own = facts->round_facts,
-                          of_facts = smallest ? smallest->quant : std::string(),
-                          tables   = hub_key(repo, hub) + "@" + commit + "|"](
-                             const std::string& label) -> std::shared_ptr<const spec::RoundFacts> {
-            if (label == of_facts) { return own; }
-            const std::lock_guard lock(sizes_mutex_);
-            const auto it = gguf_tables_.find(tables + label);
-            return it != gguf_tables_.end() && it->second ? it->second->round_facts : nullptr;
-        };
+        if (smallest) { facts_quant = smallest->quant; }
     }
     // Kept with the "now" context (plan_now_): the inputs' subjects point into it.
     const auto subjects_kept = std::make_shared<product::PlannedSubjects>(
         product::PlannedTarget{.repo = repo, .facts = *facts, .gguf = gguf, .commit = commit},
-        inputs.gpu, std::move(conversion_of), std::filesystem::path{}, std::move(mtp_of),
-        std::move(round_facts_of));
+        inputs.gpu, std::move(conversion_of), std::filesystem::path{}, std::move(mtp_of));
     product::PlannedSubjects& subjects = *subjects_kept;
     std::string weights; // the named quantization's (none for the table: each row its own)
     for (const auto& q : listing) {
         if (!q.drafter && q.quant == quant) { weights = q.weights; }
     }
-    const product::SpeculationSubject& subject = subjects.of(quant, weights);
+    // A named quantization that is another file takes its own facts with its table, read below.
+    const product::SpeculationSubject& subject = subjects.of(
+        quant, weights, quant.empty() || quant == facts_quant ? facts->round_facts : nullptr);
     inputs.subject    = &subject;
     inputs.subject_of = subjects.lookup(); // each quantization's own (the lab's pairs are of weights)
     // The drafters a start attaches beside the target, their weights and a DFlash drafter's
@@ -1981,21 +1973,14 @@ Json App::plan_json_idle(const std::string& repo, const std::string& hub, int gp
     // tables_seen: the repository's tables generation this plan prices (one kept since: not cached).
     std::uint64_t tables_seen = 0;
     {
-        const product::QuantListing* smallest = nullptr;
-        for (const auto& q : listing) {
-            if (!q.drafter && q.format == "gguf" && (!smallest || q.bytes < smallest->bytes)) {
-                smallest = &q;
-            }
-        }
-        const std::string own_quant = smallest ? smallest->quant : std::string();
-        const auto own              = product::gguf_tensor_table(*facts);
+        const auto own = product::gguf_tensor_table(*facts);
         {
         // The kept tables and their generation read together (another request keeps tables).
         std::lock_guard lock(sizes_mutex_);
         tables_seen = tables_generation_[hub_key(repo, hub)];
         for (auto& q : listing) {
             if (q.drafter || q.format != "gguf") { continue; }
-            if (own && q.quant == own_quant) { q.table = own; }
+            if (own && q.quant == facts_quant) { q.table = own; }
             // A plan that reads no header (the catalog, /api/quants): every table kept prices its
             // row, so an unknown row before it cannot hide it. A user's plan reads the rows the CLI
             // and the start read (plan_quants_read), its tables taken from what is kept.
