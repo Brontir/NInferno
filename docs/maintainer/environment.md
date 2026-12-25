@@ -257,6 +257,9 @@ Two variables steer choices outside the engine and its products, and stay variab
 | `NINFERNO_FORCE_WSL` | the Windows launcher and installer only (`tools/release/windows`) | `1` installs and runs the WSL engine even where a native Windows engine exists ([Windows](../windows.md)). The engine it starts reads none of it. |
 | `NINFERNO_BENCH_PREFILL_ROUTES` | the op benches only (`bench/ops`) | `1` runs the benched op under the prefill route profile for the rest of the process. |
 
+Whether a board slowed down during a run, a Quadro GV100's counters of nvidia-smi do not say (driver 580): `clocks_event_reasons_counters.sw_thermal_slowdown` stands still while the board
+goes from 1,447 to 1,267 MHz at 83 °C, and `sw_power_cap` answers another number whenever the board idles. Sample `clocks_event_reasons.active` during the run (bit 0x20: heat).
+
 ## Environment variables
 
 None of these changes a decision, and none enters the fingerprint. Each is read once and costs
