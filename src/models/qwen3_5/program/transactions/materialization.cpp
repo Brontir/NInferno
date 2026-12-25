@@ -1680,7 +1680,8 @@ void ProgramImpl::copy_checkpoint_ahead() {
     if (has_context_transaction()) { return; }
     const std::optional<StateImageHandle> next = state_store->next_copy_ahead();
     if (!next) { return; }
-    // The capture that wrote the image may still be on the compute stream.
+    // What wrote the image may still be on the compute stream: a capture, or the last row that a
+    // request closed between two calls of its prompt has read (copy_tail).
     context_source_ready_.record(device.stream);
     context_source_ready_.wait(device.transfer_stream);
     copy_ahead_timer_.start();

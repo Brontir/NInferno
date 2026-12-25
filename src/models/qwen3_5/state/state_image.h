@@ -135,7 +135,8 @@ public:
     // `backing`: pins made beforehand (HostTierPins::states), exactly capacity * image_bytes (else
     // std::logic_error); none: the pool pins its own.
     // `spare`: room for one image more, which the pool pins itself and never counts (occupied): for
-    // a copy that is made before the plan gives it a slot. Without it where the host has none left.
+    // a copy that is made before the plan gives it a slot. Where the driver refuses the pin the
+    // pool does without; what the host can spare is the caller's to know (fits_beside_host_tier).
     HostStatePool(StateImageHostLayout layout, std::uint32_t capacity,
                   std::optional<PinnedHostBuffer> backing = std::nullopt, bool spare = false);
 

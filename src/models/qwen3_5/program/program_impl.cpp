@@ -221,11 +221,17 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                                    host_pins.states ? 0 : plan.context_cache.host_state_slots,
                                .states = host_pins.states ? 0 : host_state_total,
                                .kv     = host_pins.kv ? 0 : host_kv_total};
-    if (to_pin.states + to_pin.kv != 0) {
-        if (const std::optional<HostMemory> memory = read_host_memory()) {
-            require_host_tier_fits(to_pin, *memory);
-        }
+    const std::optional<HostMemory> host_memory = read_host_memory();
+    if (host_memory && to_pin.states + to_pin.kv != 0) {
+        require_host_tier_fits(to_pin, *host_memory);
     }
+    // The room for a copy ahead of need, one image beyond the tier: where the host can spare it
+    // too.
+    const HostTierBytes tier{.states = host_state_total, .kv = host_kv_total};
+    const bool spare_state =
+        !host_memory ||
+        fits_beside_host_tier(host_image_bytes, tier,
+                              tier.states + tier.kv - to_pin.states - to_pin.kv, *host_memory);
     if (plan.context_cache.host_state_slots != 0) {
         const std::uint64_t host_state_bytes =
             static_cast<std::uint64_t>(state_images->host_layout().image_bytes) *
@@ -234,7 +240,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                                            StartupProgressUnit::Bytes, host_state_bytes);
         host_state_images = std::make_unique<qwen3_5::HostStatePool>(
             state_images->host_layout(), plan.context_cache.host_state_slots,
-            std::move(host_pins.states), /*spare=*/true);
+            std::move(host_pins.states), spare_state);
         host_state_phase.complete(host_state_bytes, host_state_bytes);
     }
     const std::uint64_t logical_state_capacity =
