@@ -292,6 +292,12 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());
     }
     apply_builtin_default(out, gpu);
+    out.at_activations = [target = std::make_shared<const PlannedTarget>(target),
+                          gpu](ActivationMode mode) {
+        spec::GpuKey other = gpu;
+        other.activations  = mode;
+        return planned_subject(*target, other);
+    };
     return out;
 }
 
@@ -306,6 +312,12 @@ SpeculationSubject hub_quant_subject(const PlannedTarget& target, const spec::Gp
         present.drafter_downloads = true;
         out.attached_drafters     = declared_drafters(present).attached;
     } catch (const std::exception&) {} // the drafters not planned: none counted
+    out.at_activations = [target = std::make_shared<const PlannedTarget>(target), gpu, cached,
+                          spec_profile](ActivationMode mode) {
+        spec::GpuKey other = gpu;
+        other.activations  = mode;
+        return hub_quant_subject(*target, other, cached, spec_profile);
+    };
     return out;
 }
 

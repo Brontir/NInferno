@@ -1104,8 +1104,17 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
     // The storages a start runs (apply_start_axes: the KV codec, the state, the rings and the
     // activations the choice took for the axes left automatic): the plan shown is of them, its
     // memory and its context, not of the family's automatic codec the choice did not take.
-    const DryRunInputs inputs = inputs_at_choice(asked, served, pins);
-    const EngineOptions& was  = asked.options;
+    DryRunInputs inputs      = inputs_at_choice(asked, served, pins);
+    const EngineOptions& was = asked.options;
+    // The start resolves its drafter in the activation mode the choice took.
+    std::optional<SpeculationSubject> at_mode;
+    if (axes.activations && *axes.activations != was.activations) {
+        inputs.gpu.activations = *axes.activations;
+        if (inputs.subject != nullptr) {
+            at_mode        = subject_at(*inputs.subject, *axes.activations);
+            inputs.subject = &*at_mode;
+        }
+    }
     const bool storages_differ =
         (axes.kv && *axes.kv != planned.plan.kv_cache) ||
         (axes.state && *axes.state != planned.plan.recurrent) ||

@@ -1722,6 +1722,80 @@ void test_automatic_start_keeps_the_drafter() {
     std::cout << "pinned pools: drafted " << drafted << ", plain " << plain << '\n';
 }
 
+// The choice may take another activation mode than its options came with. A start then resolves its
+// drafter in that mode, whose rounds are priced by other kernels, and the plan of the choice reads
+// the same subject.
+void test_choice_activations() {
+    using Mode        = ninferno::ActivationMode;
+    const auto rounds = [](const pr::SpeculationSubject& subject) {
+        return subject.resolved->profile.round_price_one;
+    };
+    int others = 0, priced_apart = 0;
+    for (const char* board : {"RTX 3090", "RTX 4090", "RTX 5090"}) {
+        std::string error;
+        const auto device = pr::plan_device_of_board(board, &error);
+        check(device.has_value(), std::string(board) + ": " + error);
+        if (!device) { continue; }
+        for (const Mode asked : {Mode::Fast, Mode::Exact}) {
+            const std::string what =
+                std::string(board) + (asked == Mode::Fast ? " asked fast: " : " asked exact: ");
+            pr::PlanSourceFacts facts;
+            facts.model                   = qwen27b(14252845984ULL);
+            facts.shape.hidden_size       = 5120;
+            facts.shape.num_hidden_layers = 64;
+            facts.shape.vocab_size        = 248320;
+            facts.shape.builtin_mtp       = true;
+            facts.shape.active_params     = 27e9;
+            const pr::PlannedTarget target{.repo   = "unsloth/Qwen3.8-27B-GGUF",
+                                           .facts  = facts,
+                                           .gguf   = true,
+                                           .quant  = "UD-IQ4_XS",
+                                           .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"};
+            const auto in = [&](Mode mode) {
+                ninferno::spec::GpuKey gpu = pr::gpu_key_of(*device);
+                gpu.activations            = mode;
+                return pr::planned_subject(target, gpu);
+            };
+            pr::SpeculationSubject subject = in(asked);
+            const Mode other               = asked == Mode::Fast ? Mode::Exact : Mode::Fast;
+            check(rounds(pr::subject_at(subject, other)) == rounds(in(other)) &&
+                      rounds(pr::subject_at(subject, asked)) == rounds(subject),
+                  what + "the subject in another mode is the one resolved for it");
+            priced_apart += rounds(in(other)) != rounds(subject) ? 1 : 0;
+
+            std::vector<Mode> resolved;
+            subject.at_activations = [&](Mode mode) {
+                resolved.push_back(mode);
+                return in(mode);
+            };
+            const pr::LaunchPlanOptions o =
+                pr::launch_options({.max_context = 32768, .max_concurrency = 1});
+            pr::DryRunInputs inputs;
+            inputs.device              = *device;
+            inputs.gpu                 = pr::gpu_key_of(*device);
+            inputs.gpu.activations     = asked;
+            inputs.options             = o.options;
+            inputs.options.activations = asked;
+            inputs.ask                 = o.ask;
+            inputs.subject             = &subject;
+            const auto served = pr::choose_at_weights(facts, inputs, inputs.pins, "UD-IQ4_XS");
+            check(served && served->choice.chosen, what + "a choice");
+            if (!served || !served->choice.chosen) { continue; }
+            const pr::StartAxes axes = pr::start_axes(*served, inputs.pins);
+            check(resolved.empty() && axes.activations.has_value(), what + "it takes a mode");
+            if (!axes.activations) { continue; }
+            (void)pr::plan_at_choice(facts, inputs, *served, inputs.pins,
+                                     pr::plan_model(facts, inputs));
+            const bool moved = *axes.activations != asked;
+            check(resolved == (moved ? std::vector<Mode>{*axes.activations} : std::vector<Mode>{}),
+                  what + "the plan resolves the drafter in the mode the choice took");
+            others += moved ? 1 : 0;
+        }
+    }
+    check(others > 0, "a choice took another mode than was asked");
+    check(priced_apart > 0, "a round's price is of the mode");
+}
+
 // DECISIONS 197. The choice plans an idle RTX 5070 Ti on 15.06 GiB, by its estimate, and the start
 // on the 15.44 it measured there. Where the choice narrowed the chunk for the drafter, the start
 // has the context and the pool it had at the narrowed chunk, whatever the memory: a pinned pool the
@@ -3745,6 +3819,7 @@ int main() {
     test_start_attaches_drafters();
     test_start_attaches_only_drafters_it_runs();
     test_automatic_start_keeps_the_drafter();
+    test_choice_activations();
     test_start_widens_a_narrowed_chunk();
     test_properties();
     test_rows_at_choice();
