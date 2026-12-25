@@ -4,7 +4,8 @@
 // DFlash2 companion and no proposal head (revision 6), and one with MTP layers and no head or
 // revision 6's DFlash-only head (revision 7), and one whose head serves MTP and DFlash without
 // MTP's own leading rows (revision 8), and one converted from a GGUF (revision 9: its tokenizer
-// pair from one source), and one converted from a Qwen4 GGUF (revision 10: no normalizer); not a
+// pair from one source), and one converted from a Qwen4 GGUF (revision 10: no normalizer), and one
+// that drafts without a head (revision 12: no token ranking was found, and nothing said so); not a
 // text-only one. A current older artifact is stamped current, so its
 // report is read once. The stamp of what a conversion read tells a checkpoint replaced at the same
 // path. Where a conversion an older release would misread goes (the epoch, #1398), and the order
@@ -13,6 +14,7 @@
 #include "convert/acquire.h"
 #include "convert/cache.h"
 #include "convert/checks.h"
+#include "convert/drafters.h"
 #include "convert/fetch.h"
 #include "convert/qwen3_5.h"
 #include "core/hub_revision.h"
@@ -83,6 +85,69 @@ void gguf_of(const std::filesystem::path& path, const std::string& architecture)
     std::ofstream(path, std::ios::binary)
         .write(reinterpret_cast<const char*>(bytes.data()),
                static_cast<std::streamsize>(bytes.size()));
+}
+
+std::string stamp_text(const std::filesystem::path& artifact) {
+    std::ifstream in(artifact.string() + ".revision");
+    std::string line;
+    std::getline(in, line);
+    return line;
+}
+
+// Revision 12: an artifact that drafts and holds no head, where the ranking is found (this tree's)
+// and where it is not.
+void lost_ranking(const std::filesystem::path& dir) {
+    using namespace ninferno::convert;
+    const std::string now = std::to_string(kCacheRevision);
+    const auto hide       = [](bool hidden) {
+        ranking_dirs_for_test(hidden ? std::optional(std::vector<std::filesystem::path>{})
+                                           : std::nullopt);
+    };
+    const auto cwd = std::filesystem::current_path();
+    std::filesystem::current_path(dir); // resolve_ranking looks in the working directory's tree
+    for (const std::string drafter : {"mtp", "dflash", "dflash2"}) {
+        for (const int revision : {8, 10, 11}) {
+            const auto name = drafter + "-" + std::to_string(revision);
+            const auto path = artifact(dir, "lost-" + name, revision,
+                                       drafter + "/layers/0/attention/query", "q4_g64_fp16");
+            check(!cache_current(path) && !cache_serves(path) &&
+                      outdated_text(path).find("full output head") != std::string::npos,
+                  "without a head it is converted again: " + name);
+            check(cached_revision(path) == revision && full_head_warning(path).empty(),
+                  "and keeps its stamp: " + name);
+            hide(true);
+            check(cache_serves(path) && cached_revision(path) == revision,
+                  "a plan without the ranking takes it as it is: " + name);
+            check(cache_current(path) && stamp_text(path) == now + " no-ranking" &&
+                      full_head_warning(path).find("as when it was converted") != std::string::npos,
+                  "a start without the ranking serves it, stamped and warned of: " + name);
+            hide(false);
+            check(!cache_current(path) && !cache_serves(path) &&
+                      full_head_warning(path).find("fetch or convert") != std::string::npos,
+                  "one that finds it converts it again by the stamp: " + name);
+        }
+    }
+    // Asked for so, in a conversion of its own.
+    const auto asked = artifact(dir, "lost-asked", 11, "mtp/layers/0/attention/query", "bf16");
+    std::ofstream(asked.string() + ".options") << "--vocab q8\n--no-proposal\n";
+    check(cache_current(asked) && stamp_text(asked) == now, "--no-proposal's full head is current");
+    // Revision 11's Q4 is no rule for later ones: --drafter-quant q8 keeps a companion in Q8.
+    const auto wide =
+        artifact_of(dir, "wide-11", 11, {"dflash/layers/0/attention/query", "proposal/head"},
+                    "q8_g32_fp16", R"({"domain": "indexed", "rows": 57344})");
+    check(cache_current(wide), "a companion in Q8 at revision 11 is current");
+    // A head an earlier revision made otherwise, and no ranking to make it anew by: served, and
+    // left for a start that finds one.
+    const auto older =
+        artifact_of(dir, "older-10", 10, {"mtp/layers/0/attention/query", "proposal/head"},
+                    "ggml_q6_k", R"({"domain": "indexed", "rows": 57344})");
+    hide(true);
+    check(cache_current(older) && stamp_text(older) == "10",
+          "an older head is served without the ranking and keeps its stamp");
+    hide(false);
+    check(!cache_current(older) && outdated_text(older).find("revision 10") != std::string::npos,
+          "and made anew with it");
+    std::filesystem::current_path(cwd);
 }
 
 // #1433: the sidecars of an artifact that is gone (a user or a disk clean-up removed the
@@ -233,6 +298,7 @@ int main() {
     check(cache_current(artifact(dir, "q8-2-now", kCacheRevision,
                                  "dflash2/layers/0/attention/query", "q8_g32_fp16")),
           "one converted without a head at this revision (--no-proposal) is current");
+    lost_ranking(dir);
     check(cache_current(artifact(dir, "q8-head", 3, "proposal/head", "q4_g64_fp16")),
           "an artifact with a proposal head and no companion at revision 3 is current");
     // Revision 5: the GGUF dense default (qwen3_5_bf16) left the companion BF16 through

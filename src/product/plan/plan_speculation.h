@@ -109,9 +109,14 @@ public:
     // when not read: then the model's facts say. A repository's quantizations differ (unsloth's
     // smallest drop them), and the facts are one file's.
     using MtpOf = std::function<std::optional<bool>(const std::string& quant)>;
+    // What a decode round of a quantization's own file reads (GgufTensorTable::round_facts), null
+    // when its table was not read: a registry pair's then. Unset, the model's facts are the file's.
+    using RoundFactsOf =
+        std::function<std::shared_ptr<const spec::RoundFacts>(const std::string& quant)>;
 
     PlannedSubjects(PlannedTarget model, spec::GpuKey gpu, ConversionOf conversion_of,
-                    std::filesystem::path spec_profile = {}, MtpOf mtp_of = {});
+                    std::filesystem::path spec_profile = {}, MtpOf mtp_of = {},
+                    RoundFactsOf round_facts_of = {});
 
     // The subject of quantization `quant` ("" for the model read without one) whose files are
     // `weights` (spec::weights_identity of the listing's digests).
@@ -137,6 +142,7 @@ private:
     ConversionOf conversion_of_;
     std::filesystem::path spec_profile_;
     MtpOf mtp_of_;
+    RoundFactsOf round_facts_of_;
     std::map<std::string, SpeculationSubject> made_;
     std::map<std::string, SpeculationSubject> alone_;
 };

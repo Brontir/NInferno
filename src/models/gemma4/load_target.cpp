@@ -236,9 +236,12 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
             ids.router_scale  = demands.direct(p + "moe/router_scale", {h}, QType::FP32);
             ids.expert_scale  = demands.direct(p + "moe/expert_scale", {e}, QType::FP32);
             // Expert offload: every routed expert in pinned host memory the Device reads in
-            // place; the expert cache holds the hot ones in Device memory.
-            const auto residency =
-                offload.mapped ? artifact::Residency::Mapped : artifact::Residency::Device;
+            // place, the last file_layers layers' in the artifact's file (#1574); the expert cache
+            // holds the hot ones in Device memory.
+            const bool in_file   = static_cast<std::uint32_t>(c.layers - i) <= offload.file_layers;
+            const auto residency = !offload.mapped ? artifact::Residency::Device
+                                   : in_file       ? artifact::Residency::Remote
+                                                   : artifact::Residency::Mapped;
             for (std::uint64_t x = 0; x < e; ++x) {
                 const std::string ep = p + "moe/experts/" + std::to_string(x) + "/";
                 ids.expert_gate_up.push_back(
@@ -457,8 +460,9 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
             std::fprintf(stderr, "expert cache | CPU experts off: Gemma 4's GeGLU experts are not "
                                  "in the CPU pool\n");
         }
-        model->expert_cache_ = std::make_unique<ExpertCache>(
-            std::move(layers), std::size_t{offload.cache_mib} << 20, false);
+        model->expert_cache_ =
+            std::make_unique<ExpertCache>(std::move(layers), std::size_t{offload.cache_mib} << 20,
+                                          false, &model->backing_->materialized);
         std::fprintf(stderr, "expert cache | %s\n", model->expert_cache_->describe().c_str());
     }
     return model;

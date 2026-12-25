@@ -1,6 +1,7 @@
 #include "core/sys.h"
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 
 #ifdef _WIN32
@@ -135,6 +136,14 @@ void aligned_free(void* data) noexcept {
 #else
     std::free(data);
 #endif
+}
+
+void leave(int code) noexcept {
+    // nsys in the process (the library CUDA loads by this variable) hands over the last of its
+    // records in an exit handler.
+    if (std::getenv("CUDA_INJECTION64_PATH") != nullptr) { std::exit(code); }
+    std::fflush(nullptr);
+    std::_Exit(code);
 }
 
 void sync_directory(const std::filesystem::path& dir) {

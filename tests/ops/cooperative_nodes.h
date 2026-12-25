@@ -56,14 +56,34 @@ inline KernelNodes kernel_nodes(cudaGraph_t graph, int sms) {
     return out;
 }
 
+// Whether the board has a place for all the CTAs that a cooperative form needs together: the answer
+// of its own launcher (true, or false without a launch), asked with no companion in a capture that
+// is thrown away.
+inline bool finds_room(const std::function<bool(cudaStream_t)>& launch) {
+    const DeviceContext device(0);
+    CUDA_CHECK(cudaStreamBeginCapture(device.stream, cudaStreamCaptureModeThreadLocal));
+    const bool room   = launch(device.stream);
+    cudaGraph_t graph = nullptr;
+    CUDA_CHECK(cudaStreamEndCapture(device.stream, &graph));
+    CUDA_CHECK(cudaGraphDestroy(graph));
+    return room;
+}
+
 // Captures what `body` launches on its stream as a graph with a companion, one of 9/16 of the
 // board's SMs, as the engine has them, and one that leaves two of them, and returns the failures.
-// Every cooperative grid, one at least, has to stand at once beside it, and the graph has to hold
-// the kernels that it holds without one: no call falls back to another form for want of places.
+// Every cooperative grid has to stand at once beside it, and the graph has to hold the kernels that
+// it holds without one: no call falls back to another form for want of places. There is one at
+// least, with a companion and without, or none where the form finds no room on this board at all or
+// is not taken there (`room`, finds_room).
 inline int check_cooperative_grids(const std::string& what,
-                                   const std::function<void(const DeviceContext&)>& body) {
+                                   const std::function<void(const DeviceContext&)>& body,
+                                   bool room = true) {
     const DeviceContext device(0);
     const int sms = device.multiprocessor_count();
+    if (!room) {
+        std::cout << what << ": no cooperative form on this board of " << sms
+                  << " SMs, another one is expected\n";
+    }
     std::set<const void*> alone;
     int failures = 0;
     for (const int blocks : {0, std::max(sms * 9 / 16, 1), sms - 2}) {
@@ -80,7 +100,7 @@ inline int check_cooperative_grids(const std::string& what,
         CUDA_CHECK(cudaGraphDestroy(graph));
         if (blocks == 0) { alone = nodes.kernels; }
         const bool same = nodes.kernels == alone;
-        if (nodes.cooperative != 0 && nodes.too_wide.empty() && same) { continue; }
+        if ((nodes.cooperative != 0) == room && nodes.too_wide.empty() && same) { continue; }
         ++failures;
         std::cout << "FAIL " << what << " beside a companion of " << blocks << " of " << sms
                   << " SMs: " << nodes.cooperative << " cooperative grids"

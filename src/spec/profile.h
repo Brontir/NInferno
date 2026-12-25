@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -39,9 +40,17 @@
 
 namespace ninferno::spec {
 
+struct RoundFacts; // spec/round_cost.h
+
 // Bumped whenever an engine change moves speculation speed or acceptance enough to invalidate
-// earlier profiles (verify routes, drafter kernels, round structure).
-inline constexpr const char* kSpecEngineVersion = "ninferno-spec-1";
+// earlier profiles (verify routes, drafter kernels, round structure). 2: a tune's rounds hold the
+// drafter's drafts alone, no copies from the context (DECISIONS 173), and drafters are stored in
+// Q4.
+inline constexpr const char* kSpecEngineVersion = "ninferno-spec-2";
+// The version whose registry records still serve a model without one of today's: their rounds'
+// tokens hold what copies from the context brought (5.2 a round of three drafts on code), so they
+// are never pooled with today's, and what their rounds took is an earlier engine's.
+inline constexpr const char* kSpecEngineFormer = "ninferno-spec-1";
 
 // A corpus section's share of the mix every choice is judged on: the lab's benchmark tasks
 // (examples/cli/messages, the text ones that decode an answer, each one request of its section,
@@ -209,40 +218,33 @@ struct Profile {
     // The bounds on its choices' depths under decode load (spec-tune --load), for every choice.
     // Empty: unbounded.
     std::vector<LoadBound> load;
+    // Its measurements' seconds count plain decode steps, not seconds: nothing priced a step on
+    // this card, and the lab's cards measured the rounds (spec/pairs.h). Not written to a profile
+    // file.
+    bool in_plain_steps = false;
     // Where `load` comes from: "measured" (spec-tune --load at home: a named local tune's own
     // table), "facts" (spec::price_load: the joint verify priced on this card from round facts,
     // every other source) or "none" (set_unpriced_load: nothing to price it from); "" where unsaid.
     // Not written to a profile file.
     std::string load_basis;
-    // The PCI product id of the board the measurements' seconds were taken on (a registry pair's
-    // lab_board; 0: this card's own tune, or unknown). Not written to a profile file.
-    std::uint32_t lab_board = 0;
-    // The bytes and parameters one plain token of the measured weights reads (their round facts'
-    // dense part and a token's routed experts; 0: unknown, as the served weights'). A registry
-    // sibling's profile was measured on other weights than those served. Not written.
-    double lab_pass_bytes  = 0;
-    double lab_pass_params = 0;
     // What the requests decoded together do to a round's price (#303), by configuration label and
-    // number of streams: R_1(k) / R_C(k), the one-stream round's price over the joint verify's
-    // (spec::load_gain at a gain of 1), for the depths 1..k of each choice, served, portable and
+    // number of streams: R_1(k) / R_C(k), a round over a plain step at one request over the same at
+    // C (spec::StepPrices::round_cost), for the depths 1..k of each choice, served, portable and
     // fit-fallback choice and of every measured configuration (a reselection picks among those),
-    // where the round cost prices them (C = 2..spec::kPricedStreams streams, a verify of up to
-    // spec::kVerifyColumnRows rows at its tiles' rows: spec::joint_round_cost). Filled where the
-    // pair's facts and the lab board's rates are known (profile_for_target at home); not written to
-    // a profile file, so an empty table says only that nobody priced it: the one-request gain then
-    // stands as a ceiling.
+    // where they are priced (C = 2..spec::kPricedStreams streams, a verify of up to
+    // spec::kMostPricedRows rows). Not written to a profile file, so an empty table says only that
+    // nobody priced it: the one-request gain then stands as a ceiling.
     std::map<std::string, std::map<std::int32_t, double>> joint_scale;
-    // One request's round price at each configuration and depth joint_scale prices (R_1:
-    // spec::joint_round_cost at one stream, on the same rates), by label. Only the ratio of two
-    // depths is read: a depth the profile did not measure is priced from a deeper one it did
+    // One request's round price at each configuration and depth joint_scale prices (R_1), by
+    // label. Only the ratio of two depths is read: a depth the profile did not measure is priced
+    // from a deeper one it did
     // (priced_gain, #1486). Not written to a profile file; empty where nobody priced it.
     std::map<std::string, double> round_price_one;
     // What side drafts do to a round's price (SpeculativeOptions::side_draft_tokens), by
     // configuration label (MTP's) and number of streams, 1..kPricedStreams: entry m - 1 is the
     // round whose every row verifies m more columns over the round of the chains alone, for m from
-    // 1 on as far as 15 drafts a row and spec::joint_round_cost go (not for a MoE). Priced with
-    // joint_scale, on the same rates. Not written to a profile file; empty where nobody priced it
-    // (no side drafts).
+    // 1 on as far as 15 drafts a row and the price go (not for a MoE). Priced with joint_scale. Not
+    // written to a profile file; empty where nobody priced it (no side drafts).
     std::map<std::string, std::map<std::int32_t, std::vector<double>>> side_price;
     // The gain a depth needs at two streams or more for the load bounds to keep it (load_over):
     // 1 (any gain), 1.10 where the expert offload priced the joint verify (price_expert_offload,
@@ -258,10 +260,9 @@ struct Profile {
     // Not written to a profile file.
     std::vector<LoadBound> load_cap;
     // What the requests decoded together do to a plain decode step's price (#777), by number of
-    // streams: the step of C streams over one stream's (spec::plain_step_cost, with the launches
-    // of a plain step where joint_scale counts them), at C = 2..kPricedStreams, priced with
-    // joint_scale on the same rates. The pool rule (product::pool_rule) weighs a pool of fewer
-    // streams by it. Not written to a profile file; empty where nobody priced it.
+    // streams: the step of C streams over one stream's (spec::StepPrices::plain), at
+    // C = 2..kPricedStreams, priced with joint_scale. The pool rule (product::pool_rule) weighs a
+    // pool of fewer streams by it. Not written to a profile file; empty where nobody priced it.
     std::map<std::int32_t, double> plain_step_scale;
     // The longest prompt its choices speculate on (SpeculativeOptions::context_limit), measured
     // where rounds stop paying at long context. 0: every length.
@@ -284,9 +285,13 @@ struct SelectOptions {
     // The serving Engine's support for this model: when given and some choice needs a
     // configuration it cannot run, select() also fills Profile::served.
     std::optional<EngineSupport> served;
-    // The draft head rows the target's artifact reads by mode (spec/proposal_rows.h), round cost's
-    // on the card it runs on (round_cost_estimate); absent: the lab artifact's (the pair's own).
+    // The draft head rows the target's artifact reads by mode (spec/proposal_rows.h), which its
+    // rounds are priced at; absent: the lab artifact's (the pair's own).
     std::optional<ProposalRows> proposal_rows;
+    // The round facts of the file that runs (artifact_round_facts, or a planned file's own
+    // weights), which price its rounds with every pair's tokens a round (spec/pairs.h);
+    // null: the pair's own, another file's or the lab's conversion.
+    std::shared_ptr<const RoundFacts> facts;
     // By configuration label: its gain's mean scale over the served stream counts (1 to 8: R_1 /
     // R_C priced with the expert offload's misses, 1 at one request), which a candidate's speed
     // is weighed at (price_expert_offload, #1570). Under offload a depth's gain can rise with the
@@ -447,8 +452,11 @@ struct GpuKey {
     // 27B UD-Q4_K_XL: DFlash2 +5 % at one stream, -7 % at two, -13 % at eight).
     std::uint32_t streams = 0;
     // The activations the start's linears keep (--activations): the price of its joint verify is of
-    // the routes they take (spec::verify_linears).
+    // the routes they take (spec/analyzer_price.h).
     ActivationMode activations = kDefaultActivationMode;
+    // Its PCI product id (DeviceClass::pci_device_id; 0: unknown), by which the dispatch's rules
+    // know a board: a joint verify is priced at the routes they give it.
+    std::uint32_t pci_device_id = 0;
 };
 
 // Whether the published profile's class is one of the device's own keys, and if not, the note

@@ -286,12 +286,18 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
             target.repo.empty() || target.commit.empty()
                 ? std::string()
                 : HubRevision{target.repo, target.commit}.id(),
-            planned_rows(facts, out));
+            planned_rows(facts, out), facts.round_facts);
     } catch (const std::exception& error) {
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());
     }
     apply_builtin_default(out, gpu);
+    out.at_activations = [target = std::make_shared<const PlannedTarget>(target),
+                          gpu](ActivationMode mode) {
+        spec::GpuKey other = gpu;
+        other.activations  = mode;
+        return planned_subject(*target, other);
+    };
     return out;
 }
 
@@ -306,16 +312,21 @@ SpeculationSubject hub_quant_subject(const PlannedTarget& target, const spec::Gp
         present.drafter_downloads = true;
         out.attached_drafters     = declared_drafters(present).attached;
     } catch (const std::exception&) {} // the drafters not planned: none counted
+    out.at_activations = [target = std::make_shared<const PlannedTarget>(target), gpu, cached,
+                          spec_profile](ActivationMode mode) {
+        spec::GpuKey other = gpu;
+        other.activations  = mode;
+        return hub_quant_subject(*target, other, cached, spec_profile);
+    };
     return out;
 }
 
 PlannedSubjects::PlannedSubjects(PlannedTarget model, spec::GpuKey gpu, ConversionOf conversion_of,
-                                 std::filesystem::path spec_profile, MtpOf mtp_of)
-    : model_(std::move(model)),
-      gpu_(std::move(gpu)),
-      conversion_of_(std::move(conversion_of)),
-      spec_profile_(std::move(spec_profile)),
-      mtp_of_(std::move(mtp_of)) {
+                                 std::filesystem::path spec_profile, MtpOf mtp_of,
+                                 RoundFactsOf round_facts_of)
+    : model_(std::move(model)), gpu_(std::move(gpu)), conversion_of_(std::move(conversion_of)),
+      spec_profile_(std::move(spec_profile)), mtp_of_(std::move(mtp_of)),
+      round_facts_of_(std::move(round_facts_of)) {
     // A hub model's start attaches them, a local one's not, nor one that downloads none (a
     // drafter named with --drafter is downloaded all the same: declared_drafters keeps it alone).
     model_.with_drafters =
@@ -330,6 +341,7 @@ PlannedTarget PlannedSubjects::target_of(const std::string& quant,
     if (mtp_of_ && !quant.empty()) {
         if (const auto mtp = mtp_of_(quant)) { target.facts.shape.builtin_mtp = *mtp; }
     }
+    if (round_facts_of_ && !quant.empty()) { target.facts.round_facts = round_facts_of_(quant); }
     return target;
 }
 
@@ -367,16 +379,18 @@ spec::GpuKey gpu_key_of(const runtime::PlanDeviceFacts& device) {
     // The rates the configuration choice prices (choice::card_facts_of, which a host test of every
     // gpu_facts.json board calls on the same class; choice_card_of reads them back from the key).
     const choice::CardFacts card = choice::card_facts_of(d);
-    return spec::GpuKey{d.similarity_chain(),
-                        d.global_bytes,
-                        card.fp4,
-                        d.class_chain().size() - 1,
-                        card.sms,
-                        d.compute_capability(),
-                        d.facts.reference_clock_khz,
-                        card.dram_bytes_per_s / 1e9,
-                        card.l2_bytes,
-                        d.features.mma_slow};
+    spec::GpuKey key{d.similarity_chain(),
+                     d.global_bytes,
+                     card.fp4,
+                     d.class_chain().size() - 1,
+                     card.sms,
+                     d.compute_capability(),
+                     d.facts.reference_clock_khz,
+                     card.dram_bytes_per_s / 1e9,
+                     card.l2_bytes,
+                     d.features.mma_slow};
+    key.pci_device_id = d.pci_device_id;
+    return key;
 }
 
 bool per_request_of(const SpeculationAsk& ask, const SpeculationSubject* subject) {

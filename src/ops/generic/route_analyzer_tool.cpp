@@ -34,6 +34,9 @@ int route_analyzer_main(int argc, char** argv) {
             execution = true;
         } else if (a == "--explain") {
             explain = true;
+        } else if (a == "--round") {
+            // A cell that names a route is priced as a round's time is (Settings::queue_law).
+            s.queue_law = true;
         } else if (a == "--cells" && i + 1 < argc) {
             cells = argv[++i];
         } else if (a == "--lab-timing" && i + 1 < argc && timing.empty() && *argv[i + 1]) {
@@ -48,7 +51,7 @@ int route_analyzer_main(int argc, char** argv) {
         } else {
             std::cerr
                 << "usage: ninferno-serve route-analyzer [--cells FILE] [--launch graph|stream] "
-                   "[--explain|--execution [--lab-timing FILE]]\n";
+                   "[--round] [--explain|--execution [--lab-timing FILE]]\n";
             return 2;
         }
     }

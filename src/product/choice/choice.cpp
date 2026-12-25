@@ -1814,8 +1814,9 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     double weights     = std::max(0.0, quant.weight_bytes - table);
     // An MoE's routed banks: the experts any of the rows routes to, each read once, at their own
     // share of the DRAM rate (kMoeRoutedEta). Concurrent rows are separate requests and route
-    // independently (1 - (1 - k/E)^C of the banks; the speculation round's correlated rows keep
-    // kMoeRoutedShare, spec/round_cost.cpp).
+    // independently (1 - (1 - k/E)^C of the banks, which kMoeRoutedEta was fitted with; the
+    // speculation round's rows, consecutive tokens of one text, read moe_call_spread's,
+    // spec/moe_spread.h).
     double routed_read = 0;
     if (model.moe() && model.params > 0) {
         const double routed = quant.routed_expert_bytes > 0
