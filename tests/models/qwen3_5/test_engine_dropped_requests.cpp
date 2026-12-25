@@ -41,6 +41,7 @@ namespace {
 using namespace ninferno::test::state_only;
 using ninferno::PromptCacheMarkerKind;
 using ninferno::SharedCandidateEvidence;
+using ninferno::SpeculativeBackend;
 using ninferno::TokenId;
 
 // ---- Who holds which StateImage, and the keys below it, between two calls of the model.
@@ -218,6 +219,171 @@ void dropped_behind_a_capture(std::uint32_t states, std::uint32_t prefixes, Chec
     require_no_fault(engine, where);
 }
 
+// ---- What a closed request leaves, by the server's drafter and by whether the request drafts. A
+// request that does not decodes plainly beside a drafter, which follows its prompt all the same.
+struct Drafting {
+    SpeculativeBackend backend = SpeculativeBackend::None;
+    bool plain                 = false;
+
+    // Without rounds of a drafter in this model, an answer that would be drafted has one token: it
+    // comes with the prompt.
+    [[nodiscard]] std::uint32_t answer() const {
+        return plain || backend == SpeculativeBackend::None ? 4 : 1;
+    }
+
+    void serve(ninferno::EngineOptions& options) const {
+        options.speculative.backend      = backend;
+        options.speculative.draft_tokens = backend == SpeculativeBackend::None ? 0 : 3;
+    }
+
+    [[nodiscard]] rt::ResolvedRequestOptions ask() const {
+        rt::ResolvedRequestOptions request;
+        if (plain) {
+            request.execution.speculation = ninferno::RequestSpeculation{.draft_tokens = 0};
+        }
+        return request;
+    }
+
+    [[nodiscard]] std::string name() const {
+        const std::string drafter = backend == SpeculativeBackend::None  ? "no drafter"
+                                    : backend == SpeculativeBackend::Mtp ? "MTP heads"
+                                                                         : "DFlash";
+        return drafter + (plain ? ", not drafting" : "");
+    }
+};
+
+// Asks `prompt` again and tells whether it goes on from its token `from` with a right answer.
+void ask_again(Served& engine, const Drafting& drafting, const qwen::PreparedPromptData& prompt,
+               std::uint32_t from, const std::string& where) {
+    const auto result = engine.run(prompt, drafting.answer(), true, drafting.ask());
+    require_no_fault(engine, where);
+    require(result.generated_token_ids == expected(prompt.token_ids, drafting.answer()),
+            where + ": a wrong answer");
+    require(result.reused_prompt_tokens == from,
+            where + ": a prompt of " + std::to_string(prompt.token_ids.size()) +
+                " tokens goes on from token " + std::to_string(result.reused_prompt_tokens) +
+                ", not " + std::to_string(from));
+}
+
+// ---- A person closes the page while a prompt is read, `calls` calls into it, and sends it again.
+// Another sends only as much as was read. Nothing in the prompts is marked, so the closed request
+// alone keeps what it has read.
+void closed_half_read(std::uint32_t calls, const Drafting& drafting) {
+    constexpr std::uint32_t kChunk = 256, kPrompt = 1500;
+    const std::uint32_t read        = calls * kChunk;
+    ninferno::EngineOptions options = engine_options(1, 4);
+    options.prefill_chunk           = kChunk;
+    drafting.serve(options);
+    Served engine(options);
+    std::mutex mutex;
+    std::optional<Served::Core::Submission> leaving;
+    engine.model().after_call = [&](std::uint32_t, std::uint32_t end, std::size_t) {
+        watch(engine);
+        const std::lock_guard lock(mutex);
+        if (leaving && end >= read) { leaving.reset(); }
+    };
+    for (const std::uint32_t again : {kPrompt, read}) {
+        {
+            const std::lock_guard lock(mutex);
+            leaving.emplace(
+                engine.submit(prompt(again, kPrompt), drafting.answer(), true, drafting.ask()));
+        }
+        for (bool closed = false; !closed; std::this_thread::yield()) {
+            const std::lock_guard lock(mutex);
+            closed = !leaving;
+        }
+        ask_again(engine, drafting, prompt(again, again), read, drafting.name());
+    }
+}
+
+// ---- Two long prompts are read in turns, and a person asks the next question of a conversation
+// the server keeps. The page is closed while the question has its lane and waits for its first
+// call: the conversation is still there for the question sent again.
+void closed_before_its_first_call(const Drafting& drafting) {
+    constexpr std::uint32_t kPeople = 24;
+    ninferno::EngineOptions options = engine_options(3, kPeople);
+    options.prefill_chunk           = 128;
+    options.concurrent_prefill      = true;
+    drafting.serve(options);
+    Served engine(options);
+    std::mutex mutex;
+    std::optional<Served::Core::Submission> leaving;
+    std::uint32_t closed      = 0;
+    engine.model().after_call = [&](std::uint32_t begin, std::uint32_t, std::size_t) {
+        watch(engine);
+        const std::lock_guard lock(mutex);
+        for (const detail::RequestControl& request :
+             qwen::ProgramTestAccess::inspect(engine.program()).requests) {
+            // The question's lane, in another one's call. The long prompts go on from nothing.
+            if (leaving && request.prefill && request.prefill->base != 0 &&
+                request.prefill->cursor == request.prefill->base &&
+                request.prefill->base != begin) {
+                leaving.reset();
+                ++closed;
+            }
+        }
+    };
+    // The question's first call comes at once where the last call was the other long prompt's, so
+    // people ask after another number of calls each.
+    for (std::uint32_t person = 0; person < kPeople && closed < 3; ++person) {
+        qwen::PreparedPromptData asked = prompt(100 + person, 400);
+        const auto said =
+            engine.run(asked, drafting.answer(), true, drafting.ask()).generated_token_ids;
+        const auto kept = static_cast<std::uint32_t>(asked.token_ids.size() + said.size() - 1U);
+        qwen::PreparedPromptData question = prompt(200 + person, 900);
+        std::copy(
+            said.begin(), said.end(),
+            std::copy(asked.token_ids.begin(), asked.token_ids.end(), question.token_ids.begin()));
+        const std::uint32_t before     = closed;
+        Served::Core::Submission first = engine.submit(prompt(300 + person, 3000), 1, false);
+        Served::Core::Submission other = engine.submit(prompt(400 + person, 3000), 1, false);
+        while (engine.stats().prefilling_requests < 2) { std::this_thread::yield(); }
+        const std::uint64_t calls = engine.stats().host_work.prefill_units + person % 4U;
+        while (engine.stats().host_work.prefill_units < calls) { std::this_thread::yield(); }
+        {
+            const std::lock_guard lock(mutex);
+            leaving.emplace(engine.submit(question, drafting.answer(), true, drafting.ask()));
+        }
+        (void)first.wait(nullptr, {});
+        (void)other.wait(nullptr, {});
+        {
+            const std::lock_guard lock(mutex);
+            if (leaving) {
+                (void)leaving->wait(nullptr, {});
+                leaving.reset();
+            }
+        }
+        if (closed != before) { ask_again(engine, drafting, question, kept, drafting.name()); }
+    }
+    require(closed == 3, drafting.name() + ": no question was closed before its first call");
+}
+
+// ---- A person closes the page in the middle of a plain answer and asks again. The end of what was
+// said is no place to go on from where the drafter did not follow; the anchor in the prompt is.
+void closed_in_its_answer(const Drafting& drafting) {
+    constexpr std::uint32_t kAt     = 320;
+    ninferno::EngineOptions options = engine_options(1, 4);
+    drafting.serve(options);
+    Served engine(options);
+    std::mutex mutex;
+    std::optional<Served::Core::Submission> leaving;
+    std::uint32_t rounds     = 0;
+    engine.model().in_decode = [&] {
+        watch(engine);
+        const std::lock_guard lock(mutex);
+        if (leaving && ++rounds == 5) { leaving.reset(); }
+    };
+    {
+        const std::lock_guard lock(mutex);
+        leaving.emplace(engine.submit(prompt(1, 700, {kAt}), 100, true, drafting.ask()));
+    }
+    for (bool closed = false; !closed; std::this_thread::yield()) {
+        const std::lock_guard lock(mutex);
+        closed = !leaving;
+    }
+    ask_again(engine, drafting, prompt(1, 700, {kAt}), kAt, drafting.name());
+}
+
 // ---- Two people ask behind one system prompt, then a dozen behind `systems` others, on a server
 // whose catalog of shared prefixes is full with `prefixes`. A new prompt's prefix takes the place
 // of the first one, and the last conversation that went on from it goes for its image: the pages
@@ -383,12 +549,13 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
         options.context_cache.max_shared_prefixes               = random.from(0, 3);
         options.context_cache.max_long_anchors_per_continuation = random.from(0, 3);
     }
-    rt::ResolvedRequestOptions request;
-    if (random.chance(20)) {
-        options.speculative.backend      = ninferno::SpeculativeBackend::DFlash;
-        options.speculative.draft_tokens = 3;
-        request.execution.speculation    = ninferno::RequestSpeculation{.draft_tokens = 0};
-    }
+    // This model has no rounds of a drafter, so no request drafts.
+    const std::uint32_t kind = random.from(1, 100);
+    Drafting drafting;
+    if (kind <= 20) { drafting = {SpeculativeBackend::DFlash, true}; }
+    if (kind > 80) { drafting = {SpeculativeBackend::Mtp, true}; }
+    drafting.serve(options);
+    const rt::ResolvedRequestOptions request = drafting.ask();
     Served engine(options);
     ++totals.servers;
 
@@ -548,6 +715,20 @@ int main(int argc, char** argv) {
                     test("a request dropped behind a capture",
                          [&] { dropped_behind_a_capture(states, prefixes, checkpoint); });
                 }
+            }
+        }
+        using enum SpeculativeBackend;
+        for (const Drafting& drafting :
+             {Drafting{None}, {DFlash}, {DFlash, true}, {Mtp}, {Mtp, true}}) {
+            for (const std::uint32_t calls : {1U, 2U, 5U}) {
+                test("a prompt closed half read", [&] { closed_half_read(calls, drafting); });
+            }
+            if (!drafting.plain) { // whose finished answers have no end to go on from
+                test("a question closed before its first call",
+                     [&] { closed_before_its_first_call(drafting); });
+            }
+            if (drafting.answer() > 1) {
+                test("an answer closed halfway", [&] { closed_in_its_answer(drafting); });
             }
         }
         // Kept images, images on the host, shared prefixes, system prompts after the first.

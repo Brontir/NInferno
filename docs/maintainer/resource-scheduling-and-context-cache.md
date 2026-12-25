@@ -1137,6 +1137,20 @@ stays only in an image that is its sequence's alone:
 - before its first call a lane may still read an image it borrowed (a shared prefix, a retained conversation, an anchor). Nothing is catalogued then, and
   the owner keeps the image.
 
+The next prompt's drafter has to go on from the endpoint as well. Whether it can is told by the place the drafter itself has come to, not by whether the
+request drafts: every prompt takes the drafter along, an answer only while it is drafted.
+
+| The drafter of the lane | What is catalogued |
+|---|---|
+| none | the endpoint and the checkpoints |
+| MTP heads, at most one token behind the lane, with that token's hidden state | the same; the next prompt makes the key of that token again (`MtpBridgeMode`) |
+| DFlash, level with the lane | the same |
+| further behind: in an answer decoded plainly, or DFlash between two rounds | the checkpoints it has reached |
+
+The hidden state is one column of the last call, kept in the sequence's image. A unit that does not end its prompt leaves it there with a copy of a few
+KB on the card, because the next call of any lane writes over it. To read the last token once more at the resume instead would not do: the recurrent
+state has taken it in already (DECISIONS 209).
+
 ---
 
 ## 10. Retention, Session, and Publication
