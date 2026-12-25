@@ -121,6 +121,8 @@ struct WideGrid {
                          // no CTA of the tile stores it, wide_collect_kernel does
     int helpers = 0;     // the CTAs that share the rest
     bool ahead  = false; // wide_asks_ahead, of the launch
+    bool under  = false; // wide_begins_under, of the launch
+    int early   = 0;     // wide_early_ctas, of a launch under the preparation
 
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int units() const noexcept {
         return row_units * column_units;
@@ -304,6 +306,29 @@ inline constexpr int kWideOutputBytes = kWideWarps * kWideWarpWords * 4;
 [[nodiscard]] constexpr int wide_prepare_ctas(int tokens) noexcept {
     const int rest = tokens % 16;
     return tokens / 16 * 8 + (rest < 8 ? rest : 8);
+}
+
+// Whether the tile of a pass begins while its preparation still runs, on a device that lets one
+// kernel begin under another (generic_wide.cuh, kCarveout): where each of the two has a CTA an SM
+// at most. Under the split of an SM's memory that the tile needs, an SM holds one CTA at a time, of
+// either kernel, where the driver's split holds six (RTX 5090 and 5070 Ti, CTAs of 9 216 and of
+// 15 424 bytes of shared memory: 1 at 12 % shared, 6 at the driver's). So a kernel of more CTAs
+// than SMs runs in turns there. 1 024 tokens of K 3840 were prepared in 18.4 us for 12.0 on an RTX
+// 5070 Ti and in 9.9 for 8.3 on an RTX 5090. Of the plans of five calls timed both ways, those of
+// a CTA an SM took 1.2 to 4.1 % less under the preparation on the RTX 5070 Ti (3.4 to 6.7 on the
+// RTX 5090, the median plan of a call) and those of two CTAs an SM 0.8 to 1.1 % more (0.0 to 1.3).
+[[nodiscard]] constexpr bool wide_begins_under(const WideGrid& g, int tokens, int sms) noexcept {
+    return wide_prepare_ctas(tokens) <= sms && g.ctas() <= sms;
+}
+
+// Of a tile that begins under its preparation, the CTAs that begin at once. A CTA of the tile does
+// not begin on an SM while a CTA of the preparation holds it (of 170 CTAs behind a kernel with a
+// CTA on every SM of an RTX 5090, none; behind one with a CTA on 102 SMs, all, on the other 68).
+// So the tile's first CTAs take the SMs the preparation has none on, and the others the SMs its
+// CTAs leave. Only the first ask for their weights while they wait (WideGrid::early).
+[[nodiscard]] constexpr int wide_early_ctas(int tokens, int sms) noexcept {
+    const int free = sms - wide_prepare_ctas(tokens);
+    return free > 0 ? free : 0;
 }
 
 // A K step of a unit's activation, in bytes. The tile loads up to four steps past the last one.
