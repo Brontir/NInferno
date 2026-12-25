@@ -335,6 +335,7 @@ struct WeightWalk::Impl {
 
     cudaStream_t captured = nullptr;  // between begin and close
     bool ended            = false;    // the companion, at this point of the capture
+    int held              = 0;        // the SMs it takes beside the captured graph
     std::vector<Followed> calls;      // of the capture
     std::vector<std::int32_t> tokens; // of each of them
     float bytes = 0, others = 0;      // they read so far, and the kernels between them
@@ -439,10 +440,11 @@ private:
 class WeightWalk::Plan {
 public:
     Plan(const std::vector<Followed>& followed, const std::vector<std::int32_t>& followed_tokens,
-         std::uint32_t graph_kernels, cudaStream_t companions, int trial_replays,
+         std::uint32_t graph_kernels, int sms, cudaStream_t companions, int trial_replays,
          std::uint32_t* gave_up_word)
-        : calls(followed), tokens(followed_tokens), kernels(graph_kernels), stream(companions),
-          gave_up_at(gave_up_word), gave_up_seen(*gave_up_word), trial(trial_replays) {
+        : calls(followed), tokens(followed_tokens), kernels(graph_kernels), blocks(sms),
+          stream(companions), gave_up_at(gave_up_word), gave_up_seen(*gave_up_word),
+          trial(trial_replays) {
         const std::size_t bytes = calls.size() * sizeof(Followed);
         CUDA_CHECK(cudaMalloc(&table, bytes));
         const cudaError_t copied =
@@ -464,6 +466,7 @@ public:
     const std::vector<Followed> calls;
     const std::vector<std::int32_t> tokens; // of each of them
     const std::uint32_t kernels;            // of the graph
+    const int blocks;                       // the companion's CTAs, one an SM
     const cudaStream_t stream;              // the companions'
     void* table = nullptr;                  // the calls on the device
     volatile std::uint32_t* const gave_up_at;
@@ -521,6 +524,7 @@ void WeightWalk::begin(cudaStream_t stream) {
     impl_->tokens.clear();
     impl_->bytes = impl_->others = 0;
     impl_->ended                 = false;
+    impl_->held                  = impl_->shape.blocks;
     Impl::following              = impl_.get();
 }
 
@@ -534,14 +538,14 @@ std::shared_ptr<const WeightWalk::Plan> WeightWalk::plan(std::uint32_t kernels) 
     std::erase_if(impl_->plans, [](const auto& held) { return held.expired(); });
     for (const auto& held : impl_->plans) {
         const auto made = held.lock();
-        if (made->kernels == kernels && made->tokens == impl_->tokens &&
-            made->calls == impl_->calls) {
+        if (made->kernels == kernels && made->blocks == impl_->held &&
+            made->tokens == impl_->tokens && made->calls == impl_->calls) {
             plan = made;
         }
     }
     if (plan == nullptr && !impl_->calls.empty()) {
-        plan = std::make_shared<const Plan>(impl_->calls, impl_->tokens, kernels, impl_->stream,
-                                            impl_->shape.trial,
+        plan = std::make_shared<const Plan>(impl_->calls, impl_->tokens, kernels, impl_->held,
+                                            impl_->stream, impl_->shape.trial,
                                             impl_->gave_up_at + impl_->plans_made++ % kGaveUpWords);
         impl_->plans.push_back(plan);
     }
@@ -585,8 +589,10 @@ void WeightWalk::passes(cudaStream_t stream, std::uint64_t bytes) noexcept {
     if (follows(stream)) { Impl::following->others += static_cast<float>(bytes); }
 }
 
-int WeightWalk::sms_held(cudaStream_t stream) noexcept {
-    return follows(stream) && !Impl::following->ended ? Impl::following->shape.blocks : 0;
+int WeightWalk::sms_held(cudaStream_t stream, int most) noexcept {
+    if (!follows(stream) || Impl::following->ended) return 0;
+    int& held   = Impl::following->held;
+    return held = std::max(std::min(held, most), 1);
 }
 
 WeightWalk::GaveUp WeightWalk::gave_up() const noexcept {
@@ -609,7 +615,7 @@ void WeightWalk::launch(const Plan& plan, cudaStream_t stream) {
     const auto grid = static_cast<unsigned>(std::max(impl_->shape.blocks, impl_->sms));
     weight_walk_kernel<<<grid, static_cast<unsigned>(32 * impl_->shape.warps), 0, impl_->stream>>>(
         static_cast<const Followed*>(plan.table), static_cast<int>(plan.calls.size()), impl_->words,
-        graph, impl_->shape.blocks, impl_->sms, static_cast<float>(impl_->shape.ahead_bytes),
+        graph, plan.blocks, impl_->sms, static_cast<float>(impl_->shape.ahead_bytes),
         impl_->counters, const_cast<std::uint32_t*>(plan.gave_up_at));
     CUDA_CHECK(cudaGetLastError());
     const auto begun = static_cast<std::int32_t>(++impl_->launches * grid);

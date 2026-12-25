@@ -7,6 +7,9 @@
 //
 // Every cooperative launch goes through launch_cooperative, with a grid of at most cooperative_ctas
 // (tools/audit/cooperative_launches.sh holds the sources to it).
+//
+// A cluster's CTAs need their places at once too, but find them on the companion's SMs as well: none
+// of 2, 8 or 16 CTAs waited for one on an RTX 5090 or 5070 Ti.
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
@@ -22,11 +25,17 @@
 namespace ninferno {
 
 // The most CTAs of `kernel`, of `threads` threads and `dynamic_shared_bytes` each, that stand at
-// once on the current device beside whatever a launch on `stream` finds there.
+// once on the current device beside whatever a launch on `stream` finds there. The kernel cannot do
+// with fewer than `least`: where a companion leaves it no place for them, the companion takes fewer
+// SMs. The fused norm and gate of Qwen3.6 35B, 64 CTAs for a round, had 45 places on an RTX 4060 Ti
+// (34 SMs), and the form it fell back to made rounds 4 % longer.
 [[nodiscard]] inline int cooperative_ctas(const void* kernel, int threads,
-                                          std::size_t dynamic_shared_bytes, cudaStream_t stream) {
-    return kernel_resident_ctas_per_sm(kernel, threads, dynamic_shared_bytes) *
-           (current_device_class().sms - WeightWalk::sms_held(stream));
+                                          std::size_t dynamic_shared_bytes, cudaStream_t stream,
+                                          int least = 1) {
+    const int sms  = current_device_class().sms;
+    const int ctas = kernel_resident_ctas_per_sm(kernel, threads, dynamic_shared_bytes); // an SM's
+    if (ctas <= 0) { return 0; }
+    return ctas * (sms - WeightWalk::sms_held(stream, sms - (least + ctas - 1) / ctas));
 }
 
 template <class... Parameters, class... Arguments>

@@ -438,6 +438,9 @@ void check_crowded(const DeviceContext& device) {
         c.two_calls();
         expect(WeightWalk::sms_held(c.stream) == c.sms && WeightWalk::sms_held(nullptr) == 0,
                "it holds its SMs, on the graph's stream");
+        expect(WeightWalk::sms_held(c.stream, c.sms - 1) == c.sms - 1 &&
+                   WeightWalk::sms_held(c.stream) == c.sms - 1,
+               "less one for a kernel that needs it");
         expect(WeightWalk::marks(c.stream, c.small.call, false).words == nullptr,
                "none for one without");
         expect(WeightWalk::sms_held(c.stream) == 0, "and gives them back before that call");

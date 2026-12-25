@@ -1070,26 +1070,39 @@ int verify_workspace_capacity_contract(const Geometry& geometry,
     return failures;
 }
 
-// A decode graph's companion keeps its SMs until the graph ends, and the grids of a wide call split
-// in K must not wait for them.
-int verify_beside_companion(const Geometry& geometry, std::int32_t tokens) {
+// Beside a decode graph's companion, which keeps its SMs until the graph ends, a call split in K
+// takes the form it takes alone, and its grid stands on the other SMs: a prompt's, and a round's
+// with the norm fused in.
+int verify_beside_companion(const Geometry& geometry, std::int32_t tokens, bool norm) {
     const std::size_t cells = static_cast<std::size_t>(geometry.heads) * geometry.hidden;
-    DeviceBuffer x(static_cast<std::size_t>(geometry.hidden) * tokens * 2), ab(2 * cells * 2),
+    DeviceBuffer x(static_cast<std::size_t>(geometry.hidden) * tokens * 2), h(x.bytes),
+        gains(static_cast<std::size_t>(geometry.hidden) * 2), ab(2 * cells * 2),
         a_log(static_cast<std::size_t>(geometry.heads) * 4), dt_bias(a_log.bytes),
         g(static_cast<std::size_t>(geometry.heads) * tokens * 4), beta(g.bytes);
-    WorkspaceArena workspace(
-        std::max<std::size_t>(256, ops::gdn_gating_proj_workspace_capacity_bytes(
-                                       geometry.heads, geometry.hidden, tokens, tokens)));
-    Tensor tensor_g(g.p, DType::FP32, {geometry.heads, tokens});
-    Tensor tensor_beta(beta.p, DType::FP32, {geometry.heads, tokens});
+    const Weight weight = bf16_weight(ab.p, 2 * geometry.heads, geometry.hidden);
+    const Tensor tx(x.p, DType::BF16, {geometry.hidden, tokens});
+    const Tensor tn(gains.p, DType::BF16, {geometry.hidden});
+    const Tensor ta(a_log.p, DType::FP32, {geometry.heads});
+    const Tensor td(dt_bias.p, DType::FP32, {geometry.heads});
+    Tensor th(h.p, DType::BF16, {geometry.hidden, tokens});
+    Tensor tg(g.p, DType::FP32, {geometry.heads, tokens});
+    Tensor tb(beta.p, DType::FP32, {geometry.heads, tokens});
+    const std::size_t capacity = norm ? ops::gdn_norm_gating_proj_workspace_capacity_bytes(
+                                            geometry.heads, geometry.hidden, tokens, tokens)
+                                      : ops::gdn_gating_proj_workspace_capacity_bytes(
+                                            geometry.heads, geometry.hidden, tokens, tokens);
+    WorkspaceArena workspace(std::max<std::size_t>(256, capacity));
     return check_cooperative_grids(
-        std::string("gdn_gating_proj ") + geometry.label, [&](const DeviceContext& device) {
-            ops::gdn_gating_proj(Tensor(x.p, DType::BF16, {geometry.hidden, tokens}),
-                                 bf16_weight(ab.p, 2 * geometry.heads, geometry.hidden),
-                                 Tensor(a_log.p, DType::FP32, {geometry.heads}),
-                                 Tensor(dt_bias.p, DType::FP32, {geometry.heads}), workspace,
-                                 tensor_g, tensor_beta,
-                                 {device.stream, device.multiprocessor_count()});
+        std::string(norm ? "gdn_norm_gating_proj " : "gdn_gating_proj ") + geometry.label + ", " +
+            std::to_string(tokens) + " tokens",
+        [&](const DeviceContext& device) {
+            const DeviceExecutionView execution{device.stream, device.multiprocessor_count()};
+            if (norm) {
+                ops::gdn_norm_gating_proj(tx, tn, 1e-6F, weight, ta, td, workspace, th, tg, tb,
+                                          execution);
+            } else {
+                ops::gdn_gating_proj(tx, weight, ta, td, workspace, tg, tb, execution);
+            }
         });
 }
 
@@ -1122,8 +1135,9 @@ int main() {
                                         0x2000u + static_cast<std::uint32_t>(tokens), execution);
     }
 
-    failures += verify_beside_companion(kQwen27, 1024);
-    failures += verify_beside_companion(kQwen35, 1024);
+    failures += verify_beside_companion(kQwen27, 1024, false);
+    failures += verify_beside_companion(kQwen35, 1024, false);
+    failures += verify_beside_companion(kQwen35, 4, true);
 
     // Direct complete norm/control oracles across variable widths and the existing 35B profile.
     failures += run_norm_projection_case(kQwen27, 1, 0x3001u, norm_execution);

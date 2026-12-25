@@ -265,17 +265,17 @@ void require_shape35(const Weight& w, const char* name) {
 // and shared memory are properties of the object the toolkit produced, so a table written for one
 // build misstates another (the 35B BN64 split-2/4 instances compile to 67 registers under CUDA
 // 13.1, three CTAs per SM, where a table said four). Both token variants share one grid plan, so
-// the plan takes the fewer of the two.
+// the plan takes the fewer of the two. A token tile's CTAs, `least`, have to stand together.
 template <class Geometry, int SplitK, int Warps, bool NormalizeInput, int NormTokenCapacity>
-std::int32_t cooperative_instance_ctas(cudaStream_t stream) {
+std::int32_t cooperative_instance_ctas(int least, cudaStream_t stream) {
     static_assert(SplitK > 1);
     constexpr int kSmemBytes = kBf16GdnSmemBytes<Geometry::kBlockN>;
-    const auto resident      = [stream](const void* kernel) {
+    const auto resident      = [least, stream](const void* kernel) {
         if constexpr (kSmemBytes > kStaticSharedBytesPerBlock) {
             CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                             kSmemBytes));
         }
-        return cooperative_ctas(kernel, Warps * 32, kSmemBytes, stream);
+        return cooperative_ctas(kernel, Warps * 32, kSmemBytes, stream, least);
     };
     return std::min(
         resident(reinterpret_cast<const void*>(
@@ -354,11 +354,10 @@ bool launch_bf16_prefill_mma(Bf16GdnGatingTokenVariant variant, const Tensor& x,
     if constexpr (SplitK == 1) {
         launch_problem(variant, x, normalized_x, g, beta);
     } else {
-        constexpr std::int64_t kCtasPerTokenTile =
-            static_cast<std::int64_t>(Geometry::kHeads / kBf16GdnBlockM) * SplitK;
+        constexpr int kCtasPerTokenTile = Geometry::kHeads / kBf16GdnBlockM * SplitK;
         const std::int64_t max_token_tiles =
             cooperative_instance_ctas<Geometry, SplitK, Warps, NormalizeInput, NormTokenCapacity>(
-                stream) /
+                kCtasPerTokenTile, stream) /
             kCtasPerTokenTile;
         if (max_token_tiles < 1) { return false; }
 

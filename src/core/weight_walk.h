@@ -28,6 +28,7 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -140,8 +141,10 @@ public:
     static void passes(cudaStream_t stream, std::uint64_t bytes) noexcept;
     // The SMs a companion holds at this point of the capture on `stream`, until the graph ends; 0
     // where none runs. For a grid whose CTAs all have to stand at once: launch_cooperative
-    // (core/cooperative_launch.cuh) keeps it to the others.
-    [[nodiscard]] static int sms_held(cudaStream_t stream) noexcept;
+    // (core/cooperative_launch.cuh) keeps it to the others. One that needs more of them than the
+    // companion leaves says so by `most`: the graph's companion then holds no more than that, one
+    // at least.
+    static int sms_held(cudaStream_t stream, int most = std::numeric_limits<int>::max()) noexcept;
 
     // The warps of a companion, over all its CTAs.
     [[nodiscard]] int warps() const noexcept;
