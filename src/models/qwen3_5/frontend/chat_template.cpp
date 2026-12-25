@@ -345,8 +345,10 @@ RenderedChat CompiledChatTemplate::render_retrying(const std::vector<ChatMessage
         }
         // A protocol reasoning effort the template does not take (Qwen 3.8 takes low, medium and
         // xhigh; OpenAI clients also send minimal and high) renders at the next stronger level the
-        // template takes, never a weaker one. An effort given in chat_template_kwargs is the
-        // client's own template input and stays as given.
+        // template takes, or at its strongest where none is stronger (max). "none" is the thinking
+        // switch where the template has one (Qwen4 says off for it), else the weakest level it
+        // takes (Mistral 5 Nano: low). An effort given in chat_template_kwargs is the client's own
+        // template input and stays as given.
         static_assert(static_cast<int>(ReasoningEffort::Minimal) == 1 &&
                           static_cast<int>(ReasoningEffort::Low) == 2 &&
                           static_cast<int>(ReasoningEffort::Medium) == 3 &&
@@ -354,14 +356,30 @@ RenderedChat CompiledChatTemplate::render_retrying(const std::vector<ChatMessage
                           static_cast<int>(ReasoningEffort::XHigh) == 5 &&
                           static_cast<int>(ReasoningEffort::Max) == 6,
                       "the effort levels are walked weakest to strongest");
-        if (options.reasoning_effort && *options.reasoning_effort != ReasoningEffort::None &&
-            *options.reasoning_effort != ReasoningEffort::Max) {
-            ChatRenderOptions stronger = described.value_or(options);
-            for (auto level = static_cast<int>(*options.reasoning_effort) + 1;
-                 level <= static_cast<int>(ReasoningEffort::Max); ++level) {
-                stronger.reasoning_effort = static_cast<ReasoningEffort>(level);
+        if (options.reasoning_effort) {
+            const auto asked = static_cast<int>(*options.reasoning_effort);
+            std::vector<std::optional<ReasoningEffort>> levels;
+            ChatRenderOptions taken = described.value_or(options);
+            if (*options.reasoning_effort == ReasoningEffort::None && thinking_switch_) {
+                taken.enable_thinking = false;
+                levels.push_back(std::nullopt);
+            } else {
+                if (*options.reasoning_effort == ReasoningEffort::None) {
+                    taken.enable_thinking.reset();
+                }
+                for (auto level = asked + 1; level <= static_cast<int>(ReasoningEffort::Max);
+                     ++level) {
+                    levels.push_back(static_cast<ReasoningEffort>(level));
+                }
+                for (auto level = asked - 1; level >= static_cast<int>(ReasoningEffort::Minimal);
+                     --level) {
+                    levels.push_back(static_cast<ReasoningEffort>(level));
+                }
+            }
+            for (const auto& level : levels) {
+                taken.reasoning_effort = level;
                 try {
-                    return render_once(retried, stronger, control);
+                    return render_once(retried, taken, control);
                 } catch (const std::invalid_argument&) {}
             }
         }

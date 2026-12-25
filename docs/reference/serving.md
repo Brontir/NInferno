@@ -1166,9 +1166,12 @@ the share of responses in schema order and near-empty objects that stopped early
 - **Effort.** `reasoning_effort: "none"` requests disabled thinking. The selected template
   interprets the other standard values (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`). A value
   the template does not take renders at the next stronger level it takes (Qwen 3.8 takes `low`,
-  `medium` and `xhigh`: `minimal` runs as `low`, `high` as `xhigh`), never a weaker one. An effort
-  passed in `chat_template_kwargs` is the template's own input and is not changed. Conflicting
-  explicit `enable_thinking` and effort values return `conflicting_template_option`.
+  `medium` and `xhigh`: `minimal` runs as `low`, `high` as `xhigh`), or at its strongest where it
+  has none stronger (`max` runs as `xhigh`). `none` turns the thinking off where the template can
+  (Qwen4 calls it `off`); a template that cannot, and refuses the word, runs at its weakest level
+  (Muse Glimmer 1.5 and Mistral 5 Nano: `low`). An effort passed in `chat_template_kwargs` is the
+  template's own input and is not changed. Conflicting explicit `enable_thinking` and effort values
+  return `conflicting_template_option`.
 - **Preserve.** `preserve_thinking` controls reasoning retention according to the selected
   template. Request options override server defaults set with `--no-thinking` and
   `--preserve-thinking`. Unspecified thinking, effort and preservation options use the template's
