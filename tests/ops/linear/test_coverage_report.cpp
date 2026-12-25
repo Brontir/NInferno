@@ -136,7 +136,7 @@ const std::vector<Allowed>& allowed_holes() {
     // CUTLASS over a decoded copy, which starts at the prefill band (kVoltaCutlassMinTokens = 17,
     // so that a prefill token's bytes do not depend on its call's width; below it a CUTLASS-only
     // tiled call runs the register MMA, volta_tiled_refused, and the selection keeps the register
-    // MMA); Volta's HMMA verify kernel reads Q4_K / Q5_K / Q6_K / Q8 only (volta_hmma_codec). These
+    // MMA); Volta's HMMA verify kernel reads the formats of volta_hmma_codec. The other formats'
     // calls run the register MMA's FMA-emulated fragments; decode (1..4 tokens: lane by lane, or
     // the GEMV) and prefill are covered. Market weight: one board class, at verify widths only.
     static const std::vector<std::string_view> kVerify = {"5-8", "9-16"};
@@ -157,9 +157,7 @@ const std::vector<Allowed>& allowed_holes() {
         // kernel covers through 16 tokens on Volta (vec_max_tokens).
         {70,
                  kA16,
-                 {Q::GGML_Q3_K, Q::GGML_Q2_K, Q::GGML_IQ4_XS, Q::GGML_IQ3_XXS, Q::GGML_IQ3_S, Q::GGML_Q4_0,
-                  Q::GGML_Q4_1, Q::GGML_Q5_0, Q::GGML_Q5_1, Q::GGML_IQ4_NL, Q::GGML_IQ2_XXS, Q::GGML_IQ2_XS,
-                  Q::GGML_IQ2_S, Q::GGML_IQ1_S, Q::GGML_IQ1_M},
+                 {Q::GGML_IQ4_NL, Q::GGML_IQ1_S, Q::GGML_IQ1_M},
                  kVerify,
                  Kind::Emulated,
                  "Volta A16 verify of a ggml block head: no own tile, no HMMA codec"},

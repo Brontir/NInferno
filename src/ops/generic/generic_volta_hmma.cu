@@ -24,11 +24,13 @@
 // fragments of a warp's 32 lanes side by side, which a load takes without a bank conflict. A CTA
 // works on one superblock (or one of each half of K) while it stages the next.
 //
-// A call of at most eight columns splits K over two sets of four warps. A lone warp waits: for its
-// lookups, for each MMA of a chain, for the other warps at the end of a superblock - about 2,000
-// clocks a superblock whatever its 360 instructions - and a grid of 5120 rows is two warps a
-// scheduler. A second set halves the superblocks each goes through (GV100, IQ2_XXS 5120 x 14336: 83
-// -> 63 us; gate and up of 14336 rows, whose grid does fill the SMs, 113 -> 108).
+// Who shares the work of a CTA's 32 rows is the format's and the width's (volta_hmma_halves and
+// volta_hmma_sides). A lone warp waits: for its lookups, for each MMA of a chain, for the other
+// warps at the end of a superblock - about 2,000 clocks a superblock whatever its 360 instructions -
+// and a grid of 5120 rows is two warps a scheduler. A second team of four warps takes the other
+// half of K at up to eight columns (GV100, IQ2_XXS 5120 x 14336: 83 -> 63 us; gate and up of 14336
+// rows, whose grid does fill the SMs, 113 -> 108). At 32 columns the sums of both sides of a SwiGLU
+// leave some formats too few registers: there each side has a team.
 //
 // Arithmetic: the A operand is the code itself (less its zero point, or with kBias in it), an
 // exact f16 integer, so the tensor cores sum exact products of codes and f16 activations in FP32
@@ -476,7 +478,8 @@ template <class H, WeightCodec Codec, int NG>
 void launch_staged(Epilogue epilogue, GemmArgs args, void* room, cudaStream_t stream) {
     const int runs   = ((args.k + 255) >> 8) * NG * 8; // a warp each, two a CTA
     const int blocks = std::min((runs + 1) / 2, 640);
-    volta_x_kernel<NG, sum_runs<typename TileFormat<H>::type>(), kQuarters<H>><<<blocks, 64, 0, stream>>>(
+    constexpr int kSums = sum_runs<typename TileFormat<H>::type>();
+    volta_x_kernel<NG, kSums, kQuarters<H>><<<blocks, 64, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(args.x), args.ldx, args.k, args.tokens,
         static_cast<uint4*>(room));
     CUDA_CHECK(cudaGetLastError());

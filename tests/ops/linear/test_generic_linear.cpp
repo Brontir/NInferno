@@ -1131,9 +1131,10 @@ bool volta_hmma_runs(const Weight& w, const void* x, std::int32_t tokens) {
 }
 
 // Volta's tensor-core verify route (volta_hmma_route, generic_volta_hmma.cu): the dispatch takes it
-// for Q4_K / Q5_K / Q6_K / Q8 at 1..32 tokens (5..32 with an int8 route), and a token's output
-// bytes equal those of the same token in a call of any other width there (at any start), repeated
-// run to run: its sums read the token's own activation in one order.
+// for its formats at 1..32 tokens (5..32 with an int8 route), and a token's output bytes equal
+// those of the same token in a call of any other width there (at any start), repeated run to run
+// and with or without workspace for the staged activation (volta_hmma_room_bytes): whatever the
+// tile, its sums read the token's own activation in one order.
 int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, std::int32_t k,
                                 ops::LinearPolicy policy, std::uint32_t seed) {
     const std::int32_t wide   = 40;
@@ -1144,12 +1145,14 @@ int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, s
     DeviceBuffer x(activation.size() * 2);
     x.copy_from_host(activation.data(), x.bytes);
     const auto residual = make_linear_activation(out_rows, wide, seed + 5U, ActivationCompute::A16);
-    DeviceArena workspace(256);
+    const WeightCodec codec = format_facts(f.qtype).codec.value();
+    DeviceArena roomy(generic::volta_hmma_room_bytes(codec, k, 32) + 256), bare(256);
     const generic::Problem problem{f.qtype, policy, out_rows, k,
                                    gated(op)       ? generic::Epilogue::SwiGlu
                                    : op == Op::Add ? generic::Epilogue::AddResidual
                                                    : generic::Epilogue::Store};
-    const auto run = [&](std::int32_t offset, std::int32_t t, std::vector<std::uint16_t>& bits) {
+    const auto run = [&](std::int32_t offset, std::int32_t t, std::vector<std::uint16_t>& bits,
+                         bool room = true) {
         const generic::Route route = generic::select_route(problem, device.weight, t, false);
         const auto* at = static_cast<std::uint16_t*>(x.p) + static_cast<std::size_t>(offset) * k;
         if (route.family != generic::Family::RegisterMma ||
@@ -1176,13 +1179,13 @@ int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, s
         call.epilogue        = problem.epilogue;
         call.out[0]          = &tout;
         call.segment_rows[0] = out_rows;
-        generic::run_route(route, call, &workspace, nullptr);
+        generic::run_route(route, call, room ? &roomy : &bare, nullptr);
         cuda_check(cudaDeviceSynchronize(), "run");
         bits = download_bf16(out.p, static_cast<std::size_t>(out_rows) * t);
         return true;
     };
-    // The reference is the T = 32 call (two passes of 16 columns, NG = 4): its first 16 tokens
-    // equal the T = 16 call's (NG = 2), every window's tokens the reference's.
+    // The reference is the T = 32 call (the tile of 32 columns): its first 16 tokens equal the
+    // T = 16 call's (that of 16), every window's tokens the reference's.
     std::vector<std::uint16_t> reference, again, sixteen;
     int failures = 0;
     if (!run(0, 32, reference) || !run(0, 32, again) || reference != again ||
@@ -1198,28 +1201,33 @@ int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, s
     for (const auto [offset, t] : windows) {
         // A call with an int8 route keeps it through four tokens (volta_hmma_route).
         if (policy == ops::LinearPolicy::AllowA8 && t <= 4) continue;
-        std::vector<std::uint16_t> bits;
-        if (!run(offset, t, bits)) {
-            std::cerr << f.name << " " << op_name(op) << " Volta HMMA: T=" << t
-                      << " not Volta's HMMA kernel\n";
-            ++failures;
-            continue;
-        }
-        for (std::int32_t token = 0; token < t; ++token) {
-            if (offset + token >= 32) break;
-            if (std::memcmp(bits.data() + static_cast<std::size_t>(token) * out_rows,
-                            reference.data() + static_cast<std::size_t>(offset + token) * out_rows,
-                            static_cast<std::size_t>(out_rows) * 2) != 0) {
-                std::cerr << f.name << " " << op_name(op) << " Volta HMMA: window " << offset << "+"
-                          << t << " token " << token << " differs from the T=32 call\n";
+        for (const bool room : {true, false}) {
+            std::vector<std::uint16_t> bits;
+            if (!run(offset, t, bits, room)) {
+                std::cerr << f.name << " " << op_name(op) << " Volta HMMA: T=" << t
+                          << " not Volta's HMMA kernel\n";
                 ++failures;
-                break;
+                continue;
+            }
+            for (std::int32_t token = 0; token < t; ++token) {
+                if (offset + token >= 32) break;
+                if (std::memcmp(
+                        bits.data() + static_cast<std::size_t>(token) * out_rows,
+                        reference.data() + static_cast<std::size_t>(offset + token) * out_rows,
+                        static_cast<std::size_t>(out_rows) * 2) != 0) {
+                    std::cerr << f.name << " " << op_name(op) << " Volta HMMA: window " << offset
+                              << "+" << t << (room ? "" : " without workspace") << " token "
+                              << token << " differs from the T=32 call\n";
+                    ++failures;
+                    break;
+                }
             }
         }
     }
     if (failures == 0) {
         std::cout << f.name << " " << op_name(op) << " Volta HMMA [" << rows_n << "," << k
-                  << "]: " << std::size(windows) << " windows byte-identical\n";
+                  << "]: " << std::size(windows)
+                  << " windows byte-identical, with and without workspace\n";
     }
     return failures;
 }
@@ -1241,7 +1249,8 @@ int check_volta_hmma_accuracy(const Format& f, std::int32_t k, float mean, std::
     x.copy_from_host(activation.data(), x.bytes);
     DeviceBuffer out(static_cast<std::size_t>(rows) * t * 2);
     cuda_check(cudaMemset(out.p, 0, out.bytes), "zero");
-    DeviceArena workspace(256);
+    DeviceArena workspace(
+        generic::volta_hmma_room_bytes(format_facts(f.qtype).codec.value(), k, t) + 256);
     const generic::Problem problem{f.qtype, ops::LinearPolicy::A16Only, rows, k,
                                    generic::Epilogue::Store};
     const generic::Route route = generic::select_route(problem, device.weight, t, false);
@@ -3757,11 +3766,8 @@ int main() {
     // 4b. Volta's tensor-core route: token invariance over 1..32 (sm_70 only).
     if (!device_class().features.mma_tensor) {
         for (const Format& f : kFormats) {
-            if (!on_build(f) || (f.qtype != QType::GGML_Q4_K && f.qtype != QType::GGML_Q5_K &&
-                                 f.qtype != QType::GGML_Q6_K && f.qtype != QType::Q8_G32_FP16 &&
-                                 f.qtype != QType::NVFP4)) {
-                continue;
-            }
+            const auto codec = format_facts(f.qtype).codec;
+            if (!on_build(f) || !codec || !generic::volta_hmma_codec(*codec)) continue;
             for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
                 failures +=
                     check_volta_hmma_invariance(f, op, 72, 512, ops::LinearPolicy::A16Only, 79U);
@@ -3770,13 +3776,20 @@ int main() {
                 check_volta_hmma_invariance(f, Op::Add, 72, 512, ops::LinearPolicy::AllowA8, 81U);
             failures += check_volta_hmma_invariance(f, Op::SwiGlu, 40, 768,
                                                     ops::LinearPolicy::A16Only, 83U);
+            // One superblock, whose second half is empty, and a K long enough for a launch that
+            // stages the activation of a narrow call, of halves that differ by a superblock.
+            failures += check_volta_hmma_invariance(f, Op::Linear, 72, 256,
+                                                    ops::LinearPolicy::A16Only, 101U);
+            for (const Op op : {Op::Linear, Op::SwiGlu})
+                failures += check_volta_hmma_invariance(f, op, 72, 5376,
+                                                        ops::LinearPolicy::A16Only, 103U);
             for (const std::int32_t k : {4096, 17408}) {
                 failures += check_volta_hmma_accuracy(f, k, 1.0F, 87U);
                 failures += check_volta_hmma_accuracy(f, k, 0.0F, 89U);
             }
-            // Q8 / NVFP4 rows of K % 256 != 0 (gpt-oss's 2880): the last superblock's quad-pairs
-            // past K.
-            if (f.qtype == QType::Q8_G32_FP16 || f.qtype == QType::NVFP4) {
+            // Rows of K % 256 != 0 (gpt-oss's 2880) of the formats that have them: the last
+            // superblock's quad-pairs past K.
+            if (2880 % generic::volta_hmma_k_multiple(*codec) == 0) {
                 failures += check_volta_hmma_invariance(f, Op::Linear, 72, 2880,
                                                         ops::LinearPolicy::A16Only, 91U);
                 failures += check_volta_hmma_invariance(f, Op::SwiGlu, 40, 2880,

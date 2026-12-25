@@ -259,8 +259,28 @@ bool tiled_supports(WeightCodec codec) {
 }
 
 bool volta_hmma_codec(WeightCodec codec) {
-    return codec == WeightCodec::GgmlQ4K || codec == WeightCodec::GgmlQ5K ||
-           codec == WeightCodec::GgmlQ6K || codec == WeightCodec::Q8 || codec == WeightCodec::Nvfp4;
+    switch (codec) {
+    case WeightCodec::GgmlQ4K:
+    case WeightCodec::GgmlQ5K:
+    case WeightCodec::GgmlQ6K:
+    case WeightCodec::GgmlQ3K:
+    case WeightCodec::GgmlQ2K:
+    case WeightCodec::GgmlIq4Xs:
+    case WeightCodec::GgmlIq3Xxs:
+    case WeightCodec::GgmlIq3S:
+    case WeightCodec::GgmlIq2Xxs:
+    case WeightCodec::GgmlIq2Xs:
+    case WeightCodec::GgmlIq2S:
+    case WeightCodec::GgmlQ40:
+    case WeightCodec::GgmlQ41:
+    case WeightCodec::GgmlQ50:
+    case WeightCodec::GgmlQ51:
+    case WeightCodec::Q8:
+    case WeightCodec::Nvfp4:
+        return true;
+    default:
+        return false;
+    }
 }
 
 } // namespace legacy
