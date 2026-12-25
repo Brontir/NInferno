@@ -31,12 +31,12 @@ void validate_engine_options(const EngineOptions& options);
 
 // Whether duels choose among the kernels of the engine's decode and verify calls (--start-timing,
 // ops/generic/route_duel.h). They order the speed routes of the relative ranking: an exact engine
-// has none, and neither has one under another route policy. Which calls a board duels is the
-// menu's word (duel_menu): one the ranking's fit has races of duels the ring tile alone.
-[[nodiscard]] bool holds_route_duels(const EngineOptions& options);
+// has none, and neither has one under another route policy.
+[[nodiscard]] bool takes_route_duels(const EngineOptions& options);
 // How the rounds of `board` give the companion's tile under these options (--round-tiles): Off
 // where no companion runs beside the decode graphs (--weight-walk, its rule, the graphs), in an
-// exact engine and under another route policy.
+// exact engine and under another route policy; and where the rounds would be timed (Auto) by a
+// start that times nothing (--start-timing off).
 [[nodiscard]] RoundTiles round_tiles_of(const EngineOptions& options, const DeviceClass& board);
 
 // The Engine's own entry, CPU-only and before the device: the route options checked

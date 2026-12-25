@@ -344,7 +344,7 @@ int main() {
                               m.artifact_io == ninferno::ArtifactIo::Direct &&
                               m.weight_walk == ninferno::WeightWalkMode::Off &&
                               m.round_tiles == ninferno::RoundTiles::Off &&
-                              m.start_timing == ninferno::StartTiming::Off &&
+                              m.start_timing == ninferno::TuneMode::Off &&
                               lab.drafter_registry == "reg.json",
                           "the maintainer flags are not read");
         for (const char* bad : {"--decode-steps", "--decode-wait", "--dense-tune", "--debug-poison",

@@ -88,8 +88,7 @@ struct Options {
     ninferno::DecodePacingOptions pacing;   // --cuda-sync (the decode flags do not apply: scoring)
     // --route-table ... --debug-poison-skip. No duel and no timed round unless asked: two runs
     // score on one set of routes.
-    ninferno::MaintainerOptions maintainer{.start_timing = ninferno::StartTiming::Off,
-                                           .round_tiles  = ninferno::RoundTiles::Off};
+    ninferno::MaintainerOptions maintainer{.start_timing = ninferno::TuneMode::Off};
 };
 
 std::string usage_text() {

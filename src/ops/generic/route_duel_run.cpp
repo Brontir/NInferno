@@ -342,8 +342,7 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     for (Group& g : groups_of(calls)) {
         rounds_us += g.launches * call_us(g.call->problem, device_class());
         const ScopedRoundLanes lanes(g.lanes);
-        g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front(),
-                           g.own());
+        g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
         // Without another kernel to beat the call's there is no duel, and none of a call its
         // rounds gave the tile.
         if (g.menu.routes.size() <= (g.own() ? 0U : 1U) ||
@@ -463,8 +462,8 @@ std::string DuelReport::text() const {
         say(count(known, "call") + " timed by an earlier start, " + std::to_string(known_changed) +
             " on another route");
     }
-    // A start with nothing to time against says nothing: a board the fit has races of, whose
-    // calls have neither the ring tile nor a kernel of their own.
+    // A start with nothing to time against says nothing: its calls all have the tile of their
+    // rounds, or one kernel each.
     if (line.empty() && left > 0) say("no call timed");
     // A board that is hot, at the limit of its power or under other work: what it timed while
     // its pace changed decides nothing.

@@ -106,14 +106,20 @@ constexpr const char* kRoundSection     = "rounds";
 
 using Json = nlohmann::json;
 
+// A device as its last start set it up (DuelSetup). Each device of a process has its own: an
+// engine that starts on a second card changes nothing of the first one's.
+struct Card {
+    std::string board;                  // what its results are kept under
+    bool companion   = false;           // its round graphs run beside one
+    bool duels       = false;           // its winners serve
+    bool again       = false;           // the start times all of them again (TuneMode::Retune)
+    RoundTiles tiles = RoundTiles::Off; // and Off without a companion
+};
+
 struct Store {
     std::mutex mutex;
-    bool duels       = false;           // DuelSetup's
-    bool every       = false;           // DuelSetup's, and false without duels
-    RoundTiles tiles = RoundTiles::Off; // and Off without a companion
     std::filesystem::path file, rounds_file;
-    std::map<int, std::string> boards;            // by device: what its results are kept under
-    std::map<int, bool> companions;               // by device: whether its rounds run beside one
+    std::map<int, Card> cards;                    // by device
     std::map<std::string, DuelResult> results;    // by board and call, as the file names them
     std::map<std::string, RoundVerdict> verdicts; // the rounds' on a call's tile, likewise
 };
@@ -123,13 +129,19 @@ Store& store() {
     return s;
 }
 
+// The calling thread's device, as set up or as no start has; the store's lock is held.
+const Card& this_card(const Store& s) {
+    static const Card kNone;
+    const auto it = s.cards.find(device_class().device);
+    return it == s.cards.end() ? kNone : it->second;
+}
+
 // "<board>|q4k|a8|swiglu|n17408|k5120|t", which a width ends; the store's lock is held.
 std::string call_name(const Store& s, const Problem& p) {
-    const auto board = s.boards.find(device_class().device);
-    return (board == s.boards.end() ? std::string("?") : board->second) + '|' +
-           qtype_name(p.qtype) + '|' + (p.policy == LinearPolicy::A16Only ? "a16" : "a8") + '|' +
-           epilogue_name(p.epilogue) + "|n" + std::to_string(p.n) + "|k" + std::to_string(p.k) +
-           "|t";
+    const std::string& board = this_card(s).board;
+    return (board.empty() ? std::string("?") : board) + '|' + qtype_name(p.qtype) + '|' +
+           (p.policy == LinearPolicy::A16Only ? "a16" : "a8") + '|' + epilogue_name(p.epilogue) +
+           "|n" + std::to_string(p.n) + "|k" + std::to_string(p.k) + "|t";
 }
 
 std::string entry_name(const Store& s, const DuelCall& c) {
@@ -204,14 +216,6 @@ std::optional<Route> ring_of(const Problem& problem, const Weight& weight, std::
     return runs ? std::optional(ring) : std::nullopt;
 }
 
-// Whether a start asked for the duels of every call's routes, whatever races the fit has of the
-// board (--start-timing on).
-bool every_route() {
-    Store& s = store();
-    std::lock_guard lock(s.mutex);
-    return s.every;
-}
-
 // Whether a companion of this board's rounds follows the calls of `route`: the tile's int8 ones.
 bool followed(const std::optional<Route>& route) {
     return route && route->family == Family::RingMma && route->schedule != kRingExact &&
@@ -227,7 +231,7 @@ std::string_view duel_kernel_digest() {
     return identity;
 }
 
-DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight, bool own) {
+DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
     DuelMenu menu;
     // Where the rule gives the ring tile the call, another kernel can still be the faster one to
     // eight tokens (a matrix of 1024 rows on an RTX 5070 Ti, Q3_K on an RTX 3090). Past them none
@@ -259,23 +263,6 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight,
     if (here) add(*ring);
     std::erase_if(menu.routes, [&](Route r) { return round_keeps_matrix(ask, walk, r); });
     menu.unranked = !ruled && here && std::ranges::find(menu.routes, *ring) != menu.routes.end();
-    // A board the fit has races of: the ranking has seen its own times of every route it scores
-    // there, and a start's rows of the same routes add their own error to them (kLead). Two
-    // kernels are in no race of any board: the ring tile at these widths, and the own kernel of a
-    // weight's shape (on an RTX 4090 and an RTX 5090 a register MMA took the 2816x2112 Q8_G32
-    // calls of a drafter from it at half its time and less). Their duels stay, against the one
-    // route the generic path takes without a duel or, where the tile's rule gives it the call,
-    // the ranking's first.
-    if (!menu.routes.empty() && !every_route() && relative_fit_holds(device_class())) {
-        const auto tile  = std::ranges::find(menu.routes, Family::RingMma, &Route::family);
-        const bool tiled = tile != menu.routes.end();
-        if (!own && !(tiled && menu.routes.size() > 1)) return {};
-        std::vector few{menu.routes.front()};
-        if (tiled && tile != menu.routes.begin()) few.push_back(*tile);
-        if (tiled && tile == menu.routes.begin() && menu.routes.size() > 1)
-            few.push_back(menu.routes[1]);
-        menu.routes = std::move(few);
-    }
     return menu;
 }
 
@@ -440,21 +427,47 @@ void set_route_duel(const DuelSetup& setup, const std::filesystem::path& directo
                     std::string_view driver) {
     Store& s = store();
     std::lock_guard lock(s.mutex);
-    const auto& device          = device_class();
-    s.duels                     = setup.duels;
-    s.every                     = setup.duels && setup.every;
-    s.tiles                     = setup.companion ? setup.tiles : RoundTiles::Off;
-    s.companions[device.device] = setup.companion;
-    if (!s.duels) s.results.clear();
-    if (s.tiles != RoundTiles::Auto) s.verdicts.clear();
-    if (!s.duels && s.tiles != RoundTiles::Auto) return;
-    const auto folder       = directory.empty() ? sys::cache_dir() : directory;
-    const auto board        = board_name(device, driver, setup.companion);
-    s.boards[device.device] = board;
+    const auto& device = device_class();
+    Card& card         = s.cards[device.device];
+    const auto board   = board_name(device, driver, setup.companion);
+    // What the device has under its name, and what its last start left under another one (with a
+    // companion, or without).
     const auto ours = [&](const std::string& name) { return name.starts_with(board + '|'); };
+    const auto had  = [&, before = card.board](const std::string& name) {
+        return ours(name) || (!before.empty() && name.starts_with(before + '|'));
+    };
+    card.board     = board;
+    card.companion = setup.companion;
+    card.duels     = setup.timing != TuneMode::Off;
+    card.again     = setup.timing == TuneMode::Retune;
+    card.tiles     = setup.companion ? setup.tiles : RoundTiles::Off;
+    // A start that takes none of them drops what its device had, unless another device of the
+    // same board still takes it (two cards of one kind share their entries); one that times them
+    // all again drops them for the board.
+    const auto another_takes = [&](const std::string& name, bool verdicts) {
+        return std::ranges::any_of(s.cards, [&](const auto& other) {
+            const Card& c = other.second;
+            return other.first != device.device && !c.board.empty() &&
+                   name.starts_with(c.board + '|') &&
+                   (verdicts ? c.tiles == RoundTiles::Auto : c.duels);
+        });
+    };
+    const auto drop = [&](auto& kept, bool taken, bool verdicts) {
+        std::erase_if(kept, [&](const auto& entry) {
+            if (!had(entry.first)) return false;
+            return card.again || (!taken && !another_takes(entry.first, verdicts));
+        });
+    };
+    drop(s.results, card.duels, false);
+    drop(s.verdicts, card.tiles == RoundTiles::Auto, true);
+    const auto folder = directory.empty() ? sys::cache_dir() : directory;
+    if (card.duels) s.file = folder.empty() ? folder : folder / "route_duel.json";
+    if (card.tiles == RoundTiles::Auto) {
+        s.rounds_file = folder.empty() ? folder : folder / "round_tiles.json";
+    }
+    if (card.again) return;
     // An entry no build writes is left out: the call is dueled, or its round timed, again.
-    if (s.duels) {
-        s.file = folder.empty() ? folder : folder / "route_duel.json";
+    if (card.duels) {
         if (const auto document = read_cache_file(s.file, kSchema, kSection)) {
             for (const auto& [name, entry] : (*document)[kSection].items()) {
                 if (!ours(name)) continue;
@@ -465,8 +478,7 @@ void set_route_duel(const DuelSetup& setup, const std::filesystem::path& directo
             }
         }
     }
-    if (s.tiles == RoundTiles::Auto) {
-        s.rounds_file = folder.empty() ? folder : folder / "round_tiles.json";
+    if (card.tiles == RoundTiles::Auto) {
         if (const auto document = read_cache_file(s.rounds_file, kRoundSchema, kRoundSection)) {
             for (const auto& [name, entry] : (*document)[kRoundSection].items()) {
                 if (!ours(name)) continue;
@@ -481,21 +493,19 @@ void set_route_duel(const DuelSetup& setup, const std::filesystem::path& directo
 bool beside_companion() {
     Store& s = store();
     std::lock_guard lock(s.mutex);
-    const auto it = s.companions.find(device_class().device);
-    return it != s.companions.end() && it->second;
+    return this_card(s).companion;
 }
 
 RoundTiles round_tiles() {
-    if (!beside_companion()) return RoundTiles::Off;
     Store& s = store();
     std::lock_guard lock(s.mutex);
-    return s.tiles;
+    return this_card(s).tiles;
 }
 
 std::optional<DuelResult> duel_result(const DuelCall& call) {
     Store& s = store();
     std::lock_guard lock(s.mutex);
-    if (!s.duels) return std::nullopt;
+    if (!this_card(s).duels) return std::nullopt;
     const auto it = s.results.find(entry_name(s, call));
     return it == s.results.end() ? std::nullopt : std::optional(it->second);
 }
@@ -503,7 +513,7 @@ std::optional<DuelResult> duel_result(const DuelCall& call) {
 void keep_duel_result(const DuelCall& call, DuelResult result) {
     Store& s = store();
     std::lock_guard lock(s.mutex);
-    if (!s.duels) return;
+    if (!this_card(s).duels) return;
     s.results.insert_or_assign(entry_name(s, call), std::move(result));
 }
 
@@ -513,13 +523,24 @@ void forget_duel_result(const DuelCall& call) {
     s.results.erase(entry_name(s, call));
 }
 
+namespace {
+
+// Retune: a call or a round its seconds did not reach keeps nothing of an earlier start either.
+// The names of the file's entries that go; the store's lock is held.
+std::string forgotten(const Store& s) {
+    const Card& card = this_card(s);
+    return card.again && !card.board.empty() ? card.board + '|' : std::string();
+}
+
+} // namespace
+
 void save_duel_results() {
     Store& s = store();
     std::lock_guard lock(s.mutex);
     if (s.file.empty()) throw std::runtime_error("no cache directory (HOME unset)");
     Json document{{"schema", kSchema}, {kSection, Json::object()}};
     for (const auto& [name, result] : s.results) document[kSection][name] = to_json(result);
-    save_cache_file(s.file, document, kSchema, kSection);
+    save_cache_file(s.file, document, kSchema, kSection, forgotten(s));
 }
 
 void save_round_tiles() {
@@ -528,7 +549,7 @@ void save_round_tiles() {
     if (s.rounds_file.empty()) throw std::runtime_error("no cache directory (HOME unset)");
     Json document{{"schema", kRoundSchema}, {kRoundSection, Json::object()}};
     for (const auto& [name, verdict] : s.verdicts) document[kRoundSection][name] = to_json(verdict);
-    save_cache_file(s.rounds_file, document, kRoundSchema, kRoundSection);
+    save_cache_file(s.rounds_file, document, kRoundSchema, kRoundSection, forgotten(s));
 }
 
 namespace {
@@ -537,7 +558,7 @@ namespace {
 std::optional<RoundVerdict> round_verdict(const DuelCall& call) {
     Store& s = store();
     std::lock_guard lock(s.mutex);
-    if (s.tiles != RoundTiles::Auto) return std::nullopt;
+    if (this_card(s).tiles != RoundTiles::Auto) return std::nullopt;
     const auto it = s.verdicts.find(entry_name(s, call));
     return it == s.verdicts.end() ? std::nullopt : std::optional(it->second);
 }
@@ -545,7 +566,7 @@ std::optional<RoundVerdict> round_verdict(const DuelCall& call) {
 void keep_round_verdict(const DuelCall& call, RoundVerdict verdict) {
     Store& s = store();
     std::lock_guard lock(s.mutex);
-    if (s.tiles != RoundTiles::Auto) return;
+    if (this_card(s).tiles != RoundTiles::Auto) return;
     s.verdicts.insert_or_assign(entry_name(s, call), std::move(verdict));
 }
 
@@ -708,11 +729,11 @@ std::string TileReport::text() const {
 std::vector<std::string> round_verdicts(std::string_view model) {
     Store& s = store();
     std::lock_guard lock(s.mutex);
-    const auto board = s.boards.find(device_class().device);
-    if (s.tiles != RoundTiles::Auto || board == s.boards.end()) return {};
+    const Card& card = this_card(s);
+    if (card.tiles != RoundTiles::Auto || card.board.empty()) return {};
     std::map<std::tuple<int, int, double, double, bool>, int> calls; // of a verdict
     for (const auto& [name, v] : s.verdicts) {
-        if (v.model != model || !name.starts_with(board->second + '|')) continue;
+        if (v.model != model || !name.starts_with(card.board + '|')) continue;
         ++calls[{v.lanes, v.tokens, v.without_us, v.with_us, v.tile}];
     }
     std::vector<std::string> lines;
@@ -774,12 +795,11 @@ std::optional<DuelResult> answering_duel(const DuelCall& call) {
 
 namespace {
 
-// The route that won `duel`, where the call's own menu holds it: that of a call of the shape's own
-// kernel where the duel was one (`own`).
+// The route that won `duel`, where the call's menu still holds it.
 std::optional<Route> winner_of(const Ask& ask, const Problem& problem, const Weight& weight,
-                               const std::optional<DuelResult>& duel, bool own) {
+                               const std::optional<DuelResult>& duel) {
     if (!duel || !duel->route) return std::nullopt;
-    const auto menu = duel_menu(ask, problem, weight, own).routes;
+    const auto menu = duel_menu(ask, problem, weight).routes;
     return std::ranges::find(menu, *duel->route) == menu.end() ? std::nullopt : duel->route;
 }
 
@@ -804,18 +824,13 @@ std::optional<Route> given_tile(const Ask& ask, const Problem& problem, const We
 std::optional<Route> dueled_route(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (!takes_duels(ask)) return std::nullopt;
     if (const auto tile = given_tile(ask, problem, weight)) return tile;
-    // The call's own duel, or the one in which a route took it from its shape's own kernel
-    // (answering_duel).
-    const DuelCall call{problem, duel_width(ask.tokens)};
-    if (const auto duel = duel_result(call)) return winner_of(ask, problem, weight, duel, false);
-    return winner_of(ask, problem, weight, duel_result({problem, call.width, true}), true);
+    return winner_of(ask, problem, weight, answering_duel({problem, duel_width(ask.tokens)}));
 }
 
 bool dueled_over_own(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (!takes_duels(ask)) return false;
     if (given_tile(ask, problem, weight, true)) return true;
-    return winner_of(ask, problem, weight, duel_result({problem, duel_width(ask.tokens), true}),
-                     true)
+    return winner_of(ask, problem, weight, duel_result({problem, duel_width(ask.tokens), true}))
         .has_value();
 }
 

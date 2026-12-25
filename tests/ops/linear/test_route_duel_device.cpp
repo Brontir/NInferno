@@ -4,8 +4,7 @@
 // times nothing and selects alike. A call past the seconds or the memory, and every call of a start
 // that shares the board with other work, keeps its route, and the next start times it. A call its
 // shape's own kernel runs is timed on that kernel too, and goes where the winner says. Beside a
-// companion (core/weight_walk.h) the rounds recorded decide on the ring tile first. A board the
-// fit has races of times the ring tile and a shape's own kernel alone, against one route.
+// companion (core/weight_walk.h) the rounds recorded decide on the ring tile first.
 #include "ops/linear/linear_test_common.h"
 
 #include "core/arena.h"
@@ -19,7 +18,6 @@
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/registered_claim.h"
-#include "ops/generic/relative_score.h"
 #include "ops/generic/route_duel.h"
 #include "ops/generic/route_duel_run.h"
 #include "ops/generic/route_query.h"
@@ -130,14 +128,12 @@ private:
 };
 
 // A start of the engine: it has what the earlier ones wrote, not what they kept in memory.
-// `companion`: its rounds run beside one. `every`: with the duels of every call's routes, as a
-// board outside the fit holds them and --start-timing on asks of one inside it.
-void start(const std::filesystem::path& directory, std::string_view driver, bool companion = false,
-           bool every = true) {
+// `companion`: its rounds run beside one.
+void start(const std::filesystem::path& directory, std::string_view driver,
+           bool companion = false) {
     set_route_duel({}, {}, "");
-    set_route_duel(
-        {.duels = true, .every = every, .tiles = RoundTiles::Auto, .companion = companion},
-        directory, driver);
+    set_route_duel({.timing = TuneMode::On, .tiles = RoundTiles::Auto, .companion = companion},
+                   directory, driver);
 }
 
 // The duels of a start that has the board to itself. One that does not keeps no winner, and the
@@ -226,19 +222,6 @@ void check_own(cudaStream_t stream) {
     check(calls.size() == 1 && static_cast<bool>(calls[0].own) != moved && report.known == 1 &&
               report.known_changed == moved && report.held == 0,
           "and the next start launches it there, says so and times nothing");
-
-    // No race of the fit has timed a shape's own kernel: a board the fit holds duels it too,
-    // against the route the ranking gives the call and the ring tile where that can run it.
-    start(directory.path(), "2.0", false, false);
-    calls = recorded();
-    if (relative_fit_holds(device_class()) && calls.size() == 1 && calls[0].own) {
-        report         = quiet_start(calls, stream);
-        const auto few = duel_result({problem, tokens, true});
-        check(report.busy ||
-                  (report.held == 1 && few && few->times_us.size() >= 2 &&
-                   few->times_us.size() <= 3 && few->times_us.front().first == kOwnKernel),
-              "a board of the fit times the own kernel against the ranking's one route");
-    }
     set_route_duel({}, {}, "");
 }
 
@@ -430,10 +413,6 @@ int main() {
         start(directory.path(), "3.0", true);
         check(selected().route == one.calls[0].tile && timed(100, 1).rounds == 0,
               "the next start finds it there and times no round");
-        // The rounds' verdicts need no duel of the start: --start-timing off reads them too.
-        set_route_duel({.duels = false, .tiles = RoundTiles::Auto, .companion = true},
-                       directory.path(), "3.0");
-        check(selected().route == one.calls[0].tile, "nor does a start without duels lose them");
         start(directory.path(), "4.0", true);
         tiles = timed(100, 1);
         close_tiles(tiles, rounds);
@@ -443,18 +422,6 @@ int main() {
                               !words.empty() && words[0].ends_with("it stays without")),
               "where the tile does not help the duel times the call, and the round's word stays");
     }
-    // A board the fit has races of: the call's routes are all the ranking's, and nothing is timed
-    // but the ring tile where the menu holds it, against the route the call takes without it.
-    start(directory.path(), "5.0", false, false);
-    if (relative_fit_holds(device)) {
-        const auto few = duel_menu_query(device, problem, kTokens, 1, false, 0).routes;
-        report         = quiet_start(calls, stream);
-        const auto two = duel_result({problem, kTokens});
-        check(report.busy || (few.empty() ? report.held + report.known + report.left == 0 && !two
-                                          : few.size() == 2 && report.held == 1 && two &&
-                                                two->times_us.size() == 2),
-              "a board of the fit duels the ring tile alone, against one route");
-    }
     start(directory.path() / "route_duel.json", "2.0"); // no directory
     report               = quiet_start(calls, stream);
     const auto unwritten = duel_result({problem, kTokens});
@@ -462,10 +429,9 @@ int main() {
               selected().route == unwritten->route,
           "where the file cannot be written the winner serves this start");
 
-    start(directory.path(), "9.0"); // the menus of every route
+    set_route_duel({}, {}, "");
     check_own_workspace();
     check_line();
-    set_route_duel({}, {}, "");
     check_own(stream);
     cuda_check(cudaStreamDestroy(stream), "destroy stream");
     if (failures == 0) std::cout << "route duel on a device: ok\n";

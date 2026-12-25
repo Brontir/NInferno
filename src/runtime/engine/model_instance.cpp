@@ -230,14 +230,17 @@ bool walks_weights(const EngineOptions& options, const DeviceClass& board) {
 
 } // namespace
 
-bool holds_route_duels(const EngineOptions& options) {
-    return ranks_speed_routes(options) && options.maintainer.start_timing != StartTiming::Off;
+bool takes_route_duels(const EngineOptions& options) {
+    return ranks_speed_routes(options) && options.maintainer.start_timing != TuneMode::Off;
 }
 
 RoundTiles round_tiles_of(const EngineOptions& options, const DeviceClass& board) {
-    return ranks_speed_routes(options) && walks_weights(options, board)
-               ? options.maintainer.round_tiles
-               : RoundTiles::Off;
+    if (!ranks_speed_routes(options) || !walks_weights(options, board)) return RoundTiles::Off;
+    // A start that times nothing times no round either, and reads no verdict of an earlier one.
+    const bool timed = options.maintainer.round_tiles == RoundTiles::Auto;
+    return timed && options.maintainer.start_timing == TuneMode::Off
+               ? RoundTiles::Off
+               : options.maintainer.round_tiles;
 }
 
 void validate_engine_options(const EngineOptions& options) {
@@ -631,7 +634,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         }
     }
     // An exact engine leaves the winners and the verdicts of a fast one beside it alone.
-    const bool route_duels    = holds_route_duels(options);
+    const bool route_duels    = takes_route_duels(options);
     const RoundTiles tiles    = round_tiles_of(options, device.device_class());
     const bool timed_rounds   = tiles == RoundTiles::Auto;
     const auto model_identity = timed_rounds
@@ -639,8 +642,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                     : std::string();
     if (options.activations != ActivationMode::Exact) {
         ops::detail::generic::set_route_duel(
-            {.duels     = route_duels,
-             .every     = options.maintainer.start_timing == StartTiming::On,
+            {.timing    = route_duels ? options.maintainer.start_timing : TuneMode::Off,
              .tiles     = tiles,
              .companion = walks_weights(options, device.device_class())},
             options.maintainer.tune_cache, nvidia_driver_release());

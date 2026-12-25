@@ -208,7 +208,7 @@ void fingerprint_decisions_or_throw(LoadSummary& load, const EngineOptions& requ
     }
     // What a start's own timings left: the duels' winners, where it held them, and the rounds'
     // verdicts on the companion's tile.
-    if (runtime::holds_route_duels(requested)) {
+    if (runtime::takes_route_duels(requested)) {
         in.sources["route_duel"] =
             ops::detail::generic::route_duel_source(ops::detail::generic::seen_problems());
     }

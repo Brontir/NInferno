@@ -70,7 +70,7 @@ bool parse_engine_flag(std::string_view arg, Value&& value, DecodePacingOptions&
     } else if (arg == "--moe-tune") {
         maintainer.moe_tune = parse_tune_mode(value(), "--moe-tune");
     } else if (arg == "--start-timing") {
-        maintainer.start_timing = parse_start_timing(value());
+        maintainer.start_timing = parse_tune_mode(value(), "--start-timing");
     } else if (arg == "--tune-cache") {
         maintainer.tune_cache = value();
     } else if (arg == "--debug-prefill-cuts") {
@@ -116,7 +116,7 @@ inline constexpr const char* kEngineFlagsUsage =
     "       [--artifact-io auto|direct|buffered]\n"
     "       [--prefill-route auto|a16|w4a8|i8|mmq|w4a4] [--decode-route auto|a16|r8|vec|mmq]\n"
     "       [--moe-path auto|fused|generic] [--route-policy relative|evidence|legacy|shortlist]\n"
-    "       [--expert-file-layers N] [--start-timing auto|on|off]\n"
+    "       [--expert-file-layers N] [--start-timing off|on|retune]\n"
     "       [--weight-walk auto|on|off] [--round-tiles auto|on|off]\n";
 
 // Without the decode pacing and the decode route pin, and with the tuners, for a program that

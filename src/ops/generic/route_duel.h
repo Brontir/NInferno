@@ -5,9 +5,8 @@
 // winner kept in a file for the starts after it. The ranking orders the routes of boards and
 // shapes no race has seen; what it gets wrong there is mostly the order of its first few, which
 // lie a few percent apart (docs/maintainer/route-regret.md, "The duel"). A board the ranking's
-// fit has races of (relative_fit_holds) keeps the ranking's order of the routes those races timed:
-// there a duel is held only for a kernel no race has timed on any board, the ring tile and the own
-// kernel of a weight's shape, against the one route the ranking gives the call (duel_menu).
+// fit has races of duels them too: with the ranking alone an RTX 3090 served one request of
+// Qwen3.8-27B 1.3 % slower than with the duels of every call.
 //
 // And the rounds' word on the tile of a board with a companion (--round-tiles, below), which is
 // no duel: a round is timed whole, with the tile for all its calls and without it, and its
@@ -49,12 +48,6 @@ inline constexpr std::string_view kOwnKernel = "own";
 // it, where the walk's route serves; `unranked`: the ring tile is among them with no rule behind
 // it. The winner has to beat `routes[0]`, or the own kernel of the weight's shape where that one
 // runs the call (DuelCall::own). Without another kernel to beat it there is nothing to time.
-//
-// On a board the fit has races of the routes are fewer, unless the start asked for every one
-// (DuelSetup::every): the one the generic path takes and the ring tile, where the tile is among
-// them, and nothing where it is not, but for a call of the shape's own kernel (`own`), which
-// always has the first to be timed against. The ranking has that board's own times of its other
-// routes, and a start's rows of them add nothing but their error.
 struct DuelMenu {
     std::vector<Route> routes;
     float gap     = 0;
@@ -62,8 +55,7 @@ struct DuelMenu {
     bool unranked = false;
 };
 
-[[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight,
-                                 bool own = false);
+[[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight);
 
 // The identity of the kernels a duel of this build times: the relative fit's
 // (relative_kernel_digest) and the ring tile's, which that one leaves out, since no race of a fit
@@ -200,8 +192,8 @@ struct DuelResult {
 
 // What a start tells of the calling thread's device.
 struct DuelSetup {
-    bool duels       = false;           // the winners serve, and the start may hold duels
-    bool every       = false;           // also of the routes the fit has this board's races of
+    TuneMode timing = TuneMode::Off;    // --start-timing: On, the winners serve and the start may
+                                        // hold duels; Retune, after forgetting the device's
     RoundTiles tiles = RoundTiles::Off; // how its rounds give the tile (--round-tiles)
     bool companion   = false;           // its round graphs run beside one (core/weight_walk.h)
 };
@@ -210,8 +202,10 @@ struct DuelSetup {
 // files, route_duel.json and round_tiles.json ("": NInferno's cache directory), and `driver` names
 // the display driver. A winner and a verdict belong to the board, its driver, the build's
 // projection kernels and `companion`; those of the files are added to what the process has.
-// Without `duels` no winner serves, and without a companion or RoundTiles::Auto no verdict does.
-// `every` (--start-timing on) gives a board of the fit the menus of one outside it (duel_menu).
+// Under TuneMode::Off no winner serves, and without a companion or RoundTiles::Auto no verdict
+// does. What the device had and no longer takes is dropped, and under TuneMode::Retune all it
+// had: the start times its calls and rounds again. Another device's stays as its own start left
+// it, each device of a process being set up by itself.
 void set_route_duel(const DuelSetup& setup, const std::filesystem::path& directory,
                     std::string_view driver);
 // Whether the round graphs of the calling thread's device run beside a companion, as told there.

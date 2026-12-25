@@ -275,15 +275,12 @@ BoardClassSpec raced_board() {
     return spec;
 }
 
-// The next start of the program: it has only the files. `every`: with the duels of every call's
-// routes, as a board outside the fit holds them and --start-timing on asks of one inside it; the
-// raced board is inside.
+// The next start of the program: it has only the files.
 void next_start(const std::filesystem::path& directory, std::string_view driver,
-                bool companion = false, bool every = true) {
+                bool companion = false) {
     set_route_duel({}, {}, "");
-    set_route_duel(
-        {.duels = true, .every = every, .tiles = RoundTiles::Auto, .companion = companion},
-        directory, driver);
+    set_route_duel({.timing = TuneMode::On, .tiles = RoundTiles::Auto, .companion = companion},
+                   directory, driver);
 }
 
 std::string why_not_saved() {
@@ -420,6 +417,13 @@ void check_calls(const std::filesystem::path& directory) {
     foreign.n       = 1024;
     keep_duel_result({foreign, 4}, {winner, {}});
     check(route_duel_source(model) == source, "another model's winners are not this one's source");
+    set_route_duel({.timing = TuneMode::Retune}, directory, "1.0");
+    check(!duel_result({p, 4}), "retune reads no winner");
+    keep_duel_result({p, 3}, {winner, {}});
+    save_duel_results();
+    next_start(directory, "1.0");
+    check(duel_result({p, 3}) && !duel_result({p, 4}),
+          "nor does the next start find one that retune did not time");
 
     // Past 8 tokens a winner answers for its whole tile, but only where the width's own menu has
     // it.
@@ -467,7 +471,6 @@ void check_ring(const std::filesystem::path& directory) {
         return duel_menu_query(board, p, tokens, 1, false, 0).routes;
     };
     const Route ring{Family::RingMma, kRingA8};
-    next_start(directory, "0.8"); // the menus of every route: where the tile stands among them
     if (menu(4).size() < 2 || !has_features(board.features, route_requires(ring))) return;
     const auto held = [&](int tokens) {
         const auto routes = menu(tokens);
@@ -501,67 +504,13 @@ void check_ring(const std::filesystem::path& directory) {
     const auto answer = [&] {
         return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 6);
     };
-    next_start(directory, "ring", false, false);
+    set_route_duel({.timing = TuneMode::On}, directory, "ring");
     const auto routes = menu(6);
     check(routes.front() == answer().route, "the route of the call without a duel comes first");
     for (const Route winner : {ring, routes[routes.front() == ring ? 1 : 0]}) {
         keep_duel_result({p, 6}, {winner, {}});
         check(answer().route == winner && answer().evidence.source == "duel",
               "the winner takes the call, the tile's or from it");
-    }
-    set_route_duel({}, {}, "");
-}
-
-// A board the fit has races of keeps the ranking's order of the routes those races timed: its
-// duels are the ring tile's, which no race has, against the one route the call takes without it.
-// A board outside the fit, and --start-timing on, duel the ranking's first routes.
-void check_boards(const std::filesystem::path& directory) {
-    auto spec        = raced_board();
-    const auto board = board_class(spec);
-    const ScopedDeviceClass scoped(board);
-    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
-    const Problem p{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, 17408, 5120, Epilogue::Store};
-    const auto menu = [&](const DeviceClass& d, int tokens) {
-        return duel_menu_query(d, p, tokens, 1, false, 0).routes;
-    };
-    const auto tiles = [&](const std::vector<Route>& routes) {
-        return std::ranges::count(routes, Family::RingMma, &Route::family);
-    };
-    if (!relative_fit_holds(board)) {
-        std::cerr << "the fit holds no races of this build's board: its menus are not checked\n";
-        return;
-    }
-    next_start(directory, "1.0"); // --start-timing on
-    const auto every_one = menu(board, 1), every_four = menu(board, 4);
-    if (every_one.size() < 2) return; // no ranked menu on this build (check_calls says so)
-    next_start(directory, "1.0", false, false);
-    check(menu(board, 1).empty(), "a board of the fit duels no call whose routes its races timed");
-    const auto four = menu(board, 4);
-    if (tiles(every_four) == 1) {
-        const auto answer = *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 4);
-        check(four.size() == 2 && tiles(four) == 1 &&
-                  (four[0] == answer.route || four[1] == answer.route) &&
-                  every_four.size() >= four.size(),
-              "but the ring tile, against the route the call takes without it");
-        // A winner an earlier start with every route kept answers there only as one of the two.
-        const auto other = std::ranges::find_if(
-            every_four, [&](Route r) { return std::ranges::find(four, r) == four.end(); });
-        if (other != every_four.end()) {
-            keep_duel_result({p, 4}, {*other, {}});
-            check(route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 4)->route ==
-                      answer.route,
-                  "and a winner that is neither does not serve it");
-            forget_duel_result({p, 4});
-        }
-    } else {
-        check(four.empty(), "and a build without the tile has nothing to duel there");
-    }
-    spec.sms -= 8;
-    const auto unseen = board_class(spec);
-    const ScopedDeviceClass other(unseen);
-    if (!relative_fit_holds(unseen) && relative_fit_carries(1)) {
-        check(menu(unseen, 1).size() >= 2,
-              "a board outside the fit duels the ranking's first routes");
     }
     set_route_duel({}, {}, "");
 }
@@ -647,23 +596,26 @@ void check_rounds(const std::filesystem::path& directory) {
           "and says so");
     // --round-tiles on gives every such call the tile and off none, whatever the rounds said, and
     // neither reads or leaves a verdict.
-    set_route_duel({.duels = true, .tiles = RoundTiles::On, .companion = true}, directory, "1.0");
+    set_route_duel({.timing = TuneMode::On, .tiles = RoundTiles::On, .companion = true}, directory,
+                   "1.0");
     const Problem wide = matrix(1024);
     const auto pinned =
         *route_answer_query(board, wide.qtype, wide.policy, wide.epilogue, wide.n, wide.k, 4);
     check(pinned.route == ring && pinned.evidence.source == "round-tiles" &&
               pinned.evidence.kind == Evidence::Kind::Pin && round_verdicts("m").empty(),
           "on: the tile for every call of a round that can have it");
-    set_route_duel({.duels = true, .tiles = RoundTiles::Off, .companion = true}, directory, "1.0");
-    check(!on_tile(17408, 1) && !on_tile(1024, 1) && round_verdicts("m").empty(), "off: for none");
-    set_route_duel({.duels = true, .tiles = RoundTiles::Auto, .companion = false}, directory,
+    set_route_duel({.timing = TuneMode::On, .tiles = RoundTiles::Off, .companion = true}, directory,
                    "1.0");
+    check(!on_tile(17408, 1) && !on_tile(1024, 1) && round_verdicts("m").empty(), "off: for none");
+    set_route_duel({.timing = TuneMode::On, .tiles = RoundTiles::Auto, .companion = false},
+                   directory, "1.0");
     check(round_tiles() == RoundTiles::Off && !on_tile(17408, 1),
           "and without a companion the rounds have no tile to give");
-    // The rounds' tile needs no duel of the start: --start-timing off leaves it as it is.
-    set_route_duel({.duels = false, .tiles = RoundTiles::Auto, .companion = true}, directory,
-                   "1.0");
-    check(as_judged(), "a start without duels reads the rounds' verdicts all the same");
+    // Retune times the rounds again as it does the calls: it reads no verdict, and what it does
+    // not reach keeps none in the file.
+    set_route_duel({.timing = TuneMode::Retune, .tiles = RoundTiles::Auto, .companion = true},
+                   directory, "1.0");
+    check(!on_tile(17408, 1) && rounds[0].open(), "retune reads no verdict");
     next_start(directory, "1.0", true);
     const auto lines = round_verdicts("m");
     check(lines.size() == 2 && round_verdicts("another").empty() &&
@@ -755,6 +707,66 @@ void check_own(const std::filesystem::path& directory) {
     check(!taken(), "nothing takes it while the duel is off");
 }
 
+// Two engines of one process: each device is set up by itself. An engine that starts on a second
+// card, without a companion or without any timing, takes neither the tile nor a winner from the
+// first, whose graphs captured later go by them still.
+void check_two_devices(const std::filesystem::path& directory) {
+    auto first   = board_class(raced_board());
+    auto second  = first;
+    first.device = 0, second.device = 1;
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const Route ring{Family::RingMma, kRingA8};
+    const Problem p{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, 17408, 5120, Epilogue::Store};
+    {
+        const ScopedDeviceClass scoped(first);
+        if (duel_menu_query(first, p, 4, 1, false, 0).routes.size() < 2 ||
+            !has_features(first.features, route_requires(ring)))
+            return; // no ranked menu on this build (check_calls says so)
+    }
+    const auto on_tile = [&] {
+        const ScopedDeviceClass scoped(first);
+        const auto answer = *route_answer_query(first, p.qtype, p.policy, p.epilogue, p.n, p.k, 3);
+        return answer.route == ring && answer.evidence.source == "round-tiles";
+    };
+    const auto won = [&] {
+        const ScopedDeviceClass scoped(first);
+        return duel_result({p, 1}).has_value();
+    };
+    {
+        const ScopedDeviceClass scoped(first);
+        set_route_duel({.timing = TuneMode::On, .tiles = RoundTiles::Auto, .companion = true},
+                       directory, "1.0");
+        TileRound round{.lanes = 3, .asks = true};
+        round.calls.push_back({{p, 3}, ring});
+        std::array rounds{round};
+        TileReport report;
+        give_tiles(
+            report, rounds, "m", [&](const TileRound&) { return on_tile() ? 90.0 : 100.0; },
+            [](const TileRound&) { return true; });
+        keep_duel_result({p, 1}, {Route{Family::RegisterMma, 0}, {}});
+    }
+    check(on_tile() && won(),
+          "the first card's rounds gave the call the tile, and it has a winner");
+    for (const DuelSetup& other : {DuelSetup{.timing = TuneMode::On}, DuelSetup{},
+                                   DuelSetup{.timing = TuneMode::Off, .companion = true},
+                                   DuelSetup{.timing = TuneMode::On, .companion = true}}) {
+        {
+            const ScopedDeviceClass scoped(second);
+            set_route_duel(other, directory, "1.0");
+            check(round_tiles() == RoundTiles::Off &&
+                      !(other.timing == TuneMode::Off && duel_result({p, 1})),
+                  "the second card has what its own start asked");
+        }
+        check(on_tile() && won(),
+              "an engine on a second card leaves the first its tile and winner");
+    }
+    for (const DeviceClass* board : {&first, &second}) {
+        const ScopedDeviceClass scoped(*board);
+        set_route_duel({}, {}, "");
+    }
+    check(!on_tile() && !won(), "and each card's own start takes them from it");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -769,11 +781,11 @@ int main(int argc, char** argv) {
     std::filesystem::remove_all(directory);
     check_ring(directory);
     std::filesystem::remove_all(directory);
-    check_boards(directory);
-    std::filesystem::remove_all(directory);
     check_rounds(directory);
     std::filesystem::remove_all(directory);
     check_own(directory);
+    std::filesystem::remove_all(directory);
+    check_two_devices(directory);
     std::filesystem::remove_all(directory);
     check_file(directory);
     std::filesystem::remove_all(directory);
