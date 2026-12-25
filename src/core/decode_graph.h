@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace ninferno {
 
@@ -33,12 +35,24 @@ public:
     // the weights ahead of the captured dense calls (core/weight_walk.h).
     void capture(cudaStream_t stream, const std::function<void()>& body,
                  WeightWalk* walk = nullptr);
+    // For a captured body, where all it has launched so far is joined on `stream` and nothing after
+    // depends on more than its results: between a round's drafts and its verify. With a `walk` what
+    // follows is a graph of its own, whose companion is its own matter. A drafter's 16-bit calls
+    // each fill their SMs from 17 columns on and send a companion away for good: Muse Glimmer 1.5
+    // with DFlash2's seven drafts, four sequences, RTX 4090, verified without one, 19.79 ms for
+    // 19.10. Where they leave it a place it does not pay beside them: Qwen3.8-27B with seven
+    // drafts on an RTX 5090, 12.26 ms a round with one trial for both, 12.19 with one for each.
+    // Nothing outside a capture or without a `walk`.
+    static void seam(cudaStream_t stream);
     [[nodiscard]] bool ready() const noexcept;
     void reset() noexcept;
 
     // The kernel nodes the captured graph holds (0 before a capture): the kernels a replay
     // launches, each paying the generation's launch time (spec/round_cost.h LaunchFacts).
     [[nodiscard]] std::uint32_t kernel_nodes() const noexcept { return kernel_nodes_; }
+
+    // The graphs it holds, launched one after another: one, and one more a seam.
+    [[nodiscard]] std::size_t graphs() const noexcept { return parts_.size(); }
 
 private:
     friend class DecodeGraphExecutable;
@@ -49,8 +63,14 @@ private:
         std::shared_ptr<const WeightWalk::Plan> plan;
     };
 
-    cudaGraph_t graph_ = nullptr;
-    Companion companion_;
+    struct Part {
+        cudaGraph_t graph = nullptr;
+        Companion companion;
+    };
+
+    struct Capture;
+
+    std::vector<Part> parts_;
     std::uint64_t trace_id_     = 0;
     std::uint32_t kernel_nodes_ = 0;
 };
@@ -87,8 +107,16 @@ public:
     void reset() noexcept;
 
 private:
-    cudaGraphExec_t exec_ = nullptr;
-    DecodeGraphDefinition::Companion companion_; // the installed definition's
+    struct Part {
+        cudaGraphExec_t exec = nullptr;
+        DecodeGraphDefinition::Companion companion; // the installed definition's
+    };
+
+    // Why CUDA rejects a definition for these graphs; nothing where it is installed.
+    std::optional<std::string> updated(const DecodeGraphDefinition& definition);
+    void install(const DecodeGraphDefinition& definition); // all but the graphs themselves
+
+    std::vector<Part> parts_;
     std::uint64_t trace_id_     = 0;
     std::uint32_t kernel_nodes_ = 0;     // the installed definition's
     bool uploaded_              = false; // since the last launch
