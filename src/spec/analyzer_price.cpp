@@ -1,6 +1,7 @@
 #include "spec/analyzer_price.h"
 
 #include "core/device_class.h"
+#include "core/machine_facts.h"
 #include "models/common/weight_use.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/types.h"
@@ -11,6 +12,7 @@
 #include "ops/generic/route_query.h"
 #include "spec/round_cost.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -27,18 +29,23 @@ namespace generic = ops::detail::generic;
 namespace ra      = ops::route_analyzer;
 
 // The card's board as the dispatch reads it: a class of no device of this process, whose duels are
-// that device's.
+// that device's. By its PCI id, as the ranker knows the boards it was fitted on (their chip and
+// SMs): one known by its numbers alone gets another route on an RTX 40 in seven calls of ten. An id
+// the table has no row of leaves the numbers.
 DeviceClass board_of(const CardRates& card) {
-    constexpr int kBusBits = 256; // of a rate the card gives whole
-    auto board             = board_class(
-        {.major  = card.compute_capability / 10,
-                     .minor  = card.compute_capability % 10,
-                     .sms    = card.sms,
-                     .driver = BoardDriverView{
-                         .l2_bytes         = static_cast<std::size_t>(card.l2_bytes),
-                         .sm_clock_khz     = static_cast<int>(card.clock_hz * 1e-3),
-                         .memory_clock_khz = static_cast<int>(card.dram_bytes_per_s / (kBusBits / 4) * 1e-3),
-                         .memory_bus_bits  = kBusBits}});
+    BoardClassSpec spec{.pci_device_id = card.pci_device_id,
+                        .major         = card.compute_capability / 10,
+                        .minor         = card.compute_capability % 10,
+                        .sms           = card.sms};
+    if (card.pci_device_id == 0 || find_gpu_facts(card.pci_device_id) == nullptr) {
+        constexpr int kBusBits = 256; // of a rate the card gives whole
+        spec.driver            = BoardDriverView{
+                       .l2_bytes         = static_cast<std::size_t>(card.l2_bytes),
+                       .sm_clock_khz     = static_cast<int>(card.clock_hz * 1e-3),
+                       .memory_clock_khz = static_cast<int>(card.dram_bytes_per_s / (kBusBits / 4) * 1e-3),
+                       .memory_bus_bits  = kBusBits};
+    }
+    auto board   = board_class(spec);
     board.device = -1;
     return board;
 }
@@ -50,11 +57,13 @@ std::optional<generic::Route> selected_route(const CardRates& card, const Device
                                              const generic::Problem& problem, std::int32_t tokens) {
     constexpr std::int32_t kTile = 8;
     if (tokens > kTile) { tokens = (tokens + kTile - 1) / kTile * kTile; }
-    using Asked = std::tuple<int, int, double, double, double, QType, ops::LinearPolicy,
-                             generic::Epilogue, std::int32_t, std::int32_t, std::int32_t>;
+    using Asked =
+        std::tuple<std::uint32_t, int, int, double, double, double, QType, ops::LinearPolicy,
+                   generic::Epilogue, std::int32_t, std::int32_t, std::int32_t>;
     static std::mutex mutex;
     static std::map<Asked, std::optional<generic::Route>> answers;
-    const Asked asked{card.compute_capability,
+    const Asked asked{card.pci_device_id,
+                      card.compute_capability,
                       card.sms,
                       card.clock_hz,
                       card.dram_bytes_per_s,
@@ -94,73 +103,57 @@ dispatched_route(const CardRates& card, const generic::Problem& problem, std::in
     return selected_route(card, device, problem, tokens);
 }
 
-// The cheapest route ranked for a call that `policy` admits: without eight-bit activations the
-// register MMA's alone.
+// The time of the cheapest route ranked for a call that `policy` admits: without eight-bit
+// activations the register MMA's alone. The order is the ranking's whatever law gives the time
+// (Settings::queue_law). 0 where none has a price.
 double cheapest_ns(const ra::Card& board, const ra::Call& call, ops::LinearPolicy policy,
                    const ra::Settings& settings) {
     for (const ra::Priced& p : ra::rank(board, call, settings)) {
         const auto route = generic::parse_route(p.route);
         if (ops::allows_a8(policy) || (route && route->family == generic::Family::RegisterMma)) {
-            return p.ns;
+            return ra::price_ns(board, call, p.route, settings).value_or(p.ns);
         }
     }
     return 0.0;
 }
 
+// A call as a round's graph launches it, at the activations the run's kernels keep: the route the
+// dispatch gives it, and no more than the cheapest the analyzer ranks. The dispatch judges by what
+// it has measured of the kernels where the analyzer counts them, so where it prefers a route the
+// price puts above another, the price of that route is what is off (RTX 3060, Qwen3.8 27B
+// UD-IQ2_XXS: a plain step priced 32.9 ms by its routes and 27 by the cheapest, 25.3 measured).
+double call_ns(const CardRates& card, const LinearGroup& group, std::int32_t rows) {
+    const auto q        = format_of_facts(group.format);
+    constexpr auto most = std::int64_t(std::numeric_limits<std::int32_t>::max());
+    if (!q || group.n < 1 || group.k < 1 || group.n > most || group.k > most || rows < 1) {
+        return 0.0;
+    }
+    const auto board = ra::card_of(card.compute_capability, card.sms, card.clock_hz * 1e-6,
+                                   card.dram_bytes_per_s * 1e-9);
+    if (!board) { return 0.0; }
+    const ra::Call call{*q, generic::Epilogue::Store, std::int32_t(group.n), std::int32_t(group.k),
+                        rows};
+    const auto policy = models::effective_policy(
+        group.a16 ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8, card.activations);
+    const ra::Settings settings{.launch    = ra::LaunchMode::Graph,
+                                .mmq_apart = card.compute_capability < 80, // a round on Turing
+                                .queue_law = true};
+    try {
+        // The exact profile's kernels are fixed, not chosen by speed.
+        const bool chosen     = card.activations != ActivationMode::Exact;
+        const double cheapest = chosen ? cheapest_ns(*board, call, policy, settings) : 0.0;
+        const generic::Problem problem{*q, policy, call.n, call.k, call.epilogue};
+        if (const auto route = dispatched_route(card, problem, rows)) {
+            if (const auto ns = ra::price_ns(*board, call, generic::route_name(*route), settings)) {
+                return cheapest > 0 ? std::min(*ns, cheapest) : *ns;
+            }
+        }
+        return cheapest;
+    } catch (const std::exception&) { return 0.0; }
+}
+
 } // namespace
 
-void register_analyzer_linear_price(bool ring) {
-    // A call as the rounds of the facts ran it: before the tile, at the recorded activations. As a
-    // round of `today` does: on the route the dispatch gives it at the run's own.
-    const auto price = [ring](const CardRates& card, const LinearGroup& group, std::int32_t tokens,
-                              bool today, const ra::Settings& settings) -> double {
-        const auto q        = format_of_facts(group.format);
-        constexpr auto most = std::int64_t(std::numeric_limits<std::int32_t>::max());
-        if (!q || group.n < 1 || group.k < 1 || group.n > most || group.k > most || tokens < 1) {
-            return 0.0;
-        }
-        const auto board = ra::card_of(card.compute_capability, card.sms, card.clock_hz * 1e-6,
-                                       card.dram_bytes_per_s * 1e-9);
-        if (!board) { return 0.0; }
-        const ra::Call call{*q, generic::Epilogue::Store, std::int32_t(group.n),
-                            std::int32_t(group.k), tokens};
-        // The price of an engine before the tile stays as its sweeps were judged: eight bits for
-        // every linear, a head's second read held by the whole rest of a row.
-        const auto recorded =
-            ring && group.a16 ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8;
-        try {
-            if (!today) { return cheapest_ns(*board, call, recorded, settings); }
-            auto parts        = settings;
-            parts.mmq_apart   = card.compute_capability < 80; // a round on Turing (Settings)
-            const auto policy = models::effective_policy(recorded, card.activations);
-            const generic::Problem problem{*q, policy, call.n, call.k, call.epilogue};
-            if (const auto route = dispatched_route(card, problem, tokens)) {
-                if (const auto ns =
-                        ra::price_ns(*board, call, generic::route_name(*route), parts)) {
-                    return *ns;
-                }
-            }
-            return cheapest_ns(*board, call, policy, parts);
-        } catch (const std::exception&) { return 0.0; }
-    };
-    if (!ring) {
-        set_linear_price(
-            [price](const CardRates& card, const LinearGroup& group, std::int32_t tokens) {
-                return price(card, group, tokens, false, {});
-            },
-            1.0);
-        return;
-    }
-    // To kPricedVerifyRows the price is the facts': the curve anchors there (verify_dense_cost) at
-    // the routes of their rounds.
-    set_linear_price(
-        [price](const CardRates& card, const LinearGroup& group, std::int32_t tokens) {
-            return price(card, group, tokens, tokens > kPricedVerifyRows, {});
-        },
-        kRowRestShare,
-        [price](const CardRates& card, const LinearGroup& group, std::int32_t tokens) {
-            return price(card, group, tokens, true, {.launch = ra::LaunchMode::Graph});
-        });
-}
+void register_analyzer_linear_price() { set_linear_price(call_ns); }
 
 } // namespace ninferno::spec

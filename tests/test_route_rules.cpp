@@ -893,6 +893,8 @@ const std::vector<NotRule>& not_rules() {
         {"generic_volta_hmma.cuh", "kBlockBytes", 1, "a codec's block size (a layout fact)"},
         {"route_analyzer.cpp", "kVoltaCtaRows", 1,
          "the Volta HMMA kernel's rows per CTA (generic_volta_hmma.cuh kCtaRows, a tile shape)"},
+        {"route_analyzer.cpp", "kRowPageBytes", 1,
+         "a price input: the consecutive bytes of an open DRAM row (no call is compared to it)"},
         {"route_analyzer.cpp", "kL1MinKib", 1,
          "a price input: the L1 an SM keeps beside its shared memory (no call is compared to it)"},
         {"generic_volta_hmma.cuh", "kCtaRows", 1, "a kernel's rows per CTA (a tile shape)"},

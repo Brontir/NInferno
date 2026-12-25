@@ -433,6 +433,39 @@ class PairTest(unittest.TestCase):
         self.assertIn("org/m@def Q4_K_M", [p["target_repo"] for p in pairs])
 
 
+class FormerRecords(unittest.TestCase):
+    """A tune of today's engine takes out the former engine's records nothing reads any more."""
+
+    @staticmethod
+    def pair(repo: str, modes: list[str], today: bool, gpu: str = "ad104:60sm") -> dict:
+        engine = registry_add.spec_engine() if today else "ninferno-spec-1"
+        return {"target": repo, "engine": "qwen3_5", "target_repo": repo,
+                "tune": {"key": {"engine": engine, "gpu": gpu},
+                         "measurements": [{"config": c} for c in ["plain"] + modes]}}
+
+    def test_the_model_of_a_repository(self):
+        for repo, model in {"unsloth/Qwen3.8-27B-GGUF@4ca72078 UD-IQ3_XXS": "qwen3.8-27b",
+                            "nvidia/Qwen3.8-27B-NVFP4@1 bf16": "qwen3.8-27b",
+                            "bartowski/Qwen_Qwen3.8-27B-GGUF@2 Q4_K_M": "qwen3.8-27b",
+                            "unsloth/Qwen3.5-9B-MTP-GGUF@3 Q4_K_M": "qwen3.5-9b",
+                            "cyankiwi/Qwen3.5-9B-AWQ-4bit@4 int4": "qwen3.5-9b",
+                            "HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive@5 Q4_K_M":
+                                "qwen3.5-9b-uncensored-hauhaucs-aggressive"}.items():
+            self.assertEqual(registry_add.repo_model(repo), model, repo)
+
+    def test_a_record_every_mode_of_which_is_measured_today_goes(self):
+        old = self.pair("a/Qwen3.8-27B-GGUF@1 Q4_K_M", ["mtp:3"], False, "ga102:82sm")
+        kept = self.pair("a/Qwen3.8-27B-GGUF@1 Q4_K_M", ["mtp:3", "dflash2:7"], False, "ad102:128sm")
+        other = self.pair("a/Qwen3.5-9B-GGUF@1 Q4_K_M", ["mtp:3"], False)
+        new = self.pair("b/Qwen3.8-27B-NVFP4@1 bf16", ["mtp:2", "mtp:3"], True)
+        self.assertEqual(registry_add.put_pair([old, kept, other], new), [kept, other, new])
+
+    def test_a_former_tune_takes_nothing_out(self):
+        old = self.pair("a/Qwen3.8-27B-GGUF@1 Q4_K_M", ["mtp:3"], False)
+        late = self.pair("a/Qwen3.8-27B-GGUF@1 Q5_K_M", ["mtp:3"], False)
+        self.assertEqual(registry_add.put_pair([old], late), [old, late])
+
+
 class RoundFactsTest(unittest.TestCase):
     """tools/spec/round_facts.py: what each pass of a round reads, from a tensor table."""
 
@@ -707,8 +740,8 @@ class RoundFactsTest(unittest.TestCase):
         target = self.table({"output.weight": (10, 40), "blk.0.attn_q.weight": (5, 20)})
         facts = round_facts.round_facts(self.pair(["mtp:3"], {"gemma4_assistant": "g/a@1"}, ("gemma4_assistant",)),
                                         {"org/t@1 Q4_K_M": target, "drafter:g/a@1": assistant}, registry)
-        # q8 projection (65536 x 34/32), the norm kept (64), the head's 100 of 400 rows in BF16.
-        self.assertEqual(facts["drafters"]["mtp"], {"bytes": 69632 + 64 + 2 * 100 * 256,
+        # q8 projection (65536 x 34/32), the norm kept (64), the head's 100 of 400 rows in Q8 too.
+        self.assertEqual(facts["drafters"]["mtp"], {"bytes": 69632 + 64 + 100 * 256 * 34 // 32,
                                                     "params": 65536 + 32 + 100 * 256, "rows": 1, "per_draft": True})
 
     def test_assistant_linears_converted_and_its_head_over_proposal_rows(self):
@@ -723,7 +756,7 @@ class RoundFactsTest(unittest.TestCase):
                                         {"org/t@1 Q4_K_M": target, "drafter:g/a@1": assistant}, registry)
         self.assertEqual(facts["drafters"]["mtp"]["linears"], [
             {"format": "conv:q8", "n": 256, "k": 256, "count": 1, "head": False, "expert": False},
-            {"format": "bf16", "n": 100, "k": 256, "count": 1, "head": True, "expert": False}])
+            {"format": "conv:q8", "n": 100, "k": 256, "count": 1, "head": True, "expert": False}])
         self.assertNotIn("linears", facts["target"])  # a table without shapes lists none
 
     def test_stale_facts_are_not_kept(self):

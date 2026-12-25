@@ -261,8 +261,9 @@ int main(int argc, char** argv) {
             p.thinking = p.non_thinking = p.overall;
             const auto rows = ninferno::spec::artifact_proposal_rows(reader.directory());
             ninferno::spec::price_load(p, *facts, rates, &rows);
-            std::printf("kappa %.6e launch_bytes %.6e mma_tiles %d\n", rates.kappa(),
-                        rates.launch_bytes(), rates.mma_tiles ? 1 : 0);
+            const ninferno::spec::StepPrices steps(*facts, rates);
+            std::printf("plain %.3f ms, a round %.3f ms\n", steps.plain().value_or(0) * 1e3,
+                        steps.round(p.overall.config, rows).value_or(0) * 1e3);
             for (const auto& [label, scales] : p.joint_scale) {
                 std::printf("%s", label.c_str());
                 for (const auto& [streams, scale] : scales) {

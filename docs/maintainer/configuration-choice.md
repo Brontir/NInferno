@@ -266,25 +266,16 @@ held to the least gain priced at a smaller count (the gain never climbs back as 
 an entry whose bound or whose option is unmeasured supplies nothing (the estimate does not count the
 drafter there, and the plan says the same). The plan's `chosen.drafter_gain` names the supplying
 count and its scale, or says the gain is a ceiling. Reach, stated plainly: a count is priced at
-C = 2..`spec::kPricedVerifyRows` (8) streams where `streams x (depth + 1) <= spec::kVerifyColumnRows`
-(64), so any depth up to 7 at 8 streams. Within 8 verify rows (the measured range) a pass's
-operations are counted by its rows; past them at the rows its tiles compute
-(`spec::verify_tile_rows`: whole 8-token MMA tiles; DECISIONS 81, 106). A DFlash
-drafter's block (16 rows a stream) is priced from 2 streams as at one (DECISIONS 107). None of the registry's measured pairs carries a
-load table, so a registry target's profile speculates for one request only and no `/api/plan` number
-changes for it today (`tests/test_spec_round_cost.cpp` pins this: the day a pair gets a load table
-the scan fails and the plans it prices are looked at). The price is taken at the asking card's own
-lab record where it has one (its board's rates, its facts and launch counts: `generation_median`),
-and only a profile selected at home carries one. With one lab card of the generation, lab cards that
-do not choose alike, a median their choice does not survive, a transfer, or a profile priced by the
-facts, there is no price here, so there is no gain under load to price (the load table itself is
-priced at the start from the artifact's round facts, DECISIONS 106). An own record without facts,
-or without rates for its board, carries no price either, so its gain under load is a ceiling. Known
-gaps: (1) a card with no lab record of its own that the facts do not price, and a profile asked with
-no card named, take the price on the record the profile was selected on, which is another card's
-board; (2) nothing holds the price against a measured loaded gain (the round cost test compares the
-profile's scale with the same round costs, `spec::load_gain` and `spec::round_cost`, so it checks
-wiring only); (3) re-selection for another mode keeps no price. It changes no output (greedy
+C = 2..`spec::kPricedStreams` (8) streams where `streams x (depth + 1) <= spec::kMostPricedRows`
+(64), so any depth up to 7 at 8 streams. The price is the law of a step (`spec/round_cost.h`,
+DECISIONS 193): the matrices of every pass at the route analyzer's price over the rows it decodes,
+the experts its rows read, and a few constants that are the same for every card and model. It is
+taken on the asking card's rates and the target's own facts, whatever card and quantization the
+profile was measured on, so a profile selected on another card's record carries it too. A card whose
+rates are not known, or one without tensor cores (the GTX 16 boards), has no price, and there the
+gain under load is a ceiling. `tests/test_spec_step_exam.cpp` holds the law against the lab cards'
+steps of one to eight requests. Known gaps: (1) a MoE's side drafts are not priced; (2) re-selection
+for another mode keeps no price. It changes no output (greedy
 verification), so it has no accuracy term: between plain decode and a drafter the worth weighs the
 drafter's speed against the context its memory takes. The drafter is weighed
 (`Choice::drafter_by_worth`) only where the worth decides, the profile's own drafter's gain is

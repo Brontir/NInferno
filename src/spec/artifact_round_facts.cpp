@@ -1,5 +1,7 @@
 #include "spec/artifact_round_facts.h"
 
+#include "artifact/reader.h"
+
 #include <algorithm>
 #include <cctype>
 #include <initializer_list>
@@ -22,6 +24,11 @@ std::string_view component_of(std::string_view name) { return name.substr(0, nam
 
 bool is_output_head(std::string_view parameter) { return parameter.ends_with("/output_head"); }
 
+// A recurrent layer's output projection (gated delta net, Mamba2): one of the layer's columns each.
+bool is_recurrent_output(std::string_view parameter) {
+    return parameter.ends_with("/gdn/output") || parameter.ends_with("/mamba/out_proj");
+}
+
 // ".../experts/<digits>/...": one routed expert's matrix.
 bool is_routed_expert(std::string_view parameter) {
     constexpr std::string_view mark = "/experts/";
@@ -43,27 +50,20 @@ std::uint64_t elements_of(const TensorObject& t) {
     return n;
 }
 
-// The published spelling of a stored format, as the registry's facts name it: a GGML block format
-// "gguf:<TYPE>" (round_cost.cpp head_over_rows keeps a GGUF head's own rows), else the stored one.
-std::string format_name(const std::string& stored) {
-    constexpr std::string_view ggml = "ggml_";
-    if (!stored.starts_with(ggml)) { return stored; }
-    std::string type = stored.substr(ggml.size());
-    for (auto& c : type) { c = static_cast<char>(std::toupper(static_cast<unsigned char>(c))); }
-    return "gguf:" + type;
-}
-
 // One physical slice of a tensor: (object index, first element, end element).
 using Slice = std::tuple<std::size_t, std::uint64_t, std::uint64_t>;
 
 struct Sums {
     double bytes = 0, params = 0, expert_bytes = 0, expert_params = 0;
+    double recurrent = 0;             // PassFacts::recurrent
     std::vector<LinearGroup> linears; // its matrices by shape, the output head marked
 };
 
 // Adds the slices `binding` holds that `seen` has not counted; `a16`: read with BF16 activations.
-void add(const Directory& dir, const Binding& binding, bool expert, bool head, bool a16,
-         std::set<Slice>& seen, Sums& sums) {
+// The columns of its matrix, 0 where every slice was counted before.
+std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, bool head, bool a16,
+                  std::set<Slice>& seen, Sums& sums) {
+    std::uint64_t columns = 0;
     for (const auto& part : binding.parts) {
         const TensorObject& t     = dir.tensor(part.object);
         const std::uint64_t all   = elements_of(t);
@@ -86,15 +86,17 @@ void add(const Directory& dir, const Binding& binding, bool expert, bool head, b
         // tensor (a norm, a bias) is none.
         if (!t.shape.empty() && (head || t.shape.size() >= 2)) {
             const auto k = std::int64_t(t.shape.back());
-            sums.linears.push_back(LinearGroup{.format = format_name(t.format),
+            sums.linears.push_back(LinearGroup{.format = facts_format(t.format),
                                                .n      = k > 0 ? std::int64_t(values) / k : 0,
                                                .k      = k,
                                                .count  = 1,
                                                .head   = head,
                                                .expert = expert,
                                                .a16    = a16});
+            columns = t.shape.back();
         }
     }
+    return columns;
 }
 
 std::int32_t config_int(const Json& config, std::initializer_list<const char*> keys,
@@ -118,8 +120,9 @@ std::int32_t config_int(const Json& config, std::initializer_list<const char*> k
 // routes over the target's experts, as convert/checks.cpp reads it).
 PassFacts pass_of(const Sums& s, const Json& config, const Json* fallback = nullptr) {
     PassFacts p;
-    p.bytes   = s.bytes;
-    p.params  = s.params;
+    p.bytes     = s.bytes;
+    p.params    = s.params;
+    p.recurrent = s.recurrent;
     // The same shape read again (each layer's copy) is one group of its count.
     for (const LinearGroup& g : s.linears) {
         const auto same = std::find_if(p.linears.begin(), p.linears.end(), [&](const auto& o) {
@@ -162,8 +165,10 @@ void collect(const Directory& dir, std::map<std::string, Sums>& sums, Sums& head
         const bool output_head = is_output_head(parameter);
         const bool a16         = use.activation_policy == artifact::ActivationPolicy::A16Only;
         if (output_head) { add(dir, binding->second, false, true, a16, head_seen, head); }
-        add(dir, binding->second, is_routed_expert(parameter), output_head, a16, seen[reader],
-            sums[reader]);
+        Sums& own          = sums[reader];
+        const auto columns = add(dir, binding->second, is_routed_expert(parameter), output_head,
+                                 a16, seen[reader], own);
+        if (is_recurrent_output(parameter)) { own.recurrent += double(columns); }
     }
 }
 
@@ -183,6 +188,16 @@ Sums without_head(Sums s, const Sums& head) {
     return s;
 }
 
+// A drafter's pass as the engine runs it: its Q8 projections take eight-bit activations whatever
+// their uses record (ops::drafter_linear_policy).
+PassFacts drafter_pass_of(const Sums& s, const Json& config, const Json* fallback = nullptr) {
+    PassFacts p = pass_of(s, config, fallback);
+    for (LinearGroup& g : p.linears) {
+        if (!g.head && format_of_facts(g.format) == QType::Q8_G32_FP16) { g.a16 = false; }
+    }
+    return p;
+}
+
 // A DFlash pass's block (config block_size; a built-in component without one runs 16,
 // convert/drafters.cpp pins it so). 0 outside [1, 16].
 std::int32_t block_of(const Json& config) {
@@ -199,6 +214,15 @@ bool drafts_dflash2(const Json& config) {
 }
 
 } // namespace
+
+// round_cost.cpp head_over_rows keeps the rows of a GGUF's head ("gguf:...") in its own format.
+std::string facts_format(const std::string& stored) {
+    constexpr std::string_view ggml = "ggml_";
+    if (!stored.starts_with(ggml)) { return stored; }
+    std::string type = stored.substr(ggml.size());
+    for (auto& c : type) { c = static_cast<char>(std::toupper(static_cast<unsigned char>(c))); }
+    return "gguf:" + type;
+}
 
 std::optional<RoundFacts>
 artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* const> separate) {
@@ -223,6 +247,7 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
     RoundFacts out;
     out.target                = pass_of(t->second, dir.component(target).config);
     const PassFacts head_pass = head_pass_of(head);
+    if (head_pass.bytes > 0) { out.head = head_pass; }
     const auto with_head      = [&](DraftFacts& d) {
         if (head_pass.bytes > 0) { d.head = head_pass; }
     };
@@ -243,7 +268,7 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
             own.params -= head.params;
             std::erase_if(own.linears, [](const LinearGroup& g) { return g.head; });
         }
-        d.pass = pass_of(own, config, &dir.component(target).config);
+        d.pass = drafter_pass_of(own, config, &dir.component(target).config);
         with_head(d);
         if (name == "mtp") {
             d.rows      = 1;
@@ -270,6 +295,8 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
             all.params += s.params;
             all.expert_bytes += s.expert_bytes;
             all.expert_params += s.expert_params;
+            all.recurrent += s.recurrent;
+            all.linears.insert(all.linears.end(), s.linears.begin(), s.linears.end());
         }
         if (all.bytes <= 0) { continue; }
         DraftFacts d;
@@ -277,7 +304,7 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
         if (type == "dflash" || type == "gemma4_dflash") {
             // The target's head scores the drafted rows once a round
             // (models/speculation/dflash.cpp).
-            d.pass = pass_of(without_head(all, own_head), config);
+            d.pass = drafter_pass_of(without_head(all, own_head), config);
             d.rows = block_of(config);
             if (d.rows == 0) { continue; }
             d.per_draft = false;
@@ -285,13 +312,13 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
             mode = drafts_dflash2(config) ? "dflash2" : "dflash";
         } else if (type == "gemma4_assistant") {
             // Its own head over the shortlist it stores, per draft, part of its pass.
-            d.pass      = pass_of(all, config);
+            d.pass      = drafter_pass_of(all, config);
             d.rows      = 1;
             d.per_draft = true;
             mode        = "mtp";
         } else if (type == "nemotron_h_mtp") {
             // Its layers and experts per draft; the target's head per draft when it has none.
-            d.pass      = pass_of(all, config);
+            d.pass      = drafter_pass_of(all, config);
             d.rows      = 1;
             d.per_draft = true;
             if (own_head.bytes <= 0) { with_head(d); }
@@ -303,6 +330,20 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
     }
     if (out.drafters.empty()) { return std::nullopt; }
     return out;
+}
+
+std::optional<RoundFacts> artifact_round_facts(const std::filesystem::path& artifact,
+                                               const std::vector<std::filesystem::path>& separate) {
+    const artifact::Reader target(artifact);
+    std::vector<artifact::Reader> attached;
+    for (const auto& path : separate) {
+        try {
+            attached.emplace_back(path);
+        } catch (const std::exception&) {}
+    }
+    std::vector<const Directory*> directories;
+    for (const auto& reader : attached) { directories.push_back(&reader.directory()); }
+    return artifact_round_facts(target.directory(), directories);
 }
 
 } // namespace ninferno::spec

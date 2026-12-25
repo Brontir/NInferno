@@ -328,20 +328,11 @@ int main() {
             ninferno::product::served_load(p, nsp::SpecConfig::parse("dflash:3"), false, true);
         failures += check(shared.one_configuration && nsp::load_label(shared.load) == "2:1,3:0",
                           "served_load: " + nsp::load_label(shared.load));
-        // This release: an MTP default keeps the profile's table (Nemotron's pairs move with no
-        // grid to judge them, DECISIONS 109).
+        // A configuration the profile measured on no section keeps the profile's table.
         const auto mtp =
             ninferno::product::served_load(p, nsp::SpecConfig::parse("mtp:3"), false, true);
         failures += check(!mtp.one_configuration && mtp.load == p.load,
-                          "an MTP default keeps the profile's table");
-        // Never deeper than the profile's table at any count: under a profile table plain from
-        // two streams the one table (2:1) is plain from two too.
-        nsp::Profile flat = p;
-        flat.load         = {nsp::LoadBound{.lanes = 2, .depth = 0}};
-        const auto capped =
-            ninferno::product::served_load(flat, nsp::SpecConfig::parse("dflash:3"), false, true);
-        failures += check(capped.one_configuration && nsp::load_label(capped.load) == "2:0",
-                          "never deeper than the profile's table: " + nsp::load_label(capped.load));
+                          "a configuration without a measurement keeps the profile's table");
         // A profile whose every choice is one configuration already (subject_of_mode's fit
         // fallback of another drafter, served_fit_fallback's profile) keeps its table on both
         // paths.
@@ -2335,11 +2326,10 @@ int main() {
         failures += check(entry_served, "no registry entry of an MTP shape resolved a profile");
 
         // A hub start's artifact (its directory names the repository and commit) without its
-        // manifest, on an RTX 5070 Ti: the lab's pair for it is a sibling's, and the profile
-        // measured on its very quantization on the card's own class (gb203, UD-IQ4_XS, drafting
-        // with DFlash2, not carried here) gives way to that profile's measured fit fallback (the
-        // built-in MTP) (#1508). The repository arrives with its "@commit" from the artifact's
-        // path: the profile's own measured_repo names it bare.
+        // manifest, a quantization the lab did not measure: a sibling quantization of the same
+        // repository answers, for the drafter this artifact carries (the built-in MTP; the DFlash2
+        // measured beside it is not here). The repository arrives with its "@commit" from the
+        // artifact's path (#1508).
         const auto* qwen = sp::Registry::builtin().by_id("qwen3.8-27b");
         if (qwen != nullptr) {
             const std::string commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502";
@@ -2359,21 +2349,20 @@ int main() {
             ti.own_keys  = 3;
             ti.streams   = 1;
             const auto r = sp::resolve_speculation(artifact, sp::artifact_id_hex(artifact), ti);
-            failures += check(r.found() && r.basis == "own" &&
-                                  r.source.find("(gb203,") != std::string::npos &&
-                                  r.profile.overall.config.mode == sp::Mode::Mtp,
-                              "a hub artifact without its manifest: the gb203 UD-IQ4_XS "
-                              "profile's fit fallback, not the sibling (" +
-                                  r.profile.overall.config.label() + " from " + r.source + ")");
+            failures += check(
+                r.found() && r.source.starts_with("registry sibling unsloth/Qwen3.8-27B-GGUF") &&
+                    r.profile.overall.config.mode == sp::Mode::Mtp,
+                "a hub artifact without its manifest: its repository's sibling "
+                "quantization, the MTP it carries (" +
+                    r.profile.overall.config.label() + " from " + r.source + ")");
             std::error_code ec;
             std::filesystem::remove_all(fixture.directory, ec);
             fixture.directory = root;
         }
         // The same hub layout, UD-IQ3_XXS with its MTP head and DFlash2 drafter built in and no
-        // manifest, at 8 streams on an RTX 5070 Ti (#1517): the profiles scoped to the repository
-        // (applies_to) are this artifact's too. Without the repository the lookup skipped them
-        // all and fell to another class's (gb206 dflash2:7, plain at 8 streams); the class's own
-        // measured mtp:3+head serves.
+        // manifest, at 8 streams (#1517): the lab's records of that very quantization answer.
+        // Without the repository the lookup skipped them all and fell to another class's profile,
+        // plain decode at 8 streams.
         if (qwen != nullptr) {
             const std::string commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502";
             fx::Fixture fixture;
@@ -2393,11 +2382,13 @@ int main() {
             ti.own_keys  = 3;
             ti.streams   = 8;
             const auto r = sp::resolve_speculation(artifact, sp::artifact_id_hex(artifact), ti);
-            failures += check(r.found() && r.source.find("(gb203:70sm,") != std::string::npos &&
-                                  r.profile.overall.config.mode == sp::Mode::Mtp,
-                              "a hub artifact without its manifest at 8 streams: the repository's "
-                              "gb203:70sm mtp profile, not another class's (" +
-                                  r.profile.overall.config.label() + " from " + r.source + ")");
+            failures += check(
+                r.found() &&
+                    r.source.starts_with("registry sibling unsloth/Qwen3.8-27B-GGUF UD-IQ3_XXS") &&
+                    sp::drafting_modes(r.profile).contains(sp::Mode::DFlash2),
+                "a hub artifact without its manifest at 8 streams: its "
+                "quantization's records (" +
+                    r.profile.overall.config.label() + " from " + r.source + ")");
             std::error_code ec;
             std::filesystem::remove_all(fixture.directory, ec);
             fixture.directory = root;

@@ -23,6 +23,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -215,6 +216,9 @@ double pro(const KernelFacts& f, int PrologueCounts::* m) {
 
 std::string mma_shape(const KernelFacts& f) { return f.loop ? f.loop->mma_shape : std::string(); }
 
+// Whether the kernel's MMAs are calls of an emulation (sm_70 without BF16 tensor cores).
+bool emulated(const KernelFacts& f) { return mma_shape(f).ends_with(".EMU"); }
+
 // Whether the launch takes the adds instance (RmmaSums 1) of the call's register-MMA kernel:
 // launch_rmma_schedule runs it for a min-term decoder at four token tiles or more where the call
 // asks for the adds (rmma_add_sums: native BF16 MMA, sm_80 on, outside the invariant and prefill
@@ -348,6 +352,11 @@ std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns,
         if (n > 0 && v->has_value()) c.floor.emplace_back(n, **v);
     std::sort(c.floor.begin(), c.floor.end());
     if (c.floor.size() < 2) return std::nullopt;
+    c.run_clk = c.clk;
+    for (const GpuFactsRow& row : gpu_facts_table())
+        if (isa->sm_clock_mhz_mma && isa->card.ends_with(row.name) && row.sms == isa->sms &&
+            row.boost_mhz > 0)
+            c.run_clk = c.clk * *isa->sm_clock_mhz_mma / row.boost_mhz;
     const Narrow* nr = nullptr;
     for (const Narrow& x : kNarrow)
         if (x.arch == arch) nr = &x;
@@ -455,12 +464,11 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     const double red        = (passes - 1.0) / passes;
     const double st         = sched(r, &StaticSchedule::stall_sum) / clk;
     const double tot        = loop_i(r, &LoopCounts::total);
-    const std::string shape = mma_shape(r);
-    const bool emulated     = shape.size() >= 4 && shape.compare(shape.size() - 4, 4, ".EMU") == 0;
+    const bool emu_mma      = emulated(r);
     const double mma        = loop_i(r, &LoopCounts::mma);
-    const double emu        = emulated ? mma * kEmuIssue : 0.0;
+    const double emu        = emu_mma ? mma * kEmuIssue : 0.0;
     const double w_lat =
-        emulated ? mma * kEmuLatNs[std::min(4, static_cast<int>(M * N * sets))] : 0.0;
+        emu_mma ? mma * kEmuLatNs[std::min(4, static_cast<int>(M * N * sets))] : 0.0;
     const double iint = loop_i(r, &LoopCounts::int_alu);
 
     // The round law (#1291 step 3). A round is a closed queue: each resident warp keeps one K
@@ -584,6 +592,198 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     if (nfull < 1) return ln + rnd(part(ctas), tail, out);
     return ln + rnd(occ, slots, out) + (nfull - 1.0) * rnd(occ, slots, out) +
            (tail > 0 ? rnd(part(tail), tail, out) : 0.0);
+}
+
+// ---- a register-MMA call as a closed network of queues ----
+//
+// The round law above takes the longest of a round's sides, so a tile's price does not move with
+// the columns in it, and calls of 9 to 32 columns cost 1.3-1.9 times what it says. Here a warp's
+// trip of the K loop is a lap past six stations: the tensor cores and the dispatch port of its SM
+// partition, the SM's L1, the SM's port to the L2, the card's DRAM, and the DRAM banks of its
+// CTA's rows. No warp leaves the ring before its CTA ends, so of W warps at a station that works D
+// for each, one stays there R = D (1 + (W - 1) R / t), t being the lap (the mean value analysis of
+// a closed network, Schweitzer's approximation), and no lap is shorter than W D. The lap is the
+// sum of the stays, of the stall clocks the static schedule has beside the warp's own work, and of
+// the loads it waits for one after another (loads_in_line).
+//
+// The tensor cores put the warps out of step. While they are held a share phi of the lap, that
+// share of the activations an SM's CTAs could have taken from each other's lines in the L1 comes
+// from the L2 again (counted, RTX 3090, T 8: phi 0.21 / 0.39 / 0.75 at n1 / n2 / n4 w1x4, read
+// again 0.03 / 0.28 / 0.72), and that share of a weight row's pieces opens the row anew.
+//
+// Fitted: the two below, over seven boards (RTX 2080 Ti, 3090, 4070 Ti, 4070 Ti SUPER, 4090, 5070
+// Ti, 5090), seven shapes in Q4 and four in Q5, Q6 and BF16, 4 to 32 columns, every schedule. The
+// rest are facts of the board and of the kernel. At 1 to 3 columns, in no fit, the best schedule's
+// price is 1-9 % off in the mean of a board and format, the round law's 5-33 %.
+constexpr double kRowCycleNs = 64.0; // a DRAM bank's time for one opening of a row
+constexpr double kRowMerge   = 1.35; // a row's other pieces read at one opening, by the free banks
+
+constexpr double kRowPageBytes = 8192.0; // the consecutive bytes that lie in one open DRAM row
+constexpr double kL2Held       = 0.7;    // of the L2, what a call's weight or its spills may fill
+
+// Whether the law was scored on the call's weights (the drafters' own formats; a target's GGUF
+// matrices run the ring and ggml's kernels) and on its kernel (sm_70 has other ones).
+bool queue_scored(const Card& c, QType q, const KernelFacts& r) {
+    const bool format = q == QType::Q4_G64_FP16 || q == QType::Q5_G64_FP16 ||
+                        q == QType::Q6_G64_FP16 || q == QType::BF16;
+    return format && c.cc >= 75 && r.loop && r.loop->stream && !emulated(r);
+}
+
+// The loads of a K trip that wait for the DRAM one after another: a lone warp's trip beside its
+// stall clocks, in unloaded latencies (512 rows at K 4096 and 12288, T 8, w4x1). Two, a wait for
+// each half trip, whatever waits the loop has beside them (RTX 4070 Ti SUPER 2.0-2.1; the RTX 5070
+// Ti's Q4 2.4 at six waits); BF16 has a third on sm_120a (3.0). There Q5 and Q6 load their planes
+// in turn, too: 5.4.
+double loads_in_line(const Card& c, QType q, double waits) {
+    if (q == QType::BF16) return std::min(waits, 3.0);
+    if (c.cc >= 120 && (q == QType::Q5_G64_FP16 || q == QType::Q6_G64_FP16)) return 5.0;
+    return std::min(waits, 2.0);
+}
+
+// The memory a price by numbers alone does not carry (card_of's last form): that of the facts row
+// with these numbers, else two GB/s a bank, as the GDDR6 and GDDR7 boards have, and no L2.
+struct RowMemory {
+    double banks = 0, l2 = 0;
+};
+
+int row_banks(const GpuFactsRow& row) {
+    return detail::generic::ring_dram_banks(
+        row.bus_bits,
+        dram_channel_bits(row.memory_type, static_cast<int>(std::lround(row.gbps * 5e5))));
+}
+
+RowMemory memory_of(const Card& c) {
+    if (c.banks > 0) return {static_cast<double>(c.banks), c.l2};
+    for (const GpuFactsRow& row : gpu_facts_table())
+        if (row.major * 10 + row.minor == c.cc && row.sms == static_cast<int>(c.sms) &&
+            std::abs(row.bus_bits * row.gbps / 8.0 / c.bus - 1.0) < 0.005)
+            return {static_cast<double>(row_banks(row)), row.l2_mib * 1024 * 1024};
+    return {c.bus / 2.0, 0.0};
+}
+
+double price_rmma_queue(const Card& c, const Settings& s, const KernelFacts& r, QType q, double n,
+                        double k, double T, double pitch, int M, int N, int A, int B, int C,
+                        double sets) {
+    const RowMemory memory = memory_of(c);
+    const double clk = c.run_clk, warps = A * B, rows = 16.0 * M * A;
+    const double passes = std::ceil(T / (8.0 * N));
+    const double pass = std::ceil(n / rows) * C, ctas = pass * passes; // CTAs
+    // The slots of a launch: price_rmma's, a cluster's whole clusters.
+    const Card::ClusterSize* cl = C > 1 ? c.cluster(C) : nullptr;
+    double occ                  = occupancy(c, warps, r.registers);
+    if (cl)
+        occ = std::min(occ, C * std::max(1.0, std::floor(cl->slots_sm * c.sms / C + 0.5)) / c.sms);
+    const double slots = c.sms * occ, full = std::floor(ctas / slots), tail = ctas - full * slots;
+
+    // A warp's work a trip.
+    const double kiter = loop_i(r, &LoopCounts::k_iter), trips = k / (B * C * kiter);
+    const double ints = loop_i(r, &LoopCounts::int_alu), fps = loop_i(r, &LoopCounts::fp_alu);
+    const double tensor = loop_i(r, &LoopCounts::mma) * c.hmma / clk;
+    const double port =
+        (ints * c.int_cyc + fps * c.fp_cyc + (loop_i(r, &LoopCounts::total) - ints - fps)) / clk;
+    const double spill  = loop_z(r, &LoopCounts::local_bytes);
+    const double loaded = loop_z(r, &LoopCounts::ldg_bytes) + loop_z(r, &LoopCounts::ld_bytes);
+    const double lines  = (loaded + spill) * c.l1cyc / 128.0 / clk;
+    const double weight = rows * pitch / C / (trips * warps); // bytes, as the next
+    const double act    = kiter * 2.0 * T / passes;
+    // Of one weight row: a load's part, half a trip's (all of it in BF16, whose lanes load 16 B).
+    const double loads = q == QType::BF16 ? 1.0 : 2.0;
+    const double piece = kiter / loads * (pitch / sets / k);
+    const double chain = sched(r, &StaticSchedule::stall_sum) / clk - tensor - port;
+    const double waits = loads_in_line(c, q, r.loop->stream->waits);
+    const double out   = (sched(r, &StaticSchedule::outside_stall) +
+                        c.shfl * sched(r, &StaticSchedule::outside_waits)) /
+                           clk +
+                       (cl ? 2.0 * cl->sync + (C - 1) * (sets > 1.5 ? cl->rank2 : cl->rank1) : 0.0);
+
+    // A round of `nc` CTAs, `cps` an SM, that take the share `dram` of their weight from the DRAM
+    // and the rest from the L2; `outside`: the code beside the loop, a trip's part of it.
+    const double pages = std::max(1.0, kRowPageBytes * sets / pitch); // weight rows in one page
+    const auto round   = [&](const char* kind, double count, double cps, double nc, double dram,
+                           double outside) {
+        const double W = cps * warps, all = nc * warps;
+        const double most =
+            std::max(loads * B * pages - 1.0, 1e-9); // a CTA's other pieces of one open row
+        const double free = pages * memory.banks / (nc * M * A * sets);
+        const double some = most * (1.0 - std::exp(-kRowMerge * free * std::sqrt(B) / most));
+        const double lost =
+            spill * (1.0 - std::min(1.0, kL2Held * memory.l2 / std::max(all * spill, 1.0)));
+        const std::array<double, 6> at = {W / kPartitions, W / kPartitions, W, W, all, double(B)};
+        const double base =
+            chain + waits * (dram > 0 ? c.latency.front().second : c.l2lat_ns) + outside;
+        const auto works = [&](double t) {
+            const double phi   = std::min(1.0, tensor * at[0] / t);
+            const double fresh = act * (1.0 / cps + (1.0 - 1.0 / cps) * phi);
+            // The bus and the row openings overlap in part: the root of the squares of their times.
+            const double x =
+                memory.banks * piece * (1.0 + some * (1.0 - phi)) / (kRowCycleNs * c.bus);
+            return std::array<double, 6>{tensor,
+                                         port,
+                                         lines,
+                                         (weight + fresh + spill) / c.l2bpc / clk,
+                                         (dram * weight + lost) /
+                                             (c.bus * c.ceil * x / std::hypot(1.0, x)),
+                                         2.0 * kRowCycleNs * std::min(dram, 1.0)};
+        };
+        // The lap a warp makes among warps whose laps take t: no work grows with t, so the lap
+        // falls as t rises, and one t is its own lap.
+        const auto lap = [&](double t) {
+            const auto work = works(t);
+            double sum = base, least = 0;
+            for (std::size_t i = 0; i < work.size(); ++i) {
+                const double open = 1.0 - std::max(0.0, at[i] - 1.0) * work[i] / t;
+                if (open <= 0) return std::numeric_limits<double>::infinity();
+                sum += work[i] / open;
+                least = std::max(least, work[i] * at[i]);
+            }
+            return std::max(sum, least);
+        };
+        double lo = std::max(tensor * at[0], 1e-3), hi = std::max(base, 0.0);
+        const auto widest = works(lo);
+        for (std::size_t i = 0; i < widest.size(); ++i) hi += widest[i] * std::max(at[i], 1.0);
+        hi *= 2.0;
+        for (int i = 0; i < 60; ++i) {
+            const double mid           = 0.5 * (lo + hi);
+            (lap(mid) > mid ? lo : hi) = mid;
+        }
+        const double t = 0.5 * (lo + hi);
+        if (g_terms != nullptr) {
+            constexpr std::string_view kStations[] = {
+                "tensor cores", "dispatch port", "L1", "port to the L2", "DRAM", "a row's bank"};
+            const auto work = works(t);
+            note(std::string(kind) + " warp trip (ns)", t);
+            for (std::size_t j = 0; j < work.size(); ++j)
+                note(std::string(kind) + " held: " + std::string(kStations[j]),
+                       work[j] * at[j] / t);
+            note_round(kind, count, trips * (t - outside), trips * outside, trips * t);
+        }
+        return trips * t;
+    };
+
+    // The CTAs that hold a call's first read of the weight; the later ones find it in the L2 where
+    // it fits there.
+    const double first = std::max(pass, std::min(slots, ctas));
+    const double again = pass * rows * pitch / C < kL2Held * memory.l2 ? 0.0 : 1.0;
+    const bool later   = ctas > first + 0.5;
+    const double begin = std::min(full, first / slots); // rounds
+    double ns          = launch_ns(c, s, ctas);
+    if (g_terms != nullptr) {
+        note("launch", ns);
+        note("ctas", ctas);
+        note("ctas an SM", occ);
+        note("K trips a warp", trips);
+        note("code outside the loop", out);
+    }
+    if (full > 0)
+        ns += begin * round("round (first read)", begin, occ, slots, pass / first, out / trips);
+    if (full > begin)
+        ns += (full - begin) *
+              round("round (read again)", full - begin, occ, slots, again, out / trips);
+    if (tail > 0) {
+        const double cps = std::max(1.0, std::min(std::ceil(tail / c.sms), occ));
+        ns += round("round (last)", 1, cps, tail, later ? again : pass / first, 0.0);
+    }
+    return ns + (tail > 0 ? out : 0.0);
 }
 
 int mmq_j(double T) { return T <= 16 ? 16 : T <= 32 ? 32 : T <= 64 ? 64 : 128; }
@@ -1393,6 +1593,10 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         if (m->C > 1 && (c.cc < 90 || c.cluster(m->C) == nullptr)) return std::nullopt;
         const auto r = launched_rmma_row(c, call, *m, s.allow_rmma_adds);
         if (!r) return std::nullopt;
+        if (s.queue_law && queue_scored(c, call.qtype, *r)) {
+            return price_rmma_queue(c, s, *r, call.qtype, n, k, T, sets * k * bits / 8.0, m->M,
+                                    m->N, m->A, m->B, m->C, sets);
+        }
         return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B, m->C,
                           issue, sets, finite_launch);
     }
@@ -1516,9 +1720,8 @@ std::optional<Card> card_of(const GpuFactsRow& row) {
     auto card = card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
                           row.chip);
     if (card) {
-        card->banks = detail::generic::ring_dram_banks(
-            row.bus_bits,
-            dram_channel_bits(row.memory_type, static_cast<int>(std::lround(row.gbps * 5e5))));
+        card->banks = row_banks(row);
+        card->l2    = row.l2_mib * 1024 * 1024;
     }
     return card;
 }
@@ -1539,7 +1742,10 @@ std::optional<Card> card_of(const DeviceClass& device) {
                           f.dram_gbps(),
                           gpu_chip(device.pci_device_id, device.compute_capability() / 10,
                                    device.compute_capability() % 10, device.sms));
-    if (card) card->banks = detail::generic::ring_board(device).banks;
+    if (card) {
+        card->banks = detail::generic::ring_board(device).banks;
+        card->l2    = static_cast<double>(device.l2_bytes);
+    }
     return card;
 }
 
@@ -1715,7 +1921,9 @@ std::vector<detail::generic::Route> device_routes(const detail::generic::Problem
     return memo.emplace(std::move(key), std::move(out)).first->second;
 }
 
-std::vector<Priced> rank(const Card& card, const Call& call, const Settings& s) {
+std::vector<Priced> rank(const Card& card, const Call& call, const Settings& settings) {
+    Settings s            = settings;
+    s.queue_law           = false; // an order is the round law's (Settings::queue_law)
     std::vector<Priced> v = priced_routes(card, call, s);
     std::stable_sort(v.begin(), v.end(), [](const Priced& a, const Priced& b) {
         return a.ns < b.ns || (a.ns == b.ns && a.route < b.route);

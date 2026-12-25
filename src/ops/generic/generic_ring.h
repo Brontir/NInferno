@@ -25,6 +25,9 @@ inline constexpr std::int32_t kRingMinTokens = 2;
 
 // Whether a weight format has a ring codec (NINFERNO_RING_CODECS, generic_ring_compiled.h).
 [[nodiscard]] bool ring_supports(QType qtype);
+// Whether a device answers and has the tile's instructions: its grid, and so its workspace, is the
+// board's (device_class, a selector's substitute included).
+[[nodiscard]] bool ring_on_device();
 
 // Whether the schedule runs a kernel of its own for a call of `tokens` tokens in a build of `arch`,
 // by its first pass: kRingSplit does at some widths (ring_split_compiled), the others at every one.

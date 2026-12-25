@@ -49,27 +49,29 @@ ninferno_add_test(ninferno_spec_pairs_test LABELS host NEEDS_SOURCE_DIR
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_pairs.cpp"
   LIBRARIES ninferno_spec)
 
-# A speculation round's cost from facts (spec/round_cost.h) on the registry's pairs: no GPU.
+# The price of a decode step from facts (spec/round_cost.h): its passes and rows on made-up prices,
+# the facts as an artifact states them. No GPU.
 ninferno_add_test(ninferno_spec_round_cost_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_round_cost.cpp"
   LIBRARIES ninferno_spec)
-set_tests_properties(ninferno_spec_round_cost_test PROPERTIES LABELS host)
 
-# The speculation price against the stands' sweeps (#1471): R_1, the joint verify at every count,
-# the depth pick and what the load table runs at each count, on
-# tests/fixtures/spec_load/joint_exam.json (tools/fits/round_cost/joint_exam.py). No GPU.
-# The joint verify past 8 rows at the route analyzer's price, as a start prices it (#1526): the
-# analyzer's library with the device seams' stubs (ninferno_decisions, which names
-# ninferno_core_host in the shared test tree too: STATIC_LINK).
-ninferno_add_test(ninferno_spec_joint_exam_test LABELS host NEEDS_SOURCE_DIR STATIC_LINK
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_joint_exam.cpp"
+# The load table and the side drafts of a speculation profile (spec/pairs.h, spec/profile.h). No GPU.
+ninferno_add_test(ninferno_spec_load_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_load.cpp"
+  LIBRARIES ninferno_spec)
+
+# The expert offload's misses in a profile (spec/offload_price.h). No GPU.
+ninferno_add_test(ninferno_spec_offload_price_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_offload_price.cpp"
+  LIBRARIES ninferno_spec)
+
+# The price of a decode step against the stands (DECISIONS 193): the registry's tunes, served chats
+# and the rounds a start timed (tests/fixtures/round_cost), the matrices at the route analyzer's
+# price: the analyzer's library with the device seams' stubs (ninferno_decisions, which names
+# ninferno_core_host in the shared test tree too: STATIC_LINK). No GPU.
+ninferno_add_test(ninferno_spec_step_exam_test LABELS host NEEDS_SOURCE_DIR STATIC_LINK
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_step_exam.cpp"
   LIBRARIES ninferno_spec ninferno_spec_analyzer ninferno_decisions)
-
-# tools/fits/round_cost/joint_exam.py: the committed exam is the script's output of the committed
-# sweeps (no number typed by hand). No GPU.
-add_test(NAME ninferno_joint_exam_fixture_test
-  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_joint_exam_fixture.py)
-ninferno_label_tests(ninferno_joint_exam_fixture_test LABELS host)
 
 # The rows a restricted draft head keeps (spec/draft_head.h) on the Qwen ranking: no GPU.
 ninferno_add_test(ninferno_spec_draft_head_test LABELS host NEEDS_SOURCE_DIR
@@ -86,6 +88,15 @@ ninferno_add_test(ninferno_spec_dspine_test LABELS host NEEDS_SOURCE_DIR
 add_test(NAME ninferno_registry_add_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_registry_add.py)
 ninferno_label_tests(ninferno_registry_add_test LABELS host)
+
+# tools/bench/steady_rounds.py: the steps a server's answer reports, no GPU.
+add_test(NAME ninferno_steady_rounds_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_steady_rounds.py)
+ninferno_label_tests(ninferno_steady_rounds_test LABELS host)
+# tools/bench/step_kernels.py: a decode step of an nsys capture, split by its kernels, no GPU.
+add_test(NAME ninferno_step_kernels_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_step_kernels.py)
+ninferno_label_tests(ninferno_step_kernels_test LABELS host)
 
 # tools/dev/qc.sh: the dyndep early-stop pattern is a real regex.
 add_test(NAME ninferno_qc_sh_test
@@ -278,12 +289,6 @@ ninferno_label_tests(ninferno_route_table_evidence_test LABELS host)
 add_test(NAME ninferno_mmq_transfer_audit_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_mmq_transfer_audit.py)
 ninferno_label_tests(ninferno_mmq_transfer_audit_test LABELS host)
-
-# src/spec/round_cost.h kSmallTEta against tools/fits/round_cost/fit_eta.py's fit of the shipped
-# registry, no GPU.
-add_test(NAME ninferno_round_cost_eta_fit_test
-  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_round_cost_eta_fit.py)
-set_tests_properties(ninferno_round_cost_eta_fit_test PROPERTIES LABELS host)
 
 # tools/audit/board_literal_lint.py: no hand-written `ninferno::Board` literal or bare five-number
 # board tuple outside the registry (roadmap #612 step 9), and the tree is clean. What it does not

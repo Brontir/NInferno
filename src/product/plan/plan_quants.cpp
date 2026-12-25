@@ -1777,6 +1777,7 @@ std::optional<GgufTensorTable> gguf_tensor_table(const PlanSourceFacts& facts) {
     table.expert_up_formats      = facts.model.expert_up_formats;
     table.expert_down_formats    = facts.model.expert_down_formats;
     table.head_format            = facts.model.head_format;
+    table.round_facts            = facts.round_facts;
     return table;
 }
 

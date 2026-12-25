@@ -1,0 +1,854 @@
+// The price of a decode step (spec/round_cost.h) against the stands (DECISIONS 193): the plain
+// steps and rounds of
+//   - the registry's tunes of this engine version (one request; spec-tune's wall time of a round),
+//   - servers under a steady load of one to eight requests (tests/fixtures/round_cost/steady.json,
+//     tools/bench/steady_rounds.py: every request beside every other all along, none reading its
+//     prompt meanwhile),
+//   - rounds a start timed itself (tests/fixtures/round_cost/start_rounds.json; the graph's time,
+//   no
+//     host part in it),
+// each priced as a start prices it, with the route analyzer's matrices (the same on every build,
+// for a board of any architecture). What is asked of it:
+//   - the time: how far a price is off inside a group (one source, board and model: what ranks the
+//     configurations of a board) and as the group's own level (the analyzer's price of the matrices
+//     is a few per cent off as a whole on a board and model), and the worst cell;
+//   - the choice under load: of the configurations measured at one count of requests, what the one
+//     the price ranks first loses to the fastest, the tokens a round those of the other boards;
+//   - the choice of a start: what the registry without the board's own record gives it
+//     (spec::pair_choice), against the board's tune;
+//   - a board the constants have not seen: the same time and choice of each board's cells at the
+//   fit
+//     without them (the holdout record of the constants, core/fitted_holdouts.h);
+//   - the constants themselves: a refit gains less than kRefitGain on these cells, and the small
+//     kernels beside the matrices take what profiles of a step show
+//     (tests/fixtures/round_cost/beside.json, tools/bench/step_kernels.py).
+//   --fit prints that fit, each board's error at the fit without it, and every cell's error; run it
+//   on a new kernel's cells and carry the constants over. --cells prints the cells and what a law
+//   may count of them, for another law.
+// No GPU.
+#include "core/ascii.h"
+#include "core/fitted_holdouts.h"
+#include "core/machine_facts.h"
+#include "spec/analyzer_price.h"
+#include "spec/pairs.h"
+#include "spec/registry.h"
+#include "spec/round_cost.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+namespace sp = ninferno::spec;
+
+namespace {
+
+int failures = 0;
+
+void expect(bool ok, const std::string& what) {
+    if (!ok) {
+        std::cerr << "FAIL: " << what << '\n';
+        ++failures;
+    }
+}
+
+// What the exam allows, percent.
+constexpr double kRefitGain    = 0.3;
+constexpr double kHoldoutDrift = 0.5; // of the score its record states
+
+struct Allowed {
+    const char* source;
+    double within, level, worst;  // of the time
+    double mean_loss, worst_loss; // of the choice at one count of requests
+};
+
+constexpr Allowed kAllowed[] = {
+    {"tune", 4.0, 12.0, 28.0, 0.5, 3.0},
+    // The levels here are the analyzer's: Qwen4's IQ1_S experts on an RTX 3060 take a third longer
+    // than their matrices are priced. So are the choices that lose more than 4 %: it prices the
+    // register tile alike at 12 and at 32 columns, where a DFlash drafter's take longer.
+    {"steady", 5.0, 15.0, 36.0, 1.5, 9.0},
+    {"start", 4.0, 14.0, 26.0, 0.5, 5.0},
+};
+constexpr double kStartMeanLoss = 1.0, kStartWorstLoss = 6.0;   // of a start's choice
+constexpr double kUnseenMeanLoss = 1.0, kUnseenWorstLoss = 9.0; // on a board left out of the fit
+// Of kLaunches: how far the profiles' median may stand from it, and how near most of them lie.
+constexpr double kLaunchesDrift = 0.05, kLaunchesNear = 0.25;
+
+struct Cell {
+    std::string source, model, config; // the model "org/name QUANT", "plain" or a label
+    std::uint32_t board  = 0;
+    std::int32_t streams = 1;
+    double ms            = 0;     // a step's: of plain decode, or a round
+    bool every_mode      = false; // 16-bit activations or the exact kernels: not in the fit
+    sp::StepTerms terms;
+    const sp::MeasuredPair* pair = nullptr; // whose facts price it
+
+    [[nodiscard]] double priced() const { return terms.seconds() * 1e3; }
+};
+
+std::string board_name(std::uint32_t board) {
+    const auto* row  = ninferno::find_gpu_facts(board);
+    std::string name = row != nullptr ? row->name : std::to_string(board);
+    for (const std::string_view maker : {"GeForce ", "Quadro "}) {
+        if (name.starts_with(maker)) { name.erase(0, maker.size()); }
+    }
+    return name;
+}
+
+std::string repository(std::string_view target_repo) {
+    return ninferno::ascii_lower(target_repo.substr(0, target_repo.find('@')));
+}
+
+std::string quantization(std::string_view target_repo) {
+    const auto space = target_repo.rfind(' ');
+    return space == std::string_view::npos ? "" : std::string(target_repo.substr(space + 1));
+}
+
+bool today(const sp::MeasuredPair& pair) {
+    return pair.round_facts && pair.lab_board != 0 && sp::pair_current(pair);
+}
+
+// The facts and proposal rows of a model by its repository and quantization, off any board's pair.
+const sp::MeasuredPair* pair_of(const std::string& repo, const std::string& quant,
+                                std::string_view mode) {
+    const sp::MeasuredPair* found = nullptr;
+    for (const auto& p : sp::Registry::builtin().pairs()) {
+        if (!p.round_facts || repository(p.target_repo) != ninferno::ascii_lower(repo) ||
+            quantization(p.target_repo) != quant ||
+            (!mode.empty() && !p.round_facts->drafters.contains(std::string(mode)))) {
+            continue;
+        }
+        if (found == nullptr || p.tune.created > found->tune.created) { found = &p; }
+    }
+    return found;
+}
+
+std::optional<sp::StepTerms>
+terms_of(const sp::MeasuredPair& pair, std::uint32_t board, const std::string& label,
+         std::int32_t streams,
+         ninferno::ActivationMode activations = ninferno::kDefaultActivationMode) {
+    auto card        = sp::card_rates_of_board(board);
+    card.activations = activations;
+    const sp::StepPrices prices(*pair.round_facts, card);
+    if (label == "plain") { return prices.terms({}, {}, streams); }
+    const auto config = sp::SpecConfig::parse(label);
+    return prices.terms(config, config.proposal_head ? pair.tune.proposal_rows : sp::ProposalRows{},
+                        streams);
+}
+
+nlohmann::json fixture(const char* name) {
+    std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/round_cost/" + name);
+    return nlohmann::json::parse(in);
+}
+
+std::vector<Cell> cells() {
+    std::vector<Cell> out;
+    int unpriced   = 0;
+    const auto add = [&](Cell cell, const std::optional<sp::StepTerms>& terms) {
+        const std::int64_t rows =
+            std::int64_t(cell.streams) *
+            (cell.config == "plain" ? 1 : sp::SpecConfig::parse(cell.config).k + 1);
+        if (!terms && rows > sp::kMostPricedRows) { return; } // no start chooses it
+        if (!terms) {
+            std::cerr << "no price: " << board_name(cell.board) << " " << cell.model << " "
+                      << cell.config << " x" << cell.streams << '\n';
+            ++unpriced;
+            return;
+        }
+        cell.terms = *terms;
+        out.push_back(std::move(cell));
+    };
+    const auto model_of = [](const std::string& repo, const std::string& quant) {
+        return repo.substr(repo.find('/') + 1) + " " + quant;
+    };
+    for (const auto& p : sp::Registry::builtin().pairs()) {
+        if (!today(p)) { continue; }
+        std::map<std::string, std::pair<double, double>> steps; // label -> seconds, steps
+        for (const auto& m : p.tune.measurements) {
+            auto& s = steps[m.config.enabled() ? m.config.label() : "plain"];
+            s.first += m.seconds;
+            s.second += m.config.enabled() ? double(m.rounds) : double(m.tokens);
+        }
+        const std::string repo = p.target_repo.substr(0, p.target_repo.find('@'));
+        for (const auto& [label, s] : steps) {
+            if (s.second <= 0) { continue; }
+            add({.source = "tune",
+                 .model  = model_of(repo, quantization(p.target_repo)),
+                 .config = label,
+                 .board  = p.lab_board,
+                 .ms     = s.first / s.second * 1e3,
+                 .pair   = &p},
+                terms_of(p, p.lab_board, label, 1));
+        }
+    }
+    const auto board_of = [](const nlohmann::json& j) {
+        return std::uint32_t(std::stoul(j.at("board").get<std::string>(), nullptr, 16));
+    };
+    const auto mode_of = [](const std::string& label) { return label.substr(0, label.find(':')); };
+    const auto steady_rows = fixture("steady.json"), start_rows = fixture("start_rounds.json");
+    for (const auto& row : steady_rows.at("rows")) {
+        const auto repo  = row.at("repo").get<std::string>(),
+                   quant = row.at("quant").get<std::string>();
+        for (const auto& [label, by_streams] : row.at("ms").items()) {
+            const auto* pair = pair_of(repo, quant, label == "plain" ? "" : mode_of(label));
+            if (pair == nullptr) {
+                expect(false, "no registry pair holds the facts of " + repo + " " + quant);
+                continue;
+            }
+            for (const auto& [streams, ms] : by_streams.items()) {
+                add({.source  = "steady",
+                     .model   = model_of(repo, quant),
+                     .config  = label,
+                     .board   = board_of(row),
+                     .streams = std::int32_t(std::stoi(streams)),
+                     .ms      = ms.get<double>(),
+                     .pair    = pair},
+                    terms_of(*pair, board_of(row), label, std::stoi(streams)));
+            }
+        }
+    }
+    for (const auto& row : start_rows.at("rows")) {
+        const auto& model      = row.at("model");
+        const auto repo        = model.at("repo").get<std::string>(),
+                   quant       = model.at("quant").get<std::string>();
+        const auto activations = row.at("activations").get<std::string>();
+        for (const auto& [label, by_streams] : row.at("ms").items()) {
+            const auto* pair = pair_of(repo, quant, mode_of(label));
+            if (pair == nullptr) {
+                expect(false, "no registry pair holds the facts of " + repo + " " + quant);
+                continue;
+            }
+            for (std::size_t i = 0; i < by_streams.size(); ++i) {
+                add({.source = "start",
+                     .model =
+                         model_of(repo, quant) + (activations == "fast" ? "" : " " + activations),
+                     .config     = label,
+                     .board      = board_of(row),
+                     .streams    = std::int32_t(i) + 1,
+                     .ms         = by_streams[i].get<double>(),
+                     .every_mode = activations != "fast",
+                     .pair       = pair},
+                    terms_of(*pair, board_of(row), label, std::int32_t(i) + 1,
+                             activations == "fast" ? ninferno::ActivationMode::Fast
+                                                   : ninferno::ActivationMode::Exact));
+            }
+        }
+    }
+    expect(unpriced == 0, std::to_string(unpriced) + " cells without a price");
+    return out;
+}
+
+// The law's constants, in the order counts() gives what they multiply.
+constexpr std::size_t kConstants                     = 3;
+using Constants                                      = std::array<double, kConstants>;
+constexpr std::array<const char*, kConstants> kNames = {"kRowWork", "kExpertRow", "kRecurrentRow"};
+constexpr Constants kShipped = {sp::kRowWork, sp::kExpertRow, sp::kRecurrentRow};
+
+Constants counts(const Cell& c) {
+    const auto& t = c.terms;
+    return {t.row_work, t.expert_row, t.recurrent_row};
+}
+
+// What no fit moves: the matrices and the small kernels beside them, seconds.
+double given(const Cell& c) { return c.terms.matrices + sp::kLaunches * c.terms.launches; }
+
+double priced(const Cell& c, const Constants& with) {
+    double s     = given(c);
+    const auto n = counts(c);
+    for (std::size_t i = 0; i < n.size(); ++i) { s += with[i] * n[i]; }
+    return s * 1e3;
+}
+
+// The cells one choice is made among: a source's of one model on one board.
+using Groups =
+    std::map<std::tuple<std::string, std::uint32_t, std::string>, std::vector<const Cell*>>;
+
+Groups groups_of(const std::vector<const Cell*>& cells) {
+    Groups out;
+    for (const auto* c : cells) { out[{c->source, c->board, c->model}].push_back(c); }
+    return out;
+}
+
+// How far a price is off, percent: inside the groups (what ranks a board's configurations) and the
+// groups' own level (what the analyzer's price of the matrices is off on that board and model).
+struct Off {
+    double within = 0, level = 0;
+};
+
+Off off(const std::vector<const Cell*>& cells, const std::function<double(const Cell&)>& ms) {
+    double within = 0, level = 0;
+    for (const auto& [key, group] : groups_of(cells)) {
+        double sum = 0, squares = 0;
+        for (const auto* c : group) {
+            const double e = std::log(c->ms / ms(*c));
+            sum += e;
+            squares += e * e;
+        }
+        const double n = double(group.size());
+        within += squares - sum * sum / n;
+        level += sum * sum / n;
+    }
+    const double n = std::max(1.0, double(cells.size()));
+    return {100 * std::sqrt(within / n), 100 * std::sqrt(level / n)};
+}
+
+// The constants that fit `cells` best, none below 0: relative least squares where each group has an
+// error of its own (the analyzer's price of a board's matrices, off as a whole) kLevelOverCells
+// times that of its cells. The constants then follow what tells the cells of a group apart, and are
+// not bent to mend what no constant shared by all boards can.
+constexpr double kLevelOverCells = 2.5;
+
+Constants fit(const std::vector<const Cell*>& cells) {
+    constexpr int n = int(kConstants);
+    std::array<std::array<double, n>, n> a{};
+    std::array<double, n> b{}, scale{};
+    for (const auto* c : cells) {
+        const auto x = counts(*c);
+        for (int i = 0; i < n; ++i) { scale[i] = std::max(scale[i], x[i] / c->ms); }
+    }
+    const auto add = [&](const Constants& x, double y, double weight) {
+        for (int i = 0; i < n; ++i) {
+            b[i] += weight * x[i] * y;
+            for (int j = 0; j < n; ++j) { a[i][j] += weight * x[i] * x[j]; }
+        }
+    };
+    for (const auto& [key, group] : groups_of(cells)) {
+        Constants mean{};
+        double mean_y = 0;
+        for (const auto* c : group) {
+            Constants x = counts(*c);
+            for (int i = 0; i < n; ++i) { x[i] = scale[i] > 0 ? x[i] / c->ms / scale[i] : 0; }
+            const double y = (c->ms * 1e-3 - given(*c)) / c->ms;
+            add(x, y, 1);
+            for (int i = 0; i < n; ++i) { mean[i] += x[i] / double(group.size()); }
+            mean_y += y / double(group.size());
+        }
+        const double n_cells = double(group.size());
+        add(mean, mean_y, n_cells * (1 / (1 + kLevelOverCells * kLevelOverCells * n_cells) - 1));
+    }
+    // Every subset of the constants left at 0 is solved, the best one with none negative taken.
+    Constants best{};
+    double least = 0; // the sum of squares below that of none
+    for (unsigned kept = 1; kept < 1u << n; ++kept) {
+        std::vector<int> at;
+        for (int i = 0; i < n; ++i) {
+            if ((kept >> i & 1) != 0 && scale[i] > 0) { at.push_back(i); }
+        }
+        const std::size_t m = at.size();
+        std::vector<std::vector<double>> w(m, std::vector<double>(m + 1));
+        for (std::size_t i = 0; i < m; ++i) {
+            for (std::size_t j = 0; j < m; ++j) { w[i][j] = a[at[i]][at[j]]; }
+            w[i][m] = b[at[i]];
+        }
+        bool solved = m > 0;
+        for (std::size_t i = 0; i < m && solved; ++i) {
+            std::size_t pivot = i;
+            for (std::size_t r = i + 1; r < m; ++r) {
+                if (std::abs(w[r][i]) > std::abs(w[pivot][i])) { pivot = r; }
+            }
+            std::swap(w[i], w[pivot]);
+            solved = std::abs(w[i][i]) > 1e-12;
+            for (std::size_t r = 0; r < m && solved; ++r) {
+                if (r == i) { continue; }
+                const double f = w[r][i] / w[i][i];
+                for (std::size_t j = i; j <= m; ++j) { w[r][j] -= f * w[i][j]; }
+            }
+        }
+        if (!solved) { continue; }
+        Constants x{};
+        double gain   = 0;
+        bool positive = true;
+        for (std::size_t i = 0; i < m; ++i) {
+            const double v = w[i][m] / w[i][i];
+            positive       = positive && v >= 0;
+            gain += v * b[at[i]];
+            x[at[i]] = v / scale[at[i]];
+        }
+        if (positive && gain > least) {
+            least = gain;
+            best  = x;
+        }
+    }
+    return best;
+}
+
+// The tokens a round of `config` yields on `model` (sp::repo_model), off the registry's records of
+// today on other boards than `board` (on any where no other measured it); 0: not measured.
+double tokens_a_round(const std::string& model, const std::string& config, std::uint32_t board) {
+    double elsewhere = 0, elsewhere_rounds = 0, all = 0, all_rounds = 0;
+    const auto without_head = [](std::string label) {
+        if (const auto at = label.find("+head"); at != std::string::npos) { label.resize(at); }
+        return label;
+    };
+    for (const auto& p : sp::Registry::builtin().pairs()) {
+        if (!sp::pair_current(p) || sp::repo_model(p.target_repo) != model) { continue; }
+        for (const auto& m : p.tune.measurements) {
+            if (!m.config.enabled() || without_head(m.config.label()) != without_head(config)) {
+                continue;
+            }
+            all += double(m.tokens);
+            all_rounds += double(m.rounds);
+            if (p.lab_board == board) { continue; }
+            elsewhere += double(m.tokens);
+            elsewhere_rounds += double(m.rounds);
+        }
+    }
+    return elsewhere_rounds > 0 ? elsewhere / elsewhere_rounds
+           : all_rounds > 0     ? all / all_rounds
+                                : 0;
+}
+
+struct Loss {
+    double loss = 0;
+    std::string what;
+};
+
+// Of the configurations measured at each count of requests, what the one priced fastest loses to
+// the fastest.
+std::vector<Loss> ranking(const std::vector<const Cell*>& cells,
+                          const std::function<double(const Cell&)>& ms) {
+    std::map<std::tuple<std::string, std::uint32_t, std::string, std::int32_t>,
+             std::vector<const Cell*>>
+        at;
+    for (const auto* c : cells) { at[{c->source, c->board, c->model, c->streams}].push_back(c); }
+    std::vector<Loss> out;
+    for (const auto& [key, group] : at) {
+        const auto& [source, board, model, streams] = key;
+        const Cell *chosen = nullptr, *fastest = nullptr;
+        double chosen_rate = 0, fastest_rate = 0, rate_of_chosen = 0;
+        int ranked = 0;
+        for (const auto* c : group) {
+            const double tokens =
+                c->config == "plain" ? 1 : tokens_a_round(sp::repo_model(model), c->config, board);
+            if (tokens <= 0) { continue; }
+            ++ranked;
+            if (tokens / ms(*c) > chosen_rate) {
+                chosen_rate    = tokens / ms(*c);
+                chosen         = c;
+                rate_of_chosen = tokens / c->ms;
+            }
+            if (tokens / c->ms > fastest_rate) {
+                fastest_rate = tokens / c->ms;
+                fastest      = c;
+            }
+        }
+        if (ranked < 2) { continue; }
+        out.push_back({100 * (1 - rate_of_chosen / fastest_rate),
+                       board_name(board) + ", " + model + " x" + std::to_string(streams) + ": " +
+                           chosen->config + " for " + fastest->config});
+    }
+    return out;
+}
+
+sp::GpuKey key_of(std::uint32_t board) {
+    const auto* row = ninferno::find_gpu_facts(board);
+    sp::GpuKey g;
+    const int cc         = row->major * 10 + row->minor;
+    g.chain              = {row->chip + ":" + std::to_string(row->sms) + "sm", row->chip,
+                            "sm" + std::to_string(cc), "*"};
+    g.own_keys           = 3;
+    g.memory_bytes       = static_cast<std::uint64_t>(row->vram_gib * double(1ull << 30));
+    g.sms                = row->sms;
+    g.compute_capability = cc;
+    g.sm_clock_khz       = row->boost_mhz * 1000;
+    g.dram_gbps          = row->bus_bits / 8.0 * row->gbps;
+    g.l2_bytes           = row->l2_mib * double(1 << 20);
+    g.mma_slow           = row->mma_slow;
+    g.nvfp4              = cc >= 120;
+    return g;
+}
+
+// What a start without the board's own record runs at one request, against the board's tune; a
+// model no other board has tuned has no record left to start from.
+std::vector<Loss> starts() {
+    std::vector<Loss> out;
+    for (const auto& p : sp::Registry::builtin().pairs()) {
+        if (!today(p)) { continue; }
+        std::vector<sp::MeasuredPair> others;
+        for (const auto& q : sp::Registry::builtin().pairs()) {
+            if (q.target != p.target || q.tune.key.gpu != p.tune.key.gpu) { others.push_back(q); }
+        }
+        // The drafters that ran there (another may not fit the card's memory).
+        std::vector<std::string> kinds;
+        const auto modes = sp::drafting_modes(p.tune);
+        for (const auto& d : p.tune.drafters) {
+            const auto mode = sp::drafter_kind_mode(d.kind);
+            if (mode && modes.contains(*mode)) { kinds.push_back(d.kind); }
+        }
+        sp::SelectOptions options;
+        options.facts         = std::make_shared<sp::RoundFacts>(*p.round_facts);
+        options.proposal_rows = p.tune.proposal_rows;
+        const auto gpu        = key_of(p.lab_board);
+        const auto choice =
+            sp::pair_choice(others, p.target, p.engine, kinds, p.target_bits, options, p.drafters,
+                            p.target_repo.substr(0, p.target_repo.find(' ')), &gpu);
+        if (!choice) { continue; }
+        // The gain of what it runs, and the most any configuration gains, on the board's tune.
+        const auto gain = [&](const sp::SpecConfig& config) {
+            return config.enabled() ? sp::measured_gain(p.tune, config, std::nullopt).value_or(0)
+                                    : 1.0;
+        };
+        double most         = 1;
+        std::string fastest = "plain";
+        std::set<std::string> seen;
+        for (const auto& m : p.tune.measurements) {
+            if (!m.config.enabled() || !seen.insert(m.config.label()).second) { continue; }
+            if (const double g = gain(m.config); g > most) {
+                most    = g;
+                fastest = m.config.label();
+            }
+        }
+        const auto runs        = choice->profile.overall.config;
+        const double at        = gain(runs);
+        const auto label       = runs.enabled() ? runs.label() : std::string("plain");
+        const std::string what = board_name(p.lab_board) + ", " +
+                                 p.target_repo.substr(p.target_repo.find('/') + 1) + ": " + label +
+                                 " for " + fastest + " (" + choice->source + ")";
+        if (at <= 0) {
+            std::printf("  not measured there: %s\n", what.c_str());
+            continue;
+        }
+        out.push_back({100 * (1 - at / most), what});
+    }
+    return out;
+}
+
+double report(const char* what, std::vector<Loss> losses, double mean, double worst, bool all) {
+    if (losses.empty()) { return 0; }
+    std::sort(losses.begin(), losses.end(),
+              [](const Loss& a, const Loss& b) { return a.loss > b.loss; });
+    double sum = 0;
+    for (const auto& l : losses) { sum += l.loss; }
+    sum /= double(losses.size());
+    std::printf("%s: %zu choices lose %.2f %% on the mean, %.1f %% at worst\n", what, losses.size(),
+                sum, losses.front().loss);
+    for (const auto& l : losses) {
+        if (l.loss >= (all ? 0.05 : 2.5)) {
+            std::printf("  %5.1f %%  %s\n", l.loss, l.what.c_str());
+        }
+    }
+    expect(sum <= mean && losses.front().loss <= worst,
+           std::string(what) + ": a choice loses too much (" + losses.front().what + ")");
+    return sum;
+}
+
+// Each cell's price at the fit of the other boards' cells.
+std::map<const Cell*, double> held_out(const std::vector<const Cell*>& cells) {
+    std::map<const Cell*, double> out;
+    std::set<std::uint32_t> boards;
+    for (const auto* c : cells) { boards.insert(c->board); }
+    for (const auto board : boards) {
+        std::vector<const Cell*> others;
+        std::copy_if(cells.begin(), cells.end(), std::back_inserter(others),
+                     [&](const Cell* c) { return c->board != board; });
+        const Constants without = fit(others);
+        for (const auto* c : cells) {
+            if (c->board == board) { out[c] = priced(*c, without); }
+        }
+    }
+    return out;
+}
+
+void print_fit(const std::vector<Cell>& all, const std::vector<const Cell*>& fitted,
+               const Constants& best, const std::map<const Cell*, double>& without) {
+    for (std::size_t i = 0; i < kConstants; ++i) {
+        std::printf("  %-16s shipped %.4g, fit %.4g\n", kNames[i], kShipped[i], best[i]);
+    }
+    std::map<std::uint32_t, std::vector<const Cell*>> boards;
+    for (const auto* c : fitted) { boards[c->board].push_back(c); }
+    for (const auto& [board, here] : boards) {
+        const Off at  = off(here, [&](const Cell& c) { return priced(c, best); });
+        const Off out = off(here, [&](const Cell& c) { return without.at(&c); });
+        std::printf(
+            "  %-22s %3zu cells: %.2f %% within, %.2f %% level at the fit; %.2f and %.2f at the "
+            "fit without it\n",
+            board_name(board).c_str(), here.size(), at.within, at.level, out.within, out.level);
+    }
+    for (const auto& c : all) {
+        std::printf("  cell %-6s %-18s %-44s %-14s x%d  %8.3f ms  %8.3f priced  %+6.1f %%\n",
+                    c.source.c_str(), board_name(c.board).c_str(), c.model.c_str(),
+                    c.config.c_str(), c.streams, c.ms, c.priced(), 100 * (c.priced() / c.ms - 1));
+    }
+}
+
+// Every cell with what a law may count of it, a JSON line each: the matrices' price, the passes'
+// weights and rows, the target's matrices and recurrent columns, the card's rates.
+void print_cells(const std::vector<Cell>& all) {
+    for (const auto& c : all) {
+        const auto& facts = *c.pair->round_facts;
+        const auto card   = sp::card_rates_of_board(c.board);
+        const auto config =
+            c.config == "plain" ? sp::SpecConfig{} : sp::SpecConfig::parse(c.config);
+        const auto launches = [](const sp::PassFacts& pass) {
+            int n = 0;
+            for (const auto& g : pass.linears) { n += g.expert ? 0 : g.count; }
+            return n;
+        };
+        nlohmann::json line{{"source", c.source},
+                            {"card", board_name(c.board)},
+                            {"model", c.model},
+                            {"config", c.config},
+                            {"C", c.streams},
+                            {"rows", c.streams * (config.enabled() ? config.k + 1 : 1)},
+                            {"ms", c.ms},
+                            {"exact", c.every_mode},
+                            {"sms", card.sms},
+                            {"ghz", card.clock_hz * 1e-9},
+                            {"gbps", card.dram_bytes_per_s * 1e-9},
+                            {"matrices_ms", c.terms.matrices * 1e3},
+                            {"experts_ms", c.terms.experts * 1e3},
+                            {"launches_ms", c.terms.launches * 1e3},
+                            {"row_work", c.terms.row_work},
+                            {"expert_row", c.terms.expert_row},
+                            {"weights", facts.target.params},
+                            {"experts", facts.target.experts},
+                            {"columns", facts.target.recurrent},
+                            {"launches", launches(facts.target)}};
+        if (config.enabled()) {
+            const auto& d            = facts.drafters.at(sp::mode_name(config.mode));
+            line["k"]                = config.k;
+            line["passes"]           = d.per_draft ? config.k : 1;
+            line["drafter_rows"]     = d.rows;
+            line["drafter_launches"] = launches(d.pass);
+        }
+        std::cout << line.dump() << '\n';
+    }
+}
+
+// The distinct experts of a call as routed (tests/fixtures/round_cost/expert_spread.json), against
+// spec/moe_spread.h: {popularity, row power}, fitted with every model in, and each with its own
+// out.
+using Spread                    = std::array<double, 2>;
+constexpr Spread kShippedSpread = {sp::kMoePopularity, sp::kMoeRowPower};
+
+struct SpreadCell {
+    std::string model;
+    double pick          = 0,
+           read          = 0; // experts a token routes to, and a call's distinct ones, of a layer's
+    std::int32_t streams = 1, rows = 1;
+
+    [[nodiscard]] double off(const Spread& with) const {
+        return std::log(read / (pick * sp::moe_call_spread(pick, rows, streams, with[0], with[1])));
+    }
+};
+
+double rms(const std::vector<SpreadCell>& cells, const Spread& with) {
+    double sum = 0;
+    for (const auto& c : cells) { sum += c.off(with) * c.off(with); }
+    return cells.empty() ? 0 : 100 * std::sqrt(sum / double(cells.size()));
+}
+
+// Gauss-Newton on the logarithms of the two.
+Spread fit_spread(const std::vector<SpreadCell>& cells) {
+    constexpr double step = 1e-4;
+    Spread at             = kShippedSpread;
+    for (int round = 0; round < 30; ++round) {
+        double aa = 0, ab = 0, bb = 0, ay = 0, by = 0;
+        for (const auto& c : cells) {
+            const double y  = c.off(at);
+            const double da = (y - c.off({at[0] * (1 + step), at[1]})) / step;
+            const double db = (y - c.off({at[0], at[1] * (1 + step)})) / step;
+            aa += da * da, ab += da * db, bb += db * db, ay += da * y, by += db * y;
+        }
+        const double det = aa * bb - ab * ab;
+        if (!(det > 0)) { break; }
+        at[0] *= std::exp(std::clamp((bb * ay - ab * by) / det, -0.5, 0.5));
+        at[1] *= std::exp(std::clamp((aa * by - ab * ay) / det, -0.5, 0.5));
+    }
+    return at;
+}
+
+void exam_spread(bool full) {
+    std::vector<SpreadCell> cells;
+    std::set<std::string> models;
+    const auto routed = fixture("expert_spread.json");
+    for (const auto& row : routed.at("rows")) {
+        const double experts = row.at("experts").get<double>();
+        cells.push_back({.model   = row.at("model").get<std::string>(),
+                         .pick    = row.at("used").get<double>() / experts,
+                         .read    = row.at("distinct").get<double>() / experts,
+                         .streams = row.at("streams").get<std::int32_t>(),
+                         .rows    = row.at("rows").get<std::int32_t>()});
+        models.insert(cells.back().model);
+    }
+    const Spread best    = fit_spread(cells);
+    const double shipped = rms(cells, kShippedSpread), refit = rms(cells, best);
+    double unseen = 0;
+    for (const auto& model : models) {
+        std::vector<SpreadCell> own, others;
+        for (const auto& c : cells) { (c.model == model ? own : others).push_back(c); }
+        const double out = rms(own, fit_spread(others));
+        unseen += out * out * double(own.size());
+        if (full) {
+            std::printf("  %-44s %2zu calls: %.1f %% off, %.1f %% at the other models' fit\n",
+                        model.c_str(), own.size(), rms(own, kShippedSpread), out);
+        }
+    }
+    unseen = std::sqrt(unseen / double(cells.size()));
+    std::printf(
+        "the experts a call reads, %zu calls of %zu models: %.1f %% off, %.1f %% at a refit "
+        "(kMoePopularity %.3f, kMoeRowPower %.3f), %.1f %% for a model left out of it\n",
+        cells.size(), models.size(), shipped, refit, best[0], best[1], unseen);
+    expect(shipped - refit < kRefitGain,
+           "the constants of spec/moe_spread.h are not these calls' fit (--fit prints it)");
+    const double recorded = std::atof(std::string(ninferno::fitted::h_moe_spread.error).c_str());
+    expect(std::abs(unseen - recorded) < kHoldoutDrift,
+           "the holdout record of the experts a call reads states another error (h_moe_spread, "
+           "core/fitted_holdouts.h)");
+}
+
+} // namespace
+
+// The small kernels beside the matrices, off profiles of plain steps: what is left of a step less
+// its matrices and what the constants a and r price, in empty graph nodes a matrix.
+void exam_launches(bool full) {
+    struct Profile {
+        std::uint32_t board = 0;
+        double nodes = 0, share = 0; // empty nodes a matrix; one of them, of the step
+    };
+
+    std::vector<Profile> seen;
+    const auto profiles = fixture("beside.json");
+    for (const auto& row : profiles.at("rows")) {
+        const auto repo  = row.at("repo").get<std::string>(),
+                   quant = row.at("quant").get<std::string>();
+        const auto board =
+            std::uint32_t(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
+        const auto* pair = pair_of(repo, quant, "");
+        const auto terms = pair != nullptr ? terms_of(*pair, board, "plain", 1) : std::nullopt;
+        if (!terms || terms->launches <= 0) {
+            expect(false, "no price of a plain step of " + repo + " " + quant);
+            continue;
+        }
+        const double left =
+            (row.at("step_ms").get<double>() - row.at("matrices_ms").get<double>()) * 1e-3 -
+            sp::kRowWork * terms->row_work - sp::kRecurrentRow * terms->recurrent_row;
+        seen.push_back({board, left / terms->launches,
+                        terms->launches * 1e3 / row.at("step_ms").get<double>()});
+        if (full) {
+            std::printf("  %-22s %-44s %.2f empty nodes a matrix\n", board_name(board).c_str(),
+                        (repo + " " + quant).c_str(), seen.back().nodes);
+        }
+    }
+    const auto median = [&](std::uint32_t without) {
+        std::vector<double> nodes;
+        for (const auto& p : seen) {
+            if (p.board != without) { nodes.push_back(p.nodes); }
+        }
+        std::sort(nodes.begin(), nodes.end());
+        return nodes.empty() ? 0.0 : nodes[nodes.size() / 2];
+    };
+    double squares = 0;
+    for (const auto& p : seen) {
+        const double off = (p.nodes - median(p.board)) * p.share;
+        squares += off * off;
+    }
+    const double unseen = 100 * std::sqrt(squares / std::max<double>(1, double(seen.size())));
+    const auto near     = std::count_if(seen.begin(), seen.end(), [](const Profile& p) {
+        return std::abs(p.nodes / sp::kLaunches - 1) <= kLaunchesNear;
+    });
+    std::printf("the small kernels beside a matrix: %.2f empty graph nodes in the median of %zu "
+                "profiles (kLaunches %.2f), %td within %.0f %% of it; a board left out: %.2f %% of "
+                "a step off\n",
+                median(0), seen.size(), sp::kLaunches, near, 100 * kLaunchesNear, unseen);
+    expect(std::abs(median(0) / sp::kLaunches - 1) < kLaunchesDrift && 2 * near > std::ssize(seen),
+           "kLaunches is not what the profiles show");
+    const double recorded = std::atof(std::string(ninferno::fitted::h_launches.error).c_str());
+    expect(std::abs(unseen - recorded) < kHoldoutDrift,
+           "the holdout record of kLaunches states another error (h_launches, "
+           "core/fitted_holdouts.h)");
+}
+
+int main(int argc, char** argv) {
+    sp::register_analyzer_linear_price();
+    const auto all               = cells();
+    const std::string_view asked = argc > 1 ? argv[1] : "";
+    if (asked == "--cells") {
+        print_cells(all);
+        return 0;
+    }
+    const bool full = asked == "--fit";
+    std::vector<const Cell*> fitted;
+    for (const auto& c : all) {
+        if (!c.every_mode) { fitted.push_back(&c); }
+    }
+    const Constants best = fit(fitted);
+    const auto without   = held_out(fitted);
+    if (full) { print_fit(all, fitted, best, without); }
+    // The constants: what the cells fit, on every board.
+    {
+        const Off shipped = off(fitted, [](const Cell& c) { return priced(c, kShipped); });
+        const Off refit   = off(fitted, [&](const Cell& c) { return priced(c, best); });
+        std::printf("%zu cells: %.2f %% off within a group and %.2f %% in its level at the shipped "
+                    "constants, %.2f and %.2f at a refit\n",
+                    fitted.size(), shipped.within, shipped.level, refit.within, refit.level);
+        expect(shipped.within - refit.within < kRefitGain &&
+                   shipped.level - refit.level < 3 * kRefitGain,
+               "the constants of spec/round_cost.h are not these cells' fit (--fit prints it)");
+    }
+    // A board the constants have not seen.
+    {
+        const auto ms    = [&](const Cell& c) { return without.at(&c); };
+        const Off unseen = off(fitted, ms);
+        std::printf(
+            "a board left out of the fit: %.2f %% off within a group, %.2f %% in its level\n",
+            unseen.within, unseen.level);
+        report("a board left out of the fit, the ranking at one count", ranking(fitted, ms),
+               kUnseenMeanLoss, kUnseenWorstLoss, full);
+        const double recorded = std::atof(std::string(ninferno::fitted::h_step.error).c_str());
+        expect(std::abs(unseen.within - recorded) < kHoldoutDrift,
+               "the holdout record of the law's constants states another error (h_step, "
+               "core/fitted_holdouts.h)");
+    }
+    // The time and the ranking of each source.
+    std::map<std::string, std::vector<const Cell*>> by_source;
+    for (const auto& c : all) {
+        by_source[c.source + (c.every_mode ? " exact" : "")].push_back(&c);
+    }
+    const auto as_priced = [](const Cell& c) { return c.priced(); };
+    for (const auto& [source, own_cells] : by_source) {
+        const auto allowed =
+            std::find_if(std::begin(kAllowed), std::end(kAllowed),
+                         [&](const Allowed& a) { return source.starts_with(a.source); });
+        const Cell* worst = own_cells.front();
+        for (const auto* c : own_cells) {
+            if (std::abs(c->priced() / c->ms - 1) > std::abs(worst->priced() / worst->ms - 1)) {
+                worst = c;
+            }
+        }
+        const Off priced_off = off(own_cells, as_priced);
+        const double most    = 100 * (worst->priced() / worst->ms - 1);
+        std::printf(
+            "%s: %zu cells priced %.1f %% off within a group, %.1f %% in its level, at worst "
+            "%+.1f %% (%s, %s %s x%d)\n",
+            source.c_str(), own_cells.size(), priced_off.within, priced_off.level, most,
+            board_name(worst->board).c_str(), worst->model.c_str(), worst->config.c_str(),
+            worst->streams);
+        expect(priced_off.within <= allowed->within && priced_off.level <= allowed->level &&
+                   std::abs(most) <= allowed->worst,
+               source + ": the price is too far off");
+        report((source + ", the ranking at one count").c_str(), ranking(own_cells, as_priced),
+               allowed->mean_loss, allowed->worst_loss, full);
+    }
+    report("a start without the board's record", starts(), kStartMeanLoss, kStartWorstLoss, full);
+    exam_launches(full);
+    exam_spread(full);
+    std::cout << "spec step exam: " << (failures == 0 ? "PASS" : "FAILED") << '\n';
+    return failures == 0 ? 0 : 1;
+}
