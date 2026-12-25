@@ -350,11 +350,16 @@ int ring_call_schedule(const Problem& p, std::int32_t tokens) {
     return allows_a8(p.policy) ? heuristic_ring(p, tokens) : kRingExact;
 }
 
-std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
+std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
     const int schedule = ring_call_schedule(p, tokens);
     const auto from    = ring_verify_min_tokens(device_class(), p.qtype);
     if (!from || tokens < *from || tokens > ring_pass_tokens(schedule)) return std::nullopt;
-    if (!ring_supports(p.qtype)) return std::nullopt;
+    return ring_supports(p.qtype) ? std::optional(schedule) : std::nullopt;
+}
+
+std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
+    const auto schedule = ring_verify_band(p, tokens);
+    if (!schedule) return std::nullopt;
     // A call of too little work for the tile's CTAs is ranked, past the widths at which a start's
     // duel has the word (kRingContestedTokens). To them the tile keeps the call as before. The
     // law is fitted past them, on calls timed alone. From five tokens it took Gemma 4 12B's
@@ -365,20 +370,20 @@ std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
     // band came with the law (ring_verify_by_work) ask it at every width.
     if ((tokens > kRingContestedTokens ||
          format_rules::holds(format_rules::Rule::RingVerifyByWork, p.qtype)) &&
-        !ring_verify_takes(schedule, *format_facts(p.qtype).codec, p.k, p.n, p.epilogue, tokens)) {
+        !ring_verify_takes(*schedule, *format_facts(p.qtype).codec, p.k, p.n, p.epilogue, tokens)) {
         return std::nullopt;
     }
     return schedule;
 }
 
-std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens) {
-    const auto schedule = ring_verify_schedule(p, tokens);
+namespace {
+
+// The tile's route on the schedule a rule gives it, where it reads the weight.
+std::optional<Route> ring_route(std::optional<int> schedule, const Problem& p, const Weight& w) {
     if (!schedule) return std::nullopt;
     const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
     return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
 }
-
-namespace {
 
 // The int8 schedule of a prefill call of `tokens` tokens, where one pass holds it.
 std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) {
@@ -389,11 +394,16 @@ std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) 
 
 } // namespace
 
+bool ring_verify_reads(const Problem& p, const Weight& w, std::int32_t tokens) {
+    return ring_route(ring_verify_band(p, tokens), p, w).has_value();
+}
+
+std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens) {
+    return ring_route(ring_verify_schedule(p, tokens), p, w);
+}
+
 std::optional<Route> ring_prefill_route(const Problem& p, const Weight& w, std::int32_t tokens) {
-    const auto schedule = ring_prefill_schedule(p, tokens);
-    if (!schedule) return std::nullopt;
-    const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
-    return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
+    return ring_route(ring_prefill_schedule(p, tokens), p, w);
 }
 
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
@@ -403,26 +413,19 @@ bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     return tokens <= kRingContestedTokens && schedule == ring_call_schedule(p, tokens);
 }
 
-// Split rows copy half the activation into the tile's shared memory and read a weight row 256
-// values at a time, not 512. The copies grow with the columns past the 16 at which both read alike,
-// and a tile of 128 rows cut over several CTAs adds its sums up through memory: split rows want
-// tiles enough for every SM. Medians of split rows against pairs, Q4_K, IQ4_XS, IQ3_S and IQ3_XXS
-// on five matrices at 20 to 40 tokens, by (columns / 8 - 2) x tiles / SMs: RTX 3090 and 3060 below
-// 1 +8 to +18 %, 1 to 2 +1 to +3 %, 2 to 3 -5 %, past 3 -8 to -10 % (IQ3_XXS level). And a weight
-// row short enough: at two tiles an SM and more, to the 144 bytes of Q4_K -4 to -12 % on either
-// card (IQ3_XXS -4 and level), Q5_K's 176 -8 % on the RTX 3060 and +7 on the 3090, Q6_K's 212 +5
-// and +6: what a longer row takes is the DRAM's time, which a pair of superblocks reads in longer
-// runs.
+// Of the int8 schedules, split rows where they pay (ring_splits_rows), and pairs of superblocks.
 int heuristic_ring(const Problem& p, std::int32_t tokens) {
     const auto& d = device_class();
     if (!ga10x_cc(d.major, d.minor) ||
-        !ring_schedule_runs(kRingSplit, p.qtype, tokens, d.compute_capability()) ||
-        ring_codec(*format_facts(p.qtype).codec).row_bytes > kRingSplitMostRowBytes) {
+        !ring_schedule_runs(kRingSplit, p.qtype, tokens, d.compute_capability())) {
         return kRingA8;
     }
-    const std::int64_t tiles = (call_weight_rows(p) + kRingSplitRows - 1) / kRingSplitRows;
-    const std::int64_t past  = ring_columns(kRingSplit, tokens) / 8 - 2;
-    return past * tiles >= std::int64_t{2} * d.sms ? kRingSplit : kRingA8;
+    const WeightCodec codec = *format_facts(p.qtype).codec;
+    return ring_splits_rows(ring_codec(codec), ring_work(codec),
+                            static_cast<int>(call_weight_rows(p)), p.k,
+                            ring_columns(kRingSplit, tokens), ring_board(d))
+               ? kRingSplit
+               : kRingA8;
 }
 
 namespace {

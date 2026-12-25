@@ -195,6 +195,8 @@ DenseCallRecorder::DenseCallRecorder() {
 
 DenseCallRecorder::~DenseCallRecorder() { recorder = nullptr; }
 
+bool records_dense_calls() noexcept { return recorder != nullptr; }
+
 void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
                  cudaStream_t stream) {
     if (recorder == nullptr || prefill_routes_active()) return;

@@ -163,11 +163,16 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
 // The ring schedule of a call: the int8 one (heuristic_ring) where the policy has int8
 // activations, else the 16-bit one.
 int ring_call_schedule(const Problem& problem, std::int32_t tokens);
-// The ring tile's schedule for a verify it takes whole, a call of ring_verify_min_tokens to a pass
-// of it: the int8 one (heuristic_ring) where the policy has int8 activations, the 16-bit one under
-// an A16 policy. No ranking there: one kernel for every int8 call is within 0.1 % of the best pick
-// among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti). nullopt: the call is ranked.
-// Of the problem alone: whether the tile reads the weight is route_admits'.
+// The ring tile's schedule where a verify's width lies in the band of its format, of
+// ring_verify_min_tokens to a pass of the tile, whatever the call's work.
+std::optional<int> ring_verify_band(const Problem& problem, std::int32_t tokens);
+// Whether it does, and the tile reads the weight.
+bool ring_verify_reads(const Problem& problem, const Weight& weight, std::int32_t tokens);
+// The ring tile's schedule for a verify it takes whole, a call of its band with the work for it
+// (ring_verify_takes): the int8 one (heuristic_ring) where the policy has int8 activations, the
+// 16-bit one under an A16 policy. No ranking there: one kernel for every int8 call is within 0.1 %
+// of the best pick among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti). nullopt: the call is
+// ranked. Of the problem alone: whether the tile reads the weight is route_admits'.
 std::optional<int> ring_verify_schedule(const Problem& problem, std::int32_t tokens);
 // Its route, where the tile reads the weight.
 std::optional<Route> ring_verify_route(const Problem& problem, const Weight& weight,
