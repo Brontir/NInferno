@@ -178,6 +178,18 @@
             "budget_control": "<channel|>"
         },
         {
+            "name": "mistral_think",
+            "detect": [
+                "[THINK]",
+                "[/THINK]"
+            ],
+            "open": "[THINK]",
+            "open_suffix": "",
+            "close": "[/THINK]",
+            "canonical_close": "[/THINK]",
+            "budget_control": "[/THINK]"
+        },
+        {
             "name": "harmony_analysis",
             "detect": [
                 "<|channel|>analysis<|message|>",
