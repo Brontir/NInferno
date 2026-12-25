@@ -100,6 +100,15 @@ def make_handler(hub: Hub):
             self.end_headers()
             if head:
                 return
+            if "cut_once" in behavior:  # the connection ends inside the first answer
+                with hub.lock:
+                    first = (key, "cut_once") not in hub.fired
+                    hub.fired.add((key, "cut_once"))
+                if first:
+                    self.wfile.write(body[: len(body) // 2])
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
             once = None
             for name in ("stall_once", "drop_once"):
                 if name in behavior:

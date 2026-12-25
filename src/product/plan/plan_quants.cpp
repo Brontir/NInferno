@@ -73,6 +73,7 @@ struct Unsupported {
 Unsupported unsupported(const QuantListing& q, double bits_per_weight,
                         const runtime::PlanDeviceFacts& device) {
     if (q.drafter) { return {"drafter_file", "a drafter or sidecar file, not a model"}; }
+    if (q.table && !q.table->refused.empty()) { return {"unreadable", q.table->refused}; }
     if (q.format == "safetensors") {
         if (q.converted_bytes) { return {}; }
         return {"converted_size_unknown",
