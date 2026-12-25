@@ -222,11 +222,12 @@ public:
                    .hidden           = kHidden,
                    .output_rows      = kTokens,
                    .public_tokens    = kTokens};
-        traits_ = {.hidden         = kHidden,
-                   .output_rows    = kTokens,
-                   .public_tokens  = kTokens,
-                   .max_positions  = 1U << 20U,
-                   .joined_prefill = ninferno::models::family_joins_prefill(shape_.family)};
+        traits_ = {.hidden            = kHidden,
+                   .output_rows       = kTokens,
+                   .public_tokens     = kTokens,
+                   .max_positions     = 1U << 20U,
+                   .joined_prefill    = ninferno::models::family_joins_prefill(shape_.family),
+                   .heads_write_image = drafter_ == ninferno::SpeculativeBackend::Mtp};
         if (drafter_ == ninferno::SpeculativeBackend::DFlash) {
             shape_.drafter             = {.full_layers          = 1,
                                           .local_layers         = 1,
@@ -399,7 +400,8 @@ public:
     }
 
     // A prompt that goes on from a kept place brings the token after it, and the heads' row there
-    // is made again from the hidden state kept of its last token.
+    // is made again from the hidden state kept of its last token. Heads that keep state in the
+    // image find it there, in the sequence's own.
     void mtp_bridge_and_propose(exec::PrefillContext& state, const Tensor& next_token,
                                 const Tensor& previous_hidden, std::int32_t position,
                                 std::span<const std::int32_t>, bool build_proposal) const override {
@@ -410,6 +412,11 @@ public:
         if (Rows(state.text_kv.layer_view(0), stream).range(row, 1).front() != text) {
             texts.wrong("the hidden state kept of token " + std::to_string(row) +
                         " is another token's");
+        }
+        if (load(state.execution.state_images.linear(), state.state_destination_slot, stream) !=
+            text) {
+            texts.wrong("the heads' row of token " + std::to_string(row) +
+                        " is made again in an image that is not there yet");
         }
         const Text next = texts.after(text, read<TokenId>(next_token, stream).front());
         Rows(state.mtp_kv.layer_view(0), stream).put(row, std::span<const Text>(&next, 1));

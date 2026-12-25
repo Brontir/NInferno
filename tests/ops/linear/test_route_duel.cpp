@@ -4,11 +4,15 @@
 // the fit has none, or is stale, that half is skipped.
 #include "core/device_class.h"
 #include "core/weight_view.h"
+#include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/relative_score.h"
+#include "ops/generic/route_authorities.h"
 #include "ops/generic/route_duel.h"
 #include "ops/generic/route_query.h"
+#include "ops/generic/route_table.h"
 
 #ifndef _WIN32
 #    include <sys/wait.h>
@@ -128,18 +132,27 @@ void check_order() {
                           DuelBid{.round_us = 900, .timing_us = 300, .gap = 0},
                           DuelBid{.round_us = 900, .timing_us = 300, .gap = 3},
                           DuelBid{.round_us = 100, .timing_us = 100, .gap = 0}};
-    check(duel_order(bids, 1000) == Routes{1, 0, 3, 2},
+    const auto rounds = [](double us) { return std::map<std::int32_t, double>{{0, us}}; };
+    check(duel_order(bids, rounds(1000)) == Routes{1, 0, 3, 2},
           "time back for a microsecond of timing first, close scores before clear ones");
     // The last two would save 3.7 us and 3.0 us together: too little of rounds of 2700 us.
-    check(duel_order(bids, 2700) == Routes{1, 0}, "what saves next to nothing is not timed");
-    check(duel_order({}, 0).empty(), "no call, no duel");
+    check(duel_order(bids, rounds(2700)) == Routes{1, 0},
+          "what saves next to nothing is not timed");
+    check(duel_order({}, {}).empty(), "no call, no duel");
+    // 3.7 us back are nothing to a width whose rounds take 2700, and worth their time to one of
+    // 900. What rounds of 10 us can save is not, however large a part of them it is.
+    const std::array widths{DuelBid{.width = 1, .round_us = 100, .timing_us = 100, .gap = 0},
+                            DuelBid{.width = 2, .round_us = 100, .timing_us = 100, .gap = 0},
+                            DuelBid{.width = 3, .round_us = 10, .timing_us = 100, .gap = 0}};
+    check(duel_order(widths, {{1, 2700}, {2, 900}, {3, 10}}) == Routes{1},
+          "a call of a width that takes little of the rounds is timed for its own");
     const std::array walked{DuelBid{.round_us = 100, .timing_us = 100, .gap = 0},
                             DuelBid{.round_us = 100, .timing_us = 100, .gap = 3, .lag = 2}};
-    check(duel_order(walked, 1000) == Routes{1, 0},
+    check(duel_order(walked, rounds(1000)) == Routes{1, 0},
           "a call whose route the ranking puts far back comes before two close scores");
     const std::array sure{DuelBid{.round_us = 100, .timing_us = 100, .gap = 6},
                           DuelBid{.round_us = 100, .timing_us = 100, .gap = 6, .unranked = true}};
-    check(duel_order(sure, 200) == Routes{1},
+    check(duel_order(sure, rounds(200)) == Routes{1},
           "a clear lead is not timed again, unless the ring tile stands beside it unranked");
 }
 
@@ -238,6 +251,15 @@ void check_file(const std::filesystem::path& directory) {
     save_duel_results();
     next_start(directory, "1.0");
     check(duel_result({p, 1}).has_value(), "and the next start writes a whole one");
+    std::ifstream whole_file(directory / "route_duel.json");
+    std::string judged{std::istreambuf_iterator<char>(whole_file), {}};
+    whole_file.close();
+    const auto rules = judged.find("ninferno-route-duel/");
+    check(rules != judged.npos, "a file names the rules that judged it");
+    if (rules != judged.npos) judged.replace(judged.find('/', rules) + 1, 1, "0");
+    std::ofstream(directory / "route_duel.json") << judged;
+    next_start(directory, "1.0");
+    check(!duel_result({p, 1}), "winners that other rules judged do not answer");
 
     // Where the file cannot be written the winners serve the process that timed them.
     next_start(directory / "route_duel.json", "1.0"); // a file in the directory's place
@@ -434,8 +456,8 @@ void check_rounds(const std::filesystem::path& directory) {
     check(!contests(4) && menu(4).size() > 1 && menu(8).empty(),
           "beside one none does, and none contests what the tile's rule gives it");
 
-    // One and four sequences are timed: the tile makes the first quicker, the others not enough.
-    // The rounds of two and three have no turn.
+    // One and four sequences are timed: what the tile makes both quicker by is enough for a round
+    // of one token, not for one of four. The rounds of two and three have no turn.
     std::array rounds{round(1, {17408, 1024}), round(4, {17408, 1024}), round(2, {17408}),
                       round(3, {17408, 2048})};
     rounds[2].asks = false;
@@ -447,14 +469,14 @@ void check_rounds(const std::filesystem::path& directory) {
             const bool tile = on_tile(17408, r.lanes);
             check(tile == on_tile(1024, r.lanes) && tile == (timed++ % 2 == 1),
                   "a round is timed without the tile, then with it for all its calls");
-            return !tile ? 100.0 : r.lanes == 1 ? 90.0 : 99.8;
+            return tile ? 98.4 : 100.0;
         },
         [](const TileRound& r) { return r.lanes != 3; });
     check(timed == 4 && report.rounds == 2 && report.given == 3, "two rounds, both ways");
     const auto as_judged = [&] {
         return on_tile(17408, 1) && on_tile(1024, 1) && !on_tile(17408, 4) && !on_tile(1024, 4);
     };
-    check(as_judged(), "the quicker way stays");
+    check(as_judged(), "the way that is quicker by enough stays");
     check(on_tile(17408, 2) && !on_tile(17408, 3),
           "a round without a turn takes the word on its matrix at the nearest width");
     check(!duel_result({matrix(2048), 3}), "of a matrix no round had there is no word");
@@ -465,7 +487,7 @@ void check_rounds(const std::filesystem::path& directory) {
     check(as_judged(), "the next start reads the same");
     const auto lines = round_verdicts("m");
     check(lines.size() == 2 && round_verdicts("another").empty() &&
-              lines[0] == "a round of 1 x 1 takes 90 us with the companion's tile for 3 calls, "
+              lines[0] == "a round of 1 x 1 takes 98 us with the companion's tile for 3 calls, "
                           "100 without" &&
               lines[1].ends_with("for 3 calls, 100 without: it stays without"),
           "and can say why");
@@ -553,6 +575,117 @@ void check_own(const std::filesystem::path& directory) {
     check(!taken(), "nothing takes it while the duel is off");
 }
 
+// A gate and an up weight of one activation. One launch does the work of their two calls where each
+// half alone would run on that launch's kernel by its own answer or by the evidence walk's: what
+// else is quicker for a half alone does not part them, but the tile beside a companion does.
+void check_pairs(const std::filesystem::path& directory) {
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    constexpr std::int32_t kRows = 17408, kValues = 5120;
+    constexpr std::array kFormats{
+        QType::GGML_Q2_K,   QType::GGML_Q3_K,   QType::GGML_Q4_K,    QType::GGML_Q5_K,
+        QType::GGML_Q6_K,   QType::GGML_IQ1_S,  QType::GGML_IQ1_M,   QType::GGML_IQ2_XXS,
+        QType::GGML_IQ2_XS, QType::GGML_IQ2_S,  QType::GGML_IQ3_XXS, QType::GGML_IQ3_S,
+        QType::GGML_IQ4_XS, QType::GGML_IQ4_NL, QType::GGML_Q4_0,    QType::GGML_Q5_0};
+    // Descriptions: nothing reads the bytes.
+    void* const data = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
+    std::vector<Weight> weights;
+    for (const QType q : kFormats) {
+        const std::uint64_t shape[2] = {kRows, kValues};
+        WeightParent parent;
+        parent.data     = static_cast<const std::byte*>(data);
+        parent.geometry = weight_geometry(q, default_weight_layout(q), shape);
+        WeightView view;
+        view.shape = {shape[0], shape[1]};
+        view.parts = {WeightRegion{&parent, 0, shape[0] * shape[1]}};
+        weights.push_back(native_weight(view, 0.0F));
+    }
+    const auto weight = [&](QType q) -> const Weight& {
+        return weights[static_cast<std::size_t>(std::ranges::find(kFormats, q) - kFormats.begin())];
+    };
+    const auto laid = [&](std::int32_t tokens) {
+        return CallLayout{.ldx = kValues, .tokens = tokens, .rows = kRows};
+    };
+    const auto alone = [&](const Weight& w, std::int32_t tokens) {
+        const Problem p{w.qtype, ops::LinearPolicy::AllowA8, kRows, kValues, Epilogue::Store};
+        CallLayout call     = laid(tokens);
+        call.workspace_free = workspace_capacity_bytes(p, &w, tokens, tokens);
+        return launch_answer(p, w, ops::prefill_routes_active(), call).executed.family;
+    };
+    const auto runs = [&](Family family, const Weight& gate, const Weight& up,
+                          std::int32_t tokens) {
+        const auto half = [](const Weight& w) {
+            return PairHalf{&w, ops::LinearPolicy::AllowA8, 0};
+        };
+        return gated_pair_launches(family, half(gate), half(up), ops::prefill_routes_active(),
+                                   laid(tokens))
+            .has_value();
+    };
+    int pairs            = 0;
+    const auto as_halves = [&](RoutePolicy policy, std::int32_t tokens) {
+        std::vector<std::array<Family, 2>> answers; // of each half alone: its own, the walk's
+        for (const Weight& w : weights) {
+            const ops::ScopedRoutePolicy walk(
+                policy == RoutePolicy::Relative ? RoutePolicy::Evidence : policy);
+            const Family walked = alone(w, tokens);
+            const ops::ScopedRoutePolicy own(policy);
+            answers.push_back({alone(w, tokens), walked});
+        }
+        const ops::ScopedRoutePolicy own(policy);
+        for (std::size_t g = 0; g < weights.size(); ++g) {
+            for (std::size_t u = 0; u < weights.size(); ++u) {
+                for (const Family family : {Family::GgmlVec, Family::GgmlMmq}) {
+                    const auto takes = [&](std::size_t half) {
+                        return std::ranges::find(answers[half], family) != answers[half].end();
+                    };
+                    const bool both = takes(g) && takes(u);
+                    pairs += both;
+                    if (runs(family, weights[g], weights[u], tokens) == both) continue;
+                    check(false, "a pair of " + std::string(qtype_name(kFormats[g])) + " and " +
+                                     std::string(qtype_name(kFormats[u])) + " at " +
+                                     std::to_string(tokens) + " tokens where both halves take it");
+                }
+            }
+        }
+    };
+    for (const auto policy : {RoutePolicy::Relative, RoutePolicy::Evidence, RoutePolicy::Legacy}) {
+        for (const int lanes : {1, 2, 3, 4}) {
+            const ops::ScopedRoundLanes round(lanes);
+            for (std::int32_t tokens = lanes; tokens <= 16; tokens += lanes)
+                as_halves(policy, tokens);
+        }
+        const ops::ScopedPrefillRoutes prompt(true);
+        for (const std::int32_t tokens : {8, 64, 512, 2048}) as_halves(policy, tokens);
+    }
+    check(pairs > 0, "and some of them are taken");
+
+    // What a duel found for a half alone leaves the pair together; what a start's rounds gave the
+    // half, with the pairs in them, they gave the pair.
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const ops::ScopedRoundLanes round(4);
+    const Weight &gate = weight(QType::GGML_IQ3_XXS), &up = weight(QType::GGML_IQ4_XS);
+    const auto call = [&](const Weight& w) {
+        return DuelCall{{w.qtype, ops::LinearPolicy::AllowA8, kRows, kValues, Epilogue::Store}, 4};
+    };
+    const auto paired = [&] { return runs(Family::GgmlVec, gate, up, 4); };
+    check(paired(), "four tokens of two codebook formats run as a pair");
+    const auto menu = duel_menu_query(board, call(up).problem, 4, 4, false, 0).routes;
+    next_start(directory, "pairs");
+    for (const Route& route : menu) {
+        keep_duel_result(call(up), {route, {}});
+        check(paired(), "and with " + route_name(route) + " quicker for one half alone");
+    }
+    const Route ring{Family::RingMma, kRingA8};
+    if (has_features(board.features, route_requires(ring)) && !menu.empty()) {
+        next_start(directory, "pairs", true);
+        keep_duel_result(call(up),
+                         {ring, {}, RoundVerdict{.model = "m", .lanes = 4, .tile = true}});
+        check(alone(up, 4) == Family::RingMma, "a round's tile has the half");
+        check(!paired() && !runs(Family::GgmlVec, up, gate, 4), "and with it the pair");
+    }
+    set_route_duel(TuneMode::Off, {}, "");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -569,6 +702,8 @@ int main(int argc, char** argv) {
     check_rounds(directory);
     std::filesystem::remove_all(directory);
     check_own(directory);
+    std::filesystem::remove_all(directory);
+    check_pairs(directory);
     std::filesystem::remove_all(directory);
     check_file(directory);
     std::filesystem::remove_all(directory);

@@ -107,19 +107,6 @@ std::size_t slice_bytes(const Projection& p, std::int32_t tokens) {
                     ops::linear_add_workspace_capacity_bytes(p, 1, tokens));
 }
 
-// Rows [first, first + rows) of every column of a packed projection's output BF16 [N, T], into the
-// contiguous BF16 [rows, T] storage of `out`.
-void copy_rows(const Tensor& packed, std::int32_t first, std::int32_t rows, Tensor& out,
-               cudaStream_t stream) {
-    const std::size_t row_bytes = static_cast<std::size_t>(rows) * dtype_size(DType::BF16);
-    const auto* source =
-        static_cast<const std::byte*>(packed.data) + static_cast<std::size_t>(first) * 2U;
-    CUDA_CHECK(cudaMemcpy2DAsync(out.data, row_bytes, source,
-                                 static_cast<std::size_t>(packed.nb[1]), row_bytes,
-                                 static_cast<std::size_t>(packed.ne[1]), cudaMemcpyDeviceToDevice,
-                                 stream));
-}
-
 } // namespace
 
 ops::DenseQkvPrepare DenseExecution::qkv_prepare(const speculation::DFlashLayer& weights,
@@ -401,7 +388,7 @@ void DenseExecution::project_features(WorkspaceArena& work, const Tensor& featur
     Tensor rows                = work.alloc(DType::BF16, {h, columns});
     for (const std::int32_t slot : tap_order_) {
         const Projection& slice = slices[static_cast<std::size_t>(slot)];
-        copy_rows(features, slot * h, h, rows, stream);
+        ops::copy_bf16_rows(features.slice(0, slot * h, h), rows, stream);
         if (slot == tap_order_.front()) {
             project(work, rows, slice, out, stream);
         } else {
@@ -700,13 +687,10 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     // Columns 1..k of each row's block are its drafts (column 0 re-reads the anchor): the drafter's
     // final norm, then the target's head, whose argmax is the draft (its logit multiplier and soft
     // cap are monotonic).
-    Tensor tail                    = work.alloc(DType::BF16, {h, drafted});
-    const std::size_t column_bytes = static_cast<std::size_t>(h) * dtype_size(DType::BF16);
-    CUDA_CHECK(cudaMemcpy2DAsync(tail.data, column_bytes * k,
-                                 static_cast<const std::byte*>(residual.data) + column_bytes,
-                                 column_bytes * static_cast<std::size_t>(block), column_bytes * k,
-                                 static_cast<std::size_t>(batch_size), cudaMemcpyDeviceToDevice,
-                                 s));
+    Tensor tail = work.alloc(DType::BF16, {h, drafted});
+    ops::copy_bf16_rows(
+        residual.view({h * block, batch_size}).slice(0, h, h * static_cast<std::int32_t>(k)),
+        tail.view({h * static_cast<std::int32_t>(k), batch_size}), s);
     Tensor normed = work.alloc(DType::BF16, {h, drafted});
     ops::rmsnorm(tail, dw.final_norm, eps, false, normed, s);
     Tensor logits = work.alloc(DType::BF16, {c_.vocab_size, drafted});
@@ -833,8 +817,8 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
                 {.layers = layers, .batch = b}, session_context(core),
                 {.max_visible_keys = target_envelope.max_visible_keys, .max_tokens = width},
                 Activations::Recorded, &tap);
-            CUDA_CHECK(cudaMemcpyAsync(target_hidden.data, normed.data, target_hidden.bytes(),
-                                       cudaMemcpyDeviceToDevice, s));
+            ops::copy_bf16_rows(normed.view({c_.hidden_size, columns}),
+                                target_hidden.view({c_.hidden_size, columns}), s);
             ops::scatter_bf16_batch(tapped.view({features, width, b}), active_lanes, valid_columns,
                                     pending, s);
         }

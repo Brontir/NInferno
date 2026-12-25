@@ -6,6 +6,22 @@
 
 namespace ninferno::ops {
 
+// The vectors of a column that a CTA of copy_bf16_rows_kernel copies.
+inline constexpr std::int32_t kCopyRowsTile = 1024;
+
+__global__ void copy_bf16_rows_kernel(const uint4* src, uint4* dst, std::int64_t src_stride,
+                                      std::int64_t dst_stride, std::int32_t vectors_per_column) {
+    const auto first = static_cast<std::int32_t>(blockIdx.y) * kCopyRowsTile;
+    const std::int32_t end =
+        first + kCopyRowsTile < vectors_per_column ? first + kCopyRowsTile : vectors_per_column;
+    src += blockIdx.x * src_stride;
+    dst += blockIdx.x * dst_stride;
+    for (std::int32_t vector = first + static_cast<std::int32_t>(threadIdx.x); vector < end;
+         vector += static_cast<std::int32_t>(blockDim.x)) {
+        dst[vector] = src[vector];
+    }
+}
+
 __global__ void scatter_bf16x8_kernel(const uint4* src, const std::int32_t* indices, uint4* dst,
                                       std::int32_t vectors_per_column) {
     const std::int32_t src_col  = static_cast<std::int32_t>(blockIdx.x);

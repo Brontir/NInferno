@@ -115,6 +115,15 @@ struct StateShape {
     std::int32_t ple_conv_channels = 0;
     std::int32_t ple_conv_rows     = 0;
     std::int32_t hc_streams        = 0;
+    // What a captured round launches (planning/graph_profiles.h): the decoder's layers, the query
+    // heads of its attention, the keys up to which a call of an indexer's layers attends as without
+    // one (0: no such layer, or none that ever does), whether layers route experts, whether each
+    // reads an input of its own (Gemma 4 E2B and E4B).
+    std::uint32_t layers             = 0;
+    std::int32_t query_heads         = 0;
+    std::uint32_t indexer_dense_keys = 0;
+    bool experts                     = false;
+    bool layer_inputs                = false;
     // The Program's buffers: the residual width, the head's rows, the ids a request may carry.
     std::int32_t hidden        = 0;
     std::int32_t output_rows   = 0;

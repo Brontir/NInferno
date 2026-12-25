@@ -423,6 +423,7 @@ const std::vector<Spec>& specs() {
         {fit::kQ8LinearAdd, Mode::RecordedOnly, {}, 2},
         {fit::kCapturePlanner, Mode::RecordedOnly, {}, 1},
         {fit::kMoeInternal, Mode::RecordedOnly, {}, 11},
+        {fit::kQwen4HcCut, Mode::Definitions, {}},
         {fit::kQ4LinearSwiglu, Mode::RecordedOnly, {}, 1},
         // The plans' measured thresholds and per-chip band tables (#718). Deny by default where
         // every definition is a fit or listed here; the others hold their recorded keys only.
@@ -435,8 +436,10 @@ const std::vector<Spec>& specs() {
           "kT1MmaMeasured",        // the same for the one-token bands
           "kT1MmaFallbackBands"}}, // off where not measured to win: a default, not a fit
         {fit::kQ4Q5AttnInput, Mode::Definitions, {"kMeasured"}}, // chip -> recorded table
-        {fit::kBf16CausalPlan, Mode::RecordedOnly, {}, 5},
-        {fit::kInt8CausalPlan, Mode::RecordedOnly, {}, 4},
+        {fit::kBf16CausalPlan, Mode::RecordedOnly, {}, 4},
+        {fit::kInt8CausalPlan, Mode::RecordedOnly, {}, 3},
+        {fit::kBf16CausalSplit, Mode::RecordedOnly, {}, 1},
+        {fit::kInt8CausalSplit, Mode::RecordedOnly, {}, 1},
         {fit::kNvfp4AttnInput, Mode::RecordedOnly, {}, 1},
         {fit::kNvfp4LinearAdd, Mode::RecordedOnly, {}, 3},
         {fit::kNvfp4LinearSwiglu, Mode::RecordedOnly, {}, 2},

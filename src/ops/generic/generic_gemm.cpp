@@ -1212,6 +1212,34 @@ void passes_companion(const Problem& p, cudaStream_t stream) {
     WeightWalk::passes(stream, described_weight_bytes(p.qtype, p.epilogue, p.n, p.k));
 }
 
+namespace {
+
+// A launched call, for the shortlist's coverage and the projection record.
+void note_launch(const Problem& problem, std::int32_t tokens, const RouteAnswer& answer,
+                 Route executed, std::string_view form) {
+    if (answer.evidence.policy == RoutePolicy::Shortlist)
+        ShortlistCoverage::record(problem, tokens, answer, executed);
+    if (const char* path = projection_record_path(); path && *path) {
+        const auto act       = problem.policy == LinearPolicy::AllowA8   ? "a8"
+                               : problem.policy == LinearPolicy::A16Only ? "a16"
+                                                                         : "a4";
+        const std::string op = std::string("generic.") + qtype_name(problem.qtype) + "." + act +
+                               "." + epilogue_name(problem.epilogue) + "." +
+                               (prefill_routes_active() ? "prefill" : "decode") + ".l" +
+                               std::to_string(ops::round_lanes());
+        const auto id = recording_graph_id();
+        auto tag      = id ? "capture." + std::to_string(id) + "." + op : op;
+        tag += form;
+        // A fallback to Evidence can keep an R8 name but change activation preparation.
+        // Only the launch-checked answer can attest that the measured table applied.
+        if (answer.evidence.source == "shortlist" && executed == answer.route) tag += ".table";
+        record_projection_route(tag.c_str(), route_name(executed).c_str(), tokens, problem.n,
+                                problem.k);
+    }
+}
+
+} // namespace
+
 void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaStream_t stream,
          bool* released) {
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
@@ -1228,24 +1256,16 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     Route executed = route;
     run_resolved(route, call, workspace, stream, released, &executed);
     if (executed.family != Family::RingMma) passes_companion(problem, stream);
-    if (answer.evidence.policy == RoutePolicy::Shortlist)
-        ShortlistCoverage::record(problem, layout.tokens, answer, executed);
-    if (const char* path = projection_record_path(); path && *path) {
-        const auto act       = policy == LinearPolicy::AllowA8   ? "a8"
-                               : policy == LinearPolicy::A16Only ? "a16"
-                                                                 : "a4";
-        const std::string op = std::string("generic.") + qtype_name(problem.qtype) + "." + act +
-                               "." + epilogue_name(problem.epilogue) + "." +
-                               (prefill_routes_active() ? "prefill" : "decode") + ".l" +
-                               std::to_string(ops::round_lanes());
-        const auto id = recording_graph_id();
-        auto tag      = id ? "capture." + std::to_string(id) + "." + op : op;
-        // A fallback to Evidence can keep an R8 name but change activation preparation.
-        // Only the launch-checked answer can attest that the measured table applied.
-        if (answer.evidence.source == "shortlist" && executed == answer.route) tag += ".table";
-        record_projection_route(tag.c_str(), route_name(executed).c_str(), call.x->ne[1], problem.n,
-                                problem.k);
-    }
+    note_launch(problem, layout.tokens, answer, executed, {});
+}
+
+void stands_for(const Call& call, LinearPolicy policy, const Launch& launch, std::string_view form,
+                cudaStream_t stream) {
+    const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
+    record_problem(problem, *call.weight);
+    record_paired_call(problem, call, stream);
+    passes_companion(problem, stream);
+    note_launch(problem, call.x->ne[1], launch.answer, launch.executed, form);
 }
 
 Call store_call(const Tensor& x, const Weight& w, Tensor& out) {

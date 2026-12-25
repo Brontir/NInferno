@@ -71,6 +71,7 @@ struct GraphExecutionProfile {
     std::uint32_t min            = 0;
     std::uint32_t max            = 0;
     std::uint32_t topology_class = 0;
+    std::uint32_t nodes          = 0; // the most its graph has
 };
 
 // Program-minted shortlist metadata. It only narrows catalog inspection; Program still performs

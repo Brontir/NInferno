@@ -19,7 +19,7 @@ namespace {
 
 // The architectures whose MMAs take the codes of their rows (row_codec.h): int8, from sm_89 on
 // E4M3.
-constexpr bool built(int arch) { return arch >= 80; }
+constexpr bool built(int arch) { return arch >= kGemma4PromptCapability; }
 
 template <int D, int R, bool Sweep>
 struct PromptKernel {
@@ -119,11 +119,10 @@ void gemma4_prompt_set_slots(int slots) { g_slots.store(slots, std::memory_order
 bool gemma4_prompt_takes(int arch, std::int32_t head_dim, std::int32_t q_heads,
                          std::int32_t kv_heads, std::int32_t window, std::int32_t tokens,
                          bool coded, bool sinks) {
-    const std::int32_t group = q_heads / kv_heads;
     return built(arch) && coded && !sinks &&
            (tokens > kGemma4DecodeMaxTokens || prefill_routes_active()) &&
-           (head_dim == 256 || (head_dim == kGemma4PromptCutHeadDim && window == 0)) &&
-           (group & (group - 1)) == 0 && !invariant_routes_active();
+           gemma4_prompt_geometry(head_dim, q_heads, kv_heads, window) &&
+           !invariant_routes_active();
 }
 
 std::size_t gemma4_prompt_scratch(std::int32_t head_dim, std::int32_t q_heads,
