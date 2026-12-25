@@ -45,7 +45,7 @@ inline KernelNodes kernel_nodes(cudaGraph_t graph, int sms) {
         if (value.cooperative == 0) { continue; }
         ++out.cooperative;
         const dim3 grid = kernel.gridDim, block = kernel.blockDim;
-        const auto ctas  = static_cast<int>(grid.x * grid.y * grid.z);
+        const auto ctas = static_cast<int>(grid.x * grid.y * grid.z);
         const int places =
             sms * kernel_resident_ctas_per_sm(entry, static_cast<int>(block.x * block.y * block.z),
                                               kernel.sharedMemBytes);

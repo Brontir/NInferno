@@ -8,8 +8,8 @@
 // Every cooperative launch goes through launch_cooperative, with a grid of at most cooperative_ctas
 // (tools/audit/cooperative_launches.sh holds the sources to it).
 //
-// A cluster's CTAs need their places at once too, but find them on the companion's SMs as well: none
-// of 2, 8 or 16 CTAs waited for one on an RTX 5090 or 5070 Ti.
+// A cluster's CTAs need their places at once too, but find them on the companion's SMs as well:
+// none of 2, 8 or 16 CTAs waited for one on an RTX 5090 or 5070 Ti.
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
