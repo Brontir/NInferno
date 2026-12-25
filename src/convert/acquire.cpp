@@ -1283,11 +1283,8 @@ static AcquiredModel acquire(const std::string& spec, AcquireOptions options) {
                                      "delete " +
                                      kept->string() + " or fetch the model again");
                 } else if (!cache_serves(*kept) && full_head_warning(*kept).empty()) {
-                    say(options, "warning: this cached artifact is conversion revision " +
-                                     std::to_string(cached_revision(*kept)) +
-                                     ", older than this NInferno's rules serve (revision " +
-                                     std::to_string(kCacheRevision) +
-                                     "), and its download is gone: served as it is; delete " +
+                    say(options, "warning: " + repo + ": " + outdated_text(*kept) +
+                                     ". Its download is gone, so it is served as it is: delete " +
                                      kept->string() + " or fetch the model again");
                 }
                 // Its separate drafters planned from another registry, or one failed: planned

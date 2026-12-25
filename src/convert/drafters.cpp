@@ -1398,14 +1398,19 @@ namespace {
 // The check a drafter converted with its full output head keeps: its ranking was not found.
 constexpr const char* kRankingNote = "note ranking ";
 
-// The ranking such a drafter of a manifest lacks; "" for any other.
-std::string missing_ranking(const Json& entry) {
+// That check of a manifest's drafter; "" for one that has its short head, or never asked for one.
+std::string ranking_note(const Json& entry) {
     for (const auto& check : entry.value("checks", Json::array())) {
         if (check.is_string() && check.get_ref<const std::string&>().starts_with(kRankingNote)) {
-            return entry.value("ranking", std::string());
+            return check.get<std::string>();
         }
     }
     return {};
+}
+
+// The ranking such a drafter lacks; "" for any other.
+std::string missing_ranking(const Json& entry) {
+    return ranking_note(entry).empty() ? std::string() : entry.value("ranking", std::string());
 }
 
 // Whether a manifest entry's drafter is attached: built into the target, or a file of its own.
@@ -1793,6 +1798,8 @@ PlannedDrafter check_attached(const DrafterPlan& plan, const Json& entry, const 
     PlannedDrafter d    = declared ? *planned : PlannedDrafter();
     d.decl              = spec::parse_drafter(entry);
     d.checks.clear();
+    // How the file was converted is no check of it: kept, or no later start would mend it.
+    if (auto note = ranking_note(entry); !note.empty()) { d.checks.push_back(std::move(note)); }
     if (!declared || entry.value("status", std::string()) == "attached") {
         d.taps_only   = true;
         d.unvalidated = false; // attached once: the engine runs it
@@ -1847,7 +1854,10 @@ void keep_earlier_drafters(DrafterPlan& plan, const fs::path& target_artifact,
         if (!options.conversion.drafter_quant.empty()) {
             asked.quant = options.conversion.drafter_quant;
         }
-        if (!spec::same_conversion(kept.decl, asked)) {
+        // The very one planned serves with nothing to wait for, unless its ranking is found now and
+        // was not when it was converted: the one planned would have its short head.
+        if (!spec::same_conversion(kept.decl, asked) ||
+            resolve_ranking(missing_ranking(*old), options.repository)) {
             kept.waiting           = std::move(asked);
             kept.waiting_status    = d.status;
             kept.fetch_failed      = d.fetch_failed;

@@ -1254,6 +1254,42 @@ void keeps_earlier_drafter() {
     lines.clear();
     cv::check_attached_drafters(plan, acquire);
     expect(lines.empty(), "nothing is said of it", lines.empty() ? "" : lines[0]);
+    // One that has its full output head because its ranking was not found, planned again by a start
+    // that finds the ranking and cannot have the checkpoint: kept, and still one to mend.
+    {
+        auto ranked          = declared;
+        ranked.ranking       = "gemma4_ranking2.i64";
+        ranked.proposal_rows = 98304;
+        (void)start(ranked, ranked); // its file, as a start leaves it
+        auto doc                     = Json::parse(read_text(manifest_path));
+        doc["drafters"][0]["checks"] = Json::array({"note ranking gemma4_ranking2.i64 not found "
+                                                    "(tools/spec/rankings, "
+                                                    "share/ninferno/rankings): full drafter head"});
+        std::ofstream(manifest_path) << doc.dump();
+        expect(cv::drafters_incomplete(target.entry), "a start that finds the ranking plans it");
+        cv::DrafterPlan again;
+        again.target.engine               = "gemma4";
+        again.target.geometry.hidden_size = 256;
+        cv::PlannedDrafter d;
+        d.decl      = ranked;
+        d.supported = true;
+        again.drafters.push_back(d);
+        const auto kept = cv::attach_drafters(again, target.entry, options);
+        entry           = manifest();
+        expect(entry.value("status", "") == "cached" && entry.value("artifact", "") == file,
+               "it keeps the one it has", entry.dump());
+        lines.clear();
+        cv::check_attached_drafters(kept, acquire);
+        expect(lines.size() == 1 && line_starts_warning(lines[0]) &&
+                   lines[0].find("org/assistant in nvfp4 failed") != std::string::npos,
+               "and says why it has no better one", lines.empty() ? "" : lines[0]);
+        expect(cv::drafters_incomplete(target.entry), "and a later start tries again",
+               entry.dump());
+        cv::ranking_dirs_for_test(std::vector<std::filesystem::path>{});
+        expect(cv::full_head_warnings(target.entry, scratch.path()).size() == 1,
+               "and one without the ranking still says what it costs", entry.dump());
+        cv::ranking_dirs_for_test(std::nullopt);
+    }
     // Downloads off: kept without a retry until a start may download.
     options.download = false;
     plan             = start(earlier, declared);
