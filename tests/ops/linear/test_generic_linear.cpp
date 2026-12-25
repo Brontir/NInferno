@@ -1131,13 +1131,14 @@ bool volta_hmma_runs(const Weight& w, const void* x, std::int32_t tokens) {
 }
 
 // Volta's tensor-core verify route (volta_hmma_route, generic_volta_hmma.cu): the dispatch takes it
-// for its formats at 1..32 tokens (5..32 with an int8 route), and a token's output bytes equal
-// those of the same token in a call of any other width there (at any start), repeated run to run
-// and with or without workspace for the staged activation (volta_hmma_room_bytes): whatever the
-// tile, its sums read the token's own activation in one order.
+// for its formats up to kVoltaHmmaMaxTokens tokens (from five with an int8 route), and a token's
+// output bytes equal those of the same token in a call of any other width there (at any start),
+// repeated run to run and with or without workspace for the staged activation
+// (volta_hmma_room_bytes): whatever the tile and the launch of a wide call, its sums read the
+// token's own activation in one order.
 int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, std::int32_t k,
                                 ops::LinearPolicy policy, std::uint32_t seed) {
-    const std::int32_t wide   = 40;
+    const std::int32_t wide   = generic::kVoltaHmmaMaxTokens;
     const std::int32_t rows_n = gated(op) ? 2 * out_rows : out_rows;
     const HostWeight host     = make_weight(f.qtype, rows_n, k, seed);
     DeviceWeight device       = upload_weight(host);
@@ -1146,7 +1147,7 @@ int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, s
     x.copy_from_host(activation.data(), x.bytes);
     const auto residual = make_linear_activation(out_rows, wide, seed + 5U, ActivationCompute::A16);
     const WeightCodec codec = format_facts(f.qtype).codec.value();
-    DeviceArena roomy(generic::volta_hmma_room_bytes(codec, k, 32) + 256), bare(256);
+    DeviceArena roomy(generic::volta_hmma_room_bytes(codec, k, wide) + 256), bare(256);
     const generic::Problem problem{f.qtype, policy, out_rows, k,
                                    gated(op)       ? generic::Epilogue::SwiGlu
                                    : op == Op::Add ? generic::Epilogue::AddResidual
@@ -1184,20 +1185,21 @@ int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, s
         bits = download_bf16(out.p, static_cast<std::size_t>(out_rows) * t);
         return true;
     };
-    // The reference is the T = 32 call (the tile of 32 columns): its first 16 tokens equal the
-    // T = 16 call's (that of 16), every window's tokens the reference's.
+    // The reference is the widest call (launches of the tile of 32 columns): its first 16 tokens
+    // equal the T = 16 call's (that of 16), every window's tokens the reference's.
     std::vector<std::uint16_t> reference, again, sixteen;
     int failures = 0;
-    if (!run(0, 32, reference) || !run(0, 32, again) || reference != again ||
+    if (!run(0, wide, reference) || !run(0, wide, again) || reference != again ||
         !run(0, 16, sixteen) ||
         std::memcmp(sixteen.data(), reference.data(), sixteen.size() * 2) != 0) {
-        std::cerr << f.name << " " << op_name(op) << " Volta HMMA: T=32 not Volta's HMMA kernel,"
-                  << " not repeatable or its first 16 tokens not the T=16 call's\n";
+        std::cerr << f.name << " " << op_name(op) << " Volta HMMA: T=" << wide
+                  << " not Volta's HMMA kernel, not repeatable or its first 16 tokens not the T=16"
+                  << " call's\n";
         return 1;
     }
     const std::pair<std::int32_t, std::int32_t> windows[] = {
-        {0, 1},  {6, 1},  {0, 2},  {3, 2},  {0, 3},  {5, 4},  {0, 7},  {9, 8}, {0, 9},
-        {1, 13}, {7, 15}, {0, 16}, {3, 17}, {5, 24}, {8, 31}, {0, 32}, {8, 32}};
+        {0, 1},  {6, 1},  {0, 2},  {3, 2},  {0, 3},  {5, 4},  {0, 7},  {9, 8},   {0, 9},  {1, 13},
+        {7, 15}, {0, 16}, {3, 17}, {5, 24}, {8, 31}, {0, 32}, {8, 32}, {40, 33}, {7, 48}, {30, 71}};
     for (const auto [offset, t] : windows) {
         // A call with an int8 route keeps it through four tokens (volta_hmma_route).
         if (policy == ops::LinearPolicy::AllowA8 && t <= 4) continue;
@@ -1210,14 +1212,13 @@ int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, s
                 continue;
             }
             for (std::int32_t token = 0; token < t; ++token) {
-                if (offset + token >= 32) break;
-                if (std::memcmp(
-                        bits.data() + static_cast<std::size_t>(token) * out_rows,
-                        reference.data() + static_cast<std::size_t>(offset + token) * out_rows,
-                        static_cast<std::size_t>(out_rows) * 2) != 0) {
+                if (std::memcmp(bits.data() + static_cast<std::size_t>(token) * out_rows,
+                                reference.data() +
+                                    static_cast<std::size_t>(offset + token) * out_rows,
+                                static_cast<std::size_t>(out_rows) * 2) != 0) {
                     std::cerr << f.name << " " << op_name(op) << " Volta HMMA: window " << offset
                               << "+" << t << (room ? "" : " without workspace") << " token "
-                              << token << " differs from the T=32 call\n";
+                              << token << " differs from the T=" << wide << " call\n";
                     ++failures;
                     break;
                 }
@@ -3676,10 +3677,11 @@ int main() {
         failures += check_invariance(f, Op::SwiGlu, 136, k, ops::LinearPolicy::A16Only, 81U,
                                      &rmma_routes, true, &narrow);
         const Windows decode{{0, 1}, {3, 5}, {0, 8}, {8, 8}, {2, 13}};
-        // Outside the profiles Volta's HMMA kernel takes a verify format's call of 1..32 tokens
-        // (volta_hmma_max_tokens of the speed profile) in place of the register MMA's tiles, so
-        // there a route's own invariance is checked from 33 tokens.
-        const Windows outside{{0, 33}, {0, 64}, {0, 65}, {0, 129}, {100, 200}, {1, 299}};
+        // Outside the profiles Volta's HMMA kernel takes a verify format's call of up to
+        // volta_hmma_max_tokens() tokens in place of the register MMA's tiles, so there a route's
+        // own invariance is checked past them.
+        const Windows outside{{0, 129}, {0, 192}, {0, 193}, {100, 200}, {1, 299}};
+        static_assert(generic::kVoltaHmmaMaxTokens < 129);
         for (const generic::Route r : rmma_routes) {
             const std::vector<generic::Route> one{r};
             failures += check_invariance(f, Op::Linear, 136, k, ops::LinearPolicy::A16Only, 71U,
@@ -3781,8 +3783,8 @@ int main() {
             failures += check_volta_hmma_invariance(f, Op::Linear, 72, 256,
                                                     ops::LinearPolicy::A16Only, 101U);
             for (const Op op : {Op::Linear, Op::SwiGlu})
-                failures += check_volta_hmma_invariance(f, op, 72, 5376,
-                                                        ops::LinearPolicy::A16Only, 103U);
+                failures +=
+                    check_volta_hmma_invariance(f, op, 72, 5376, ops::LinearPolicy::A16Only, 103U);
             for (const std::int32_t k : {4096, 17408}) {
                 failures += check_volta_hmma_accuracy(f, k, 1.0F, 87U);
                 failures += check_volta_hmma_accuracy(f, k, 0.0F, 89U);

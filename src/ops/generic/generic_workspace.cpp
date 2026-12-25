@@ -378,8 +378,7 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
     mmq = std::max(mmq, volta);
     // Volta's HMMA kernel takes the activation of a call of its widths staged as f16 fragments.
     if (const auto codec = volta_hmma_reads(problem.qtype, problem.k)) {
-        mmq = std::max(mmq, volta_hmma_room_bytes(*codec, problem.k,
-                                                  std::min(max_tokens, kVoltaHmmaMaxTokens)));
+        mmq = std::max(mmq, volta_hmma_room_bytes(*codec, problem.k, max_tokens));
     }
     // The register MMA's group-sums plane of a min-term format (rmma_group_sums): at any width of
     // the interval, since a prefill profile's last chunk takes it below kPrefillBandMinTokens too.

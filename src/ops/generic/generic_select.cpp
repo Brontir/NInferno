@@ -233,8 +233,8 @@ measured::GateAnswer mmq_prefill_device_gate() {
 // Without tensor mma.sync (Volta) ggml's matrix kernel is out (device_supported: sm_75 on) and the
 // register-MMA tiles run on FP32 FMAs, so a call of 9..16 tokens (a deep speculative verify) runs
 // the vector kernel eight columns at a time (V100, Gemma 4 31B Q4_K_XL MTP, draft window 10: the
-// emulated tiles 1.0..2.6 ms a call, 67 % of the run); Q4_K / Q5_K / Q6_K / Q8 take Volta's HMMA
-// route from five tokens instead (volta_hmma_route).
+// emulated tiles 1.0..2.6 ms a call, 67 % of the run); the formats of Volta's HMMA route take it
+// from five tokens instead (volta_hmma_route).
 std::int32_t vec_max_tokens() {
     try {
         const auto& f = device_class().features;
@@ -254,8 +254,8 @@ namespace {
 // T = 8 on all of them, the most where a card has the least compute per byte of bandwidth
 // (A100: x1.5..1.6, RTX 3090 x1.4..1.5, RTX 5090 x1.1, RTX 4090 x1.03).
 // Without tensor mma.sync (Volta) the register MMA runs on FP32 FMAs, so the vector kernel takes
-// every width it reads (vec_max_tokens) but where Volta's HMMA route takes the call (Q4_K / Q5_K /
-// Q6_K / Q8 from five tokens, volta_hmma_route): V100, Qwen3.8 27B UD-Q4_K_XL, the register MMA at
+// every width it reads (vec_max_tokens) but where Volta's HMMA route takes the call (its formats
+// from five tokens, volta_hmma_route): V100, Qwen3.8 27B UD-Q4_K_XL, the register MMA at
 // T = 5..16 about 0.5 ms a call against 0.08 for the vector kernel at T = 4; C8 aggregate 37.3
 // tok/s against C4 86.3, DFlash2 (verify 6) C1 15.7 against plain 30.1.
 constexpr std::int32_t kVecRuleMaxTokens = 4;
@@ -2327,7 +2327,8 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     // dp4a over warp shuffles (ops/common/mma.cuh), while the tiled kernel issues the tensor cores'
     // own mma.m8n8k4 (generic_tiled.cuh): a call of 17 tokens or more whose format has a tiled
     // codec takes it whatever the policy allows (f16 activations, not int8 ones). Decode and verify
-    // (T <= 16) keep their routes, so the switch is at T = 17; the HMMA kernel's formats at 33.
+    // (T <= 16) keep their routes, so the switch is at T = 17; the HMMA kernel's formats past
+    // kVoltaHmmaMaxTokens.
     if (tokens < kPrefillBandMinTokens || current_features().mma_tensor || !supports(weight))
         return std::nullopt;
     // Through kVoltaHmmaMaxTokens a format the HMMA kernel reads keeps it (volta_hmma_route): it
@@ -2357,20 +2358,22 @@ bool volta_generic_owns(const Weight& weight, LinearPolicy policy, std::int32_t 
            volta_hmma_band(weight, tokens, speed);
 }
 
-// Without tensor mma.sync (Volta) a call of 1..32 tokens of Q4_K / Q5_K / Q6_K, Q8 G32 or NVFP4
-// takes the HMMA kernel (generic_volta_hmma.cu): it runs as a register-MMA route (run_route
-// launches it in place of the emulated tiles, volta_hmma_takes), f16 activations as the tiled
-// route's from 17 tokens. Its alternatives grow with T on Volta's CUDA cores: the register MMA's
-// emulated fragments (FP32 FMAs and shuffles), ggml's vector kernel (dp4a, the activation re-read
-// for every column) and R8 (dp4a); the tensor cores multiply eight or sixteen columns for the price
-// of one, so the call costs reading its weight once, whatever its width up to eight (sixteen: two
-// column groups). An A16 call takes it from one token. A call with an int8 route keeps that route
+// Without tensor mma.sync (Volta) a call of up to volta_hmma_max_tokens() tokens of a format the
+// HMMA kernel reads (volta_hmma_codec) takes it (generic_volta_hmma.cu): it runs as a register-MMA
+// route (run_route launches it in place of the emulated tiles, volta_hmma_takes), f16 activations
+// as the tiled route's from 17 tokens. Its alternatives grow with T on Volta's CUDA cores: the
+// register MMA's emulated fragments (FP32 FMAs and shuffles), ggml's vector kernel (dp4a, the
+// activation re-read for every column) and R8 (dp4a); the tensor cores multiply eight columns for
+// the price of one. An A16 call takes it from one token. A call with an int8 route keeps that route
 // through the widths it holds where tensor mma.sync exists (kVecRuleMaxTokens): there an HMMA
 // leaves at least half of its eight columns empty while the int8 kernels' per-column work is still
-// small, and from five tokens the HMMA kernel takes over, where those cards move to their MMA.
-// One card (GV100) checked the band, Qwen3.5-9B shapes: at T = 5..8 the HMMA kernel took 0.52..0.91
-// of the vector kernel's time, except Q4_K gate/up at T = 5 (140 against 128 us); at T = 2..4 the
-// vector kernel was up to 1.4x faster.
+// small, and from five tokens the HMMA kernel takes over, where those cards move to their MMA. On a
+// GV100 (us, vector kernel or R8, the faster, against the HMMA kernel):
+//                                         T = 1          4            8
+//   IQ2_XXS  gate/up 14336 x 5120      69 / 104   108 / 105    173 / 105
+//            5120 x 14336              41 /  59    55 /  60     99 /  60
+//   Q4_K     gate/up 24576 x 4096     176 / 198   188 / 202    294 / 204
+//            4096 x 12288              54 /  63    57 /  64    102 /  64
 std::optional<Route> volta_hmma_route(const Problem& problem, const Weight& weight,
                                       std::int32_t tokens, bool speed) {
     if (tokens < kVoltaHmmaMinTokens || tokens > volta_hmma_max_tokens(speed) ||

@@ -103,7 +103,7 @@ std::optional<RouteAnswer> volta_tiled(const Ask& ask, const Problem& problem,
     // From 17 tokens the HMMA kernel's formats keep it through kVoltaHmmaMaxTokens
     // (volta_tiled_route), ahead of a pin as the tiled route (f16 activations too); this
     // authority answers for both (the route names the kernel).
-    // The band of the HMMA kernel follows the ask's profile: 17..32 tokens under the speed
+    // The band of the HMMA kernel follows the ask's profile: from 17 tokens under the speed
     // profile (verify), none inside a prefill or the invariant profile (prefill width invariance).
     const bool speed = ask.profile == Profile::Speed;
     auto r           = volta_tiled_route(weight, problem.policy, ask.tokens, speed);

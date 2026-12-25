@@ -290,7 +290,8 @@ VEC_NAMESPACE = "ninferno::ops::ggml_mmq::detail::(anonymousnamespace)::"
 
 
 # The 32-value blocks' names in compiled_codecs.h, by the struct they stand for.
-VOLTA_ALIASES = {"HG32<4,0>": "HQ40", "HG32<4,1>": "HQ41", "HG32<5,0>": "HQ50", "HG32<5,1>": "HQ51"}
+VOLTA_ALIASES = {"HG32<4,0>": "HQ40", "HG32<4,1>": "HQ41", "HG32<5,0>": "HQ50", "HG32<5,1>": "HQ51",
+                 "HInt8<W4a8Ggml32<4>>": "HIQ4NL"}
 
 
 def volta_key(demangled, name, n):

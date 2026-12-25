@@ -151,16 +151,6 @@ const std::vector<Allowed>& allowed_holes() {
                  kVerify,
                  Kind::Emulated,
                  "Volta A16 verify: no own tile, no HMMA codec, CUTLASS from 17 tokens"},
-        // The ggml block formats with neither a tile of their own nor an HMMA codec, at A16: a
-        // GGUF output head kept as published keeps the recipe's A16Only (convert.cpp), and keeps
-        // it under --activations int8. Their sites elsewhere record AllowA8, which ggml's vector
-        // kernel covers through 16 tokens on Volta (vec_max_tokens).
-        {70,
-                 kA16,
-                 {Q::GGML_IQ4_NL, Q::GGML_IQ1_S, Q::GGML_IQ1_M},
-                 kVerify,
-                 Kind::Emulated,
-                 "Volta A16 verify of a ggml block head: no own tile, no HMMA codec"},
         // The same under eight-bit activations (Fast for the FP8 rows and MXFP4, Int8 for every
         // format): no int8 family reads BF16, the FP8 rows or the ternary and 1/2-bit formats, and
         // MXFP4's int8 routes are R8 at decode only and W4A8, emulated on Volta. The other int8

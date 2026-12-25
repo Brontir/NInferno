@@ -131,9 +131,10 @@ or `i8`.
 Where they do not: the fused NVFP4 plans of the registered Qwen shapes (attention and GDN input
 projections, `linear_add`, `linear_swiglu`) keep their own A4 or A16 choice; the routed experts'
 grouped GEMMs keep their schedules (`--moe-tune` and the route tables' MoE bands); a GPU without
-tensor mma.sync (Volta) keeps its tiled route for calls of 17 tokens or more of a format with a
-tiled codec, and its HMMA kernel for 1..16 tokens; both are the `a16` family's there (f16
-activations). A prefill pin of another family that no call can take is refused naming `a16`;
+tensor mma.sync (Volta) keeps its HMMA kernel for the formats it reads (up to 16 tokens, in decode
+and verify up to `kVoltaHmmaMaxTokens`) and its tiled route for wider calls of a format with a tiled
+codec; both are the `a16` family's there (f16 activations). A prefill pin of another family that no
+call can take is refused naming `a16`;
 another decode pin takes the verify calls where it computes them; the invariant routes of `--activations exact` take no pin at all; TMA and other
 schedule-level choices inside a shape table stay the table's.
 

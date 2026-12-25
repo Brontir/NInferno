@@ -193,7 +193,10 @@
     X(GgmlIq2S, HBook<BookIq2S>)                                                                   \
     X(GgmlIq3Xxs, HBook<BookIq3Xxs>)                                                               \
     X(GgmlIq3S, HBook<BookIq3S>)                                                                   \
+    X(GgmlIq1S, HIq1S)                                                                             \
+    X(GgmlIq1M, HIq1M)                                                                             \
     X(GgmlIq4Xs, HInt8<W4a8Iq4Xs>)                                                                 \
+    X(GgmlIq4Nl, HIQ4NL)                                                                           \
     X(GgmlQ2K, HInt8<W4a8Q2K>)                                                                     \
     X(GgmlQ3K, HInt8<W4a8Q3K>)                                                                     \
     X(GgmlQ40, HQ40)                                                                               \

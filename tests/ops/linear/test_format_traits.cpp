@@ -271,6 +271,9 @@ bool volta_hmma_codec(WeightCodec codec) {
     case WeightCodec::GgmlIq2Xxs:
     case WeightCodec::GgmlIq2Xs:
     case WeightCodec::GgmlIq2S:
+    case WeightCodec::GgmlIq1S:
+    case WeightCodec::GgmlIq1M:
+    case WeightCodec::GgmlIq4Nl:
     case WeightCodec::GgmlQ40:
     case WeightCodec::GgmlQ41:
     case WeightCodec::GgmlQ50:

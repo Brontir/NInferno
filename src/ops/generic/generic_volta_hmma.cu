@@ -1,8 +1,8 @@
-// Volta's decode and speculative-verify widths (T = 1..32) on its tensor cores. sm_70 has no
-// mma.sync of the shapes the register-MMA tiles issue (m16n8k16 BF16/F16, m16n8k32 s8): there those
-// tiles run on FP32 FMAs over warp shuffles (ops/common/mma.cuh) and ggml's vector kernel re-reads
-// the activation for every column on dp4a, so both grow with T and neither streams the weight at
-// the DRAM rate (GV100, Qwen3.8-27B UD-IQ2_XXS, MTP 3: a round of 8 columns 66.9 ms, of 32 447).
+// Volta's decode and speculative-verify widths on its tensor cores. sm_70 has no mma.sync of the
+// shapes the register-MMA tiles issue (m16n8k16 BF16/F16, m16n8k32 s8): there those tiles run on
+// FP32 FMAs over warp shuffles (ops/common/mma.cuh) and ggml's vector kernel re-reads the
+// activation for every column on dp4a, so both grow with T and neither streams the weight at the
+// DRAM rate (GV100, Qwen3.8-27B UD-IQ2_XXS, MTP 3: a round of 8 columns 67 ms, of 32 450).
 // Volta's one tensor-core shape is mma.m8n8k4 with f16 operands (HMMA.884): this kernel turns each
 // weight code into f16 once, straight from the lane's own loads into an A fragment, and multiplies
 // it against eight, sixteen or 32 token columns.
@@ -26,8 +26,8 @@
 //
 // Who shares the work of a CTA's 32 rows is the format's and the width's (volta_hmma_halves and
 // volta_hmma_sides). A lone warp waits: for its lookups, for each MMA of a chain, for the other
-// warps at the end of a superblock - about 2,000 clocks a superblock whatever its 360 instructions -
-// and a grid of 5120 rows is two warps a scheduler. A second team of four warps takes the other
+// warps at the end of a superblock - about 2,000 clocks a superblock whatever its 360 instructions
+// - and a grid of 5120 rows is two warps a scheduler. A second team of four warps takes the other
 // half of K at up to eight columns (GV100, IQ2_XXS 5120 x 14336: 83 -> 63 us; gate and up of 14336
 // rows, whose grid does fill the SMs, 113 -> 108). At 32 columns the sums of both sides of a SwiGLU
 // leave some formats too few registers: there each side has a team.
@@ -73,6 +73,7 @@ using namespace volta;
 // each of its halves) of the f16 values the MMAs multiply: of group g, run D, half h: eight tokens.
 template <int NG>
 inline constexpr int kActWords = 8 * NG * 32;
+
 // How many sums a token's superblock has: none, 8 or 16.
 template <class F>
 __host__ __device__ constexpr int sum_runs() {
@@ -84,9 +85,11 @@ __host__ __device__ constexpr int sum_runs() {
         return 0;
     }
 }
+
 template <int NG, int Sums>
 inline constexpr int kStageWords = kActWords<NG> + NG * Sums * 2;
-static_assert(kStageWords<1, 16> * sizeof(uint4) == 4608, "volta_hmma_room_bytes (generic_routes.cpp)");
+static_assert(kStageWords<1, 16> * sizeof(uint4) == 4608,
+              "volta_hmma_room_bytes (generic_routes.cpp)");
 
 // Eight bf16 values in K order as an entry's two B fragments.
 __device__ __forceinline__ uint4 entry_f16(uint4 v) {
@@ -110,6 +113,7 @@ __device__ __forceinline__ int source_run(int run) {
     // Q6_K (HK6::dest_run, its own inverse).
     return Quarters ? 4 * (run >> 2) + 2 * (run & 1) + ((run >> 1) & 1) : run;
 }
+
 template <int NG, int Sums>
 __device__ __forceinline__ void stage_run(uint4* to, int g, int run, int lane, uint4 v) {
     const int e = lane >> 3, f = lane & 7, p = 4 * (run & 1) + e;
@@ -139,8 +143,8 @@ __global__ void volta_x_kernel(const __nv_bfloat16* x, int ldx, int k, int token
         const int t = 8 * g + f, k0 = 256 * sb + 32 * source_run<Quarters>(run) + 8 * (lane >> 3);
         uint4 v = make_uint4(0, 0, 0, 0);
         if (t < tokens && k0 < k) {
-            v = entry_f16(*reinterpret_cast<const uint4*>(x + static_cast<std::int64_t>(t) * ldx +
-                                                          k0));
+            v = entry_f16(
+                *reinterpret_cast<const uint4*>(x + static_cast<std::int64_t>(t) * ldx + k0));
         }
         stage_run<NG, Sums>(out + static_cast<std::int64_t>(sb) * kStageWords<NG, Sums>, g, run,
                             lane, v);
@@ -153,6 +157,7 @@ template <class H>
 struct TileFormat {
     using type = Fragments<H>;
 };
+
 template <class H>
     requires requires { typename H::State; }
 struct TileFormat<H> {
@@ -161,27 +166,43 @@ struct TileFormat<H> {
 template <class H>
 inline constexpr bool kQuarters = std::is_same_v<H, HK6>;
 
+// Around a fault of CUDA 12.8's cicc at -O3, so do not simplify it to `to = from`. HIq1M is 20
+// bytes (two uint2 and an unsigned): with `cur = next, next = after` on whole structs, in the tile
+// of eight columns that loads two superblocks ahead and holds both sides of a SwiGLU, cicc took
+// `cur` for a constant of the loop over K and moved its decoding in front of the loop, so that
+// every superblock was multiplied as the row's first (GV100: four in five outputs wrong, at K = 256
+// none). The PTX shows it: the decoding stands before the loop's label. -Xcicc -O1, a fourth word
+// of padding in the struct or its fields in another order all gave the right sums too.
+template <class F>
+__device__ __forceinline__ void copy_words(F& to, const F& from) {
+    static_assert(sizeof(F) % 4 == 0 && alignof(F) >= 4);
+#pragma unroll
+    for (int i = 0; i < static_cast<int>(sizeof(F) / 4); ++i) {
+        reinterpret_cast<unsigned*>(&to)[i] = reinterpret_cast<const unsigned*>(&from)[i];
+    }
+}
+
 // ---- The tile ----
 // 32 rows, teams of four warps, eight rows a warp. NG column groups of eight. Split: a team a half
 // of K (else a team goes through both). Apart: a team a side of a SwiGLU (else a warp holds both).
 // Self: the CTA converts x itself (GemmArgs::x is the call's bf16); else x is volta_x_kernel's.
 template <class H, Epilogue E, int NG, bool Split, bool Apart, bool Self>
-__global__ __launch_bounds__((Split ? 2 : 1) * (Apart ? 2 : 1) * kWarps * 32) void
-volta_hmma_kernel(GemmArgs a) {
+__global__ __launch_bounds__((Split ? 2 : 1) * (Apart ? 2 : 1) * kWarps *
+                             32) void volta_hmma_kernel(GemmArgs a) {
 #if NINFERNO_HMMA884
-    using F                 = typename TileFormat<H>::type;
-    constexpr int kAllSets  = E == Epilogue::SwiGlu ? 2 : 1;
-    constexpr int kSets     = Apart ? 1 : kAllSets; // sets of rows a warp holds
-    constexpr int kParts    = Split ? 2 : 1;
-    constexpr int kHalf     = F::kGroups / 2;   // scale groups a block
-    constexpr int kEntries  = 4 / kHalf;        // entries a scale group
-    constexpr int kSums     = sum_runs<F>();
-    constexpr int kStage    = kStageWords<NG, kSums>;
-    constexpr int kTeam     = kWarps * 32;                    // threads
-    constexpr int kStagers  = (Apart ? 2 : 1) * kTeam;        // threads that stage a superblock
-    constexpr int kChunks   = kActWords<NG> / kStagers;       // words each of them stages
+    using F                = typename TileFormat<H>::type;
+    constexpr int kAllSets = E == Epilogue::SwiGlu ? 2 : 1;
+    constexpr int kSets    = Apart ? 1 : kAllSets; // sets of rows a warp holds
+    constexpr int kParts   = Split ? 2 : 1;
+    constexpr int kHalf    = F::kGroups / 2; // scale groups a block
+    constexpr int kEntries = 4 / kHalf;      // entries a scale group
+    constexpr int kSums    = sum_runs<F>();
+    constexpr int kStage   = kStageWords<NG, kSums>;
+    constexpr int kTeam    = kWarps * 32;              // threads
+    constexpr int kStagers = (Apart ? 2 : 1) * kTeam;  // threads that stage a superblock
+    constexpr int kChunks  = kActWords<NG> / kStagers; // words each of them stages
     // At most eight columns: a second superblock of weights in flight.
-    constexpr int kAhead    = NG == 1 ? 2 : 1;
+    constexpr int kAhead = NG == 1 ? 2 : 1;
     static_assert(NG == 1 || NG == 2 || NG == 4, "volta_hmma_kernel: 8, 16 or 32 columns");
     static_assert((!Self || NG == 1) && (!Apart || E == Epilogue::SwiGlu));
     __shared__ __align__(16) uint4 act[2][kParts][kStage];
@@ -234,12 +255,12 @@ volta_hmma_kernel(GemmArgs a) {
 #    pragma unroll
             for (int j = 0; j < kChunks; ++j) {
                 const int run = (stager >> 5) + kStagers / 32 * j, t = lane & 7;
-                const int k0  = 256 * sb + 32 * source_run<kQuarters<H>>(run) + 8 * (lane >> 3);
-                xv[j]         = t < a.tokens && k0 < a.k
-                                    ? *reinterpret_cast<const uint4*>(
-                                          static_cast<const __nv_bfloat16*>(a.x) +
-                                          static_cast<std::int64_t>(t) * a.ldx + k0)
-                                    : zero;
+                const int k0 = 256 * sb + 32 * source_run<kQuarters<H>>(run) + 8 * (lane >> 3);
+                xv[j] =
+                    t < a.tokens && k0 < a.k
+                        ? *reinterpret_cast<const uint4*>(static_cast<const __nv_bfloat16*>(a.x) +
+                                                          static_cast<std::int64_t>(t) * a.ldx + k0)
+                        : zero;
             }
         } else {
             // K's own bound also where the loop's end implies it: without it ptxas makes the loop
@@ -284,7 +305,7 @@ volta_hmma_kernel(GemmArgs a) {
         for (int s = 0; s < kSets; ++s)
 #    pragma unroll
             for (int g = 0; g < NG; ++g) {
-                float(&c)[8] = acc[s][g];
+                float (&c)[8] = acc[s][g];
 #    pragma unroll
                 for (int j = 0; j < 8; ++j) {
                     c[j] += __shfl_xor_sync(0xffffffffU, c[j], 4);
@@ -341,8 +362,7 @@ volta_hmma_kernel(GemmArgs a) {
                     const int e = gr * kEntries + n;
                     unsigned v[kSets][4];
 #    pragma unroll
-                    for (int s = 0; s < kSets; ++s)
-                        cur[s].entry(q, b, e, table, state[s], v[s]);
+                    for (int s = 0; s < kSets; ++s) cur[s].entry(q, b, e, table, state[s], v[s]);
 #    pragma unroll
                     for (int g = 0; g < NG; ++g) {
                         const uint4 x = at[((4 * b + e) * NG + g) * 32];
@@ -381,8 +401,8 @@ volta_hmma_kernel(GemmArgs a) {
                             acc[s][g][j] = fmaf((j & 2) ? ds2 : ds0, sum[s][g][j], acc[s][g][j]);
                             if constexpr (kSums > 0) {
                                 const float2 x = (j & 4) ? x1 : x0;
-                                acc[s][g][j]   = fmaf(-((j & 2) ? dm2 : dm0),
-                                                      (j & 1) ? x.y : x.x, acc[s][g][j]);
+                                acc[s][g][j] =
+                                    fmaf(-((j & 2) ? dm2 : dm0), (j & 1) ? x.y : x.x, acc[s][g][j]);
                             }
                         }
                     }
@@ -398,8 +418,8 @@ volta_hmma_kernel(GemmArgs a) {
         __syncthreads();
 #    pragma unroll
         for (int s = 0; s < kSets; ++s) {
-            cur[s] = next[s];
-            if constexpr (kAhead == 2) next[s] = after[s];
+            copy_words(cur[s], next[s]);
+            if constexpr (kAhead == 2) copy_words(next[s], after[s]);
         }
     }
     reduce();
@@ -477,12 +497,12 @@ void launch_epilogue(Epilogue epilogue, const GemmArgs& args, cudaStream_t strea
 
 template <class H, WeightCodec Codec, int NG>
 void launch_staged(Epilogue epilogue, GemmArgs args, void* room, cudaStream_t stream) {
-    const int runs   = ((args.k + 255) >> 8) * NG * 8; // a warp each, two a CTA
-    const int blocks = std::min((runs + 1) / 2, 640);
+    const int runs      = ((args.k + 255) >> 8) * NG * 8; // a warp each, two a CTA
+    const int blocks    = std::min((runs + 1) / 2, 640);
     constexpr int kSums = sum_runs<typename TileFormat<H>::type>();
-    volta_x_kernel<NG, kSums, kQuarters<H>><<<blocks, 64, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(args.x), args.ldx, args.k, args.tokens,
-        static_cast<uint4*>(room));
+    volta_x_kernel<NG, kSums, kQuarters<H>>
+        <<<blocks, 64, 0, stream>>>(static_cast<const __nv_bfloat16*>(args.x), args.ldx, args.k,
+                                    args.tokens, static_cast<uint4*>(room));
     CUDA_CHECK(cudaGetLastError());
     args.x = room;
     launch_epilogue<H, Codec, NG, false>(epilogue, args, stream);
@@ -490,31 +510,27 @@ void launch_staged(Epilogue epilogue, GemmArgs args, void* room, cudaStream_t st
 
 template <class H, WeightCodec Codec>
 void launch_format(Epilogue epilogue, const GemmArgs& args, void* room, cudaStream_t stream) {
-    // A call without room for its activation goes in parts of eight columns, whose CTAs convert
-    // their own. The same sums either way.
-    if (room == nullptr || volta_hmma_own_stage(Codec, args.k, args.tokens)) {
-        for (int t = 0; t < args.tokens; t += 8) {
-            GemmArgs of = args;
-            of.x        = static_cast<const __nv_bfloat16*>(args.x) +
-                   static_cast<std::int64_t>(t) * args.ldx;
-            of.tokens   = std::min(args.tokens - t, 8);
-            for (int s = 0; s < args.segments; ++s)
-                of.out[s] = static_cast<__nv_bfloat16*>(args.out[s]) +
-                            static_cast<std::int64_t>(t) * args.ld[s];
-            launch_epilogue<H, Codec, 1, true>(epilogue, of, stream);
+    // Parts of the widest tile's columns, or without room for their activation of eight, whose CTAs
+    // convert their own. The same sums either way.
+    const int width = room == nullptr ? 8 : kVoltaHmmaColumns;
+    for (int t = 0; t < args.tokens; t += width) {
+        GemmArgs part = args;
+        part.x =
+            static_cast<const __nv_bfloat16*>(args.x) + static_cast<std::int64_t>(t) * args.ldx;
+        part.tokens = std::min(args.tokens - t, width);
+        for (int s = 0; s < args.segments; ++s) {
+            part.out[s] = static_cast<__nv_bfloat16*>(args.out[s]) +
+                          static_cast<std::int64_t>(t) * args.ld[s];
         }
-        return;
-    }
-    switch (volta_hmma_groups(args.tokens)) {
-    case 1:
-        launch_staged<H, Codec, 1>(epilogue, args, room, stream);
-        return;
-    case 2:
-        launch_staged<H, Codec, 2>(epilogue, args, room, stream);
-        return;
-    default:
-        launch_staged<H, Codec, 4>(epilogue, args, room, stream);
-        return;
+        if (room == nullptr || volta_hmma_own_stage(Codec, part.k, part.tokens)) {
+            launch_epilogue<H, Codec, 1, true>(epilogue, part, stream);
+        } else if (const int groups = volta_hmma_groups(part.tokens); groups == 1) {
+            launch_staged<H, Codec, 1>(epilogue, part, room, stream);
+        } else if (groups == 2) {
+            launch_staged<H, Codec, 2>(epilogue, part, room, stream);
+        } else {
+            launch_staged<H, Codec, 4>(epilogue, part, room, stream);
+        }
     }
 }
 
@@ -525,7 +541,7 @@ void launch_volta_hmma(WeightCodec codec, Epilogue epilogue, const GemmArgs& arg
     switch (codec) {
 #define NINFERNO_VOLTA_HMMA_CASE(CODEC, TYPE)                                                      \
     case WeightCodec::CODEC:                                                                       \
-        launch_format<TYPE, WeightCodec::CODEC>(epilogue, args, room, stream);                      \
+        launch_format<TYPE, WeightCodec::CODEC>(epilogue, args, room, stream);                     \
         return;
         NINFERNO_VOLTA_HMMA_CODECS(NINFERNO_VOLTA_HMMA_CASE)
 #undef NINFERNO_VOLTA_HMMA_CASE

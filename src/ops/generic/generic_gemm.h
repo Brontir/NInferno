@@ -974,8 +974,8 @@ struct BuildManifest {
 [[nodiscard]] bool volta_tiled_format(QType qtype);
 
 // Whether a call runs under the speed profile (decode, verify): neither inside a prefill
-// (prefill_routes_active) nor the invariant profile. Volta's HMMA kernel takes 17..32 tokens only
-// there (volta_hmma_max_tokens); the selector passes its ask's profile instead.
+// (prefill_routes_active) nor the invariant profile. Volta's HMMA kernel takes 17 tokens and more
+// only there (volta_hmma_max_tokens); the selector passes its ask's profile instead.
 [[nodiscard]] bool volta_speed_profile() noexcept;
 
 // The tiled route a call takes on a GPU without tensor mma.sync (Volta), from 17 tokens on, for a

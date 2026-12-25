@@ -1193,7 +1193,7 @@ std::optional<double> price_ring(const Card& c, const Settings& s, const Call& c
 enum class VoltaKind { None, Hmma, Gemv };
 
 VoltaKind volta_takes(QType q, int k, int T) {
-    namespace g = detail::generic;
+    namespace g      = detail::generic;
     const auto codec = codec_of(q);
     if (!codec) return VoltaKind::None;
     if (g::volta_hmma_codec(*codec) && T >= g::kVoltaHmmaMinTokens && T <= g::kVoltaHmmaMaxTokens &&
@@ -1250,6 +1250,16 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
     double stage = 0.0; // the launch that stages the activation
     std::optional<KernelFacts> r;
     if (kind == VoltaKind::Hmma) {
+        // A wide call: launches of kVoltaHmmaColumns columns, then one of what is left.
+        if (T > g::kVoltaHmmaColumns) {
+            const double whole = std::floor((T - 1) / g::kVoltaHmmaColumns);
+            const auto a =
+                volta_sub_price(c, s, n, k, g::kVoltaHmmaColumns, bits, sets, q, ep, kind);
+            const auto b = volta_sub_price(c, s, n, k, T - whole * g::kVoltaHmmaColumns, bits, sets,
+                                           q, ep, kind);
+            if (!a || !b) return std::nullopt;
+            return whole * *a + *b;
+        }
         const int t = static_cast<int>(T), groups = g::volta_hmma_groups(t);
         const bool halves = g::volta_hmma_halves(*codec, ep, groups);
         const bool sides  = g::volta_hmma_sides(*codec, ep, groups);
@@ -1269,9 +1279,8 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
         warps = 8, rows_cta = 8.0 * R;
         ctas                 = std::ceil(n / rows_cta);
         const std::string nt = T <= 1 ? "1" : T <= 2 ? "2" : "4";
-        r                    = R > 1 ? section_row(c, "vgemvr",
-                                                   fmt + ' ' + E + ' ' + nt + ' ' + std::to_string(R))
-                                     : section_row(c, "vgemv", fmt + ' ' + E + ' ' + nt);
+        r = R > 1 ? section_row(c, "vgemvr", fmt + ' ' + E + ' ' + nt + ' ' + std::to_string(R))
+                  : section_row(c, "vgemv", fmt + ' ' + E + ' ' + nt);
     }
     if (!r) return std::nullopt;
     double occ          = occupancy(c, warps, r->registers);
@@ -1284,7 +1293,7 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
     const double bytes_iter = rows_warp * 256.0 * bits / 8.0 * sets;
     const double kloops =
         kind == VoltaKind::Hmma ? 1.0 : std::max(loop_i(*r, &LoopCounts::loops), 1.0);
-    double t    = stage + launch_ns(c, s, ctas) + c.l0;
+    double t = stage + launch_ns(c, s, ctas) + c.l0;
     note("launch + L0", t);
     note("ctas", ctas);
     note("ctas an SM", occ);
