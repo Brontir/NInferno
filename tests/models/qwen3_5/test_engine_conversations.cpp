@@ -408,10 +408,10 @@ void test_mark_on_the_anchor(bool keyed) {
     }
 }
 
-// A conversation that keeps one anchor. The next turn's takes the image of the old one, and somebody
-// closes the page while that capture is made, beside another's answer: the old anchor comes back as
-// it was, the rows of the drafter's sliding layer too, and the question behind it, asked in other
-// words, goes on from there.
+// A conversation that keeps one anchor. The next turn's takes the image of the old one, and
+// somebody closes the page while that capture is made, beside another's answer: the old anchor
+// comes back as it was, the rows of the drafter's sliding layer too, and the question behind it,
+// asked in other words, goes on from there.
 void test_closed_in_a_capture(bool keyed) {
     ninferno::EngineOptions options                         = small_server(2, 4);
     options.context_cache.max_long_anchors_per_continuation = 1;
