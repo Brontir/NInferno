@@ -242,6 +242,24 @@ void check_own(cudaStream_t stream) {
     set_route_duel({}, {}, "");
 }
 
+// A start's line names the calls whose timing the board left its pace in.
+void check_line() {
+    DuelReport report;
+    report.held    = 20;
+    report.changed = 3;
+    report.unpaced = 1;
+    report.seconds = 0.6;
+    check(report.text() == "route duel: 20 calls timed in 0.6 s, 3 took another route; the board "
+                           "left its pace in the timing of 1 call, left to the next start",
+          "a start says how many calls a board that left its pace took from its duels");
+    report.held    = 0;
+    report.unpaced = 2;
+    check(
+        report.text() ==
+            "route duel: the board left its pace in the timing of 2 calls, left to the next start",
+        "and says so where it timed nothing else");
+}
+
 } // namespace
 
 int main() {
@@ -431,6 +449,7 @@ int main() {
 
     start(directory.path(), "9.0"); // the menus of every route
     check_own_workspace();
+    check_line();
     set_route_duel({}, {}, "");
     check_own(stream);
     cuda_check(cudaStreamDestroy(stream), "destroy stream");

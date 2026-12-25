@@ -20,7 +20,7 @@ constexpr int kLaunchesOfSmall      = 24;
 constexpr int kLaunchesOfLarge      = 2; // a model's head: one weight, and no other layer's
 constexpr std::size_t kSmallBytes   = std::size_t{8} << 20;
 constexpr std::size_t kLargeBytes   = std::size_t{256} << 20;
-constexpr int kRowsAtOnce           = 64; // the rows of one time() call
+constexpr int kRowsAtOnce           = 128; // the rows of one time() call, the timer's between them
 constexpr std::size_t kScratchAlign = 256;
 // A board that has rested this long has lowered its clocks: its pace is found again.
 constexpr std::chrono::milliseconds kRest{50};
@@ -143,14 +143,15 @@ std::vector<double> RoundTimer::time(std::span<DecodeGraphExecutable* const> row
     if (!pace_.settled() || Clock::now() - busy_ >= kRest) settle(*rows.back(), false);
     std::vector<double> us;
     for (int take = 0;; ++take) {
-        // The timer's row before the turn's and behind them: a slow stretch that begins inside
-        // the turn shows in the second.
-        us                = timer_.each_us(rows.size() + 2, [&](std::size_t i, cudaStream_t s) {
-            (i == 0 || i > rows.size() ? paced_->graph : *rows[i - 1]).launch(s);
+        // The timer's row before each of the turn's and behind the last: a hot board's slow
+        // stretches are as short as 2 ms, and a turn of six routes takes five.
+        us        = timer_.each_us(2 * rows.size() + 1, [&](std::size_t i, cudaStream_t s) {
+            (i % 2 == 0 ? paced_->graph : *rows[i / 2]).launch(s);
         });
-        busy_ = Clock::now();
-        const bool before = pace_.keeps(us.front());
-        if (pace_.keeps(us.back()) && before) break;
+        busy_     = Clock::now();
+        bool kept = true;
+        for (std::size_t i = 0; i < us.size(); i += 2) kept = pace_.keeps(us[i]) && kept;
+        if (kept) break;
         if (take == kRetakes || !waits()) {
             ++off_pace_;
             break;
@@ -160,9 +161,9 @@ std::vector<double> RoundTimer::time(std::span<DecodeGraphExecutable* const> row
         settle(*rows.back(), true);
         waited_ms_ += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
     }
-    us.pop_back();
-    us.erase(us.begin());
-    return us;
+    std::vector<double> timed;
+    for (std::size_t i = 1; i < us.size(); i += 2) timed.push_back(us[i]);
+    return timed;
 }
 
 std::size_t round_race_bytes(const TimedCall& call, int launches) {

@@ -460,8 +460,8 @@ std::string DuelReport::text() const {
     // A board that is hot, at the limit of its power or under other work: what it timed while
     // its pace changed decides nothing.
     if (unpaced > 0) {
-        say("the board left its pace in the duels of " + count(unpaced, "call") +
-            ", which keep their routes until the next start times them again");
+        say("the board left its pace in the timing of " + count(unpaced, "call") +
+            ", left to the next start");
     }
     if (no_room > 0) say("no free memory to time " + count(no_room, "call"));
     if (failed > 0) say(count(failed, "call") + " failed (" + error + ")");

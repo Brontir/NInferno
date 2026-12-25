@@ -117,9 +117,9 @@ private:
 // start) for 3 to 50 ms at a time, through a quarter of a duel's rows: each 1.5 times longer, one
 // kernel more than another. And under the limit of its power its clocks moved between 1350 and
 // 1965 MHz, the rows of one call 4 to 21 % longer at the lower ones. A route's fastest row mends
-// neither: a slow stretch outlasts every turn of a call. The timer waits for a settled pace
-// before it times, counts a turn whose rows lie between two of its own that kept the pace, and
-// waits behind any other for the pace to come back.
+// neither: the stretches outlast every turn of a call, or take the same route's row in two. The
+// timer waits for a settled pace before it times, counts a turn whose rows each lie between two
+// of its own that kept the pace, and waits behind any other for the pace to come back.
 class Pace {
 public:
     // Before a wait. `back`: for the pace the board had, which a turn left; the wait is over as
