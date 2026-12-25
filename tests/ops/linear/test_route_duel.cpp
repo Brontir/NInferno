@@ -903,6 +903,18 @@ void check_pairs(const std::filesystem::path& directory) {
             [](const TileRound&) { return true; });
         check(alone(up, 4) == Family::RingMma, "a round's tile has the half");
         check(!paired() && !runs(Family::GgmlVec, up, gate, 4), "and with it the pair");
+        // The pin gives the half the tile as the rounds' times do, and where no round gives the
+        // tile the pair runs beside the companion as it does without one.
+        const auto set = [&](RoundTiles tiles) {
+            set_route_duel({}, {}, "");
+            set_route_duel({.timing = TuneMode::On, .tiles = tiles, .companion = true}, directory,
+                           "pairs");
+        };
+        set(RoundTiles::On);
+        check(alone(up, 4) == Family::RingMma && !paired(),
+              "the tile pinned on keeps the half too");
+        set(RoundTiles::Off);
+        check(paired(), "and without the rounds' tile the pair runs beside the companion");
     }
     set_route_duel({}, {}, "");
 }

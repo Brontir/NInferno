@@ -902,8 +902,11 @@ std::optional<std::array<Launch, 2>> gated_pair_launches(Family family, const Pa
         call.workspace_free = workspace_capacity_bytes(alone, h.weight, call.tokens, call.tokens);
         halves[i]           = launch_answer(alone, *h.weight, prefill, call);
         if (halves[i].executed.family == family) continue;
-        // Rounds were timed with the tile for the pair's halves.
-        if (halves[i].executed.family == Family::RingMma && beside_companion()) return std::nullopt;
+        // The rounds gave the half the tile, by their times with the pair's halves on it or by
+        // the pin: the pair leaves it there. Where no round gives the tile the walk has the half.
+        if (halves[i].executed.family == Family::RingMma && round_tiles() != RoundTiles::Off) {
+            return std::nullopt;
+        }
         const Ask walk = without_isolated_overrides(resolve_ask(call.tokens, prefill));
         halves[i] =
             launched(select_for_ask(walk, alone, *h.weight), alone, *h.weight, prefill, call);
