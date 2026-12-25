@@ -545,10 +545,18 @@ struct RungWorkspace {
     std::vector<WorkspaceRegion> regions;
 };
 
+// The card whose driver keeps the graphs (0: this thread's device_class()).
+struct GraphCard {
+    int compute_capability = 0;
+    int sms                = 0;
+
+    friend bool operator==(const GraphCard&, const GraphCard&) = default;
+};
+
 PlanRungBytes laid_out_rung(const PlanModelFacts& model, const PlanRung& rung,
                             const EngineOptions& options, std::uint32_t concurrency,
                             bool kv_explicit, std::vector<RungWorkspace>& workspaces,
-                            bool whole = true) {
+                            const GraphCard& card = {}, bool whole = true) {
     namespace detail = models::qwen3_5::detail;
     if (!model.offline_bytes) {
         throw std::logic_error("plan_rung_bytes needs the facts of the model's state");
@@ -579,6 +587,8 @@ PlanRungBytes laid_out_rung(const PlanModelFacts& model, const PlanRung& rung,
     const auto plan                       = detail::sequence_plan_shell(inputs, pages);
     plan->persistent                       = detail::plan_persistent_layout(model.state, *plan);
     const detail::PersistentLayout& layout = plan->persistent;
+    plan->compute_capability               = card.compute_capability;
+    plan->multiprocessor_count             = card.sms;
     detail::plan_graph_allowance(*plan, false);
 
     PlanRungBytes out;
@@ -903,6 +913,7 @@ struct LadderKey {
     std::uint64_t base = 0, reserve = 0, allowance = 0;
     LadderOptions options;
     PlanModelFacts model;
+    GraphCard card;
     std::string state; // sizing_state
 
     friend bool operator==(const LadderKey&, const LadderKey&) = default;
@@ -1028,7 +1039,7 @@ private:
             laid.bytes =
                 key_.family_planner
                     ? laid_out_rung(key_.model, candidates_[rung], options_, concurrency,
-                                    key_.kv_explicit, workspaces_, whole)
+                                    key_.kv_explicit, workspaces_, key_.card, whole)
                     : plan_rung_estimate(key_.model, candidates_[rung], options_, concurrency);
             return &*laid.bytes;
         } catch (const std::invalid_argument&) {
@@ -1130,7 +1141,8 @@ bool same_ladder(const Ladder::Pruned& a, const Ladder::Pruned& b) {
 // The ladder of `model` and `options` at `inputs`, from the scope's memo where one is open.
 std::shared_ptr<const Ladder> ladder_of(const PlanModelFacts& model, const EngineOptions& options,
                                         const PlanLadderInputs& inputs, const PlanMargins& margins,
-                                        bool served, bool kv_explicit, bool family_planner) {
+                                        const GraphCard& card, bool served, bool kv_explicit,
+                                        bool family_planner) {
     LadderKey key{.inputs         = inputs,
                   .served         = served,
                   .kv_explicit    = kv_explicit,
@@ -1139,7 +1151,8 @@ std::shared_ptr<const Ladder> ladder_of(const PlanModelFacts& model, const Engin
                   .reserve        = margins.reserve,
                   .allowance      = margins.allowance,
                   .options        = ladder_options(options),
-                  .model          = ladder_facts(model)};
+                  .model          = ladder_facts(model),
+                  .card           = card};
     std::optional<std::string> state;
     if (t_ladder_memo != nullptr) { state = sizing_state(); }
     if (!state) { return std::make_shared<const Ladder>(std::move(key)); }
@@ -1262,13 +1275,14 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
                                        model.experts_used, model.model_type);
     out.margins            = plan_margins(out.axes);
 
+    const GraphCard graphs{card.compute_capability(), card.sms};
     const bool chunk_pinned = !out.axes.chunk_automatic;
     const bool probed       = t_plan_probe && !t_whole_ladders;
     std::shared_ptr<const Ladder> served;
     try {
         served = ladder_of(model, options,
                            plan_ladder_inputs(out.axes, out.axes.concurrency, true, chunk_pinned),
-                           out.margins, true, !out.axes.kv_automatic, family_planner);
+                           out.margins, graphs, true, !out.axes.kv_automatic, family_planner);
         if (probed) {
             if (auto rung = served->select(out.free_after_weights)) {
                 out.fits    = true;
@@ -1317,7 +1331,7 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
                                  bool chunk_kept) -> std::optional<std::uint32_t> {
             const auto lower = ladder_of(
                 model, options, plan_ladder_inputs(out.axes, concurrency, false, chunk_kept),
-                advice, false, false, family_planner);
+                advice, graphs, false, false, family_planner);
             const auto fit = lower->select(out.free_after_weights);
             if (!fit) { return std::nullopt; }
             return fit->rung.rung.max_context;
