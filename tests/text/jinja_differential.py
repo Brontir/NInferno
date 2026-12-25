@@ -62,6 +62,7 @@ EXPRESSIONS = [
     "{{ n + 1 }}|{{ n - 10 }}|{{ n * f }}|{{ n / 2 }}|{{ n // 2 }}|{{ n % 3 }}|{{ 2 ** 10 }}",
     "{{ n > 3 }}|{{ n == 7.0 }}|{{ 'a' < 'b' }}|{{ none is none }}|{{ n != n }}",
     "{{ -n }}|{{ neg|abs }}|{{ f|round }}|{{ 2.675|round(2) }}|{{ f|int }}|{{ '12'|int + 1 }}",
+    "{{ n if zero else -1 }}|{{ n - -n }}|{{ -n|abs }}|{{ +neg }}|{{ t and -n }}|{{ s[:-n] }}|{{ -f * 2 }}",
     "{{ '3.5'|float }}|{{ n|string ~ 'x' }}|{{ 1 ~ 2 }}|{{ none ~ 'a' }}|{{ t ~ '' }}",
     "{{ [1, 2] + [3] }}|{{ 'ab' * 3 }}|{{ (1, 2) }}|{{ {'k': 1} }}",
     # strings
@@ -177,7 +178,6 @@ KNOWN_GAPS = {
     "{{ n > 3 }}|{{ n == 7.0 }}|{{ 'a' < 'b' }}|{{ none is none }}|{{ n != n }}",
     "{{ 'a' < 'b' }}",
     "{{ -n }}|{{ neg|abs }}|{{ f|round }}|{{ 2.675|round(2) }}|{{ f|int }}|{{ '12'|int + 1 }}",
-    "{{ -n }}",
     "{{ f|round }}",
     "{{ 2.675|round(2) }}",
     "{{ s.replace('l', 'L') }}|{{ s.replace('l', 'L', 1) }}|{{ s.startswith('  He') }}|{{ s.endswith('d  ') }}|{{ s.find('W') }}|{{ s.count('l') }}",

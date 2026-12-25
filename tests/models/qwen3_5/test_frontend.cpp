@@ -2680,6 +2680,32 @@ Frontend harmony_frontend(bool thinking_switch = false) {
     return make_frontend(source, false);
 }
 
+// gpt-oss writes the answer's header right behind the <|end|> of its analysis: an analysis that
+// ends with a quotation ends there all the same.
+int test_harmony_analysis_ending_in_a_quotation() {
+    const Frontend frontend = harmony_frontend();
+    ninferno::ChatMessage message;
+    message.role = ninferno::ChatRole::User;
+    message.parts.push_back({.text = "What is a baby kangaroo?"});
+    ninferno::PromptInput input;
+    input.messages.push_back(std::move(message));
+    input.options.continuation = ninferno::PromptContinuationMode::NewAssistantTurn;
+    const auto prompt          = frontend.prepare(std::move(input));
+    auto session               = frontend.make_output_session(prompt, {}, {}, {}, true);
+    std::string reasoning, content;
+    for (const int id : frontend.tokenize_text(
+             "<|channel|>analysis<|message|>Answer with \"joey.\"<|end|><|start|>assistant"
+             "<|channel|>final<|message|>A joey.")) {
+        (void)session.preview_model(std::array<ninferno::TokenId, 1>{id}, 4096U,
+                                    ninferno::FinishReason::OutputLimit);
+        const auto part = session.commit_preview();
+        reasoning += channel_text(part, ninferno::OutputChannel::Reasoning);
+        content += channel_text(part, ninferno::OutputChannel::Content);
+    }
+    return check(reasoning == "Answer with \"joey.\"" && content == "A joey.",
+                 "an analysis ending in a quotation kept the answer");
+}
+
 // tool_choice none on harmony (#578): the prompt carries the header steer (the harmony refusal
 // tag) where the model may open its analysis at the first token, never for a continuation nor on
 // another template; the request's constraint, built from this frontend's own grammar vocabulary,
@@ -3418,6 +3444,83 @@ int test_special_token_reasoning_markers() {
     failures += check(channel_text(empty_output, ninferno::OutputChannel::Content) == "answer" &&
                           empty.reasoning_span_tokens() == empty_close,
                       "an empty thought's markers were not the reasoning span");
+    // A thought that ends with a quotation: the close behind it is a control token, so it ends the
+    // reasoning though the answer follows without a line break. A quotation of the marker itself is
+    // spelled in ordinary tokens and stays reasoning. In one round and token by token.
+    const std::string thought = "<|channel>thought\nend with \"<channel|>\", reply \"Hello!\"";
+    const std::string text    = thought + "<channel|>Hello!";
+    const std::size_t spelled = text.find("<channel|>");
+    const std::array<ninferno::text::ByteSpan, 1> literal{{{spelled, spelled + 10}}};
+    const std::vector<ninferno::TokenId> quoted =
+        tokenizer.encode_with_boundaries(text, {}, {}, literal).input_ids;
+    failures += check(std::count(quoted.begin(), quoted.end(), 103) == 1,
+                      "the fixture did not spell the quoted marker in ordinary tokens");
+    for (const std::size_t round : {quoted.size(), std::size_t{1}}) {
+        auto by_round = frontend.make_output_session(prompt, {}, {}, {}, true);
+        std::string reasoning, content;
+        for (std::size_t at = 0; at < quoted.size(); at += round) {
+            (void)by_round.preview_model(std::span(quoted).subspan(at, round), 4096U,
+                                         ninferno::FinishReason::OutputLimit);
+            const auto part = by_round.commit_preview();
+            reasoning += channel_text(part, ninferno::OutputChannel::Reasoning);
+            content += channel_text(part, ninferno::OutputChannel::Content);
+        }
+        failures +=
+            check(reasoning == "end with \"<channel|>\", reply \"Hello!\"" && content == "Hello!",
+                  "a control-token close behind a quote mark did not end the reasoning");
+    }
+    return failures;
+}
+
+// Templates whose turns the conventions do not describe: what the template writes behind the last
+// message says whether the reply starts in the reasoning, may open it, or neither. Before, the
+// thoughts of all of them ran into the answer.
+int test_reasoning_without_turn_markup() {
+    const auto user = [](std::string text) {
+        return chat_message(ninferno::ChatRole::User, std::move(text));
+    };
+    // Mistral (Ministral 3 Reasoning): an example of the format in the template's own system
+    // prompt, and the model opens its thoughts itself.
+    const auto mistral = fi::CompiledChatTemplate::resolve(
+        "[SYSTEM_PROMPT]Think first:[THINK]Your thoughts.[/THINK]Then answer.[/SYSTEM_PROMPT]"
+        "{% for m in messages %}{% if m.role == 'user' %}[INST]{{ m.content }}[/INST]"
+        "{% elif m.role == 'tool' %}[TOOL_RESULTS]{{ m.content }}[/TOOL_RESULTS]{% else %}"
+        "{% if m.reasoning_content %}[THINK]{{ m.reasoning_content }}[/THINK]{% endif %}"
+        "{{ m.content }}</s>{% endif %}{% endfor %}");
+    fi::ChatMessage thought   = chat_message(ninferno::ChatRole::Assistant, "4");
+    thought.reasoning_content = "2 and 2";
+    const std::vector<std::vector<fi::ChatMessage>> opened_by_model{
+        {user("2+2?")},
+        {user("")},                            // nothing of the request's own
+        {user("what does [THINK] mean?")},     // a marker the user typed
+        {user("2+2?"), thought, user("3+3?")}, // thoughts of an earlier turn
+        {user("2+2?"), thought, chat_message(ninferno::ChatRole::Tool, "4")}};
+    int failures = 0;
+    for (const auto& messages : opened_by_model) {
+        const auto rendered = mistral.render(messages);
+        failures += check(!rendered.starts_in_reasoning && rendered.reasoning_open_allowed,
+                          "a Mistral reply cannot open its thoughts");
+    }
+    // DeepSeek R1's distills: the template opens the thoughts. A template that closes them again
+    // at once (GLM, thinking off) asks for none.
+    const auto generation = [&](const std::string& prompt) {
+        return fi::CompiledChatTemplate::resolve(
+                   "{% if thinking %}Write your thoughts between <think></think>.{% endif %}"
+                   "{% for m in messages %}{% if m.role == 'user' %}<|user|>{{ m.content }}"
+                   "{% else %}<|assistant|>{{ m.content.split('</think>')[-1] }}{% endif %}"
+                   "{% endfor %}{% if add_generation_prompt %}" +
+                   prompt + "{% endif %}")
+            .render({user("2+2?")});
+    };
+    const auto deepseek = generation("<|assistant|><think>\n");
+    failures += check(deepseek.starts_in_reasoning && !deepseek.reasoning_open_allowed,
+                      "a reply does not start in the thoughts its template opened");
+    const auto declined = generation("<|assistant|><think>\n\n</think>\n\n");
+    failures += check(!declined.starts_in_reasoning && !declined.reasoning_open_allowed,
+                      "a closed section at the prompt's end leaves the reasoning open");
+    const auto granite = generation("<|assistant|>");
+    failures += check(!granite.starts_in_reasoning && granite.reasoning_open_allowed,
+                      "a reply cannot open the thoughts its template names");
     return failures;
 }
 
@@ -4275,6 +4378,7 @@ int main() {
     failures += test_none_drop_tools_keeps_the_contract();
     failures += test_steering_after_tool_result_keeps_the_prefix();
     failures += test_none_gemma_channel_head_token();
+    failures += test_harmony_analysis_ending_in_a_quotation();
     failures += test_none_harmony_header_steer();
     failures += test_explicit_leading_instruction_cache_boundary();
     failures += test_last_part_boundary_at_turn_end();
@@ -4292,6 +4396,7 @@ int main() {
     failures += test_quoted_reasoning_close(frontend);
     failures += test_held_close_stop_before_control(frontend);
     failures += test_special_token_reasoning_markers();
+    failures += test_reasoning_without_turn_markup();
     failures += test_reasoning_declined_by_thinking_switch();
     failures += test_thinking_budget_after_model_opener();
     failures += test_gemma4_tool_response_stops();

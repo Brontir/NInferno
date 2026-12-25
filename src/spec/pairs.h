@@ -77,10 +77,8 @@ struct MeasuredPair {
 [[nodiscard]] std::optional<std::string> provenance_weights(const nlohmann::json& provenance);
 
 // Whether the pair was measured by this build's speculation engine (its tune's key names
-// kSpecEngineVersion), or by the one before it (kSpecEngineFormer), which answers for a model
-// without one of today's. A record of any other version answers nothing.
+// kSpecEngineVersion). A record of any other version answers nothing.
 [[nodiscard]] bool pair_current(const MeasuredPair& pair);
-[[nodiscard]] bool pair_former(const MeasuredPair& pair);
 
 // The model a repository holds, by its name: lower case, without the owner, a quantizer's prefix
 // ("Qwen_Qwen3.8-27B") and the words that say how the weights are stored ("GGUF", "NVFP4", "MTP",
@@ -99,8 +97,9 @@ struct MeasuredPair {
 // What a round costs in a profile's measurements, by configuration label: per corpus section the
 // seconds a round over plain decode's seconds a token, the mean over the sections both measured
 // (plain decode steps a round). Of a priced profile it is the price's R(k); of a measured one, the
-// measuring card's. The plan reports it (its speculation's "round_cost") so
-// that a user's spec-tune can be held to it (tools/kit/validate.py).
+// measuring card's. Of the chain's round alone, without the columns a server fills beside it
+// (Profile::draft_columns), as spec-tune times it: the plan reports it (its speculation's
+// "round_cost") so that a user's spec-tune can be held to it (tools/kit/validate.py).
 [[nodiscard]] std::map<std::string, double> profile_round_costs(const Profile& profile);
 
 // A load table from the depth in force at 2, 3, ... streams, as the Engine reads one (the last
@@ -192,17 +191,26 @@ class Registry;
                                          const SelectOptions& options = {},
                                          const GpuKey* gpu = nullptr, std::string* note = nullptr);
 
+// A choice for targets nobody measured rests on this many physical cards (card_of: chip, SM count,
+// reference clock, memory bus and rate, memory size; two board names of one chip are one card)
+// where its rounds took what those cards measured. Chosen, not fitted: two is the least that tells
+// a card's own trait from the group's. Where the rounds are priced for the card asked, a record
+// holds what its drafter yields alone, which is no card's, and one is enough (DECISIONS 220).
+inline constexpr std::size_t kGroupCards = 2;
+
 // The group of a target nobody measured: the pairs of `engine` drafting with `kind` (a drafter of
 // that kind, not only of its mode), each target once per card: those that drafted with the very
 // `drafter` attached (its repository; "": none named), of the target's bit class (below 4 bits, or
-// 4 and above), measured today, before others. Empty unless two cards or more measured them.
+// 4 and above), measured today, before others. Empty unless `least_cards` cards measured them.
 [[nodiscard]] std::vector<const MeasuredPair*> pair_group(const std::vector<MeasuredPair>& pairs,
                                                           std::string_view engine,
                                                           std::string_view kind, double target_bits,
-                                                          std::string_view drafter = {});
+                                                          std::string_view drafter = {},
+                                                          std::size_t least_cards  = kGroupCards);
 
 // The choice for a target nobody measured, from its group: per default (overall, thinking,
-// non-thinking) the configuration of that kind, measured on two cards or more, whose gain at a
+// non-thinking) the configuration of that kind, measured on kGroupCards cards (one with `prices`),
+// whose gain at a
 // fine-tune's acceptance (each pair's drafted tokens accepted at kFineTuneAcceptance of its
 // measured rate) is highest on average over the pairs that measured it; that gain its tok_s, its
 // floor the highest any of them measured. Plain decode only where no configuration gains
@@ -229,7 +237,6 @@ profile_for_group(const std::vector<const MeasuredPair*>& group, std::string_vie
 //   1. its own measurements over those drafters (profile_for_target), basis "measured";
 //   2. those of the quantization of the same model nearest in bits per weight, whoever stored it
 //      (repo_model of `repo`, org/name@commit), basis "preliminary";
-//   1. and 2. of today's records first, then of the former engine's (pair_former);
 //   3. the best of its groups' choices (one per kind, the fastest overall, at a fine-tune's
 //      acceptance: another model), basis "preliminary";
 // else nullopt. `source` names where it came from (and, with `gpu`, how its rounds were priced on
@@ -255,15 +262,10 @@ pair_choice(const std::vector<MeasuredPair>& pairs, std::string_view target,
             const std::map<std::string, std::string>& attached = {}, std::string_view repo = {},
             const GpuKey* gpu = nullptr);
 
-// A fine-tune's drafts may be accepted less than its base model's: WaveCut's uncensored Qwen3.8-27B
-// fine-tune took 2.90 tokens a round with the base's DFlash2 drafter against the base's 4.5-4.6,
-// 0.535 of the drafts past the first. A group's choice must still pay at that acceptance.
-// A group's choice is a lab constant for targets nobody measured once it rests on this many
-// physical cards (card_of: chip, SM count, reference clock, memory bus and rate, memory size; two
-// board names of one chip are one card). Chosen, not fitted: two is the least that tells a card's
-// own trait from the group's. A group resting on fewer cards gives no choice.
-inline constexpr std::size_t kGroupCards = 2;
-inline constexpr double kFineTuneAcceptance = 0.535;
+// A fine-tune's drafts may be accepted less than its base model's, and a group's choice must still
+// pay at that acceptance. Against the base model's record (DECISIONS 220): five fine-tunes 0.95 to
+// 1.03, Google's Gemma 4 12B QAT 0.81 to 0.90, a distillation into Qwen3.5 9B 0.67 to 0.76.
+inline constexpr double kFineTuneAcceptance = 0.65;
 inline constexpr double kPreliminaryGain    = 1.05;
 
 } // namespace ninferno::spec
