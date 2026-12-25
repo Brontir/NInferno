@@ -1828,12 +1828,18 @@ void test_launch_ceiling() {
         rt::PlanModelFacts facts;
         const char* kv;
         bool drafts;
+        // Ada, or Ampere, which has no reference card: a choice there weighs no plain decode.
+        int minor;
+        int first, last, stride; // tenths of a GiB beside the weights
     };
 
-    int pooled = 0, promised = 0, drafted = 0;
-    for (const Model& m : {Model{"gpt-oss", gptoss20b(12 * kGiB), "fp8", false},
-                           Model{"27B", qwen27b(12 * kGiB), "int8", false},
-                           Model{"27B behind its drafter", qwen27b(12 * kGiB), "int8", true}}) {
+    int pooled = 0, promised = 0, drafted = 0, beside = 0;
+    for (const Model& m :
+         {Model{"gpt-oss", gptoss20b(12 * kGiB), "fp8", false, 89, 10, 110, 4},
+          Model{"27B", qwen27b(12 * kGiB), "int8", false, 89, 10, 110, 4},
+          Model{"27B behind its drafter", qwen27b(12 * kGiB), "int8", true, 89, 10, 110, 20},
+          Model{"27B behind its drafter on Ampere", qwen27b(12 * kGiB), "int8", true, 86, 50, 74,
+                4}}) {
         pr::PlanSourceFacts shape;
         shape.model                   = m.facts;
         shape.shape.hidden_size       = 5120;
@@ -1846,10 +1852,9 @@ void test_launch_ceiling() {
         for (const std::uint32_t streams : {2U, 4U, 8U}) {
             if (m.drafts && streams != 4) { continue; } // a plan with drafters is a second's work
             std::uint32_t longest = 0;
-            // 1 to 11 GiB beside the weights
-            for (int step = 10; step <= 110; step += m.drafts ? 20 : 4) {
+            for (int step = m.first; step <= m.last; step += m.stride) {
                 pr::DryRunInputs inputs;
-                inputs.device            = card(24, 89);
+                inputs.device            = card(24, m.minor);
                 inputs.device.free_bytes = static_cast<std::uint64_t>((12 + step * 0.1) * kGiB);
                 inputs.gpu               = pr::gpu_key_of(inputs.device);
                 inputs.gpu.streams       = streams;
@@ -1889,10 +1894,20 @@ void test_launch_ceiling() {
                               (drafts(row.planned) && !drafts(pool)),
                           at + ": a ceiling that only refuses a longer request");
                 }
+                check(row.launch_context == 0 || own_fit(row.planned.plan),
+                      at + ": a ceiling promises each what the pool holds for all (" + plan.rule +
+                          ")");
                 if (own && row.fit.own_context >= 32768) {
                     ++promised;
-                    check(row.launch_context >= 32768 || own_fit(row.planned.plan),
-                          at + ": each keeps what it is promised");
+                    // Beside the drafter a start may keep less for each than plain decode would.
+                    const bool less = row.drafter_context != 0;
+                    beside += less ? 1 : 0;
+                    check(less ? row.drafter_context < row.fit.own_context &&
+                                     chosen->rung.kv_pages >=
+                                         std::uint64_t{streams} *
+                                             rt::plan_context_pages(row.drafter_context)
+                               : row.launch_context >= 32768 || own_fit(row.planned.plan),
+                          at + ": each keeps what it is told (" + plan.rule + ")");
                     continue;
                 }
                 if (!m.drafts) {
@@ -1921,7 +1936,8 @@ void test_launch_ceiling() {
     check(pooled > 0 && promised > 0 && drafted > 0,
           "starts without a ceiling, plain and behind a drafter, and starts at the promise");
     std::cout << "ceilings: " << pooled << " pools without one, " << drafted
-              << " behind a drafter, " << promised << " promised\n";
+              << " behind a drafter, " << promised << " promised, " << beside
+              << " of them less beside the drafter\n";
 }
 
 // Its rule by itself: four requests that hold 16,384 tokens each of their own.

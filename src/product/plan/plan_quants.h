@@ -260,10 +260,10 @@ struct LaunchPlanOptions {
 // what each of them holds of its own. `pool` is the plan without one, whose streams share its KV
 // pool, `capped` the plan under it. The ceiling keeps what every request is promised (the first of
 // quant_own_targets, 32,768 tokens): out of a pool one long request would take it from the others.
-// Below that it promises nothing. Where the pool holds as much for all of them at once as the plan
-// under the ceiling (`context` each; beside a drafter that plan may hold less), one may be longer
-// too, and a ceiling would only refuse it (DECISIONS 187). It stays where the pool leaves no room
-// for the drafter.
+// Below that it promises the step `context` reaches. Where the pool holds as much for all of them
+// at once (or as the plan under the ceiling, which may hold less beside a drafter), one may be
+// longer too, and a ceiling would only refuse it (DECISIONS 187). It stays where the pool leaves no
+// room for the drafter.
 [[nodiscard]] bool launch_takes_ceiling(const PlannedSpeculation& pool,
                                         const PlannedSpeculation& capped, std::uint32_t context,
                                         const runtime::QuantAsk& ask);
@@ -439,10 +439,11 @@ using PlanAt = std::function<PlannedSpeculation(const DryRunInputs&)>;
 // The longest context each of the inputs' streams holds on its own for a model at its weights
 // (0: none): the served plan's when private, else the longest of the declared probe contexts
 // (8K .. the model's own) whose plan at that pinned context (`plan_at`, plan_model when empty)
-// keeps every stream's own.
+// keeps every stream's own, and the drafter `keeps` (None: whatever drafter it serves).
 [[nodiscard]] std::uint32_t own_context_of(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                                            const PlannedSpeculation& served,
-                                           const PlanAt& plan_at = {});
+                                           const PlanAt& plan_at    = {},
+                                           SpeculativeBackend keeps = SpeculativeBackend::None);
 
 // Whether the streams share a pool the user pinned beside an automatic context (--kv-capacity): it
 // is theirs whatever context each takes, so no shorter context makes room for a candidate and none

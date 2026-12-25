@@ -631,6 +631,9 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     // still takes the rung the free memory allows (docs/maintainer/deterministic-decisions.md).
     DryRunInputs idle  = inputs;
     idle.device.free_bytes.reset();
+    // A ceiling on one request (--max-context-cap) ends the steps below. What a candidate holds is
+    // planned without it: a drafter is weighed by the pool it leaves, the same under any ceiling.
+    if (idle.options.max_context_automatic) { idle.options.max_context = 0; }
     ServedChoice out;
     choice::ModelFacts model       = choice_model_of(facts);
     with_moe_routes(model, facts, inputs.device);
