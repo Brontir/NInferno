@@ -373,13 +373,12 @@ __device__ __forceinline__ unsigned logit_bits(const float* p) {
 // Waits for the lane's logits of the token whose words begin at `row`, and clears the words.
 template <int C>
 __device__ __forceinline__ void await_logits(float* row, int experts, int lane, float (&x)[C]) {
-    unsigned bits[C], spins = 0;
-    bool missing          = true;
-    const long long begun = clock64();
+    unsigned bits[C];
+    bool missing = true;
 #pragma unroll 1
-    while (missing) {
-        // Some ten seconds: a CTA of the grid is not there.
-        if ((++spins & 0xffffU) == 0 && clock64() - begun > 20'000'000'000LL) __trap();
+    for (unsigned spins = 0; missing; ++spins) {
+        // A round trip to the L2 each, so some ten seconds: a CTA of the grid is not there.
+        if (spins == 1U << 25) __trap();
 #pragma unroll
         for (int i = 0; i < C; ++i) {
             const int e = lane + 32 * i;
