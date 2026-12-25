@@ -108,7 +108,10 @@ std::size_t plan_first_configured_rung(const std::vector<PlanRung>& rungs,
     return 0;
 }
 
-std::vector<PlanRung> plan_ladder(const PlanLadderInputs& in) {
+namespace {
+
+// The ladder down from the configured chunk, or from an MoE's widest.
+std::vector<PlanRung> chunk_ladder(const PlanLadderInputs& in) {
     if (in.context_ceiling == 0) { throw std::invalid_argument("the plan ladder needs a context"); }
     if (in.concurrency == 0) { throw std::invalid_argument("the plan ladder needs a concurrency"); }
     if (in.prefill_chunk == 0) {
@@ -281,6 +284,36 @@ std::vector<PlanRung> plan_ladder(const PlanLadderInputs& in) {
         rung.step                = PlanStep::Context;
         push(rung);
     }
+    return ladder;
+}
+
+} // namespace
+
+std::vector<PlanRung> plan_ladder(const PlanLadderInputs& in) {
+    if (in.chunk_pinned || in.narrowed_from <= in.prefill_chunk) { return chunk_ladder(in); }
+    PlanLadderInputs narrowed       = in;
+    narrowed.widest_chunk           = 0;
+    const std::vector<PlanRung> own = chunk_ladder(narrowed);
+    const PlanRung& top             = own.front();
+    // Where the top's context and pool end: only cached states gave way before.
+    const auto less = std::find_if(own.begin(), own.end(), [&](const PlanRung& r) {
+        return r.survival || r.max_context != top.max_context || r.kv_pages != top.kv_pages;
+    });
+    std::vector<PlanRung> ladder;
+    const auto push = [&](PlanRung rung, std::uint32_t chunk) {
+        rung.prefill_chunk = chunk;
+        if (!ladder.empty() && chunk != ladder.back().prefill_chunk) {
+            rung.step = PlanStep::Chunk;
+        }
+        ladder.push_back(rung);
+    };
+    for (std::uint32_t chunk = in.widest_chunk; chunk > in.narrowed_from; chunk /= 2) {
+        push(top, chunk);
+    }
+    for (std::uint32_t chunk = in.narrowed_from; chunk > in.prefill_chunk; chunk /= 2) {
+        for (auto rung = own.begin(); rung != less; ++rung) { push(*rung, chunk); }
+    }
+    for (const PlanRung& rung : own) { push(rung, rung.prefill_chunk); }
     return ladder;
 }
 

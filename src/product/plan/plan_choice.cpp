@@ -497,6 +497,7 @@ DryRunInputs inputs_with(const DryRunInputs& inputs, const choice::Candidate& c)
     out.options.recurrent_state_automatic   = false;
     out.options.activations                 = c.activations;
     out.options.prefill_chunk               = c.chunk; // the widest: the ladder may narrow it
+    out.options.prefill_chunk_narrowed_from = 0;
     return out;
 }
 
@@ -1094,12 +1095,13 @@ DryRunInputs inputs_at_choice(const DryRunInputs& inputs, const ServedChoice& se
                               const ChoicePins& pins) {
     const StartAxes axes = start_axes(served, pins);
     DryRunInputs out     = inputs;
-    apply_start_axes(out.options, StartAxes{.kv             = axes.kv,
-                                            .ring           = axes.ring,
-                                            .state          = axes.state,
-                                            .activations    = axes.activations,
-                                            .chunk          = axes.chunk,
-                                            .chunk_by_speed = axes.chunk_by_speed});
+    apply_start_axes(out.options, StartAxes{.kv                  = axes.kv,
+                                            .ring                = axes.ring,
+                                            .state               = axes.state,
+                                            .activations         = axes.activations,
+                                            .chunk               = axes.chunk,
+                                            .chunk_by_speed      = axes.chunk_by_speed,
+                                            .chunk_narrowed_from = axes.chunk_narrowed_from});
     return out;
 }
 
@@ -1179,6 +1181,9 @@ StartAxes start_axes(const ServedChoice& served, const ChoicePins& pins) {
     if (!pins.chunk) {
         out.chunk          = s.candidate.chunk;
         out.chunk_by_speed = served.choice.chunk_by_speed;
+        if (s.candidate.chunk < choice::kDefaultChunk) {
+            out.chunk_narrowed_from = choice::kDefaultChunk;
+        }
     }
     if (!served.drafters.empty()) {
         out.drafter = s.candidate.drafter == 0 ? spec::Mode::None
@@ -1204,6 +1209,7 @@ void apply_start_axes(EngineOptions& options, const StartAxes& axes) {
     if (axes.chunk) {
         options.prefill_chunk        = *axes.chunk;
         options.prefill_chunk_widens = !axes.chunk_by_speed;
+        options.prefill_chunk_narrowed_from = axes.chunk_narrowed_from;
     }
 }
 

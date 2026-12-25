@@ -76,6 +76,8 @@ struct PlanAxes {
     bool chunk_automatic         = true;
     // An automatic chunk's widest (plan_widest_chunk of the model's routed experts; 0: none).
     std::uint32_t widest_chunk   = 0;
+    // What the choice narrowed an automatic chunk from (EngineOptions).
+    std::uint32_t narrowed_from  = 0;
     std::uint64_t class_reserve  = 0; // plan_class_reserve of the device
     std::uint64_t warm_up        = 0; // plan_warm_up_allowance of the device
     std::uint32_t round_tokens   = 1; // the widest decode round: draft window + 1

@@ -1598,6 +1598,94 @@ void test_automatic_start_keeps_the_drafter() {
     std::cout << "pinned pools: drafted " << drafted << ", plain " << plain << '\n';
 }
 
+// DECISIONS 197. The choice plans an idle RTX 5070 Ti on 15.06 GiB, by its estimate, and the start
+// on the 15.44 it measured there. Where the choice narrowed the chunk for the drafter, the start
+// has the context and the pool it had at the narrowed chunk, whatever the memory: a pinned pool the
+// usual chunk on what was measured, an automatic one the longer context. An automatic start is
+// tried with heavier and heavier weights, to the lightest for which the choice narrows it.
+void test_start_widens_a_narrowed_chunk() {
+    struct Start {
+        std::uint64_t weights;
+        std::uint32_t lanes, pool; // 0: automatic
+    };
+
+    constexpr std::uint64_t kIq4 = 14252845984ULL, kStep = 125000000ULL, kMost = 15875000000ULL;
+    const std::uint64_t measured = 16575889408ULL;
+    std::string error;
+    const auto device = pr::plan_device_of_board("RTX 5070 Ti", &error);
+    check(device.has_value(), "RTX 5070 Ti: " + error);
+    if (!device) { return; }
+    std::vector<Start> starts = {{kIq4, 1, 39936}, {kIq4, 1, 43008}, {kIq4, 1, 46080}};
+    for (const std::uint32_t lanes : {4U, 2U, 1U}) { starts.push_back({13000000000ULL, lanes, 0}); }
+    for (std::size_t i = 0; i < starts.size(); ++i) {
+        const Start s          = starts[i];
+        const std::string what = std::to_string(s.weights / 1000000) + " MB of weights, " +
+                                 std::to_string(s.lanes) + " lanes, a pool of " +
+                                 std::to_string(s.pool) + ": ";
+        pr::PlanSourceFacts facts;
+        facts.model                   = qwen27b(s.weights);
+        facts.shape.hidden_size       = 5120;
+        facts.shape.num_hidden_layers = 64;
+        facts.shape.vocab_size        = 248320;
+        facts.shape.builtin_mtp       = true;
+        facts.shape.active_params     = 27e9;
+        pr::DryRunInputs inputs;
+        inputs.device                        = *device;
+        inputs.device.total_bytes            = 16707092480ULL; // as CUDA reads the card
+        inputs.gpu                           = pr::gpu_key_of(*device);
+        inputs.gpu.streams                   = s.lanes;
+        const pr::SpeculationSubject subject = pr::planned_subject(
+            pr::PlannedTarget{.repo   = "unsloth/Qwen3.8-27B-GGUF",
+                              .facts  = facts,
+                              .gguf   = true,
+                              .quant  = "UD-IQ4_XS",
+                              .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
+            inputs.gpu);
+        inputs.subject                = &subject;
+        const pr::LaunchPlanOptions o = pr::launch_options({.max_concurrency = s.lanes});
+        inputs.options                = o.options;
+        inputs.ask                    = o.ask;
+        if (s.pool != 0) {
+            inputs.options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(s.pool);
+        }
+        const auto served = pr::choose_at_weights(facts, inputs, inputs.pins, "UD-IQ4_XS");
+        check(served && served->choice.chosen, what + "a choice");
+        if (!served || !served->choice.chosen) { continue; }
+        const auto& c = served->choice.scored[*served->choice.chosen].candidate;
+        if (s.pool == 0 && c.chunk == 1024 && s.weights + kStep <= kMost) {
+            starts.push_back({s.weights + kStep, s.lanes, 0});
+            continue;
+        }
+        check(c.drafter != 0 && c.chunk < 1024, what + "the choice narrows the chunk");
+        // The same start with the chunk named, as the choice left it: the explicit one stays.
+        pr::DryRunInputs named                = inputs;
+        named.options.prefill_chunk           = c.chunk;
+        named.options.prefill_chunk_automatic = false;
+        named.pins.chunk                      = true;
+        std::uint32_t last                    = 0;
+        for (std::uint64_t free = rt::plan_idle_free_bytes(inputs.device);;
+             free               = std::min<std::uint64_t>(free + (32ULL << 20), measured)) {
+            const auto at           = pr::plan_now(facts, inputs, &*served, inputs.pins, free);
+            const auto before       = pr::plan_now(facts, named, &*served, named.pins, free);
+            const rt::DryRunRung* a = at.plan.chosen();
+            const rt::DryRunRung* b = before.plan.chosen();
+            check(a != nullptr && b != nullptr, what + "both start");
+            if (a == nullptr || b == nullptr) { break; }
+            check(a->rung.max_context == b->rung.max_context &&
+                      a->rung.kv_pages == b->rung.kv_pages && !a->rung.survival &&
+                      at.plan.kv_cache == before.plan.kv_cache &&
+                      at.speculation.engine.backend == before.speculation.engine.backend,
+                  what + "the context, the pool, the codec and the drafter stay");
+            check(a->rung.prefill_chunk >= c.chunk && b->rung.prefill_chunk == c.chunk,
+                  what + "a chunk no narrower than the choice's, a named one as it is");
+            last = a->rung.prefill_chunk;
+            if (free == measured) { break; }
+        }
+        std::cout << what << "chunk " << c.chunk << " by the choice, " << last << " at the start\n";
+        check(last == (s.pool != 0 ? 1024 : c.chunk), what + "the chunk on the memory measured");
+    }
+}
+
 // Speculation by default in the quantization pick (#1437): under --spec auto, where the rule's
 // largest decodes plainly at the asked streams while a quantization of its tier drafts there, the
 // pick is the largest that drafts, and the rule says so; where none drafts, the largest stands.
@@ -3532,6 +3620,7 @@ int main() {
     test_start_attaches_drafters();
     test_start_attaches_only_drafters_it_runs();
     test_automatic_start_keeps_the_drafter();
+    test_start_widens_a_narrowed_chunk();
     test_properties();
     test_rows_at_choice();
     test_exact_reads_no_continuous_fact();

@@ -134,6 +134,7 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                                 plan_family_widens(model_type)
                                   ? plan_widest_chunk(experts, experts_per_token)
                                   : 0U;
+    axes.narrowed_from = options.prefill_chunk_automatic ? options.prefill_chunk_narrowed_from : 0U;
     axes.class_reserve      = class_reserve;
     axes.warm_up            = warm_up;
     axes.round_tokens       = plan_round_tokens(options.speculative);
@@ -175,6 +176,8 @@ PlanLadderInputs plan_ladder_inputs(const PlanAxes& axes, std::uint32_t concurre
         .chunk_pinned     = chunk_pinned,
         // One stream at a time: a wider automatic chunk stalls no other stream's decode (#1483).
         .widest_chunk = !chunk_pinned && concurrency == 1 ? axes.widest_chunk : 0U,
+        // The served ladder alone: the advice's name the longest context, at the narrowest chunk.
+        .narrowed_from = pins ? axes.narrowed_from : 0U,
         // A class reserve beside the pool (a discrete fact: the driver model, the display, an
         // integrated GPU): the survival range then has its rungs without it.
         .class_reserve = margins.reserve > margins.base,
