@@ -1,0 +1,242 @@
+// The price of the expert offload's misses in a speculation profile (spec/offload_price.h, #1570):
+// the depth and the load bounds of a MoE whose routed experts are partly on the host. No GPU.
+#include "spec/offload_price.h"
+#include "spec/pairs.h"
+#include "spec/profile.h"
+#include "spec/round_cost.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace {
+
+int failures = 0;
+
+void expect(bool ok, const std::string& what) {
+    if (!ok) {
+        std::cerr << "FAIL: " << what << '\n';
+        ++failures;
+    }
+}
+
+} // namespace
+
+int main() {
+    // The expert offload's miss price (#1570). A Qwen4-35B-A3B-like target on an RTX 5090-like
+    // card: 1.6 GB dense, 21.15 GB of 256 routed experts (8 a token), an MTP layer of 256; a plain
+    // step of 900 kernels. Depths 1-3 measured as a near-full cache runs them (d3 best).
+    {
+        using namespace ninferno::spec;
+        expect(std::abs(offload_miss_share(0.416) - 0.377 * std::pow(0.584, 2.883)) < 1e-12 &&
+                   offload_miss_share(1.0) == 0 &&
+                   std::abs(offload_miss_share(-1) - 0.377) < 1e-12 &&
+                   offload_miss_share(0.0, 1.0 / 32, 64, 4) == 1.0,
+               "offload miss share: 0.377 (1 - c)^2.883 over a clamped fraction, at most 1");
+        expect(std::abs(offload_miss_share(0.416, 1.0 / 32, 4) / offload_miss_share(0.416) -
+                        std::pow(4.0, 0.336)) < 1e-12 &&
+                   std::abs(offload_miss_share(0.416, 1.0 / 32, 1, 4) / offload_miss_share(0.416) -
+                            std::pow(4.0, 0.148)) < 1e-12 &&
+                   std::abs(offload_miss_share(0.416, 1.0 / 16) / offload_miss_share(0.416) -
+                            std::pow(2.0, 0.477)) < 1e-12,
+               "more requests, more rows, or a model routing to more experts: more misses");
+        expect(std::abs(offload_miss_share(0.416, 1.0 / 32, 1, 2, true) /
+                            offload_miss_share(0.416, 1.0 / 32, 1, 2) -
+                        1.177) < 1e-12,
+               "a drafter reading routed experts of its own: 1.177x the trunk's share");
+        const PassFacts routed{0, 0, 1e9, 1e9, 256, 8, {}};
+        const double v = 0.719 * std::pow(8.0 / 256, 0.577);
+        expect(std::abs(offload_call_spread(routed, 1, 1) - 1) < 1e-12 &&
+                   std::abs(offload_call_spread(routed, 2, 1) - (1 - std::pow(1 - v, 1.649)) / v) <
+                       1e-12 &&
+                   std::abs(offload_call_spread(routed, 1, 4) - (1 - std::pow(1 - v, 4.0)) / v) <
+                       1e-12,
+               "a call's spread: g(C (1 + 0.649 (rows - 1))) over a skewed pool");
+        RoundFacts facts;
+        facts.target = PassFacts{1.6e9, 2.8e9, 21.15e9, 32.2e9, 256, 8, {}};
+        DraftFacts mtp;
+        mtp.pass              = PassFacts{0.4e9, 0.2e9, 0.53e9, 0.8e9, 256, 8, {}};
+        mtp.rows              = 1;
+        mtp.per_draft         = true;
+        facts.drafters["mtp"] = mtp;
+        const CardRates card  = card_rates_of_board(0x2B85); // an RTX 5090
+        OffloadPrice price{0.416, 25e9};
+        const auto seconds = [&](int k) {
+            SpecConfig c;
+            if (k > 0) { c = SpecConfig::parse("mtp:" + std::to_string(k)); }
+            return offload_round_seconds(facts, c, price);
+        };
+        expect(seconds(0) > 0 && seconds(1) > seconds(0) && seconds(2) > seconds(1) &&
+                   seconds(3) > seconds(2),
+               "a round's misses grow with the depth");
+        expect(offload_round_seconds(facts, SpecConfig::parse("mtp:3"), OffloadPrice{1.0, 25e9}) ==
+                   0,
+               "a cache holding every expert adds nothing");
+        const auto profile_of = [] {
+            Profile p;
+            const auto add = [&](const std::string& label, double e, double r) {
+                for (const char* family : {"math", "code", "prose", "thinking"}) {
+                    Measurement m;
+                    if (!label.empty()) { m.config = SpecConfig::parse(label); }
+                    m.family        = family;
+                    m.tokens        = 10000;
+                    m.rounds        = label.empty() ? 0 : std::int64_t(10000 / e);
+                    m.accepted      = label.empty() ? 0 : m.tokens - m.rounds;
+                    m.drafted       = label.empty() ? 0 : m.rounds * m.config.k;
+                    m.seconds       = (label.empty() ? 10000 : double(m.rounds) * r) * 3.7e-3;
+                    m.graph_kernels = label.empty() ? 900 * 10000 : 0;
+                    m.graph_rounds  = label.empty() ? 10000 : 0;
+                    p.measurements.push_back(m);
+                }
+            };
+            add("", 1, 1);
+            add("mtp:1", 1.75, 1.15);
+            add("mtp:2", 2.27, 1.25);
+            add("mtp:3", 2.59, 1.35);
+            select(p);
+            return p;
+        };
+        Profile near_full = profile_of();
+        expect(near_full.overall.config.label() == "mtp:3", "without offload the profile drafts 3");
+        Profile small = profile_of();
+        expect(price_expert_offload(small, facts, card, price) && small.overall.config.enabled() &&
+                   small.overall.config.label() != "mtp:3",
+               "at 41.6 % of the experts cached the miss price drafts fewer than 3 (RTX 5090 8 "
+               "GiB, C1: d1 194.1, d3 186.5, plain 179.4 tok/s); got " +
+                   small.overall.config.label());
+        // The joint verify's scale at C streams with the misses of C requests: the deeper round's
+        // misses grow faster with the requests, so its scale falls further than the shallower's.
+        {
+            Profile joint          = profile_of();
+            joint.joint_scale      = {{"mtp:1", {{2, 0.95}, {4, 0.85}}},
+                                      {"mtp:2", {{2, 0.93}, {4, 0.80}}},
+                                      {"mtp:3", {{2, 0.90}, {4, 0.75}}}};
+            joint.round_price_one  = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
+            joint.plain_step_scale = {{2, 1.2}, {4, 1.5}};
+            const auto before      = joint.joint_scale;
+            const auto cap         = facts_load(joint);
+            (void)price_expert_offload(joint, facts, card, price);
+            // A depth's gain at C streams: its one-request gain (tokens a round over R_1) times
+            // R_1 / R_C, as load_over weighs it.
+            const auto gain4 = [&](const char* label) {
+                const auto m =
+                    std::find_if(joint.measurements.begin(), joint.measurements.end(),
+                                 [&](const Measurement& x) { return x.config.label() == label; });
+                return m->tokens_per_round() / joint.round_price_one.at(label) *
+                       joint.joint_scale.at(label).at(4);
+            };
+            // tools/spec/offload_law_mirror.py: 1.002, 1.011, 0.966. Four requests' misses grow
+            // less with the depth than one's (RTX 4090 6 GiB served, a d3 call's misses over a
+            // plain one's: 3.7 at C1, 3.2 at C4), so the price moves the joint scales less than the
+            // one-request gains.
+            const double g1 = gain4("mtp:1"), g2 = gain4("mtp:2"), g3 = gain4("mtp:3");
+            expect(joint.load_min_gain == 1.10 && Profile{}.load_min_gain == 1.0,
+                   "offload-priced load bounds keep a depth only at a 10 % gain");
+            expect(joint.load_cap == cap && Profile{}.load_cap.empty(),
+                   "the bounds without the offload cap those with it");
+            expect(joint.joint_scale != before && std::abs(g1 - 1.002) < 0.01 &&
+                       std::abs(g2 - 1.011) < 0.01 && std::abs(g3 - 0.966) < 0.01,
+                   "the misses of four requests price the joint verify as the mirror does: got " +
+                       std::to_string(g1) + " " + std::to_string(g2) + " " + std::to_string(g3));
+        }
+        // A depth weighed over the served requests (SelectOptions::load_mean, #1570): mtp:2 gains
+        // 1.016 at one request, under the 3 % plain decode needs, and 1.2x that on average over
+        // one to eight requests: chosen, at its one-request speed.
+        {
+            Profile q;
+            for (const auto& [label, e, r] :
+                 {std::tuple<const char*, double, double>{"", 1, 1}, {"mtp:2", 1.30, 1.28}}) {
+                for (const char* family : {"math", "code", "prose", "thinking"}) {
+                    Measurement m;
+                    if (*label != 0) { m.config = SpecConfig::parse(label); }
+                    m.family   = family;
+                    m.tokens   = 10000;
+                    m.rounds   = *label == 0 ? 0 : std::int64_t(10000 / e);
+                    m.accepted = *label == 0 ? 0 : m.tokens - m.rounds;
+                    m.drafted  = *label == 0 ? 0 : m.rounds * m.config.k;
+                    m.seconds  = (*label == 0 ? 10000 : double(m.rounds) * r) * 3.7e-3;
+                    q.measurements.push_back(m);
+                }
+            }
+            select(q);
+            const bool plain_alone = !q.overall.config.enabled();
+            SelectOptions o;
+            o.load_mean["mtp:2"] = 1.2;
+            select(q, o);
+            expect(plain_alone && q.overall.config.label() == "mtp:2" &&
+                       std::abs(q.overall.speedup() - 1.30 / 1.28) < 0.01,
+                   "a depth that wins over the served requests is chosen at its one-request "
+                   "speed; got " +
+                       q.overall.config.label() + " " + std::to_string(q.overall.speedup()));
+        }
+        // A profile in plain steps (nothing priced a round on this card): a miss is the share of a
+        // step this card takes that it copies for; without a price of that step nothing is said.
+        {
+            Profile own = profile_of(), steps = profile_of();
+            for (auto& m : steps.measurements) { m.seconds /= 3.7e-3; }
+            steps.in_plain_steps = true;
+            Profile unpriced     = steps;
+            expect(!price_expert_offload(unpriced, facts, card, price),
+                   "no price of a step: the misses stay out of a profile in plain steps");
+            RoundFacts listed = facts;
+            listed.target.linears.push_back(
+                {.format = "gguf:Q4_K", .n = 1024, .k = 1024, .count = 1});
+            set_linear_price([](const CardRates&, const LinearGroup&, std::int32_t) {
+                return 2.2e6; // ns: with the rest of the law a step of some 3.7 ms
+            });
+            const double here = *StepPrices(listed, card).plain();
+            const auto plain  = [](const Profile& p) {
+                double s = 0;
+                for (const auto& m : p.measurements) {
+                    if (!m.config.enabled()) { s += m.seconds; }
+                }
+                return s;
+            };
+            const double before = plain(steps);
+            expect(price_expert_offload(steps, listed, card, price) &&
+                       std::abs((plain(steps) - before) / before -
+                                offload_round_seconds(listed, SpecConfig{}, price) / here) < 1e-9,
+                   "in plain steps a miss weighs over the step this card takes");
+            const double own_before = plain(own);
+            expect(price_expert_offload(own, listed, card, price) &&
+                       std::abs((plain(own) - own_before) / own_before -
+                                offload_round_seconds(listed, SpecConfig{}, price) / 3.7e-3) < 1e-9,
+                   "in this card's seconds a miss is its own time");
+            set_linear_price({});
+        }
+        // A dense drafter (Gemma 4's assistant) reads no routed experts: its passes miss nothing,
+        // and every price stays finite (RTX 5090 Gemma 4 3 GiB: a 0 / 0 made every gain NaN and
+        // the start served plain at 62 tok/s where d3 runs 88 at C8).
+        {
+            RoundFacts dense = facts;
+            DraftFacts assistant;
+            assistant.pass        = PassFacts{0.4e9, 0.2e9, 0, 0, 0, 0, {}};
+            assistant.rows        = 1;
+            assistant.per_draft   = true;
+            dense.drafters["mtp"] = assistant;
+            const double d3       = offload_round_seconds(dense, SpecConfig::parse("mtp:3"), price);
+            expect(std::isfinite(d3) && d3 > 0 &&
+                       d3 < offload_round_seconds(facts, SpecConfig::parse("mtp:3"), price),
+                   "a dense drafter's passes add no misses, and the price stays finite");
+            Profile gemma = profile_of();
+            (void)price_expert_offload(gemma, dense, card, price);
+            bool finite = true;
+            for (const auto& m : gemma.measurements) {
+                finite = finite && std::isfinite(m.seconds);
+            }
+            expect(finite && gemma.overall.config.enabled(),
+                   "a dense drafter's profile keeps finite seconds and drafts");
+        }
+        Profile big = profile_of();
+        (void)price_expert_offload(big, facts, card, OffloadPrice{0.9, 25e9});
+        expect(big.overall.config.label() == "mtp:3",
+               "at 90 % cached it stays at 3 (RTX 3090 auto: d3 best at C1); got " +
+                   big.overall.config.label());
+    }
+    std::cout << "spec offload price: " << (failures == 0 ? "PASS" : "FAILED") << '\n';
+    return failures == 0 ? 0 : 1;
+}

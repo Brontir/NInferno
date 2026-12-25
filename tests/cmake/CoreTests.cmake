@@ -101,6 +101,8 @@ set_tests_properties(ninferno_device_buffer_fill_order_test PROPERTIES SKIP_RETU
 
 ninferno_add_test(ninferno_layout_test LABELS host       SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_layout.cpp"
   LIBRARIES ninferno_core)
+ninferno_add_test(ninferno_filler_step_test LABELS host SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_filler_step.cpp"
+  LIBRARIES ninferno_core)
 
 ninferno_add_test(ninferno_materialization_budget_test LABELS host SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_materialization_budget.cpp"
   LIBRARIES ninferno_core)

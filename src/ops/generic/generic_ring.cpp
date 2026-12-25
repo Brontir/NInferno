@@ -36,18 +36,7 @@ constexpr bool ring_sm_bytes_are_the_table() {
 
 static_assert(ring_sm_bytes_are_the_table());
 
-// Whether a device answers and has the tile's instructions: its grid, and so its workspace, is the
-// board's (device_class, a selector's substitute included).
-bool ring_on_device() {
-    try {
-        return has_features(device_class().features, route_requires(Route{Family::RingMma, 0}));
-    } catch (const std::exception&) { return false; }
-}
-
 bool on_16_bytes(const void* p) { return (reinterpret_cast<std::uintptr_t>(p) & 15U) == 0; }
-
-// A unit of the tile is a pair of superblocks: a K of one alone would leave half of every CTA idle.
-bool ring_k(std::int32_t k) { return (k % kRingStageK) == 0 && k >= 2 * kRingStageK; }
 
 const RingCompiledCodec& compiled_of(WeightCodec codec) {
     for (const RingCompiledCodec& c : kCompiledRingCodecs) {
@@ -95,6 +84,15 @@ RingWork ring_work(WeightCodec codec) {
     const RingCompiledCodec& c = compiled_of(codec);
     return {c.group, c.decode};
 }
+
+bool ring_on_device() {
+    try {
+        return has_features(device_class().features, route_requires(Route{Family::RingMma, 0}));
+    } catch (const std::exception&) { return false; }
+}
+
+// A unit of the tile is a pair of superblocks: a K of one alone would leave half of every CTA idle.
+bool ring_k(std::int32_t k) { return (k % kRingStageK) == 0 && k >= 2 * kRingStageK; }
 
 bool ring_supports(QType qtype) {
     const auto codec = format_facts(qtype).codec;

@@ -9,7 +9,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -66,16 +65,20 @@ void record_replay(std::uint64_t id) {
     // hands the buffer to the OS once a quarter second has passed since the last hand-over, at
     // a cost of at most four writes a second. A process that dies while launching keeps all
     // but its last quarter second. Nothing writes between launches: the tail of a burst stays
-    // buffered until the next launch or a clean stop.
+    // buffered until the next launch or a clean stop, which flushes stdio (sys::leave).
     constexpr std::chrono::milliseconds kFlushEvery{250};
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     static std::mutex lock;
     const std::lock_guard guard(lock);
-    static std::ofstream out(trace_path(), std::ios::app);
-    static auto flushed = now;
-    out << std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() << ' ' << id << '\n';
+    static std::FILE* const out = std::fopen(trace_path(), "a");
+    static auto flushed         = now;
+    if (out == nullptr) { return; }
+    std::fprintf(
+        out, "%lld %llu\n",
+        static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()),
+        static_cast<unsigned long long>(id));
     if (now - flushed >= kFlushEvery) {
-        out.flush();
+        std::fflush(out);
         flushed = now;
     }
 }

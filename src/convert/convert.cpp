@@ -1784,14 +1784,17 @@ ConvertResult convert(const ConvertOptions& requested) {
     }
     // Without --proposal a Qwen target with MTP layers or a DFlash drafter gets a proposal head
     // for them, of the rows the bytes/acceptance bound chooses (default_proposal,
-    // spec/draft_head.h), when the default ranking is found; --no-proposal keeps the full head.
+    // spec/draft_head.h); --no-proposal keeps the full head. So does a conversion that does not
+    // find the default ranking, and says so: the drafters work, each round longer.
     std::filesystem::path proposal_ranking = ranking;
     std::string proposal_ranking_text      = ranking_text;
     std::uint64_t proposal_rows            = options.proposal ? options.proposal_rows : 0;
     std::vector<std::string> proposal_drafters;
     std::map<std::string, std::uint64_t> proposal_drafter_rows;
+    bool ranking_missing = false;
     if (!options.proposal && options.proposal_default && !restricted) {
-        if (const auto found = resolve_ranking(kDefaultProposalRanking, std::filesystem::current_path())) {
+        const auto tree = std::filesystem::current_path();
+        if (const auto found = resolve_ranking(kDefaultProposalRanking, tree)) {
             const auto chosen = default_proposal(model, recipe, *found);
             if (!chosen.note.empty()) { log(chosen.note); }
             if (chosen.rows != 0) {
@@ -1801,6 +1804,14 @@ ConvertResult convert(const ConvertOptions& requested) {
                 proposal_ranking      = *found;
                 proposal_ranking_text = py_path_str(kDefaultProposalRanking);
             }
+        } else if (const auto drafters = default_proposal_drafters(model); !drafters.empty()) {
+            ranking_missing = true;
+            std::string names;
+            for (const auto& drafter : drafters) { names += (names.empty() ? "" : ", ") + drafter; }
+            log("warning: " + ranking_not_found(kDefaultProposalRanking, tree) +
+                ": the drafters (" + names +
+                ") read the model's full output head, which lengthens every round. Put the "
+                "release's rankings into one of these directories and convert again");
         }
     }
     if (options.proposal && !restricted) {
@@ -1891,7 +1902,8 @@ ConvertResult convert(const ConvertOptions& requested) {
             std::to_string(published->value("below_int8", std::uint64_t{0})));
     }
     ConvertResult result;
-    result.model_seconds = seconds_since(begin);
+    result.ranking_missing = ranking_missing;
+    result.model_seconds   = seconds_since(begin);
 
     // pipeline.convert
     const auto output      = py_path_str(options.out.string());

@@ -98,6 +98,9 @@ struct DefaultProposal {
 };
 [[nodiscard]] DefaultProposal default_proposal(const Model& model, const Recipe& recipe,
                                                const std::filesystem::path& ranking);
+// The drafters such a head would serve ("mtp", "dflash", "dflash2"); empty: the target takes none
+// (another family, no drafter of its own).
+[[nodiscard]] std::vector<std::string> default_proposal_drafters(const Model& model);
 // Whether the proposal head's rows of a head published in the blocks `published` are stored in
 // NInferno's Q4: where that saves a fifth of them (Q5_K and wider). Others keep the file's blocks
 // (convert.cpp keep_published).

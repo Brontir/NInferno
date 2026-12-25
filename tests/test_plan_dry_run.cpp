@@ -1753,6 +1753,70 @@ void test_automatic_start_keeps_the_drafter() {
     std::cout << "pinned pools: drafted " << drafted << ", plain " << plain << '\n';
 }
 
+// The choice may take another activation mode than its options came with. A start then resolves its
+// drafter in that mode, whose rounds are priced by other kernels, and the plan of the choice reads
+// the same subject.
+void test_choice_activations() {
+    using Mode = ninferno::ActivationMode;
+    int others = 0;
+    for (const char* board : {"RTX 3090", "RTX 4090", "RTX 5090"}) {
+        std::string error;
+        const auto device = pr::plan_device_of_board(board, &error);
+        check(device.has_value(), std::string(board) + ": " + error);
+        if (!device) { continue; }
+        for (const Mode asked : {Mode::Fast, Mode::Exact}) {
+            const std::string what =
+                std::string(board) + (asked == Mode::Fast ? " asked fast: " : " asked exact: ");
+            pr::PlanSourceFacts facts;
+            facts.model                   = qwen27b(14252845984ULL);
+            facts.shape.hidden_size       = 5120;
+            facts.shape.num_hidden_layers = 64;
+            facts.shape.vocab_size        = 248320;
+            facts.shape.builtin_mtp       = true;
+            facts.shape.active_params     = 27e9;
+            const pr::PlannedTarget target{.repo   = "unsloth/Qwen3.8-27B-GGUF",
+                                           .facts  = facts,
+                                           .gguf   = true,
+                                           .quant  = "UD-IQ4_XS",
+                                           .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"};
+            const auto in = [&](Mode mode) {
+                ninferno::spec::GpuKey gpu = pr::gpu_key_of(*device);
+                gpu.activations            = mode;
+                return pr::planned_subject(target, gpu);
+            };
+            pr::SpeculationSubject subject = in(asked);
+            std::vector<Mode> resolved;
+            subject.at_activations = [&](Mode mode) {
+                resolved.push_back(mode);
+                return in(mode);
+            };
+            const pr::LaunchPlanOptions o =
+                pr::launch_options({.max_context = 32768, .max_concurrency = 1});
+            pr::DryRunInputs inputs;
+            inputs.device              = *device;
+            inputs.gpu                 = pr::gpu_key_of(*device);
+            inputs.gpu.activations     = asked;
+            inputs.options             = o.options;
+            inputs.options.activations = asked;
+            inputs.ask                 = o.ask;
+            inputs.subject             = &subject;
+            const auto served = pr::choose_at_weights(facts, inputs, inputs.pins, "UD-IQ4_XS");
+            check(served && served->choice.chosen, what + "a choice");
+            if (!served || !served->choice.chosen) { continue; }
+            const pr::StartAxes axes = pr::start_axes(*served, inputs.pins);
+            check(resolved.empty() && axes.activations.has_value(), what + "it takes a mode");
+            if (!axes.activations) { continue; }
+            (void)pr::plan_at_choice(facts, inputs, *served, inputs.pins,
+                                     pr::plan_model(facts, inputs));
+            const bool moved = *axes.activations != asked;
+            check(resolved == (moved ? std::vector<Mode>{*axes.activations} : std::vector<Mode>{}),
+                  what + "the plan resolves the drafter in the mode the choice took");
+            others += moved ? 1 : 0;
+        }
+    }
+    check(others > 0, "a choice took another mode than was asked");
+}
+
 // The ceiling a launch of several requests takes under an automatic context (DECISIONS 187), over
 // the free memory of a card. It keeps the 32,768 tokens each request is promised; below that there
 // is one only where the pool holds less for all of them at once than the plan under it, or leaves
@@ -3983,6 +4047,7 @@ int main() {
     test_start_attaches_drafters();
     test_start_attaches_only_drafters_it_runs();
     test_automatic_start_keeps_the_drafter();
+    test_choice_activations();
     test_launch_ceiling();
     test_launch_takes_ceiling();
     test_rule_line_names_longer_pools();

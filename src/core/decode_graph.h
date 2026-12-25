@@ -48,7 +48,7 @@ public:
     void reset() noexcept;
 
     // The kernel nodes the captured graph holds (0 before a capture): the kernels a replay
-    // launches, each paying the generation's launch time (spec/round_cost.h LaunchFacts).
+    // launches.
     [[nodiscard]] std::uint32_t kernel_nodes() const noexcept { return kernel_nodes_; }
 
     // The graphs it holds, launched one after another: one, and one more a seam.
