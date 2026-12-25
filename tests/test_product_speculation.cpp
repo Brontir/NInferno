@@ -1928,7 +1928,8 @@ int main() {
              {.lanes = 4, .draft_tokens = 2},
              {.lanes = 6, .draft_tokens = 0}},
             {{.lanes = 2, .draft_tokens = 0}},
-            {{.lanes = 2, .draft_tokens = 5}, {.lanes = 4, .draft_tokens = 2}}};
+            {{.lanes = 2, .draft_tokens = 5}, {.lanes = 4, .draft_tokens = 2}},
+            {{.lanes = 3, .draft_tokens = 3}, {.lanes = 5, .draft_tokens = 4}}};
         const std::vector<std::vector<std::uint32_t>> menus = {{7}, {2, 5, 7, 11}, {3, 7}, {1, 4}};
         // Side drafts: none; at one row only; falling with the rows, at depths of a menu and of a
         // bound; the same at every batch.
@@ -1964,6 +1965,22 @@ int main() {
         }
         failures += check(held && walked > 400, "a launch's window does not run its batch (" +
                                                     std::to_string(walked) + " layouts walked)");
+        // A depth one bound asks, between two that ask for more, has graphs for its own lanes only:
+        // four chains of depth 3 fill a tile of 16 columns, five of depth 4 pay again (Gemma 4 26B,
+        // RTX 4070 Ti SUPER). Past them a launch takes the next wider window.
+        ninferno::SpeculativeOptions dipping;
+        dipping.backend      = SpeculativeBackend::Mtp;
+        dipping.draft_tokens = 4;
+        dipping.load         = {{.lanes = 4, .draft_tokens = 3}, {.lanes = 5, .draft_tokens = 4}};
+        const auto dipping_shapes = plan::launch_window_shapes(dipping, 8);
+        failures += check(dipping_shapes.size() == 2 && dipping_shapes[0].drafts == 3 &&
+                              dipping_shapes[0].min_batch == 4 &&
+                              plan::launch_window_batches(dipping_shapes, dipping.load, 8, 8) ==
+                                  std::vector<std::uint32_t>{
+                                      batches({4}), batches({1, 2, 3, 4, 5, 6, 7, 8})} &&
+                              plan::launch_window_of(dipping_shapes, 3, 4) == 0U &&
+                              plan::launch_window_of(dipping_shapes, 3, 5) == 1U,
+                          "a bound's depth is captured for the lanes it holds for");
         // One request: every depth from one row, every window runs batch 1 only.
         ninferno::SpeculativeOptions single;
         single.backend              = SpeculativeBackend::DFlash;
