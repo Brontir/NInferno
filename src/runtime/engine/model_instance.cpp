@@ -1448,12 +1448,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             const std::size_t before = current_free_device_bytes();
             try {
                 HostTierPins made;
-                if (sizes.first != 0) {
-                    made.states = PinnedHostBuffer::over(std::move(ready.states), sizes.first);
-                }
-                if (sizes.second != 0) {
-                    made.kv = PinnedHostBuffer::over(std::move(ready.kv), sizes.second);
-                }
+                if (sizes.first != 0) { made.states.emplace(sizes.first, std::move(ready.states)); }
+                if (sizes.second != 0) { made.kv.emplace(sizes.second, std::move(ready.kv)); }
                 const std::size_t after = current_free_device_bytes();
                 host_pins               = std::move(made);
                 return std::pair{sizes, before > after ? before - after : std::size_t{0}};

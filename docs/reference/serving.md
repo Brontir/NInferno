@@ -104,7 +104,7 @@ Refusals come before any weight is downloaded. Each says what to do instead:
   cannot pin fails the start. On a 32 GB host with Qwen4's GGUF the tier stays automatic and comes
   out smaller than its 8 GiB default. Servers on one host pin their tiers one at a time (a lock
   in `/run/lock`, `/dev/shm` or the temporary directory) and each sees what the earlier ones pinned.
-  The startup line names the share. A pin (`cudaMallocHost`) is served from free pages plus what
+  The startup line names the share. A pin is served from free pages plus what
   the kernel reclaims of the page cache that `MemAvailable` counts; how much it reclaims depends on
   the kernel and the NUMA layout (recent kernels reclaim it for the pin; some older hosts refuse a
   pin far below `MemAvailable` when the cache is full). An automatic tier that the driver refuses
@@ -118,6 +118,21 @@ Refusals come before any weight is downloaded. Each says what to do instead:
   The weights themselves are read with `O_DIRECT` on local disks and leave no page cache. The
   state count is `max(8, 2 * private continuations)` (an endpoint
   and an edit point for each conversation).
+- **Pages of the page-locked memory.** The GPU reads the experts of `--expert-offload`, a host
+  table and the Host tier out of page-locked host memory. On Linux the server makes that memory
+  itself and has the driver lock it, in pages of 2 MiB while the host has such pieces free. The GPU
+  reads those as fast as the driver's own pages of 4 KiB or faster, up to twice as fast: Gemma 4
+  26B UD-Q4_K_XL with an expert cache of 3 GiB writes 80 tokens a second on an RTX 4090 where it
+  wrote 44, on PCIe 3.0 it stays as it was. The startup log says how much there is of both
+  (`host memory | 22.6 GiB page-locked for the GPU, 22.5 GiB of it in pages of 2 MiB`). Making a
+  large page takes the kernel long where the free memory lies in small pieces, so past a limit the
+  server makes the rest small and the start does not wait. More of them come after a restart of the
+  machine, or as root after
+  `sync; echo 1 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory`. There are none
+  where `/sys/kernel/mm/transparent_hugepage/enabled` says `never`, and none on Windows.
+  The experts and the table come straight from the disk at every start, and the page cache gives up
+  what it held of them. On a slow disk (15 GB at 0.5 GB/s take 30 seconds) `--artifact-io buffered`
+  reads them through the cache instead, where a second start finds them.
 - **Log lines.** The startup log states each choice (`context | ...`, `plan | rung k of N: ...`,
   `capacity | ...`, `context cache | ...`).
 - **Sampling source.** Every generation response names where its default sampling comes from in

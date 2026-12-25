@@ -49,23 +49,17 @@ void check_cuda(cudaError_t status, const char* operation) {
     if (status != cudaSuccess) { throw ArtifactError(cuda_error_message(operation, status)); }
 }
 
-// Over pages of 2 MiB where the host has them (core/host_pages.h). An RTX 4090 copies those at 23
-// GiB/s, and the driver's own, scattered ones of 4 KiB, at 11 on the same host and at 6 on a busy
-// one. A copy out of such a slot also held back the disk's writes into the other: 15.4 GiB of
-// weights took 3.8 s for 3.1.
-//
-// Direct reads need a kPayloadAlignment destination, which a small page-locked allocation of the
-// driver's does not always get (it may lie inside an earlier small one's pages), so the slot aligns
-// its own start.
+// Where `buffer` has its first payload boundary, which direct reads need: a small page-locked
+// allocation of the driver's may lie inside an earlier small one's pages.
+std::byte* payload_boundary(const PinnedHostBuffer& buffer) {
+    auto* const start = static_cast<std::byte*>(buffer.data());
+    return start + -reinterpret_cast<std::uintptr_t>(start) % kPayloadAlignment;
+}
+
 class Slot {
 public:
     explicit Slot(std::size_t bytes)
-        : buffer(PinnedHostBuffer::over(HostPages::make(bytes + kPayloadAlignment),
-                                        bytes + kPayloadAlignment)),
-          data(static_cast<std::byte*>(buffer.data()) +
-               (kPayloadAlignment -
-                reinterpret_cast<std::uintptr_t>(buffer.data()) % kPayloadAlignment) %
-                   kPayloadAlignment) {
+        : buffer(bytes + kPayloadAlignment), data(payload_boundary(buffer)) {
         check_cuda(cudaEventCreateWithFlags(&event, cudaEventDisableTiming),
                    "create weight staging completion event");
     }
@@ -463,30 +457,56 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
             require_mapped_host_fits(mapped_total, plan.mapped_objects.size(), *memory);
         }
     }
-    for (const auto handle : plan.mapped_objects) {
-        reader.validate_object(handle);
-        auto& storage = out.objects_.at(handle.index);
+    // What is read here is read past the page cache, once. What the cache holds of it, after a copy
+    // of the file was made, takes the host's free pieces of 2 MiB from the buffers below. Experts
+    // that stay in the file are read through the cache as long as the model runs, and keep it, and
+    // a model that leaves nothing on the host leaves the cache alone.
+    if (!plan.mapped_objects.empty()) {
+        const auto drop_cached = [&](ObjectHandle handle) {
+            const auto& descriptor = reader.directory().tensor(handle);
+            reader.drop_cached(descriptor.offset, descriptor.bytes);
+        };
+        for (const auto handle : plan.mapped_objects) { drop_cached(handle); }
+        for (const auto& placement : plan.device_objects) { drop_cached(placement.object); }
+    }
+    // An object lies in its memory as it does in its file, so its bytes come straight from the
+    // disk. The next one's pages are made meanwhile.
+    const auto room_of = [&](ObjectHandle handle) {
+        const auto& geometry = reader.geometry(handle);
+        if (geometry.bytes > std::numeric_limits<std::size_t>::max() - 2 * kPayloadAlignment) {
+            throw ArtifactError(reader.directory().tensor(handle).id +
+                                ": mapped object exceeds size_t");
+        }
+        return static_cast<std::size_t>(geometry.bytes + 2 * kPayloadAlignment);
+    };
+    std::unique_ptr<HostPages> next;
+    for (std::size_t i = 0; i < plan.mapped_objects.size(); ++i) {
+        const auto handle = plan.mapped_objects[i];
+        auto& storage     = out.objects_.at(handle.index);
         if (storage.mapped) { throw ArtifactError("duplicate mapped placement"); }
         const auto& geometry   = reader.geometry(handle);
         const auto& descriptor = reader.directory().tensor(handle);
-        if (geometry.bytes > std::numeric_limits<std::size_t>::max()) {
-            throw ArtifactError(descriptor.id + ": mapped object exceeds size_t");
+        storage.mapped.emplace(room_of(handle), std::move(next));
+        if (i + 1 < plan.mapped_objects.size()) {
+            next = PinnedHostBuffer::begin(room_of(plan.mapped_objects[i + 1]));
         }
-        // Pinned memory is mapped into the device address space; with unified addressing the
-        // device pointer cudaHostGetDevicePointer returns is what kernels read through.
-        storage.mapped.emplace(static_cast<std::size_t>(geometry.bytes));
-        const std::span<std::byte> bytes(static_cast<std::byte*>(storage.mapped->data()),
-                                         static_cast<std::size_t>(geometry.bytes));
+        // (A file of ours has every object at a multiple of its alignment. One that has not is read
+        // the ordinary way, to a place that suits the kernels.)
+        const auto place          = reader.segments(descriptor.offset, geometry.bytes);
+        const std::uint64_t shift = place.front().file_offset % kPayloadAlignment;
+        std::byte* const start =
+            payload_boundary(*storage.mapped) + (shift % geometry.alignment == 0 ? shift : 0);
+        const std::span<std::byte> bytes(start, static_cast<std::size_t>(geometry.bytes));
         reader.read_into(descriptor.offset, bytes);
         out.stats_.read_bytes = checked_add(out.stats_.read_bytes, geometry.bytes, "mapped read");
         out.stats_.mapped_host_bytes =
             checked_add(out.stats_.mapped_host_bytes, geometry.bytes, "mapped bytes");
-        void* device_pointer = nullptr;
-        check_cuda(cudaHostGetDevicePointer(&device_pointer, storage.mapped->data(), 0),
-                   "map pinned weight into the device address space");
         const auto divisor = read_divisor(reader, handle, geometry, bytes, out.stats_);
         storage.device =
-            WeightParent{geometry, static_cast<const std::byte*>(device_pointer), divisor};
+            WeightParent{geometry,
+                         static_cast<const std::byte*>(storage.mapped->device()) +
+                             (start - static_cast<const std::byte*>(storage.mapped->data())),
+                         divisor};
     }
     out.stats_.mapped_object_count = plan.mapped_objects.size();
     // Remote objects (#1574): one reserved address range up to the last one's end, an object's

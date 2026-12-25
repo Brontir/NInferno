@@ -53,18 +53,11 @@ ExpertFetch::ExpertFetch(std::vector<std::filesystem::path> files, std::vector<F
             }
         }
     }
-    void* p = nullptr;
-    CUDA_CHECK(cudaHostAlloc(&p, sizeof(ops::host_moe::FetchBox), cudaHostAllocMapped));
-    std::memset(p, 0, sizeof(ops::host_moe::FetchBox));
-    box_ = static_cast<ops::host_moe::FetchBox*>(p);
-    CUDA_CHECK(cudaHostGetDevicePointer(&device_box_, p, 0));
-    void* b = nullptr;
-    CUDA_CHECK(
-        cudaHostAlloc(&b, static_cast<std::size_t>(slots_) * slot_bytes_, cudaHostAllocMapped));
-    bounce_   = static_cast<std::uint8_t*>(b);
-    void* dev = nullptr;
-    CUDA_CHECK(cudaHostGetDevicePointer(&dev, b, 0));
-    device_bounce_ = static_cast<std::uint8_t*>(dev);
+    box_memory_.emplace(sizeof(ops::host_moe::FetchBox));
+    std::memset(box_memory_->data(), 0, box_memory_->size());
+    box_ = static_cast<ops::host_moe::FetchBox*>(box_memory_->data());
+    bounce_memory_.emplace(static_cast<std::size_t>(slots_) * slot_bytes_);
+    bounce_ = static_cast<std::uint8_t*>(bounce_memory_->data());
     workers_.reserve(static_cast<std::size_t>(threads_));
     for (int i = 0; i < threads_; ++i) {
         workers_.emplace_back([this, i] { work(i); });
@@ -83,8 +76,6 @@ ExpertFetch::~ExpertFetch() {
     for (auto& w : workers_) {
         if (w.joinable()) { w.join(); }
     }
-    if (bounce_ != nullptr) { (void)cudaFreeHost(bounce_); }
-    if (box_ != nullptr) { (void)cudaFreeHost(box_); }
 }
 
 void ExpertFetch::read_one(int index) {

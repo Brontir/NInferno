@@ -1880,6 +1880,10 @@ struct MemorySummary {
     // Device memory pinning the context cache's Host tier takes (the driver's page tables for the
     // pinned bytes), measured by the warm-up and reserved in the fit.
     std::size_t host_pin_device_bytes             = 0;
+    // The host's memory the process keeps page-locked for the GPU, and what of it lies in pages of
+    // 2 MiB, which the GPU reads faster than those of 4 KiB.
+    std::size_t pinned_host_bytes                 = 0;
+    std::size_t pinned_host_large_bytes           = 0;
     std::size_t graph_returned_bytes              = 0;
     // The plan ladder's rung the free memory picked (context, pool, cached states and chunk above
     // are its sizes).

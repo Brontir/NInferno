@@ -426,10 +426,14 @@ __global__ void cpu_merge_kernel(const void* mailbox, std::size_t y_offset, cons
 } // namespace
 
 void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream) {
-    // One CTA an SM, one 16-byte load a thread in flight: the link's rate (RTX 5090, 8-256
-    // experts: 22.3-22.9 GB/s, cudaMemcpyAsync 22.0; two CTAs an SM 19.3-20.7, four loads a
-    // thread 12-18).
-    const unsigned grid = static_cast<unsigned>(sms > 0 ? sms : 64);
+    // One 16-byte load a thread in flight, 128 KiB over the grid. A round trip takes 0.7 us, so
+    // PCIe 4.0 x16 is full from 32 KiB on (RTX 3060, 3090, 4070 Ti); the rest is for a link twice
+    // as fast and for a host that is slow to look up pages of 4 KiB. With more in flight the reads
+    // stand in each other's way. 24 experts a call come from the driver's pages at 21.1 GiB/s to 32
+    // CTAs of an RTX 3090 and at 16.3 to one an SM, 82; at 16.4 and 9.8 on an RTX 4090's host, from
+    // pages of 2 MiB there at 23.4 and 21.0.
+    constexpr int kCtas = 32;
+    const unsigned grid = static_cast<unsigned>(std::min(sms > 0 ? sms : kCtas, kCtas));
     if (args.plan == nullptr)
         throw std::invalid_argument("moe: miss staging needs its plan scratch");
     // Programmatic dependents where the device has them (sm_90+): each kernel lets its consumer
