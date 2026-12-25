@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -295,6 +296,7 @@ struct FakeContinuationHandle {
 struct FakeSharedPrefixHandle {
     std::uint32_t id          = 0;
     std::uint32_t content_key = 0;
+    std::uint32_t frontier    = 0;
 
     FakeSharedPrefixHandle()                                             = default;
     FakeSharedPrefixHandle(FakeSharedPrefixHandle&&) noexcept            = default;
@@ -510,6 +512,7 @@ struct FakeCaptureAssessment {
     bool publishes_shared    = false;
     bool needs_transfer      = false;
     bool physically_feasible = true;
+    bool crowded                      = false; // nearly every owner has to go for it
 };
 
 struct FakeTimings {
@@ -687,6 +690,7 @@ public:
                       const FakeSharedPrefixHandle* shared_source,
                       std::optional<CheckpointRef> checkpoint, bool must_retain_source) {
         ++admission_inspections;
+        capture_crowded_ = false;
         if (source != nullptr) {
             inspected_private_sources.push_back(source->id);
             if (source->content_key != prompt.content_key || !checkpoint) { return std::nullopt; }
@@ -828,7 +832,7 @@ public:
 
     [[nodiscard]] bool
     target_feasible(std::span<const FakeTargetDecision> decisions) const noexcept {
-        if (pressure_units(decisions) < required_pressure_actions) { return false; }
+        if (pressure_units(decisions) < needed_pressure_actions()) { return false; }
         const bool has_eviction =
             std::any_of(decisions.begin(), decisions.end(),
                         [](const auto& decision) { return decision.evicts_continuation; });
@@ -846,11 +850,16 @@ public:
         return true;
     }
 
+    [[nodiscard]] std::size_t needed_pressure_actions() const noexcept {
+        return capture_crowded_ ? crowded_pressure_actions : required_pressure_actions;
+    }
+
     [[nodiscard]] std::size_t
     pressure_units(std::span<const FakeTargetDecision> decisions) const noexcept {
         std::size_t units = 0;
         for (const FakeTargetDecision& decision : decisions) {
-            units += decision.evicts_continuation ? eviction_pressure_action_units : 1U;
+            units += decision.evicts_continuation ? eviction_pressure_action_units
+                                                  : retained_pressure_action_units;
         }
         return units;
     }
@@ -956,6 +965,7 @@ public:
                     FakeSharedPrefixHandle handle;
                     handle.id          = next_shared_id_++;
                     handle.content_key = capture_assessment.shortlist_key.digest;
+                    handle.frontier    = capture_assessment.shortlist_key.frontier;
                     result.shared      = FakeSharedPrefixPublication{
                              .handle = std::move(handle),
                              .summary =
@@ -1064,12 +1074,15 @@ public:
 
     [[nodiscard]] FakeCaptureAssessment
     inspect_capture(const FakeCaptureOffer&, const FakeSharedPrefixHandle*,
-                    const FakeSharedPrefixHandle*, std::optional<CheckpointRef> replaced_anchor,
-                    bool permit_shared_publication, std::uint32_t waiting_admissions) const {
+                    const FakeSharedPrefixHandle* replacement,
+                    std::optional<CheckpointRef> replaced_anchor, bool permit_shared_publication,
+                    std::uint32_t waiting_admissions) const {
         inspected_capture_waiting = waiting_admissions;
         ++capture_inspections;
         FakeCaptureAssessment assessment = capture_assessment;
         if (!permit_shared_publication) { assessment.publishes_shared = false; }
+        assessment.crowded =
+            replacement != nullptr && crowded_replacements.contains(replacement->content_key);
         if (replaced_anchor && std::find(anchors_that_free.begin(), anchors_that_free.end(),
                                          replaced_anchor->frontier) != anchors_that_free.end()) {
             assessment.physically_feasible = true;
@@ -1093,6 +1106,7 @@ public:
                                     std::span<const PlanningOwnerId> private_owner_ids,
                                     std::span<const FakeSharedPrefixHandle* const> shared_owners,
                                     std::span<const PlanningOwnerId> shared_owner_ids) {
+        capture_crowded_                  = assessment.crowded;
         capture_pressure_candidate_       = std::make_unique<FakeAdmissionCandidate>();
         FakeAdmissionCandidate& candidate = *capture_pressure_candidate_;
         candidate.value.prompt_tokens     = assessment.shortlist_key.frontier;
@@ -1250,6 +1264,7 @@ public:
     std::vector<std::pair<std::uint32_t, std::vector<FakeTargetDecision>>> owner_decisions;
     std::size_t required_pressure_actions       = 0;
     std::size_t eviction_pressure_action_units  = 1;
+    std::size_t retained_pressure_action_units  = 1; // of a decision that evicts nobody
     std::uint32_t private_pressure_alternatives = 1;
     std::optional<std::size_t> pressure_optional_target_capacity;
     std::uint64_t pressure_action_immediate_ns      = 100'000'000;
@@ -1305,6 +1320,8 @@ public:
     std::vector<std::uint32_t> anchors_that_free; // room for a capture, by their frontiers
     std::optional<CheckpointRef> reserved_replacement;
     std::uint32_t replaced_prefix = 0; // content of the shared one whose place a capture took
+    std::set<std::uint32_t> crowded_replacements;  // contents whose place is of little use alone
+    std::size_t crowded_pressure_actions      = 0; // what a capture needs there
     std::uint32_t started_source_id           = 0;
     PrivateSourceMode started_source_mode     = PrivateSourceMode::ConsumeToActive;
     std::vector<std::uint32_t> inspected_private_sources;
@@ -1331,6 +1348,7 @@ private:
     TransactionKind transaction_kind_ = TransactionKind::None;
     FakePreparedPrompt pending_prompt_;
     std::optional<FakeResourcePlan> pending_plan_;
+    bool capture_crowded_ = false; // of the capture last planned
     std::unique_ptr<FakeAdmissionCandidate> capture_pressure_candidate_;
     bool pending_capture_publish_shared_ = false;
     bool pending_capture_replaces_shared_ = false;
@@ -1624,9 +1642,8 @@ FakePressurePlanningSession::guidance_for(const Target& target) {
         }
     }
     const std::size_t selected_units = program_->pressure_units(selected);
-    const std::size_t remaining      = selected_units >= program_->required_pressure_actions
-                                           ? 0
-                                           : program_->required_pressure_actions - selected_units;
+    const std::size_t needed         = program_->needed_pressure_actions();
+    const std::size_t remaining      = selected_units >= needed ? 0 : needed - selected_units;
     return ninferno::runtime::PressureTargetGuidance{
         .physical =
             {
@@ -1695,12 +1712,13 @@ FakeAssessedPressureTarget FakePressurePlanningSession::assess(FakePressureTarge
         };
         const bool endpoint_survives =
             !decision.evicts_continuation && decision.dropped_checkpoints == 0;
-        append_checkpoint_outcome(CheckpointRef{.kind     = owners_[index].shared
-                                                                ? CheckpointKind::SharedStablePrefix
-                                                                : CheckpointKind::SessionEndpoint,
-                                                .frontier = program_->finish_frontier,
-                                                .ordinal  = 0},
-                                  endpoint_survives);
+        append_checkpoint_outcome(
+            CheckpointRef{.kind     = owners_[index].shared ? CheckpointKind::SharedStablePrefix
+                                                            : CheckpointKind::SessionEndpoint,
+                          .frontier = owners_[index].shared ? owners_[index].shared_handle->frontier
+                                                            : program_->finish_frontier,
+                          .ordinal  = 0},
+            endpoint_survives);
         if (!owners_[index].shared && program_->finish_with_rewrite) {
             append_checkpoint_outcome(CheckpointRef{.kind     = CheckpointKind::TurnClosure,
                                                     .frontier = program_->finish_frontier - 1U,
@@ -2405,6 +2423,51 @@ void test_a_capture_looks_at_every_owner() {
     require(!search(1000, planner), "a capture was planned where nobody can make room");
     require(planner.last_work() <= Planner::kDecisionWork,
             "a search without an end did not stop with its work");
+}
+
+// The lanes stand still while a capture copies: each that could run pays for it, and nobody does
+// for what the private capture copies as well.
+void test_a_capture_costs_the_lanes_that_wait_for_it() {
+    using Planner               = ninferno::runtime::CapturePublicationPlanner<FakeModelContract>;
+    constexpr std::uint64_t kMs = 1'000'000;
+
+    const FakeContinuationHandle conversation(1U, 0U);
+    const std::array owners{&conversation};
+    const std::array owner_ids{PlanningOwnerId{.value = 0}};
+    const std::array owner_policies{
+        Planner::OwnerPolicy{.owner = owner_ids[0], .expected_uses = 4 * kPaceUnit}};
+    const std::array checkpoint_policies{Planner::CheckpointPolicy{
+        .owner      = owner_ids[0],
+        .checkpoint = {.kind = CheckpointKind::SessionEndpoint, .frontier = 16},
+        .rebuild_ns = 10 * kMs}};
+    const FakeCaptureAssessment capture{.publishes_private = true, .physically_feasible = false};
+    const auto net_gain = [&](std::uint32_t waiting, std::uint64_t baseline) {
+        FakeProgram program;
+        program.required_pressure_actions             = 1;
+        program.require_evictions                     = true;
+        program.private_pressure_alternatives         = 0;
+        program.pressure_target_immediate_ns_override = 100 * kMs;
+        program.pressure_checkpoint_recovery_ns       = 1000 * kMs;
+        Planner planner;
+        const auto found = planner.plan(program, test_cost_model(),
+                                        {.capture                       = &capture,
+                                         .private_owners                = owners,
+                                         .private_owner_ids             = owner_ids,
+                                         .owner_policies                = owner_policies,
+                                         .checkpoint_policies           = checkpoint_policies,
+                                         .candidate_rebuild_ns          = 500 * kMs,
+                                         .candidate_expected_uses       = 4 * kPaceUnit,
+                                         .candidate_recompute_ns        = 500 * kMs,
+                                         .private_baseline_immediate_ns = baseline,
+                                         .blocked_runnable_requests     = waiting});
+        return found ? found->net_gain : 0U;
+    };
+    constexpr std::uint64_t kSaved = 4 * 500 * kMs - 4 * 10 * kMs;
+    require(net_gain(0, 0) == kSaved - 100 * kMs && net_gain(3, 0) == kSaved - 400 * kMs,
+            "a capture's copies cost one lane, however many wait for them");
+    require(net_gain(30, 0) == 0, "a capture that costs the lanes more than it saves was made");
+    require(net_gain(3, 100 * kMs) == kSaved && net_gain(3, 60 * kMs) == kSaved - 160 * kMs,
+            "the copies that the private capture makes too were counted again");
 }
 
 void test_equal_lower_bound_does_not_short_circuit_tie_break() {
@@ -3362,6 +3425,10 @@ void test_a_conversation_counts_by_those_that_return() {
     require(std::abs(turns(mixed, after[0]) - 2.0) < 0.2 &&
                 turns(mixed, after[0], RetentionClass::LiveSession) == 4.0,
             "half of the conversations came back, and a new one does not count for half");
+    UsualPace changed = served(1000, 2);
+    for (std::uint32_t i = 0; i < 100; ++i) { changed.nameless.observe(0); }
+    require(turns(changed, after[0]) < 1.0,
+            "a hundred requests that never came back do not weigh up what was long ago");
 }
 
 // Which of its points the next turn of a conversation goes on from.
@@ -4510,6 +4577,49 @@ void test_repeated_private_reuse_selects_zero_prefill_shared_promotion() {
     (void)finish_active(manager, program, second, 16);
 }
 
+namespace {
+
+// Thirty shared prefixes in as many places, the last (content 130) worth a quarter of any other,
+// and a request with a new one (90): what a capture of it finds.
+struct ManyPrefixes {
+    static constexpr auto kExplicit         = ninferno::SharedCandidateEvidence::ExplicitBoundary;
+    static constexpr std::uint32_t kSources = 30, kLeast = 100 + kSources;
+    FakeManager manager = make_manager(1, 4, kSources, true, 1000);
+    FakeProgram program;
+    ActiveRequest active;
+
+    ManyPrefixes() {
+        for (std::uint32_t source = 1; source <= kSources; ++source) {
+            const std::uint32_t key = 100 + source, frontier = key == kLeast ? 4 : 16;
+            const ActiveRequest seed =
+                start_active(manager, program, key, shared_base(key, kExplicit, frontier), source);
+            publish_shared_capture(manager, program, seed, key, kExplicit, key, frontier);
+            (void)finish_active(manager, program, seed);
+        }
+        active = start_active(manager, program, 90, shared_base(90, kExplicit), kSources + 1U);
+        program.pressure_target_immediate_ns_override = 0;
+        program.retained_pressure_action_units        = 0;
+        program.pressure_checkpoint_recovery_ns       = 1'000'000'000;
+        program.crowded_pressure_actions              = kSources - 5U;
+        program.capture_assessment                    = FakeCaptureAssessment{
+                               .shortlist_key          = FakeShortlistKey{.digest = 90, .frontier = 64},
+                               .shared_evidence        = kExplicit,
+                               .protected_rebuild_work = PrefillWork{.tokens = 64},
+                               .publishes_private      = true,
+                               .publishes_shared       = true,
+                               .physically_feasible    = false,
+        };
+    }
+
+    [[nodiscard]] bool capture() {
+        return manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 90}, 0,
+                                              0, {}) ==
+               FakeManager::ActiveCaptureReserveResult::Reserved;
+    }
+};
+
+} // namespace
+
 // A capture decision with three replacement scenarios and a private fallback, none of which can
 // find a feasible target, ends with the work of one decision over all of them (kDecisionWork: as
 // much as a busy admission boundary, about 10 ms on the slowest host).
@@ -4517,33 +4627,35 @@ void test_repeated_private_reuse_selects_zero_prefill_shared_promotion() {
 // quarter as long as the others. One decision has work for a dozen of them; in the order of their
 // places it never got there, and a longer one went.
 void test_the_prefix_worth_least_of_many_is_replaced() {
-    constexpr auto kExplicit         = ninferno::SharedCandidateEvidence::ExplicitBoundary;
-    constexpr std::uint32_t kSources = 30;
-    FakeManager manager              = make_manager(1, 4, kSources, true, 1000);
-    FakeProgram program;
-    for (std::uint32_t source = 1; source <= kSources; ++source) {
-        const std::uint32_t key = 100 + source, frontier = source == kSources ? 4 : 16;
-        const ActiveRequest seed =
-            start_active(manager, program, key, shared_base(key, kExplicit, frontier), source);
-        publish_shared_capture(manager, program, seed, key, kExplicit, key, frontier);
-        (void)finish_active(manager, program, seed);
-    }
-    const ActiveRequest active =
-        start_active(manager, program, 90, shared_base(90, kExplicit), kSources + 1U);
-    program.pressure_target_immediate_ns_override = 0;
-    program.capture_assessment                    = FakeCaptureAssessment{
-                           .shortlist_key          = FakeShortlistKey{.digest = 90, .frontier = 64},
-                           .shared_evidence        = kExplicit,
-                           .protected_rebuild_work = PrefillWork{.tokens = 64},
-                           .publishes_private      = true,
-                           .publishes_shared       = true,
-                           .physically_feasible    = false,
-    };
-    require(manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 90}, 0, 0,
-                                           {}) == FakeManager::ActiveCaptureReserveResult::Reserved,
-            "a new prefix found no place among thirty");
-    require(program.replaced_prefix == 100 + kSources,
+    ManyPrefixes cache;
+    require(cache.capture(), "a new prefix found no place among thirty");
+    require(cache.program.replaced_prefix == ManyPrefixes::kLeast,
             "it took the place of one worth more than another");
+}
+
+// One decision's work over thirty places: half of it to the first, half of the rest to the next,
+// and half of all kept for the private part.
+void test_a_place_of_many_takes_half_of_the_work_left() {
+    ManyPrefixes short_of_room;
+    short_of_room.program.required_pressure_actions = 1; // an owner beside the place
+    require(short_of_room.capture() &&
+                short_of_room.program.replaced_prefix == ManyPrefixes::kLeast,
+            "where the place alone is no room, thirty of them left none enough work to find it");
+
+    ManyPrefixes next;
+    next.program.required_pressure_actions = 1;
+    next.program.crowded_replacements      = {ManyPrefixes::kLeast};
+    require(next.capture() && next.program.replaced_prefix != 0 &&
+                next.program.replaced_prefix != ManyPrefixes::kLeast,
+            "a place without room took the work of all the others");
+
+    ManyPrefixes none;
+    none.program.required_pressure_actions = 1;
+    for (std::uint32_t key = 101; key <= ManyPrefixes::kLeast; ++key) {
+        none.program.crowded_replacements.insert(key);
+    }
+    require(none.capture() && none.program.replaced_prefix == 0,
+            "places without room took the work of the private part");
 }
 
 void test_capture_decision_targets_are_bounded_over_scenarios() {
@@ -5598,7 +5710,9 @@ int main() {
     run_test("full cache private capture evicts a lower-value owner",
              test_full_cache_private_capture_evicts_lower_value_owner);
     run_test("capture looks at every owner", test_a_capture_looks_at_every_owner);
+    run_test("capture costs the lanes that wait", test_a_capture_costs_the_lanes_that_wait_for_it);
     run_test("cheapest prefix of many", test_the_prefix_worth_least_of_many_is_replaced);
+    run_test("work left to a place of many", test_a_place_of_many_takes_half_of_the_work_left);
     run_test("capture decision targets bounded over scenarios",
              test_capture_decision_targets_are_bounded_over_scenarios);
     run_test("equal lower-bound tie-break",
