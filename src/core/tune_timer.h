@@ -10,6 +10,7 @@
 // buffer, the times read a warm L2: the ranking mostly holds.
 
 #include "core/arena.h"
+#include "core/filler_step.h"
 #include "ninferno/option_enums.h"
 
 #include <cuda_runtime.h>
@@ -64,20 +65,21 @@ public:
     }
 
     // Launches what a model's round leaves of a kernel's traces before it runs the kernel again: a
-    // read of one L2 of other bytes and 132 KB of straight code. `i` counts the launches of a row.
+    // read of one L2 of other bytes, less the `projection` bytes that project(i) reads behind it,
+    // and 132 KB of straight code. `i` counts the launches of a row (core/filler_step.h).
     //
     // A kernel launched over and over finds its code in the caches. In a round the other calls'
     // kernels have taken its place on the multiprocessors and their weights its place in the L2,
     // and it comes from memory each time: ggml's vector kernel of a K = 17408 projection, 100 to
     // 200 KB of code, took 4 to 8 us more in a round of other calls than in a row of its own on
     // an RTX 3060 and an RTX 3090, 5 to 15 us more on an RTX 5090, 6 to 20 us on an RTX 4070 Ti.
-    void evict(int i);
+    void evict(int i, std::size_t projection);
 
-    // Launches a projection that writes `bytes` at `x` after it has read `read` bytes of memory, of
-    // what evict(i) left alone and one L2 at most. `release`: the next launch may start under it
-    // (core/pdl.cuh). It holds its SMs under the split of their memory that kernels with shared
-    // memory ask for: beside another split none of those starts.
-    void project(void* x, std::size_t bytes, std::size_t read, int i, bool release);
+    // Launches a projection that writes `bytes` at `x` after it has read `projection` bytes of
+    // memory, one L2 at most. `release`: the next launch may start under it (core/pdl.cuh). It
+    // holds its SMs under the split of their memory that kernels with shared memory ask for: beside
+    // another split none of those starts.
+    void project(void* x, std::size_t bytes, std::size_t projection, int i, bool release);
 
     // A wait of `us` microseconds on the stream before each sample's start, outside the timed
     // window (0, the default: none): a sample of many short calls is enqueued by the host while
@@ -90,6 +92,7 @@ public:
 
 private:
     void flush();
+    [[nodiscard]] FillerStep filler(std::size_t projection, int i) const;
     void lead();
     void record(cudaEvent_t event);
     std::vector<double> elapsed_us(std::size_t first, std::size_t count); // waits for the stream
