@@ -812,13 +812,15 @@ void test_graph_nodes_cover_captures() {
     const auto gemma31 = shape(StateFamily::Gemma4, 10, 50, 512, false);
     auto gemma_e4b     = shape(StateFamily::Gemma4, 4, 20, 512, false);
     auto qwen27        = shape(StateFamily::Qwen35, 16, 0, 256, false);
+    auto qwen36        = shape(StateFamily::Qwen35, 10, 0, 256, true);
     auto qwen4         = shape(StateFamily::Qwen4, 40, 0, 128, true);
 
     gemma_e4b.model.layers         = 42; // eighteen read the rows of others
     gemma_e4b.model.layer_inputs   = true;
     qwen27.model.layers            = 64; // forty-eight have a recurrent state
+    qwen36.model.layers            = 40; // and thirty of these
     qwen4.model.indexer_dense_keys = 2051;
-    const std::array<Capture, 22> captures{{
+    const std::array<Capture, 23> captures{{
         {"Muse Glimmer 30B UD-IQ3_XXS, a step of two rows", glimmer, {.batch = 2}, 999, false},
         {"the same, a round of eight behind DFlash",
          glimmer,
@@ -860,6 +862,7 @@ void test_graph_nodes_cover_captures() {
          true,
          120},
         {"the same, GV100", qwen27, {.batch = 1, .drafts = 63, .chain = 63}, 2339, false, 70},
+        {"Qwen3.6 35B UD-IQ3_XXS, a step of four, GV100", qwen36, {.batch = 4}, 766, false, 70},
         {"Gemma 4 31B, a round of three, GV100",
          gemma31,
          {.batch = 3, .drafts = 15, .chain = 5, .steps = 5},

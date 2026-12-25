@@ -133,6 +133,8 @@ RoundKernels round_kernels(const StateShape& model) {
     case StateFamily::Qwen35:
         break;
     }
+    // (Two more beside experts: Volta quantizes two to four rows in kernels of their own.)
+    if (model.experts) { return {19, 19, 20, 34.3, 24, 170, 5.4}; }
     return {17, 18, 20, 34.3, 24, 170, 5.4};
 }
 
