@@ -148,7 +148,8 @@ void packed_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
  * cache as positions[j,b] is; its own key and value are stored at positions[j,b] like every
  * column's. places = positions is a column of the chain. One with places < positions sees the
  * chain's keys before its place, and its own: J = [0,places) + {positions}. valid_columns is given
- * then, W is 2 to 16, and the invariant route profile (prefill_routes.h) has no such calls.
+ * then, W is 2 to 16, and neither the invariant route profile nor the prefill one
+ * (prefill_routes.h) has such calls.
  */
 void causal_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               const Tensor& positions, const Tensor& valid_columns,

@@ -210,8 +210,8 @@ void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Te
  *     J(t) = { j : j < places[t], and places[t] - W < j on a sliding layer } + { positions[t] }
  *
  *   Such columns follow all of the chain's, so no other column sees their keys. A padding column
- *   is the last real column again, in its place too. Causal decode calls (T <= 16, no invariant
- *   routes) of heads with D >= 256 only.
+ *   is the last real column again, in its place too. Causal decode calls (T <= 16, neither
+ *   invariant nor prefill routes) of heads with D >= 256 only.
  *
  *   call_rows (optional) holds the keys and values of the call's own positions, slot storage of T
  *   rows or more of the cache's geometry, window and dtype: the cache is read only at the positions
