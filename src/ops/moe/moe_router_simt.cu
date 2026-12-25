@@ -13,10 +13,10 @@
 //     (await_logits), from a rehearsal of its own code on. When the CTA that finished last did this
 //     instead, its fence, its ticket and its loads were three round trips to the L2 one after the
 //     other, and its SM met the code then: DECISIONS 213.
-// The first CTAs of rows quantize x for an R8 gate/up once their logits are out: the one that routes
-// needs longer than that. Done before the rows it held the logits back; CTAs of its own took their
-// places on the SMs from the shared expert, which runs beside this grid (RTX 4060 Ti, one token: a
-// layer 64.3 against 63.0 us).
+// The first CTAs of rows quantize x for an R8 gate/up once their logits are out: the one that
+// routes needs longer than that. Done before the rows it held the logits back; CTAs of its own took
+// their places on the SMs from the shared expert, which runs beside this grid (RTX 4060 Ti, one
+// token: a layer 64.3 against 63.0 us).
 #include "core/device.h"
 #include "core/pdl.cuh"
 #include "ops/common/arch_limits.h"
@@ -76,11 +76,11 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
                                                                      SelectArgs s, PlanArgs p) {
     constexpr int kThreads = kWarps<T> * 32;
     extern __shared__ __align__(16) unsigned char router_smem[];
-    const int tid  = static_cast<int>(threadIdx.x);
-    const int lane = tid & 31;
-    const int warp = tid >> 5;
-    const int cta  = static_cast<int>(blockIdx.x);
-    const int k    = r.k;
+    const int tid       = static_cast<int>(threadIdx.x);
+    const int lane      = tid & 31;
+    const int warp      = tid >> 5;
+    const int cta       = static_cast<int>(blockIdx.x);
+    const int k         = r.k;
     const auto quantize = [&](int from) {
         if (const int task = from * kThreads + tid; task < q.tasks) {
             quantize_x_task(q.x, q.ldx, q.k, q.ld, task, q.codes, q.scales, q.sums, q.lanes,
