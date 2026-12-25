@@ -20,23 +20,21 @@ if (count <= 0) return;
 const std::int64_t row_base        = static_cast<std::int64_t>(expert) * a.expert_rows;
 const int k_tiles                  = act.ld / 128;
 
-#if NINFERNO_HAS_CP_ASYNC
-constexpr bool kHoldsRows = kFirst && moe_w4a8_holds_rows<C, S>();
-const MoeW4a8Rows<C, S, S::kThreads> held_rows(a, col0, kHoldsRows ? count : 0, tid);
+constexpr bool kHeld      = moe_w4a8_holds_activation<C, S>();
+constexpr bool kHoldsRows = !kHeld && kFirst && moe_w4a8_holds_rows<C, S>();
+std::conditional_t<kHeld, MoeW4a8HeldActivation<C, S, S::kThreads, kFirst>,
+                   const MoeW4a8Rows<C, S, S::kThreads>>
+    x(a, col0, kHeld || kHoldsRows ? count : 0, tid);
 const auto load_activation = [&](int k_tile, const auto& buf) {
-    if constexpr (kHoldsRows) {
-        held_rows.load(act, tid, k_tile, buf);
+    if constexpr (kHeld) {
+        x.load(act, tid, k_tile);
+    } else if constexpr (kHoldsRows) {
+        x.load(act, tid, k_tile, buf);
     } else {
         moe_w4a8_load_activation<C, S, S::kThreads, kFirst>(a, act, col0, count, tid, k_tile, buf);
     }
 };
-const auto store_activation = [](const auto&) {};
-#else
-MoeW4a8HeldActivation<C, S, S::kThreads, kFirst> x(a, col0, count, tid);
-const auto load_activation  = [&](int k_tile, const auto&) { x.load(act, tid, k_tile); };
-const auto store_activation = [&](const auto& buf) { x.store(tid, buf); };
-load_activation(0, 0);
-#endif
+if constexpr (kHeld) load_activation(0, Buf::at(moe_w4a8_shared, 0));
 
 MoeW4a8Weights<C, S, S::kThreads, kGated> w;
 if constexpr (kRelocated) {
@@ -45,10 +43,11 @@ if constexpr (kRelocated) {
     w.load(a, row_base, block_row, tid, 0);
 }
 w.store(a, Buf::at(moe_w4a8_shared, 0), tid);
-#if NINFERNO_HAS_CP_ASYNC
-load_activation(0, Buf::at(moe_w4a8_shared, 0));
-#endif
-store_activation(Buf::at(moe_w4a8_shared, 0));
+if constexpr (kHeld) {
+    x.store(tid, Buf::at(moe_w4a8_shared, 0));
+} else {
+    load_activation(0, Buf::at(moe_w4a8_shared, 0));
+}
 cp_commit();
 
 float acc[S::kMmaM][S::kMmaN][4] = {};
@@ -78,7 +77,7 @@ if constexpr (!Ahead) {
         __syncthreads();
         const auto decode_next = [&](int kk) {
             if (kk != kDecodeStep || !more) return;
-            store_activation(next);
+            if constexpr (kHeld) x.store(tid, next);
             w.store(a, next, tid);
         };
         if constexpr (generic::w4a8_block_scaled<C>()) {
@@ -106,13 +105,16 @@ if constexpr (!Ahead) {
         const auto cur  = Buf::at(moe_w4a8_shared, P);
         const auto next = Buf::at(moe_w4a8_shared, P ^ 1);
         const bool more = k_tile + 1 < k_tiles;
-        // The activation first: the next tile waits for it, the weights are of the one after.
-        if (more) { load_activation(k_tile + 1, next); }
+        // The activation first: the next tile waits for it, the weights are of the one after. But
+        // copies that wait for their words would hold up the weights.
+        constexpr bool kCopiesWait = !NINFERNO_HAS_CP_ASYNC && !kHeld;
+        if (more && !kCopiesWait) { load_activation(k_tile + 1, next); }
         if constexpr (kRelocated) {
             if (k_tile + 2 < k_tiles) spare.load(a, planes, block_row, tid, k_tile + 2);
         } else {
             if (k_tile + 2 < k_tiles) spare.load(a, row_base, block_row, tid, k_tile + 2);
         }
+        if (more && kCopiesWait) { load_activation(k_tile + 1, next); }
         cp_commit();
         cp_wait<1>();
         __syncthreads();
@@ -120,7 +122,7 @@ if constexpr (!Ahead) {
             acc, cur, warp_m, warp_n, lane, [](int) {},
             [&](int kk) {
                 if (kk != kDecodeStep || !more) return;
-                store_activation(next);
+                if constexpr (kHeld) x.store(tid, next);
                 held.store(a, next, tid);
             });
         __syncthreads();

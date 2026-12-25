@@ -225,10 +225,23 @@ struct MoeW4a8Rows {
     }
 };
 
-// Turing's activation tile. It has no cp.async: a copy there is a load and a store that waits for
-// its words, and the next copy waits for that store. So a thread loads its whole part of a K tile
-// into registers at once, beside its weights, and stores it where they are decoded, behind products
-// of the tile before.
+// Whether the tile holds its activation in registers (MoeW4a8HeldActivation): where there is no
+// cp.async (Turing), and a copy is a load and a store that waits for its words, so that the next
+// load of the thread waits too. Q6_K's tile of 64 slots has no registers left for it and copies
+// behind its weights' loads (3 to 10 % slower held).
+template <class C, class S>
+__host__ __device__ constexpr bool moe_w4a8_holds_activation() {
+#if NINFERNO_HAS_CP_ASYNC
+    return false;
+#else
+    return S::kBlockM < 64 || !std::is_same_v<C, generic::W4a8Q6K>;
+#endif
+}
+
+// The activation tile of a thread that loads its whole part of a K tile into registers at once,
+// beside its weights, and stores it where they are decoded, behind products of the tile before.
+// RTX 2080 Ti, a prompt's experts against copies: 16 slots -4 to -27 %, 32 -2 to -27 %, 64 -8 to
+// -39 %.
 template <class C, class S, int Threads, bool First>
 struct MoeW4a8HeldActivation {
     static constexpr int kPer    = S::kBlockM * 8 / Threads;
