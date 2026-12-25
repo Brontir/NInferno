@@ -646,6 +646,23 @@ class StaticSchedule(unittest.TestCase):
         self.assertEqual(sc.Control(HMMA_WORD | 0xF << 58).fields(), (1, 1, 7, 7, 0, 0xF))
         self.assertEqual(sc.Control(high_word(15, 0, 5, 0, 0x3F)).fields(), (15, 0, 5, 0, 0x3F, 0))
 
+    def test_the_notes_on_an_instruction_s_schedule_are_no_operands(self):
+        # As the cuobjdump of CUDA 12.8 prints sm_120's: what an instruction waits for and sets,
+        # and how long the next one waits. The 13s print the operands alone.
+        text = "\n".join(["\t\tFunction : _Z6kernelv",
+                          "  /*0040*/       ISETP.GE.AND P0, PT, R6, 0x1, PT  &req={1}  "
+                          "?WAIT13_END_GROUP; /* 0x000000010600780c */",
+                          "  /*0050*/  @!P0 BRA 0x40    &req={2,0}   ?trans5;  /* 0x0000000000f08947 */",
+                          "  /*0060*/       LDG.E R5, desc[UR4][R2.64+0xc]  &rd=0x0 &wr=0x2 ?trans1;",
+                          "  /*0070*/       EXIT        ?trans5;"])
+        body = sc.parse_functions(text.splitlines())["_Z6kernelv"]
+        self.assertEqual([(i[0], i[1], i[2], i[3]) for i in body],
+                         [(0x40, False, "ISETP.GE.AND", "P0, PT, R6, 0x1, PT"),
+                          (0x50, True, "BRA", "0x40"),
+                          (0x60, False, "LDG.E", "R5, desc[UR4][R2.64+0xc]"),
+                          (0x70, False, "EXIT", "")])
+        self.assertEqual(sc.successors(body), [[1], [0, 2], [3], []])
+
     def test_high_word_follows_its_instruction(self):
         body = body_of(SCHEDULED, SCHEDULED_WORDS)
         self.assertEqual(body[17][0], 0x190)

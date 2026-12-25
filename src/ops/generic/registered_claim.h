@@ -26,6 +26,7 @@ enum class RegisteredClaim {
     VoltaTiled,       // the tiled tensor-core route without mma.sync (volta_generic_owns)
     Bf16Emulated,     // a decode or verify call without a BF16 MMA (owned_bf16_emulated)
     RingVerify,       // the ring tile takes the width whole (ring_verify_route)
+    RingBand,         // it leaves the width to the ranking (ranked_over_own)
     Duel,             // a route that beat the shape's own kernel on this board (dueled_over_own)
     RouteTable,       // a route-table entry claims these widths (table_claims)
 };

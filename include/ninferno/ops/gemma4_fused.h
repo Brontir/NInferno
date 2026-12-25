@@ -60,6 +60,9 @@ void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& 
  *
  * places (optional, I32 [T]): token t is rotated at places[t] and its rows land at positions[t]
  * (gemma4_attention's columns beside the chain).
+ *
+ * Over a cache whose rows are turned (Gemma4KvLayer) q_out and the keys are H R_t(qn) and H
+ * R_t(kn), H the Walsh-Hadamard matrix of order D over sqrt(D).
  */
 void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& v_src,
                         std::int32_t head_dim, const Tensor& q_weight, const Tensor& k_weight,
@@ -70,11 +73,11 @@ void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& 
 /**
  * The query half of gemma4_qkv_prepare alone, for layers that own no keys or values (the MTP
  * drafter reads its target's cache): q_out = R_t(x_hat(q_src) * q_weight), same layout, domain,
- * oracle and rounding as above.
+ * oracle and rounding as above. turned: that of the layer whose keys they meet.
  */
 void gemma4_q_prepare(const Tensor& q_src, std::int32_t head_dim, const Tensor& q_weight, float eps,
                       const Tensor& positions, float theta, std::int32_t rotary_pairs,
-                      Tensor& q_out, cudaStream_t stream);
+                      Tensor& q_out, cudaStream_t stream, bool turned = false);
 
 /**
  * Q/K/V preparation for the Qwen3-style layers of a Gemma 4 DFlash drafter (D = 128):

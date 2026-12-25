@@ -73,8 +73,11 @@ RecurrentStateStorage automatic_recurrent_state(std::string_view model_type) {
     return family_storage(model_type).value_or(PlanFamilyStorage{}).recurrent;
 }
 
-KvCacheStorage automatic_kv_cache(std::string_view model_type, int compute_capability) {
-    return kv_storage_on(automatic_kv_cache(model_type), compute_capability);
+KvCacheStorage automatic_kv_cache(std::string_view model_type, int compute_capability,
+                                  ActivationMode activations) {
+    (void)family_entry(model_type);
+    return kv_storage_on(family_storage(model_type).value_or(PlanFamilyStorage{}),
+                         compute_capability, activations);
 }
 
 std::unique_ptr<Backend> make_backend(const EngineOptions& options, DeviceContext& device) {
