@@ -201,7 +201,7 @@ remove a repository that way): the converted model is inside it.
 | `--remote-media auto\|on\|off` | `auto` | whether the server fetches the http(s) URLs a request names for images, videos and PDF documents (never private or loopback addresses): `auto` only while it listens on loopback, so a server bound beyond it takes inline `data:` media only; the start logs which (`remote media \| ...`), and a refused URL is a 400 `remote_media_disabled`. `auto` judges only this server's own `--host`: behind a reverse proxy or tunnel to a loopback server, pass `off` (the local page does when it listens beyond loopback) |
 | `--default-max-tokens N` | `8192` | output limit when the request gives none |
 | `--no-thinking` | the template's default | disable thinking by default |
-| `--default-thinking-budget N` | unset | cap on thinking tokens, where the chat template can end thinking (Qwen, Gemma 4, Mistral; not gpt-oss) |
+| `--default-thinking-budget N` | unset | cap on thinking tokens, where the chat template can end thinking (Qwen, Gemma 4, Mistral, DeepSeek R1; not gpt-oss) |
 | `--no-answer-room` | room kept | without a budget, thinking may take the whole output limit (by default it closes at three quarters, leaving the rest for the answer) |
 | `--no-prefix-reuse` | reuse on | disable prefix caching |
 | `--trust-cache-hints` | off | read a router's `x-ninferno-cache-hint` header (below); only behind a router you trust |

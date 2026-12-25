@@ -23,6 +23,30 @@ std::size_t find_marker(const text::TemplateOutput& output, std::string_view mar
     return std::string::npos;
 }
 
+// The last reasoning section the template wrote from `begin` on: the end of its open marker and
+// the begin of its close, npos where there is none.
+struct ReasoningSection {
+    std::size_t open_end = std::string::npos;
+    std::size_t close    = std::string::npos;
+
+    [[nodiscard]] bool left_open() const noexcept {
+        return open_end != std::string::npos && close == std::string::npos;
+    }
+};
+
+ReasoningSection last_reasoning_section(const text::TemplateOutput& output,
+                                        const chat::ReasoningMarkup& markup, std::size_t begin) {
+    ReasoningSection section;
+    for (auto at = find_marker(output, markup.open, begin); at != std::string::npos;
+         at      = find_marker(output, markup.open, at + markup.open.size())) {
+        section.open_end = at + markup.open.size();
+    }
+    if (section.open_end != std::string::npos) {
+        section.close = find_marker(output, markup.close, section.open_end);
+    }
+    return section;
+}
+
 } // namespace
 
 std::optional<text::ByteSpan> unique_output_region(const text::TemplateOutput& output,
@@ -146,28 +170,32 @@ PromptLayout inspect_prompt_layout(const text::TemplateOutput& output,
             if (!closed && next == std::string::npos) {
                 // Only the final assistant prefix controls the initial output channel.
                 if (reasoning) {
-                    const std::string_view marker = reasoning->open;
                     // The template's last reasoning open in the turn: at its start, or after a
                     // tool response, where Gemma 4's template opens the thought channel for the
                     // next step (`<|channel>thought\n` after `<tool_response|>` with thinking on);
                     // the model then writes its reasoning, or closes the channel at once.
-                    std::size_t open_end = std::string::npos;
-                    for (auto at = find_marker(output, marker, body_begin);
-                         at != std::string::npos && at < content_end;
-                         at = find_marker(output, marker, at + marker.size())) {
-                        open_end = at + marker.size();
-                    }
-                    const auto close_think = open_end == std::string::npos
-                                                 ? std::string::npos
-                                                 : find_marker(output, reasoning->close, open_end);
                     result.starts_in_reasoning =
-                        open_end != std::string::npos && close_think == std::string::npos;
+                        last_reasoning_section(output, *reasoning, body_begin).left_open();
                     result.reasoning_open_allowed =
-                        body.find(marker) == std::string_view::npos;
+                        body.find(reasoning->open) == std::string_view::npos;
                 }
             }
         }
         pos = next;
+    }
+    if (!turns && reasoning) {
+        // A template whose turns the conventions do not describe (Mistral's [INST], DeepSeek R1's,
+        // Granite's): the reply begins behind what the template wrote after the last message. It
+        // starts in the reasoning where that leaves a section open; the model may open one itself
+        // unless that ends with a closed section, a template's way to ask for no thoughts.
+        const auto section = last_reasoning_section(
+            output, *reasoning, output.literal_spans.empty() ? 0 : output.literal_spans.back().end);
+        result.starts_in_reasoning = section.left_open();
+        result.reasoning_open_allowed =
+            section.open_end == std::string::npos ||
+            (section.close != std::string::npos &&
+             source.find_first_not_of(" \t\r\n", section.close + reasoning->close.size()) !=
+                 std::string_view::npos);
     }
 
     // Each media input contributes one complete placeholder in input order: Qwen's pad inside its

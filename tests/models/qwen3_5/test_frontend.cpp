@@ -3421,6 +3421,58 @@ int test_special_token_reasoning_markers() {
     return failures;
 }
 
+// Templates whose turns the conventions do not describe: what the template writes behind the last
+// message says whether the reply starts in the reasoning, may open it, or neither. Before, the
+// thoughts of all of them ran into the answer.
+int test_reasoning_without_turn_markup() {
+    const auto user = [](std::string text) {
+        return chat_message(ninferno::ChatRole::User, std::move(text));
+    };
+    // Mistral (Ministral 3 Reasoning): an example of the format in the template's own system
+    // prompt, and the model opens its thoughts itself.
+    const auto mistral = fi::CompiledChatTemplate::resolve(
+        "[SYSTEM_PROMPT]Think first:[THINK]Your thoughts.[/THINK]Then answer.[/SYSTEM_PROMPT]"
+        "{% for m in messages %}{% if m.role == 'user' %}[INST]{{ m.content }}[/INST]"
+        "{% elif m.role == 'tool' %}[TOOL_RESULTS]{{ m.content }}[/TOOL_RESULTS]{% else %}"
+        "{% if m.reasoning_content %}[THINK]{{ m.reasoning_content }}[/THINK]{% endif %}"
+        "{{ m.content }}</s>{% endif %}{% endfor %}");
+    fi::ChatMessage thought   = chat_message(ninferno::ChatRole::Assistant, "4");
+    thought.reasoning_content = "2 and 2";
+    const std::vector<std::vector<fi::ChatMessage>> opened_by_model{
+        {user("2+2?")},
+        {user("")},                            // nothing of the request's own
+        {user("what does [THINK] mean?")},     // a marker the user typed
+        {user("2+2?"), thought, user("3+3?")}, // thoughts of an earlier turn
+        {user("2+2?"), thought, chat_message(ninferno::ChatRole::Tool, "4")}};
+    int failures = 0;
+    for (const auto& messages : opened_by_model) {
+        const auto rendered = mistral.render(messages);
+        failures += check(!rendered.starts_in_reasoning && rendered.reasoning_open_allowed,
+                          "a Mistral reply cannot open its thoughts");
+    }
+    // DeepSeek R1's distills: the template opens the thoughts. A template that closes them again
+    // at once (GLM, thinking off) asks for none.
+    const auto generation = [&](const std::string& prompt) {
+        return fi::CompiledChatTemplate::resolve(
+                   "{% if thinking %}Write your thoughts between <think></think>.{% endif %}"
+                   "{% for m in messages %}{% if m.role == 'user' %}<|user|>{{ m.content }}"
+                   "{% else %}<|assistant|>{{ m.content.split('</think>')[-1] }}{% endif %}"
+                   "{% endfor %}{% if add_generation_prompt %}" +
+                   prompt + "{% endif %}")
+            .render({user("2+2?")});
+    };
+    const auto deepseek = generation("<|assistant|><think>\n");
+    failures += check(deepseek.starts_in_reasoning && !deepseek.reasoning_open_allowed,
+                      "a reply does not start in the thoughts its template opened");
+    const auto declined = generation("<|assistant|><think>\n\n</think>\n\n");
+    failures += check(!declined.starts_in_reasoning && !declined.reasoning_open_allowed,
+                      "a closed section at the prompt's end leaves the reasoning open");
+    const auto granite = generation("<|assistant|>");
+    failures += check(!granite.starts_in_reasoning && granite.reasoning_open_allowed,
+                      "a reply cannot open the thoughts its template names");
+    return failures;
+}
+
 // A harmony template ends every message with <|end|> and the output with <|return|> or
 // <|call|>: neither a template that closes an assistant turn with <|end|> (unsloth's
 // gpt-oss-20b-GGUF) nor a GGUF's rebuilt configuration naming <|end|> its eos stops the output
@@ -4292,6 +4344,7 @@ int main() {
     failures += test_quoted_reasoning_close(frontend);
     failures += test_held_close_stop_before_control(frontend);
     failures += test_special_token_reasoning_markers();
+    failures += test_reasoning_without_turn_markup();
     failures += test_reasoning_declined_by_thinking_switch();
     failures += test_thinking_budget_after_model_opener();
     failures += test_gemma4_tool_response_stops();
