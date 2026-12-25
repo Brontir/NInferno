@@ -206,13 +206,15 @@ def tiled(values, dim, head_dim):
     return np.ascontiguousarray(np.swapaxes(out, dim, dim + 1)).reshape(shape)
 
 
-def build_gguf(c: Checkpoint, root: Path, apart: bool = False) -> Path:
-    """The checkpoint as llama.cpp's qwen4exp converter writes it. `apart`: every mixer's down and
-    inject halves in two encodings (BF16 / F32), as unsloth ships Qwen3.8-Flash-Next's (Q8_0 /
-    F32)."""
+def build_gguf(c: Checkpoint, root: Path, apart: bool = False):
+    """The checkpoint as llama.cpp's qwen4exp converter writes it, and what its tensors decode to.
+    `apart`: the halves of a merged projection in two encodings, as unsloth ships
+    Qwen3.8-Flash-Next's: every mixer's down and inject rows (BF16 / F32), a GDN's q, k, v and its
+    z (BF16 / Q8_0); and a shared expert's gate and up (Q8_0 / BF16), as ISTA-DASLab does."""
     root.mkdir(parents=True)
     path = root / "qwen4.gguf"
     g = G(path, "qwen4exp", np.random.default_rng(3))
+    g.q8_ggml = True
     v, t, a = c.values, "model.language_model.", "qwen4exp."
     w = g.writer
     for key, value in (("block_count", LAYERS + 1), ("context_length", 65536), ("embedding_length", H),
@@ -278,12 +280,15 @@ def build_gguf(c: Checkpoint, root: Path, apart: bool = False) -> Path:
             qkv = np.concatenate([qkv[:2 * kg], tiled(qkv[2 * kg:], 0, DV)])
             z = tiled(v[x + "in_proj_z.weight"], 0, DV)
             beta, alpha = tiled(v[x + "in_proj_b.weight"], 0, 1), tiled(v[x + "in_proj_a.weight"], 0, 1)
-            if merged:
+            if merged and not apart:
                 g.bf16(s + "attn_qkv_gate.weight", np.concatenate([qkv, z]))
                 g.bf16(s + "ssm_beta_alpha.weight", np.concatenate([beta, alpha]))
             else:
                 g.bf16(s + "attn_qkv.weight", qkv)
-                g.bf16(s + "attn_gate.weight", z)
+                if apart:
+                    g.quant(s + "attn_gate.weight", z.shape, gguf.GGMLQuantizationType.Q8_0)
+                else:
+                    g.bf16(s + "attn_gate.weight", z)
                 g.bf16(s + "ssm_beta.weight", beta)
                 g.bf16(s + "ssm_alpha.weight", alpha)
             g.bf16(s + "ssm_out.weight", tiled(v[x + "out_proj.weight"], 1, DV))
@@ -307,7 +312,11 @@ def build_gguf(c: Checkpoint, root: Path, apart: bool = False) -> Path:
         g.f32(s + "ffn_gate_inp_shexp.weight", v[x + "shared_expert_gate.weight"].reshape(-1))  # 1-D
         for gname, role in (("ffn_gate_shexp", "gate_proj"), ("ffn_up_shexp", "up_proj"),
                             ("ffn_down_shexp", "down_proj")):
-            g.bf16(s + gname + ".weight", v[x + "shared_expert." + role + ".weight"])
+            values = v[x + "shared_expert." + role + ".weight"]
+            if apart and role == "gate_proj":
+                g.quant(s + gname + ".weight", values.shape, gguf.GGMLQuantizationType.Q8_0)
+            else:
+                g.bf16(s + gname + ".weight", values)
         for gname, role in (("ffn_gate_exps", "gate_proj"), ("ffn_up_exps", "up_proj"),
                             ("ffn_down_exps", "down_proj")):
             g.bf16(s + gname + ".weight", fp8_bank(x, role))
@@ -331,7 +340,7 @@ def build_gguf(c: Checkpoint, root: Path, apart: bool = False) -> Path:
     g.bf16(m + "nextn.hc_head_down.weight", v["mtp.hyper_connection_mixer.input_mix_weight_down.weight"])
     g.bf16(m + "nextn.hc_head_up.weight", v["mtp.hyper_connection_mixer.input_mix_weight_up.weight"])
     g.save(root)
-    return path
+    return path, g.values
 
 
 def values_of(value, objects, data, offset, parameter):
@@ -447,7 +456,7 @@ def main() -> int:
 
         # The llama.cpp twin: the same parameters and config, the same values (the experts and the
         # table within the FP8 / Q8 encodings the checkpoint path keeps; A_log through -exp).
-        gguf_file = build_gguf(c, Path(tmp) / "gguf")
+        gguf_file, _ = build_gguf(c, Path(tmp) / "gguf")
         twin = Path(tmp) / "qwen4-gguf.ninferno"
         run = subprocess.run([str(native), f"--model={gguf_file}", f"--out={twin}", "--components=text,mtp"],
                              cwd=repository, capture_output=True, text=True)
@@ -495,8 +504,8 @@ def main() -> int:
             print(f"GGUF twin: {compared} of {len(gnames)} parameters compared by value")
 
         # The halves in two encodings (#1590): each kept as stored, down the low-rank rows alone and
-        # the inject rows FP32 beside it.
-        apart_file = build_gguf(c, Path(tmp) / "gguf-apart", apart=True)
+        # the inject rows FP32 beside it, z in Q8 beside q, k and v, the shared gate in Q8 beside up.
+        apart_file, stored = build_gguf(c, Path(tmp) / "gguf-apart", apart=True)
         apart = Path(tmp) / "qwen4-apart.ninferno"
         run = subprocess.run([str(native), f"--model={apart_file}", f"--out={apart}", "--components=text,mtp"],
                              cwd=repository, capture_output=True, text=True)
@@ -509,8 +518,18 @@ def main() -> int:
             if merged_left:
                 errors.append(f"apart GGUF: merged projections left {merged_left[:4]}")
             a = t + "layers.3.attn_hyper_connection."
+            q = v[t + "layers.0.linear_attn.in_proj_qkv.weight"]
+            # NK == NV / NK: the tiled order is its own inverse.
+            z = tiled(stored["blk.0.attn_gate.weight"], 0, DV)
+            shared = t + "layers.0.mlp.shared_expert."
             for name, want, fmt in (("text/layers/3/hc_attention/down", v[a + "input_mix_weight_down.weight"], "bf16"),
-                                    ("text/layers/3/hc_attention/inject", v[a + "block_inject_weight.weight"], "fp32")):
+                                    ("text/layers/3/hc_attention/inject", v[a + "block_inject_weight.weight"], "fp32"),
+                                    ("text/layers/0/gdn/query", q[:NK * DK], "bf16"),
+                                    ("text/layers/0/gdn/value", q[2 * NK * DK:], "bf16"),
+                                    ("text/layers/0/gdn/z", z, "q8_g32_fp16"),
+                                    ("text/layers/0/moe/shared/gate", stored["blk.0.ffn_gate_shexp.weight"],
+                                     "q8_g32_fp16"),
+                                    ("text/layers/0/moe/shared/up", v[shared + "up_proj.weight"], "bf16")):
                 got, formats = values_of(av, aobjects, adata, aoffset, name)
                 want = np.asarray(want, np.float32).reshape(-1)
                 if formats != [fmt]:

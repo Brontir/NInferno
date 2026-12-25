@@ -48,10 +48,12 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -231,6 +233,7 @@ struct Case {
     QType gate_up, down;
     ops::MoeConfig config;
     QType shared_format = QType::Q8_G32_FP16;
+    std::optional<QType> shared_up_format; // the up rows in a format of their own (shared_up)
     ops::LinearPolicy shared_policy = ops::LinearPolicy::A16Only;
     ops::LinearPolicy expert_policy = ops::LinearPolicy::A16Only;
     bool router_bias, selection_bias, expert_scale, expert_bias, shared_gate;
@@ -245,7 +248,7 @@ struct Case {
 };
 
 struct Layer {
-    Matrix router, gate_up, down, shared_gate_up, shared_down, shared_gate;
+    Matrix router, gate_up, down, shared_gate_up, shared_up, shared_down, shared_gate;
     Vector router_bias, selection_bias, expert_scale, gate_up_bias, down_bias;
     ops::MoeWeights weights;
     bool has_router_bias = false, has_selection_bias = false, has_expert_scale = false,
@@ -288,8 +291,13 @@ Layer make_layer(const Case& c, std::uint32_t seed) {
         l.weights.down_bias    = l.down_bias.tensor;
     }
     if ((l.has_shared = c.shared_inter > 0)) {
-        l.shared_gate_up = make_matrix(c.shared_format, sets * c.shared_inter, H, seed + 9);
-        l.shared_down    = make_matrix(c.shared_format, H, c.shared_inter, seed + 10);
+        const int stacked = c.shared_up_format ? 1 : sets;
+        l.shared_gate_up  = make_matrix(c.shared_format, stacked * c.shared_inter, H, seed + 9);
+        l.shared_down     = make_matrix(c.shared_format, H, c.shared_inter, seed + 10);
+        if (c.shared_up_format) {
+            l.shared_up         = make_matrix(*c.shared_up_format, c.shared_inter, H, seed + 14);
+            l.weights.shared_up = l.shared_up.weight;
+        }
         l.weights.shared_gate_up = l.shared_gate_up.weight;
         l.weights.shared_down    = l.shared_down.weight;
         l.weights.shared_policy  = c.shared_policy;
@@ -500,7 +508,9 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
                 mid[i] = round_bf16(u > 0.0 ? u * u : 0.0);
                 continue;
             }
-            const double g = dot(l.shared_gate_up, i, x), u = dot(l.shared_gate_up, Fs + i, x);
+            const double g = dot(l.shared_gate_up, i, x);
+            const double u =
+                c.shared_up_format ? dot(l.shared_up, i, x) : dot(l.shared_gate_up, Fs + i, x);
             mid[i] = round_bf16(g / (1.0 + std::exp(-g)) * u);
         }
         double gate = 1.0;
@@ -1342,6 +1352,24 @@ int check_expert_policy() {
                           << expected << " expected\n";
                 ++failures;
             }
+        }
+    }
+    // A shared gate and up of two parents (stored in two formats): a weight each.
+    {
+        std::vector<ops::WeightInput> gu_in, dn_in;
+        for (const auto& v : gu_views) gu_in.push_back({v, ops::LinearPolicy::AllowA8});
+        for (const auto& v : dn_views) dn_in.push_back({v, ops::LinearPolicy::AllowA8});
+        const Parent gate = parent(QType::GGML_IQ4_XS, F, H), up = parent(QType::GGML_Q2_0, F, H);
+        const auto w = ops::prepare_moe_weights(
+            {router_v, ops::LinearPolicy::A16Only}, {score_v, ops::LinearPolicy::A16Only}, gu_in,
+            dn_in, {rows(gate, 0, F, H), ops::LinearPolicy::AllowA8},
+            {rows(up, 0, F, H), ops::LinearPolicy::AllowA8}, {sd, ops::LinearPolicy::AllowA8});
+        if (w.shared_gate_up.qtype != QType::GGML_IQ4_XS || w.shared_up.qtype != QType::GGML_Q2_0 ||
+            w.shared_gate_up.n != static_cast<std::int32_t>(F) ||
+            w.shared_policy != ops::LinearPolicy::AllowA8 ||
+            ops::moe_workspace_bytes(w, config, 1, 64) == 0) {
+            std::cerr << "a shared gate and up of two formats: not a weight each\n";
+            ++failures;
         }
     }
     // A Q4_0 or Q4_K frag bank under an A8 policy takes w4r1 at every T (its fragment-order
@@ -2995,6 +3023,22 @@ int main(int argc, char** argv) {
                 g8.gate_up = QType::Q8_G32_FP16;
                 g8.down    = QType::Q5_G64_FP16;
                 failures += check_relocation(g8, 85U, {1, 2, 33});
+                // The shared gate and up rows in two formats (ISTA-DASLab's Qwen3.8-Flash-Next).
+                for (const auto& [gate, up, policy] :
+                     {std::tuple{QType::GGML_IQ4_XS, QType::GGML_Q2_0, ops::LinearPolicy::AllowA8},
+                      std::tuple{QType::GGML_Q3_K, QType::GGML_IQ4_XS, ops::LinearPolicy::A16Only},
+                      std::tuple{QType::Q8_G32_FP16, QType::BF16, ops::LinearPolicy::AllowA8}}) {
+                    Case two  = c;
+                    two.label = std::string("shared expert gate ") + qname(gate) + " up " +
+                                qname(up) + " E64 k6";
+                    two.shared_inter     = 256;
+                    two.shared_format    = gate;
+                    two.shared_up_format = up;
+                    two.shared_policy    = policy;
+                    failures += check_case(two, 86U, {1, 2, 4, 17, 40, 300});
+                    failures += check_invariance(two, 87U);
+                    failures += check_invariant_profile(two, 87U);
+                }
             }
             // 2a. Nemotron-H's layer class: relu^2 experts (Q4_0 / Q5_0, F of whole 32-value blocks
             //     but not whole 128-value steps), sigmoid routing with a selection bias, routed
