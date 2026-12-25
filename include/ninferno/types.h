@@ -1948,6 +1948,12 @@ struct RuntimeStats {
     std::uint64_t expert_cache_prefill_pcie_experts = 0;
     std::uint64_t expert_cache_prefill_cpu_experts  = 0;
 
+    // The companions of decode graphs (core/weight_walk.h) that gave up, 70 to 100 ms after they
+    // began: the replays they ran beside, which took that long or waited for them, and the graphs
+    // of those.
+    std::uint64_t weight_walk_gave_up        = 0;
+    std::uint64_t weight_walk_gave_up_graphs = 0;
+
     std::uint64_t root_selections                    = 0;
     std::uint64_t private_endpoint_selections        = 0;
     std::uint64_t private_turn_closure_selections    = 0;

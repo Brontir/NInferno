@@ -4,6 +4,7 @@
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/weight_input.h"
 
+#include "ops/cooperative_nodes.h"
 #include "ops/op_tester.h"
 #include "ops/linear/sm_hold.h"
 #include "ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h"
@@ -1069,6 +1070,29 @@ int verify_workspace_capacity_contract(const Geometry& geometry,
     return failures;
 }
 
+// A decode graph's companion keeps its SMs until the graph ends, and the grids of a wide call split
+// in K must not wait for them.
+int verify_beside_companion(const Geometry& geometry, std::int32_t tokens) {
+    const std::size_t cells = static_cast<std::size_t>(geometry.heads) * geometry.hidden;
+    DeviceBuffer x(static_cast<std::size_t>(geometry.hidden) * tokens * 2), ab(2 * cells * 2),
+        a_log(static_cast<std::size_t>(geometry.heads) * 4), dt_bias(a_log.bytes),
+        g(static_cast<std::size_t>(geometry.heads) * tokens * 4), beta(g.bytes);
+    WorkspaceArena workspace(
+        std::max<std::size_t>(256, ops::gdn_gating_proj_workspace_capacity_bytes(
+                                       geometry.heads, geometry.hidden, tokens, tokens)));
+    Tensor tensor_g(g.p, DType::FP32, {geometry.heads, tokens});
+    Tensor tensor_beta(beta.p, DType::FP32, {geometry.heads, tokens});
+    return check_cooperative_grids(
+        std::string("gdn_gating_proj ") + geometry.label, [&](const DeviceContext& device) {
+            ops::gdn_gating_proj(Tensor(x.p, DType::BF16, {geometry.hidden, tokens}),
+                                 bf16_weight(ab.p, 2 * geometry.heads, geometry.hidden),
+                                 Tensor(a_log.p, DType::FP32, {geometry.heads}),
+                                 Tensor(dt_bias.p, DType::FP32, {geometry.heads}), workspace,
+                                 tensor_g, tensor_beta,
+                                 {device.stream, device.multiprocessor_count()});
+        });
+}
+
 } // namespace
 
 int main() {
@@ -1097,6 +1121,9 @@ int main() {
         failures += run_projection_case(kQwen35, tokens,
                                         0x2000u + static_cast<std::uint32_t>(tokens), execution);
     }
+
+    failures += verify_beside_companion(kQwen27, 1024);
+    failures += verify_beside_companion(kQwen35, 1024);
 
     // Direct complete norm/control oracles across variable widths and the existing 35B profile.
     failures += run_norm_projection_case(kQwen27, 1, 0x3001u, norm_execution);

@@ -138,6 +138,10 @@ public:
     // tokens on an RTX 4090, 115 MB of keys and values a layer and 72 of L2, spent as much on
     // weights read twice as the companion saves.
     static void passes(cudaStream_t stream, std::uint64_t bytes) noexcept;
+    // The SMs a companion holds at this point of the capture on `stream`, until the graph ends; 0
+    // where none runs. For a grid whose CTAs all have to stand at once: launch_cooperative
+    // (core/cooperative_launch.cuh) keeps it to the others.
+    [[nodiscard]] static int sms_held(cudaStream_t stream) noexcept;
 
     // The warps of a companion, over all its CTAs.
     [[nodiscard]] int warps() const noexcept;
@@ -162,6 +166,15 @@ public:
     };
 
     [[nodiscard]] std::vector<Verdict> verdicts() const;
+
+    // The replays whose companion gave up, 70 to 100 ms after it began, and the graphs they were
+    // of. Such a replay took that long by itself, or a kernel of it waited for the companion. Of
+    // each graph as of its latest launch; any thread may ask.
+    struct GaveUp {
+        std::uint64_t replays = 0, graphs = 0;
+    };
+
+    [[nodiscard]] GaveUp gave_up() const noexcept;
 
 private:
     struct Impl;
