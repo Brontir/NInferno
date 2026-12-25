@@ -129,7 +129,10 @@ void RoundTimer::settle(DecodeGraphExecutable& row) {
             2, [&](std::size_t i, cudaStream_t s) { (i == 0 ? own_->graph : row).launch(s); });
         settled = pace_.add(ms(), us.front());
     }
-    if (!settled) pace_.take_last();
+    if (!settled) {
+        pace_.take_last();
+        ++unsettled_;
+    }
 }
 
 bool RoundTimer::waits() const {

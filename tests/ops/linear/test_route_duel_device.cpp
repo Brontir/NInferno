@@ -149,8 +149,8 @@ DuelReport quiet_start(std::span<const RecordedCall> calls, cudaStream_t stream)
         report = hold_duels(calls, kEnough, stream);
     }
     std::cout << report.lengthened << " of " << report.rows << " rows lengthened, "
-              << report.retaken << " turns taken again, " << report.off_pace
-              << " timed off the board's pace\n";
+              << report.retaken << " turns taken again, " << report.unsettled
+              << " waits unsettled, " << report.off_pace << " turns timed off the board's pace\n";
     return report;
 }
 

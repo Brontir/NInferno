@@ -72,9 +72,12 @@ public:
     // `signal_bytes`: the signals of the workspace its launches get (ArenaPage), as a model's.
     RoundTimer(cudaStream_t stream, std::size_t signal_bytes);
 
-    // The turns taken again because the board had left its pace, and the turns timed off it in the
-    // end: taken again in vain, or past the waits a timer spends.
+    // The turns taken again because the board had left its pace; the waits for a settled pace
+    // that ended without one; and the turns timed off the pace in the end, taken again in vain or
+    // past the waits a timer spends.
     [[nodiscard]] int retaken() const noexcept { return retaken_; }
+
+    [[nodiscard]] int unsettled() const noexcept { return unsettled_; }
 
     [[nodiscard]] int off_pace() const noexcept { return off_pace_; }
 
@@ -100,7 +103,7 @@ private:
     Pace pace_;
     std::chrono::steady_clock::time_point born_ = std::chrono::steady_clock::now();
     double waited_ms_                           = 0; // by the turns taken again
-    int retaken_ = 0, off_pace_ = 0;
+    int retaken_ = 0, unsettled_ = 0, off_pace_ = 0;
 };
 
 // The routes of one call on a timer, `launches` of them a row; one race a timer at a time.
