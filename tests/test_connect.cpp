@@ -88,17 +88,17 @@ struct Engine {
             b_arrived.store(true);
             res.set_content("b", "text/plain");
         });
-        // A tick every 20 ms until the client goes away.
+        // A tick every 20 ms until the client goes away. The answer ends in the releaser, not in
+        // the provider: httplib looks at the client between two calls too, and calls the provider
+        // no more once it is gone (2 of 240 runs under load).
         server.Get("/stream", [this](const httplib::Request&, httplib::Response& res) {
-            res.set_chunked_content_provider("text/event-stream", [this](std::size_t,
-                                                                         httplib::DataSink& sink) {
-                std::this_thread::sleep_for(20ms);
-                if (!sink.is_writable() || !sink.write("tick\n", 5)) {
-                    stream_saw_close.store(true);
-                    return false;
-                }
-                return true;
-            });
+            res.set_chunked_content_provider(
+                "text/event-stream",
+                [](std::size_t, httplib::DataSink& sink) {
+                    std::this_thread::sleep_for(20ms);
+                    return sink.is_writable() && sink.write("tick\n", 5);
+                },
+                [this](bool whole) { stream_saw_close.store(!whole); });
         });
         // Five chunks 50 ms apart, then the end.
         server.Get("/finite", [](const httplib::Request&, httplib::Response& res) {
