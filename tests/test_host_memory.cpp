@@ -178,20 +178,22 @@ void free_pages_checks() {
     check(!zoneinfo_free_above_watermark(zones, {5}), "a node with no zone");
     check(!zoneinfo_free_above_watermark("", {}), "empty zoneinfo");
 
-    // Places a pin moves pages out of: CMA's by its total or by its free pages alone, the Movable
-    // zone's where it holds any.
+    // Places a pin moves pages out of: CMA's by the zones or its total, the Movable zone's where it
+    // holds any.
     using ninferno::pages_may_need_moving;
-    const std::string no_movable = "Node 0, zone   Normal\n  pages free 9\n        managed  4096\n"
-                                   "Node 0, zone  Movable\n  pages free 0\n        managed  0\n"
-                                   "Node 0, zone   Device\n        managed  7\n";
-    const std::string movable =
-        "Node 0, zone  Movable\n  pages free 5\n        present  4096\n        managed  4096\n";
-    check(!pages_may_need_moving("CmaTotal: 0 kB\nCmaFree: 0 kB\n", no_movable), "no such pages");
+    const std::string none =
+        "Node 0, zone   Normal\n  pages free 9\n        managed  4096\n        cma      0\n"
+        "Node 0, zone  Movable\n  pages free 0\n        managed  0\n        cma      0\n"
+        "Node 0, zone   Device\n        managed  0\n";
+    check(!pages_may_need_moving(none, "CmaTotal: 0 kB\nCmaFree: 0 kB\n"), "no such pages");
     check(!pages_may_need_moving("", ""), "neither file");
-    check(pages_may_need_moving("CmaTotal: 65536 kB\nCmaFree: 0 kB\n", ""), "CMA in use");
-    check(pages_may_need_moving("CmaTotal: 0 kB\nCmaFree: 6922832 kB\n", no_movable),
+    check(pages_may_need_moving("Node 0, zone   Normal\n        managed  9\n        cma  4325376\n",
+                                "CmaTotal: 0 kB\n"),
           "CMA that its total does not name");
-    check(pages_may_need_moving("CmaTotal: 0 kB\n", movable), "a Movable zone");
+    check(pages_may_need_moving("", "CmaTotal: 65536 kB\nCmaFree: 0 kB\n"),
+          "CMA on a kernel whose zones do not tell");
+    check(pages_may_need_moving(none + "Node 1, zone  Movable\n        managed  4096\n", ""),
+          "a Movable zone");
     const std::string slow = ninferno::slow_pin_text(std::uint64_t{34} << 30, 78);
     check(slow.find("34.00 GiB") != std::string::npos && slow.find("78 s") != std::string::npos,
           "a slow pin names its bytes and its time");

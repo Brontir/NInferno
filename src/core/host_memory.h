@@ -126,13 +126,13 @@ void require_host_tier_fits(const HostTierBytes& tier, const HostMemory& memory)
 // what to do. Empty where the host memory cannot be read.
 [[nodiscard]] std::string pin_refusal_hint();
 
-// Whether pages of this host may lie where a device's pin may not hold them, by the texts of
-// /proc/meminfo and /proc/zoneinfo: in a block of the contiguous memory allocator (CMA) or in the
-// Movable zone (memory plugged in later, a virtual machine's). Linux gives such pages to a process
-// like any others and moves them when it is asked to pin them. CMA's total alone does not tell:
-// Ubuntu's kernel 7.0.0-44 names 0 and has 16 GiB of them free.
-[[nodiscard]] bool pages_may_need_moving(std::string_view meminfo, std::string_view zoneinfo);
-// This host's; false where the two cannot be read.
+// Whether a process's pages may lie where a device's pin may not hold them, by the texts of
+// /proc/zoneinfo and /proc/meminfo: in a block of the contiguous memory allocator (CMA) or in the
+// Movable zone (memory plugged in later, a virtual machine's). Linux gives such pages out like any
+// others and moves them when it is asked to pin them. The zones tell of CMA's blocks where
+// CmaTotal may not: Ubuntu's kernel 7.0.0-44 names 0 and has 17 GiB of them.
+[[nodiscard]] bool pages_may_need_moving(std::string_view zoneinfo, std::string_view meminfo);
+// This host's; false where neither can be read.
 [[nodiscard]] bool host_pages_may_need_moving();
 
 // What a pin that does not end says of itself: its bytes, how long it has taken, the kernel and the

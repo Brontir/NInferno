@@ -5,7 +5,6 @@
 
 #include <cuda_runtime.h>
 
-#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -361,28 +360,6 @@ private:
     std::thread watch_;
 };
 
-// cudaHostRegister of memory the driver did not make. With `move_first` a small piece at a time is
-// pinned and let go before the whole.
-//
-// A page may lie where a pin may not hold it (host_pages_may_need_moving), and Linux then moves it
-// first. It takes all such pages of a call off its lists at once. Where a new place has to be put
-// together from smaller ones it waits, before it does, until no more than a sixteenth of the listed
-// pages are off: with more of them in one call it waits for itself, for ever. So stood a pin of
-// 40 GiB on a host of 128 with 7.1 GiB of them in such places. A piece's are far fewer, and once
-// moved they stay: the same 40 GiB in 5.6 s.
-cudaError_t register_host_pages(void* memory, std::size_t bytes, bool move_first) noexcept {
-    // A sixteenth of the pages in use, on a host that uses one GiB.
-    constexpr std::size_t kPiece = std::size_t{64} << 20;
-    for (std::size_t from = 0; move_first && bytes > kPiece && from < bytes; from += kPiece) {
-        void* const piece = static_cast<char*>(memory) + from;
-        cudaError_t err =
-            cudaHostRegister(piece, std::min(kPiece, bytes - from), cudaHostRegisterDefault);
-        if (err == cudaSuccess) { err = cudaHostUnregister(piece); }
-        if (err != cudaSuccess) { return err; }
-    }
-    return cudaHostRegister(memory, bytes, cudaHostRegisterDefault);
-}
-
 } // namespace
 
 PinnedHostBuffer::PinnedHostBuffer(std::size_t size_bytes) {
@@ -400,11 +377,10 @@ PinnedHostBuffer::PinnedHostBuffer(std::size_t size_bytes) {
 PinnedHostBuffer::PinnedHostBuffer(std::unique_ptr<HostPages> pages) {
     if (pages == nullptr) { throw std::invalid_argument("PinnedHostBuffer over no pages"); }
 
-    void* const ptr       = pages->wait();
-    const bool move_first = pages->may_need_moving() || host_pages_may_need_moving();
+    void* const ptr = pages->wait();
     const PinWatch watch(pages->size());
-    check_pin(register_host_pages(ptr, pages->size(), move_first), "cudaHostRegister failed",
-              pages->size());
+    check_pin(cudaHostRegister(ptr, pages->size(), cudaHostRegisterDefault),
+              "cudaHostRegister failed", pages->size());
 
     data_  = ptr;
     size_  = pages->size();

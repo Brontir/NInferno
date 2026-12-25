@@ -30,7 +30,7 @@ constexpr std::chrono::nanoseconds kWorth    = std::chrono::milliseconds(1);
 
 std::unique_ptr<HostPages> HostPages::make(std::size_t bytes) {
 #ifdef __linux__
-    if (bytes == 0) { return nullptr; }
+    if (bytes == 0 || host_pages_may_need_moving()) { return nullptr; }
     void* const mapped = mmap(nullptr, bytes + kPiece, PROT_READ | PROT_WRITE,
                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (mapped == MAP_FAILED) { return nullptr; }
@@ -45,7 +45,7 @@ std::unique_ptr<HostPages> HostPages::make(std::size_t bytes) {
 HostPages::HostPages(void* mapped, std::size_t bytes)
     : mapped_(mapped), data_(static_cast<char*>(mapped) +
                              (kPiece - reinterpret_cast<std::uintptr_t>(mapped) % kPiece) % kPiece),
-      size_(bytes), may_need_moving_(host_pages_may_need_moving()) {
+      size_(bytes) {
 #ifdef __linux__
     (void)madvise(data_, size_, MADV_HUGEPAGE); // a kernel without them makes small ones
     // A fork copies pinned pages there and then: 3 GiB took it 0.9 s and as much memory again.

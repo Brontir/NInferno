@@ -1,5 +1,6 @@
 // Host memory whose pages threads of its own make (core/host_pages.h), without a device.
 
+#include "core/host_memory.h"
 #include "core/host_pages.h"
 
 #include <cstdio>
@@ -53,6 +54,11 @@ std::size_t made(void* data, std::size_t bytes) {
 int main() {
     using ninferno::HostPages;
     constexpr std::size_t kLarge = std::size_t{2} << 20;
+    if (ninferno::host_pages_may_need_moving()) {
+        expect(HostPages::make(4 * kLarge) == nullptr, "pages that a pin would have to move", -1);
+        if (failures == 0) { std::puts("host pages: this host leaves them to the driver"); }
+        return failures == 0 ? 0 : 1;
+    }
     // One small piece, whole pieces, and a rest of a page.
     for (const std::size_t bytes : {std::size_t{17}, 4 * kLarge, 9 * kLarge + 4097}) {
         for (const int threads : {-1, 0, 1, 2, 3}) {

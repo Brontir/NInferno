@@ -22,7 +22,13 @@ namespace ninferno {
 class HostPages {
 public:
     // Starts making the pages of `bytes`. Null where the system has none of the kind (Windows) or
-    // refuses the address range.
+    // refuses the address range, and where a pin may have to move some of them first
+    // (host_pages_may_need_moving), which the driver's own memory never needs.
+    //
+    // Such a pin can last for ever. It takes all the pages it moves off the kernel's lists at once,
+    // and where a new place has to be put together from smaller ones the kernel waits, before it
+    // does, until no more than a sixteenth of the listed pages are off: the pin waits for itself.
+    // So stood 40 GiB on a host of 128 with 7.1 GiB of them in CMA blocks.
     [[nodiscard]] static std::unique_ptr<HostPages> make(std::size_t bytes);
     ~HostPages();
 
@@ -34,12 +40,6 @@ public:
     // The memory, once all of its pages are there.
     [[nodiscard]] void* wait() noexcept;
 
-    // Whether the host had places left, before the pages were made, that a pin moves them out of
-    // (host_pages_may_need_moving). Once they are made it may have none: these pages took them.
-    [[nodiscard]] bool may_need_moving() const noexcept { return may_need_moving_; }
-
-    void expect_moving() noexcept { may_need_moving_ = true; } // for a test, on any host
-
 private:
     HostPages(void* mapped, std::size_t bytes);
     void make_pieces() noexcept;
@@ -47,7 +47,6 @@ private:
     void* mapped_; // the address range
     char* data_;   // the memory in it, from a boundary of 2 MiB on
     std::size_t size_;
-    bool may_need_moving_;
     std::atomic<std::size_t> next_{0};      // the first piece nobody makes yet
     std::atomic<std::int64_t> spent_ns_{0}; // on the pieces' first bytes: making a huge page
     std::atomic<std::int64_t> made_{0};     // so many of them
