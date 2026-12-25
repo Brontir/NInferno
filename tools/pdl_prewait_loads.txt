@@ -12,9 +12,9 @@
 gemma4::decode_gate_up_kernel< 0
 
 # Generic MoE SIMT router (moe_router_simt.cu): the first steps of each warp's router row, the
-# router weight - its codes (24) at a row stride of K (12) - load before the wait; x, the bias, the
+# router weight - its codes (0) at a row stride of K (32) - load before the wait; x, the bias, the
 # logits and the fold's buffers are touched after it.
-moe::router_simt_kernel< 12,24
+moe::router_simt_kernel< 0,32
 
 # Qwen3.5 sparse MoE D3 (decode, path-tiled): x (0) is the call's input; the shared expert's
 # plane - codes (56), scales (72), NVFP4 divisors (80) and divisor_rows (88) - is a weight. The
