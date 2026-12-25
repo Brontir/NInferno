@@ -42,8 +42,8 @@ namespace ninferno::spec {
 struct DrafterDecl; // spec/registry.h
 
 // The draft head rows an artifact's drafters read (spec/proposal_rows.h): its text component's
-// proposal head, for MTP and DFlash where it takes their final hidden states, each drafter's own
-// leading rows (proposal.drafter_rows) or all of them. Empty without a proposal head.
+// proposal head, for the drafters whose final hidden states it takes, each drafter's own leading
+// rows (proposal.drafter_rows) or all of them. Empty without a proposal head.
 [[nodiscard]] ProposalRows artifact_proposal_rows(const artifact::Directory& dir);
 
 struct ManifestDrafter {

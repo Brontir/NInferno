@@ -387,21 +387,14 @@ ninferno_add_op_test(ninferno_gdn_input_proj_conv_snapshot_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gdn_input_proj_conv_snapshot.cpp"
   LIBRARIES ninferno_ops)
 
-ninferno_add_op_test(ninferno_gdn_input_proj_conv_record_test
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gdn_input_proj_conv_record.cpp"
-  LIBRARIES ninferno_ops)
-
-ninferno_add_op_test(ninferno_gated_delta_net_replay_record_test
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gated_delta_net_replay_record.cpp"
+# A verify's GDN layer past its projection and the fold of its records: a column's bytes are its
+# text's in a prefill.
+ninferno_add_op_test(ninferno_gated_delta_net_mix_record_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gated_delta_net_mix_record.cpp"
   LIBRARIES ninferno_ops)
 
 ninferno_add_op_test(ninferno_gdn_replay_fold_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gdn_replay_fold.cpp"
-  LIBRARIES ninferno_ops)
-
-# Columns beside a chain in the GDN layers of a verify: a side column's bytes are its text's.
-ninferno_add_op_test(ninferno_gdn_side_columns_test
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gdn_side_columns.cpp"
   LIBRARIES ninferno_ops)
 
 include("${CMAKE_CURRENT_LIST_DIR}/linear/tests.cmake")

@@ -11,16 +11,15 @@
 
 namespace ninferno::ops::detail {
 
-template <class Shape, class G, bool KeyMask = false>
+template <class Shape, class G>
 void invoke_causal_prompt(const CausalAttentionOperands& p, typename Shape::Codec::Cache cache,
                           const CausalPromptMetadata& metadata, dim3 grid,
-                          const CausalPromptBlocks& blocks, cudaStream_t stream,
-                          CausalKeyBlockMask key_mask = {}) {
-    static constexpr auto kernel = causal_prompt_kernel<Shape, G, KeyMask>;
+                          const CausalPromptBlocks& blocks, cudaStream_t stream) {
+    static constexpr auto kernel = causal_prompt_kernel<Shape, G>;
     static ::ninferno::PerDevice<bool> status;
     ::ninferno::allow_dynamic_smem(status, kernel, Shape::kSharedBytes);
     kernel<<<grid, Shape::kThreads, Shape::kSharedBytes, stream>>>(
-        p.q, cache, metadata, p.positions, p.scale, p.out, p.width, blocks, key_mask);
+        p.q, cache, metadata, p.positions, p.scale, p.out, p.width, blocks);
     CUDA_CHECK(cudaGetLastError());
 }
 

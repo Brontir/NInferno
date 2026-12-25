@@ -13,7 +13,6 @@
 
 #include "core/arena.h"
 #include "core/tensor.h"
-#include "ninferno/ops/gated_delta_net.h"
 #include "ninferno/ops/weight_input.h"
 
 #include <cuda_runtime.h>
@@ -83,8 +82,8 @@ inline constexpr std::size_t kSideBySideMaxProjections = 4; // q, k, v and the g
                                         std::span<const SideBySideProjection> projections,
                                         DeviceArena& work, cudaStream_t stream);
 
-// gdn_input_proj_conv_snapshot / _record on a segmented q/k/v/z projection. Shapes and effects
-// match the fused Ops (gdn_input_proj.h); query/key/value rows come from the outputs' extents.
+// gdn_input_proj_conv_snapshot on a segmented q/k/v/z projection. Shapes and effects match the
+// fused Op (gdn_input_proj.h); query/key/value rows come from the outputs' extents.
 [[nodiscard]] std::size_t segmented_gdn_conv_workspace_capacity_bytes(
     const SegmentedProjectionWeights& weights, std::int32_t channels, std::int32_t batch_size,
     std::int32_t min_width, std::int32_t max_width);
@@ -94,12 +93,6 @@ void segmented_gdn_input_proj_conv_snapshot(
     Tensor& conv_states, const Tensor& valid_columns, const Tensor& initial_state_slots,
     const Tensor& snapshot_base_slots, Tensor& query, Tensor& key, Tensor& value, Tensor& z,
     WorkspaceArena& workspace, cudaStream_t stream);
-
-void segmented_gdn_input_proj_conv_record(
-    const Tensor& x, const SegmentedProjectionWeights& weights, const Tensor& conv_weight,
-    const Tensor& conv_states, const Tensor& valid_columns, const Tensor& initial_state_slots,
-    Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value, Tensor& z,
-    WorkspaceArena& workspace, cudaStream_t stream, const GdnSideColumns* sides = nullptr);
 
 // gdn_norm_gating_proj on a segmented a/b projection of any head count:
 //   h = x * rsqrt(mean(x^2) + eps) * (1 + norm_weight)   (BF16 output)

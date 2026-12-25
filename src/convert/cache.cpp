@@ -1,4 +1,5 @@
 #include "convert/cache.h"
+#include "artifact/formats.h"
 #include "artifact/reader.h"
 #include "convert/checks.h"
 #include "convert/drafters.h"
@@ -109,17 +110,19 @@ bool unquantized_drafter_attention(const std::filesystem::path& artifact) {
 }
 
 bool default_head_outdated(const std::filesystem::path& artifact, int revision) {
-    if (revision >= 8) { return false; }
+    if (revision >= 11) { return false; }
     std::ifstream stream(artifact.string() + ".conversion.json");
     if (!stream) { return false; }
-    bool dflash = false, mtp = false, proposal = false, mtp_rows = false;
+    bool dflash = false, dflash2 = false, mtp = false, proposal = false, mtp_rows = false;
+    bool qwen4 = false, wide = false;
     try {
         const OJson report = OJson::parse(stream);
         // Only a Qwen target's (default_proposal), and only where this build finds the ranking.
         const auto& text   = report.at("components").at("text");
         const auto& config = text.at("config");
         const auto type    = config.value("model_type", std::string());
-        if ((type != "qwen3_5_text" && type != "qwen3_5_moe_text") ||
+        qwen4              = type == "qwen4_moe_text";
+        if ((type != "qwen3_5_text" && type != "qwen3_5_moe_text" && !qwen4) ||
             !resolve_ranking(kDefaultProposalRanking, std::filesystem::current_path())) {
             return false;
         }
@@ -129,8 +132,15 @@ bool default_head_outdated(const std::filesystem::path& artifact, int revision) 
             for (const auto& name : method.value("parameters", OJson::array())) {
                 if (!name.is_string()) { continue; }
                 const auto& text_name = name.get_ref<const std::string&>();
+                // The drafters' head and a companion's layers, stored Q4 since revision 11.
+                if (text_name == "proposal/head" ||
+                    (text_name.starts_with("dflash") && text_name.ends_with("/attention/query"))) {
+                    wide = wide || proposal_requantized(artifact::parse_format(
+                                       method.value("format", std::string())));
+                }
                 proposal = proposal || text_name.starts_with("proposal/");
                 dflash   = dflash || text_name.starts_with("dflash/");
+                dflash2  = dflash2 || text_name.starts_with("dflash2/");
                 mtp      = mtp || text_name.starts_with("mtp/");
             }
         }
@@ -141,6 +151,18 @@ bool default_head_outdated(const std::filesystem::path& artifact, int revision) 
             mtp_rows = rows != head->end() && rows->is_object() && rows->contains("mtp");
         }
     } catch (const std::exception&) { return false; }
+    if (wide) { return true; }
+    // Whether the artifact's head takes the drafter's final hidden states.
+    const auto serves = [&](const char* final_hidden) {
+        const artifact::Reader reader(artifact);
+        return reader.directory().uses.contains(
+            {std::string("proposal/head"), std::string(final_hidden)});
+    };
+    try {
+        if (dflash2 && (!proposal || !serves("dflash2/final_hidden"))) { return true; }
+        // Qwen4's conversions had revision 8's head from the first.
+        if (revision >= 8 || qwen4) { return false; }
+    } catch (const std::exception&) { return false; }
     // Without a head: one with MTP layers or a DFlash companion takes one now. With one: the
     // head revision 6 gave served DFlash alone, so one with MTP layers takes MTP's use too; and a
     // head made for MTP and DFlash at revisions 6 and 7 has MTP read DFlash's rows, where MTP's
@@ -150,9 +172,7 @@ bool default_head_outdated(const std::filesystem::path& artifact, int revision) 
     if (dflash && !mtp_rows) { return true; }
     if (revision != 6) { return false; }
     try {
-        const artifact::Reader reader(artifact);
-        return !reader.directory().uses.contains(
-            {std::string("proposal/head"), std::string("mtp/final_hidden")});
+        return !serves("mtp/final_hidden");
     } catch (const std::exception&) { return false; }
 }
 

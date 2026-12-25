@@ -198,19 +198,22 @@ bool default_proposal_possible(const PlannedTarget& target, const SpeculationAsk
     // The families whose Engine drafts through the ranked proposal head (Qwen 3.5 and Qwen4).
     if (!spec::engine_support(target.facts.model.model_type).proposal_head) { return false; }
     const bool mtp = ask.automatic || ask.given.backend == SpeculativeBackend::Mtp;
-    // A drafter file given (--drafter) drafts in the DFlash companion's place.
-    const bool dflash = ask.given.drafter.empty() &&
-                        (ask.automatic || ask.given.backend == SpeculativeBackend::DFlash);
-    if (!mtp && !dflash) { return false; }
+    // A drafter file given (--drafter) drafts in the companion's place.
+    const auto companion = [&](std::string_view kind) {
+        return ask.given.drafter.empty() &&
+               ((ask.automatic && (kind == "dflash" || kind == "dflash2")) ||
+                (ask.given.backend == SpeculativeBackend::DFlash && kind == "dflash") ||
+                (ask.given.backend == SpeculativeBackend::DFlash2 && kind == "dflash2"));
+    };
+    if (!mtp && !companion("dflash") && !companion("dflash2")) { return false; }
     if (!convert::resolve_ranking(convert::kDefaultProposalRanking, std::filesystem::current_path())) {
         return false;
     }
     // The model's own MTP layers draft with the head too.
     if (mtp && target.facts.shape.builtin_mtp) { return true; }
-    if (!dflash) { return false; }
     try {
         for (const spec::DrafterDecl& d : declared_drafters(target).attached) {
-            if (!d.component.empty() && d.kind == "dflash") { return true; }
+            if (!d.component.empty() && companion(d.kind)) { return true; }
         }
     } catch (const std::exception&) {}
     return false;
@@ -234,7 +237,9 @@ std::optional<spec::ProposalRows> planned_rows(const PlanSourceFacts& facts,
     at.proposal_planned = true;
     // A companion's bytes are read after its subject is planned (attached_drafter_memory). Left
     // out of the round they ask for 8,192 rows less, 3 % of the head.
-    at.proposal_drafter_bytes = subject.components.contains("dflash") ? 1.0 : 0.0;
+    for (const char* drafter : {"dflash", "dflash2"}) {
+        if (subject.components.contains(drafter)) { at.proposal_drafter = {1.0, drafter}; }
+    }
     return proposal_at(facts, at).rows;
 }
 
@@ -450,10 +455,8 @@ ProposalHead planned_proposal_head(const runtime::PlanModelFacts& model,
     if (model.proposal_bytes == 0 || !speculative.drafter.empty()) {
         return speculative.proposal_head;
     }
-    const bool serves =
-        (speculative.backend == SpeculativeBackend::Mtp && model.proposal_serves_mtp) ||
-        (speculative.backend == SpeculativeBackend::DFlash && model.proposal_serves_dflash);
-    return model_draft_head(serves, speculative.backend, speculative.proposal_head);
+    return model_draft_head(model.proposal_serves(speculative.backend), speculative.backend,
+                            speculative.proposal_head);
 }
 
 PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,

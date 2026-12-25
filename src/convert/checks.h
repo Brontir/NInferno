@@ -83,35 +83,41 @@ void load_resources(Model& model, const std::filesystem::path& root, std::uint64
 // (tools/freq_corpus/fixtures/ranking, installed with the registry's rankings).
 inline constexpr const char* kDefaultProposalRanking = "ranking.train.counts.i64";
 
-// The proposal head a Qwen target with MTP layers or a DFlash drafter gets without --proposal
-// (spec/draft_head.h), for those drafters (DFlash2's fused top-k runs only on the 131072-row Q4
-// head, so it keeps the full head): for each, the rows from the ranking's counts and the share of
-// its round's stored bytes the full draft head reads (MTP: k heads over the target's pass and k
-// MTP passes; DFlash: one over the target's pass, the drafter's component and the head), at its
-// default depth; the head keeps the most rows any of them asks for. rows 0: the target has no
-// such drafter, its facts are unreadable, or no restriction pays. `note` says what the choice
-// rested on.
+// The proposal head a Qwen target with MTP layers or a DFlash or DFlash2 drafter gets without
+// --proposal (spec/draft_head.h), for those drafters: for each, the rows from the ranking's counts
+// and the share of its round's stored bytes the full draft head reads (MTP: k heads over the
+// target's pass and k MTP passes; DFlash and DFlash2: one over the target's pass, the drafter's
+// component and the head), at its default depth; the head keeps the most rows any of them asks
+// for. rows 0: the target has no such drafter, its facts are unreadable, or no restriction pays.
+// `note` says what the choice rested on.
 struct DefaultProposal {
     std::uint64_t rows = 0;
-    std::vector<std::string> drafters; // the components it serves ("mtp", "dflash")
+    std::vector<std::string> drafters; // the components it serves ("mtp", "dflash", "dflash2")
     std::map<std::string, std::uint64_t> drafter_rows; // the rows each of them asks alone
     std::string note;
 };
 [[nodiscard]] DefaultProposal default_proposal(const Model& model, const Recipe& recipe,
                                                const std::filesystem::path& ranking);
+// Whether the proposal head's rows of a head published in the blocks `published` are stored in
+// NInferno's Q4: where that saves a fifth of them (Q5_K and wider). Others keep the file's blocks
+// (convert.cpp keep_published).
+[[nodiscard]] bool proposal_requantized(QType published);
+
 // The bytes the proposal head default_proposal gives a target take, from what a plan knows before
 // the conversion: the head's stored bytes (0: unknown, an unquantized checkpoint's: stored as its
-// default recipe stores it, qwen3_5_recipe_head_format of qwen3_5_checkpoint_recipe(`moe`), its
-// rows gathered to the recipe's Q4), the target's weights, its MTP layers' (0: none) and its DFlash drafter's (0:
-// none), the vocabulary and width. The rows from the default ranking as default_proposal finds
-// it (the most MTP 3 and DFlash 7 ask for), with their int32 token ids; 0 when it is not found
-// or nothing pays.
+// default recipe stores it, qwen3_5_recipe_head_format of qwen3_5_checkpoint_recipe(`moe`)), the
+// target's weights, its MTP layers' (0: none) and what a
+// pass of its block drafter reads, the vocabulary and width. The rows from the default ranking as
+// default_proposal finds it (the most MTP 3 and the block drafter's 7 ask for), with their int32
+// token ids; 0 when it is not found or nothing pays.
+struct BlockDrafter {
+    double bytes     = 0;        // 0: none
+    std::string mode = "dflash"; // or "dflash2"
+};
 struct PlannedProposal {
     std::uint64_t bytes = 0;
-    bool mtp            = false; // MTP asks rows (the head serves it)
-    bool dflash         = false; // DFlash asks rows
-    // The rows each reads, by speculation mode, as the converted artifact records them
-    // (DefaultProposal::drafter_rows, spec::artifact_proposal_rows).
+    // The rows each drafter it serves reads, by speculation mode, as the converted artifact records
+    // them (DefaultProposal::drafter_rows, spec::artifact_proposal_rows).
     spec::ProposalRows rows;
 };
 // `mtp_read`: what an MTP pass reads (a MoE MTP layer's routed experts at one row's share;
@@ -120,16 +126,17 @@ struct PlannedProposal {
 // the MTP layers and the token embedding left out, a MoE's routed experts apart, read at the
 // verified rows' share: spec::moe_read_fraction); nullptr: `target_bytes` less the MTP layers.
 [[nodiscard]] PlannedProposal planned_proposal(double head_bytes, double target_bytes,
-                                               double mtp_bytes, double drafter_bytes,
+                                               double mtp_bytes, const BlockDrafter& drafter,
                                                std::uint64_t vocab, std::uint64_t hidden,
                                                bool moe = false, double mtp_read = -1,
                                                const spec::PassFacts* target = nullptr);
+
 [[nodiscard]] inline std::uint64_t planned_proposal_bytes(double head_bytes, double target_bytes,
-                                                          double mtp_bytes, double drafter_bytes,
+                                                          double mtp_bytes,
+                                                          const BlockDrafter& drafter,
                                                           std::uint64_t vocab, std::uint64_t hidden,
                                                           bool moe = false) {
-    return planned_proposal(head_bytes, target_bytes, mtp_bytes, drafter_bytes, vocab, hidden, moe)
-        .bytes;
+    return planned_proposal(head_bytes, target_bytes, mtp_bytes, drafter, vocab, hidden, moe).bytes;
 }
 
 // select_shortlist(counts, n, force_include).

@@ -56,7 +56,6 @@ inline constexpr std::string_view kRouteRules    = "src/ops/generic/route_rules.
 // key is a definition there, it does not audit the files' other definitions).
 inline constexpr std::string_view kPromptSchedule =
     "src/ops/softmax_attention/dense/causal_cache/prompt/schedule.h";
-inline constexpr std::string_view kMaskedSweeps     = "src/ops/qwen4_qsa/masked_sweeps.h";
 inline constexpr std::string_view kGemma4Attention = "src/ops/softmax_attention/gemma4/launch.cu";
 inline constexpr std::string_view kQ5LinearAdd     = "src/ops/linear_add/q5/q5_linear_add_plan.cpp";
 inline constexpr std::string_view kGdnConv         = "src/ops/gdn_input_proj/gdn_projected_conv.cu";
@@ -722,11 +721,6 @@ inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
 
 // --- Kernels' own launch constants, fitted on lab boards.
 inline constexpr FittedHoldout kKernelHoldouts[] = {
-    {kMaskedSweeps, "kMaskedSweepHalfPercent",
-     Holdout::none(
-         "one RTX 5090 timing at 64K context: a four-warp CTA, or an eight-warp CTA of 64 "
-         "rows, sweeps in about 0.72 of a full eight-warp CTA's time",
-         "one card: none left out; every board takes the figure", "qwen4_qsa/masked_sweeps.h")},
     {kPromptSchedule, "kCausalPromptLaunchPercent", h_prompt_schedule},
     {kPromptSchedule, "kCausalPromptParallelPercent", h_prompt_schedule},
     {kPromptSchedule, "kBf16PromptCtas", h_prompt_half},
