@@ -189,7 +189,6 @@ int run_profile(std::int32_t input_rows) {
 
     quantized_weight::PatternedWeightOptions weight_options;
     weight_options.row_split_scale = quantized_weight::RowSplitScalePattern::Tiny;
-    weight_options.row_split_codes = quantized_weight::RowSplitCodePattern::Hashed;
     input_projection::DevicePackedWeight projection_weight(quantized_weight::make_patterned_weight(
         QType::Q8_G32_FP16, kHidden, input_rows, 503U + static_cast<std::uint32_t>(input_rows),
         weight_options));

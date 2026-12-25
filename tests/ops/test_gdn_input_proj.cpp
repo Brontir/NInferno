@@ -260,8 +260,7 @@ int verify_output_range_sampled(std::string_view label, const GuardedBf16Tensor&
                                 const std::vector<float>& activation, std::int32_t hidden,
                                 std::int32_t tokens, const ReductionCriterion& criterion,
                                 std::int32_t sample_count = 7) {
-    const std::vector<double> values     = output.values();
-    const std::vector<std::int32_t> rows = sampled_rows(output_rows, sample_count);
+    const std::vector<double> values = output.values();
     std::vector<std::int32_t> selected_tokens;
     for (const std::int32_t token :
          {0, 1, tokens / 4, tokens / 2, (3 * tokens) / 4, tokens - 2, tokens - 1}) {
@@ -271,6 +270,8 @@ int verify_output_range_sampled(std::string_view label, const GuardedBf16Tensor&
             selected_tokens.push_back(token);
         }
     }
+    const std::vector<std::int32_t> rows =
+        sampled_rows(output_rows, enough_rows(selected_tokens.size(), sample_count));
     std::vector<double> actual;
     std::vector<double> expected;
     actual.reserve(rows.size() * selected_tokens.size());
