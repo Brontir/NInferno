@@ -1316,11 +1316,11 @@ std::optional<int> ring_schedule_of(std::string_view route) {
 // of 16-bit activations the one word an output they all add to).
 //
 // The share has two sides: the SM's, its units' instructions, one a clock on each of its four
-// partitions, with the partitions' MMAs; and the read of the weight at the die's ceiling, or what
-// DRAM gives for its runs (ring_read_slowdown). A CTA reads a unit while it multiplies the one
-// before, so the first unit's read and the last one's product stand alone, a unit's product more
-// ends the call (the sums, the slowest CTA), and the rest take both at once: their 4-norm, the
-// longer side and little more (other kernels' rounds take the root of squares).
+// partitions, with the partitions' MMAs; and the read of the weight at the die's ceiling. A CTA
+// reads a unit while it multiplies the one before, so the first unit's read and the last one's
+// product stand alone, a unit's product more ends the call (the sums, the slowest CTA), and the
+// rest take both at once: their 4-norm, the longer side and little more (other kernels' rounds take
+// the root of squares).
 //
 // An MMA of 16 values holds its partition for half of what one of 32 does. Alone it takes 16
 // clocks on an RTX 50 and 8 on an RTX 30 or 40 (isa_probe 19), but other warps' instructions go on
@@ -1345,13 +1345,8 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const g::RingWork work   = g::ring_work(codec);
     const g::RingTile tile =
         g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T), k, c.cc);
-    const int banks = static_cast<int>(memory_of(c).banks);
-    const g::RingBoard board{static_cast<int>(c.sms),
-                             static_cast<int>(c.smem_sm),
-                             c.bpc,
-                             banks,
-                             c.cc,
-                             g::ring_rows_a_clock(banks, static_cast<int>(c.sms), c.clk)};
+    const g::RingBoard board{static_cast<int>(c.sms), static_cast<int>(c.smem_sm), c.bpc, c.banks,
+                             c.cc};
     const g::RingGrid grid = g::ring_grid(shape, work, tile, static_cast<int>(rows), k, board);
     const double eights    = tile.columns / 8.0;
     const double products  = g::ring_products(work);
@@ -1367,10 +1362,7 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const double clock = c.cc >= 89 ? kRingClock * c.clk : c.clk;
     const double sm =
         load.units * (tile.threads() / 32.0) / kPartitions * (instructions + mma) / clock;
-    // The weight at the rate its runs get of DRAM, two units' at once where the tile reads ahead.
-    const double read =
-        bytes / (c.bus * c.ceil) *
-        g::ring_read_slowdown(shape, tile.superblocks * (grid.ahead ? 2 : 1), k, board);
+    const double read = bytes / (c.bus * c.ceil);
     const int parts   = grid.ctas * tile.columns * tile.rows / 4;
     // The quantizer's launch and the tile's behind it, each at the mode's: a graph's node is half a
     // stream's launch.
