@@ -418,8 +418,8 @@ What the timer does not choose is the clocks. A board at the limit of its power 
 ones than a start's duels run at, whose rows draw less: the RTX 2080 Ti at 1,680 to 1,725 MHz
 under a steady load and 1,875 to 1,965 in its duels, an RTX 3090 at 1,725 to 1,755 and 1,950 to
 1,995. On the RTX 3090 the rows took the same at either: 17 calls that a first start timed at
-1,710 MHz, before the limit let go, lie within 1 % of the same calls at 1,965. On the RTX 2080 Ti
-they do not. Of the head's two routes `rmma.m1.n1.w1x8` leads by 2 % at the higher clocks (985 us
+1,710 MHz, before the limit let go, lie within 2 % of the same calls at 1,965, most within 0.5.
+On the RTX 2080 Ti they do not. Of the head's two routes `rmma.m1.n1.w1x8` leads by 2 % at the higher clocks (985 us
 to 1,005) and trails by 6.5 % at the lower (1,190 to 1,112), so a first start gives the head now
 one and now the other.
 
