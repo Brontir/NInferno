@@ -14,6 +14,15 @@ void attention_projection(const Tensor& hidden, const AttentionParameters& param
                           Tensor& query, Tensor& gate, Tensor& key, Tensor& value,
                           WorkspaceArena& workspace, cudaStream_t stream);
 
+// The keys and values alone, of columns whose queries nobody asks: the two published matrices where
+// the projection keeps them apart, else the whole of it, its queries and gates into scratch.
+[[nodiscard]] std::size_t
+attention_kv_projection_workspace_bytes(const AttentionParameters& parameters,
+                                        const AttentionConfig& attention, std::int32_t columns);
+void attention_kv_projection(const Tensor& hidden, const AttentionParameters& parameters,
+                             const AttentionConfig& attention, Tensor& key, Tensor& value,
+                             WorkspaceArena& workspace, cudaStream_t stream);
+
 void text_rope(const Tensor& positions, const RopeConfig& config, Tensor& query,
                DeviceExecutionView execution);
 void text_rope(const Tensor& positions, const RopeConfig& config, Tensor& query, Tensor& key,
