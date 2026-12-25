@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The law that cuts a call of Qwen4's int8 hyper-connection mix into CTAs (src/ops/qwen4_hc/
-int8_cut.h: cut_of and its four costs) from tools/fits/data/qwen4_hc/cuts.csv: the mix of 9 to 4096
+int8_cut.h: cut_of and its five costs) from tools/fits/data/qwen4_hc/cuts.csv: the mix of 9 to 4096
 columns, up in Q8_0 and in Q4_K, timed in the cuts a call can take. A cut is
 eights:slices:bands:tiles, as in the header. Microseconds, medians of a benchmark that runs the
 mixes one behind another.
@@ -30,9 +30,9 @@ ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "tools/fits/data/qwen4_hc/cuts.csv"
 HEADER = ROOT / "src/ops/qwen4_hc/int8_cut.h"
 FACTS = ROOT / "src/core/data/gpu_facts.json"
-HELD = ("RTX 5090", "RTX 3090")
-COSTS = ("kDownStart", "kSliceLoad", "kUpStart", "kReadAgain")
-GRID = ((0.5, 1.0, 1.5, 2.0, 2.5), (0.5, 1.0, 1.5, 2.0, 2.5, 3.0), (0.25, 0.5, 0.75, 1.0, 1.25),
+HELD = ("RTX 3090",)
+COSTS = ("kDownStart", "kSliceLoad", "kUpStart", "kRead", "kReadAgain")
+GRID = ((1.0, 1.5, 2.0), (1.5, 2.0, 2.5, 3.0), (0.25, 0.5, 0.75, 1.0), (0.0, 0.1, 0.2, 0.3),
         (0.5, 1.0, 1.5))
 # The widest tile, in eights: what most boards take, and what an RTX 20 does.
 WIDEST = (4, 2)
@@ -88,7 +88,7 @@ def calls(facts):
 
 def cut_of(board, up, tokens, costs, most=4):
     """The header's cut_of."""
-    down_start, slice_load, up_start, read_again = costs
+    down_start, slice_load, up_start, read, read_again = costs
 
     def busiest(ctas, steps):
         return ceil_div(ctas, board.sms) * steps
@@ -110,7 +110,7 @@ def cut_of(board, up, tokens, costs, most=4):
         for in_turn, bands in offers:
             side, share = SLICES // in_turn * bands, in_turn / bands
             steps = busiest(side * tiles, down_start + share * (slice_load + eights))
-            steps += again(DOWN_BYTES, runs(side, tiles))
+            steps += read * DOWN_BYTES / 2**20 * tiles + again(DOWN_BYTES, runs(side, tiles))
             steps += again(tokens * COLUMN_BYTES, bands if side * tiles > board.sms else 1)
             if steps < down:
                 down, half = steps, (in_turn, bands)
@@ -119,8 +119,8 @@ def cut_of(board, up, tokens, costs, most=4):
             in_turn = min(run, tiles)
             side = ceil_div(tiles, in_turn)
             steps = busiest(GROUPS * side, up_start + eights * in_turn)
-            steps += again(UP_BYTES[up], runs(GROUPS, side))
-            if steps <= rest:  # of equal ones the most in turn: fewer CTAs load the weights
+            steps += read * UP_BYTES[up] / 2**20 * side + again(UP_BYTES[up], runs(GROUPS, side))
+            if steps < rest:
                 rest, turns = steps, in_turn
             run *= 2
         if down + rest < least:

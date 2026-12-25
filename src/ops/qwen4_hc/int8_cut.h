@@ -31,10 +31,11 @@ struct CutCall {
 
 // What the kernels cost, in steps of cut_of, on every board: fitted by
 // tools/fits/qwen4_hc/fit_cut.py on 9 to 4096 columns in every cut (decision 207).
-inline constexpr float kDownStart = 2.0F; // a down CTA
-inline constexpr float kSliceLoad = 3.0F; // the weights of a slice, for all rows
-inline constexpr float kUpStart   = 1.0F; // an up CTA, its weights with it
-inline constexpr float kReadAgain = 1.0F; // a MiB read from the DRAM a second time
+inline constexpr float kDownStart = 1.5F; // a down CTA
+inline constexpr float kSliceLoad = 2.0F; // a slice's weights in it, for all rows
+inline constexpr float kUpStart   = 0.5F; // an up CTA, its weights with it
+inline constexpr float kRead      = 0.2F; // a MiB of weights that the CTAs of the call read
+inline constexpr float kReadAgain = 1.0F; // a MiB that comes from the DRAM a second time
 
 struct CutBoard {
     int sms              = 0;
@@ -42,19 +43,19 @@ struct CutBoard {
 };
 
 // The cut whose busiest SM has the fewest steps. A step is eight columns through a CTA: all rows
-// of down by a slice, or the channels of an up CTA. Tiles that do not run side by side read the
-// weights again, and bands that do not (a launch goes band by band) their columns: from the DRAM
-// where the L2 does not hold them twice.
+// of down by a slice, or the channels of an up CTA. Every tile reads down's weights, every run of
+// tiles up's. Tiles that do not run side by side read them after others, and bands that do not (a
+// launch goes band by band) their columns: from the DRAM where the L2 does not hold them twice.
 inline Cut cut_of(const CutCall& call, const CutBoard& board) {
     const auto ceil_div = [](int a, int b) { return (a + b - 1) / b; };
     const auto busiest  = [&](int ctas, float steps) {
         return static_cast<float>(ceil_div(ctas, board.sms)) * steps;
     };
+    const auto mib   = [](std::size_t bytes) { return static_cast<float>(bytes) / (1 << 20); };
     const auto again = [&](std::size_t bytes, int passes) {
-        constexpr float kMiB = 1024.0F * 1024.0F;
         return 2 * bytes <= board.l2_bytes
                    ? 0.0F
-                   : kReadAgain * static_cast<float>(bytes) / kMiB * static_cast<float>(passes - 1);
+                   : kReadAgain * mib(bytes) * static_cast<float>(passes - 1);
     };
     // The runs of tiles of `side` CTAs that the SMs take one after another.
     const auto runs = [&](int side, int tiles) {
@@ -71,6 +72,7 @@ inline Cut cut_of(const CutCall& call, const CutBoard& board) {
             const int side    = call.slices / in_turn * bands;
             const float share = static_cast<float>(in_turn) / static_cast<float>(bands);
             const float steps = busiest(side * tiles, kDownStart + share * (kSliceLoad + width)) +
+                                kRead * mib(call.down_bytes) * static_cast<float>(tiles) +
                                 again(call.down_bytes, runs(side, tiles)) +
                                 again(call.column_bytes * static_cast<std::size_t>(call.tokens),
                                       side * tiles > board.sms ? bands : 1);
@@ -86,9 +88,9 @@ inline Cut cut_of(const CutCall& call, const CutBoard& board) {
             const int in_turn = std::min(run, tiles), side = ceil_div(tiles, in_turn);
             const float steps =
                 busiest(call.groups * side, kUpStart + width * static_cast<float>(in_turn)) +
+                kRead * mib(call.up_bytes) * static_cast<float>(side) +
                 again(call.up_bytes, runs(call.groups, side));
-            // Of equal ones the most in turn: fewer CTAs load the weights.
-            if (steps <= up) { up = steps, cut.tiles = in_turn; }
+            if (steps < up) { up = steps, cut.tiles = in_turn; }
         }
         if (down + up < least) { least = down + up, best = cut; }
     }
