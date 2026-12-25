@@ -127,6 +127,9 @@ Refusals come before any weight is downloaded. Each says what to do instead:
   machine, or as root after
   `sync; echo 1 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory`. There are none
   where `/sys/kernel/mm/transparent_hugepage/enabled` says `never`, and none on Windows.
+  The experts and the table come straight from the disk at every start, and the page cache gives up
+  what it held of them. On a slow disk (15 GB at 0.5 GB/s take 30 seconds) `--artifact-io buffered`
+  reads them through the cache instead, where a second start finds them.
 - **Log lines.** The startup log states each choice (`context | ...`, `plan | rung k of N: ...`,
   `capacity | ...`, `context cache | ...`).
 - **Sampling source.** Every generation response names where its default sampling comes from in

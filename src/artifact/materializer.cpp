@@ -459,13 +459,16 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
     }
     // What is read here is read past the page cache, once. What the cache holds of it, after a copy
     // of the file was made, takes the host's free pieces of 2 MiB from the buffers below. Experts
-    // that stay in the file are read through the cache as long as the model runs, and keep it.
-    const auto drop_cached = [&](ObjectHandle handle) {
-        const auto& descriptor = reader.directory().tensor(handle);
-        reader.drop_cached(descriptor.offset, descriptor.bytes);
-    };
-    for (const auto handle : plan.mapped_objects) { drop_cached(handle); }
-    for (const auto& placement : plan.device_objects) { drop_cached(placement.object); }
+    // that stay in the file are read through the cache as long as the model runs, and keep it, and
+    // a model that leaves nothing on the host leaves the cache alone.
+    if (!plan.mapped_objects.empty()) {
+        const auto drop_cached = [&](ObjectHandle handle) {
+            const auto& descriptor = reader.directory().tensor(handle);
+            reader.drop_cached(descriptor.offset, descriptor.bytes);
+        };
+        for (const auto handle : plan.mapped_objects) { drop_cached(handle); }
+        for (const auto& placement : plan.device_objects) { drop_cached(placement.object); }
+    }
     // An object lies in its memory as it does in its file, so its bytes come straight from the
     // disk. The next one's pages are made meanwhile.
     const auto room_of = [&](ObjectHandle handle) {
@@ -487,9 +490,12 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
         if (i + 1 < plan.mapped_objects.size()) {
             next = PinnedHostBuffer::begin(room_of(plan.mapped_objects[i + 1]));
         }
-        const auto place = reader.segments(descriptor.offset, geometry.bytes);
+        // (A file of ours has every object at a multiple of its alignment. One that has not is read
+        // the ordinary way, to a place that suits the kernels.)
+        const auto place          = reader.segments(descriptor.offset, geometry.bytes);
+        const std::uint64_t shift = place.front().file_offset % kPayloadAlignment;
         std::byte* const start =
-            payload_boundary(*storage.mapped) + place.front().file_offset % kPayloadAlignment;
+            payload_boundary(*storage.mapped) + (shift % geometry.alignment == 0 ? shift : 0);
         const std::span<std::byte> bytes(start, static_cast<std::size_t>(geometry.bytes));
         reader.read_into(descriptor.offset, bytes);
         out.stats_.read_bytes = checked_add(out.stats_.read_bytes, geometry.bytes, "mapped read");

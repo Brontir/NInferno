@@ -329,17 +329,29 @@ void check_host_has(std::size_t bytes) {
     }
 }
 
+// Pins memory that the driver did not make. Whoever holds a buffer gives the GPU and the CPU one
+// address of it, which CUDA promises for the driver's own memory only: where the two differ for
+// this memory, it is not pinned.
+bool pin_in_place(void* memory, std::size_t bytes) {
+    if (cudaHostRegister(memory, bytes, cudaHostRegisterDefault) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return false;
+    }
+    void* device = nullptr;
+    if (cudaHostGetDevicePointer(&device, memory, 0) == cudaSuccess && device == memory) {
+        return true;
+    }
+    (void)cudaGetLastError();
+    log_cuda_error("cudaHostUnregister", cudaHostUnregister(memory));
+    return false;
+}
+
 // Whether it pins memory that it did not make: asked once, of a page.
 bool driver_pins_any_memory() {
     static const bool answer = [] {
         const std::unique_ptr<HostPages> page = HostPages::make(kLargePage);
-        if (page == nullptr) { return false; }
-        void* const memory = page->wait();
-        if (cudaHostRegister(memory, page->size(), cudaHostRegisterDefault) != cudaSuccess) {
-            (void)cudaGetLastError();
-            return false;
-        }
-        log_cuda_error("cudaHostUnregister", cudaHostUnregister(memory));
+        if (page == nullptr || !pin_in_place(page->wait(), page->size())) { return false; }
+        log_cuda_error("cudaHostUnregister", cudaHostUnregister(page->wait()));
         return true;
     }();
     return answer;
@@ -366,11 +378,10 @@ PinnedHostBuffer::PinnedHostBuffer(std::size_t size_bytes, std::unique_ptr<HostP
     }
     if (pages_ != nullptr) {
         void* const memory = pages_->wait();
-        if (cudaHostRegister(memory, size_bytes, cudaHostRegisterDefault) == cudaSuccess) {
+        if (pin_in_place(memory, size_bytes)) {
             data_ = memory;
             g_pinned_large_bytes += pages_->large_bytes();
         } else {
-            (void)cudaGetLastError();
             pages_.reset(); // before the driver makes as many
         }
     }
