@@ -72,6 +72,7 @@ inline constexpr std::string_view kQ8LinearAdd  = "src/ops/linear_add/q8/q8_line
 inline constexpr std::string_view kCapturePlanner =
     "src/runtime/engine/context_cache/capture_planner.h";
 inline constexpr std::string_view kMoeInternal = "src/ops/moe/moe_internal.h";
+inline constexpr std::string_view kQwen4HcCut  = "src/ops/qwen4_hc/int8_cut.h";
 inline constexpr std::string_view kQ4LinearSwiglu =
     "src/ops/linear_swiglu/q4/q4_linear_swiglu_gemm_mma.cu";
 inline constexpr std::string_view kRope    = "src/ops/launcher/rope.cu";
@@ -256,6 +257,14 @@ inline constexpr Holdout h_prompt_half = Holdout::none(
     "time over FP8 and INT8 keys, 96 over BF16, where they gain nothing: 100",
     "one figure for every board: none left out", "prompt/schedule.h at CausalPromptCtas",
     "it picks one of the schedules that give the same bytes");
+
+inline constexpr Holdout h_qwen4_hc_cut = Holdout::checked(
+    "the int8 mix of 9 to 4096 columns in every cut, up in Q8_0 and Q4_K, on eight boards, one set "
+    "of five costs for all",
+    "the RTX 3090",
+    "how much slower the cut the law takes is than the call's best one, the mean of the calls",
+    "1.2 %", "tools/fits/qwen4_hc/fit_cut.py (DECISIONS 207)",
+    "it picks one of the cuts that give the same bytes");
 
 inline constexpr FittedHoldout kChoiceHoldouts[] = {
     {kChoice, "kDramEta", h_decode_model},
@@ -701,6 +710,11 @@ inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
 
 // --- Kernels' own launch constants, fitted on lab boards.
 inline constexpr FittedHoldout kKernelHoldouts[] = {
+    {kQwen4HcCut, "kDownStart", h_qwen4_hc_cut},
+    {kQwen4HcCut, "kSliceLoad", h_qwen4_hc_cut},
+    {kQwen4HcCut, "kUpStart", h_qwen4_hc_cut},
+    {kQwen4HcCut, "kRead", h_qwen4_hc_cut},
+    {kQwen4HcCut, "kReadAgain", h_qwen4_hc_cut},
     {kPromptSchedule, "kCausalPromptLaunchPercent", h_prompt_schedule},
     {kPromptSchedule, "kCausalPromptParallelPercent", h_prompt_schedule},
     {kPromptSchedule, "kBf16PromptCtas", h_prompt_half},
