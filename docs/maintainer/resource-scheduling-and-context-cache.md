@@ -1144,9 +1144,9 @@ request drafts: every prompt takes the drafter along, an answer only while it is
 | DFlash, level with the lane | the same |
 | further behind: in an answer decoded plainly, or DFlash between two rounds | the checkpoints it has reached |
 
-The hidden state is one column of the last call, kept in the sequence's image. A unit that does not end its prompt leaves it there with a copy on the
-card (a few KB after a call of 100 ms and more), because the next call of any lane writes over it. To read the last token once more at the resume instead
-would not do: the recurrent state has taken it in already (DECISIONS 209).
+The hidden state is one column of the last call, kept in the sequence's image. A unit that does not end its prompt leaves it there with a copy of a few
+KB on the card, because the next call of any lane writes over it. To read the last token once more at the resume instead would not do: the recurrent
+state has taken it in already (DECISIONS 209).
 
 ---
 
