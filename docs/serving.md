@@ -496,7 +496,9 @@ server (`ninferno-convert --with-drafters` adds them, [drafters](weight-conversi
 | Nemotron 3.5 Lightning 30B-A3B | MTP, as its own `mtp-*.gguf` file | separate | 1.16 GB |
 
 The sizes are the Hugging Face files at the revision the
-[drafter registry](../src/spec/data/drafter_registry.json) pins. Qwen's DFlash and DFlash2 drafters
+[drafter registry](../src/spec/data/drafter_registry.json) pins. Google's QAT weights of Gemma 4
+(`...-qat-...`), and fine-tunes of them, draft with the assistants trained for them, of the same
+sizes. Qwen's DFlash and DFlash2 drafters
 are built into the converted model: a GGUF model is converted text first, then a second time with
 the drafter (`converting ... again with its companion drafters`), once. The others are converted
 into their own file beside the model.
