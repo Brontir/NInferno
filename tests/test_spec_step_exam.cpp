@@ -572,13 +572,13 @@ Ranking ranking(const std::vector<const Cell*>& cells,
                 fastest      = label;
             }
         }
-        if (ranked < 2) { continue; }
         const std::string what = board_name(board) + ", " + model + " x" + std::to_string(streams) +
                                  ": " + chosen + " for " + fastest;
         if (rate_of_chosen <= 0) {
             out.untimed.push_back(what);
             continue;
         }
+        if (ranked < 2) { continue; }
         const auto is_measured = [&](const std::string& label) {
             return label == "plain" || measured.contains(label);
         };
@@ -1054,8 +1054,12 @@ int main(int argc, char** argv) {
         std::printf(
             "a board left out of the fit: %.2f %% off within a group, %.2f %% in its level\n",
             unseen.within, unseen.level);
-        report("a board left out of the fit, the ranking at one count",
-               ranking(fitted, ms).of_measured, kUnseenMeanLoss, kUnseenWorstLoss, full);
+        const Ranking ranked = ranking(fitted, ms);
+        report("a board left out of the fit, the ranking at one count", ranked.of_measured,
+               kUnseenMeanLoss, kUnseenWorstLoss, full);
+        std::printf("a board left out of the fit: %zu choices of derived tokens and %zu that ran "
+                    "nowhere there stand below, by source\n",
+                    ranked.of_derived.size(), ranked.untimed.size());
         const double recorded = std::atof(std::string(ninferno::fitted::h_step.error).c_str());
         expect(std::abs(unseen.within - recorded) < kHoldoutDrift,
                "the holdout record of the law's constants states another error (h_step, "
