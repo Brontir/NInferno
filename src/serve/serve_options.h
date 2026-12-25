@@ -122,7 +122,7 @@ struct ServeOptions {
     // The configuration choice set prefill_chunk (ninferno-serve's served axes): it is the widest,
     // so no wider automatic rung takes its place (EngineOptions::prefill_chunk_widens).
     bool prefill_chunk_by_choice       = false;
-    // What the choice narrowed it from for a drafter (EngineOptions).
+    // What the choice narrowed it from (EngineOptions).
     std::uint32_t prefill_chunk_narrowed_from = 0;
     std::uint32_t kv_lease_window      = 4096; // EngineOptions::kv_lease_window (--kv-lease-window)
     std::filesystem::path context_cost_presets;

@@ -471,6 +471,8 @@ struct Candidate {
     ActivationMode activations = ActivationMode::Fast;
     std::uint32_t chunk = kDefaultChunk; // the widest prefill chunk (the ladder may narrow it)
     std::size_t drafter = 0; // 0: plain decode; i: ModelFacts::drafters[i - 1]
+
+    friend bool operator==(const Candidate&, const Candidate&) = default;
 };
 
 // ---- The three estimates.
@@ -886,11 +888,6 @@ struct OwnContext {
 
 using OwnContextFn = std::function<OwnContext(const Candidate&)>;
 
-// A start that gives up a longer own context for its drafter gives up pool with it, and the pool is
-// what its longest request has. It does so while a request of this many tokens still fits, or one
-// half as long as without the drafter where that is shorter (DECISIONS 188).
-inline constexpr std::uint32_t kDrafterKeepsRequest = 65536;
-
 struct Choice {
     std::vector<Scored> scored;        // every candidate in enumeration order, then the variants
     std::optional<std::size_t> chosen; // into scored; nullopt: nothing fits
@@ -898,6 +895,13 @@ struct Choice {
     // The longer of Auto's steps that plain decode alone holds, passed over for the drafter chosen
     // at `context`; 0: none.
     std::uint32_t plain_context = 0;
+    // Plain decode is served for want of room: every drafter leaves the longest request too little
+    // (runtime::drafter_keeps). Not told where the choice stops at its first step
+    // (Task::first_step).
+    bool drafterless = false;
+    // Taken for its room, where the rule's own candidates hold less or leave a drafter none: a KV
+    // codec past those weighed, or a narrower prompt chunk.
+    bool for_room = false;
     bool by_worth = false;             // the worth decided the KV codec and activations (else the defaults)
     // The worth decided the activations too (by_worth and the reference card's exact-route factor
     // on two lab cards, Reference::activations_decide); else the default (or the pin) stood.

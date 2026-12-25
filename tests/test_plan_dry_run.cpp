@@ -1024,6 +1024,119 @@ void test_rule() {
     pick = rt::largest_fitting_quant(c, fits, auto1);
     check(pick && c[pick->index].label == "Q4_K_M" && pick->tier == QuantPickTier::OwnStepped,
           "one stream with a short context: an own pick, never called shared");
+    // Speculation is the default: for a file whose start has no room for its drafter a smaller one
+    // stands in that keeps its own beside 8K or more and half of the longest request, whatever the
+    // floor says, at most one bit down by the label and not from 3 bits a weight to less.
+    using rt::QuantDrafter;
+    std::vector<QuantCandidate> near = {
+        {.label = "UD-IQ3_XXS", .bytes = 12 * kGiB, .label_bits = 3, .bits_per_weight = 3.1},
+        {.label = "Q3_K_M", .bytes = 15 * kGiB, .label_bits = 3, .bits_per_weight = 3.9},
+        {.label = "Q4_K_M", .bytes = 18 * kGiB, .label_bits = 4, .bits_per_weight = 4.8}};
+    const auto own = [&](std::uint32_t tokens, QuantDrafter drafter) {
+        return QuantFit{.state       = QuantFitState::Own,
+                        .context     = tokens,
+                        .own_context = tokens,
+                        .drafter     = drafter};
+    };
+    const QuantFit none = fit(QuantFitState::No);
+    // The stand-in for candidate `first`, "none" where none does.
+    const auto stands_in = [&](std::size_t first, const QuantFit& iq3, const QuantFit& q3,
+                               const QuantFit& q4) {
+        const auto p = rt::drafting_stand_in(near, {iq3, q3, q4}, first, auto1);
+        return p ? near[p->index].label : std::string("none");
+    };
+    const QuantFit large = own(60096, QuantDrafter::NoRoom);
+    const QuantFit kept  = own(65536, QuantDrafter::Kept);
+    check(stands_in(2, none, own(32768, QuantDrafter::Kept), large) == "Q3_K_M",
+          "a drafter at 32K before a larger file at 60K without one");
+    check(stands_in(1, kept, own(18624, QuantDrafter::NoRoom), none) == "UD-IQ3_XXS",
+          "below the quality floor too");
+    check(stands_in(2, kept, none, large) == "UD-IQ3_XXS",
+          "one bit down by the label, however many a weight");
+    check(stands_in(1, none, large, own(32768, QuantDrafter::Kept)) == "Q4_K_M",
+          "a larger one that shares a shorter pool beside its drafter");
+    near[0] = {.label = "Q2_K_L", .bytes = 12 * kGiB, .label_bits = 2, .bits_per_weight = 3.1};
+    check(stands_in(2, kept, none, large) == "none" && stands_in(1, kept, large, none) == "Q2_K_L",
+          "from Q3 to Q2, not from Q4");
+    near[0].bits_per_weight = 2.9;
+    check(stands_in(1, kept, large, none) == "none", "not from 3 bits a weight to less");
+    near[1].bits_per_weight = 2.95;
+    check(stands_in(1, kept, large, none) == "Q2_K_L", "below 3 bits already");
+    near[0] = {.label = "UD-IQ3_XXS", .bytes = 12 * kGiB, .label_bits = 3, .bits_per_weight = 3.1};
+    near[1].bits_per_weight                 = 3.9;
+    const std::vector<QuantCandidate> eight = {
+        {.label = "Q5_K_M", .bytes = 6 * kGiB, .label_bits = 5, .bits_per_weight = 5.9},
+        {.label = "Q6_K", .bytes = 7 * kGiB, .label_bits = 6, .bits_per_weight = 6.7},
+        {.label = "Q8_0", .bytes = 9 * kGiB, .label_bits = 8, .bits_per_weight = 8.5}};
+    check(rt::within_drafting_step(eight[2], eight[1]) &&
+              !rt::within_drafting_step(eight[2], eight[0]) &&
+              rt::within_drafting_step(eight[1], eight[0]),
+          "there is no Q7: Q8 steps down to Q6, not to Q5");
+    // One that keeps its drafter itself, beside a shorter step for each: whichever of them holds
+    // the longer step, itself where none does.
+    check(stands_in(2, none, kept, own(16384, QuantDrafter::Kept)) == "Q3_K_M" &&
+              stands_in(2, none, own(20480, QuantDrafter::Kept), own(16384, QuantDrafter::Kept)) ==
+                  "Q4_K_M",
+          "a longer step beside the drafter, or none");
+    check(stands_in(2, kept, kept, own(262144, QuantDrafter::NoRoom)) == "Q3_K_M",
+          "64K beside the drafter is enough, however long a request is without one");
+    check(stands_in(2, none, own(18624, QuantDrafter::Kept), large) == "none",
+          "not for a request less than half as long");
+    check(stands_in(2, none, own(7936, QuantDrafter::Kept), own(8192, QuantDrafter::NoRoom)) ==
+              "none",
+          "nor for less than 8K");
+    QuantFit desktop = own(40960, QuantDrafter::Kept);
+    desktop.state    = QuantFitState::Desktop;
+    check(stands_in(2, none, desktop, large) == "none", "nor by giving up the desktop's reserve");
+    check(stands_in(2, none, own(65536, QuantDrafter::None), large) == "none" &&
+              stands_in(2, none, own(65536, QuantDrafter::NoRoom), large) == "none",
+          "nor one that decodes plainly itself");
+    // The tiers alone, whatever becomes of the drafters; but what a larger file holds only over a
+    // rougher KV codec is no gain over a smaller one there over a finer one that is as exact in all
+    // (Qwen3.6 35B-A3B, two requests on a Quadro GV100: UD-Q6_K_XL over K8V4, 0.0126, against
+    // UD-Q6_K over INT8, 0.0120; Qwen3.5 9B, four on an RTX 4070 Ti SUPER: UD-Q8_K_XL over NVFP4,
+    // 0.0106, against Q8_0 over INT8, 0.0042).
+    const auto picked = [&](const QuantFit& iq3, const QuantFit& q3, const QuantFit& q4) {
+        const auto p = rt::largest_fitting_quant(near, {iq3, q3, q4}, auto1);
+        return p ? near[p->index].label : std::string("none");
+    };
+    check(picked(kept, kept, large) == "Q4_K_M" &&
+              picked(none, kept, own(8192, QuantDrafter::Kept)) == "Q3_K_M" &&
+              picked(none, kept, own(40960, QuantDrafter::Kept)) == "Q4_K_M",
+          "the tiers alone");
+    // `storages` of `kld` is the KV cache's: 0.004 over INT8, 0.010 over NVFP4.
+    const auto stored = [&](std::uint32_t tokens, double kld, double storages,
+                            bool for_room = false) {
+        QuantFit out     = own(tokens, QuantDrafter::None);
+        out.for_room     = for_room;
+        out.kld          = kld;
+        out.storages_kld = storages;
+        return out;
+    };
+    check(picked(none, stored(131072, 0.0120, 0.004), stored(32768, 0.0126, 0.010)) == "Q3_K_M",
+          "the smaller file over a finer KV cache is no less exact");
+    check(picked(none, stored(131072, 0.0140, 0.004), stored(32768, 0.0126, 0.010)) == "Q4_K_M" &&
+              picked(none, stored(131072, 0.0120, 0.010), stored(32768, 0.0126, 0.010)) ==
+                  "Q4_K_M" &&
+              picked(none, stored(131072, 0, 0), stored(32768, 0.0126, 0.010)) == "Q4_K_M" &&
+              picked(none, stored(16384, 0.0120, 0.004), stored(32768, 0.0126, 0.010)) == "Q4_K_M",
+          "less exact, over the same cache, its error unknown, or with a shorter step: the larger");
+    const auto down = rt::largest_fitting_quant(
+        eight,
+        {stored(32768, 0.0100, 0.004), stored(32768, 0.0110, 0.006), stored(32768, 0.0126, 0.010)},
+        auto1);
+    check(down && eight[down->index].label == "Q5_K_M", "and so on down");
+    // Nor does one there by a narrower prompt chunk or a KV codec the choice does not weigh outrank
+    // for the floor's sake at a shorter step: Qwen3.8 27B on an RTX 3060, UD-IQ3_S with 9,280
+    // tokens over NVFP4 at a chunk of 128 against UD-IQ3_XXS with 34,176 over INT8.
+    check(picked(stored(34176, 0.0978, 0.004), stored(9280, 0.0826, 0.010, true), none) ==
+                  "UD-IQ3_XXS" &&
+              picked(stored(34176, 0.0978, 0.004), stored(9280, 0.0826, 0.010), none) == "Q3_K_M" &&
+              picked(stored(16384, 0.0978, 0.004), stored(9280, 0.0826, 0.010, true), none) ==
+                  "Q3_K_M" &&
+              picked(stored(34176, 0.0978, 0.004, true), stored(9280, 0.0826, 0.010, true), none) ==
+                  "Q3_K_M",
+          "below the floor with the first step, before one above it lifted to a shorter one");
     // A strict weak order.
     for (const QuantCandidate& a : c) {
         check(!rt::quant_ranks_above(a, a), "irreflexive: " + a.label);

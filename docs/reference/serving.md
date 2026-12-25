@@ -2374,12 +2374,12 @@ about 95.7 % (2^(-1/16), less the rounding to whole pages) of the axis it moves:
    context is refused with the usual HTTP 400.
 
 Where the configuration choice narrowed an omitted `--prefill-chunk` to 512, 256 or 128 tokens
-because the drafter had no room at 1024, the top's context and pool are tried at the wider chunks
-first. The choice plans on an estimate of an idle card and the start on the memory it measures
+because the drafter had no room at 1024, or no quarter of the usual context fits each request there,
+the top's context and pool are tried at the wider chunks first. The choice plans on an estimate of an idle card and the start on the memory it measures
 beside the weights, so what an explicit `--kv-capacity` leaves there often brings the usual chunk
 back. A wider chunk never costs context or pool; it may cost cached Device states, as the usual
 chunk does. The log says so: `prefill | chunk 1,024 tokens (auto: the plan rung's; the choice had
-narrowed it to 128 for the drafter, ...)`.
+narrowed it to 128 for the drafter or a longer request, ...)`.
 
 Every step lowers one axis and keeps the others, so more free memory never selects less context,
 pool or chunk, nor fewer cached states but for those a wider chunk took (the warm-up may then move
@@ -2620,6 +2620,18 @@ tie-break):
 4. own below 3.5 bits (at the same targets), then shared below 3.5 bits;
 5. desktop, by the same steps.
 
+A file that holds its step only over a rougher KV codec gives way to a smaller one there over a finer
+one that is no less exact in all. One that holds 16K or 8K only at a narrower prompt chunk, or over a
+KV codec the choice does not weigh on the card, does not outrank by the 3.5 bits: own at the target
+below them comes first.
+
+A quantization with no room for its drafter, which would leave a request less than half of what it
+has without one, fits only plainly. It gives way to a smaller one that keeps its drafter beside 8K or
+more and half of that request, at most one bit down by its label (Q4 to Q3; Q8 to Q6, there is no Q7)
+and never from 3 bits per weight to less. So does one that keeps its drafter only beside a shorter
+context for each request, or over a rougher KV cache. The line then names both, and how much slower
+the larger one is or what it leaves each request (`rule_code` `largest_drafting`).
+
 Where a larger quantization was passed over for a longer pool, the rule's line says which and what
 it would hold (`; the larger UD-Q4_K_XL would hold 8,192`), and `rule_params` carries `larger` and
 `larger_context`.
@@ -2707,7 +2719,7 @@ change.
 | `rule` | the rule's line (English, for a terminal) |
 | `choice` | CHOICE: the configuration choice at the chosen quantization's weights |
 | `now` | what a start right now would get (`product::plan_now`): the same plan at the GPU's free memory now (another process's share counted), the choice's storages and drafter kept (they are the idle card's): `free_now_bytes`, `fits_now`, `context_now` (each stream's; 0 when it does not fit), `rung_now` of `rungs`, `private_contexts_now`, `survival_now`, `reason_now`, `reason_code_now`, `reason_params_now` (as `reason_params`; one code of its own, `card_refused` with `message`: the card takes no new process for another reason than memory, such as an exclusive compute mode another process holds, so `fits_now` is false at 0 free bytes. Two sources name it: serve's plan, where the card refused a new CUDA context and `message` / `reason_now` name the CUDA error; and ninferno-ui's in-process fallback, where NVML reports the compute mode (prohibited, or exclusive with a process on the card and no MPS server of this user) and `message` / `reason_now` give NVML's mode and the id of the process that holds the card). ninferno-ui computes it at each request from NVML's free bytes (≈ under WDDM); `--plan --no-load` for a hub table's pick. Absent when the free memory is not known |
-| `rule_code`, `rule_params` | the same as data for a page to word: `largest_fits` (`quant`, `tier`, `planned_context`, `drafter_context` where the start keeps a drafter beside a shorter context of each stream's own, `below_floor`, `low_quality`), `largest_drafting` (the same and `plain_largest`: under `--spec auto`, the rule's largest decodes plainly at the asked streams, and `quant` is the largest of its tier and target context that drafts there and is at most one bit per weight below it, measured, bits above Q8_0's 8.5 counting as 8.5, and has 3 bits or more; the largest plain one stays where the drafting one is further below, where a row on the way down decodes plainly only by an unmeasured bound (a preliminary profile, a placeholder load table, a file whose header was not read: its speculation unknown; a drafter that does not fit beside the row's weights is known to be off), and where the worth weighed the rows, DECISIONS 113, #1437), `best_worth` (the same and `largest`: on a GPU generation that decides, the configuration choice weighed the quantizations of the rule's tier by worth and took `quant` over the largest; and the trade, each at its own choice on the generation's reference card: `time_ratio` the largest's seconds per request over the pick's (above 1: the largest is slower), `kld_delta` the largest's KLD less the pick's (below 0: the largest is more accurate), `accuracy_weight` the lambda that priced them); where the worth would weigh them, `quality_estimates` (the supported quantizations whose accuracy is an estimate, not a measurement of their own files: they take no part in the trade, #368) and `quality_withheld` (the rule's own pick is one of them: no trade, the largest stands), `none_fits` (`smallest`, `reason_code`, `reason_params`, `fits_instead`), `none_served`; always `concurrency`, `card_gb`, `automatic`, `context` |
+| `rule_code`, `rule_params` | the same as data for a page to word: `largest_fits` (`quant`, `tier`, `planned_context`, `drafter_context` where the start keeps a drafter beside a shorter context of each stream's own, `below_floor`, `low_quality`), `largest_drafting` (the same and `plain_largest`: under `--spec auto`, the rule's largest decodes plainly at the asked streams, and `quant` is the largest of its tier and target context that drafts there and is at most one bit per weight below it, measured, bits above Q8_0's 8.5 counting as 8.5, and has 3 bits or more; the largest plain one stays where the drafting one is further below, where a row on the way down decodes plainly only by an unmeasured bound (a preliminary profile, a placeholder load table, a file whose header was not read: its speculation unknown; a drafter that does not fit beside the row's weights is known to be off), and where the worth weighed the rows, DECISIONS 113, #1437; or `plain_no_room`: the larger one has no room for its drafter, DECISIONS 216; or `plain_each`: it keeps its drafter with that many tokens for each request, 0: with as many, over a rougher KV cache; `plain_times_slower`: how much slower it is by the rows' estimates, where both are known), `best_worth` (the same and `largest`: on a GPU generation that decides, the configuration choice weighed the quantizations of the rule's tier by worth and took `quant` over the largest; and the trade, each at its own choice on the generation's reference card: `time_ratio` the largest's seconds per request over the pick's (above 1: the largest is slower), `kld_delta` the largest's KLD less the pick's (below 0: the largest is more accurate), `accuracy_weight` the lambda that priced them); where the worth would weigh them, `quality_estimates` (the supported quantizations whose accuracy is an estimate, not a measurement of their own files: they take no part in the trade, #368) and `quality_withheld` (the rule's own pick is one of them: no trade, the largest stands), `none_fits` (`smallest`, `reason_code`, `reason_params`, `fits_instead`), `none_served`; always `concurrency`, `card_gb`, `automatic`, `context` |
 | `source_facts` | serve's document only (not ninferno-ui's in-process fallback): a subset of the model facts the plan stood on (`product::plan_facts_json`): `model_type`, `architecture`, `native_context`, the attention and recurrent geometry, `hidden`, `ffn_active`, `vocab`, `params`, `weight_bytes`, `weight_basis`, `shape`, `host_table_bytes` (only with a host table); not the family's state shape or the speculation, vision and workspace-query shares; [tests/fixtures/plan/bench_models.json](../../tests/fixtures/plan/bench_models.json) keeps them per bench recipe (`python3 tools/plan/bench_models.py`) |
 
 PLAN:

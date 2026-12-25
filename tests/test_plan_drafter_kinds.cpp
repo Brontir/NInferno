@@ -9,6 +9,7 @@
 #include "product/plan/plan_quants.h"
 #include "product/plan/plan_speculation.h"
 #include "product/speculation/speculation.h"
+#include "runtime/engine/kv_capacity.h"
 #include "spec/analyzer_price.h"
 #include "spec/pairs.h"
 #include "spec/profile.h"
@@ -1122,6 +1123,98 @@ void test_drafting_file_is_read() {
           "--spec none: nothing below the pick is read");
 }
 
+// A file is judged as its start serves it (DECISIONS 216). The rows are ranked at their first step,
+// which plain decode holds; the start keeps the drafter there beside less for each request. Qwen3.8
+// 27B for four requests on an RTX 5070 Ti took UD-Q3_K_XL so, 17,104 tokens each, where UD-IQ3_S
+// gives each 32,768 beside the same drafter. The two files on that card with a little more memory
+// or less: what each request gets at the start picked is the step its row was ranked by, and where
+// the larger file would leave less beside its drafter, the plan says how much.
+void test_a_file_is_judged_by_its_start() {
+    constexpr double kGiB  = 1024.0 * 1024 * 1024;
+    const std::string repo = "unsloth/Qwen3.8-27B-GGUF";
+    std::string error;
+    const auto board = pr::plan_device_of_board("RTX 5070 Ti,linux,headless", &error);
+    check(board.has_value(), "RTX 5070 Ti: " + error);
+    if (!board) { return; }
+    const std::vector<std::pair<std::string, double>> files = {{"UD-IQ3_S", 11.21},
+                                                               {"UD-Q3_K_XL", 12.23}};
+    const nlohmann::json header                             = {{"general.architecture", "qwen35"},
+                                                               {"qwen35.block_count", 65}, // 64 layers and the MTP block
+                                                               {"qwen35.nextn_predict_layers", 1},
+                                                               {"qwen35.context_length", 262144},
+                                                               {"qwen35.embedding_length", 5120},
+                                                               {"qwen35.feed_forward_length", 17408},
+                                                               {"qwen35.attention.head_count", 24},
+                                                               {"qwen35.attention.head_count_kv", 4},
+                                                               {"qwen35.attention.key_length", 256},
+                                                               {"qwen35.attention.value_length", 256},
+                                                               {"qwen35.full_attention_interval", 4},
+                                                               {"qwen35.ssm.conv_kernel", 4},
+                                                               {"qwen35.ssm.state_size", 128},
+                                                               {"qwen35.ssm.group_count", 16},
+                                                               {"qwen35.ssm.time_step_rank", 48},
+                                                               {"qwen35.ssm.inner_size", 6144}};
+    pr::PlanSourceFacts facts                               = pr::plan_facts_of_gguf_metadata(
+        header, static_cast<std::uint64_t>(files.back().second * kGiB));
+    facts.model.mtp_bytes       = 335ULL << 20U; // what plain decode does not load
+    facts.model.head_bytes      = 1042944000;    // Q6_K in both files, and the draft head is of it
+    facts.model.embedding_bytes = 715161600;
+    facts.model.params    = 27e9;
+    facts.model.vocab = facts.shape.vocab_size = 248320;
+    pr::DryRunInputs inputs;
+    inputs.device                 = *board;
+    inputs.gpu                    = pr::gpu_key_of(*board);
+    inputs.gpu.streams            = 4;
+    const pr::LaunchPlanOptions o = pr::launch_options({.max_concurrency = 4});
+    inputs.options                = o.options;
+    inputs.ask                    = o.ask;
+    inputs.proposal_planned       = true;
+    inputs.drafter_bytes          = 1300ULL << 20U; // of its DFlash2 drafter, a file of its own
+    pr::PlannedSubjects subjects(
+        pr::PlannedTarget{.repo = repo, .facts = facts, .gguf = true, .commit = kQwen27bCommit},
+        inputs.gpu, {});
+    inputs.subject_of = subjects.lookup();
+    std::vector<pr::QuantListing> listing;
+    for (const auto& [quant, gib] : files) {
+        listing.push_back({.quant      = quant,
+                           .format     = "gguf",
+                           .bytes      = static_cast<std::uint64_t>(gib * kGiB),
+                           .bits       = 3,
+                           .head_bytes = facts.model.head_bytes});
+    }
+    const auto step = [](std::uint32_t tokens) {
+        return tokens >= 32768 ? 32768U : tokens >= 16384 ? 16384U : tokens >= 8192 ? 8192U : 0U;
+    };
+    int less = 0;
+    for (int hundredths = 1460; hundredths <= 1660; hundredths += 5) {
+        inputs.device.total_bytes = static_cast<std::uint64_t>(hundredths * 0.01 * kGiB);
+        const pr::QuantPlan plan = pr::plan_quants(facts, listing, inputs);
+        const std::string at = std::to_string(hundredths) + " hundredths of a GiB: " + plan.rule;
+        const auto* got = plan.pick ? plan.rows[plan.pick->index].planned.plan.chosen() : nullptr;
+        check(got != nullptr, "a plan with " + at);
+        if (got == nullptr) { continue; }
+        const pr::QuantRow& row = plan.rows[plan.pick->index];
+        const bool drafts =
+            row.planned.speculation.engine.backend != ninferno::SpeculativeBackend::None;
+        const std::uint32_t each = std::min<std::uint32_t>(
+            got->rung.max_context,
+            static_cast<std::uint32_t>(got->rung.kv_pages / 4 *
+                                       ninferno::runtime::kAutomaticContextGrain));
+        std::cout << at << " | each " << each << '\n';
+        check(!drafts || step(each) >= step(row.fit.own_context), "each at its start with " + at);
+        if (!plan.rule_params.contains("plain_each")) { continue; }
+        const std::uint32_t left = plan.rule_params["plain_each"].get<std::uint32_t>();
+        less += left != 0 ? 1 : 0;
+        check(drafts && row.listing.quant == "UD-IQ3_S" &&
+                  plan.rule_params["plain_largest"] == "UD-Q3_K_XL" &&
+                  !plan.rule_params.contains("plain_times_slower") &&
+                  (left == 0 || (step(left) < step(each) &&
+                                 plan.rule.find("tokens beside its drafter") != std::string::npos)),
+              "passed over for what it leaves beside its drafter with " + at);
+    }
+    check(less > 0, "a larger file that leaves each less");
+}
+
 } // namespace
 
 // The shipped registry with the Qwen3.8-27B's pairs measured with their MTP layers alone, so that
@@ -1173,6 +1266,7 @@ int main() {
     test_named_and_fine_tune_provenance();
     test_drafter_downloads_off();
     test_drafting_file_is_read();
+    test_a_file_is_judged_by_its_start();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

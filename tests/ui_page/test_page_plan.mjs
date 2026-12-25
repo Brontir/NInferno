@@ -279,6 +279,19 @@ ok(!H.ruleText(doc, aCtx, RU).includes("GiB class"), "RU rule: not the C++ text"
   ok(H.ruleText(withheld, aCtx, RU).endsWith("; его точность не измерена на этих файлах, поэтому скорость на неё не меняется"), "RU rule: quality withheld");
   eq(H.ruleText(doc, aCtx, EN).includes("not measured"), false, "EN rule: nothing said where nothing was withheld");
 }
+{ // A larger quantization passed over for one that drafts: why, and how much slower it is.
+  const drafting = (more) => ({...doc, rule_code: "largest_drafting", rule_params: {...doc.rule_params, plain_largest: "Q5_K_M", ...more}});
+  const room = drafting({plain_no_room: true, plain_times_slower: 2.1});
+  ok(H.ruleText(room, aCtx, EN).includes("with speculation (the larger Q5_K_M has no room for its drafter, about 2.1 times slower): "),
+     "EN rule: no room for the drafter: " + H.ruleText(room, aCtx, EN));
+  ok(H.ruleText(room, aCtx, RU).includes("со спекуляцией (более крупный Q5_K_M не вмещает черновик, примерно в 2.1 раза медленнее): "),
+     "RU rule: no room for the drafter: " + H.ruleText(room, aCtx, RU));
+  ok(H.ruleText(drafting({plain_each: 9728}), aCtx, EN).includes("(the larger Q5_K_M leaves each request 10K tokens beside its drafter): "),
+     "EN rule: less for each beside its drafter");
+  ok(H.ruleText(drafting({plain_each: 0}), aCtx, EN).includes("(the larger Q5_K_M needs a rougher KV cache beside its drafter): "),
+     "EN rule: a rougher KV cache beside its drafter");
+  ok(H.ruleText(drafting({}), aCtx, EN).includes("(Q5_K_M would decode plainly): "), "EN rule: plain, its speed unknown");
+}
 eq(H.ruleText({...doc, rule_code: "brand_new"}, aCtx, RU), doc.rule, "an unknown rule code: the server's text");
 eq(H.ruleText(null, aCtx, EN), "", "no document");
 

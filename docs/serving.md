@@ -93,7 +93,10 @@ For a hub id:
   - with several streams and no `--max-context`, a start that gives each 32K or more keeps that
     promise with a ceiling on every request (`--max-context-cap`); with less for each, one request
     may take the whole pool;
-  - below 3.5 bits per weight only when nothing larger fits at all;
+  - below 3.5 bits per weight only when nothing larger fits, or fits only with a rougher KV cache or
+    slower prompts;
+  - a file that fits only without the model's drafter gives way to a smaller one that keeps it, at
+    most one bit down;
   - a quantization already downloaded that fits is kept, so other flags do not download another
     file;
   - when none fits, nothing is downloaded and the refusal says what fits instead;

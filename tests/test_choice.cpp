@@ -1034,9 +1034,14 @@ void chooses(const json& fixture) {
         const ch::Choice none = ch::choose(b.model, b.card, b.quants[0], ch::allowed_axes(b.model, KvCacheStorage::Int8Group64),
                                            {}, task, oracle(b, 1e9));
         check(!none.chosen && none.why.find("no candidate holds") != std::string::npos, "nothing fits: no choice");
-        // Each holds some context, none the asked one (#1599): the one holding the most, not the
-        // family's defaults that hold less.
+        // Each holds some context, none the asked one (#1599): the best of those whose context
+        // reaches the longest step (the asked one halved), not the family's defaults below it.
         const std::uint32_t asked = task.contexts.back();
+        const auto step           = [&](std::uint32_t tokens) {
+            std::uint32_t at = asked;
+            while (at > tokens) { at /= 2; }
+            return at;
+        };
         const auto axes           = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
         double lightest           = 0; // the fewest KV bytes a token of any candidate
         for (const ch::Scored& s :
@@ -1053,10 +1058,10 @@ void chooses(const json& fixture) {
                 most = std::max(most, s.own_context);
             }
         }
-        check(below.chosen && most > 0 && most < asked && below.context == most &&
-                  chosen(below).own_context == most &&
-                  below.why.find("the one holding the most") != std::string::npos,
-              "nothing holds the asked context: the candidate holding the most, " + below.why);
+        check(below.chosen && most > 0 && most < asked && step(below.context) == step(most) &&
+                  chosen(below).own_context == below.context &&
+                  below.why.find("the best of those with the longest request") != std::string::npos,
+              "nothing holds the asked context: a candidate at the longest step, " + below.why);
         // None holds a context of its own, each plan serves a survival rung: the one serving the
         // most, never a hold of the asked context.
         const ch::OwnContextFn survival = [&](const ch::Candidate& c) {
@@ -1072,11 +1077,11 @@ void chooses(const json& fixture) {
                 served = std::max(served, s.survival_context);
             }
         }
-        check(rung.chosen && served > 0 && rung.context == served &&
-                  chosen(rung).survival_context == served && chosen(rung).fits &&
+        check(rung.chosen && served > 0 && step(rung.context) == step(served) &&
+                  chosen(rung).survival_context == rung.context && chosen(rung).fits &&
                   chosen(rung).own_context == 0 &&
-                  rung.why.find("the one holding the most") != std::string::npos,
-              "only survival rungs: the one serving the most, " + rung.why);
+                  rung.why.find("the best of those with the longest request") != std::string::npos,
+              "only survival rungs: one at the longest step, " + rung.why);
         // The record keeps the survival contexts, so the pick replays (Codex on #1603).
         const ch::ChoiceRecord rec =
             ch::record_choice(b.model, b.card, b.quants[0], axes, {}, task, survival, ch::Gates{});
@@ -1084,6 +1089,105 @@ void chooses(const json& fixture) {
             ch::replay_choice(nlohmann::ordered_json::parse(rec.inputs.dump()));
         check(again.chosen && ch::choice_summary(again) == ch::choice_summary(rec.choice),
               "a pick on a survival rung replays to the same");
+    }
+    {
+        // On a survival rung a drafter is weighed as on the steps above it (DECISIONS 188): it
+        // stays while it leaves a request half of what plain decode has there, or 65,536 tokens.
+        // Else plain decode is served, and --spec none too, in storages that hold it.
+        Bench b         = nine_b(fixture, "RTX 4070 Ti");
+        const auto axes = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+        const auto last = [&](std::uint32_t with, std::uint32_t without, const ch::Pins& pins) {
+            const ch::OwnContextFn own = [&](const ch::Candidate& c) {
+                ch::OwnContext held;
+                // Only the smaller codecs have a rung at all, as Gemma's FP8 rings on 8 GB.
+                if (c.kv != KvCacheStorage::BFloat16) {
+                    held.survival = c.drafter == 0 ? without : with;
+                }
+                return held;
+            };
+            return ch::choose(b.model, b.card, b.quants[0], axes, pins, task, own);
+        };
+        for (const std::size_t profile : {std::size_t{0}, std::size_t{1}}) {
+            b.model.drafters        = {ch::DrafterOption{"mtp:3", "mtp", 2.0, 2, "measured"}};
+            b.model.default_drafter = profile;
+            const auto drafts       = [&](std::uint32_t with, std::uint32_t without) {
+                const ch::Choice c = last(with, without, {});
+                check(c.chosen && c.context == (chosen(c).candidate.drafter != 0 ? with : without),
+                            "the last rung is served as it is: " + c.why);
+                return c.chosen && chosen(c).candidate.drafter != 0;
+            };
+            check(drafts(4096, 8192), "half of plain decode's request: the drafter stays");
+            check(!drafts(1024, 8192), "an eighth of it: plain decode");
+            const ch::Choice pool = last(40960, 65536, {});
+            check(pool.why.find("one request holds up to 40960 tokens") != std::string::npos &&
+                      pool.why.find("the best of those with the longest request") !=
+                          std::string::npos,
+                  "a pool the streams share is not each one's: " + pool.why);
+            check(drafts(1024, 0), "plain decode has no rung: the drafter's");
+            check(!drafts(0, 2048), "the drafter has none: plain decode's, not no choice");
+        }
+        ch::Pins none;
+        none.drafter          = 0;
+        const ch::Choice bare = last(4096, 8192, none);
+        check(bare.chosen && chosen(bare).candidate.drafter == 0 && bare.context == 8192,
+              "--spec none on the last rung has a choice too: " + bare.why);
+        ch::Pins asked;
+        asked.drafter          = 1;
+        const ch::Choice given = last(1024, 8192, asked);
+        check(given.chosen && chosen(given).candidate.drafter == 1 && given.context == 1024,
+              "an explicit --spec stays with what it holds: " + given.why);
+    }
+    {
+        // The last step by what a start gives its requests, not by the most tokens: RTX 3060,
+        // Qwen3.8 27B UD-IQ2_XS, four requests. INT8 holds DFlash2 with 44,352 tokens for one
+        // request, plain decode with 101,056. The exact mode runs at a quarter of the speed.
+        Bench b                 = nine_b(fixture, "RTX 3060");
+        b.model.drafters        = {ch::DrafterOption{"dflash2:3", "dflash2", 1.94, 2, "measured"}};
+        b.model.default_drafter = 1;
+        ch::Task four           = task;
+        four.contexts           = {32768, 16384, 8192};
+        four.concurrency        = 4;
+        const auto axes         = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+        const auto held         = [](std::uint32_t own, std::uint32_t longest) {
+            ch::OwnContext out(own);
+            (own != 0 ? out.longest : out.survival) = longest;
+            return out;
+        };
+        const auto four_requests = [&](std::uint32_t nvfp4_own, std::uint32_t nvfp4_longest) {
+            const ch::OwnContextFn own = [&](const ch::Candidate& c) {
+                const bool plain = c.drafter == 0, exact = c.activations == ActivationMode::Exact;
+                if (c.kv == KvCacheStorage::Nvfp4Group16) {
+                    if (exact) { return plain ? held(40688, 162752) : held(0, 65536); }
+                    return plain ? held(46336, 185344) : held(nvfp4_own, nvfp4_longest);
+                }
+                if (c.kv == KvCacheStorage::Fp8KeyNvfp4Value) {
+                    if (exact) { return plain ? held(28768, 115072) : held(0, 49152); }
+                    return plain ? held(32768, 131072) : held(0, 57536);
+                }
+                if (exact) { return plain ? held(16384, 88704) : held(0, 40960); }
+                return plain ? held(24576, 101056) : held(0, 44352);
+            };
+            for (const bool row : {true, false}) {
+                four.first_step    = row;
+                const ch::Choice c = ch::choose(b.model, b.card, b.quants[0], axes, {}, four, own);
+                check(c.chosen && chosen(c).candidate.activations == ActivationMode::Fast,
+                      "the last step keeps the activations: " + c.why);
+                if (!row) { return c; }
+            }
+            return ch::Choice{};
+        };
+        const ch::Choice drafts = four_requests(12288, 81344);
+        check(drafts.chosen && chosen(drafts).candidate.drafter == 1 && !drafts.drafterless &&
+                  chosen(drafts).candidate.kv == KvCacheStorage::Nvfp4Group16 &&
+                  drafts.context == 8192,
+              "NVFP4 keeps the drafter beside 81,344 tokens and gives each 8,192: " + drafts.why);
+        const ch::Choice bare = four_requests(0, 60096);
+        check(bare.chosen && chosen(bare).candidate.drafter == 0 && bare.drafterless &&
+                  chosen(bare).candidate.kv == KvCacheStorage::Fp8KeyNvfp4Value &&
+                  bare.context == 32768,
+              "no drafter keeps half: plain decode with 32,768 tokens for each, in the more exact "
+              "of the codecs that give them: " +
+                  bare.why);
     }
 }
 
@@ -2868,6 +2972,151 @@ void automatic_steps_keep_the_drafter(const json& fixture) {
     const ch::Choice again = ch::replay_choice(nlohmann::ordered_json::parse(record.inputs.dump()));
     check(again.chosen == record.choice.chosen && again.context == 32768,
           "the record keeps the row's rule");
+}
+
+// A request's context before the means (DECISIONS 216): a step the rule's own candidates do not
+// hold for each request is reached by a rougher KV codec or a narrower prompt chunk, on every step,
+// the more exact of the two where either does.
+void a_request_comes_before_the_means(const json& fixture) {
+    Bench b                 = nine_b(fixture, "RTX 3060"); // no reference card: INT8 is its own KV
+    b.model.drafters        = {{"mtp:4", "mtp", 1.9, 0, "measured"}};
+    b.model.default_drafter = 1;
+    const auto allowed      = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    ch::Task four;
+    four.contexts    = {32768, 16384, 8192};
+    four.concurrency = 4;
+    // What a request has of its own beside the drafter, by the codec and the chunk; plain decode a
+    // half more.
+    const auto taken = [&](std::uint32_t int8, std::uint32_t int8_at_256, std::uint32_t nvfp4) {
+        const ch::OwnContextFn own = [=](const ch::Candidate& c) {
+            const bool narrow    = c.chunk <= 256;
+            std::uint32_t tokens = c.kv == KvCacheStorage::Int8Group64
+                                       ? (narrow ? int8_at_256 : int8)
+                                   : c.kv == KvCacheStorage::Nvfp4Group16 ? nvfp4
+                                                                          : int8 / 2;
+            if (c.drafter == 0) { tokens += tokens / 2; }
+            ch::OwnContext held(tokens);
+            held.longest = 4 * tokens;
+            return held;
+        };
+        return ch::choose(b.model, b.card, b.quants[0], allowed, {}, four, own);
+    };
+    const auto is = [&](const ch::Choice& c, KvCacheStorage kv, std::uint32_t chunk,
+                        std::uint32_t context) {
+        return c.chosen && chosen(c).candidate.drafter == 1 && chosen(c).candidate.kv == kv &&
+               chosen(c).candidate.chunk == chunk && c.context == context;
+    };
+    const ch::Choice own = taken(40000, 45000, 50000);
+    check(is(own, KvCacheStorage::Int8Group64, 1024, 32768) && !own.for_room,
+          "the rule's own candidate holds the first step: " + own.why);
+    const ch::Choice codec = taken(20000, 24000, 40000);
+    check(is(codec, KvCacheStorage::Nvfp4Group16, 1024, 32768) && codec.for_room &&
+              codec.why.find("the candidates the rule weighs hold no 32768 tokens for each") !=
+                  std::string::npos,
+          "16K over INT8, 32K over NVFP4: the longer step: " + codec.why);
+    const ch::Choice chunk = taken(20000, 40000, 40000);
+    check(is(chunk, KvCacheStorage::Int8Group64, 256, 32768) && chunk.for_room,
+          "INT8 at a narrower chunk holds it too: the more exact: " + chunk.why);
+    // The profile's drafter holds the step over NVFP4 alone, the model's other one over INT8: a
+    // more exact cache comes before the faster drafter (Qwen3.8 27B UD-Q6_K on an RTX 3090).
+    {
+        Bench two                 = nine_b(fixture, "RTX 3060");
+        two.model.drafters        = {{"dflash:7", "dflash", 2.6, 0, "measured"},
+                                     {"mtp:4", "mtp", 1.9, 0, "measured"}};
+        two.model.default_drafter = 1;
+        const auto other_at       = [&](std::uint32_t mtp) {
+            const ch::OwnContextFn own = [=](const ch::Candidate& c) {
+                const bool int8 = c.kv == KvCacheStorage::Int8Group64;
+                ch::OwnContext held(c.drafter == 0   ? 60000U
+                                          : c.drafter == 2 ? mtp
+                                          : int8           ? 20000U
+                                                           : 40000U);
+                held.longest = 4 * held.tokens;
+                return held;
+            };
+            return ch::choose(two.model, two.card, two.quants[0], allowed, {}, four, own);
+        };
+        const ch::Choice exact = other_at(34000);
+        check(exact.chosen && chosen(exact).candidate.drafter == 2 &&
+                  chosen(exact).candidate.kv == KvCacheStorage::Int8Group64 &&
+                  chosen(exact).candidate.chunk == 1024 && exact.context == 32768,
+              "the other drafter over the rule's own codec: " + exact.why);
+        const ch::Choice rough = other_at(20000);
+        check(is(rough, chosen(rough).candidate.kv, 1024, 32768) &&
+                  chosen(rough).candidate.kv != KvCacheStorage::Int8Group64,
+              "neither holds the step over it: the profile's drafter: " + rough.why);
+    }
+    // Where the estimate prices no chunk, more tokens within a step are no reason for a narrow one:
+    // Q8_0 on an RTX 2080 Ti, plain decode for want of room beside the drafter.
+    {
+        Bench turing                 = nine_b(fixture, "RTX 2080 Ti");
+        turing.model.drafters        = b.model.drafters;
+        turing.model.default_drafter = 1;
+        ch::Task one;
+        one.contexts                  = {32768, 16384, 8192};
+        const ch::OwnContextFn tokens = [](const ch::Candidate& c) {
+            const std::uint32_t t = c.drafter != 0 ? 4000U : c.chunk <= 256 ? 80000U : 70000U;
+            ch::OwnContext held(t);
+            held.longest = t;
+            return held;
+        };
+        const ch::Choice plain = ch::choose(
+            turing.model, turing.card, turing.quants[1],
+            ch::allowed_axes(turing.model, KvCacheStorage::Int8Group64), {}, one, tokens);
+        check(plain.chosen && chosen(plain).candidate.drafter == 0 &&
+                  chosen(plain).candidate.chunk == 1024 && plain.context == 32768,
+              "80,000 tokens at 128 against 70,000 at 1024: the wider chunk: " + plain.why);
+    }
+    const ch::Choice neither = taken(20000, 24000, 30000);
+    check(is(neither, KvCacheStorage::Int8Group64, 1024, 16384) && !neither.for_room,
+          "no longer step by any means: the rule's own: " + neither.why);
+}
+
+// An MoE's prompts lose the most at a narrow chunk (DECISIONS 216): below kMoeNarrowestChunk only a
+// drafter without room otherwise takes one, where it still answers the usual request sooner.
+void an_moe_keeps_its_prompts(const json& fixture) {
+    const json& m = fixture.at("models").at("Qwen3.6-35B-A3B");
+    Bench b{model_of(m),
+            card_of(fixture.at("cards").at("RTX 3060")),
+            {quant_of("UD-IQ3_XXS", m.at("quants").at("UD-IQ3_XXS"))}};
+    b.model.default_drafter = 1;
+    const auto allowed      = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    ch::Task one;
+    one.contexts = {32768, 16384, 8192};
+    // The longest request beside the drafter by its chunk, 40,000 tokens without one.
+    const auto taken = [&](double gain, std::uint32_t at_1024, std::uint32_t at_256,
+                           std::uint32_t at_128) {
+        b.model.drafters           = {{"mtp:3", "mtp", gain, 0, "measured"}};
+        const ch::OwnContextFn own = [=](const ch::Candidate& c) {
+            const std::uint32_t tokens = c.drafter == 0   ? 40000
+                                         : c.chunk <= 128 ? at_128
+                                         : c.chunk <= 256 ? at_256
+                                                          : at_1024;
+            ch::OwnContext held(tokens);
+            held.longest = tokens;
+            return held;
+        };
+        const ch::Choice c = ch::choose(b.model, b.card, b.quants.front(), allowed, {}, one, own);
+        return c.chosen ? std::pair{chosen(c).candidate.drafter, chosen(c).candidate.chunk}
+                        : std::pair{std::size_t{9}, 0U};
+    };
+    check(taken(2.5, 9000, 24000, 30000) == std::pair{std::size_t{1}, 256U},
+          "room at 256: never narrower");
+    check(taken(2.5, 9000, 12000, 24000) == std::pair{std::size_t{1}, 128U},
+          "room at 128 alone, and the request is answered sooner: the drafter");
+    check(taken(1.05, 9000, 12000, 24000) == std::pair{std::size_t{0}, 1024U},
+          "room at 128 alone, but slower prompts take back what it gains: plain decode");
+    // Plain decode takes none below 256 for a longer context.
+    b.model.drafters.clear();
+    b.model.default_drafter    = 0;
+    const ch::OwnContextFn own = [](const ch::Candidate& c) {
+        ch::OwnContext held(c.chunk <= 128 ? 40000U : c.chunk <= 256 ? 20000U : 9000U);
+        held.longest = held.tokens;
+        return held;
+    };
+    const ch::Choice plain = ch::choose(b.model, b.card, b.quants.front(), allowed, {}, one, own);
+    check(plain.chosen && chosen(plain).candidate.chunk == 256 && plain.context == 16384,
+          "a longer context at 128 is not taken: " + plain.why);
 }
 
 // A load table that bounds the drafter's depth (#303): from its bound on, the gain counted is
@@ -5282,6 +5531,8 @@ int main() {
     prices_r8_issue();
     weighs_the_drafters(fixture);
     automatic_steps_keep_the_drafter(fixture);
+    a_request_comes_before_the_means(fixture);
+    an_moe_keeps_its_prompts(fixture);
     drafter_order_does_not_decide(fixture);
     pool_kept_drafter_fits(fixture);
     admitted_drafter_priced_at_its_chunk(fixture);

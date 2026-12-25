@@ -532,14 +532,20 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
                                                  .depth_from_profile = options.draft_tokens_from_model};
     if (!model.artifact.empty()) {
         out.subject = product::speculation_subject(model.artifact, gpu, options.spec_profile);
-        // A drafter file given (--drafter) is uploaded beside the artifact.
-        if (!options.speculative.drafter.empty()) {
-            const product::AttachedDrafterMemory drafter = product::supplied_drafter_memory(
-                options.speculative.drafter, model.facts.model.hidden);
-            out.inputs.drafter_bytes = drafter.bytes;
-            out.inputs.drafter_state = drafter.state;
-            out.inputs.drafter_geometry = drafter.assistant;
+        // A drafter in a file of its own is uploaded beside the artifact: the one given
+        // (--drafter), or the model's, which an explicit --spec takes as the start does.
+        SpeculativeOptions& given = out.inputs.ask.given;
+        if (!out.inputs.ask.automatic && given.drafter.empty()) {
+            given.drafter = product::model_drafter(model.artifact, given.backend);
+            out.inputs.options.speculative.drafter = given.drafter;
         }
+        const std::uint32_t hidden = model.facts.model.hidden;
+        const product::AttachedDrafterMemory drafter =
+            given.drafter.empty() ? product::resolved_drafter_memory(*out.subject, hidden)
+                                  : product::supplied_drafter_memory(given.drafter, hidden);
+        out.inputs.drafter_bytes    = drafter.bytes;
+        out.inputs.drafter_state    = drafter.state;
+        out.inputs.drafter_geometry = drafter.assistant;
         return out;
     }
     // A quantization converted here with its drafters is started from that conversion, the

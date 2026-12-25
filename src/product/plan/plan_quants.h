@@ -148,6 +148,12 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
 [[nodiscard]] AttachedDrafterMemory
 supplied_drafter_memory(const std::filesystem::path& artifact, std::uint32_t target_hidden);
 
+// The memory of the drafter a start of a converted artifact uploads beside it, in a file of its own
+// (Gemma 4's assistant, gpt-oss's DFlash, Muse Glimmer's DFlash2): the largest of those the
+// subject's speculation names. Nothing for a drafter that is a component of the artifact.
+[[nodiscard]] AttachedDrafterMemory resolved_drafter_memory(const SpeculationSubject& subject,
+                                                            std::uint32_t target_hidden);
+
 // A safetensors checkpoint's weights after the recipe a start converts it with (convert.cpp's
 // default recipe choice): a recipe that keeps the published encodings (dense BF16, a published
 // checkpoint) keeps its bytes; Qwen3.5/3.6 MoE BF16 takes qwen3_6_35b_a3b's (routed experts Q4
@@ -328,7 +334,8 @@ struct QuantPlan {
     bool by_worth = false;
     std::optional<std::size_t> largest_index;
     // Under --spec auto, the rule's largest where it decodes plainly and a quantization of its tier
-    // that drafts at the asked streams was picked instead (#1437); nullopt otherwise.
+    // that drafts at the asked streams was picked instead (#1437), or one that keeps its drafter
+    // where this one has no room for its own (runtime::drafting_stand_in); nullopt otherwise.
     std::optional<std::size_t> plain_largest_index;
     // The worth weighed the rows against a rule's pick with measured accuracy
     // (choice::QuantAxisPick weighs and not withheld): its verdict stands, whichever row it kept,
