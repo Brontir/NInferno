@@ -144,6 +144,10 @@ int main() {
     // The Program's MTP round domain reaches 15 drafts (a Gemma 4 assistant round, 16 columns).
     failures += run_case(8, {0, 3, 8});
     failures += run_case(15, {0, 7, 15, 11});
+    // One row's copy alone: up to 63 drafts.
+    failures += run_case(31, {31});
+    failures += run_case(63, {63});
+    failures += run_case(63, {5});
     // Rounds ending on and past the context's last slots: the AR steps stay on the last slot
     // (Nemotron 3.5 MTP read a page past its table at the context's end).
     failures += run_case(2, {1}, 126);

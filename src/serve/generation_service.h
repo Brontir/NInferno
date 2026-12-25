@@ -56,10 +56,9 @@ struct GenerationMetrics {
     std::string speculative_note;
     double speculative_floor                     = 0.0;
     std::uint64_t speculative_plain_steps    = 0;
-    std::uint64_t speculative_wide_rounds    = 0;
-    std::uint64_t speculative_ungraphed      = 0; // rounds run without their CUDA graph
+    std::uint64_t speculative_wide_rounds        = 0;
     std::uint64_t speculative_capped_rounds  = 0; // verified below its depth by the load bound
-    std::uint64_t speculative_copy_rounds    = 0; // verified a copy proposal (--ngram-draft-tokens)
+    std::uint64_t speculative_copy_rounds    = 0; // whose chain held copies (--ngram-draft-tokens)
     std::uint64_t speculative_copy_accepted  = 0; // the drafts those accepted
     std::uint64_t speculative_side_drafted   = 0; // side drafts verified (--side-drafts)
     std::uint64_t speculative_mended_rounds  = 0; // rounds that went on from one

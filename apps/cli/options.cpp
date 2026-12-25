@@ -42,7 +42,7 @@ std::string usage_text(const char* argv0) {
            "       [--activations exact|fast|int8] [--rope-yarn-factor F]\n"
            "       [--spec auto|none|mtp|dflash|dflash2 "
            "--draft-tokens N]\n"
-           "       [--ngram-draft-tokens N [--ngram-min-match M]]  copy rounds beside MTP\n"
+           "       [--ngram-draft-tokens N [--ngram-min-match M]]  copies beside the drafter\n"
            "       [--side-drafts auto|off|N]  the drafter's next choices beside an MTP chain\n"
            "       [--lm-head-draft] [--acceptance-floor TOKENS_PER_ROUND]\n"
            "       [--spec-profile TUNE.json]  a maintainer's own tune, read only when named\n"

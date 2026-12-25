@@ -147,13 +147,21 @@ struct RoundCostEstimate {
 // (a deeper depth may serve a higher count: a verify that fills its tiles there, DECISIONS 117).
 [[nodiscard]] std::vector<LoadBound> banded_load(const std::vector<std::int32_t>& depths);
 
+// By how much a depth's gain must lead before a load table leaves the depth of the count before.
+// Two depths' prices at one count err by 5 to 7 points against each other where the deeper one
+// opens another tile (RTX 3090, Qwen3.8-27B UD-IQ3_XXS behind DFlash2, 15 columns against 20: 17 %
+// by the price, 11 % measured), so a lead of half a percent says nothing, and every further depth
+// costs a start its graphs. Of 1, 2 and 3 % the least regret on the stands' sweeps (DECISIONS 188).
+inline constexpr double kDepthTie = 1.01;
+
 // The load table of a profile priced for another card, from its joint verify's price
 // (Profile::joint_scale) and the gains of the choices the Engine runs (the served ones where the
 // profile has them; not the fit fallback, whose own profile derives its own table): at each count
 // C = 2, 3, ... streams on its own, the depth under which every such choice (running min(depth,
 // its own)) gains, its one-request gain times R_1 / R_C above 1; among those the one whose sorted
-// gains are greatest least first (leximin, the shallower on a full tie), plain decode where none
-// serves them all, and from there on (banded_load writes it). Each count ranks every priced depth
+// gains are greatest least first (leximin, the shallower on a full tie; the depth of the count
+// before within kDepthTie of it), plain decode where none serves them all, and from there on
+// (banded_load writes it). Each count ranks every priced depth
 // (DECISIONS 117), not only those at or below the count before's. An unpriced count runs plain
 // decode, so the table ends at plain decode by kPricedStreams + 1 streams at the latest.
 [[nodiscard]] std::vector<LoadBound> facts_load(const Profile& profile);

@@ -126,7 +126,7 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
 } // namespace
 
 void validate_program_options(const EngineOptions& options, std::uint64_t max_positions,
-                              std::uint32_t maximum_mtp_draft_tokens, bool mtp_copy_rounds,
+                              std::uint32_t maximum_mtp_draft_tokens, bool copy_rounds,
                               bool side_drafts) {
     if (maximum_mtp_draft_tokens > kMtpDecodeMaximumDrafts) {
         throw std::logic_error("a family's MTP depth exceeds the Program's MTP round domain");
@@ -186,17 +186,17 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
         for (const std::uint32_t k : options.speculative.request_draft_tokens) {
             deepest = std::max(deepest, k);
         }
-        if (options.speculative.backend != SpeculativeBackend::Mtp || !mtp_copy_rounds) {
+        if (!copies_run(resolve_windows(options, copy_rounds, side_drafts), copy_rounds)) {
             throw std::invalid_argument(
-                "copy rounds (--ngram-draft-tokens) need MTP speculation on a model whose MTP "
-                "round runs them (Qwen 3.5/3.6, Gemma 4)");
+                "copies (--ngram-draft-tokens) need MTP speculation, or DFlash2 with side drafts, "
+                "on a model whose round runs them (Qwen 3.5/3.6/3.8, Qwen4, Gemma 4)");
         }
         if (options.speculative.ngram_draft_tokens <= deepest ||
-            options.speculative.ngram_draft_tokens > kMtpDecodeMaximumDrafts ||
+            options.speculative.ngram_draft_tokens > kMaximumCopyDrafts ||
             options.speculative.ngram_min_match == 0) {
             throw std::invalid_argument(
-                "--ngram-draft-tokens must exceed every draft depth and be at most 15, and "
-                "--ngram-min-match must be positive");
+                "--ngram-draft-tokens must exceed every draft depth and be at most " +
+                std::to_string(kMaximumCopyDrafts) + ", and --ngram-min-match must be positive");
         }
     }
     if (options.speculative.side_draft_tokens != 0 &&

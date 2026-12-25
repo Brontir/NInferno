@@ -82,8 +82,7 @@ struct PlanAxes {
 
 // The widest decode round a request asks for, the axes' round_tokens: the deepest launch window
 // (the draft depth and every per-request one) and its target token. A start's warm-up reads it;
-// an MTP copy window is the family planner's (sequence_planning_inputs)
-// and not part of it.
+// a copy window is the family planner's (sequence_planning_inputs) and not part of it.
 [[nodiscard]] std::uint32_t plan_round_tokens(const SpeculativeOptions& speculative) noexcept;
 
 // Whether a start's plan has an automatic axis (the context, the chunk, the KV pool, or the cached

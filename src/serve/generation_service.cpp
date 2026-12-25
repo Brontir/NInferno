@@ -1611,7 +1611,6 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
     outcome.metrics.speculative_floor                 = prepared.speculation_floor;
     outcome.metrics.speculative_plain_steps           = result.speculative.plain_steps;
     outcome.metrics.speculative_wide_rounds           = result.speculative.wide_rounds;
-    outcome.metrics.speculative_ungraphed             = result.speculative.ungraphed_rounds;
     outcome.metrics.speculative_capped_rounds         = result.speculative.capped_rounds;
     outcome.metrics.speculative_copy_rounds           = result.speculative.copy_rounds;
     outcome.metrics.speculative_copy_accepted         = result.speculative.copy_accepted_tokens;

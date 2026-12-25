@@ -323,12 +323,13 @@ ScopedCapacityMemo::~ScopedCapacityMemo() { t_capacity_memo = previous_; }
 
 namespace {
 
-// The deepest chain a masked drafter proposes: the widest window's drafts, but for its side drafts.
+// The deepest chain a masked drafter proposes: the widest window's drafts, but for its side drafts
+// (nothing is proposed in one row's copy alone).
 std::uint32_t masked_draft_chain(const SequencePlanImpl& plan) {
     if (!plan.features.masked_draft()) { return 0; }
     std::uint32_t out = 0;
     for (const LaunchWindowShape& window : plan.launch_window_shapes) {
-        out = std::max(out, window_chain(window));
+        if (!window.alone) { out = std::max(out, window_chain(window)); }
     }
     return out == 0 ? plan.draft_window : out;
 }
@@ -339,21 +340,22 @@ WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
     // Every member by name: one added to SequencePlanImpl breaks this binding until it is placed
     // in the key (the planner reads it) or among the members the planner leaves (the rest).
     [[maybe_unused]] const auto& [model, capacity, kv_capacity, main_page_groups, max_concurrency,
-                                  prefill_chunk, draft_window, launch_windows, launch_window_shapes,
-                                  launch_window_batches, side_drafts, speculative_batch_limit,
-                                  default_draft_depth, speculative_backend, kv_storage,
-                                  ring_storage, recurrent_state_dtype, proposal_head, draft_width,
-                                  acceptance_floor, step_down, load, context_limit, watchdog_window,
-                                  watchdog_min_rounds, shared_trip_floor, ngram_draft_tokens,
-                                  ngram_min_match, kv_lease_window, decode_pacing, features,
-                                  use_cuda_graph, weight_walk, causal_scoring, device,
-                                  multiprocessor_count, context_cache, persistent, workspace,
-                                  graph_allowance_bytes, launch_window_graph_bytes,
-                                  device_reservation_bytes] = plan;
+                                  prefill_chunk, draft_window, copy_window, launch_windows,
+                                  launch_window_shapes, launch_window_batches, side_drafts,
+                                  speculative_batch_limit, default_draft_depth, speculative_backend,
+                                  kv_storage, ring_storage, recurrent_state_dtype, proposal_head,
+                                  draft_width, acceptance_floor, step_down, load, context_limit,
+                                  watchdog_window, watchdog_min_rounds, shared_trip_floor,
+                                  ngram_draft_tokens, ngram_min_match, kv_lease_window,
+                                  decode_pacing, features, use_cuda_graph, weight_walk,
+                                  causal_scoring, device, multiprocessor_count, context_cache,
+                                  persistent, workspace, graph_allowance_bytes,
+                                  launch_window_graph_bytes, device_reservation_bytes] = plan;
     return {.capacity                = capacity,
             .max_concurrency         = max_concurrency,
             .prefill_chunk           = prefill_chunk,
             .draft_window            = draft_window,
+            .copy_window             = copy_window,
             .draft_chain             = masked_draft_chain(plan),
             .launch_windows          = launch_windows,
             .launch_window_batches   = launch_window_batches,
@@ -1015,20 +1017,31 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             out.dflash_context = dflash_context_capacity(chunk, 1, false);
             for (std::int32_t batch = 1;
                  batch <= static_cast<std::int32_t>(speculative_round_batches(plan)); ++batch) {
-                const std::int32_t aggregate = verify * batch;
+                const auto rows = static_cast<std::uint32_t>(batch);
+                const auto round_drafts =
+                    static_cast<std::int32_t>(speculative_round_window(plan, rows));
+                if (round_drafts == 0) { continue; }
+                const std::int32_t round_verify = round_drafts + 1;
+                const std::int32_t aggregate    = round_verify * batch;
                 WorkspaceLayoutBuilder target;
                 matrix(target, DType::BF16, dimension(config.hidden_size), aggregate);
                 target_body(target, aggregate, aggregate, qwen3_5::TextPhase::Verify,
-                            GdnWorkspacePath::ReplayRecord, batch, verify, verify, text_envelope);
+                            GdnWorkspacePath::ReplayRecord, batch, round_verify, round_verify,
+                            text_envelope);
                 const std::size_t accept =
                     draft->dflash2.has_value() && !plan.side_drafts
                         ? ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
-                              inputs.public_tokens, {false}, drafts, drafts, batch, batch)
+                              inputs.public_tokens, {false}, round_drafts, round_drafts, batch,
+                              batch)
                         : ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
-                              inputs.public_tokens, drafts, drafts, batch, batch);
+                              inputs.public_tokens, round_drafts, round_drafts, batch, batch);
                 const std::size_t proposal = dflash_proposal_capacity(batch);
-                // The append after a round reads every column it verified, side drafts included.
-                const std::size_t append   = dflash_context_capacity(verify, batch, true);
+                // A row that ends appends every column its round may have brought.
+                std::size_t append = 0;
+                for (const std::uint32_t columns : launched_widths(plan, rows)) {
+                    append = std::max(append, dflash_context_capacity(
+                                                  static_cast<std::int32_t>(columns), batch, true));
+                }
                 out.dflash_round_append    = std::max(out.dflash_round_append, append);
                 out.dflash_round =
                     std::max({out.dflash_round, finish(target), accept, append, proposal});
