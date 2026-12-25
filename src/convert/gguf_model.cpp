@@ -1840,6 +1840,10 @@ constexpr DenseArch kDenseArchs[] = {
     {"llama", "LlamaForCausalLM", "llama", true, false, QkNorm::None, false},
     {"qwen2", "Qwen2ForCausalLM", "qwen2", false, true, QkNorm::None, false},
     {"qwen3", "Qwen3ForCausalLM", "qwen3", false, false, QkNorm::Head, false},
+    // Qwen3VLTextModel(Qwen3Model): Qwen3's decoder for text, whose three rotary sections
+    // (rope.dimension_sections) turn by the same position; the features of an image, which its
+    // first layers add as well (n_deepstack_layers), are not run.
+    {"qwen3vl", "Qwen3ForCausalLM", "qwen3", false, false, QkNorm::Head, false},
     // GraniteModel(LlamaModel): the muP multipliers as attention.scale, embedding_scale,
     // residual_scale and logit_scale.
     {"granite", "GraniteForCausalLM", "granite", true, false, QkNorm::None, false},
