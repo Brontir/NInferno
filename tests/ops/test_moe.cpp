@@ -1790,18 +1790,19 @@ int check_short_plan() {
     return failures;
 }
 
-// The routing router (launch_router_simt with select and plan: its last CTA selects on its warps
-// and plans) against the router's logits selected and planned by the standalone kernels
-// (launch_select, launch_plan), bit for bit: the logits, ids, weights and the whole plan. Every
-// expert count up to the routing bound (256), top-k 1..8, one to four tokens, the three scorings,
-// with and without an expert scale, and ties: router rows repeated, so whole groups of experts
-// share a logit and the lower id must win.
+// The routing router (launch_router_simt with select and plan: a CTA of its grid waits for the
+// logits, selects on its warps and plans) against the router's logits selected and planned by the
+// standalone kernels (launch_select, launch_plan), bit for bit: the ids, weights and the whole
+// plan; and the words the logits were left in are zero again. Every expert count up to the routing
+// bound (256), top-k 1..8, one to eight tokens, the three scorings, with and without an expert
+// scale, and ties: router rows repeated, so whole groups of experts share a logit and the lower id
+// must win; and rows of zeros, whose logits are +0.
 int check_router_route() {
     if (filtering()) return 0;
     namespace mo    = ops::detail::moe;
     int failures    = 0;
     int cases       = 0;
-    constexpr int H = 512, kMaxE = 256, kMaxT = mo::kRouterSimtWarps, kMaxA = 32;
+    constexpr int H = 512, kMaxE = 256, kMaxT = mo::kRouterSimtMaxTokens, kMaxA = 64;
     constexpr int kInts = 6 * kMaxA + 1;
     std::mt19937 rng(20261204U);
     std::uint16_t* w = nullptr;
@@ -1811,7 +1812,6 @@ int check_router_route() {
     float* bias      = nullptr;
     float* scale     = nullptr;
     int* ints        = nullptr;
-    int* ticket      = nullptr;
     check(cudaMalloc(&w, sizeof(std::uint16_t) * kMaxE * H), "malloc router");
     check(cudaMalloc(&x, sizeof(std::uint16_t) * kMaxT * H), "malloc x");
     check(cudaMalloc(&logits, sizeof(float) * 2 * kMaxT * kMaxE), "malloc logits");
@@ -1819,8 +1819,7 @@ int check_router_route() {
     check(cudaMalloc(&bias, sizeof(float) * kMaxE), "malloc bias");
     check(cudaMalloc(&scale, sizeof(float) * kMaxE), "malloc scale");
     check(cudaMalloc(&ints, sizeof(int) * 2 * kInts), "malloc ints");
-    check(cudaMalloc(&ticket, sizeof(int)), "malloc ticket");
-    check(cudaMemset(ticket, 0, sizeof(int)), "zero ticket");
+    check(cudaMemset(logits, 0, sizeof(float) * 2 * kMaxT * kMaxE), "zero logits");
     {
         std::normal_distribution<float> normal(0.0F, 0.5F);
         std::uniform_real_distribution<float> uniform(0.5F, 2.0F);
@@ -1835,9 +1834,10 @@ int check_router_route() {
               "x");
     }
     for (const int experts : {8, 64, 100, 128, 200, 256}) {
-        for (const int ties : {0, 1, 2}) {
+        for (const int ties : {0, 1, 2, 3}) {
             // Ties: 1, 8 distinct rows each repeated over a run of experts (ties within a lane's
-            // group); 2, row e repeats row e % 64 (ties between groups: broken by the lower id).
+            // group); 2, row e repeats row e % 64 (ties between groups: broken by the lower id);
+            // 3, every other row is zero.
             std::normal_distribution<float> normal(0.0F, 0.08F);
             std::vector<std::uint16_t> rows(static_cast<std::size_t>(experts) * H);
             for (int e = 0; e < experts; ++e) {
@@ -1846,8 +1846,9 @@ int check_router_route() {
                                                          : e;
                 for (int i = 0; i < H; ++i) {
                     rows[static_cast<std::size_t>(e) * H + i] =
-                        copy != e ? rows[static_cast<std::size_t>(copy) * H + i]
-                                  : to_bf16(normal(rng));
+                        ties == 3 && e % 2 == 0 ? std::uint16_t{0}
+                        : copy != e             ? rows[static_cast<std::size_t>(copy) * H + i]
+                                                : to_bf16(normal(rng));
                 }
             }
             check(cudaMemcpy(w, rows.data(), sizeof(std::uint16_t) * rows.size(),
@@ -1899,23 +1900,30 @@ int check_router_route() {
                                     mo::launch_select(sel, nullptr);
                                     mo::launch_plan(pl, nullptr);
                                 } else {
-                                    mo::launch_router_simt(g, nullptr, &sel, &pl, ticket);
+                                    mo::launch_router_simt(g, nullptr, &sel, &pl);
                                 }
                                 check(cudaDeviceSynchronize(), "route");
                                 const int a = tokens * top_k;
-                                out[arm].resize(static_cast<std::size_t>(tokens) * experts + kInts +
-                                                a);
-                                check(cudaMemcpy(out[arm].data(), g.out_f32,
-                                                 sizeof(float) * tokens * experts,
+                                out[arm].resize(static_cast<std::size_t>(kInts) + a);
+                                check(cudaMemcpy(out[arm].data(), base, sizeof(int) * kInts,
+                                                 cudaMemcpyDeviceToHost),
+                                      "copy plan");
+                                check(cudaMemcpy(out[arm].data() + kInts, weights + arm * kMaxA,
+                                                 sizeof(float) * a, cudaMemcpyDeviceToHost),
+                                      "copy weights");
+                                if (arm == 0) continue;
+                                std::vector<std::uint32_t> left(static_cast<std::size_t>(tokens) *
+                                                                experts);
+                                check(cudaMemcpy(left.data(), g.out_f32,
+                                                 sizeof(float) * left.size(),
                                                  cudaMemcpyDeviceToHost),
                                       "copy logits");
-                                check(cudaMemcpy(out[arm].data() + tokens * experts, base,
-                                                 sizeof(int) * kInts, cudaMemcpyDeviceToHost),
-                                      "copy plan");
-                                check(cudaMemcpy(out[arm].data() + tokens * experts + kInts,
-                                                 weights + arm * kMaxA, sizeof(float) * a,
-                                                 cudaMemcpyDeviceToHost),
-                                      "copy weights");
+                                if (std::any_of(left.begin(), left.end(),
+                                                [](std::uint32_t v) { return v != 0; })) {
+                                    ++failures;
+                                    std::cout << "FAIL router route E" << experts << " T" << tokens
+                                              << ": a logit's word is not cleared\n";
+                                }
                             }
                             ++cases;
                             if (out[0] != out[1]) {
@@ -1925,6 +1933,7 @@ int check_router_route() {
                                           << (scaled ? " scaled" : "")
                                           << (ties == 1   ? " ties"
                                               : ties == 2 ? " ties64"
+                                              : ties == 3 ? " zeros"
                                                           : "")
                                           << '\n';
                             }
@@ -1934,10 +1943,9 @@ int check_router_route() {
             }
         }
     }
-    for (void* p :
-         {static_cast<void*>(w), static_cast<void*>(x), static_cast<void*>(logits),
-          static_cast<void*>(weights), static_cast<void*>(bias), static_cast<void*>(scale),
-          static_cast<void*>(ints), static_cast<void*>(ticket)}) {
+    for (void* p : {static_cast<void*>(w), static_cast<void*>(x), static_cast<void*>(logits),
+                    static_cast<void*>(weights), static_cast<void*>(bias),
+                    static_cast<void*>(scale), static_cast<void*>(ints)}) {
         check(cudaFree(p), "free");
     }
     std::cout << "router route: " << cases << " cases, " << failures << " failures\n";
@@ -2657,10 +2665,7 @@ int check_concurrent_streams() {
                                                         side.t) == mo::MoeRouterKernel::Simt;
                 std::cout << label << ": plan " << mo::plan_name(plan) << ", SIMT router "
                           << (simt ? "yes" : "no") << ", routes in the router "
-                          << (simt && side.t <= mo::kRouterSimtWarps &&
-                                      mo::short_route(side.c.experts, side.c.top_k)
-                                  ? "yes"
-                                  : "no")
+                          << (simt && mo::short_route(side.c.experts, side.c.top_k) ? "yes" : "no")
                           << ", fused combine "
                           << (plan.down_r8 >= 0 && mo::moe_r8_down_fuses_combine(
                                                        side.l.weights, side.c.config, plan.down_r8)

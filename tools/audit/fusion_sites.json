@@ -389,11 +389,11 @@
                     "function": "run"
                 },
                 "rule_today":
-                    "Three alternatives in moe.cpp run(): the SIMT router last CTA selects and plans (moe_router_select_plan); else launch_select_plan, one CTA of a warp a token, when tokens <= kPlanWarps (16): route_short_kernel for short_route layers (E <= 256, k <= 8), select_plan_kernel past them; else launch_select then launch_plan. This entry is the second against the third, a shared-memory fact.",
+                    "Three alternatives in moe.cpp run(): a CTA of the SIMT router's grid selects and plans (moe_router_select_plan); else launch_select_plan, one CTA of a warp a token, when tokens <= kPlanWarps (16): route_short_kernel for short_route layers (E <= 256, k <= 8), select_plan_kernel past them; else launch_select then launch_plan. This entry is the second against the third, a shared-memory fact.",
                 "alternatives": [
                     "route_short_kernel or select_plan_kernel (one launch)",
                     "select + plan (two launches)",
-                    "router last CTA does both (see moe_router_select_plan)"
+                    "a CTA of the router does both (see moe_router_select_plan)"
                 ],
                 "priced": {
                     "status": "fact",
@@ -513,7 +513,7 @@
             },
             {
                 "id": "moe_router_select_plan",
-                "name": "MoE router + select + plan in the router last CTA",
+                "name": "MoE router + select + plan in one grid",
                 "layer": "moe",
                 "fuses": [
                     "router logits",
@@ -525,9 +525,9 @@
                     "function": "run"
                 },
                 "rule_today":
-                    "route_in_router = router_simt && t <= kRouterSimtWarps && short_route(E, k) (E <= 256, k <= 8): the SIMT router last CTA also selects (a warp a token) and plans, and a routing router triggers no dependents (the expert kernel starts as its grid exits). Without PDL each launch is a gap (RTX 3090: Gemma 4 26B C=1 +1.3 %, C=4 +2.1 %, Qwen3.6-35B and Nemotron C=1 +1.2 / +1.4 %; RTX 4090 +2.0 %, GV100 +3.0 %); under PDL an early trigger let the routed experts' CTAs sit resident and lost 6.1 % (RTX 5090 Qwen3.6-35B C=4), the exit trigger gains 1.1 % (#617 K). router_simt is off under the invariant profile.",
+                    "route_in_router = router_simt && short_route(E, k) (E <= 256, k <= 8): a CTA of the SIMT router's grid waits for the logits, selects (a warp a token) and plans, and a routing router triggers no dependents (the expert kernel starts as its grid exits). Without PDL each launch is a gap (RTX 3090: Gemma 4 26B C=1 +1.3 %, C=4 +2.1 %, Qwen3.6-35B and Nemotron C=1 +1.2 / +1.4 %; RTX 4090 +2.0 %, GV100 +3.0 %); under PDL an early trigger let the routed experts' CTAs sit resident and lost 6.1 % (RTX 5090 Qwen3.6-35B C=4), the exit trigger gains 1.1 % (#617 K). router_simt is off under the invariant profile.",
                 "alternatives": [
-                    "router launch with select+plan in its last CTA",
+                    "router launch with a CTA that selects and plans",
                     "router + select_plan / select + plan launches"
                 ],
                 "priced": {
