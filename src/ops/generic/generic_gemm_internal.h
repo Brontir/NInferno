@@ -227,8 +227,11 @@ bool volta_hmma_codec(WeightCodec codec);
 // The K multiple a row needs: whole superblocks, or for Q8 G32 and NVFP4 whole 64-value runs.
 int volta_hmma_k_multiple(WeightCodec codec);
 bool volta_hmma_takes(WeightCodec codec, const GemmArgs& args);
+// staged_x: args.x is launch_volta_x's [T, K] (ldx K), the conversion each CTA otherwise makes for
+// itself.
 void launch_volta_hmma(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
-                       cudaStream_t stream);
+                       cudaStream_t stream, bool staged_x = false);
+void launch_volta_x(const GemmArgs& args, void* out, cudaStream_t stream);
 
 // Tiled A16 (generic_tiled.cu); the codec must be one tiled_supports() admits.
 void launch_tiled(int schedule, WeightCodec codec, Epilogue epilogue, const GemmArgs& args,

@@ -5,6 +5,7 @@
 
 #include "ops/common/mma.cuh"
 #include "ops/generic/generic_gemm.cuh"
+#include "ops/generic/generic_w4a8.cuh"
 
 #include <cuda_fp16.h>
 
@@ -214,6 +215,10 @@ struct HG32 {
 
     __device__ static constexpr int dest_run(int src) { return src; }
 };
+using HQ40 = HG32<4, false>;
+using HQ41 = HG32<4, true>;
+using HQ50 = HG32<5, false>;
+using HQ51 = HG32<5, true>;
 
 // Q6_K planes: 128 ql then 64 qh bytes a superblock (codes), 16 int8 scales (high), binary16 d
 // (scales). Quad-pair q: half h = q / 2, ql bytes 64 h + 32 (q % 2) .. + 31 (low nibbles quarter
@@ -483,6 +488,233 @@ struct HNV4 {
     __device__ static constexpr int dest_run(int src) { return src; }
 };
 
+// ---- Formats decoded a 32-value block at a time ----
+// Quad-pair q holds blocks 2q and 2q + 1 of the superblock. A block is decoded once, when its first
+// scale group comes, into the A fragments of its eight MMAs (VoltaBlock): the kernel multiplies them
+// against every column.
+struct VoltaBlock {
+    unsigned a[16]; // MMA m's pair (values 4m, 4m + 2) and (4m + 1, 4m + 3), f16
+    float scale[2]; // of the block, or of its two halves
+    float min[2];   // Q2_K's, subtracted
+};
+
+// Four int8 values (bytes) as an MMA's two pairs.
+__device__ __forceinline__ void int8_pairs(unsigned w, unsigned& a0, unsigned& a1) {
+    const unsigned v = w ^ 0x80808080U; // code + 128
+    a0 = biased_h2(__byte_perm(v, 0x64646464U, 0x4240U), 0x64806480U);
+    a1 = biased_h2(__byte_perm(v, 0x64646464U, 0x4341U), 0x64806480U);
+}
+
+// Any format through its int8 decoder (generic_w4a8.cuh).
+template <class C>
+struct HInt8 {
+    using Block                     = VoltaBlock;
+    static constexpr int kSpan      = w4a8_span<C>();   // the blocks of a load
+    static constexpr bool kHalves   = w4a8_halves<C>(); // a scale per 16 values
+    static constexpr int kGroups    = kHalves ? 4 : 2;
+    static constexpr bool kMin      = w4a8_half_min<C>(); // Q2_K: a min per 16 values
+    static constexpr int kTableBytes = 0;
+    static_assert(!C::kMin && w4a8_stride<C>() == 1 && (kSpan == 1 || kSpan == 4) &&
+                  w4a8_grid_words<C>() == 0);
+    static constexpr int kLoads = kSpan == 1 ? 2 : 1;
+    typename C::Raw raw[kLoads];
+
+    __device__ __forceinline__ void load(const GemmArgs& a, int row, int sb, int q) {
+        // K a multiple of 64: a quad-pair's two blocks are both in the row or both past it.
+        if (8 * sb + 2 * q >= a.k / 32) {
+            clear();
+            return;
+        }
+#pragma unroll
+        for (int i = 0; i < kLoads; ++i) {
+            raw[i] = C::load(a, row, 8 * sb + (kSpan == 1 ? 2 * q + i : 4 * (q >> 1)));
+        }
+    }
+
+    // Scales of zero.
+    __device__ __forceinline__ void clear() {
+#pragma unroll
+        for (int i = 0; i < kLoads; ++i) raw[i] = typename C::Raw{};
+    }
+
+    // Block b (0, 1) of quad-pair q.
+    __device__ __forceinline__ void decode(int q, int b, const void*, VoltaBlock& out) const {
+        uint4 lo, hi;
+        float s0 = 0.0F, s1 = 0.0F, m0 = 0.0F, m1 = 0.0F;
+        if constexpr (kMin) {
+            C::decode(raw[0], 2 * (q & 1) + b, lo, hi, s0, s1, m0, m1);
+        } else if constexpr (kSpan > 1) {
+            C::decode(raw[0], 2 * (q & 1) + b, lo, hi, s0, s1);
+        } else {
+            C::decode(raw[b], lo, hi, s0, s1);
+        }
+        const unsigned w[8] = {lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w};
+#pragma unroll
+        for (int m = 0; m < 8; ++m) int8_pairs(w[m], out.a[2 * m], out.a[2 * m + 1]);
+        out.scale[0] = s0;
+        out.scale[1] = s1;
+        out.min[0]   = -m0;
+        out.min[1]   = -m1;
+    }
+
+    __device__ static constexpr int dest_run(int src) { return src; }
+};
+
+// ggml's codebooks, whose magnitudes the CTA keeps in shared memory as f16 fragments: an entry of
+// IQ2 is eight of them, two MMAs' pairs in one 16-byte load, an entry of IQ3 four in one of eight.
+// C (the int8 decoder) gives the loads, the scales and the grid; index(raw, l) is value group l's
+// (of eight) entry, for IQ3 its two; signs(raw, l) its sign bits, bit i value i's.
+struct BookIq2Xxs {
+    using C                     = W4a8Iq2Xxs;
+    static constexpr bool kFour = false;
+    __device__ static __forceinline__ unsigned index(const C::Raw& r, int l, int) {
+        return (r.q.x >> (8 * l)) & 0xffU;
+    }
+    __device__ static __forceinline__ unsigned signs(const C::Raw& r, int l) {
+        return ksigns_byte((r.q.y >> (7 * l)) & 127U);
+    }
+    __device__ static __forceinline__ void scales(const C::Raw& r, float& s0, float&) {
+        s0 = half_bits(r.d) * (0.5F + static_cast<float>(r.q.y >> 28)) * 0.25F;
+    }
+};
+struct BookIq2Xs {
+    using C                     = W4a8Iq2Xs;
+    static constexpr bool kFour = false;
+    __device__ static __forceinline__ unsigned entry(const C::Raw& r, int l) {
+        return ((l < 2 ? r.q.x : r.q.y) >> (16 * (l & 1))) & 0xffffU;
+    }
+    __device__ static __forceinline__ unsigned index(const C::Raw& r, int l, int) {
+        return entry(r, l) & 511U;
+    }
+    __device__ static __forceinline__ unsigned signs(const C::Raw& r, int l) {
+        return ksigns_byte(entry(r, l) >> 9);
+    }
+    __device__ static __forceinline__ void scales(const C::Raw& r, float& s0, float& s1) {
+        s0 = half_bits(r.d) * (0.5F + static_cast<float>(r.sc & 0xfU)) * 0.25F;
+        s1 = half_bits(r.d) * (0.5F + static_cast<float>((r.sc >> 4) & 0xfU)) * 0.25F;
+    }
+};
+struct BookIq2S {
+    using C                     = W4a8Iq2S;
+    static constexpr bool kFour = false;
+    __device__ static __forceinline__ unsigned index(const C::Raw& r, int l, int) {
+        return ((r.qs >> (8 * l)) & 0xffU) | (((r.qh >> (2 * l)) & 3U) << 8);
+    }
+    __device__ static __forceinline__ unsigned signs(const C::Raw& r, int l) {
+        return (r.sg >> (8 * l)) & 0xffU;
+    }
+    __device__ static __forceinline__ void scales(const C::Raw& r, float& s0, float& s1) {
+        s0 = half_bits(r.d) * (0.5F + static_cast<float>(r.sc & 0xfU)) * 0.25F;
+        s1 = half_bits(r.d) * (0.5F + static_cast<float>((r.sc >> 4) & 0xfU)) * 0.25F;
+    }
+};
+struct BookIq3Xxs {
+    using C                     = W4a8Iq3Xxs;
+    static constexpr bool kFour = true;
+    __device__ static __forceinline__ unsigned index(const C::Raw& r, int l, int half) {
+        return ((l < 2 ? r.qs.x : r.qs.y) >> (16 * (l & 1) + 8 * half)) & 0xffU;
+    }
+    __device__ static __forceinline__ unsigned signs(const C::Raw& r, int l) {
+        return ksigns_byte((r.aux >> (7 * l)) & 127U);
+    }
+    __device__ static __forceinline__ void scales(const C::Raw& r, float& s0, float&) {
+        s0 = half_bits(r.d) * (0.5F + static_cast<float>(r.aux >> 28)) * 0.5F;
+    }
+};
+struct BookIq3S {
+    using C                     = W4a8Iq3S;
+    static constexpr bool kFour = true;
+    __device__ static __forceinline__ unsigned index(const C::Raw& r, int l, int half) {
+        return (((l < 2 ? r.qs.x : r.qs.y) >> (16 * (l & 1) + 8 * half)) & 0xffU) |
+               (((r.qh >> (2 * l + half)) & 1U) << 8);
+    }
+    __device__ static __forceinline__ unsigned signs(const C::Raw& r, int l) {
+        return (r.sg >> (8 * l)) & 0xffU;
+    }
+    __device__ static __forceinline__ void scales(const C::Raw& r, float& s0, float&) {
+        s0 = half_bits(r.dls) * static_cast<float>(1 + 2 * static_cast<int>(r.dls >> 16));
+    }
+};
+
+template <class B>
+struct HBook {
+    using C                          = typename B::C;
+    using Block                      = VoltaBlock;
+    static constexpr int kGroups     = w4a8_halves<C>() ? 4 : 2;
+    static constexpr bool kMin       = false;
+    static constexpr int kGridWords  = C::kGridWords;   // of four magnitude bytes
+    static constexpr int kTableBytes = kGridWords * 8; // of four f16 magnitudes
+    typename C::Raw raw[2];
+
+    __device__ __forceinline__ void load(const GemmArgs& a, int row, int sb, int q) {
+        raw[0] = C::load(a, row, 8 * sb + 2 * q);
+        raw[1] = C::load(a, row, 8 * sb + 2 * q + 1);
+    }
+
+    __device__ __forceinline__ void clear() { raw[0] = raw[1] = typename C::Raw{}; }
+
+    // This thread's part of the table: grid word i (four magnitudes) as an MMA's two pairs.
+    __device__ static __forceinline__ void stage_table(void* table, int tid, int threads) {
+        const std::uint32_t* grid = C::grid();
+        for (int i = tid; i < kGridWords; i += threads) {
+            unsigned a0, a1;
+            int8_pairs(__ldg(grid + i), a0, a1);
+            static_cast<uint2*>(table)[i] = make_uint2(a0, a1);
+        }
+    }
+
+    // The sign bits of values i and i + 2 of `s` at the pair's two sign places: one multiply each
+    // (the FMA pipe; the lookups' index arithmetic loads the ALU), then an exclusive or.
+    template <int I>
+    __device__ static __forceinline__ unsigned signed_pair(unsigned pair, unsigned s) {
+        return pair ^ ((s * ((1U << (15 - I)) + (1U << (29 - I)))) & 0x80008000U);
+    }
+
+    __device__ __forceinline__ void decode(int, int b, const void* table, VoltaBlock& out) const {
+#pragma unroll
+        for (int l = 0; l < 4; ++l) {
+            const unsigned s = B::signs(raw[b], l);
+            uint4 g;
+            if constexpr (B::kFour) {
+                const uint2 lo = static_cast<const uint2*>(table)[B::index(raw[b], l, 0)];
+                const uint2 hi = static_cast<const uint2*>(table)[B::index(raw[b], l, 1)];
+                g              = make_uint4(lo.x, lo.y, hi.x, hi.y);
+            } else {
+                g = static_cast<const uint4*>(table)[B::index(raw[b], l, 0)];
+            }
+            out.a[4 * l]     = signed_pair<0>(g.x, s);
+            out.a[4 * l + 1] = signed_pair<1>(g.y, s);
+            out.a[4 * l + 2] = signed_pair<4>(g.z, s);
+            out.a[4 * l + 3] = signed_pair<5>(g.w, s);
+        }
+        out.scale[1] = 0.0F;
+        B::scales(raw[b], out.scale[0], out.scale[1]);
+        out.min[0] = out.min[1] = 0.0F;
+    }
+
+    __device__ static constexpr int dest_run(int src) { return src; }
+};
+
+// The runs of the activation whose sums a format with a min takes: of 32 values, or one a min.
+template <class F>
+__host__ __device__ constexpr int sum_runs() {
+    if constexpr (requires { typename F::Block; }) {
+        return F::kMin ? 16 : 8;
+    } else {
+        return 8;
+    }
+}
+
+// The bytes of the table a format's blocks are decoded through, a CTA's copy in shared memory.
+template <class F>
+__host__ __device__ constexpr int table_bytes() {
+    if constexpr (requires { F::kTableBytes; }) {
+        return F::kTableBytes;
+    } else {
+        return 0;
+    }
+}
+
 // Pre: v holds the staged f16 halves (lo, hi) already, no conversion.
 template <class F, int NTok, bool Pre = false>
 __device__ __forceinline__ void stage_store(__half* act, float* sums, const uint2 (&v)[NTok / 2]) {
@@ -508,8 +740,12 @@ __device__ __forceinline__ void stage_store(__half* act, float* sums, const uint
             float sum      = (l.x + h.x) + (l.y + h.y);
             sum += __shfl_xor_sync(0xffffffffU, sum, 1);
             sum += __shfl_xor_sync(0xffffffffU, sum, 2);
-            sum += __shfl_xor_sync(0xffffffffU, sum, 4);
-            if ((g & 7) == 0) sums[t * 8 + run] = sum;
+            if constexpr (sum_runs<F>() == 16) {
+                if ((g & 3) == 0) sums[t * 16 + 2 * run + ((g >> 2) & 1)] = sum;
+            } else {
+                sum += __shfl_xor_sync(0xffffffffU, sum, 4);
+                if ((g & 7) == 0) sums[t * 8 + run] = sum;
+            }
         }
     }
 }

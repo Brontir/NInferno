@@ -44,6 +44,8 @@
 
 #include <cuda_fp16.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <stdexcept>
 
 namespace ninferno::ops::detail::generic {
@@ -55,6 +57,7 @@ using namespace volta;
 // quad-pair D / 2, half D % 2 of it (D = dest_run(src)), the middle two of every four swapped.
 // For a format with a min term, also each staged run's sum over its 32 values (the f16 values the
 // MMA multiplies, summed in FP32 in a fixed order) for token t: sums[t * 8 + D].
+// Pre: x is volta_x_kernel's copy, f16 in that order already.
 template <class F, int NTok>
 __device__ __forceinline__ void stage_load(const GemmArgs& a, int sb, uint2 (&v)[NTok / 2]) {
     const auto* x = static_cast<const __nv_bfloat16*>(a.x);
@@ -71,7 +74,11 @@ __device__ __forceinline__ void stage_load(const GemmArgs& a, int sb, uint2 (&v)
     }
 }
 
-template <class F, Epilogue E, int NG, int Ahead>
+// A format whose 32-value blocks are decoded once (VoltaBlock).
+template <class F>
+inline constexpr bool kBlocks = requires { typename F::Block; };
+
+template <class F, Epilogue E, int NG, int Ahead, bool Pre>
 __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
 #if NINFERNO_HMMA884
     constexpr int kSets   = E == Epilogue::SwiGlu ? 2 : 1;
@@ -83,7 +90,7 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
     constexpr int kHalves     = NG / kHalfGroups;
     static_assert(NG == 1 || NG == 2 || NG == 4, "volta_hmma_kernel: 8, 16 or 32 columns");
     __shared__ __align__(16) __half act[2][4 * kQuadStride<kNTok>];
-    __shared__ float sums[2][F::kMin ? kNTok * 8 : 1];
+    __shared__ float sums[2][F::kMin ? kNTok * sum_runs<F>() : 1];
 
     const int lane  = static_cast<int>(threadIdx.x) & 31;
     const int warp  = static_cast<int>(threadIdx.x) >> 5;
@@ -123,9 +130,15 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
             if (Ahead == 2 && sbs > 1) nx1[s].load(a, row, 1, q);
         }
     }
+    const void* table = nullptr;
+    if constexpr (table_bytes<F>() > 0) {
+        __shared__ __align__(16) unsigned char staged[table_bytes<F>()];
+        F::stage_table(staged, static_cast<int>(threadIdx.x), kWarps * 32);
+        table = staged;
+    }
     uint2 xv[kNTok / 2];
     stage_load<F, kNTok>(a, 0, xv);
-    stage_store<F, kNTok>(act[0], sums[0], xv);
+    stage_store<F, kNTok, Pre>(act[0], sums[0], xv);
     __syncthreads();
 
 #    pragma unroll 1
@@ -140,8 +153,16 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
         if (more) stage_load<F, kNTok>(a, sb + 1, xv);
 
         const __half* at = act[sb & 1] + q * kQuadStride<kNTok>;
+        VoltaBlock block[kSets];
 #    pragma unroll
         for (int gr = 0; gr < kGroups; ++gr) {
+            if constexpr (kBlocks<F>) {
+                if (gr % (kGroups / 2) == 0) {
+#    pragma unroll
+                    for (int s = 0; s < kSets; ++s)
+                        cur[s].decode(q, gr / (kGroups / 2), table, block[s]);
+                }
+            }
             // The group's scale (and min) of the accumulators' rows (after the first half's MMAs).
             float ds0[kSets], ds2[kSets], dm0[kSets], dm2[kSets];
             // At most two column groups' partial sums at a time (kHalfGroups): 32 columns run as
@@ -168,7 +189,12 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
 #    pragma unroll
                     for (int s = 0; s < kSets; ++s) {
                         unsigned a0, a1;
-                        cur[s].fragment(m, q, a0, a1);
+                        if constexpr (kBlocks<F>) {
+                            a0 = block[s].a[2 * (m & 7)];
+                            a1 = block[s].a[2 * (m & 7) + 1];
+                        } else {
+                            cur[s].fragment(m, q, a0, a1);
+                        }
 #    pragma unroll
                         for (int g = 0; g < kHalfGroups; ++g)
                             mma_m8n8k4_f16(part[s][g], a0, a1, bf[g].x, bf[g].y);
@@ -178,7 +204,12 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
                 for (int s = 0; s < kSets; ++s) {
                     if (h == 0) { // from the lanes holding those rows
                         float ds, dm;
-                        cur[s].scale(q, gr, ds, dm);
+                        if constexpr (kBlocks<F>) {
+                            ds = block[s].scale[gr % (kGroups / 2)];
+                            dm = block[s].min[gr % (kGroups / 2)];
+                        } else {
+                            cur[s].scale(q, gr, ds, dm);
+                        }
                         if constexpr (requires { F::kBias; }) dm = fmaf(F::kBias, ds, dm);
                         ds0[s] = __shfl_sync(0xffffffffU, ds, src_a);
                         ds2[s] = __shfl_sync(0xffffffffU, ds, src_a + 2);
@@ -198,7 +229,8 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
                             acc[s][cg][i] = fmaf(d, part[s][g][i], acc[s][cg][i]);
                             if constexpr (F::kMin) {
                                 const int token = 8 * cg + (i & 4) + (lane & 2) + (i & 1);
-                                const float xs  = sums[sb & 1][token * 8 + 2 * q + gr];
+                                const float xs  = sums[sb & 1][token * sum_runs<F>() +
+                                                              kGroups * q + gr];
                                 acc[s][cg][i] =
                                     fmaf(-((i & 2) ? dm2[s] : dm0[s]), xs, acc[s][cg][i]);
                             }
@@ -207,7 +239,7 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
                 }
             }
         }
-        if (more) stage_store<F, kNTok>(act[(sb + 1) & 1], sums[(sb + 1) & 1], xv);
+        if (more) stage_store<F, kNTok, Pre>(act[(sb + 1) & 1], sums[(sb + 1) & 1], xv);
         __syncthreads();
 #    pragma unroll
         for (int s = 0; s < kSets; ++s) {
@@ -256,7 +288,7 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
 #endif
 }
 
-template <class F, Epilogue E>
+template <class F, Epilogue E, bool Pre>
 void launch_format(const GemmArgs& args, cudaStream_t stream) {
     const unsigned blocks = static_cast<unsigned>((args.rows + kCtaRows - 1) / kCtaRows);
     // Two CTAs an SM or more: one superblock ahead (volta_hmma_kernel). GV100 dflash:7 round:
@@ -264,46 +296,71 @@ void launch_format(const GemmArgs& args, cudaStream_t stream) {
     const bool one_ahead = blocks >= 2U * static_cast<unsigned>(device_class().sms);
     if (args.tokens <= 8) {
         if (one_ahead) {
-            volta_hmma_kernel<F, E, 1, 1><<<blocks, kWarps * 32, 0, stream>>>(args);
+            volta_hmma_kernel<F, E, 1, 1, Pre><<<blocks, kWarps * 32, 0, stream>>>(args);
         } else {
-            volta_hmma_kernel<F, E, 1, 2><<<blocks, kWarps * 32, 0, stream>>>(args);
+            volta_hmma_kernel<F, E, 1, 2, Pre><<<blocks, kWarps * 32, 0, stream>>>(args);
         }
     } else if (args.tokens > 16) {
         // 32 columns: one superblock ahead whatever the grid (the accumulators of 32 columns hold
         // the registers a second one would take).
-        volta_hmma_kernel<F, E, 4, 1><<<blocks, kWarps * 32, 0, stream>>>(args);
+        volta_hmma_kernel<F, E, 4, 1, Pre><<<blocks, kWarps * 32, 0, stream>>>(args);
     } else if (one_ahead) {
-        volta_hmma_kernel<F, E, 2, 1><<<blocks, kWarps * 32, 0, stream>>>(args);
+        volta_hmma_kernel<F, E, 2, 1, Pre><<<blocks, kWarps * 32, 0, stream>>>(args);
     } else {
-        volta_hmma_kernel<F, E, 2, 2><<<blocks, kWarps * 32, 0, stream>>>(args);
+        volta_hmma_kernel<F, E, 2, 2, Pre><<<blocks, kWarps * 32, 0, stream>>>(args);
     }
     CUDA_CHECK(cudaGetLastError());
 }
 
-template <class F>
+template <class F, bool Pre>
 void launch_epilogue(Epilogue epilogue, const GemmArgs& args, cudaStream_t stream) {
     switch (epilogue) {
     case Epilogue::Store:
-        launch_format<F, Epilogue::Store>(args, stream);
+        launch_format<F, Epilogue::Store, Pre>(args, stream);
         return;
     case Epilogue::AddResidual:
-        launch_format<F, Epilogue::AddResidual>(args, stream);
+        launch_format<F, Epilogue::AddResidual, Pre>(args, stream);
         return;
     case Epilogue::SwiGlu:
-        launch_format<F, Epilogue::SwiGlu>(args, stream);
+        launch_format<F, Epilogue::SwiGlu, Pre>(args, stream);
         return;
+    }
+}
+
+// The activation as every CTA of a call stages it (stage_store): f16, each four values
+// (v0, v1, v2, v3) as (v0, v2, v1, v3), [T, K].
+__global__ void volta_x_kernel(const __nv_bfloat16* x, int ldx, int k, int tokens, uint2* out) {
+    const std::int64_t row   = k >> 2;
+    const std::int64_t total = row * tokens;
+    for (std::int64_t i = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         i < total; i += static_cast<std::int64_t>(gridDim.x) * blockDim.x) {
+        const std::int64_t t = i / row;
+        const uint2 v        = reinterpret_cast<const uint2*>(x + t * ldx)[i - t * row];
+        out[i]               = make_uint2(bf16x2_to_f16x2(__byte_perm(v.x, v.y, 0x5410U)),
+                                          bf16x2_to_f16x2(__byte_perm(v.x, v.y, 0x7632U)));
     }
 }
 
 } // namespace
 
+void launch_volta_x(const GemmArgs& args, void* out, cudaStream_t stream) {
+    const std::int64_t total = static_cast<std::int64_t>(args.k >> 2) * args.tokens;
+    const auto blocks = static_cast<unsigned>(std::min<std::int64_t>((total + 255) / 256, 1024));
+    volta_x_kernel<<<blocks, 256, 0, stream>>>(static_cast<const __nv_bfloat16*>(args.x), args.ldx,
+                                               args.k, args.tokens, static_cast<uint2*>(out));
+    CUDA_CHECK(cudaGetLastError());
+}
 
 void launch_volta_hmma(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
-                       cudaStream_t stream) {
+                       cudaStream_t stream, bool staged_x) {
     switch (codec) {
 #define NINFERNO_VOLTA_HMMA_CASE(CODEC, TYPE)                                                      \
     case WeightCodec::CODEC:                                                                       \
-        launch_epilogue<TYPE>(epilogue, args, stream);                                             \
+        if (staged_x) {                                                                            \
+            launch_epilogue<TYPE, true>(epilogue, args, stream);                                   \
+        } else {                                                                                   \
+            launch_epilogue<TYPE, false>(epilogue, args, stream);                                  \
+        }                                                                                          \
         return;
         NINFERNO_VOLTA_HMMA_CODECS(NINFERNO_VOLTA_HMMA_CASE)
 #undef NINFERNO_VOLTA_HMMA_CASE
