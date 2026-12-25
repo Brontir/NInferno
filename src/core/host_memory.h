@@ -106,6 +106,21 @@ read_host_memory(const std::filesystem::path& meminfo      = "/proc/meminfo",
 void require_pinned_host_fits(std::uint64_t pinned_bytes, const HostMemory& memory,
                               std::string_view what, std::string_view remedy);
 
+// A Host tier of the context cache by the bytes it pins.
+struct HostTierBytes {
+    std::uint32_t state_slots = 0;
+    std::uint64_t states      = 0; // of all its StateImages
+    std::uint64_t kv          = 0;
+};
+
+// "the context cache's Host tier (8 Host StateImages, 5.00 GiB; Host KV 20.00 GiB)", for messages.
+[[nodiscard]] std::string describe_host_tier(const HostTierBytes& tier);
+
+// Before an explicit Host tier is pinned: throws where it exceeds pinned_host_limit, with every
+// number and the most Host KV that fits beside its StateImages. The driver is no judge of it: it
+// takes the memory until the host has none and stops answering (#1745).
+void require_host_tier_fits(const HostTierBytes& tier, const HostMemory& memory);
+
 // What to tell the user when the driver refused a pin: MemFree, Cached and the free pages above the
 // watermarks as they are now, why a full page cache refuses a pin MemAvailable allows (#480), and
 // what to do. Empty where the host memory cannot be read.
