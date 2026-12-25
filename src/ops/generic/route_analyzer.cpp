@@ -10,6 +10,7 @@
 #include "core/machine_facts.h"
 #include "core/mmq_columns.h"
 #include "core/sm_rate_facts.h"
+#include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_rmma_decoders.h"
