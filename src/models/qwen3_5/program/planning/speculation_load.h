@@ -144,9 +144,10 @@ template <class Windows>
 // The launch windows an engine captures for `speculative` at `max_concurrency`, ascending by chain:
 // every menu depth (draft_tokens and request_draft_tokens) from one row, and every depth only a
 // load bound asks from the fewest lanes of the bounds that ask it (a smaller speculative batch
-// takes the next wider window; a bound of more lanes than the engine admits never applies), then
-// the copy window. A depth whose batches differ in their side drafts has a window for each number
-// of them, ascending. None for plain decode.
+// takes the next wider window; a bound of more lanes than the engine admits never applies) to the
+// most they hold for (a larger step has another bound), then the copy window. A depth whose batches
+// differ in their side drafts has a window for each number of them, ascending. None for plain
+// decode.
 [[nodiscard]] inline std::vector<LaunchWindowShape>
 launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_concurrency) {
     std::vector<LaunchWindowShape> out;
@@ -161,17 +162,21 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
     }
     std::sort(depths.begin(), depths.end());
     depths.erase(std::unique(depths.begin(), depths.end()), depths.end());
+    const std::uint32_t limit = speculative_batch_limit(speculative.load, max_concurrency);
     for (const std::uint32_t depth : depths) {
-        std::uint32_t first = 1;
+        std::uint32_t first = 1, last = limit;
         if (std::find(menu.begin(), menu.end(), depth) == menu.end()) {
-            first = max_concurrency;
-            for (const SpeculationLoad& bound : speculative.load) {
-                if (bound.draft_tokens == depth && bound.lanes <= max_concurrency) {
-                    first = std::min(first, bound.lanes);
-                }
+            first = max_concurrency, last = 0;
+            for (std::size_t i = 0; i < speculative.load.size(); ++i) {
+                const SpeculationLoad& bound = speculative.load[i];
+                if (bound.draft_tokens != depth || bound.lanes > max_concurrency) { continue; }
+                first = std::min(first, bound.lanes);
+                last  = std::max(last, i + 1 < speculative.load.size()
+                                           ? speculative.load[i + 1].lanes - 1U
+                                           : max_concurrency);
             }
+            last = std::min(last, limit);
         }
-        const std::uint32_t last = speculative_batch_limit(speculative.load, max_concurrency);
         std::map<std::uint32_t, std::uint32_t> batches; // by side drafts
         for (std::uint32_t batch = first; batch <= std::min(last, 32U); ++batch) {
             batches[side_draft_columns(speculative, depth, batch)] |= 1U << (batch - 1U);
@@ -179,6 +184,7 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
         if (batches.size() <= 1) {
             const std::uint32_t sides = batches.empty() ? 0U : batches.begin()->first;
             out.push_back({.drafts = depth + sides, .min_batch = first, .sides = sides});
+            if (last < limit && !batches.empty()) { out.back().rows = batches.begin()->second; }
             continue;
         }
         for (const auto& [sides, rows] : batches) {

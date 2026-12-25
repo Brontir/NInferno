@@ -15,6 +15,7 @@
 #include "product/numeric_options.h"
 #include "product/plan/plan_facts.h"
 #include "runtime/engine/prompt_tail.h"
+#include "spec/analyzer_price.h"
 #include "ui/app.h"
 #include "ui/browser.h"
 #include "ui/chat_ui.h"
@@ -166,6 +167,8 @@ std::string machine_name() {
 } // namespace
 
 int main(int argc, char** argv) {
+    ninferno::spec::register_analyzer_linear_price(); // the plans' drafters, priced as a start
+                                                      // prices them
     if (ninferno::version_requested(argc, argv)) {
         std::cout << "NInferno " << NINFERNO_VERSION_STRING << '\n';
         return 0;

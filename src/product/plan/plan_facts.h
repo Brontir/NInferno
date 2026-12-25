@@ -38,6 +38,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -50,6 +51,10 @@ struct GgufFile;
 
 namespace ninferno::artifact {
 struct Directory;
+}
+
+namespace ninferno::spec {
+struct RoundFacts;
 }
 
 namespace ninferno::product {
@@ -108,6 +113,10 @@ struct PlanTargetShape {
 struct PlanSourceFacts {
     runtime::PlanModelFacts model;
     PlanTargetShape shape;
+    // What a decode round of the file reads (spec/round_cost.h): a whole GGUF's layers, output head
+    // and NextN layers by its tensor table, as spec::artifact_round_facts reads its conversion.
+    // Null for a part of a split file, a checkpoint and an artifact (a start reads its own).
+    std::shared_ptr<const spec::RoundFacts> round_facts;
 };
 
 // The family a GGUF architecture converts to ("" when none): qwen35 -> qwen3_5_text, qwen35moe ->

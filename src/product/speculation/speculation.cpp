@@ -230,18 +230,19 @@ bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFac
     return true;
 }
 
-// The verify curve's note (#1526): the analyzer's linears at 1, 8, 9, 16, 17 and 32 rows (ms),
-// or nothing where the tiles price the verify past 8 rows.
-std::string analyzer_note(const spec::PassFacts& target, const spec::CardRates& card) {
-    const auto curve = spec::verify_linears(target, card);
-    if (!curve) { return ""; }
-    std::string out = "; past 8 verify rows the analyzer's linears (ms";
-    for (const int t : {1, 8, 9, 16, 17, 32}) {
+// The target's matrices as the price reads them, at 1, 8, 16 and 32 rows (ms); nothing where they
+// have no price.
+std::string matrices_note(const spec::RoundFacts& facts, const spec::CardRates& card) {
+    const spec::StepPrices prices(facts, card);
+    std::string out;
+    for (const int rows : {1, 8, 16, 32}) {
+        const auto seconds = prices.matrices(rows);
+        if (!seconds) { return ""; }
         char buf[32];
-        std::snprintf(buf, sizeof buf, " %d:%.2f", t, curve->seconds[t - 1] * 1e3);
+        std::snprintf(buf, sizeof buf, " %d:%.2f", rows, *seconds * 1e3);
         out += buf;
     }
-    return out + ")";
+    return "; its matrices (ms by rows)" + out;
 }
 
 // One resolution's load table from `facts` (nullopt: none to price with; `why` says why) on `card`
@@ -309,8 +310,8 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
                              " from the joint verify's price on this card (" + whose + "; " +
                              def.config.label() + " gains " + gain + " at one request, R1/RC " +
-                             (scales.empty() ? "unpriced" : scales) +
-                             analyzer_note(facts->target, card) + ")");
+                             (scales.empty() ? "unpriced" : scales) + matrices_note(*facts, card) +
+                             ")");
 }
 
 // The load table of whatever resolved (#1315), the profile and each drafter kind it does not draft
@@ -324,28 +325,19 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
         "no round facts of a drafter it speculates with, in the artifact or beside it";
     spec::ProposalRows rows;
     try {
-        const artifact::Reader target(artifact);
-        std::vector<artifact::Reader> attached;
+        std::vector<std::filesystem::path> attached;
         std::set<std::string> paths;
-        for (const auto* r : [&] {
-                 std::vector<const spec::ResolvedSpeculation*> all{&resolved};
-                 for (const auto& other : resolved.other_kinds) { all.push_back(&other); }
-                 return all;
-             }()) {
-            for (const auto& [name, path] : r->drafters) {
-                if (path.empty() || path.starts_with("component:") || !paths.insert(path).second) {
-                    continue;
-                }
-                // One unreadable drafter leaves its own kind unpriced, not the others.
-                try {
+        const auto add = [&](const spec::ResolvedSpeculation& r) {
+            for (const auto& [name, path] : r.drafters) {
+                if (!path.empty() && !path.starts_with("component:") && paths.insert(path).second) {
                     attached.emplace_back(path);
-                } catch (const std::exception&) {}
+                }
             }
-        }
-        std::vector<const artifact::Directory*> separate;
-        for (const auto& reader : attached) { separate.push_back(&reader.directory()); }
-        facts = spec::artifact_round_facts(target.directory(), separate);
-        rows  = spec::artifact_proposal_rows(target.directory());
+        };
+        add(resolved);
+        for (const auto& other : resolved.other_kinds) { add(other); }
+        facts = spec::artifact_round_facts(artifact, attached);
+        rows  = spec::artifact_proposal_rows(artifact::Reader(artifact).directory());
     } catch (const std::exception& e) {
         facts.reset();
         why = std::string("the artifact's round facts: ") + e.what();
@@ -660,7 +652,16 @@ SpeculationSubject speculation_subject(const std::filesystem::path& artifact,
     out.components    = artifact_components(artifact);
     out.proposal_drafters = proposal_head_drafters(artifact);
     out.support       = engine_support(artifact);
+    out.at_activations    = [artifact, gpu, local_profile](ActivationMode mode) {
+        spec::GpuKey other = gpu;
+        other.activations  = mode;
+        return speculation_subject(artifact, other, local_profile);
+    };
     return out;
+}
+
+SpeculationSubject subject_at(const SpeculationSubject& subject, ActivationMode mode) {
+    return subject.at_activations ? subject.at_activations(mode) : subject;
 }
 
 void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu) {
@@ -891,9 +892,6 @@ ServedLoad served_load(const spec::Profile& profile, const spec::SpecConfig& pri
                        bool per_request, std::optional<bool> thinking) {
     ServedLoad out{.load = profile.load};
     if (per_request || !thinking || profile.load_basis != "facts") { return out; }
-    // This release: DFlash and DFlash2 only. An MTP default's one table moves Nemotron's lab
-    // pairs (17, 22) where no grid judges it (DECISIONS 109).
-    if (primary.mode != spec::Mode::DFlash && primary.mode != spec::Mode::DFlash2) { return out; }
     // A profile whose every choice the Engine runs is one configuration already (subject_of_mode's
     // fit fallback of another drafter, as served_fit_fallback's): its table bounds that
     // configuration alone, as the fit fallback's own step keeps it.
@@ -906,26 +904,7 @@ ServedLoad served_load(const spec::Profile& profile, const spec::SpecConfig& pri
     spec::Choice runs;
     runs.config = primary;
     if (auto one = spec::facts_load_one(profile, runs, *thinking)) {
-        // Never deeper than the profile's table at any count (this release): the one table is
-        // measured to shallow the 35B's (r1297 grids); where it would deepen (the 9B-MTP GGUF's
-        // GA106 and GB202 pairs, 2:3 -> 2:7), the closest grid (RTX 3060, 9B) measured depth 3
-        // 12 % faster at C2 than depth 7 (DECISIONS 109).
-        // The depth each table runs at `streams` streams, as the Engine reads it: the last bound at
-        // or below them (a table may deepen again, DECISIONS 117), at most the primary's depth.
-        const auto depth_at = [&](const std::vector<spec::LoadBound>& table, std::int32_t streams) {
-            std::int32_t depth = primary.k;
-            for (const spec::LoadBound& bound : table) {
-                if (bound.lanes > streams) { break; }
-                depth = std::min(primary.k, bound.depth);
-            }
-            return depth;
-        };
-        std::vector<std::int32_t> depths;
-        for (std::int32_t streams = 2; streams <= spec::kPricedStreams + 1; ++streams) {
-            depths.push_back(std::min(depth_at(*one, streams), depth_at(profile.load, streams)));
-            if (depths.back() == 0) { break; }
-        }
-        out.load              = spec::banded_load(depths);
+        out.load              = std::move(*one);
         out.one_configuration = true;
     }
     return out;
@@ -1400,7 +1379,19 @@ std::optional<ServedSpeculation> served_head_fallback(const SpeculationSubject& 
     // prices it is the one that measured the model's MTP (head_priced_profile: the subject's
     // own, else its own resolution of MTP).
     const spec::Profile& priced = head_priced_profile(subject);
-    const spec::Choice& runs    = head.profile.overall;
+    // The depth as that profile measured it: its drafts through the draft head or the whole one
+    // ("+head"); its rounds are priced at the head this artifact has either way (served_of runs
+    // that one, whatever the label).
+    spec::SpecConfig other_head = head.profile.overall.config;
+    other_head.proposal_head    = !other_head.proposal_head;
+    if (!priced.joint_scale.contains(head.profile.overall.config.label()) &&
+        priced.joint_scale.contains(other_head.label())) {
+        for (spec::Choice* c :
+             {&head.profile.overall, &head.profile.thinking, &head.profile.non_thinking}) {
+            c->config = other_head;
+        }
+    }
+    const spec::Choice& runs = head.profile.overall;
     if (const auto gain = head_gain(priced, runs.config);
         (priced.load_basis == "facts" || priced.load_basis == "measured") && gain &&
         priced.joint_scale.contains(runs.config.label())) {
