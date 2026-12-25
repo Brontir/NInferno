@@ -142,6 +142,8 @@ public:
     // 2.79, 3.44, 4.19 and 5.41 ms without a companion, 2.69, 3.54, 4.55 and 5.58 with one that was
     // not told of the experts, 2.70, 3.27, 4.08 and 5.31 with one that was.
     static void passes(cudaStream_t stream, std::uint64_t bytes) noexcept;
+    // What they have told so far; 0 outside such a capture.
+    [[nodiscard]] static std::uint64_t passed(cudaStream_t stream) noexcept;
     // The SMs a companion holds at this point of the capture on `stream`, until the graph ends; 0
     // where none runs. For a grid whose CTAs all have to stand at once: launch_cooperative
     // (core/cooperative_launch.cuh) keeps it to the others. One that needs more of them than the
