@@ -3404,14 +3404,16 @@ int exercise_truncated_endpoint(const char* artifact) {
 // Cancelled before that chunk, while the other lane decodes, a request keeps its prefix: the same
 // prompt goes on from it with a cold run's answer, and the other lane keeps running. In a cache
 // that holds two continuations the planner may read the short prefix again rather than evict a
-// longer one, so there only the answers and the other lane count.
-int exercise_cancel_after_capture(const char* artifact, bool tight) {
+// longer one, so there only the answers and the other lane count. With short messages one call
+// reads the whole prompt, both anchors inside it, and the cancel comes while the lane still has to
+// take what the call computed past the capture.
+int exercise_cancel_after_capture(const char* artifact, bool tight, bool short_messages) {
     constexpr std::uint32_t kRounds          = 8;
     ninferno::EngineOptions options          = ninferno::test::engine_options();
     options.artifact_path                    = artifact;
     options.max_context                      = 16384;
     options.kv_capacity                      = ninferno::KvCapacityPolicy::explicit_capacity(32768);
-    options.prefill_chunk                    = 256;
+    options.prefill_chunk                    = short_messages ? 1024 : 256;
     options.activations                      = ninferno::ActivationMode::Exact;
     options.speculative.backend              = ninferno::SpeculativeBackend::None;
     options.enable_vision                    = false;
@@ -3426,14 +3428,15 @@ int exercise_cancel_after_capture(const char* artifact, bool tight) {
     ninferno::Engine engine(std::move(options));
 
     // Three messages with an anchor after each of the first two.
-    const auto prompt = [](std::uint32_t round) {
+    const auto prompt = [short_messages](std::uint32_t round) {
         ninferno::PromptInput input;
         for (std::uint32_t part = 0; part < 3; ++part) {
             ninferno::ChatMessage message;
             message.role = ninferno::ChatRole::User;
-            message.parts.push_back({.kind  = ninferno::MessagePartKind::Text,
-                                     .text  = random_words(8U * round + part + 1U, 160),
-                                     .media = {}});
+            message.parts.push_back(
+                {.kind  = ninferno::MessagePartKind::Text,
+                 .text  = random_words(8U * round + part + 1U, short_messages ? 24 : 160),
+                 .media = {}});
             input.messages.push_back(std::move(message));
             if (part == 2) { break; }
             input.context_cache.markers.push_back(
@@ -3450,8 +3453,9 @@ int exercise_cancel_after_capture(const char* artifact, bool tight) {
                   [](const ninferno::RuntimeStats& stats) { return stats.decode_rounds > 0; })) {
         return 1;
     }
-    const std::string where =
-        tight ? "cancel after capture, a small cache, round " : "cancel after capture, round ";
+    const std::string where = std::string("cancel after capture, ") +
+                              (tight ? "a small cache, " : "") +
+                              (short_messages ? "short messages, " : "") + "round ";
     int failures       = 0;
     std::uint32_t kept = 0;
     for (std::uint32_t round = 0; round < kRounds; ++round) {
@@ -3481,6 +3485,12 @@ int exercise_cancel_after_capture(const char* artifact, bool tight) {
             std::cerr << where << round << ": the request beside it ended with it\n";
             return 1;
         }
+        // The first anchor lies at 64 or later, and a call runs up to 255 tokens past it.
+        if (short_messages && cold.prompt.prompt_tokens > 64U + 255U) {
+            std::cerr << where << round << ": one call does not read " << cold.prompt.prompt_tokens
+                      << " tokens past the anchors\n";
+            return 1;
+        }
         if (again.reused_prompt_tokens != 0) { ++kept; }
         if (!same_generation(again, cold)) {
             std::cerr << where << round << ": another answer after " << again.reused_prompt_tokens
@@ -3497,8 +3507,12 @@ int exercise_cancel_after_capture(const char* artifact, bool tight) {
 }
 
 int exercise_cancel_after_capture(const char* artifact) {
-    const int roomy = exercise_cancel_after_capture(artifact, false);
-    return roomy != 0 ? roomy : exercise_cancel_after_capture(artifact, true);
+    for (const auto& [tight, short_messages] :
+         {std::pair{false, false}, {true, false}, {false, true}}) {
+        const int result = exercise_cancel_after_capture(artifact, tight, short_messages);
+        if (result != 0) { return result; }
+    }
+    return 0;
 }
 
 int run_scenarios() {

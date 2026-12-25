@@ -124,6 +124,10 @@ template <class C>
     return {C::kRow, C::kMins, C::kTable};
 }
 
+// A codec's work (generic_ring_launch.cuh, by NINFERNO_RING_CODECS).
+template <class C>
+struct WorkOf;
+
 // The shared memory of a tile (ring_shared_bytes), in bytes from ring_smem: the codec's tables, a
 // weight stage a slot and half, an activation stage a slot and superblock of the unit, the second
 // half's sums, a 16-bit tile's largest scales.
@@ -138,8 +142,9 @@ struct TileMemory {
     static constexpr int kSlots        = ring_slots(kTile); // of the activation
     static constexpr bool kDirect      = ring_direct(kTile);
     static constexpr bool kPastL1      = ring_past_l1(kCodec, kTile);
-    static constexpr bool kMarks       = ring_marks(kTile);
+    static constexpr bool kMarks       = ring_marks(kCodec, WorkOf<C>::value, kTile);
     static constexpr bool kShortReads  = ring_short_reads(kCodec, kTile);
+    static constexpr int kSpare        = ring_spare_registers(kCodec, WorkOf<C>::value, kTile);
     static constexpr int kSumsAt       = kActivationAt + kSlots * Superblocks * kActivation;
     static constexpr int kMostAt       = kSumsAt + (Superblocks - 1) * 4 * Rows * Columns;
     // Within an activation stage, past its codes.
@@ -242,6 +247,8 @@ template <class C, class M>
 struct FloatSums {
     static constexpr int kTiles  = M::kTile.columns / 8;
     static constexpr int kTokens = 2 * kTiles; // of a lane
+    // Whether the lane's two rows are stored together (CallArgs::store).
+    static constexpr bool kRowsTogether = true;
 
     // As `multiply` has them.
     float sum[kTiles][4] = {};
@@ -325,13 +332,14 @@ struct FloatSums {
         sum[n][3] += __uint_as_float(w.w);
     }
 
-    // Leaves the sums of share `mine` where the CTA the tile began in looks for them:
-    // parts_of(i, n) are the calling lane's four words of share i.
+    // Leaves the sums of share `mine` where the CTA the tile began in looks for them: parts_of(i)
+    // are the calling lane's four words of share i, those of the next n 32 further.
     template <class Parts, class Owner>
     __device__ __forceinline__ void leave(const Parts& parts_of, int /*lane*/, int mine,
                                           const Owner&) const {
+        uint4* const part = parts_of(mine);
 #pragma unroll
-        for (int n = 0; n < kTiles; ++n) leave_words(parts_of(mine, n), words(n));
+        for (int n = 0; n < kTiles; ++n) leave_words(part + 32 * n, words(n));
     }
 
     // Adds those of shares mine + 1 to `last`, in K order, and sets them back where it is to
@@ -344,15 +352,16 @@ struct FloatSums {
         constexpr int kShares = 8 / kTiles;
         for (int i = mine + 1; i <= last; i += kShares) {
             uint4 left[kShares][kTiles];
+            uint4* part[kShares];
+#pragma unroll
+            for (int j = 0; j < kShares; ++j) part[j] = parts_of(min(i + j, last));
             bool missing;
             do {
                 missing = false;
 #pragma unroll
                 for (int j = 0; j < kShares; ++j) {
 #pragma unroll
-                    for (int n = 0; n < kTiles; ++n) {
-                        left[j][n] = load_words(parts_of(min(i + j, last), n));
-                    }
+                    for (int n = 0; n < kTiles; ++n) left[j][n] = load_words(part[j] + 32 * n);
                 }
 #pragma unroll
                 for (int j = 0; j < kShares; ++j) {
@@ -366,16 +375,16 @@ struct FloatSums {
 #pragma unroll
                 for (int n = 0; n < kTiles; ++n) {
                     add_words(n, left[j][n]);
-                    if constexpr (Reset) *parts_of(i + j, n) = missing_words();
+                    if constexpr (Reset) part[j][32 * n] = missing_words();
                 }
             }
         }
     }
 
-    // The lane's i-th token, and its output in row q + 8 half.
-    __device__ __forceinline__ static int token(const Lane& l, int i) {
-        return (i >> 1) * 8 + 2 * l.c + (i & 1);
-    }
+    // The lane's first token, how far its i-th is from there, and its output in row q + 8 half.
+    __device__ __forceinline__ static int first_token(const Lane& l) { return 2 * l.c; }
+
+    __device__ __forceinline__ static constexpr int ahead(int i) { return (i >> 1) * 8 + (i & 1); }
 
     __device__ __forceinline__ float value(const Lane&, int i, int half) const {
         return sum[i >> 1][2 * half + (i & 1)];
@@ -407,6 +416,10 @@ struct ExactSums {
     static constexpr int kTiles      = M::kTile.columns / 8;
     static constexpr int kTokens     = kTiles; // of a lane
     static constexpr float kDotPlace = 0x1p-6F;
+    // Whether the lane's two rows are stored together (CallArgs::store). Past kRingMaxColumns their
+    // values, residuals and addresses are more registers than the sums leave, and the unit loop
+    // paid for them: 10 to 37 % more issue cycles in a quarter of those tiles' kernels.
+    static constexpr bool kRowsTogether = M::kTile.columns <= kRingMaxColumns;
 
     // Rows q and q + 8 at token 4n + c.
     long long sum[kTiles][2] = {};
@@ -543,11 +556,11 @@ struct ExactSums {
     template <class Parts, class Owner>
     __device__ __forceinline__ void leave(const Parts& parts_of, int lane, int /*mine*/,
                                           const Owner& owner) const {
-        const int to = owner();
+        uint4* const part = parts_of(owner());
 #pragma unroll
         for (int n = 0; n < kTiles; ++n) {
 #pragma unroll
-            for (int i = 0; i < 2; ++i) add_sum(sum_at(parts_of(to, n), lane, i), packed(n, i));
+            for (int i = 0; i < 2; ++i) add_sum(sum_at(part + 32 * n, lane, i), packed(n, i));
         }
     }
 
@@ -555,6 +568,7 @@ struct ExactSums {
     __device__ __forceinline__ void gather(const Parts& parts_of, int lane, int mine, int last) {
         const int others = last - mine; // to kRingMostShares
         if (others == 0) return;
+        uint4* const part = parts_of(mine);
         long long left[kTiles][2];
         bool missing;
         do {
@@ -562,8 +576,7 @@ struct ExactSums {
 #pragma unroll
             for (int n = 0; n < kTiles; ++n) {
 #pragma unroll
-                for (int i = 0; i < 2; ++i)
-                    left[n][i] = load_sum(sum_at(parts_of(mine, n), lane, i));
+                for (int i = 0; i < 2; ++i) left[n][i] = load_sum(sum_at(part + 32 * n, lane, i));
             }
 #pragma unroll
             for (int n = 0; n < kTiles; ++n) {
@@ -579,7 +592,7 @@ struct ExactSums {
 #pragma unroll
             for (int i = 0; i < 2; ++i) {
                 add_packed(n, i, left[n][i]);
-                if constexpr (Reset) *sum_at(parts_of(mine, n), lane, i) = -1;
+                if constexpr (Reset) *sum_at(part + 32 * n, lane, i) = -1;
             }
         }
     }
@@ -620,7 +633,9 @@ struct ExactSums {
         sum[n][1]       = none ? kNone : plus(sum[n][1], whole(w.z, w.w));
     }
 
-    __device__ __forceinline__ static int token(const Lane& l, int i) { return i * 4 + l.c; }
+    __device__ __forceinline__ static int first_token(const Lane& l) { return l.c; }
+
+    __device__ __forceinline__ static constexpr int ahead(int i) { return 4 * i; }
 
     __device__ __forceinline__ float value(const Lane&, int i, int half) const {
         // 2^32 high + low, low an int32: two conversions of 32 bits, one of 64 waits for the FP64
@@ -631,6 +646,42 @@ struct ExactSums {
         const float v =
             fmaf(static_cast<float>(high), 0x1p32F * kPlace, static_cast<float>(low) * kPlace);
         return holds(sum[i][half]) ? v : __uint_as_float(0x7fffffffU);
+    }
+};
+
+// N registers of a thread that the loop between begin and end leaves free (ring_spare_registers).
+//
+// ptxas first orders a loop's instructions and then gives its values their registers. It starts as
+// many loads and MMAs ahead of their use as the kernel's registers hold by its count, and the count
+// comes out short: a load of 128 bits wants four registers from a multiple of four on, and between
+// those that come and go some stay empty. What finds none goes to the thread's frame in local
+// memory, and that is what the loop only reads: its addresses, one load each, every unit. The frame
+// is not in L1 beside the tile's shared memory, and the weights stream through the L2, so a read
+// waits for the DRAM as they do (a call of Q2_K with five of them: +31 %, RTX 3090).
+//
+// These values are live through the loop as ptxas counts, for they are used behind it, and nothing
+// in it reads them: it starts N registers' worth less ahead. They cost the loop nothing: each is a
+// number of the thread that ptxas works out anew where it is used, so none has a register or a
+// place in the frame. The use is behind a test that is false in every call.
+//
+// tools/kernel_facts/frame_reads.py counts the loop's reads and writes of the frame in the SASS,
+// and ninferno_frame_reads_test holds every kernel to its list, and under a compiler the lists are
+// not of the family to a mean: that is the test to fail where a new ptxas counts otherwise.
+template <int N>
+struct SpareRegisters {
+    int value[N > 0 ? N : 1];
+
+    __device__ __forceinline__ void begin(int thread) {
+#pragma unroll
+        for (int i = 0; i < N; ++i) {
+            asm volatile("mov.b32 %0, %1;" : "=r"(value[i]) : "r"(thread + i));
+        }
+    }
+
+    __device__ __forceinline__ void end(bool never, uint4* to) const {
+        if (N == 0 || !never) return;
+#pragma unroll
+        for (int i = 0; i < N; ++i) to[i].x = static_cast<unsigned>(value[i]);
     }
 };
 
@@ -766,20 +817,18 @@ struct OwnBlock {
 // order of their index, which CUDA does not promise, and on nothing past it. check_ring_cuts
 // (test_generic_linear.cpp) runs every cut with all SMs but one held by other kernels.
 //
-// The launch bound names the CTAs an SM of the build's architecture holds (ring_bound_ctas): the
-// compiler keeps the registers that fit them, so the law that counts an SM's CTAs asks no kernel
-// for its registers (sm_89, Q3_K: the tile of eight columns that quantizes its own activation took
-// 133 and 145 registers a thread, three CTAs an SM where four were counted; 122 and 126 now).
+// Compiled to the registers of the CTAs that its SM runs (ring_registers), of which the units' loop
+// leaves some free (SpareRegisters). By __maxnreg__ and not by a launch bound of as many CTAs,
+// which cannot say the room of a kernel beside them, and with which ptxas orders Ampere's loops in
+// 2 % more clocks.
 //
 // `Direct`: the tile quantizes its activation itself, as ring_direct says it may; an int8 tile may
 // be launched after a quantizer all the same.
 template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, class Args>
-__global__ __launch_bounds__(2 * Rows * Superblocks,
-                             ring_bound_ctas(shared_of<C>(),
-                                             RingTile{Columns, Rows, Superblocks,
-                                                      Planes})) void ring_kernel(Args a,
-                                                                                 Activation x,
-                                                                                 RingGrid grid) {
+__global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
+                                      RingTile{Columns, Rows, Superblocks,
+                                               Planes})) void ring_kernel(Args a, Activation x,
+                                                                          RingGrid grid) {
     using M              = TileMemory<C, Columns, Rows, Superblocks, Planes>;
     using Sums           = std::conditional_t<Planes == 1, FloatSums<C, M>, ExactSums<C, M>>;
     constexpr bool kPair = Superblocks == 2;
@@ -869,9 +918,19 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
     constexpr int kChunks = Columns * 16, kWhole = kChunks / kActivationBy;
     constexpr int kCopies =
         (kChunks + M::kScaleCopies + M::kSumCopies + kActivationBy - 1) / kActivationBy;
+    // The columns between two of a thread's chunks, whose place in a column is the same. Past L1 a
+    // thread keeps the first chunk's addresses and the columns behind it, and works out the rest:
+    // four registers a copy were more than the widest tiles have.
+    constexpr int kApart = kActivationBy / 16;
+    static_assert(kActivationBy % 32 == 0, "a thread's columns are all even or all odd");
+    constexpr int kKept = M::kPastL1 && Planes == 2 ? kWhole : 0;
+    const int column = thread % kActivationBy >> 4, chunk_of = thread & 15;
+    const int behind = a.tokens * Planes - 1 - column;
+    const std::uint8_t* const chunks =
+        x.codes + static_cast<std::uint64_t>(static_cast<unsigned>(a.k)) * column + chunk_of * 16;
     Copy copy[Direct ? 1 : kCopies];
 #pragma unroll
-    for (int m = 0; m < (Direct ? 0 : kCopies); ++m) {
+    for (int m = kKept; m < (Direct ? 0 : kCopies); ++m) {
         const int at = thread % kActivationBy + m * kActivationBy, scale = at - kChunks;
         const int sum = scale - M::kScaleCopies, last = a.tokens * Planes - 1;
         if (at < kChunks) {
@@ -895,11 +954,22 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         if constexpr (Direct) {
             own.load(a, s, to, thread % kActivationBy);
         } else {
+            if constexpr (kKept != 0) {
+                const unsigned at              = to + M::chunk_at(column, chunk_of);
+                const std::uint8_t* const from = chunks + s * kRingStageK;
+#pragma unroll
+                for (int m = 0; m < kKept; ++m) {
+                    if (m * kApart > behind) continue;
+                    copies.copy16(at + m * kApart * kRingStageK,
+                                  from + static_cast<std::uint64_t>(static_cast<unsigned>(a.k)) *
+                                             (m * kApart));
+                }
+            }
             // Through L1 every token's chunks are copied, and the loop ends with the last sums: the
             // 16-bit tile of 64 columns, one CTA of four warps an SM, is that sensitive to its
             // order (a `continue` there is 3 % of a round of 30 tokens on an RTX 5070 Ti).
 #pragma unroll
-            for (int m = 0; m < kCopies; ++m) {
+            for (int m = kKept; m < kCopies; ++m) {
                 if constexpr (M::kPastL1) {
                     if (copy[m].from == nullptr) continue;
                 } else if (m >= kWhole && copy[m].from == nullptr) {
@@ -921,10 +991,12 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         return reinterpret_cast<uint4*>(ring_smem + M::kSumsAt) + (l.warp * kTiles + n) * 32 +
                l.lane;
     };
-    const auto parts_of = [&](int i, int n) {
+    // Worked out where a tile is cut: left to itself the compiler works out what does not change
+    // over the units before their loop, and keeps it in registers through it.
+    const auto parts_of = [&](int i) {
+        asm volatile("" : "+r"(i));
         const int warp = row_at / 16 + l.warp;
-        return x.parts + static_cast<std::size_t>((i * (Rows / 16) + warp) * kTiles + n) * 32 +
-               l.lane;
+        return x.parts + static_cast<std::size_t>((i * (Rows / 16) + warp) * kTiles) * 32 + l.lane;
     };
     // Ends a tile whose units of this share are done: into the outputs with the sums of the shares
     // it goes on in, or for the CTA it began in. The first half of a pair speaks for both.
@@ -973,6 +1045,8 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
     };
     if constexpr (Planes == 2 && Direct && M::kMarks) mark(first);
 
+    SpareRegisters<M::kSpare> spare;
+    spare.begin(thread);
     int closing = -1; // the tile to close
     for (int unit = first;; ++unit) {
         const int slot       = (unit - first) & 1;
@@ -1034,6 +1108,7 @@ __global__ __launch_bounds__(2 * Rows * Superblocks,
         tile = next_tile;
         step = next_step;
     }
+    spare.end(grid.tiles < 0, x.parts);
 }
 
 } // namespace ninferno::ops::detail::generic::ring

@@ -828,6 +828,10 @@ const std::vector<NotRule>& not_rules() {
          "the FP8 tile's weight rows, one 128-row scale block (a layout fact)"},
         {"generic_ring.cuh", "kHalfRows", 1, "a kernel's tile rows (a tile shape, counted)"},
         {"generic_ring.cuh", "kTokens", 3, "the tokens of a lane of the tile (counted)"},
+        {"generic_ring.cuh", "kRowsTogether", 2,
+         "whether a tile's end asks for the residuals of a lane's two rows at once (a form of the "
+         "kernel)"},
+        {"generic_ring_launch.cuh", "kTokens", 1, "the tokens of a lane of the tile (counted)"},
         {"generic_ring.cuh", "kValues", 1,
          "the activation values a thread quantizes at once (counted)"},
         {"generic_ring.cuh", "kMine", 1, "how many times a stage it does (counted)"},
@@ -839,6 +843,11 @@ const std::vector<NotRule>& not_rules() {
          "the shared memory a board gives a block (a device limit)"},
         {"generic_ring_shape.h", "kRingCompanionBytes", 1,
          "the shared memory padded CTAs leave a kernel beside them (that kernel's need)"},
+        {"generic_ring_shape.h", "kRingSpareColumns", 1,
+         "the width from which a tile leaves its units' loop some registers, by the compiler's "
+         "code "
+         "for the architecture (a form of the kernel; ninferno_frame_reads_test holds what it is "
+         "for)"},
         {"generic_ring_shape.h", "kRingSplitRows", 1,
          "the ring's tile rows with its rows split (a tile shape, counted)"},
         {"generic_wide.cuh", "kStepBytes", 1, "a step of the activation's stages (counted)"},

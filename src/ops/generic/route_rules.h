@@ -223,14 +223,29 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "where that saves a pass (ring_next_pass)",
      ""},
     {"kRingVerifyQuarters", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
-     "inline constexpr int kRingVerifyQuarters = 7;", 7, "ga102:82sm, ad102:128sm, gb203:70sm",
-     "RTX 3090, RTX 4090, RTX 5070 Ti",
+     "inline constexpr int kRingVerifyQuarters = 7;", 7, "ad102:128sm, gb203:70sm",
+     "RTX 4090, RTX 5070 Ti",
      "ring_verify_pays's comment: the 16-bit tile against the ranking's first other route, "
      "route_tune graphs of 20 single matrices of 0.5 to 59 M weights in seven formats at 12 to 48 "
      "tokens, 980 cells a board, 2026-12-24. The mean of what the choice takes over the faster "
-     "of the two: the tile everywhere 17.8, 20.2 and 5.5 %, by the shares 0.7, 2.3 and 1.3 %. "
-     "Between the shares timed: at 1.56 units a CTA the matrix kernel leads (RTX 3090), at 1.83 "
-     "the tile (RTX 5070 Ti); a whole 2 leaves 1.4, 1.0 and 3.5 % at 12 to 32 tokens",
+     "of the two: the tile everywhere 20.2 and 5.5 %, by the shares 2.3 and 1.3 %. Between the "
+     "shares timed: at 1.56 units a CTA the matrix kernel leads (an RTX 3090 with one CTA an SM), "
+     "at 1.83 the tile (RTX 5070 Ti); a whole 2 leaves 1.0 and 3.5 % at 12 to 32 tokens. Ampere "
+     "and the boards of HBM go by kRingVerifyUnits",
+     ""},
+    {"kRingVerifyUnits", Basis::Fitted, "generic_ring_shape.h",
+     "inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{22.0, 1.5, 1.5, 0.0, 24}, {32.0, "
+     "0.0, 1.5, 0.0, 24}, {100.0, 0.0, 1.0, 0.125, 48}};",
+     0, "ga106:28sm, ga102:82sm", "RTX 3060, RTX 3090",
+     "ring_verify_pays's comment: the 16-bit tile against what the board runs without it, on one "
+     "build's kernels, 2026-12-24. Fourteen formats on eight shapes and more a board of 0.8 to 4.6 "
+     "units (128 rows by 256 values) an SM, 6 to 48 tokens, 1480 calls, the mean of what the "
+     "choice takes over the faster of the two: the tile everywhere 13.9 and 13.8 %, by seven "
+     "quarters of a unit a CTA, the rule before it, 5.3 and 4.3, by this law 0.6 and 0.6. 18 to 22 "
+     "for the 22 leave the same within a tenth, 24 twice that; 30 to 34 for the 32 0.7 to 1.0. The "
+     "third row: Q8_0 on sixteen shapes a board of 0.6 to 31 units an SM, 5 to 48 tokens, three "
+     "epilogues, 960 calls: 0.7 and 1.1 % by it, 2.4 and 3.4 by the first row; 95 to 105 for the "
+     "100 leave 0.8 to 1.0 in the mean of the two",
      ""},
     {"kRingVerifyWork", Basis::Fitted, "generic_ring_shape.h",
      "inline constexpr long long kRingVerifyWork = 700000;", 700000,
@@ -259,11 +274,47 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
     {"kRingSplitMostRowBytes", Basis::Measured, "generic_ring_shape.h",
      "inline constexpr int kRingSplitMostRowBytes = 144;", 144, "ga106:28sm, ga102:82sm",
      "RTX 3060, RTX 3090",
-     "heuristic_ring's comment: the ring tile with split rows against pairs of superblocks, "
+     "ring_splits_rows's comment: the ring tile with split rows against pairs of superblocks, "
      "route_tune graphs of five matrices at 20 to 40 tokens, 2026-12-23. With two tiles an SM and "
      "more, medians: Q4_K -11 % (RTX 3060) and -5 % (RTX 3090), IQ4_XS -9 and -8, IQ3_S -10 and "
      "-9, Q3_K -9 and -12; past the edge Q5_K, 176 bytes, -8 and +7, Q6_K, 212 bytes, +5 and +6. "
      "Nothing between 144 and 176 bytes. A schedule of one kernel, with the same arithmetic",
+     ""},
+    {"kRingSplitWork", Basis::Fitted, "generic_ring_shape.h",
+     "inline constexpr int kRingSplitWork = 8;", 8, "ga106:28sm, ga102:82sm", "RTX 3060, RTX 3090",
+     "ring_splits_rows's comment: the ring tile with split rows, one CTA an SM, against pairs of "
+     "superblocks, 999 calls of thirteen formats, matrices of 0.4 to 97 units an SM at 17 to 48 "
+     "tokens, 2026-12-24. The mean of what the choice takes over the faster of the two on the RTX "
+     "3060 and the RTX 3090: split rows everywhere 0.6 and 3.3 %, pairs 8.7 and 5.9 %, this law "
+     "0.3 and 0.2 %; 6 leaves 0.2 and 0.3 %, 10 0.4 and 0.3",
+     ""},
+    {"kRingSplitBanks", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr int kRingSplitBanks = 6;", 6, "ga106:28sm, ga102:82sm", "RTX 3060, RTX 3090",
+     "ring_splits_rows's comment: calls of 17 to 32 tokens past 16 units an SM. With 6.9 banks of "
+     "the DRAM an SM (RTX 3060) split rows are level or faster in every format, with 4.7 (RTX "
+     "3090) up to 42 % slower where a unit runs less than twice its read. Between them stand the "
+     "RTX 3060 Ti's 6.7, the RTX 3070's 5.6 and the A10's 5.3, not timed. And ring_running_ctas's: "
+     "with a whole tile each, two CTAs of IQ3_XXS take 2.8 % less than one on the RTX 3060 and "
+     "9.6 % more on the RTX 3090",
+     ""},
+    {"kRingSplitRuns", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr double kRingSplitRuns = 2.0;", 2, "ga102:82sm", "RTX 3090",
+     "ring_splits_rows's comment: the same calls on the RTX 3090, by the clocks a unit runs over "
+     "those of its read. At 1.84 (Q3_K at 24 columns) split rows are 0 to 20 % slower on four "
+     "matrices, at 2.26 (Q3_K at 32) 13 to 17 % faster, at 2.32 (Q2_K at 24) -4 to +3 %",
+     ""},
+    {"kRingSplitDecode", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr int kRingSplitDecode = 800;", 800, "ga102:82sm", "RTX 3090",
+     "ring_splits_rows's comment: the same calls, those that run less than twice their read. "
+     "IQ4_XS (810 instructions) and IQ3_S (820) are 6.8 % faster with split rows at 24 columns "
+     "and 14.8 at 32, in the mean of twelve calls each; IQ3_XXS (750) is up to 42 % slower",
+     ""},
+    {"kRingSplitLight", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr int kRingSplitLight = 1140;", 1140, "ga106:28sm", "RTX 3060",
+     "ring_running_ctas's comment: two CTAs of split rows an SM against one where each has a whole "
+     "tile, 113 calls of ten formats. Those of 960 to 1110 instructions a warp at 24 columns take "
+     "2.8 to 6.4 % less with two in the mean, those of 1170 to 1536 2.0 to 12.7 % more but for "
+     "IQ3_S (1180), which fits two at 24 columns alone and takes 2.2 % less",
      ""},
     {"kRingDirectColumns", Basis::Measured, "generic_ring_shape.h",
      "inline constexpr int kRingDirectColumns = 8;", 8,

@@ -621,12 +621,16 @@ void check_rule() {
     expect(shape(0x2684, 8, 128, 72)->blocks == 72, "RTX 4090");
     expect(shape(0x2b85, 12, 170, 96)->blocks == 95, "RTX 5090");
     expect(!shape(0x2204, 8, 82, 6), "RTX 3090: an L2 smaller than one call's weight");
-    // A 16-bit tile wider than a pass of 8-bit columns, of 256 threads, writes no marks in any
-    // build: its registers leave a companion no room (generic_ring_shape.h ring_marks).
-    expect(!generic::ring_marks(generic::RingTile{96, 128, 1, 2}) &&
-               generic::ring_marks(generic::RingTile{96, 64, 1, 2}) == generic::kRingMarks &&
-               generic::ring_marks(generic::RingTile{64, 128, 1, 2}) == generic::kRingMarks &&
-               generic::ring_marks(generic::RingTile{64, 128, 1, 1}) == generic::kRingMarks,
+    // A wide 16-bit tile of 256 threads writes no marks where its registers leave a companion no
+    // room (generic_ring_shape.h ring_marks): past 64 columns in no build, to them on sm_120 where
+    // the companion has something to give. One of 128 threads has all of its registers beside it.
+    const auto marks = [](generic::RingTile tile) {
+        return generic::ring_marks(generic::ring_codec(generic::WeightCodec::GgmlQ4K),
+                                   generic::ring_work(generic::WeightCodec::GgmlQ4K), tile);
+    };
+    expect(!marks({96, 128, 1, 2}) && marks({96, 64, 1, 2}) == generic::kRingMarks &&
+               marks({64, 128, 1, 2}) == (generic::kRingBuildArch >= 120) &&
+               marks({64, 128, 1, 1}) == generic::kRingMarks,
            "the marks of a build, but for the wide 16-bit tiles of 256 threads");
 }
 
