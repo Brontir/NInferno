@@ -33,6 +33,7 @@ COSTS = ("up_start", "down_start", "band_start", "slice_load", "read_again")
 # The mix of Qwen4: 4 streams of 2048 channels, 256 + 4 rows of down, whose K go in slices of 512.
 SLICES, TURN, GROUPS = 16, 4, 32
 DOWN_BYTES, UP_BYTES = 8192 * 260, {"q8": 8192 * 256, "q4k": 8192 * 144}
+COLUMN_BYTES = 2048 * (4 * 4 + 2)  # the residual and the block's output
 WIDTHS = (9, 12, 16, 17, 24, 32, 33, 40, 48, 56, 64, 80, 96, 128, 192, 256, 512, 1024, 2048, 4096)
 
 
@@ -86,10 +87,11 @@ def cut_of(board, up, tokens, costs):
     def busiest(ctas, steps):
         return ceil_div(ctas, board.sms) * steps
 
-    def again(size, side, tiles):
-        if 2 * size <= board.l2:
-            return 0.0
-        return read_again * (ceil_div(tiles, max(1, board.sms // side)) - 1)
+    def again(size, passes):
+        return 0.0 if 2 * size <= board.l2 else read_again * size / 2**20 * (passes - 1)
+
+    def runs(side, tiles):
+        return ceil_div(tiles, max(1, board.sms // side))
 
     best, least, eights = None, float("inf"), board.eights
     while eights:
@@ -103,7 +105,8 @@ def cut_of(board, up, tokens, costs):
             side, share = SLICES // in_turn * bands, in_turn / bands
             start = band_start if bands > 1 else down_start
             steps = busiest(side * tiles, start + share * (slice_load + eights))
-            steps += again(DOWN_BYTES, side, tiles)
+            steps += again(DOWN_BYTES, runs(side, tiles))
+            steps += again(tokens * COLUMN_BYTES, bands if side * tiles > board.sms else 1)
             if steps < down:
                 down, half = steps, (in_turn, bands)
         rest, turns, run = float("inf"), None, 1
@@ -111,7 +114,7 @@ def cut_of(board, up, tokens, costs):
             in_turn = min(run, tiles)
             side = ceil_div(tiles, in_turn)
             steps = busiest(GROUPS * side, up_start + eights * in_turn)
-            steps += again(UP_BYTES[up], GROUPS, side)
+            steps += again(UP_BYTES[up], runs(GROUPS, side))
             if steps < rest:
                 rest, turns = steps, in_turn
             run *= 2
@@ -150,7 +153,7 @@ def fitted(data, early):
     """The five least mean losses on the grid, by costs."""
     seen = {c: cuts for c, cuts in data.items() if c[0].early == early and c[0].name not in HELD}
     grid = itertools.product((0.5, 1.0, 1.5), (1.0, 2.0, 3.0, 4.0, 5.0), (0.0, 1.0, 2.0, 3.0),
-                             (0.0, 0.25, 0.5, 0.75, 1.0, 2.0), (2.0,) if early else (0.0, 1.0, 2.0, 3.0))
+                             (0.0, 0.25, 0.5, 0.75, 1.0, 2.0), (0.0, 0.5, 1.0, 1.5))
     scored = sorted((mean(loss(c, cuts, costs) for c, cuts in seen.items()), costs) for costs in grid)
     return scored[:5]
 

@@ -885,7 +885,9 @@ Cut cut_for(const Int8Mix& mix, int most_eights) {
                        .eights            = most_eights,
                        .four_bands_tokens = kQuarteredColumns,
                        .down_bytes = static_cast<std::size_t>(mix.down.row_stride) * mix.rows,
-                       .up_bytes   = static_cast<std::size_t>(mix.up.row_stride) * S * mix.hidden};
+                       .up_bytes   = static_cast<std::size_t>(mix.up.row_stride) * S * mix.hidden,
+                       .column_bytes =
+                           mix.hidden * (S * sizeof(*mix.residual) + sizeof(*mix.block))};
     const DeviceClass& board = device_class();
     return cut_of(call, CutBoard{.sms      = board.sms,
                                  .l2_bytes = class_l2_bytes(board),

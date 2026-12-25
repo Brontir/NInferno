@@ -40,7 +40,8 @@ hc::CutCall qwen4(int tokens, int eights, int four_bands_tokens, std::size_t up_
             .eights            = eights,
             .four_bands_tokens = four_bands_tokens,
             .down_bytes        = std::size_t{8192} * 260,
-            .up_bytes          = up_bytes};
+            .up_bytes          = up_bytes,
+            .column_bytes      = std::size_t{2048} * (4 * 4 + 2)};
 }
 
 void check_fixture() {
