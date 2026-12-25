@@ -285,6 +285,14 @@ int main() {
                       std::string::npos &&
                   message.find("--host-kv-mib 12288 fits now") != std::string::npos,
               "the refusal names the most that fits: " + message);
+        const std::string less =
+            refusal({.state_slots = 8, .states = 4 * kGiB + 1, .kv = 60 * kGiB});
+        check(less.find("--host-kv-mib 12032 fits now") != std::string::npos,
+              "in steps of 256 MiB, for the host may have a little less by the next start: " +
+                  less);
+        const std::string none =
+            refusal({.state_slots = 8, .states = 16 * kGiB - (200U << 20U), .kv = 60 * kGiB});
+        check(none.find("fits now") == std::string::npos, "and none below the first: " + none);
         const std::string images = refusal({.state_slots = 40, .states = 20 * kGiB, .kv = 0});
         check(images.find("needs 20.00 GiB") != std::string::npos &&
                   images.find("fits now") == std::string::npos,

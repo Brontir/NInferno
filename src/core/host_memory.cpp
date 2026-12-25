@@ -428,9 +428,11 @@ void require_host_tier_fits(const HostTierBytes& tier, const HostMemory& memory)
     const std::uint64_t limit = pinned_host_limit(memory);
     std::string remedy        = "Ask for less Host KV or fewer Host StateImages (--host-kv-mib, "
                                 "--host-state-slots)";
-    if (limit > tier.states) {
-        remedy += ": beside these StateImages --host-kv-mib " +
-                  std::to_string((limit - tier.states) / kMiB) + " fits now";
+    // Rounded down: by the next start the host may have a few MiB less.
+    const std::uint64_t kv_mib = limit > tier.states ? (limit - tier.states) / kMiB / 256 * 256 : 0;
+    if (kv_mib != 0) {
+        remedy +=
+            ": beside these StateImages --host-kv-mib " + std::to_string(kv_mib) + " fits now";
     }
     remedy += ". Without the two options the tier takes what the host can spare.";
     require_pinned_host_fits(tier.states + tier.kv, memory, describe_host_tier(tier), remedy);
