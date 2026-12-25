@@ -170,11 +170,11 @@ void require_mapped_host_fits(std::uint64_t mapped_bytes, std::size_t mapped_obj
                               const HostMemory& memory) {
     require_pinned_host_fits(
         mapped_bytes, memory,
-        "the host-placed weight table (" + std::to_string(mapped_objects) +
-            " object(s) in pinned Host memory the GPU reads in place)",
-        "Use a smaller quantization (Qwen4-35B-A3B's UD-IQ3_XXS and below keep an 11.5 GB table), "
-        "free memory, or start with --host-table disk (its rows read from the disk a call at a "
-        "time).");
+        "what this model keeps off the GPU (" + std::to_string(mapped_objects) +
+            " object(s) it reads in place from pinned Host memory)",
+        "Use a smaller quantization (Qwen4-35B-A3B's UD-IQ3_XXS and below keep an 11.5 GB table) "
+        "or free memory. A host table can stay on the disk (--host-table disk: its rows read a "
+        "call at a time), and routed experts stay on the GPU without --expert-offload.");
 }
 
 const WeightParent& MaterializedArtifact::device_parent(ObjectHandle handle) const {

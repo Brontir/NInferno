@@ -108,10 +108,13 @@ Refusals come before any weight is downloaded. Each says what to do instead:
   the kernel reclaims of the page cache that `MemAvailable` counts; how much it reclaims depends on
   the kernel and the NUMA layout (recent kernels reclaim it for the pin; some older hosts refuse a
   pin far below `MemAvailable` when the cache is full). An automatic tier that the driver refuses
-  is halved until it pins. For an explicit `--host-kv-mib` / `--host-state-slots`, the pin is the
-  judge: if the driver refuses it, the error names MemFree, Cached and the free pages above the
-  kernel's watermarks at that moment, and how to free the cache (evict the files' pages with
-  `posix_fadvise(DONTNEED)` or `vmtouch -e`, or as root `sync; echo 1 > /proc/sys/vm/drop_caches`).
+  is halved until it pins. An explicit `--host-kv-mib` / `--host-state-slots` is never cut: past
+  what the host can pin now (what is available less 4 GiB or an eighth of the total, whichever is
+  more, and at most three fifths of the total) the start is refused before anything is pinned, and
+  the error names the most that fits. If the driver refuses a smaller one, the error names MemFree,
+  Cached and the free pages above the kernel's watermarks at that moment, and how to free the cache
+  (evict the files' pages with `posix_fadvise(DONTNEED)` or `vmtouch -e`, or as root
+  `sync; echo 1 > /proc/sys/vm/drop_caches`).
   The weights themselves are read with `O_DIRECT` on local disks and leave no page cache. The
   state count is `max(8, 2 * private continuations)` (an endpoint
   and an edit point for each conversation).

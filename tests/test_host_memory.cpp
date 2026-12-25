@@ -257,6 +257,39 @@ int main() {
     // Less available than the headroom: nothing may be pinned.
     check(pinned_host_limit({.total_bytes = 8 * kGiB, .available_bytes = 3 * kGiB}) == 0,
           "no pinned memory below the headroom");
+    // An explicit Host tier on that 30 GiB host with 20 available (#1745): 16 GiB is the most. It
+    // is taken whole or refused with what was asked, what there is and what fits instead.
+    {
+        const HostMemory host{.total_bytes             = 30 * kGiB,
+                              .available_bytes         = 20 * kGiB,
+                              .meminfo_total_bytes     = 30 * kGiB,
+                              .meminfo_available_bytes = 20 * kGiB};
+        const auto refusal = [&](const HostTierBytes& tier) -> std::string {
+            try {
+                require_host_tier_fits(tier, host);
+            } catch (const std::runtime_error& error) { return error.what(); }
+            return "";
+        };
+        check(refusal({.state_slots = 8, .states = 4 * kGiB, .kv = 12 * kGiB}).empty(),
+              "an explicit Host tier of exactly the limit");
+        check(!refusal({.state_slots = 8, .states = 4 * kGiB, .kv = 12 * kGiB + 1}).empty(),
+              "a byte more is refused");
+        check(!refusal({.state_slots = 8, .states = 4 * kGiB + 1, .kv = 12 * kGiB}).empty(),
+              "in either part");
+        const std::string message =
+            refusal({.state_slots = 8, .states = 4 * kGiB, .kv = 60 * kGiB});
+        check(message.find("the context cache's Host tier (8 Host StateImages, 4.00 GiB; Host KV "
+                           "60.00 GiB) needs 64.00 GiB") != std::string::npos &&
+                  message.find("can pin at most 16.00 GiB") != std::string::npos &&
+                  message.find("MemAvailable 20.00 GiB of MemTotal 30.00 GiB") !=
+                      std::string::npos &&
+                  message.find("--host-kv-mib 12288 fits now") != std::string::npos,
+              "the refusal names the most that fits: " + message);
+        const std::string images = refusal({.state_slots = 40, .states = 20 * kGiB, .kv = 0});
+        check(images.find("needs 20.00 GiB") != std::string::npos &&
+                  images.find("fits now") == std::string::npos,
+              "no Host KV fits beside StateImages past the limit: " + images);
+    }
     // Missing or malformed values are no answer, not zero.
     check(!parse_meminfo("MemTotal: 1024 kB\n"), "MemAvailable missing");
     check(!parse_meminfo("MemTotal: x kB\nMemAvailable: 1 kB\n"), "malformed value");

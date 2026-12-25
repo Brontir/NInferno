@@ -418,6 +418,24 @@ void require_pinned_host_fits(std::uint64_t pinned_bytes, const HostMemory& memo
     throw std::runtime_error(message);
 }
 
+std::string describe_host_tier(const HostTierBytes& tier) {
+    return "the context cache's Host tier (" + std::to_string(tier.state_slots) +
+           " Host StateImages, " + format_gib(tier.states) + "; Host KV " + format_gib(tier.kv) +
+           ")";
+}
+
+void require_host_tier_fits(const HostTierBytes& tier, const HostMemory& memory) {
+    const std::uint64_t limit = pinned_host_limit(memory);
+    std::string remedy        = "Ask for less Host KV or fewer Host StateImages (--host-kv-mib, "
+                                "--host-state-slots)";
+    if (limit > tier.states) {
+        remedy += ": beside these StateImages --host-kv-mib " +
+                  std::to_string((limit - tier.states) / kMiB) + " fits now";
+    }
+    remedy += ". Without the two options the tier takes what the host can spare.";
+    require_pinned_host_fits(tier.states + tier.kv, memory, describe_host_tier(tier), remedy);
+}
+
 std::string pin_refusal_hint() {
 #ifdef _WIN32
     return {};
