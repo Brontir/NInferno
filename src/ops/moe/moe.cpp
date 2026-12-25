@@ -11,6 +11,7 @@
 #include "core/moe_w4a8_blocks.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
+#include "ninferno/ops/segmented_projection.h"
 #include "ops/common/math.h"
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
@@ -323,11 +324,18 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
     }
     g.shared = present(w.shared_gate_up);
     if (g.shared != present(w.shared_down)) { fail("shared_gate_up and shared_down go together"); }
+    const bool apart = present(w.shared_up); // gate and up in two formats
+    if (apart && !(g.shared && gated)) { fail("shared_up goes with a gated shared expert"); }
     if (g.shared) {
-        if (w.shared_gate_up.k != g.hidden || w.shared_gate_up.n % sets != 0 ||
-            w.shared_down.n != g.hidden || w.shared_down.k != w.shared_gate_up.n / sets) {
+        const int stacked = apart ? 1 : sets;
+        if (w.shared_gate_up.k != g.hidden || w.shared_gate_up.n % stacked != 0 ||
+            w.shared_down.n != g.hidden || w.shared_down.k != w.shared_gate_up.n / stacked) {
             fail(gated ? "shared expert must be gate_up [2Fs, H] and down [H, Fs]"
                        : "a non-gated shared expert must be up [Fs, H] and down [H, Fs]");
+        }
+        if (apart && (w.shared_up.n != w.shared_gate_up.n || w.shared_up.k != g.hidden ||
+                      !generic::supports(w.shared_up) || w.shared_up.k_order != nullptr)) {
+            fail("shared_up must be [Fs, H] as the gate rows, in a format the generic path reads");
         }
         if (c.activation != MoeActivation::SwiGlu && c.activation != MoeActivation::Relu2) {
             fail("a shared expert needs SwiGlu or Relu2");
@@ -336,7 +344,7 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
             w.shared_gate_up.k_order != nullptr || w.shared_down.k_order != nullptr) {
             fail("shared expert format the generic path cannot read");
         }
-        g.shared_inter = w.shared_gate_up.n / sets;
+        g.shared_inter = w.shared_gate_up.n / stacked;
         g.shared_gate  = present(w.shared_gate);
         if (g.shared_gate &&
             (w.shared_gate.n != 1 || w.shared_gate.k != g.hidden || !generic::supports(w.shared_gate) ||
@@ -781,6 +789,15 @@ LinearPolicy shared_projection_policy(const MoeWeights& w, const Weight& m) {
                                                                          : LinearPolicy::AllowA8;
 }
 
+// The shared expert's gate and up rows of two formats (shared_up) as the two slices of one
+// projection, as a dense FFN's (prepare_dense_gate_up_weights).
+SegmentedProjectionWeights shared_halves(const MoeWeights& w) {
+    const auto slice = [&](const Weight& m) {
+        return ProjectionSlice{m, 0, m.n, shared_projection_policy(w, m)};
+    };
+    return {{slice(w.shared_gate_up), slice(w.shared_up)}};
+}
+
 // The workspace the shared expert's projections take on the generic path (where they run, whatever
 // the Linear tables own: a Q8 shape with its own kernels has no A8 there), under whatever policy
 // they run: an A8 one's activation planes, and under any policy what its A16 route reads too (on
@@ -795,9 +812,11 @@ std::size_t shared_planes_bytes(const MoeWeights& w, std::int32_t min_tokens,
         return generic::workspace_capacity_bytes(
             {m.qtype, policy, m.n, m.k, generic::Epilogue::Store}, &m, min_tokens, max_tokens);
     };
-    std::size_t out =
-        std::max(bytes(w.shared_gate_up, shared_projection_policy(w, w.shared_gate_up)),
-                 bytes(w.shared_down, shared_projection_policy(w, w.shared_down)));
+    std::size_t out = std::max(
+        present(w.shared_up)
+            ? segmented_swiglu_workspace_capacity_bytes(shared_halves(w), min_tokens, max_tokens)
+            : bytes(w.shared_gate_up, shared_projection_policy(w, w.shared_gate_up)),
+        bytes(w.shared_down, shared_projection_policy(w, w.shared_down)));
     // The shared gate (one row, A16) on the same arena (run's run_shared).
     if (present(w.shared_gate)) {
         out = std::max(out, bytes(w.shared_gate, LinearPolicy::A16Only));
@@ -1484,7 +1503,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         Tensor mid  = ws.shared_mid;
         Tensor sout = ws.shared_out;
         const LinearPolicy gate_up_policy = shared_projection_policy(w, w.shared_gate_up);
-        if (c.activation == MoeActivation::Relu2) {
+        if (present(w.shared_up)) {
+            segmented_swiglu(x, shared_halves(w), /*gelu=*/false, mid, *arena, s);
+        } else if (c.activation == MoeActivation::Relu2) {
             generic::linear_relu2(x, w.shared_gate_up, mid, gate_up_policy, arena, s);
         } else {
             generic::linear_swiglu(x, w.shared_gate_up, mid, gate_up_policy, arena, s);
