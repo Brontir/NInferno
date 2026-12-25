@@ -777,8 +777,8 @@ void test_graph_classes_follow_launches() {
 
 // The plan keeps memory for the nodes a start captures, its kernels and up to two copies, and not
 // for twice as many. The largest captures of decision 187 where a model's mix of formats, its
-// offloaded experts or --activations exact give a layer more kernels than the family's other
-// models have.
+// offloaded experts, --activations exact or a card before sm_80 give a layer more kernels than the
+// family's other models have.
 void test_graph_nodes_cover_captures() {
     using m::StateFamily;
     using ninferno::SpeculativeBackend;
@@ -801,16 +801,24 @@ void test_graph_nodes_cover_captures() {
         q36::detail::CapturedRound round;
         std::uint32_t kernels;
         bool exact;
+        int card = 89;
     };
 
     const auto glimmer = shape(StateFamily::DenseDecoder, 13, 39, 128, false);
     const auto gptoss  = shape(StateFamily::DenseDecoder, 12, 12, 64, true);
     const auto gemma   = shape(StateFamily::Gemma4, 5, 25, 512, true);
     const auto inkling = shape(StateFamily::Inkling2, 48, 0, 128, true);
+    const auto gemma12 = shape(StateFamily::Gemma4, 8, 40, 512, false);
+    const auto gemma31 = shape(StateFamily::Gemma4, 10, 50, 512, false);
+    auto gemma_e4b     = shape(StateFamily::Gemma4, 4, 20, 512, false);
+    auto qwen27        = shape(StateFamily::Qwen35, 16, 0, 256, false);
     auto qwen4         = shape(StateFamily::Qwen4, 40, 0, 128, true);
 
+    gemma_e4b.model.layers         = 42; // eighteen read the rows of others
+    gemma_e4b.model.layer_inputs   = true;
+    qwen27.model.layers            = 64; // forty-eight have a recurrent state
     qwen4.model.indexer_dense_keys = 2051;
-    const std::array<Capture, 14> captures{{
+    const std::array<Capture, 22> captures{{
         {"Muse Glimmer 30B UD-IQ3_XXS, a step of two rows", glimmer, {.batch = 2}, 999, false},
         {"the same, a round of eight behind DFlash",
          glimmer,
@@ -845,14 +853,53 @@ void test_graph_nodes_cover_captures() {
          1727,
          false},
         {"the same, a copy of 63", qwen4, {.batch = 1, .drafts = 63, .chain = 63}, 1524, false},
+        {"Qwen3.8 27B, exact, a copy of 63, RTX 5070 Ti",
+         qwen27,
+         {.batch = 1, .drafts = 63, .chain = 63},
+         2222,
+         true,
+         120},
+        {"the same, GV100", qwen27, {.batch = 1, .drafts = 63, .chain = 63}, 2339, false, 70},
+        {"Gemma 4 31B, a round of three, GV100",
+         gemma31,
+         {.batch = 3, .drafts = 15, .chain = 5, .steps = 5},
+         2212,
+         false,
+         70},
+        {"Gemma 4 12B, a round of two, RTX 2080 Ti",
+         gemma12,
+         {.batch = 2, .drafts = 7, .chain = 5, .steps = 5},
+         1398,
+         false,
+         75},
+        {"the same, a copy of 63",
+         gemma12,
+         {.batch = 1, .drafts = 63, .chain = 63},
+         1168,
+         false,
+         75},
+        {"the same, exact, a step of eight", gemma12, {.batch = 8}, 750, true, 75},
+        {"Gemma 4 E4B, exact, a step of eight, RTX 2080 Ti",
+         gemma_e4b,
+         {.batch = 8},
+         822,
+         true,
+         75},
+        {"Gemma 4 26B, experts offloaded, a step of two, RTX 2080 Ti",
+         gemma,
+         {.batch = 2},
+         518,
+         false,
+         75},
     }};
     for (const Capture& c : captures) {
-        auto rules    = c.rules;
-        rules.exact   = c.exact;
-        rules.backend = c.round.drafts == 0 ? SpeculativeBackend::None
-                        : rules.model.family == StateFamily::DenseDecoder
-                            ? SpeculativeBackend::DFlash
-                            : SpeculativeBackend::Mtp;
+        auto rules               = c.rules;
+        rules.exact              = c.exact;
+        rules.compute_capability = c.card;
+        rules.backend            = c.round.drafts == 0 ? SpeculativeBackend::None
+                                   : rules.model.family == StateFamily::DenseDecoder
+                                       ? SpeculativeBackend::DFlash
+                                       : SpeculativeBackend::Mtp;
         if (rules.backend == SpeculativeBackend::DFlash) {
             rules.model.drafter = m::DrafterStateShape{.local_layers = 8, .window = 4096};
         }

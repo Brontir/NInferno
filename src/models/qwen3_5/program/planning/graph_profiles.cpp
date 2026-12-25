@@ -106,33 +106,34 @@ std::vector<GraphExecutionProfile> masked_draft_ranges(SpeculativeBackend backen
 // step of Qwen3.8 27B has 735 to 1077 nodes, one of Muse Glimmer 30B 686 for one row and 999 for
 // two, whose activations each of its six linears quantizes in a kernel of its own.
 struct RoundKernels {
-    double plain;  // a plain step's
-    double verify; // a round's verify, with its share of the acceptance
-    double exact;  // the same under --activations exact, to 48 columns
-    double wide;   // and past them, where its linears go in parts
-    double step;   // not a layer's: a step of an MTP drafter
-    double block;  // not a layer's: a masked drafter's block
+    double plain;   // a plain step's
+    double verify;  // a round's verify, with its share of the acceptance
+    double exact;   // the same under --activations exact, to 48 columns
+    double wide;    // and past them, where its linears go in parts
+    double step;    // not a layer's: a step of an MTP drafter
+    double block;   // not a layer's: a masked drafter's block
+    double linears; // the matrices a layer multiplies by, each a call of its own
 };
 
 RoundKernels round_kernels(const StateShape& model) {
     switch (model.family) {
     case StateFamily::Gemma4:
-        if (model.experts) { return {16.2, 21.6, 21.6, 30, 46, 0}; }
-        return model.layer_inputs ? RoundKernels{14.9, 16.6, 16.6, 26, 46, 0}
-                                  : RoundKernels{13.3, 15.2, 15.2, 24, 46, 0};
+        if (model.experts) { return {17, 21.6, 21.6, 30, 46, 0, 4}; }
+        return model.layer_inputs ? RoundKernels{15.9, 16.6, 16.6, 26, 46, 0, 6.4}
+                                  : RoundKernels{14.8, 15.2, 15.2, 24, 46, 0, 4.9};
     case StateFamily::DenseDecoder:
-        return model.experts ? RoundKernels{13, 13, 14, 24, 0, 240}
-                             : RoundKernels{19.1, 19.4, 18.4, 24, 0, 130};
+        return model.experts ? RoundKernels{13, 13, 14, 24, 0, 240, 4}
+                             : RoundKernels{19.1, 19.4, 18.4, 24, 0, 130, 7};
     case StateFamily::NemotronH:
-        return {12.9, 14, 14, 24, 25, 0};
+        return {12.9, 14, 14, 24, 25, 0, 4};
     case StateFamily::Qwen4:
-        return {24.8, 40.6, 40.6, 46, 43, 0};
+        return {24.8, 40.6, 40.6, 46, 43, 0, 8};
     case StateFamily::Inkling2:
-        return {40.4, 40.4, 40.4, 56, 0, 0};
+        return {40.4, 40.4, 40.4, 56, 0, 0, 10};
     case StateFamily::Qwen35:
         break;
     }
-    return {17, 18, 20, 34, 24, 170};
+    return {17, 18, 20, 34.3, 24, 170, 5.4};
 }
 
 constexpr std::uint32_t kOnceKernels      = 12; // the gather, the last norm, the head, the sampling
@@ -204,18 +205,25 @@ std::uint32_t round_nodes(const GraphRules& rules, const CapturedRound& round,
                           const FrontierLaunches& launches) {
     const RoundKernels k       = round_kernels(rules.model);
     const std::uint32_t tokens = round.batch * (round.drafts + 1U);
-    const double layer = round.drafts == 0 ? (rules.exact ? std::min(k.plain, k.exact) : k.plain)
-                         : rules.exact && tokens > kExactPartColumns ? k.wide
-                         : rules.exact                               ? k.exact
-                                                                     : k.verify;
-    double nodes       = kOnceKernels + layer * rules.model.layers;
+    const int card             = rules.compute_capability; // 0: none in particular
+    double layer = round.drafts == 0 ? (rules.exact ? std::min(k.plain, k.exact) : k.plain)
+                   : rules.exact && tokens > kExactPartColumns ? k.wide
+                   : rules.exact                               ? k.exact
+                                                               : k.verify;
+    // Before sm_80 an int8 call past eight columns goes through ggml's matrix kernel: a linear's
+    // activations, its product, the seam of its streams and its epilogue, two kernels more than
+    // the table's. Volta's own decodes the weights of a wide call in halves, for two more.
+    const bool turing = card != 0 && card < 80;
+    if (turing && !rules.exact && tokens > 8) { layer += (card < 75 ? 4 : 2) * k.linears; }
+    double nodes = kOnceKernels + layer * rules.model.layers;
     if (rules.model.indexer_dense_keys == 0) {
-        // The table has an attention of two kernels. A dense model's sliding layers run the kernel
-        // of its full ones, a launch a row under --activations exact.
-        const bool dense = rules.model.family == StateFamily::DenseDecoder;
-        const std::uint32_t attends =
-            rules.model.full_layers + (dense ? rules.model.sliding_layers : 0U);
-        nodes += std::max(launches.target - 2, 0) * static_cast<double>(attends);
+        // The table has an attention of two kernels. Every layer has the launches of a full one
+        // where its kernel serves the sliding ones too: in a dense model, and in Gemma 4 under
+        // --activations exact before sm_80, a launch a row.
+        const bool every = rules.model.family == StateFamily::DenseDecoder ||
+                           (rules.model.family == StateFamily::Gemma4 && rules.exact && turing);
+        nodes += std::max(launches.target - 2, 0) *
+                 static_cast<double>(every ? rules.model.layers : rules.model.full_layers);
     }
     if (round.drafts != 0) {
         nodes += kAcceptKernels;
