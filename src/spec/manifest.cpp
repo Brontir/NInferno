@@ -16,8 +16,11 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 namespace ninferno::spec {
@@ -356,14 +359,23 @@ double floor_ceiling(const Json& profiles, const SpecConfig& config) {
 
 double registry_floor_median(const SpecConfig& config) {
     if (!config.enabled()) { return 0.0; }
+    // Every plan of a quantization asks for some ten of them, each a walk over every profile of the
+    // registry: kept by what collect_floors reads of a configuration.
+    static std::mutex mutex;
+    static std::map<std::tuple<Mode, std::int32_t, bool>, double> medians;
+    const std::lock_guard lock(mutex);
+    const auto [median, first] =
+        medians.try_emplace({config.mode, config.k, config.proposal_head}, 0.0);
+    if (!first) { return median->second; }
     std::vector<double> floors;
     for (const auto& model : Registry::builtin().models()) {
         collect_floors(model.profiles, config, floors);
     }
     if (floors.empty()) { return 0.0; }
     std::sort(floors.begin(), floors.end());
-    const auto n = floors.size();
-    return n % 2 == 1 ? floors[n / 2] : 0.5 * (floors[n / 2 - 1] + floors[n / 2]);
+    const auto n   = floors.size();
+    median->second = n % 2 == 1 ? floors[n / 2] : 0.5 * (floors[n / 2 - 1] + floors[n / 2]);
+    return median->second;
 }
 
 namespace {

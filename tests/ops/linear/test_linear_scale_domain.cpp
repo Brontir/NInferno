@@ -89,12 +89,7 @@ qw::PackedWeight scaled_weight(QType qtype, float s, Stats& stats) {
         }
         return packed;
     }
-    auto packed = qw::make_patterned_weight(
-        qtype, kN, kK, 903U,
-        qtype == QType::FP8_E4M3FN_ROW_BF16
-            ? qw::PatternedWeightOptions{}
-            : qw::PatternedWeightOptions{qw::RowSplitScalePattern::Unit,
-                                         qw::RowSplitCodePattern::Hashed});
+    auto packed = qw::make_patterned_weight(qtype, kN, kK, 903U);
     if (qtype == QType::FP8_E4M3FN_ROW_BF16) {
         for (std::int32_t row = 0; row < kN; ++row) {
             const int exponent = -9 + static_cast<int>(mix(static_cast<std::uint64_t>(row)) % 18);

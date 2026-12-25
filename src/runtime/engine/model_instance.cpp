@@ -841,6 +841,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         probe.kv_capacity   = KvCapacityPolicy::explicit_capacity(kv_tokens);
         probe.max_context   = max_context;
         probe.context_cache = ContextCacheOptions{.enabled = false};
+        probe.prefill_chunk_narrowed_from = 0; // a rung's chunk warms up the same either way
         return normalize_engine_options(std::move(probe));
     };
     // The graph allowance a rung's cost counts until its graphs are held.
@@ -1054,8 +1055,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         out.selected_rung      = static_cast<std::uint32_t>(selected_index + 1U);
         // The rungs above the first one at the configured chunk only widen an MoE's automatic
         // chunk (#1483): what a lower rung gave up, and the advice to get it back, count from it.
-        const std::size_t configured =
-            plan_first_configured_rung(served.rungs, unfitted.prefill_chunk);
+        const std::size_t configured = plan_first_configured_rung(
+            served.rungs, std::max(unfitted.prefill_chunk, axes.narrowed_from));
         out.configured_rung    = static_cast<std::uint32_t>(configured + 1U);
         out.reserve            = std::string(plan_reserve_name(chosen.reserve));
         out.chosen             = rung_summary(chosen.rung, cost);

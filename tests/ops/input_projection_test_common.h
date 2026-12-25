@@ -34,6 +34,13 @@ inline std::vector<std::int32_t> sampled_rows(std::int32_t rows, std::int32_t sa
     return result;
 }
 
+// The rows of an output to compare over `tokens` of its tokens: `least`, and as many as make a
+// thousand values. A relative L2 over 30 to 300 values is anything from 0.5 to 1.05 of a limit that
+// the whole output meets at 0.74.
+inline std::int32_t enough_rows(std::size_t tokens, std::int32_t least = 7) {
+    return std::max(least, static_cast<std::int32_t>((1024 + tokens - 1) / tokens));
+}
+
 inline std::vector<float> make_bf16_activation(std::int32_t rows, std::int32_t tokens,
                                                std::uint32_t seed) {
     std::vector<float> values(static_cast<std::size_t>(rows) * tokens);
@@ -140,7 +147,8 @@ inline std::vector<double> gather_rows(const std::vector<double>& full, std::int
                                        std::int32_t row_offset, std::int32_t rows,
                                        std::int32_t tokens, std::int32_t sample_count = 7) {
     std::vector<double> gathered;
-    const std::vector<std::int32_t> selected = sampled_rows(rows, sample_count);
+    const std::vector<std::int32_t> selected =
+        sampled_rows(rows, enough_rows(static_cast<std::size_t>(tokens), sample_count));
     gathered.reserve(selected.size() * static_cast<std::size_t>(tokens));
     for (const std::int32_t local_row : selected) {
         const std::int32_t global_row = row_offset + local_row;
@@ -156,7 +164,8 @@ projection_oracle(const quantized_weight::PackedWeight& weight, std::int32_t wei
                   std::int32_t output_rows, const std::vector<float>& activation,
                   std::int32_t hidden, std::int32_t tokens, std::int32_t sample_count = 7) {
     std::vector<double> expected;
-    const std::vector<std::int32_t> selected = sampled_rows(output_rows, sample_count);
+    const std::vector<std::int32_t> selected =
+        sampled_rows(output_rows, enough_rows(static_cast<std::size_t>(tokens), sample_count));
     expected.reserve(selected.size() * static_cast<std::size_t>(tokens));
     for (const std::int32_t local_row : selected) {
         // Decode each represented coefficient once; every token still evaluates the full

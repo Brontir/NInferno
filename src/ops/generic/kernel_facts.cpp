@@ -4,6 +4,7 @@
 #include "core/sha256.h"
 #include "ops/generic/embedded_kernel_facts.h" // generated: the committed snapshots' text
 
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <functional>
@@ -11,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -345,25 +347,27 @@ Snapshot parse(std::string_view text) {
     return s;
 }
 
-// Every committed snapshot, parsed once.
-const std::vector<std::unique_ptr<Snapshot>>& snapshots() {
-    static const std::vector<std::unique_ptr<Snapshot>> all = [] {
-        std::vector<std::unique_ptr<Snapshot>> v;
-        for (const auto& e : embedded::kKernelFactsSnapshots) {
-            v.push_back(std::make_unique<Snapshot>(parse(e.text)));
-            if (v.back()->header.arch != e.arch) {
-                throw std::runtime_error(std::string("kernel facts: sm_") + e.arch +
-                                         " names arch " + v.back()->header.arch);
-            }
-        }
-        return v;
-    }();
-    return all;
-}
-
+// The committed snapshot of an architecture, parsed at its first use (8 ms; a process asks for one
+// or two of them); null where there is none.
 const Snapshot* find(std::string_view arch) {
-    for (const auto& s : snapshots()) {
-        if (s->header.arch == arch) return s.get();
+    struct Parsed {
+        std::once_flag once;
+        std::optional<Snapshot> snapshot;
+    };
+
+    static std::array<Parsed, std::size(embedded::kKernelFactsSnapshots)> parsed;
+    for (std::size_t i = 0; i < parsed.size(); ++i) {
+        const auto& committed = embedded::kKernelFactsSnapshots[i];
+        if (std::string_view(committed.arch) != arch) { continue; }
+        std::call_once(parsed[i].once, [&] {
+            Snapshot read = parse(committed.text);
+            if (read.header.arch != committed.arch) {
+                throw std::runtime_error(std::string("kernel facts: sm_") + committed.arch +
+                                         " names arch " + read.header.arch);
+            }
+            parsed[i].snapshot = std::move(read);
+        });
+        return &*parsed[i].snapshot;
     }
     return nullptr;
 }
@@ -413,7 +417,7 @@ bool snapshot_text_accepted(std::string_view text) {
 
 std::vector<std::string_view> snapshot_archs() {
     std::vector<std::string_view> v;
-    for (const auto& s : snapshots()) v.push_back(s->header.arch);
+    for (const auto& e : embedded::kKernelFactsSnapshots) v.push_back(e.arch);
     return v;
 }
 
@@ -557,18 +561,18 @@ std::string release_arch(int major, int minor) {
     const int cc = major * 10 + minor;
     std::string best;
     int best_number = -1;
-    for (const auto& s : snapshots()) {
-        const auto [number, kind] = label_parts(s->header.arch);
-        if (kind == 'a' && number == cc) return s->header.arch;
+    for (const auto& e : embedded::kKernelFactsSnapshots) {
+        const auto [number, kind] = label_parts(e.arch);
+        if (kind == 'a' && number == cc) return e.arch;
     }
-    for (const auto& s : snapshots()) {
-        const auto [number, kind] = label_parts(s->header.arch);
-        if (kind == 'f' && number / 10 == major) return s->header.arch;
+    for (const auto& e : embedded::kKernelFactsSnapshots) {
+        const auto [number, kind] = label_parts(e.arch);
+        if (kind == 'f' && number / 10 == major) return e.arch;
     }
-    for (const auto& s : snapshots()) {
-        const auto [number, kind] = label_parts(s->header.arch);
+    for (const auto& e : embedded::kKernelFactsSnapshots) {
+        const auto [number, kind] = label_parts(e.arch);
         if (kind == '\0' && number / 10 == major && number <= cc && number > best_number) {
-            best        = s->header.arch;
+            best        = e.arch;
             best_number = number;
         }
     }

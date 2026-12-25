@@ -15,7 +15,8 @@ struct ParameterReference;
 namespace ninferno::models::qwen3_5 {
 
 // Cold load plan borrows its Reader until materialization. Its selected Host bytes and parsed
-// resources already have owners; no Program or device allocation is needed for plan_load.
+// resources already have owners; no Program or device allocation is needed for plan_load. The
+// resources may lack their tokenizer: materialize_model attaches it.
 class LoadPlan {
 public:
     ~LoadPlan();
@@ -93,5 +94,7 @@ private:
 // public_token_count): the artifact's tokenizer resources, the only objects read (no weight is).
 // Throws where plan_load's resources refuse.
 [[nodiscard]] std::uint32_t public_token_count(const artifact::Reader& reader);
+// Builds the artifact's tokenizer and keeps it for the load (frontend/resources.h).
+void build_tokenizer(const artifact::Reader& reader);
 
 } // namespace ninferno::models::qwen3_5

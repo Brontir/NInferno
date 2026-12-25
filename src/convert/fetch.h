@@ -20,6 +20,7 @@
 //              the cache; a listing that fails falls back to it only for a commit (a branch or a
 //              tag may have moved: the error says so).
 
+#include "convert/gguf.h"
 #include "core/hub_revision.h"
 
 #include <cstdint>
@@ -213,9 +214,34 @@ struct GgufHead {
 };
 
 // `begin`: the bytes from there instead of the file's first (a window of its header).
+// A read from the file's start ends with the header, if that comes first, and what is read of a
+// commit's headers is kept (convert/gguf_headers.h): no byte is asked of the hub twice, and of a
+// quantization beside one read whole only what the two do not share.
 [[nodiscard]] GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
                                        std::uint64_t bytes, std::size_t part = 0,
                                        std::uint64_t begin = 0);
+
+// The whole header of that file (`part` of a split model), parsed. Throws as fetch_gguf_head and
+// parse_gguf_head; GgufTruncated where it is longer than kMostHeaderBytes.
+inline constexpr std::uint64_t kMostHeaderBytes = std::uint64_t{128} << 20;
+
+struct GgufHeader {
+    GgufFile file;
+    std::uint64_t file_bytes = 0;
+    std::string path; // in the repository
+    std::string commit;
+    std::size_t parts = 1; // of the split model
+};
+
+[[nodiscard]] GgufHeader fetch_gguf_header(const std::string& spec, const FetchOptions& options,
+                                           std::size_t part  = 0,
+                                           GgufArrays arrays = GgufArrays::All);
+
+// Reads the headers of `quants`' files (FetchOptions::quant each) ahead, several at a time, for
+// the reads of them that follow. One that cannot be read is skipped. Worth it where all are asked
+// for, once one of them was read.
+void read_gguf_headers(const std::string& spec, const FetchOptions& options,
+                       const std::vector<std::string>& quants);
 
 // The bytes each dtype ("BF16", "F8_E4M3", "U8", ...) takes in the safetensors files of `plan`, from
 // their headers: read from the cache where a file is there, else by HTTP range requests (a header
