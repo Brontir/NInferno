@@ -128,21 +128,18 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
         recycled = selected_anchor_replacement->state;
     }
     detail::PhysicalResources added;
-    detail::PhysicalResources active_removed;
     std::optional<KVActiveSnapshotShape> text_snapshot_shape;
     std::optional<KVActiveSnapshotShape> backend_snapshot_shape;
     if (publish_shared) {
         if (!sequence.kv) { throw std::logic_error("capture source has no KV bundle"); }
         text_snapshot_shape =
             text_kv_addresses->active_snapshot_shape(sequence.kv->text, sequence.text_kv_valid);
-        active_removed.device.main_kv_pages = text_snapshot_shape->unique_full_pages;
         added.device.main_kv_pages          = text_snapshot_shape->copied_pages();
 
         if (sequence.kv->backend) {
             const std::uint32_t backend_frontier = backend_kv_valid(sequence);
             backend_snapshot_shape               = backend_kv_addresses->active_snapshot_shape(
                 *sequence.kv->backend, backend_frontier);
-            active_removed.device.backend_kv_pages = backend_snapshot_shape->unique_full_pages;
             added.device.backend_kv_pages          = backend_snapshot_shape->copied_pages();
         }
     }
@@ -246,11 +243,6 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
         positive_resource_difference(assessment.implementation->demand.reservation_added,
                                      assessment.implementation->demand.reservation_credit);
     plan_checkpoint_moves(assessment.implementation->demand, moves);
-    assessment.implementation->active_entitlement_delta.removed =
-        checked_resource_sum(active_removed, replaced_private);
-    if (publish_private && !publish_shared) {
-        assessment.implementation->active_entitlement_delta.added = added;
-    }
     std::vector<runtime::ContextTransferRequirement>& transfers =
         assessment.implementation->transfers;
     transfers.reserve(3);
@@ -480,7 +472,6 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
              .removed = assessment.implementation->demand.final_removed,
              .added   = assessment.implementation->demand.final_added,
     };
-    transaction.active_entitlement_delta = assessment.implementation->active_entitlement_delta;
     transaction.capacity_preparation_removed =
         assessment.implementation->capacity_preparation_removed;
     transaction.state_placement       = assessment.state_placement;
@@ -699,8 +690,7 @@ void ProgramImpl::prepare_active_capture(ActiveCaptureTransaction& transaction) 
                 throw std::logic_error("shared capture replacement is not strictly releasable");
             }
             const detail::PhysicalResources removed = release_shared_prefix_state_strict(
-                *transaction.shared_index, SharedPrefixSlotRole::ReservedReplacement,
-                transaction.lane, &transaction.deferred_kv_transfer);
+                *transaction.shared_index, SharedPrefixSlotRole::ReservedReplacement);
             if (removed != transaction.capacity_preparation_removed) {
                 throw std::logic_error("shared capture preparation release changed");
             }
@@ -831,15 +821,6 @@ void ProgramImpl::abort_active_capture(ActiveCaptureTransaction& transaction) no
     abort_checkpoint_moves(transaction.checkpoint_moves);
     if (transaction.lane < max_concurrency &&
         active_continuations[transaction.lane] < continuation_capacity) {
-        // Pages the released owners shared with this sequence are not shared again: they are its
-        // request's (kv_alias_transfers).
-        if (transaction.deferred_kv_transfer != detail::PhysicalResources{}) {
-            try {
-                requests[transaction.lane].active_resources = checked_resource_sum(
-                    requests[transaction.lane].active_resources, transaction.deferred_kv_transfer);
-            } catch (...) { std::terminate(); }
-            transaction.deferred_kv_transfer = {};
-        }
         SequenceState& sequence = active_sequence(transaction.lane);
         if (transaction.backend_snapshot) {
             backend_kv_addresses->abort_active_snapshot(*transaction.backend_snapshot);
@@ -985,7 +966,8 @@ ActiveCaptureResult ProgramImpl::publish_active_capture(ActiveCaptureTransaction
             } else {
                 throw std::logic_error("recycled checkpoint metadata changed before publication");
             }
-            removed.device.state_slots = 1;
+            // Beside the shared prefix's, where this capture took the place of one too.
+            ++removed.device.state_slots;
         }
         removed = checked_resource_sum(
             removed, install_private_capture(sequence, transaction.group, transaction.source_state,
@@ -1005,19 +987,6 @@ ActiveCaptureResult ProgramImpl::publish_active_capture(ActiveCaptureTransaction
     if (removed != transaction.resource_delta.removed) {
         throw std::logic_error("active capture replacement effect changed after reservation");
     }
-
-    const detail::PhysicalResources private_replacement_removed =
-        checked_resource_difference(removed, transaction.capacity_preparation_removed);
-    request.optional_resources =
-        checked_resource_difference(request.optional_resources, private_replacement_removed);
-    if (transaction.publish_private && !transaction.publish_shared) {
-        request.optional_resources =
-            checked_resource_sum(request.optional_resources, transaction.resource_delta.added);
-    }
-    request.active_resources = checked_resource_sum(
-        checked_resource_difference(request.active_resources,
-                                    transaction.active_entitlement_delta.removed),
-        transaction.active_entitlement_delta.added);
 
     if (transaction.state_placement == qwen3_5::CaptureStatePlacement::DeviceFork) {
         ++transaction.operations.state_forks;
@@ -1147,11 +1116,8 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
                     throw std::logic_error(
                         "capture shared pressure victim is not strictly releasable");
                 }
-                const detail::PhysicalResources released = release_shared_prefix_state_strict(
-                    index, SharedPrefixSlotRole::Catalogued,
-                    transaction.publish_shared ? std::optional<std::uint32_t>(transaction.lane)
-                                               : std::nullopt,
-                    &transaction.deferred_kv_transfer);
+                const detail::PhysicalResources released =
+                    release_shared_prefix_state_strict(index, SharedPrefixSlotRole::Catalogued);
                 if (released != exclusive ||
                     work.option.effect.added != detail::PhysicalResources{}) {
                     throw std::logic_error("capture shared pressure eviction changed");
@@ -1194,11 +1160,7 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
                 }
                 const detail::PhysicalResources exclusive =
                     owner_exclusive_resources(continuation_states[index]);
-                release_continuation_slot_strict(
-                    index,
-                    transaction.publish_shared ? std::optional<std::uint32_t>(transaction.lane)
-                                               : std::nullopt,
-                    &transaction.deferred_kv_transfer);
+                release_continuation_slot_strict(index);
                 work.committed_delta    = detail::PhysicalDelta{.removed = exclusive};
                 work.completed          = true;
                 work.mutation_published = true;

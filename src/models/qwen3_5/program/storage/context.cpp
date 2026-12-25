@@ -201,20 +201,13 @@ bool ProgramImpl::can_release_continuation_slot_strict(std::uint32_t index) cons
     return true;
 }
 
-void ProgramImpl::release_continuation_slot_strict(
-    std::uint32_t index, std::optional<std::uint32_t> resharing_lane,
-    detail::PhysicalResources* resharing_deferred) noexcept {
+void ProgramImpl::release_continuation_slot_strict(std::uint32_t index) noexcept {
     try {
         if (!can_release_continuation_slot_strict(index)) { std::terminate(); }
         SequenceState& sequence = continuation_states[index];
-        // Full pages it shares with an active sequence alone return to that request (#317).
-        const auto kv_transfers =
-            sequence.kv ? kv_alias_transfers(*sequence.kv, index)
-                        : std::array<detail::PhysicalResources, kMaximumConcurrency>{};
         release_sequence_kv_strict(sequence);
         release_sequence_state_strict(sequence);
         retire_continuation_slot(index);
-        apply_kv_alias_transfers(kv_transfers, resharing_lane, resharing_deferred);
     } catch (...) { std::terminate(); }
 }
 
@@ -386,6 +379,35 @@ ProgramImpl::owner_exclusive_resources(const SequenceState& sequence) const {
                    out.device.backend_kv_pages);
         }
     }
+    return out;
+}
+
+detail::PhysicalResources
+ProgramImpl::checkpoint_exclusive_resources(const SequenceState& sequence) const noexcept {
+    detail::PhysicalResources out;
+    const auto count = [&](StateImageHandle state) {
+        if (!state_exclusive_to_sequence(sequence, state)) { return; }
+        const StateReplicaResidency residency = state_store->residency(state);
+        out.device.state_slots += residency == StateReplicaResidency::DeviceOnly ||
+                                  residency == StateReplicaResidency::Both;
+        out.host.state_slots += residency == StateReplicaResidency::HostOnly ||
+                                residency == StateReplicaResidency::Both;
+    };
+    if (sequence.rewrite_state) { count(*sequence.rewrite_state); }
+    for (auto anchor = sequence.long_anchors.begin(); anchor != sequence.long_anchors.end();
+         ++anchor) {
+        const bool counted =
+            sequence.rewrite_state == anchor->state ||
+            std::any_of(sequence.long_anchors.begin(), anchor,
+                        [&](const auto& other) { return other.state == anchor->state; });
+        if (!counted) { count(anchor->state); }
+    }
+    return out;
+}
+
+detail::PhysicalResources ProgramImpl::lane_resources(std::uint32_t lane) const {
+    detail::PhysicalResources out = owner_exclusive_resources(active_sequence(lane));
+    out.device.active_lanes       = 1;
     return out;
 }
 
@@ -762,9 +784,11 @@ bool ProgramImpl::selected_state_requires_fork(const SequenceState& sequence, Re
 bool ProgramImpl::device_slot_spare_for_optional_state() const noexcept {
     if (host_state_images != nullptr) { return true; }
     std::uint64_t held = static_cast<std::uint64_t>(max_concurrency) + 1U;
-    for (const RequestControl& request : requests) {
-        if (request.lifecycle != Lifecycle::Empty) {
-            held += request.optional_resources.device.state_slots;
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        if (requests[lane].lifecycle != Lifecycle::Empty &&
+            active_continuations[lane] < continuation_capacity) {
+            held += checkpoint_exclusive_resources(continuation_states[active_continuations[lane]])
+                        .device.state_slots;
         }
     }
     return held <= state_images->slot_count();
@@ -1199,8 +1223,6 @@ bool ProgramImpl::clear_lane_strict(SequenceState& sequence, RequestControl& req
     request.prefill.reset();
     request.lifecycle            = Lifecycle::Empty;
     request.pending              = {};
-    request.active_resources     = {};
-    request.optional_resources   = {};
     request.publish_continuation = true;
     request.lease_ceiling        = 0;
     request.lease_settled        = false;
@@ -1228,8 +1250,6 @@ void ProgramImpl::clear_lane_best_effort(SequenceState& sequence,
     request.prefill.reset();
     request.lifecycle            = Lifecycle::Empty;
     request.pending              = {};
-    request.active_resources     = {};
-    request.optional_resources   = {};
     request.publish_continuation = true;
     request.lease_ceiling        = 0;
     request.lease_settled        = false;
@@ -1709,9 +1729,6 @@ void ProgramImpl::ensure_sequence_kv_lease(SequenceState& sequence, std::uint32_
             return false;
         }
         resize_sequence_kv_entitlement(sequence, wanted.main, wanted.backend);
-        // The extended lease is this owner's resource effect: the population proofs read it.
-        request.active_resources.device.main_kv_pages += wanted.main - text_pages;
-        request.active_resources.device.backend_kv_pages += wanted.backend - backend_pages;
         return true;
     };
     // A full window first; a pool that cannot spare one may still spare two page groups or one.

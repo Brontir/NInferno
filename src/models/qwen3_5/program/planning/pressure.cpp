@@ -2483,7 +2483,8 @@ bool ProgramImpl::persistent_backfill_safe(
         }
         observed_lanes |= bit;
         borrowers = checked_resource_sum(
-            borrowers, held(requests[lane].active_resources, requests[lane].optional_resources));
+            borrowers,
+            held(lane_resources(lane), checkpoint_exclusive_resources(active_sequence(lane))));
     }
     borrowers = checked_resource_sum(borrowers, held(candidate.impl_->demand.active_entitlement,
                                                      candidate.impl_->active_optional_resources));

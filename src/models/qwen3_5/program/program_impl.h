@@ -225,7 +225,6 @@ struct CheckpointMovePlan {
 
 struct CaptureAssessmentImpl {
     PhysicalDemand demand;
-    PhysicalDelta active_entitlement_delta;
     PhysicalResources capacity_preparation_removed;
     // The capture's own copies: CaptureAssessment::transfer_requirements without checkpoint_moves.
     std::vector<runtime::ContextTransferRequirement> transfers;
@@ -565,9 +564,7 @@ struct RequestControl {
     // its drafter state following); the first step where no row drafts turns it plain.
     bool drafting_stopped = false;
     // Its round in flight verifies a copy proposal (SpeculativeOptions::ngram_draft_tokens).
-    bool copy_round = false;
-    detail::PhysicalResources active_resources;
-    detail::PhysicalResources optional_resources;
+    bool copy_round           = false;
     bool publish_continuation = true;
     // KV lease (kv_lease_window): the largest frontier its entitlement may grow to; set when it can
     // grow no further (the request then finishes where its lease covers, with its output limit),
@@ -1168,10 +1165,6 @@ private:
         bool replaces_shared = false;
         std::optional<runtime::CheckpointRef> private_replacement;
         std::optional<std::uint32_t> shared_index;
-        // Full pages the owners this capture released shared with its own sequence alone: the
-        // new prefix shares them again at the publication; an abort gives them to the request
-        // (kv_alias_transfers).
-        detail::PhysicalResources deferred_kv_transfer;
         std::uint64_t replacement_generation = 0;
         StateImageHandle source_state;
         StateImageHandle destination_state;
@@ -1182,7 +1175,6 @@ private:
         std::optional<KVActiveSnapshotReservation> text_snapshot;
         std::optional<KVActiveSnapshotReservation> backend_snapshot;
         detail::PhysicalDelta resource_delta;
-        detail::PhysicalDelta active_entitlement_delta;
         detail::PhysicalResources capacity_preparation_removed;
         detail::CaptureReplacements replacements;
         std::uint32_t planned_checkpoint_moves = 0;
@@ -1294,6 +1286,13 @@ private:
     owner_exclusive_resources(const SequenceState& sequence) const;
     [[nodiscard]] detail::PhysicalResources
     owner_exclusive_resources(const SharedPrefixState& shared) const;
+    // The images of a sequence's checkpoints among them.
+    [[nodiscard]] detail::PhysicalResources
+    checkpoint_exclusive_resources(const SequenceState& sequence) const noexcept;
+    // What the request of a lane holds: the lane, and what its sequence owns alone. Counted when
+    // asked: a page or an image it shares becomes its own whenever the others let go of it, by an
+    // eviction, by a checkpoint they drop or by another request's end.
+    [[nodiscard]] detail::PhysicalResources lane_resources(std::uint32_t lane) const;
     [[nodiscard]] detail::PhysicalResources physical_occupancy() const noexcept;
     // The checkpoint an admission resumes from; an invalid handle without one.
     [[nodiscard]] StateImageHandle
@@ -1329,7 +1328,7 @@ private:
                                                        PressureTransition& transition);
     void publish_checkpoint_moves(std::vector<CheckpointMove>& moves, StateImageHandle kept = {});
     void abort_checkpoint_moves(std::vector<CheckpointMove>& moves) noexcept;
-    // A sequence that runs, or is about to, counts the image of a checkpoint that is its alone.
+    // An admission counts the image of a checkpoint that is alone the sequence's it consumes.
     void recount_moved_checkpoint(const SequenceState& sequence, const CheckpointMove& move,
                                   detail::PhysicalResources& optional,
                                   detail::PhysicalResources& active) const;
@@ -1475,15 +1474,7 @@ private:
     [[nodiscard]] SequenceState& active_sequence(std::uint32_t lane);
     [[nodiscard]] const SequenceState& active_sequence(std::uint32_t lane) const;
     [[nodiscard]] bool can_release_continuation_slot_strict(std::uint32_t index) const;
-    void release_continuation_slot_strict(
-        std::uint32_t index, std::optional<std::uint32_t> resharing_lane = std::nullopt,
-        detail::PhysicalResources* resharing_deferred = nullptr) noexcept;
-    [[nodiscard]] std::array<detail::PhysicalResources, kMaximumConcurrency>
-    kv_alias_transfers(const SequenceKVBundle& released,
-                       std::uint32_t released_continuation) const;
-    void apply_kv_alias_transfers(
-        std::array<detail::PhysicalResources, kMaximumConcurrency> transfers,
-        std::optional<std::uint32_t> resharing_lane, detail::PhysicalResources* resharing_deferred);
+    void release_continuation_slot_strict(std::uint32_t index) noexcept;
     void release_continuation_slot_best_effort(std::uint32_t index) noexcept;
     void retire_continuation_slot(std::uint32_t index) noexcept;
     void clear_execution_failure_lanes(std::span<const std::uint32_t> lanes) noexcept;
@@ -1524,10 +1515,8 @@ private:
     [[nodiscard]] bool can_release_shared_prefix_state(std::uint32_t index,
                                                        SharedPrefixSlotRole expected_role) const;
     [[nodiscard]] detail::PhysicalResources
-    release_shared_prefix_state_strict(
-        std::uint32_t index, SharedPrefixSlotRole expected_role,
-        std::optional<std::uint32_t> resharing_lane = std::nullopt,
-        detail::PhysicalResources* resharing_deferred = nullptr) noexcept;
+    release_shared_prefix_state_strict(std::uint32_t index,
+                                       SharedPrefixSlotRole expected_role) noexcept;
     [[nodiscard]] detail::PhysicalResources
     install_private_capture(SequenceState& sequence, const CaptureGroup& group,
                             StateImageHandle checkpoint,

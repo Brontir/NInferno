@@ -291,6 +291,59 @@ void test_both_let_go(bool keyed) {
     if (!faults.empty()) { throw std::runtime_error("both let go: " + faults.front()); }
 }
 
+// A client marks its prompt where the server puts the conversation's anchor. The conversation has
+// as many anchors as it may keep and the server as many shared prefixes, so one capture takes the
+// place of one of each: it frees two images, and the plan of the capture counts both.
+void test_mark_on_the_anchor(bool keyed) {
+    for (const std::uint32_t anchors : {1U, 2U}) {
+        ninferno::EngineOptions options                         = small_server(1, 6);
+        options.context_cache.max_shared_prefixes               = 1;
+        options.context_cache.max_long_anchors_per_continuation = anchors;
+        Served engine(options);
+        std::vector<TokenId> text = prompt(9000, 700).token_ids;
+        const auto turn           = [&](PromptCacheMarkerKind kind, std::uint32_t frontier,
+                              bool shared_too = false) {
+            qwen::PreparedPromptData out = prompt(9000, static_cast<std::uint32_t>(text.size()));
+            out.token_ids                = text;
+            const auto mark              = [&](PromptCacheMarkerKind at, std::uint32_t order) {
+                out.context_cache.opportunities.push_back(
+                    {.kind        = at,
+                                            .evidence    = at == PromptCacheMarkerKind::SharedStablePrefix
+                                                               ? SharedCandidateEvidence::ExplicitBoundary
+                                                               : SharedCandidateEvidence::None,
+                                            .frontier    = frontier,
+                                            .input_order = order});
+            };
+            mark(kind, 0);
+            if (shared_too) { mark(PromptCacheMarkerKind::SharedStablePrefix, 1); }
+            if (keyed) { out.context_cache.session_key.emplace().size = 1; }
+            out.context_cache.update_session_index = keyed;
+            const auto answer                      = engine.run(std::move(out), 4);
+            text.insert(text.end(), answer.generated_token_ids.begin(),
+                                  answer.generated_token_ids.end());
+            const auto more = prompt(static_cast<std::uint32_t>(text.size()), 400).token_ids;
+            text.insert(text.end(), more.begin(), more.end());
+            return answer.reused_prompt_tokens;
+        };
+        (void)turn(PromptCacheMarkerKind::SharedStablePrefix, 320);
+        for (std::uint32_t kept = 0; kept < anchors; ++kept) {
+            (void)turn(PromptCacheMarkerKind::PrivateLongAnchor, 704U + 448U * kept);
+        }
+        const auto before = static_cast<std::uint32_t>(text.size()) - 401U;
+        const std::uint32_t reused =
+            turn(PromptCacheMarkerKind::PrivateLongAnchor, (before + 63U) / 64U * 64U, true);
+        if (reused != before) {
+            throw std::runtime_error(with("a mark on the anchor", keyed) +
+                                     ": the turn went on from " + std::to_string(reused) +
+                                     ", not " + std::to_string(before));
+        }
+        const std::vector<std::string> faults = engine.model().texts.take_faults();
+        if (!faults.empty()) {
+            throw std::runtime_error("a mark on the anchor: " + faults.front());
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -316,6 +369,7 @@ int main() {
     test(test_shared_prompt);
     test(test_two_lanes);
     test(test_both_let_go);
+    test(test_mark_on_the_anchor);
     if (failed == 0) { std::cout << "OK conversations\n"; }
     return failed == 0 ? 0 : 1;
 }

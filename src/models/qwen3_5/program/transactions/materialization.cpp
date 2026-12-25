@@ -1711,11 +1711,6 @@ void ProgramImpl::recount_moved_checkpoint(const SequenceState& sequence,
 void ProgramImpl::publish_checkpoint_moves(std::vector<CheckpointMove>& moves,
                                            StateImageHandle kept) {
     for (CheckpointMove& move : moves) {
-        for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
-            if (active_continuations[lane] >= continuation_capacity) { continue; }
-            recount_moved_checkpoint(active_sequence(lane), move, requests[lane].optional_resources,
-                                     requests[lane].active_resources);
-        }
         if (move.transfer) {
             state_store->publish_transfer(std::move(*move.transfer),
                                           /*keep_source_replica=*/move.state == kept);
