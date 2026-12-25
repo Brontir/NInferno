@@ -11,6 +11,7 @@
 #include <string_view>
 #include <span>
 #include <tuple>
+#include <utility>
 
 namespace ninferno::spec {
 namespace {
@@ -57,6 +58,8 @@ struct Sums {
     double bytes = 0, params = 0, expert_bytes = 0, expert_params = 0;
     double recurrent = 0;             // PassFacts::recurrent
     std::vector<LinearGroup> linears; // its matrices by shape, the output head marked
+    // The matrix of `linears` each stored tensor went to, by its index and its activations.
+    std::map<std::pair<std::size_t, bool>, std::size_t> stored;
 };
 
 // Adds the slices `binding` holds that `seen` has not counted; `a16`: read with BF16 activations.
@@ -83,17 +86,28 @@ std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, boo
         }
         // Every matrix a linear group (#1526: the joint verify's curve prices the target's dense
         // linears by their shapes, as the registry's facts list them), the head marked; a 1-D
-        // tensor (a norm, a bias) is none.
+        // tensor (a norm, a bias) is none. The slices of one stored matrix (a gated delta net's
+        // queries, keys, values and gate) are one, as one launch computes them; a bank's are its
+        // experts.
         if (!t.shape.empty() && (head || t.shape.size() >= 2)) {
             const auto k = std::int64_t(t.shape.back());
+            const auto n = k > 0 ? std::int64_t(values) / k : 0;
+            columns      = t.shape.back();
+            if (!expert) {
+                const auto [at, first] =
+                    sums.stored.try_emplace({part.object.index, a16}, sums.linears.size());
+                if (!first) {
+                    sums.linears[at->second].n += n;
+                    continue;
+                }
+            }
             sums.linears.push_back(LinearGroup{.format = facts_format(t.format),
-                                               .n      = k > 0 ? std::int64_t(values) / k : 0,
+                                               .n      = n,
                                                .k      = k,
                                                .count  = 1,
                                                .head   = head,
                                                .expert = expert,
                                                .a16    = a16});
-            columns = t.shape.back();
         }
     }
     return columns;
