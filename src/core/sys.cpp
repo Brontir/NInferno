@@ -1,6 +1,7 @@
 #include "core/sys.h"
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 
 #ifdef _WIN32
@@ -135,6 +136,11 @@ void aligned_free(void* data) noexcept {
 #else
     std::free(data);
 #endif
+}
+
+void leave(int code) noexcept {
+    std::fflush(nullptr);
+    std::_Exit(code);
 }
 
 void sync_directory(const std::filesystem::path& dir) {

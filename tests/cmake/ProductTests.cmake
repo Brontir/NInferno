@@ -124,6 +124,12 @@ ninferno_add_test(ninferno_update_check_test LABELS host
 target_include_directories(ninferno_update_check_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(ninferno_update_check_test PRIVATE NINFERNO_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
+# How ninferno-serve ends while its check for a newer release is still at work. No network.
+ninferno_add_test(ninferno_leave_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_leave.cpp"
+  LIBRARIES ninferno_product_update Threads::Threads)
+target_include_directories(ninferno_leave_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
 # The installer and the updater act only on a release manifest the release key signed, never
 # switch in a release that does not start, and order versions as update_check.cpp does.
 add_test(NAME ninferno_signed_install_test
