@@ -28,6 +28,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -1067,10 +1068,30 @@ int main(int argc, char** argv) {
             c.seed     = seed++;
             cases.push_back(c);
         }
-        // Wide quantized prefill: INT8 on the row kernel, FP8 above on the dense prompt kernel with
-        // the key mask (masked_attention.cu dense_masked_takes); on sm < 80 the union-sparse kernel
-        // serves both (240 groups of 8 rows: one split a group on 60 SMs, the output written by the
-        // main kernel, no merge).
+        // FP8 on both sides of masked_attention.cu's dense_masked_takes: the union-sparse kernel
+        // has the first call of a pair, the dense prompt kernel with the key mask the second.
+        for (const auto [context, width] : {std::pair{3000, 40},
+                                            {3000, 48},
+                                            {9000, 48},
+                                            {8000, 48},
+                                            {20000, 2048},
+                                            {17000, 2048}}) {
+            c.name     = "fp8_prefill_ctx" + std::to_string(context) + "_T" + std::to_string(width);
+            c.width    = width;
+            c.contexts = {context};
+            c.valid    = {};
+            if (width < 64) { // a second row, shorter, with an inert tail
+                c.contexts.push_back(context - 900);
+                c.valid = {width, width / 2};
+            }
+            c.storage = KvCacheStorage::Fp8E4M3Row256;
+            c.gate    = true;
+            c.seed    = seed++;
+            cases.push_back(c);
+        }
+        // Wide quantized prefill: INT8 on the row kernel; on sm < 80 the union-sparse kernel serves
+        // it (240 groups of 8 rows: one split a group on 60 SMs, the output written by the main
+        // kernel, no merge).
         c.name     = "int8_prefill_ctx2600_T1920_B1";
         c.width    = 1920;
         c.contexts = {2600};
