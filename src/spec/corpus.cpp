@@ -24,6 +24,7 @@ Corpus parse_corpus(const std::string& json_text) {
         prompt.id         = item.at("id").get<std::string>();
         prompt.family     = item.at("family").get<std::string>();
         prompt.thinking   = item.value("thinking", false);
+        prompt.greedy     = item.value("greedy", true);
         prompt.max_tokens = item.value("max_tokens", 160);
         prompt.text       = item.at("text").get<std::string>();
         out.prompts.push_back(std::move(prompt));

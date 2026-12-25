@@ -184,8 +184,6 @@ MeasuredPair parse_pair(const nlohmann::json& doc) {
 
 bool pair_current(const MeasuredPair& pair) { return pair.tune.key.engine == kSpecEngineVersion; }
 
-bool pair_former(const MeasuredPair& pair) { return pair.tune.key.engine == kSpecEngineFormer; }
-
 std::string repo_model(std::string_view repo) {
     std::string name = ascii_lower(repo.substr(0, repo.find_first_of("@ ")));
     if (const auto owner = name.rfind('/'); owner != std::string::npos) {
@@ -466,7 +464,7 @@ std::optional<std::string> provenance_weights(const Json& provenance) {
 }
 
 Profile profile_for_pair(const MeasuredPair& pair, const SelectOptions& options) {
-    if (!pair_current(pair) && !pair_former(pair)) { return not_current(pair); }
+    if (!pair_current(pair)) { return not_current(pair); }
     Profile p        = chosen_at(pair, measured_steps({&pair}, nullptr), options);
     p.in_plain_steps = true;
     set_unpriced_load(p);
@@ -848,11 +846,8 @@ Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
     // never decides which card's measurement is taken.
     const std::vector<const MeasuredPair*> ordered = in_content_order(measured);
     std::vector<const MeasuredPair*> current;
-    // Today's records, or the former ones where there is none (never pooled: theirs hold more).
-    const bool today = std::any_of(ordered.begin(), ordered.end(),
-                                   [](const MeasuredPair* p) { return pair_current(*p); });
     for (const auto* pair : ordered) {
-        if (today ? pair_current(*pair) : pair_former(*pair)) { current.push_back(pair); }
+        if (pair_current(*pair)) { current.push_back(pair); }
     }
     if (current.empty()) {
         return ordered.empty() ? Profile{} : not_current(*ordered.front());
@@ -936,7 +931,7 @@ std::vector<const MeasuredPair*> pair_group(const std::vector<MeasuredPair>& pai
         return out;
     };
     // The pairs that drafted with the very drafter asked for before those of its kind, the target's
-    // bit class before any, today's records before the former ones.
+    // bit class before any.
     const auto same_drafter = [&](const MeasuredPair& p) {
         const auto at = p.drafters.find(std::string(kind));
         return !drafter.empty() && at != p.drafters.end() &&
@@ -946,16 +941,14 @@ std::vector<const MeasuredPair*> pair_group(const std::vector<MeasuredPair>& pai
     const auto same_class = [&](const MeasuredPair& p) {
         return (p.target_bits < 4) == (target_bits < 4);
     };
-    for (const bool current : {true, false}) {
-        for (const bool drafter_too : {true, false}) {
-            for (const bool class_too : {true, false}) {
-                if (drafter_too && drafter.empty()) { continue; }
-                auto group = of([&](const MeasuredPair& p) {
-                    return (current ? pair_current(p) : pair_former(p)) &&
-                           (!drafter_too || same_drafter(p)) && (!class_too || same_class(p));
-                });
-                if (!group.empty()) { return group; }
-            }
+    for (const bool drafter_too : {true, false}) {
+        for (const bool class_too : {true, false}) {
+            if (drafter_too && drafter.empty()) { continue; }
+            auto group = of([&](const MeasuredPair& p) {
+                return pair_current(p) && (!drafter_too || same_drafter(p)) &&
+                       (!class_too || same_class(p));
+            });
+            if (!group.empty()) { return group; }
         }
     }
     return {};
@@ -1098,13 +1091,12 @@ struct PairQuery {
     double target_bits;
     const std::map<std::string, std::string>& attached;
     std::set<Mode> modes;
-    bool current = true; // today's records (pair_current), or the former ones
 };
 
-// A pair's measurements over the drafters the query's target carries only, of the engine version it
-// asks for: nullopt where it is of another or measured other drafters only.
+// A pair's measurements over the drafters the query's target carries only: nullopt where another
+// engine measured it, or other drafters only.
 std::optional<MeasuredPair> carried_of(const MeasuredPair& pair, const PairQuery& query) {
-    if (!(query.current ? pair_current(pair) : pair_former(pair))) { return std::nullopt; }
+    if (!pair_current(pair)) { return std::nullopt; }
     MeasuredPair p = pair;
     // A kind measured with another drafter than the one attached: not measured for it.
     std::set<Mode> carried = query.modes;
@@ -1295,39 +1287,34 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
     const EngineSupport* support = served.served ? &*served.served : nullptr;
 
     const auto priced = [](const std::string& note) { return note.empty() ? note : "; " + note; };
-    for (const bool current : {true, false}) {
-        query.current              = current;
-        const std::string cards_of = std::string(current ? "" : " of an earlier engine");
-        // 1. Its own measurements.
-        if (const auto own = own_cards(pairs, query); !own.empty()) {
-            std::string note;
-            auto profile = profile_for_target(pointers(own), served, gpu, &note);
-            return PairChoice{.profile = std::move(profile),
-                              .basis   = "measured",
-                              .source  = "registry pair " + own.front().target_repo + " (" +
-                                        std::to_string(own.size()) + " lab card(s)" + cards_of +
-                                        ")" + priced(note),
-                              .step  = PairStep::Own,
-                              .facts = facts_for(pooled(pointers(own)), options)};
-        }
-        // 2. Not measured, but another quantization of the same model was, whoever stored it: the
-        // nearest in bits. The weights are the same and quantized otherwise, so its drafters are
-        // accepted alike (within 5 % from 2 to 8 bits a weight, DECISIONS 193) and its rounds are
-        // priced from the file asked: no fine-tune's guard, which a fine-tune (another model) keeps
-        // (step 3).
-        if (const auto siblings = nearest_siblings(pairs, query, repo); !siblings.cards.empty()) {
-            std::string named;
-            for (const auto& n : siblings.names) { named += (named.empty() ? "" : ", ") + n; }
-            std::string note;
-            auto profile = profile_for_target(pointers(siblings.cards), served, gpu, &note);
-            return PairChoice{.profile = std::move(profile),
-                              .basis   = "preliminary",
-                              .source  = "registry sibling " + named + " (" +
-                                        std::to_string(siblings.cards.size()) + " lab card(s)" +
-                                        cards_of + "; these weights not measured)" + priced(note),
-                              .step  = PairStep::Sibling,
-                              .facts = facts_for(pooled(pointers(siblings.cards)), options)};
-        }
+    // 1. Its own measurements.
+    if (const auto own = own_cards(pairs, query); !own.empty()) {
+        std::string note;
+        auto profile = profile_for_target(pointers(own), served, gpu, &note);
+        return PairChoice{.profile = std::move(profile),
+                          .basis   = "measured",
+                          .source  = "registry pair " + own.front().target_repo + " (" +
+                                    std::to_string(own.size()) + " lab card(s))" + priced(note),
+                          .step  = PairStep::Own,
+                          .facts = facts_for(pooled(pointers(own)), options)};
+    }
+    // 2. Not measured, but another quantization of the same model was, whoever stored it: the
+    // nearest in bits. The weights are the same and quantized otherwise, so its drafters are
+    // accepted alike (within 5 % from 2 to 8 bits a weight, DECISIONS 193) and its rounds are
+    // priced from the file asked: no fine-tune's guard, which a fine-tune (another model) keeps
+    // (step 3).
+    if (const auto siblings = nearest_siblings(pairs, query, repo); !siblings.cards.empty()) {
+        std::string named;
+        for (const auto& n : siblings.names) { named += (named.empty() ? "" : ", ") + n; }
+        std::string note;
+        auto profile = profile_for_target(pointers(siblings.cards), served, gpu, &note);
+        return PairChoice{.profile = std::move(profile),
+                          .basis   = "preliminary",
+                          .source  = "registry sibling " + named + " (" +
+                                    std::to_string(siblings.cards.size()) +
+                                    " lab card(s); these weights not measured)" + priced(note),
+                          .step  = PairStep::Sibling,
+                          .facts = facts_for(pooled(pointers(siblings.cards)), options)};
     }
     // 3. Nobody measured it: the group of each kind it carries, the fastest overall.
     std::optional<PairChoice> best;

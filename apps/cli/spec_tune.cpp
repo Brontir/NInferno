@@ -92,6 +92,13 @@ RequestOptions greedy(std::uint32_t budget) {
     return r;
 }
 
+// A request of the corpus as a server runs it: greedily, or with the model's own sampling.
+RequestOptions asked(const spec::CorpusPrompt& prompt, std::int32_t tokens) {
+    RequestOptions r = greedy(static_cast<std::uint32_t>(tokens));
+    if (!prompt.greedy) { r.execution.sampling = {.seed = 1}; }
+    return r;
+}
+
 // A request's speculation under a bound of `bound` drafts, as a step of the server's engine bounded
 // at `bound` runs it: at its own depth when that is no deeper (with its watchdog), else at the
 // bound with no watchdog (a load-capped round is not judged); 0: plain decode.
@@ -105,8 +112,9 @@ RequestSpeculation bounded(RequestSpeculation speculation, std::uint32_t bound) 
 std::string corpus_digest(const spec::Corpus& corpus) {
     std::string bytes;
     for (const auto& p : corpus.prompts) {
-        bytes += p.id + '\n' + p.family + '\n' + (p.thinking ? "1" : "0") + '\n' +
-                 std::to_string(p.max_tokens) + '\n' + p.text + '\0';
+        bytes += p.id + '\n' + p.family + '\n' + (p.thinking ? "1" : "0") +
+                 (p.greedy ? "" : " own sampling") + '\n' + std::to_string(p.max_tokens) + '\n' +
+                 p.text + '\0';
     }
     return ninferno::sha256_hex(bytes);
 }
@@ -1035,8 +1043,9 @@ int run_spec_tune(int argc, char** argv) {
         }
         const auto run = [&](const spec::CorpusPrompt& p) {
             auto prepared = engine->prepare(user_prompt(p));
-            return engine->generate(std::move(prepared),
-                                    greedy(static_cast<std::uint32_t>(p.max_tokens)));
+            const auto tokens =
+                config.enabled() ? p.max_tokens : std::min(p.max_tokens, spec::kPlainTuneTokens);
+            return engine->generate(std::move(prepared), asked(p, tokens));
         };
         (void)run(corpus.prompts.front()); // warm routes and graphs
         for (const char* family : spec::kFamilies) {
@@ -1070,6 +1079,7 @@ int run_spec_tune(int argc, char** argv) {
                     m.rounds += static_cast<std::int64_t>(result.speculative.rounds);
                     m.drafted += static_cast<std::int64_t>(result.speculative.drafted_tokens);
                     m.accepted += static_cast<std::int64_t>(result.speculative.accepted_tokens);
+                    if (!p.greedy) { continue; } // sampled: each configuration its own answer
                     if (!config.enabled() && r == 0) { reference[p.id] = ids; }
                     const auto& ref = reference[p.id];
                     const auto n    = std::min(ref.size(), ids.size());

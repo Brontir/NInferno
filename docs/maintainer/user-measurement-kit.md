@@ -252,7 +252,7 @@ The geometric mean of the selected route's time over the fastest is reported eit
 ## Judging speculation (`spec` runs)
 
 A spec-tune measures two things, and they are judged apart:
-- **Acceptance**, the tokens a round per configuration and corpus section: a property of the target, its drafter and the greedy corpus, not of the card (the six lab cards of Qwen3.5-9B Q4_K_M agree within 3 % per section). It is held to the registry's lab pairs of the same target.
+- **Acceptance**, the tokens a round per configuration and corpus section: a property of the target, its drafter and the corpus, not of the card (the six lab cards of Qwen3.5-9B Q4_K_M agree within 3 % per section). It is held to the registry's lab pairs of the same target.
 - **Round cost**, what a round costs in plain decode steps: R(k). The user's is computed from the tune's own measurements as `spec::profile_round_costs` computes it (per section a round's seconds over plain decode's seconds a token, the mean over the sections). It is held to the plan's `round_cost` for the same configuration.
 
 What the plan's round cost is, from its `source`, is said in every verdict, and only the first is a test of the facts:

@@ -37,10 +37,13 @@ void expect(bool ok, const std::string& what) {
     }
 }
 
+// A fixture as a record of this build's engine, whatever version measured it.
 sp::MeasuredPair load(const std::string& name) {
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/spec_pairs/" + name +
                      ".json");
-    return sp::parse_pair(nlohmann::json::parse(in));
+    auto pair            = sp::parse_pair(nlohmann::json::parse(in));
+    pair.tune.key.engine = sp::kSpecEngineVersion;
+    return pair;
 }
 
 } // namespace
@@ -571,36 +574,28 @@ int main() {
         expect(q6x && q6x->source.find("sibling org/m-GGUF Q8_0 (") != std::string::npos,
                "a nearer sibling of another drafter: the next one of the attached drafter");
     }
-    // The former engine's records (their rounds hold more than the drafter's drafts) answer only
-    // where no record of today does, whichever is nearer, and are never pooled with one.
+    // A record of another engine version answers nothing, neither its target nor a sibling.
     {
-        const auto of_former = [](sp::MeasuredPair pair) {
-            pair.tune.key.engine = sp::kSpecEngineFormer;
-            return pair;
-        };
-        auto q4           = mtp_q4;
-        q4.target         = "sha:q4";
-        q4.target_repo    = "org/m-GGUF@c0ffee Q4_K_M";
-        q4.target_bits    = 4;
-        auto q8           = q4;
-        q8.target         = "sha:q8";
-        q8.target_repo    = "org/m-GGUF@c0ffee Q8_0";
-        q8.target_bits    = 8;
-        const auto source = [&](const std::vector<sp::MeasuredPair>& pairs, const char* target,
-                                double bits) {
-            const auto choice = sp::pair_choice(pairs, target, "qwen3_5", {"mtp"}, bits, {}, {},
-                                                "org/m-GGUF@c0ffee");
+        auto q4             = mtp_q4;
+        q4.target           = "sha:q4";
+        q4.target_repo      = "org/m-GGUF@c0ffee Q4_K_M";
+        q4.target_bits      = 4;
+        auto old            = q4;
+        old.tune.key.engine = "ninferno-spec-2";
+        auto q8             = q4;
+        q8.target           = "sha:q8";
+        q8.target_repo      = "org/m-GGUF@c0ffee Q8_0";
+        q8.target_bits      = 8;
+        const auto source   = [&](const std::vector<sp::MeasuredPair>& pairs) {
+            const auto choice = sp::pair_choice(pairs, "sha:q4", "qwen3_5", {"mtp"}, 4, {}, {},
+                                                  "org/m-GGUF@c0ffee");
             return choice ? choice->source : std::string("none");
         };
-        expect(source({of_former(q4), q8}, "sha:q4", 4).find("sibling org/m-GGUF Q8_0 (1 lab") !=
-                   std::string::npos,
-               "today's sibling before the target's own former record");
-        const std::string own = source({of_former(q4), of_former(q8)}, "sha:q4", 4);
-        expect(own.find("registry pair org/m-GGUF@c0ffee Q4_K_M (1 lab card(s) of an earlier") == 0,
-               "the former records where there is none of today: " + own);
-        auto third            = q4;
-        third.tune.key.engine = "ninferno-spec-0";
-        expect(source({third}, "sha:q4", 4) == "none", "a version before that answers nothing");
+        expect(source({q4}).starts_with("registry pair org/m-GGUF@c0ffee Q4_K_M (1 lab card(s))"),
+               "a target's own record: " + source({q4}));
+        expect(source({old, q8}).starts_with("registry sibling org/m-GGUF Q8_0 (1 lab"),
+               "its record of another version gives way to a sibling's");
+        expect(source({old}) == "none", "a record of another version answers nothing");
     }
     // A group's records with the very drafter attached before its other ones.
     {

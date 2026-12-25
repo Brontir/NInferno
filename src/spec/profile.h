@@ -42,15 +42,14 @@ namespace ninferno::spec {
 
 struct RoundFacts; // spec/round_cost.h
 
-// Bumped whenever an engine change moves speculation speed or acceptance enough to invalidate
-// earlier profiles (verify routes, drafter kernels, round structure). 2: a tune's rounds hold the
-// drafter's drafts alone, no copies from the context (DECISIONS 173), and drafters are stored in
-// Q4.
-inline constexpr const char* kSpecEngineVersion = "ninferno-spec-2";
-// The version whose registry records still serve a model without one of today's: their rounds'
-// tokens hold what copies from the context brought (5.2 a round of three drafts on code), so they
-// are never pooled with today's, and what their rounds took is an earlier engine's.
-inline constexpr const char* kSpecEngineFormer = "ninferno-spec-1";
+// Bumped whenever a change of the engine or of the corpus moves speculation speed or acceptance
+// enough to invalidate earlier profiles (verify routes, drafter kernels, round structure, what is
+// asked). 2: a tune's rounds hold the drafter's drafts alone, no copies from the context
+// (DECISIONS 173), and drafters are stored in Q4. 3: the corpus asks what people ask; its code
+// had been eight textbook functions, where a round of eleven DFlash drafts yielded nine tokens
+// and yields four on a request for a class with its tests (DECISIONS 220). A record of another
+// version answers nothing: the registry's are all of this one (tests/test_spec.cpp).
+inline constexpr const char* kSpecEngineVersion = "ninferno-spec-3";
 
 // A corpus section's share of the mix every choice is judged on: the lab's benchmark tasks
 // (examples/cli/messages, the text ones that decode an answer, each one request of its section,

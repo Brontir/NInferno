@@ -77,10 +77,8 @@ struct MeasuredPair {
 [[nodiscard]] std::optional<std::string> provenance_weights(const nlohmann::json& provenance);
 
 // Whether the pair was measured by this build's speculation engine (its tune's key names
-// kSpecEngineVersion), or by the one before it (kSpecEngineFormer), which answers for a model
-// without one of today's. A record of any other version answers nothing.
+// kSpecEngineVersion). A record of any other version answers nothing.
 [[nodiscard]] bool pair_current(const MeasuredPair& pair);
-[[nodiscard]] bool pair_former(const MeasuredPair& pair);
 
 // The model a repository holds, by its name: lower case, without the owner, a quantizer's prefix
 // ("Qwen_Qwen3.8-27B") and the words that say how the weights are stored ("GGUF", "NVFP4", "MTP",
@@ -229,7 +227,6 @@ profile_for_group(const std::vector<const MeasuredPair*>& group, std::string_vie
 //   1. its own measurements over those drafters (profile_for_target), basis "measured";
 //   2. those of the quantization of the same model nearest in bits per weight, whoever stored it
 //      (repo_model of `repo`, org/name@commit), basis "preliminary";
-//   1. and 2. of today's records first, then of the former engine's (pair_former);
 //   3. the best of its groups' choices (one per kind, the fastest overall, at a fine-tune's
 //      acceptance: another model), basis "preliminary";
 // else nullopt. `source` names where it came from (and, with `gpu`, how its rounds were priced on

@@ -1,24 +1,24 @@
 // The price of a decode step (spec/round_cost.h) against the stands (DECISIONS 193): the plain
 // steps and rounds of
-//   - the registry's tunes of this engine version (one request; spec-tune's wall time of a round),
+//   - the registry's tunes (one request; spec-tune's wall time of a round),
+//   - the tunes of ten boards the constants were fitted on (tests/fixtures/round_cost/tunes.json;
+//     what the files hold that these and the servers below ran: models.json),
 //   - servers under a steady load of one to eight requests (tests/fixtures/round_cost/steady.json,
 //     tools/bench/steady_rounds.py: every request beside every other all along, none reading its
 //     prompt meanwhile),
 //   - rounds a start timed itself (tests/fixtures/round_cost/start_rounds.json; the graph's time,
-//   no
-//     host part in it),
+//     no host part in it),
 // each priced as a start prices it, with the route analyzer's matrices (the same on every build,
 // for a board of any architecture). What is asked of it:
 //   - the time: how far a price is off inside a group (one source, board and model: what ranks the
 //     configurations of a board) and as the group's own level (the analyzer's price of the matrices
 //     is a few per cent off as a whole on a board and model), and the worst cell;
 //   - the choice under load: of the configurations measured at one count of requests, what the one
-//     the price ranks first loses to the fastest, the tokens a round those of the other boards;
-//   - the choice of a start: what the registry without the board's own record gives it
-//     (spec::pair_choice), against the board's tune;
+//     the price ranks first loses to the fastest, the tokens a round those of the registry;
+//   - the choice of a start: what the registry gives it on a board (spec::pair_choice), against
+//     what that board's tune took;
 //   - a board the constants have not seen: the same time and choice of each board's cells at the
-//   fit
-//     without them (the holdout record of the constants, core/fitted_holdouts.h);
+//     fit without them (the holdout record of the constants, core/fitted_holdouts.h);
 //   - the constants themselves: a refit gains less than kRefitGain on these cells, and the small
 //     kernels beside the matrices take what profiles of a step show
 //     (tests/fixtures/round_cost/beside.json, tools/bench/step_kernels.py).
@@ -43,6 +43,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -82,24 +83,34 @@ struct Allowed {
 };
 
 constexpr Allowed kAllowed[] = {
-    {"tune", 2.7, 5.6, 23.0, 0.3, 2.0},
-    {"steady", 4.1, 6.7, 27.0, 0.4, 6.0},
-    {"start exact", 3.1, 7.3, 18.0, 0.27, 4.5},
-    {"start", 2.7, 8.1, 20.0, 0.42, 4.0},
+    {"tune", 2.7, 5.6, 23.0, 0.45, 3.3},  {"registry", 2.9, 5.2, 24.0, 0.6, 4.6},
+    {"steady", 4.1, 6.7, 27.0, 0.3, 4.8}, {"start exact", 3.1, 7.3, 18.0, 0.48, 5.9},
+    {"start", 2.7, 8.1, 20.0, 0.35, 4.3},
 };
-constexpr double kStartMeanLoss = 0.2, kStartWorstLoss = 3.5;   // of a start's choice
-constexpr double kUnseenMeanLoss = 0.4, kUnseenWorstLoss = 6.0; // on a board left out of the fit
+constexpr double kStartMeanLoss = 0.6, kStartWorstLoss = 4.9;    // of a start's choice
+constexpr double kUnseenMeanLoss = 0.35, kUnseenWorstLoss = 4.8; // on a board left out of the fit
 // Of kLaunches: how far the profiles' median may stand from it, and how near most of them lie.
 constexpr double kLaunchesDrift = 0.05, kLaunchesNear = 0.25;
 
+// A file that was measured: what it holds, the rows of its drafters' heads, and the drafters.
+struct Model {
+    std::string repo, commit, quant, engine;
+    double bits = 0;                             // a weight's
+    std::map<std::string, std::string> drafters; // kind -> org/name@commit
+    sp::ProposalRows rows;
+    sp::RoundFacts facts;
+
+    [[nodiscard]] std::string name() const { return repo.substr(repo.find('/') + 1) + " " + quant; }
+};
+
 struct Cell {
-    std::string source, model, config; // the model "org/name QUANT", "plain" or a label
+    std::string source, model, config; // the model "name QUANT", "plain" or a label
     std::uint32_t board  = 0;
     std::int32_t streams = 1;
     double ms            = 0;     // a step's: of plain decode, or a round
     bool every_mode      = false; // 16-bit activations or the exact kernels: not in the fit
     sp::StepTerms terms;
-    const sp::MeasuredPair* pair = nullptr; // whose facts price it
+    const Model* file = nullptr; // whose facts price it
 
     [[nodiscard]] double priced() const { return terms.seconds() * 1e3; }
 };
@@ -113,50 +124,91 @@ std::string board_name(std::uint32_t board) {
     return name;
 }
 
-std::string repository(std::string_view target_repo) {
-    return ninferno::ascii_lower(target_repo.substr(0, target_repo.find('@')));
+nlohmann::json fixture(const char* name) {
+    std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/round_cost/" + name);
+    return nlohmann::json::parse(in);
 }
 
-std::string quantization(std::string_view target_repo) {
-    const auto space = target_repo.rfind(' ');
-    return space == std::string_view::npos ? "" : std::string(target_repo.substr(space + 1));
+// The files the fixtures' cells ran (models.json).
+const std::vector<Model>& models() {
+    static const std::vector<Model> read = [] {
+        std::vector<Model> out;
+        const auto held = fixture("models.json");
+        for (const auto& row : held.at("rows")) {
+            Model m;
+            m.repo     = row.at("repo").get<std::string>();
+            m.commit   = row.at("commit").get<std::string>();
+            m.quant    = row.at("quant").get<std::string>();
+            m.engine   = row.at("engine").get<std::string>();
+            m.bits     = row.at("bits").get<double>();
+            m.drafters = row.at("drafters").get<std::map<std::string, std::string>>();
+            m.facts    = sp::parse_round_facts(row.at("facts"));
+            m.rows.q4  = row.value("proposal_q4", false);
+            for (const auto& [mode, n] : row.at("proposal_rows").items()) {
+                m.rows.rows[mode] = n.get<std::uint64_t>();
+            }
+            out.push_back(std::move(m));
+        }
+        return out;
+    }();
+    return read;
 }
 
-bool today(const sp::MeasuredPair& pair) {
-    return pair.round_facts && pair.lab_board != 0 && sp::pair_current(pair);
-}
-
-// The facts and proposal rows of a model by its repository and quantization, off any board's pair.
-const sp::MeasuredPair* pair_of(const std::string& repo, const std::string& quant,
-                                std::string_view mode) {
-    const sp::MeasuredPair* found = nullptr;
-    for (const auto& p : sp::Registry::builtin().pairs()) {
-        if (!p.round_facts || repository(p.target_repo) != ninferno::ascii_lower(repo) ||
-            quantization(p.target_repo) != quant ||
-            (!mode.empty() && !p.round_facts->drafters.contains(std::string(mode)))) {
+// The file a row names by its repository and quantization, of its commit before another, that
+// carries a drafter of `mode`, if one is asked for.
+const Model* file_of(const nlohmann::json& row, std::string_view mode) {
+    const auto repo = row.at("repo").get<std::string>(), quant = row.at("quant").get<std::string>(),
+               commit  = row.value("commit", std::string());
+    const Model* found = nullptr;
+    for (const auto& m : models()) {
+        if (ninferno::ascii_lower(m.repo) != ninferno::ascii_lower(repo) || m.quant != quant ||
+            (!mode.empty() && !m.facts.drafters.contains(std::string(mode)))) {
             continue;
         }
-        if (found == nullptr || p.tune.created > found->tune.created) { found = &p; }
+        if (commit.starts_with(m.commit)) { return &m; }
+        if (found == nullptr) { found = &m; }
     }
     return found;
 }
 
+// The files of the registry's records that name their board, in its order.
+const std::deque<std::pair<Model, const sp::MeasuredPair*>>& records() {
+    static const auto read = [] {
+        std::deque<std::pair<Model, const sp::MeasuredPair*>> out;
+        for (const auto& p : sp::Registry::builtin().pairs()) {
+            if (!p.round_facts || p.lab_board == 0 || !sp::pair_current(p)) { continue; }
+            const auto at = p.target_repo.find('@'), space = p.target_repo.rfind(' ');
+            Model m;
+            m.repo     = p.target_repo.substr(0, at);
+            m.commit   = p.target_repo.substr(at + 1, space - at - 1);
+            m.quant    = p.target_repo.substr(space + 1);
+            m.engine   = p.engine;
+            m.bits     = p.target_bits;
+            m.drafters = p.drafters;
+            m.rows     = p.tune.proposal_rows;
+            m.facts    = *p.round_facts;
+            out.emplace_back(std::move(m), &p);
+        }
+        return out;
+    }();
+    return read;
+}
+
+std::string mode_of(const std::string& label) { return label.substr(0, label.find(':')); }
+
+std::uint32_t board_of(const nlohmann::json& row) {
+    return std::uint32_t(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
+}
+
 std::optional<sp::StepTerms>
-terms_of(const sp::MeasuredPair& pair, std::uint32_t board, const std::string& label,
-         std::int32_t streams,
+terms_of(const Model& file, std::uint32_t board, const std::string& label, std::int32_t streams,
          ninferno::ActivationMode activations = ninferno::kDefaultActivationMode) {
     auto card        = sp::card_rates_of_board(board);
     card.activations = activations;
-    const sp::StepPrices prices(*pair.round_facts, card);
+    const sp::StepPrices prices(file.facts, card);
     if (label == "plain") { return prices.terms({}, {}, streams); }
     const auto config = sp::SpecConfig::parse(label);
-    return prices.terms(config, config.proposal_head ? pair.tune.proposal_rows : sp::ProposalRows{},
-                        streams);
-}
-
-nlohmann::json fixture(const char* name) {
-    std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/round_cost/" + name);
-    return nlohmann::json::parse(in);
+    return prices.terms(config, config.proposal_head ? file.rows : sp::ProposalRows{}, streams);
 }
 
 std::vector<Cell> cells() {
@@ -176,77 +228,68 @@ std::vector<Cell> cells() {
         cell.terms = *terms;
         out.push_back(std::move(cell));
     };
-    const auto model_of = [](const std::string& repo, const std::string& quant) {
-        return repo.substr(repo.find('/') + 1) + " " + quant;
-    };
-    for (const auto& p : sp::Registry::builtin().pairs()) {
-        if (!today(p)) { continue; }
+    for (const auto& [file, p] : records()) {
         std::map<std::string, std::pair<double, double>> steps; // label -> seconds, steps
-        for (const auto& m : p.tune.measurements) {
+        for (const auto& m : p->tune.measurements) {
             auto& s = steps[m.config.enabled() ? m.config.label() : "plain"];
             s.first += m.seconds;
             s.second += m.config.enabled() ? double(m.rounds) : double(m.tokens);
         }
-        const std::string repo = p.target_repo.substr(0, p.target_repo.find('@'));
         for (const auto& [label, s] : steps) {
             if (s.second <= 0) { continue; }
-            add({.source = "tune",
-                 .model  = model_of(repo, quantization(p.target_repo)),
+            add({.source = "registry",
+                 .model  = file.name(),
                  .config = label,
-                 .board  = p.lab_board,
+                 .board  = p->lab_board,
                  .ms     = s.first / s.second * 1e3,
-                 .pair   = &p},
-                terms_of(p, p.lab_board, label, 1));
+                 .file   = &file},
+                terms_of(file, p->lab_board, label, 1));
         }
     }
-    const auto board_of = [](const nlohmann::json& j) {
-        return std::uint32_t(std::stoul(j.at("board").get<std::string>(), nullptr, 16));
-    };
-    const auto mode_of = [](const std::string& label) { return label.substr(0, label.find(':')); };
-    const auto steady_rows = fixture("steady.json"), start_rows = fixture("start_rounds.json");
-    for (const auto& row : steady_rows.at("rows")) {
-        const auto repo  = row.at("repo").get<std::string>(),
-                   quant = row.at("quant").get<std::string>();
-        for (const auto& [label, by_streams] : row.at("ms").items()) {
-            const auto* pair = pair_of(repo, quant, label == "plain" ? "" : mode_of(label));
-            if (pair == nullptr) {
-                expect(false, "no registry pair holds the facts of " + repo + " " + quant);
-                continue;
-            }
-            for (const auto& [streams, ms] : by_streams.items()) {
-                add({.source  = "steady",
-                     .model   = model_of(repo, quant),
-                     .config  = label,
-                     .board   = board_of(row),
-                     .streams = std::int32_t(std::stoi(streams)),
-                     .ms      = ms.get<double>(),
-                     .pair    = pair},
-                    terms_of(*pair, board_of(row), label, std::stoi(streams)));
+    constexpr std::array<std::pair<const char*, const char*>, 2> kMeasured = {
+        {{"tune", "tunes.json"}, {"steady", "steady.json"}}};
+    for (const auto& [source, name] : kMeasured) {
+        const auto measured = fixture(name);
+        for (const auto& row : measured.at("rows")) {
+            for (const auto& [label, by_streams] : row.at("ms").items()) {
+                const Model* file = file_of(row, label == "plain" ? "" : mode_of(label));
+                if (file == nullptr) {
+                    expect(false, "models.json has not " + row.at("repo").get<std::string>());
+                    continue;
+                }
+                for (const auto& [streams, ms] : by_streams.items()) {
+                    add({.source  = source,
+                         .model   = file->name(),
+                         .config  = label,
+                         .board   = board_of(row),
+                         .streams = std::int32_t(std::stoi(streams)),
+                         .ms      = ms.get<double>(),
+                         .file    = file},
+                        terms_of(*file, board_of(row), label, std::stoi(streams)));
+                }
             }
         }
     }
+    const auto start_rows = fixture("start_rounds.json");
     for (const auto& row : start_rows.at("rows")) {
         const auto& model      = row.at("model");
-        const auto repo        = model.at("repo").get<std::string>(),
-                   quant       = model.at("quant").get<std::string>();
         const auto activations = row.at("activations").get<std::string>();
         for (const auto& [label, by_streams] : row.at("ms").items()) {
-            const auto* pair = pair_of(repo, quant, mode_of(label));
-            if (pair == nullptr) {
-                expect(false, "no registry pair holds the facts of " + repo + " " + quant);
+            const Model* file = file_of(model, mode_of(label));
+            if (file == nullptr) {
+                expect(false, "models.json has not " + model.at("repo").get<std::string>());
                 continue;
             }
             for (std::size_t i = 0; i < by_streams.size(); ++i) {
-                add({.source = "start",
-                     .model =
-                         model_of(repo, quant) + (activations == "fast" ? "" : " " + activations),
+                add({.source     = "start",
+                     .model      = file->name() + (activations == "fast" ? "" : " " + activations),
                      .config     = label,
                      .board      = board_of(row),
                      .streams    = std::int32_t(i) + 1,
                      .ms         = by_streams[i].get<double>(),
                      .every_mode = activations != "fast",
-                     .pair       = pair},
-                    terms_of(*pair, board_of(row), label, std::int32_t(i) + 1,
+                     .file       = file},
+                    terms_of(*file, board_of(row), label, std::int32_t(i) + 1,
                              activations == "fast" ? ninferno::ActivationMode::Fast
                                                    : ninferno::ActivationMode::Exact));
             }
@@ -390,30 +433,29 @@ Constants fit(const std::vector<const Cell*>& cells) {
     return best;
 }
 
-// The tokens a round of `config` yields on `model` (sp::repo_model), off the registry's records of
-// today on other boards than `board` (on any where no other measured it); 0: not measured.
-double tokens_a_round(const std::string& model, const std::string& config, std::uint32_t board) {
-    double elsewhere = 0, elsewhere_rounds = 0, all = 0, all_rounds = 0;
-    const auto without_head = [](std::string label) {
-        if (const auto at = label.find("+head"); at != std::string::npos) { label.resize(at); }
-        return label;
-    };
-    for (const auto& p : sp::Registry::builtin().pairs()) {
-        if (!sp::pair_current(p) || sp::repo_model(p.target_repo) != model) { continue; }
-        for (const auto& m : p.tune.measurements) {
-            if (!m.config.enabled() || without_head(m.config.label()) != without_head(config)) {
-                continue;
-            }
-            all += double(m.tokens);
-            all_rounds += double(m.rounds);
-            if (p.lab_board == board) { continue; }
-            elsewhere += double(m.tokens);
-            elsewhere_rounds += double(m.rounds);
-        }
+std::string without_head(std::string label) {
+    if (const auto at = label.find("+head"); at != std::string::npos) { label.resize(at); }
+    return label;
+}
+
+// The registry's record of a model (sp::repo_model); nullptr: none.
+const sp::MeasuredPair* record_of(const std::string& model) {
+    for (const auto& [file, p] : records()) {
+        if (sp::repo_model(file.repo) == model) { return p; }
     }
-    return elsewhere_rounds > 0 ? elsewhere / elsewhere_rounds
-           : all_rounds > 0     ? all / all_rounds
-                                : 0;
+    return nullptr;
+}
+
+// A registry record's tokens at a board's times (`ms` a step by label, at one request).
+sp::Profile at_times(const sp::MeasuredPair& record, const std::map<std::string, double>& ms) {
+    sp::Profile out = record.tune;
+    std::erase_if(out.measurements, [&](sp::Measurement& m) {
+        const auto at = ms.find(m.config.enabled() ? without_head(m.config.label()) : "plain");
+        if (at == ms.end()) { return true; }
+        m.seconds = at->second * 1e-3 * double(m.config.enabled() ? m.rounds : m.tokens);
+        return false;
+    });
+    return out;
 }
 
 struct Loss {
@@ -422,7 +464,7 @@ struct Loss {
 };
 
 // Of the configurations measured at each count of requests, what the one priced fastest loses to
-// the fastest.
+// the fastest, over the mix of the corpus's sections at the registry's tokens a round.
 std::vector<Loss> ranking(const std::vector<const Cell*>& cells,
                           const std::function<double(const Cell&)>& ms) {
     std::map<std::tuple<std::string, std::uint32_t, std::string, std::int32_t>,
@@ -432,28 +474,44 @@ std::vector<Loss> ranking(const std::vector<const Cell*>& cells,
     std::vector<Loss> out;
     for (const auto& [key, group] : at) {
         const auto& [source, board, model, streams] = key;
-        const Cell *chosen = nullptr, *fastest = nullptr;
-        double chosen_rate = 0, fastest_rate = 0, rate_of_chosen = 0;
-        int ranked = 0;
+        const auto* record = record_of(sp::repo_model(group.front()->file->repo));
+        if (record == nullptr) { continue; }
+        std::map<std::string, double> taken, priced;
         for (const auto* c : group) {
-            const double tokens =
-                c->config == "plain" ? 1 : tokens_a_round(sp::repo_model(model), c->config, board);
-            if (tokens <= 0) { continue; }
+            taken[without_head(c->config)]  = c->ms;
+            priced[without_head(c->config)] = ms(*c);
+        }
+        // Plain decode where it was not timed: any time, the same for both.
+        taken.try_emplace("plain", 1.0);
+        priced.try_emplace("plain", 1.0);
+        const bool plain   = std::any_of(group.begin(), group.end(),
+                                         [](const Cell* c) { return c->config == "plain"; });
+        const auto by_time = at_times(*record, taken), by_price = at_times(*record, priced);
+        std::string chosen = plain ? "plain" : "", fastest = chosen;
+        double chosen_rate = plain ? 1 : 0, fastest_rate = chosen_rate,
+               rate_of_chosen = chosen_rate;
+        int ranked            = plain ? 1 : 0;
+        std::set<std::string> seen;
+        for (const auto& m : by_time.measurements) {
+            if (!m.config.enabled() || !seen.insert(m.config.label()).second) { continue; }
+            const auto rate = sp::measured_gain(by_time, m.config, std::nullopt),
+                       told = sp::measured_gain(by_price, m.config, std::nullopt);
+            if (!rate || !told) { continue; }
             ++ranked;
-            if (tokens / ms(*c) > chosen_rate) {
-                chosen_rate    = tokens / ms(*c);
-                chosen         = c;
-                rate_of_chosen = tokens / c->ms;
+            if (*told > chosen_rate) {
+                chosen_rate    = *told;
+                chosen         = m.config.label();
+                rate_of_chosen = *rate;
             }
-            if (tokens / c->ms > fastest_rate) {
-                fastest_rate = tokens / c->ms;
-                fastest      = c;
+            if (*rate > fastest_rate) {
+                fastest_rate = *rate;
+                fastest      = m.config.label();
             }
         }
         if (ranked < 2) { continue; }
         out.push_back({100 * (1 - rate_of_chosen / fastest_rate),
                        board_name(board) + ", " + model + " x" + std::to_string(streams) + ": " +
-                           chosen->config + " for " + fastest->config});
+                           chosen + " for " + fastest});
     }
     return out;
 }
@@ -476,52 +534,55 @@ sp::GpuKey key_of(std::uint32_t board) {
     return g;
 }
 
-// What a start without the board's own record runs at one request, against the board's tune; a
-// model no other board has tuned has no record left to start from.
+// What a start runs at one request on a board that tuned the model (tunes.json), against the
+// fastest there at the registry's tokens a round.
 std::vector<Loss> starts() {
     std::vector<Loss> out;
-    for (const auto& p : sp::Registry::builtin().pairs()) {
-        if (!today(p)) { continue; }
-        std::vector<sp::MeasuredPair> others;
-        for (const auto& q : sp::Registry::builtin().pairs()) {
-            if (q.target != p.target || q.tune.key.gpu != p.tune.key.gpu) { others.push_back(q); }
+    const auto measured = fixture("tunes.json");
+    for (const auto& row : measured.at("rows")) {
+        const Model* file  = file_of(row, "");
+        const auto* record = file != nullptr ? record_of(sp::repo_model(file->repo)) : nullptr;
+        if (record == nullptr) { continue; }
+        std::map<std::string, double> ms;
+        std::set<std::string> modes; // of the drafters that ran there: another may not fit the card
+        for (const auto& [label, by_streams] : row.at("ms").items()) {
+            ms[without_head(label)] = by_streams.at("1").get<double>();
+            if (label != "plain") { modes.insert(mode_of(label)); }
         }
-        // The drafters that ran there (another may not fit the card's memory).
         std::vector<std::string> kinds;
-        const auto modes = sp::drafting_modes(p.tune);
-        for (const auto& d : p.tune.drafters) {
+        for (const auto& d : record->tune.drafters) {
             const auto mode = sp::drafter_kind_mode(d.kind);
-            if (mode && modes.contains(*mode)) { kinds.push_back(d.kind); }
+            if (mode && modes.contains(std::string(sp::mode_name(*mode)))) {
+                kinds.push_back(d.kind);
+            }
         }
+        const auto board = board_of(row);
+        const auto gpu   = key_of(board);
         sp::SelectOptions options;
-        options.facts         = std::make_shared<sp::RoundFacts>(*p.round_facts);
-        options.proposal_rows = p.tune.proposal_rows;
-        const auto gpu        = key_of(p.lab_board);
+        options.facts         = std::make_shared<sp::RoundFacts>(file->facts);
+        options.proposal_rows = file->rows;
         const auto choice =
-            sp::pair_choice(others, p.target, p.engine, kinds, p.target_bits, options, p.drafters,
-                            p.target_repo.substr(0, p.target_repo.find(' ')), &gpu);
-        if (!choice) { continue; }
-        // The gain of what it runs, and the most any configuration gains, on the board's tune.
+            sp::pair_choice(sp::Registry::builtin().pairs(), "", file->engine, kinds, file->bits,
+                            options, {}, file->repo + "@" + file->commit, &gpu);
+        const auto tune = at_times(*record, ms);
         const auto gain = [&](const sp::SpecConfig& config) {
-            return config.enabled() ? sp::measured_gain(p.tune, config, std::nullopt).value_or(0)
+            return config.enabled() ? sp::measured_gain(tune, config, std::nullopt).value_or(0)
                                     : 1.0;
         };
         double most         = 1;
         std::string fastest = "plain";
-        std::set<std::string> seen;
-        for (const auto& m : p.tune.measurements) {
-            if (!m.config.enabled() || !seen.insert(m.config.label()).second) { continue; }
+        for (const auto& m : tune.measurements) {
+            if (!m.config.enabled()) { continue; }
             if (const double g = gain(m.config); g > most) {
                 most    = g;
                 fastest = m.config.label();
             }
         }
-        const auto runs        = choice->profile.overall.config;
+        const auto runs        = choice ? choice->profile.overall.config : sp::SpecConfig{};
         const double at        = gain(runs);
         const auto label       = runs.enabled() ? runs.label() : std::string("plain");
-        const std::string what = board_name(p.lab_board) + ", " +
-                                 p.target_repo.substr(p.target_repo.find('/') + 1) + ": " + label +
-                                 " for " + fastest + " (" + choice->source + ")";
+        const std::string what = board_name(board) + ", " + file->name() + ": " + label + " for " +
+                                 fastest + " (" + (choice ? choice->source : "no record") + ")";
         if (at <= 0) {
             std::printf("  not measured there: %s\n", what.c_str());
             continue;
@@ -593,7 +654,7 @@ void print_fit(const std::vector<Cell>& all, const std::vector<const Cell*>& fit
 // weights and rows, the target's matrices and recurrent columns, the card's rates.
 void print_cells(const std::vector<Cell>& all) {
     for (const auto& c : all) {
-        const auto& facts = *c.pair->round_facts;
+        const auto& facts = c.file->facts;
         const auto card   = sp::card_rates_of_board(c.board);
         const auto config =
             c.config == "plain" ? sp::SpecConfig{} : sp::SpecConfig::parse(c.config);
@@ -728,12 +789,11 @@ void exam_launches(bool full) {
     std::vector<Profile> seen;
     const auto profiles = fixture("beside.json");
     for (const auto& row : profiles.at("rows")) {
-        const auto repo  = row.at("repo").get<std::string>(),
-                   quant = row.at("quant").get<std::string>();
-        const auto board =
-            std::uint32_t(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
-        const auto* pair = pair_of(repo, quant, "");
-        const auto terms = pair != nullptr ? terms_of(*pair, board, "plain", 1) : std::nullopt;
+        const auto repo   = row.at("repo").get<std::string>(),
+                   quant  = row.at("quant").get<std::string>();
+        const auto board  = board_of(row);
+        const Model* file = file_of(row, "");
+        const auto terms  = file != nullptr ? terms_of(*file, board, "plain", 1) : std::nullopt;
         if (!terms || terms->launches <= 0) {
             expect(false, "no price of a plain step of " + repo + " " + quant);
             continue;
@@ -781,21 +841,21 @@ void exam_launches(bool full) {
 // round without one decodes plainly from two requests on. (Gemma 4 26B's experts of 704 and 2,112
 // columns had none under the exact profile, whose ring tile takes whole superblocks alone.)
 void exam_priced() {
+    std::vector<const Model*> files;
+    for (const auto& file : models()) { files.push_back(&file); }
+    for (const auto& [file, record] : records()) { files.push_back(&file); }
     std::set<std::string> without;
     for (const std::uint32_t board : {0x1E07U, 0x2504U, 0x2782U, 0x2C05U}) {
         for (const auto mode : {ninferno::ActivationMode::Fast, ninferno::ActivationMode::Exact}) {
-            for (const auto& p : sp::Registry::builtin().pairs()) {
-                if (!p.round_facts) { continue; }
+            for (const auto* file : files) {
                 const auto ask = [&](const std::string& label) {
-                    if (!terms_of(p, board, label, 4, mode)) {
-                        without.insert(board_name(board) + ", " + p.target_repo + ", " + label +
+                    if (!terms_of(*file, board, label, 4, mode)) {
+                        without.insert(board_name(board) + ", " + file->name() + ", " + label +
                                        (mode == ninferno::ActivationMode::Exact ? ", exact" : ""));
                     }
                 };
                 ask("plain");
-                for (const auto& [drafter, facts] : p.round_facts->drafters) {
-                    ask(drafter + ":3");
-                }
+                for (const auto& [drafter, facts] : file->facts.drafters) { ask(drafter + ":3"); }
             }
         }
     }
@@ -941,7 +1001,7 @@ int main(int argc, char** argv) {
         report((source + ", the ranking at one count").c_str(), ranking(own_cells, as_priced),
                allowed->mean_loss, allowed->worst_loss, full);
     }
-    report("a start without the board's record", starts(), kStartMeanLoss, kStartWorstLoss, full);
+    report("a start", starts(), kStartMeanLoss, kStartWorstLoss, full);
     exam_launches(full);
     exam_spread(full);
     exam_activations();

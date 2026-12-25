@@ -84,9 +84,8 @@ SHA-256 of the target's weight files as the hub lists them (the pair's key; orde
 card's generation comes from the tune's GPU class through the PCI facts table
 (src/core/data/gpu_facts.json: "ad104" is sm89). A pair of the same target, generation and GPU class
 is replaced. A tune of this speculation engine (src/spec/profile.h kSpecEngineVersion) also takes out
-the former engine's records it leaves without a use: those of its model, by the repository's name
-(repo_model), whose every drafter mode today's records of that model measured (a start reads a
-former record only where no record of today answers, src/spec/pairs.h).
+every record of its model, by the repository's name (repo_model), that another version measured: a
+start reads none of them (src/spec/pairs.h).
 
 --from-user-run takes a user's spec-tune from the measurement kit (tools/kit/measure.py --spec-tune;
 docs/maintainer/user-measurement-kit.md) as a candidate:
@@ -512,31 +511,21 @@ def repo_model(repo: str) -> str:
     return "-".join(w for w in name.split("-") if w and w not in STORED_AS and not names_bits(w))
 
 
-def modes_of(pair: dict) -> set[str]:
-    return {m.get("config", "plain").split(":")[0]
-            for m in pair["tune"].get("measurements", [])} - {"plain"}
-
-
-def without_covered(pairs: list[dict]) -> list[dict]:
-    """`pairs` without the former engine's records that nothing reads any more: today's records of
-    their model measured every mode they did."""
+def without_outdated(pairs: list[dict]) -> list[dict]:
+    """`pairs` without another engine version's records of a model that has one of today's."""
     def today(pair: dict) -> bool:
         return pair["tune"]["key"].get("engine") == spec_engine()
 
     def model(pair: dict) -> tuple:
         return pair.get("engine"), repo_model(pair.get("target_repo", ""))
 
-    measured: dict = {}
-    for p in pairs:
-        if today(p):
-            measured.setdefault(model(p), set()).update(modes_of(p))
-    return [p for p in pairs if today(p) or model(p) not in measured
-            or not modes_of(p) <= measured[model(p)]]
+    measured = {model(p) for p in pairs if today(p)}
+    return [p for p in pairs if today(p) or model(p) not in measured]
 
 
 def put_pair(pairs: list[dict], pair: dict) -> list[dict]:
     """`pairs` with `pair` in the place of one of the same target, generation and GPU class, and
-    without the former records it leaves unread (without_covered)."""
+    without another version's records of its model (without_outdated)."""
     same = lambda p: (p.get("target") == pair["target"] and p.get("generation") == pair["generation"]
                       and (p.get("tune") or {}).get("key", {}).get("gpu") == pair["tune"]["key"]["gpu"])
     kept = [p for p in pairs if not same(p)]
@@ -556,7 +545,7 @@ def put_pair(pairs: list[dict], pair: dict) -> list[dict]:
                       "(run tools/spec/round_facts.py)", file=sys.stderr)
         if same(p) and "lab_board" in p and "lab_board" not in pair:
             pair["lab_board"] = p["lab_board"]
-    return without_covered(kept + [pair])
+    return without_outdated(kept + [pair])
 
 
 def chip(gpu_class: str) -> str:
