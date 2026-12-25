@@ -57,9 +57,10 @@ struct GdnReplayRecords {
 
     [[nodiscard]] GdnReplayRecordLayer layer(std::int32_t layer, std::int32_t rows) const;
 
-    // The same storage laid out for a narrower record width (at most spec.width): a speculative
-    // round verified at that width records, and its fold replays, through this view.
-    [[nodiscard]] GdnReplayRecords narrowed(std::int32_t width) const;
+    // The same storage laid out for `rows` rows of `width` columns, at most as many columns as all
+    // its rows have: a speculative round verified at that width records, and its fold replays,
+    // through this view.
+    [[nodiscard]] GdnReplayRecords laid_out(std::int32_t rows, std::int32_t width) const;
 };
 
 } // namespace ninferno

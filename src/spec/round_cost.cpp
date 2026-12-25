@@ -158,14 +158,14 @@ double rows_share(std::string_view generation, product::choice::WeightClass weig
 }
 
 // A head's facts over `rows` of its rows (0: all), as the converter stores a proposal head
-// (convert/checks.cpp add_official_proposal, planned_proposal_bytes): a GGUF target's rows in its
-// head's own format (its bytes' share; measured, RTX 4070 Ti: the Q6_K rows' GEMV 1038.5 / 405.7 us
-// at 147,456 / 57,344 rows, 94 % of the DRAM rate both), a checkpoint's gathered rows re-encoded
-// Q4_G64_FP16 (4.25 bits a value). Unchanged when its facts list no head linear, or `rows` covers
-// them.
-PassFacts head_over_rows(const PassFacts& head, std::uint64_t rows) {
+// (convert/checks.cpp add_official_proposal, planned_proposal_bytes): its gathered rows re-encoded
+// Q4_G64_FP16 (4.25 bits a value); those of a GGUF target converted before (ProposalRows::q4) in
+// its head's own format (its bytes' share; measured, RTX 4070 Ti: the Q6_K rows' GEMV 1038.5 /
+// 405.7 us at 147,456 / 57,344 rows, 94 % of the DRAM rate both). Unchanged when its facts list no
+// head linear, or `rows` covers them.
+PassFacts head_over_rows(const PassFacts& head, std::uint64_t rows, bool q4) {
     std::int64_t all = 0;
-    bool gguf        = true;
+    bool gguf        = !q4;
     for (const auto& g : head.linears) {
         if (!g.head) { continue; }
         all += g.n;
@@ -352,7 +352,7 @@ std::optional<double> round_price(const RoundFacts& facts, const SpecConfig& con
     const double passes           = draft_facts.per_draft ? double(config.k) : 1.0;
     double head                   = 0;
     if (draft_facts.head) {
-        const PassFacts read = head_over_rows(*draft_facts.head, head_rows.of(mode));
+        const PassFacts read = head_over_rows(*draft_facts.head, head_rows.of(mode), head_rows.q4);
         head = draft_facts.per_draft ? passes * pass_cost(read, draft_facts.rows, kappa, streams)
                                      : pass_cost(read, config.k, kappa, streams);
     }

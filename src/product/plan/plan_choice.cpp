@@ -948,8 +948,8 @@ std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask
     }
     // --lm-head-draft with a drafter the artifact's proposal head does not serve (#1473): the
     // head binds a Use on that drafter's final hidden state, absent from a converted artifact
-    // whose head serves others (the converter's default head serves MTP and DFlash, never
-    // DFlash2), so the load would fail on the missing Use. Refused here, naming what runs. Only
+    // whose head serves others (one the converter made for MTP before it drafted for DFlash2
+    // too), so the load would fail on the missing Use. Refused here, naming what runs. Only
     // where the artifact's head is read (proposal_bytes): a hub plan before its conversion
     // carries none and is judged at the start.
     if (given.proposal_head == ProposalHead::Optimized && facts.model.proposal_bytes > 0) {

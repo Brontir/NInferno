@@ -933,8 +933,9 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
                                            Tap& tap, const ops::GdnSideColumns* sides) {
     const std::int32_t width = ids.ne[0];
     const std::int32_t batch = ids.ne[1];
-    if (width <= 0 || width > static_cast<std::int32_t>(kDFlashDecodeMaximumWidth) || batch <= 0 ||
-        batch > static_cast<std::int32_t>(kMaximumConcurrency)) {
+    if (width <= 0 || batch <= 0 ||
+        !holds_rows(static_cast<std::uint64_t>(batch),
+                    static_cast<std::uint64_t>(std::max(width - 1, 1)))) {
         throw std::invalid_argument("target verify batch shape is outside the supported domain");
     }
     const std::int32_t columns = width * batch;
@@ -1250,6 +1251,9 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
     Tensor qc = projection.query;
     Tensor kc = projection.key;
     Tensor vc = projection.value;
+    // A speculative verify: what follows its projection is one launch, that of its gated norm.
+    const bool recorded =
+        ph == Phase::Verify && gdn_state_action_ == GdnStateAction::RecordForReplay;
     if (ph == Phase::Verify) {
         if (active_sequence_batch_ == 0 || active_linear_state_source_slots_ == nullptr) {
             throw std::logic_error(
@@ -1262,6 +1266,17 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
         if (gdn_state_action_ == GdnStateAction::UpdateInPlace && width != 1) {
             throw std::logic_error("In-place batched GDN update requires width one");
         }
+    }
+    if (recorded) {
+        if (replay_records_ == nullptr) {
+            throw std::logic_error("Replay-record GDN has no record storage");
+        }
+        Tensor rows   = replay_records_->layer(gidx, active_sequence_batch_).conv;
+        rows          = rows.view({rows.ne[0], T});
+        Tensor z_flat = z.view({dimension(config_.gdn->value_width()), T});
+        gdn_projection(h, p, rows, z_flat, work_, s);
+    } else if (ph == Phase::Verify) {
+        const std::int32_t width = active_sequence_width_;
         Tensor projection_input =
             h.view({dimension(config_.hidden_size), width, active_sequence_batch_});
         Tensor query_output =
@@ -1274,20 +1289,10 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
             z.view({dimension(config_.gdn->value_width()), width, active_sequence_batch_});
         Tensor conv_states = state_.layer_view(static_cast<std::uint32_t>(gidx)).conv;
         const Tensor valid = active_valid_columns_ != nullptr ? *active_valid_columns_ : Tensor{};
-        if (gdn_state_action_ == GdnStateAction::RecordForReplay) {
-            if (replay_records_ == nullptr) {
-                throw std::logic_error("Replay-record GDN has no record storage");
-            }
-            GdnReplayRecordLayer records = replay_records_->layer(gidx, active_sequence_batch_);
-            gdn_projection_record(projection_input, p, *config_.gdn, conv_states, valid,
-                                  *active_linear_state_source_slots_, records.conv, query_output,
-                                  key_output, value_output, gate_output, work_, s, active_sides_);
-        } else {
-            gdn_projection_snapshot(projection_input, p, *config_.gdn, conv_states, valid,
-                                    *active_linear_state_source_slots_,
-                                    *active_linear_state_destination_slots_, query_output,
-                                    key_output, value_output, gate_output, work_, s);
-        }
+        gdn_projection_snapshot(projection_input, p, *config_.gdn, conv_states, valid,
+                                *active_linear_state_source_slots_,
+                                *active_linear_state_destination_slots_, query_output, key_output,
+                                value_output, gate_output, work_, s);
     } else {
         Tensor qkv    = workspace::gdn_prefill_conv(work_, config_, T);
         Tensor z_flat = z.view({dimension(config_.gdn->value_width()), T});
@@ -1331,43 +1336,23 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
     Tensor o  = workspace::gdn_recurrent_output(work_, config_, T)
                    .view({dimension(config_.gdn->linear_value_head_dim),
                           dimension(config_.gdn->linear_num_value_heads), T});
-    if (ph == Phase::Verify) {
-        Tensor recurrent_states  = state_.layer_view(static_cast<std::uint32_t>(gidx)).recurrent;
-        const std::int32_t width = active_sequence_width_;
-        Tensor q_batch           = q_recurrent.view({dimension(config_.gdn->linear_key_head_dim),
-                                                     dimension(config_.gdn->linear_num_key_heads), width,
-                                                     active_sequence_batch_});
-        Tensor k_batch           = k_recurrent.view({dimension(config_.gdn->linear_key_head_dim),
-                                                     dimension(config_.gdn->linear_num_key_heads), width,
-                                                     active_sequence_batch_});
-        Tensor v_batch           = vv.view({dimension(config_.gdn->linear_value_head_dim),
-                                            dimension(config_.gdn->linear_num_value_heads), width,
-                                            active_sequence_batch_});
-        Tensor g_batch =
-            g.view({dimension(config_.gdn->linear_num_value_heads), width, active_sequence_batch_});
-        Tensor beta_batch = beta.view(
-            {dimension(config_.gdn->linear_num_value_heads), width, active_sequence_batch_});
-        Tensor out_batch =
-            o.view({dimension(config_.gdn->linear_value_head_dim),
-                    dimension(config_.gdn->linear_num_value_heads), width, active_sequence_batch_});
-        const Tensor valid = active_valid_columns_ != nullptr ? *active_valid_columns_ : Tensor{};
-        if (gdn_state_action_ == GdnStateAction::RecordForReplay) {
-            GdnReplayRecordLayer records = replay_records_->layer(gidx, active_sequence_batch_);
-            ops::gated_delta_net_replay_record(
-                q_batch, k_batch, v_batch, g_batch, beta_batch,
-                static_cast<float>(
-                    1.0 / std::sqrt(static_cast<double>(config_.gdn->linear_key_head_dim))),
-                recurrent_states, valid, *active_linear_state_source_slots_, records.key,
-                records.value, records.gate, out_batch, s, active_sides_);
-        } else {
-            ops::gated_delta_net_batch_update(
-                q_batch, k_batch, v_batch, g_batch, beta_batch,
-                static_cast<float>(
-                    1.0 / std::sqrt(static_cast<double>(config_.gdn->linear_key_head_dim))),
-                /*normalize_qk=*/true, recurrent_states, *active_linear_state_source_slots_,
-                *active_linear_state_destination_slots_, out_batch, s);
-        }
-    } else {
+    const auto scale =
+        static_cast<float>(1.0 / std::sqrt(static_cast<double>(config_.gdn->linear_key_head_dim)));
+    // A verify's tensors by sequence.
+    const auto rows = [&](const Tensor& t) {
+        return t.view({t.ne[0], t.ne[1], active_sequence_width_, active_sequence_batch_});
+    };
+    const auto gate_rows = [&](const Tensor& t) {
+        return t.view({t.ne[0], active_sequence_width_, active_sequence_batch_});
+    };
+    if (ph == Phase::Verify && !recorded) {
+        Tensor recurrent_states = state_.layer_view(static_cast<std::uint32_t>(gidx)).recurrent;
+        Tensor out_rows         = rows(o);
+        ops::gated_delta_net_batch_update(
+            rows(q_recurrent), rows(k_recurrent), rows(vv), gate_rows(g), gate_rows(beta), scale,
+            /*normalize_qk=*/true, recurrent_states, *active_linear_state_source_slots_,
+            *active_linear_state_destination_slots_, out_rows, s);
+    } else if (!recorded) {
         const auto layer   = static_cast<std::uint32_t>(gidx);
         Tensor state       = state_.recurrent_slot(layer, linear_state_source_slot_);
         std::int32_t begin = 0;
@@ -1382,11 +1367,9 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
             // The launch before a later part's wrote the state it reads.
             DeviceExecutionView execution = ctx_.execution_view();
             execution.state_loads_early   = begin == 0;
-            ops::gated_delta_net(
-                part(q_recurrent, 2), part(k_recurrent, 2), part(vv, 2), part(g, 1), part(beta, 1),
-                static_cast<float>(
-                    1.0 / std::sqrt(static_cast<double>(config_.gdn->linear_key_head_dim))),
-                /*normalize_qk=*/true, work_, state, next, out, execution);
+            ops::gated_delta_net(part(q_recurrent, 2), part(k_recurrent, 2), part(vv, 2),
+                                 part(g, 1), part(beta, 1), scale, /*normalize_qk=*/true, work_,
+                                 state, next, out, execution);
             state = next;
             begin = piece.end;
         }
@@ -1400,11 +1383,39 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
     // recurrent output, which is dead after the norm.
     const auto groups = static_cast<std::int32_t>(config_.gdn->linear_num_key_heads);
     const bool tiled  = config_.gdn->output_heads_tiled;
-    const bool fused  = tiled && ops::gated_rmsnorm_regroups(o, p.norm, z, on);
+    const bool fused  = tiled && (recorded || ops::gated_rmsnorm_regroups(o, p.norm, z, on));
     const auto gate   = config_.qwen4 && config_.qwen4->gdn_gate == GdnOutputGate::Sigmoid
                             ? ops::GateActivation::Sigmoid
                             : ops::GateActivation::Silu;
-    if (fused) {
+    if (recorded) {
+        const GdnReplayRecordLayer records = replay_records_->layer(gidx, active_sequence_batch_);
+        const auto states                  = state_.layer_view(static_cast<std::uint32_t>(gidx));
+        ops::GdnMixRecord mix;
+        mix.projected   = records.conv;
+        mix.conv_weight = p.convolution;
+        mix.conv_states = states.conv;
+        mix.g           = gate_rows(g);
+        mix.beta        = gate_rows(beta);
+        mix.ssm_states  = states.recurrent;
+        if (active_valid_columns_ != nullptr) { mix.valid_columns = *active_valid_columns_; }
+        mix.initial_state_slots = *active_linear_state_source_slots_;
+        mix.sides               = active_sides_;
+        mix.norm                = p.norm;
+        mix.gate                = rows(z);
+        mix.scale               = scale;
+        mix.eps                 = config_.rms_norm_eps;
+        mix.groups              = tiled ? groups : 0;
+        mix.activation          = gate;
+        mix.key_record          = records.key;
+        mix.value_record        = records.value;
+        mix.gate_record         = records.gate;
+        mix.out                 = rows(on);
+        mix.query               = rows(q_recurrent);
+        mix.key                 = rows(k_recurrent);
+        mix.value               = rows(vv);
+        mix.recurrent           = rows(o);
+        ops::gated_delta_net_mix_record(mix, work_, s);
+    } else if (fused) {
         ops::gated_rmsnorm_regrouped(o, p.norm, z, config_.rms_norm_eps, groups, on,
                                      ctx_.execution_view(), gate);
     } else {

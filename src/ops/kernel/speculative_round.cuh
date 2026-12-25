@@ -832,6 +832,9 @@ struct SpeculativeDraftColumnsArgs {
     const std::int32_t* extents;
     const std::int32_t* room;
     const std::int32_t* whole_chains;
+    const std::int32_t* copies; // [cols - 1, B], as their misses; null without copies
+    const float* copy_misses;
+    const std::int32_t* copy_counts;
     std::int32_t* verify_ids;
     std::int32_t* verify_drafts;
     std::int32_t* positions;
@@ -840,81 +843,148 @@ struct SpeculativeDraftColumnsArgs {
     std::int32_t* valid_columns;
     std::int32_t* chain_extents;
     std::int32_t* chain_columns;
-    float sharpness, cover;
+    std::int32_t* copied_drafts;
+    float sharpness, cover, copy_odds;
     int ranks, k, cols;
 };
 
-// One warp a row. A place's choices stand in `chance` with the chain's own first, so that the first
-// of equal chances is the earlier place's and there the chain's.
+// One warp a row. Tree 0 follows the drafter's chain, tree 1 the copy's from the place where they
+// differ (`fork`). A place's choices stand in `chance` with the chain's own first, then the
+// drafter's others by rank, then the other chain's token at the fork, so that the first of equal
+// chances is the earlier place's and there the chain's.
 __global__
 __launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDraftColumnsArgs a) {
-    constexpr int kPlaces = 16;
-    __shared__ float chance[kPlaces * kPlaces];
-    __shared__ int token_of[kPlaces * kPlaces];
-    __shared__ int side_place[kPlaces], side_token[kPlaces];
+    constexpr int kPlaces = 32, kSlots = 17;
+    __shared__ float chance[kPlaces * kSlots];
+    __shared__ int token_of[kPlaces * kSlots];
+    __shared__ int side_place[2][kPlaces], side_token[2][kPlaces];
     const int lane = threadIdx.x, row = blockIdx.x, first = row * a.k, ranks = a.ranks;
     const int extent  = min(a.k, max(0, a.extents[row]));
     const int columns = min(a.cols - 1, max(0, a.room[row]));
     const bool whole  = a.whole_chains[row] != 0;
-    float held        = 1.0f; // the chance the chain holds up to the place
+    const int copied =
+        whole || a.copies == nullptr ? 0 : min(a.cols - 1, max(0, a.copy_counts[row]));
+    const int* copy      = a.copies + (copied > 0 ? row * (a.cols - 1) : 0);
+    const float* miss_of = a.copy_misses + (copied > 0 ? row * (a.cols - 1) : 0);
+    const int both       = min(extent, copied);
+    int fork             = 0;
 #pragma unroll 1
-    for (int i = 0; i < extent; ++i) {
-        const int at       = (first + i) * ranks + lane;
-        const int token    = lane < ranks ? a.choices[at] : 0;
-        const float p      = lane < ranks ? a.probabilities[at] : 0.0f;
-        const float weight = p > 0.0f ? powf(p, a.sharpness) : 0.0f; // no NaN
-        const float sum    = warp_sum(weight);
-        const float share  = sum > 0.0f ? held * a.cover * (weight / sum) : 0.0f;
-        const unsigned own =
-            __ballot_sync(0xffffffffU, lane < ranks && token == a.drafts[first + i]);
-        const int rank = own ? __ffs(own) - 1 : 0;
-        held           = __shfl_sync(0xffffffffU, share, rank);
-        if (lane < ranks) {
-            const int slot             = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
-            chance[i * ranks + slot]   = fminf(share, held);
-            token_of[i * ranks + slot] = token;
-        }
-    }
-    __syncthreads();
-    const int values = extent * ranks;
-    int chain = 0, sides = 0;
+    while (fork < both && copy[fork] == a.drafts[first + fork]) { ++fork; }
+    const bool forks = fork < both;
+    const int slots  = ranks + 1;
+    int chains[2] = {0, 0}, beside[2] = {0, 0};
+    float brings[2] = {0.0f, 0.0f};
 #pragma unroll 1
-    while (!whole && chain + sides < columns) {
-        float best = 0.0f;
-        int at     = values;
+    for (int tree = 0; tree < (forks ? 2 : 1); ++tree) {
+        const bool copies = tree != 0;
+        const int places  = copies ? copied : forks ? extent : max(extent, copied);
+        float held        = 1.0f; // the chance the chain holds up to the place
 #pragma unroll 1
-        for (int v = lane; v < values; v += 32) {
-            if (chance[v] > best) {
-                best = chance[v];
-                at   = v;
+        for (int i = 0; i < places; ++i) {
+            const float miss = i < copied ? miss_of[i] : 1.0f;
+            if (i >= extent || (copies && i > fork)) { // the copy's alone
+                held *= 1.0f - miss;
+                if (lane < slots) {
+                    chance[i * slots + lane]   = lane == 0 ? held : 0.0f;
+                    token_of[i * slots + lane] = copy[i];
+                }
+                continue;
+            }
+            const int at       = (first + i) * ranks + lane;
+            const int token    = lane < ranks ? a.choices[at] : 0;
+            const float p      = lane < ranks ? a.probabilities[at] : 0.0f;
+            const float weight = p > 0.0f ? powf(p, a.sharpness) : 0.0f; // no NaN
+            const float sum    = warp_sum(weight);
+            const float share  = sum > 0.0f ? a.cover * (weight / sum) : 0.0f;
+            const unsigned own_lanes =
+                __ballot_sync(0xffffffffU, lane < ranks && token == a.drafts[first + i]);
+            const int rank    = own_lanes ? __ffs(own_lanes) - 1 : 0;
+            const float draft = __shfl_sync(0xffffffffU, share, rank);
+            // What the copy leaves (`rest`) of the chances the drafter gives its choices. All of
+            // them come out of one expression, so that equal ones stay equal.
+            const float reached = held;
+            const bool here     = forks && i == fork;
+            float rest = 1.0f, copys = 0.0f; // the chance of the copy's token at the fork
+            if (i < fork) {
+                rest = miss;
+            } else if (here) {
+                const float left = fmaxf(1.0f - draft, 1e-6f);
+                const float odds = a.copy_odds * (1.0f - miss) / miss;
+                const float all  = 1.0f + odds + draft / left;
+                copys            = reached * (odds / all);
+                rest             = 1.0f / (all * left);
+            }
+            const float drafts = reached * draft * rest;
+            held               = i < fork         ? reached * (1.0f - (1.0f - draft) * miss)
+                                 : here && copies ? copys
+                                                  : drafts;
+            if (lane < slots) {
+                const int slot = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
+                float value    = fminf(reached * share * rest, here ? 1.0f : held);
+                int taken      = token;
+                if (lane == rank) {
+                    value = held;
+                    taken = copies && here ? copy[i] : a.drafts[first + i];
+                } else if (lane == ranks) { // the other chain's token at the fork
+                    value = !here ? 0.0f : copies ? drafts : copys;
+                    taken = copies ? a.drafts[first + i] : copied > i ? copy[i] : 0;
+                } else if (here && token == copy[i]) {
+                    value = 0.0f;
+                }
+                chance[i * slots + slot]   = value;
+                token_of[i * slots + slot] = taken;
             }
         }
-        const float most = warp_max(best);
-        if (!(most > 0.0f)) { break; }
-        at = best == most ? at : values;
+        __syncthreads();
+        const int values = places * slots;
+        int chain = 0, sides = 0;
+        float tokens = 0.0f;
+#pragma unroll 1
+        while (!whole && chain + sides < columns) {
+            float best = 0.0f;
+            int at     = values;
+#pragma unroll 1
+            for (int v = lane; v < values; v += 32) {
+                if (chance[v] > best) {
+                    best = chance[v];
+                    at   = v;
+                }
+            }
+            const float most = warp_max(best);
+            if (!(most > 0.0f)) { break; }
+            at = best == most ? at : values;
 #pragma unroll
-        for (int offset = 16; offset > 0; offset /= 2)
-            at = min(at, __shfl_xor_sync(0xffffffffU, at, offset));
-        const bool own = at % ranks == 0;
-        if (lane == 0) {
-            if (!own) {
-                side_place[sides] = at / ranks;
-                side_token[sides] = token_of[at];
+            for (int offset = 16; offset > 0; offset /= 2)
+                at = min(at, __shfl_xor_sync(0xffffffffU, at, offset));
+            const bool own = at % slots == 0;
+            if (lane == 0) {
+                if (!own) {
+                    side_place[tree][sides] = at / slots;
+                    side_token[tree][sides] = token_of[at];
+                }
+                chance[at] = 0.0f;
             }
-            chance[at] = 0.0f;
+            tokens += most;
+            chain += own ? 1 : 0;
+            sides += own ? 0 : 1;
+            __syncthreads();
         }
-        chain += own ? 1 : 0;
-        sides += own ? 0 : 1;
+        chains[tree] = chain, beside[tree] = sides, brings[tree] = tokens;
         __syncthreads();
     }
-    if (chain == 0) { chain = min(extent, columns); } // whole, or no choice has a chance
-    const int last   = chain + sides;
-    const int column = min(lane, last);
-    const int place  = column <= chain ? column : side_place[column - chain - 1] + 1;
-    const int token  = lane == 0 || lane > last ? a.anchors[row]
-                       : lane <= chain          ? a.drafts[first + lane - 1]
-                                                : side_token[lane - chain - 1];
-    const int rope   = a.rope_positions[row * a.cols];
+    const int tree  = brings[1] > brings[0] || (brings[1] == brings[0] && chains[1] > chains[0]);
+    const int sides = beside[tree];
+    const int chain =
+        chains[tree] > 0 ? chains[tree] : min(extent, columns); // whole, or no choice has a chance
+    const int drafted = tree != 0 ? fork : extent;              // the chain's drafts of the drafter
+    const int last    = chain + sides;
+    const int column  = min(lane, last);
+    const int place   = column <= chain ? column : side_place[tree][column - chain - 1] + 1;
+    const int token   = lane == 0 || lane > last ? a.anchors[row]
+                        : lane > chain           ? side_token[tree][lane - chain - 1]
+                        : lane <= drafted        ? a.drafts[first + lane - 1]
+                                                 : copy[lane - 1];
+    const int rope    = a.rope_positions[row * a.cols];
     __syncthreads();
     if (lane < a.cols) {
         const int out     = row * a.cols + lane;
@@ -928,6 +998,7 @@ __launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDra
         a.valid_columns[row] = last + 1;
         a.chain_extents[row] = chain;
         a.chain_columns[row] = chain + 1;
+        a.copied_drafts[row] = max(0, chain - drafted);
     }
 }
 

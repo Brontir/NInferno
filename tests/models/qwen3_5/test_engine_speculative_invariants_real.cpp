@@ -589,11 +589,9 @@ int exercise_named_copy(const char* artifact, std::uint32_t window) {
 // prefill of a few milliseconds, so they share steps; each must report load_plain, which fails the
 // test if one ran to its end before the third joined. The engine plans no speculative launch of
 // three rows (speculative_batch_limit 2): three rows that speculated would throw. Nor does it
-// capture a window deeper than the shallowest at two rows. An MTP launch there throws (launch_mtp
-// checks its window's batch mask, which the round workspace and graphs follow), and that fails the
-// requests and so this test: MTP rounds never run without a graph, and their ungraphed_rounds is 0
-// by construction. A DFlash row still appending the features of a round it ran alone runs its
-// first round beside the other without a graph (ungraphed_rounds), with the same tokens.
+// capture a window deeper than the shallowest at two rows: a launch there throws, and that fails
+// the requests and so this test. A DFlash row appends what a round it ran alone brought past the
+// shallowest window in a launch of its own (append_past), and the tokens stay the same.
 int exercise_load_bounds(const char* artifact, ninferno::SpeculativeBackend backend,
                          std::uint32_t default_depth, std::vector<std::uint32_t> depths,
                          const char* name, const std::vector<ninferno::TokenId>& plain_reference) {
@@ -607,7 +605,6 @@ int exercise_load_bounds(const char* artifact, ninferno::SpeculativeBackend back
     ninferno::Engine engine(options);
     const auto outputs = static_cast<std::uint32_t>(plain_reference.size());
     const std::string label = std::string(name) + " load bounds";
-    std::uint64_t ungraphed = 0;
     {
         ninferno::GenerationHandle first =
             engine.submit(engine.prepare_tokens(kPrompt), depth_options(outputs, widest, 0.0));
@@ -624,7 +621,6 @@ int exercise_load_bounds(const char* artifact, ninferno::SpeculativeBackend back
                           << " (capped rounds " << r->speculative.capped_rounds << ")\n";
                 return 1;
             }
-            ungraphed += r->speculative.ungraphed_rounds;
         }
     }
     std::vector<ninferno::GenerationHandle> handles;
@@ -731,7 +727,7 @@ int exercise_load_bounds(const char* artifact, ninferno::SpeculativeBackend back
             return 1;
         }
     }
-    std::cout << "ok " << label << " (" << ungraphed << " rounds without a graph)\n";
+    std::cout << "ok " << label << '\n';
     return 0;
 }
 
