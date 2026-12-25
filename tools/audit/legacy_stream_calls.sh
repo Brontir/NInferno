@@ -67,7 +67,7 @@ tests/ops/test_moe_frag.cpp|2|poison fill and launches on the legacy stream (str
 tests/ops/test_rmsnorm.cpp|2|uploads fenced by the output fill's settle and cuda_synchronize before launch
 tests/ops/test_sparse_moe.cpp|2|legacy-stream eager path, cuda_synchronize before the graph
 tests/test_bench_fixtures.cu|4|D2H of fixtures whose uploads settle the default stream; the timing checks follow measure_*_prepared, which synchronizes its stream
-tests/test_arena.cpp|3|fill of a buffer no stream work touches, before cudaFree; the ticket page (#889) and the signals read back right after construction
+tests/test_arena.cpp|5|fill of a buffer no stream work touches, before cudaFree; to and from a buffer of the test's own, on no stream; the ticket page (#889) and the signals read back right after construction
 tests/test_decode_graph.cpp|1|D2H after device.synchronize
 tests/test_device_buffer_fill_order.cpp|2|the deliberately unfenced control arm of the fill-order test, read after cudaDeviceSynchronize
 tests/test_kv_cache.cpp|2|D2H after context.synchronize
