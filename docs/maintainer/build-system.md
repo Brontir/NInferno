@@ -186,9 +186,10 @@ Device images are stored compressed: `-compress-all` for `fatbinary` is in `CMAK
 compilations and device links both take it. nvcc by itself leaves a whole-program image under 10 MB
 raw, and most of the engine's are smaller. A tree built to ship (`NINFERNO_SOURCE_TREE_PATHS=OFF`:
 the release scripts, the Dockerfile) also takes `-compress-mode=size`, a quarter to a third smaller
-again. That costs the build about a third of a second a megabyte, up to a minute in a device link,
-and nothing when an image is loaded: the runtime unpacks a source file's image at the first launch of
-one of its kernels.
+again. That costs the build about a third of a second a megabyte, up to a minute in a device link.
+The runtime unpacks a source file's image at the first launch of one of its kernels, in about half a
+millisecond a megabyte of code: the first request takes 62 ms in place of 59 on an RTX 50, and on an
+RTX 3060 the difference does not show.
 
 Source-list maintenance must preserve language, architecture, RDC mode, device-link ownership
 and numerical compiler options. Splitting a manifest does not reduce kernel instantiation work
