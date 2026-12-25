@@ -12,8 +12,9 @@
 //            by row, not computed, and has no use.
 //   mtp      the MTP component's matrices per draft over one row, and the target's output head per
 //            draft apart (spec/round_cost.h DraftFacts).
-//   dflash   a DFlash (or DFlash2) component's matrices once a round over its block (config
-//   dflash2  block_size), and the target's output head once a round over the drafted rows.
+//   dflash   a DFlash (or DFlash2) component's matrices once a round, over the anchor and the
+//   dflash2  drafts (the dense family's over its whole block, DraftFacts::rows), and the target's
+//            output head once a round over the drafted rows.
 //
 // A matrix read by two uses (a DFlash layer's key over the block and over the context) counts
 // once: the physical slices (object, element range) are summed, each at its tensor's bytes a

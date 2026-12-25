@@ -543,6 +543,9 @@ cells measured with the same wait).
 this GPU over the built-in corpus and writes a profile; `ninferno spec-reselect <profile.json>`
 selects again over a saved tune's measurements with this build's rules, without measuring. Both
 take `--key value` pairs and refuse unknown keys. The full rules are in `apps/cli/spec_tune.cpp`.
+The corpus is 32 requests of the kinds people send (code, mathematics, prose, thinking), 256 tokens
+an answer. Half of each kind is asked greedily, half with the model's own sampling. Plain decode
+writes 64 tokens of an answer: it yields a token a step whatever the text is.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -550,7 +553,7 @@ take `--key value` pairs and refuse unknown keys. The full rules are in `apps/cl
 | `--budget-seconds S` | `900` | Stop starting new configurations after `S` seconds. |
 | `--repeat R` | `1` | Corpus passes per configuration. |
 | `--kv-dtype`, `--max-context N`, `--prefill-chunk N` | `bf16`, `4096`, `1024` | The engine settings measured with. |
-| `--corpus FILE` | built in | Prompt corpus. |
+| `--corpus FILE` | built in | Prompt corpus (`src/spec/data/spec_corpus.json` shows its form; `"greedy": false` asks a prompt with the model's own sampling). |
 | `--decode-wait auto\|spin\|block` | `spin` | How the tune's engines wait for their rounds ([decode round pacing](#decode-round-pacing)). |
 | `--cuda-sync MODE`, `--route-table FILE`, `--route-dir DIR`, `--drafter-registry FILE` | `spin`, the shipped tables, the compiled-in registry | The CUDA synchronization schedule, the route tables the tune's engines run (a lab tunes against tables under test) and the drafter registry; recorded in the settings when given, the files by content (one that cannot be read is refused). |
 | `--device N\|pci:BUSID\|GPU-UUID` | `0` | The GPU, as `ninferno` takes it: N counts GPUs in PCI bus order. |

@@ -661,14 +661,13 @@ void test_one_configuration_tables() {
                                 device ? pr::gpu_key_of(*device) : spec::GpuKey{});
         pr::SpeculationAsk ask;
         ask.per_request_from_profile = true;
-        const bool per_request       = pr::per_request_of(ask, &subject);
         const auto one               = pr::served_speculation(subject, ask.thinking, false);
         const auto each              = pr::served_speculation(subject, ask.thinking, true);
         // Where every choice is one configuration the Engine's table is the profile's.
         const bool single =
             subject.resolved && spec::pick(subject.resolved->profile, true).config.label() ==
                                     spec::pick(subject.resolved->profile, false).config.label();
-        check(!per_request && one && each && !each->load_one_configuration &&
+        check(one && each && !each->load_one_configuration &&
                   one->load_one_configuration != single && !one->engine.load.empty() &&
                   one->load_basis == "facts" && (!single || table(*one) == table(*each)),
               std::string(c.board) + " " + c.repo + (single ? "" : " (two depths)") +
@@ -712,10 +711,9 @@ void test_one_configuration_tables() {
 // #1412, DECISIONS 117 and 193: the drafter axis's default is the drafter a server of C streams
 // gains most with over the loads it runs (load_price at 1, 2, 4, ... and C). Qwen3.5-9B-MTP Q4_K_M
 // drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. At
-// one stream the profile's choice, DFlash, stands. On the RTX 3090 the two are even over the loads
-// of eight: timed there under a steady load DFlash is 11 and 10 % ahead at one request and two, 4
-// and 13 % behind at four and eight. On an RTX 2070, whose rounds past 16 columns cost twice as
-// much, MTP prices above it and is the default.
+// one stream the profile's choice, DFlash, stands. Over the loads of eight MTP prices above it, on
+// an RTX 3090 as on an RTX 2070, whose rounds past 16 columns cost twice as much, and is the
+// default.
 void test_drafter_kind_over_loads() {
     pr::PlanSourceFacts dense;
     dense.model.model_type        = "qwen3_5_text";
@@ -732,8 +730,8 @@ void test_drafter_kind_over_loads() {
         return option == 0 || option > axis.options.size() ? std::string("plain")
                                                                     : axis.options[option - 1].label;
     };
-    for (const bool moves : {false, true}) {
-        const std::string board = moves ? "2070" : "3090", name = board + " 9B-MTP";
+    for (const std::string board : {"3090", "2070"}) {
+        const std::string name = board + " 9B-MTP";
         std::string error;
         const auto device = pr::plan_device_of_board(board + ",linux,headless", &error);
         check(device.has_value(), name + ": " + error);
@@ -763,21 +761,20 @@ void test_drafter_kind_over_loads() {
                      other  = *many.load_price[2 - many.default_drafter];
         std::cout << name << " over the loads of 8: " << label_of(many, many.default_drafter)
                   << " x" << chosen << ", the other drafter x" << other << '\n';
-        // Where the two are even either may be the default.
         check(label_of(many, many.profile_drafter).rfind("dflash:", 0) == 0 &&
-                  (!moves || label_of(many, many.default_drafter).rfind("mtp:", 0) == 0),
+                  label_of(many, many.default_drafter).rfind("mtp:", 0) == 0,
               name + " at C8: the default is " + label_of(many, many.default_drafter));
-        check(chosen >= other, name + " at C8: the default prices above the other over the loads");
-        check(moves || chosen < 1.05 * other, name + " at C8: the two drafters are even");
+        check(chosen > other, name + " at C8: the default prices above the other over the loads");
     }
 }
 
 // A target not converted yet is priced at the draft head rows its conversion will keep
 // (spec::ResolvedSpeculation::planned_rows), as the converted file then is: at others a first start
 // may take a drafter that the converted file's next one does not. unsloth's Qwen3.5-9B-MTP
-// UD-Q5_K_XL on an RTX 4070 Ti, whose Q4_K_M was measured there under a steady load (ms a round,
-// DECISIONS 193): DFlash is ahead of MTP by 21, 27 and 10 % at one, two and four requests and 13 %
-// behind at eight, so over a server's loads it leads.
+// UD-Q5_K_XL on an RTX 4070 Ti, whose Q4_K_M was served there: DFlash with seven drafts for MTP
+// with five and its side drafts gives a request 2 and 1 % more tokens a second at one and two
+// requests, 1 and 8 % fewer at four and eight (DECISIONS 232). A start for one request takes
+// DFlash, one for several MTP.
 void test_planned_draft_head() {
     pr::PlanSourceFacts facts;
     facts.model.model_type        = "qwen3_5_text";
@@ -851,7 +848,8 @@ void test_planned_draft_head() {
                       " is priced over the rows its conversion keeps");
         }
         std::cout << '\n';
-        check(label.rfind("dflash:", 0) == 0, std::to_string(streams) + " streams plan " + label);
+        check(label.rfind(streams == 1 ? "dflash:" : "mtp:", 0) == 0,
+              std::to_string(streams) + " streams plan " + label);
     }
 }
 

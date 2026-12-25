@@ -9,9 +9,8 @@
 //
 //   L   the pass's dense matrices (layers and output head) over its rows, each at the route
 //       analyzer's price of the kernel the dispatch launches for it (spec/analyzer_price.h);
-//   X   the routed experts its rows read (moe_read_fraction), priced as the matrix of them all,
-//   each
-//       over the tokens that route to it;
+//   X   the routed experts its rows read (moe_read_fraction), priced as the matrix of them all over
+//       the rows of the tiles they run (moe_expert_tiles);
 //   N   the passes' matrices, each an empty node of a captured graph long (the architecture's,
 //       core/launch_facts.h): about one small kernel runs beside each (a norm, a gate, a state's
 //       step, a merge), and it waits for its launch and the memory rather than for its work;
@@ -226,6 +225,8 @@ public:
     // Whether it prices a plain step: the card's rates are known and its price covers the target's
     // matrices.
     [[nodiscard]] bool known() const;
+    // The activation mode its steps are priced in (the card's).
+    [[nodiscard]] ActivationMode activations() const;
     // The target's matrices over `rows` rows, seconds; nullopt where one has no price.
     [[nodiscard]] std::optional<double> matrices(std::int32_t rows) const;
     // A step of `streams` requests decoded together: a plain one for a configuration that drafts
