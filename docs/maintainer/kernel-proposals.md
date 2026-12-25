@@ -2187,8 +2187,8 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     a duel of the board can take the call from the rule.
   - A prompt's call of up to 64 tokens, in every format it reads, under `fast` and `int8` (DECISIONS 135).
   - The round's price follows the dispatch: past eight rows the same rule, then the tile's own law
-    (`price_ring_pass`) at the activations each matrix keeps, and a fifth of the small-T row
-    price's rest a row (`kRowRestShare`).
+    (`price_ring_pass`) at the activations each matrix keeps. What a round takes beside its matrices
+    is the law of a step's since DECISIONS 193 (`spec/round_cost.h`).
   - Against 420 rounds a start times itself (Gemma 4 12B on eight cards and Qwen3.8 27B on three, two
     to eight streams at depths 2 to 5, int8 and BF16 activations) its error falls from 28 to 8 % on
     the mean. The depth it ranks first is 0.2 % slower than the fastest on the mean and 4.4 at worst,

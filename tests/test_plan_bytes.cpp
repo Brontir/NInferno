@@ -147,16 +147,19 @@ void check(bool condition, const std::string& message) {
 }
 
 std::string shape_text(const m::StateShape& s) {
-    std::string out = "family " + std::to_string(static_cast<int>(s.family)) + " full " +
-                      std::to_string(s.full_layers) + "x" + std::to_string(s.kv_heads) + "x" +
-                      std::to_string(s.head_dim) + " sliding " + std::to_string(s.sliding_layers) +
-                      "x" + std::to_string(s.sliding_kv_heads) + "x" +
-                      std::to_string(s.sliding_head_dim) + " w" + std::to_string(s.window) +
-                      " recurrent " + std::to_string(s.recurrent_layers) + " v" +
-                      std::to_string(s.value_heads) + "x" + std::to_string(s.value_dim) + " k" +
-                      std::to_string(s.key_heads) + "x" + std::to_string(s.key_dim) + " conv" +
-                      std::to_string(s.conv_kernel) + " h" + std::to_string(s.hidden) + " vocab" +
-                      std::to_string(s.output_rows) + "/" + std::to_string(s.public_tokens);
+    std::string out =
+        "family " + std::to_string(static_cast<int>(s.family)) + " full " +
+        std::to_string(s.full_layers) + "x" + std::to_string(s.kv_heads) + "x" +
+        std::to_string(s.head_dim) + " sliding " + std::to_string(s.sliding_layers) + "x" +
+        std::to_string(s.sliding_kv_heads) + "x" + std::to_string(s.sliding_head_dim) + " w" +
+        std::to_string(s.window) + " recurrent " + std::to_string(s.recurrent_layers) + " v" +
+        std::to_string(s.value_heads) + "x" + std::to_string(s.value_dim) + " k" +
+        std::to_string(s.key_heads) + "x" + std::to_string(s.key_dim) + " conv" +
+        std::to_string(s.conv_kernel) + " h" + std::to_string(s.hidden) + " vocab" +
+        std::to_string(s.output_rows) + "/" + std::to_string(s.public_tokens) + " layers " +
+        std::to_string(s.layers) + " heads " + std::to_string(s.query_heads) + " dense keys " +
+        std::to_string(s.indexer_dense_keys) + (s.experts ? " experts" : "") +
+        (s.layer_inputs ? " layer inputs" : "");
     if (s.drafter) {
         const auto& d = *s.drafter;
         out += " drafter full " + std::to_string(d.full_layers) + " local " +
@@ -296,6 +299,7 @@ m::qwen3_5::Config qwen35b_family() {
                                                            .linear_num_value_heads = 32,
                                                            .linear_value_head_dim  = 128,
                                                            .linear_conv_kernel_dim = 4};
+    c.text.ffn = m::qwen3_5::MoeConfig{.num_experts = 256, .num_experts_per_tok = 8};
     return c;
 }
 
@@ -317,6 +321,7 @@ m::dense::Config llama8b_family() {
     c.hidden_size = 4096;
     c.vocab_size  = 128256;
     c.layers      = 32;
+    c.query_heads = 32;
     c.kv_heads    = 8;
     c.head_dim    = 128;
     c.layer_specs.assign(32, m::dense::LayerSpec{.window = 0});
@@ -364,6 +369,8 @@ m::dense::Config gptoss20b_family() {
     c.hidden_size = 2880;
     c.vocab_size  = 201088;
     c.layers      = 24;
+    c.query_heads = 64;
+    c.moe.emplace();
     c.kv_heads    = 8;
     c.head_dim    = 64;
     for (int i = 0; i < 24; ++i) { c.layer_specs.push_back({.window = i % 2 == 0 ? 128 : 0}); }
@@ -411,6 +418,7 @@ m::gemma4::Config gemma_family(int layers, int shared) {
     c.hidden_size    = 5376;
     c.vocab_size     = 262144;
     c.layers         = layers;
+    c.query_heads    = 32;
     c.sliding_window = 1024;
     c.full           = {.head_dim = 512, .kv_heads = 4};
     c.sliding        = {.head_dim = 256, .kv_heads = 16};
@@ -465,6 +473,7 @@ m::nemotron_h::Config nemotron_family() {
     m::nemotron_h::Config c;
     c.hidden_size    = 2688;
     c.vocab_size     = 131072;
+    c.query_heads    = 32;
     c.kv_heads       = 2;
     c.head_dim       = 128;
     c.mamba.geometry = {.heads = 64, .head_dim = 64, .groups = 8, .state = 128};

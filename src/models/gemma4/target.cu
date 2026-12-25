@@ -10,6 +10,7 @@
 #include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/sampling.h"
+#include "ninferno/ops/scatter.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ops/linear/linear_registry.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
@@ -551,10 +552,9 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                     throw std::logic_error("Gemma 4 taps features into the sink only "
                                            "(FeatureTap::project is the dense decoder's)");
                 }
-                const std::size_t row = bf16_bytes(c_.hidden_size);
-                CUDA_CHECK(cudaMemcpy2DAsync(
-                    static_cast<char*>(tap->sink.data) + tap->slots[i] * row, tap->sink.nb[1],
-                    x.data, row, row, t, cudaMemcpyDeviceToDevice, s));
+                ops::copy_bf16_rows(
+                    x.view({c_.hidden_size, t}),
+                    tap->sink.slice(0, tap->slots[i] * c_.hidden_size, c_.hidden_size), s);
             }
         } catch (const std::exception&) {
             rethrow_with_context("text/layers/" + std::to_string(i) + " T=" + std::to_string(t));

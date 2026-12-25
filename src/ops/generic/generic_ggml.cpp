@@ -11,6 +11,7 @@
 #include "ops/generic/route_authorities.h"
 #include <cuda_bf16.h>
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -32,6 +33,7 @@ std::size_t ggml_vec_workspace_bytes(std::int32_t k, std::int32_t tokens) {
 }
 
 static_assert(kGgmlVecMaxTokens == ggml_mmq::kVecMaxColumns);
+static_assert(kMaxSegments <= ggml_mmq::kVecMaxSegments); // whatever a call writes to
 
 std::size_t ggml_vec_activation_bytes(std::int32_t k, std::int32_t tokens) {
     return ggml_mmq::vec_activation_bytes(k, tokens);
@@ -39,21 +41,51 @@ std::size_t ggml_vec_activation_bytes(std::int32_t k, std::int32_t tokens) {
 
 static_assert(kGgmlMmqMaxTokens == kMmqMaxTokens);
 
-bool ggml_mmq_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
-                          std::int32_t row, std::int32_t rows, cudaStream_t stream) {
-    const std::int32_t tokens = x.ne[1];
-    if (!mmq_call(weight, policy, rows, tokens)) return false;
-    const Problem problem{weight.qtype, policy, rows, weight.k, Epilogue::Store};
-    Call call;
-    call.x         = &x;
-    call.weight    = &weight;
-    call.row_begin = row;
-    call.rows      = rows;
-    call.epilogue  = Epilogue::Store;
-    tune_dense(problem, call, stream);
-    return select_gated_pair_route(problem, weight, tokens, prefill_routes_active()).family ==
-           Family::GgmlMmq;
+namespace {
+
+// A call's layout on x but for its first row and its workspace.
+CallLayout layout_on(const Tensor& x, std::int32_t rows) {
+    return {.x_aligned16 = aligned_to(x.data, 16),
+            .x_aligned8  = aligned_to(x.data, 8),
+            .ldx         = x.ne[0],
+            .tokens      = x.ne[1],
+            .rows        = rows};
 }
+
+// A call of the half alone.
+Call half_call(const Tensor& x, const PairHalf& h, std::int32_t rows, Tensor& out) {
+    Call call;
+    call.x               = &x;
+    call.weight          = h.weight;
+    call.row_begin       = h.row;
+    call.rows            = rows;
+    call.epilogue        = Epilogue::Store;
+    call.out[0]          = &out;
+    call.segment_rows[0] = rows;
+    return call;
+}
+
+// gated_pair_launches of a pair on x, after the dense tuner has seen both halves.
+std::optional<std::array<Launch, 2>> pair_launches(Family family, const Tensor& x,
+                                                   const PairHalf& gate, const PairHalf& up,
+                                                   std::int32_t rows, Tensor& out,
+                                                   cudaStream_t stream) {
+    for (const PairHalf* h : {&gate, &up}) {
+        if (!route_admits({family, 0}, *h->weight, h->policy)) return std::nullopt;
+        tune_dense({h->weight->qtype, h->policy, rows, h->weight->k, Epilogue::Store},
+                   half_call(x, *h, rows, out), stream);
+    }
+    return gated_pair_launches(family, gate, up, prefill_routes_active(), layout_on(x, rows));
+}
+
+// The pair's launch in the place of its halves' calls.
+void pair_stands_for(const Tensor& x, const PairHalf& gate, const PairHalf& up, std::int32_t rows,
+                     Tensor& out, const std::array<Launch, 2>& halves, cudaStream_t stream) {
+    stands_for(half_call(x, gate, rows, out), gate.policy, halves[0], ".pair", stream);
+    stands_for(half_call(x, up, rows, out), up.policy, halves[1], ".pair", stream);
+}
+
+} // namespace
 
 std::size_t ggml_mmq_gated_pair_bytes(std::int32_t k, std::int32_t rows, std::int32_t tokens) {
     WorkspaceLayoutBuilder layout;
@@ -80,23 +112,13 @@ bool ggml_mmq_gated_pair(const Tensor& x, const PairHalf& gate, const PairHalf& 
         !x.is_contiguous() || !out.is_contiguous()) {
         return false;
     }
-    // A prefill takes the pair where a call of each half alone takes the kernel (mmq_prefill_wins
-    // and the prefill route tables, as select_route decides it), at every width of it; elsewhere
-    // the band where the tuner says.
-    const auto takes = [&](const PairHalf& h) {
-        if (prefill_route_tokens(tokens) <= kMmqMaxTokens) {
-            return ggml_mmq_takes_tuned(x, *h.weight, h.policy, h.row, rows, stream);
-        }
-        const Problem problem{h.weight->qtype, h.policy, rows, k, Epilogue::Store};
-        return (rows % ggml_mmq::kRowMultiple) == 0 && mmq_admits(*h.weight, h.policy) &&
-               select_gated_pair_route(problem, *h.weight, tokens, prefill_routes_active())
-                       .family == Family::GgmlMmq;
-    };
-    if (!takes(gate) || !takes(up)) return false;
+    const auto halves = pair_launches(Family::GgmlMmq, x, gate, up, rows, out, stream);
+    if (!halves) return false;
     const std::int32_t slice = std::min(tokens, kMmqPrefillSlice);
     if (workspace.used() + ggml_mmq_gated_pair_bytes(k, rows, slice) > workspace.capacity()) {
         return false;
     }
+    pair_stands_for(x, gate, up, rows, out, *halves, stream);
     auto scope            = workspace.scope();
     const auto gate_type  = *mmq_type(*gate.weight);
     const auto up_type    = *mmq_type(*up.weight);
@@ -139,41 +161,22 @@ bool ggml_mmq_gated_pair(const Tensor& x, const PairHalf& gate, const PairHalf& 
     return true;
 }
 
-static bool vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
-                            std::int32_t row, std::int32_t rows, cudaStream_t stream,
-                            std::optional<std::size_t> projection_workspace) {
-    const std::int32_t tokens = x.ne[1];
-    if (tokens < 1 || tokens > kGgmlVecMaxTokens || !vec_admits(weight, policy)) return false;
+bool ggml_vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
+                          std::int32_t row, std::int32_t rows, std::size_t workspace_free,
+                          cudaStream_t stream) {
+    if (x.ne[1] < 1 || x.ne[1] > kGgmlVecMaxTokens || !vec_admits(weight, policy)) return false;
     const Problem problem{weight.qtype, policy, rows, weight.k, Epilogue::Store};
     Call call;
     call.x         = &x;
     call.weight    = &weight;
     call.row_begin = row;
     call.rows      = rows;
-    call.epilogue  = Epilogue::Store;
     tune_dense(problem, call, stream);
-    if (!vec_call(weight, policy, tokens)) return false;
-    const bool prefill = prefill_routes_active();
-    if (!projection_workspace) {
-        return select_gated_pair_route(problem, weight, tokens, prefill).family == Family::GgmlVec;
-    }
-    // Every segment count project() emits is supported by the vector kernel.
-    static_assert(kMaxSegments <= ggml_mmq::kVecMaxSegments);
-    const CallLayout layout{.x_aligned16    = aligned_to(x.data, 16),
-                            .x_aligned8     = aligned_to(x.data, 8),
-                            .ldx            = x.ne[0],
-                            .tokens         = tokens,
-                            .rows           = rows,
-                            .workspace_free = projection_workspace,
-                            .row_begin      = row};
-    const auto selected = select_launch_answer(problem, weight, prefill, layout).route;
-    return resolve_route(selected, weight, layout).executed.family == Family::GgmlVec;
-}
-
-bool ggml_vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
-                          std::int32_t row, std::int32_t rows, std::size_t workspace_free,
-                          cudaStream_t stream) {
-    return vec_takes_tuned(x, weight, policy, row, rows, stream, workspace_free);
+    CallLayout layout     = layout_on(x, rows);
+    layout.row_begin      = row;
+    layout.workspace_free = workspace_free;
+    return launch_answer(problem, weight, prefill_routes_active(), layout).executed.family ==
+           Family::GgmlVec;
 }
 
 // FUSION-SITE: vec_gated_pair
@@ -188,14 +191,12 @@ bool ggml_vec_gated_pair(const Tensor& x, const PairHalf& gate, const PairHalf& 
         out.dtype != DType::BF16 || !x.is_contiguous() || !out.is_contiguous()) {
         return false;
     }
-    // The pair runs a dedicated product. Keep its admission independent of isolated overrides.
-    const auto takes = [&](const PairHalf& h) {
-        return vec_takes_tuned(x, *h.weight, h.policy, h.row, rows, stream, std::nullopt);
-    };
-    if (!takes(gate) || !takes(up)) return false;
+    const auto halves = pair_launches(Family::GgmlVec, x, gate, up, rows, out, stream);
+    if (!halves) return false;
     if (workspace.used() + ggml_vec_gated_pair_bytes(k, rows, tokens) > workspace.capacity()) {
         return false;
     }
+    pair_stands_for(x, gate, up, rows, out, *halves, stream);
     auto scope             = workspace.scope();
     const void* activation = nullptr;
     if (prepared_serves(prepared, PreparedRepresentation::GgmlQ8_1, x.data,

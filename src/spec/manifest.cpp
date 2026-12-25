@@ -5,6 +5,7 @@
 #include "core/ascii.h"
 #include "core/hub_revision.h"
 #include "core/sha256.h"
+#include "spec/artifact_round_facts.h"
 #include "spec/engine_support.h"
 #include "spec/fingerprint.h"
 #include "spec/json_fields.h"
@@ -556,7 +557,7 @@ void note_unmeasured(const SpeculationManifest& manifest, const PairChoice& choi
 
 // The table spec-tune --load measured for `out`'s profile on this GPU's own class, into
 // out.class_load (ResolvedSpeculation::class_load). `chosen`: the profile served, when it was
-// not selected here (gives_way).
+// not selected here.
 void attach_class_load(const Json& profiles, const GpuKey& gpu, std::string_view repo,
                        ResolvedSpeculation& out, std::string_view quant = {},
                        const Json* chosen = nullptr) {
@@ -583,13 +584,12 @@ void attach_class_load(const Json& profiles, const GpuKey& gpu, std::string_view
     } catch (const std::exception&) {}
 }
 
-// 3. The published profile for this GPU (below); `chosen`, when given, is the one served (the
-//    profile a pair gave way to, gives_way), never selected again.
+// 3. The published profile for this GPU (below).
 // `fit_fallback`: as for own_class_published (the root's resolution; not a kind resolved alone).
 void resolve_manifest_profile(const SpeculationManifest& manifest,
                               const std::filesystem::path& artifact, const GpuKey& gpu,
                               ResolvedSpeculation& out, std::string_view quant = {},
-                              const Json* chosen = nullptr, bool fit_fallback = true);
+                              bool fit_fallback = true);
 
 // The repository served: the hub repository the target's weights come from (`repo`, its
 // "@commit" aside), else the one its manifest names.
@@ -680,46 +680,34 @@ void serve_fit_fallback(Profile& p, std::vector<std::string>& notes) {
     p.fit_fallback.reset();
 }
 
-// Whether a pair choice gives way to the published profile (#1508). A preliminary choice (a
-// sibling quantization's tune, mostly on another card, or the group's prior) is an estimate for
-// these weights on this card: the profile published for this GPU's own class on these very weights
-// (own_class_published: this repository's quantization, measured on a card of this class) is the
-// measurement, and is served; the pair's own kinds stay weighed beside it (resolve_other_kinds).
-// It also replaced only a pair that never measured the profile's drafter, and the estimate lost
-// to the measurement where both drafted with MTP (#1512: Qwen3.8-27B UD-Q4_K_S on an RTX 3090,
-// a sibling's mtp:5 at -7 % against the class's mtp:3 at one request; gemma-4-31B UD-IQ3_XXS on
-// an RTX 5070 Ti, a sibling's mtp:5 at -16 % at one request). At one stream only
-// (GpuKey::streams, the default --max-concurrency 1): under load the pair's load-bounded drafter
-// stands, which the measurement keeps (Qwen3.8-27B UD-Q4_K_XL on an RTX 5090: the class's
-// dflash2:7 +7 % at C1, -8 / -14 % at C4 / C8 against the pair's mtp:3). `repo` and `quant`: the
-// hub repository and quantization served (a profile of other weights never replaces a pair). The
-// target's own pair (PairStep::Own, these very weights) always keeps its place.
-// Returns that profile (an element of `profiles`), the one then served: selecting again over the
-// whole chain could take another (a level-1 profile of an earlier key before this one), nullptr
-// when the pair keeps its place.
-// `fit_fallback` as for own_class_published (the root's resolution; never a kind resolved alone).
-const Json* gives_way(const PairChoice& choice, const Json& profiles, const GpuKey& gpu,
-                      std::string_view repo, const std::vector<std::string>& available,
-                      std::string_view quant, bool fit_fallback = false) {
-    if (choice.step == PairStep::Own || gpu.streams > 1) { return nullptr; }
-    return own_class_published(profiles, gpu, repo, available, quant, fit_fallback);
-}
-
 // The kinds `manifest` carries that `out.profile` does not draft with, each resolved alone into
 // out.other_kinds (ResolvedSpeculation::other_kinds): its lab measurement (pair_choice over that
 // kind: its pair, a sibling's, its group's), else the published profile for this GPU where that
 // drafts with it. `label`, `weights`, `quant` and `repo` as for the profile itself.
-// The selection options of a target at `artifact`: its rounds priced with the draft head rows it
-// reads (artifact_proposal_rows); where it does not read, the lab artifact's (the pair's own,
-// SelectOptions::proposal_rows absent). A target not converted yet gives the rows its conversion
-// will keep (resolve_planned_speculation).
-SelectOptions rows_of(const std::filesystem::path& artifact) {
+// The selection options of a target at `artifact`: its rounds priced from its own weights and those
+// of the drafter artifacts at `drafters` (artifact_round_facts), with the draft head rows it reads
+// (artifact_proposal_rows); where it does not read, the lab artifact's (the pair's own). A target
+// not converted yet gives its source's weights and the rows its conversion will keep
+// (resolve_planned_speculation).
+SelectOptions options_of(const std::filesystem::path& artifact,
+                         const std::vector<std::filesystem::path>& drafters = {}) {
     SelectOptions out;
     std::error_code ec;
     if (artifact.empty() || !std::filesystem::is_regular_file(artifact, ec)) { return out; }
     try {
         out.proposal_rows = artifact_proposal_rows(artifact::Reader(artifact).directory());
-    } catch (const std::exception&) {
+        if (auto facts = artifact_round_facts(artifact, drafters)) {
+            out.facts = std::make_shared<const RoundFacts>(std::move(*facts));
+        }
+    } catch (const std::exception&) {}
+    return out;
+}
+
+// The drafter artifacts a manifest attaches beside the target.
+std::vector<std::filesystem::path> attached_artifacts(const SpeculationManifest& manifest) {
+    std::vector<std::filesystem::path> out;
+    for (const auto& d : manifest.drafters) {
+        if (d.usable() && !d.artifact.empty()) { out.emplace_back(d.artifact); }
     }
     return out;
 }
@@ -742,22 +730,9 @@ void resolve_other_kinds(const SpeculationManifest& manifest, const std::filesys
         ResolvedSpeculation alone;
         alone.fallback = out.fallback;
         if (!registry.pairs().empty() && manifest.source != "bundle") {
-            std::string kind_origin;
-            auto choice = pair_choice(registry.pairs(), weights, manifest.engine, {d.kind},
-                                      label_bits(quant), gpu_generation(gpu), options,
-                                      attached_identities(manifest), repo, &gpu);
-            const Json* gave_way_to =
-                choice ? gives_way(*choice, manifest_profiles(manifest, label, kind_origin), gpu,
-                                   served_repo(repo, &manifest), {d.name}, quant)
-                       : nullptr;
-            if (gave_way_to != nullptr) {
-                // This kind's pair gave way: the profile it gave way to, as the root's.
-                resolve_manifest_profile(manifest, label, gpu, alone, quant, gave_way_to);
-                if (alone.found() && drafting_modes(alone.profile).contains(*mode)) {
-                    out.other_kinds.push_back(std::move(alone));
-                }
-                continue;
-            }
+            auto choice =
+                pair_choice(registry.pairs(), weights, manifest.engine, {d.kind}, label_bits(quant),
+                            options, attached_identities(manifest), repo, &gpu);
             if (choice) {
                 attach_drafters(manifest, choice->profile, alone);
                 note_unmeasured(manifest, *choice, out.notes);
@@ -776,7 +751,7 @@ void resolve_other_kinds(const SpeculationManifest& manifest, const std::filesys
         if (!published) {
             published.emplace();
             published->fallback = out.fallback;
-            resolve_manifest_profile(manifest, label, gpu, *published, quant, nullptr, false);
+            resolve_manifest_profile(manifest, label, gpu, *published, quant, false);
         }
         if (published->found() && drafting_modes(published->profile).contains(*mode)) {
             out.other_kinds.push_back(*published);
@@ -790,7 +765,7 @@ void resolve_other_kinds(const SpeculationManifest& manifest, const std::filesys
 //    the published profiles answer.
 bool resolve_pair_profile(const SpeculationManifest& manifest,
                           const std::filesystem::path& artifact, const GpuKey& gpu,
-                          ResolvedSpeculation& out, const Json*& gave_way_to) {
+                          ResolvedSpeculation& out) {
     const auto& registry = Registry::builtin();
     if (registry.pairs().empty() || manifest.source == "bundle") { return false; }
     std::optional<std::string> weights;
@@ -806,24 +781,14 @@ bool resolve_pair_profile(const SpeculationManifest& manifest,
         out.notes.push_back("the artifact records no source inputs: no lab pair names its weights");
     }
     std::vector<std::string> kinds;
-    std::vector<std::string> available;
     for (const auto& d : manifest.drafters) {
-        if (d.usable()) {
-            kinds.push_back(d.kind);
-            available.push_back(d.name);
-        }
+        if (d.usable()) { kinds.push_back(d.kind); }
     }
+    const SelectOptions options = options_of(artifact, attached_artifacts(manifest));
     auto choice = pair_choice(registry.pairs(), weights.value_or(""), manifest.engine, kinds,
-                              label_bits(quant), gpu_generation(gpu), rows_of(artifact),
-                              attached_identities(manifest), hub_repo_of_artifact(artifact), &gpu);
+                              label_bits(quant), options, attached_identities(manifest),
+                              hub_repo_of_artifact(artifact), &gpu);
     if (!choice) { return false; }
-    {
-        std::string origin;
-        gave_way_to = gives_way(*choice, manifest_profiles(manifest, artifact, origin), gpu,
-                                served_repo(hub_repo_of_artifact(artifact), &manifest), available,
-                                quant, true);
-        if (gave_way_to != nullptr) { return false; }
-    }
     attach_drafters(manifest, choice->profile, out);
     note_unmeasured(manifest, *choice, out.notes);
     // The model's own floors bound a fallback the pair does not cover (the head fallback).
@@ -834,7 +799,7 @@ bool resolve_pair_profile(const SpeculationManifest& manifest,
     out.sha256  = registry.source_sha256();
     out.profile = std::move(choice->profile);
     resolve_other_kinds(manifest, artifact, gpu, weights.value_or(""), quant,
-                        hub_repo_of_artifact(artifact), rows_of(artifact), out);
+                        hub_repo_of_artifact(artifact), options, out);
     return true;
 }
 
@@ -844,7 +809,7 @@ bool resolve_pair_profile(const SpeculationManifest& manifest,
 //    neither.
 bool resolve_entry_pair(const ModelEntry& entry, const std::set<std::string>& components,
                         const std::filesystem::path& artifact, const GpuKey& gpu,
-                        ResolvedSpeculation& out, const Json*& gave_way_to) {
+                        ResolvedSpeculation& out) {
     const auto& registry = Registry::builtin();
     if (registry.pairs().empty()) { return false; }
     std::optional<std::string> weights;
@@ -859,14 +824,10 @@ bool resolve_entry_pair(const ModelEntry& entry, const std::set<std::string>& co
     for (const char* kind : {"mtp", "dflash", "dflash2"}) {
         if (components.contains(kind)) { kinds.emplace_back(kind); }
     }
-    auto choice = pair_choice(registry.pairs(), weights.value_or(""), entry.engine, kinds,
-                              label_bits(quant), gpu_generation(gpu), rows_of(artifact), {},
-                              hub_repo_of_artifact(artifact), &gpu);
+    auto choice =
+        pair_choice(registry.pairs(), weights.value_or(""), entry.engine, kinds, label_bits(quant),
+                    options_of(artifact), {}, hub_repo_of_artifact(artifact), &gpu);
     if (!choice) { return false; }
-    gave_way_to =
-        gives_way(*choice, entry.profiles, gpu,
-                  served_repo(hub_repo_of_artifact(artifact), nullptr), kinds, quant, true);
-    if (gave_way_to != nullptr) { return false; }
     for (const auto& names : {referenced(choice->profile), measured_only(choice->profile)}) {
         for (const auto& name : names) {
             if (components.contains(name)) { out.drafters[name] = "component:" + name; }
@@ -882,8 +843,7 @@ bool resolve_entry_pair(const ModelEntry& entry, const std::set<std::string>& co
 
 void resolve_manifest_profile(const SpeculationManifest& manifest,
                               const std::filesystem::path& artifact, const GpuKey& gpu,
-                              ResolvedSpeculation& out, std::string_view quant, const Json* chosen,
-                              bool fit_fallback) {
+                              ResolvedSpeculation& out, std::string_view quant, bool fit_fallback) {
     const std::string gpu_class = gpu.chain.empty() ? std::string("*") : gpu.chain.front();
     std::vector<std::string> available;
     for (const auto& d : manifest.drafters) {
@@ -897,7 +857,8 @@ void resolve_manifest_profile(const SpeculationManifest& manifest,
     // card's own classes comes first, whichever own key (a repository-wide profile of a nearer key
     // never before it, #1508), its measured fit fallback where its own drafter is not attached.
     // Several streams keep the chain's selection.
-    if (chosen == nullptr && gpu.streams <= 1) {
+    const Json* chosen = nullptr;
+    if (gpu.streams <= 1) {
         chosen = own_class_published(*profiles, gpu, served_repo({}, &manifest), available, quant,
                                      fit_fallback);
     }
@@ -923,13 +884,12 @@ void resolve_manifest_profile(const SpeculationManifest& manifest,
 
 // 3. No manifest: the registry entry of the model the artifact is (by its shape), over the
 //    drafters it carries as components.
-// `chosen`, when given: the profile a pair gave way to (gives_way), served as it is; else the one
-// measured on `repo`'s (the hub repository served) very weights on one of the card's own keys
-// first, as resolve_manifest_profile takes it.
+// The one measured on `repo`'s (the hub repository served) very weights on one of the card's own
+// keys first, as resolve_manifest_profile takes it.
 void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>& components,
                            const GpuKey& gpu, ResolvedSpeculation& out, std::string_view quant = {},
-                           const Json* chosen = nullptr, std::string_view repo = {},
-                           std::string_view how = "by the artifact's shape") {
+                           std::string_view repo = {},
+                           std::string_view how  = "by the artifact's shape") {
     const std::string gpu_class = gpu.chain.empty() ? std::string("*") : gpu.chain.front();
     // A GGUF converted with its MTP layers or DFlash drafter built in, never attached: the
     // entry's profile rather than the built-in drafter's untuned default.
@@ -943,7 +903,8 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
     // artifact converted without its manifest lost every repository-scoped profile and fell to
     // another class's, plain at 8 streams on an RTX 5070 Ti).
     const std::string_view served = served_repo(repo, nullptr);
-    if (chosen == nullptr && !served.empty() && gpu.streams <= 1) {
+    const Json* chosen            = nullptr;
+    if (!served.empty() && gpu.streams <= 1) {
         chosen = own_class_published(entry.profiles, gpu, served, available, quant, true);
     }
     const auto* published = chosen != nullptr
@@ -1143,37 +1104,26 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
     try {
         quant = artifact_quant(artifact);
     } catch (const std::exception&) {}
-    const Json* gave_way_to = nullptr; // the profile a pair choice gave way to (gives_way)
-    if (manifest && resolve_pair_profile(*manifest, artifact, gpu, out, gave_way_to)) {
+    if (manifest && resolve_pair_profile(*manifest, artifact, gpu, out)) {
         std::string origin;
         attach_class_load(manifest_profiles(*manifest, artifact, origin), gpu, manifest->repo, out,
                           quant);
         return out;
     }
     if (manifest) {
-        resolve_manifest_profile(*manifest, artifact, gpu, out, quant, gave_way_to);
-        // The pair gave way to this class's measured profile: the kinds it does not draft with
-        // are still weighed, each by its own evidence (as beside a pair's profile).
-        if (gave_way_to != nullptr && out.found()) {
-            std::optional<std::string> weights;
-            try {
-                weights = artifact_weights(artifact);
-            } catch (const std::exception&) {}
-            resolve_other_kinds(*manifest, artifact, gpu, weights.value_or(""), quant,
-                                hub_repo_of_artifact(artifact), rows_of(artifact), out);
-        }
+        resolve_manifest_profile(*manifest, artifact, gpu, out, quant);
     } else if (std::set<std::string> components;
                const auto* entry = entry_by_shape(artifact, components,
                                                   hub_repo_of_artifact(artifact), entry_by_repo)) {
         shape_entry = entry;
-        if (resolve_entry_pair(*entry, components, artifact, gpu, out, gave_way_to)) {
+        if (resolve_entry_pair(*entry, components, artifact, gpu, out)) {
             const std::string hub = hub_repo_of_artifact(artifact);
             attach_class_load(entry->profiles, gpu, served_repo(hub, nullptr), out, quant);
             return out;
         }
-        resolve_entry_profile(
-            *entry, components, gpu, out, quant, gave_way_to, hub_repo_of_artifact(artifact),
-            entry_by_repo ? "by the artifact's repository" : "by the artifact's shape");
+        resolve_entry_profile(*entry, components, gpu, out, quant, hub_repo_of_artifact(artifact),
+                              entry_by_repo ? "by the artifact's repository"
+                                            : "by the artifact's shape");
     }
     if (!out.found() && missing) {
         const std::string name = manifest_path(artifact).filename().string();
@@ -1196,13 +1146,14 @@ ResolvedSpeculation resolve_planned_speculation(
     const std::optional<SpeculationManifest>& manifest, const ModelEntry* entry,
     const std::set<std::string>& components, const GpuKey& gpu, const std::filesystem::path& label,
     std::string_view weights, std::string_view quant, std::string_view engine,
-    std::string_view repo, const std::optional<ProposalRows>& rows) {
+    std::string_view repo, const std::optional<ProposalRows>& rows,
+    std::shared_ptr<const RoundFacts> facts) {
     ResolvedSpeculation out;
     out.planned_rows = rows;
     SelectOptions options;
     options.proposal_rows   = rows;
-    const auto& registry = Registry::builtin();
-    const Json* gave_way_to = nullptr; // the class's measured profile a pair choice gave way to
+    options.facts           = std::move(facts);
+    const auto& registry    = Registry::builtin();
     // A checkpoint's own declaration (a bundle) overrides the registry, its pairs too.
     if (!registry.pairs().empty() && !(manifest && manifest->source == "bundle")) {
         std::vector<std::string> kinds;
@@ -1216,30 +1167,10 @@ ResolvedSpeculation resolve_planned_speculation(
             }
         }
         const std::string family = manifest ? manifest->engine : std::string(engine);
-        const auto attached = manifest ? attached_identities(*manifest)
-                                       : std::map<std::string, std::string>{};
-        // The drafters the published profiles may require: the usable ones by name (a
-        // component's name is its kind).
-        std::vector<std::string> available;
-        if (manifest) {
-            for (const auto& d : manifest->drafters) {
-                if (d.usable()) { available.push_back(d.name); }
-            }
-        } else {
-            available = kinds;
-        }
-        std::string profiles_origin;
-        const Json* profiles = manifest ? &manifest_profiles(*manifest, label, profiles_origin)
-                               : entry != nullptr ? &entry->profiles
-                                                  : nullptr;
+        const auto attached =
+            manifest ? attached_identities(*manifest) : std::map<std::string, std::string>{};
         auto choice = pair_choice(registry.pairs(), weights, family, kinds, label_bits(quant),
-                                  gpu_generation(gpu), options, attached, repo, &gpu);
-        if (choice && profiles != nullptr) {
-            gave_way_to = gives_way(*choice, *profiles, gpu,
-                                    served_repo(repo, manifest ? &*manifest : nullptr), available,
-                                    quant, true);
-            if (gave_way_to != nullptr) { choice.reset(); }
-        }
+                                  options, attached, repo, &gpu);
         if (choice) {
             // The model's own floors bound a fallback the pair does not cover (the head
             // fallback), as for a published profile.
@@ -1277,15 +1208,11 @@ ResolvedSpeculation resolve_planned_speculation(
     }
     if (manifest) {
         out.fallback = manifest->fallback.empty() ? "none" : manifest->fallback;
-        resolve_manifest_profile(*manifest, label, gpu, out, quant, gave_way_to);
-        // As at the start (resolve_speculation): the other kinds still weighed.
-        if (gave_way_to != nullptr && out.found()) {
-            resolve_other_kinds(*manifest, label, gpu, weights, quant, repo, options, out);
-        }
+        resolve_manifest_profile(*manifest, label, gpu, out, quant);
     } else if (entry != nullptr) {
         const std::string_view name = repo.substr(0, repo.find('@'));
         const bool listed           = !name.empty() && Registry::builtin().by_repo(name) == entry;
-        resolve_entry_profile(*entry, components, gpu, out, quant, gave_way_to, repo,
+        resolve_entry_profile(*entry, components, gpu, out, quant, repo,
                               listed ? "by the model's repository" : "by the artifact's shape");
     } else {
         out.notes.push_back("no drafter manifest would be written and no registry entry has this "
@@ -1330,7 +1257,10 @@ ResolvedSpeculation resolve_planned_speculation(
                 best = &pair;
             }
         }
-        if (best != nullptr) { out.planned_facts = best->round_facts; }
+        if (best != nullptr) {
+            out.planned_facts = options.facts ? facts_beside(*options.facts, *best->round_facts)
+                                              : *best->round_facts;
+        }
     }
     return out;
 }

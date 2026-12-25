@@ -291,9 +291,9 @@ class Violations(unittest.TestCase):
                  "using B = Board; " + "using C = B; " * 800,
                  "Board b " + "[[a]] " * 8000]
         for code in heads:
-            start = time.monotonic()
+            start = time.process_time()
             lint.violations(code)
-            self.assertLess(time.monotonic() - start, 3.0, code[:40])
+            self.assertLess(time.process_time() - start, 3.0, code[:40])
 
     def test_a_long_requires_clause_is_read_in_bounded_time(self):
         import time
@@ -304,9 +304,9 @@ class Violations(unittest.TestCase):
                 "requires_conj": "Board f(T) requires (a) && "}
         for name, u in unit.items():
             code = u * (50000 // len(u))
-            start = time.monotonic()
+            start = time.process_time()
             lint.violations(code)
-            self.assertLess(time.monotonic() - start, 1.0, name)
+            self.assertLess(time.process_time() - start, 1.0, name)
 
     def test_a_clause_longer_than_the_bound_is_not_followed(self):
         clause = " && ".join(["C<T>"] * 200)

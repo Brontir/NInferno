@@ -107,6 +107,8 @@ struct IsaRow {
     // The period of a chain of mma.sync through the accumulators (on sm_70 of a group of four
     // STEPs, each chained to the same STEP of the next mma.sync).
     std::optional<double> mma_dependent_latency;
+    // The SM clock (MHz) the probe's card ran while it multiplied: above its reference clock.
+    std::optional<double> sm_clock_mhz_mma;
 
     // ALU throughput, cycles per warp instruction at one SM sub-partition (clk).
     std::optional<double> int32_cycles_per_warp_instruction;

@@ -11,8 +11,8 @@
 // state's shift, so no block replaces a state another block still reads.
 #include "ninferno/ops/qwen4_ple.h"
 
+#include "core/cooperative_launch.cuh"
 #include "core/device.h" // CUDA_CHECK
-#include "core/device_class.h"
 
 #include <cooperative_groups.h>
 #include <cuda_bf16.h>
@@ -688,24 +688,12 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     a.channels    = channels;
 
     const int items1 = N * a.blocks, items2 = items1;
-    // every block of a cooperative grid resides at once: size it from the compiled kernel
-    const int resident = kernel_resident_ctas_per_sm(reinterpret_cast<const void*>(ple_post_kernel),
-                                                     kPostThreads, 0);
-    const int capacity = resident * current_device_class().sms;
+    const int capacity =
+        cooperative_ctas(reinterpret_cast<const void*>(ple_post_kernel), kPostThreads, 0, stream);
     need(capacity > 0, op, "the post kernel cannot reside on this device");
     const int blocks = std::max(1, std::min(std::max(items1, items2), capacity));
 
-    cudaLaunchConfig_t config{};
-    config.gridDim          = dim3(unsigned(blocks));
-    config.blockDim         = dim3(kPostThreads);
-    config.dynamicSmemBytes = 0;
-    config.stream           = stream;
-    cudaLaunchAttribute cooperative{};
-    cooperative.id              = cudaLaunchAttributeCooperative;
-    cooperative.val.cooperative = 1;
-    config.attrs                = &cooperative;
-    config.numAttrs             = 1;
-    CUDA_CHECK(cudaLaunchKernelEx(&config, ple_post_kernel, a));
+    launch_cooperative(ple_post_kernel, dim3(unsigned(blocks)), kPostThreads, 0, stream, a);
 }
 
 void qwen4_ple_commit(const Qwen4PleConvState& state, const Tensor& normalized,

@@ -11,10 +11,12 @@
 //     automatic context min(the model's own, kPlanUsefulContext); only when no quantization at or
 //     above kPlanQualityFloorBits reaches it does Auto step the target down (16K, then 8K own)
 //     before any shared pool;
-//   - a shared pool (fewer whole contexts than streams) comes next, and is said in plain words;
+//   - a shared pool (fewer whole contexts than streams) comes next, and is said in plain words: the
+//     largest whose longest request still holds 32K, then 16K, 8K and halves of that, so that a
+//     larger file never wins with a pool too short to use;
 //   - below kPlanQualityFloorBits only when nothing at or above the floor fits at all;
 //   - last, a quantization that fits only by giving up the class reserve kept for the desktop
-//     (a survival rung: the server starts it with a warning).
+//     (a survival rung: the server starts it with a warning), by the same steps.
 // Declared constants, no measurement.
 
 #include <cstddef>
@@ -103,17 +105,26 @@ enum class QuantPickTier : std::uint8_t {
 
 [[nodiscard]] std::string_view quant_pick_tier_name(QuantPickTier tier) noexcept;
 
+// Whether each stream of the tier holds a context of its own.
+[[nodiscard]] constexpr bool own_tier(QuantPickTier tier) noexcept {
+    return tier == QuantPickTier::Own || tier == QuantPickTier::OwnStepped ||
+           tier == QuantPickTier::OwnBelowFloor;
+}
+
 struct QuantPick {
     std::size_t index            = 0;
     QuantPickTier tier           = QuantPickTier::Own;
-    std::uint32_t target_context = 0; // the own context per stream the tier reached (0: shared)
+    // The step the tier reached: of each stream's own context, or, where they share a pool or the
+    // desktop's reserve is given up, of the longest request.
+    std::uint32_t target_context = 0;
     bool below_floor             = false;
     bool low_quality             = false;
 };
 
 // The rule's pick (nullopt: nothing fits). Tiers in order: Own at the first target, OwnStepped at
-// the later ones (automatic), Shared, OwnBelowFloor at the targets, SharedBelowFloor, Desktop.
-// Within a tier the order of quant_ranks_above. `fits[i]` is candidate i's.
+// the later ones (automatic), Shared, OwnBelowFloor at the targets, SharedBelowFloor, Desktop; the
+// shared ones and Desktop at the longest step their longest request holds: the targets, then halves
+// of the last. Within a step the order of quant_ranks_above. `fits[i]` is candidate i's.
 [[nodiscard]] std::optional<QuantPick>
 largest_fitting_quant(const std::vector<QuantCandidate>& candidates,
                       const std::vector<QuantFit>& fits, const QuantAsk& ask);

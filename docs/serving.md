@@ -89,9 +89,11 @@ For a hub id:
   context and streams on this GPU's card type, and the log says which (`quant | ...`):
   - "fits" means each stream holds the asked context of its own; with an automatic context, at
     least 32K each (or the model's own length), then 16K, then 8K, before the streams share one
-    pool, and that is logged in plain words; with several streams and no `--max-context`, the
-    start keeps the context it chose the file for as the automatic context's ceiling
-    (`--max-context-cap`);
+    pool, and that is logged in plain words; of the files that only leave room for a shared pool it
+    takes the largest that still holds 32K for one request, then 16K, then 8K;
+  - with several streams and no `--max-context`, a start that gives each 32K or more keeps that
+    promise with a ceiling on every request (`--max-context-cap`); with less for each, one request
+    may take the whole pool;
   - below 3.5 bits per weight only when nothing larger fits at all;
   - a quantization already downloaded that fits is kept, so other flags do not download another
     file;

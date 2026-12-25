@@ -14,6 +14,7 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/device_class.h"
+#include "core/kernel_recording.h"
 #include "core/sha256.h"
 #include "core/ggml_frag.h"
 #include "core/weight.h"
@@ -2197,14 +2198,40 @@ int check_relocation(const Case& base, std::uint32_t seed,
             l.weights.prestage_next   = &second.weights;
             const Call call{wide, false};
             const ops::ScopedPrefillRoutes profile(false);
-            const auto p = plan_of(call);
-            (void)run_op(c, l, x, 0, call.t, residual, &p);
-            const bool queued = pre.pending == &second.weights;
-            const Run run     = run_op(c, second, x, 0, call.t, residual, &p);
-            std::size_t want  = 0;
+            const auto p     = plan_of(call);
+            std::size_t want = 0;
             for (std::size_t i = 0; i < calls.size(); ++i) {
                 if (calls[i].t == wide && !calls[i].w4a8) want = i;
             }
+            // The kernel warm-up records the first's call, and a prompt's chunk may end there: the
+            // recording ends all the same, twice, and the second's call takes none of its copies.
+            {
+                const std::size_t bytes = static_cast<std::size_t>(wide) * c.hidden * 2;
+                DeviceBuffer in(bytes), out(bytes);
+                DeviceArena workspace(std::max<std::size_t>(
+                    ops::moe_workspace_bytes(l.weights, c.config, wide, wide), 256));
+                const Tensor tx(in.p, DType::BF16, {c.hidden, wide});
+                Tensor tout(out.p, DType::BF16, {c.hidden, wide});
+                const DeviceContext device;
+                for (int time = 0; time < 2; ++time) {
+                    KernelRecording recording(device);
+                    ops::detail::moe::moe_with_plan(tx, l.weights, c.config, c.epilogue, tout,
+                                                    workspace, device.stream, p);
+                    RecordedKernels found;
+                    recording.finish(found);
+                }
+                check(cudaMemset(staging.p, 0xff, staging.bytes), "nothing copied");
+                const Run run = run_op(c, second, x, 0, call.t, residual, &p);
+                if (std::memcmp(run.out.data(), reference[want].out.data(), run.out.size() * 2) !=
+                    0) {
+                    std::cerr << c.label << " after a recording T=" << wide
+                              << ": bytes differ from the banks'\n";
+                    ++failures;
+                }
+            }
+            (void)run_op(c, l, x, 0, call.t, residual, &p);
+            const bool queued = pre.pending == &second.weights;
+            const Run run     = run_op(c, second, x, 0, call.t, residual, &p);
             if (!queued || pre.pending != nullptr ||
                 std::memcmp(run.out.data(), reference[want].out.data(), run.out.size() * 2) != 0) {
                 std::cerr << c.label << " prestaged T=" << wide

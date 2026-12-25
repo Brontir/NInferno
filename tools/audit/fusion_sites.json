@@ -119,7 +119,7 @@
                     "function": "ggml_mmq_gated_pair"
                 },
                 "rule_today":
-                    "segmented_swiglu_pair (segmented_projection.cpp) tries the ggml vec gated pair for T <= kGgmlVecMaxTokens, else ggml_mmq_gated_pair. Each pair function is decided by its `takes` lambda: both halves must take the kernel as a call alone would (tuner timing up to kMmqMaxTokens, else select_route above kMmqMaxTokens (16) with rows a multiple of kRowMultiple), and the workspace must hold the pair. The MMQ pair is not one launch (FP32 plane, then generic_mmq_epilogue.cu reads it back). Otherwise two projections + silu_mul.",
+                    "segmented_swiglu_pair (segmented_projection.cpp) tries the ggml vec gated pair for T <= kGgmlVecMaxTokens, else ggml_mmq_gated_pair. Both are decided by gated_pair_launches: each half's call, with the workspace such a call is given, must run on the kernel by its own answer (the ring tile's rule, the duels of a start, the ranking) or by the evidence walk's, neither may have the tile a start's rounds gave it beside a companion, and the workspace must hold the pair. The pair then records both calls (stands_for): the next start's rounds time the tile for them, and no duel times one alone. The MMQ pair is not one launch (FP32 plane, then generic_mmq_epilogue.cu reads it back). Otherwise two projections + silu_mul.",
                 "alternatives": [
                     "vec gated pair (T <= kGgmlVecMaxTokens)",
                     "MMQ plane + epilogue launch",
@@ -129,14 +129,14 @@
                 "priced": {
                     "status": "partial",
                     "by":
-                        "the halves' route choice (tuner timing or select_route); the pair against two projections + silu_mul is not priced",
+                        "the halves' route answers, and beside a companion the time of whole rounds with the pair and with the tile for both halves; the pair against two projections + silu_mul is not priced call by call",
                     "unpriced": "plane read-back, launches"
                 },
                 "byte_promise": "OwnOrder",
                 "one_card_literal": false,
                 "evidence": [
                     "#617 analysis, section 1 and Q5 item 1",
-                    "tests/ops/linear/test_segmented_swiglu.cpp runs segmented_swiglu on the device against the FP64 oracle at 1-8, 9/12/16 and 520 tokens, whichever route the build picks; it asserts that the vec gated pair ran (at least one width per format pair), the per-token memcmp of the pair at two widths, and the oracle on every call. It does not assert that the MMQ pair ran: where the tuner rejects the pair at 9/12/16 tokens (a count is printed, not checked) or the prefill slices do not qualify, those widths run the two-projection fallback and still pass, so the MMQ pair is oracle-checked only on a GPU whose tuner takes it"
+                    "tests/ops/linear/test_segmented_swiglu.cpp runs segmented_swiglu on the device against the FP64 oracle at 1-8, 9/12/16 and 520 tokens, once as the build decides and once with --decode-route pinned to the pair's kernel; it asserts that the pair runs exactly where gated_pair_launches says (under the pin at every width of 1-16 the kernel takes, the MMQ pair's too), the per-token memcmp of the vec pair at two widths, and the oracle on every call. tests/ops/linear/test_route_duel.cpp holds the same rule without a device for every pair of formats, one to four sequences and the prefill"
                 ],
                 "invariant_pin": "unreviewed",
                 "parity_test": null,
@@ -1095,7 +1095,7 @@
                     "function": "ggml_vec_gated_pair"
                 },
                 "rule_today":
-                    "Tried by segmented_swiglu_pair for T <= kGgmlVecMaxTokens (8): each half must take the vec kernel as a call alone would (ggml_vec_takes_tuned, the tuner times the problem first) and the workspace must hold the pair. When it returns false the caller runs two projections + silu_mul (it does not fall through to MMQ: that band starts above T = 8, see mmq_gated_pair).",
+                    "Tried by segmented_swiglu_pair for T <= kGgmlVecMaxTokens (8), decided by gated_pair_launches as mmq_gated_pair is, and the workspace must hold the pair. When it returns false the caller runs two projections + silu_mul (it does not fall through to MMQ: that band starts above T = 8, see mmq_gated_pair).",
                 "alternatives": [
                     "vec gated pair (one launch per half pair)",
                     "two projections + silu_mul"
@@ -1103,7 +1103,7 @@
                 "priced": {
                     "status": "partial",
                     "by":
-                        "each half's tuned route choice; the pair against two projections is not priced",
+                        "as mmq_gated_pair",
                     "unpriced": "launches"
                 },
                 "byte_promise": "OwnOrder",

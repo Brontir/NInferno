@@ -83,7 +83,10 @@ SHA-256 of the target's weight files as the hub lists them (the pair's key; orde
 --quant the quantization label ("Q4_K_M"; "" for a checkpoint's own weights: its bit class). The
 card's generation comes from the tune's GPU class through the PCI facts table
 (src/core/data/gpu_facts.json: "ad104" is sm89). A pair of the same target, generation and GPU class
-is replaced.
+is replaced. A tune of this speculation engine (src/spec/profile.h kSpecEngineVersion) also takes out
+the former engine's records it leaves without a use: those of its model, by the repository's name
+(repo_model), whose every drafter mode today's records of that model measured (a start reads a
+former record only where no record of today answers, src/spec/pairs.h).
 
 --from-user-run takes a user's spec-tune from the measurement kit (tools/kit/measure.py --spec-tune;
 docs/maintainer/user-measurement-kit.md) as a candidate:
@@ -484,8 +487,56 @@ def pair_of(tune: dict, manifest: dict, target: str, quant: str, weights: list[s
     return pair
 
 
+@functools.lru_cache(maxsize=1)
+def spec_engine() -> str:
+    """The speculation engine's version a tune of today carries (src/spec/profile.h)."""
+    text = (Path(__file__).resolve().parents[2] / "src" / "spec" / "profile.h").read_text("utf-8")
+    return re.search(r'kSpecEngineVersion\s*=\s*"([^"]+)"', text).group(1)
+
+
+def names_bits(word: str) -> bool:
+    """Whether a word is a quantization label (src/core/quant_label.h quant_label_bits)."""
+    return "bf16" in word or "f16" in word or "f32" in word or "fp4" in word or \
+        re.search(r"(?:^|[-_])[it]?q[0-9]", word) is not None
+
+
+# The words of a repository's name that say how its weights are stored, not which they are.
+STORED_AS = frozenset("gguf mtp i1 ud awq gptq fp8 int4 int8 4bit 8bit imatrix dynamic".split())
+
+
+def repo_model(repo: str) -> str:
+    """The model a repository holds, by its name (src/spec/pairs.h repo_model)."""
+    name = re.split(r"[@ ]", repo)[0].lower().rsplit("/", 1)[-1]
+    prefix = re.match(r"[^-.0-9_]*_", name)  # "Qwen_Qwen3.8-27B": the owner of what was quantized
+    name = name[prefix.end():] if prefix else name
+    return "-".join(w for w in name.split("-") if w and w not in STORED_AS and not names_bits(w))
+
+
+def modes_of(pair: dict) -> set[str]:
+    return {m.get("config", "plain").split(":")[0]
+            for m in pair["tune"].get("measurements", [])} - {"plain"}
+
+
+def without_covered(pairs: list[dict]) -> list[dict]:
+    """`pairs` without the former engine's records that nothing reads any more: today's records of
+    their model measured every mode they did."""
+    def today(pair: dict) -> bool:
+        return pair["tune"]["key"].get("engine") == spec_engine()
+
+    def model(pair: dict) -> tuple:
+        return pair.get("engine"), repo_model(pair.get("target_repo", ""))
+
+    measured: dict = {}
+    for p in pairs:
+        if today(p):
+            measured.setdefault(model(p), set()).update(modes_of(p))
+    return [p for p in pairs if today(p) or model(p) not in measured
+            or not modes_of(p) <= measured[model(p)]]
+
+
 def put_pair(pairs: list[dict], pair: dict) -> list[dict]:
-    """`pairs` with `pair` in the place of one of the same target, generation and GPU class."""
+    """`pairs` with `pair` in the place of one of the same target, generation and GPU class, and
+    without the former records it leaves unread (without_covered)."""
     same = lambda p: (p.get("target") == pair["target"] and p.get("generation") == pair["generation"]
                       and (p.get("tune") or {}).get("key", {}).get("gpu") == pair["tune"]["key"]["gpu"])
     kept = [p for p in pairs if not same(p)]
@@ -505,7 +556,7 @@ def put_pair(pairs: list[dict], pair: dict) -> list[dict]:
                       "(run tools/spec/round_facts.py)", file=sys.stderr)
         if same(p) and "lab_board" in p and "lab_board" not in pair:
             pair["lab_board"] = p["lab_board"]
-    return kept + [pair]
+    return without_covered(kept + [pair])
 
 
 def chip(gpu_class: str) -> str:

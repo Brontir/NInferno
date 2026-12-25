@@ -19,7 +19,7 @@ void launch_wide_prepare(WideOrder order, const GemmArgs& a, int columns, const 
         : order == WideOrder::Nibbles  ? wide::wide_prepare_kernel<WideOrder::Nibbles>
         : order == WideOrder::Pairs    ? wide::wide_prepare_kernel<WideOrder::Pairs>
                                        : wide::wide_prepare_kernel<WideOrder::Straight>;
-    const int ctas    = wide_prepare_ctas(a.tokens);
+    const int ctas    = wide_prepare_ctas(wide_unit_tokens(a.tokens, columns));
     const auto shared = static_cast<std::size_t>(wide::prepare_shared(a.k));
     static ::ninferno::PerDevice<wide::AskedSplit> asked[kWideOrders];
     wide::ask_device(asked[static_cast<int>(order)], kernel, wide::kPrepareMost, under);

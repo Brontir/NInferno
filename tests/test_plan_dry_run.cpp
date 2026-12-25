@@ -826,7 +826,12 @@ void test_properties() {
                                           (wider.fits == live.fits && wider.rung == live.rung &&
                                            wider.reserve == live.reserve &&
                                            wider.weight_bytes == live.weight_bytes),
-                                      what + ": another board's SMs move the stack alone");
+                                      what + ": another board's SMs move the stack alone (rung " +
+                                          std::to_string(live.rung) + " and " +
+                                          std::to_string(wider.rung) + ", " +
+                                          std::to_string(live.margins.allowance >> 20) + " and " +
+                                          std::to_string(wider.margins.allowance >> 20) +
+                                          " MiB for the warm-up)");
                             }
                             // Total: a rung, or a refusal with a reason.
                             check(plan.planned && !plan.ladder.empty(), what + ": planned");
@@ -961,8 +966,29 @@ void test_rule() {
     fits[2] = fit(QuantFitState::Shared, 0, 15000);
     pick    = rt::largest_fitting_quant(c, fits, auto4);
     check(pick && c[pick->index].label == "Q6_K" && pick->tier == QuantPickTier::Shared &&
-              !pick->below_floor,
+              !pick->below_floor && pick->target_context == 8192,
           "nothing at the floor holds 8K each: the shared pool of the largest, not 3 bits own");
+    // The pool's longest request has the steps of an own context: a larger file whose pool is
+    // shorter waits for the next one.
+    fits[2] = fit(QuantFitState::Shared, 0, 40000);
+    pick    = rt::largest_fitting_quant(c, fits, auto4);
+    check(pick && c[pick->index].label == "Q3_K_M" && pick->tier == QuantPickTier::Shared &&
+              pick->target_context == 32768,
+          "shared: 32K for one request before a larger file with 9,000");
+    fits[2] = fit(QuantFitState::Shared, 0, 30000);
+    fits[3] = fit(QuantFitState::Shared, 0, 17000);
+    pick    = rt::largest_fitting_quant(c, fits, auto4);
+    check(pick && c[pick->index].label == "Q4_K_M" && pick->target_context == 16384,
+          "shared: then the largest that holds 16K for one");
+    for (const QuantFitState state : {QuantFitState::Shared, QuantFitState::Desktop}) {
+        fits = {fit(QuantFitState::No), fit(QuantFitState::No), fit(state, 0, 7808),
+                fit(state, 0, 5504),    fit(state, 0, 1024),    fit(QuantFitState::No)};
+        pick = rt::largest_fitting_quant(c, fits, auto4);
+        check(pick && c[pick->index].label == "Q4_K_M" && pick->target_context == 4096,
+              "below 8K the steps go on by halves, the desktop's reserve given up too");
+    }
+    fits[0] = fit(QuantFitState::Own, 98304);
+    fits[1] = fit(QuantFitState::Own, 65536);
     for (std::size_t i = 2; i < 5; ++i) { fits[i] = fit(QuantFitState::No); }
     pick = rt::largest_fitting_quant(c, fits, auto4);
     check(pick && c[pick->index].label == "IQ3_XXS" && pick->tier == QuantPickTier::OwnBelowFloor &&
@@ -1072,6 +1098,11 @@ void test_rule() {
                     check(!(r.fit.state == QuantFitState::Own &&
                             r.fit.own_context >= plan.pick->target_context),
                           what + ": no larger quantization holds the target each: " +
+                              r.listing.quant + " over " + chosen.listing.quant);
+                } else {
+                    check(!(r.fit.state == chosen.fit.state &&
+                            r.fit.context >= plan.pick->target_context),
+                          what + ": no larger quantization holds the pick's step for one: " +
                               r.listing.quant + " over " + chosen.listing.quant);
                 }
             }
@@ -1675,7 +1706,7 @@ void test_automatic_start_keeps_the_drafter() {
     // One request beside weights that leave MTP its context and beside ones that hardly do: it
     // holds 32K or half of what plain decode does, at the widest prefill chunk that leaves it so.
     bool wide = false, narrow = false;
-    for (const double gib : {12.0, 13.5, 14.1}) {
+    for (const double gib : {12.0, 13.5, 14.1, 14.2}) {
         const auto start       = start_of("RTX 4070 Ti SUPER", "UD-IQ4_XS",
                                           static_cast<std::uint64_t>(gib * kGiB), 1, std::nullopt);
         const std::string what = "one request beside " + std::to_string(gib) + " GiB: ";
@@ -1722,6 +1753,239 @@ void test_automatic_start_keeps_the_drafter() {
     std::cout << "pinned pools: drafted " << drafted << ", plain " << plain << '\n';
 }
 
+// The choice may take another activation mode than its options came with. A start then resolves its
+// drafter in that mode, whose rounds are priced by other kernels, and the plan of the choice reads
+// the same subject.
+void test_choice_activations() {
+    using Mode = ninferno::ActivationMode;
+    int others = 0;
+    for (const char* board : {"RTX 3090", "RTX 4090", "RTX 5090"}) {
+        std::string error;
+        const auto device = pr::plan_device_of_board(board, &error);
+        check(device.has_value(), std::string(board) + ": " + error);
+        if (!device) { continue; }
+        for (const Mode asked : {Mode::Fast, Mode::Exact}) {
+            const std::string what =
+                std::string(board) + (asked == Mode::Fast ? " asked fast: " : " asked exact: ");
+            pr::PlanSourceFacts facts;
+            facts.model                   = qwen27b(14252845984ULL);
+            facts.shape.hidden_size       = 5120;
+            facts.shape.num_hidden_layers = 64;
+            facts.shape.vocab_size        = 248320;
+            facts.shape.builtin_mtp       = true;
+            facts.shape.active_params     = 27e9;
+            const pr::PlannedTarget target{.repo   = "unsloth/Qwen3.8-27B-GGUF",
+                                           .facts  = facts,
+                                           .gguf   = true,
+                                           .quant  = "UD-IQ4_XS",
+                                           .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"};
+            const auto in = [&](Mode mode) {
+                ninferno::spec::GpuKey gpu = pr::gpu_key_of(*device);
+                gpu.activations            = mode;
+                return pr::planned_subject(target, gpu);
+            };
+            pr::SpeculationSubject subject = in(asked);
+            std::vector<Mode> resolved;
+            subject.at_activations = [&](Mode mode) {
+                resolved.push_back(mode);
+                return in(mode);
+            };
+            const pr::LaunchPlanOptions o =
+                pr::launch_options({.max_context = 32768, .max_concurrency = 1});
+            pr::DryRunInputs inputs;
+            inputs.device              = *device;
+            inputs.gpu                 = pr::gpu_key_of(*device);
+            inputs.gpu.activations     = asked;
+            inputs.options             = o.options;
+            inputs.options.activations = asked;
+            inputs.ask                 = o.ask;
+            inputs.subject             = &subject;
+            const auto served = pr::choose_at_weights(facts, inputs, inputs.pins, "UD-IQ4_XS");
+            check(served && served->choice.chosen, what + "a choice");
+            if (!served || !served->choice.chosen) { continue; }
+            const pr::StartAxes axes = pr::start_axes(*served, inputs.pins);
+            check(resolved.empty() && axes.activations.has_value(), what + "it takes a mode");
+            if (!axes.activations) { continue; }
+            (void)pr::plan_at_choice(facts, inputs, *served, inputs.pins,
+                                     pr::plan_model(facts, inputs));
+            const bool moved = *axes.activations != asked;
+            check(resolved == (moved ? std::vector<Mode>{*axes.activations} : std::vector<Mode>{}),
+                  what + "the plan resolves the drafter in the mode the choice took");
+            others += moved ? 1 : 0;
+        }
+    }
+    check(others > 0, "a choice took another mode than was asked");
+}
+
+// The ceiling a launch of several requests takes under an automatic context (DECISIONS 187), over
+// the free memory of a card. It keeps the 32,768 tokens each request is promised; below that there
+// is one only where the pool holds less for all of them at once than the plan under it, or leaves
+// no room for the drafter. So up to the promise more free memory never makes the longest request
+// of a plain start shorter.
+void test_launch_ceiling() {
+    struct Model {
+        const char* name;
+        rt::PlanModelFacts facts;
+        const char* kv;
+        bool drafts;
+    };
+
+    int pooled = 0, promised = 0, drafted = 0;
+    for (const Model& m : {Model{"gpt-oss", gptoss20b(12 * kGiB), "fp8", false},
+                           Model{"27B", qwen27b(12 * kGiB), "int8", false},
+                           Model{"27B behind its drafter", qwen27b(12 * kGiB), "int8", true}}) {
+        pr::PlanSourceFacts shape;
+        shape.model                   = m.facts;
+        shape.shape.hidden_size       = 5120;
+        shape.shape.num_hidden_layers = 64;
+        shape.shape.vocab_size        = 248320;
+        shape.shape.builtin_mtp       = m.drafts;
+        shape.shape.active_params     = 27e9;
+        const std::vector<pr::QuantListing> listing{
+            {.quant = "UD-IQ4_XS", .format = "gguf", .bytes = m.facts.weight_bytes, .bits = 4}};
+        for (const std::uint32_t streams : {2U, 4U, 8U}) {
+            if (m.drafts && streams != 4) { continue; } // a plan with drafters is a second's work
+            std::uint32_t longest = 0;
+            // 1 to 11 GiB beside the weights
+            for (int step = 10; step <= 110; step += m.drafts ? 20 : 4) {
+                pr::DryRunInputs inputs;
+                inputs.device            = card(24, 89);
+                inputs.device.free_bytes = static_cast<std::uint64_t>((12 + step * 0.1) * kGiB);
+                inputs.gpu               = pr::gpu_key_of(inputs.device);
+                inputs.gpu.streams       = streams;
+                const pr::LaunchPlanOptions o =
+                    pr::launch_options({.max_concurrency = streams,
+                                        .kv_dtype        = m.kv,
+                                        .spec            = m.drafts ? "auto" : "none"});
+                inputs.options = o.options;
+                inputs.ask     = o.ask;
+                inputs.pins.kv = true;
+                std::optional<pr::SpeculationSubject> subject;
+                if (m.drafts) {
+                    subject = pr::planned_subject(
+                        pr::PlannedTarget{.repo   = "unsloth/Qwen3.8-27B-GGUF",
+                                          .facts  = shape,
+                                          .gguf   = true,
+                                          .quant  = "UD-IQ4_XS",
+                                          .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
+                        inputs.gpu);
+                    inputs.subject = &*subject;
+                }
+                const pr::QuantPlan plan = pr::plan_quants(shape, listing, inputs);
+                const pr::QuantRow& row  = plan.rows.front();
+                const auto* chosen       = row.planned.plan.chosen();
+                if (chosen == nullptr || chosen->rung.survival) { continue; }
+                const std::string at = std::string(m.name) + " for " + std::to_string(streams) +
+                                       ", " + std::to_string(step) + " tenths of a GiB";
+                const bool own    = row.fit.state == rt::QuantFitState::Own;
+                const auto drafts = [](const pr::PlannedSpeculation& p) {
+                    return p.speculation.engine.backend != ninferno::SpeculativeBackend::None;
+                };
+                if (own && row.launch_context != 0 && row.launch_context < 32768) {
+                    const pr::PlannedSpeculation pool = pr::plan_model(shape, inputs);
+                    const auto* shared                = pool.plan.chosen();
+                    check(shared == nullptr || shared->rung.survival ||
+                              shared->rung.kv_pages < chosen->rung.kv_pages ||
+                              (drafts(row.planned) && !drafts(pool)),
+                          at + ": a ceiling that only refuses a longer request");
+                }
+                if (own && row.fit.own_context >= 32768) {
+                    ++promised;
+                    check(row.launch_context >= 32768 || own_fit(row.planned.plan),
+                          at + ": each keeps what it is promised");
+                    continue;
+                }
+                if (!m.drafts) {
+                    check(chosen->rung.max_context >= longest, at + ": a shorter longest request");
+                    longest = chosen->rung.max_context;
+                }
+                if (!own || own_fit(row.planned.plan) || row.launch_context != 0) { continue; }
+                ++(m.drafts ? drafted : pooled);
+                check(m.drafts ||
+                          chosen->rung.kv_pages >=
+                              std::uint64_t{streams} * rt::plan_context_pages(row.fit.own_context),
+                      at + ": without a ceiling the pool holds as much for all");
+                check(chosen->rung.max_context > row.fit.own_context,
+                      at + ": without a ceiling one may be longer");
+                check(plan.rule.find("for each stream at once") != std::string::npos &&
+                          plan.rule_params.value("longest_context", 0U) == chosen->rung.max_context,
+                      at + ": the rule's line says both (" + plan.rule + ")");
+                const nlohmann::json doc =
+                    pr::dry_plan_document(shape, "test/repo", "hub", inputs, row.planned, &plan);
+                check(doc["pick"]["context"] == chosen->rung.max_context &&
+                          doc["pick"]["target_context"].get<std::uint32_t>() <= row.fit.own_context,
+                      at + ": the pick's context is what the launch gets");
+            }
+        }
+    }
+    check(pooled > 0 && promised > 0 && drafted > 0,
+          "starts without a ceiling, plain and behind a drafter, and starts at the promise");
+    std::cout << "ceilings: " << pooled << " pools without one, " << drafted
+              << " behind a drafter, " << promised << " promised\n";
+}
+
+// Its rule by itself: four requests that hold 16,384 tokens each of their own.
+void test_launch_takes_ceiling() {
+    const rt::QuantAsk ask{.concurrency = 4, .native = 262144};
+    const auto plan = [](std::uint32_t kv_tokens, bool drafts, bool survival = false) {
+        pr::PlannedSpeculation out;
+        out.plan.fits   = true;
+        out.plan.probed = rt::DryRunRung{
+            .rung = {.max_context = kv_tokens, .kv_pages = kv_tokens / 64, .survival = survival}};
+        out.speculation.engine.backend =
+            drafts ? ninferno::SpeculativeBackend::Mtp : ninferno::SpeculativeBackend::None;
+        return out;
+    };
+    const auto takes = [&](const pr::PlannedSpeculation& pool, const pr::PlannedSpeculation& capped,
+                           std::uint32_t context = 16384) {
+        return pr::launch_takes_ceiling(pool, capped, context, ask);
+    };
+    check(!takes(plan(65536, false), plan(65536, false)), "a pool that holds as much has none");
+    check(!takes(plan(65536, true), plan(65536, true)), "nor one beside a drafter");
+    check(takes(plan(131072, true), plan(131072, true), 32768), "the promise keeps its ceiling");
+    check(takes(plan(65472, false), plan(65536, false)), "a pool that holds less keeps it");
+    check(!takes(plan(40960, true), plan(40960, true)),
+          "less than the plan under it, not than all");
+    check(takes(plan(65536, false), plan(65536, true)), "a pool without the drafter keeps it");
+    check(!takes(plan(65536, true), plan(65536, false)), "one that has it alone does not");
+    check(takes(plan(65536, false, true), plan(65536, false)),
+          "a pool on a survival rung keeps it");
+    check(takes({}, plan(65536, false)), "as does one that does not fit");
+}
+
+// The rule's line names a larger quantization where it was passed over for a longer pool, not one
+// that holds the step too and decodes plainly.
+void test_rule_line_names_longer_pools() {
+    const auto line = [](std::uint32_t larger_context) {
+        pr::QuantPlan plan;
+        for (const std::uint32_t context : {larger_context, 40960U}) {
+            pr::QuantRow row;
+            row.listing.quant             = plan.rows.empty() ? "Q6_K" : "Q5_K_M";
+            row.candidate.label           = row.listing.quant;
+            row.candidate.bits_per_weight = plan.rows.empty() ? 6.6 : 5.8;
+            row.fit = {.state = rt::QuantFitState::Shared, .context = context};
+            plan.rows.push_back(row);
+        }
+        plan.ask = {.concurrency = 8, .native = 262144};
+        plan.pick =
+            rt::QuantPick{.index = 1, .tier = rt::QuantPickTier::Shared, .target_context = 32768};
+        plan.plain_largest_index = 0;
+        pr::DryRunInputs inputs;
+        inputs.device                 = card(24, 89);
+        const pr::LaunchPlanOptions o = pr::launch_options({.max_concurrency = 8});
+        inputs.options                = o.options;
+        inputs.ask                    = o.ask;
+        const std::string text        = pr::quant_rule_line(plan, inputs);
+        return std::pair{text, plan.rule_params.value("larger", std::string())};
+    };
+    const auto [shorter, named] = line(10240);
+    check(named == "Q6_K" && shorter.find("the larger Q6_K would hold 10,240") != std::string::npos,
+          "a pool too short is named: " + shorter);
+    const auto [as_long, none] = line(36864);
+    check(none.empty() && as_long.find("the larger") == std::string::npos,
+          "one that holds the step too is not: " + as_long);
+}
+
 // DECISIONS 197. The choice plans an idle RTX 5070 Ti on 15.06 GiB, by its estimate, and the start
 // on the 15.44 it measured there. Where the choice narrowed the chunk for the drafter, the start
 // has the context and the pool it had at the narrowed chunk, whatever the memory: a pinned pool the
@@ -1739,7 +2003,7 @@ void test_start_widens_a_narrowed_chunk() {
     const auto device = pr::plan_device_of_board("RTX 5070 Ti", &error);
     check(device.has_value(), "RTX 5070 Ti: " + error);
     if (!device) { return; }
-    std::vector<Start> starts = {{kIq4, 1, 39936}, {kIq4, 1, 43008}, {kIq4, 1, 46080}};
+    std::vector<Start> starts = {{kIq4, 1, 43008}, {kIq4, 1, 44544}, {kIq4, 1, 46080}};
     for (const std::uint32_t lanes : {4U, 2U, 1U}) { starts.push_back({13000000000ULL, lanes, 0}); }
     for (std::size_t i = 0; i < starts.size(); ++i) {
         const Start s          = starts[i];
@@ -3143,6 +3407,44 @@ void test_spec_not_run() {
           "--spec mtp --draft-tokens 3 on Qwen plans");
 }
 
+// --expert-offload over every family the Engine serves: the plan refuses it where a start does,
+// with a refusal that names the families of the one list both decide by, and every family of the
+// list is served. The plan of a Qwen 3.6 MoE placed its experts in host memory, and the start
+// refused it after the download.
+void test_expert_offload_not_run() {
+    pr::DryRunInputs inputs;
+    inputs.options.expert_offload = ninferno::ExpertOffload::Auto;
+    std::size_t offloaded         = 0;
+    for (const rt::FamilyEntry& family : rt::families()) {
+        const std::string type(family.model_type);
+        pr::PlanSourceFacts facts;
+        facts.model                  = moe35b(16 * kGiB);
+        facts.model.model_type       = type;
+        facts.model.experts          = 256;
+        const pr::PinRefusal refusal = pr::pin_refusal(facts, inputs);
+        if (rt::expert_offload_family(type)) {
+            ++offloaded;
+            check(refusal.code.empty(), type + " offloads its experts, and the plan refuses it");
+            continue;
+        }
+        bool named = refusal.why.find("(" + type + ")") != std::string::npos;
+        for (const rt::ExpertOffloadFamily& listed : rt::kExpertOffloadFamilies) {
+            named = named && refusal.why.find(listed.name) != std::string::npos;
+        }
+        check(refusal.code == "expert_offload_not_run" && named,
+              type + " keeps its experts on the GPU: refused, the families named (" + refusal.why +
+                  ")");
+    }
+    check(offloaded == rt::kExpertOffloadFamilies.size(),
+          "a family of the expert offload list is not served");
+    pr::PlanSourceFacts dense;
+    dense.model            = moe35b(16 * kGiB);
+    dense.model.model_type = "gemma4_text";
+    check(pr::pin_refusal(dense, inputs).why == rt::kNoRoutedExperts,
+          "a Gemma 4 without experts is refused in the loader's words");
+    check(pr::pin_refusal(dense, {}).code.empty(), "without --expert-offload nothing is refused");
+}
+
 // A row's bytes are its own tensor table where its header was read (product::plan_quants_read):
 // the chosen GGUF row's table is read when unknown and the table planned again with it, so the
 // bytes it shows are the ones its start uploads; a row with no table keeps its file size.
@@ -3745,6 +4047,10 @@ int main() {
     test_start_attaches_drafters();
     test_start_attaches_only_drafters_it_runs();
     test_automatic_start_keeps_the_drafter();
+    test_choice_activations();
+    test_launch_ceiling();
+    test_launch_takes_ceiling();
+    test_rule_line_names_longer_pools();
     test_start_widens_a_narrowed_chunk();
     test_properties();
     test_rows_at_choice();
@@ -3755,6 +4061,7 @@ int main() {
     test_cached_quants();
     test_kv_options();
     test_spec_not_run();
+    test_expert_offload_not_run();
     test_plan_now();
     test_moe_routes();
     test_speed_why_json();

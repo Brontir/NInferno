@@ -198,21 +198,10 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
             served_load(p, served->menu.primary.config, per_request, ask.thinking);
         const std::vector<spec::LoadBound>& load = table.load;
         // A bounded depth's gain, measured or priced from a deeper one's as the load table prices
-        // it (spec::priced_gain: a published profile lists its choices' depths alone): the choice's
-        // sections' (per choice), or, where the table judges one configuration on every group of
-        // sections its requests decode, the worst group's, as that table weighs it
-        // (spec::facts_load_one).
-        const auto gain_at = [&](const spec::SpecConfig& at) -> std::optional<double> {
-            if (!table.one_configuration) { return spec::priced_gain(p, at, thinking); }
-            std::optional<double> worst;
-            for (const bool group : {true, false}) {
-                if (group && !ask.thinking) { continue; }
-                if (const auto g = spec::priced_gain(p, at, group)) {
-                    worst = worst ? std::min(*worst, *g) : *g;
-                }
-            }
-            return worst;
-        };
+        // it (spec::priced_gain: a published profile lists its choices' depths alone), on the
+        // sections the one-request gain is of. Where the table judges one configuration on every
+        // group of sections its requests decode (spec::facts_load_one), the worst group bounds the
+        // depth; the speed counted here stays the same requests' at every load.
         for (const spec::LoadBound& bound : load) {
             if (bound.depth == 0) {
                 option.plain_from_streams = static_cast<std::uint32_t>(bound.lanes);
@@ -223,9 +212,8 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
             const std::int32_t depth = std::min(bound.depth, c.config.k);
             spec::SpecConfig at      = c.config;
             at.k                     = depth;
-            const auto gain          = depth == c.config.k && !table.one_configuration
-                                           ? std::optional<double>(option.speedup)
-                                           : gain_at(at);
+            const auto gain          = depth == c.config.k ? std::optional<double>(option.speedup)
+                                                           : spec::priced_gain(p, at, thinking);
             // A DFlash bound's draft width is not a configuration of its own: the depth's gain at
             // one request's width stands for it (a ceiling, as the load's verify is).
             option.load.push_back({.streams  = static_cast<std::uint32_t>(bound.lanes),
@@ -239,10 +227,10 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         // costs more than one request's, R_1 / R_C of it, where the round cost prices it. A
         // DFlash bound's draft width (LoadBound::width) is not read: the facts price the drafter
         // at the engine's default width (DECISIONS 107: its block for one stream, k + 1
-        // columns a stream from two; refused only without mma.sync tiles).
-        // The joint verify is priced at C = 2..kPricedStreams streams (Profile::joint_scale:
-        // a round of C x (k + 1) rows up to kVerifyColumnRows, at its tiles' rows). A gain
-        // nobody measured (option.measured false) is not priced: the estimate does not count it.
+        // columns a stream from two).
+        // The joint verify is priced at C = 2..kPricedStreams streams (Profile::joint_scale: a
+        // round of C x (k + 1) rows up to kMostPricedRows). A gain nobody measured
+        // (option.measured false) is not priced: the estimate does not count it.
         for (std::int32_t streams = 2; option.measured && streams <= spec::kPricedStreams;
              ++streams) {
             if (option.plain_from_streams != 0 &&
@@ -525,6 +513,16 @@ choice::WeightClass weight_class_of(const std::vector<std::string>& formats,
 bool a8_input(QType q) noexcept {
     return format_facts(q).int8_input ||
            convert::encoded_matrix_format(q) != convert::MatrixFormat::Auto;
+}
+
+// Why a start refuses --expert-offload for the model: "" when its loader keeps the experts in host
+// memory, or the option is off.
+std::string offload_refusal(const PlanSourceFacts& facts, const EngineOptions& options) {
+    const std::string& type = facts.model.model_type;
+    if (options.expert_offload == ExpertOffload::Off || type.empty()) { return ""; }
+    if (!runtime::expert_offload_family(type)) { return runtime::expert_offload_refusal(type); }
+    const bool dense = facts.model.known() && facts.model.experts == 0 && facts.shape.experts == 0;
+    return std::string(dense ? runtime::kNoRoutedExperts : "");
 }
 
 } // namespace
@@ -821,6 +819,12 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
             return out;
         }
     }
+    // --expert-offload for a model that stays on the GPU: the start refuses it, likewise.
+    if (std::string why = offload_refusal(facts, inputs.options); !why.empty()) {
+        out.choice.why      = std::move(why);
+        out.choice.why_code = "expert_offload_not_run";
+        return out;
+    }
     out.choice          = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
     out.drafters       = std::move(axis.served);
     out.drafter_options = axis.options;
@@ -1016,6 +1020,9 @@ PinRefusal pin_refusal(const PlanSourceFacts& facts, const DryRunInputs& inputs)
             return {"kv_not_run", std::move(why)};
         }
     }
+    if (std::string why = offload_refusal(facts, inputs.options); !why.empty()) {
+        return {"expert_offload_not_run", std::move(why)};
+    }
     return {};
 }
 
@@ -1116,8 +1123,17 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
     // The storages a start runs (apply_start_axes: the KV codec, the state, the rings and the
     // activations the choice took for the axes left automatic): the plan shown is of them, its
     // memory and its context, not of the family's automatic codec the choice did not take.
-    const DryRunInputs inputs = inputs_at_choice(asked, served, pins);
-    const EngineOptions& was  = asked.options;
+    DryRunInputs inputs      = inputs_at_choice(asked, served, pins);
+    const EngineOptions& was = asked.options;
+    // The start resolves its drafter in the activation mode the choice took.
+    std::optional<SpeculationSubject> at_mode;
+    if (axes.activations && *axes.activations != was.activations) {
+        inputs.gpu.activations = *axes.activations;
+        if (inputs.subject != nullptr) {
+            at_mode        = subject_at(*inputs.subject, *axes.activations);
+            inputs.subject = &*at_mode;
+        }
+    }
     const bool storages_differ =
         (axes.kv && *axes.kv != planned.plan.kv_cache) ||
         (axes.state && *axes.state != planned.plan.recurrent) ||

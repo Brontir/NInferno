@@ -215,10 +215,34 @@ void check_route_pin_options(const EngineOptions& options) {
 
 } // namespace
 
-bool takes_route_duels(const EngineOptions& options) {
-    return options.maintainer.start_timing != TuneMode::Off &&
-           options.maintainer.route_policy == RoutePolicy::Relative &&
+namespace {
+
+// Whether the options leave the speed routes to the relative ranking, which the duels order and
+// whose rounds decide on the tile.
+bool ranks_speed_routes(const EngineOptions& options) {
+    return options.maintainer.route_policy == RoutePolicy::Relative &&
            options.activations != ActivationMode::Exact;
+}
+
+// Whether a companion reads ahead of the decode graphs of `board` (core/weight_walk.h).
+bool walks_weights(const EngineOptions& options, const DeviceClass& board) {
+    return options.use_cuda_graph && options.maintainer.weight_walk != WeightWalkMode::Off &&
+           weight_walk_rule(board).has_value();
+}
+
+} // namespace
+
+bool takes_route_duels(const EngineOptions& options) {
+    return ranks_speed_routes(options) && options.maintainer.start_timing != TuneMode::Off;
+}
+
+RoundTiles round_tiles_of(const EngineOptions& options, const DeviceClass& board) {
+    if (!ranks_speed_routes(options) || !walks_weights(options, board)) return RoundTiles::Off;
+    // A start that times nothing times no round either, and reads no verdict of an earlier one.
+    const bool timed = options.maintainer.round_tiles == RoundTiles::Auto;
+    return timed && options.maintainer.start_timing == TuneMode::Off
+               ? RoundTiles::Off
+               : options.maintainer.round_tiles;
 }
 
 void validate_engine_options(const EngineOptions& options) {
@@ -589,8 +613,8 @@ std::string grouped_count(std::uint64_t value) {
 }
 
 // What a start may spend on the duels of its dense routes (ops/generic/route_duel_run.h). On eight
-// boards and four models a duel of every call took 2 to 16 s and three seconds got nearly all of
-// it: the calls left out cost at most 0.04 % of a round.
+// boards and four models a duel of every call's first routes took 2 to 16 s and three seconds got
+// nearly all of it: the calls left out cost at most 0.04 % of a round.
 constexpr double kRouteDuelSeconds = 3.0;
 // And on the rounds before them that say whether a companion's tile takes their calls (time_tiles),
 // which then need no duel.
@@ -647,17 +671,25 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             }
         }
     }
-    // An exact engine leaves the winners of a fast one beside it alone.
-    const bool route_duels = takes_route_duels(options);
-    const auto model_identity =
-        route_duels ? artifact::source_identity(options.artifact_path).value_or("") : std::string();
+    if (options.expert_offload != ExpertOffload::Off) {
+        const std::string type = artifact_model_type(options.artifact_path);
+        if (!expert_offload_family(type)) {
+            throw std::invalid_argument(expert_offload_refusal(type));
+        }
+    }
+    // An exact engine leaves the winners and the verdicts of a fast one beside it alone.
+    const bool route_duels    = takes_route_duels(options);
+    const RoundTiles tiles    = round_tiles_of(options, device.device_class());
+    const bool timed_rounds   = tiles == RoundTiles::Auto;
+    const auto model_identity = timed_rounds
+                                    ? artifact::source_identity(options.artifact_path).value_or("")
+                                    : std::string();
     if (options.activations != ActivationMode::Exact) {
-        const bool companion = options.use_cuda_graph &&
-                               options.maintainer.weight_walk != WeightWalkMode::Off &&
-                               weight_walk_rule(device.device_class()).has_value();
         ops::detail::generic::set_route_duel(
-            route_duels ? options.maintainer.start_timing : TuneMode::Off,
-            options.maintainer.tune_cache, nvidia_driver_release(), companion);
+            {.timing    = route_duels ? options.maintainer.start_timing : TuneMode::Off,
+             .tiles     = tiles,
+             .companion = walks_weights(options, device.device_class())},
+            options.maintainer.tune_cache, nvidia_driver_release());
     }
     FamilyLoad loaded   = load(options, device);
     LoadSummary summary = std::move(loaded.summary);
@@ -1109,7 +1141,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         out.free_bytes         = free_bytes;
         out.base_margin_bytes  = margins.base;
         out.reserve_bytes      = margins.reserve;
-        if (route_duels) {
+        if (timed_rounds) {
             out.route_verdicts = ops::detail::generic::round_verdicts(model_identity);
         }
         out.allowance_bytes       = margins.allowance;
@@ -1323,7 +1355,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // driver keeps a destroyed graph's memory for the next graph, so once the probe built the
     // rung's graph set, the served Program's identical set takes that memory again and the plan
     // reserves no graph allowance for it.
-    KernelWarmUpResolution warm_up;
+    KernelWarmUpResolution warm_up{.allowance_bytes = warm_up_allowance};
     // The free memory the warm-up's last check measured (the plan summary's shortfalls after a
     // move).
     std::uint64_t last_measured = free_after_weights;
@@ -1347,7 +1379,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // it pins again (#473: eight one-GPU servers started together, each sizing its automatic
     // tier from the same MemAvailable; half died on the second pin).
     // An automatic tier the driver refuses to pin, or that no longer fits what the host can pin
-    // now, is halved and pinned again; an explicit tier fails the start with the buffer named.
+    // now, is halved and pinned again; an explicit tier fails the start with its numbers.
     const auto shrink_automatic_tier = [&](std::uint64_t budget) {
         ContextCacheOptions& tier = resolved.context_cache;
         const std::size_t image_bytes =
@@ -1396,16 +1428,21 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 // scope, so no other process takes the memory between (#473).
                 host_pins = HostTierPins{};
             }
-            if (host_tier.automatic && !made_ready) {
-                // What the host can pin now, after the sizing: another process may have pinned
-                // since.
-                if (const std::optional<HostMemory> memory = read_host_memory()) {
-                    const std::uint64_t budget =
-                        automatic_host_tier_budget(*memory, host_tier.share_gpus);
-                    if (asked > budget) {
-                        shrink_automatic_tier(budget);
-                        continue;
-                    }
+            const HostTierBytes tier{.state_slots = resolved.context_cache.host_state_slots,
+                                     .states      = sizes.first,
+                                     .kv          = sizes.second};
+            // What the host can pin now, after the sizing: another process may have pinned since.
+            // Asked before anything is pinned, whoever sized the tier; pages made ready were asked
+            // for before they were made, and are no longer among what the host has left.
+            if (const std::optional<HostMemory> memory =
+                    made_ready ? std::nullopt : read_host_memory()) {
+                if (!host_tier.automatic) {
+                    require_host_tier_fits(tier, *memory);
+                } else if (const std::uint64_t budget =
+                               automatic_host_tier_budget(*memory, host_tier.share_gpus);
+                           asked > budget) {
+                    shrink_automatic_tier(budget);
+                    continue;
                 }
             }
             const std::size_t before = current_free_device_bytes();
@@ -1420,13 +1457,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 if (!host_tier.automatic) {
                     std::string refusal_hint = pin_refusal_hint();
                     if (!refusal_hint.empty()) { refusal_hint += ' '; }
-                    throw std::runtime_error(
-                        std::string("pinning the context cache's Host tier (") +
-                        std::to_string(resolved.context_cache.host_state_slots) +
-                        " Host StateImages, " + gib_text(sizes.first) + "; Host KV " +
-                        gib_text(sizes.second) + "): " + error.what() + ". " + refusal_hint +
-                        "Ask for fewer Host StateImages or less Host KV "
-                        "(--host-state-slots, --host-kv-mib).");
+                    throw std::runtime_error("pinning " + describe_host_tier(tier) + ": " +
+                                             error.what() + ". " + refusal_hint +
+                                             "Ask for fewer Host StateImages or less Host KV "
+                                             "(--host-state-slots, --host-kv-mib).");
                 }
                 ++host_tier.pin_refusals;
                 shrink_automatic_tier(asked / 2);
@@ -1496,7 +1530,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             // The probe's graphs are the served Program's at a short context: what they launch is
             // what a round will.
             std::optional<ops::detail::generic::DenseCallRecorder> recorder;
-            if (route_duels) { recorder.emplace(); }
+            if (route_duels || timed_rounds) { recorder.emplace(); }
             std::unique_ptr<models::qwen3_5::Program> program = probe_program(probe_context);
             note_stack_limit("the decode graphs at a " + std::to_string(probe_context) +
                              "-token context");
@@ -1539,8 +1573,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             };
             std::size_t left = taken_since_probe();
             if (recorder) {
-                // Before the served Program captures its graphs, which take the winners, and
-                // while the memory of its sequences is free.
+                // Before the served Program captures its graphs, which take the verdicts and the
+                // winners, and while the memory of its sequences is free.
                 const std::size_t loop_stack = current_stack_limit_bytes();
                 const std::uint64_t free_now = current_free_device_bytes();
                 const std::uint64_t kept_free =
@@ -1550,27 +1584,35 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     const auto rounds = ops::detail::generic::tile_rounds(*recorder);
                     const std::vector calls(recorder->calls().begin(), recorder->calls().end());
                     recorder.reset(); // of the rounds below it has nothing to learn
-                    ops::detail::generic::TileReport tiles;
+                    ops::detail::generic::TileReport round_tiles;
                     if (std::ranges::any_of(rounds,
                                             [](const auto& r) { return r.asks && r.open(); })) {
                         const auto begun = Clock::now();
                         try {
                             (void)probe_program(probe_context, [&](const auto& us) {
-                                ops::detail::generic::time_tiles(tiles, rounds, model_identity, us,
-                                                                 kTileSeconds);
+                                ops::detail::generic::time_tiles(round_tiles, rounds,
+                                                                 model_identity, us, kTileSeconds);
                             });
                             device.synchronize();
-                        } catch (const std::exception& error) { tiles.error = error.what(); }
-                        tiles.seconds = std::chrono::duration<double>(Clock::now() - begun).count();
+                        } catch (const std::exception& error) { round_tiles.error = error.what(); }
+                        round_tiles.seconds =
+                            std::chrono::duration<double>(Clock::now() - begun).count();
                     }
-                    summary.moe_tune.push_back(ops::detail::generic::hold_duels(
-                                                   calls,
-                                                   {.seconds = kRouteDuelSeconds, .bytes = room},
-                                                   device.stream, std::move(tiles))
-                                                   .text());
+                    ops::detail::generic::close_tiles(round_tiles, rounds);
+                    if (auto line = round_tiles.text(); !line.empty()) {
+                        summary.moe_tune.push_back(std::move(line));
+                    }
+                    if (route_duels) {
+                        auto line =
+                            ops::detail::generic::hold_duels(
+                                calls, {.seconds = kRouteDuelSeconds, .bytes = room}, device.stream)
+                                .text();
+                        if (!line.empty()) summary.moe_tune.push_back(std::move(line));
+                    }
                 } catch (const std::exception& error) {
                     // A start serves without them: every call keeps the route it had.
-                    summary.moe_tune.push_back(std::string("route duel: stopped, ") + error.what());
+                    summary.moe_tune.push_back(std::string("start timing: stopped, ") +
+                                               error.what());
                 }
                 // The losers launch no more: their frames are given back, their code is not.
                 if (current_stack_limit_bytes() > loop_stack) {
@@ -1684,6 +1726,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         }
         const std::size_t free_after = current_free_device_bytes();
         warm_up.lasting_bytes = free_before_warm > free_after ? free_before_warm - free_after : 0;
+        warm_up.planned_bytes     = margins.allowance + graph_allowance_of(served, selected->rung);
         warm_up.stack_limit_bytes = current_stack_limit_bytes();
         warm_up.seconds = std::chrono::duration<double>(Clock::now() - warm_started).count();
         warming.complete();

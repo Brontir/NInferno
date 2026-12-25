@@ -187,7 +187,11 @@ int main() {
                                               "--moe-path",
                                               "fused",
                                               "--weight-walk",
-                                              "off"});
+                                              "off",
+                                              "--round-tiles",
+                                              "on",
+                                              "--start-timing",
+                                              "retune"});
     failures += check(lab.pacing.steps == 4 && lab.pacing.wait == ninferno::DecodeWait::Block &&
                           lab.pacing.cuda_sync == ninferno::CudaSyncSchedule::Blocking,
                       "decode pacing options were not parsed");
@@ -201,8 +205,18 @@ int main() {
                   lab.maintainer.prefill_route == ninferno::PrefillRoute::W4a8 &&
                   lab.maintainer.decode_route == ninferno::DecodeRoute::R8 &&
                   lab.maintainer.moe_path == ninferno::MoePath::Fused &&
-                  lab.maintainer.weight_walk == ninferno::WeightWalkMode::Off,
+                  lab.maintainer.weight_walk == ninferno::WeightWalkMode::Off &&
+                  lab.maintainer.round_tiles == ninferno::RoundTiles::On &&
+                  lab.maintainer.start_timing == ninferno::TuneMode::Retune,
               "maintainer options were not parsed");
+    // A start times its calls and its rounds unless told otherwise.
+    failures += check(
+        ninferno::MaintainerOptions{}.start_timing == ninferno::TuneMode::On &&
+            ninferno::MaintainerOptions{}.round_tiles == ninferno::RoundTiles::Auto &&
+            parse({"ninferno-cli", "model.ninferno", "--prompt", "hello", "--start-timing", "off",
+                   "--round-tiles", "off"})
+                    .maintainer.start_timing == ninferno::TuneMode::Off,
+        "--start-timing is not on and --round-tiles not auto by default, or off was not read");
     failures += check(
         parse({"ninferno-cli", "model.ninferno", "--prompt", "hello", "--decode-steps", "auto"})
                 .pacing.steps == 0,
@@ -217,6 +231,8 @@ int main() {
                                                 {"--decode-route", "rmma"},
                                                 {"--moe-path", "sparse"},
                                                 {"--weight-walk", "always"},
+                                                {"--round-tiles", "always"},
+                                                {"--start-timing", "auto"},
                                                 {"--route-policy", "auto"}}) {
         std::vector<std::string> arguments{"ninferno-cli", "model.ninferno", "--prompt", "hello"};
         arguments.insert(arguments.end(), bad.begin(), bad.end());
@@ -226,7 +242,8 @@ int main() {
     for (const char* flag :
          {"--decode-steps", "--decode-wait", "--cuda-sync", "--route-table", "--route-dir",
           "--debug-prefill-cuts", "--debug-poison", "--drafter-registry", "--prefill-route",
-          "--decode-route", "--moe-path", "--route-policy", "--weight-walk"}) {
+          "--decode-route", "--moe-path", "--route-policy", "--weight-walk", "--round-tiles",
+          "--start-timing"}) {
         failures += check(help.find(flag) != std::string::npos,
                           (std::string("CLI help omits ") + flag).c_str());
     }

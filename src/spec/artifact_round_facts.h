@@ -30,14 +30,29 @@
 #include "artifact/schema.h"
 #include "spec/round_cost.h"
 
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <vector>
 
 namespace ninferno::spec {
+
+// The registry's word for a stored format ("ggml_q4_k" as artifact::format_name spells it:
+// "gguf:Q4_K"; any other its own name), which format_of_facts reads back.
+[[nodiscard]] std::string facts_format(const std::string& stored);
 
 // nullopt when the directory has no target component with a matrix, or no drafter component.
 [[nodiscard]] std::optional<RoundFacts>
 artifact_round_facts(const artifact::Directory& directory,
                      std::span<const artifact::Directory* const> separate = {});
+
+// The same read off the files: the artifact at `artifact` with the drafter artifacts at `separate`
+// (one that does not read leaves its own kind unpriced, not the others). Throws where the artifact
+// itself does not read.
+[[nodiscard]] std::optional<RoundFacts>
+artifact_round_facts(const std::filesystem::path& artifact,
+                     const std::vector<std::filesystem::path>& separate);
 
 } // namespace ninferno::spec
