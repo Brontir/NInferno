@@ -760,6 +760,7 @@ std::uint32_t own_context_of(const PlanSourceFacts& facts, const DryRunInputs& i
     if (shares_pinned_pool(inputs.options)) { return 0; }
     // An automatic context: the longest pinned context that keeps every stream's own (the plan
     // is monotone in the context: a shorter one fits whenever a longer one does).
+    const runtime::ScopedPlanProbe probe;
     const std::vector<std::uint32_t> probes = probe_contexts(facts.model.native_context);
     std::size_t lo = 0, hi = probes.size(); // [lo, hi): the first not own
     std::uint32_t best = 0;
@@ -783,6 +784,7 @@ bool shares_pinned_pool(const EngineOptions& options) noexcept {
 
 bool holds_own_context(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                        std::uint32_t context) {
+    const runtime::ScopedPlanProbe probe;
     return own_plan(plan_model(facts, at_context(inputs, context)).plan);
 }
 
@@ -834,8 +836,35 @@ const QuantRow* cached_quant_to_keep(const QuantPlan& plan,
     return drafting != nullptr ? drafting : largest_of(false);
 }
 
-QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
-                      const DryRunInputs& inputs) {
+namespace {
+
+// Each row's choice at its weights (choose_at_weights at the rule's tier), made once for each way
+// of asking its own context. A row's depends on no other row, so plan_quants_read keeps them from
+// one plan of the table to the next and forgets the row whose table it has read.
+class RowChoices {
+public:
+    // `row`: the table's row at `index`.
+    const std::optional<ServedChoice>& of(const PlanSourceFacts& shape, const DryRunInputs& inputs,
+                                          std::size_t index, const QuantRow& row,
+                                          OwnContext memory) {
+        const auto [it, first] = kept_.try_emplace({index, memory});
+        if (first) {
+            it->second = choose_at_weights(row_facts(shape, row), inputs_for(inputs, row.listing),
+                                           inputs.pins, row.listing.quant, memory, true);
+        }
+        return it->second;
+    }
+
+    void forget(std::size_t index) {
+        std::erase_if(kept_, [&](const auto& entry) { return entry.first.first == index; });
+    }
+
+private:
+    std::map<std::pair<std::size_t, OwnContext>, std::optional<ServedChoice>> kept_;
+};
+
+QuantPlan plan_rows(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
+                    const DryRunInputs& inputs, RowChoices& choices) {
     // Every row's choice, speculation steps and own-context probes lay out many rungs alike: one
     // memo of their arenas (#1505).
     const runtime::ScopedPlanWorkspaceMemo memo;
@@ -950,8 +979,7 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             // The row's tier as before DECISIONS 116: a drafter only the start admits (below the
             // floor quality, one stream's plan) does not move the row; the row chosen is planned
             // at the start's choice below.
-            served = choose_at_weights(row_facts(shape, row), inputs_for(inputs, q), inputs.pins,
-                                       q.quant, OwnContext::Exact, true);
+            served = choices.of(shape, inputs, out.rows.size(), row, OwnContext::Exact);
             if (served) { row_axes = start_axes(*served, inputs.pins); }
         }
         if (row.candidate.supported) {
@@ -1005,20 +1033,12 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
     // and the launch's cap below, stay here. Elsewhere the rule's largest stands.
     if (out.pick) {
         const ChoicePins& pins = inputs.pins;
-        // Each row's choice at its weights, once per context mode (the axis asks the stepped one of
-        // a row it serves; the trade below asks it of the largest again).
-        std::map<std::pair<std::size_t, bool>, std::optional<ServedChoice>> chosen_at;
+        // The axis asks the stepped choice of a row it serves; the trade below asks it of the
+        // largest again.
         const auto served_at = [&](std::size_t i,
                                    bool steps) -> const std::optional<ServedChoice>& {
-            const auto key = std::make_pair(i, steps);
-            if (const auto it = chosen_at.find(key); it != chosen_at.end()) { return it->second; }
-            const QuantRow& row = out.rows[i];
-            return chosen_at
-                .emplace(key,
-                         choose_at_weights(row_facts(shape, row), inputs_for(inputs, row.listing),
-                                           pins, row.listing.quant,
-                                           steps ? OwnContext::Steps : OwnContext::Unbounded, true))
-                .first->second;
+            return choices.of(shape, inputs, i, out.rows[i],
+                              steps ? OwnContext::Steps : OwnContext::Unbounded);
         };
         choice::QuantAxis axis;
         axis.rows.reserve(out.rows.size());
@@ -1083,8 +1103,7 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
                 (shared_pool || drafter_lost)) {
                 const PlanSourceFacts facts = row_facts(shape, row);
                 const DryRunInputs own      = inputs_for(inputs, row.listing);
-                const auto served =
-                    choose_at_weights(facts, own, pins, row.listing.quant, OwnContext::Exact, true);
+                const auto& served    = choices.of(shape, inputs, *best, row, OwnContext::Exact);
                 const auto planned_at = [&](const DryRunInputs& asked) {
                     if (!served) { return plan_model(facts, asked); }
                     const DryRunInputs at = inputs_at_choice(asked, *served, pins);
@@ -1178,6 +1197,14 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
     }
     out.rule = quant_rule_line(out, inputs);
     return out;
+}
+
+} // namespace
+
+QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
+                      const DryRunInputs& inputs) {
+    RowChoices choices;
+    return plan_rows(shape, listing, inputs, choices);
 }
 
 
@@ -1905,7 +1932,10 @@ QuantPlan plan_quants_read(const PlanSourceFacts& shape, std::vector<QuantListin
                            const DryRunInputs& inputs, const ReadTensorTable& read_table) {
     // A table can move the choice (the bits cross the floor, the worth changes): read again until
     // the chosen row has its own table or it cannot be read; each row at most once.
-    QuantPlan plan = plan_quants(shape, listing, inputs);
+    const runtime::ScopedPlanWorkspaceMemo memo; // of all the plans below
+    const artifact::ScopedDirectories directories;
+    RowChoices choices;
+    QuantPlan plan = plan_rows(shape, listing, inputs, choices);
     std::set<std::string> tried; // each row read at most once
     // A row still at its file size, supported or refused only by the width the file size gives
     // (no label bits: header and padding counted, its tensors may be 8 bits or fewer).
@@ -1946,15 +1976,21 @@ QuantPlan plan_quants_read(const PlanSourceFacts& shape, std::vector<QuantListin
         // A read that fails leaves the file size, and nothing larger is read.
         if (!table) { break; }
         const bool above = chosen != nullptr && next != chosen;
+        std::size_t index = 0; // of its row
         for (auto& q : listing) {
-            if (!q.drafter && q.format == "gguf" && q.quant == quant) { q.table = table; }
+            if (q.drafter) { continue; }
+            if (q.format == "gguf" && q.quant == quant) {
+                q.table = table;
+                choices.forget(index);
+            }
+            ++index;
         }
         // Read, no whole table (a split file's part): its file size stands; the next row is read.
         if (table->tensor_bytes == 0) {
-            plan = plan_quants(shape, listing, inputs); // the rows carry the listing as read
+            plan = plan_rows(shape, listing, inputs, choices); // the rows carry the listing as read
             continue;
         }
-        plan = plan_quants(shape, listing, inputs);
+        plan = plan_rows(shape, listing, inputs, choices);
         // The lowest does not fit by its tensors, or the row above did not become the pick: the
         // rows above it are larger and fit no better.
         if (!plan.chosen) { break; }

@@ -23,6 +23,7 @@
 #include "convert/gguf.h"
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -34,5 +35,9 @@ struct RebuiltResources {
 };
 
 [[nodiscard]] RebuiltResources gguf_frontend_resources(const GgufFile& file);
+
+// The roles gguf_frontend_resources gives files for, without writing the tokenizer out (a third of
+// a second for 250,000 tokens).
+[[nodiscard]] std::set<std::string> gguf_frontend_roles(const GgufFile& file);
 
 } // namespace ninferno::convert

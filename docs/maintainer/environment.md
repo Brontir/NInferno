@@ -268,8 +268,9 @@ The user-facing ones are documented where they belong: `NINFERNO_API_KEY` in
 `NINFERNO_UPDATE_URL` and `NINFERNO_UPDATE_CHECK` with the desktop UI and the release tools,
 `NINFERNO_HUB_REVISION_TTL` (how long a branch's hub answer is kept) in [Serving](../serving.md), and
 `NINFERNO_PDFIUM` (where the PDF library is) with document input.
-`NINFERNO_PLAN_MEMO_CHECK=1` lays out afresh every workspace a plan's memo answers
-(`runtime::ScopedPlanWorkspaceMemo`, #1505) and aborts on a difference: a check of the memo's key,
+`NINFERNO_PLAN_MEMO_CHECK=1` lays out afresh every ladder, workspace and capacity query a plan's
+memos answer (`runtime::ScopedPlanWorkspaceMemo`, #1505), and every rung that a choice's question
+passes over (`runtime::ScopedPlanProbe`), and aborts on a difference: a check of the memos' keys,
 slower, never a different plan. Test programs read
 `NINFERNO_TEST_*`, `NINFERNO_DET_*` and `NINFERNO_PROBE_*` and map them to the options above.
 

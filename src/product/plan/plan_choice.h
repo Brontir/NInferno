@@ -173,6 +173,9 @@ struct StartAxes {
     // (EngineOptions::prefill_chunk_widens, #1483). Else `chunk` is the default that stood, and
     // the ladder's widest automatic chunk still applies.
     bool chunk_by_speed = false;
+    // The usual chunk where the choice narrowed `chunk` for the drafter: the start may widen it up
+    // to that (EngineOptions::prefill_chunk_narrowed_from, DECISIONS 197).
+    std::uint32_t chunk_narrowed_from = 0;
     // The speculation mode the choice took (None: plain decode), where it chose a drafter: a
     // --spec auto start serves its profile chosen again for that mode (subject_of_mode).
     std::optional<spec::Mode> drafter;

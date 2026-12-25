@@ -1562,16 +1562,13 @@ void map_gemma4(Mapper& m) {
     }
     // The image tokens of the prompt (a vision projector file names none): <|image> opens an
     // image, <|image|> is each soft token, <image|> closes it.
-    if (const auto* tokens = m.file().find("tokenizer.ggml.tokens"); tokens && tokens->is_array()) {
+    if (m.file().holds_array("tokenizer.ggml.tokens")) {
+        const auto tokens = m.file().array<std::string>("tokenizer.ggml.tokens");
         for (const auto& [key, text] : {std::pair{"boi_token_id", "<|image>"},
                                         std::pair{"image_token_id", "<|image|>"},
                                         std::pair{"eoi_token_id", "<image|>"}}) {
-            for (std::size_t id = 0; id < tokens->size(); ++id) {
-                if ((*tokens)[id].is_string() && (*tokens)[id].get<std::string>() == text) {
-                    config[key] = id;
-                    break;
-                }
-            }
+            const auto at = std::find(tokens.begin(), tokens.end(), text);
+            if (at != tokens.end()) { config[key] = static_cast<std::size_t>(at - tokens.begin()); }
         }
     }
     m.out.config = std::move(config);
@@ -2412,11 +2409,9 @@ DFlashGeometry read_dflash_geometry(Mapper& m) {
         throw std::runtime_error(arch + ": tokenizer.ggml.mask_token_id is required");
     }
     g.mask             = mask->get<std::int64_t>();
-    const auto* tokens = m.file().find("tokenizer.ggml.tokens");
-    if (!tokens || !tokens->is_array()) {
-        throw std::runtime_error(arch + ": tokenizer.ggml.tokens is required");
-    }
-    g.vocab             = tokens->size();
+    const auto tokens  = m.file().array_length("tokenizer.ggml.tokens");
+    if (!tokens) { throw std::runtime_error(arch + ": tokenizer.ggml.tokens is required"); }
+    g.vocab             = *tokens;
     g.window            = m.count_or("attention.sliding_window", 0);
     const auto* pattern = m.meta("attention.sliding_window_pattern");
     if (g.window && (!pattern || !pattern->is_array() || pattern->size() != g.layers)) {

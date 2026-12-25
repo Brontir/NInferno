@@ -17,6 +17,7 @@
 #include <iostream>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -696,6 +697,89 @@ int widest_chunk() {
     return failures;
 }
 
+// DECISIONS 197: a chunk the choice narrowed for a drafter. Whatever the free memory, the start has
+// the context and the pool of the narrowed chunk's own ladder; where they are the top's, at the
+// widest chunk that fits beside them, to which only cached states give way.
+int narrowed_chunk() {
+    int failures = 0;
+    const rt::PlanMargins margins{.base = 32 * kMiB, .reserve = 0, .allowance = 64 * kMiB};
+    for (int kind = 0; kind < 16; ++kind) {
+        const std::uint32_t lanes = (kind & 1) != 0 ? 4 : 1;
+        const bool pool_pinned = (kind & 2) != 0, host = (kind & 4) != 0, moe = (kind & 8) != 0;
+        const std::string what = std::to_string(lanes) + " lanes" +
+                                 (pool_pinned ? ", a pinned pool" : "") +
+                                 (host ? ", a Host tier" : "") + (moe ? ", an MoE: " : ": ");
+        PlanLadderInputs own = automatic(pool_pinned ? 24576 : 262144, lanes);
+        own.prefill_chunk    = 128;
+        own.states_minimum   = host ? 0 : 1;
+        if (pool_pinned) { own.kv_tokens_pinned = 24576; }
+        PlanLadderInputs in = own;
+        in.narrowed_from    = 1024;
+        in.widest_chunk     = moe ? 4096 : 0;
+        ByteModel model;
+        model.concurrency = lanes;
+        const auto priced = [&](const std::vector<PlanRung>& rungs) {
+            return rt::prune_plan_ladder(rungs, [&](std::size_t i) {
+                return std::optional<std::uint64_t>(model.cost(rungs[i]).bytes);
+            });
+        };
+        const std::vector<PlanRung> steps = rt::plan_ladder(own);
+        const std::vector<PlanRung> alone = priced(steps), wide = priced(rt::plan_ladder(in));
+        const auto cost_alone = model.cost_fn(alone), cost_wide = model.cost_fn(wide);
+        failures += check(wide.front().prefill_chunk == (moe ? 4096U : 1024U) &&
+                              wide.front().step == PlanStep::Top,
+                          what + "the widest chunk leads");
+        std::set<std::uint32_t> chunks;
+        for (std::uint64_t free = kGiB; free < 24 * kGiB; free += 16 * kMiB) {
+            const auto a = rt::select_plan_rung(alone, cost_alone, free, margins);
+            const auto b = rt::select_plan_rung(wide, cost_wide, free, margins);
+            failures += check(a.has_value() == b.has_value(), what + "the same starts are refused");
+            if (!a || !b) { continue; }
+            const PlanRung& x = alone[a->rung];
+            const PlanRung& y = wide[b->rung];
+            const auto same   = [&](const PlanRung& r) {
+                return r.max_context == x.max_context && r.kv_pages == x.kv_pages &&
+                       r.survival == x.survival;
+            };
+            failures += check(same(y), what + "the context and the pool stay");
+            PlanRung least = x;
+            for (const PlanRung& r : steps) {
+                if (same(r)) {
+                    least.cached_states = std::min(least.cached_states, r.cached_states);
+                }
+            }
+            const auto fits = [&](std::uint32_t chunk) {
+                least.prefill_chunk = chunk;
+                return rt::plan_needed_bytes(model.cost(least), margins, PlanReserve::Kept) <= free;
+            };
+            // An automatic pool below its top keeps the narrowed chunk.
+            const bool top = !x.survival && x.max_context == steps.front().max_context &&
+                             x.kv_pages == steps.front().kv_pages;
+            std::uint32_t widest = 128;
+            for (const std::uint32_t chunk : {256U, 512U, 1024U}) {
+                if (top && fits(chunk)) { widest = chunk; }
+            }
+            failures += check(std::min(y.prefill_chunk, 1024U) == widest,
+                              what + "chunk " + std::to_string(y.prefill_chunk) + " for " +
+                                  std::to_string(widest));
+            failures += check(y.cached_states <= x.cached_states &&
+                                  (y.prefill_chunk > 128 || y.cached_states == x.cached_states),
+                              what + "the cached states give way to a wider chunk alone");
+            chunks.insert(y.prefill_chunk);
+        }
+        // 24 GiB do not hold four whole contexts.
+        failures +=
+            check(chunks.contains(128) && chunks.contains(1024) == (pool_pinned || lanes == 1),
+                  what + "both ends of the chunk are served");
+        PlanLadderInputs pinned = in;
+        pinned.chunk_pinned     = true;
+        own.chunk_pinned        = true;
+        failures += check(rt::plan_ladder(pinned) == rt::plan_ladder(own),
+                          what + "an explicit chunk is not widened");
+    }
+    return failures;
+}
+
 // ---- Scenarios -----------------------------------------------------------------------------
 //
 // The rows of the plan-levels review (card x model x options; GiB, the review's numbers, ±15 %)
@@ -1102,7 +1186,8 @@ int scenarios() {
 int main() {
     int failures = scaled_grid() + ladder_shape() + bytes_never_grow() + selection() +
                    check_moves_down_from_its_rung() + select_then_check_pass_zero() + pins() +
-                   widest_chunk() + content_monotone_in_free_memory() + scenarios();
+                   widest_chunk() + narrowed_chunk() + content_monotone_in_free_memory() +
+                   scenarios();
     if (failures == 0) { std::cout << "plan ladder OK\n"; }
     return failures == 0 ? 0 : 1;
 }

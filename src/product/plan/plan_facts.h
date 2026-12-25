@@ -122,6 +122,8 @@ struct PlanSourceFacts {
 // From a GGUF header (convert::parse_gguf_head). `file_bytes`: every file of the model together
 // (the split parts as listed, or the file's size); the weights are the tensor table's bytes when
 // the header is the whole model's (no split.count above 1), else `file_bytes` (FileSize).
+// PlanTargetShape::prompt_tail_calls is counted from the tokenizer, so only from a header parsed
+// with every array.
 [[nodiscard]] PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head,
                                                  std::uint64_t file_bytes);
 // The same from the metadata alone (ninferno-ui keeps it as JSON): weights `file_bytes`, FileSize.

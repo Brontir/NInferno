@@ -169,6 +169,8 @@ int options_reach_their_section() {
         {"prefill_chunk", [](EngineOptions& o) { o.prefill_chunk = 512; }},
         {"prefill_chunk_automatic", [](EngineOptions& o) { o.prefill_chunk_automatic = true; }},
         {"prefill_chunk_widens", [](EngineOptions& o) { o.prefill_chunk_widens = false; }},
+        {"prefill_chunk_narrowed_from",
+         [](EngineOptions& o) { o.prefill_chunk_narrowed_from = 1024; }},
         {"kv_lease_window", [](EngineOptions& o) { o.kv_lease_window = 4096; }},
         {"kv_cache", [](EngineOptions& o) { o.kv_cache = ninferno::KvCacheStorage::Int8Group64; }},
         {"kv_cache_automatic", [](EngineOptions& o) { o.kv_cache_automatic = true; }},

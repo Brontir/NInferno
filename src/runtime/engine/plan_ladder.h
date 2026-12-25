@@ -33,16 +33,22 @@
 //             1024 tokens, with or without speculation (#1442). A survival rung is served with a
 //             warning.
 //
+// Where the configuration choice narrowed the chunk for a drafter without room (DECISIONS 197), the
+// top's context and pool are tried at the wider chunks first, the usual one, its half and so on,
+// each with fewer and fewer cached states. The choice reads an estimate of an idle card, the
+// selection the memory measured beside the weights, some 0.4 GiB more on one: an explicit pool
+// leaves it to the chunk. An automatic one takes it for its context, at the narrowed chunk.
+//
 // Every step lowers one axis and keeps the others, so the content (context, KV tokens, cached
-// states, chunk) never grows down the ladder: with the selection's first fit, more free memory
-// never selects less (the warm-up may move the rung by what it kept, and never refuses what
-// less free memory served while the probe's lasting graph memory does not grow with the probed
-// rung's context; when it does, a refusal band of a few MiB can appear at the very bottom of the
-// ladder, a refusal and never an out-of-memory). An explicit option pins its axis: --max-context
-// the context (also an explicit --kv-capacity, which bounds one request), --kv-capacity the pool,
-// --device-state-slots the states, --prefill-chunk the chunk; the ladder then steps only the
-// others (no context steps with the context pinned). Equal consecutive rungs are listed
-// once.
+// states, chunk) never grows down the ladder, but for the cached states a narrower chunk gets back
+// there: with the selection's first fit, more free memory never selects less (the warm-up may move
+// the rung by what it kept, and never refuses what less free memory served while the probe's
+// lasting graph memory does not grow with the probed rung's context; when it does, a refusal band
+// of a few MiB can appear at the very bottom of the ladder, a refusal and never an out-of-memory).
+// An explicit option pins its axis: --max-context the context (also an explicit --kv-capacity,
+// which bounds one request), --kv-capacity the pool, --device-state-slots the states,
+// --prefill-chunk the chunk; the ladder then steps only the others (no context steps with the
+// context pinned). Equal consecutive rungs are listed once.
 //
 // Everything here is pure: no CUDA, no clocks, no files. The Engine passes the costs in.
 
@@ -162,10 +168,15 @@ struct PlanLadderInputs {
     // An automatic chunk's widest (kPlanWidestAutomaticChunk): the top rung takes it, and it halves
     // down to prefill_chunk before any other axis steps. 0 or not wider: prefill_chunk is the top.
     std::uint32_t widest_chunk = 0;
+    // The usual chunk, where the choice narrowed an automatic prefill_chunk from it (0: it did
+    // not).
+    std::uint32_t narrowed_from = 0;
     // A class reserve applies beside the pool (plan_class_reserve above the base margin: WDDM, a
     // GPU sharing the host's memory). The survival range then starts with the floor quality
     // without it; without one that rung would repeat the one above.
     bool class_reserve = false;
+
+    friend bool operator==(const PlanLadderInputs&, const PlanLadderInputs&) = default;
 };
 
 // The pages one request's context takes, and the pool bounds of C of them.

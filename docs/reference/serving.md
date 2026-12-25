@@ -2364,9 +2364,18 @@ about 95.7 % (2^(-1/16), less the rounding to whole pages) of the axis it moves:
    rung logs a warning and its label keeps its axis (`survival chunk`); a prompt longer than the
    context is refused with the usual HTTP 400.
 
+Where the configuration choice narrowed an omitted `--prefill-chunk` to 512, 256 or 128 tokens
+because the drafter had no room at 1024, the top's context and pool are tried at the wider chunks
+first. The choice plans on an estimate of an idle card and the start on the memory it measures
+beside the weights, so what an explicit `--kv-capacity` leaves there often brings the usual chunk
+back. A wider chunk never costs context or pool; it may cost cached Device states, as the usual
+chunk does. The log says so: `prefill | chunk 1,024 tokens (auto: the plan rung's; the choice had
+narrowed it to 128 for the drafter, ...)`.
+
 Every step lowers one axis and keeps the others, so more free memory never selects less context,
-pool, cached states or chunk (the warm-up may then move the rung by what it kept, never
-refusing a start that less free memory would serve). `ninferno-serve` configures a Host tier by default on Linux, WSL 2
+pool or chunk, nor fewer cached states but for those a wider chunk took (the warm-up may then move
+the rung by what it kept, never refusing a start that less free memory would serve).
+`ninferno-serve` configures a Host tier by default on Linux, WSL 2
 and native Windows (max(8, 2 x the private conversations) StateImages: 18, 24 and 32 at
 `--max-concurrency` 1, 4 and 8, and 8 GiB of KV, scaled down to what the host can pin); not on a
 GPU sharing the host's memory (GB10, Jetson), with `--no-prefix-reuse` or `--host-state-slots 0`.
@@ -2452,7 +2461,11 @@ the same options, with the same functions (`runtime/engine/plan_dry_run.h`: `pla
 model says about itself:
 
 - **A hub id**: the repository listing (every file's size) and the header of one GGUF file (an HTTP
-  range of a few MiB), or `config.json` for safetensors weights. Nothing else is downloaded.
+  range that ends with it: 11 MiB of a Qwen 3.8, nearly all of it the tokenizer), or `config.json`
+  for safetensors weights. Without `--quant` the headers of the other quantizations too: the tokenizer
+  is theirs as well, so 100 KiB of each. Nothing else is downloaded. What was read is kept beside the
+  repository's conversions (`<cache>/models--org--name/ninferno/<commit>/gguf_headers.v1`, 13 MiB): a
+  commit's files do not change, and the next plan asks the hub for nothing.
 - **A local GGUF file, checkpoint or `.ninferno` artifact**: its header, `config.json` or text
   config.
 

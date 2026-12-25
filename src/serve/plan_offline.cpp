@@ -1,10 +1,11 @@
 #include "serve/plan_offline.h"
 
+#include "artifact/reader.h"
 #include "convert/acquire.h"
 #include "convert/cache.h"
 #include "convert/drafters.h"
 #include "convert/fetch.h"
-#include "convert/gguf.h"
+#include "convert/gguf_headers.h"
 #include "convert/gguf_model.h"
 #include "convert/support.h"
 #include "core/quant_label.h"
@@ -75,7 +76,6 @@ std::string ascii_lower(std::string text) {
 // The local GGUF and cache reads shared with ninferno-ui (product/plan/plan_cached.h).
 using product::local_gguf_bytes;
 using product::local_tensor_table;
-using product::read_local_head;
 using product::tables_of_cached;
 
 // The GGUF quantizations of a hub repository already in this process's hub cache (the root the
@@ -137,17 +137,10 @@ void check_listed_projector(const std::string& spec, const convert::FetchOptions
     convert::FetchOptions ask = fetch;
     ask.quant.clear();
     ask.include = {parts.front()};
-    for (const std::uint64_t bytes : {8ULL << 20, 32ULL << 20}) {
-        try {
-            const auto head = convert::fetch_gguf_head(spec, ask, bytes);
-            type            = convert::clip_projector_type(convert::parse_gguf_head(
-                reinterpret_cast<const std::byte*>(head.bytes.data()), head.bytes.size(),
-                head.size, head.path));
-            break;
-        } catch (const convert::GgufTruncated&) {
-            continue;
-        } catch (const std::exception&) { return; }
-    }
+    try {
+        type = convert::clip_projector_type(
+            convert::fetch_gguf_header(spec, ask, 0, convert::GgufArrays::Short).file);
+    } catch (const std::exception&) { return; }
     if (!type.empty() && !convert::clip_projector_supported(type)) {
         throw std::runtime_error(spec + " cannot be run with --vision: its projector " +
                                  parts.front() + " is of type '" + type +
@@ -163,21 +156,14 @@ std::optional<product::GgufTensorTable> hub_tensor_table(const std::string& spec
                                                          const std::string& quant) {
     convert::FetchOptions fetch = fetch_options();
     fetch.quant                 = quant;
-    for (const std::uint64_t bytes : {8ULL << 20, 32ULL << 20, 128ULL << 20}) {
-        try {
-            const auto head = convert::fetch_gguf_head(spec, fetch, bytes);
-            const auto file =
-                convert::parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
-                                         head.bytes.size(), head.size, head.path);
-            // A split part's head: read, no whole table (no tensor bytes: the rows above are
-            // read), at most its banks' prefill route and its tensors' formats.
-            return product::gguf_tensor_table(product::plan_facts_of_gguf(file, head.size))
-                .value_or(product::GgufTensorTable{});
-        } catch (const convert::GgufTruncated&) {
-            continue;
-        } catch (const std::exception&) { return std::nullopt; }
-    }
-    return std::nullopt;
+    try {
+        const auto header = convert::fetch_gguf_header(spec, fetch, 0, convert::GgufArrays::Short);
+        // A split part's head: read, no whole table (no tensor bytes: the rows above are read), at
+        // most its banks' prefill route and its tensors' formats.
+        return product::gguf_tensor_table(
+                   product::plan_facts_of_gguf(header.file, header.file_bytes))
+            .value_or(product::GgufTensorTable{});
+    } catch (const std::exception&) { return std::nullopt; }
 }
 
 // A fine-tune's GGUF names the fine-tune as its base model, whose own model card names the model it
@@ -280,38 +266,27 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
         out.quant   = header->quant;
         out.weights = weights_of(*header);
         fetch.quant = header->quant;
-        for (const std::uint64_t bytes : {8ULL << 20, 32ULL << 20, 128ULL << 20}) {
-            try {
-                const auto head = convert::fetch_gguf_head(spec, fetch, bytes);
-                const auto file =
-                    convert::parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
-                                             head.bytes.size(), head.size, head.path);
-                out.facts = product::with_host_table(
-                    product::plan_facts_of_gguf(file, header->bytes), last_part_bytes(*header));
-                out.facts.shape.weights = out.weights;
-                // The GGUF's own base model first, else the model card's; a fine-tune's one step
-                // further (extend_lineage).
-                if (out.facts.shape.base_models.empty()) {
-                    out.facts.shape.base_models = base_models;
-                }
-                extend_lineage(out.facts.shape.base_models, fetch);
-                // A split model's head from the part that holds it (table and --quant alike).
-                product::complete_split_gguf_head(out.facts, spec, fetch, header->quant);
-                if (vision) {
-                    check_listed_projector(spec, fetch, quants);
-                    out.facts.model.vision_bytes = listed_projector_bytes(quants);
-                }
-                // The quantization read prices its own tensors in the table.
-                for (auto& l : out.listing) {
-                    if (!l.drafter && l.format == "gguf" && l.quant == header->quant) {
-                        l.table = product::gguf_tensor_table(out.facts);
-                    }
-                }
-                return out;
-            } catch (const convert::GgufTruncated&) { continue; }
+        const auto file = convert::fetch_gguf_header(spec, fetch).file;
+        out.facts       = product::with_host_table(product::plan_facts_of_gguf(file, header->bytes),
+                                                   last_part_bytes(*header));
+        out.facts.shape.weights = out.weights;
+        // The GGUF's own base model first, else the model card's; a fine-tune's one step further
+        // (extend_lineage).
+        if (out.facts.shape.base_models.empty()) { out.facts.shape.base_models = base_models; }
+        extend_lineage(out.facts.shape.base_models, fetch);
+        // A split model's head from the part that holds it (table and --quant alike).
+        product::complete_split_gguf_head(out.facts, spec, fetch, header->quant);
+        if (vision) {
+            check_listed_projector(spec, fetch, quants);
+            out.facts.model.vision_bytes = listed_projector_bytes(quants);
         }
-        throw std::runtime_error(spec + ": the GGUF metadata of " + header->quant +
-                                 " runs past 128 MiB");
+        // The quantization read prices its own tensors in the table.
+        for (auto& l : out.listing) {
+            if (!l.drafter && l.format == "gguf" && l.quant == header->quant) {
+                l.table = product::gguf_tensor_table(out.facts);
+            }
+        }
+        return out;
     }
     if (!quant.empty()) {
         throw std::runtime_error(spec + ": no GGUF quantization " + quant + " in the listing");
@@ -397,7 +372,8 @@ ModelRead read_model(const ServeOptions& options) {
             // A split Qwen4 quantization's engram in its last part, as a hub row's
             // (last_part_bytes).
             out.facts = product::with_host_table(
-                product::plan_facts_of_gguf(read_local_head(path), local_gguf_bytes(path)),
+                product::plan_facts_of_gguf(convert::read_gguf_header(path),
+                                            local_gguf_bytes(path)),
                 product::local_gguf_last_part_bytes(path));
             return out;
         }
@@ -549,6 +525,7 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
         for (const auto& q : model.listing) {
             if (!q.drafter && q.format == "gguf" && q.quant != model.quant) { others.push_back(q.quant); }
         }
+        convert::read_gguf_headers(pinned_spec(model), fetch_options(), others);
         // A Qwen target's default proposal head is priced by each quantization's own head: their
         // 1 MiB header windows, read at the same time (and kept per commit), only where the
         // converter would add one.
@@ -646,6 +623,7 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     // The choice, its plan and the plan shown now lay out many rungs alike: one memo of their
     // arenas (#1505).
     const runtime::ScopedPlanWorkspaceMemo memo;
+    const artifact::ScopedDirectories directories; // and of the artifacts it reads
     runtime::PlanDeviceFacts device;
     spec::GpuKey gpu;
     // The CUDA error of a card that refused a context for another reason than memory (an exclusive
@@ -1014,6 +992,8 @@ largest_fitting_hub_quant(const ServeOptions& options,
     if (!options.quant.empty() || !convert::is_repository_spec(options.model_source)) {
         return std::nullopt;
     }
+    const runtime::ScopedPlanWorkspaceMemo memo;
+    const artifact::ScopedDirectories directories;
     const std::string repo = convert::split_spec(options.model_source, fetch_options()).first;
     const std::map<std::string, fs::path> cached =
         cached_quants(repo, convert::split_spec(options.model_source, fetch_options()).second);
@@ -1050,7 +1030,8 @@ largest_fitting_hub_quant(const ServeOptions& options,
                     if (ascii_lower(path.extension().string()) == ".gguf") {
                         bytes = local_gguf_bytes(path);
                         if (!shaped) {
-                            local.facts = product::plan_facts_of_gguf(read_local_head(path), bytes);
+                            local.facts =
+                                product::plan_facts_of_gguf(convert::read_gguf_header(path), bytes);
                             shaped      = local.facts.model.known();
                         }
                     } else {
@@ -1202,6 +1183,8 @@ bool hub_start_attaches_drafters(const ServeOptions& options,
     if (options.quant.empty() || !convert::is_repository_spec(options.model_source)) {
         return false;
     }
+    const runtime::ScopedPlanWorkspaceMemo memo;
+    const artifact::ScopedDirectories directories;
     try {
         const runtime::PlanDeviceFacts device = product::plan_device_of_cuda(options.device, false);
         spec::GpuKey gpu                      = spec::gpu_identity(options.device).key;
@@ -1246,6 +1229,8 @@ choose_served_axes(const ServeOptions& options, const std::function<void(const s
         if (log) { log(std::string("not planned (no GPU facts: ") + e.what() + ")"); }
         return std::nullopt;
     }
+    const runtime::ScopedPlanWorkspaceMemo memo;
+    const artifact::ScopedDirectories directories;
     ServeOptions at_artifact = options;
     at_artifact.model_source = options.artifact_path;
     std::optional<product::ServedChoice> served;

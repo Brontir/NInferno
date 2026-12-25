@@ -3,6 +3,7 @@
 #include "artifact/binder.h"
 #include "artifact/reader.h"
 #include "models/qwen3_5/frontend/resources.h"
+#include "text/tokenizer_ids.h"
 
 #include <limits>
 #include <stdexcept>
@@ -60,9 +61,15 @@ HfTextFiles read_hf_text_files(const std::filesystem::path& artifact) {
 
 std::uint32_t hf_public_token_count(const artifact::Reader& reader) {
     const HfTextFiles files = read_hf_text_files(reader);
+    if (const auto ids = text::tokenizer_id_count(files.tokenizer_json, {})) { return *ids; }
     // The embedding rows are the start's check (the plan's query refuses a wider count).
     return hf_text_resources(files, std::numeric_limits<std::size_t>::max(), "the artifact's")
         .public_token_count;
+}
+
+void build_hf_tokenizer(const artifact::Reader& reader) {
+    (void)hf_text_resources(read_hf_text_files(reader), std::numeric_limits<std::size_t>::max(),
+                            "the artifact's");
 }
 
 HfTextFiles read_hf_text_files(const artifact::Reader& reader) {

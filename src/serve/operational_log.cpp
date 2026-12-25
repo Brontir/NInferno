@@ -550,6 +550,14 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
                           "StateImage)",
                           product::format_pretty_count(engine.prefill_chunk),
                           product::format_pretty_count(service.options().prefill_chunk));
+        } else if (engine.prefill_chunk > service.options().prefill_chunk &&
+                   engine.prefill_chunk <= service.options().prefill_chunk_narrowed_from) {
+            logger_->info(
+                "prefill | chunk {} tokens (auto: the plan rung's; the choice had narrowed "
+                "it to {} for the drafter, and the memory free beside the weights holds "
+                "both)",
+                product::format_pretty_count(engine.prefill_chunk),
+                product::format_pretty_count(service.options().prefill_chunk));
         } else if (engine.prefill_chunk > service.options().prefill_chunk) {
             // #1483: an MoE at one stream, where the memory has room after the context.
             logger_->info("prefill | chunk {} tokens (auto: the plan rung's; wider than {}: "

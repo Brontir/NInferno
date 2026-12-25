@@ -143,6 +143,12 @@ ninferno_add_op_test(ninferno_mma_fragments_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mma_fragments.cu"
   LIBRARIES ninferno_ops)
 
+# The weights the op tests multiply by have no period (quantized_weight.h, direct_bf16_weight.h).
+# CPU.
+ninferno_add_test(ninferno_patterned_weights_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_patterned_weights.cpp"
+  LIBRARIES ninferno_ops)
+
 # The SM-count launch rules (ops/common/sm_wave_rules.h): the RTX 5090's decisions unchanged at
 # 170 SMs, the other boards' answers printed and pinned. No GPU.
 ninferno_add_test(ninferno_sm_wave_rules_test LABELS host
