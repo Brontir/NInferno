@@ -1,7 +1,7 @@
 #pragma once
 
 // Implements: include/ninferno/ops/mtp_round.h
-// Match: request-major fixed K=1..15 autoregressive MTP round transition.
+// Match: request-major fixed K=1..63 autoregressive MTP round transition.
 
 #include <cstdint>
 

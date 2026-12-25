@@ -1317,6 +1317,9 @@ std::map<QType, std::size_t> keep_published(const Model& model, Recipe& recipe) 
         }
         const auto& source = *selection.source;
         const auto format  = source.encoded_format();
+        if (parameter.name == "proposal/head" && format && proposal_requantized(*format)) {
+            continue;
+        }
         if (!source.dequantizes() || !format || !kept_where_decoded(*format) ||
             !source.keeps_losslessly()) {
             continue;

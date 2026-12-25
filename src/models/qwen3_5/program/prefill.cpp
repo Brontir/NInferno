@@ -1053,14 +1053,14 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
                 } else {
                     const std::int32_t next  = mtp_host_egress->next_extents[row];
                     sequence.mtp_draft_count = static_cast<std::uint32_t>(next);
+                    // The rows a step has in the window's frame, not the Program's lanes.
+                    const auto rows = static_cast<std::size_t>(window.mtp->next_drafts.ne[0]);
                     for (std::uint32_t step = 0; step < sequence.mtp_draft_count; ++step) {
-                        sequence.mtp_drafts[step] =
-                            mtp_host_egress->next_drafts[step * max_concurrency + row];
+                        sequence.mtp_drafts[step] = mtp_host_egress->next_drafts[step * rows + row];
                     }
                     sequence.mtp_choice_count = side_drafts ? sequence.mtp_draft_count : 0U;
                     for (std::uint32_t step = 0; step < sequence.mtp_choice_count; ++step) {
-                        const std::size_t first =
-                            (std::size_t{step} * max_concurrency + row) * kDraftStepChoices;
+                        const std::size_t first   = (step * rows + row) * kDraftStepChoices;
                         DraftStepChoices& choices = sequence.mtp_choices[step];
                         std::copy_n(mtp_host_egress->next_choices.begin() + first,
                                     kDraftStepChoices, choices.tokens.begin());

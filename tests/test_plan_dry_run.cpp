@@ -1457,6 +1457,122 @@ void test_start_attaches_only_drafters_it_runs() {
     }
 }
 
+// What an automatic start serves beside a drafter (DECISIONS 188), on real plans of Qwen3.8-27B
+// GGUF. One request on a 16 GB board: at the usual prefill chunk MTP leaves a third of plain
+// decode's context, at a narrower one more than half, and the start is given that chunk. A pool
+// pinned beside an automatic context: whatever its size, the start comes up where one with a named
+// KV codec does.
+void test_automatic_start_keeps_the_drafter() {
+    const auto start_of = [](const char* board, const char* quant, std::uint64_t weights,
+                             std::uint32_t streams, std::optional<std::uint32_t> pool) {
+        struct Start {
+            std::optional<pr::ServedChoice> served;
+            pr::PlannedSpeculation planned;
+            pr::StartAxes axes;
+            // Whether plain decode over a KV codec the user names fits beside the pool.
+            bool comes_up_named = false;
+        } out;
+        std::string error;
+        const auto device = pr::plan_device_of_board(board, &error);
+        check(device.has_value(), std::string(board) + ": " + error);
+        if (!device) { return out; }
+        pr::PlanSourceFacts facts;
+        facts.model                          = qwen27b(weights);
+        facts.shape.hidden_size              = 5120;
+        facts.shape.num_hidden_layers        = 64;
+        facts.shape.vocab_size               = 248320;
+        facts.shape.builtin_mtp              = true;
+        facts.shape.active_params            = 27e9;
+        ninferno::spec::GpuKey gpu           = pr::gpu_key_of(*device);
+        gpu.streams                          = streams;
+        const pr::SpeculationSubject subject = pr::planned_subject(
+            pr::PlannedTarget{.repo   = "unsloth/Qwen3.8-27B-GGUF",
+                              .facts  = facts,
+                              .gguf   = true,
+                              .quant  = quant,
+                              .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
+            gpu);
+        pr::DryRunInputs inputs;
+        inputs.device           = *device;
+        inputs.gpu              = gpu;
+        pr::LaunchPlanOptions o = pr::launch_options({.max_concurrency = streams});
+        if (pool) { o.options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(*pool); }
+        inputs.options = o.options;
+        inputs.ask     = o.ask;
+        inputs.subject = &subject;
+        out.served     = pr::choose_at_weights(facts, inputs, inputs.pins, quant);
+        for (const char* kv : {"int8", "k8v4", "nvfp4"}) {
+            if (!pool || out.comes_up_named) { break; }
+            pr::DryRunInputs named = inputs;
+            const pr::LaunchPlanOptions by_name =
+                pr::launch_options({.max_concurrency = streams, .kv_dtype = kv, .spec = "none"});
+            named.options             = by_name.options;
+            named.options.kv_capacity = o.options.kv_capacity;
+            named.ask                 = by_name.ask;
+            named.pins.kv             = true;
+            out.comes_up_named        = pr::plan_model(facts, named).plan.fits;
+        }
+        check(out.served.has_value(), std::string(board) + ": a choice");
+        if (!out.served) { return out; }
+        out.axes                  = pr::start_axes(*out.served, inputs.pins);
+        const pr::DryRunInputs at = pr::inputs_at_choice(inputs, *out.served, inputs.pins);
+        out.planned =
+            pr::plan_at_choice(facts, at, *out.served, inputs.pins, pr::plan_model(facts, at));
+        return out;
+    };
+    const auto drafts = [](const pr::PlannedSpeculation& planned) {
+        return planned.speculation.engine.backend != ninferno::SpeculativeBackend::None;
+    };
+    // One request beside weights that leave MTP its context and beside ones that hardly do: it
+    // holds 32K or half of what plain decode does, at the widest prefill chunk that leaves it so.
+    bool wide = false, narrow = false;
+    for (const double gib : {12.0, 13.5, 14.0, 14.25}) {
+        const auto start       = start_of("RTX 4070 Ti SUPER", "UD-IQ4_XS",
+                                          static_cast<std::uint64_t>(gib * kGiB), 1, std::nullopt);
+        const std::string what = "one request beside " + std::to_string(gib) + " GiB: ";
+        if (!start.served || !start.served->choice.chosen) {
+            check(false, what + "a chosen candidate");
+            continue;
+        }
+        const auto& choice         = start.served->choice;
+        const rt::DryRunRung* rung = start.planned.plan.chosen();
+        std::uint32_t plain        = 0;
+        for (const auto& s : choice.scored) {
+            if (s.candidate.drafter == 0 && s.candidate.kv == KvCacheStorage::Int8Group64) {
+                plain = std::max(plain, s.own_context);
+            }
+        }
+        const std::uint32_t room = std::min(32768U, plain / 2);
+        std::cout << what << (drafts(start.planned) ? "mtp" : "plain") << " at "
+                  << (rung != nullptr ? rung->rung.max_context : 0) << " of " << plain << ", chunk "
+                  << (rung != nullptr ? rung->rung.prefill_chunk : 0) << '\n';
+        check(drafts(start.planned), what + "a drafter");
+        (*start.axes.chunk < 1024 ? narrow : wide) = true;
+        check(plain != 0 && rung != nullptr && !rung->rung.survival &&
+                  rung->rung.max_context >= room && rung->rung.prefill_chunk == *start.axes.chunk,
+              what + "the drafter with its room, at the chunk the start is given");
+    }
+    check(wide && narrow, "a drafter at the usual chunk and at a narrower one");
+    bool drafted = false, plain = false, refused = false;
+    for (const std::uint32_t streams : {4U, 8U}) {
+        for (const std::uint32_t pool : {65536U, 155648U, 204800U, 221184U, 237568U, 262144U}) {
+            const auto start = start_of("RTX 5070 Ti", "UD-IQ3_XXS", 10934860704ULL, streams, pool);
+            if (!start.served) { continue; }
+            const std::string what = "a pool of " + std::to_string(pool) + " for " +
+                                     std::to_string(streams) + " requests: ";
+            check(!start.comes_up_named || (start.served->choice.chosen && start.planned.plan.fits),
+                  what + "the automatic start comes up where one with a named KV codec does");
+            if (start.planned.plan.fits) {
+                (drafts(start.planned) ? drafted : plain) = true;
+            } else {
+                refused = true;
+            }
+        }
+    }
+    check(drafted && refused, "pools beside a drafter and pools too large for any candidate");
+    std::cout << "pinned pools: drafted " << drafted << ", plain " << plain << '\n';
+}
+
 // Speculation by default in the quantization pick (#1437): under --spec auto, where the rule's
 // largest decodes plainly at the asked streams while a quantization of its tier drafts there, the
 // pick is the largest that drafts, and the rule says so; where none drafts, the largest stands.
@@ -2103,14 +2219,27 @@ void test_speculation_order() {
               "a Qwen DFlash companion at Q8: " + std::to_string(stored));
         check(ninferno::convert::companion_drafter_bytes("gemma4_text", "dflash", "", published) == published,
               "another family's drafter as published");
-        // A declared quantization (the 27B's DFlash2 declares q8) replaces every projection,
-        // the kernel projections and selector too.
+        // A declared quantization (the 27B's DFlash2 declares q4) replaces every projection, the
+        // kernel projections and the selector's too, and leaves its codebooks BF16: as converted,
+        // its Q8 and Q4 files are 954,654,720 bytes apart.
         const std::uint64_t dflash2 = 3848744960ULL; // z-lab/Qwen3.8-27B-DFlash2, 3.584 GiB
         check(ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", "q8", dflash2) ==
                       static_cast<std::uint64_t>(static_cast<double>(dflash2) * 8.5 / 16.0) &&
                   ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", "", dflash2) >
                       ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", "q8", dflash2),
               "a declared q8 quantizes the whole drafter; the recipe keeps DFlash2's kernels BF16");
+        const auto config = nlohmann::json::parse(
+            R"({"vocab_size": 248320, "dflash_config": {"selector_rank": 256}})");
+        const std::uint64_t tables = ninferno::convert::dflash2_codebook_bytes(config);
+        const auto at              = [&](const char* quant) {
+            return ninferno::convert::companion_drafter_bytes("qwen3_5_text", "dflash2", quant,
+                                                                           dflash2, tables);
+        };
+        const std::uint64_t apart = at("q8") - at("q4");
+        check(tables == 254279680ULL && apart > 954'000'000 && apart < 955'000'000,
+              "the codebooks stay as published: " + std::to_string(apart));
+        check(ninferno::convert::dflash2_codebook_bytes(nlohmann::json::object()) == 0,
+              "a config without them has none");
     }
 }
 
@@ -3377,6 +3506,7 @@ int main() {
     test_qwen4_speculation_subject();
     test_start_attaches_drafters();
     test_start_attaches_only_drafters_it_runs();
+    test_automatic_start_keeps_the_drafter();
     test_properties();
     test_rows_at_choice();
     test_exact_reads_no_continuous_fact();

@@ -24,8 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SUFFIXES = {".h", ".cpp", ".cu", ".cuh"}
 OPS = ("linear", "linear_release_next", "linear_add", "linear_swiglu", "linear_geglu", "linear_pair",
-       "linear_relu2", "attn_input_proj", "gdn_input_proj", "gdn_input_proj_conv_snapshot",
-       "gdn_input_proj_conv_record")
+       "linear_relu2", "attn_input_proj", "gdn_input_proj", "gdn_input_proj_conv_snapshot")
 # Besides the ops, the generic path's own entry: `generic::run(call, policy, workspace, stream)`.
 CALL = re.compile(r"(?<![\w.>:])((?:\w+::)*)(" + "|".join(OPS) + r")\s*\(|(?<![\w.>])((?:\w+::)*generic::run)\s*\(")
 POLICY = re.compile(r"policy(?:_of)?(?:\((?:[^()]|\([^()]*\))*\))?$")
@@ -51,7 +50,6 @@ ALLOW = {
         ("linear_pair(layer_context, weight.context_key.weight,", KV_PAIR)),
     "src/models/qwen3_5/execution/gdn.cpp": (
         ("gdn_input_proj(hidden, pair->first, pair->second,", PAIR),
-        ("gdn_input_proj_conv_record(hidden, pair->first, pair->second,", PAIR),
         ("gdn_input_proj_conv_snapshot(hidden, pair->first, pair->second,", PAIR)),
     "src/models/qwen3_5/execution/mtp.cpp": (
         ("linear_pair(hidden, (*parameters.rows)[1].weight,", KV_PAIR),),

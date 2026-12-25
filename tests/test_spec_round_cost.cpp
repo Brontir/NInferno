@@ -1020,6 +1020,17 @@ int main() {
                    "the MTP head's rows: rounds/s gain within 0.7 pp of hard50's at mtp:" +
                        std::to_string(k));
         }
+        // The same rows stored in Q4: 4.25 of the Q6_K's 6.5625 bits a value.
+        {
+            const auto config = sp::SpecConfig::parse("mtp:3");
+            sp::ProposalRows q4{{{"mtp", 57344}}, true};
+            sp::ProposalRows as_many{{{"mtp", 37136}}}; // 57,344 x 4.25 / 6.5625
+            const auto cost = sp::round_cost(facts, config, k4060, q4);
+            const auto file = sp::round_cost(facts, config, k4060, as_many);
+            expect(cost && file && std::abs(*cost / *file - 1) < 0.002 &&
+                       *cost < *sp::round_cost(facts, config, k4060, after),
+                   "rows in Q4 are priced by their bytes");
+        }
         const auto config = sp::SpecConfig::parse("mtp:3");
         expect(sp::round_cost(facts, config, k4060) ==
                        sp::round_cost(facts, config, k4060, sp::ProposalRows{{{"dflash", 1024}}}) &&
@@ -1292,25 +1303,34 @@ int main() {
                        p.overall.config.label());
         }
         // An artifact's rows: its proposal head where a Use binds it to the drafter, MTP its
-        // own prefix (drafter_rows), DFlash all of them; DFlash2 none (the whole domain).
+        // own prefix (drafter_rows), DFlash and DFlash2 all of them (DFlash2's whatever it asked).
         namespace art = ninferno::artifact;
         art::Directory dir;
         for (const char* c : {"text", "mtp", "dflash", "dflash2"}) { dir.components[c] = {}; }
-        dir.components["text"].proposal =
-            art::Proposal{.indexed = true, .rows = 147456, .drafter_rows = {{"mtp", 57344}}};
+        dir.components["text"].proposal = art::Proposal{
+            .indexed = true, .rows = 147456, .drafter_rows = {{"mtp", 57344}, {"dflash2", 65536}}};
         for (const char* c : {"mtp", "dflash", "dflash2"}) {
             dir.uses[{"proposal/head", std::string(c) + "/final_hidden"}] = {};
         }
-        expect(sp::artifact_proposal_rows(dir) == sp::ProposalRows{{{"mtp", 57344}, {"dflash", 147456}}},
-               "an artifact's proposal rows: MTP its prefix, DFlash all, DFlash2 none");
+        expect(sp::artifact_proposal_rows(dir) ==
+                   sp::ProposalRows{{{"mtp", 57344}, {"dflash", 147456}, {"dflash2", 147456}}},
+               "an artifact's proposal rows: MTP its prefix, DFlash and DFlash2 all");
         // A head without row views (row-scaled FP8 here): MTP reads all its rows.
         art::TensorObject fp8;
         fp8.id     = "head";
         fp8.layout = "row_scale_v1";
         dir.objects.push_back(fp8);
         dir.bindings["proposal/head"].parts.push_back({.object = {.index = 0}, .begin = 0, .end = 1});
-        expect(sp::artifact_proposal_rows(dir).of("mtp") == 147456,
+        expect(sp::artifact_proposal_rows(dir).of("mtp") == 147456 &&
+                   !sp::artifact_proposal_rows(dir).q4,
                "a head with no row views: MTP reads all its rows");
+        dir.objects.clear();
+        fp8.layout = "row_split_k128_v1";
+        fp8.format = "q4_g64_fp16";
+        dir.objects.push_back(fp8);
+        expect(sp::artifact_proposal_rows(dir).of("mtp") == 57344 &&
+                   sp::artifact_proposal_rows(dir).q4,
+               "a head stored in Q4 says so");
         dir.bindings.clear();
         dir.objects.clear();
         dir.uses.erase({"proposal/head", "mtp/final_hidden"});
@@ -1472,8 +1492,10 @@ int main() {
     // run), not a measurement: at each count the depth whose C x (k + 1) rows fill their 8-row
     // tiles best. Gemma's 2:3,3:4,4:3,5:2,6:3,7:2,9:0: depth 3 verifies 8 rows at 2 streams and 16
     // at 4, depth 4 15 rows (16 of tiles) at 3, depth 2 15 at 5 and 21 (24) at 7, depth 3 24 at 6;
-    // 9 streams are past the priced counts (plain). The registry's kernel counts change none of
-    // it: a joint verify launches what a wide one does at every depth (wide_launches). The 9B's
+    // 9 streams are past the priced counts (plain). On the RTX 4090 depth 2 leads by 0.3 % at 7, no
+    // more than kDepthTie, so depth 3 stays (DECISIONS 188). The registry's kernel counts change
+    // none of it: a joint verify launches what a wide one does at every depth (wide_launches). The
+    // 9B's
     // 2:3,3:7,4:3,9:0: depth 7's 24 rows fill three tiles at 3 streams. Rows past 8 are priced
     // below what they cost on the cards #1412 profiled (its second tile), so this 3:7 is the
     // price's error showing, which the greedy order hid (DECISIONS 117).
@@ -1489,24 +1511,27 @@ int main() {
 
         struct Expected {
             std::string target;
-            const char* expected; // on both cards, with the registry's kernel counts and without
+            const char* on_small; // with the registry's kernel counts and without
+            const char* on_large;
         };
 
-        for (const auto& [target, expected] : {Expected{std::string(kQ9), "2:3,3:7,4:3,9:0"},
-                                               Expected{gemma, "2:3,3:4,4:3,5:2,6:3,7:2,9:0"}}) {
+        for (const auto& [target, on_small, on_large] :
+             {Expected{std::string(kQ9), "2:3,3:7,4:3,9:0", "2:3,3:7,4:3,9:0"},
+              Expected{gemma, "2:3,3:4,4:3,5:2,6:3,7:2,9:0", "2:3,3:4,4:3,5:2,6:3,9:0"}}) {
             // With the registry's kernel counts (the launch term in both rounds); without them the
             // scale below is the round cost's own ratio.
             const auto counted = pair_of(target, "ad104:60sm");
             for (const sp::GpuKey* rtx : {&small, &large}) {
                 const sp::Profile p = sp::profile_for_target({&counted}, "sm89", {}, rtx);
-                expect(sp::load_label(p.load) == expected, target.substr(0, 24) +
-                                                               " with kernel counts: load " +
-                                                               sp::load_label(p.load));
+                expect(sp::load_label(p.load) == (rtx == &small ? on_small : on_large),
+                       target.substr(0, 24) + " with kernel counts: load " +
+                           sp::load_label(p.load));
             }
             const auto lab = no_counts(counted);
             std::vector<sp::Profile> by_card;
             for (const sp::GpuKey* rtx : {&small, &large}) {
-                sp::Profile p = sp::profile_for_target({&lab}, "sm89", {}, rtx);
+                sp::Profile p        = sp::profile_for_target({&lab}, "sm89", {}, rtx);
+                const char* expected = rtx == &small ? on_small : on_large;
                 expect(p.load_basis == "facts" && sp::load_label(p.load) == expected,
                        target.substr(0, 24) + ": load " + sp::load_label(p.load) + ", expected " +
                            expected);
