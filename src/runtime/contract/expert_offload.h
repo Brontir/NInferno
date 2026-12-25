@@ -30,6 +30,10 @@ inline constexpr std::array kExpertOffloadFamilies{
     });
 }
 
+// What refuses a model of those families that routes no experts: Gemma 4 has both kinds.
+inline constexpr std::string_view kNoRoutedExperts =
+    "--expert-offload: this model has no routed experts: drop it";
+
 // What refuses `model` (a model_type or an architecture), whose loader puts every weight on the
 // GPU, into the memory the plan would leave to the experts' cache.
 [[nodiscard]] inline std::string expert_offload_refusal(std::string_view model) {

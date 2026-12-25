@@ -3056,6 +3056,7 @@ void test_expert_offload_not_run() {
         pr::PlanSourceFacts facts;
         facts.model                  = moe35b(16 * kGiB);
         facts.model.model_type       = type;
+        facts.model.experts          = 256;
         const pr::PinRefusal refusal = pr::pin_refusal(facts, inputs);
         if (rt::expert_offload_family(type)) {
             ++offloaded;
@@ -3072,10 +3073,12 @@ void test_expert_offload_not_run() {
     }
     check(offloaded == rt::kExpertOffloadFamilies.size(),
           "a family of the expert offload list is not served");
-    pr::PlanSourceFacts qwen;
-    qwen.model            = moe35b(16 * kGiB);
-    qwen.model.model_type = "qwen3_5_moe_text";
-    check(pr::pin_refusal(qwen, {}).code.empty(), "without --expert-offload nothing is refused");
+    pr::PlanSourceFacts dense;
+    dense.model            = moe35b(16 * kGiB);
+    dense.model.model_type = "gemma4_text";
+    check(pr::pin_refusal(dense, inputs).why == rt::kNoRoutedExperts,
+          "a Gemma 4 without experts is refused in the loader's words");
+    check(pr::pin_refusal(dense, {}).code.empty(), "without --expert-offload nothing is refused");
 }
 
 // A row's bytes are its own tensor table where its header was read (product::plan_quants_read):

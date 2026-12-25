@@ -530,11 +530,10 @@ bool a8_input(QType q) noexcept {
 // memory, or the option is off.
 std::string offload_refusal(const PlanSourceFacts& facts, const EngineOptions& options) {
     const std::string& type = facts.model.model_type;
-    if (options.expert_offload == ExpertOffload::Off || type.empty() ||
-        runtime::expert_offload_family(type)) {
-        return "";
-    }
-    return runtime::expert_offload_refusal(type);
+    if (options.expert_offload == ExpertOffload::Off || type.empty()) { return ""; }
+    if (!runtime::expert_offload_family(type)) { return runtime::expert_offload_refusal(type); }
+    const bool dense = facts.model.known() && facts.model.experts == 0 && facts.shape.experts == 0;
+    return std::string(dense ? runtime::kNoRoutedExperts : "");
 }
 
 } // namespace
