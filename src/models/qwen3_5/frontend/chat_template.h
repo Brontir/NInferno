@@ -121,6 +121,7 @@ struct RenderedChat {
     // The request turned reasoning off in a template that has the switch (enable_thinking false,
     // or unset where the template's default is off): the model is not to open a section itself.
     bool reasoning_declined = false;
+    std::optional<ReasoningEffort> effort_taken; // PromptSummary::effort_taken
     std::vector<MediaPlaceholderByteSpec> media_placeholders;
     std::vector<MediaTokenRunByteSpec> media_token_runs;
     std::optional<RewriteCheckpointByteSpec> rewrite_checkpoint;

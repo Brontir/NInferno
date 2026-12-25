@@ -1663,24 +1663,69 @@ int test_selected_template_recovery_boundary() {
                 qwen38.rewrite_checkpoint->offset == qwen38.text.rfind("<|im_start|>assistant\n"),
             "recovery candidates ignored the selected template's default history policy");
     }
-    // Qwen 3.8's template takes low, medium and xhigh: minimal renders as low, high as xhigh (the
-    // next stronger level it takes), and the levels it takes are unchanged.
-    {
-        const auto qwen38 = fi::CompiledChatTemplate::resolve(reasoning_effort_template_source());
-        const std::vector<fi::ChatMessage> question{
-            chat_message(ninferno::ChatRole::User, "question")};
-        const auto at = [&](ninferno::ReasoningEffort effort) {
-            try {
-                return qwen38.render(question, {.reasoning_effort = effort}).text;
-            } catch (const std::exception&) { return std::string("refused"); }
-        };
+    return failures;
+}
+
+// A protocol effort the template does not take: the next stronger level it takes, its strongest
+// where none is stronger, and "none" by its thinking switch or, without one, its weakest level. The
+// levels a template takes are unchanged.
+int test_reasoning_effort_levels() {
+    using ninferno::ReasoningEffort;
+    const std::vector<fi::ChatMessage> question{chat_message(ninferno::ChatRole::User, "question")};
+    const auto level = [&](const fi::CompiledChatTemplate& chat, ReasoningEffort effort) {
+        // As the server resolves a request's effort (resolve_prompt_semantics).
+        fi::ChatRenderOptions options{.reasoning_effort = effort};
+        options.enable_thinking = effort != ReasoningEffort::None;
+        try {
+            return chat.render(question, options).text;
+        } catch (const std::exception&) { return std::string("refused"); }
+    };
+    const auto qwen38 = fi::CompiledChatTemplate::resolve(reasoning_effort_template_source());
+    const auto at     = [&](ReasoningEffort effort) { return level(qwen38, effort); };
+    int failures =
+        check(at(ReasoningEffort::Minimal) == at(ReasoningEffort::Low) &&
+                  at(ReasoningEffort::High) == at(ReasoningEffort::XHigh) &&
+                  at(ReasoningEffort::Max) == at(ReasoningEffort::XHigh) &&
+                  at(ReasoningEffort::Low) != "refused" &&
+                  at(ReasoningEffort::Medium) != at(ReasoningEffort::Low),
+              "an effort Qwen 3.8's template does not take was not moved to one it takes");
+    // Qwen4 names xhigh, high, low and off, and refuses an effort beside enable_thinking=false.
+    const auto qwen4 = fi::CompiledChatTemplate::resolve(
+        "{%- set effort = reasoning_effort | default(none) -%}"
+        "{%- if effort is not none and effort not in ('xhigh', 'high', 'low', 'off') -%}"
+        "{{- raise_exception('unexpected effort') -}}{%- endif -%}"
+        "{%- if enable_thinking is defined and enable_thinking is false -%}"
+        "{%- if effort is not none and effort != 'off' -%}"
+        "{{- raise_exception('conflicting settings') -}}{%- endif -%}{%- set effort = 'off' -%}"
+        "{%- endif -%}{{- effort if effort is not none else 'high' -}}");
+    // Mistral 5 Nano takes low, high and max and has no switch.
+    const auto mistral = fi::CompiledChatTemplate::resolve(
+        "{%- set effort = reasoning_effort | default('high', true) -%}"
+        "{%- if effort not in ['low', 'high', 'max'] -%}"
+        "{{- raise_exception('reasoning_effort must be low, high or max') -}}{%- endif -%}"
+        "{{- effort -}}");
+    const std::vector<std::pair<ReasoningEffort, std::pair<std::string, std::string>>> expected{
+        {ReasoningEffort::None, {"off", "low"}},   {ReasoningEffort::Minimal, {"low", "low"}},
+        {ReasoningEffort::Low, {"low", "low"}},    {ReasoningEffort::Medium, {"high", "high"}},
+        {ReasoningEffort::High, {"high", "high"}}, {ReasoningEffort::XHigh, {"xhigh", "max"}},
+        {ReasoningEffort::Max, {"xhigh", "max"}}};
+    for (const auto& [effort, levels] : expected) {
         failures +=
-            check(at(ninferno::ReasoningEffort::Minimal) == at(ninferno::ReasoningEffort::Low) &&
-                      at(ninferno::ReasoningEffort::High) == at(ninferno::ReasoningEffort::XHigh) &&
-                      at(ninferno::ReasoningEffort::Low) != "refused" &&
-                      at(ninferno::ReasoningEffort::Medium) != at(ninferno::ReasoningEffort::Low),
-                  "an effort the template does not take was not raised to the next level");
+            check(level(qwen4, effort) == levels.first && level(mistral, effort) == levels.second,
+                  "an effort was not rendered at the level the template takes for it");
     }
+    // What the log names: the level taken in place of a refused one, nothing for one the template
+    // takes or for a switch that did what "none" asks.
+    const auto taken = [&](const fi::CompiledChatTemplate& chat, ReasoningEffort effort) {
+        fi::ChatRenderOptions options{.reasoning_effort = effort};
+        options.enable_thinking = effort != ReasoningEffort::None;
+        return chat.render(question, options).effort_taken;
+    };
+    failures +=
+        check(taken(qwen4, ReasoningEffort::Max) == ReasoningEffort::XHigh &&
+                  taken(mistral, ReasoningEffort::None) == ReasoningEffort::Low &&
+                  !taken(qwen4, ReasoningEffort::None) && !taken(qwen4, ReasoningEffort::High),
+              "the level taken for a refused effort is not reported");
     return failures;
 }
 
@@ -4363,6 +4408,7 @@ int main() {
     failures += test_adjacent_tool_message_boundary();
     failures += test_literal_cache_boundary();
     failures += test_selected_template_recovery_boundary();
+    failures += test_reasoning_effort_levels();
     failures += test_reasoning_reaches_thinking_field();
     failures += test_text_survives_unrelated_refusal();
     failures += test_official_resource_guards();

@@ -1257,6 +1257,9 @@ struct PromptSummary {
     // The chat template defines a thinking-budget control (text that ends reasoning early), so a
     // thinking budget can be enforced; gpt-oss's harmony template defines none.
     bool thinking_budget_control = false;
+    // The effort the prompt was written with where the chat template refused the requested one
+    // (Qwen 3.8 takes no max: xhigh). Unset where it took it, or none was requested.
+    std::optional<ReasoningEffort> effort_taken;
     // Tokens this prompt's request must not sample (tool_choice none with tools declared: the
     // template's tool-call opener, so the model answers in text). The serve layer
     // (generation_service) adds each as a logit_bias of -100 that replaces the request's own entry

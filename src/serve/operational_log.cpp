@@ -174,6 +174,9 @@ OperationalRecord render_request_start(const RequestLogContext& context) {
     out << " | thinking ";
     if (context.enable_thinking) {
         out << requested_effort_name(context);
+        if (context.effort_taken) {
+            out << " (runs as " << ninferno::reasoning_effort_name(*context.effort_taken) << ')';
+        }
         if (context.thinking_budget) {
             out << ", budget " << product::format_pretty_count(*context.thinking_budget);
         }

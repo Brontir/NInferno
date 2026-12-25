@@ -1232,6 +1232,7 @@ ProcessedInput Processor::process(std::vector<ChatMessage> messages,
     output.starts_in_reasoning         = rendered.starts_in_reasoning;
     output.reasoning_open_allowed      = rendered.reasoning_open_allowed;
     output.reasoning_declined          = rendered.reasoning_declined;
+    output.effort_taken                = rendered.effort_taken;
     output.input_ids                   = std::move(encoded.input_ids);
     output.rewrite_checkpoint          = encoded.rewrite_checkpoint;
     output.rewrite_execution_frontiers = std::move(encoded.rewrite_execution_frontiers);

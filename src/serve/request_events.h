@@ -26,6 +26,8 @@ struct RequestLogContext {
     bool enable_thinking  = true;
     std::optional<std::uint32_t> thinking_budget;
     std::optional<ninferno::ReasoningEffort> requested_reasoning_effort;
+    // The effort the prompt was written with where the chat template refused the requested one.
+    std::optional<ninferno::ReasoningEffort> effort_taken;
     std::optional<bool> preserve_thinking;
     bool preserve_thinking_semantic_change = false;
     ninferno::ResolvedSamplingParameters sampling;
