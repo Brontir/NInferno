@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <stdexcept>
 #include <utility>
 
@@ -354,9 +356,12 @@ struct WeightWalk::Impl {
 thread_local WeightWalk::Impl* WeightWalk::Impl::following = nullptr;
 
 // Whether the companion shortens a graph's replays, by their own times on the device. The outputs
-// are the same bytes with it and without it, so a trial costs no more than the difference. Its
-// quarters run with it, without it twice, and with it: a quarter is long enough for a board at its
-// power limit to settle at the clocks each way leaves it, and the order cancels a slow drift.
+// are the same bytes with it and without it, so a trial costs no more than the difference. Of every
+// eight replays two run with it, four without and two with it, and only those of one eight are
+// compared: a text leads the rounds of a model with experts to more of them for a while and then to
+// fewer, and a start's first rounds, over short contexts at clocks that still climb, are unlike the
+// later ones. Quarters of 24 replays took up to 2 % of a round from that where nothing differed,
+// groups of eight 0.2 (Qwen4 35B, eight sequences, RTX 5090).
 class WalkTrial {
 public:
     explicit WalkTrial(int replays) : replays_(replays) {
@@ -380,9 +385,10 @@ public:
         if (timed_) take();
         const int replay = next_;
         next_            = (next_ + 1) % kWalkTrialEvery;
+        if (replay % kGroup == 0) close_group();
         if (replay == replays_) decide();
         timed_ = replay < replays_;
-        with_  = timed_ ? replay * 4 / replays_ % 3 == 0 : verdict_.stays;
+        with_  = timed_ ? (replay / 2 + 1) / 2 % 2 == 0 : verdict_.stays;
         if (timed_) CUDA_CHECK(cudaEventRecord(from_, stream));
         return with_;
     }
@@ -394,6 +400,11 @@ public:
 
     [[nodiscard]] std::optional<WeightWalk::Verdict> verdict() const {
         return tried_ ? std::optional(verdict_) : std::nullopt;
+    }
+
+    // The verdict, once, where it is the first or not the one before.
+    [[nodiscard]] std::optional<WeightWalk::Verdict> news() {
+        return std::exchange(news_, false) ? std::optional(verdict_) : std::nullopt;
     }
 
 private:
@@ -408,34 +419,58 @@ private:
         CUDA_CHECK(ended);
         float ms = 0;
         CUDA_CHECK(cudaEventElapsedTime(&ms, from_, to_));
-        (with_ ? with_ms_ : without_ms_).push_back(ms);
+        (with_ ? group_.with_ms : group_.without_ms) += ms / (kGroup / 2);
+        ++taken_;
+    }
+
+    void close_group() {
+        if (taken_ == kGroup) groups_.push_back(group_);
+        group_ = {};
+        taken_ = 0;
     }
 
     void decide() {
-        // Less than this is not worth its power, nor above the noise of the medians.
-        constexpr double kLeastGain = 0.005;
-        const auto median           = [](std::vector<float>& ms) {
-            const auto middle = ms.begin() + static_cast<std::ptrdiff_t>(ms.size() / 2);
-            std::nth_element(ms.begin(), middle, ms.end());
-            return static_cast<double>(*middle);
-        };
-        if (!with_ms_.empty() && !without_ms_.empty()) {
-            verdict_.with_ms    = median(with_ms_);
-            verdict_.without_ms = median(without_ms_);
-            verdict_.stays      = verdict_.with_ms < verdict_.without_ms * (1 - kLeastGain);
-            tried_              = true;
-        }
-        with_ms_.clear();
-        without_ms_.clear();
+        if (groups_.empty()) return;
+        const bool stayed = verdict_.stays;
+        verdict_          = WeightWalk::judge(std::exchange(groups_, {}));
+        news_             = !tried_ || verdict_.stays != stayed;
+        tried_            = true;
     }
+
+    static constexpr int kGroup = 8; // replays
 
     const int replays_;
     int next_   = 0; // the replay to come, of kWalkTrialEvery
-    bool timed_ = false, with_ = true, tried_ = false;
+    bool timed_ = false, with_ = true, tried_ = false, news_ = false;
     cudaEvent_t from_ = nullptr, to_ = nullptr;
-    std::vector<float> with_ms_, without_ms_;
+    int taken_ = 0; // the replays of `group_`
+    WeightWalk::Group group_;
+    std::vector<WeightWalk::Group> groups_;
     WeightWalk::Verdict verdict_;
 };
+
+WeightWalk::Verdict WeightWalk::judge(const std::vector<Group>& groups) {
+    constexpr double kLeastGain = 0.005;
+    const auto median           = [&](const auto& of) {
+        std::vector<double> all;
+        for (const Group& group : groups) all.push_back(of(group));
+        const auto middle = all.begin() + static_cast<std::ptrdiff_t>(all.size() / 2);
+        std::nth_element(all.begin(), middle, all.end());
+        return *middle;
+    };
+    const auto saves    = [](const Group& group) { return group.without_ms - group.with_ms; };
+    const double saved  = median(saves);
+    const double spread = median([&](const Group& g) { return std::abs(saves(g) - saved); });
+    // The error of the median of n groups is 1.2533 s / sqrt(n), and s, their standard deviation,
+    // 1.4826 median distances from it.
+    const double error = 1.2533 * 1.4826 * spread / std::sqrt(static_cast<double>(groups.size()));
+    Verdict out;
+    out.without_ms = median([](const Group& group) { return group.without_ms; });
+    out.with_ms    = out.without_ms - saved;
+    out.least_ms   = std::max(kLeastGain * out.without_ms, 2 * error);
+    out.stays      = saved > out.least_ms;
+    return out;
+}
 
 class WeightWalk::Plan {
 public:
@@ -606,7 +641,15 @@ void WeightWalk::launch(const Plan& plan, cudaStream_t stream) {
         if (!std::exchange(plan.gave_up, true)) ++impl_->gave_up_graphs;
     }
     const auto graph = static_cast<int>(impl_->replays++);
-    if (!plan.trial.begin(stream)) return;
+    const bool joins = plan.trial.begin(stream);
+    if (const auto told = plan.trial.news()) {
+        std::fprintf(stderr,
+                     "weight walk | rounds of T = %d: %.3f ms without the companion, %.3f with it: "
+                     "%s (it has to save %.3f)\n",
+                     *std::ranges::max_element(plan.tokens), told->without_ms, told->with_ms,
+                     told->stays ? "on" : "off", told->least_ms);
+    }
+    if (!joins) return;
     // Not beside what was launched there before the graph, a prompt's chunk: its kernels need whole
     // SMs too.
     CUDA_CHECK(cudaEventRecord(impl_->turn, stream));

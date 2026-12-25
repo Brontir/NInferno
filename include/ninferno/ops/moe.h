@@ -260,6 +260,15 @@ struct MoeConfig {
 [[nodiscard]] std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
                                               std::int32_t min_tokens, std::int32_t max_tokens);
 
+/**
+ * The bytes of the experts' weights a call of `tokens` columns is expected to read: of those that
+ * some column takes where each takes its top_k at random. moe() tells them the companion of the
+ * graph it is captured in (core/weight_walk.h, passes) on its own stream; a family that has it run
+ * beside its other calls tells them on the stream that waits for it.
+ */
+[[nodiscard]] std::uint64_t moe_expected_bytes(const MoeWeights& weights, const MoeConfig& config,
+                                               std::int32_t tokens);
+
 /// Expert offload: the experts `ids` routes (device, `assignments` entries in [0, E)) that the
 /// layer's device cache misses are copied into it (admitted by its clock), nothing computed: a
 /// prefetch of a predicted routing, on its own stream beside another layer's call (whose call

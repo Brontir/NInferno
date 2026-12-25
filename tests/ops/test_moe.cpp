@@ -1675,6 +1675,27 @@ int check_tuner() {
     return failures;
 }
 
+// What the companion of a graph is told of a call's experts: one column's top_k, for two columns
+// those of either, for many all of them.
+int check_expected_bytes() {
+    ops::MoeWeights w;
+    w.router.n              = 64;
+    w.gate_up.payload_bytes = 64 * 3000;
+    w.down.payload_bytes    = 64 * 1000;
+    ops::MoeConfig c;
+    c.top_k      = 8;
+    int failures = 0;
+    for (const auto& [tokens, experts] :
+         {std::pair<std::int32_t, std::uint64_t>{1, 8}, {2, 15}, {4096, 64}}) {
+        const std::uint64_t got = ops::moe_expected_bytes(w, c, tokens), want = experts * 4000;
+        if (got + 1 >= want && got <= want) continue; // a sum of doubles, cut to whole bytes
+        std::cerr << "expected bytes of " << tokens << " columns: " << got << ", not " << want
+                  << '\n';
+        ++failures;
+    }
+    return failures;
+}
+
 // The selection and plan of a short call in one launch (route_short_kernel up to 256 experts,
 // select_plan_kernel past them) against the separate selection and the CTA plan: the same ids,
 // weights, slots and job list, bit for bit. Ties (logits from a few levels), NaN and infinities
@@ -2845,6 +2866,7 @@ int main(int argc, char** argv) {
     int failures = 0;
     std::mt19937 rng(20260925U);
     try {
+        if (runs("layers")) failures += check_expected_bytes();
         if (runs("layers")) failures += check_short_plan();
         if (runs("layers")) failures += check_router_route();
         // 1. Random geometries in every expert format.

@@ -370,17 +370,17 @@ void check_trial(const DeviceContext& device) {
     constexpr int kTrial = 16, kAfter = 8;
     Crowd crowd(device, kTrial, 1, 3, kEveryWarp, 0, [](Crowd& c) { c.two_calls(); });
     const WeightWalk& walk = crowd.walk;
-    std::uint64_t quarter  = 0;
+    std::uint64_t two      = 0;
     int met                = 0;
     for (int replay = 0; replay < kTrial + kAfter; ++replay) {
-        if (replay == kTrial / 4) quarter = walk.totals().pieces;
+        if (replay == 2) two = walk.totals().pieces;
         if (replay == kTrial) expect(walk.verdicts().empty(), "no verdict within the trial");
         met += crowd.meets() ? 1 : 0;
     }
     const auto totals = walk.totals();
     expect(totals.launches == kTrial / 2, "a companion for half of the trial, none after");
     expect(met == kTrial / 2 + kAfter, "which takes a light kernel's SMs");
-    expect(quarter > 0 && totals.pieces == 2 * quarter,
+    expect(two > 0 && totals.pieces == kTrial / 4 * two,
            "it reads as much after the replays without one as before them");
     const auto verdicts = walk.verdicts();
     expect(verdicts.size() == 1 && !verdicts[0].stays && verdicts[0].calls == 2 &&
@@ -394,10 +394,10 @@ void check_trial(const DeviceContext& device) {
 // of these replays on RTX 50: a first kernel on half of the SMs, behind a trial's event.
 void check_shared_memory(const DeviceContext& device) {
     constexpr int kReplays = 32, kTimes = 8;
-    // The first quarter of a trial's replays all have a companion.
-    Crowd crowd(device, 4 * kTimes * kReplays, device.multiprocessor_count() / 2, 2, 128,
+    // Half of a trial's replays have a companion.
+    Crowd crowd(device, 2 * kTimes * kReplays, device.multiprocessor_count() / 2, 2, 128,
                 std::size_t{40} << 10, [](Crowd& c) { c.two_calls(); });
-    for (int time = 0; time < kTimes; ++time) {
+    for (int time = 0; time < 2 * kTimes; ++time) {
         expect(crowd.meets(kReplays), "a kernel finds the shared memory of a companion's SMs free");
     }
     const auto totals = crowd.walk.totals();
@@ -542,6 +542,26 @@ void check_passed(const DeviceContext& device) {
     WeightWalk::passes(device.stream, kWindow); // outside a capture: nothing
 }
 
+// What a trial makes of its replays' times.
+void check_verdict() {
+    // Twelve groups whose rounds grow by `drift` and that save `ms`, give or take `spread`.
+    const auto verdict = [](float ms, float spread, float drift = 0) {
+        std::vector<WeightWalk::Group> groups;
+        for (int i = 0; i < 12; ++i) {
+            const float without = 10 + drift * static_cast<float>(i) / 11;
+            const float saves   = ms + spread * static_cast<float>(i * 5 % 12 - 6) / 6;
+            groups.push_back({.with_ms = without - saves, .without_ms = without});
+        }
+        return WeightWalk::judge(groups);
+    };
+    expect(verdict(0.1F, 0.01F).stays, "a hundredth less stays where the groups are alike");
+    expect(verdict(0.1F, 0.01F, 2).stays, "and where the rounds grow by a fifth meanwhile");
+    expect(!verdict(0.03F, 0.01F).stays, "three thousandths do not");
+    expect(!verdict(0.1F, 0.3F).stays, "nor a hundredth among groups 6 % apart");
+    expect(verdict(0.5F, 0.3F).stays, "a twentieth stays there too");
+    expect(!verdict(-0.5F, 0.01F).stays, "a companion that costs time goes");
+}
+
 // Graphs of the same calls among other kernels, a plain step of six sequences and a verify of one
 // with five drafts, have a trial each: their replays in turn would mix two times in one. So do
 // graphs of the same calls by more tokens: the tiles of 24 to 64 columns cut a weight alike. Two
@@ -670,6 +690,7 @@ int main() {
     try {
         const DeviceContext device(0);
         check_rule();
+        check_verdict();
         const qw::PackedWeight probe = qw::make_patterned_weight(QType::GGML_Q4_K, 64, 512, 1U);
         if (generic::ring_refusal(generic::kRingA8, probe.weight, ops::LinearPolicy::AllowA8) ==
             generic::ScheduleRefusal::Instruction) {

@@ -73,7 +73,7 @@ how the host waits, never which tokens.
 
 | Option | Values | Effect |
 |---|---|---|
-| `--weight-walk` | `auto` (default), `on`, `off` | `auto`: beside each decode graph that it shortens, by a trial over the graph's first replays; `on`: beside every one, for an A/B; `off`: no kernel reads the next weights into the L2 beside a decode graph (`core/weight_walk.h`, [Engine architecture](engine-architecture.md), section 8). It writes nothing the graph reads. But the duel of `--start-timing` counts what it gives the ring tile, so under the default activations another kernel can take a call with it than without, and then the bytes differ in their last bits. Turn it off to profile the graph's own kernels: a profiler that runs kernels one after another (ncu) makes the companion wait in vain for up to 100 ms, after which it stays off by itself |
+| `--weight-walk` | `auto` (default), `on`, `off` | `auto`: beside each decode graph that it shortens, by a trial over the graph's first replays, whose verdict is a line on stderr (`weight walk | ...`); `on`: beside every one, for an A/B; `off`: no kernel reads the next weights into the L2 beside a decode graph (`core/weight_walk.h`, [Engine architecture](engine-architecture.md), section 8). It writes nothing the graph reads. But the duel of `--start-timing` counts what it gives the ring tile, so under the default activations another kernel can take a call with it than without, and then the bytes differ in their last bits. Turn it off to profile the graph's own kernels: a profiler that runs kernels one after another (ncu) makes the companion wait in vain for up to 100 ms, after which it stays off by itself |
 
 ### Route tables and lab tuners
 

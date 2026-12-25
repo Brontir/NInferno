@@ -9,6 +9,7 @@
 #include "core/kernel_recording.h"
 #include "core/layout.h"
 #include "core/moe_w4a8_blocks.h"
+#include "core/weight_walk.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
 #include "ops/common/math.h"
@@ -19,6 +20,7 @@
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/route_table.h"
 #include "ops/host_moe/host_moe.h"
+#include "ops/moe/moe_cost.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/common/arch_limits.h"
 
@@ -1893,6 +1895,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     if (branch != nullptr) {
         CUDA_CHECK(cudaEventRecord(branch->join, branch->stream));
         CUDA_CHECK(cudaStreamWaitEvent(stream, branch->join, 0));
+        // Launched on the branch, its calls told the companion of a captured graph nothing.
+        WeightWalk::passes(stream, static_cast<std::uint64_t>(bank_bytes(w.shared_gate_up) +
+                                                              bank_bytes(w.shared_down)));
     } else {
         run_shared(stream, &workspace);
     }
@@ -2050,6 +2055,14 @@ void record_plan(const MoeWeights& w, const MoeConfig& c, std::int32_t t, bool p
 
 } // namespace detail::moe
 
+std::uint64_t moe_expected_bytes(const MoeWeights& w, const MoeConfig& c, std::int32_t tokens) {
+    const std::int32_t experts = w.router.n;
+    if (experts <= 0) return 0;
+    return static_cast<std::uint64_t>(
+        detail::moe::expected_experts_touched(experts, c.top_k, tokens) / experts *
+        (detail::moe::bank_bytes(w.gate_up) + detail::moe::bank_bytes(w.down)));
+}
+
 void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,
          const Tensor* router_input) {
@@ -2057,6 +2070,7 @@ void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     const auto plan = detail::moe::select_plan(w, c, t, prefill_routes_active());
     detail::moe::record_plan(w, c, t, prefill_routes_active());
     detail::moe::moe_with_plan(x, w, c, epilogue, out, workspace, stream, plan, router_input);
+    WeightWalk::passes(stream, moe_expected_bytes(w, c, t));
 }
 
 std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32_t experts) {
