@@ -230,8 +230,8 @@ StageGraph stage_graph(cudaGraphNode_t node) {
     cudaGraphNode_t copy = nullptr;
     CUDA_CHECK(cudaGraphAddKernelNode(&copy, s.graph, nullptr, 0, &params));
     // The nodes' own priorities, as the engine's graphs (core/decode_graph.cpp).
-    CUDA_CHECK(cudaGraphInstantiateWithFlags(&s.exec, s.graph,
-                                             cudaGraphInstantiateFlagUseNodePriority));
+    CUDA_CHECK(
+        cudaGraphInstantiateWithFlags(&s.exec, s.graph, cudaGraphInstantiateFlagUseNodePriority));
     return s;
 }
 
