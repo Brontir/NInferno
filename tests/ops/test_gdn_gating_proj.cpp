@@ -7,6 +7,7 @@
 #include "ops/cooperative_nodes.h"
 #include "ops/op_tester.h"
 #include "ops/linear/sm_hold.h"
+#include "ops/gdn_gating_proj/bf16/bf16_gdn_gating_proj_kernels.h"
 #include "ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h"
 #include "ops/generic/segmented_gating.h"
 #include "ops/quantized_weight.h"
@@ -1072,7 +1073,8 @@ int verify_workspace_capacity_contract(const Geometry& geometry,
 
 // Beside a decode graph's companion, which keeps its SMs until the graph ends, a call split in K
 // takes the form it takes alone, and its grid stands on the other SMs: a prompt's, and a round's
-// with the norm fused in.
+// with the norm fused in. That one needs 64 CTAs together, which an RTX 3060 (28 SMs) has no room
+// for: its launcher says so, and the call takes the unsplit form.
 int verify_beside_companion(const Geometry& geometry, std::int32_t tokens, bool norm) {
     const std::size_t cells = static_cast<std::size_t>(geometry.heads) * geometry.hidden;
     DeviceBuffer x(static_cast<std::size_t>(geometry.hidden) * tokens * 2), h(x.bytes),
@@ -1092,6 +1094,24 @@ int verify_beside_companion(const Geometry& geometry, std::int32_t tokens, bool 
                                       : ops::gdn_gating_proj_workspace_capacity_bytes(
                                             geometry.heads, geometry.hidden, tokens, tokens);
     WorkspaceArena workspace(std::max<std::size_t>(256, capacity));
+    bool room = true;
+    if (norm) {
+        DeviceBuffer scratch(std::max<std::size_t>(256, capacity));
+        const Weight a = bf16_weight(ab.p, geometry.heads, geometry.hidden);
+        const Weight b =
+            bf16_weight(static_cast<std::byte*>(ab.p) + cells * 2, geometry.heads, geometry.hidden);
+        room = finds_room([&](cudaStream_t stream) {
+            return ops::detail::bf16_gdn_norm_gating_proj_35_mma_split32_launch(
+                ops::detail::Bf16GdnGatingTokenVariant::Predicated, tx, tn, 1e-6F, th, a, b, ta, td,
+                scratch.p, tg, tb, stream);
+        });
+        if (!room && current_device_class().sms >= 64) {
+            std::cout << "FAIL gdn_norm_gating_proj " << geometry.label
+                      << ": its launcher finds no room for 64 CTAs on "
+                      << current_device_class().sms << " SMs\n";
+            return 1;
+        }
+    }
     return check_cooperative_grids(
         std::string(norm ? "gdn_norm_gating_proj " : "gdn_gating_proj ") + geometry.label + ", " +
             std::to_string(tokens) + " tokens",
@@ -1103,7 +1123,8 @@ int verify_beside_companion(const Geometry& geometry, std::int32_t tokens, bool 
             } else {
                 ops::gdn_gating_proj(tx, weight, ta, td, workspace, tg, tb, execution);
             }
-        });
+        },
+        room);
 }
 
 } // namespace
