@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -206,32 +207,43 @@ int main() {
     std::memset(pinned.data(), 0x5a, pinned.size());
 
     // Pinned over memory that threads make (core/host_pages.h): the device copies out of it, and
-    // what is pinned counts until it goes.
+    // the pin and the memory go where the buffer moves, count until it goes, and go with it.
     constexpr std::size_t kMade = (std::size_t{5} << 20) + 17;
     if (std::unique_ptr<ninferno::HostPages> pages = ninferno::HostPages::make(kMade)) {
         const std::size_t base = ninferno::pinned_host_bytes();
         failures += expect_size(pages->size(), kMade, "made pages");
         void* const at = pages->wait();
         {
-            ninferno::PinnedHostBuffer over(std::move(pages));
-            failures += expect_ptr(over.data(), at, "a pin over made pages");
-            failures += expect_size(over.size(), kMade, "its size");
+            std::optional<ninferno::PinnedHostBuffer> over(std::in_place, std::move(pages));
+            failures += expect_ptr(over->data(), at, "a pin over made pages");
+            failures += expect_size(over->size(), kMade, "its size");
             failures += expect_size(ninferno::pinned_host_bytes(), base + kMade, "pinned bytes");
-            auto* const bytes = static_cast<unsigned char*>(over.data());
+            auto* const bytes = static_cast<unsigned char*>(over->data());
             for (std::size_t i = 0; i < kMade; ++i) { bytes[i] = static_cast<unsigned char>(i); }
-            ninferno::PinnedHostBuffer moved = std::move(over);
-            void* device_copy                = nullptr;
+            std::optional<ninferno::PinnedHostBuffer> moved(std::in_place, std::move(*over));
+            over.reset();
+            ninferno::PinnedHostBuffer held(128);
+            held = std::move(*moved);
+            moved.reset();
+            failures += expect_size(ninferno::pinned_host_bytes(), base + kMade, "after two moves");
+            void* device_copy = nullptr;
             CUDA_CHECK(cudaMalloc(&device_copy, kMade));
-            CUDA_CHECK(cudaMemcpy(device_copy, moved.data(), kMade, cudaMemcpyHostToDevice));
+            CUDA_CHECK(cudaMemcpy(device_copy, held.data(), kMade, cudaMemcpyHostToDevice));
             std::vector<unsigned char> back(kMade);
             CUDA_CHECK(cudaMemcpy(back.data(), device_copy, kMade, cudaMemcpyDeviceToHost));
             CUDA_CHECK(cudaFree(device_copy));
-            if (std::memcmp(back.data(), moved.data(), kMade) != 0) {
+            if (std::memcmp(back.data(), held.data(), kMade) != 0) {
                 ++failures;
                 std::cerr << "a copy out of a pin over made pages changed bytes\n";
             }
         }
         failures += expect_size(ninferno::pinned_host_bytes(), base, "the pin over them is gone");
+        unsigned int flags = 0;
+        if (cudaHostGetFlags(&flags, at) == cudaSuccess) {
+            ++failures;
+            std::cerr << "the driver still pins memory that is gone\n";
+        }
+        (void)cudaGetLastError();
     }
     if (ninferno::HostPages::make(0) != nullptr) {
         ++failures;

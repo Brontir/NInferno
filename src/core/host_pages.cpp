@@ -7,14 +7,15 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <system_error>
 
 namespace ninferno {
 
 namespace {
 
-constexpr int kMakers        = 4;
-constexpr std::size_t kPage  = 4096;
-constexpr std::size_t kPiece = std::size_t{2} << 20; // a huge page
+constexpr std::size_t kMakers = 4;
+constexpr std::size_t kPage   = 4096;
+constexpr std::size_t kPiece  = std::size_t{2} << 20; // a huge page
 
 // Pages of 2 MiB are made in half the time of small ones, 0.4 ms each, and pinned in a third of it.
 // Where the host's free memory is in smaller pieces the kernel first moves other pages about, 10 to
@@ -31,7 +32,8 @@ std::unique_ptr<HostPages> HostPages::make(std::size_t bytes) {
     void* const mapped = mmap(nullptr, bytes + kPiece, PROT_READ | PROT_WRITE,
                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (mapped == MAP_FAILED) { return nullptr; }
-    return std::unique_ptr<HostPages>(new HostPages(mapped, bytes));
+    std::unique_ptr<HostPages> pages(new HostPages(mapped, bytes));
+    return pages->makers_.empty() ? nullptr : std::move(pages);
 #else
     (void)bytes;
     return nullptr;
@@ -44,10 +46,16 @@ HostPages::HostPages(void* mapped, std::size_t bytes)
       size_(bytes) {
 #ifdef __linux__
     (void)madvise(data_, size_, MADV_HUGEPAGE); // a kernel without them makes small ones
+    // A fork copies pinned pages there and then: 3 GiB took it 0.9 s and as much memory again.
+    (void)madvise(data_, size_, MADV_DONTFORK);
 #endif
-    for (int maker = 0; maker < kMakers; ++maker) {
-        makers_.emplace_back([this] { make_pieces(); });
-    }
+    // Fewer make them where the system refuses a thread (a container's limit on processes).
+    makers_.reserve(kMakers);
+    try {
+        while (makers_.size() < kMakers) {
+            makers_.emplace_back([this] { make_pieces(); });
+        }
+    } catch (const std::system_error&) {}
 }
 
 HostPages::~HostPages() {

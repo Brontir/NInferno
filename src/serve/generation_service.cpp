@@ -14,6 +14,7 @@
 #include "serve/translate.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -743,7 +744,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         ninferno::EngineOptions options = engine_options;
         if (gate == Gate::None) { return std::make_unique<ninferno::Engine>(std::move(options)); }
         gated->reset();
-        const auto declining            = std::make_shared<bool>(false);
+        // Read by the thread that uploads the weights too.
+        const auto declining            = std::make_shared<std::atomic<bool>>(false);
         const std::uint32_t concurrency = options_.max_concurrency;
         options.plan_gate               = [gated, declining, gate, concurrency,
                              planned = engine_options](const ninferno::PlanSummary& plan) {

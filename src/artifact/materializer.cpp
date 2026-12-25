@@ -30,6 +30,7 @@
 #include <exception>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -301,10 +302,17 @@ void DeviceUpload::finish(MaterializationStats& stats) {
     stats.upload_seconds = seconds_;
 }
 
-MaterializedArtifact::MaterializedArtifact()                                           = default;
-MaterializedArtifact::~MaterializedArtifact()                                          = default;
-MaterializedArtifact::MaterializedArtifact(MaterializedArtifact&&) noexcept            = default;
-MaterializedArtifact& MaterializedArtifact::operator=(MaterializedArtifact&&) noexcept = default;
+MaterializedArtifact::MaterializedArtifact()                                = default;
+MaterializedArtifact::~MaterializedArtifact()                               = default;
+MaterializedArtifact::MaterializedArtifact(MaterializedArtifact&&) noexcept = default;
+
+MaterializedArtifact& MaterializedArtifact::operator=(MaterializedArtifact&& other) noexcept {
+    if (this != &other) {
+        std::destroy_at(this); // in its order: the upload before the arena it writes into
+        std::construct_at(this, std::move(other));
+    }
+    return *this;
+}
 
 void MaterializedArtifact::finish_upload() {
     if (const auto upload = std::exchange(upload_, nullptr)) { upload->finish(stats_); }

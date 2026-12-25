@@ -1798,6 +1798,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                       summary.artifact_id, summary.source_identity,
                                       instance->decode_round_shape.routed_expert_bytes);
     instance->decode_round_shape.weight_bytes = summary.metadata.weight_bytes;
+    if (weights_on_their_way) { throw std::logic_error("a start ended before its weights came"); }
     return {std::move(instance), std::move(summary), std::move(context_cost.model),
             std::move(resolved)};
 }
