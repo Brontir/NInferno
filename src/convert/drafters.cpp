@@ -1253,30 +1253,57 @@ void add_named_drafter(DrafterPlan& plan, PlannedDrafter named) {
     plan.drafters.push_back(std::move(named));
 }
 
+namespace {
+
+std::optional<std::vector<fs::path>> g_ranking_dirs; // ranking_dirs_for_test
+
+// The directories a ranking is looked for in, in order: the given source tree's (the working
+// directory for ninferno-convert), then the one installed beside this binary (<exe
+// dir>/../share/ninferno/rankings, as the route tables), then those of the tree it was built from:
+// the rankings the registry names ship in tools/spec/rankings.
+std::vector<fs::path> ranking_dirs(const fs::path& repository) {
+    std::vector<fs::path> out;
+    const auto tree = [&](const fs::path& root) {
+        if (root.empty()) { return; }
+        out.push_back(root / "tools" / "spec" / "rankings");
+        out.push_back(root / "tools" / "freq_corpus" / "fixtures" / "ranking");
+    };
+    tree(repository);
+    if (g_ranking_dirs) {
+        out.insert(out.end(), g_ranking_dirs->begin(), g_ranking_dirs->end());
+        return out;
+    }
+    if (const auto exe = sys::self_exe(); !exe.empty()) {
+        out.push_back(exe.parent_path().parent_path() / "share" / "ninferno" / "rankings");
+    }
+    tree(fs::path(NINFERNO_SOURCE_DIR));
+    return out;
+}
+
+} // namespace
+
 std::optional<fs::path> resolve_ranking(const std::string& name, const fs::path& repository) {
     if (name.empty()) { return std::nullopt; }
-    // The given source tree (the working directory for ninferno-convert), then the rankings
-    // installed beside this binary (<exe dir>/../share/ninferno/rankings, as the route tables),
-    // then the tree it was built from: the rankings the registry names ship in tools/spec/rankings.
     // A tree this user cannot read (the build tree of a binary built elsewhere, under /root say, or
     // an unreadable working directory) holds no ranking: exists() with an error code, which is
     // false there, never the throwing form that stopped every start of an ordinary user (#1047).
-    const auto in_tree = [&](const fs::path& root) -> std::optional<fs::path> {
-        if (root.empty()) { return std::nullopt; }
-        for (const auto& candidate : {root / "tools/spec/rankings" / name,
-                                      root / "tools/freq_corpus/fixtures/ranking" / name}) {
-            std::error_code missing;
-            if (fs::exists(candidate, missing)) { return candidate; }
-        }
-        return std::nullopt;
-    };
-    if (auto found = in_tree(repository)) { return found; }
-    std::error_code ec;
-    if (const auto exe = sys::self_exe(); !exe.empty()) {
-        const auto installed = exe.parent_path().parent_path() / "share" / "ninferno" / "rankings" / name;
-        if (fs::exists(installed, ec)) { return installed; }
+    for (const auto& dir : ranking_dirs(repository)) {
+        std::error_code missing;
+        if (fs::exists(dir / name, missing)) { return dir / name; }
     }
-    return in_tree(fs::path(NINFERNO_SOURCE_DIR));
+    return std::nullopt;
+}
+
+std::string ranking_not_found(const std::string& name, const fs::path& repository) {
+    std::string dirs;
+    for (const auto& dir : ranking_dirs(repository)) {
+        dirs += (dirs.empty() ? "" : ", ") + dir.string();
+    }
+    return "the token ranking " + name + " is not found (looked in " + dirs + ")";
+}
+
+void ranking_dirs_for_test(std::optional<std::vector<fs::path>> dirs) {
+    g_ranking_dirs = std::move(dirs);
 }
 
 std::uint64_t companion_drafter_bytes(std::string_view target_model_type, std::string_view kind,
@@ -1367,6 +1394,19 @@ void carry_failures(DrafterPlan& plan, const std::vector<PlannedDrafter>& failed
 }
 
 namespace {
+
+// The check a drafter converted with its full output head keeps: its ranking was not found.
+constexpr const char* kRankingNote = "note ranking ";
+
+// The ranking such a drafter of a manifest lacks; "" for any other.
+std::string missing_ranking(const Json& entry) {
+    for (const auto& check : entry.value("checks", Json::array())) {
+        if (check.is_string() && check.get_ref<const std::string&>().starts_with(kRankingNote)) {
+            return entry.value("ranking", std::string());
+        }
+    }
+    return {};
+}
 
 // Whether a manifest entry's drafter is attached: built into the target, or a file of its own.
 bool attached_status(const std::string& status) {
@@ -1561,9 +1601,15 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                     d.checks.push_back("ok ranking " + convert_options.ranking_label + " from " +
                                        ranking->string());
                 } else {
-                    d.checks.push_back("note ranking " + d.decl.ranking +
+                    d.checks.push_back(kRankingNote + d.decl.ranking +
                                        " not found (tools/spec/rankings, share/ninferno/rankings): "
                                        "full drafter head");
+                    log_line(options.log,
+                             "warning: " + ranking_not_found(d.decl.ranking, options.repository) +
+                                 ": drafter " + d.decl.name +
+                                 " keeps its full output head, which lengthens every round. Put "
+                                 "the release's rankings into one of these directories and start "
+                                 "again");
                 }
             }
             // Frontend files the drafter checkpoint lacks come from the target.
@@ -1959,6 +2005,11 @@ ManifestState read_manifest_state(const fs::path& artifact) {
                 d.value("waiting", d).value("quant", std::string()) != declared->quant) {
                 state.registry_current = false;
             }
+            // Planned by a start that did not find the drafter's ranking, which this one finds.
+            if (const auto ranking = missing_ranking(d);
+                resolve_ranking(ranking, fs::current_path())) {
+                state.registry_current = false;
+            }
             // A file the user gave (--drafter-artifact) is not planned again: a plan made without
             // that flag would drop the entry, which the refresh takes back once its file passes.
             if (status != "attached" && changed_since_attach(d, true)) { state.changed = true; }
@@ -1985,6 +2036,26 @@ ManifestState read_manifest_state(const fs::path& artifact) {
         state.parsed = true;
     } catch (const std::exception&) {}
     return state;
+}
+
+std::vector<std::string> full_head_warnings(const fs::path& target_artifact,
+                                            const fs::path& repository) {
+    std::vector<std::string> out;
+    try {
+        const auto path = spec::manifest_path(target_artifact);
+        if (!fs::exists(path)) { return out; }
+        const auto manifest = Json::parse(read_file(path));
+        for (const auto& entry : manifest.at("drafters")) {
+            const auto ranking = missing_ranking(entry);
+            if (ranking.empty() || resolve_ranking(ranking, repository)) { continue; }
+            out.push_back("warning: drafter " + entry.value("name", std::string()) +
+                          " reads its full output head, which lengthens every round: " +
+                          ranking_not_found(ranking, repository) +
+                          ", as when it was converted. A start that finds it converts the drafter "
+                          "again");
+        }
+    } catch (const std::exception&) {} // an unreadable manifest is planned again
+    return out;
 }
 
 bool drafters_incomplete(const ManifestState& state) {

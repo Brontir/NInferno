@@ -1619,6 +1619,51 @@ void named_placement() {
            "a dense target's DFlash drafter is its own artifact", block.reason);
 }
 
+// A separate drafter converted with its full output head because its ranking was not found: a start
+// that finds the ranking attaches it anew, one that does not says so and serves it.
+void drafter_without_ranking() {
+    const TempDir scratch("ninferno_drafter_plan_ranking");
+    const auto& dir     = scratch.path();
+    const auto artifact = dir / "target.ninferno";
+    Json assistant      = {{"name", "assistant"},
+                           {"kind", "gemma4_assistant"},
+                           {"status", "converted"},
+                           {"ranking", "gemma4_ranking2.i64"},
+                           {"proposal_rows", 98304},
+                           {"checks", Json::array({"ok architecture Gemma4AssistantForCausalLM"})}};
+    const auto write    = [&](const char* check) {
+        auto entry = assistant;
+        entry["checks"].push_back(check);
+        std::ofstream(ninferno::spec::manifest_path(artifact)) << Json{
+               {"registry_sha256", ninferno::spec::Registry::builtin().source_sha256()},
+               {"target", {{"gguf_source", true}}},
+               {"drafters", Json::array({entry})}}.dump();
+        return cv::read_manifest_state(artifact);
+    };
+    const auto action = [](const cv::ManifestState& state) {
+        return cv::decide_drafters(cv::Drafters::Default, true, true, state, false).kind;
+    };
+    const char* lost = "note ranking gemma4_ranking2.i64 not found (tools/spec/rankings, "
+                       "share/ninferno/rankings): full drafter head";
+    auto state       = write(lost);
+    expect(!state.registry_current && action(state) == cv::DrafterActionKind::CompanionsThenAttach,
+           "a start that finds the ranking attaches the drafter again");
+    expect(cv::full_head_warnings(artifact, dir).empty(), "and has nothing to warn of");
+    cv::ranking_dirs_for_test(std::vector<std::filesystem::path>{dir});
+    state            = write(lost);
+    const auto lines = cv::full_head_warnings(artifact, dir);
+    expect(state.registry_current && action(state) == cv::DrafterActionKind::Nothing,
+           "one that does not find it serves the drafter as it is");
+    expect(lines.size() == 1 && lines.front().starts_with("warning: drafter assistant ") &&
+               lines.front().find("gemma4_ranking2.i64") != std::string::npos &&
+               lines.front().find(dir.string()) != std::string::npos,
+           "after one warning that says where it looked", lines.empty() ? "" : lines.front());
+    cv::ranking_dirs_for_test(std::nullopt);
+    state = write("ok ranking gemma4_ranking2.i64 sha256:00 from /somewhere");
+    expect(state.registry_current && cv::full_head_warnings(artifact, dir).empty(),
+           "a drafter with its short head is attached once");
+}
+
 void base_model_of_fine_tunes() {
     // A safetensors fine-tune whose card names the base: its drafters, a fine-tune's.
     cv::DrafterTarget ft = qwen9b();
@@ -1676,6 +1721,7 @@ int main() {
     named_refusals();
     named_placement();
     base_model_of_fine_tunes();
+    drafter_without_ranking();
     if (failures == 0) { std::cout << "drafter plan: ok\n"; }
     return failures == 0 ? 0 : 1;
 }
