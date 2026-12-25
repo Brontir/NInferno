@@ -491,6 +491,16 @@ void test_seams() {
         const rt::DryRunPlan d = rt::dry_run_plan(make(15 * kGiB), device, o);
         check(d.planned && d.axes.round_tokens == 4, "MTP with an explicit copy window plans");
     }
+    // A start resolves an automatic context to the model's own before it plans: no cap, and the
+    // pool shrinks before the cached states go. A shorter one is each request's.
+    {
+        EngineOptions o         = serve_like(262144, 8);
+        o.max_context_automatic = true;
+        const bool own          = rt::plan_axes(o, 262144, true, 0, 0).context_capped;
+        o.max_context           = 32768;
+        check(!own && rt::plan_axes(o, 262144, true, 0, 0).context_capped,
+              "an automatic context's cap is one below the model's own");
+    }
     // #1483: an MoE at one stream starts at its widest automatic chunk (each of 256 experts takes
     // 128 tokens of 4096 at 8 a token) and serves it where the memory has room after the context;
     // at two streams, with --prefill-chunk, or a dense model, the top keeps the configured 1024.

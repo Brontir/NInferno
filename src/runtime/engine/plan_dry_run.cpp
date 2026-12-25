@@ -125,7 +125,7 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
     PlanAxes axes;
     axes.context_ceiling    = plan_context_ceiling(options, native_context);
     axes.context_automatic  = options.max_context_automatic;
-    axes.context_capped     = options.max_context_automatic && options.max_context != 0;
+    axes.context_capped = options.max_context_automatic && axes.context_ceiling < native_context;
     axes.concurrency        = options.max_concurrency;
     axes.kv_automatic       = options.kv_capacity.mode == KvCapacityMode::Automatic;
     axes.kv_explicit_tokens = axes.kv_automatic ? 0U : options.kv_capacity.explicit_tokens;

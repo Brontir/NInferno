@@ -5,6 +5,8 @@
 #include "product/logging/pretty_format.h"
 #include "product/activation_options.h"
 #include "product/speculative_options.h"
+#include "runtime/engine/plan_ladder.h"
+#include "runtime/engine/quant_rule.h"
 
 #include <spdlog/fmt/fmt.h>
 #include <spdlog/logger.h>
@@ -540,6 +542,13 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
         }
         logger_->info("context | {} tokens per request ({})",
                       product::format_pretty_count(memory.max_context), origin);
+        if (memory.kv_capacity <
+            std::uint64_t{memory.max_context} * std::max(1U, engine.max_concurrency)) {
+            logger_->info("context | one pool of {}",
+                          runtime::describe_pool_share(
+                              memory.kv_capacity, engine.max_concurrency,
+                              std::min(memory.max_context, runtime::kPlanUsefulContext)));
+        }
         for (OperationalRecord& record :
              render_plan(memory, !memory.max_context_automatic, engine.max_concurrency)) {
             write(std::move(record));

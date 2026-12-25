@@ -316,4 +316,10 @@ struct PlanCheck {
 // "262,144 tokens x 4 contexts, 8 cached states, chunk 1024" for a rung of C lanes.
 [[nodiscard]] std::string describe_plan_rung(const PlanRung& rung, std::uint32_t concurrency);
 
+// What the requests of a pool hold of it at once, for people: "162,752 tokens for 8 requests:
+// 32,768 each for up to 4 at once, 20,344 each for all" (`useful`: the context a request is
+// promised, or the longest one it may take where that is less).
+[[nodiscard]] std::string describe_pool_share(std::uint64_t kv_tokens, std::uint32_t concurrency,
+                                              std::uint32_t useful);
+
 } // namespace ninferno::runtime

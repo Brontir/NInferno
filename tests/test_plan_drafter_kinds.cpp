@@ -1159,7 +1159,7 @@ void test_a_file_is_judged_by_its_start() {
     facts.model.mtp_bytes       = 335ULL << 20U; // what plain decode does not load
     facts.model.head_bytes      = 1042944000;    // Q6_K in both files, and the draft head is of it
     facts.model.embedding_bytes = 715161600;
-    facts.model.params    = 27e9;
+    facts.model.params          = 27e9;
     facts.model.vocab = facts.shape.vocab_size = 248320;
     pr::DryRunInputs inputs;
     inputs.device                 = *board;
@@ -1188,7 +1188,7 @@ void test_a_file_is_judged_by_its_start() {
     int less = 0;
     for (int hundredths = 1460; hundredths <= 1660; hundredths += 5) {
         inputs.device.total_bytes = static_cast<std::uint64_t>(hundredths * 0.01 * kGiB);
-        const pr::QuantPlan plan = pr::plan_quants(facts, listing, inputs);
+        const pr::QuantPlan plan  = pr::plan_quants(facts, listing, inputs);
         const std::string at = std::to_string(hundredths) + " hundredths of a GiB: " + plan.rule;
         const auto* got = plan.pick ? plan.rows[plan.pick->index].planned.plan.chosen() : nullptr;
         check(got != nullptr, "a plan with " + at);

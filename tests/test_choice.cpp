@@ -2697,8 +2697,9 @@ void explains_the_state(const json& fixture) {
 
 // The drafter is one more axis: its memory in the plan, its gain in the
 // decode. The fastest that holds the asked context wins where the worth decides; one the context
-// leaves out is explained with its gain; past its load table's streams it gains nothing; a pin
-// keeps it; where the worth does not decide, the resolved profile's stands.
+// leaves out is explained with its gain; one its load table turns plain at the asked streams is
+// worth what it saves below them; a pin keeps it; where the worth does not decide, the resolved
+// profile's stands.
 void weighs_the_drafters(const json& fixture) {
     Bench b = nine_b(fixture, "RTX 4090");
     b.model.drafters = {{"mtp:4", "mtp", 1.9, 2, "measured"}, {"dflash:7", "dflash", 2.5, 2, "measured"}};
@@ -2731,7 +2732,7 @@ void weighs_the_drafters(const json& fixture) {
     // Each drafter's price over the server's loads (DECISIONS 117): the worth decides plain decode
     // against drafting, and among the drafters that beat plain decode the load price decides. Both
     // beat plain here; MTP prices higher over the loads, so MTP, DFlash said lower over the loads.
-    // At two streams plain decode beats both by worth: the load price brings no drafter back.
+    // At two streams, where their tables turn both plain, what they save at one still beats it.
     {
         Bench loads                    = b;
         loads.model.drafter_load_price = {2.0, 1.5};
@@ -2749,11 +2750,11 @@ void weighs_the_drafters(const json& fixture) {
         check(said, "DFlash explained: lower over the loads");
         ch::Task pair_task       = task;
         pair_task.concurrency    = 2;
-        const ch::Choice plainly = ch::choose(loads.model, loads.card, loads.quants[0], allowed, {},
+        const ch::Choice drafts  = ch::choose(loads.model, loads.card, loads.quants[0], allowed, {},
                                               pair_task, oracle_with(40e9), open);
-        check(plainly.chosen && chosen(plainly).candidate.drafter == 0 &&
-                  plainly.drafter_by_load_out.empty(),
-              "plain decode beats both by worth: the load price brings no drafter back");
+        check(drafts.chosen && chosen(drafts).candidate.drafter == 1 &&
+                  drafts.drafter_by_load_out == std::vector<std::size_t>{2},
+              "two streams: the load price's first of the two that save at one");
     }
     // The largest quantization's weights leave room for MTP's 0.2 GB but not DFlash's 2.4 GB at 32K:
     // MTP, and DFlash explained with its gain.
@@ -2776,11 +2777,12 @@ void weighs_the_drafters(const json& fixture) {
         }
     }
     check(said, "the faster drafter the context leaves out is said with its gain");
-    // Two streams: past the load tables' bound neither drafter gains; plain keeps the most context.
+    // Two streams: past the load tables' bound neither drafter gains, and the server runs one
+    // stream too, where DFlash saves the most.
     ch::Task two = task;
     two.concurrency = 2;
     const ch::Choice pair = ch::choose(b.model, b.card, b.quants[0], allowed, {}, two, oracle_with(40e9), open);
-    check(pair.chosen && chosen(pair).candidate.drafter == 0, "two streams: plain decode");
+    check(pair.chosen && chosen(pair).candidate.drafter == 2, "two streams: what one saves counts");
     // A pin keeps the drafter; closed gates keep the resolved profile's.
     ch::Pins plain;
     plain.drafter = 0;
@@ -3149,11 +3151,11 @@ void load_bounds_the_gain(const json& fixture) {
     }
 }
 
-// A drafter its load table turns plain at the asked streams weighs there as plain decode does
-// (#1344: the 9B's DFlash, plain from 2 streams, asked for 8): the same worth, and it gains below
-// the asked streams, so it takes the tie the label order handed plain decode; a drafter no faster
-// at any lighter load leaves the tie to the order.
-void lighter_load_breaks_the_drafter_tie(const json& fixture) {
+// A drafter is worth the mean of what it saves at each load the server runs, not what it saves at
+// the asked streams alone (#1344: the 9B's DFlash, plain from 2 streams, asked for 8). It takes a
+// rougher codec for that, and where the finer one has room beside it only at half the context of
+// each stream's own, it is served there. One that saves nothing at any load leaves plain decode.
+void a_drafter_is_weighed_over_every_load(const json& fixture) {
     Bench b = nine_b(fixture, "RTX 4090");
     ch::DrafterOption d{"dflash:7", "dflash", 2.2, 0, "measured"};
     d.plain_from_streams = 2;
@@ -3170,27 +3172,57 @@ void lighter_load_breaks_the_drafter_tie(const json& fixture) {
         ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, oracle(b, 40e9), open);
     check(c.chosen && chosen(c).candidate.drafter == 1 &&
               c.why.find("speculation dflash:7") != std::string::npos,
-          "the tie at 8 streams goes to the drafter that gains below them: " + c.why);
+          "plain at 8 streams, and worth what it saves below them: " + c.why);
+    const double saved = std::log(2.2) / 4; // the loads 1, 2, 4 and 8
+    const auto& scored = c.scored;
+    const auto bare    = std::find_if(scored.begin(), scored.end(), [&](const ch::Scored& s) {
+        ch::Candidate same = chosen(c).candidate;
+        same.drafter       = 0;
+        return s.candidate == same;
+    });
+    check(bare != scored.end() && chosen(c).worth - bare->worth > 0.5 * saved &&
+              chosen(c).worth - bare->worth < saved,
+          "a quarter of what it saves at one stream, less the prompt's share");
     bool explained = false;
     for (const ch::Alternative& a : ch::explain(c)) {
         if (a.axis == ch::Axis::Drafter && a.value == "plain") {
-            check(a.why_code == "tie_lighter_load", "plain decode: " + a.why_code);
+            check(a.why_code == "lower_worth", "plain decode: " + a.why_code);
             explained = true;
         }
     }
     check(explained, "plain decode explained beside DFlash");
-    // A pick the resolution rule moves (a more accurate candidate inside the band): plain decode
-    // and the drafter tie there on KLD and seconds, and the drafter's lighter loads take it.
+    // Only the codec worth least has room for 32K beside it, the others for 16K. It costs more than
+    // the drafter saves, and the drafter is served over it all the same; one that saves less than
+    // the speed estimate resolves leaves plain decode its codec.
     {
-        ch::Scored anchor, plain, drafted;
-        anchor.decision_seconds = plain.decision_seconds = drafted.decision_seconds = 1.0;
-        anchor.accuracy.kld                                                         = 0.02;
-        plain.accuracy.kld = drafted.accuracy.kld = 0.01;
-        drafted.lighter_gains                     = {2.2, 1, 1, 1, 1, 1, 1};
-        const std::vector<ch::Scored> scored      = {anchor, plain, drafted};
-        check(ch::resolve_within_resolution(scored, {0, 1, 2}, 0, 0.05) == 2,
-              "the moved pick: the drafter faster at the lighter loads, not the earlier plain "
-              "decode");
+        ch::Pins none;
+        none.drafter = 0;
+        const ch::Choice bare =
+            ch::choose(b.model, b.card, b.quants[0], allowed, none, task, oracle(b, 40e9), open);
+        const ch::Scored* least = &chosen(bare);
+        for (const ch::Scored& s : bare.scored) {
+            ch::Candidate same = chosen(bare).candidate;
+            same.kv            = s.candidate.kv;
+            if (s.candidate == same && s.worth < least->worth) { least = &s; }
+        }
+        const double costs          = chosen(bare).worth - least->worth;
+        const ch::OwnContextFn room = [&](const ch::Candidate& held) -> ch::OwnContext {
+            return held.drafter != 0 && held.kv != least->candidate.kv ? 16384U : 32768U;
+        };
+        ch::Task steps = task;
+        steps.contexts = {32768, 16384, 8192};
+        const auto at  = [&](double speedup) {
+            b.model.drafters[0].speedup = speedup;
+            return ch::choose(b.model, b.card, b.quants[0], allowed, {}, steps, room, open);
+        };
+        const ch::Choice kept = at(1.4), slight = at(1.01);
+        check(kept.chosen && chosen(kept).candidate.drafter == 1 && kept.context == 32768 &&
+                  chosen(kept).candidate.kv == least->candidate.kv && costs > 0,
+              "the drafter before the codec's error: " + kept.why);
+        check(slight.chosen && chosen(slight).candidate.drafter == 0 &&
+                  chosen(slight).candidate.kv != least->candidate.kv && slight.context == 32768,
+              "a drafter that saves next to nothing: plain decode over its codec: " + slight.why);
+        b.model.drafters[0].speedup = d.speedup;
     }
     // At one stream the gain decides by worth, as before.
     task.concurrency = 1;
@@ -3351,7 +3383,7 @@ void joint_price_replays(const json& fixture) {
         } catch (const std::invalid_argument&) { return false; }
     };
     // Scales that keep plain decode ahead at three streams (2 x 0.45 < 1), so the record holds
-    // every own context the replay asks (#1344: a tie there goes to the drafter's lighter loads).
+    // every own context the replay asks (#1344: a drafter plain there is worth its lighter loads).
     check(reads(nlohmann::ordered_json::array(
               {{{"streams", 2}, {"scale", 0.5}}, {{"streams", 3}, {"scale", 0.45}}})),
           "ascending joint scales are read");
@@ -3398,8 +3430,8 @@ void pool_kept_drafter_fits(const json& fixture) {
         ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, room(false), open);
     check(out.chosen && chosen(out).drafter == "plain",
           "a drafter of no context of its own, its pool not kept: plain decode");
-    // At 8 streams, where the drafter decodes plainly from 2 (its worth ties plain decode's), plain
-    // decode holding exactly the asked context: the pool kept, the tie goes to the lighter loads.
+    // At 8 streams, where the drafter decodes plainly from 2, plain decode holding exactly the
+    // asked context: the pool kept, the drafter is worth what it saves at one.
     const ch::OwnContextFn exact = [](const ch::Candidate& c) -> ch::OwnContext {
         if (c.drafter == 0) { return 32768U; }
         ch::OwnContext held;
@@ -3412,7 +3444,7 @@ void pool_kept_drafter_fits(const json& fixture) {
     const ch::Choice at8 =
         ch::choose(b.model, b.card, b.quants[0], allowed, {}, eight, exact, open);
     check(at8.chosen && chosen(at8).drafter == "dflash:7",
-          "at 8 streams the pool-kept drafter wins the tie on its lighter loads");
+          "at 8 streams the pool-kept drafter wins by what it saves at one");
     ch::Task longer;
     longer.contexts = {65536};
     const ch::Choice past =
@@ -5537,7 +5569,7 @@ int main() {
     pool_kept_drafter_fits(fixture);
     admitted_drafter_priced_at_its_chunk(fixture);
     load_bounds_the_gain(fixture);
-    lighter_load_breaks_the_drafter_tie(fixture);
+    a_drafter_is_weighed_over_every_load(fixture);
     joint_price_scales_the_gain(fixture);
     joint_price_keeps_the_gain_monotone();
     joint_price_replays(fixture);

@@ -1922,7 +1922,16 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
         out << "plan   | rung " << (plan.rung + 1) << " of " << plan.ladder.size() << " ("
             << reserve_name(plan.reserve) << "): "
             << runtime::describe_plan_rung(plan.ladder[plan.rung].rung, plan.axes.concurrency)
-            << (plan.private_contexts() ? "" : "; the streams share one pool") << "\n";
+            << "\n";
+        if (!plan.private_contexts()) {
+            const runtime::PlanRung& rung = plan.ladder[plan.rung].rung;
+            out << "plan   | one pool of "
+                << runtime::describe_pool_share(
+                       std::uint64_t{rung.kv_pages} * runtime::kAutomaticContextGrain,
+                       plan.axes.concurrency,
+                       std::min(rung.max_context, runtime::kPlanUsefulContext))
+                << "\n";
+        }
         if (plan.host_table_placement == "disk") {
             out << "plan   | the host table is read from the disk a call at a time: this machine "
                    "can pin "
