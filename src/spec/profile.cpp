@@ -467,6 +467,7 @@ Json to_json(const Profile& p) {
         Json rows = Json::object();
         for (const auto& [mode, n] : p.proposal_rows.rows) { rows[mode] = n; }
         out["proposal_rows"] = std::move(rows);
+        if (p.proposal_rows.q4) { out["proposal_q4"] = true; }
     }
     if (p.served) { out["served"] = served_json(*p.served); }
     if (p.portable) { out["portable"] = served_json(*p.portable); }
@@ -500,6 +501,7 @@ Profile profile_from_json(const Json& doc) {
             p.proposal_rows.rows[mode] = n.get<std::uint64_t>();
         }
     }
+    p.proposal_rows.q4 = doc.value("proposal_q4", false);
     p.overall         = choice_from(doc.at("default"));
     p.non_thinking    = choice_from(doc.at("non_thinking"));
     p.thinking        = choice_from(doc.at("thinking"));

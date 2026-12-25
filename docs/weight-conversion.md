@@ -261,7 +261,7 @@ speculative backend.
 | `--relayout auto\|published\|frag` | none | Move an existing artifact between layouts. Needs `--target-artifact`; takes no conversion flag. |
 | `--proposal` | off | Add the indexed proposal head for speculative decoding. The ordinary output head is kept. |
 | `--proposal-rows N` | `131072` | Rows of the proposal head. |
-| `--no-proposal` | off | Keep the full draft head. Without `--proposal`, a Qwen target with MTP layers or a DFlash drafter gets a proposal head for them (DFlash2 keeps the full head), whose rows a bytes/acceptance bound chooses per drafter, the most any asks for (`src/spec/draft_head.h`: Qwen3.5-9B Q4_K_M MTP 3 asks 57,344 and DFlash 7 147,456 of 248,320 rows). |
+| `--no-proposal` | off | Keep the full draft head. Without `--proposal`, a Qwen target with MTP layers or a DFlash or DFlash2 drafter gets a proposal head for them, whose rows a bytes/acceptance bound chooses per drafter, the most any asks for (`src/spec/draft_head.h`: of the 248,320 rows of Qwen3.8-27B UD-Q4_K_S, MTP 3 asks 106,496 and DFlash2 180,224). They are stored in Q4 where a GGUF's head is in Q5_K or wider blocks, else in the file's own. |
 | `--ranking PATH` | repository token ranking | Token ranking used by the proposal head. |
 
 ### Performance and files
@@ -428,11 +428,12 @@ otherwise the model converts without it and says why.
   companion the registry declares with a `quant` is converted so unless the flag says otherwise.
 - A drafter the registry attaches takes its kind's rule unless its entry names its own (`kinds` in
   the registry): Gemma 4 assistants `nvfp4` (a build for Turing `q4`, for Volta `q8`: `quant_by_arch`)
-  and DFlash drafters `q8` (BF16 doubles the bytes every proposal reads, as for the Qwen companions,
-  which take Q8 in every recipe), and a Gemma 4 assistant's head restricted to the 98,304 most
-  frequent tokens (`gemma4_ranking2.i64`, the family's one vocabulary). The artifact is named by what
-  it holds (`<repo>.<recipe>.nvfp4_sl98304.ninferno`). GPUs of two generations that share a cache
-  each serve their own file beside the other's; the first start of each converts it.
+  and DFlash drafters `q8` (BF16 doubles the bytes every proposal reads), and a Gemma 4 assistant's
+  head restricted to the 98,304 most frequent tokens (`gemma4_ranking2.i64`, the family's one
+  vocabulary). The artifact is named by what it holds (`<repo>.<recipe>.nvfp4_sl98304.ninferno`).
+  GPUs of two generations that share a cache each serve their own file beside the other's; the first
+  start of each converts it.
+- The Qwen companions name `q4` in their entries; one from elsewhere takes the Q8 of every recipe.
 
 A block-diffusion drafter converts on its own and is paired with its target at load time: Meta's
 Muse Glimmer assistant (`MuseGlimmerAssistantModel`, BF16) or the `dflash` GGUF, with the

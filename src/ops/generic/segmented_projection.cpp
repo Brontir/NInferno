@@ -359,29 +359,6 @@ void segmented_gdn_input_proj_conv_snapshot(
                                                snapshot_base_slots, query, key, value, stream);
 }
 
-void segmented_gdn_input_proj_conv_record(
-    const Tensor& x, const SegmentedProjectionWeights& weights, const Tensor& conv_weight,
-    const Tensor& conv_states, const Tensor& valid_columns, const Tensor& initial_state_slots,
-    Tensor& conv_record, Tensor& query, Tensor& key, Tensor& value, Tensor& z,
-    WorkspaceArena& workspace, cudaStream_t stream, const GdnSideColumns* sides) {
-    const std::int32_t channels = query.ne[0] + key.ne[0] + value.ne[0];
-    require(weights.rows() == channels + z.ne[0] && conv_record.ne[0] == channels,
-            "segmented GDN record: row profile differs");
-    auto scope             = workspace.scope();
-    Tensor record_matrix   = as_matrix(conv_record);
-    Tensor z_matrix        = as_matrix(z);
-    const ProjectionOutput outputs[] = {{&record_matrix, 0, channels}, {&z_matrix, 0, z.ne[0]}};
-    project(as_matrix(x), weights, outputs, workspace, stream);
-    if (sides != nullptr) {
-        detail::gdn_projected_conv_sides_launch(conv_record, conv_weight, conv_states,
-                                                valid_columns, *sides, initial_state_slots, query,
-                                                key, value, true, stream);
-        return;
-    }
-    detail::gdn_projected_conv_record_launch(conv_record, conv_weight, conv_states, valid_columns,
-                                             initial_state_slots, query, key, value, stream);
-}
-
 std::size_t segmented_gdn_norm_gating_workspace_capacity_bytes(
     const SegmentedProjectionWeights& weights, std::int32_t min_tokens, std::int32_t max_tokens) {
     require(min_tokens > 0 && max_tokens >= min_tokens,

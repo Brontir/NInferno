@@ -1020,6 +1020,17 @@ int main() {
                    "the MTP head's rows: rounds/s gain within 0.7 pp of hard50's at mtp:" +
                        std::to_string(k));
         }
+        // The same rows stored in Q4: 4.25 of the Q6_K's 6.5625 bits a value.
+        {
+            const auto config = sp::SpecConfig::parse("mtp:3");
+            sp::ProposalRows q4{{{"mtp", 57344}}, true};
+            sp::ProposalRows as_many{{{"mtp", 37136}}}; // 57,344 x 4.25 / 6.5625
+            const auto cost = sp::round_cost(facts, config, k4060, q4);
+            const auto file = sp::round_cost(facts, config, k4060, as_many);
+            expect(cost && file && std::abs(*cost / *file - 1) < 0.002 &&
+                       *cost < *sp::round_cost(facts, config, k4060, after),
+                   "rows in Q4 are priced by their bytes");
+        }
         const auto config = sp::SpecConfig::parse("mtp:3");
         expect(sp::round_cost(facts, config, k4060) ==
                        sp::round_cost(facts, config, k4060, sp::ProposalRows{{{"dflash", 1024}}}) &&
@@ -1292,25 +1303,34 @@ int main() {
                        p.overall.config.label());
         }
         // An artifact's rows: its proposal head where a Use binds it to the drafter, MTP its
-        // own prefix (drafter_rows), DFlash all of them; DFlash2 none (the whole domain).
+        // own prefix (drafter_rows), DFlash and DFlash2 all of them (DFlash2's whatever it asked).
         namespace art = ninferno::artifact;
         art::Directory dir;
         for (const char* c : {"text", "mtp", "dflash", "dflash2"}) { dir.components[c] = {}; }
-        dir.components["text"].proposal =
-            art::Proposal{.indexed = true, .rows = 147456, .drafter_rows = {{"mtp", 57344}}};
+        dir.components["text"].proposal = art::Proposal{
+            .indexed = true, .rows = 147456, .drafter_rows = {{"mtp", 57344}, {"dflash2", 65536}}};
         for (const char* c : {"mtp", "dflash", "dflash2"}) {
             dir.uses[{"proposal/head", std::string(c) + "/final_hidden"}] = {};
         }
-        expect(sp::artifact_proposal_rows(dir) == sp::ProposalRows{{{"mtp", 57344}, {"dflash", 147456}}},
-               "an artifact's proposal rows: MTP its prefix, DFlash all, DFlash2 none");
+        expect(sp::artifact_proposal_rows(dir) ==
+                   sp::ProposalRows{{{"mtp", 57344}, {"dflash", 147456}, {"dflash2", 147456}}},
+               "an artifact's proposal rows: MTP its prefix, DFlash and DFlash2 all");
         // A head without row views (row-scaled FP8 here): MTP reads all its rows.
         art::TensorObject fp8;
         fp8.id     = "head";
         fp8.layout = "row_scale_v1";
         dir.objects.push_back(fp8);
         dir.bindings["proposal/head"].parts.push_back({.object = {.index = 0}, .begin = 0, .end = 1});
-        expect(sp::artifact_proposal_rows(dir).of("mtp") == 147456,
+        expect(sp::artifact_proposal_rows(dir).of("mtp") == 147456 &&
+                   !sp::artifact_proposal_rows(dir).q4,
                "a head with no row views: MTP reads all its rows");
+        dir.objects.clear();
+        fp8.layout = "row_split_k128_v1";
+        fp8.format = "q4_g64_fp16";
+        dir.objects.push_back(fp8);
+        expect(sp::artifact_proposal_rows(dir).of("mtp") == 57344 &&
+                   sp::artifact_proposal_rows(dir).q4,
+               "a head stored in Q4 says so");
         dir.bindings.clear();
         dir.objects.clear();
         dir.uses.erase({"proposal/head", "mtp/final_hidden"});

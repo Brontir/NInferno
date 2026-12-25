@@ -59,7 +59,8 @@ tests/ops/linear_pair/linear_pair_test_common.cpp|1|D2H after cudaDeviceSynchron
 tests/ops/linear_swiglu/linear_swiglu_test_common.cpp|1|D2H after the launch stream or the device is synchronized
 tests/ops/op_tester.h|4|GuardedDeviceBuffer fill/copy_from_host settle the default stream; reads follow a synchronize
 tests/ops/softmax_attention/causal_cache.cpp|1|BatchDeviceCache::copy_from settles the default stream after the copy
-tests/ops/test_gdn_replay_fold.cpp|19|legacy-stream reference path, fenced by cuda_synchronize before the graph and every read
+tests/ops/test_gated_delta_net_mix_record.cpp|1|upload of the projected rows on the legacy stream, before the launches on the same stream (stream nullptr); the graph's stream is a cudaStreamCreate (blocking) one, idle meanwhile
+tests/ops/test_gdn_replay_fold.cpp|17|legacy-stream reference path, fenced by cuda_synchronize before the graph and every read
 tests/ops/test_kv_cache_append.cpp|2|legacy-stream only, after cuda_synchronize
 tests/ops/test_linear_topk.cu|2|legacy stream; the graph streams are cudaStreamCreate (blocking) streams
 tests/ops/test_moe.cpp|35|legacy-stream fills, copies and launches (stream nullptr): run() synchronizes the device before its read; check_warp_plan and check_router_route launch on the legacy stream between their synchronous copies
