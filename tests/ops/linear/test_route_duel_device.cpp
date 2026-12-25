@@ -226,6 +226,38 @@ void check_own(cudaStream_t stream) {
 }
 
 // A start's line names the calls whose timing the board left its pace in.
+// The wake of a board (core/tune_timer.h): behind a rest that takes one to the clocks it idles at,
+// a timer's samples take what they took at work. Without the wake an RTX 2080 Ti's row took 1.24
+// times as long. A board that serves slower for a reason of its own (the limit of its power, its
+// heat) does so behind 800 ms of work too: the row is held against the slower of the two.
+void check_wake(cudaStream_t stream) {
+    constexpr std::size_t kRow = 32;
+    TuneTimer timer(stream, 0, static_cast<int>(kRow));
+    const auto row_us = [&] {
+        auto us = timer.each_us(
+            kRow, [&](std::size_t i, cudaStream_t) { timer.evict(static_cast<int>(i)); });
+        std::ranges::nth_element(us, us.begin() + kRow / 2);
+        return us[kRow / 2];
+    };
+    const auto at_work = [&] {
+        using Clock      = std::chrono::steady_clock;
+        const auto until = Clock::now() + std::chrono::milliseconds(800);
+        double us        = row_us();
+        while (Clock::now() < until) us = row_us();
+        return us;
+    };
+    const double before = at_work();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    const double woken = row_us();
+    const bool held    = timer.woke();
+    (void)row_us();
+    const bool held_again = timer.woke();
+    const double after    = at_work();
+    check(held, "behind a rest a hold of the stream comes before a timer's samples");
+    check(woken < 1.08 * std::max(before, after), "which run at the clocks of work again");
+    check(!held_again, "and a board at work is not held");
+}
+
 void check_line() {
     DuelReport report;
     report.held    = 20;
@@ -254,6 +286,14 @@ void check_line() {
     report.lengthened = 120;
     check(report.text().starts_with("route duel: the GPU was busy with other work, and 2.4 s"),
           "and one whose rows other work lengthened says that");
+    DuelReport woken;
+    woken.held    = 21;
+    woken.changed = 5;
+    woken.again   = 3;
+    woken.seconds = 0.7;
+    check(woken.text() == "route duel: 21 calls timed in 0.7 s, 5 took another route; the board "
+                          "was still coming to its pace under 3 calls, timed again",
+          "a start says how many calls it timed again behind a board that came to its pace late");
     DuelReport none;
     none.left = none.not_worth = 48;
     check(none.text() == "route duel: no call timed: the 48 calls with another kernel to try "
@@ -441,6 +481,7 @@ int main() {
     check_own_workspace();
     check_line();
     check_own(stream);
+    check_wake(stream);
     cuda_check(cudaStreamDestroy(stream), "destroy stream");
     if (failures == 0) std::cout << "route duel on a device: ok\n";
     return failures == 0 ? 0 : 1;

@@ -31,6 +31,24 @@ namespace ninferno {
     return text;
 }
 
+// Brings the current device's board back to the clocks of its work before something is timed on
+// `stream`, where it may have left them: one thread holds the stream for 0.4 s, and what is
+// launched behind it waits. A board lowers its clocks while it works less than about half the time
+// (a third does not hold them, a half does). After two seconds of that its arithmetic takes 1.43
+// times as long on an RTX 2080 Ti, 1.09 on an RTX 4090 and an RTX 3060, 1.05 to 1.08 on an RTX
+// 3090, an RTX 4070 Ti and an RTX 4070 Ti SUPER, and reads of memory 1.00 to 1.01 (an RTX 5090
+// and an RTX 5070 Ti kept their clocks through ten seconds of rest); and the work that follows
+// runs so for its first 80 to 300 ms, however much of it there is. A single thread's ends that as
+// soon, and takes no warp slot from what is timed behind it
+// (tools/bench/board_wake/board_wake.cu).
+//
+// Nothing is launched while the board is known to be at work: for 1.5 s behind a hold, and behind
+// a TuneTimer's samples for as long as they keep it working half of the time. A TuneTimer calls
+// this before its samples. A timing of another kind does before its first launch: a start leaves
+// its board with nothing for a second and more before it times (the host captures the graphs of
+// the prefill widths), beside other work on the host for two to five. True where it held.
+bool wake_board(cudaStream_t stream);
+
 class TuneTimer {
 public:
     TuneTimer(cudaStream_t stream, int warm, int reps);
@@ -41,6 +59,7 @@ public:
     // The median of `reps` timed run(stream) calls past `warm` untimed ones, each after a flush.
     template <class Run>
     float median_us(Run&& run) {
+        woke_ = wake_board(stream_);
         for (int r = 0; r < warm_ + reps_; ++r) {
             flush();
             lead();
@@ -55,6 +74,7 @@ public:
     // the times of a turn between several candidates, in their order.
     template <class Run>
     std::vector<double> each_us(std::size_t count, Run&& run) {
+        woke_ = wake_board(stream_);
         for (std::size_t i = 0; i < count; ++i) {
             flush();
             record(start_.at(i));
@@ -90,17 +110,23 @@ public:
     // reported, no room), and the samples then read a warm L2.
     [[nodiscard]] bool flushes() const noexcept { return flush_.bytes > 0; }
 
+    // Whether the last samples followed a wake of the board (wake_board): those before them were
+    // timed on a board that worked too little to keep its clocks.
+    [[nodiscard]] bool woke() const noexcept { return woke_; }
+
 private:
     void flush();
     [[nodiscard]] FillerStep filler(std::size_t projection, int i) const;
     void lead();
     void record(cudaEvent_t event);
-    std::vector<double> elapsed_us(std::size_t first, std::size_t count); // waits for the stream
+    // Waits for the stream, and tells how long the samples kept the board at work (wake_board).
+    std::vector<double> elapsed_us(std::size_t first, std::size_t count);
     float median();
 
     cudaStream_t stream_;
     int warm_, reps_;
     double lead_us_ = 0.0;
+    bool woke_      = false;
     DeviceBuffer flush_;
     std::vector<cudaEvent_t> start_, stop_;
 };

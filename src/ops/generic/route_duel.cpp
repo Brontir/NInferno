@@ -110,10 +110,12 @@ constexpr double kWorth = 0.0025;
 // The file of the winners, and that of the rounds' verdicts on the tile. The number stands for
 // the rules that judged the entries of a file: a build that would judge the same times otherwise
 // raises it, and its first start times them again. The two kinds of entry were one file's until
-// schema 3, whose winners led by 1 %: a file of an older build is read by neither.
-constexpr std::string_view kSchema      = "ninferno-route-duel/4";
+// schema 3, whose winners led by 1 %: a file of an older build is read by neither. Before schema 5
+// and the rounds' 2 a start timed on a board that might still be at the clocks it idles at
+// (core/tune_timer.h, wake_board).
+constexpr std::string_view kSchema      = "ninferno-route-duel/5";
 constexpr const char* kSection          = "duels";
-constexpr std::string_view kRoundSchema = "ninferno-round-tiles/1";
+constexpr std::string_view kRoundSchema = "ninferno-round-tiles/2";
 constexpr const char* kRoundSection     = "rounds";
 
 using Json = nlohmann::json;
@@ -405,6 +407,10 @@ void Pace::take_last() {
     std::size_t from = rows_.size() - 1;
     while (from > 0 && rows_.back().ms - rows_[from - 1].ms <= kSettledMs) --from;
     take(level(from, rows_.size()));
+}
+
+bool woke_since(double then_us, double now_us) {
+    return now_us > 0 && then_us > (1.0 + kOffPace) * now_us;
 }
 
 bool Pace::keeps(double us) {
