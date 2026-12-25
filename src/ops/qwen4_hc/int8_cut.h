@@ -31,12 +31,12 @@ struct CutCall {
 
 // What the kernels cost, in steps of cut_of, on every board: fitted by
 // tools/fits/qwen4_hc/fit_cut.py on 9 to 4096 columns in every cut (decision 207).
-inline constexpr float kDownStart = 1.5F; // a down CTA
-inline constexpr float kSliceLoad = 2.0F; // a slice's weights in it, for all rows
+inline constexpr float kDownStart = 1.5F;  // a down CTA
+inline constexpr float kSliceLoad = 2.0F;  // a slice's weights in it, for all rows
 inline constexpr float kUpStart   = 0.75F; // an up CTA, its weights with it
-inline constexpr float kRead      = 0.2F; // a MiB of weights that the CTAs of the call read
-inline constexpr float kReadAgain = 1.0F; // a MiB that comes from the DRAM a second time
-inline constexpr float kLateStart = 1.0F; // of up's CTAs, where none finds an SM beside down's
+inline constexpr float kRead      = 0.2F;  // a MiB of weights that the CTAs of the call read
+inline constexpr float kReadAgain = 1.0F;  // a MiB that comes from the DRAM a second time
+inline constexpr float kLateStart = 1.0F;  // of up's CTAs, where none finds an SM beside down's
 
 struct CutBoard {
     int sms              = 0;
