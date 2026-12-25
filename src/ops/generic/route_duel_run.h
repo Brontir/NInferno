@@ -90,6 +90,8 @@ struct DuelReport {
     int failed        = 0; // duels that threw
     int rows          = 0; // timed over all duels
     int lengthened    = 0; // of them, by other work on the board (Duel::lengthened)
+    int retaken       = 0; // turns taken again, at the pace the board had left (round_timer.h)
+    int off_pace      = 0; // turns timed off it in the end: the board kept none
     std::string error;     // what the first of them threw
     bool busy = false;     // other work had the board (board_busy): no winner is kept
     std::string unwritten; // why the winners serve this start alone, where the file took none

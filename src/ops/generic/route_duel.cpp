@@ -61,6 +61,17 @@ constexpr double kTileLead = 0.005;
 // winner in ten was slower than the route it replaced.
 constexpr double kLengthened = 1.03;
 constexpr double kBusy       = 0.20;
+// A board's pace has settled when the timer's row took the same for this long: each quarter of
+// the time lies within kLevel of the whole, by the median of its rows, kLevelRows of them at
+// least. A slow window of an RTX 2080 Ti holds one pace for 10 ms at most. A row within kOffPace
+// of the settled pace keeps it (the rows of a quiet board repeat to 0.3 %; the last 15 ms of a
+// slow window are 4 to 7 % over) and moves it by kFollow of the difference.
+constexpr double kSettledMs      = 50.0;
+constexpr std::size_t kQuarters  = 4;
+constexpr std::size_t kLevelRows = 2;
+constexpr double kLevel          = 0.01;
+constexpr double kOffPace        = 0.03;
+constexpr double kFollow         = 0.25;
 // The share of a call's time a duel saves: this much where the ranking's first two scores are
 // equal, and less by this rate over their gap; and this much a point of score the route it takes
 // without one lies behind the first.
@@ -341,6 +352,45 @@ bool Duel::sound() const {
 }
 
 bool board_busy(int rows, int lengthened) { return lengthened > kBusy * rows; }
+
+double Pace::level(std::size_t from, std::size_t to) const {
+    std::vector<double> us;
+    for (std::size_t i = from; i < to; ++i) us.push_back(rows_[i].us);
+    const auto middle = us.begin() + std::ssize(us) / 2;
+    std::ranges::nth_element(us, middle);
+    return *middle;
+}
+
+bool Pace::add(double ms, double us) {
+    rows_.push_back({ms, us});
+    // The rows of the last kSettledMs, once the wait is that long.
+    if (ms - rows_.front().ms < kSettledMs) return false;
+    std::size_t from = rows_.size() - 1;
+    while (from > 0 && ms - rows_[from - 1].ms <= kSettledMs) --from;
+    const std::size_t rows = rows_.size() - from;
+    if (rows < kQuarters * kLevelRows) return false;
+    const double all = level(from, rows_.size());
+    for (std::size_t q = 0; q < kQuarters; ++q) {
+        const double part = level(from + rows * q / kQuarters, from + rows * (q + 1) / kQuarters);
+        if (std::abs(part - all) > kLevel * all) return false;
+    }
+    us_ = all;
+    return true;
+}
+
+void Pace::take_last() {
+    if (rows_.empty()) return;
+    std::size_t from = rows_.size() - 1;
+    while (from > 0 && rows_.back().ms - rows_[from - 1].ms <= kSettledMs) --from;
+    us_ = level(from, rows_.size());
+}
+
+bool Pace::keeps(double us) {
+    if (!settled()) return true;
+    const bool kept = std::abs(us - us_) <= kOffPace * us_;
+    if (kept) us_ += kFollow * (us - us_);
+    return kept;
+}
 
 std::vector<std::size_t> duel_order(std::span<const DuelBid> bids, double rounds_us) {
     std::vector<std::size_t> order(bids.size());

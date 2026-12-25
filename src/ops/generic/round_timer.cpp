@@ -22,9 +22,22 @@ constexpr std::size_t kSmallBytes   = std::size_t{8} << 20;
 constexpr std::size_t kLargeBytes   = std::size_t{256} << 20;
 constexpr int kRowsAtOnce           = 64; // the rows of one time() call
 constexpr std::size_t kScratchAlign = 256;
-// A board that has rested this long has lowered its clocks, and takes about so long to raise them.
+// A board that has rested this long has lowered its clocks: its pace is found again.
 constexpr std::chrono::milliseconds kRest{50};
-constexpr std::chrono::milliseconds kWarm{150};
+// The timer's own row lasts about this long, for an event's tick to be half a percent of it.
+constexpr double kOwnRowUs = 200.0;
+constexpr int kOwnLaunches = 16; // at most
+// A wait for a settled pace ends after this long, settled or not: a board that other work loads
+// keeps none, and a start does not wait for it. A turn that began off the pace is taken again this
+// many times, while the waits of the timer's turns together took less than kWaitsMs or than
+// kWaitShare of its life (a start's duels live three seconds, a race of a fit an hour).
+constexpr double kSettleMostMs = 300.0;
+constexpr int kRetakes         = 2;
+constexpr double kWaitsMs      = 1000.0;
+constexpr double kWaitShare    = 0.2;
+// The rows of the timer's own that tell other work's one long row from a change of pace: most of
+// them keep the pace after the first.
+constexpr std::size_t kChecks = 3;
 // The activations of a call come from the layer's norm, or from another projection where the call
 // adds to the residual (a feed-forward's or an attention's last) or reads more values than any
 // model's hidden state has.
@@ -89,14 +102,70 @@ int round_launches(std::size_t weight_bytes) {
 RoundTimer::RoundTimer(cudaStream_t stream, std::size_t signal_bytes)
     : stream_(stream), signal_bytes_(signal_bytes), timer_(stream, 0, kRowsAtOnce) {}
 
-void RoundTimer::raise_clocks(DecodeGraphExecutable& row) {
-    using Clock      = std::chrono::steady_clock;
-    const auto start = Clock::now();
-    if (start - busy_ < kRest) return;
-    while (Clock::now() - start < kWarm) {
-        row.launch(stream_);
-        CUDA_CHECK(cudaStreamSynchronize(stream_));
+void RoundTimer::settle(DecodeGraphExecutable& row) {
+    using Clock = std::chrono::steady_clock;
+    if (!own_) {
+        // What a model's round leaves of a kernel's traces, and nothing of any call: as many of
+        // them as last kOwnRowUs.
+        auto us = timer_.each_us(
+            4, [&](std::size_t i, cudaStream_t) { timer_.evict(static_cast<int>(i)); });
+        const double one   = std::max(*std::ranges::min_element(us), 1.0);
+        const int launches = std::clamp(static_cast<int>(kOwnRowUs / one + 0.5), 1, kOwnLaunches);
+        own_.emplace();
+        own_->definition.capture(stream_, [&] {
+            for (int i = 0; i < launches; ++i) timer_.evict(i);
+        });
+        own_->graph.instantiate(own_->definition);
     }
+    const auto start = Clock::now();
+    const auto ms    = [&] {
+        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    };
+    pace_.wait();
+    bool settled = false;
+    while (!settled && ms() < kSettleMostMs) {
+        // The call's row between two of the timer's keeps the board at the work it is timed at.
+        const auto us = timer_.each_us(
+            2, [&](std::size_t i, cudaStream_t s) { (i == 0 ? own_->graph : row).launch(s); });
+        settled = pace_.add(ms(), us.front());
+    }
+    if (!settled) pace_.take_last();
+}
+
+bool RoundTimer::waits() const {
+    const std::chrono::duration<double, std::milli> life = std::chrono::steady_clock::now() - born_;
+    return waited_ms_ < std::max(kWaitsMs, kWaitShare * life.count());
+}
+
+bool RoundTimer::at_pace() {
+    const auto us =
+        timer_.each_us(kChecks, [&](std::size_t, cudaStream_t s) { own_->graph.launch(s); });
+    const auto kept = std::ranges::count_if(us, [&](double row) { return pace_.keeps(row); });
+    return 2 * static_cast<std::size_t>(kept) > kChecks;
+}
+
+std::vector<double> RoundTimer::time(std::span<DecodeGraphExecutable* const> rows) {
+    using Clock = std::chrono::steady_clock;
+    if (!pace_.settled() || Clock::now() - busy_ >= kRest) settle(*rows.back());
+    std::vector<double> us;
+    for (int take = 0;; ++take) {
+        us    = timer_.each_us(rows.size() + 1, [&](std::size_t i, cudaStream_t s) {
+            (i == 0 ? own_->graph : *rows[i - 1]).launch(s);
+        });
+        busy_ = Clock::now();
+        if (pace_.keeps(us.front())) break;
+        if (take == kRetakes || !waits()) {
+            ++off_pace_;
+            break;
+        }
+        ++retaken_;
+        if (at_pace()) continue;
+        const auto from = Clock::now();
+        settle(*rows.back());
+        waited_ms_ += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+    }
+    us.erase(us.begin());
+    return us;
 }
 
 std::size_t round_race_bytes(const TimedCall& call, int launches) {
@@ -191,11 +260,7 @@ std::vector<double> RoundRace::time(std::span<const std::size_t> routes) {
     if (!filler_) filler_ = row([&](int i) { fill(i); });
     std::vector<DecodeGraphExecutable*> rows{&filler_->graph};
     for (const std::size_t r : routes) rows.push_back(&rows_.at(r).graph);
-    timer_.raise_clocks(*rows.back());
-    auto us      = timer_.timer_.each_us(rows.size(),
-                                         [&](std::size_t i, cudaStream_t s) { rows[i]->launch(s); });
-    timer_.busy_ = std::chrono::steady_clock::now();
-    return us;
+    return timer_.time(rows);
 }
 
 } // namespace ninferno::ops::detail::generic

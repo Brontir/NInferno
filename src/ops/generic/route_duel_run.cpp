@@ -410,7 +410,9 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         if (!report.busy) keep_duel_result(h.group->key(), h.result());
     }
     write();
-    report.seconds = seconds();
+    report.retaken  = timer.retaken();
+    report.off_pace = timer.off_pace();
+    report.seconds  = seconds();
     return report;
 }
 
@@ -443,6 +445,7 @@ std::string DuelReport::text() const {
     // A start with nothing to time against says nothing: a board the fit has races of, whose
     // calls have neither the ring tile nor a kernel of their own.
     if (line.empty() && left > 0) say("no call timed");
+    if (off_pace > 0) say("the board kept no pace: " + count(off_pace, "turn") + " timed off it");
     if (no_room > 0) say("no free memory to time " + count(no_room, "call"));
     if (failed > 0) say(count(failed, "call") + " failed (" + error + ")");
     if (!unwritten.empty()) say("not kept for the next start: " + unwritten);

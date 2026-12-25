@@ -1,7 +1,8 @@
 // The duel without a device (ops/generic/route_duel.h): who is timed again, who wins, what other
-// work on the board does to it, what the budget is spent on first, which calls take a kept winner,
-// and the file two starts share. The calls are ranked on a board of the build's architecture; where
-// the fit has none, or is stale, that half is skipped.
+// work on the board does to it, when a board's pace has settled and which rows keep it, what the
+// budget is spent on first, which calls take a kept winner, and the file two starts share. The
+// calls are ranked on a board of the build's architecture; where the fit has none, or is stale,
+// that half is skipped.
 #include "core/device_class.h"
 #include "core/weight_view.h"
 #include "ops/generic/generic_ring.h"
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -122,6 +124,73 @@ void check_busy() {
           "a row no longer than the filler alone makes no duel");
     check(drowned.lengthened() == 2 && board_busy(drowned.rows(), drowned.lengthened()),
           "and the filler's rows all count as lengthened, though each took as long as the other");
+}
+
+// The pace over the rows an RTX 2080 Ti's timer saw (Gemma 4 12B, the timer's row a millisecond):
+// the step of a board that had rested, and a slow window in a start's duels.
+void check_pace() {
+    // The millisecond a wait settles at, feeding it a row a millisecond; -1: not within `ms`.
+    const auto settles = [](Pace& pace, int ms, const auto& us_at) {
+        pace.wait();
+        for (int t = 1; t <= ms; ++t) {
+            if (pace.add(t, us_at(t))) return t;
+        }
+        return -1;
+    };
+    Pace pace;
+    check(!pace.settled() && pace.keeps(1e9), "before the first wait every row keeps the pace");
+    // 975 us for 36 ms, the first launch longer still, then 835.
+    const int step = settles(pace, 300, [](int t) {
+        return t == 1 ? 1411.0 : t < 36 ? 975.0 + t % 3 : t == 36 ? 924.0 : 835.0 + t % 4;
+    });
+    check(step >= 36 + 40 && step <= 36 + 52 && std::abs(pace.us() - 836) < 3,
+          "a board that had rested has settled once its rows lay level for the wait's length");
+    check(pace.keeps(840) && pace.keeps(828) && !pace.keeps(870) && !pace.keeps(975),
+          "a row within 3 % keeps the pace");
+
+    // A window: 10 ms at 1.6 times the pace, 30 ms of anything, 12 ms at 1.05, the pace again.
+    const auto window = [](int t) {
+        const double quiet = 37.4;
+        if (t <= 10) return 1.59 * quiet;
+        if (t <= 40) return quiet * (1.25 + 0.15 * (t % 5));
+        if (t <= 52) return 1.05 * quiet;
+        return quiet + 0.1 * (t % 2);
+    };
+    Pace slow;
+    (void)settles(slow, 60, [](int) { return 37.4; });
+    check(slow.settled() && !slow.keeps(1.59 * 37.4) && !slow.keeps(1.05 * 37.4),
+          "neither a slow window's rows nor those of its end keep the pace");
+    const int back = settles(slow, 300, window);
+    check(back >= 52 + 40 && back <= 52 + 52 && std::abs(slow.us() - 37.45) < 0.2,
+          "and the wait outlasts the window, the level 10 ms in it too");
+
+    // One long row in a level wait, a frame of a desktop's, does not hold the wait up.
+    Pace frame;
+    check(settles(frame, 300, [](int t) { return t == 30 ? 56.0 : 37.4; }) <= 52,
+          "one lengthened row is no change of pace");
+
+    // Clocks that drift: half a percent a row, a fifth in all.
+    Pace drift;
+    (void)settles(drift, 60, [](int) { return 100.0; });
+    bool followed = true;
+    double us     = 100;
+    for (int i = 0; i < 40; ++i) followed = followed && drift.keeps(us *= 1.005);
+    check(followed && drift.us() > 115, "the pace follows a board's drift");
+
+    // Rows that other work lengthens, three of seven, leave the pace of the others.
+    Pace shared;
+    check(settles(shared, 300, [](int t) { return t % 7 < 3 ? 60.0 : 37.4; }) <= 52 &&
+              std::abs(shared.us() - 37.4) < 0.1,
+          "the pace is that of the rows no other work lengthened");
+    // A board whose pace never lies level keeps none: the wait ends by the caller's clock, on the
+    // last rows.
+    Pace loaded;
+    check(settles(loaded, 300, [](int t) { return 37.4 * (1.0 + 0.3 * (t % 40) / 40.0); }) < 0 &&
+              !loaded.settled(),
+          "a board without a level pace does not settle");
+    loaded.take_last();
+    check(loaded.settled() && loaded.us() > 37.4 && loaded.us() < 1.3 * 37.4,
+          "and is timed at what its last rows took");
 }
 
 void check_order() {
@@ -648,6 +717,7 @@ int main(int argc, char** argv) {
     std::filesystem::remove_all(directory);
     check_duel();
     check_busy();
+    check_pace();
     check_order();
     check_width();
     check_calls(directory);
