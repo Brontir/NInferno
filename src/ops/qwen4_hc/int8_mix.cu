@@ -33,6 +33,7 @@
 #include "ops/common/mma.cuh"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 
@@ -816,29 +817,63 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
     }
 }
 
-// How many of `units` steps a CTA takes in turn, 1, step, step^2 ..., with `side` CTAs beside each
-// other: the fewest steps of the busiest SM, a CTA's start counted as one more; of equals the most.
-int turn(int units, int side, int step) {
-    const auto up = [](int a, int b) { return (a + b - 1) / b; };
-    int best = 1, least = 0;
-    for (int run = 1; run <= units; run *= step) {
-        const int steps = up(up(units, run) * side, device_class().sms) * (run + 1);
-        if (run == 1 || steps <= least) {
-            least = steps;
-            best  = run;
+// How a call is cut: the columns of a tile, in eights; of down, the slices of K a CTA takes in turn
+// and the bands of its rows, a CTA each; of up, the tiles a CTA takes in turn.
+struct Cut {
+    int eights = 1, slices = 1, bands = 1, tiles = 1;
+};
+
+// The start of a CTA in steps of cut_of: of up's, of down's that asks for its weights a part at a
+// time, of down's that asks for all of them at once (kWholeSlice).
+constexpr float kUpStart = 1.0F, kPartsStart = kEarly ? 4.0F : 2.0F, kWholeStart = 1.0F;
+
+// The cut whose busiest SM has the fewest steps, a step being eight columns through a CTA: all rows
+// of down by a slice, or the channels of an up CTA. The starts are fitted on five boards, 9 to 4096
+// columns in every cut: the mix is 1.6 % slower than in the best cut by the mean, 9 % at most
+// (decision 195).
+Cut cut_of(int tokens, int hidden, int most_eights) {
+    const auto ceil_div = [](int a, int b) { return (a + b - 1) / b; };
+    const auto busiest  = [&](int ctas, float start, float steps) {
+        return static_cast<float>(ceil_div(ctas, device_class().sms)) * (start + steps);
+    };
+    const int slices = S * hidden / kSlice, groups = hidden / kChannels;
+    constexpr float kBandStart = kEarly ? kWholeStart : kPartsStart;
+    Cut best;
+    float least = std::numeric_limits<float>::max();
+    for (int eights = most_eights; eights > 0; eights /= 2) {
+        const int tiles  = ceil_div(tokens, 8 * eights);
+        const auto width = static_cast<float>(eights);
+        Cut cut{.eights = eights};
+        float down       = busiest(slices * tiles, kPartsStart, width);
+        const auto offer = [&](float steps, int in_turn, int bands) {
+            if (steps < down) { down = steps, cut.slices = in_turn, cut.bands = bands; }
+        };
+        offer(busiest(2 * slices * tiles, kBandStart, width / 2), 1, 2);
+        // Four bands are for the narrowest tile: of a wider one a quarter's threads would stage
+        // four pieces.
+        if (eights == 1 && tokens <= kQuarteredColumns) {
+            offer(busiest(4 * slices * tiles, kBandStart, width / 4), 1, 4);
         }
+        if (hidden / kSlice % kTurn == 0) {
+            offer(busiest(slices / kTurn * tiles, kPartsStart, kTurn * width), kTurn, 1);
+        }
+        float up = busiest(groups * tiles, kUpStart, width);
+        for (int run = 2; run < 2 * tiles; run *= 2) {
+            const int in_turn = std::min(run, tiles);
+            const float steps = busiest(groups * ceil_div(tiles, run), kUpStart,
+                                        width * static_cast<float>(in_turn));
+            if (steps < up) { up = steps, cut.tiles = in_turn; }
+        }
+        if (down + up < least) { least = down + up, best = cut; }
     }
     return best;
 }
 
 template <Fmt F, int NT, Qwen4HcEntry E>
-void launch(Params a, cudaStream_t stream) {
+void launch(Params a, int bands, cudaStream_t stream) {
     const int tokens = a.mix.tokens, hidden = a.mix.hidden;
     const int tiles = (tokens + 8 * NT - 1) / (8 * NT), slices = hidden / kSlice;
     const int groups = hidden / kChannels;
-    a.slices         = slices % kTurn == 0 ? turn(kTurn, S * slices / kTurn * tiles, kTurn) : 1;
-    a.tiles          = turn(tiles, groups, 2);
-    a.per_value      = 1.0F / static_cast<float>(hidden);
     using Down       = DownStage<8 * NT>;
     using Up         = UpStage<F, 8 * NT>;
     const auto down = [&](auto warps) {
@@ -850,17 +885,11 @@ void launch(Params a, cudaStream_t stream) {
                                    a.slices > 1 ? sizeof(Down) : offsetof(Down, total), stream},
                                   down_kernel<NT, E, W>, a));
     };
-    // Of one slice a CTA, the rows go in bands, a CTA each, while the SMs would idle without. Four
-    // are for the narrowest tile: of a wider one a quarter's threads would stage four pieces.
-    const int beside         = a.slices == 1 ? device_class().sms / (S * slices * tiles) : 1;
-    constexpr int kMostBands = NT == 1 ? 4 : 2;
-    if (kMostBands == 4 && beside >= 4 && tokens <= kQuarteredColumns) {
-        down(std::integral_constant<int, kWarps / kMostBands>{});
-    } else if (beside >= 2) {
-        down(std::integral_constant<int, kWarps / 2>{});
-    } else {
-        down(std::integral_constant<int, kWarps>{});
+    if constexpr (NT == 1) {
+        if (bands == 4) { down(std::integral_constant<int, kWarps / 4>{}); }
     }
+    if (bands == 2) { down(std::integral_constant<int, kWarps / 2>{}); }
+    if (bands == 1) { down(std::integral_constant<int, kWarps>{}); }
     const auto up = [&](auto reduces) {
         constexpr auto kernel = up_kernel<F, NT, E, decltype(reduces)::value>;
         static PerDevice<bool> raised;
@@ -877,16 +906,16 @@ void launch(Params a, cudaStream_t stream) {
 }
 
 template <Fmt F, int NT>
-void launch(const Params& a, cudaStream_t stream) {
+void launch(const Params& a, int bands, cudaStream_t stream) {
     switch (a.mix.entry) {
     case Qwen4HcEntry::Combine:
-        return launch<F, NT, Qwen4HcEntry::Combine>(a, stream);
+        return launch<F, NT, Qwen4HcEntry::Combine>(a, bands, stream);
     case Qwen4HcEntry::Init:
-        return launch<F, NT, Qwen4HcEntry::Init>(a, stream);
+        return launch<F, NT, Qwen4HcEntry::Init>(a, bands, stream);
     case Qwen4HcEntry::Widen:
-        return launch<F, NT, Qwen4HcEntry::Widen>(a, stream);
+        return launch<F, NT, Qwen4HcEntry::Widen>(a, bands, stream);
     case Qwen4HcEntry::Plain:
-        return launch<F, NT, Qwen4HcEntry::Plain>(a, stream);
+        return launch<F, NT, Qwen4HcEntry::Plain>(a, bands, stream);
     }
 }
 
@@ -901,12 +930,15 @@ constexpr int most_eights() {
 }
 
 template <Fmt F>
-void launch(const Params& a, cudaStream_t stream) {
-    const int tokens = a.mix.tokens;
+void launch(Params a, cudaStream_t stream) {
     if constexpr (most_eights<F>() > 0) {
-        if (tokens <= 8) { return launch<F, 1>(a, stream); }
-        if (tokens <= 16) { return launch<F, 2>(a, stream); }
-        launch<F, most_eights<F>()>(a, stream);
+        const Cut cut = cut_of(a.mix.tokens, a.mix.hidden, most_eights<F>());
+        a.slices      = cut.slices;
+        a.tiles       = cut.tiles;
+        a.per_value   = 1.0F / static_cast<float>(a.mix.hidden);
+        if (cut.eights == 1) { return launch<F, 1>(a, cut.bands, stream); }
+        if (cut.eights == 2) { return launch<F, 2>(a, cut.bands, stream); }
+        launch<F, most_eights<F>()>(a, cut.bands, stream);
     }
 }
 
