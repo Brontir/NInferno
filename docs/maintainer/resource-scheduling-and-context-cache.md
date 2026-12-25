@@ -482,6 +482,11 @@ through the primary binding: if it is retained by another surviving owner it exi
 checkpoint of the active lineage it is counted once through that checkpoint. Otherwise the same allocation would be charged twice, and a legal
 Fork would be misjudged as exceeding the active guarantee.
 
+What a running request holds is counted when it is asked for (`lane_resources`): its owner-exclusive pages and images, and its lane. No tally is kept beside
+them. A request shares pages with idle owners, and any of those may go while it runs: evicted or cut by a capture's pressure, taken over by another
+request, cleared with a cancelled one. The last page reference left is then the request's, and a tally has to be told so at each of these places. One that
+was not told underflowed at the next capture, and the Engine reset.
+
 ### 6.2 Terminal and Capture
 
 A TerminalPending request keeps holding its `SequenceHandle` and complete reservation until the Program completes either:
@@ -780,6 +785,20 @@ it counts in full, however long its pauses are. Three owners do not follow their
 A pace belongs to a conversation, not to an entry of the catalog. A request is the next turn of its session's conversation or, without a key, of the one
 in the window with the latest question that its prompt begins with (`earlier_turns_of`), whatever state it goes on from and even if none is left. Known by
 the state it went on from alone, a conversation that had lost its states was a new one at every turn, and never got a place for one.
+
+Where a capture of the running request asks for a place, an idle conversation is weighed as long as it is after its next turn, if that turn adds what
+its last one did (`uses_beside_running`):
+
+\[
+u'_o=u_o\left(1+\frac{d_o}{L_o}\right)
+\]
+
+- \(L_o\) is its length up to the end of its last question, \(d_o\) the length its last turn added to that.
+
+The running conversation has just had the turn that the idle ones are still to have, so its state is a turn longer than theirs. Weighed as they are, each
+new state was the longest among conversations of about one length that take turns, and it took the place of the one whose turn was next: with two images,
+three people behind a system prompt of 300 to 1,500 tokens read their conversations from the first token at every turn, once these had outgrown the prompt.
+Now the places stay with the same conversations, and only the others are read again.
 
 The numbers 16, 4 and 1 of the three classes were the whole weight before. A conversation then kept its price long after it was over: the
 long ones, the dearest to rebuild, stayed, and one that had spoken a moment ago went, so that a better search computed more in a steady mix

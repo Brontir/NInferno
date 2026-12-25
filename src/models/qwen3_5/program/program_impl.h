@@ -1328,7 +1328,7 @@ private:
                                                        PressureTransition& transition);
     void publish_checkpoint_moves(std::vector<CheckpointMove>& moves, StateImageHandle kept = {});
     void abort_checkpoint_moves(std::vector<CheckpointMove>& moves) noexcept;
-    // An admission counts the image of a checkpoint that is alone the sequence's it consumes.
+    // An admission counts the image of a checkpoint that nobody but its source holds.
     void recount_moved_checkpoint(const SequenceState& sequence, const CheckpointMove& move,
                                   detail::PhysicalResources& optional,
                                   detail::PhysicalResources& active) const;

@@ -593,8 +593,7 @@ void test_kv_store(ninferno::DeviceContext& device) {
     const store::KVActiveSnapshotShape first_shape =
         addresses.active_snapshot_shape(*mixed_active, 130);
     expect(first_shape.full_pages == 2 && first_shape.immutable_full_pages == 1 &&
-               first_shape.unique_full_pages == 1 && first_shape.tail_columns == 2 &&
-               first_shape.copied_pages() == 1,
+               first_shape.tail_columns == 2 && first_shape.copied_pages() == 1,
            "mixed snapshot analysis distinguishes aliased prefix, mutable suffix, and tail");
 
     const auto aborted_destination = addresses.create_inactive();
@@ -640,8 +639,7 @@ void test_kv_store(ninferno::DeviceContext& device) {
     const store::KVActiveSnapshotShape aligned_shape =
         addresses.active_snapshot_shape(*first_snapshot_active, 192);
     expect(aligned_shape.full_pages == 3 && aligned_shape.immutable_full_pages == 2 &&
-               aligned_shape.unique_full_pages == 1 && aligned_shape.tail_columns == 0 &&
-               aligned_shape.copied_pages() == 0,
+               aligned_shape.tail_columns == 0 && aligned_shape.copied_pages() == 0,
            "repeated aligned snapshot analysis preserves the immutable-to-mutable boundary");
     const auto aligned_active = addresses.create_inactive();
     expect(aligned_active.has_value(), "aligned mixed snapshot destination allocation");

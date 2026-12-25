@@ -430,7 +430,7 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
     // A shared victim that shares its StateImage with a checkpoint this capture drops would hand
     // that image to the sequence mid-capture, after the assessment priced the drop without it
     // (#317). The capture is optional: it waits for another round. A victim aliasing a checkpoint
-    // the sequence keeps is transferred to its request at the release and needs no abort.
+    // the sequence keeps leaves it the image and needs no abort.
     if (pressure_details != nullptr && assessment.publishes_private) {
         const std::uint32_t capture_lane = ContractAccess::lane(offer).value;
         const SequenceState& owner       = active_sequence(capture_lane);
