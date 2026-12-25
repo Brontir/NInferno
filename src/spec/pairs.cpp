@@ -246,6 +246,19 @@ struct StepSeconds {
     [[nodiscard]] bool known() const noexcept { return plain > 0 && !round.empty(); }
 };
 
+// The rounds of `tune` as a start drafts them: through the proposal head of its artifact in the
+// modes that one serves (`head_rows`; nullptr: not known, as measured), with the full head in the
+// others, whatever the lab's artifact had. What two cards measured with the head and without it is
+// one configuration then.
+void drafted_through(Profile& tune, const ProposalRows* head_rows) {
+    if (head_rows == nullptr) { return; }
+    const auto as_started = [&](SpecConfig& config) {
+        if (config.enabled()) { config.proposal_head = head_rows->of(mode_name(config.mode)) > 0; }
+    };
+    for (auto& m : tune.measurements) { as_started(m.config); }
+    if (tune.fit_fallback) { as_started(tune.fit_fallback->config); }
+}
+
 // Every configuration `tune` measured, priced by `prices`. `head_rows`: the proposal head of the
 // artifact that runs (nullptr: none known, the tune's own for a "+head" configuration and the full
 // head for any other, as spec-tune drafts).
@@ -272,10 +285,13 @@ std::map<std::string, double> round_costs(const Profile& tune);
 
 // The steps no price covers, in plain steps: the median over the records' own rounds, of at most
 // kPortableDepth drafts.
-StepSeconds measured_steps(const std::vector<const MeasuredPair*>& pairs) {
+StepSeconds measured_steps(const std::vector<const MeasuredPair*>& pairs,
+                           const ProposalRows* head_rows) {
     std::map<std::string, std::vector<double>> each;
     for (const auto* pair : pairs) {
-        for (const auto& [label, cost] : round_costs(pair->tune)) {
+        Profile tune = pair->tune;
+        drafted_through(tune, head_rows);
+        for (const auto& [label, cost] : round_costs(tune)) {
             if (SpecConfig::parse(label).k <= kPortableDepth) { each[label].push_back(cost); }
         }
     }
@@ -451,7 +467,7 @@ std::optional<std::string> provenance_weights(const Json& provenance) {
 
 Profile profile_for_pair(const MeasuredPair& pair, const SelectOptions& options) {
     if (!pair_current(pair) && !pair_former(pair)) { return not_current(pair); }
-    Profile p        = chosen_at(pair, measured_steps({&pair}), options);
+    Profile p        = chosen_at(pair, measured_steps({&pair}, nullptr), options);
     p.in_plain_steps = true;
     set_unpriced_load(p);
     return p;
@@ -841,12 +857,13 @@ Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
     if (current.empty()) {
         return ordered.empty() ? Profile{} : not_current(*ordered.front());
     }
-    const MeasuredPair all = pooled(current);
-    const auto facts       = facts_for(all, options);
-    const auto card        = gpu != nullptr ? card_rates(*gpu) : CardRates{};
+    MeasuredPair all         = pooled(current);
+    const ProposalRows* rows = options.proposal_rows ? &*options.proposal_rows : nullptr;
+    drafted_through(all.tune, rows);
+    const auto facts = facts_for(all, options);
+    const auto card  = gpu != nullptr ? card_rates(*gpu) : CardRates{};
     if (facts && card.known()) {
         const StepPrices prices(*facts, card);
-        const ProposalRows* rows = options.proposal_rows ? &*options.proposal_rows : nullptr;
         if (const StepSeconds steps = priced_steps(all.tune, prices, rows); steps.known()) {
             Profile p = chosen_at(all, steps, options);
             price_joint(p, prices, rows, all.tune.proposal_rows);
@@ -872,7 +889,7 @@ Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
                                  : "no price of its matrices on this card") +
                 ")";
     }
-    Profile p        = chosen_at(all, measured_steps(cards), options);
+    Profile p        = chosen_at(all, measured_steps(cards, rows), options);
     p.in_plain_steps = true;
     set_unpriced_load(p);
     return p;
@@ -985,6 +1002,7 @@ std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>&
     std::vector<GroupMember> members;
     for (const auto* pair : group) {
         MeasuredPair at = *pair;
+        drafted_through(at.tune, head_rows);
         if (prices != nullptr) { set_steps(at.tune, priced_steps(at.tune, *prices, head_rows)); }
         members.push_back({pair, sums(at)});
     }

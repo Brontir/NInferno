@@ -217,6 +217,39 @@ int main() {
             }
             expect(priced, "a file's rounds priced by its own weights, not by the record's");
         }
+        // Two cards that measured one target, one of them through a proposal head: a start drafts
+        // through its own artifact's, so it is one configuration, of both cards' tokens.
+        {
+            auto headed = pair;
+            for (auto& m : headed.tune.measurements) {
+                m.config.proposal_head = m.config.enabled();
+                m.tokens += m.config.enabled() ? m.rounds : 0;
+            }
+            headed.tune.proposal_rows.rows["dflash"] = 32768;
+            headed.tune.key.gpu                      = "gb203:70sm";
+            const auto tokens                        = [](const sp::Profile& p, bool head) {
+                double n = 0, rounds = 0;
+                for (const auto& m : p.measurements) {
+                    if (!m.config.enabled()) { continue; }
+                    if (m.config.proposal_head != head) { return 0.0; }
+                    n += double(m.tokens);
+                    rounds += double(m.rounds);
+                }
+                return n / rounds;
+            };
+            sp::SelectOptions started;
+            started.proposal_rows   = headed.tune.proposal_rows;
+            const auto through_head = sp::profile_for_target({&pair, &headed}, started, &gpu);
+            started.proposal_rows   = sp::ProposalRows{};
+            const auto with_full    = sp::profile_for_target({&pair, &headed}, started, &gpu);
+            const double alone      = tokens(sp::profile_for_target({&pair}, {}, &gpu), false);
+            expect(std::abs(tokens(through_head, true) - alone - 0.5) < 1e-9 &&
+                       through_head.overall.config.proposal_head &&
+                       std::abs(tokens(with_full, false) - alone - 0.5) < 1e-9 &&
+                       with_full.overall.config.enabled() &&
+                       !with_full.overall.config.proposal_head,
+                   "one configuration, through the head of the artifact that starts");
+        }
         // The side drafts of a drafter that takes them: what each count of columns adds to the
         // round, at every count of requests.
         {
