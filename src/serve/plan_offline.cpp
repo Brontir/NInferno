@@ -915,6 +915,11 @@ bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInp
                                              runtime::plan_automatic_fit(at.options))
                     .free_bytes;
         } catch (const std::exception&) {}
+        // --prepare-only fetches for a start of another hour, on a card another model may hold now.
+        if (options.prepare_only && at_start.device.free_bytes) {
+            at_start.device.free_bytes = std::max(*at_start.device.free_bytes,
+                                                  runtime::plan_idle_free_bytes(at.device));
+        }
     }
     const auto served_at = [&](const product::DryRunInputs& in,
                                const product::PlannedSpeculation& p) {
