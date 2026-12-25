@@ -205,6 +205,7 @@ void check_graph(const DeviceContext& device, int tokens) {
     }
     const auto after = walk.totals(); // waits for the companions
     expect(after.launches == 3, "a companion a replay" + at);
+    expect(after.missed == 0, "no replay waits for one in vain" + at);
     expect(after.pieces > 0 && after.pieces <= 3 * round.pieces(),
            "the companions read " + std::to_string(after.pieces) + " of 3 x " +
                std::to_string(round.pieces()) + " pieces" + at);
