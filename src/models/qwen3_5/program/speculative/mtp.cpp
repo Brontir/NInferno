@@ -76,8 +76,8 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
     return [&state, batch_size, k, envelopes] {
         const std::uint32_t depth = state.draft_depth == 0 ? k : state.draft_depth;
         if (batch_size <= 0 || batch_size > static_cast<std::int32_t>(kMaximumConcurrency) ||
-            k == 0 || k > kMtpDecodeMaximumDrafts || depth > std::min(k, kMaximumMtpDraftTokens) ||
-            state.mtp_cache == nullptr) {
+            !holds_rows(static_cast<std::uint64_t>(batch_size), k) ||
+            depth > std::min(k, kMaximumMtpDraftTokens) || state.mtp_cache == nullptr) {
             throw std::logic_error("MTP decode batch state is incomplete");
         }
 
@@ -128,7 +128,7 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                                      .selected_hidden         = fb.target_continuation_hidden,
                                      .replay_records          = state.execution.replay_records,
                                      .sampling                = frame.sampling,
-                                     .side_drafts   = state.side_drafts ? &sides : nullptr,
+                                     .side_drafts   = state.verifies_sides() ? &sides : nullptr,
                                      .chain_columns = fb.chain_columns,
                                  },
                                  envelopes.target_verify);

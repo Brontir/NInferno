@@ -221,12 +221,19 @@ int main() {
     check(!cache_current(artifact(dir, "bf16-2", 3, "dflash2/layers/1/attention/query", "bf16")),
           "a BF16 DFlash2 drafter too");
     // Revision 6: a Qwen DFlash companion without a proposal head is converted again (it takes
-    // one, the ranking found in this tree); DFlash2 takes none.
+    // one, the ranking found in this tree). Revision 11: a DFlash2 companion too.
     check(!cache_current(artifact(dir, "q8", 3, "dflash/layers/0/attention/query", "q8_g32_fp16")),
           "a Q8 DFlash drafter without a proposal head at revision 3 is converted again");
-    check(cache_current(artifact(dir, "q8-2", 3, "dflash2/layers/0/attention/query", "q8_g32_fp16")),
-          "a Q8 DFlash2 drafter at revision 3 is current");
-    check(cache_current(artifact(dir, "q8-head", 3, "proposal/head", "ggml_q6_k")) ,
+    for (const int revision : {3, 10}) {
+        check(!cache_current(artifact(dir, "q8-2-" + std::to_string(revision), revision,
+                                      "dflash2/layers/0/attention/query", "q8_g32_fp16")),
+              "a Q8 DFlash2 drafter without a proposal head at revision " +
+                  std::to_string(revision) + " is converted again");
+    }
+    check(cache_current(artifact(dir, "q8-2-now", kCacheRevision,
+                                 "dflash2/layers/0/attention/query", "q8_g32_fp16")),
+          "one converted without a head at this revision (--no-proposal) is current");
+    check(cache_current(artifact(dir, "q8-head", 3, "proposal/head", "q4_g64_fp16")),
           "an artifact with a proposal head and no companion at revision 3 is current");
     // Revision 5: the GGUF dense default (qwen3_5_bf16) left the companion BF16 through
     // revision 4 (unsloth/Qwen3.6-27B-GGUF + z-lab/Qwen3.6-27B-DFlash).
@@ -237,8 +244,9 @@ int main() {
           "a Q8 drafter without a proposal head at revision 4 is converted again");
     check(!cache_current(artifact(dir, "rev5", 5, "dflash/layers/0/attention/query", "q8_g32_fp16")),
           "a companion without a proposal head at revision 5 is converted again");
-    check(cache_current(artifact(dir, "new", 10, "dflash/layers/0/attention/query", "bf16")),
-          "revision 10 is current");
+    check(cache_current(
+              artifact(dir, "new", kCacheRevision, "dflash/layers/0/attention/query", "bf16")),
+          "this revision is current");
     // Revision 9: a GGUF's tokenizer pair from one source (#1218): an artifact converted from a
     // GGUF (its report's "gguf" summary) is converted again, a checkpoint's is current.
     {
@@ -284,13 +292,37 @@ int main() {
                                      R"({"domain": "indexed", "rows": 147456})")),
           "a head serving MTP and DFlash without MTP's rows at revision 7 is converted again");
     check(cache_current(artifact_of(
-              dir, "rev7-rows", 7, both, "q8_g32_fp16",
+              dir, "rev7-rows", 7, both, "q4_g64_fp16",
               R"({"domain": "indexed", "rows": 147456, "drafter_rows": {"mtp": 57344}})")),
           "one with MTP's rows at revision 7 is current");
     check(cache_current(artifact_of(dir, "rev7-mtp", 7,
                                     {"mtp/layers/0/attention/query", "proposal/head"},
-                                    "q8_g32_fp16", R"({"domain": "indexed", "rows": 57344})")),
+                                    "q4_g64_fp16", R"({"domain": "indexed", "rows": 57344})")),
           "an MTP-only head at revision 7 is current (its rows are MTP's)");
+    // Revision 11: a head kept in the file's blocks wider than Q4 is converted again.
+    const auto head_in = [&](const std::string& format) {
+        return cache_current(artifact_of(dir, "rev10-" + format, 10,
+                                         {"mtp/layers/0/attention/query", "proposal/head"}, format,
+                                         R"({"domain": "indexed", "rows": 57344})"));
+    };
+    check(!head_in("ggml_q6_k") && !head_in("q8_g32_fp16") && !head_in("bf16") &&
+              head_in("ggml_q4_k") && head_in("q4_g64_fp16"),
+          "a proposal head in Q6_K or Q8 at revision 10 is converted again, one in Q4 is current");
+    // A companion drafter wider than Q4 too, whatever its head is in.
+    const auto companion_in = [&](const std::string& drafter, const std::string& format) {
+        const auto path = dir / ("rev10-" + drafter + "-" + format + ".ninferno");
+        std::ofstream(path) << "x";
+        std::ofstream(path.string() + ".revision") << 10 << "\n";
+        std::ofstream(path.string() + ".conversion.json")
+            << R"({"components": {"text": {"config": {"model_type": "qwen3_5_text"}, )"
+            << R"("proposal": {"domain": "indexed", "rows": 57344}}}, "methods": [)"
+            << R"({"parameters": ["proposal/head"], "format": "ggml_q4_k"}, {"parameters": [")"
+            << drafter << R"(/layers/0/attention/query"], "format": ")" << format << R"("}]})";
+        return cache_current(path);
+    };
+    check(!companion_in("dflash", "q8_g32_fp16") && !companion_in("dflash", "bf16") &&
+              !companion_in("dflash2", "q8_g32_fp16") && companion_in("dflash", "q4_g64_fp16"),
+          "a companion drafter in Q8 at revision 10 is converted again, one in Q4 is current");
     // Revision 7: MTP layers take the default head too; revision 6's head was DFlash's alone.
     check(!cache_current(artifact(dir, "mtp5", 5, "mtp/layers/0/attention/query", "q8_g32_fp16")),
           "MTP layers without a head at revision 5 are converted again");
@@ -298,32 +330,58 @@ int main() {
           "a DFlash companion without a head at revision 6 is converted again");
     check(cache_current(artifact_of(dir, "rev6-head", 6,
                                     {"dflash/layers/0/attention/query", "proposal/head"},
-                                    "q8_g32_fp16")),
+                                    "q4_g64_fp16")),
           "a DFlash companion with its revision 6 head and no MTP layers is current");
-    check(cache_current(artifact_of(dir, "rev5-head", 5,
-                                    {"mtp/layers/0/attention/query", "proposal/head"},
-                                    "q8_g32_fp16")),
-          "MTP layers with a head made before revision 6 (--proposal: every drafter's) are current");
+    check(
+        cache_current(artifact_of(
+            dir, "rev5-head", 5, {"mtp/layers/0/attention/query", "proposal/head"}, "q4_g64_fp16")),
+        "MTP layers with a head made before revision 6 (--proposal: every drafter's) are current");
     check(!cache_current(artifact(dir, "old", 2, "text/output_head", "bf16")), "revision 2 is not");
 
     // The pre-conversion budget of the default proposal head (convert::planned_proposal_bytes):
-    // Qwen3.5-9B Q4_K_M with z-lab's DFlash drafter keeps 147,456 rows of its Q6_K head (3,360 B a
-    // row) and their int32 token ids (Codex on #170).
-    check(ninferno::convert::planned_proposal_bytes(834355200.0, 5117970432.0, 0.0, 1372703744.0,
-                                                    248320, 4096) ==
-              147456ULL * 3360 + 147456ULL * 4,
+    // Qwen3.5-9B Q4_K_M with z-lab's DFlash drafter keeps 163,840 rows of its Q6_K head in Q4
+    // (2,176 B a row of the file's 3,360) and their int32 token ids (Codex on #170).
+    check(ninferno::convert::planned_proposal_bytes(834355200.0, 5117970432.0, 0.0, {1372703744.0},
+                                                    248320,
+                                                    4096) == 163840ULL * 2176 + 163840ULL * 4,
           "the planned proposal head counts its rows and their token ids");
+    // Qwen3.8-27B UD-Q4_K_S with its DFlash2 drafter in Q4 and its MTP layer: DFlash2 reads the
+    // whole head, MTP its leading rows.
+    {
+        const auto planned = ninferno::convert::planned_proposal(1042944000.0, 15.9e9, 0.3e9,
+                                                                 {0.95e9, "dflash2"}, 248320, 5120);
+        check(planned.rows.of("dflash2") == 180224 && planned.rows.of("mtp") == 114688 &&
+                  planned.rows.of("dflash") == 0 && planned.rows.q4 &&
+                  planned.bytes == 180224ULL * (2720 + 4),
+              "a DFlash2 companion asks its rows of the head");
+        const auto shallow = ninferno::convert::planned_proposal(1042944000.0, 2e9, 0.1e9,
+                                                                 {30e9, "dflash2"}, 248320, 5120);
+        check(shallow.rows.of("mtp") != 0 &&
+                  shallow.bytes == shallow.rows.of("dflash2") * (2720 + 4) &&
+                  shallow.rows.of("dflash2") >= shallow.rows.of("mtp"),
+              "DFlash2 reads all the rows another drafter asked the head for");
+        // Q4_K's blocks (UD-IQ3_XXS's head: 2,880 B a row) are too near Q4's to be rounded again.
+        using ninferno::QType;
+        using ninferno::convert::proposal_requantized;
+        const auto kept =
+            ninferno::convert::planned_proposal(248320.0 * 2880, 11.4e9, 0.3e9, {}, 248320, 5120);
+        check(!kept.rows.q4 && kept.bytes == kept.rows.of("mtp") * (2880 + 4) &&
+                  proposal_requantized(QType::GGML_Q6_K) &&
+                  proposal_requantized(QType::GGML_Q5_K) && proposal_requantized(QType::BF16) &&
+                  !proposal_requantized(QType::GGML_Q4_K),
+              "a head in narrow blocks keeps them");
+    }
     // A BF16 checkpoint's head (no stored bytes known) as its default recipe stores it: the MoE's
-    // (qwen3_6_35b_a3b) Q6, the dense one's (qwen3_5_bf16) BF16 (Codex on #170). The MoE's smaller
-    // head is a smaller share of the round: more rows than a BF16 head would get.
+    // (qwen3_6_35b_a3b) Q6, the dense one's (qwen3_5_bf16) BF16 (Codex on #170). The rows kept are
+    // Q4 of either, so as many of them pay.
     {
         using namespace ninferno::convert;
         check(qwen3_5_recipe_head_format(qwen3_5_checkpoint_recipe(true)) == ninferno::QType::Q6_G64_FP16 &&
                   qwen3_5_recipe_head_format(qwen3_5_checkpoint_recipe(false)) == ninferno::QType::BF16,
               "the default recipes' head formats");
-        const auto moe   = planned_proposal_bytes(0, 5e9, 0.0, 0.9e9, 248320, 2048, true);
-        const auto dense = planned_proposal_bytes(0, 5e9, 0.0, 0.9e9, 248320, 2048, false);
-        check(dense != 0 && moe > dense, "the MoE checkpoint's head priced at its recipe's Q6");
+        const auto moe   = planned_proposal_bytes(0, 5e9, 0.0, {0.9e9}, 248320, 2048, true);
+        const auto dense = planned_proposal_bytes(0, 5e9, 0.0, {0.9e9}, 248320, 2048, false);
+        check(dense != 0 && moe == dense, "an unquantized checkpoint's rows are priced as stored");
     }
 
     // A checkpoint replaced at the same path changes the stamp of what its conversion read; an

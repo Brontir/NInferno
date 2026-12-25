@@ -3024,7 +3024,7 @@
           "repo": "z-lab/Qwen3.8-27B-DFlash2",
           "revision": "50307d4c4cde6860d4eee73e2547cd786fe8e8a4",
           "component": "dflash2",
-          "quant": "q8",
+          "quant": "q4",
           "license": "apache-2.0"
         }
       ],
@@ -5505,6 +5505,7 @@
           "repo": "z-lab/Qwen3.6-35B-A3B-DFlash",
           "revision": "f181eece646affea2c38b2765f1aaa01a9734ccd",
           "component": "dflash",
+          "quant": "q4",
           "license": "apache-2.0"
         }
       ],
@@ -6495,6 +6496,7 @@
           "repo": "z-lab/Qwen3.6-27B-DFlash",
           "revision": "0919688658996800f86b895034249700e9481106",
           "component": "dflash",
+          "quant": "q4",
           "license": "mit"
         }
       ],
@@ -6885,6 +6887,7 @@
           "repo": "z-lab/Qwen3.5-4B-DFlash",
           "revision": "9a1996ccf887b79ab3af4fcbf8c1d1f4b5658bcf",
           "component": "dflash",
+          "quant": "q4",
           "license": "apache-2.0"
         }
       ],
@@ -7035,6 +7038,7 @@
           "repo": "z-lab/Qwen3.5-9B-DFlash",
           "revision": "5fc3b3d474760f18c516db87d84c37edbfd3ede6",
           "component": "dflash",
+          "quant": "q4",
           "license": "apache-2.0"
         }
       ],

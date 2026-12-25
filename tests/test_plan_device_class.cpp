@@ -451,6 +451,7 @@ std::string gemma_pieces(const NamedBoard& b, const Subject& s) {
         detail::SequencePlanImpl plan;
         plan.max_concurrency         = in.max_concurrency;
         plan.draft_window            = in.draft_window;
+        plan.copy_window             = in.copy_window;
         plan.launch_windows          = in.launch_windows;
         plan.launch_window_batches   = in.launch_window_batches;
         plan.speculative_batch_limit = in.speculative_batch_limit;

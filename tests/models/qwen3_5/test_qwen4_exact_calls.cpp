@@ -7,10 +7,13 @@
 //     17, 64 and 128 tokens a call, and in chunks of 128: the same log-probabilities;
 //   - generate: eight prompts alone, four and eight at once, plain and with MTP: the same tokens
 //     and log-probabilities.
+// And the default mode's over INT8 keys (DECISIONS 163): a prompt that passes the context whose
+// keys a row selects all of, in calls of any width above 64 tokens, the same log-probabilities.
 
 #include "convert/convert.h"
 #include "convert_native/gguf_writer.h"
 #include "ninferno/engine.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "support/engine_options.h"
 
 #include <bit>
@@ -340,6 +343,38 @@ void scores(const fs::path& artifact, ninferno::KvCacheStorage keys, const std::
     }
 }
 
+// How many log-probabilities have other bits than the first run's.
+std::size_t others(const std::vector<float>& got, const std::vector<float>& reference) {
+    std::size_t count = got.size() != reference.size();
+    for (std::size_t i = 0; i < got.size() && i < reference.size(); ++i) {
+        count += std::bit_cast<std::uint32_t>(got[i]) != std::bit_cast<std::uint32_t>(reference[i]);
+    }
+    return count;
+}
+
+// The default mode: the row's place in the context names its attention kernel, not the call. No
+// chunk leaves a call of up to 64 tokens, whose projections have a tile of their own.
+void default_scores(const fs::path& artifact) {
+    const auto keys = ninferno::KvCacheStorage::Int8Group64;
+    if (!ninferno::ops::prefill_attention_ignores_width(keys, NINFERNO_BUILD_ARCH)) { return; }
+    Model random;
+    const auto tokens = random_tokens(random, 2760);
+    std::vector<float> reference;
+    for (const std::uint32_t chunk : {4096U, 1024U, 640U, 128U}) {
+        auto options          = exact(artifact, 1, keys);
+        options.activations   = ninferno::ActivationMode::Fast;
+        options.purpose       = ninferno::EnginePurpose::CausalScoring;
+        options.prefill_chunk = chunk;
+        ninferno::Engine engine(options);
+        const auto got = engine.score_tokens(tokens, 1);
+        if (reference.empty()) { reference = got; }
+        const std::size_t moved = others(got, reference);
+        check(moved == 0, "the default mode in calls of " + std::to_string(chunk) + ": " +
+                              std::to_string(moved) + " of " + std::to_string(got.size()) +
+                              " log-probabilities follow the call");
+    }
+}
+
 struct Answer {
     std::vector<TokenId> tokens;
     std::vector<std::uint32_t> logprobs; // their bits
@@ -423,6 +458,7 @@ int main() {
         scores(options.out, ninferno::KvCacheStorage::Int8Group64, "INT8");
         scores(options.out, ninferno::KvCacheStorage::Fp8E4M3Row256, "FP8");
         conversations(options.out);
+        default_scores(options.out);
         result = failures == 0 ? 0 : 1;
     } catch (const std::exception& error) { std::cerr << "error: " << error.what() << '\n'; }
     std::error_code ignored;

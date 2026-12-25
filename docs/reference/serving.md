@@ -358,7 +358,7 @@ external entry replaced entirely is not).
   Responses and Messages alike), under `--spec auto` and an explicit `--spec` alike:
   `"ninferno": {"draft_tokens": K}`.
   - `0` decodes that request plainly. `1` up to the deepest depth the server captured at startup
-    drafts K tokens a round and takes no MTP copy round (`--ngram-draft-tokens`). A deeper K, or
+    drafts K tokens a round and verifies no copies (`--ngram-draft-tokens`). A deeper K, or
     any K above 0 on a plain server, is HTTP 400 (`draft_depth_out_of_range`) before any work; K
     outside 0..15 or another member is HTTP 400 (`invalid_draft_tokens`, `unknown_parameter`).
   - Its watchdog floor is the one measured at depth K (the highest among the profile's entries at
@@ -474,9 +474,9 @@ memory reserved for them (an automatic plan's kernel warm-up measures it instead
 - A depth deeper than every bound a batch of that many rows can meet is not captured for it. With
   `2:3` at C=8, depths 5, 7 and 11 are captured for one row only: about 0.6 instead of 1.3 GiB of
   planned graph allowance for Qwen3.6 DFlash on a 16 GB card.
-- An MTP round's workspace follows the same batches. A DFlash row that ran a wider round alone
-  appends its features in its first round beside others. DFlash therefore keeps the full round
-  workspace and runs that round without a graph (`ungraphed_rounds`).
+- A round's workspace and the memory of its columns follow the same batches. A DFlash row that ran
+  a wider round alone appends what that round brought in a launch of its own before its first round
+  beside others.
 - When such a bound's graphs do not fit, each moves to the deepest captured depth within it, and the
   startup log says so.
 
@@ -503,7 +503,7 @@ fit either, the refusal is plain decode's and says `--spec auto` was refused fir
 
 The configuration each request ran is in its request-log record (`speculative.config`, `family`,
 `selection`, `reason`, `note`, `floor`, `fallback`, `context_plain`, `plain_steps`, `wide_rounds`,
-`capped_rounds`, `ungraphed_rounds`, `load_plain`, `watchdog_tripped`, `shared_trip_deferrals`,
+`capped_rounds`, `load_plain`, `watchdog_tripped`, `shared_trip_deferrals`,
 `constraint_fallback_steps`)
 and in the OpenAI Chat `timings.speculation` object, which also counts the request's `rounds` (each
 verified a draft) and `fallback_steps` (target-only steps beside drafting rows after its watchdog
@@ -2057,9 +2057,9 @@ not take at startup.
 | `--draft-tokens N` | MTP `1..15`, up to the model's own MTP depth (Qwen 3.5 `5`, the Gemma 4 assistant `15`); DFlash/DFlash2 `1..15` | with `--spec mtp\|dflash\|dflash2`: the model's profile depth for that backend, else MTP `3`, DFlash/DFlash2 `7` |
 | `--drafter DRAFTER.ninferno` | drafter artifact | the model's |
 | `--lm-head-draft` | optimized proposal head | off |
-| `--ngram-draft-tokens N` | Copy rounds beside MTP: a request whose last tokens recur earlier in its context verifies up to `N` tokens that followed them instead of its MTP drafts. Output unchanged. `0` turns them off; families without copy rounds refuse a nonzero value. | auto (`15` where the family runs copy rounds) |
-| `--ngram-min-match M` | Tokens that must recur before a copy round runs, at least 1. | `12` |
-| `--side-drafts auto\|off\|N` | The columns a round verifies behind an MTP or DFlash2 drafter (Qwen 3.5/3.6/3.8, Gemma 4 with MTP). They go to the likeliest places of the drafted chain and beside it, where the drafter's next choices stand; where the chain breaks at one the target agrees with, the round goes on from it. Greedy output unchanged, sampled output from the same distribution. `N`: that many columns more than the chain has drafts. `auto` takes as many as the round's price pays for at each depth and number of requests, none more for a mixture of experts. `off`, and any setting under `--activations exact`: the whole chain and nothing beside it. Other families refuse a nonzero `N`. A request with a token mask or a draft depth of its own verifies its chain. | `auto` |
+| `--ngram-draft-tokens N` | Copies from the context beside an MTP drafter (Qwen 3.5/3.6/3.8, Qwen4, Gemma 4) or a DFlash2 one with side drafts: the tokens that followed an earlier occurrence of a request's last tokens are a second set of drafts, and a round verifies the likeliest of both. Where they promise more than the drafter's depth, a round of up to four requests verifies up to 15 of them, and where one request decodes and they promise much more, up to `N` (at most 63) of them alone, without the drafter: a file written again with a new name in it comes out two to five times as fast, a chat as fast as without. How far they are believed follows what the request's own copies did. The model decides every token as without them: under `--activations exact` the text is the same (behind DFlash2 there are none then), in the default mode a round of another width may settle a near tie otherwise. `0` turns them off; a nonzero value is refused where no round verifies them. | auto (`63` where rounds verify copies) |
+| `--ngram-min-match M` | Tokens that must recur before what followed them is a copy, at least 1. | `3` |
+| `--side-drafts auto\|off\|N` | The columns a round verifies behind an MTP or DFlash2 drafter (Qwen 3.5/3.6/3.8, Gemma 4 with MTP). They go to the likeliest places of the drafted chain and beside it, where the drafter's next choices stand; where the chain breaks at one the target agrees with, the round goes on from it. The model decides every token as without them, and sampled output keeps its distribution; in the default mode a round of another width may settle a near tie otherwise. `N`: that many columns more than the chain has drafts. `auto` takes as many as the round's price pays for at each depth and number of requests, none more for a mixture of experts. `off`, and any setting under `--activations exact`: the whole chain and nothing beside it. Other families refuse a nonzero `N`. A request with a token mask or a draft depth of its own verifies its chain. | `auto` |
 
 ### Generation defaults
 
