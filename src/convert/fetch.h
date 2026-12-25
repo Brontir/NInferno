@@ -276,7 +276,7 @@ gguf_quants_head_bytes(const std::string& spec, const FetchOptions& options,
 // first): a repository's quantizations differ (unsloth drops them from its smallest). nullopt when
 // it cannot be read. `with_sidecar`: a file without the block that the repository's MTP sidecar
 // completes counts as carrying it (the drafter plan's question); false asks of the file alone (the
-// fetch's: whether to take the sidecar).
+// fetch's: whether to take the sidecar; nullopt too for an architecture whose sidecar is not read).
 [[nodiscard]] std::optional<bool>
 gguf_carries_mtp(const std::string& spec, const FetchOptions& options, bool with_sidecar = true);
 // The same for each of `quants` (FetchOptions::quant each), read together (a few at a time): a
