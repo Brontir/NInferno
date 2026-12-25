@@ -736,7 +736,7 @@ void set_sm_memory(GemmArgs& args, const Weight& bank) {
     if (board.sms < 1 || board.bytes_a_clock <= 0) { return; }
     args.w4a8_sum_clocks = static_cast<float>(bank_bytes(bank) / bank_values(bank) /
                                               board.bytes_a_clock / moe_w4a8_sums(bank.qtype));
-    args.w4a8_banks = static_cast<float>(board.banks) / static_cast<float>(board.sms);
+    args.w4a8_banks      = static_cast<float>(board.banks) / static_cast<float>(board.sms);
 }
 
 // `plan`, a wide one, with its tiles by the slots an expert has on average. A stage of it on the
