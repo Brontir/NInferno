@@ -17,9 +17,10 @@ namespace ninferno {
 namespace {
 
 // The device's words: a mark a share, the graphs that have ended, the graph before which no
-// companion waits, one that only keeps the reads alive, and the last companion on each SM.
+// companion waits, one that only keeps the reads alive, the CTAs of companions that have begun, and
+// the last companion on each SM.
 constexpr int kEndsWord = kWalkMostShares, kQuietWord = kEndsWord + 1, kSinkWord = kEndsWord + 2,
-              kSmWords = 1024, kMostSms = 512;
+              kBegunWord = kEndsWord + 3, kSmWords = 1024, kMostSms = 512;
 constexpr int kWords     = kSmWords + kMostSms;
 constexpr int kShareDone = 0xffff;
 // The longest a companion stays, 70 to 100 ms. One that is still there most likely waits for a
@@ -28,6 +29,10 @@ constexpr int kShareDone = 0xffff;
 // the graph is late, as at its first launch. So it gives up, and none comes before twice as many
 // graphs.
 constexpr long long kMostCycles = 200'000'000;
+// The longest a graph waits for its companion to begin, some 0.4 ms. The longest wait of 2751
+// rounds was 27 us, but one for good would stop the server, and without its companion a graph runs
+// too.
+constexpr long long kMostWait = 1'000'000;
 // The words a lane reads of a piece: of four rows a sector of every four, up to twenty a row. A
 // format of several planes has eight sectors of the first, and the others' words take the places of
 // the third and the fourth.
@@ -225,6 +230,7 @@ __device__ __forceinline__ void Follower::run(int follower, int followers) {
 struct Counters {
     unsigned long long pieces; // read by all of them
     unsigned long long places; // graph << 32 | the CTAs that have taken their place beside it
+    unsigned long long missed; // graphs that waited for one in vain
 };
 
 // The place of this CTA among the graph's companions, or `places` for one too many: there is one on
@@ -255,7 +261,10 @@ __device__ __forceinline__ int take_place(std::int32_t* words, Counters* counter
 __global__ void weight_walk_kernel(const Followed* calls, int count, std::int32_t* words, int graph,
                                    int blocks, int sms, float ahead, Counters* counters) {
     __shared__ int place;
-    if (threadIdx.x == 0) place = take_place(words, counters, graph, blocks, sms);
+    if (threadIdx.x == 0) {
+        place = take_place(words, counters, graph, blocks, sms);
+        atomicAdd(words + kBegunWord, 1);
+    }
     __syncthreads();
     if (place >= blocks) return;
     const int warps = blockDim.x / 32;
@@ -263,6 +272,26 @@ __global__ void weight_walk_kernel(const Followed* calls, int count, std::int32_
     f.run(place * warps + threadIdx.x / 32, blocks * warps);
     if (f.sink == 0x12345678U) words[kSinkWord] = 1;
     if (threadIdx.x % 32 == 0) atomicAdd(&counters->pieces, f.pieces);
+}
+
+// Ahead of a graph on its own stream: until every CTA of its companion stands on its SM, `begun` of
+// them since the first companion.
+//
+// An SM keeps one split of its memory between L1 and shared as long as a CTA stands on it. The
+// companion is launched first, but on another stream, and a short kernel of the graph can reach an
+// SM a microsecond before it. There the companion joined that kernel's split and kept it to the
+// graph's end. No dense tile found the shared memory it needs on such an SM, and the CTAs meant for
+// it ran in a second wave. With eight requests to Qwen3.8-27B an RTX 5090 lost 12 to 15 % of its
+// rounds that way, 13.6 ms and not 11.1, and none behind this kernel, which takes 1 to 1.5 us
+// (DECISIONS 204; no round is lost while other processes keep the host busy and it is late itself).
+__global__ void weight_walk_wait_kernel(const std::int32_t* words, std::int32_t begun,
+                                        Counters* counters) {
+    const long long start = clock64();
+    while (mark_at(words + kBegunWord) - begun < 0) {
+        if (clock64() - start <= kMostWait) continue;
+        atomicAdd(&counters->missed, 1ULL);
+        return;
+    }
 }
 
 } // namespace
@@ -439,12 +468,15 @@ WeightWalk::WeightWalk(const WeightWalkShape& shape) : impl_(std::make_unique<Im
     // Kernels of the driver's own split of an SM's memory between L1 and shared stand beside one
     // that asks for all of it as shared, whatever they need themselves. Beside one of the driver's
     // split no kernel with shared memory starts on its SM.
-    CUDA_CHECK(cudaFuncSetAttribute(weight_walk_kernel,
-                                    cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+    for (const auto* kernel : {reinterpret_cast<const void*>(weight_walk_kernel),
+                               reinterpret_cast<const void*>(weight_walk_wait_kernel)}) {
+        CUDA_CHECK(
+            cudaFuncSetAttribute(kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+    }
     CUDA_CHECK(cudaStreamCreateWithFlags(&impl_->stream, cudaStreamNonBlocking));
     CUDA_CHECK(cudaEventCreateWithFlags(&impl_->turn, cudaEventDisableTiming));
     std::vector<std::int32_t> words(kWords, -1);
-    words[kEndsWord]                 = 0;
+    words[kEndsWord] = words[kBegunWord] = 0;
     constexpr std::size_t kWordBytes = kWords * sizeof(std::int32_t);
     CUDA_CHECK(cudaMalloc(&impl_->words, kWordBytes + sizeof(Counters)));
     impl_->counters = reinterpret_cast<Counters*>(impl_->words + kWords);
@@ -536,7 +568,6 @@ void WeightWalk::passes(cudaStream_t stream, std::uint64_t bytes) noexcept {
 void WeightWalk::launch(const Plan& plan, cudaStream_t stream) {
     const auto graph = static_cast<int>(impl_->replays++);
     if (!plan.trial.begin(stream)) return;
-    ++impl_->launches;
     // Not beside what was launched there before the graph, a prompt's chunk: its kernels need whole
     // SMs too.
     CUDA_CHECK(cudaEventRecord(impl_->turn, stream));
@@ -547,6 +578,9 @@ void WeightWalk::launch(const Plan& plan, cudaStream_t stream) {
         static_cast<const Followed*>(plan.table), static_cast<int>(plan.calls.size()), impl_->words,
         graph, impl_->shape.blocks, impl_->sms, static_cast<float>(impl_->shape.ahead_bytes),
         impl_->counters);
+    CUDA_CHECK(cudaGetLastError());
+    const auto begun = static_cast<std::int32_t>(++impl_->launches * grid);
+    weight_walk_wait_kernel<<<1, 1, 0, stream>>>(impl_->words, begun, impl_->counters);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -574,8 +608,8 @@ WeightWalk::Totals WeightWalk::totals() const {
     CUDA_CHECK(cudaStreamSynchronize(impl_->stream));
     cudaFuncAttributes kernel{};
     CUDA_CHECK(cudaFuncGetAttributes(&kernel, weight_walk_kernel));
-    return {impl_->launches, counters.pieces, static_cast<int>(counters.places & 0xffffffffU),
-            kernel.numRegs};
+    return {impl_->launches, counters.pieces, counters.missed,
+            static_cast<int>(counters.places & 0xffffffffU), kernel.numRegs};
 }
 
 } // namespace ninferno
