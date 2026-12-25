@@ -35,6 +35,9 @@ namespace {
 // Steps of 256 values (32 lanes x 8) whose loads a warp has in flight at once: a whole row of
 // up to 3072 values.
 constexpr int kSimtSteps = 12;
+// Steps of one turn of the loop over K. The code of twelve would be 18 KB longer at eight tokens
+// and the kernel, 72 KB, longer than what an SM has of it at the start (moe_route_short.cuh).
+constexpr int kTurnSteps = 4;
 template <int T>
 inline constexpr int kWarps = router_simt_warps(T);
 // Warps that plan: one assignment a lane, top-k 8.
@@ -98,14 +101,14 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
     // The weights do not come from the previous kernel: the first steps' loads go out before the
     // programmatic wait, x and every store after it.
     uint4 wv[kSimtSteps];
-    const auto ask = [&](int base) {
+    const auto ask = [&](int base, int first) {
 #pragma unroll
-        for (int st = 0; st < kSimtSteps; ++st) {
+        for (int st = first; st < kSimtSteps; ++st) {
             const int kk = base + st * 256 + lane * 8;
             wv[st]       = live && kk < k ? __ldcs(wrow + kk / 8) : make_uint4(0, 0, 0, 0);
         }
     };
-    ask(0);
+    ask(0, 0);
     pdl::wait_for_dependencies();
     // Routing, the next launch is the expert kernel, which waits for the route: no trigger, so it
     // launches as the last CTA exits after the plan. Triggered early, its CTAs sat resident on the
@@ -145,10 +148,10 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
     float acc[T];
 #pragma unroll
     for (int t = 0; t < T; ++t) acc[t] = 0.0F;
-    for (int base = 0; base < k; base += kSimtSteps * 256) {
-        if (base > 0) ask(base);
+#pragma unroll 1
+    for (int base = 0; base < k; base += kTurnSteps * 256) {
 #pragma unroll
-        for (int st = 0; st < kSimtSteps; ++st) {
+        for (int st = 0; st < kTurnSteps; ++st) {
             const int kk = base + st * 256 + lane * 8;
             if (kk >= k) break;
             const auto* wp = reinterpret_cast<const __nv_bfloat162*>(&wv[st]);
@@ -165,6 +168,9 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
                 }
             }
         }
+#pragma unroll
+        for (int st = 0; st < kSimtSteps - kTurnSteps; ++st) wv[st] = wv[st + kTurnSteps];
+        ask(base + kTurnSteps * 256, kSimtSteps - kTurnSteps);
     }
     // One butterfly step for all tokens at once: their shuffles wait together.
 #pragma unroll
