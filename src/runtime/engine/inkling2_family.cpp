@@ -26,7 +26,6 @@ public:
 
 FamilyLoad load_inkling2(const EngineOptions& options, DeviceContext& device) {
     refuse_qwen_only_options(options, "Inkling 2");
-    refuse_expert_offload(options, "Inkling 2");
     // Before the weights load (validate_options repeats it after).
     if (options.speculative.backend != SpeculativeBackend::None) {
         throw std::invalid_argument("Inkling 2 runs no speculative backend (--spec off)");

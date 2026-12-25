@@ -1,4 +1,5 @@
 #include "ops/softmax_attention/sliding_window/launch.h"
+#include "ops/softmax_attention/sliding_window/route.h"
 
 #include "core/device.h"
 #include "ops/softmax_attention/sliding_window/kernel.cuh"
@@ -63,8 +64,8 @@ sliding_window_attention_resolve_plan(std::uint32_t window, std::int32_t tokens,
     }
     // Keep enough independent KV-head CTAs for small batches, but limit repeated Q loads,
     // FP32 partial writes and merge traffic as the batch/query block grows.
-    const int direct_context_limit = window == 2048 && tokens > 8 && batch >= 6 ? 128 : 96;
-    const bool direct = envelope.max_context <= static_cast<std::uint32_t>(direct_context_limit);
+    const bool direct =
+        envelope.max_context <= sliding_window_direct_context(window, tokens, batch);
     const int key_block =
         sliding_window_key_block(geometry.query_heads / geometry.kv_heads, tokens);
     const int reduce_warps           = window == 2048 ? 4 : 1;

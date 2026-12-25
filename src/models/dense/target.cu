@@ -12,6 +12,7 @@
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/sampling.h"
+#include "ninferno/ops/scatter.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/sigmoid_mul.h"
 #include "ninferno/ops/silu_mul.h"
@@ -656,10 +657,9 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                     { const auto released = std::move(scope); }
                     tap->project(tap->slots[i], x);
                 } else {
-                    const std::size_t row = bf16_bytes(c_.hidden_size);
-                    CUDA_CHECK(cudaMemcpy2DAsync(
-                        static_cast<char*>(tap->sink.data) + tap->slots[i] * row,
-                        tap->sink.nb[1], x.data, row, row, t, cudaMemcpyDeviceToDevice, s));
+                    ops::copy_bf16_rows(
+                        x.view({c_.hidden_size, t}),
+                        tap->sink.slice(0, tap->slots[i] * c_.hidden_size, c_.hidden_size), s);
                 }
             }
         } catch (const std::exception&) {

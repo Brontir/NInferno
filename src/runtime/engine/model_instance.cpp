@@ -609,6 +609,12 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             }
         }
     }
+    if (options.expert_offload != ExpertOffload::Off) {
+        const std::string type = artifact_model_type(options.artifact_path);
+        if (!expert_offload_family(type)) {
+            throw std::invalid_argument(expert_offload_refusal(type));
+        }
+    }
     // An exact engine leaves the winners of a fast one beside it alone.
     const bool route_duels = takes_route_duels(options);
     const auto model_identity =
@@ -1277,7 +1283,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // driver keeps a destroyed graph's memory for the next graph, so once the probe built the
     // rung's graph set, the served Program's identical set takes that memory again and the plan
     // reserves no graph allowance for it.
-    KernelWarmUpResolution warm_up;
+    KernelWarmUpResolution warm_up{.allowance_bytes = warm_up_allowance};
     // The free memory the warm-up's last check measured (the plan summary's shortfalls after a
     // move).
     std::uint64_t last_measured = free_after_weights;
@@ -1622,6 +1628,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         }
         const std::size_t free_after = current_free_device_bytes();
         warm_up.lasting_bytes = free_before_warm > free_after ? free_before_warm - free_after : 0;
+        warm_up.planned_bytes     = margins.allowance + graph_allowance_of(served, selected->rung);
         warm_up.stack_limit_bytes = current_stack_limit_bytes();
         warm_up.seconds = std::chrono::duration<double>(Clock::now() - warm_started).count();
         warming.complete();
