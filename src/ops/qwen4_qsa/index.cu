@@ -416,7 +416,7 @@ __global__ void __launch_bounds__(128)
     const int layer = blockIdx.x, b = blockIdx.y, tid = threadIdx.x;
     const int width = rows.width, first = rows.positions[b * width];
     const int next      = first + committed[b];
-    const int head      = next / kPool * kPool; // first member of the new incomplete pool
+    const int head      = max(next - 1, 0) / kPool * kPool; // first member of the last pool begun
     const int table_row = rows.table_rows[b];
     for (int rank = max(first, head); rank < next; ++rank) {
         layers

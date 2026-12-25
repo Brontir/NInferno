@@ -36,9 +36,9 @@ struct Qwen4RuntimeState {
     Tensor ones;
     DeviceBuffer storage;
     // The QSA tails (ninferno/ops/qwen4_qsa.h), one per QSA layer (the trunk's, then the MTP
-    // block's) a KV table row: the open pool's raw keys BF16 [128, 4, rows] and the RoPE position
-    // of its first member, I32 [3, rows] for calls with three RoPE axes and I32 [1, rows] for
-    // calls with one (the Ops index a row by the call's axes).
+    // block's) a KV table row: the raw keys of the last token's pool BF16 [128, 4, rows] and the
+    // RoPE position of its first member, I32 [3, rows] for calls with three RoPE axes and
+    // I32 [1, rows] for calls with one (the Ops index a row by the call's axes).
     std::vector<Tensor> tail_keys;
     std::vector<Tensor> tail_positions;
     std::vector<Tensor> tail_positions1;

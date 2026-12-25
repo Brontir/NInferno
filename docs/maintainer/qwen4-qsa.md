@@ -104,8 +104,9 @@ Per QSA layer and sequence (`Qwen4QsaIndexCache`):
 - **Pooled keys**: BF16 [128] per pool, in the KV pages: page g of the attention KV holds the
   pooled keys of its 16 pools (64 tokens / 4), plane `pooled [128, 16, Nphysical]` addressed by
   the KV's block table (pool j: logical page j / 16, row j % 16). 64 B per token per layer.
-- **Tail**: per KV table row, the raw keys of the committed tokens of the incomplete pool (BF16
-  [128, 4], slot r % 4) and the RoPE position of that pool's first member.
+- **Tail**: per KV table row, the raw keys of the committed tokens of the last token's pool (BF16
+  [128, 4], slot r % 4) and the RoPE position of that pool's first member. A whole pool stays until
+  the next token.
 
 A call (a decode/verify round of W rows per sequence, or a prefill chunk) runs:
 
@@ -120,16 +121,23 @@ A call (a decode/verify round of W rows per sequence, or a prefill chunk) runs:
    every row reads its own blocks; over BF16 and FP8 the first runs the union-sparse kernel, which
    forms the union of the rows' blocks itself.
 4. after acceptance, `qwen4_qsa_commit` (one launch for every QSA layer): the tail becomes the
-   committed tokens of the new incomplete pool.
+   committed tokens of the new last token's pool.
 
 **The state contract.** A pooled slot is meaningful only for pools whose four members are
 committed, exactly like the KV rows below the committed frontier: a round writes the pools its
 rows complete into their slots (beyond the frontier, as it appends its K/V rows there), the rows
 of that round read them, and a rejected row leaves a slot that no later read reaches before a
 later round completes that pool again and rewrites it. Persistent state that a rejection must not
-touch is only the tail, and it changes only in `qwen4_qsa_commit`. A prefix-cache snapshot taken
-at a length that is not a multiple of 4 must carry the tail with it (as the GDN and conv states);
-a restored sequence rewrites the pool its next round completes.
+touch is only the tail, and it changes only in `qwen4_qsa_commit`. A prefix-cache snapshot carries
+the tail with it (as the GDN and conv states); a restored sequence rewrites the pool its next round
+completes.
+
+**The MTP block at a resume.** Its key of a token is made of the token after it as well, so a prompt
+that goes on from a snapshot at L makes the block's row L - 1 again (`MtpBridgeMode`). That call
+begins at a committed rank, which no call of the target does, and needs two things more. Where L is
+a multiple of 4 it completes the pool of L - 4 .. L - 1 again, hence the whole pool in the tail. And
+it writes the tail, so the snapshot is copied into the sequence's own image first
+(`ModelTraits::heads_write_image`), not in the prompt's next call (DECISIONS 212).
 
 ## 6. Ops and budgets
 
@@ -196,7 +204,7 @@ follows neither the context nor the overlap.
   32, one head (16 pools x 128 values = 64 tokens x 32), 64 B per token and QSA layer. It shares
   the K/V page groups, so prefix pages carry their pools.
 - The tail (BF16 [128, 4] and I32 [A] per table row and QSA layer) is lane state like the conv
-  states: snapshot and restore it with them.
+  states: snapshot and restore it with them, at every length.
 - Per round and QSA layer: indexer q_proj / k_proj through the linear routes, then
   `qwen4_qsa_index_prepare`, `qwen4_qsa_index_select`, and the attention (q/k from the usual
   rmsnorm + IMRoPE path). After acceptance, one `qwen4_qsa_commit` for all 11 layers with the
