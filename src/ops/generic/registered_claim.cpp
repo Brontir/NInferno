@@ -16,6 +16,20 @@
 namespace ninferno::ops::detail::generic {
 namespace {
 
+// Whether the ranking has a call of a registered shape that lies in the ring tile's band and is too
+// little work for the tile (ring_verify_takes): until a start's duel gives the call to the shape's
+// own kernel, which the start records with it. What the three take over the fastest of them, the
+// mean over the calls of Q8_0 that the tile's rule leaves, eight shapes and more at 5 to 48 tokens,
+// percent:
+//                      RTX 3060   3090   4070 Ti   4070 Ti SUPER   4090   5090
+//   own kernel             52      53       77          50          45     38
+//   the ranking's           0.3     1.3      0           0           0      5.2
+//   the ring tile          22      20       45          41          36     19
+bool ranked_over_own(const Ask& ask, const Problem& problem, const Weight& weight) {
+    return ring_verify_reads(problem, weight, ask.tokens) && !own_won_duel(ask, problem) &&
+           !records_dense_calls();
+}
+
 // What takes a decode or verify call: Owned where nothing does, or where a pin of the decode
 // widths keeps the call on the shape's kernel (owned_decode_r8).
 RegisteredClaim verify_claim(const Problem& problem, const Weight& weight, std::int32_t tokens) {
@@ -24,8 +38,10 @@ RegisteredClaim verify_claim(const Problem& problem, const Weight& weight, std::
     }
     if (owned_bf16_emulated(weight.qtype)) return RegisteredClaim::Bf16Emulated;
     if (ring_verify_route(problem, weight, tokens)) return RegisteredClaim::RingVerify;
-    return dueled_over_own(resolve_ask(tokens, false), problem, weight) ? RegisteredClaim::Duel
-                                                                        : RegisteredClaim::Owned;
+    const Ask ask = resolve_ask(tokens, false);
+    if (dueled_over_own(ask, problem, weight)) return RegisteredClaim::Duel;
+    return ranked_over_own(ask, problem, weight) ? RegisteredClaim::RingBand
+                                                 : RegisteredClaim::Owned;
 }
 
 } // namespace
@@ -50,6 +66,8 @@ const char* registered_claim_name(RegisteredClaim claim) {
         return "bf16_emulated";
     case RegisteredClaim::RingVerify:
         return "ring_verify";
+    case RegisteredClaim::RingBand:
+        return "ring_band";
     case RegisteredClaim::Duel:
         return "duel";
     case RegisteredClaim::RouteTable:

@@ -10,6 +10,7 @@
 #include "ops/generic/kernel_facts.h"
 #include "ops/softmax_attention/gemma4/kernel.cuh"
 #include "ops/softmax_attention/gemma4/launch_args.cuh"
+#include "ops/softmax_attention/gemma4/prompt.h"
 #include "ops/softmax_attention/gemma4/thin_decode.h"
 #include "ops/softmax_attention/gemma4/volta_decode.h"
 
@@ -779,7 +780,9 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
                                     static_cast<unsigned>(args.tokens) * rows);
             const Gemma4AttentionArgs row = gemma4_batch_row_args(args, b, Geo::D);
             const bool volta = gemma4_volta_decode_takes(Geo::D, plan.rows);
-            if (volta) {
+            if (plan.line) {
+                gemma4_step_launch(row, Geo::D, grid, stream);
+            } else if (volta) {
                 gemma4_volta_decode_launch(row, Geo::D, kGemma4VoltaDecodeBc,
                                            dim3(grid.y, grid.z), stream);
             } else {

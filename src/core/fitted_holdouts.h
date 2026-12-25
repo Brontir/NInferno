@@ -417,11 +417,11 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "DECISIONS 68")},
     {kChoice, "kGemmaPromptCost",
      Holdout::checked(
-         "190 calls of Gemma 4's prompt kernel over FP8 rows: 38 sets of layer, tokens and prefix "
-         "on the RTX 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a generation's boards "
-         "together",
+         "266 calls of Gemma 4's prompt kernels over one-byte rows: 38 sets of layer, tokens and "
+         "prefix on the RTX 3060, 3090, 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a "
+         "generation's boards together",
          "each board by the fit of its generation's others", "relative error of a call's time",
-         "7.3 % rms, -16 .. +22 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 170)")},
+         "6.9 % rms, -16 .. +22 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 144, 170)")},
     {kChoice, "kGemmaPromptLaunchSeconds",
      Holdout::none("the same calls: 0, 3, 5, 7 and 9 us tried, the costs fitted anew with each",
                    "3 and 5 give the smallest error of both generations together; none left out",
@@ -455,11 +455,12 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
     {kChoice, "kKvSmRate",
      Holdout::none(
          "Qwen3.5's geometry: one token's call over 8K to 64K tokens on nine boards "
-         "(tools/fits/kv_read/fit_kv_read.py); Gemma 4 12B's BF16 full layer on the RTX 2080 "
-         "Ti, its int8 rows there and on the 3090 (g4cen.sh at 8K and 32K; the RTX 3060 confirms "
-         "the ga10x row within 2.3 %); the dense D128 layer's BF16 and int8 rows on the RTX 2080 "
-         "Ti (dncen.sh at 8K and 32K, two censuses 1 % apart); Volta: the Quadro GV100's census at "
-         "7K and 82K (Gemma 4 12B's BF16 full layer 707 us a call for 153 MB)",
+         "(tools/fits/kv_read/fit_kv_read.py); Gemma 4 12B's BF16 full layer and its int8 rows on "
+         "the RTX 2080 Ti (g4cen.sh at 8K and 32K); the int8 rows of the 12B, 26B-A4B and 31B on "
+         "the RTX 3060 (the attention bench at 8K and 64K; at the DRAM's rate there and on the "
+         "RTX 3090); the dense D128 layer's BF16 and int8 rows on the RTX 2080 Ti (dncen.sh at 8K "
+         "and 32K, two censuses 1 % apart); Volta: the Quadro GV100's census at 7K and 82K (Gemma "
+         "4 12B's BF16 full layer 707 us a call for 153 MB)",
          "one card a Turing or Volta row, two or three another: nothing left out",
          "DECISIONS 140; choice_constants.h at KvSmRate")},
     {kChoice, "kMoeChunkShare",
@@ -658,6 +659,26 @@ inline constexpr Holdout h_volta_copy_bound = Holdout::none(
     "the same bound as choice_constants.h kVoltaCopyMinDramBps (the estimate's copy)");
 
 inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
+    {kRouteRules, "kRingVerifyUnits",
+     Holdout::quoted(
+         "timings of the 16-bit ring tile against the board's other route on an RTX 3060 and an "
+         "RTX 3090: fourteen formats on eight shapes and more a board at 6 to 48 tokens, 1480 "
+         "calls, and Q8_0 on sixteen at 5 to 48, 960 calls (2026-12-24)",
+         "six matrices of 3 to 9 M weights near the border, three a board, seven formats, 432 "
+         "calls, the choice written down before the timing: 2.2 % over the faster of the two "
+         "routes on the RTX 3060 and 1.0 on the RTX 3090, by the rule before it 11.8 and 9.8; "
+         "three more of Q8_0, 198 calls: 1.1 and 0.3. Each board scored with the other's best "
+         "numbers, in that order: 1.5 and 0.8 without a table, 1.1 and 1.4 with one, 1.1 and 1.1 "
+         "for Q8_0. The timings are not in the repository",
+         "route_rules.h at kRingVerifyUnits; generic_ring_shape.h at ring_verify_pays")},
+    {kRouteRules, "kRingSplitWork",
+     Holdout::quoted(
+         "timings of the int8 ring tile with split rows against pairs of superblocks on an RTX "
+         "3060 and an RTX 3090, 24 to 48 columns, 999 calls (2026-12-24)",
+         "each board scored with the other's best number: the RTX 3060 with the RTX 3090's 0.3 "
+         "% over the faster of the two, the RTX 3090 with the RTX 3060's 0.4. The timings are "
+         "not in the repository",
+         "route_rules.h at kRingSplitWork; generic_ring_shape.h at ring_splits_rows")},
     {kRouteRules, "kRingVerifyWork",
      Holdout::none(
          "route_tune graphs of the int8 ring tile against the ranking's first other route on an "

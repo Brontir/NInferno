@@ -169,6 +169,9 @@ NOT_DECIDING = {
     # generic_gemm.cpp records capture IDs for the offline replay audit. The graph runner
     # and its NVTX ranges observe launches and do not supply a selector input.
     "src/core/decode_graph.cpp", "src/core/decode_graph.h", "src/core/nvtx.h",
+    # the kernel warm-up's recording: moe.cpp and route_duel_run.cpp ask whether the stream they are
+    # given is one, to launch and to record as outside it
+    "src/core/kernel_recording.cpp", "src/core/kernel_recording.h",
     "src/core/cuda_stream.h",  # the cudaStream_t handle type for host-only builds (#675)
     # the plan's prefill route query (#613 PR-9): it asks route_query for the configuration
     # choice's prefill estimate, product side; the selector goldens do not link it
@@ -363,6 +366,7 @@ EXCLUDED = [
     ("src/core/host_kv_arena.cpp", "KV cache state"), ("src/core/linear_attention_state.cpp", "state"),
     ("src/core/host_memory.cpp", "host memory"), ("src/core/host_worker_pool.cpp", "host threads"),
     ("src/core/decode_graph.cpp", "CUDA graph capture"), ("src/core/debug_poison.cpp", "debug"),
+    ("src/core/kernel_recording.cpp", "CUDA graph capture, for the kernel warm-up"),
     ("src/core/gdn_replay_records.cpp", "state records"),
     ("src/core/ggml_block_layout.cpp", "GGUF block byte ranges and a published row's bytes (the converter, "
                                        "the expert offload's CPU path): bytes, no route"),
