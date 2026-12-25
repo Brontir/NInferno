@@ -939,6 +939,10 @@ int run_rejections() {
     };
     failures += expect_invalid("places in a prefill call", [&] { with_places(256, 17); });
     failures += expect_invalid("places on a D128 layer", [&] { with_places(128, 8); });
+    failures += expect_invalid("places under the prefill routes", [&] {
+        const ops::ScopedPrefillRoutes prefill(true);
+        with_places(256, 8);
+    });
     failures += expect_invalid("append D192", [&] { append(192, 4, 0); });
     failures += expect_invalid("append a negative window", [&] { append(128, 8, -1); });
     failures += expect_invalid("workspace D256 group 17", [&] {
