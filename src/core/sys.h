@@ -187,7 +187,7 @@ void sync_directory(const std::filesystem::path& dir);
 // Ends the process with `code`: flushes stdio (std::cout writes through it), and nothing else runs,
 // neither static destructors nor exit handlers. The last call of a program that may still have a
 // thread at work: under exit() the thread goes on while the libraries it is in are torn down
-// (#1715).
+// (#1715). Under a CUDA profiler it is exit(), which the profiler's own handler needs.
 [[noreturn]] void leave(int code) noexcept;
 
 } // namespace ninferno::sys
