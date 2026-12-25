@@ -13,8 +13,10 @@
 //   - the time: how far a price is off inside a group (one source, board and model: what ranks the
 //     configurations of a board) and as the group's own level (the analyzer's price of the matrices
 //     is a few per cent off as a whole on a board and model), and the worst cell;
-//   - the choice under load: of the configurations measured at one count of requests, what the one
-//     the price ranks first loses to the fastest, the tokens a round those of the registry;
+//   - the choice under load: of every depth a start considers at one count of requests, what the
+//     one the price ranks first loses to the fastest that ran there, the tokens a round those of
+//     the registry, or those a start derives for a depth the registry lacks (a line of their own);
+//     where the first ran nowhere there it is counted, not judged;
 //   - the choice of a start: what the registry gives it on a board (spec::pair_choice), against
 //     what that board's tune took;
 //   - a board the constants have not seen: the same time and choice of each board's cells at the
@@ -88,6 +90,10 @@ constexpr Allowed kAllowed[] = {
     {"steady exact", 4.6, 16.6, 25.0, 0.8, 4.4}, {"steady", 4.1, 6.7, 27.0, 0.3, 4.8},
     {"start exact", 3.4, 7.3, 18.0, 0.48, 5.9},  {"start", 2.7, 8.1, 20.0, 0.35, 4.3},
 };
+constexpr double kUntimed = 20; // of a source's choices, those that ran nowhere there
+// Of the choices where a depth's tokens are derived. Three of the five are Qwen3.5-9B's on an RTX
+// 2080 Ti, the worst at six requests, where one draft is taken for four (DECISIONS 246).
+constexpr double kDerivedMeanLoss = 3.7, kDerivedWorstLoss = 7.2;
 constexpr double kStartMeanLoss = 0.6, kStartWorstLoss = 4.9;    // of a start's choice
 constexpr double kUnseenMeanLoss = 0.35, kUnseenWorstLoss = 4.8; // on a board left out of the fit
 // Of kLaunches: how far the profiles' median may stand from it, and how near most of them lie.
@@ -454,15 +460,28 @@ const sp::MeasuredPair* record_of(const std::string& model) {
     return nullptr;
 }
 
-// A registry record's tokens at a board's times (`ms` a step by label, at one request).
+// The configuration's label without the drafter's own head, which only some records name.
+std::string label_of(const sp::SpecConfig& config) {
+    return config.enabled() ? without_head(config.label()) : "plain";
+}
+
+// A registry record at a board's times (`ms` a step by label_of, at one request): the tokens a
+// round it measured, and those a start derives for a depth it lacks (sp::priced_gain), at those
+// times. A configuration without a time takes any: what a start derives from it is priced over it
+// and does not depend on it.
 sp::Profile at_times(const sp::MeasuredPair& record, const std::map<std::string, double>& ms) {
-    sp::Profile out = record.tune;
-    std::erase_if(out.measurements, [&](sp::Measurement& m) {
-        const auto at = ms.find(m.config.enabled() ? without_head(m.config.label()) : "plain");
-        if (at == ms.end()) { return true; }
-        m.seconds = at->second * 1e-3 * double(m.config.enabled() ? m.rounds : m.tokens);
-        return false;
-    });
+    sp::Profile out    = record.tune;
+    const auto time_of = [&](const sp::SpecConfig& config) {
+        const auto at = ms.find(label_of(config));
+        return at == ms.end() ? 1.0 : at->second;
+    };
+    out.round_price_one.clear();
+    for (auto& m : out.measurements) {
+        m.seconds = time_of(m.config) * 1e-3 * double(m.config.enabled() ? m.rounds : m.tokens);
+        for (sp::SpecConfig at = m.config; at.k > 0; --at.k) {
+            out.round_price_one[at.label()] = time_of(at);
+        }
+    }
     return out;
 }
 
@@ -471,55 +490,100 @@ struct Loss {
     std::string what;
 };
 
-// Of the configurations measured at each count of requests, what the one priced fastest loses to
-// the fastest, over the mix of the corpus's sections at the registry's tokens a round.
-std::vector<Loss> ranking(const std::vector<const Cell*>& cells,
-                          const std::function<double(const Cell&)>& ms) {
+// What the law's choices lose at the counts of requests that were timed.
+struct Ranking {
+    std::vector<Loss> of_measured;    // between depths whose tokens the record measured
+    std::vector<Loss> of_derived;     // the taken one's or the fastest's are derived (priced_gain)
+    std::vector<std::string> untimed; // the taken one ran nowhere there: nothing to judge it by
+};
+
+// Of every depth a start considers with the drafters that ran at a count of requests (plain
+// decode, and each depth to the deepest the record measured), the one priced fastest against the
+// fastest that ran, over the mix of the corpus's sections at the registry's tokens a round.
+Ranking ranking(const std::vector<const Cell*>& cells,
+                const std::function<double(const Cell&)>& ms) {
     std::map<std::tuple<std::string, std::uint32_t, std::string, std::int32_t>,
              std::vector<const Cell*>>
         at;
     for (const auto* c : cells) { at[{c->source, c->board, c->model, c->streams}].push_back(c); }
-    std::vector<Loss> out;
+    Ranking out;
     for (const auto& [key, group] : at) {
         const auto& [source, board, model, streams] = key;
         const auto* record = record_of(sp::repo_model(group.front()->file->repo));
         if (record == nullptr) { continue; }
         std::map<std::string, double> taken, priced;
+        std::map<std::string, const Cell*> ran; // a cell of each drafter's, by mode
         for (const auto* c : group) {
             taken[without_head(c->config)]  = c->ms;
             priced[without_head(c->config)] = ms(*c);
+            if (c->config != "plain") { ran[mode_of(c->config)] = c; }
         }
-        // Plain decode where it was not timed: any time, the same for both.
+        std::vector<sp::SpecConfig> depths; // those with a price
+        std::set<std::string> measured;     // by the record
+        for (const auto& m : record->tune.measurements) {
+            if (!m.config.enabled()) { continue; }
+            const auto one = ran.find(sp::mode_name(m.config.mode));
+            if (one == ran.end()) { continue; }
+            measured.insert(label_of(m.config));
+            for (sp::SpecConfig depth = m.config; depth.k > 0; --depth.k) {
+                const auto label = label_of(depth);
+                if (std::any_of(depths.begin(), depths.end(),
+                                [&](const auto& d) { return label_of(d) == label; })) {
+                    continue;
+                }
+                if (!priced.contains(label)) {
+                    Cell cell       = *one->second;
+                    auto config     = sp::SpecConfig::parse(cell.config);
+                    config.k        = depth.k;
+                    cell.config     = config.label();
+                    const auto cost = terms_of(*cell.file, board, cell.config, streams,
+                                               cell.every_mode ? ninferno::ActivationMode::Exact
+                                                               : ninferno::ActivationMode::Fast);
+                    if (!cost) { continue; } // wider than any round a start prices
+                    cell.terms    = *cost;
+                    priced[label] = ms(cell);
+                }
+                depths.push_back(depth);
+            }
+        }
+        // Plain decode where it was not timed: any time, the same for both, and no choice.
+        const bool plain = taken.contains("plain");
         taken.try_emplace("plain", 1.0);
         priced.try_emplace("plain", 1.0);
-        const bool plain   = std::any_of(group.begin(), group.end(),
-                                         [](const Cell* c) { return c->config == "plain"; });
         const auto by_time = at_times(*record, taken), by_price = at_times(*record, priced);
         std::string chosen = plain ? "plain" : "", fastest = chosen;
         double chosen_rate = plain ? 1 : 0, fastest_rate = chosen_rate,
                rate_of_chosen = chosen_rate;
         int ranked            = plain ? 1 : 0;
-        std::set<std::string> seen;
-        for (const auto& m : by_time.measurements) {
-            if (!m.config.enabled() || !seen.insert(m.config.label()).second) { continue; }
-            const auto rate = sp::measured_gain(by_time, m.config, std::nullopt),
-                       told = sp::measured_gain(by_price, m.config, std::nullopt);
-            if (!rate || !told) { continue; }
-            ++ranked;
-            if (*told > chosen_rate) {
+        for (const auto& depth : depths) {
+            const auto label = label_of(depth);
+            const auto told  = sp::priced_gain(by_price, depth, std::nullopt);
+            const auto rate  = taken.contains(label) ? sp::priced_gain(by_time, depth, std::nullopt)
+                                                     : std::nullopt;
+            if (told && *told > chosen_rate) {
                 chosen_rate    = *told;
-                chosen         = m.config.label();
-                rate_of_chosen = *rate;
+                chosen         = label;
+                rate_of_chosen = rate.value_or(0);
             }
+            if (!rate) { continue; }
+            ++ranked;
             if (*rate > fastest_rate) {
                 fastest_rate = *rate;
-                fastest      = m.config.label();
+                fastest      = label;
             }
         }
+        const std::string what = board_name(board) + ", " + model + " x" + std::to_string(streams) +
+                                 ": " + chosen + " for " + fastest;
+        if (rate_of_chosen <= 0) {
+            out.untimed.push_back(what);
+            continue;
+        }
         if (ranked < 2) { continue; }
-        out.push_back({100 * (1 - rate_of_chosen / fastest_rate),
-                       board_name(board) + ", " + model + " x" + std::to_string(streams) + ": " +
-                           chosen + " for " + fastest});
+        const auto is_measured = [&](const std::string& label) {
+            return label == "plain" || measured.contains(label);
+        };
+        (is_measured(chosen) && is_measured(fastest) ? out.of_measured : out.of_derived)
+            .push_back({100 * (1 - rate_of_chosen / fastest_rate), what});
     }
     return out;
 }
@@ -576,11 +640,12 @@ std::vector<Loss> starts() {
             sp::pair_choice(sp::Registry::builtin().pairs(), "", file->engine, kinds, file->bits,
                             options, {}, file->repo + "@" + file->commit, &gpu);
         const auto tune = at_times(*record, ms);
-        const auto gain = [&](const sp::SpecConfig& config) {
+        const auto gain = [&](const sp::SpecConfig& config) { // 0: it did not run there
             if (!config.enabled()) { return 1.0; }
+            if (!ms.contains(label_of(config))) { return 0.0; }
             const sp::ColumnsServed columns =
                 choice ? sp::columns_served(choice->profile, config, 1) : sp::ColumnsServed{};
-            return sp::measured_gain(tune, config, std::nullopt).value_or(0) * columns.yield /
+            return sp::priced_gain(tune, config, std::nullopt).value_or(0) * columns.yield /
                    columns.over;
         };
         double most         = 1;
@@ -625,25 +690,21 @@ double report(const char* what, std::vector<Loss> losses, double mean, double wo
     return sum;
 }
 
-// Each cell's price at the fit of the other boards' cells.
-std::map<const Cell*, double> held_out(const std::vector<const Cell*>& cells) {
-    std::map<const Cell*, double> out;
-    std::set<std::uint32_t> boards;
-    for (const auto* c : cells) { boards.insert(c->board); }
-    for (const auto board : boards) {
+// Each board's constants at the fit of the other boards' cells.
+std::map<std::uint32_t, Constants> held_out(const std::vector<const Cell*>& cells) {
+    std::map<std::uint32_t, Constants> out;
+    for (const auto* c : cells) { out.try_emplace(c->board); }
+    for (auto& [board, without] : out) {
         std::vector<const Cell*> others;
         std::copy_if(cells.begin(), cells.end(), std::back_inserter(others),
                      [&](const Cell* c) { return c->board != board; });
-        const Constants without = fit(others);
-        for (const auto* c : cells) {
-            if (c->board == board) { out[c] = priced(*c, without); }
-        }
+        without = fit(others);
     }
     return out;
 }
 
 void print_fit(const std::vector<Cell>& all, const std::vector<const Cell*>& fitted,
-               const Constants& best, const std::map<const Cell*, double>& without) {
+               const Constants& best, const std::map<std::uint32_t, Constants>& without) {
     for (std::size_t i = 0; i < kConstants; ++i) {
         std::printf("  %-16s shipped %.4g, fit %.4g\n", kNames[i], kShipped[i], best[i]);
     }
@@ -651,7 +712,7 @@ void print_fit(const std::vector<Cell>& all, const std::vector<const Cell*>& fit
     for (const auto* c : fitted) { boards[c->board].push_back(c); }
     for (const auto& [board, here] : boards) {
         const Off at  = off(here, [&](const Cell& c) { return priced(c, best); });
-        const Off out = off(here, [&](const Cell& c) { return without.at(&c); });
+        const Off out = off(here, [&](const Cell& c) { return priced(c, without.at(c.board)); });
         std::printf(
             "  %-22s %3zu cells: %.2f %% within, %.2f %% level at the fit; %.2f and %.2f at the "
             "fit without it\n",
@@ -988,13 +1049,17 @@ int main(int argc, char** argv) {
     }
     // A board the constants have not seen.
     {
-        const auto ms    = [&](const Cell& c) { return without.at(&c); };
+        const auto ms    = [&](const Cell& c) { return priced(c, without.at(c.board)); };
         const Off unseen = off(fitted, ms);
         std::printf(
             "a board left out of the fit: %.2f %% off within a group, %.2f %% in its level\n",
             unseen.within, unseen.level);
-        report("a board left out of the fit, the ranking at one count", ranking(fitted, ms),
+        const Ranking ranked = ranking(fitted, ms);
+        report("a board left out of the fit, the ranking at one count", ranked.of_measured,
                kUnseenMeanLoss, kUnseenWorstLoss, full);
+        std::printf("a board left out of the fit: %zu choices of derived tokens and %zu that ran "
+                    "nowhere there stand below, by source\n",
+                    ranked.of_derived.size(), ranked.untimed.size());
         const double recorded = std::atof(std::string(ninferno::fitted::h_step.error).c_str());
         expect(std::abs(unseen.within - recorded) < kHoldoutDrift,
                "the holdout record of the law's constants states another error (h_step, "
@@ -1006,6 +1071,7 @@ int main(int argc, char** argv) {
         by_source[c.source + (c.every_mode ? " exact" : "")].push_back(&c);
     }
     const auto as_priced = [](const Cell& c) { return c.priced(); };
+    std::vector<Loss> derived;
     for (const auto& [source, own_cells] : by_source) {
         const auto allowed =
             std::find_if(std::begin(kAllowed), std::end(kAllowed),
@@ -1027,9 +1093,22 @@ int main(int argc, char** argv) {
         expect(priced_off.within <= allowed->within && priced_off.level <= allowed->level &&
                    std::abs(most) <= allowed->worst,
                source + ": the price is too far off");
-        report((source + ", the ranking at one count").c_str(), ranking(own_cells, as_priced),
+        const Ranking ranked = ranking(own_cells, as_priced);
+        report((source + ", the ranking at one count").c_str(), ranked.of_measured,
                allowed->mean_loss, allowed->worst_loss, full);
+        derived.insert(derived.end(), ranked.of_derived.begin(), ranked.of_derived.end());
+        const std::size_t choices =
+            ranked.of_measured.size() + ranked.of_derived.size() + ranked.untimed.size();
+        std::printf("%s: %zu of %zu choices ran nowhere there, not judged\n", source.c_str(),
+                    ranked.untimed.size(), choices);
+        for (const auto& what : ranked.untimed) {
+            if (full) { std::printf("    not timed: %s\n", what.c_str()); }
+        }
+        expect(100 * double(ranked.untimed.size()) <= kUntimed * double(choices),
+               source + ": too many choices are of a depth that nobody timed (--fit names them)");
     }
+    report("a depth whose tokens are derived, the ranking at one count", derived, kDerivedMeanLoss,
+           kDerivedWorstLoss, full);
     report("a start", starts(), kStartMeanLoss, kStartWorstLoss, full);
     exam_launches(full);
     exam_spread(full);

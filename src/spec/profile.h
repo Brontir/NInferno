@@ -371,11 +371,12 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // round at depth d yields (1 - a^(d+1)) / (1 - a) tokens, at the round price of d over k's
 // (Profile::round_price_one): a section's seconds per token at d = k's x tokens(k) / tokens(d)
 // x price(d) / price(k). nullopt where neither is known (no deeper measured depth, or either
-// depth unpriced). A geometric run is the acceptance's least-structured shape; measured runs
-// accept the first draft more often than the later ones, so the derived gain errs low at the
-// shallower depth (it favours the measured one). A published profile keeps no measurements but the
-// choices it made: k is then the depth of the one those requests run, its tokens a round and gain
-// that choice's (DECISIONS 188).
+// depth unpriced). A geometric run is the acceptance's least-structured shape; a shorter chain is
+// accepted more often, so the derived gain errs low at the shallower depth, by 1 to 2 % at one and
+// two drafts. Mending that alone made served choices slower: at light files the price of a round
+// errs the other way, a deeper one too dear (DECISIONS 246). A published profile keeps no
+// measurements but the choices it made: k is then the depth of the one those requests run, its
+// tokens a round and gain that choice's (DECISIONS 188).
 [[nodiscard]] std::optional<double> priced_gain(const Profile& profile, const SpecConfig& config,
                                                 std::optional<bool> thinking);
 
