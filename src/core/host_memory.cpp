@@ -463,10 +463,7 @@ std::string pin_refusal_hint() {
 #endif
 }
 
-bool pages_may_need_moving(std::string_view meminfo, std::string_view zoneinfo) {
-    for (const std::string_view key : {"CmaTotal", "CmaFree"}) {
-        if (meminfo_value(meminfo, key).value_or(0) != 0) { return true; }
-    }
+bool pages_may_need_moving(std::string_view zoneinfo, std::string_view meminfo) {
     bool movable = false; // the zone whose lines follow
     for (std::size_t at = 0; at < zoneinfo.size();) {
         const std::size_t end = std::min(zoneinfo.find('\n', at), zoneinfo.size());
@@ -474,18 +471,21 @@ bool pages_may_need_moving(std::string_view meminfo, std::string_view zoneinfo) 
         at                    = end + 1;
         if (line.starts_with("Node ")) {
             movable = line.ends_with("Movable");
-        } else if (movable && line.starts_with("managed")) {
-            line.remove_prefix(std::string_view("managed").size());
-            if (leading_number(line).value_or(0) != 0) { return true; }
+            continue;
+        }
+        // "cma  4325376": the zone's pages in CMA blocks, free or not.
+        const std::string_view key = movable ? "managed " : "cma ";
+        if (line.starts_with(key) && leading_number(line.substr(key.size())).value_or(0) != 0) {
+            return true;
         }
     }
-    return false;
+    return meminfo_value(meminfo, "CmaTotal").value_or(0) != 0;
 }
 
 bool host_pages_may_need_moving() {
     try {
-        return pages_may_need_moving(read_text("/proc/meminfo").value_or(""),
-                                     read_text("/proc/zoneinfo").value_or(""));
+        return pages_may_need_moving(read_text("/proc/zoneinfo").value_or(""),
+                                     read_text("/proc/meminfo").value_or(""));
     } catch (const std::exception&) { return false; }
 }
 

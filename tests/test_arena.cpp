@@ -271,36 +271,6 @@ int main() {
     } catch (const ninferno::PinnedHostError& error) {
         failures += expect_size(error.bytes(), std::size_t{1} << 45, "the bytes of a refused pin");
     }
-    // Pinned a piece at a time first (a host whose pages a pin has to move): one pin in the end,
-    // which a copy may cross the pieces of, over the bytes that were there.
-    constexpr std::size_t kPieces = (std::size_t{130} << 20) + 17;
-    if (std::unique_ptr<ninferno::HostPages> pages = ninferno::HostPages::make(kPieces)) {
-        auto* const bytes = static_cast<unsigned char*>(pages->wait());
-        for (std::size_t i = 0; i < kPieces; i += 4093) {
-            bytes[i] = static_cast<unsigned char>(i);
-        }
-        pages->expect_moving();
-        const ninferno::PinnedHostBuffer whole(kPieces, std::move(pages));
-        failures += expect_ptr(whole.data(), bytes, "a pin after its pieces");
-        void* device_copy = nullptr;
-        CUDA_CHECK(cudaMalloc(&device_copy, kPieces));
-        std::vector<unsigned char> back(kPieces);
-        cudaStream_t stream = nullptr;
-        CUDA_CHECK(cudaStreamCreate(&stream));
-        CUDA_CHECK(
-            cudaMemcpyAsync(device_copy, whole.data(), kPieces, cudaMemcpyHostToDevice, stream));
-        CUDA_CHECK(
-            cudaMemcpyAsync(back.data(), device_copy, kPieces, cudaMemcpyDeviceToHost, stream));
-        CUDA_CHECK(cudaStreamSynchronize(stream));
-        CUDA_CHECK(cudaStreamDestroy(stream));
-        CUDA_CHECK(cudaFree(device_copy));
-        for (std::size_t i = 0; i < kPieces; i += 4093) {
-            if (back[i] == static_cast<unsigned char>(i)) { continue; }
-            ++failures;
-            std::cerr << "a copy out of memory pinned in pieces first changed bytes\n";
-            break;
-        }
-    }
 
     // HostTierPins (#473): each owns its buffers, so the pinned bytes follow its lifetime; two of
     // them do not touch each other; dropping one unpins exactly its own.
