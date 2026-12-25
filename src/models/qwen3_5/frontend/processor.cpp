@@ -869,7 +869,7 @@ std::span<const std::int32_t> ProcessedInput::position_axis(int axis) const {
 }
 
 EncodedChat encode_rendered_chat(const text::TokenCodec& tokenizer, const RenderedChat& rendered,
-                                 std::size_t maximum_tokens) {
+                                 std::size_t maximum_tokens, text::EncodedRuns* kept) {
     if (!rendered.media_placeholders.empty()) {
         throw std::logic_error("rendered chat contains unexpanded media placeholders");
     }
@@ -899,7 +899,8 @@ EncodedChat encode_rendered_chat(const text::TokenCodec& tokenizer, const Render
         rendered.text, byte_boundaries,
         EncodeOptions{.max_tokens = maximum_tokens,
                       .overflow_check_only =
-                          maximum_tokens != std::numeric_limits<std::size_t>::max()},
+                          maximum_tokens != std::numeric_limits<std::size_t>::max(),
+                      .kept = kept},
         rendered.literal_spans);
     encoded.input_ids = std::move(tokenized.input_ids);
     if (encoded.input_ids.size() == maximum_tokens) { return encoded; }
@@ -982,9 +983,10 @@ EncodedChat encode_rendered_chat(const text::TokenCodec& tokenizer, const Render
 }
 
 Processor::Processor(const text::TokenCodec& tokenizer, const CompiledChatTemplate& chat_template,
-                     ProcessorOptions options, std::shared_ptr<MediaPreprocessCache> media_cache)
+                     ProcessorOptions options, std::shared_ptr<MediaPreprocessCache> media_cache,
+                     text::EncodedRuns* kept)
     : tokenizer_(tokenizer), chat_template_(chat_template), options_(std::move(options)),
-      media_cache_(std::move(media_cache)) {
+      media_cache_(std::move(media_cache)), kept_(kept) {
     if (options_.max_encoded_media_bytes == 0 || options_.max_decoded_pixels == 0 ||
         options_.max_decoded_video_pixels == 0 || options_.max_raw_patches == 0 ||
         options_.max_vision_tokens == 0 || options_.image_min_pixels == 0 ||
@@ -1041,7 +1043,9 @@ std::size_t Processor::count_tokens(std::vector<ChatMessage> messages,
         }
     } catch (const media::decode::Error& error) { throw_decode_error(error); }
     rendered                = expand_placeholders(std::move(rendered), items);
-    const std::size_t count = encode_rendered_chat(tokenizer_, rendered).input_ids.size();
+    const std::size_t count =
+        encode_rendered_chat(tokenizer_, rendered, std::numeric_limits<std::size_t>::max(), kept_)
+            .input_ids.size();
     check_preparation_control(control, "tokenization");
     return count;
 }
@@ -1063,10 +1067,11 @@ ProcessedInput Processor::process(std::vector<ChatMessage> messages,
         const auto preliminary_started = Clock::now();
         const std::size_t preliminary_tokens =
             tokenizer_
-                .encode_with_boundaries(
-                    rendered.text, {},
-                    EncodeOptions{.max_tokens = encode_limit, .overflow_check_only = true},
-                    rendered.literal_spans)
+                .encode_with_boundaries(rendered.text, {},
+                                        EncodeOptions{.max_tokens          = encode_limit,
+                                                      .overflow_check_only = true,
+                                                      .kept                = kept_},
+                                        rendered.literal_spans)
                 .input_ids.size();
         preliminary_tokenize_seconds =
             std::chrono::duration<double>(Clock::now() - preliminary_started).count();
@@ -1220,7 +1225,7 @@ ProcessedInput Processor::process(std::vector<ChatMessage> messages,
     check_preparation_control(control);
     rendered                    = expand_placeholders(std::move(rendered), items);
     const auto tokenize_started = Clock::now();
-    EncodedChat encoded         = encode_rendered_chat(tokenizer_, rendered, encode_limit);
+    EncodedChat encoded         = encode_rendered_chat(tokenizer_, rendered, encode_limit, kept_);
     stats.tokenize_seconds +=
         std::chrono::duration<double>(Clock::now() - tokenize_started).count();
     check_preparation_control(control, "tokenization");

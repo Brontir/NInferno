@@ -13,6 +13,7 @@
 #include "models/qwen3_5/frontend/tokenizer.h"
 #include "structured/constraint.h"
 #include "structured/request_constraint.h"
+#include "text/encoded_runs.h"
 #include "text/unicode.h"
 #include "support/files.h"
 #include "support/tiny_hf_tokenizer.h"
@@ -823,6 +824,99 @@ int test_overflow_check_only() {
             .size();
     return check(over.size() == 1000 && checked == full && bounded == 100 && early == 100,
                  "an overflow check changed the token count or a text within the limit");
+}
+
+// The runs an earlier prompt had encoded (EncodeOptions::kept) give a text the ids and the
+// boundaries it has without them: whatever it is cut at, also inside a composition sequence, and
+// wherever a limit falls.
+int test_kept_runs() {
+    const fi::Tokenizer& tokenizer = fixture_tokenizer();
+    const std::string said         = "A person says this twice, and an accent e\xCC\x81 beside it.";
+    const std::string text =
+        "<|im_start|>user\n" + said + "<|im_end|>\n<|im_start|>assistant\n" + said + "<|im_end|>\n";
+    const std::size_t begin = std::string_view("<|im_start|>").size();
+    const std::vector<std::vector<std::size_t>> cuts{
+        {},
+        {begin, begin + 5 + said.size(), text.size(), 0},
+        {begin + 9, begin + 2, begin + 9, begin + 21, begin},
+        {begin + 5 + said.find('\xCC'), begin + 9},
+        {text.size() - 30, begin + 9}};
+    const auto same = [](const fi::BoundaryEncodedText& a, const fi::BoundaryEncodedText& b) {
+        return a.input_ids == b.input_ids &&
+               std::equal(a.boundaries.begin(), a.boundaries.end(), b.boundaries.begin(),
+                          b.boundaries.end(), [](const auto& x, const auto& y) {
+                              return x.exact_frontier == y.exact_frontier &&
+                                     x.stable_frontier == y.stable_frontier;
+                          });
+    };
+    int failures = 0;
+    ninferno::text::EncodedRuns kept;
+    const std::size_t size = tokenizer.encode(text).size();
+    for (int round = 0; round < 2; ++round) {
+        for (const auto& cut : cuts) {
+            for (std::size_t limit = 1; limit <= size + 1U; ++limit) {
+                failures +=
+                    check(same(tokenizer.encode_with_boundaries(
+                                   text, cut, {.max_tokens = limit, .kept = &kept}),
+                               tokenizer.encode_with_boundaries(text, cut, {.max_tokens = limit})),
+                          "a prompt that was seen before is encoded in another way");
+            }
+        }
+    }
+    // A boundary counts the tokens of the whole prompt before it: here one for every byte of what
+    // was said, where an accent and its letter compose to two bytes of three, and one for each
+    // control and each speaker's line. After its first word the text is whole at 0, 1 and 8 bytes.
+    const std::size_t spoken = said.size() - 1, before = 2 + spoken + 4;
+    const std::vector<std::size_t> into{0, 1, 8, said.size()};
+    std::vector<std::size_t> at;
+    for (const std::size_t bytes : into) at.push_back(text.rfind(said) + bytes);
+    for (ninferno::text::EncodedRuns* store :
+         {&kept, static_cast<ninferno::text::EncodedRuns*>(nullptr)}) {
+        const auto found = tokenizer.encode_with_boundaries(text, at, {.kept = store}).boundaries;
+        for (std::size_t i = 0; i < into.size(); ++i) {
+            const std::size_t tokens = before + std::min(into[i], spoken);
+            failures +=
+                check(found[i].exact_frontier == tokens && found[i].stable_frontier == tokens,
+                      "a boundary counts from its run, not from the prompt's start");
+        }
+    }
+    // It is read, not encoded again: here with ids that no encoding gives.
+    const auto marked = std::make_shared<const ninferno::text::EncodedRun>(
+        ninferno::text::EncodedRun{.ids = {7, 7, 7}, .cuts = {}});
+    ninferno::text::EncodedRuns other;
+    other.keep(said, 0, {}, marked);
+    const std::vector<int> read =
+        tokenizer.encode("<|im_start|>user\n" + said + "<|im_end|>", {.kept = &other});
+    failures += check(read.size() == 6 && read[2] == 7 && read[4] == 7,
+                      "a prompt that was seen before is encoded again");
+
+    // The frontend hands them from one request to the next, and a count to the request it is of.
+    // What is said a second time takes no more room.
+    ninferno::PromptInput input;
+    const Frontend frontend = make_frontend(resources(), false);
+    for (int turn = 0; turn < 4; ++turn) {
+        ninferno::ChatMessage message;
+        message.role = turn % 2 == 0 ? ninferno::ChatRole::User : ninferno::ChatRole::Assistant;
+        message.parts.push_back(ninferno::MessagePart{.kind  = ninferno::MessagePartKind::Text,
+                                                      .text  = said + std::to_string(turn % 3),
+                                                      .media = {}});
+        input.messages.push_back(std::move(message));
+        const auto fresh         = make_frontend(resources(), false).prepare(input);
+        const std::size_t before = FrontendFactory::kept_bytes(frontend);
+        std::size_t grown        = 0;
+        for (const bool counts : {turn % 2 == 0, turn % 2 != 0}) {
+            failures +=
+                check(counts ? frontend.count_tokens(input) == fresh.summary().prompt_tokens
+                             : FrontendFactory::inspect(frontend.prepare(input)).token_ids ==
+                                   FrontendFactory::inspect(fresh).token_ids,
+                      "a conversation that goes on is encoded in another way");
+            if (grown == 0) { grown = FrontendFactory::kept_bytes(frontend); }
+        }
+        failures +=
+            check((grown > before) == (turn < 3) && FrontendFactory::kept_bytes(frontend) == grown,
+                  "the runs of a prompt are not kept for the next, or are kept twice");
+    }
+    return failures;
 }
 
 int test_prompt_continuation() {
@@ -4246,6 +4340,7 @@ int main() {
     failures += test_repeated_special_tokens_scan_linearly();
     failures += test_bounded_tokenizer_prefix();
     failures += test_overflow_check_only();
+    failures += test_kept_runs();
     failures += test_context_capacity_guard();
     failures += test_prompt_continuation();
     failures += test_developer_renders_as_system();

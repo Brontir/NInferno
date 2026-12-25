@@ -1,6 +1,7 @@
 #include "models/qwen3_5/frontend/tokenizer.h"
 
 #include "core/parse.h"
+#include "text/encoded_runs.h"
 #include "text/unicode.h"
 
 #include <nlohmann/json.hpp>
@@ -10,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <queue>
 #include <sstream>
 #include <stdexcept>
@@ -746,100 +748,62 @@ struct IndexedByteBoundary {
     std::size_t index  = 0;
 };
 
-bool append_ordinary_text(BoundaryEncodedText& encoded, std::string_view text,
-                          std::size_t text_offset, std::span<const IndexedByteBoundary> boundaries,
-                          bool qwen2_split, bool nfc, const BpeMergeTable& merge_rules,
-                          const std::array<int, 256>& byte_token_ids,
-                          const std::unordered_map<std::string, int>* whole_words,
-                          std::size_t max_tokens, std::size_t overflow_token_bytes) {
+// Encodes one run of text into `run`, and finds where `cuts` fall among its ids: offsets inside
+// the text, ascending, each once. False: max_tokens ids are there and the rest is left out.
+bool encode_ordinary_run(text::EncodedRun& run, std::string_view text,
+                         std::span<const std::size_t> cuts, bool qwen2_split, bool nfc,
+                         const BpeMergeTable& merge_rules,
+                         const std::array<int, 256>& byte_token_ids,
+                         const std::unordered_map<std::string, int>* whole_words,
+                         std::size_t max_tokens, std::size_t overflow_token_bytes) {
     const auto normalize = [nfc](std::string_view raw) {
         return nfc ? uni::normalize_nfc(raw) : std::string(raw);
     };
-    const std::size_t token_base = encoded.input_ids.size();
-    if (text.empty()) {
-        for (const IndexedByteBoundary boundary : boundaries) {
-            encoded.boundaries[boundary.index] =
-                TokenBoundaryResult{.exact_frontier = token_base, .stable_frontier = token_base};
-        }
-        return true;
-    }
-
     const std::string normalized = normalize(text);
-    const bool has_internal_boundary =
-        std::any_of(boundaries.begin(), boundaries.end(), [&](IndexedByteBoundary boundary) {
-            const std::size_t local = boundary.offset - text_offset;
-            return local != 0 && local != text.size();
-        });
     std::vector<std::size_t> token_ends;
     std::vector<BpeWordEnd> word_ends;
-    if (has_internal_boundary) { token_ends.reserve(normalized.size()); }
-    if (!append_normalized_bpe_ids(encoded.input_ids, normalized, qwen2_split, merge_rules,
-                                   byte_token_ids, whole_words, max_tokens, overflow_token_bytes,
-                                   has_internal_boundary ? &token_ends : nullptr,
-                                   has_internal_boundary ? &word_ends : nullptr)) {
+    if (!cuts.empty()) { token_ends.reserve(normalized.size()); }
+    if (!append_normalized_bpe_ids(run.ids, normalized, qwen2_split, merge_rules, byte_token_ids,
+                                   whole_words, max_tokens, overflow_token_bytes,
+                                   cuts.empty() ? nullptr : &token_ends,
+                                   cuts.empty() ? nullptr : &word_ends)) {
         return false;
     }
-    const std::size_t token_end = encoded.input_ids.size();
-    if (!has_internal_boundary) {
-        for (const IndexedByteBoundary boundary : boundaries) {
-            const std::size_t frontier = boundary.offset == text_offset ? token_base : token_end;
-            encoded.boundaries[boundary.index] =
-                TokenBoundaryResult{.exact_frontier = frontier, .stable_frontier = frontier};
-        }
-        return true;
-    }
+    if (cuts.empty()) { return true; }
 
-    std::vector<std::size_t> normalized_boundaries(boundaries.size());
+    std::vector<std::size_t> normalized_cuts(cuts.size());
     std::string independently_normalized;
     independently_normalized.reserve(normalized.size());
     std::size_t raw_begin = 0;
-    for (std::size_t request = 0; request < boundaries.size(); ++request) {
-        const std::size_t raw_end = boundaries[request].offset - text_offset;
-        if (raw_end != raw_begin) {
-            independently_normalized += normalize(text.substr(raw_begin, raw_end - raw_begin));
-            raw_begin = raw_end;
-        }
-        normalized_boundaries[request] = independently_normalized.size();
+    for (std::size_t cut = 0; cut < cuts.size(); ++cut) {
+        independently_normalized += normalize(text.substr(raw_begin, cuts[cut] - raw_begin));
+        raw_begin            = cuts[cut];
+        normalized_cuts[cut] = independently_normalized.size();
     }
-    if (raw_begin != text.size()) { independently_normalized += normalize(text.substr(raw_begin)); }
+    independently_normalized += normalize(text.substr(raw_begin));
 
-    if (independently_normalized != normalized) {
-        // A requested marker splits a canonical-composition sequence. The full token stream stays
-        // authoritative; conservatively retain only the preceding added-token/ordinary boundary.
-        for (const IndexedByteBoundary boundary : boundaries) {
-            const std::size_t local = boundary.offset - text_offset;
-            if (local == 0 || local == text.size()) {
-                const std::size_t frontier = local == 0 ? token_base : token_end;
-                encoded.boundaries[boundary.index] =
-                    TokenBoundaryResult{.exact_frontier = frontier, .stable_frontier = frontier};
-            } else {
-                encoded.boundaries[boundary.index] = TokenBoundaryResult{
-                    .exact_frontier = std::nullopt, .stable_frontier = token_base};
-            }
-        }
-        return true;
-    }
+    run.cuts.resize(cuts.size());
+    // A requested marker splits a canonical-composition sequence. The full token stream stays
+    // authoritative; conservatively retain only what stands before the run.
+    if (independently_normalized != normalized) { return true; }
 
     std::size_t token_cursor    = 0;
     std::size_t word_cursor     = 0;
-    std::size_t stable_frontier = token_base;
-    for (std::size_t request = 0; request < boundaries.size(); ++request) {
-        const std::size_t normalized_boundary = normalized_boundaries[request];
+    std::size_t stable_frontier = 0;
+    for (std::size_t cut = 0; cut < cuts.size(); ++cut) {
         while (token_cursor < token_ends.size() &&
-               token_ends[token_cursor] <= normalized_boundary) {
+               token_ends[token_cursor] <= normalized_cuts[cut]) {
             ++token_cursor;
         }
         while (word_cursor < word_ends.size() &&
-               word_ends[word_cursor].normalized_offset <= normalized_boundary) {
+               word_ends[word_cursor].normalized_offset <= normalized_cuts[cut]) {
             stable_frontier = word_ends[word_cursor].token_frontier;
             ++word_cursor;
         }
         const bool exact =
-            normalized_boundary == 0 ||
-            (token_cursor != 0 && token_ends[token_cursor - 1] == normalized_boundary);
-        const std::size_t frontier                    = token_base + token_cursor;
-        encoded.boundaries[boundaries[request].index] = TokenBoundaryResult{
-            .exact_frontier  = exact ? std::optional<std::size_t>(frontier) : std::nullopt,
+            token_cursor != 0 && token_ends[token_cursor - 1] == normalized_cuts[cut];
+        run.cuts[cut] = TokenBoundaryResult{
+            .exact_frontier  = exact ? std::optional<std::size_t>(token_cursor) : std::nullopt,
             .stable_frontier = stable_frontier};
     }
     return true;
@@ -946,17 +910,52 @@ BoundaryEncodedText Tokenizer::encode_with_boundaries(
         while (end < boundaries.size() && boundaries[end].offset <= offset) { ++end; }
         return end;
     };
+    std::vector<std::size_t> cuts;
     const auto append_ordinary = [&](std::size_t begin, std::size_t end) {
-        const std::size_t request_end = boundary_end_through(end);
-        const bool complete =
-            append_ordinary_text(encoded, text.substr(begin, end - begin), begin,
-                                 std::span<const IndexedByteBoundary>(boundaries)
-                                     .subspan(boundary_cursor, request_end - boundary_cursor),
-                                 qwen2_split_, nfc_, bpe_merge_rules_, byte_token_ids_,
-                                 ignore_merges_ ? &whole_word_ids_ : nullptr, options.max_tokens,
-                                 options.overflow_check_only ? max_token_bytes_ : 0);
+        const std::string_view ordinary = text.substr(begin, end - begin);
+        const std::size_t request_end   = boundary_end_through(end);
+        const auto requests             = std::span<const IndexedByteBoundary>(boundaries)
+                                  .subspan(boundary_cursor, request_end - boundary_cursor);
         boundary_cursor = request_end;
-        return complete;
+        // The run's own edges are boundaries whatever it holds.
+        cuts.clear();
+        for (const IndexedByteBoundary request : requests) {
+            const std::size_t cut = request.offset - begin;
+            if (cut != 0 && cut != ordinary.size() && (cuts.empty() || cuts.back() != cut)) {
+                cuts.push_back(cut);
+            }
+        }
+        const std::size_t base = encoded.input_ids.size();
+        const std::size_t room = options.max_tokens - base;
+        auto run   = options.kept != nullptr ? options.kept->find(ordinary, 0, cuts) : nullptr;
+        bool whole = run != nullptr && run->ids.size() < room;
+        if (!whole) {
+            const auto fresh = std::make_shared<text::EncodedRun>();
+            whole =
+                encode_ordinary_run(*fresh, ordinary, cuts, qwen2_split_, nfc_, bpe_merge_rules_,
+                                    byte_token_ids_, ignore_merges_ ? &whole_word_ids_ : nullptr,
+                                    room, options.overflow_check_only ? max_token_bytes_ : 0);
+            if (whole && options.kept != nullptr) {
+                fresh->ids.shrink_to_fit();
+                options.kept->keep(ordinary, 0, cuts, fresh);
+            }
+            run = fresh;
+        }
+        encoded.input_ids.insert(encoded.input_ids.end(), run->ids.begin(), run->ids.end());
+        if (!whole) { return false; }
+        for (const IndexedByteBoundary request : requests) {
+            const std::size_t cut  = request.offset - begin;
+            const auto inside      = std::lower_bound(cuts.begin(), cuts.end(), cut);
+            const std::size_t edge = cut == 0 ? 0 : run->ids.size();
+            TokenBoundaryResult at =
+                inside != cuts.end() && *inside == cut
+                    ? run->cuts[static_cast<std::size_t>(inside - cuts.begin())]
+                    : TokenBoundaryResult{edge, edge};
+            if (at.exact_frontier) { *at.exact_frontier += base; }
+            at.stable_frontier += base;
+            encoded.boundaries[request.index] = at;
+        }
+        return true;
     };
 
     if (!options.parse_added_tokens) {

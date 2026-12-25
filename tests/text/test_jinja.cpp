@@ -4,6 +4,7 @@
 #include <future>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 using Json = nlohmann::ordered_json;
@@ -166,6 +167,68 @@ int language_semantics() {
          "{{ '\\\\xE9' }}",
          {{"message", {{"content", std::string("\0a\0b\0", 5)}}}},
          "ab|\xc3\xa9|A4|\\xE9"},
+        // A name is looked up scope by scope, and the first scope that set it answers, also with an
+        // undefined value: a macro's argument nobody gave hides the variable of that name outside.
+        {"{% set x = 'outer' %}{% macro show(x) %}{{ x|default('local') }}{% endmacro %}{{ show() "
+         "}}"
+         "|{% macro outer() %}{% set y = 3 %}{% macro inner() %}{{ y }}{% endmacro %}{{ inner() }}"
+         "{% endmacro %}{% set y = 9 %}{{ outer() }}{{ y }}",
+         Json::object(), "local|39"},
+        // jinja2: a macro reads the variables around it as they are when it is called, also one
+        // that outlived the loop it was defined in.
+        {"{% set x = 1 %}{% macro m() %}{{ x }}{% endmacro %}{% set x = 2 %}{{ m() }}|"
+         "{% set y = 1 %}{% set ns = namespace(f=none) %}{% for i in [7] %}{% macro n() %}{{ y }}"
+         "{% endmacro %}{% set ns.f = n %}{% endfor %}{% set y = 2 %}{{ ns.f() }}",
+         Json::object(), "2|2"},
+        // A loop makes `loop` only where its body names it: before or behind an inner loop that
+        // does not, in the else block of one, in a macro and in a call block.
+        {"{% for i in [1, 2] %}{{ loop.index }}{% for j in ['a'] %}{{ j }}{% endfor %}{% endfor %}|"
+         "{% for i in [1, 2] %}{% for j in ['a'] %}{{ j }}{% endfor %}{{ loop.index }}{% endfor %}|"
+         "{% for i in [1, 2] %}{% for j in [] %}{% else %}{{ loop.index }}{% endfor %}{% endfor %}|"
+         "{% for i in [1, 2] %}{% macro n() %}{{ loop.index }}{% endmacro %}{{ n() }}{% endfor %}|"
+         "{% macro w() %}[{{ caller() }}]{% endmacro %}{% for i in [1, 2] %}{% call w() %}"
+         "{{ loop.index }}{% endcall %}{% endfor %}|{{ loop is defined }}",
+         Json::object(), "1a2a|a1a2|12|12|[1][2]|False"},
+        // Equal texts are equal however their bytes came together, also as the key of a dict.
+        {"{{ (a ~ 'bc') == ('ab' ~ c) }}|{{ (a ~ 'b') == ('ab' ~ c) }}|{{ ('ab' ~ c) == (a ~ 'b') "
+         "}}|"
+         "{{ (a ~ '') == a }}|{{ ('' ~ '') == '' }}|{{ a ~ 'bd' == 'ab' ~ c }}|"
+         "{{ {'abc': 7}[a ~ 'bc'] }}|{{ 'yes' if a ~ '' else 'no' }}{{ 'yes' if '' ~ '' else 'no' "
+         "}}",
+         {{"a", "a"}, {"c", "c"}},
+         "True|False|False|True|True|False|7|yesno"},
+        // A loop is over once none of its items can make it run anything. Gemma 4 looks for the
+        // next message that is no tool's this way, for each message through all that follow.
+        {"{% for i in range(4) %}{% set n = namespace(role=none, found=false) %}"
+         "{% for j in range(i + 1, 4) %}{% if not n.found %}{% if roles[j] != 'tool' %}"
+         "{% set n.role = roles[j] %}{% set n.found = true %}{% endif %}{% endif %}{% endfor %}"
+         "{{ n.role }},{% endfor %}|"
+         "{% set n = namespace(stopped=false) %}{% for k in [1, 1, 2, 1] %}{% if n.stopped %}"
+         "{% elif k != 1 %}{% set n.stopped = true %}{% else %}{{ k }}{% endif %}{% endfor %}",
+         {{"roles", {"user", "assistant", "tool", "assistant"}}},
+         "assistant,assistant,assistant,None,|11"},
+        // It is not over where an iteration that ran nothing says nothing about the next one: the
+        // test asks about the item, about one of two, about `loop`, or calls something.
+        {"{% for i in [false, true] %}{% if i %}x{% endif %}{% endfor %}|"
+         "{% for m in [{'f': false}, {'f': true}] %}{% if m.f %}x{% endif %}{% endfor %}|"
+         "{% for a, b in [[1, false], [2, true]] %}{% if b %}{{ a }}{% endif %}{% endfor %}|"
+         "{% for i in [1, 2, 3] %}{% if not loop.first %}{{ i }}{% endif %}{% endfor %}|"
+         "{% for i in [1, 2, 3] %}{% if no %}x{% elif i == 2 %}{{ i }}{% endif %}{% endfor %}|"
+         "{% for i in ['a', 'b'] %}{% if given[i] %}{{ i }}{% endif %}{% endfor %}|"
+         "{% set n = namespace(calls=0) %}{% macro f() %}{% set n.calls = n.calls + 1 %}{% "
+         "endmacro "
+         "%}{% for i in [1, 2, 3] %}{% if f() %}x{% endif %}{% endfor %}{{ n.calls }}",
+         {{"given", {{"a", false}, {"b", true}}}},
+         "x|x|2|23|2|b|3"},
+        // Nor where there is more in it than the if, or its else; and one that ran nothing had
+        // items all the same, so its else block does not run.
+        {"{% for i in [1, 2] %}-{% if no %}x{% endif %}{% endfor %}|"
+         "{% for i in [1, 2] %}{% if no %}x{% else %}y{% endif %}{% endfor %}|"
+         "{% for i in [1, 2] %}{% if yes %}{{ i }}{% endif %}{% endfor %}|"
+         "{% for i in [1, 2] %}{% if no %}x{% endif %}{% else %}empty{% endfor %}|"
+         "{% for i in [] %}{% if no %}x{% endif %}{% else %}empty{% endfor %}",
+         {{"yes", true}},
+         "--|yy|12||empty"},
     };
     for (const char* source : {"{{ '\\x' }}", "{{ '\\x0' }}", "{{ '\\xG1' }}", "{{ '\\x1G' }}",
                                "{{ '\\x", "{{ '\\x0"}) {
@@ -222,6 +285,10 @@ int language_semantics() {
 int origins_and_requests() {
     const JinjaTemplate compiled(
         "{% filter upper %}{{ text|trim }}{% endfilter %}|{{ tool|tojson }}", "shared-test");
+    const JinjaTemplate literals(
+        "{% macro m(x) %}{{ 'a' ~ x ~ 1.5 }}{% endmacro %}"
+        "{% for t in [text, 'b'] %}{{ m(t) }}{{ loop.index + 1 }}{% endfor %}",
+        "shared-literals-test");
     const Json context{{"text", " hello "}, {"tool", {{"name", "f"}}}};
     const std::vector<ninferno::text::TemplateInputRegion> regions{{"/text", 7}, {"/tool", 9}};
     ninferno::text::TemplateRenderOptions options{.timestamp = 0, .regions = regions};
@@ -243,7 +310,9 @@ int origins_and_requests() {
     for (int worker = 0; worker < 8; ++worker) {
         workers.push_back(std::async(std::launch::async, [&] {
             for (int i = 0; i < 100; ++i)
-                if (compiled.render(context, options).text != result.text) return false;
+                if (compiled.render(context, options).text != result.text ||
+                    literals.render(context, options).text != "a hello 1.52ab1.53")
+                    return false;
             return true;
         }));
     }
@@ -354,6 +423,20 @@ int literal_content() {
               "engine token variables and ordinary kwargs were not distinguished");
     return failures;
 }
+
+// A look through all messages for each of them ends where it has found one: 300 messages take a few
+// steps each, not a few for each pair of them (90,000 pairs).
+int a_search_ends_with_its_find() {
+    const JinjaTemplate compiled(
+        "{% for m in messages %}{% set n = namespace(found=false) %}"
+        "{% for o in messages %}{% if not n.found %}{% set n.found = true %}{% endif %}"
+        "{% endfor %}{% endfor %}",
+        "search-test");
+    std::size_t looks = 0; // one in 256 steps
+    (void)compiled.render({{"messages", Json(std::vector<int>(300, 1))}},
+                          {.checkpoint = [&] { ++looks; }});
+    return check(looks < 60, "a loop went on although nothing could happen in it any more");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -375,7 +458,11 @@ int main(int argc, char** argv) {
         return 0;
     }
     try {
-        return language_semantics() + origins_and_requests() + literal_content() == 0 ? 0 : 1;
+        return language_semantics() + origins_and_requests() + literal_content() +
+                           a_search_ends_with_its_find() ==
+                       0
+                   ? 0
+                   : 1;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
