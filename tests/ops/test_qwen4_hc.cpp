@@ -325,14 +325,16 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
     return failures;
 }
 
-// Under the invariant profile, and a prompt's, a column's bytes are the same in every call that
-// carries it: one call of all the columns against calls of each width that has tiles, passes, turns
-// or a cut of its own (a wide call's rows go in bands where the board has the SMs for them).
-// `aliased`: the one call writes mixed over the block output it reads. `hidden`: the model's H, or
-// a multiple of it, whose streams have more slices than a CTA of the int8 form takes in turn.
-int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed, int hidden = H) {
+// A column's bytes are the same in every call that carries it, under the invariant profile and
+// under the default one (`fast`), whose rounds take what a prompt's calls do: one call of all the
+// columns, a prompt's under `fast`, against calls of each width that has kernels, tiles, passes,
+// turns or a cut of its own (a call's rows go in bands where the board has the SMs for them), under
+// `fast` a round's and a prompt's. `aliased`: the one call writes mixed over the block output it
+// reads. `hidden`: the model's H, or a multiple of it, whose streams have more slices than a CTA of
+// the int8 form takes in turn.
+int one_arithmetic_case(const Pair& w, bool fast, int T, std::uint32_t seed, int hidden = H) {
     const int wide          = S * hidden;
-    const std::string label = std::string("qwen4_hc_mix ") + (prompt ? "prompt" : "invariant") +
+    const std::string label = std::string("qwen4_hc_mix ") + (fast ? "fast" : "invariant") +
                               " down=" + qname(w.down.weight.qtype) +
                               " up=" + qname(w.up.weight.qtype) + " H=" + std::to_string(hidden) +
                               " T=" + std::to_string(T);
@@ -343,16 +345,25 @@ int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed, i
     DeviceBuffer d_gamma = to_device_f32(in.gamma), d_block = to_device_bf16(in.block);
     const ops::Qwen4HcMixWeights weights{Tensor(d_gamma.p, DType::FP32, {wide}), w.down.weight,
                                          w.up.weight};
-    const ops::ScopedInvariantRoutes exact(!prompt);
-    const ops::ScopedPrefillRoutes routes(prompt);
-    const auto policy = prompt ? ops::LinearPolicy::AllowA8 : ops::LinearPolicy::A16Only;
-    const auto form   = [&](int t) { return ops::detail::qwen4_hc_form(weights, policy, t); };
-    if (form(1) != form(T)) {
+    const ops::ScopedInvariantRoutes exact(!fast);
+    const auto policy = fast ? ops::LinearPolicy::AllowA8 : ops::LinearPolicy::A16Only;
+    // Which kinds of call, a round's and a prompt's, have the whole call's form at every width.
+    const auto form = [&](bool prompt, int t) {
+        const ops::ScopedPrefillRoutes routes(prompt);
+        return ops::detail::qwen4_hc_form(weights, policy, t);
+    };
+    bool one[2] = {};
+    for (const bool prompt : {false, true}) {
+        one[prompt] = (fast || !prompt) && form(prompt, 1) == form(fast, T) &&
+                      form(prompt, T) == form(fast, T);
+    }
+    if (!one[fast]) {
         std::cout << label << ": not one form on this board, skipped\n";
         return 0;
     }
     DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(hidden, weights, policy, T));
-    const auto run = [&](std::initializer_list<int> calls, bool aliased) {
+    const auto run = [&](std::initializer_list<int> calls, bool prompt, bool aliased = false) {
+        const ops::ScopedPrefillRoutes routes(prompt);
         DeviceBuffer res(std::size_t(wide) * T * 4), mixed(std::size_t(hidden) * T * 2);
         DeviceBuffer inject(std::size_t(S) * T * 4);
         const DeviceBuffer& out_mixed = aliased ? d_block : mixed;
@@ -378,8 +389,13 @@ int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed, i
                                              from_device_f32(inject, std::size_t(S) * T)};
         return got;
     };
-    const auto cuts = run({1, 6, 16, 17, 40, T - 80}, false);
-    if (run({T}, false) == cuts && run({T}, true) == cuts) { return 0; }
+    const auto whole = run({T}, fast);
+    bool same        = true;
+    for (const bool prompt : {false, true}) {
+        if (!one[prompt]) { continue; }
+        same = same && run({1, 2, 3, 4, 6, 9, 16, 17, 40, T - 98}, prompt) == whole;
+    }
+    if (same && run({T}, fast, true) == whole) { return 0; } // the last: it writes over the block
     std::cerr << "FAIL: " << label << ": a column's bytes follow the call that carries it\n";
     return 1;
 }
@@ -600,6 +616,9 @@ int main() {
         failures += mix_case(q8, Qwen4HcEntry::Plain, 5, 1402, true, Form::Prompt);
         failures += one_arithmetic_case(q8, false, 150, 5100);
         for (int t : {150, 1100}) { failures += one_arithmetic_case(q8, true, t, 5200 + t); }
+        for (const QType up : {QType::GGML_Q4_K, QType::GGML_Q5_K, QType::GGML_Q6_K}) {
+            failures += one_arithmetic_case(pair(QType::Q8_G32_FP16, up, Lr + S), true, 150, 5400);
+        }
         const Pair twice{make_weight(QType::Q8_G32_FP16, Lr + S, 2 * K, seed),
                          make_weight(QType::Q8_G32_FP16, 2 * K, Lr, seed + 1)};
         failures += one_arithmetic_case(twice, true, 1100, 5300, 2 * H);

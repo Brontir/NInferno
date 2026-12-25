@@ -1,10 +1,12 @@
 // ninferno::ops - the int8 form of the Qwen4 hyper-connection mix (int8_mix.h), in three kernels:
 //
-//   down_kernel    a CTA = the rows of down (a warp sixteen; all, or half of them where the SMs
-//                  would idle) x 32 columns x a 512-value slice of K, or a stream's four in turn.
-//                  R' = R + 2 sigmoid(inject) block; gamma R' in int8, a scale a group of 32 values
-//                  (w4a8's quantizer); the rows' partial dots.
+//   down_kernel    a CTA = the rows of down (a warp sixteen; all, or a half or a quarter of them
+//                  where the SMs would idle) x 32 columns x a 512-value slice of K, or a stream's
+//                  four in turn. R' = R + 2 sigmoid(inject) block; gamma R' in int8, a scale a
+//                  group of 32 values (w4a8's quantizer); the rows' partial dots.
 //   reduce_kernel  a column's slices added up: 1 / rms of the streams, inject, silu(y) in two int8.
+//                  Without programmatic dependent launch the up CTAs of a call of a few columns do
+//                  so themselves.
 //   up_kernel      a CTA = 64 channels of each stream x tiles of 32 columns in turn: the gate's
 //                  dots, R' again and written, mixed = 1/4 sum_s R'_s / rms_s gamma_s
 //                  sigmoid(gate).
@@ -46,6 +48,14 @@ constexpr int kChunks   = kStep / 32; // of a step; of up's K too
 constexpr int kInject   = 4; // down's warps that take the inject rows besides, one a scheduler
 constexpr int kChannels = 4 * kWarps; // of a stream an up CTA
 constexpr int kReducers = L + 32;
+// Programmatic dependent launch: a CTA is on its SM long before its input is there, and a launch
+// costs a call nothing. Without it a launch costs its start, and the first load waits for it.
+constexpr bool kEarly = NINFERNO_BUILD_ARCH >= 90;
+// The most columns whose slices the up CTAs add up, two rows a thread, without the reduce kernel.
+constexpr int kReducedColumns = kEarly ? 0 : 32 * kWarps / (L / 2);
+// The most columns of a call whose rows go in four bands. Us at eight in four / in two: RTX
+// 5090 7.4 / 6.8, RTX 4090 11.5 / 11.6, RTX 3090 13.8 / 14.3.
+constexpr int kQuarteredColumns = kEarly ? 4 : 8;
 
 static_assert(L == kStep);
 
@@ -63,9 +73,13 @@ struct Params {
     Int8Mix mix;
     int slices      = 1;       // a down CTA takes in turn: 1 or kTurn
     int tiles       = 1;       // an up CTA takes in turn
+    float per_value = 0.0F;    // 1 / H
     float* part     = nullptr; // [T][K / kSlice / slices][rows]
     float* squares  = nullptr; // [T][K / kSlice / slices]
     Column* columns = nullptr; // [T]
+
+    // Of a stream, what a down CTA takes.
+    [[nodiscard]] __host__ __device__ int splits() const { return mix.hidden / (kSlice * slices); }
 };
 
 template <Fmt F>
@@ -224,10 +238,19 @@ struct DownStage {
     float total[NB / 2][32 * kWarps];
 };
 
-// Warps: all of a tile's rows', or of a band of half of them, whose threads stage two pieces each.
+// Whether a CTA asks for all its weights before it waits for its input, not for four chunks more as
+// it computes. Without the early launch the input would come behind them, and a CTA that takes
+// slices in turn has no registers for it.
+template <int Warps>
+constexpr bool kWholeSlice = kEarly && Warps < kWarps;
+
+// Warps: all of a tile's rows', or of a band of a half or a quarter of them, whose threads stage
+// more pieces each.
 template <int NT, Qwen4HcEntry E, int Warps>
 __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
     constexpr int NB = 8 * NT, kPieces = kStep / kPart, kPitch = kStep + 16;
+    constexpr bool kWhole = kWholeSlice<Warps>;
+    constexpr int kHeld   = kWhole ? kSlice / 32 : kChunks + 4; // chunks of weights in registers
     constexpr int kOwn   = (NB * kPieces + 32 * Warps - 1) / (32 * Warps); // a thread's pieces
     constexpr int kApart = 2 * Warps; // columns from one of them to the next
     extern __shared__ __align__(16) char shared[];
@@ -255,13 +278,13 @@ __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
                 down.scales)[static_cast<long long>(L + n) * down.blocks + (k0 >> 5) + at];
         }
     }
-    // The weights, four chunks ahead: a lane's words of its two rows laid out as the MMA's A
-    // fragment, and the rows' scales, two binary16 a word.
+    // The weights: a lane's words of its two rows laid out as the MMA's A fragment, and the rows'
+    // scales, two binary16 a word.
     const auto* codes = reinterpret_cast<const uint2*>(down.codes + row * down.row_stride + k0) + q;
     const auto* scales =
         reinterpret_cast<const uint2*>(down.scales) + (row * down.blocks + (k0 >> 5)) / 4;
-    unsigned w[kChunks + 4][4];
-    uint2 sa[kChunks / 4 + 1], sb[kChunks / 4 + 1];
+    unsigned w[kHeld][4];
+    uint2 sa[kHeld / 4], sb[kHeld / 4];
     const auto load = [&](int from, int to) { // chunks `from` .. + 3 of the CTA's K as w[to ..]
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
@@ -272,7 +295,8 @@ __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
         sa[to / 4] = __ldg(scales + from / 4);
         sb[to / 4] = __ldg(scales + from / 4 + 2 * down.blocks);
     };
-    load(0, 0);
+#pragma unroll
+    for (int i = 0; i < (kWhole ? kHeld : 4); i += 4) { load(i, i); }
     const auto residual = [&](int o, int step) {
         return m.residual + static_cast<long long>(first + t + o * kApart) * S * m.hidden + k0 +
                kStep * step + kPart * piece;
@@ -298,7 +322,8 @@ __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
     for (int o = 0; o < kOwn; ++o) { h[o] = 2.0F * sigmoid_approx(h[o]); }
 
     // The thread's values of the step ahead, normalized but for their rms.
-    const int steps = a.slices * (kSlice / kStep);
+    constexpr int kSteps = kSlice / kStep; // of a slice
+    const int steps      = kWhole ? kSteps : a.slices * kSteps;
     float r[kOwn][kPart], amax[kOwn];
     const auto prepare = [&](int step) {
         const auto* gamma =
@@ -338,9 +363,10 @@ __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
         for (int i = 0; i < kInject; ++i) { sum += stage.inject[i][tid / NB][tid % NB]; }
         inject += sum;
     };
-#pragma unroll 1
+#pragma unroll(kWhole ? kSteps : 1)
     for (int i = 0; i < steps; ++i) {
         const bool more = i + 1 < steps;
+        const int held  = kWhole ? kChunks * i : 0; // where the step's weights stand
         __syncthreads(); // the parts are there, the step before is read
         if (i > 0 && i % 2 == 0 && injects) { add_inject(); }
         if (tid < NB) {
@@ -359,18 +385,23 @@ __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
         __syncthreads();
 #pragma unroll
         for (int j = 0; j < kChunks; ++j) {
-            if (j % 4 == 0 && (j + 4 < kChunks || more)) { load(kChunks * i + j + 4, j + 4); }
-            const unsigned u                = j % 4 < 2 ? sa[j / 4].x : sa[j / 4].y;
-            const unsigned v                = j % 4 < 2 ? sb[j / 4].x : sb[j / 4].y;
+            if (!kWhole && j % 4 == 0 && (j + 4 < kChunks || more)) {
+                load(kChunks * i + j + 4, j + 4);
+            }
+            const uint2 rows = sa[(held + j) / 4], after = sb[(held + j) / 4];
+            const unsigned u                = j % 4 < 2 ? rows.x : rows.y;
+            const unsigned v                = j % 4 < 2 ? after.x : after.y;
             const std::int8_t* const act[1] = {&stage.act[g][32 * j + 8 * q]};
-            add_chunk(w[j],
+            add_chunk(w[held + j],
                       make_float2(half_word(u >> (16 * (j % 2))), half_word(v >> (16 * (j % 2)))),
                       ~0U, act, kPitch, &stage.scale[j][2 * q], acc);
         }
+        if constexpr (!kWhole) {
 #pragma unroll
-        for (int v = 0; v < 16; ++v) { w[v / 4][v % 4] = w[kChunks + v / 4][v % 4]; }
-        sa[0] = sa[kChunks / 4];
-        sb[0] = sb[kChunks / 4];
+            for (int v = 0; v < 16; ++v) { w[v / 4][v % 4] = w[kChunks + v / 4][v % 4]; }
+            sa[0] = sa[kChunks / 4];
+            sb[0] = sb[kChunks / 4];
+        }
         if (injects && warp < kInject) { // the warp's chunks of the step for the inject rows
             float part[NT][4] = {};
 #pragma unroll
@@ -429,69 +460,130 @@ __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
     }
 }
 
+// `Rows` rows' sums over the slices of each of N streams, in order, four slices of each on their
+// way at once. Four slices are one term of the sum, whether a CTA took them in turn (kTurn) or each
+// had its own.
+template <int Rows, int N>
+__device__ __forceinline__ void add_slices(const Params& a, const float* from, long long stride,
+                                           float (&sums)[N][Rows]) {
+    const int splits = a.splits();
+    for (int j = 0; j < splits; j += 4) {
+        float v[N][4][Rows] = {};
+#pragma unroll
+        for (int i = 0; i < 4 * N; ++i) {
+            const float* at = from + (static_cast<long long>(i / 4) * splits + j + i % 4) * stride;
+            float* to       = v[i / 4][i % 4];
+            if (j + i % 4 >= splits) { continue; }
+            if constexpr (Rows == 2) {
+                const float2 two = *reinterpret_cast<const float2*>(at);
+                to[0] = two.x, to[1] = two.y;
+            } else {
+                to[0] = *at;
+            }
+        }
+#pragma unroll
+        for (int i = 0; i < N * Rows; ++i) {
+            const int s = i / Rows, k = i % Rows;
+            float& sum = sums[s][k];
+            sum        = a.slices == 1 ? sum + (v[s][0][k] + v[s][1][k] + v[s][2][k] + v[s][3][k])
+                                       : sum + v[s][0][k] + v[s][1][k] + v[s][2][k] + v[s][3][k];
+        }
+    }
+}
+
+// 1 / rms of a stream of a column.
+__device__ __forceinline__ float column_rstd(const Params& a, int column, int stream) {
+    float sum[1][1] = {};
+    add_slices(a, a.squares + (static_cast<long long>(column) * S + stream) * a.splits(), 1, sum);
+    return rsqrtf(sum[0][0] * a.per_value + a.mix.eps);
+}
+
+// `Rows` rows of a column from `row` on: each stream's sum, and after the barrier the streams'
+// mean, each by its 1 / rms.
+template <int Rows>
+struct Mean {
+    float dots[S][Rows] = {};
+    float y[Rows]       = {};
+
+    __device__ __forceinline__ void load(const Params& a, int column, int row) {
+        const long long rows = a.mix.rows;
+        add_slices(a, a.part + static_cast<long long>(column) * S * a.splits() * rows + row, rows,
+                   dots);
+    }
+
+    __device__ __forceinline__ void add(const float* rstd) {
+#pragma unroll
+        for (int i = 0; i < S * Rows; ++i) {
+            y[i % Rows] = fmaf(rstd[i / Rows], dots[i / Rows][i % Rows], y[i % Rows]);
+        }
+#pragma unroll
+        for (int i = 0; i < Rows; ++i) { y[i] *= 1.0F / S; }
+    }
+};
+
+// silu of a lane's `Rows` rows of lo in two int8, 256 high + low, under one scale for the 32 rows
+// of 32 / Rows lanes; sum: scale x the 32 codes' sum.
+template <int Rows, bool Sum>
+struct LoCodes {
+    std::int8_t high[Rows], low[Rows];
+    float scale = 0.0F, sum = 0.0F;
+
+    __device__ __forceinline__ explicit LoCodes(float (&y)[Rows]) {
+#pragma unroll
+        for (int i = 0; i < Rows; ++i) {
+            y[i] *= sigmoid_approx(y[i]);
+            scale = fmaxf(scale, fabsf(y[i]));
+        }
+#pragma unroll
+        for (int o = 16 / Rows; o > 0; o >>= 1) {
+            scale = fmaxf(scale, __shfl_xor_sync(0xffffffffU, scale, o));
+        }
+        const float inv = code_scale(scale, kLoCodes);
+        int codes       = 0;
+#pragma unroll
+        for (int i = 0; i < Rows; ++i) {
+            const int code = __float2int_rn(y[i] * inv), upper = (code + 128) >> 8;
+            high[i] = static_cast<std::int8_t>(upper);
+            low[i]  = static_cast<std::int8_t>(code - 256 * upper);
+            codes += code;
+        }
+        if constexpr (Sum) {
+#pragma unroll
+            for (int o = 16 / Rows; o > 0; o >>= 1) {
+                codes += __shfl_xor_sync(0xffffffffU, codes, o);
+            }
+            sum = scale * static_cast<float>(codes);
+        }
+    }
+};
+
 // A warp a group of 32 of lo, and one for the inject rows.
 __global__ void __launch_bounds__(kReducers) reduce_kernel(Params a) {
     const Int8Mix& m = a.mix;
-    __shared__ float rs[S];
+    __shared__ float rstd[S];
     pdl::trigger_dependents();
     pdl::wait_for_dependencies();
-    const int t = blockIdx.x, tid = threadIdx.x, warp = tid >> 5;
-    const int per_stream = m.hidden / (kSlice * a.slices), splits = S * per_stream;
+    const int t = blockIdx.x, tid = threadIdx.x;
     Column& out = a.columns[t];
-    // A stream's slices in order, four of each on their way at once. Four slices are one term of
-    // the sum, whether a CTA took them in turn (kTurn) or each had its own.
-    const auto add_slices = [&](const float* from, long long stride, auto& sums) {
-        constexpr int n = std::extent_v<std::remove_reference_t<decltype(sums)>>;
-        for (int j = 0; j < per_stream; j += 4) {
-            float v[n][4];
-#pragma unroll
-            for (int s = 0; s < n; ++s) {
-#pragma unroll
-                for (int i = 0; i < 4; ++i) {
-                    v[s][i] = j + i < per_stream ? from[(s * per_stream + j + i) * stride] : 0.0F;
-                }
-            }
-#pragma unroll
-            for (int s = 0; s < n; ++s) {
-                sums[s] = a.slices == 1 ? sums[s] + (v[s][0] + v[s][1] + v[s][2] + v[s][3])
-                                        : sums[s] + v[s][0] + v[s][1] + v[s][2] + v[s][3];
-            }
-        }
-    };
-    float dots[S] = {}, y = 0.0F;
+    Mean<1> row;
     if (tid < S) {
-        float sum[1] = {};
-        add_slices(a.squares + static_cast<long long>(t) * splits + tid * per_stream, 1, sum);
-        rs[tid]       = rsqrtf(sum[0] / static_cast<float>(m.hidden) + m.eps);
-        out.rstd[tid] = rs[tid];
+        rstd[tid]     = column_rstd(a, t, tid);
+        out.rstd[tid] = rstd[tid];
     }
-    if (tid < m.rows) {
-        add_slices(a.part + static_cast<long long>(t) * splits * m.rows + tid, m.rows, dots);
-    }
+    if (tid < m.rows) { row.load(a, t, tid); }
     __syncthreads();
-    if (tid < m.rows) {
-#pragma unroll
-        for (int s = 0; s < S; ++s) { y = fmaf(rs[s], dots[s], y); }
-        y *= 1.0F / S;
-    }
+    row.add(rstd);
+    const float mean = row.y[0];
+    const LoCodes<1, true> lo(row.y); // in the inject rows' warp too: a shuffle there is no call
     if (tid >= L) {
-        if (tid < m.rows) { m.inject_out[t * S + (tid - L)] = y; }
+        if (tid < m.rows) { m.inject_out[t * S + (tid - L)] = mean; }
         return;
     }
-    y *= sigmoid_approx(y);
-    float amax = fabsf(y);
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) { amax = fmaxf(amax, __shfl_xor_sync(0xffffffffU, amax, o)); }
-    const float inv = code_scale(amax, kLoCodes);
-    const int code = __float2int_rn(y * inv), high = (code + 128) >> 8;
-    out.lo[0][tid] = static_cast<std::int8_t>(high);
-    out.lo[1][tid] = static_cast<std::int8_t>(code - 256 * high);
-    int sum        = code;
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) { sum += __shfl_xor_sync(0xffffffffU, sum, o); }
-    if ((tid & 31) == 0) {
-        out.scale[warp] = amax;
-        out.sum[warp]   = amax * static_cast<float>(sum);
+    out.lo[0][tid] = lo.high[0];
+    out.lo[1][tid] = lo.low[0];
+    if (tid % 32 == 0) {
+        out.scale[tid / 32] = lo.scale;
+        out.sum[tid / 32]   = lo.sum;
     }
 }
 
@@ -535,12 +627,46 @@ struct UpStage {
     std::int8_t lo[2][NB][L + 16];
     float scale[kChunks][NB];
     float sum[kHasMin<F> ? kChunks : 1][NB];
+    float rstd[kReducedColumns > 0 ? kReducedColumns : 1][S]; // of the columns it reduces itself
     // of a lane's two rows, by [chunk][warp][g]
     float2 row_scale[kHalves * kChunks][kWarps][8];
     float2 row_low[kHasMin<F> ? kChunks : 1][kWarps][8];
 };
 
-template <Fmt F, int NT, Qwen4HcEntry E>
+// The reduce kernel's part for up to kReducedColumns columns, by an up CTA for itself; the first
+// CTA leaves the inject rows too.
+template <Fmt F, class Stage>
+__device__ __forceinline__ void reduce_columns(const Params& a, Stage& stage) {
+    constexpr int kThreads = L / 2; // a column's
+    const Int8Mix& m       = a.mix;
+    const int tid = threadIdx.x, column = tid / kThreads, row = 2 * (tid % kThreads);
+    const bool live    = column < m.tokens;
+    const bool injects = tid < S / 2 * m.tokens && blockIdx.x == 0 && m.rows > L;
+    Mean<2> two, apart;
+    if (live) { two.load(a, column, row); }
+    if (injects) { apart.load(a, tid / (S / 2), L + 2 * (tid % (S / 2))); }
+    if (tid < S * m.tokens) { stage.rstd[tid / S][tid % S] = column_rstd(a, tid / S, tid % S); }
+    __syncthreads();
+    two.add(stage.rstd[column]);
+    if (injects) {
+        apart.add(stage.rstd[tid / (S / 2)]);
+        reinterpret_cast<float2*>(m.inject_out)[tid] = make_float2(apart.y[0], apart.y[1]);
+    }
+    const LoCodes<2, kHasMin<F>> lo(two.y); // in every warp, as in the reduce kernel
+    if (!live) { return; }
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        stage.lo[0][column][row + i] = lo.high[i];
+        stage.lo[1][column][row + i] = lo.low[i];
+    }
+    if (row % 32 == 0) {
+        stage.scale[row / 32][column] = lo.scale;
+        if constexpr (kHasMin<F>) { stage.sum[row / 32][column] = lo.sum; }
+    }
+}
+
+// Reduces: a call of up to kReducedColumns columns, without the reduce kernel.
+template <Fmt F, int NT, Qwen4HcEntry E, bool Reduces>
 __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
     using Stage      = UpStage<F, 8 * NT>;
     using Run        = Entry<E>;
@@ -587,23 +713,29 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
     const auto load   = [&] {
         if (stages()) {
             raw.load(residual, block);
-            const Column& from = a.columns[first + t];
+            if constexpr (!Reduces) {
+                const Column& from = a.columns[first + t];
 #pragma unroll
-            for (int p = 0; p < 2; ++p) {
-                codes[p] = reinterpret_cast<const uint4*>(from.lo[p])[piece];
+                for (int p = 0; p < 2; ++p) {
+                    codes[p] = reinterpret_cast<const uint4*>(from.lo[p])[piece];
+                }
+                rs = from.rstd[stream];
             }
-            rs = from.rstd[stream];
             if constexpr (Run::kCombine) {
                 inject = m.inject[static_cast<long long>(first + t) * S + stream];
             }
         }
-        if (tid < NB * kChunks && first + tid / kChunks < end) {
+        if (!Reduces && tid < NB * kChunks && first + tid / kChunks < end) {
             const Column& from = a.columns[first + tid / kChunks];
             group.x            = from.scale[tid % kChunks];
             if constexpr (kHasMin<F>) { group.y = from.sum[tid % kChunks]; }
         }
     };
     load();
+    if constexpr (Reduces) {
+        reduce_columns<F>(a, stage);
+        if (stages()) { rs = stage.rstd[t][stream]; }
+    }
 #pragma unroll 1
     for (;;) {
         if (stages()) {
@@ -617,12 +749,14 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
                 if constexpr (!Run::kPlain) { to[i] = v; }
                 x[i] = make_float4(v.x * rs, v.y * rs, v.z * rs, v.w * rs);
             }
+            if constexpr (!Reduces) {
 #pragma unroll
-            for (int p = 0; p < 2; ++p) {
-                *reinterpret_cast<uint4*>(&stage.lo[p][t][kPart * piece]) = codes[p];
+                for (int p = 0; p < 2; ++p) {
+                    *reinterpret_cast<uint4*>(&stage.lo[p][t][kPart * piece]) = codes[p];
+                }
             }
         }
-        if (tid < NB * kChunks) {
+        if (!Reduces && tid < NB * kChunks) {
             stage.scale[tid % kChunks][tid / kChunks] = group.x;
             if constexpr (kHasMin<F>) { stage.sum[tid % kChunks][tid / kChunks] = group.y; }
         }
@@ -704,13 +838,9 @@ void launch(Params a, cudaStream_t stream) {
     const int groups = hidden / kChannels;
     a.slices         = slices % kTurn == 0 ? turn(kTurn, S * slices / kTurn * tiles, kTurn) : 1;
     a.tiles          = turn(tiles, groups, 2);
-    // Of one slice a CTA, the rows go in two bands, a CTA each, while the SMs would idle without.
-    const int ctas = S * slices / a.slices * tiles, sms = device_class().sms;
-    const bool bands = a.slices == 1 && 2 * ctas <= sms;
+    a.per_value      = 1.0F / static_cast<float>(hidden);
     using Down       = DownStage<8 * NT>;
     using Up         = UpStage<F, 8 * NT>;
-    static PerDevice<bool> raised_up;
-    allow_dynamic_smem(raised_up, up_kernel<F, NT, E>, sizeof(Up));
     const auto down = [&](auto warps) {
         constexpr int W = decltype(warps)::value;
         static PerDevice<bool> raised;
@@ -720,15 +850,30 @@ void launch(Params a, cudaStream_t stream) {
                                    a.slices > 1 ? sizeof(Down) : offsetof(Down, total), stream},
                                   down_kernel<NT, E, W>, a));
     };
-    if (bands) {
+    // Of one slice a CTA, the rows go in bands, a CTA each, while the SMs would idle without. Four
+    // are for the narrowest tile: of a wider one a quarter's threads would stage four pieces.
+    const int beside         = a.slices == 1 ? device_class().sms / (S * slices * tiles) : 1;
+    constexpr int kMostBands = NT == 1 ? 4 : 2;
+    if (kMostBands == 4 && beside >= 4 && tokens <= kQuarteredColumns) {
+        down(std::integral_constant<int, kWarps / kMostBands>{});
+    } else if (beside >= 2) {
         down(std::integral_constant<int, kWarps / 2>{});
     } else {
         down(std::integral_constant<int, kWarps>{});
     }
+    const auto up = [&](auto reduces) {
+        constexpr auto kernel = up_kernel<F, NT, E, decltype(reduces)::value>;
+        static PerDevice<bool> raised;
+        allow_dynamic_smem(raised, kernel, sizeof(Up));
+        CUDA_CHECK(pdl::launch_dependent(
+            {dim3(groups, (tiles + a.tiles - 1) / a.tiles), dim3(32 * kWarps), sizeof(Up), stream},
+            kernel, a));
+    };
+    if constexpr (NT == 1 && kReducedColumns > 0) {
+        if (tokens <= kReducedColumns) { return up(std::true_type{}); }
+    }
     CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kReducers), 0, stream}, reduce_kernel, a));
-    CUDA_CHECK(pdl::launch_dependent(
-        {dim3(groups, (tiles + a.tiles - 1) / a.tiles), dim3(32 * kWarps), sizeof(Up), stream},
-        up_kernel<F, NT, E>, a));
+    up(std::false_type{});
 }
 
 template <Fmt F, int NT>
