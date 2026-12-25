@@ -260,10 +260,10 @@ inline constexpr Holdout h_prompt_half = Holdout::none(
 
 inline constexpr Holdout h_qwen4_hc_cut = Holdout::checked(
     "the int8 mix of 9 to 4096 columns in every cut, up in Q8_0 and Q4_K, on eight boards, one set "
-    "of five costs for all",
+    "of costs for all",
     "the RTX 3090",
     "how much slower the cut the law takes is than the call's best one, the mean of the calls",
-    "1.2 %", "tools/fits/qwen4_hc/fit_cut.py (DECISIONS 207)",
+    "1.9 %", "tools/fits/qwen4_hc/fit_cut.py (DECISIONS 207)",
     "it picks one of the cuts that give the same bytes");
 
 inline constexpr FittedHoldout kChoiceHoldouts[] = {
@@ -715,6 +715,11 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
     {kQwen4HcCut, "kUpStart", h_qwen4_hc_cut},
     {kQwen4HcCut, "kRead", h_qwen4_hc_cut},
     {kQwen4HcCut, "kReadAgain", h_qwen4_hc_cut},
+    {kQwen4HcCut, "kLateStart",
+     Holdout::none("the same calls on the RTX 5070 Ti and 5090: any cost from 0.8 to 2 gives the "
+                   "same cuts",
+                   "only an RTX 50 has the term, both boards are in the fit: none left out",
+                   "tools/fits/qwen4_hc/fit_cut.py (DECISIONS 207)")},
     {kPromptSchedule, "kCausalPromptLaunchPercent", h_prompt_schedule},
     {kPromptSchedule, "kCausalPromptParallelPercent", h_prompt_schedule},
     {kPromptSchedule, "kBf16PromptCtas", h_prompt_half},

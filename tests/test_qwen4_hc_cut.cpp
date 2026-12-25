@@ -54,11 +54,11 @@ void check_fixture() {
         std::vector<std::string> v;
         std::stringstream fields(line);
         for (std::string field; std::getline(fields, field, ',');) { v.push_back(field); }
-        if (v.size() != 8) { return fail("not eight fields: " + line); }
-        const hc::Cut cut =
-            hc::cut_of(qwen4(std::stoi(v[6]), std::stoi(v[3]), std::stoi(v[4]), std::stoull(v[5])),
-                       {.sms = std::stoi(v[1]), .l2_bytes = std::stoull(v[2])});
-        if (text(cut) != v[7]) { fail("the law cuts " + text(cut) + ": " + line); }
+        if (v.size() != 9) { return fail("not nine fields: " + line); }
+        const hc::Cut cut = hc::cut_of(
+            qwen4(std::stoi(v[7]), std::stoi(v[4]), std::stoi(v[5]), std::stoull(v[6])),
+            {.sms = std::stoi(v[1]), .l2_bytes = std::stoull(v[2]), .early = v[3] == "1"});
+        if (text(cut) != v[8]) { fail("the law cuts " + text(cut) + ": " + line); }
         ++rows;
     }
     if (rows != 13 * 2 * 20) { fail(std::to_string(rows) + " rows of the fixture"); }
@@ -69,8 +69,9 @@ void check_legal() {
         for (const std::size_t l2 : {std::size_t{2} << 20, std::size_t{64} << 20}) {
             for (const int eights : {2, 4}) {
                 for (const int tokens : {1, 2, 5, 8, 9, 17, 31, 33, 64, 100, 257, 1024, 4096}) {
-                    const hc::Cut c = hc::cut_of(qwen4(tokens, eights, 8, std::size_t{8192} * 256),
-                                                 {.sms = sms, .l2_bytes = l2});
+                    const hc::Cut c =
+                        hc::cut_of(qwen4(tokens, eights, 8, std::size_t{8192} * 256),
+                                   {.sms = sms, .l2_bytes = l2, .early = sms % 2 == 1});
                     const int tiles = (tokens + 8 * c.eights - 1) / (8 * c.eights);
                     const bool wide = c.eights == 1 || c.eights == 2 || c.eights == 4;
                     const bool down =
