@@ -12,7 +12,7 @@
 //
 // The three constants: tools/fits/volta_hmma/fit_form.py, 592 calls of twelve formats on a Quadro
 // GV100. The form it picks is 1.4 % slower than a call's best one in the mean. A rule by format was
-// 4.7 % slower and on a head of 248320 rows by 2048 up to 42 %.
+// 4.7 % slower, on heads of 248320 rows by 2048 8 to 40 %; the law finds the best form of each.
 #include "core/arch_registry.h"
 #include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm_internal.h"
