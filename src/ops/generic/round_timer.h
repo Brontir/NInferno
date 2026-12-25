@@ -6,6 +6,18 @@
 // (route_duel_run.h) and the races the ranking is fitted on (route_tune_tool.cpp, --round 1) both
 // time with it.
 //
+// A turn's rows count at the board's settled pace only (route_duel.h, Pace). The timer has a row of
+// its own, the same for every call: it launches that row and the call's in turn until the board has
+// settled (82 ms on an RTX 2080 Ti, whose rows are 14 % longer for the first 36), and times it
+// before each row of a turn and behind the last. Where one of them was off the pace, by more than
+// a board's clocks move it, the turn is taken again once the pace is back: three rows on (a
+// desktop's frame), behind the stretch of a hot board's thermal slowdown, or at the pace the
+// board has settled at instead (off_pace(), moved(): what the caller timed across either does
+// not count).
+// A wait ends after 0.3 s whatever the board does, and a timer whose waits have taken a second,
+// and a fifth of its life, times the board as it comes: a start does not hang on a board that
+// other work loads.
+//
 // The kernel before counts on the boards that let a launch start under it (sm_90 and up): a
 // projection of two launches, a quantizer and the product, hides both under a long one and one
 // under a short one. On an RTX 5090 thirty calls timed behind a kernel that only wrote their
@@ -19,6 +31,7 @@
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/registered_claim.h"
+#include "ops/generic/route_duel.h"
 
 #include <cuda_runtime.h>
 
@@ -52,22 +65,50 @@ struct TimedCall {
 // The device memory a race of the call takes, the timer's own included.
 [[nodiscard]] std::size_t round_race_bytes(const TimedCall& call, int launches);
 
+// A row's graph. The definition lives as long as the graph instantiated from it.
+struct RoundRow {
+    DecodeGraphDefinition definition;
+    DecodeGraphExecutable graph;
+};
+
 class RoundTimer {
 public:
     // `signal_bytes`: the signals of the workspace its launches get (ArenaPage), as a model's.
     RoundTimer(cudaStream_t stream, std::size_t signal_bytes);
 
+    // The turns taken again because the board had left its pace; the waits that ended without a
+    // pace, back or new; the turns timed off the pace in the end, taken again in vain or past the
+    // waits a timer spends; and the paces that took the place of another (Pace::moved).
+    [[nodiscard]] int retaken() const noexcept { return retaken_; }
+
+    [[nodiscard]] int unsettled() const noexcept { return unsettled_; }
+
+    [[nodiscard]] int off_pace() const noexcept { return off_pace_; }
+
+    [[nodiscard]] int moved() const noexcept { return pace_.moved(); }
+
 private:
     friend class RoundRace;
 
-    // Launches the row until a board that has rested raises its clocks again.
-    void raise_clocks(DecodeGraphExecutable& row);
+    // The times of a turn's rows, microseconds each, at the board's settled pace wherever it
+    // keeps one.
+    [[nodiscard]] std::vector<double> time(std::span<DecodeGraphExecutable* const> rows);
+    // Launches the timer's row and `row` in turn until the board's pace has settled: a board that
+    // has rested raises its clocks again. `back`: or until the pace it had is back, behind a turn
+    // that left it.
+    void settle(DecodeGraphExecutable& row, bool back);
+    [[nodiscard]] bool waits() const; // whether a turn off the pace is still waited for
 
     cudaStream_t stream_;
     std::size_t signal_bytes_;
     TuneTimer timer_;
     std::optional<DeviceArena> scratch_;           // grows to the largest call timed
     std::chrono::steady_clock::time_point busy_{}; // when the last timed row ended
+    std::optional<RoundRow> paced_;                // the row that tells the pace
+    Pace pace_;
+    std::chrono::steady_clock::time_point born_ = std::chrono::steady_clock::now();
+    double waited_ms_                           = 0; // by the turns taken again
+    int retaken_ = 0, unsettled_ = 0, off_pace_ = 0;
 };
 
 // The routes of one call on a timer, `launches` of them a row; one race a timer at a time.
@@ -84,11 +125,7 @@ public:
     [[nodiscard]] std::vector<double> time(std::span<const std::size_t> routes);
 
 private:
-    // A row's graph. The definition lives as long as the graph instantiated from it.
-    struct Row {
-        DecodeGraphDefinition definition;
-        DecodeGraphExecutable graph;
-    };
+    using Row = RoundRow;
 
     template <class Launch>
     Row row(Launch&& launch);

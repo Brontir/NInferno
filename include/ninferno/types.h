@@ -434,10 +434,11 @@ struct MaintainerOptions {
     TuneMode moe_tune   = TuneMode::Off; // --moe-tune
     // --start-timing: a start times the routes the relative ranking puts first for the model's
     // decode and verify calls (the route duel), for a few seconds, and serves the winners; later
-    // starts read them. Off for the same kernels on every board of a class.
+    // starts read them. Off for the same kernels on every board of a class: a start then times
+    // nothing, its rounds neither (--round-tiles).
     TuneMode start_timing = TuneMode::On;
-    // --tune-cache DIR: where the tuners keep dense_tune.json, moe_tune.json and route_duel.json,
-    // read only while one of them is on. Empty: NInferno's cache directory.
+    // --tune-cache DIR: where the tuners keep dense_tune.json, moe_tune.json, route_duel.json and
+    // round_tiles.json, read only while one of them is on. Empty: NInferno's cache directory.
     std::filesystem::path tune_cache;
     // --debug-prefill-cuts p1,p2,...: Qwen 3.5 ends a prefill call at each of these absolute
     // positions, the way a restored or continued context meets the cache off the chunk grid.
@@ -463,9 +464,15 @@ struct MaintainerOptions {
     // premeasured picks under the selected route directory.
     RoutePolicy route_policy = kReleaseRoutePolicy;
     // --weight-walk auto|on|off: the companion that reads weights ahead of a decode graph
-    // (option_enums.h WeightWalkMode). It changes no byte of an answer itself, but the duel of
-    // --start-timing counts it, so the kernels it picks can differ with it and without it.
+    // (option_enums.h WeightWalkMode). It changes no byte of an answer itself, but the kernels of
+    // the rounds beside it are chosen for it (--round-tiles, and the duel of --start-timing counts
+    // it), so they can differ with it and without it.
     WeightWalkMode weight_walk = WeightWalkMode::Auto;
+    // --round-tiles auto|on|off: whether a round beside the companion gives the int8 ring tile
+    // every call that can take it (option_enums.h RoundTiles). Auto: a start times each kind of
+    // round both ways, for a second at most, and later starts read the verdicts. Off for the same
+    // kernels on every board of a class.
+    RoundTiles round_tiles = RoundTiles::Auto;
     // --artifact-io auto|direct|buffered: how the weights are read at load (O_DIRECT or the page
     // cache). An I/O mode, not a decision: the bytes read are the same.
     ArtifactIo artifact_io = ArtifactIo::Auto;
@@ -1765,7 +1772,7 @@ struct PlanSummary {
     // What would get more, one sentence each ("--max-concurrency 2 fits 98,304 tokens").
     std::vector<std::string> advice;
     // What this model's rounds said at an earlier start of the tile that the weight walk's
-    // companion reads ahead for (--start-timing), one sentence each with both times.
+    // companion reads ahead for (--round-tiles), one sentence each with both times.
     std::vector<std::string> route_verdicts;
     // Every rung, top first: filled by the dry run (ninferno-serve --plan) only.
     std::vector<PlanRungSummary> ladder;
@@ -1807,6 +1814,10 @@ struct MemorySummary {
     std::size_t planned_slack_bytes               = 0;
     std::size_t workspace_logical_peak_bytes      = 0;
     std::size_t cuda_graph_allowance_bytes        = 0;
+    // The executables of the captured graphs, one for each shape of a batch's round, and how many
+    // of them the allowance is for (docs/reference/serving.md, "Graphs and workspace").
+    std::size_t cuda_graphs         = 0;
+    std::size_t cuda_graphs_planned = 0;
     // The speculative graphs each launch window takes of that allowance: its draft depth and the
     // speculative batches it is captured for (a depth only a load bound asks runs from the bound's
     // lanes; no window runs from a bound of 0's lanes on).
@@ -1858,6 +1869,10 @@ struct MemorySummary {
     std::uint32_t kernel_warm_up_graph_passes     = 0;
     double kernel_warm_up_seconds                 = 0.0;
     std::size_t kernel_warm_up_lasting_bytes      = 0;
+    std::size_t kernel_warm_up_planned_bytes      = 0; // of them, by the selected plan
+    // What the kernels' code and per-thread stack may take. A start with every sizing option given
+    // runs no warm-up and keeps nothing for it: the kernels take it from what that plan leaves.
+    std::size_t kernel_memory_allowance_bytes     = 0;
     std::size_t stack_limit_before_bytes          = 0;
     std::size_t stack_limit_bytes                 = 0;
     std::size_t stack_limit_planned_bytes         = 0; // the frame the plan keeps memory for
@@ -1941,6 +1956,12 @@ struct RuntimeStats {
     std::uint64_t expert_cache_prefill_call_experts = 0;
     std::uint64_t expert_cache_prefill_pcie_experts = 0;
     std::uint64_t expert_cache_prefill_cpu_experts  = 0;
+
+    // The companions of decode graphs (core/weight_walk.h) that gave up, 70 to 100 ms after they
+    // began: the replays they ran beside, which took that long or waited for them, and the graphs
+    // of those.
+    std::uint64_t weight_walk_gave_up        = 0;
+    std::uint64_t weight_walk_gave_up_graphs = 0;
 
     std::uint64_t root_selections                    = 0;
     std::uint64_t private_endpoint_selections        = 0;

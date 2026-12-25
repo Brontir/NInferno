@@ -37,100 +37,60 @@ void validate_graph_profiles(const std::vector<GraphExecutionProfile>& profiles,
     }
 }
 
-void instantiate_graph_family(DecodeGraphFamily& family, const char* label) {
+// Installs profile `i` on an executable of its batch that takes its graph in place, the newest
+// first: along the context the shapes change seldom. False where none does.
+bool install_in_place(DecodeGraphFamily& family, std::size_t i) {
+    DecodeGraphProfile& profile = family.profiles[i];
+    for (auto topology = family.topologies.rbegin(); topology != family.topologies.rend();
+         ++topology) {
+        if (topology->batch_size != profile.batch_size) { continue; }
+        if (topology->executable.try_update(profile.definition)) {
+            topology->installed_profile = i;
+            profile.topology_class      = topology->topology_class;
+            return true;
+        }
+        topology->installed_profile.reset(); // its parameters are unspecified now
+    }
+    return false;
+}
+
+// Instantiates the family's executables, one for every shape of a batch's graphs, `planned` of them
+// in the plan's memory.
+void instantiate_graph_family(DecodeGraphFamily& family, const char* label, std::size_t planned) {
     if (family.profiles.empty()) {
         throw std::logic_error(std::string(label) + " CUDA Graph family has no profiles");
     }
-
-    // Classes handed to profiles whose planned class CUDA rejects, past every planned one.
-    std::uint32_t next_class = 0;
-    for (const DecodeGraphProfile& profile : family.profiles) {
-        next_class = std::max(next_class, profile.topology_class + 1U);
-    }
-    for (const DecodeGraphTopology& topology : family.topologies) {
-        next_class = std::max(next_class, topology.topology_class + 1U);
-    }
-    // (planned class, the class a rejected profile of it moved to).
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> moved;
-    // The rejected profiles, told in one line after the loop (a line each flooded a Qwen4 start
-    // with twenty), the first named.
-    std::size_t mismatched = 0;
-    std::size_t split_off  = 0;
-    std::string first_mismatch;
-    // Served correctly, at the cost of the split-off executables' memory and instantiation; the
-    // plan merged kernel routes CUDA cannot update across and should be fixed.
-    const auto report_mismatches = [&] {
-        if (mismatched == 0) { return; }
+    const auto check_plan = [&] {
+        if (family.topologies.size() <= planned) { return; }
         std::fprintf(stderr,
-                     "warning: %s CUDA Graph: %zu of %zu profiles do not match their planned "
-                     "topology class (first %s); %zu split-off executable(s) serve them\n",
-                     label, mismatched, family.profiles.size(), first_mismatch.c_str(), split_off);
+                     "warning: %s CUDA Graph: %zu shapes in %zu profiles, %zu in the plan, which "
+                     "keeps no memory for the others\n",
+                     label, family.topologies.size(), family.profiles.size(), planned);
     };
-    const auto topology_of = [&](std::uint32_t topology_class) -> DecodeGraphTopology* {
-        for (DecodeGraphTopology& topology : family.topologies) {
-            if (topology.topology_class == topology_class) { return &topology; }
-        }
-        return nullptr;
-    };
-
-    // Every profile is installed on its class's executable once here, so replay never meets a
-    // rejected update. A profile CUDA rejects (its captured nodes differ from the class's: the
-    // plan merged two kernel routes) moves to a sibling that takes it, or to a topology of its
-    // own; the plan should be fixed, but the engine serves.
+    // Every profile is installed on its executable once here, so replay never meets a rejected
+    // update.
     for (std::size_t i = 0; i < family.profiles.size(); ++i) {
         DecodeGraphProfile& profile = family.profiles[i];
         if (!profile.definition.ready()) {
             throw std::logic_error(std::string(label) + " CUDA Graph definition is empty");
         }
-        if (DecodeGraphTopology* existing = topology_of(profile.topology_class)) {
-            if (existing->installed_profile == i) { continue; }
-            if (existing->executable.try_update(profile.definition)) {
-                existing->installed_profile = i;
-                continue;
-            }
-            existing->installed_profile.reset(); // its parameters are unspecified now
-            const std::uint32_t planned = profile.topology_class;
-            bool placed                 = false;
-            for (const auto& [from, to] : moved) {
-                if (from != planned) { continue; }
-                DecodeGraphTopology* sibling = topology_of(to);
-                if (sibling->executable.try_update(profile.definition)) {
-                    sibling->installed_profile = i;
-                    profile.topology_class     = to;
-                    placed                     = true;
-                    break;
-                }
-                sibling->installed_profile.reset();
-            }
-            if (mismatched++ == 0) {
-                first_mismatch = "profile " + std::to_string(i) + ": batch " +
-                                 std::to_string(profile.batch_size) + ", frontiers " +
-                                 std::to_string(profile.min_execution_frontier) + ".." +
-                                 std::to_string(profile.max_execution_frontier) + ", class " +
-                                 std::to_string(planned);
-            }
-            if (placed) { continue; }
-            ++split_off;
-            moved.emplace_back(planned, next_class);
-            profile.topology_class = next_class++;
-        }
-
+        if (install_in_place(family, i)) { continue; }
+        profile.topology_class = static_cast<std::uint32_t>(family.topologies.size());
         family.topologies.emplace_back();
         DecodeGraphTopology& topology = family.topologies.back();
         topology.topology_class       = profile.topology_class;
+        topology.batch_size           = profile.batch_size;
         // The Program's graphs are built with the Engine: a shortage here is the plan's capacity
         // shortage, which --spec auto answers with a shallower draft or plain decode.
         try {
             topology.executable.instantiate(profile.definition);
         } catch (const GraphMemoryError& error) {
-            // The split-off executables may be what ran the graph memory out: said before the
-            // capacity fallback takes over.
-            report_mismatches();
+            check_plan(); // what may have run the memory out, before the fallback takes over
             throw CapacityError(error.what());
         }
         topology.installed_profile = i;
     }
-    report_mismatches();
+    check_plan();
 
     // Each executable is left with its first profile, but not on the device: its first replay
     // uploads it. An upload its executable's launch does not follow slows every kernel of the
@@ -413,8 +373,12 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
                                         weight_walk.get()};
     };
 
-    const auto ordinary_profiles = ordinary_graph_profiles(capacity);
-    validate_graph_profiles(ordinary_profiles, capacity - 1, "ordinary");
+    const auto profiles_of = [&](const CapturedRound& round, const char* label) {
+        auto planned = graph_profiles(graph_rules, round);
+        validate_graph_profiles(planned, capacity - 1, label);
+        return planned;
+    };
+    const auto ordinary_profiles = profiles_of({}, "ordinary");
     execution::OrdinaryBatchContext ordinary_state{
         execution_core(replay_records ? &*replay_records : nullptr),
         decoder->text_kv,
@@ -432,14 +396,14 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
     };
 
     // The same of a launch window, over its narrowed frame and records.
+    const char* const speculative_label =
+        speculative_backend == SpeculativeBackend::Mtp ? "MTP" : "DFlash";
     const auto window_profiles = [&](const LaunchWindow& window, std::uint32_t batch_size) {
-        // A round without a drafter has the target's ranges alone, those of an MTP round.
-        const bool mtp = speculative_backend == SpeculativeBackend::Mtp || window.alone;
-        auto planned   = mtp ? mtp_graph_profiles(capacity, window.drafts)
-                             : dflash_graph_profiles(speculative_backend, capacity,
-                                                     window_chain(window), batch_size);
-        validate_graph_profiles(planned, capacity - 1, mtp ? "MTP" : "DFlash");
-        return planned;
+        return profiles_of({.batch  = batch_size,
+                            .drafts = window.drafts,
+                            .chain  = window_chain(window),
+                            .steps  = window.alone ? 0U : window.depth},
+                           speculative_label);
     };
     const auto mtp_state = [&](LaunchWindow& window) {
         return execution::MtpBatchContext{
@@ -529,45 +493,53 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
     } else {
         // Plain decode graphs in every generation engine: a speculative engine decodes a request
         // whose acceptance watchdog tripped with them, beside its speculative launch.
-        const std::uint32_t ordinary_batch_limit = max_concurrency;
-        ordinary_graphs.profiles.reserve(ordinary_profiles.size() * ordinary_batch_limit);
-        for (std::uint32_t batch_size = 1; batch_size <= ordinary_batch_limit; ++batch_size) {
-            for (const GraphExecutionProfile planned : ordinary_profiles) {
-                ordinary_graphs.profiles.emplace_back();
-                DecodeGraphProfile& profile    = ordinary_graphs.profiles.back();
-                profile.batch_size             = batch_size;
-                profile.min_execution_frontier = planned.min;
-                profile.max_execution_frontier = planned.max;
-                profile.topology_class =
-                    planned.topology_class * ordinary_batch_limit + (batch_size - 1U);
-                capture_ordinary(batch_size, planned, profile.definition);
+        const auto add_profile = [](DecodeGraphFamily& family, std::uint32_t batch_size,
+                                    const GraphExecutionProfile& planned) -> DecodeGraphProfile& {
+            DecodeGraphProfile& profile    = family.profiles.emplace_back();
+            profile.batch_size             = batch_size;
+            profile.min_execution_frontier = planned.min;
+            profile.max_execution_frontier = planned.max;
+            return profile;
+        };
+        std::size_t ordinary_planned = 0;
+        ordinary_graphs.profiles.reserve(ordinary_profiles.size() * max_concurrency);
+        for (std::uint32_t batch_size = 1; batch_size <= max_concurrency; ++batch_size) {
+            const auto profiles = profiles_of({.batch = batch_size}, "ordinary");
+            ordinary_planned += graph_classes(profiles);
+            for (const GraphExecutionProfile& planned : profiles) {
+                capture_ordinary(batch_size, planned,
+                                 add_profile(ordinary_graphs, batch_size, planned).definition);
             }
         }
         // One set of speculative graphs per launch window, for the speculative batches the window
         // runs under the load bounds (LaunchWindow::batches).
-        for (LaunchWindow& window : launch_windows) {
+        std::vector<std::size_t> windows_planned(launch_windows.size());
+        for (std::size_t w = 0; w < launch_windows.size(); ++w) {
+            LaunchWindow& window = launch_windows[w];
             if (window.batches == 0 || !speculates) { continue; } // no batch runs it
             for (std::uint32_t batch_size = window.min_batch; batch_size <= speculative_batch_limit;
                  ++batch_size) {
                 if (!window_runs_batch(window.batches, batch_size)) { continue; }
-                for (const GraphExecutionProfile planned : window_profiles(window, batch_size)) {
-                    window.graphs.profiles.emplace_back();
-                    DecodeGraphProfile& profile    = window.graphs.profiles.back();
-                    profile.batch_size             = batch_size;
-                    profile.min_execution_frontier = planned.min;
-                    profile.max_execution_frontier = planned.max;
-                    profile.topology_class =
-                        planned.topology_class * max_concurrency + (batch_size - 1U);
-                    capture_window(window, batch_size, planned, profile.definition);
+                const auto profiles = window_profiles(window, batch_size);
+                windows_planned[w] += graph_classes(profiles);
+                for (const GraphExecutionProfile& planned : profiles) {
+                    capture_window(window, batch_size, planned,
+                                   add_profile(window.graphs, batch_size, planned).definition);
                 }
             }
         }
 
-        instantiate_graph_family(ordinary_graphs, "ordinary");
-        for (LaunchWindow& window : launch_windows) {
+        const auto count = [&](const DecodeGraphFamily& family, std::size_t planned) {
+            graph_shapes += family.topologies.size();
+            graph_shapes_planned += planned;
+        };
+        instantiate_graph_family(ordinary_graphs, "ordinary", ordinary_planned);
+        count(ordinary_graphs, ordinary_planned);
+        for (std::size_t w = 0; w < launch_windows.size(); ++w) {
+            LaunchWindow& window = launch_windows[w];
             if (window.graphs.profiles.empty()) { continue; } // no batch runs this window
-            instantiate_graph_family(
-                window.graphs, speculative_backend == SpeculativeBackend::Mtp ? "MTP" : "DFlash");
+            instantiate_graph_family(window.graphs, speculative_label, windows_planned[w]);
+            count(window.graphs, windows_planned[w]);
         }
     }
 

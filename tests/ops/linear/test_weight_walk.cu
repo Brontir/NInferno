@@ -1,8 +1,8 @@
 // The companion of a decode graph (core/weight_walk.h) over the int8 ring tile's calls: the graph's
 // outputs are the same bytes with it and without it, it reads weights while a light kernel runs and
 // no unit twice, and it ends with its graph, or by itself where that does not come. Then the calls
-// it does not follow, a body that throws, a graph it does not pay for, and the boards the rule
-// gives one: there every tile here leaves room for it.
+// it does not follow, a body that throws, the race for the SMs with a graph's first kernel, a graph
+// it does not pay for, and the boards the rule gives one: there every tile here leaves room for it.
 #include "core/arena.h"
 #include "core/decode_graph.h"
 #include "core/device.h"
@@ -46,6 +46,35 @@ void expect(bool holds, const std::string& what) {
 __global__ void light_kernel(int cycles) {
     const long long start = clock64();
     while (clock64() - start < cycles) {}
+}
+
+// A kernel whose CTAs wait until all of them are on the board: `met` counts those that saw it.
+// Where they have no room for that, the ones that have a place give up after some 10 ms, and the
+// others run behind them. No clock of the board or the host decides which it was.
+struct Meeting {
+    int here = 0, met = 0;
+};
+
+// A graph's first kernel: a light one, and nobody is here yet.
+__global__ void opening_kernel(Meeting* meeting) {
+    if (blockIdx.x == 0 && threadIdx.x == 0) meeting->here = 0;
+    const long long start = clock64();
+    while (clock64() - start < 150'000) {}
+}
+
+__global__ void meeting_kernel(Meeting* meeting) {
+    if (threadIdx.x == 0) {
+        const long long start = clock64();
+        volatile int* here    = &meeting->here;
+        atomicAdd(&meeting->here, 1);
+        bool all = false, late = false;
+        while (!all && !late) {
+            all  = *here == static_cast<int>(gridDim.x);
+            late = clock64() - start > 25'000'000;
+        }
+        if (all) atomicAdd(&meeting->met, 1);
+    }
+    __syncthreads(); // the whole CTA stays until then
 }
 
 // The dense calls of a small model's round, a light kernel before each.
@@ -176,6 +205,7 @@ void check_graph(const DeviceContext& device, int tokens) {
     }
     const auto after = walk.totals(); // waits for the companions
     expect(after.launches == 3, "a companion a replay" + at);
+    expect(after.missed == 0, "no replay waits for one in vain" + at);
     expect(after.pieces > 0 && after.pieces <= 3 * round.pieces(),
            "the companions read " + std::to_string(after.pieces) + " of 3 x " +
                std::to_string(round.pieces()) + " pieces" + at);
@@ -276,78 +306,104 @@ void check_behind(const DeviceContext& device) {
            "and does so behind long work before the graph");
 }
 
-// A graph with a kernel that fills every SM: beside a companion on each it takes a second wave, so
-// the companion goes after the trial's replays, half of which ran with it. Two calls that never
-// begin, a share of two units of each for every warp, and a window that holds one of them: the
-// warps wait for the first call to the graph's end. A short kernel of one CTA first: the companion
-// has its places by the time the other one starts.
-void check_trial(const DeviceContext& device) {
-    int sms = 0;
-    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
-    constexpr int kTrial = 16;
-    constexpr int kWarps = 4;
-    WeightWalk walk(
-        WeightWalkShape{.blocks = sms, .warps = kWarps, .ahead_bytes = 1, .trial = kTrial});
-    const SmallCall followed(2 * sms * kWarps, sms * kWarps);
+// A graph beside a companion on every SM: a short kernel of `first` CTAs, the followed calls, by
+// `calls`, and a kernel of `ctas` CTAs an SM that wait for each other.
+struct Crowd {
+    static constexpr int kWarps = 4;
+
+    cudaStream_t stream;
+    int sms, shares, all;
+    WeightWalk walk;
+    SmallCall small; // two units a share, more shares than the companion has warps
+    DeviceBuffer meeting;
     DecodeGraphDefinition definition;
-    definition.capture(
-        device.stream,
-        [&] {
-            light_kernel<<<1, 32, 0, device.stream>>>(150'000);
-            for (int i = 0; i < 2; ++i) { (void)WeightWalk::marks(device.stream, followed.call); }
-            // 48 warps an SM, all it holds.
-            light_kernel<<<static_cast<unsigned>(3 * sms), 512, 0, device.stream>>>(500'000);
-        },
-        &walk);
     DecodeGraphExecutable graph;
-    graph.instantiate(definition);
-    std::uint64_t quarter = 0;
-    for (int replay = 0; replay < kTrial + 8; ++replay) {
+
+    template <class Calls>
+    Crowd(const DeviceContext& device, int trial, int first, int ctas, int threads,
+          std::size_t shared, Calls&& calls)
+        : stream(device.stream), sms(device.multiprocessor_count()),
+          shares(std::min(3 * sms * kWarps / 2, kWalkMostShares)), all(ctas * sms),
+          walk(WeightWalkShape{.blocks = sms, .warps = kWarps, .ahead_bytes = 1, .trial = trial}),
+          small(2 * shares, shares), meeting(sizeof(Meeting)) {
+        definition.capture(
+            stream,
+            [&] {
+                auto* const at = static_cast<Meeting*>(meeting.p);
+                opening_kernel<<<static_cast<unsigned>(first), 32, 0, stream>>>(at);
+                calls(*this);
+                meeting_kernel<<<static_cast<unsigned>(all), static_cast<unsigned>(threads), shared,
+                                 stream>>>(at);
+            },
+            &walk);
+        graph.instantiate(definition);
+    }
+
+    // Two calls that never begin, and a window that holds one of them: the companion reads that one
+    // and waits for it to the graph's end.
+    void two_calls() {
+        for (int i = 0; i < 2; ++i) {
+            expect(WeightWalk::marks(stream, small.call).words != nullptr,
+                   "marks for a call with room beside it");
+        }
+    }
+
+    // Replays one right behind the other: whether each time the last kernel's CTAs were all on the
+    // board at once.
+    bool meets(int replays = 1) {
+        meeting.fill(0);
+        for (int i = 0; i < replays; ++i) { graph.launch(stream); }
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        Meeting now;
+        meeting.copy_to_host(&now, sizeof(now));
+        expect(now.here == all, "every CTA of the last kernel ran");
+        return now.met == replays * all; // one of them can see the others come as it gives up
+    }
+};
+
+// Three CTAs an SM of 512 threads each take every warp the board has: beside a companion there is
+// no room for all of them.
+constexpr int kEveryWarp = 512;
+
+// So the companion goes after the trial's replays, half of which ran with it.
+void check_trial(const DeviceContext& device) {
+    constexpr int kTrial = 16, kAfter = 8;
+    Crowd crowd(device, kTrial, 1, 3, kEveryWarp, 0, [](Crowd& c) { c.two_calls(); });
+    const WeightWalk& walk = crowd.walk;
+    std::uint64_t quarter  = 0;
+    int met                = 0;
+    for (int replay = 0; replay < kTrial + kAfter; ++replay) {
         if (replay == kTrial / 4) quarter = walk.totals().pieces;
         if (replay == kTrial) expect(walk.verdicts().empty(), "no verdict within the trial");
-        graph.launch(device.stream);
-        CUDA_CHECK(cudaStreamSynchronize(device.stream));
+        met += crowd.meets() ? 1 : 0;
     }
     const auto totals = walk.totals();
     expect(totals.launches == kTrial / 2, "a companion for half of the trial, none after");
+    expect(met == kTrial / 2 + kAfter, "which takes a light kernel's SMs");
     expect(quarter > 0 && totals.pieces == 2 * quarter,
            "it reads as much after the replays without one as before them");
     const auto verdicts = walk.verdicts();
     expect(verdicts.size() == 1 && !verdicts[0].stays && verdicts[0].calls == 2 &&
-               verdicts[0].with_ms > 1.5 * verdicts[0].without_ms,
-           "a companion that takes a light kernel's SMs goes");
+               verdicts[0].with_ms > verdicts[0].without_ms,
+           "and goes for it");
 }
 
-// The companion takes no shared memory of its SMs: beside one on each the graph of check_trial has
-// its last kernel, now of two CTAs an SM with 40 KiB each, in one wave.
+// The companion takes no shared memory of its SMs: there is room for two CTAs of 40 KiB beside it.
+// Nor does it come to them after the graph's first kernel, whose split of an SM's memory it would
+// keep, with no room for the two. Where no graph waits for its companion it comes too late in 97 %
+// of these replays on RTX 50: a first kernel on half of the SMs, behind a trial's event.
 void check_shared_memory(const DeviceContext& device) {
-    int sms = 0;
-    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
-    constexpr int kTrial = 8;
-    constexpr int kWarps = 4;
-    WeightWalk walk(
-        WeightWalkShape{.blocks = sms, .warps = kWarps, .ahead_bytes = 1, .trial = kTrial});
-    const SmallCall followed(2 * sms * kWarps, sms * kWarps);
-    DecodeGraphDefinition definition;
-    definition.capture(
-        device.stream,
-        [&] {
-            light_kernel<<<1, 32, 0, device.stream>>>(150'000);
-            for (int i = 0; i < 2; ++i) { (void)WeightWalk::marks(device.stream, followed.call); }
-            light_kernel<<<static_cast<unsigned>(2 * sms), 128, std::size_t{40} << 10,
-                           device.stream>>>(500'000);
-        },
-        &walk);
-    DecodeGraphExecutable graph;
-    graph.instantiate(definition);
-    for (int replay = 0; replay <= kTrial; ++replay) {
-        graph.launch(device.stream);
-        CUDA_CHECK(cudaStreamSynchronize(device.stream));
+    constexpr int kReplays = 32, kTimes = 8;
+    // The first quarter of a trial's replays all have a companion.
+    Crowd crowd(device, 4 * kTimes * kReplays, device.multiprocessor_count() / 2, 2, 128,
+                std::size_t{40} << 10, [](Crowd& c) { c.two_calls(); });
+    for (int time = 0; time < kTimes; ++time) {
+        expect(crowd.meets(kReplays), "a kernel finds the shared memory of a companion's SMs free");
     }
-    expect(walk.totals().pieces > 0, "a companion beside the kernel");
-    const auto verdicts = walk.verdicts();
-    expect(verdicts.size() == 1 && verdicts[0].with_ms < 1.2 * verdicts[0].without_ms,
-           "which finds the shared memory of its SMs free");
+    const auto totals = crowd.walk.totals();
+    expect(totals.launches == kTimes * kReplays && totals.pieces > 0 && totals.sms == crowd.sms,
+           "a companion on every SM");
+    expect(totals.missed == 0, "no graph waits for one in vain");
 }
 
 // The CTAs of a followed call as the companion sees them, done.
@@ -356,91 +412,56 @@ __global__ void done_kernel(WalkMarks marks, int shares) {
     if (share < shares) marks.words[share] = marks.call << 16 | 0xffff;
 }
 
-// The companion leaves a graph's last call alone. The graph is check_trial's, but its first call is
-// done before the kernel of every warp starts, which takes one wave.
+// The companion leaves a graph's last call alone: once the call before it is done, there is room
+// for the kernel of every warp.
 void check_last(const DeviceContext& device) {
-    int sms = 0;
-    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
-    constexpr int kTrial = 8;
-    constexpr int kWarps = 4;
-    const int shares     = std::min(sms * kWarps, kWalkMostShares);
-    WeightWalk walk(
-        WeightWalkShape{.blocks = sms, .warps = kWarps, .ahead_bytes = 1, .trial = kTrial});
-    const SmallCall small(2 * shares, shares);
-    DecodeGraphDefinition definition;
-    definition.capture(
-        device.stream,
-        [&] {
-            const WalkMarks first = WeightWalk::marks(device.stream, small.call);
-            light_kernel<<<1, 32, 0, device.stream>>>(150'000);
-            done_kernel<<<1, 1024, 0, device.stream>>>(first, shares);
-            (void)WeightWalk::marks(device.stream, small.call);
-            light_kernel<<<1, 32, 0, device.stream>>>(150'000);
-            light_kernel<<<static_cast<unsigned>(3 * sms), 512, 0, device.stream>>>(500'000);
-        },
-        &walk);
-    DecodeGraphExecutable graph;
-    graph.instantiate(definition);
-    for (int replay = 0; replay <= kTrial; ++replay) {
-        graph.launch(device.stream);
-        CUDA_CHECK(cudaStreamSynchronize(device.stream));
+    constexpr int kReplays = 8;
+    Crowd crowd(device, 0, 1, 3, kEveryWarp, 0, [](Crowd& c) {
+        const WalkMarks first = WeightWalk::marks(c.stream, c.small.call);
+        done_kernel<<<1, 1024, 0, c.stream>>>(first, c.shares);
+        (void)WeightWalk::marks(c.stream, c.small.call);
+        light_kernel<<<1, 32, 0, c.stream>>>(150'000);
+    });
+    for (int replay = 0; replay < kReplays; ++replay) {
+        expect(crowd.meets(), "no companion beside the last call");
     }
-    const auto totals = walk.totals();
-    expect(totals.pieces == static_cast<std::uint64_t>(totals.launches) * 2 * shares,
+    const auto totals = crowd.walk.totals();
+    expect(totals.pieces == std::uint64_t{kReplays} * 2 * static_cast<unsigned>(crowd.shares),
            "a unit a share of either call, all that the window holds");
-    const auto verdicts = walk.verdicts();
-    expect(verdicts.size() == 1 && verdicts[0].with_ms < 1.2 * verdicts[0].without_ms,
-           "no companion beside the last call");
 }
 
-// A call whose CTAs leave the companion no place on their SMs ends it: the graph is check_trial's,
-// and its kernel of every warp, behind such a call, takes one wave. A graph that begins with such a
-// call has no companion.
+// A call whose CTAs leave the companion no place on their SMs ends it: behind such a call there is
+// room for the kernel of every warp. A graph that begins with such a call has no companion.
 void check_crowded(const DeviceContext& device) {
-    int sms = 0;
-    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
-    constexpr int kTrial = 8;
-    constexpr int kWarps = 4;
-    WeightWalk walk(
-        WeightWalkShape{.blocks = sms, .warps = kWarps, .ahead_bytes = 1, .trial = kTrial});
-    const SmallCall small(2 * sms * kWarps, sms * kWarps);
-    DecodeGraphDefinition definition, first;
-    definition.capture(
-        device.stream,
-        [&] {
-            expect(WeightWalk::follows(device.stream), "a capture that asks for a companion");
-            light_kernel<<<1, 32, 0, device.stream>>>(150'000);
-            for (int i = 0; i < 2; ++i) {
-                expect(WeightWalk::marks(device.stream, small.call).words != nullptr,
-                       "marks for a call with room beside it");
-            }
-            expect(WeightWalk::marks(device.stream, small.call, false).words == nullptr,
-                   "none for one without");
-            expect(WeightWalk::marks(device.stream, small.call).words == nullptr,
-                   "none for those after it");
-            light_kernel<<<static_cast<unsigned>(3 * sms), 512, 0, device.stream>>>(500'000);
-        },
-        &walk);
+    Crowd crowd(device, 0, 1, 3, kEveryWarp, 0, [](Crowd& c) {
+        expect(WeightWalk::follows(c.stream), "a capture that asks for a companion");
+        c.two_calls();
+        expect(WeightWalk::sms_held(c.stream) == c.sms && WeightWalk::sms_held(nullptr) == 0,
+               "it holds its SMs, on the graph's stream");
+        expect(WeightWalk::sms_held(c.stream, c.sms - 1) == c.sms - 1 &&
+                   WeightWalk::sms_held(c.stream) == c.sms - 1,
+               "less one for a kernel that needs it");
+        expect(WeightWalk::marks(c.stream, c.small.call, false).words == nullptr,
+               "none for one without");
+        expect(WeightWalk::sms_held(c.stream) == 0, "and gives them back before that call");
+        expect(WeightWalk::marks(c.stream, c.small.call).words == nullptr,
+               "none for those after it");
+    });
     expect(!WeightWalk::follows(device.stream), "nothing is followed after the capture");
-    expect(definition.kernel_nodes() == 3, "one end node, before the call without room");
-    DecodeGraphExecutable graph;
-    graph.instantiate(definition);
-    for (int replay = 0; replay <= kTrial; ++replay) {
-        graph.launch(device.stream);
-        CUDA_CHECK(cudaStreamSynchronize(device.stream));
+    expect(crowd.definition.kernel_nodes() == 3, "one end node, before the call without room");
+    for (int replay = 0; replay < 8; ++replay) {
+        expect(crowd.meets(), "no companion beside the calls after it");
     }
-    expect(walk.totals().pieces > 0, "a companion beside the calls before it");
-    const auto verdicts = walk.verdicts();
-    expect(verdicts.size() == 1 && verdicts[0].with_ms < 1.2 * verdicts[0].without_ms,
-           "and none beside those after it");
+    expect(crowd.walk.totals().pieces > 0, "but one beside those before it");
 
+    DecodeGraphDefinition first;
     first.capture(
         device.stream,
         [&] {
-            (void)WeightWalk::marks(device.stream, small.call, false);
+            (void)WeightWalk::marks(device.stream, crowd.small.call, false);
             light_kernel<<<1, 32, 0, device.stream>>>(1);
         },
-        &walk);
+        &crowd.walk);
     expect(first.kernel_nodes() == 1, "a graph without a companion gets no end node");
 }
 
@@ -584,27 +605,36 @@ void check_late(const DeviceContext& device) {
 
 // Companions whose graphs are never launched: the first reads all it may and ends, the second waits
 // for the first one's graph to end and gives up, and those after it do not wait at all, until twice
-// as many have come.
+// as many have come: the second gives up before the 18th, 2 x 1 + 16. One that waits does so for
+// 60 ms or more by the board's clock. The host's clock counts what else holds up the host too, so
+// the least time of three goes.
 void check_gives_up(const DeviceContext& device) {
-    WeightWalk walk(WeightWalkShape{.blocks = 2, .warps = 2, .ahead_bytes = 1 << 20});
     const SmallCall small;
-    walk.begin(device.stream);
-    expect(WeightWalk::marks(device.stream, small.call).words != nullptr, "marks for the call");
-    const auto plan = walk.plan(1);
-    std::vector<double> seconds;
-    for (int i = 0; i < 20; ++i) {
-        const auto start = std::chrono::steady_clock::now();
-        walk.launch(*plan, device.stream);
-        (void)walk.totals(); // waits for it
-        seconds.push_back(
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    std::vector<double> least(20, 1.0);
+    for (int time = 0; time < 3; ++time) {
+        WeightWalk walk(WeightWalkShape{.blocks = 2, .warps = 2, .ahead_bytes = 1 << 20});
+        walk.begin(device.stream);
+        expect(WeightWalk::marks(device.stream, small.call).words != nullptr, "marks for the call");
+        const auto plan = walk.plan(1);
+        for (double& seconds : least) {
+            const auto start = std::chrono::steady_clock::now();
+            walk.launch(*plan, device.stream);
+            (void)walk.totals(); // waits for it
+            const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
+            seconds                                  = std::min(seconds, took.count());
+        }
+        // Each launch counts the one before.
+        const WeightWalk::GaveUp gave_up = walk.gave_up();
+        expect(gave_up.replays == 2 && gave_up.graphs == 1,
+               "two companions of one graph gave up, counted " + std::to_string(gave_up.replays) +
+                   " of " + std::to_string(gave_up.graphs));
     }
-    // The second gives up before the 18th comes: 2 x 1 + 16.
     for (int i = 0; i < 20; ++i) {
-        const bool waits = i == 1 || i == 18;
-        expect(waits ? seconds[i] > 0.01 && seconds[i] < 1.0 : seconds[i] < 0.01,
+        const double seconds = least[static_cast<std::size_t>(i)];
+        const bool waits     = i == 1 || i == 18;
+        expect(waits ? seconds > 0.04 && seconds < 1.0 : seconds < 0.04,
                "companion " + std::to_string(i) + (waits ? " waits, to a limit: " : " waits: ") +
-                   std::to_string(seconds[i]) + " s");
+                   std::to_string(seconds) + " s");
     }
 }
 

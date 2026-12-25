@@ -15,6 +15,10 @@
 #include <string>
 #include <vector>
 
+namespace ninferno {
+struct DeviceClass;
+}
+
 namespace ninferno::runtime {
 
 class Backend;
@@ -29,6 +33,11 @@ void validate_engine_options(const EngineOptions& options);
 // ops/generic/route_duel.h). They order the speed routes of the relative ranking: an exact engine
 // has none, and neither has one under another route policy.
 [[nodiscard]] bool takes_route_duels(const EngineOptions& options);
+// How the rounds of `board` give the companion's tile under these options (--round-tiles): Off
+// where no companion runs beside the decode graphs (--weight-walk, its rule, the graphs), in an
+// exact engine and under another route policy; and where the rounds would be timed (Auto) by a
+// start that times nothing (--start-timing off).
+[[nodiscard]] RoundTiles round_tiles_of(const EngineOptions& options, const DeviceClass& board);
 
 // The Engine's own entry, CPU-only and before the device: the route options checked
 // (ops::check_route_options: one that cannot be read is refused), then normalize_engine_options.
@@ -94,9 +103,10 @@ struct ContextResolution {
 // every width is its own class, above that the classes come from the route layer's own choice
 // points - the compiled C++ band edges, the loaded route table's breakpoints and the tile variants,
 // warmup_widths.h), the probe Programs that captured every decode graph class at the fitted
-// context, its time, the free Device memory it took for good (kernel code and the stack's local
-// memory, from a zero stack limit), and the CUDA stack limit before it (the driver's default) and
-// after it (S, the largest frame the plan launched) with the warm-up step that last raised it.
+// context, its time, the free Device memory it took for good (kernel code, the stack's local
+// memory, from a zero stack limit, and the graphs a driver keeps), and the CUDA stack limit before
+// it (the driver's default) and after it (S, the largest frame the plan launched) with the warm-up
+// step that last raised it.
 struct KernelWarmUpResolution {
     bool ran                             = false;
     std::uint32_t prefill_widths         = 0; // the covered range's upper edge (1..N)
@@ -104,6 +114,8 @@ struct KernelWarmUpResolution {
     std::uint32_t graph_passes           = 0;
     double seconds                       = 0.0;
     std::size_t lasting_bytes            = 0;
+    std::size_t planned_bytes             = 0; // the selected rung's allowances for them
+    std::size_t allowance_bytes           = 0; // for the code and the stack, run or not
     std::size_t stack_limit_before_bytes = 0;
     std::size_t stack_limit_bytes         = 0;
     std::size_t stack_limit_planned_bytes = 0; // plan_frame_bytes

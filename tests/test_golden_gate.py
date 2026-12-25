@@ -165,7 +165,7 @@ NOT_DECIDING = {
     "src/core/per_device.cpp",  # the current device's ordinal (cudaGetDevice) for PerDevice (#620)
     "src/core/device_class_asks.h",  # how often a thread asked for its board, for the tests
     "src/core/sys.cpp", "src/core/sys.h", "src/core/tensor.cpp", "src/core/tensor.h",
-    "src/core/tune_timer.cu", "src/core/tune_timer.h", "src/core/units.h",
+    "src/core/tune_timer.cu", "src/core/tune_timer.h", "src/core/filler_step.h", "src/core/units.h",
     "src/core/weight_view.cpp", "src/core/weight_view.h",
     # generic_gemm.cpp records capture IDs for the offline replay audit. The graph runner
     # and its NVTX ranges observe launches and do not supply a selector input.

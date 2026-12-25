@@ -1,8 +1,10 @@
 #pragma once
 
-// A start's duels (route_duel.h), with a device: the dense calls its round graphs launch are
-// recorded while a Program captures them, and those no earlier start has settled are timed on the
-// model's own weights (round_timer.h) before the served Program captures its graphs.
+// A start's duels and its rounds' word on the tile (route_duel.h), with a device: the dense calls
+// its round graphs launch are recorded while a Program captures them. Beside a companion the
+// kinds of round no earlier start has settled are replayed with the tile and without it, and the
+// calls no earlier start has settled are timed on the model's own weights (round_timer.h), both
+// before the served Program captures its graphs.
 
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/round_timer.h"
@@ -25,6 +27,7 @@ namespace ninferno::ops::detail::generic {
 struct RecordedCall : TimedCall {
     int lanes    = 1; // the sequences of the round
     int launches = 0; // over every graph recorded
+    int paired   = 0; // of them, those another call's launch did the work of
 };
 
 // Records the calls the calling thread captures into graphs while it lives. One a thread at a time.
@@ -48,18 +51,21 @@ public:
 
 private:
     friend void record_call(const Problem& problem, const Call& call, const OwnLaunch& own,
-                            cudaStream_t stream);
+                            bool paired, cudaStream_t stream);
     std::vector<RecordedCall> calls_;
     std::vector<Graph> graphs_;
     std::size_t last_bytes_ = 0; // of the last graph's last call's weight
 };
 
-// Whether the calling thread records its calls: a start does, before its duels.
+// Whether the calling thread records its calls: a start does, before its rounds and duels.
 [[nodiscard]] bool records_dense_calls() noexcept;
 
 // The dispatchers' hooks: nothing on a thread without a recorder. A call of the generic path
 // (generic::run), and one a registered shape's own kernel runs (run_registered).
 void record_dense_call(const Problem& problem, const Call& call, cudaStream_t stream);
+// A half of a gated pair of one launch: the rounds time the tile for it, and no duel, which would
+// time it alone.
+void record_paired_call(const Problem& problem, const Call& call, cudaStream_t stream);
 void record_own_call(const Call& call, LinearPolicy policy, const OwnLaunch& own,
                      cudaStream_t stream);
 
@@ -83,26 +89,31 @@ struct DuelReport {
     int changed       = 0; // of them won by another route than the one the call took
     int known         = 0; // calls an earlier start timed
     int known_changed = 0; // of them, those on another route than they would take
-    int on_tile       = 0; // calls whose rounds gave them the tile, in this start or before
     int left          = 0; // calls not worth a duel, past the seconds, or without a sound one
+    int not_worth     = 0; // of them, where none was timed: all that would save too little together
     int no_room       = 0; // calls worth one whose rows need more than the bytes
     int failed        = 0; // duels that threw
     int rows          = 0; // timed over all duels
     int lengthened    = 0; // of them, by other work on the board (Duel::lengthened)
+    int retaken       = 0; // turns taken again, at the pace the board had left (round_timer.h)
+    int unsettled     = 0; // waits for a pace that ended without one
+    int unpaced       = 0; // calls whose duel the board left its pace in: they keep their routes
+    int duels         = 0; // held in all, a call's again and again each
+    int duels_unpaced = 0; // of them, those the board left its pace in
     std::string error;     // what the first of them threw
-    bool busy = false;     // other work had the board (board_busy): no winner is kept
+    bool busy = false;     // other work had the board (board_busy), or it kept no pace
+                           // (board_unpaced): no winner is kept
     std::string unwritten; // why the winners serve this start alone, where the file took none
     double seconds = 0;
-    TileReport tiles; // of the rounds before the duels
 
     [[nodiscard]] std::string text() const; // a line of the start's log
 };
 
 // Holds the duels of `calls` that are worth one (duel_order) on the current device, within
-// `limits`, and keeps the winners and writes them with what `tiles` gave; a call without one keeps
-// its route, and the next start considers it again. The calling thread's route policy, device and
-// `stream` are the engine's.
+// `limits`, and keeps the winners and writes them; a call without one keeps its route, and the next
+// start considers it again. A call its rounds gave the tile has none. The calling thread's route
+// policy, device and `stream` are the engine's.
 DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& limits,
-                      cudaStream_t stream, TileReport tiles = {});
+                      cudaStream_t stream);
 
 } // namespace ninferno::ops::detail::generic

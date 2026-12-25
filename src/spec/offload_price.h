@@ -30,9 +30,12 @@ struct OffloadPrice {
 // server per stream count, put that ratio 15-30 % low as a server sees it. Quadro GV100, whose
 // cache at 4-8 GiB holds nearly every expert a call reads, is left out.)
 //
-// The distinct routed experts a call reads, over experts_used: g(C (1 + 0.649 (rows - 1))),
-// g(n) = (1 - (1 - v)^n) / v at v = min(0.99, 0.719 u^0.577): skewed routing draws from fewer
-// experts than there are (a request's rows and the requests share the popular ones).
+// The distinct routed experts a call of a server reads, over experts_used, as the misses were
+// fitted with it (the share below is of these): drawn from a pool of equals smaller than the layer,
+// 1 / (0.719 routed^0.577) experts' worth of one token's, each further row of a request drawing
+// 0.649 of its first's. The counters it was fitted to are of a server whose requests come and go,
+// so it reads fewer than a step of `streams` requests that all answer (moe_call_spread,
+// spec/moe_spread.h, which the round's price takes).
 [[nodiscard]] double offload_call_spread(const PassFacts& pass, double rows,
                                          std::int32_t streams) noexcept;
 // The share of those the cache misses at a cache holding `cache_fraction` of the experts, a token
@@ -53,8 +56,8 @@ struct OffloadPrice {
                                            const OffloadPrice& price, std::int32_t streams = 1,
                                            double drafted = -1);
 // Adds each measurement's misses (offload_round_seconds of each round, or of each token of a
-// plain decode) in the profile's seconds (its lab board's plain pass over this card's, both priced
-// from the facts: what the price leaves out of either cancels; 1 for the card's own tune), prices
+// plain decode) in the profile's seconds (its plain step over this card's by the price: 1 of a
+// profile priced here, and where nothing prices the step), prices
 // them into the joint verify's scale at every stream count it holds (joint_scale,
 // round_price_one: the load table facts_load derives) and selects again with `options`. A profile
 // without a plain decode measurement, facts without routed experts or a price with no link are

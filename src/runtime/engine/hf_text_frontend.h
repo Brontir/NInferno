@@ -38,8 +38,6 @@ void build_hf_tokenizer(const artifact::Reader& reader);
 // --activations int8 (it would run as fast) and --state-dtype bf16|f16 (it keeps no Gated
 // DeltaNet state). `family` names the model in the error.
 void refuse_qwen_only_options(const EngineOptions& options, std::string_view family);
-// --expert-offload, refused for a family whose loader keeps its routed experts in device memory.
-void refuse_expert_offload(const EngineOptions& options, std::string_view family);
 
 // Builds the HF tokenizer over `files`, checks that its public vocabulary is a contiguous domain
 // within the `embedding_rows`, and sets out.make_frontend. Returns the public vocabulary. `family`

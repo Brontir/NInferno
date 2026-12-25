@@ -1,3 +1,4 @@
+#include "ops/softmax_attention/common/causal_geometry.h"
 #include "core/device_traits.h"
 #include "product/plan/plan_facts.h"
 
@@ -19,6 +20,7 @@
 #include "core/machine_facts.h"
 #include "core/moe_w4a8_blocks.h"
 #include "core/weight_view.h"
+#include "spec/artifact_round_facts.h"
 #include "spec/pairs.h"
 
 #include <cuda_runtime.h>
@@ -32,6 +34,7 @@
 #include <limits>
 #include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <functional>
@@ -271,6 +274,10 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
     s.hidden        = static_cast<std::int32_t>(g.hidden);
     s.output_rows   = static_cast<std::int32_t>(g.vocab);
     s.public_tokens = static_cast<std::int32_t>(g.vocab);
+    s.layers        = g.layers;
+    s.query_heads   = static_cast<std::int32_t>(g.query_heads);
+    s.experts       = g.experts > 1 && g.experts_used > 0;
+    s.layer_inputs  = g.ple_width > 0 && s.family == models::StateFamily::Gemma4;
     s.full_layers   = g.full_layers;
     s.kv_heads      = per_layer(g.full_kv_total, g.full_layers);
     s.head_dim      = static_cast<std::int32_t>(g.full_key);
@@ -315,6 +322,7 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
             return "an Inkling 2 model without sliding visits or convolution channels";
         }
         s.recurrent_layers = s.full_layers + s.sliding_layers;
+        s.layers           = s.recurrent_layers;
         s.conv_channels    = g.conv_channels;
         return {};
     }
@@ -330,6 +338,10 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
             return "the hyper-connection or QSA indexer geometry is unknown";
         }
         s.indexer_width = static_cast<std::int32_t>(g.indexer_key / g.indexer_ratio);
+        if (s.head_dim == ops::detail::kCausalHeadDim &&
+            ops::detail::causal_geometry_supported(s.query_heads, s.kv_heads)) {
+            s.indexer_dense_keys = g.indexer_top_k + g.indexer_ratio - 1;
+        }
         s.hc_streams    = static_cast<std::int32_t>(g.hc_streams);
         // The program's hidden is the whole residual (streams x hidden: the prefill and round
         // hidden buffers and the continuation hidden, which the MTP head reads), as the start's
@@ -347,6 +359,8 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
             return "the recurrent mixers' geometry is unknown";
         }
         s.recurrent_layers = g.recurrent_layers;
+        s.layers           = s.full_layers + s.recurrent_layers;
+        if (g.nemochonk_index_key != 0) { s.indexer_dense_keys = g.indexer_top_k; }
         s.value_heads      = static_cast<std::int32_t>(heads);
         s.value_dim = static_cast<std::int32_t>(static_cast<std::uint64_t>(g.ssm_inner) / heads);
         s.key_heads = static_cast<std::int32_t>(g.ssm_groups);
@@ -1549,6 +1563,60 @@ ArtifactFormats artifact_formats(const artifact::Directory& dir) {
 
 namespace {
 std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& head);
+
+// A tensor's weights in the pass that reads them (spec::PassFacts), its matrix among the linears of
+// its shape and format; a bank of routed experts ([k, n, experts]) apart.
+void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool expert, bool head) {
+    const auto values = static_cast<double>(t.elements());
+    (expert ? pass.expert_bytes : pass.bytes) += static_cast<double>(t.bytes);
+    (expert ? pass.expert_params : pass.params) += values;
+    if (t.name.ends_with(".ssm_out.weight") && !t.ne.empty()) {
+        pass.recurrent += static_cast<double>(t.ne[0]);
+    }
+    if (t.ne.size() < 2 || t.ne[0] < 32 || !t.name.ends_with(".weight")) { return; }
+    const spec::LinearGroup one{.format = spec::facts_format(format_of_ggml(t.type)),
+                                .n      = static_cast<std::int64_t>(t.ne[1]),
+                                .k      = static_cast<std::int64_t>(t.ne[0]),
+                                .count  = static_cast<std::int32_t>(t.ne.size() > 2 ? t.ne[2] : 1),
+                                .head   = head,
+                                .expert = expert,
+                                .a16    = head};
+    const auto same = std::find_if(pass.linears.begin(), pass.linears.end(), [&](const auto& g) {
+        return g.format == one.format && g.n == one.n && g.k == one.k && g.head == one.head &&
+               g.expert == one.expert;
+    });
+    if (same != pass.linears.end()) {
+        same->count += one.count;
+    } else {
+        pass.linears.push_back(one);
+    }
+}
+
+// PlanSourceFacts::round_facts from the passes add_weights filled: the layers, the output head (the
+// token table where the two are tied) and the NextN layers. Null without layers or a head.
+std::shared_ptr<const spec::RoundFacts> round_facts_of(spec::PassFacts layers, spec::PassFacts head,
+                                                       spec::PassFacts mtp, const Geometry& g) {
+    if (layers.bytes <= 0 || head.bytes <= 0) { return nullptr; }
+    const auto routed = [&](spec::PassFacts& p) {
+        if (p.expert_bytes <= 0) { return true; }
+        p.experts      = static_cast<std::int32_t>(g.experts);
+        p.experts_used = static_cast<std::int32_t>(g.experts_used);
+        return p.experts > 0 && p.experts_used > 0 && p.experts_used <= p.experts;
+    };
+    if (!routed(layers) || !routed(mtp)) { return nullptr; }
+    auto out    = std::make_shared<spec::RoundFacts>();
+    out->target = std::move(layers);
+    out->target.bytes += head.bytes;
+    out->target.params += head.params;
+    out->target.linears.insert(out->target.linears.end(), head.linears.begin(), head.linears.end());
+    if (mtp.bytes > 0) {
+        out->drafters.emplace(
+            "mtp",
+            spec::DraftFacts{.pass = std::move(mtp), .rows = 1, .per_draft = true, .head = head});
+    }
+    out->head = std::move(head);
+    return out;
+}
 } // namespace
 
 PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t file_bytes) {
@@ -1590,6 +1658,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     std::set<std::string> expert_up, expert_down; // the routed banks' formats
     std::string head_format;
     std::uint64_t head_rows = 0;
+    spec::PassFacts layers_read, head_read, table_read, mtp_read; // what a round's passes read
     for (const auto& t : head.tensors) {
         tensor_bytes += t.bytes;
         if (starts_with(t.name, "per_layer_token_embd.") && g.model_type == "qwen4_moe_text") {
@@ -1604,6 +1673,14 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
         const auto block = block_of(t.name);
         const bool mtp   = g.mtp && block && *block >= g.layers;
         if (mtp) { mtp_bytes += t.bytes; }
+        if (t.name == "output.weight") {
+            add_weights(head_read, t, false, true);
+        } else if (t.name == "token_embd.weight") {
+            add_weights(table_read, t, false, true);
+        } else if (!starts_with(t.name, "per_layer_token_embd.")) {
+            add_weights(mtp ? mtp_read : layers_read, t, t.name.find("_exps.") != std::string::npos,
+                        false);
+        }
         // Routed expert banks (ffn_{gate,up,down}_exps; the shared expert is *_shexp).
         if (block && t.name.find("_exps.") != std::string::npos) {
             (mtp ? mtp_routed : routed) += t.bytes;
@@ -1707,6 +1784,11 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     // A split part's table lists its own tensors only: the elements of the whole are not known.
     out.model.weight_elements = whole ? elements : 0;
     if (!whole && !has_output) { out.model.params = 0; }
+    if (whole) {
+        out.round_facts =
+            round_facts_of(std::move(layers_read), std::move(has_output ? head_read : table_read),
+                           std::move(mtp_read), g);
+    }
     // The prefill's tail calls from the GGUF's own frontend, as plan_facts_of_artifact reads its
     // conversion's (a part without the vocabulary: none counted).
     if (!models::family_joins_prefill(out.model.state.family)) {

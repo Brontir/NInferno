@@ -71,6 +71,7 @@ struct GraphExecutionProfile {
     std::uint32_t min            = 0;
     std::uint32_t max            = 0;
     std::uint32_t topology_class = 0;
+    std::uint32_t nodes          = 0; // the most its graph has
 };
 
 // Program-minted shortlist metadata. It only narrows catalog inspection; Program still performs
@@ -1064,6 +1065,8 @@ public:
     [[nodiscard]] PhysicalUsageSnapshot physical_usage() const noexcept;
     // The model's expert offload cache counters into `out` (RuntimeStats::expert_cache_*).
     void report_expert_cache(RuntimeStats& out) const noexcept;
+    // The companions that gave up into `out` (RuntimeStats::weight_walk_*).
+    void report_weight_walk(RuntimeStats& out) const noexcept;
     [[nodiscard]] MemorySummary memory_summary() const noexcept;
     void reset_memory_peaks() noexcept;
 

@@ -1915,10 +1915,31 @@ Json App::plan_json_idle(const std::string& repo, const std::string& hub, int gp
             return gguf_mtp(repo, hub, commit, label);
         };
     }
+    // What a round of each quantization's own file reads, of those whose tensor table is known: the
+    // facts are the smallest file's (kv_json's), the others' tables those kept.
+    product::PlannedSubjects::RoundFactsOf round_facts_of;
+    if (gguf) {
+        const product::QuantListing* smallest = nullptr;
+        for (const auto& q : listing) {
+            if (!q.drafter && q.format == "gguf" && (!smallest || q.bytes < smallest->bytes)) {
+                smallest = &q;
+            }
+        }
+        round_facts_of = [this, own = facts->round_facts,
+                          of_facts = smallest ? smallest->quant : std::string(),
+                          tables   = hub_key(repo, hub) + "@" + commit + "|"](
+                             const std::string& label) -> std::shared_ptr<const spec::RoundFacts> {
+            if (label == of_facts) { return own; }
+            const std::lock_guard lock(sizes_mutex_);
+            const auto it = gguf_tables_.find(tables + label);
+            return it != gguf_tables_.end() && it->second ? it->second->round_facts : nullptr;
+        };
+    }
     // Kept with the "now" context (plan_now_): the inputs' subjects point into it.
     const auto subjects_kept = std::make_shared<product::PlannedSubjects>(
         product::PlannedTarget{.repo = repo, .facts = *facts, .gguf = gguf, .commit = commit},
-        inputs.gpu, std::move(conversion_of), std::filesystem::path{}, std::move(mtp_of));
+        inputs.gpu, std::move(conversion_of), std::filesystem::path{}, std::move(mtp_of),
+        std::move(round_facts_of));
     product::PlannedSubjects& subjects = *subjects_kept;
     std::string weights; // the named quantization's (none for the table: each row its own)
     for (const auto& q : listing) {

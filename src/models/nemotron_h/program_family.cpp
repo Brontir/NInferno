@@ -651,9 +651,16 @@ StateShape state_shape(const Config& config, std::int32_t public_tokens) {
         .key_dim     = g.state,
         // NemoChonk: the DSA indexer's key a position beside every attention layer's keys.
         .indexer_width = config.variant == Variant::NemoChonk ? config.indexer_dim : 0,
-        .hidden        = config.hidden_size,
-        .output_rows   = config.vocab_size,
-        .public_tokens = public_tokens,
+        .layers        = config.count(Block::Attention) +
+                  config.count(config.variant == Variant::NemoChonk ? Block::Gdp : Block::Mamba),
+        .query_heads        = config.query_heads,
+        .indexer_dense_keys = config.variant == Variant::NemoChonk
+                                  ? static_cast<std::uint32_t>(config.indexer_top_k)
+                                  : 0U,
+        .experts            = true,
+        .hidden             = config.hidden_size,
+        .output_rows        = config.vocab_size,
+        .public_tokens      = public_tokens,
     };
 }
 

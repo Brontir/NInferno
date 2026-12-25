@@ -28,6 +28,7 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -115,7 +116,8 @@ public:
     void abandon() noexcept;
 
     // Around the launch of one replay of the graph on `stream`: its companion, if this replay runs
-    // with one, which begins when the graph does, after all that was launched there before.
+    // with one. It comes after all that was launched there before, and the graph after it: once its
+    // CTAs stand on their SMs. A replay without one launches nothing here.
     void launch(const Plan& plan, cudaStream_t stream);
     void launched(const Plan& plan, cudaStream_t stream);
 
@@ -137,15 +139,22 @@ public:
     // tokens on an RTX 4090, 115 MB of keys and values a layer and 72 of L2, spent as much on
     // weights read twice as the companion saves.
     static void passes(cudaStream_t stream, std::uint64_t bytes) noexcept;
+    // The SMs a companion holds at this point of the capture on `stream`, until the graph ends; 0
+    // where none runs. For a grid whose CTAs all have to stand at once: launch_cooperative
+    // (core/cooperative_launch.cuh) keeps it to the others. One that needs more of them than the
+    // companion leaves says so by `most`: the graph's companion then holds no more than that, one
+    // at least.
+    static int sms_held(cudaStream_t stream, int most = std::numeric_limits<int>::max()) noexcept;
 
     // The warps of a companion, over all its CTAs.
     [[nodiscard]] int warps() const noexcept;
 
     // What the companions of this object have done: their launches, and the pieces they read, 32
-    // rows of a unit each; the SMs the last of them found free of its other CTAs; and the registers
-    // a thread of theirs holds. Waits for the last of them.
+    // rows of a unit each; the graphs that waited in vain for theirs to begin; the SMs the last of
+    // them found free of its other CTAs; and the registers a thread of theirs holds. Waits for the
+    // last of them.
     struct Totals {
-        std::uint64_t launches = 0, pieces = 0;
+        std::uint64_t launches = 0, pieces = 0, missed = 0;
         int sms = 0, registers = 0;
     };
 
@@ -160,6 +169,15 @@ public:
     };
 
     [[nodiscard]] std::vector<Verdict> verdicts() const;
+
+    // The replays whose companion gave up, 70 to 100 ms after it began, and the graphs they were
+    // of. Such a replay took that long by itself, or a kernel of it waited for the companion. Of
+    // each graph as of its latest launch; any thread may ask.
+    struct GaveUp {
+        std::uint64_t replays = 0, graphs = 0;
+    };
+
+    [[nodiscard]] GaveUp gave_up() const noexcept;
 
 private:
     struct Impl;
