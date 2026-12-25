@@ -84,10 +84,12 @@ __global__ void __launch_bounds__(128)
                        const __nv_bfloat16* __restrict__ index_k, const float* __restrict__ q_norm,
                        const float* __restrict__ k_norm, float eps, RopeFrequencies freq,
                        RowsView rows, CacheView cache, float* __restrict__ query) {
+    // Without queries the grid is the pools'.
+    const int skipped = query == nullptr ? rows.width : 0;
     __shared__ float x[kHeads][kDim];
     __shared__ float scratch[4];
     __shared__ int pos[3];
-    const int tid = threadIdx.x, item = blockIdx.x, b = blockIdx.y;
+    const int tid = threadIdx.x, item = blockIdx.x + skipped, b = blockIdx.y;
     const int width = rows.width, live = live_rows(rows, b);
     const int first = rows.positions[b * width]; // L_b
     if (item < width) {
@@ -509,27 +511,30 @@ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
                              const Qwen4QsaIndexNorms& norms, const Qwen4QsaRows& rows,
                              const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream) {
     constexpr const char* op = "qwen4_qsa_index_prepare";
-    const int width = index_q.ne[2], batch = index_q.ne[3];
-    if (index_q.dtype != DType::BF16 || index_k.dtype != DType::BF16 ||
-        query.dtype != DType::FP32 || norms.q_norm.dtype != DType::FP32 ||
-        norms.k_norm.dtype != DType::FP32 || width <= 0 || batch <= 0 ||
-        !(norms.rope_theta > 0.0F) || !(norms.eps > 0.0F))
+    const int width = index_k.ne[1], batch = index_k.ne[2];
+    const bool queries = query.data != nullptr || index_q.data != nullptr;
+    if (index_k.dtype != DType::BF16 ||
+        (queries && (index_q.dtype != DType::BF16 || query.dtype != DType::FP32)) ||
+        norms.q_norm.dtype != DType::FP32 || norms.k_norm.dtype != DType::FP32 || width <= 0 ||
+        batch <= 0 || !(norms.rope_theta > 0.0F) || !(norms.eps > 0.0F))
         throw std::invalid_argument(std::string(op) + ": invalid operands");
-    require_shape(index_q, kDim, kHeads, width, batch, op, "index q");
     require_shape(index_k, kDim, width, batch, 1, op, "index k");
-    require_shape(query, kDim, kHeads, width, batch, op, "query");
+    if (queries) {
+        require_shape(index_q, kDim, kHeads, width, batch, op, "index q");
+        require_shape(query, kDim, kHeads, width, batch, op, "query");
+        require_contiguous_nonnull(index_q, op, "index q");
+        require_contiguous_nonnull(query, op, "query");
+    }
     require_shape(norms.q_norm, kDim, 1, 1, 1, op, "q norm");
     require_shape(norms.k_norm, kDim, 1, 1, 1, op, "k norm");
-    require_contiguous_nonnull(index_q, op, "index q");
     require_contiguous_nonnull(index_k, op, "index k");
-    require_contiguous_nonnull(query, op, "query");
     const auto r = rows_view(rows, width, batch, op);
     const auto c = cache_view(cache, r.axes, op);
     RopeFrequencies freq{};
     for (int i = 0; i < kQwen4QsaRotaryDim / 2; ++i)
         freq.inverse[i] =
             std::pow(static_cast<double>(norms.rope_theta), -2.0 * i / kQwen4QsaRotaryDim);
-    const dim3 grid(width + width / kPool + 1, batch);
+    const dim3 grid((queries ? width : 0) + width / kPool + 1, batch);
     qsa_prepare_kernel<<<grid, 128, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(index_q.data),
         static_cast<const __nv_bfloat16*>(index_k.data),

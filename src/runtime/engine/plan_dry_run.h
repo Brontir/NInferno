@@ -577,8 +577,8 @@ struct PlanRungBytes {
 // The workspace of a rung (both bases: a start sizes it over the bound weights' routes): the
 // family's own query where one is registered and answers (set_plan_workspace_query: the same Op
 // capacity queries a start sizes its arena with, over the facts), else about twelve hidden-wide
-// BF16 rows a prefill token and three of the widest feed-forward it runs, and FP32 logits of every
-// decode column.
+// BF16 rows a token and three of the widest feed-forward it runs, and FP32 logits of a decode
+// column: the wider of a prompt's chunk and a round.
 // `plan`: the sequence plan the rung lays out (plan_rung_bytes'; nullptr on the approximate path).
 // `basis` (when given): PlanRungBytes::workspace_basis. `signals`: PlanWorkspaceAnswer::signals.
 [[nodiscard]] std::uint64_t plan_workspace_estimate(
@@ -595,13 +595,15 @@ struct PlanRungBytes {
 // unset, the formula stands everywhere.
 // Without bytes, `added` is what the family's start takes beside the formula's route scratch and
 // activations, sized by the start's own functions where the facts carry the geometry they read
-// (Qwen4: its context-dependent terms, models/qwen3_5 qwen4_context_workspace_bytes, #1386); the
-// estimate is then the formula plus it, and `why` says so. 0: none.
+// (Qwen4: its context-dependent terms, models/qwen3_5 qwen4_context_workspace, #1386); the
+// estimate is then the formula plus it, and `why` says so. 0: none. `at_least` is a stage of the
+// arena the formula's scratch does not stand beside, whole: the estimate is not below it.
 struct PlanWorkspaceAnswer {
     std::optional<std::uint64_t> bytes;
     std::string why;
     std::vector<WorkspaceRegion> regions; // the prefill arena's, where the planner records them
-    std::uint64_t added = 0;
+    std::uint64_t added    = 0;
+    std::uint64_t at_least = 0;
     // What the start allocates beside the arena, whether the query sizes that or not: the arena's
     // page of signals (core/arena.h ArenaPage::signals, ops::linear_signal_bytes).
     std::uint64_t signals = 0;

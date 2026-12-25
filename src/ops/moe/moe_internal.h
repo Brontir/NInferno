@@ -196,6 +196,14 @@ struct GemmArgs {
     // relocation fields for the same reason: on sm_120a a field above moved the down stage's
     // code (#1608).
     float relu2_clamp = 0.0F;
+    // Host only: the slots of a W4A8 CTA, which are its job's (moe_w4a8_tile); what the board's
+    // memory has for an SM (moe_w4a8_ctas): the clocks in which its share brings a weight of the
+    // bank, for every sum a block closes, and the DRAM's banks; and the CTAs an SM is to hold where
+    // a sweep asks for them (set_w4a8_ctas).
+    int w4a8_columns      = kJobColumns;
+    float w4a8_sum_clocks = 0.0F;
+    float w4a8_banks      = 0.0F;
+    int w4a8_ctas         = -1;
 };
 
 // The compiled schedule list: (warps_m, warps_k, m_tiles, n_tiles) of the register MMA.
@@ -306,9 +314,9 @@ struct MoePlan {
     bool a16             = false;
     // A grouped stage on the int8 tier (moe_w4a8.cuh) instead of its register-MMA schedule: a
     // wide prefill call under an A8 expert policy, each stage where its own bank admits it
-    // (w4a8_bank_refusal); job_columns stays the prefill width, a multiple of the W4A8 tile's
-    // slots. A stage on the tier writes or reads the BF16 intermediate as the register MMA does
-    // (down quantizes it itself), so the two stages take the tier apart (#311): a codebook bank in
+    // (w4a8_bank_refusal); job_columns is then the slots of the tier's tile (moe_w4a8_tile). A
+    // stage on the tier writes or reads the BF16 intermediate as the register MMA does (down
+    // quantizes it itself), so the two stages take the tier apart (#311): a codebook bank in
     // fragment order, which the tier does not read, keeps its register MMA beside the other's tier.
     bool w4a8_gate_up = false;
     bool w4a8_down    = false;
@@ -323,6 +331,9 @@ struct MoePlan {
 [[nodiscard]] MoePlan with_w4a8(MoePlan plan, const MoeWeights& weights, bool on);
 // Whether every W4A8 stage `plan` asks for is one with_w4a8 would put there (the A4 veto included).
 [[nodiscard]] bool w4a8_stages_admitted(const MoePlan& plan, const MoeWeights& weights);
+// Whether the W4A8 tier has this layer on its tile of `columns` slots (moe_w4a8_tile): the
+// block-scaled MMA and relocated experts have the one of 64 alone.
+[[nodiscard]] bool w4a8_tile_admitted(const MoeWeights& weights, int columns);
 
 // The route moe takes for T tokens under the given profile, and moe on an explicit route (the
 // tuner, benches and tests); the explicit route's workspace need.
@@ -585,26 +596,54 @@ void launch_volta_x_f16(const void* x, int ldx, int rows, int live, int k, void*
 // call on int8 tensor cores, the activation quantized per 32 values (int8 codes, a scale and the
 // block's sum) at a row stride of K rounded up to 128 (ld) with a zero tail, so a K of whole
 // 32-value blocks (gpt-oss 2880, Nemotron 1856, Gemma 4 704) reads whole 128-value tiles.
-inline constexpr int kMoeW4a8BlockM = 64; // slots per CTA (divides kJobColumns)
+//
+// Its tiles: 64 slots by 64 weight rows (2 x 2 warps), 32 by 64 (1 x 4) and 16 by 32 (1 x 2), a
+// gated stage's rows being half gate and half up. A CTA takes a whole job, so the plan's jobs are
+// as wide as the tile. A slot's bytes do not go by it.
+[[nodiscard]] constexpr bool moe_w4a8_tile(int columns) {
+    return columns == 16 || columns == 32 || columns == 64;
+}
+
+[[nodiscard]] constexpr int moe_w4a8_tile_rows(int columns) { return columns == 16 ? 32 : 64; }
+
+// The shared memory of a CTA of the tile: two K tiles of its slots and rows (generic_w4a8.cuh; a
+// format with minima per 16 values takes 32 bytes a row more).
+[[nodiscard]] constexpr int moe_w4a8_tile_bytes(int columns) {
+    return generic::kW4a8MmaFacts.stages * (columns + moe_w4a8_tile_rows(columns)) *
+           generic::kW4a8MmaFacts.stage_row_bytes;
+}
+
+// Whether an SM of `shared` bytes of shared memory holds two CTAs of the 64-slot tile, each with
+// the `reserved` bytes the driver keeps. Turing's 64 KiB hold one, whose four warps leave each of
+// the SM's schedulers a single one to wait out every load with; of the 32-slot tile two fit. There
+// a call keeps that one past 32 slots an expert too, in twice the jobs: the wide tile took 1.1 to
+// 1.6 of its time at 64 slots an expert, 1.0 to 1.5 at 128 and 1.01 at 512 (RTX 2080 Ti, eleven
+// formats).
+[[nodiscard]] constexpr bool moe_w4a8_wide_pays(std::size_t shared, int reserved) {
+    return 2 * static_cast<std::size_t>(moe_w4a8_tile_bytes(kJobColumns) + reserved) <= shared;
+}
+
 // Up to how many slots an expert, on average over the layer's experts (T x top_k / E), a call of
 // the speed profile (decode, verify) keeps the streaming tiles of eight columns, and past which it
-// takes the prefill's of 64, if it has as many tokens (moe.cpp wide_call). The streaming tiles read
-// an expert again for each eight of its slots, (slots + 3.5) / 8 times on average. A wide tile
-// reads it once and multiplies its 64 columns whatever it has: at 64 tokens, eight requests of
-// eight columns, an expert of 256 has two. That takes as long as reading kMoeWideReadBytes a
-// weight; a streaming tile takes no less than reading kMoeStreamReadBytes. So a layer in Q4 changes
-// over at 8.5 slots and one in Q6_K at 6.7. Weights heavier than kMoeWideReadBytes (Q8) keep both
-// tiles waiting for the memory, and the wide one asks less of it: such a layer never streams from
-// 64 tokens on. One layer, us, the wide tiles > the streaming ones:
+// takes the prefill's, if it has 64 tokens (moe.cpp wide_call). The streaming tiles read an expert
+// again for each eight of its slots, (slots + 3.5) / 8 times on average. The tile of 64 reads it
+// once and multiplies its 64 columns whatever it has: at 64 tokens, eight requests of eight
+// columns, an expert of 256 has two. That takes as long as reading kMoeWideReadBytes a weight; a
+// streaming tile takes no less than reading kMoeStreamReadBytes. So a layer in Q4 changes over
+// at 8.5 slots and one in Q6_K at 6.7. Weights heavier than kMoeWideReadBytes (Q8) keep both tiles
+// waiting for the memory, and the wide one asks less of it: such a layer never streams from 64
+// tokens on. One layer, us, the wide tiles > the streaming ones:
 //                             tokens  slots    RTX 5090        4090         3090      4060 Ti
 //   IQ2_XXS Qwen 35B-A3B        64      2     477 > 193   632 > 262  1266 >  494  2092 >  871
 //   IQ3_XXS Qwen 35B-A3B       256      8     770 > 391   961 > 519  2215 >  978  3318 > 1872
 //   Q4_K    Qwen 35B-A3B       128      4     546 > 307   768 > 523  1514 >  665  2523 > 1799
 //   Q4_K    Gemma 4 26B-A4B    128      8     528 > 356   742 > 553  1366 >  860  2264 > 1928
 //   MXFP4   gpt-oss-20b         64      8     453 > 319   809 > 550  1320 >  900  2191 > 1996
-// Over 39 layers on six boards no call of 64 tokens or more that keeps the streaming tiles is
-// behind the wide ones (tools/fits/moe/wide_slots.py, DECISIONS 184). Past the limit the two still
-// meet later in many layers of 256 experts, at 12 to 24 slots.
+// Over 39 layers on six boards no call of 64 tokens or more that keeps the streaming tiles was
+// behind that tile (tools/fits/moe/wide_slots.py, DECISIONS 184). The tiles of 16 and 32 slots
+// (moe_w4a8_ctas) overtake the streaming ones sooner: Q4_K experts of 256 at 4 to 8 slots, the
+// two-bit codebooks at 3 to 6, the RTX 4090 and 5090 the last. The limit stays where no board has a
+// call slower for it (DECISIONS 195).
 inline constexpr double kMoeWideReadBytes   = 1.05;
 inline constexpr double kMoeStreamReadBytes = 0.7;
 
@@ -616,6 +655,74 @@ inline constexpr double kMoeStreamReadBytes = 0.7;
 }
 
 [[nodiscard]] double expert_bytes_per_weight(const MoeWeights& weights);
+// The W4A8 tile of a wide call by the slots an expert has on average (T x top_k / E): 16 slots up
+// to the first, 32 up to the second, 64 past it where an SM holds two such CTAs
+// (moe_w4a8_wide_pays; moe.cpp w4a8_columns). The register MMA's wide plan keeps its 64 columns:
+// fewer lose up to 46 % at FP8, BF16 and NVFP4.
+inline constexpr double kMoeNarrowTileSlots = 12;
+inline constexpr double kMoeMiddleTileSlots = 32;
+
+// The FP32 sums that the W4A8 tile closes for a block of 32 weights and that count for how many
+// CTAs an SM takes: one, two at a scale per 16 of them, four at a scale and a minimum per 16. Q3_K
+// and Q6_K have a scale per 16 too, but a load brings four blocks of theirs, and they count as one:
+// as two, a layer with a Q3_K gate/up takes 3 to 6 % more on the RTX 5090, and Q6_K layers lose
+// 1.5 % to their best counts on average and 12.3 at most, not 0.2 and 3.6.
+[[nodiscard]] constexpr int moe_w4a8_sums(QType format) {
+    switch (format) {
+    case QType::GGML_Q2_K:
+        return 4;
+    case QType::NVFP4:
+    case QType::GGML_IQ2_XS:
+    case QType::GGML_IQ2_S:
+    case QType::GGML_IQ1_M:
+        return 2;
+    default:
+        return 1;
+    }
+}
+
+// How many CTAs of a W4A8 tile an SM holds. The 64-slot tile: as many as fit, two (0). A narrower
+// one by the clocks in which the SM's share of the memory brings a weight of the stage's bank, for
+// every sum a block of them closes (`clocks`, moe_w4a8_sums):
+//   - up to kMoeLightReadClocks the weights come faster than the arithmetic takes them, and more
+//     CTAs overlap more of it: as many as fit too, six of 16 slots or three of 32;
+//   - then as many as fit in half an SM's 128 KiB, four or two: the L1 cache keeps the other half
+//     for what they have asked the memory for;
+//   - three of 16 slots past kMoeHeavyReadClocks on a board whose DRAM has fewer than kMoeFewBanks
+//     banks an SM, each with one of its rows open at a time: four CTAs ask for more rows at once
+//     than it has banks. On such banks of weights three take 0.91 of the time of four at 3.0
+//     (RTX 4090) and 0.96 at 3.2 (4070 Ti), 1.02 at 3.8 and 3.9 (4060 Ti, 4070 Ti SUPER) and 1.05
+//     at 6.0 (5090). No measured board lies nearer; the RTX 4080 (3.4) and 4070 SUPER (3.4) do.
+// One layer on the 16-slot tile at four slots an expert, us:
+//                          clocks a sum   banks an SM   as many as fit   four   three
+//   IQ2_XXS  RTX 5070 Ti           0.05           7.3              532    631     784
+//   NVFP4    RTX 5090              0.06           6.0              379    440     530
+//   IQ3_S    RTX 5090              0.10           6.0              393    348     408
+//   Q4_0     RTX 5090              0.13           6.0              702    630     690
+//   Q4_0     RTX 4060 Ti           0.17           3.8             3546   2854    2878
+//   MXFP4    RTX 4070 Ti           0.17           3.2             1665   1518    1318
+//   Q4_0     RTX 4090              0.18           3.0             1498   1192     930
+// tools/fits/moe/w4a8_tiles.py, DECISIONS 195.
+inline constexpr double kMoeLightReadClocks = 0.083;
+inline constexpr double kMoeHeavyReadClocks = 0.15;
+inline constexpr double kMoeFewBanks        = 3.5;
+
+// `banks`: the DRAM's an SM; 0 where the board's facts do not say, as `clocks`.
+[[nodiscard]] constexpr int moe_w4a8_ctas(int columns, double clocks, double banks) {
+    if (columns == kJobColumns || clocks <= kMoeLightReadClocks) { return 0; }
+    if (columns == 32) { return 2; }
+    return clocks > kMoeHeavyReadClocks && banks > 0 && banks < kMoeFewBanks ? 3 : 4;
+}
+
+// What a CTA asks for so that `ctas` of them, and no more, fit in the 64 KiB (each takes 1 KiB
+// beside what it asks for), and at least the tile's `bytes`.
+inline constexpr int kMoeHalfSharedBytes = 64 * 1024;
+
+[[nodiscard]] constexpr int moe_w4a8_asked_bytes(int bytes, int ctas) {
+    const int part = (kMoeHalfSharedBytes / ctas - 1024) / 256 * 256;
+    return part > bytes ? part : bytes;
+}
+
 // The decode/prefill band edge: the project-wide width from which a call is in the prefill band
 // (docs/maintainer/environment.md, decisions.md). A CHOSEN value, neither a tile size nor a
 // measured crossover. The prefill profile's wide plan, the prefill W4A8 and Volta's grouped HMMA
@@ -624,8 +731,6 @@ inline constexpr std::int32_t kMoeBandEdgeTokens = 17;
 // The narrowest call Volta's grouped HMMA stages take: the band edge. The token condition is part
 // of moe_volta_hmma_admitted, the one predicate both select_plan and the stage price ask.
 inline constexpr std::int32_t kMoeVoltaHmmaMinTokens = kMoeBandEdgeTokens;
-inline constexpr int kMoeW4a8BlockN = 64; // weight tile rows per CTA (32 local rows when gated)
-static_assert(kJobColumns % kMoeW4a8BlockM == 0);
 
 struct MoeW4a8Activation {
     const std::int8_t* codes = nullptr; // [row][ld]
@@ -652,9 +757,9 @@ void launch_moe_w4a8_quantize(const void* x, int ldx, int k, int rows, const Moe
 // power-of-two scale 2^e, the smallest with amax / 2^e <= 448 (sums untouched).
 void launch_moe_mx8_quantize(const void* x, int ldx, int k, int rows, const MoeW4a8Buffers& out,
                              cudaStream_t stream);
-// One grouped W4A8 launch of `stage` (GateUp, Up or Down) over `grid` (x: blocks of
-// kMoeW4a8BlockN tile rows, y: jobs x sub-tiles of kMoeW4a8BlockM slots); false for a codec of
-// another family (moe_w4a8_<family>.cu).
+// One grouped W4A8 launch of `stage` (GateUp, Up or Down) over `grid` (x: blocks of the tile's
+// moe_w4a8_tile_rows, y: jobs) on the tile of GemmArgs::w4a8_columns; false for a codec of another
+// family (moe_w4a8_<family>.cu).
 bool launch_moe_w4a8_ggml32(generic::WeightCodec codec, Stage stage, const GemmArgs& args,
                             const MoeW4a8Activation& act, dim3 grid, cudaStream_t stream);
 // MXFP4 banks on the block-scaled MMA against MXFP8 activations (launch_moe_mx8_quantize's codes):
@@ -794,6 +899,9 @@ void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
 // the R8 down stage's fused combine. Both are on by default.
 void set_mx8(bool enabled);
 void set_fused_combine(bool enabled);
+// The CTAs of a W4A8 tile an SM holds in the launches from here on (moe_bench --ctas), -1:
+// moe_w4a8_ctas's.
+void set_w4a8_ctas(int ctas);
 
 #ifdef __CUDACC__
 // A weight plane taken from the relocation tables (GemmArgs::expert_codes) is a pointer read from

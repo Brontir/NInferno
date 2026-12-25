@@ -112,6 +112,12 @@ RequestBasePlan::shared_candidate_rebuild_work(std::uint32_t frontier) const noe
                : std::optional<runtime::PrefillWork>(found->identity->rebuild_work);
 }
 
+std::uint32_t RequestBasePlan::question_end() const noexcept {
+    if (impl_ == nullptr) { return 0; }
+    return impl_->rewrite_checkpoint ? impl_->rewrite_checkpoint->frontier
+                                     : impl_->summary.prompt_tokens;
+}
+
 PressurePlanningSession::PressurePlanningSession(
     std::unique_ptr<detail::PressurePlanningSessionImpl> impl) noexcept
     : impl_(std::move(impl)) {}
@@ -431,6 +437,8 @@ bool Program::shared_capture_matches(const CaptureOffer& offer,
                                      const SharedPrefixHandle& shared) const {
     return impl_->shared_capture_matches(offer, shared);
 }
+
+void Program::release_sources(const CaptureOffer& offer) { impl_->release_sources(offer); }
 
 void Program::skip_capture(CaptureOffer&& offer) { impl_->skip_capture(std::move(offer)); }
 
