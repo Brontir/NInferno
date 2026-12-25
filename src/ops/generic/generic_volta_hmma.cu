@@ -25,12 +25,12 @@
 // works on one superblock (or one of each half of K) while it stages the next.
 //
 // Who shares the work of a CTA's 32 rows goes by the call. A lone warp waits: for its lookups, for
-// each MMA of a chain, for the other warps at the end of a superblock - about 2,000 clocks a
-// superblock whatever its 360 instructions - and a grid of 5120 rows is two warps a scheduler. A
-// second team of four warps takes the other half of K at up to eight columns where the SMs have
-// room for it (GV100, IQ2_XXS 5120 x 14336: 83 -> 63 us), and not where thousands of CTAs fill
-// them (Q6_K, a head of 248320 x 2048: 677 -> 776 us; volta_hmma_form.cpp). At 32 columns the sums
-// of both sides of a SwiGLU leave some formats too few registers: there each side has a team
+// each MMA of a chain, for the other warps at the end of a superblock - some 1,300 clocks a
+// superblock whatever its 350 to 650 instructions - and a grid of 5120 rows is two warps a
+// scheduler. A second team of four warps takes the other half of K at up to eight columns where the
+// SMs have room for it (GV100, IQ2_XXS 5120 x 14336: 83 -> 63 us), and not where thousands of CTAs
+// fill them (Q6_K, a head of 248320 x 2048: 677 -> 776 us; volta_hmma_form.cpp). At 32 columns the
+// sums of both sides of a SwiGLU leave some formats too few registers: there each side has a team
 // (volta_hmma_sides).
 //
 // Arithmetic: the A operand is the code itself (less its zero point, or with kBias in it), an
