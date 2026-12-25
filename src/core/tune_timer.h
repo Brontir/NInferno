@@ -73,7 +73,7 @@ public:
     // and it comes from memory each time: ggml's vector kernel of a K = 17408 projection, 100 to
     // 200 KB of code, took 4 to 8 us more in a round of other calls than in a row of its own on
     // an RTX 3060 and an RTX 3090, 5 to 15 us more on an RTX 5090, 6 to 20 us on an RTX 4070 Ti.
-    void evict(int i, std::size_t projection);
+    void evict(int i, std::size_t projection = 0);
 
     // Launches a projection that writes `bytes` at `x` after it has read `projection` bytes of
     // memory, one L2 at most. `release`: the next launch may start under it (core/pdl.cuh). It
