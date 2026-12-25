@@ -813,6 +813,8 @@ std::string format_throughput_json(const std::string& server_instance_id, std::u
         {"state_transfers",
          Json{{"d2h",
                Json{{"count", monotonic_delta(previous.state_d2h_count, current.state_d2h_count)},
+                    {"ahead", monotonic_delta(previous.state_d2h_ahead_count,
+                                              current.state_d2h_ahead_count)},
                     {"bytes", monotonic_delta(previous.state_d2h_bytes, current.state_d2h_bytes)},
                     {"seconds",
                      monotonic_delta(previous.state_d2h_seconds, current.state_d2h_seconds)}}},

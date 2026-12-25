@@ -259,6 +259,22 @@ void test_host_roundtrip(bool dflash, ninferno::DeviceContext& device, bool dfla
     } catch (const std::logic_error&) { wrong_size_refused = true; }
     expect(wrong_size_refused, "a HostStatePool backing of another size throws std::logic_error");
     expect(ninferno::pinned_host_bytes() == pinned_base, "the refused backing is freed");
+
+    // Room for one image more than it counts.
+    expect(!host.has_spare() && !host.allocate_spare(),
+           "a HostStatePool has no spare slot unasked");
+    q36::HostStatePool spared(planned.layout.host, 1, std::nullopt, /*spare=*/true);
+    const auto spare   = spared.allocate_spare();
+    const auto counted = spared.allocate();
+    expect(spare && counted && spared.capacity() == 1 && spared.occupied() == 1 &&
+               spared.writable_view(*spare).data != spared.writable_view(*counted).data,
+           "the spare slot is one more, and is not counted");
+    expect(!spared.allocate_spare() && !spared.allocate() && !spared.count_spare(*spare),
+           "there is one, and a full pool does not count it");
+    expect(spared.release(*counted) && spared.count_spare(*spare) && spared.occupied() == 1 &&
+               !spared.allocate() && spared.allocate_spare().has_value(),
+           "a counted one leaves the pool another");
+    expect(spared.release(*spare) && spared.occupied() == 0, "and is released like any slot");
 }
 
 // A pool of sliding-window rings without linear state: every slot operation moves the rings, and

@@ -64,7 +64,6 @@ public:
             free_memberships_[index] = descriptor_capacity - 1U - index;
         }
         affected_extents_.reserve(descriptor_capacity);
-        extent_scan_scratch_.reserve(descriptor_capacity);
         partition_runs_.reserve(descriptor_capacity);
         suballocation_scratch_.reserve(descriptor_capacity);
     }
@@ -102,6 +101,9 @@ public:
             arena_->allocate(layout, static_cast<std::uint32_t>(membership.size()));
         if (!allocation) { return std::nullopt; }
 
+        if (std::find(page_stores_.begin(), page_stores_.end(), &pages) == page_stores_.end()) {
+            page_stores_.push_back(&pages);
+        }
         const std::uint32_t descriptor = free_[--free_count_];
         Extent& extent                 = extents_[descriptor];
         if (extent.state != ExtentState::Free) { std::terminate(); }
@@ -369,27 +371,18 @@ public:
     // Address-space teardown can leave part of an extent with no logical owner. Partition each
     // affected extent once, release all zero-reference runs, and republish retained runs with
     // generation-checked capabilities. Descriptor capacity is provisioned per Host page.
+    //
+    // It runs several times at every admission, so it looks at the pages that lost their last
+    // reference and at nothing else: 8 GiB of Host KV have a descriptor for each of 60 000 pages.
     [[nodiscard]] std::size_t release_unreferenced() noexcept {
         std::size_t released_bytes = 0;
         try {
-            extent_scan_scratch_.clear();
-            for (std::uint32_t index = 0; index < extents_.size(); ++index) {
-                const Extent& extent = extents_[index];
-                if (extent.state == ExtentState::Published && extent.allocation &&
-                    extent.page_store != nullptr) {
-                    extent_scan_scratch_.push_back(index);
-                }
-            }
-            for (const std::uint32_t index : extent_scan_scratch_) {
-                const std::size_t bytes =
-                    partition_extent(index, [](const LogicalKVPageStore& pages,
-                                               LogicalKVPageHandle page, std::uint32_t) {
-                        return pages.address_references(page) == 0 && pages.source_pins(page) == 0;
-                    });
-                if (bytes > std::numeric_limits<std::size_t>::max() - released_bytes) {
-                    std::terminate();
-                }
-                released_bytes += bytes;
+            for (LogicalKVPageStore* const pages : page_stores_) {
+                begin_release_marks();
+                pages->take_unreferenced([&](LogicalKVPageHandle page) {
+                    return mark_release(*pages, page, false); // not one that a copy reads
+                });
+                released_bytes += release_marked_extents();
             }
         } catch (...) { std::terminate(); }
         return released_bytes;
@@ -508,13 +501,15 @@ private:
         return true;
     }
 
-    void release_marked_extents() {
+    std::size_t release_marked_extents() {
+        std::size_t released_bytes = 0;
         for (const std::uint32_t index : affected_extents_) {
-            (void)partition_extent(
+            released_bytes += partition_extent(
                 index, [&](const LogicalKVPageStore&, LogicalKVPageHandle, std::uint32_t node) {
                     return release_marks_[node] == release_stamp_;
                 });
         }
+        return released_bytes;
     }
 
     template <typename Predicate>
@@ -700,7 +695,7 @@ private:
     mutable std::vector<std::uint32_t> affected_extents_;
     mutable std::vector<HostKVSuballocationRelease> suballocation_scratch_;
     mutable std::uint32_t release_stamp_ = 0;
-    std::vector<std::uint32_t> extent_scan_scratch_;
+    std::vector<LogicalKVPageStore*> page_stores_; // of the extents
     std::vector<PartitionRun> partition_runs_;
 };
 

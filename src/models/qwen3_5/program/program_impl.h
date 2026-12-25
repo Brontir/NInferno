@@ -787,6 +787,8 @@ public:
     [[nodiscard]] ReleaseResult release_continuation(ContinuationHandle&& continuation) noexcept;
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
+    void copy_checkpoint_ahead();
+    void report_copies_ahead(RuntimeStats& out) const noexcept;
     [[nodiscard]] detail::PhysicalResources admission_capacity() const noexcept;
     [[nodiscard]] bool isolated_request_feasible(const RequestBasePlan& base) const noexcept;
 
@@ -1172,6 +1174,12 @@ private:
     std::uint64_t next_materialization_id_ = 1;
     CudaCompletionEvent context_source_ready_;
     CudaCompletionEvent context_completion_;
+    // copy_checkpoint_ahead's last copy, all it has made, and the moves that needed no other.
+    CudaCompletionEvent copy_ahead_completion_;
+    CudaEventTimer copy_ahead_timer_;
+    std::uint64_t copies_ahead_  = 0;
+    double copies_ahead_seconds_ = 0;
+    std::uint64_t moves_ahead_   = 0;
     // Completion of the last steady speculative commit tail (ReplaySSM fold) on device.stream.
     CudaCompletionEvent speculative_tail_ready_;
     std::vector<TokenId> materialization_ledger_;
@@ -1342,13 +1350,15 @@ private:
                     std::uint32_t movable) const;
     void plan_checkpoint_moves(detail::PhysicalDemand& demand, detail::CheckpointMovePlan& plan,
                                const detail::PhysicalDelta& pressure = {}) const;
-    // Move the first `planned` of `states`: start the copies on device.transfer_stream (their
-    // number), and publish them. `kept`: the checkpoint whose image the request takes over.
+    void end_copy_ahead(); // copy_checkpoint_ahead's last copy has completed
+    // Move the first `planned` of `states`: start the copies that are not made ahead on
+    // device.transfer_stream (whether one runs there now), and publish them. `kept`: the checkpoint
+    // whose image the request takes over.
     using CheckpointMove = MaterializationTransaction::CheckpointMove;
-    [[nodiscard]] std::uint32_t begin_checkpoint_moves(std::vector<StateImageHandle> states,
-                                                       std::uint32_t planned,
-                                                       std::vector<CheckpointMove>& moves,
-                                                       PressureTransition& transition);
+    [[nodiscard]] bool begin_checkpoint_moves(std::vector<StateImageHandle> states,
+                                              std::uint32_t planned,
+                                              std::vector<CheckpointMove>& moves,
+                                              PressureTransition& transition);
     void publish_checkpoint_moves(std::vector<CheckpointMove>& moves, StateImageHandle kept = {});
     void abort_checkpoint_moves(std::vector<CheckpointMove>& moves) noexcept;
     // An admission counts the image of a checkpoint that nobody but its source holds.

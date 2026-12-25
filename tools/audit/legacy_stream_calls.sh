@@ -35,7 +35,7 @@ src/ops/generic/random_weight.h|1|clone_weight (benchmarks only): a D2D copy at 
 tests/artifact/materialization_cuda_errors.cpp|1|D2H after materialize, which synchronizes its transfer stream
 tests/artifact/test_materialization.cpp|9|D2H after materialize, which synchronizes its transfer stream
 tests/models/qwen3_5/test_dflash_prefill_real.cpp|3|cache and block-table D2H, every prefill synchronizes device.stream first
-tests/models/qwen3_5/test_context_store.cpp|1|block-table D2H, every caller synchronizes device.stream first
+tests/models/qwen3_5/test_context_store.cpp|2|block-table and StateImage D2H, every caller synchronizes the stream that wrote them first
 tests/models/qwen3_5/test_loading_real.cpp|1|D2H after materialize_model, which synchronizes its transfer stream
 tests/models/qwen3_5/test_state_image.cpp|2|expect_bytes and expect_rows D2H, every caller synchronizes device.stream first
 tests/ops/test_fp8_e4m3.cu|1|D2H after the widening kernel on the same legacy stream; the test makes no other stream

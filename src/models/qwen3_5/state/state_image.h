@@ -134,8 +134,11 @@ class HostStatePool {
 public:
     // `backing`: pins made beforehand (HostTierPins::states), exactly capacity * image_bytes (else
     // std::logic_error); none: the pool pins its own.
+    // `spare`: room for one image more, which the pool pins itself and never counts (occupied): for
+    // a copy that is made before the plan gives it a slot. Where the driver refuses the pin the
+    // pool does without; what the host can spare is the caller's to know (fits_beside_host_tier).
     HostStatePool(StateImageHostLayout layout, std::uint32_t capacity,
-                  std::optional<PinnedHostBuffer> backing = std::nullopt);
+                  std::optional<PinnedHostBuffer> backing = std::nullopt, bool spare = false);
 
     HostStatePool(const HostStatePool&)            = delete;
     HostStatePool& operator=(const HostStatePool&) = delete;
@@ -145,10 +148,18 @@ public:
     [[nodiscard]] std::optional<HostStateSlotHandle> allocate() noexcept;
     [[nodiscard]] bool release(HostStateSlotHandle handle) noexcept;
 
+    // A slot that is not counted, one at a time; none without `spare`.
+    [[nodiscard]] bool has_spare() const noexcept { return spare_backing_.has_value(); }
+
+    [[nodiscard]] std::optional<HostStateSlotHandle> allocate_spare() noexcept;
+    // Counts such a slot from now on, as if allocate() had given it: the next spare one is another.
+    // False where the pool is full.
+    [[nodiscard]] bool count_spare(HostStateSlotHandle handle) noexcept;
+
     [[nodiscard]] HostStateImageView writable_view(HostStateSlotHandle handle);
     [[nodiscard]] HostStateImageConstView view(HostStateSlotHandle handle) const;
 
-    [[nodiscard]] std::uint32_t capacity() const noexcept;
+    [[nodiscard]] std::uint32_t capacity() const noexcept { return capacity_; }
 
     [[nodiscard]] std::uint32_t occupied() const noexcept { return occupied_; }
 
@@ -158,17 +169,22 @@ private:
     struct Slot {
         std::uint32_t generation = 1;
         bool occupied            = false;
+        bool spare               = false; // occupied, and not counted
     };
 
     [[nodiscard]] bool valid(HostStateSlotHandle handle) const noexcept;
     [[nodiscard]] std::byte* slot_data(std::uint32_t index) const noexcept;
+    [[nodiscard]] HostStateSlotHandle take_slot(bool spare) noexcept;
 
     StateImageHostLayout layout_;
+    std::uint32_t capacity_ = 0;
     std::optional<PinnedHostBuffer> backing_;
-    std::vector<Slot> slots_;
+    std::optional<PinnedHostBuffer> spare_backing_; // the slot behind the counted ones
+    std::vector<Slot> slots_;                       // any of them may be the spare one
     std::vector<std::uint32_t> free_slots_;
     std::uint32_t free_count_ = 0;
     std::uint32_t occupied_   = 0;
+    bool spare_out_           = false;
 };
 
 /**

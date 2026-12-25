@@ -8,11 +8,14 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <exception>
 #include <iostream>
 #include <new>
+#include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -196,6 +199,216 @@ void test_state_store(ninferno::DeviceContext& device) {
     expect(images.release(*first) && images.release(*second) && images.release(*third) &&
                images.release(*reader) && images.device_occupied() == 0 && host.occupied() == 0,
            "a moved checkpoint closes without leaked slots");
+}
+
+// Every byte of the image's Device replica, read back.
+bool holds(const q36::StateImageDevicePool& pool, std::int32_t slot, unsigned char value) {
+    for (const ninferno::Tensor& part :
+         {pool.linear().conv_slot(0, slot), pool.linear().recurrent_slot(0, slot),
+          pool.continuation_hidden_slot(slot)}) {
+        std::vector<unsigned char> bytes(part.bytes());
+        CUDA_CHECK(cudaMemcpy(bytes.data(), part.data, bytes.size(), cudaMemcpyDeviceToHost));
+        if (std::any_of(bytes.begin(), bytes.end(), [&](unsigned char b) { return b != value; })) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The checkpoint that moves next is copied to Host ahead: no plan sees the copy, the move takes it
+// and copies nothing, and the copy of an image that has changed is never used.
+void test_copy_ahead(ninferno::DeviceContext& device) {
+    const q36::StateImageSpec spec{
+        .linear = {.layers         = 1,
+                   .conv_channels  = 8,
+                   .conv_width     = 3,
+                   .value_heads    = 2,
+                   .value_head_dim = 4,
+                   .key_head_dim   = 4,
+                   .slot_count     = 2,
+                   .conv_dtype     = ninferno::DType::BF16},
+        .hidden = 8,
+    };
+    ninferno::LayoutBuilder builder;
+    const q36::StateImageDeviceLayout layout = q36::plan_state_image_device_pool(builder, spec);
+    ninferno::DeviceArena arena(builder.finish(256));
+    q36::StateImageDevicePool physical({arena.base(), arena.capacity()}, layout);
+    q36::HostStatePool host(layout.host, 1, std::nullopt, /*spare=*/true);
+    store::StateImageStore images(physical, &host, 3);
+    const cudaStream_t copies = device.transfer_stream;
+    const auto fill           = [&](store::StateImageHandle image, unsigned char value) {
+        physical.fill_slot(images.physical_slot(image), value, device.stream);
+        device.synchronize();
+    };
+    const auto checkpoint = [&](unsigned char value) {
+        const auto image = images.reserve_reset(device.stream);
+        if (!image) { throw std::runtime_error("no StateImage left for the test"); }
+        fill(*image, value);
+        images.freeze(*image);
+        return *image;
+    };
+    const auto copy_ahead = [&](store::StateImageHandle image) {
+        images.begin_copy_ahead(image, copies);
+        CUDA_CHECK(cudaStreamSynchronize(copies));
+        images.end_copy_ahead();
+    };
+    const auto move_to_host = [&](store::StateImageHandle image) {
+        auto transfer = images.begin_device_to_host(image, copies);
+        if (!transfer) { return false; }
+        CUDA_CHECK(cudaStreamSynchronize(copies));
+        images.publish_transfer(std::move(*transfer), false);
+        return true;
+    };
+    // Whether the image on Host is `value`: read back through the free Device image.
+    const auto on_host = [&](store::StateImageHandle image, unsigned char value) {
+        auto transfer = images.begin_host_to_device(image, copies);
+        if (!transfer) { return false; }
+        CUDA_CHECK(cudaStreamSynchronize(copies));
+        images.publish_transfer(std::move(*transfer), true);
+        return holds(physical, images.physical_slot(image), value) &&
+               images.drop_device_replica(image);
+    };
+
+    const auto a = checkpoint(0x11);
+    expect(!images.next_copy_ahead(), "nothing to copy while a Device image is free");
+    const auto b = checkpoint(0x22);
+    expect(images.next_copy_ahead() == a, "the checkpoint used longest ago is copied first");
+    images.begin_copy_ahead(a, copies);
+    expect(images.copying_ahead() && !images.next_copy_ahead(), "one copy at a time");
+    CUDA_CHECK(cudaStreamSynchronize(copies));
+    images.end_copy_ahead();
+    expect(images.has_copy_ahead(a) && !images.next_copy_ahead(), "a copy is made once");
+    expect(images.residency(a) == store::StateReplicaResidency::DeviceOnly &&
+               host.occupied() == 0 && images.movable_checkpoints() == std::vector{a, b},
+           "a checkpoint with a copy is on Device alone to every plan");
+    // What is written here now would be on Host if the move copied the image again.
+    fill(a, 0x99);
+    expect(move_to_host(a) && host.occupied() == 1 && images.device_free() == 1,
+           "the move takes a Host slot and frees the Device image");
+    expect(on_host(a, 0x11), "the move takes the copy that was made ahead");
+
+    // The Host tier is full: the next copy still has its place, its move waits for a slot.
+    const auto c = checkpoint(0x33);
+    expect(images.next_copy_ahead() == b, "the next in turn");
+    copy_ahead(b);
+    expect(!move_to_host(b) && images.has_copy_ahead(b),
+           "a full Host tier refuses the move, and the copy stays");
+    expect(images.release(a) && move_to_host(b) && on_host(b, 0x22),
+           "with a slot free the move takes it");
+
+    // A request goes on from the checkpoint before it moves, and writes its image.
+    const auto d = checkpoint(0x44);
+    expect(images.next_copy_ahead() == c, "the next in turn again");
+    copy_ahead(c);
+    images.move_checkpoint_to_active(c);
+    expect(!images.has_copy_ahead(c), "an image that is written has no copy");
+    fill(c, 0x55);
+    images.freeze(c);
+    expect(images.release(b) && images.next_copy_ahead() == d, "it was used last now");
+
+    // Its turn passes before its copy is taken, and it is given up while a copy runs: the slot of
+    // that copy is free once it has ended, not before.
+    copy_ahead(d);
+    images.use(d);
+    expect(images.next_copy_ahead() == c, "another is next: the copy made is of no use");
+    images.begin_copy_ahead(c, copies);
+    expect(!images.has_copy_ahead(d) && images.release(c) && images.copying_ahead(),
+           "a copy outlives its image");
+    const auto e = checkpoint(0x66);
+    expect(!images.next_copy_ahead(), "and holds the slot until it has ended");
+    CUDA_CHECK(cudaStreamSynchronize(copies));
+    images.end_copy_ahead();
+    expect(!images.copying_ahead() && images.next_copy_ahead() == d, "then the next has it");
+
+    // A move that comes while the copy runs waits for that one.
+    images.begin_copy_ahead(d, copies);
+    auto transfer = images.begin_device_to_host(d, copies);
+    expect(transfer.has_value() && images.copying_ahead() && host.occupied() == 1,
+           "a move takes a copy that still runs");
+    CUDA_CHECK(cudaStreamSynchronize(copies));
+    images.publish_transfer(std::move(*transfer), false);
+    images.end_copy_ahead();
+    expect(host.occupied() == 1 && on_host(d, 0x44), "whose end leaves the slot to the image");
+
+    // The other two ways an image is written again: a capture takes a checkpoint's image for the
+    // one that replaces it, and a capture that is given up hands its image back to the sequence.
+    const auto f = checkpoint(0x77);
+    expect(images.release(d) && images.next_copy_ahead() == e, "the last in turn");
+    copy_ahead(e);
+    images.retain_checkpoint_reference(e);
+    const std::uint64_t epoch = images.recycle_checkpoint_destination(e);
+    expect(!images.has_copy_ahead(e), "an image that is recycled has no copy");
+    images.restore_recycled_checkpoint(e, epoch);
+    images.release_checkpoint_reference(e);
+    expect(images.next_copy_ahead() == e, "nor has it one when it is back");
+    copy_ahead(e);
+    images.thaw(e);
+    expect(!images.has_copy_ahead(e), "an image that is thawed has no copy");
+    images.freeze(e);
+    expect(images.release(e) && images.release(f) && host.occupied() == 0 &&
+               images.device_occupied() == 0 && images.occupied() == 0,
+           "no slot is lost");
+}
+
+// Two conversations hold the pages of one Host extent. What only one of them held goes when it
+// goes, and nothing else: not a page the other still holds, nor one that a copy reads until that
+// copy is over.
+void test_unreferenced_host_pages(ninferno::DeviceContext& device) {
+    ninferno::LayoutBuilder builder;
+    const ninferno::DeviceKVPagePoolSpec spec{
+        .page_group_count = 8,
+        .geometry =
+            {
+                .page_tokens        = static_cast<std::uint32_t>(ninferno::kPagedKVPageSize),
+                .device_plane_order = ninferno::PagedKVPlaneOrder::PageMajor,
+                .planes = {{.dtype = ninferno::DType::BF16, .leading_extent = 8, .head_extent = 2}},
+            },
+    };
+    const auto page_layout = ninferno::plan_device_kv_page_pool(builder, spec);
+    const auto table_layout =
+        ninferno::plan_kv_execution_tables(builder, {.logical_page_capacity = 4, .table_rows = 2});
+    ninferno::DeviceArena arena(builder.finish(256));
+    const ninferno::DeviceSpan backing{arena.base(), arena.capacity()};
+    ninferno::DeviceKVPagePool physical(backing, page_layout);
+    ninferno::KVExecutionTablePool tables(backing, table_layout, physical);
+    const std::array host_layouts{ninferno::plan_host_kv_page_layout(physical.geometry())};
+    const std::size_t stride = host_layouts[0].page_stride;
+    ninferno::HostKVArena host_arena(stride * 8, host_layouts);
+    store::LogicalKVPageStore pages(physical, physical.capacity_pages() + 8U);
+    store::HostKVExtentStore extents(host_arena, 8);
+    store::KVAddressSpaceStore addresses(pages, tables, 4, 4);
+
+    const auto one = addresses.create_active(3, 0, device.stream);
+    addresses.ensure_mapped_to_tokens(*one, 192, device.stream);
+    addresses.commit_frontier(*one, 192);
+    addresses.deactivate(*one);
+    const std::array held{addresses.logical_page(*one, 0), addresses.logical_page(*one, 1),
+                          addresses.logical_page(*one, 2)};
+    auto backup = extents.prepare(pages, held);
+    physical.copy_to_host(extents.device_sources(*backup), extents.writable_view(*backup),
+                          device.transfer_stream);
+    CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
+    (void)extents.publish(std::move(*backup));
+    const auto other = addresses.create_inactive();
+    addresses.commit_prefix_fork(addresses.prepare_prefix_fork(*one, *other, 128, 3, 0),
+                                 device.stream);
+    addresses.deactivate(*other);
+    expect(extents.release_unreferenced() == 0 && host_arena.occupied_bytes() == 3 * stride,
+           "every page is somebody's");
+    expect(addresses.release(*one) && extents.release_unreferenced() == stride &&
+               extents.release_unreferenced() == 0 && host_arena.occupied_bytes() == 2 * stride &&
+               pages.host_resident(held[0]) && pages.host_resident(held[1]) &&
+               !pages.valid(held[2]),
+           "the page of one conversation goes with it, those of both stay");
+    expect(addresses.release(*other), "the other conversation goes");
+    pages.pin_source(held[0]);
+    expect(extents.release_unreferenced() == stride && pages.host_resident(held[0]) &&
+               !pages.valid(held[1]),
+           "a page that is being read stays");
+    pages.unpin_source(held[0]);
+    expect(extents.release_unreferenced() == stride && host_arena.occupied_bytes() == 0 &&
+               pages.occupied() == 0 && extents.occupied() == 0,
+           "and goes once it is read");
 }
 
 void test_kv_store(ninferno::DeviceContext& device) {
@@ -880,6 +1093,8 @@ int main() {
     try {
         ninferno::DeviceContext device(0);
         test_state_store(device);
+        test_copy_ahead(device);
+        test_unreferenced_host_pages(device);
         test_kv_store(device);
         device.synchronize();
     } catch (const std::exception& error) {

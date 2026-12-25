@@ -2567,6 +2567,14 @@ private:
         request_admission_check();
     }
 
+    // Lets the Program copy to Host what the next request would wait for. The copy ends on its
+    // own: nobody waits for it here, also not when the worker goes to sleep.
+    void copy_ahead() {
+        if constexpr (requires { instance_.program->copy_checkpoint_ahead(); }) {
+            instance_.program->copy_checkpoint_ahead();
+        }
+    }
+
     void worker_loop() noexcept {
         std::optional<std::chrono::steady_clock::time_point> last_transient_error;
         bool previous_unit_was_decode = false;
@@ -2625,6 +2633,7 @@ private:
                     (void)try_admit_one();
                     membership = scheduler_.build_round_membership(slots_, max_concurrency_);
                 }
+                copy_ahead();
 
                 // Cancellation is sampled once for the execution unit. A request arriving while
                 // the GPU unit is in flight is observed at the next worker boundary; commit does
@@ -2781,9 +2790,12 @@ private:
                 } catch (...) {}
                 return;
             }
+            // A request waits for the copies of an open transaction: they take a few milliseconds.
+            const auto pause =
+                std::chrono::microseconds(instance_.program->has_context_transaction() ? 50 : 1000);
             execution_lock.unlock();
             std::unique_lock wait_lock(queue_mutex_);
-            queue_cv_.wait_for(wait_lock, std::chrono::milliseconds(1));
+            queue_cv_.wait_for(wait_lock, pause);
         }
     }
 
