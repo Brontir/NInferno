@@ -242,15 +242,6 @@ __device__ __forceinline__ RecurrentCoordinates make_coordinates(std::int32_t ba
 }
 
 struct OutputEffects {
-    template <class Access>
-    __device__ __forceinline__ static void observe_key(const Access&, const RecurrentCoordinates&,
-                                                       std::int32_t, const RawQkLane&) {}
-
-    template <class Access>
-    __device__ __forceinline__ static void
-    observe_value_gate(const Access&, const RecurrentCoordinates&, std::int32_t,
-                       const RawValueLane&, const RawGatePair&) {}
-
     template <bool NormalizeInputs, class Access>
     __device__ __forceinline__ static void
     publish_output(float (&state)[kDvPerWarp][kQkPerLane], const Access& access,
@@ -261,40 +252,7 @@ struct OutputEffects {
     }
 };
 
-struct RecordEffects {
-    template <class Access>
-    __device__ __forceinline__ static void observe_key(const Access& access,
-                                                       const RecurrentCoordinates& coord,
-                                                       std::int32_t token, const RawQkLane& key) {
-        access.store_key(coord, token, key);
-    }
-
-    template <class Access>
-    __device__ __forceinline__ static void
-    observe_value_gate(const Access& access, const RecurrentCoordinates& coord, std::int32_t token,
-                       const RawValueLane& value, const RawGatePair& gate) {
-        access.store_value(coord, token, value);
-        access.store_gate(coord, token, gate);
-    }
-
-    template <bool NormalizeInputs, class Access>
-    __device__ __forceinline__ static void
-    publish_output(float (&state)[kDvPerWarp][kQkPerLane], const Access& access,
-                   const RecurrentCoordinates& coord, std::int32_t token) {
-        OutputEffects::publish_output<NormalizeInputs>(state, access, coord, token);
-    }
-};
-
 struct FoldEffects {
-    template <class Access>
-    __device__ __forceinline__ static void observe_key(const Access&, const RecurrentCoordinates&,
-                                                       std::int32_t, const RawQkLane&) {}
-
-    template <class Access>
-    __device__ __forceinline__ static void
-    observe_value_gate(const Access&, const RecurrentCoordinates&, std::int32_t,
-                       const RawValueLane&, const RawGatePair&) {}
-
     template <bool NormalizeInputs, class Access>
     __device__ __forceinline__ static void
     publish_output(float (&)[kDvPerWarp][kQkPerLane], const Access&, const RecurrentCoordinates&,
@@ -425,176 +383,6 @@ struct BatchUpdateAccess {
         return out + (column(coord, token) * heads.H_v + coord.value_head) * kStateDim;
     }
 };
-
-template <bool Masked, class StateT>
-struct RecordAccess {
-    const __nv_bfloat16* q;
-    const __nv_bfloat16* k;
-    const __nv_bfloat16* v;
-    const float* g;
-    const float* beta;
-    const StateT* states;
-    const std::int32_t* valid_columns;
-    const std::int32_t* initial_slots;
-    __nv_bfloat16* key_record;
-    __nv_bfloat16* value_record;
-    uint2* gate_record;
-    __nv_bfloat16* out;
-    head_map heads;
-    std::int32_t width;
-    std::int64_t state_slot_stride;
-    float scale;
-
-    __device__ __forceinline__ RecurrentCoordinates coordinates() const {
-        return make_coordinates(static_cast<std::int32_t>(blockIdx.y), 0,
-                                static_cast<std::int32_t>(blockIdx.z), heads);
-    }
-
-    __device__ __forceinline__ std::int32_t
-    active_columns(const RecurrentCoordinates& coord) const {
-        if constexpr (Masked) { return valid_columns[coord.batch]; }
-        return width;
-    }
-
-    __device__ __forceinline__ std::int64_t column(const RecurrentCoordinates& coord,
-                                                   std::int32_t token) const {
-        return static_cast<std::int64_t>(coord.batch) * width + token;
-    }
-
-    __device__ __forceinline__ const StateT*
-    state_read_base(const RecurrentCoordinates& coord) const {
-        return states + static_cast<std::int64_t>(initial_slots[coord.batch]) * state_slot_stride +
-               static_cast<std::int64_t>(coord.value_head) * kStateDim * kStateDim;
-    }
-
-    __device__ __forceinline__ const __nv_bfloat16* key_ptr(const RecurrentCoordinates& coord,
-                                                            std::int32_t token) const {
-        return k + (column(coord, token) * heads.H_qk + coord.qk_head) * kStateDim;
-    }
-
-    __device__ __forceinline__ const __nv_bfloat16* value_ptr(const RecurrentCoordinates& coord,
-                                                              std::int32_t token) const {
-        return v + (column(coord, token) * heads.H_v + coord.value_head) * kStateDim;
-    }
-
-    __device__ __forceinline__ RawGatePair load_gate(const RecurrentCoordinates& coord,
-                                                     std::int32_t token) const {
-        return load_source_gate(g, beta, column(coord, token) * heads.H_v + coord.value_head);
-    }
-
-    __device__ __forceinline__ const __nv_bfloat16* query_ptr(const RecurrentCoordinates& coord,
-                                                              std::int32_t token) const {
-        return q + (column(coord, token) * heads.H_qk + coord.qk_head) * kStateDim;
-    }
-
-    __device__ __forceinline__ __nv_bfloat16* output_ptr(const RecurrentCoordinates& coord,
-                                                         std::int32_t token) const {
-        return out + (column(coord, token) * heads.H_v + coord.value_head) * kStateDim;
-    }
-
-    __device__ __forceinline__ void store_key(const RecurrentCoordinates& coord, std::int32_t token,
-                                              const RawQkLane& raw) const {
-        if (coord.state_tile == 0 && coord.warp == 0 &&
-            static_cast<int>(coord.value_head) % heads.group_size() == 0) {
-            __nv_bfloat16* destination =
-                key_record + (column(coord, token) * heads.H_qk + coord.qk_head) * kStateDim;
-            store_vec(destination + coord.dqk_base, raw.bits);
-        }
-    }
-
-    __device__ __forceinline__ void store_value(const RecurrentCoordinates& coord,
-                                                std::int32_t token, const RawValueLane& raw) const {
-        if (coord.lane < kDvPerWarp) {
-            __nv_bfloat16* destination =
-                value_record + (column(coord, token) * heads.H_v + coord.value_head) * kStateDim;
-            destination[coord.dv_base + coord.lane] = raw.bits;
-        }
-    }
-
-    __device__ __forceinline__ void store_gate(const RecurrentCoordinates& coord,
-                                               std::int32_t token, const RawGatePair& raw) const {
-        if (coord.state_tile == 0 && coord.warp == 0 && coord.lane == 0) {
-            gate_record[column(coord, token) * heads.H_v + coord.value_head] = raw.bits;
-        }
-    }
-};
-
-// A record window's keys, queries, this CTA's value rows and gates, staged in shared memory before
-// the recurrence (as ninfer-all does). run_recurrent_sequence loads each token's inputs behind the
-// previous token's record and output stores, which the compiler may not reorder across, so every
-// token of a verify window paid a full load latency. Wider windows (single-row copy rounds of up to
-// 64 columns) read global memory as before.
-inline constexpr int kRecordStageTokens = 16;
-
-struct RecordStage {
-    __align__(16) __nv_bfloat16 key[kRecordStageTokens][kStateDim];
-    __align__(16) __nv_bfloat16 query[kRecordStageTokens][kStateDim];
-    __align__(16) __nv_bfloat16 value[kRecordStageTokens][kBlockDv];
-    float g[kRecordStageTokens];
-    float beta[kRecordStageTokens];
-};
-
-// RecordAccess with the window's inputs read from the stage; records and outputs still go to
-// global memory, so the sequence runs the same operations on the same values.
-template <bool Masked, class StateT>
-struct StagedRecordAccess : RecordAccess<Masked, StateT> {
-    const RecordStage* stage;
-
-    __device__ __forceinline__ const __nv_bfloat16* key_ptr(const RecurrentCoordinates&,
-                                                            std::int32_t token) const {
-        return stage->key[token];
-    }
-
-    __device__ __forceinline__ const __nv_bfloat16* query_ptr(const RecurrentCoordinates&,
-                                                              std::int32_t token) const {
-        return stage->query[token];
-    }
-
-    // load_value_lane indexes the row at dv_base + lane; the stage holds this CTA's state tile.
-    __device__ __forceinline__ const __nv_bfloat16* value_ptr(const RecurrentCoordinates& coord,
-                                                              std::int32_t token) const {
-        return stage->value[token] - coord.state_tile * kBlockDv;
-    }
-
-    __device__ __forceinline__ RawGatePair load_gate(const RecurrentCoordinates&,
-                                                     std::int32_t token) const {
-        const float g_value    = stage->g[token];
-        const float beta_value = stage->beta[token];
-        return {make_uint2(__float_as_uint(g_value), __float_as_uint(beta_value)), g_value,
-                beta_value};
-    }
-};
-
-template <bool Masked, class StateT>
-__device__ __forceinline__ void stage_record_window(RecordStage& stage,
-                                                    const RecordAccess<Masked, StateT>& access,
-                                                    const RecurrentCoordinates& coord,
-                                                    std::int32_t count) {
-    const int tid              = coord.warp * kWarpSize + coord.lane;
-    constexpr int kThreads     = kWarpSize * kNumWarps;
-    constexpr int kRowChunks   = kStateDim * static_cast<int>(sizeof(__nv_bfloat16)) / 16;
-    constexpr int kValueChunks = kBlockDv * static_cast<int>(sizeof(__nv_bfloat16)) / 16;
-    for (int i = tid; i < count * kRowChunks; i += kThreads) {
-        const int token = i / kRowChunks;
-        const int chunk = (i - token * kRowChunks) * 8;
-        cp_async<16>(&stage.key[token][chunk], access.key_ptr(coord, token) + chunk);
-        cp_async<16>(&stage.query[token][chunk], access.query_ptr(coord, token) + chunk);
-    }
-    for (int i = tid; i < count * kValueChunks; i += kThreads) {
-        const int token = i / kValueChunks;
-        const int chunk = (i - token * kValueChunks) * 8;
-        cp_async<16>(&stage.value[token][chunk],
-                     access.value_ptr(coord, token) + coord.state_tile * kBlockDv + chunk);
-    }
-    if (tid < count) {
-        const RawGatePair gate = access.load_gate(coord, tid);
-        stage.g[tid]           = gate.g;
-        stage.beta[tid]        = gate.beta;
-    }
-    cp_commit();
-    cp_wait<0>();
-    __syncthreads();
-}
 
 // A direct call of two tokens or more (an `exact` prefill, or a short fast-mode call outside
 // prefill) streams its inputs through two shared-memory windows of
@@ -890,66 +678,19 @@ __device__ __forceinline__ void
 run_recurrent_sequence(float (&state)[kDvPerWarp][kQkPerLane], const Access& access,
                        const RecurrentCoordinates& coord, std::int32_t valid) {
     RawQkLane key = load_raw_qk_lane(access.key_ptr(coord, 0), coord.dqk_base);
-    Effects::observe_key(access, coord, 0, key);
 
     for (std::int32_t token = 0; token < valid; ++token) {
         const RawGatePair gate = access.load_gate(coord, token);
         const RawValueLane value =
             load_value_lane(access.value_ptr(coord, token), coord.lane, coord.dv_base);
-        Effects::observe_value_gate(access, coord, token, value, gate);
 
         apply_gdn_transition<NormalizeInputs>(state, key.value, value.value, gate.g, gate.beta);
 
         if (token + 1 < valid) {
             key = load_raw_qk_lane(access.key_ptr(coord, token + 1), coord.dqk_base);
-            Effects::observe_key(access, coord, token + 1, key);
         }
 
         Effects::template publish_output<NormalizeInputs>(state, access, coord, token);
-    }
-}
-
-// The recurrence of a chain with columns beside it (GdnSideColumns), recorded: each column past the
-// chain's takes a copy of the state its parent leaves, in registers, and drops it after its output.
-// `parents` holds every column's parent, for those of the chain anything.
-template <class Access>
-__device__ __forceinline__ void
-run_recurrent_sides(float (&state)[kDvPerWarp][kQkPerLane], const Access& access,
-                    const RecurrentCoordinates& coord, std::int32_t chain, std::int32_t valid,
-                    const std::int32_t* parents) {
-    const auto step = [&](float (&from)[kDvPerWarp][kQkPerLane], std::int32_t token) {
-        const RawQkLane key = load_raw_qk_lane(access.key_ptr(coord, token), coord.dqk_base);
-        RecordEffects::observe_key(access, coord, token, key);
-        const RawGatePair gate = access.load_gate(coord, token);
-        const RawValueLane value =
-            load_value_lane(access.value_ptr(coord, token), coord.lane, coord.dv_base);
-        RecordEffects::observe_value_gate(access, coord, token, value, gate);
-        apply_gdn_transition<true>(from, key.value, value.value, gate.g, gate.beta);
-        RecordEffects::template publish_output<true>(from, access, coord, token);
-    };
-    for (std::int32_t token = 0; token < chain; ++token) {
-        step(state, token);
-        for (std::int32_t side = chain; side < valid; ++side) {
-            if (parents[side] != token) { continue; }
-            __align__(16) float own[kDvPerWarp][kQkPerLane];
-#pragma unroll
-            for (int r = 0; r < kDvPerWarp; ++r) {
-#pragma unroll
-                for (int c = 0; c < kQkPerLane; ++c) { own[r][c] = state[r][c]; }
-            }
-            step(own, side);
-        }
-    }
-}
-
-template <class Access>
-__device__ __forceinline__ void zero_output_suffix(const Access& access,
-                                                   const RecurrentCoordinates& coord,
-                                                   std::int32_t valid, std::int32_t width) {
-    if (coord.lane < kDvPerWarp) {
-        for (std::int32_t token = valid; token < width; ++token) {
-            access.output_ptr(coord, token)[coord.dv_base + coord.lane] = __float2bfloat16(0.0f);
-        }
     }
 }
 
@@ -1030,51 +771,6 @@ __global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
     pdl::wait_for_dependencies();
     run_recurrent_sequence<NormalizeInputs, OutputEffects>(state, access, coord, 1);
     store_state_tile(state, access.state_write_base(coord), coord);
-}
-
-template <bool Masked, class StateT = float>
-__global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
-    recurrent_record_kernel(RecordAccess<Masked, StateT> access) {
-    const RecurrentCoordinates coord = access.coordinates();
-    __align__(16) float state[kDvPerWarp][kQkPerLane];
-    load_state_tile(state, access.state_read_base(coord), coord);
-    // Launched as a programmatic dependent of the conv where the device has PDL: the state tile
-    // (the last fold's, and the slots, older than the conv's own stream-ordered launch) streams
-    // under the conv's tail; q, k, v, g, beta and the valid columns are read after the wait.
-    pdl::wait_for_dependencies();
-    const std::int32_t valid = access.active_columns(coord);
-    if (valid <= kRecordStageTokens) {
-        __shared__ RecordStage stage;
-        stage_record_window(stage, access, coord, valid);
-        const StagedRecordAccess<Masked, StateT> staged{access, &stage};
-        run_recurrent_sequence<true, RecordEffects>(state, staged, coord, valid);
-    } else {
-        run_recurrent_sequence<true, RecordEffects>(state, access, coord, valid);
-    }
-    zero_output_suffix(access, coord, valid, access.width);
-}
-
-// The record of a window with side columns, which fits the stage (gated_delta_net_replay_record).
-template <class StateT = float>
-__global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
-    recurrent_record_sides_kernel(RecordAccess<true, StateT> access, const std::int32_t* places,
-                                  const std::int32_t* chain_columns) {
-    const RecurrentCoordinates coord = access.coordinates();
-    __align__(16) float state[kDvPerWarp][kQkPerLane];
-    load_state_tile(state, access.state_read_base(coord), coord);
-    pdl::wait_for_dependencies(); // as recurrent_record_kernel
-    const std::int32_t valid = access.active_columns(coord);
-    __shared__ RecordStage stage;
-    __shared__ std::int32_t parents[kRecordStageTokens];
-    const int tid = coord.warp * kWarpSize + coord.lane;
-    if (tid < valid) {
-        const std::int64_t first = access.column(coord, 0);
-        parents[tid]             = places[first + tid] - places[first] - 1;
-    }
-    stage_record_window(stage, access, coord, valid);
-    const StagedRecordAccess<true, StateT> staged{access, &stage};
-    run_recurrent_sides(state, staged, coord, chain_columns[coord.batch], valid, parents);
-    zero_output_suffix(access, coord, valid, access.width);
 }
 
 template <class StateT, class Geometry>

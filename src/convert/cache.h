@@ -48,7 +48,10 @@ namespace ninferno::convert {
 // 10: a Qwen4 GGUF's rebuilt tokenizer.json declares no normalizer (it declared NFC; the
 //    reference and llama.cpp encode the text as given): only artifacts converted from a qwen4exp
 //    GGUF are converted again.
-inline constexpr int kCacheRevision = 10;
+// 11: the proposal head of a GGUF target is stored Q4 where its blocks are Q5_K or wider, and a
+//    DFlash2 companion drafts over it too: only Qwen artifacts with such blocks in that head, or
+//    with such a companion it does not serve, are converted again.
+inline constexpr int kCacheRevision = 11;
 
 // The epoch of the cached conversions: the newest revision whose artifacts an older release would
 // misread. An older release serves an artifact stamped at or above its own revision as it is, so
@@ -106,17 +109,20 @@ local_conversion_dirs(const std::filesystem::path& cache);
 // Whether an artifact carries the defect revisions 4 and 5 fixed: its report binds a DFlash /
 // DFlash2 companion drafter's attention query unquantized (bf16, fp16, fp32).
 [[nodiscard]] bool unquantized_drafter_attention(const std::filesystem::path& artifact);
-// Whether an artifact at `revision` lacks the default proposal head revisions 6 to 8 give: its
-// report is a Qwen target's (qwen3_5_text, qwen3_5_moe_text) with MTP layers or a DFlash
-// companion and no proposal head, or (revision 6) MTP layers and the head revision 6 made for
-// DFlash alone, or (revisions 6 and 7) a head serving MTP and DFlash without MTP's own rows
-// (proposal.drafter_rows); and the default ranking is found (without it the conversion adds none).
+// Whether an artifact at `revision` lacks the default proposal head revisions 6 to 8 and 11 give:
+// its report is a Qwen target's (qwen3_5_text, qwen3_5_moe_text; qwen4_moe_text for revision 11)
+// with MTP layers or a DFlash companion and no proposal head, or (revision 6) MTP layers and the
+// head revision 6 made for DFlash alone, or (revisions 6 and 7) a head serving MTP and DFlash
+// without MTP's own rows (proposal.drafter_rows), or (to revision 10) a head or a DFlash or DFlash2
+// companion in a format that is stored Q4 now (proposal_requantized) or a DFlash2 companion the
+// head does not serve; and the default ranking is found (without it the conversion adds none).
 [[nodiscard]] bool default_head_outdated(const std::filesystem::path& artifact, int revision);
 
-// Whether a cached artifact is served as it is: revision kCacheRevision, or revision 3 or 4
-// without the defect revisions 4 and 5 fixed nor revisions 6 to 8's default head (a text-only artifact, a drafter already in Q8): a
-// conversion of many minutes is not repeated for a change that did not touch it. Such an older
-// artifact is stamped kCacheRevision (stamp_revision), so its report is read once.
+// Whether a cached artifact is served as it is: revision kCacheRevision, or an older one from 3 on
+// that nothing a later revision changed is in (a text-only artifact, a drafter already in Q4 that
+// its proposal head serves): a conversion of many minutes is not repeated for a change that did not
+// touch it. Such an older artifact is stamped kCacheRevision (stamp_revision), so its report is
+// read once.
 [[nodiscard]] bool cache_current(const std::filesystem::path& artifact);
 // cache_current's answer, read only: it never stamps (a plan's, which only reads the cache).
 [[nodiscard]] bool cache_serves(const std::filesystem::path& artifact);
