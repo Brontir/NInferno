@@ -339,16 +339,20 @@ void launch_guard(const Table& table, const DeviceClass& d) {
     table.load(document(d, R"(["q4k","a8","store",2048,4096,4,"ggml_vec"])"));
     check(ask(Shortlist, ordinary).evidence.source == "shortlist",
           "ample arena did not keep the measured vector route");
-    const auto fusion = [&](RoutePolicy policy) {
+    // One launch does the work of a gate's and an up weight's calls.
+    const auto paired = [&](RoutePolicy policy) {
         const ops::ScopedRoutePolicy scoped(policy);
-        const auto route = g::select_gated_pair_route(problem, weight, 4, false);
-        check(ops::route_policy() == policy, "fusion selection changed the active policy");
-        return route;
+        const g::PairHalf half{&weight, problem.policy, 0};
+        const bool vector =
+            g::gated_pair_launches(g::Family::GgmlVec, half, half, false, ordinary).has_value();
+        check(ops::route_policy() == policy, "the pair's selection changed the active policy");
+        return vector;
     };
-    const auto paired = fusion(Evidence);
-    check(paired == ask(Evidence, ordinary).route && fusion(Shortlist) == paired &&
-              fusion(Relative) == paired && fusion(Legacy) == ask(Legacy, ordinary).route,
-          "isolated vector measurement changed gated pair admission");
+    const bool walked = ask(Evidence, ordinary).route.family == g::Family::GgmlVec;
+    check(paired(Shortlist), "the measured vector route did not take the gated pair");
+    check(paired(Evidence) == walked && paired(Relative) >= walked &&
+              paired(Legacy) == (ask(Legacy, ordinary).route.family == g::Family::GgmlVec),
+          "a gated pair left the vector route both its halves have");
     auto actual = ordinary;
     actual.workspace_free.reset();
     check_evidence(actual);
@@ -358,7 +362,7 @@ void launch_guard(const Table& table, const DeviceClass& d) {
     table.load(document(d, R"(["q4k","a8","store",2048,4096,4,"rmma.m1.n1.w1x4"])"));
     check(ask(Shortlist, ordinary).evidence.source == "shortlist",
           "aligned activation did not keep the measured register MMA");
-    check(fusion(Shortlist) == paired, "isolated register MMA changed gated pair admission");
+    check(paired(Shortlist) == walked, "a register MMA measured for one call parted a gated pair");
     // The local tuner caches one result per width for both pairs and standalone projections.
     const auto tuner_skip = [&](RoutePolicy policy) {
         const ops::ScopedRoutePolicy scoped(policy);

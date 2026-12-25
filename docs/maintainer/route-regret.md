@@ -57,9 +57,12 @@ tensor `mma.sync` the launch replaces a register-MMA route with the HMMA or GEMV
 a route name does not identify the kernel a race would time, and its fixed routes keep the
 selection. The speed profile can change reduction order and generated tokens. The invariant
 profile, prefill, explicit pins, protected multi-lane MMQ cases and unsupported calls retain
-their existing path. Grouped experts and attention use their existing selectors. Fused
-gate/up admission and the lab dense tuner's shared cache keep the Evidence policy under the
-ranking and under a shortlist. Isolated Store timings cannot price that fused product.
+their existing path. Grouped experts and attention use their existing selectors. The lab dense
+tuner's shared cache keeps the Evidence policy under the ranking and under a shortlist. A gate and
+an up weight that the walk runs as a pair on one of ggml's kernels stay a pair, whatever the
+ranking, a duel or a shortlist says of one alone: isolated Store timings do not see the
+quantization and the product of planes a pair saves. Only the time of whole rounds [beside a
+companion](#the-companions-tile-is-for-whole-rounds) sends its halves to the tile.
 
 The host tool accepts the same per-projection query as below with `"relative":true`.
 For example, send this line to `ninferno_route_analyzer_host route-analyzer --execution --launch graph`.
@@ -236,9 +239,9 @@ The duels are held before the served graphs are captured:
   two, and rises with how far behind the first the walk's route scores where that one serves.
   Where the ring tile is timed with no rule behind it no score says how it compares, so 2 % are
   added: what it took off the calls of two to four tokens on an RTX 5090 and an RTX 5070 Ti.
-  The best ratio goes first, and the list ends where all that are left together would save
-  less than 0.25 % of the rounds. For the four models that is 50 to 90 calls. Three seconds
-  are the bound.
+  The best ratio goes first. The calls left out are, for each width, those that together would
+  save less than 0.25 % of its rounds, or of an even share of all rounds where that is more: a
+  width that few rounds run is not worth the time of a start. Three seconds are the bound.
 - *How.* A row is four launches of a route, on another layer's weights each time (twelve of a
   weight under 8 MiB, one of a model's head), [as a round launches
   it](#a-launch-as-a-round-runs-it). Two turns time a row of every route, two more those within
@@ -266,8 +269,11 @@ decide before the duels are held:
 2. A Program like the one that warmed the kernels up captures a round twice, with the kernels its
    calls have and with the tile for all of them, and replays each graph: once to load its kernels,
    then until the quickest two of four agree within 0.25 %.
-3. Where the round is at least 0.5 % quicker with the tile all those calls keep it. Otherwise none
-   does, and the duels choose among the other kernels.
+3. Where the round is at least 2 % quicker with the tile, one of a single token 1 %, all those calls
+   keep it. Otherwise none does, and the duels choose among the other kernels. A smaller lead may
+   be none in service: on a board at its power limit a round of two tokens and more runs up to
+   2.2 % slower with the tile than while the board is cool, and without it as fast
+   ([DECISIONS 199](decisions.md)).
 4. A second is the bound, and what it leaves out the next start times. A call that no timed round has
    takes the word on its matrix at the nearest width.
 
