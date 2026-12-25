@@ -383,6 +383,17 @@ std::optional<OperationalRecord> render_kv_shortfall(const ninferno::MemorySumma
             product::format_pretty_bytes(memory.available_after_weights_bytes))};
 }
 
+std::optional<OperationalRecord> render_companions_gave_up(const ThroughputReport& report) {
+    const std::uint64_t graphs = report.current.weight_walk_gave_up_graphs;
+    if (graphs <= report.previous.weight_walk_gave_up_graphs) { return std::nullopt; }
+    return OperationalRecord{
+        .severity = OperationalSeverity::Info,
+        .message  = fmt::format(
+            "weight walk | the companion of a decode graph gave up: a round took 70 ms or waited "
+             "for it ({} graph(s), {} round(s) so far)",
+            graphs, report.current.weight_walk_gave_up)};
+}
+
 OperationalRecord render_throughput(const ThroughputReport& report) {
     const double prefill_rate =
         report.interval_seconds > 0.0
@@ -494,6 +505,7 @@ void OperationalLog::response_not_stored(std::uint64_t request_id,
 
 void OperationalLog::throughput(const ThroughputReport& report) const {
     write(render_throughput(report));
+    if (auto line = render_companions_gave_up(report)) { write(*std::move(line)); }
 }
 
 void OperationalLog::http_failure(std::string_view endpoint, const RequestFailure& failure,

@@ -12,8 +12,9 @@
 //            by row, not computed, and has no use.
 //   mtp      the MTP component's matrices per draft over one row, and the target's output head per
 //            draft apart (spec/round_cost.h DraftFacts).
-//   dflash   a DFlash (or DFlash2) component's matrices once a round over its block (config
-//   dflash2  block_size), and the target's output head once a round over the drafted rows.
+//   dflash   a DFlash (or DFlash2) component's matrices once a round, over the anchor and the
+//   dflash2  drafts (the dense family's over its whole block, DraftFacts::rows), and the target's
+//            output head once a round over the drafted rows.
 //
 // A matrix read by two uses (a DFlash layer's key over the block and over the context) counts
 // once: the physical slices (object, element range) are summed, each at its tensor's bytes a
@@ -30,14 +31,29 @@
 #include "artifact/schema.h"
 #include "spec/round_cost.h"
 
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <vector>
 
 namespace ninferno::spec {
+
+// The registry's word for a stored format ("ggml_q4_k" as artifact::format_name spells it:
+// "gguf:Q4_K"; any other its own name), which format_of_facts reads back.
+[[nodiscard]] std::string facts_format(const std::string& stored);
 
 // nullopt when the directory has no target component with a matrix, or no drafter component.
 [[nodiscard]] std::optional<RoundFacts>
 artifact_round_facts(const artifact::Directory& directory,
                      std::span<const artifact::Directory* const> separate = {});
+
+// The same read off the files: the artifact at `artifact` with the drafter artifacts at `separate`
+// (one that does not read leaves its own kind unpriced, not the others). Throws where the artifact
+// itself does not read.
+[[nodiscard]] std::optional<RoundFacts>
+artifact_round_facts(const std::filesystem::path& artifact,
+                     const std::vector<std::filesystem::path>& separate);
 
 } // namespace ninferno::spec

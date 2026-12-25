@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -70,6 +71,8 @@ struct GgufTensorTable {
     std::vector<std::string> expert_up_formats;
     std::vector<std::string> expert_down_formats;
     std::string head_format;
+    // What a decode round of the file reads (PlanSourceFacts::round_facts); null: none read.
+    std::shared_ptr<const spec::RoundFacts> round_facts;
 };
 
 // Whether a read table prices its row (ninferno-ui counts it, and plans its repository again):

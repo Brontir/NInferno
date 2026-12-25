@@ -418,9 +418,6 @@ constexpr double largest_transferred_decode_error() noexcept {
 // over one-card rows; it never decides (resolution_of).
 inline constexpr double kUnmeasuredCarryDecodeError = largest_transferred_decode_error();
 
-// kDp4aOpsPerSmClock (a generation without an int8 MMA decodes its int8 route at it,
-// spec/round_cost.cpp): core/cost_constants.h, a chip fact.
-
 // A row per generation (core/generation.h's names) and kind; a generation without its own row
 // takes kTransferGeneration's, marked as a transfer (its prefill: a generation's with the same BF16
 // tensor rate per SM where one has rows, choice.cpp prefill_stand_in).

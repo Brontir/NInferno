@@ -34,7 +34,7 @@
   "key": {
    "artifact_id": "6c2c8ff33da74b93bc790f2a31091b5f",
    "drafters": "f9974f73dabd4590ab55cfacb7ef6c4b",
-   "engine": "ninferno-spec-1",
+   "engine": "ninferno-spec-2",
    "gpu": "ad102:128sm"
   },
   "measurements": [

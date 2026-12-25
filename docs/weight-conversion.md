@@ -85,6 +85,11 @@ python3 -m tools.convert \
   older release wrote in `ninferno/<commit>/` stays; lookups, ninferno-ui's list and delete read
   `ninferno-r10/` first, then `ninferno/`.
   `--model` needs `--out`.
+- The short output head of the drafters is made by a token ranking that ships beside the programs
+  (`share/ninferno/rankings/`). Where it is not found, for example beside a single program copied out
+  of a release, the conversion warns, names the directories it looked in and keeps the full head: the
+  drafters work, and every round takes longer. Every start of that artifact warns too, and the first
+  one that finds the ranking converts the model again, once.
 - A conversion writes into hidden `.<file>.XXXXXX.tmp` files beside the target and renames them in
   when it is done. Ctrl+C, SIGTERM (on Windows also Ctrl+Break and closing the console) and a
   failure remove them. After a hard kill (SIGKILL, the out-of-memory killer, a power loss) the next

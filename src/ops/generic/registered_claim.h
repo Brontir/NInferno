@@ -27,7 +27,8 @@ enum class RegisteredClaim {
     Bf16Emulated,     // a decode or verify call without a BF16 MMA (owned_bf16_emulated)
     RingVerify,       // the ring tile takes the width whole (ring_verify_route)
     RingBand,         // it leaves the width to the ranking (ranked_over_own)
-    Duel,             // a route that beat the shape's own kernel on this board (dueled_over_own)
+    Duel,             // a route this board's own timing put before the shape's kernel: a duel's
+                      // winner, or the tile its rounds gave the call (dueled_over_own)
     RouteTable,       // a route-table entry claims these widths (table_claims)
 };
 [[nodiscard]] const char* registered_claim_name(RegisteredClaim claim);

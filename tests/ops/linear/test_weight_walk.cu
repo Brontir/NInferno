@@ -522,8 +522,14 @@ void check_crowded(const DeviceContext& device) {
     Crowd crowd(device, 0, 1, 3, kEveryWarp, 0, [](Crowd& c) {
         expect(WeightWalk::follows(c.stream), "a capture that asks for a companion");
         c.two_calls();
+        expect(WeightWalk::sms_held(c.stream) == c.sms && WeightWalk::sms_held(nullptr) == 0,
+               "it holds its SMs, on the graph's stream");
+        expect(WeightWalk::sms_held(c.stream, c.sms - 1) == c.sms - 1 &&
+                   WeightWalk::sms_held(c.stream) == c.sms - 1,
+               "less one for a kernel that needs it");
         expect(WeightWalk::marks(c.stream, c.small.call, false).words == nullptr,
                "none for one without");
+        expect(WeightWalk::sms_held(c.stream) == 0, "and gives them back before that call");
         expect(WeightWalk::marks(c.stream, c.small.call).words == nullptr,
                "none for those after it");
     });
@@ -703,6 +709,11 @@ void check_gives_up(const DeviceContext& device) {
             const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
             seconds                                  = std::min(seconds, took.count());
         }
+        // Each launch counts the one before.
+        const WeightWalk::GaveUp gave_up = walk.gave_up();
+        expect(gave_up.replays == 2 && gave_up.graphs == 1,
+               "two companions of one graph gave up, counted " + std::to_string(gave_up.replays) +
+                   " of " + std::to_string(gave_up.graphs));
     }
     for (int i = 0; i < 20; ++i) {
         const double seconds = least[static_cast<std::size_t>(i)];

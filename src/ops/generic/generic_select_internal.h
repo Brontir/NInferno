@@ -184,7 +184,8 @@ std::optional<Route> ring_verify_route(const Problem& problem, const Weight& wei
 // wider one is the wide tile's (generic_wide.h).
 std::optional<Route> ring_prefill_route(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens);
-// Whether the dispatch can give a call of the width to the schedule: under the invariant profile
+// Whether the dispatch can give a call of the width to the schedule, on a device that has the
+// tile's instructions: under the invariant profile
 // the 16-bit one at every width; in a prefill the one of ring_prefill_route; else the one of
 // ring_verify_schedule where the tile takes the verify whole, on a board whose rounds may have a
 // companion as beside it, and any of them on the tile's eight columns, where it is a candidate of
