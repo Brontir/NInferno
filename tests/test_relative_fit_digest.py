@@ -425,7 +425,8 @@ with open(out, "w", newline="") as file:
             (root / name).chmod(0o755)
         shape = {"policy": "a16", "epilogue": "store", "n": 64, "k": 64, "models": {"m": 1}}
         (root / "census.jsonl").write_text("".join(
-            json.dumps(dict(shape, format=f)) + "\n" for f in ("nvfp4", "q4k")))
+            json.dumps(dict(shape, format=f, widths={"m": {"80": 1.0}})) + "\n"
+            for f in ("nvfp4", "q4k")))
         # One call of the board, and the same one of another board, are in the frozen archive.
         with gzip.open(root / "train.jsonl.gz", "wt") as file:
             for pci in (0x2684, 0x2704):
@@ -451,8 +452,9 @@ with open(out, "w", newline="") as file:
             raced = sorted({Path(line).parent.name for line in log.read_text().splitlines()})
             return said.getvalue(), raced
 
-        widths = len(relative_census.SERVED_WIDTHS)
-        wide = sum(t > 16 for t in relative_census.SERVED_WIDTHS)
+        # A recorded width outside the base grid is admitted for q4k only.
+        widths = len(relative_census.SERVED_WIDTHS) + 1
+        wide = sum(t > 16 for t in relative_census.SERVED_WIDTHS) + 1
         calls = 2 * widths - wide - 1
         chunks = -(-calls // 10)
         every = [f"chunk-{i:03}" for i in range(chunks)]
@@ -492,7 +494,10 @@ with open(out, "w", newline="") as file:
         with gzip.open(archive, "rt", encoding="utf-8") as file:
             rows = [json.loads(line) for line in file]
         self.assertEqual((len(rows), {row["device"] for row in rows}), (calls, {"ad102:128sm"}))
-        self.assertNotIn(("q4k", 1), {(r["query"]["format"], r["query"]["tokens"]) for r in rows})
+        timed = {(r["query"]["format"], r["query"]["tokens"]) for r in rows}
+        self.assertNotIn(("q4k", 1), timed)
+        self.assertIn(("q4k", 80), timed)
+        self.assertNotIn(("nvfp4", 80), timed)
         # A finished run only packs, and never writes over other races of the board.
         before = archive.read_bytes()
         self.assertEqual(board()[1], [])
@@ -544,7 +549,7 @@ class RelativeCensusTest(unittest.TestCase):
             census = relative_census.read(path)
             self.assertEqual(list(census.items()), [(spread, {}), (self.SERVED, models)])
             self.assertIn('"models": {"a/model:Q4": 3, "b/model:Q4": 24}', path.read_text())
-            calls = list(relative_census.calls(census, 9860))
+            calls = list(relative_census.calls(path, 9860))
             self.assertEqual(len(calls), len(relative_census.SPREAD_WIDTHS) +
                              len(relative_census.SERVED_WIDTHS))
             self.assertEqual(calls[0], {"format": "bf16", "policy": "a16", "epilogue": "add",
@@ -573,6 +578,39 @@ class RelativeCensusTest(unittest.TestCase):
             path.write_text(path.read_text() * 2)
             with self.assertRaisesRegex(ValueError, "duplicate census shape"):
                 relative_census.read(path)
+
+    def test_calls_append_observed_widths_once_for_their_own_shape(self):
+        other = ("q4k", "a8", "add", 6144, 3840)
+        spread = ("q6k", "a8", "store", 6144, 3840)
+        census = {self.SERVED: {"a": 24, "b": 2}, other: {"a": 1}, spread: {}}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "census.jsonl"
+
+            def queries(*options):
+                args = ["relative_census.py", "--census", str(path), "calls", "--pci-id", "0x2684",
+                        *options]
+                output = io.StringIO()
+                with patch.object(sys, "argv", args), contextlib.redirect_stdout(output):
+                    relative_census.main()
+                return [json.loads(line) for line in output.getvalue().splitlines()]
+
+            relative_census.write(path, census, {})
+            base = queries()
+            self.assertEqual(queries("--extra-widths"), [])
+            widths = {self.SERVED: {"a": {"80": 0.1, "9": 0.2, "6": 0.7},
+                                    "b": {"9": 0.2, "112": 0.8, "42": 0.0}},
+                      other: {"a": {"42": 0.5, "0": 0.25, "129": 0.25}}}
+            relative_census.write(path, census, widths)
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                expanded = queries()
+                self.assertEqual(queries("--extra-widths"), expanded[len(base):])
+            # Keep completed chunks valid. Neither the base grid nor a repeated width is doubled.
+            self.assertEqual(expanded[:len(base)], base)
+            self.assertEqual(expanded[len(base):],
+                             [dict(zip(relative_census.SHAPE, shape), pci_id=0x2684, tokens=t)
+                              for shape, t in [(other, 42), (self.SERVED, 9), (self.SERVED, 80),
+                                               (self.SERVED, 112)]])
+            self.assertIn("129", errors.getvalue())
 
     def test_width_shares_count_every_load_alike_and_survive_a_rewrite(self):
         one = ("capture.1.generic.q4k.a8.store.decode.l1 r8.w4r1 6 6144 3840\n"
