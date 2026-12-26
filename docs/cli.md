@@ -546,8 +546,19 @@ take `--key value` pairs and refuse unknown keys. The full rules are in `apps/cl
 The corpus is 32 requests of the kinds people send (code, mathematics, prose, thinking), 256 tokens
 an answer. Half of each kind is asked greedily, half with the model's own sampling. Plain decode
 writes 64 tokens of an answer: it yields a token a step whatever the text is.
-On a board whose driver reports a thermal slowdown the tune lets it cool and takes the slowed
-requests again, with five minutes of rest at most; what stayed slowed is named in the profile's settings.
+
+When the driver reports a thermal slowdown, `spec-tune` retries the affected request after a rest
+and a warm-up. This includes `ninferno-gemma4`. With `--load` it retries the affected pass, warming
+up with two prompts per lane. Each measurement gets up to four attempts. All measurements share
+five minutes of rest, excluded from `--budget-seconds`. If either limit prevents another retry,
+the command exits with an error before choosing or publishing a profile. Any previous profile and
+`--publish` file stay in place. With `--load --out FILE`, completed cells are checkpointed as usual.
+Use `--resume FILE` with the same settings after the board cools. Drivers without thermal reporting
+continue to run the tune without retries.
+
+Older tune files whose settings record a positive count of requests slowed by heat are
+refused when loading, reselecting or importing a measured pair. Rerun the tune to replace them.
+Published entries that have already lost those settings cannot be checked this way.
 
 | Option | Default | Meaning |
 |---|---|---|
