@@ -125,7 +125,7 @@ def token(value):
 MAX_TOKENS = 128
 
 
-def read_queries(path):
+def read_queries(path, *, fitting=False):
     queries = {}
     devices = set()
     with path.open(encoding='utf-8-sig') as file:
@@ -152,7 +152,7 @@ def read_queries(path):
                 raise ValueError(f'line {i}: duplicate projection')
             queries[key] = row.get('shortlist')
             if 'shortlist' in row:
-                validate_names(row['shortlist'], key)
+                validate_names(row['shortlist'], key, fitting=fitting)
     if len(devices) != 1:
         raise ValueError('expected nonempty input for one PCI device id')
     return devices.pop(), queries
@@ -166,6 +166,9 @@ def eligible(key, name, *, comparison=False):
         return False
     if family in ('staged', 'tiled', 'nvfp4t', 'w4a8', 'w4a8ws', 'w4a4', 'i8'):
         return t >= 17
+    if family == 'ring':
+        # planned_width in route_tune_tool.cpp: one A8 pass, any width for A16.
+        return name == 'ring.exact' or (name in ('ring', 'ring.rows') and policy == 'a8' and t <= 64)
     if family == 'r8':
         return t <= 8
     if family == 'ggml_vec':
@@ -177,11 +180,13 @@ def eligible(key, name, *, comparison=False):
     return family == 'rmma'
 
 
-def validate_names(names, key):
+def validate_names(names, key, *, fitting=False):
     if (not isinstance(names, list) or not names or not all(map(token, names))
             or len(names) != len(set(names))):
         raise ValueError(f'{key}: expected a nonempty list of distinct route names')
-    if any(not eligible(key, name) for name in names):
+    # For fit races prepare_fit checks even frozen names against the native menu.
+    # A Python list of known families would reject the first race of a new kernel.
+    if not fitting and any(not eligible(key, name) for name in names):
         raise ValueError(f'{key}: unsupported route family, policy or token band')
 
 
@@ -290,7 +295,7 @@ def prepare_fit(args, pci, queries):
         # menu to race. The fitter leaves a race of one out by the same reply.
         if names == [] and frozen is None and answer.get('relative_abstain') == 'profile':
             continue
-        validate_names(names, key)
+        validate_names(names, key, fitting=True)
         if not 2 <= len(names) <= 256:
             raise ValueError(f'{key}: a fit race requires 2 to 256 launch-admitted candidates')
         if frozen is not None and args.round:
@@ -529,8 +534,8 @@ def collect_fit(args, lab, plans, pci):
 
 
 def run(args):
-    pci, queries = read_queries(args.input)
     fitting = getattr(args, 'fit_races', False)
+    pci, queries = read_queries(args.input, fitting=fitting)
     if fitting:
         plans, expected_fit = prepare_fit(args, pci, queries)
     else:
