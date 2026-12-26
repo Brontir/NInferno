@@ -442,12 +442,16 @@ def load_fixtures() -> dict[str, Fixture]:
     return fixtures
 
 
-def block_fixture_names(speculative_backend: str) -> tuple[str, ...]:
+def generation_fixture_names() -> tuple[str, ...]:
     scenarios = tuple(name for names in SCENARIO_FIXTURES.values() for name in names)
+    return (*LONG_DECODE_FIXTURES, *scenarios)
+
+
+def block_fixture_names(speculative_backend: str) -> tuple[str, ...]:
     if speculative_backend == "none":
         return NIAH_FIXTURES
     if speculative_backend in {"mtp", "dflash", "dflash2"}:
-        return (*LONG_DECODE_FIXTURES, *scenarios)
+        return generation_fixture_names()
     raise CampaignError(f"unsupported speculative backend: {speculative_backend}")
 
 
@@ -809,6 +813,14 @@ def append_record(handle: Any, record: dict[str, Any]) -> None:
     os.fsync(handle.fileno())
 
 
+def speculation_flags(backend: str, draft_tokens: int) -> list[str]:
+    # Omitting --spec lets the server choose a drafter even for the plain baseline.
+    flags = ["--spec", backend]
+    if draft_tokens:
+        flags.extend(["--draft-tokens", str(draft_tokens), "--lm-head-draft"])
+    return flags
+
+
 def server_command(
     serve: Path,
     spec: RunSpec,
@@ -842,17 +854,8 @@ def server_command(
         spec.kv_dtype,
         "--no-prefix-reuse",
         *route_pin_flags(pins or {}),
+        *speculation_flags(spec.speculative_backend, spec.draft_tokens),
     ]
-    if spec.speculative_backend != "none":
-        command.extend(
-            [
-                "--spec",
-                spec.speculative_backend,
-                "--draft-tokens",
-                str(spec.draft_tokens),
-                "--lm-head-draft",
-            ]
-        )
     if spec.sampling_mode == "greedy":
         command.append("--greedy")
     else:
@@ -1078,8 +1081,8 @@ def build_summary_rows(
     rows: list[dict[str, Any]] = []
     for target in target_order:
         for mode_name in mode_names:
-            backend, _ = SPECULATIVE_MODES[mode_name]
-            if backend == "none":
+            # Only the historical mtp0 block uses the context-length fixtures.
+            if mode_name == "mtp0":
                 for fixture in NIAH_FIXTURES:
                     rows.append(
                         summary_row(
@@ -1175,6 +1178,8 @@ def markdown_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str
 
 
 def mode_display_name(mode_name: str) -> str:
+    if mode_name in ("plain", "auto"):
+        return mode_name.capitalize()
     if mode_name == "mtp0":
         return "MTP0"
     if mode_name == "mtp3":

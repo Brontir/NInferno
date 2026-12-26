@@ -16,6 +16,7 @@ import shlex
 import sys
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -45,7 +46,8 @@ SATURATION_SEEDS = (
 CORPUS_ORDER_SEED = 20260811
 POINT_ARTIFACT_TYPE = "ninferno_serve_concurrency_bench_point"
 SUMMARY_ARTIFACT_TYPE = "ninferno_serve_concurrency_bench_summary"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+COMPARISON_MODES = {"plain": ("none", 0), "auto": ("auto", 0)}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -107,11 +109,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         metavar="LABEL=PATH",
         help="artifact label and server model alias; repeat to benchmark multiple instances",
     )
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--mode",
         action="append",
         choices=tuple(corpus.SPECULATIVE_MODES),
         help="speculative mode; repeat to select multiple (default: mtp0 and mtp3)",
+    )
+    modes.add_argument(
+        "--compare-auto",
+        dest="mode",
+        action="store_const",
+        const=tuple(COMPARISON_MODES),
+        help="compare --spec none and --spec auto on identical generation requests",
     )
     parser.add_argument(
         "--sampling",
@@ -191,10 +201,11 @@ def build_points(
     if len(mode_names) != len(set(mode_names)):
         raise corpus.CampaignError("duplicate --mode value")
 
+    modes = corpus.SPECULATIVE_MODES | COMPARISON_MODES
     points: list[Point] = []
     for target, artifact in artifacts:
         for mode_name in mode_names:
-            backend, draft_tokens = corpus.SPECULATIVE_MODES[mode_name]
+            backend, draft_tokens = modes[mode_name]
             for suite in args.suite:
                 for concurrency in args.concurrency:
                     points.append(
@@ -230,7 +241,13 @@ def build_jobs(
             for index in range(point.concurrency)
         ]
 
-    names = corpus.block_fixture_names(point.speculative_backend)
+    # The published mtp0 block uses needle-in-a-haystack prompts. Both comparison
+    # arms instead use the generation corpus even when auto chooses plain decode.
+    names = (
+        corpus.generation_fixture_names()
+        if point.speculative_mode in COMPARISON_MODES
+        else corpus.block_fixture_names(point.speculative_backend)
+    )
     cases = [
         (fixture_index * len(corpus.SEEDS) + seed_index, name, seed)
         for fixture_index, name in enumerate(names)
@@ -312,17 +329,8 @@ def server_command(
         point.kv_dtype,
         "--no-prefix-reuse",
         *corpus.route_pin_flags(corpus.route_pins_of(args)),
+        *corpus.speculation_flags(point.speculative_backend, point.draft_tokens),
     ]
-    if point.speculative_backend != "none":
-        command.extend(
-            [
-                "--spec",
-                point.speculative_backend,
-                "--draft-tokens",
-                str(point.draft_tokens),
-                "--lm-head-draft",
-            ]
-        )
     if point.sampling_mode == "greedy":
         command.append("--greedy")
     else:
@@ -363,10 +371,24 @@ def validate_server_start(
         "kv_cache": corpus.KV_CACHE_NAMES[point.kv_dtype],
         "cuda_graph": True,
         "prefix_reuse": False,
-        "speculative_backend": point.speculative_backend,
-        "speculative_draft_window": point.draft_tokens,
-        "proposal_head": "optimized" if point.draft_tokens else "full",
     }
+    if point.speculative_mode == "auto":
+        backend = engine.get("speculative_backend")
+        depth = engine.get("speculative_draft_window")
+        head = engine.get("proposal_head")
+        if not (
+            type(depth) is int
+            and ((backend == "none" and depth == 0 and head == "full")
+                 or (backend in ("mtp", "dflash", "dflash2") and 1 <= depth <= 15
+                     and head in ("full", "optimized")))
+        ):
+            raise corpus.CampaignError("server_start has an invalid automatic speculation choice")
+    else:
+        expected.update(
+            speculative_backend=point.speculative_backend,
+            speculative_draft_window=point.draft_tokens,
+            proposal_head="optimized" if point.draft_tokens else "full",
+        )
     actual = {name: engine.get(name) for name in expected}
     if actual.get("kv_cache") in corpus.KV_CACHE_LABELS[point.kv_dtype]:
         expected["kv_cache"] = actual["kv_cache"]
@@ -674,6 +696,22 @@ def client_records(
     ]
 
 
+def request_choice(event: dict[str, Any], engine: dict[str, Any]) -> tuple[str, int]:
+    # Thinking and non-thinking requests may use different windows, including zero.
+    result = event.get("speculative", {})
+    backend = result.get("backend")
+    depth = result.get("draft_window")
+    windows = (0, engine["speculative_draft_window"], *engine.get("speculative_request_depths", ()))
+    if (
+        backend not in (engine["speculative_backend"], "none")
+        or type(depth) is not int
+        or depth not in windows
+        or (backend == "none" and depth != 0)
+    ):
+        raise corpus.CampaignError("request_done has an invalid speculation choice")
+    return backend, depth
+
+
 def analyze_point(
     point: Point,
     command: Sequence[str],
@@ -696,7 +734,13 @@ def analyze_point(
             f"server recorded {len(request_done)} completed request(s), expected {len(results)}"
         )
 
-    done_totals = sum_request_done(request_done)
+    done_totals: dict[str, Any] = sum_request_done(request_done)
+    engine = server_start["engine"]
+    if point.speculative_mode in COMPARISON_MODES:
+        choices = Counter(request_choice(event, engine) for event in request_done)
+        done_totals["request_windows"] = {
+            f"{backend}:{depth}": count for (backend, depth), count in sorted(choices.items())
+        }
     runtime_totals = sum_throughput(throughput)
     client_prompt = sum(result.prompt_tokens for result in results)
     client_completion = sum(result.completion_tokens for result in results)
@@ -743,8 +787,8 @@ def analyze_point(
         "model": point.model_id,
         "artifact_path": str(point.artifact),
         "speculative_mode": point.speculative_mode,
-        "speculative_backend": point.speculative_backend,
-        "draft_tokens": point.draft_tokens,
+        "speculative_backend": engine["speculative_backend"],
+        "draft_tokens": engine["speculative_draft_window"],
         "sampling_mode": point.sampling_mode,
         "kv_dtype": point.kv_dtype,
         "suite": point.suite,
@@ -801,13 +845,16 @@ def run_point(
                 def save(result: ClientResult, response: dict[str, Any]) -> None:
                     job = result.job
                     event = server.wait_for_request_done(server_instance_id)
+                    backend, depth = point.speculative_backend, point.draft_tokens
+                    if point.speculative_mode in COMPARISON_MODES:
+                        backend, depth = request_choice(event, server_start["engine"])
                     spec = corpus.RunSpec(
                         target=point.target,
                         model_id=point.model_id,
                         artifact=point.artifact,
                         speculative_mode=point.speculative_mode,
-                        speculative_backend=point.speculative_backend,
-                        draft_tokens=point.draft_tokens,
+                        speculative_backend=backend,
+                        draft_tokens=depth,
                         sampling_mode=point.sampling_mode,
                         kv_dtype=point.kv_dtype,
                         fixture=job.fixture,
@@ -876,39 +923,30 @@ def run_point(
 
 
 def add_speedups(reports: Sequence[dict[str, Any]]) -> None:
-    baselines: dict[tuple[str, str, str, str, str, str], dict[str, Any]] = {}
-    for report in reports:
-        key = (
-            str(report["target"]),
-            str(report["prefill_signature"]),
-            str(report["speculative_mode"]),
-            str(report["sampling_mode"]),
-            str(report["kv_dtype"]),
-            str(report["suite"]),
-        )
-        if int(report["concurrency"]) == 1:
-            baselines[key] = report
+    def key(report: dict[str, Any], mode: str, concurrency: int) -> tuple:
+        return (report["target"], report["artifact_path"], report["prefill_signature"],
+                report["sampling_mode"], report["kv_dtype"], report["suite"], mode, concurrency)
 
-    for report in reports:
-        key = (
-            str(report["target"]),
-            str(report["prefill_signature"]),
-            str(report["speculative_mode"]),
-            str(report["sampling_mode"]),
-            str(report["kv_dtype"]),
-            str(report["suite"]),
-        )
-        baseline = baselines.get(key)
-        if baseline is None:
-            continue
+    def speedup(report: dict[str, Any], baseline: dict[str, Any]) -> float:
         if report["suite"] == "decode-saturation":
-            current = float(report["metrics"]["steady"]["decode_tokens_per_second"])
-            reference = float(baseline["metrics"]["steady"]["decode_tokens_per_second"])
-            report["speedup_vs_c1"] = current / reference
-        else:
-            current = float(report["metrics"]["makespan_seconds"])
-            reference = float(baseline["metrics"]["makespan_seconds"])
-            report["speedup_vs_c1"] = reference / current
+            return (report["metrics"]["steady"]["decode_tokens_per_second"]
+                    / baseline["metrics"]["steady"]["decode_tokens_per_second"])
+        return baseline["metrics"]["makespan_seconds"] / report["metrics"]["makespan_seconds"]
+
+    def workload(report: dict[str, Any]) -> list[tuple]:
+        return [(r["fixture"], r["seed"], r["requested_output_tokens"]) for r in report["requests"]]
+
+    points = {key(r, r["speculative_mode"], r["concurrency"]): r for r in reports}
+    for report in reports:
+        mode = report["speculative_mode"]
+        baseline = points.get(key(report, mode, 1))
+        if baseline is not None:
+            report["speedup_vs_c1"] = speedup(report, baseline)
+        if mode == "auto":
+            plain = points.get(key(report, "plain", report["concurrency"]))
+            if plain is None or workload(report) != workload(plain):
+                raise corpus.CampaignError("auto has no matching plain workload")
+            report["speedup_vs_plain"] = speedup(report, plain)
 
 
 SUMMARY_FIELDS = (
@@ -916,6 +954,8 @@ SUMMARY_FIELDS = (
     "target",
     "prefill_signature",
     "speculative_mode",
+    "speculative_backend",
+    "draft_tokens",
     "sampling_mode",
     "kv_dtype",
     "corpus_order_seed",
@@ -932,6 +972,7 @@ SUMMARY_FIELDS = (
     "workload_prefill_tokens_per_second",
     "workload_decode_tokens_per_second",
     "speedup_vs_c1",
+    "speedup_vs_plain",
 )
 
 
@@ -941,6 +982,8 @@ def summary_row(report: dict[str, Any]) -> dict[str, Any]:
         "target": report["target"],
         "prefill_signature": report["prefill_signature"],
         "speculative_mode": report["speculative_mode"],
+        "speculative_backend": report["speculative_backend"],
+        "draft_tokens": report["draft_tokens"],
         "sampling_mode": report["sampling_mode"],
         "kv_dtype": report["kv_dtype"],
         "corpus_order_seed": report.get("workload_order", {}).get("seed"),
@@ -957,6 +1000,7 @@ def summary_row(report: dict[str, Any]) -> dict[str, Any]:
         "workload_prefill_tokens_per_second": None,
         "workload_decode_tokens_per_second": None,
         "speedup_vs_c1": report.get("speedup_vs_c1"),
+        "speedup_vs_plain": report.get("speedup_vs_plain"),
     }
     if report["suite"] == "decode-saturation":
         row["average_decode_batch"] = report["metrics"]["steady"]["average_decode_batch"]
@@ -1033,15 +1077,18 @@ def write_summaries(reports: Sequence[dict[str, Any]], output_dir: Path) -> None
         title = f"## {target} / {prefill_signature} / {kv_dtype} / {mode} / {suite}"
         if suite == "decode-saturation":
             table = markdown_table(
-                ("C", "Requests", "Steady s", "Avg batch", "Decode tok/s", "Speedup"),
+                ("C", "Start", "Requests", "Steady s", "Avg batch", "Decode tok/s",
+                 "vs C=1", "vs plain"),
                 [
                     (
                         str(row["concurrency"]),
+                        f"{row['speculative_backend']} K={row['draft_tokens']}",
                         str(row["request_count"]),
                         format_number(row["steady_seconds"]),
                         format_number(row["average_decode_batch"]),
                         format_number(row["steady_decode_tokens_per_second"], 1),
                         format_number(row["speedup_vs_c1"]),
+                        format_number(row["speedup_vs_plain"]),
                     )
                     for row in group
                 ],
@@ -1050,17 +1097,20 @@ def write_summaries(reports: Sequence[dict[str, Any]], output_dir: Path) -> None
             table = markdown_table(
                 (
                     "C",
+                    "Start",
                     "Requests",
                     "Makespan s",
                     "Requests/s",
                     "Prefill tok/s",
                     "Decode tok/s",
                     "Avg batch",
-                    "Speedup",
+                    "vs C=1",
+                    "vs plain",
                 ),
                 [
                     (
                         str(row["concurrency"]),
+                        f"{row['speculative_backend']} K={row['draft_tokens']}",
                         str(row["request_count"]),
                         format_number(row["makespan_seconds"]),
                         format_number(row["requests_per_second"], 4),
@@ -1068,6 +1118,7 @@ def write_summaries(reports: Sequence[dict[str, Any]], output_dir: Path) -> None
                         format_number(row["workload_decode_tokens_per_second"], 1),
                         format_number(row["average_decode_batch"]),
                         format_number(row["speedup_vs_c1"]),
+                        format_number(row["speedup_vs_plain"]),
                     )
                     for row in group
                 ],

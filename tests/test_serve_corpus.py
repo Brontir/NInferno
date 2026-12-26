@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from argparse import Namespace
+import csv
 import json
 import re
 
@@ -207,6 +208,9 @@ def test_selected_kv_reaches_server_and_is_verified(
         )
         validate = lambda: corpus.validate_server_start(event, spec, args.device)
     assert command[command.index("--kv-dtype") + 1] == kv_dtype
+    assert command.count("--spec") == 1
+    assert command[command.index("--spec") + 1] == "none"
+    assert "--draft-tokens" not in command and "--lm-head-draft" not in command
     assert validate() == ("instance", "bindings")
     engine["kv_cache"] = "bf16"
     with pytest.raises(corpus.CampaignError, match="configuration mismatch"):
@@ -215,6 +219,117 @@ def test_selected_kv_reaches_server_and_is_verified(
         engine["kv_cache"] = "int8-row256"
         with pytest.raises(corpus.CampaignError, match="configuration mismatch"):
             validate()
+
+
+@pytest.mark.parametrize("suite", concurrency.SUITES)
+def test_compare_auto_pairs_the_same_requests(tmp_path, suite):
+    argv = ["--artifact", "local=model", "--output", str(tmp_path),
+            "--suite", suite, "--concurrency", "4", "--compare-auto"]
+    with pytest.raises(SystemExit):
+        concurrency.parse_args([*argv, "--mode", "mtp3"])
+    args = concurrency.parse_args(argv)
+    points = build_points([("local", tmp_path / "model")], args)
+    fixtures = corpus.load_fixtures()
+    payloads = {}
+    for point in points:
+        command = concurrency.server_command(Path("serve"), point, tmp_path / "log", args)
+        backend = command[command.index("--spec") + 1]
+        assert "--draft-tokens" not in command and "--lm-head-draft" not in command
+        jobs = concurrency.build_jobs(point, fixtures, 1024)
+        payloads[backend] = [concurrency.request_payload(point, job) for job in jobs]
+        if suite == "corpus-makespan":
+            assert len(jobs) == 75
+            assert {j.fixture.name for j in jobs} == set(corpus.generation_fixture_names())
+            # C=1 writes a second summary. Plain must still use the generation fixtures.
+            records = {
+                (point.target, point.speculative_mode, point.sampling_mode, job.fixture.name, job.seed):
+                {"prefill_signature": "weights", "kv_dtype": point.kv_dtype, "metrics": {}}
+                for job in jobs
+            }
+            rows = corpus.build_summary_rows(
+                records, [point.target], [point.speculative_mode], point.sampling_mode
+            )
+            assert {r["fixture"] for r in rows if r["fixture"]} == {j.fixture.name for j in jobs}
+            corpus.write_summaries(rows, tmp_path)
+        else:
+            assert len(jobs) == 4 and all(j.max_tokens == 1024 for j in jobs)
+    assert payloads["none"] == payloads["auto"]
+
+
+@pytest.mark.parametrize("suite", concurrency.SUITES)
+def test_compare_auto_logs_selected_depth_and_pairs_by_concurrency(tmp_path, suite):
+    args = concurrency.parse_args([
+        "--artifact", "custom=model", "--output", str(tmp_path),
+        "--suite", suite, "--concurrency", "1", "--compare-auto",
+    ])
+    artifact = tmp_path / "model"
+    plain, auto = build_points([("custom", artifact)], args)
+    engine = {
+        "max_context": args.max_context, "kv_capacity_mode": "explicit", "max_concurrency": 1,
+        "max_pending_requests": 1, "pending_timeout_ms": concurrency.PENDING_TIMEOUT_MS,
+        "prefill_chunk": args.prefill_chunk, "log_stats_interval_ms": concurrency.STATS_INTERVAL_MS,
+        "kv_cache": "int8-group64", "cuda_graph": True, "prefix_reuse": False,
+        "speculative_backend": "none", "speculative_draft_window": 0, "proposal_head": "full",
+    }
+    start = {
+        "artifact_type": corpus.SERVER_LOG_ARTIFACT_TYPE, "schema_version": corpus.SERVER_LOG_SCHEMA_VERSION,
+        "event": "server_start", "engine": engine, "sampling_defaults": {"greedy": False},
+        "artifact": {"path": str(artifact), "prefill_signature": "weights"},
+        "server": {"public_model_id": "custom"}, "server_instance_id": "server",
+    }
+    # Auto may legitimately resolve to plain.
+    assert concurrency.validate_server_start(start, auto, args) == ("server", "weights")
+    for backend, depth in (("auto", 3), ("unknown", 3), ("mtp", 0), ("none", 7), ("mtp", True)):
+        with pytest.raises(corpus.CampaignError, match="invalid automatic"):
+            bad = dict(engine, speculative_backend=backend, speculative_draft_window=depth)
+            concurrency.validate_server_start(dict(start, engine=bad), auto, args)
+    fixtures = corpus.load_fixtures()
+    reports = []
+    for point, backend, depth, seconds in [(plain, "none", 0, 6), (auto, "dflash2", 7, 3)]:
+        active = dict(engine, speculative_backend=backend, speculative_draft_window=depth)
+        if depth:
+            active["speculative_request_depths"] = [5]
+            with pytest.raises(corpus.CampaignError, match="configuration mismatch"):
+                concurrency.validate_server_start(dict(start, engine=active), plain, args)
+            choice = {"speculative": {"backend": backend, "draft_window": 0}}
+            assert concurrency.request_choice(choice, active) == (backend, 0)
+            choice["speculative"]["draft_window"] = 4
+            with pytest.raises(corpus.CampaignError, match="request_done"):
+                concurrency.request_choice(choice, active)
+        event = dict(start, engine=active)
+        concurrency.validate_server_start(event, point, args)
+        job = concurrency.build_jobs(point, fixtures, 1024)[0]
+        result = concurrency.ClientResult(job, 0, seconds, 9, 21, "length")
+        done = {
+            "event": "request_done",
+            "result": {"prompt_tokens": 9, "completion_tokens": 21,
+                       "computed_prefill_tokens": 9, "finish_reason": "output_limit"},
+            "speculative": {"backend": backend, "draft_window": 5 if depth else 0,
+                            "rounds": 0, "drafted_tokens": 0, "accepted_tokens": 0, "fallback_steps": 0},
+        }
+        prefill = {"event": "throughput", "interval_seconds": 1,
+                   "tokens": {"computed_prefill": 9, "committed_decode": 0},
+                   "decode_batch": {"rounds": 0, "row_rounds": 0}, "scheduler": {}}
+        decode = {"event": "throughput", "interval_seconds": seconds - 1,
+                  "tokens": {"computed_prefill": 0, "committed_decode": 20},
+                  "decode_batch": {"rounds": 20, "row_rounds": 20},
+                  "scheduler": {"running": 1, "decode_ready": 1, "prefilling": 0}}
+        reports.append(concurrency.analyze_point(
+            point, [], tmp_path / "log", event, "weights", [done, prefill, decode], [result], 0, seconds
+        ))
+    concurrency.add_speedups(reports)
+    concurrency.write_summaries(reports, tmp_path)
+    assert reports[1]["totals"]["request_windows"] == {"dflash2:5": 1}
+    assert reports[1]["speedup_vs_c1"] == 1
+    assert reports[1]["speedup_vs_plain"] == (2.5 if suite == "decode-saturation" else 2)
+    with (tmp_path / "summary.csv").open(encoding="utf-8") as handle:
+        row = list(csv.DictReader(handle))[1]
+    assert (row["speculative_mode"], row["speculative_backend"], row["draft_tokens"]) == (
+        "auto", "dflash2", "7"
+    )
+    reports[1]["requests"][0]["seed"] += 1
+    with pytest.raises(corpus.CampaignError, match="matching plain workload"):
+        concurrency.add_speedups(reports)
 
 
 def test_resume_rejects_different_kv_dtype(tmp_path):
