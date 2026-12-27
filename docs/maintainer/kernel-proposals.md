@@ -2271,3 +2271,47 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFI03 — Inkling 2 short convolution
+
+- **Regime and cost, frozen before A/B.** C=1024,2304. Four or nine blocks a sequence serialize T
+  read/write rounds. Unroll across eight tokens and issue independent loads before the in-place
+  stores. Keep the three history values per channel, optionally four lag weights per head and
+  token. At T=64,256 the critical path loses up to seven of eight exposed input latencies. Predict
+  1.5–5x at both lengths (2–12 us and 5–32 us on Ada), parity at T=1.
+  Shapes and weights of use follow [the Inkling 2 pass](inkling2-model.md) and
+  `src/models/inkling2/pass.cu`. No isolated price in the gap map yet. The bracket
+  uses the issue count in `src/ops/inkling2/inkling2.cu` at be4cf0f8b and the
+  34–128 SM, 32–72 MiB L2 Ada boards in `src/core/data/gpu_facts.json`.
+- **Acceptance.** Against be4cf0f8b, paired CUDA graph ABBA on RTX 4060 Ti, then
+  repeat on other available Volta through Blackwell boards. Require byte-exact
+  results, >=1.05x in the target regime on multiple boards, and investigate
+  repeatable losses over 3% elsewhere. Reject if the gain disappears across boards.
+- **Revision after the first sweep.** Static taps improved, but the dynamic sequence still
+  serialized tap loads. At T=256 on RTX 5070 Ti and 5090 it fell to about 0.76x. Preload
+  all four tap values in each step, and keep the original loop at T<8. Expect 1.1–2x
+  at T=64,256 with dynamic taps, parity for the short calls.
+- **Revision after splitting tap modes.** Eight-way tap prefetch still lost on Blackwell
+  (0.848x, 0.851x for C=1024, T=256). Limit only dynamic rows to the single-step
+  specialization, eliminating 32 intermediates. Expect 1.0–1.25x there, and retain
+  the tiled static gains. No chip-specific dispatch.
+- **Observed.** T=256, B=1. Each call updates the state and overwrites its BF16 input. The first case has eight dynamic heads.
+  Two independent A/B/B/A sweeps on each board. A and B are the means of each side's
+  four leg medians in microseconds (nine CUDA graph replays per leg). A is be4cf0f8b.
+  The last column is the minimum ratio of means across all 12 timed cells
+  for that GPU, including the other shapes. Repeated buffers, isolated kernels,
+  deterministic generated inputs, no model-level throughput claim.
+
+| GPU | 1024 dynamic (μs) | A/B | 2304 static (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 109.200 → 64.848 | 1.684× | 62.304 → 36.240 | 1.719× | 1.029× |
+| RTX 2080 Ti | 104.244 → 59.422 | 1.754× | 47.368 → 23.550 | 2.011× | 1.040× |
+| RTX 3090 | 85.936 → 45.344 | 1.895× | 42.464 → 20.160 | 2.106× | 1.148× |
+| RTX 4060 Ti | 63.246 → 33.644 | 1.880× | 33.844 → 15.520 | 2.181× | 1.149× |
+| RTX 4070 Ti | 65.296 → 34.624 | 1.886× | 33.838 → 15.744 | 2.149× | 1.150× |
+| RTX 4070 Ti SUPER | 70.509 → 37.632 | 1.874× | 35.712 → 16.096 | 2.219× | 1.156× |
+| RTX 4090 | 69.098 → 36.480 | 1.894× | 35.673 → 16.237 | 2.197× | 1.149× |
+| RTX 5070 Ti | 40.448 → 40.704 | 0.994× | 37.632 → 14.976 | 2.513× | 0.994× |
+| RTX 5090 | 41.979 → 42.112 | 0.997× | 40.023 → 15.232 | 2.628× | 0.997× |
+
+- **Decision.** One thread still owns the history for a channel. It reads a tile before stores, preserving the permitted in-place call. A single-step loop handles dynamic taps and static rows shorter than eight tokens. Static and dynamic taps have separate specializations. Exact A/B checks passed. The harness also checked FP64 outputs and updated histories, including nonempty state, permuted slots, exact input aliasing, independent output and partial tiles.
