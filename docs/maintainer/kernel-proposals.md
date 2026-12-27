@@ -2271,3 +2271,48 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFH03 — Qwen4 HC entry normalization
+
+- **Frozen regime and law.** Every lane produces four or eight FP32 residual values, then rereads
+  them after the reduction. Keep these across the barrier for one or two
+  rounds. Predict 1.08–1.4× at H=2048,2560 for each entry type, T=1,8,64,256
+  (1–50 μs on Ada). Keep ordered FP32 reductions and streaming above 4096.
+  Model shapes from include/ninferno/ops/qwen4_hc.h and
+  src/models/qwen3_5/execution/text.cpp. Brackets from the launch sizes and
+  traffic in src/ops/qwen4_hc/qwen4_hc.cu and the 34–128 SM Ada range in
+  src/core/data/gpu_facts.json. No isolated gap-map price.
+- **Acceptance.** Byte-exact against be4cf0f8b, 1.05× or better on multiple
+  boards and no repeatable losses over 3% elsewhere. A/B/B/A CUDA graphs,
+  initial screen on RTX 4070 Ti then Volta through Blackwell.
+- **Revision.** Register caching alone lost at 2560 hidden (0.87× at Init, T=64,
+  RTX 4070 Ti). Pull the gamma vector alongside each retained packet, and
+  specialize the entry type so both predicated passes do less work. Expect
+  1.1–1.5× for both widths.
+- **Revision.** Two retained packets with weights improved every short entry
+  by at least 6% on RTX 4070 Ti but cost up to 30% at long Init. Limit
+  to small calls where the grid contains at most 64 blocks. Retain the
+  original kernel elsewhere. Test the transition at 16/17 as well.
+- **Revision.** Two rounds of Init and Widen missed the 3% limit at T=16
+  on RTX 4060 Ti. Restrict retained packets to one wave of CTAs, with
+  the existing absolute limit of 64. Predict 1.08–1.3× on short calls.
+- **Observed.** Combine entry at T=8. Minimum includes all entry types and fallback widths.
+  Two A/B/B/A sweeps per GPU, six on RTX 4070 Ti after single-leg spikes.
+  Each leg uses the median of nine CUDA graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 48 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H=2048 (μs) | A/B | H=2560 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.048 → 3.416 | 1.185× | 5.112 → 4.140 | 1.235× | 0.996× |
+| RTX 2080 Ti | 2.641 → 2.192 | 1.205× | 3.165 → 2.873 | 1.102× | 0.991× |
+| RTX 3090 | 2.303 → 1.907 | 1.207× | 2.835 → 2.278 | 1.244× | 0.992× |
+| RTX 4060 Ti | 1.776 → 1.475 | 1.204× | 2.205 → 1.730 | 1.274× | 0.997× |
+| RTX 4070 Ti | 1.820 → 1.571 | 1.159× | 2.179 → 1.758 | 1.239× | 0.982× |
+| RTX 4070 Ti SUPER | 1.852 → 1.520 | 1.218× | 2.171 → 1.709 | 1.270× | 0.996× |
+| RTX 4090 | 1.848 → 1.536 | 1.203× | 2.181 → 1.763 | 1.237× | 0.980× |
+| RTX 5070 Ti | 1.788 → 1.434 | 1.247× | 2.169 → 1.760 | 1.232× | 0.985× |
+| RTX 5090 | 1.523 → 1.154 | 1.320× | 1.849 → 1.459 | 1.267× | 0.982× |
+
+- **Decision.** Specialize by entry type and retain up to eight channels and weights across the reduction for short grids of up to 64 CTAs and one CTA per SM. The same ordered dot products, reduction tree and BF16 rounding remain. Larger grids or widths above 4096 stream as before. Checked FP64 normalized outputs, FP32 residual updates and inverse RMS, all four entry forms, hidden widths 512–4608 and the 16/17-column transition.

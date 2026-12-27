@@ -667,6 +667,28 @@ int main() {
         failures += one_arithmetic_case(p, false, 150, 6100);
         failures += one_arithmetic_case(p, true, 150, 6300);
     }
+    // Boundaries of the grouped normalization register tiles.
+    for (int hidden : {512, 1536, 2560, 4096, 4608}) {
+        const int n = S * hidden;
+        std::vector<float> x(n), g(n);
+        fill_uniform(x, 9811, -1.0F, 1.0F);
+        fill_uniform(g, 9822, -2.0F, 2.0F);
+        std::vector<double> ref(n);
+        for (int s = 0; s < S; ++s) {
+            double ss = 0;
+            for (int i = s * hidden; i < (s + 1) * hidden; ++i) ss += double(x[i]) * x[i];
+            for (int i = s * hidden; i < (s + 1) * hidden; ++i)
+                ref[i] = double(x[i]) * g[i] / std::sqrt(ss / hidden + kEps);
+        }
+        auto rx = to_device_f32(x), rg = to_device_f32(g);
+        DeviceBuffer y(n * 2);
+        Tensor out(y.p, DType::BF16, {n, 1});
+        ops::qwen4_hc_group_rmsnorm(Tensor(rx.p, DType::FP32, {n, 1}),
+                                    Tensor(rg.p, DType::FP32, {n}), kEps, out, nullptr);
+        cuda_synchronize();
+        failures += verify_reduction("hc_group_norm H=" + std::to_string(hidden),
+                                     from_device_bf16(y, n), ref, kBf16Out);
+    }
     // The head mixes (no inject rows): the model's (Q8_0) and the MTP head's (Q5_K in UD-IQ3).
     {
         const Pair head = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr);
