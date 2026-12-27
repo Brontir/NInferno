@@ -561,12 +561,16 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
     }
 }
 
-// Merges a column's parts (grid T, kAttnDim threads: a thread a dimension of every head).
+// Multi-head calls give each head its own block along Y. A single
+// head keeps the original loop and its one-dimensional grid.
+template <bool Parallel>
 __global__ __launch_bounds__(kAttnDim) void combine_kernel(const float* partial, int splits,
                                                            int heads, __nv_bfloat16* out) {
     const int t = blockIdx.x, d = threadIdx.x;
     const float* rec = partial + static_cast<std::int64_t>(t) * splits * heads * (2 + kAttnDim);
-    for (int h = 0; h < heads; ++h) {
+    const int begin  = Parallel ? static_cast<int>(blockIdx.y) : 0;
+    const int end    = Parallel ? begin + 1 : heads;
+    for (int h = begin; h < end; ++h) {
         float m = -INFINITY;
         for (int p = 0; p < splits; ++p) m = fmaxf(m, rec[(p * heads + h) * (2 + kAttnDim)]);
         float l = 0.0F, y = 0.0F;
@@ -770,8 +774,9 @@ void dsa_sparse_attention(const Tensor& q, const Gemma4KvLayer& kv, std::int32_t
         static_cast<__nv_bfloat16*>(out.data), partial);
     CUDA_CHECK(cudaGetLastError());
     if (splits > 1) {
-        combine_kernel<<<t, kAttnDim, 0, stream>>>(partial, splits, heads,
-                                                   static_cast<__nv_bfloat16*>(out.data));
+        const auto reduce = heads == 1 ? combine_kernel<false> : combine_kernel<true>;
+        reduce<<<dim3(t, heads), kAttnDim, 0, stream>>>(partial, splits, heads,
+                                                        static_cast<__nv_bfloat16*>(out.data));
         CUDA_CHECK(cudaGetLastError());
     }
 }

@@ -1625,6 +1625,43 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and a parity word) would remove the plain call's second barrier (~2 us a step, 0.02 % of a
   ~10 ms token); not worth the state-contract change before the family runs e2e.
 
+### CW16. Merge sparse attention splits independently for each head
+
+Frozen 2026-12-27. A single block serially merges all H heads of a column, doing H passes
+through its splits. Assign one block to each head. Count the same bytes and arithmetic, H times
+more independent blocks. Expect 0.1–0.65 times the merge duration for H4–16, test H1 controls
+too. Require exact results and a geometric speedup of at least 1.05× on two or more generations
+with no repeated regression over 2%.
+
+The first version slowed single-head merges by up to 27%. The final schedule keeps the previous
+loop at H1 and parallelizes only independent heads. Unrolling a fixed 16 splits on top of this
+change also regressed on several devices and is excluded. Cases cover 1–16 heads, 1–48 columns,
+2–16 splits, empty splits and completely empty heads. All BF16 bytes matched the original. A
+replay contained 48 calls for T up to 16 or 16 calls for larger T.
+
+Mistral 5 sparse attention. Synthetic CUDA graph ABBA against be4cf0f8b with two sweeps in
+reverse suite order on nine GPUs. Each letter is the median of seven replays after warmup.
+Speedup is (A1+A2)/(B1+B2) for the isolated kernel, excluding host overhead. Per-board rows
+cover active calls. Geometric means include both sweeps. Minimum ratios are single comparisons.
+
+The combined sparse attention build passed the extended ninferno_dsa_test on nine GPUs. The
+operation tests include BF16 and one-byte KV, random scores, and the lowest tied positions over
+five tiles. No end-to-end inference measurements.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 13.383 | 3.759 | 3.561× | 1.091× | 210/210 |
+| RTX 2080 Ti | 8.424 | 3.041 | 2.770× | 1.092× | 210/210 |
+| RTX 3090 | 8.417 | 2.827 | 2.978× | 1.084× | 210/210 |
+| RTX 4060 Ti | 6.301 | 2.523 | 2.498× | 1.059× | 210/210 |
+| RTX 4070 Ti | 6.308 | 2.224 | 2.837× | 1.048× | 209/210 |
+| RTX 4070 Ti SUPER | 6.498 | 2.238 | 2.904× | 1.038× | 209/210 |
+| RTX 4090 | 6.547 | 2.127 | 3.079× | 1.080× | 210/210 |
+| RTX 5070 Ti | 6.294 | 1.954 | 3.220× | 1.160× | 210/210 |
+| RTX 5090 | 6.478 | 1.858 | 3.486× | 1.162× | 210/210 |
+| Active | 7.386 | 2.446 | 3.020× | 1.038× | 1888/1890 |
+| Control | 2.193 | 2.191 | 1.001× | 0.973× | 0/270 |
+
 ### AE. MoE router top-k select on four warps at small widths (#1359, PR #1403): built before its entry
 - **Regime.** The generic MoE's SIMT router (`router_simt_kernel`) at T 1-4 (and the fused
   select-and-plan at T up to 8), E 256, k 8: Qwen3.6-35B-A3B and Qwen4-35B-A3B decode and verify
