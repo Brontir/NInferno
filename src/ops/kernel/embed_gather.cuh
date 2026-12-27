@@ -248,4 +248,51 @@ __launch_bounds__(256) __global__
     }
 }
 
+__global__ void embed_gather_dense_vectors(const std::int32_t* ids, const uint4* table, uint4* out,
+                                           int vectors) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= vectors) return;
+    const auto t             = static_cast<std::int64_t>(blockIdx.y);
+    out[t * vectors + index] = table[static_cast<std::int64_t>(ids[t]) * vectors + index];
+}
+
+// Ordered groups of four never straddle a scale. Q6 stores their
+// two high bits in the same byte, Q8 stores four signed bytes inline.
+template <bool Six>
+__global__ void embed_gather_quartets(const std::int32_t* ids, const std::uint8_t* codes,
+                                      const std::uint8_t* high, const std::uint8_t* scales,
+                                      __nv_bfloat16* out, int width, int stride) {
+    const int k = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
+    if (k >= width) return;
+    const auto offset = static_cast<std::int64_t>(ids[blockIdx.y]) * stride + k;
+    const auto group  = offset / (Six ? 64 : 32);
+    const auto bits = static_cast<std::uint16_t>(scales[2 * group] | (scales[2 * group + 1] << 8));
+    const float scale = __half2float(__ushort_as_half(bits));
+    int q[4];
+    if constexpr (Six) {
+        const unsigned lo = reinterpret_cast<const std::uint16_t*>(codes)[offset / 4];
+        const unsigned hi = high[offset / 4];
+#pragma unroll
+        for (int i = 0; i < 4; i++) {
+            const unsigned v = ((lo >> (4 * i)) & 15u) | (((hi >> (2 * i)) & 3u) << 4);
+            q[i]             = static_cast<int>(v ^ 32u) - 32;
+        }
+    } else {
+        const char4 v = reinterpret_cast<const char4*>(codes)[offset / 4];
+        q[0]          = v.x;
+        q[1]          = v.y;
+        q[2]          = v.z;
+        q[3]          = v.w;
+    }
+    const auto low   = __floats2bfloat162_rn(float(q[0]) * scale, float(q[1]) * scale);
+    const auto upper = __floats2bfloat162_rn(float(q[2]) * scale, float(q[3]) * scale);
+    auto* dest       = out + static_cast<std::int64_t>(blockIdx.y) * width + k;
+
+    struct alignas(8) Pair {
+        __nv_bfloat162 lo, hi;
+    };
+
+    *reinterpret_cast<Pair*>(dest) = Pair{low, upper};
+}
+
 } // namespace ninferno::ops

@@ -777,6 +777,15 @@ int main() {
                                8100U + static_cast<std::uint32_t>(T));
     }
 
+    // A partial channel tile for the two-token path. The oldest
+    // output state value still comes from history in the in-place case.
+    failures += ordinary_case(4099, 2, StateCall::InPlaceEntry, 8400U);
+    failures += split_case(5122, 1024, 1024, 3074, 2, true, true, 8401U);
+    // A partial channel block and each tail length of the four-token stripe.
+    for (const int t : {33, 34, 35, 36}) {
+        failures += split_case(1030, 258, 258, 514, t, true, true, 8200U + t);
+        failures += ordinary_case(1030, t, StateCall::InPlaceEntry, 8300U + t);
+    }
     // Argument rejection, on both sides of the route bound.
     failures += split_rejection_case(16);
     failures += split_rejection_case(128);

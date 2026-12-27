@@ -4,6 +4,7 @@
 #include "core/weight.h"
 
 #include "ops/common/math.h"
+#include "ops/common/arch_limits.h"
 #include "ops/kernel/embed_gather.cuh"
 #include "core/device.h" // CUDA_CHECK
 
@@ -40,6 +41,27 @@ void launch_q8_packed(const Tensor& ids, const Weight& table, Tensor& out, cudaS
         launch.template operator()<true>();
     else
         launch.template operator()<false>();
+}
+
+template <bool Six>
+bool launch_quartets(const Tensor& ids, const Weight& table, Tensor& out, cudaStream_t stream) {
+    const int d = out.ne[0], T = ids.ne[0];
+    const int padded = table.padded_shape[1];
+    // One quartet consumes a halfword of Q6 nibbles or a full Q8 word.
+    // The high plane and scale are byte-addressed even for packed stores.
+    constexpr int code_alignment = Six ? 2 : 4;
+    if (T <= 0 || T > kMaxGridYZ || d < 2048 || d % 4 != 0 ||
+        reinterpret_cast<std::uintptr_t>(table.qdata) % code_alignment != 0 ||
+        reinterpret_cast<std::uintptr_t>(out.data) % 8 != 0)
+        return false;
+    const dim3 grid(div_up(d / 4, kBlock), T);
+    embed_gather_quartets<Six><<<grid, kBlock, 0, stream>>>(
+        static_cast<const std::int32_t*>(ids.data), static_cast<const std::uint8_t*>(table.qdata),
+        static_cast<const std::uint8_t*>(table.qhigh),
+        static_cast<const std::uint8_t*>(table.scales), static_cast<__nv_bfloat16*>(out.data), d,
+        padded);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
 }
 
 int grid_for(std::int64_t n) {
@@ -80,6 +102,16 @@ void embed_gather_dense_launch(const Tensor& ids, const Tensor& table, Tensor& o
     const std::int32_t d = out.ne[0];
     const std::int32_t T = ids.ne[0];
     const std::int64_t n = static_cast<std::int64_t>(d) * T;
+    const auto address =
+        reinterpret_cast<std::uintptr_t>(table.data) | reinterpret_cast<std::uintptr_t>(out.data);
+    if (d % 8 == 0 && address % alignof(uint4) == 0 && T > 0 && T <= kMaxGridYZ) {
+        const dim3 grid(div_up(d / 8, kBlock), T);
+        embed_gather_dense_vectors<<<grid, kBlock, 0, stream>>>(
+            static_cast<const std::int32_t*>(ids.data), static_cast<const uint4*>(table.data),
+            static_cast<uint4*>(out.data), d / 8);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     embed_gather_dense_kernel<<<grid_for(n), kBlock, 0, stream>>>(
         static_cast<const std::int32_t*>(ids.data), static_cast<const __nv_bfloat16*>(table.data),
         static_cast<__nv_bfloat16*>(out.data), d, T);
@@ -94,6 +126,7 @@ void embed_gather_q6_launch(const Tensor& ids, const Weight& table, Tensor& out,
     const auto* codes    = static_cast<const std::uint8_t*>(table.qdata);
     const auto* high     = static_cast<const std::uint8_t*>(table.qhigh);
     const auto* scales   = static_cast<const std::uint8_t*>(table.scales);
+    if (launch_quartets<true>(ids, table, out, stream)) return;
     if (d == table.padded_shape[1] && d % kEmbedGatherQ6Group == 0) {
         embed_gather_q6_grouped_kernel<<<grid_for_q6_grouped(d, T), kQ6GroupedBlock, 0, stream>>>(
             static_cast<const std::int32_t*>(ids.data), codes, high, scales,
@@ -131,6 +164,7 @@ void embed_gather_q8_launch(const Tensor& ids, const Weight& table, Tensor& out,
         return;
     }
 
+    if (launch_quartets<false>(ids, table, out, stream)) return;
     const std::int64_t n = static_cast<std::int64_t>(d) * T;
     embed_gather_q8_kernel<<<grid_for(n), kBlock, 0, stream>>>(
         static_cast<const std::int32_t*>(ids.data), codes, scales,

@@ -92,4 +92,23 @@ __launch_bounds__(kScatterBatchThreads) __global__
     }
 }
 
+// Destination [key head, group] reads [group, key head]. Use the launch
+// coordinates to avoid dividing the flattened tensor offset by runtime strides.
+__global__ void regroup_head_tiles(const uint4* src, uint4* dst, int per, int groups) {
+    const int j = blockIdx.z * blockDim.y + threadIdx.y;
+    if (j >= per) return;
+    const int g     = blockIdx.y;
+    const auto base = static_cast<std::int64_t>(blockIdx.x) * per * groups;
+    dst[(base + j * groups + g) * blockDim.x + threadIdx.x] =
+        src[(base + g * per + j) * blockDim.x + threadIdx.x];
+}
+
+__global__ void scatter_vector_tiles(const uint4* src, const std::int32_t* indices, uint4* dst,
+                                     int vectors) {
+    const int j = blockIdx.y * blockDim.x + threadIdx.x;
+    if (j >= vectors) return;
+    const auto t = static_cast<std::int64_t>(blockIdx.x);
+    dst[static_cast<std::int64_t>(indices[t]) * vectors + j] = src[t * vectors + j];
+}
+
 } // namespace ninferno::ops

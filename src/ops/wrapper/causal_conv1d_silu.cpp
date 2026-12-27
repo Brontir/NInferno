@@ -285,9 +285,8 @@ void causal_conv1d_silu_split(const Tensor& x, const Tensor& weight, const Tenso
     require_state_alias_rule(conv_state_in, conv_state_out);
     require_split_nonoverlap(x, weight, conv_state_in, conv_state_out, out0, out1, out2);
 
-    // Two routes, chosen by measurement. The small-T kernel launches one block of kChannelTile by T
-    // threads, so it holds two CTAs per SM to T = 24 and one above that; even at its ceiling of 32
-    // it beats the prefill pair, which is flat above it.
+    // A small-T block covers all tokens and one channel tile. Longer calls
+    // use prefill, which can publish state in its first four-token tile.
     if (x.ne[1] <= detail::kCausalConvParallelMaxTokens) {
         detail::causal_conv1d_smallt_split_launch(x, weight, conv_state_in, conv_state_out, out0,
                                                   out1, out2, stream);

@@ -1856,6 +1856,144 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
   the banks.
 
+### BD01–BD06. Remove redundant work in BF16 movement and depthwise convolution
+
+- **Regime and cost.** The Qwen3.8 GDN and MTP calls in
+  `src/models/qwen3_5/execution/{text,mtp}.cpp`, and the contiguous embedding and
+  scatter operators. These are outside the generic projection gap map. Measure
+  one Op, with no assumed share of request time. Candidate costs are one kernel
+  instantiation per aligned map. No device or model names in the dispatch and no
+  extra workspace. Test independent shapes, including tails and rare small calls.
+- **Frozen 2026-12-27.** Use CUDA graphs and events in ABBA order against
+  `be4cf0f8b` on idle local machines. For the bandwidth component, B bytes take
+  at least B divided by peak DRAM bandwidth if cold. E.g. 8192 x 1024 BF16,
+  read and write once, is 33.55 MB or 18.7/35.8/116.5 us at 1792/936/288 GB/s
+  (RTX 5090/3090/4060 Ti, gpu_facts.json). Warm replays can reside in L2.
+  Forecast time relative to the old kernel for each specified cell as follows.
+  Accept a variant on a group if geometric mean throughput improves by >=1.05x
+  on two different architectures, exact output and state checks pass, and there
+  is no repeatable regression over 2% in the dispatched band. Test boundaries and
+  unchanged controls. Reject misses or narrow by a physical condition, then retest.
+  Retain FP32 operation order and each Op's validation and CUDA graph contracts.
+
+| ID | Operation and measured cells | Counted change | Expected time ratio |
+|---|---|---|---|
+| BD01 | MTP split 6144+1024, 4096+512, T=1,6,48,512 | Replace a per-element 64-bit quotient and remainder by one token per grid row. One paired load for Q and Gate or K and V per eight elements in each tensor | 0.30–0.90 at T>=6, 0.6–1.2 at T=1 |
+| BD02 | MTP concatenate 2048,5120, T=1,6,48,512 | Four 128-bit transactions instead of 32 halfword accesses, one eighth as many address calculations, same bytes | 0.45–0.94 at T>=48, 0.8–1.4 below |
+| BD03 | Dense BF16 embedding D=2048,5120, T=1,6,48,512 | One indexed token per CTA row. Replace eight 64-bit quotient/remainder pairs, table gathers and stores by two vector transactions and an ID load | 0.25–0.85 at T>=6, 0.6–1.2 below |
+| BD04 | Regroup Qwen3.8 value heads D=128, 16 key heads, 2/3 values, T=1,6,48,512 | Compute source and destination from token, group and key head instead of two 64-bit divisions and two 32-bit divisions per vector | 0.25–0.85 at T>=48, 0.65–1.15 below |
+| BD05 | Packed and split convolution K=4, C=8192,10240, T=33,64,256,1024 | Four outputs per input tile take seven input pairs and four weight pairs vs 16+16 and four separate grid quotients. The first tile owns all three input state rows and can publish the final state without a second launch | 0.45–0.92 at T>=64, 0.6–1.1 at T=33 |
+| BD06 | BF16 vision scatter D=2048,5120, T=6,48,512 | Spread the 2–5 serialized 128-vector copies per CTA across feature tiles. Same bytes, up to 5x parallelism | 0.45–0.94 up to 48 tokens, 0.85–1.1 above |
+
+**BD01/04 transfer probe, frozen after initial ABBA.** At T=1 and 6 on 5090
+BD01 lost 5%. Two independent 128-bit copies per lane expose too few warps.
+Use one per thread, double the vector grid and select the half per chunk.
+Expect 0.75–1.05 of baseline at T<=6 and 0.35–0.85 above. BD04 lost 3%
+at 512x3 on 2080 Ti. Double the 128-thread tile up to one group's full
+width to halve the block count. Expect 0.70–1.04 of baseline per original cell.
+Also try D=3072, 4096, 6656, 32 and 128 tokens, odd T=47, and C=6144,
+T=127,513. Same acceptance. If a band misses, keep the original small call
+when fewer than one 128 KiB tile of input is available for BD01 or the original
+flat map over 256 KiB for BD04. Check both sides of any cut.
+
+**BD04/06 retest.** The 256-thread regroup still loses 3% on 2080 Ti at 512
+tokens, as does scatter for 3072 channels there. The small-tensor fallback
+proposed above avoids it but discards a 1.11–1.33x gain at T=128. Both kernels
+are copy-only. When the original launch has more than 512 CTAs there is already
+room for at least three CTAs on every SM of the largest board tested. Use
+the divided grid through 512 original CTAs for regroup, through 128 columns for
+scatter (the original work is serialized per column). For regroup keep 8 pairs
+or more per head and pack at most 256 threads per block. For scatter, require a
+second tile. Validate T=127/128/129, 170/171 and 255/256/257. Expect 0.75–1.04
+of baseline in the tiled band and unchanged outside. Reject any repeatable loss
+over 2%. For BD01 the one-vector variant fixed the Blackwell small calls
+(0.94–1.00 of baseline), so no cut is needed.
+
+**BD11 and BD12, short K=4 convolution.** A [32,T] CTA currently has T-1
+warps idle until history and weights in shared memory are ready. Each
+output then rereads the last three taps. For T=2,3,4,6,8 move one channel's
+history into three registers and shift over T once. Count T+7 global input
+loads per channel, no barrier instead of one per 32 channels. Try 64 threads,
+unroll through eight. BD11 publishes only the final state including partially
+shifted history for T<3 and must retain PDL for split calls. BD12 writes all
+three already live values to each slot on each step. Include batch 1,4 and
+masked runs as transfers, check the untouched slot bytes. Expect time
+ratios 0.50–1.05 and 0.60–1.10 for C=6144,8192,10240. Same acceptance.
+
+**BD11/12 failed as a dynamic loop.** T=8 takes up to twice baseline
+despite lower traffic. A runtime break and valid length serialize the work.
+Retest at static bounds 2,3,4,6,8, separately for masked and unmasked to
+expose independent FP32 work. Keep identical criteria. Expect 0.6–0.95
+of original for unmasked, 0.7–1.2 for masked.
+
+**BD11/12 transfer.** Static bounds only held up consistently at T=2
+for the ordinary and split call. Even static T=8 lost 45% on single
+sequences. Test BD11 at T=2 on additional channel counts from 2048 to
+16384 including a partial tile, keeping a single unrolled implementation.
+BD12 is rejected including batched and masked (losses at full width).
+
+**BD13 cooperative tap load.** At T=4–32 the first warp's seven serial
+load instructions before the barrier can be shared across the first
+four warps, at most two per warp. Keep token parallelism, same synchronized
+shared data and update. Expect 0.8–1.04 of baseline for 4,6,8,16,32 at
+6144,8192 and 10240 channels, packed and split. Same acceptance.
+
+### Quantized embedding extensions, 2026-12-27
+
+**BD14.** Gemma 4 widths 2816 and 5376, general Q8 G32 fallback.
+Leave the dedicated 2048 and 5120 routes alone. Read a char4 per
+thread, one scale for four codes, two BF16 pairs in one aligned store.
+No flattening divide or row remainder. Forecast 0.3–0.80 of baseline at
+T>=16, 0.5–1.05 at 1,6. Transfer D=3072,4096,6144 and padded 3076.
+
+**BD15.** Q6 G64 on 5120, 4096 and the BD14 widths. Each quartet of
+adjacent codes has one common high byte. Decode it once together with
+two adjacent nibble bytes. No group lane shuffle, one scale per thread,
+one 64-bit store, and a 2-D grid. Expect 0.5–0.92 at T>=16 and
+0.7–1.10 below. Keep byte loads for misaligned scales. Both probes
+use T=1,6,16,64,129,512,1024, include repeated and non-monotone row IDs,
+keep current offsets and alignment fallbacks, same ABBA acceptance as BD01.
+
+BD05 integration control. Retest with fully bounded addresses at tile edges against the CUDA 12.8 speculative-load risk in causal_conv1d.cuh.
+
+#### Final measurements against be4cf0f8b
+
+Each cell is one GPU, operation and shape. Times use CUDA events around
+warm graph replays. A leg is the median of nine repetitions, 8/32/96
+nodes for data movement and 24 for the two-token convolution.
+A/B/B/A uses the mean for each side. Report the geometric mean across
+distinct cells. BD05 uses the medians of three independent
+ABBA runs per cell, including the first one. Controls on unchanged paths
+are excluded from this table. Per-GPU columns show throughput ratios,
+not times. CUDA 12.8 on SM70 and 13.4 otherwise.
+
+| ID | Cells | GM before µs | GM after µs | GM speedup | Worst | ≥1.05x | GV100 | 2080 Ti | 3090 | 4060 Ti | 4070 Ti | 4070 Ti SUPER | 4090 | 5070 Ti | 5090 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| BD01 | 189 | 3.181 | 1.877 | 1.694 | 1.001 | 179 | 1.547 | 1.812 | 1.552 | 2.088 | 1.862 | 1.755 | 1.521 | 1.727 | 1.475 |
+| BD02 | 315 | 2.164 | 1.720 | 1.258 | 1.025 | 305 | 1.258 | 1.353 | 1.203 | 1.328 | 1.288 | 1.251 | 1.237 | 1.266 | 1.149 |
+| BD03 | 315 | 2.918 | 1.474 | 1.980 | 1.103 | 315 | 2.018 | 2.102 | 1.866 | 2.528 | 2.101 | 1.944 | 1.688 | 2.019 | 1.680 |
+| BD04 | 189 | 1.761 | 1.440 | 1.223 | 1.074 | 189 | 1.262 | 1.295 | 1.257 | 1.182 | 1.221 | 1.197 | 1.194 | 1.197 | 1.205 |
+| BD05 | 486 | 9.593 | 5.815 | 1.650 | 0.992 | 484 | 1.528 | 1.588 | 1.509 | 1.834 | 1.775 | 1.747 | 1.646 | 1.758 | 1.501 |
+| BD06 | 297 | 1.601 | 1.106 | 1.447 | 1.070 | 297 | 1.391 | 1.430 | 1.457 | 1.353 | 1.441 | 1.428 | 1.376 | 1.524 | 1.643 |
+| BD11 | 108 | 1.635 | 1.438 | 1.137 | 1.002 | 103 | 1.189 | 1.141 | 1.130 | 1.191 | 1.136 | 1.126 | 1.143 | 1.109 | 1.074 |
+| BD14 | 378 | 3.793 | 2.255 | 1.682 | 1.034 | 374 | 1.537 | 1.702 | 1.580 | 1.934 | 1.691 | 1.600 | 1.537 | 1.969 | 1.651 |
+| BD15 | 441 | 3.842 | 2.235 | 1.719 | 1.007 | 422 | 1.530 | 1.687 | 1.607 | 2.085 | 1.842 | 1.757 | 1.614 | 1.732 | 1.676 |
+
+- Final comparisons check every output byte, and for convolution the
+  outgoing history too. Inputs are seeded, nonconstant and include indexed
+  gathers. BD01/02/03 use the transfer grid. BD04/06 include held-back
+  boundary probes. The regroup cutoff is on 512 original CTAs, not tokens.
+- BD05 includes contiguous and three-way split outputs at C=6144,
+  8192,10240, T=33–36,64,127,256,513,1024. The gain is smaller than
+  projected on some large memory-bound calls, especially 4060 Ti.
+- BD11 retains T=2 at C>=2048 only. BD12 and BD13 are not included.
+  The latter lost up to 13% at 32 columns despite sharing the setup.
+- Both quantized readers cover 2816,3072,3076 padded to 3200,
+  4096,5376,6144, and Q6 also covers 5120. Strided padding, repeated
+  indices and byte-offset scales are included. Other Q8 routes at
+  2048/5120 remain in place. The majority of the gain is above T=16,
+  short Q6 calls miss 1.05x in some cases.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
