@@ -3,6 +3,11 @@ ninferno_add_test(ninferno_dense_session_real_test LABELS real gpu
   LIBRARIES ninferno_dense)
 set_tests_properties(ninferno_dense_session_real_test PROPERTIES SKIP_RETURN_CODE 77)
 
+ninferno_add_test(ninferno_nemochonk_wide_init_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_nemochonk_wide_init.cpp"
+  LIBRARIES ninferno_nemotron_h ninferno_ops ninferno_core)
+target_include_directories(ninferno_nemochonk_wide_init_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
 # The plan without the weights for the dense decoder, moe_decoder, NemotronH (#615 W3) and
 # Inkling 2: --plan's dry run over a lab model's artifact directory (Qwen3-8B, Llama-3.1-8B,
 # gpt-oss-20b, Nemotron 3 Nano, Inkling-2-Mini) sizes the start planner's capacity over the

@@ -2271,3 +2271,34 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFN01. NemoChonk embedding broadcast
+- **Regime.** Wide streams, H=3072 S=3, decode through prefill.
+- **Law.** For each BF16 element, a 64-bit variable division by H locates the token before three FP32 stores. A grid axis per token and an unrolled stream loop leave the same 14 B per element and remove the division.
+- **Frozen prediction.** 1.15–1.45× on short calls where addressing matters. Near parity for DRAM-sized calls.
+- **Acceptance.** Compare against `be4cf0f8b` in identical CUDA Graphs, ABBA medians.
+  Require byte-identical outputs, ≥1.05× on multiple GPU generations for short inputs, and no
+  repeatable loss over 3% elsewhere. Report misses and any fallback cases.
+- **Follow-up frozen after local A/B.** On the 4070 Ti the first grid (tokens first) lost 22% at 1024 tokens. Adjacent blocks wrote 36 KiB apart. Put adjacent tiles of one token on x and stride long sequences through y to restore contiguous stores. Predict 1.10–1.25× short, parity on prefill.
+- **Second follow-up frozen after local A/B.** Time at T=1024 stayed at 0.94×. Try aligned BF16 pairs and packed FP32 stores, halving address instructions. Preserve a scalar implementation on tails and unaligned inputs. Predict 1.10–1.30× short and at least parity on prefill.
+- **Follow-up frozen after cross-GPU A/B.** Packed stores fixed T=512 but reached 0.88× at T=1024 on two Ada boards when the grid exceeded the existing 4096-block cap. Use packed tiles up to that cap, and keep the original capped traversal beyond it. Expect 1.08–1.2× at short T and parity for wide calls.
+- **Observed.** H=3072, three streams.
+  Two A/B/B/A sweeps per GPU, four on RTX 4070 Ti.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 7 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T=1 (μs) | A/B | T=32 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 1.680 → 1.528 | 1.099× | 2.784 → 2.368 | 1.176× | 1.000× |
+| RTX 2080 Ti | 1.441 → 1.285 | 1.121× | 2.366 → 1.929 | 1.227× | 1.000× |
+| RTX 3090 | 1.160 → 1.064 | 1.090× | 1.984 → 1.581 | 1.255× | 1.000× |
+| RTX 4060 Ti | 0.896 → 0.800 | 1.120× | 2.200 → 2.030 | 1.084× | 1.000× |
+| RTX 4070 Ti | 0.948 → 0.890 | 1.065× | 1.856 → 1.600 | 1.160× | 0.997× |
+| RTX 4070 Ti SUPER | 0.912 → 0.848 | 1.075× | 1.856 → 1.600 | 1.160× | 1.002× |
+| RTX 4090 | 1.022 → 0.944 | 1.082× | 1.700 → 1.381 | 1.231× | 1.000× |
+| RTX 5070 Ti | 0.896 → 0.864 | 1.037× | 1.792 → 1.408 | 1.273× | 1.000× |
+| RTX 5090 | 0.927 → 0.927 | 1.000× | 1.280 → 1.139 | 1.124× | 1.000× |
+
+- **Decision.** The token is a grid coordinate. Read BF16 pairs once and write each converted pair to every active FP32 stream. Retain the scalar kernel for unaligned or odd-width rows and when the pair grid would exceed the original 4096-block cap. Checked exact host reconstruction of every output stream, odd widths, unaligned input and 1–4 streams.

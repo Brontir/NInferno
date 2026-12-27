@@ -211,6 +211,19 @@ __global__ void __launch_bounds__(kTopkThreads)
 }
 
 // The embedding into every stream (FP32).
+__global__ void wide_init_pair_kernel(const __nv_bfloat162* __restrict__ e, int pairs, int streams,
+                                      int tokens, float2* __restrict__ x) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= pairs) { return; }
+    for (std::size_t t = blockIdx.y; t < tokens; t += gridDim.y) {
+        const float2 v = __bfloat1622float2(e[t * pairs + i]);
+#pragma unroll
+        for (int k = 0; k < kWideStreams; ++k) {
+            if (k < streams) { x[(t * streams + k) * pairs + i] = v; }
+        }
+    }
+}
+
 __global__ void wide_init_kernel(const __nv_bfloat16* __restrict__ e, int h, int s, int tokens,
                                  float* __restrict__ x) {
     const std::size_t n = static_cast<std::size_t>(h) * tokens;
@@ -389,6 +402,16 @@ void wide_step(Tensor& streams, const WidePort* port, const Tensor* u, float max
 void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t s) {
     const int h = static_cast<int>(embedded.ne[0]);
     const int t = static_cast<int>(embedded.ne[1]);
+    // Keep the original capped traversal beyond 4096 packed tiles.
+    if (h % 2 == 0 && std::size_t((h / 2 + kThreads - 1) / kThreads) * t <= 4096 &&
+        streams.ne[1] <= kWideStreams && reinterpret_cast<std::uintptr_t>(embedded.data) % 4 == 0 &&
+        reinterpret_cast<std::uintptr_t>(streams.data) % 8 == 0) {
+        const dim3 grid((h / 2 + kThreads - 1) / kThreads, std::min(t, 65535));
+        wide_init_pair_kernel<<<grid, kThreads, 0, s>>>(
+            static_cast<const __nv_bfloat162*>(embedded.data), h / 2,
+            static_cast<int>(streams.ne[1]), t, static_cast<float2*>(streams.data));
+        return;
+    }
     wide_init_kernel<<<grid_for(std::size_t(h) * t), kThreads, 0, s>>>(
         cbf(embedded), h, static_cast<int>(streams.ne[1]), t, static_cast<float*>(streams.data));
 }
