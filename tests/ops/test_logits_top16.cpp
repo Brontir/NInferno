@@ -5,6 +5,7 @@
 #include "ops/op_tester.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -42,7 +43,8 @@ void oracle(const std::vector<std::uint16_t>& logits, std::int32_t physical_rows
     }
 }
 
-int run_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t tokens, bool ties) {
+int run_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t tokens, bool ties,
+             bool collide = false) {
     std::vector<std::uint16_t> logits(static_cast<std::size_t>(physical_rows) * tokens);
     for (std::int32_t t = 0; t < tokens; ++t) {
         const std::size_t base = static_cast<std::size_t>(t) * physical_rows;
@@ -53,6 +55,14 @@ int run_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t t
             const float value  = ties ? static_cast<float>(mixed % 8U)
                                       : -24.0F + static_cast<float>(mixed % 3072U) / 64.0F;
             logits[base + row] = f32_to_bf16(value);
+            if (collide) {
+                // In column zero all keys tie but the zero signs must survive.
+                // Else put all sixteen winners in a single stripe or split
+                // them between neighboring stripes. The last stripe is short.
+                const bool peak    = (row % 512) < t;
+                const float zero   = (row & 1) ? 0.0F : -0.0F;
+                logits[base + row] = f32_to_bf16(peak ? static_cast<float>(row + 1) : zero);
+            }
         }
         // Rows past valid_rows never take part, however large.
         for (std::int32_t row = valid_rows; row < physical_rows; ++row) {
@@ -82,7 +92,14 @@ int run_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t t
                               " T=" + std::to_string(tokens) + (ties ? " ties" : "");
     int failures = 0;
     failures += verify_exact((label + " ids").c_str(), ids, expected_ids);
-    failures += verify_exact((label + " scores").c_str(), scores, expected_scores);
+    for (std::size_t i = 0; i < scores.size(); ++i) {
+        if (std::bit_cast<std::uint32_t>(scores[i]) !=
+            std::bit_cast<std::uint32_t>(expected_scores[i])) {
+            std::cerr << label << " score bits differ at rank index " << i << '\n';
+            ++failures;
+            break;
+        }
+    }
     failures += device_logits.verify_guards((label + " logits").c_str());
     failures += device_ids.verify_guards((label + " ids").c_str());
     failures += device_scores.verify_guards((label + " scores").c_str());
@@ -98,13 +115,15 @@ int main() {
     }
     int failures = 0;
     // Muse Glimmer 1.5's head (202048 rows) over a DFlash2 block's 15 drafts; Qwen's padded head
-    // (a last word part past the valid rows); a small table with ties everywhere. These read
-    // 16-byte words; a column of 1001 rows is not 16-byte aligned and takes the scalar scan.
+    // (a last word part past the valid rows); an odd physical stride and ties everywhere.
     failures += run_case(202048, 202048, 15, false);
     failures += run_case(248320, 248077, 3, false);
     failures += run_case(4096, 4000, 8, true);
     failures += run_case(16, 16, 2, true);
     failures += run_case(1001, 997, 3, true);
+    failures += run_case(515, 512, 3, false, true);
+    failures += run_case(515, 513, 3, false, true);
+    failures += run_case(16385, 16378, 5, false, true);
     std::cout << (failures ? "FAIL" : "OK") << " logits_top16\n";
     return failures ? 1 : 0;
 }

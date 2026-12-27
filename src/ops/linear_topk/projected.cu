@@ -6,11 +6,10 @@
 
 #include "core/device.h"
 #include "ops/common/score_id_order.cuh"
+#include "ops/common/top16.cuh"
 
-#include <cub/block/block_merge_sort.cuh>
 #include <cuda_bf16.h>
 
-#include <climits>
 #include <cstdint>
 
 namespace ninferno::ops::detail {
@@ -19,35 +18,39 @@ namespace {
 inline constexpr int kProducerThreads = 256;
 inline constexpr int kProducerItems   = kLinearTopKProjectedRows / kProducerThreads;
 
-using ProducerSort = cub::BlockMergeSort<std::uint64_t, kProducerThreads, kProducerItems>;
-
 __global__ __launch_bounds__(kProducerThreads) void linear_topk_projected_kernel(
     const __nv_bfloat16* __restrict__ logits, std::int32_t rows, std::int32_t valid_rows,
     std::uint64_t* __restrict__ partial_keys, std::int32_t producer_groups) {
-    const std::int32_t group  = static_cast<std::int32_t>(blockIdx.x);
-    const std::int32_t column = static_cast<std::int32_t>(blockIdx.y);
-    const int tid             = static_cast<int>(threadIdx.x);
-    __shared__ typename ProducerSort::TempStorage storage;
-    std::uint64_t keys[kProducerItems];
+    static_assert(kProducerItems == 4 && kLinearTopK == 16);
+    const int group           = blockIdx.x;
+    const int tid             = threadIdx.x;
+    const int first           = group * kLinearTopKProjectedRows;
+    const std::int64_t column = blockIdx.y;
+    __shared__ unsigned scratch[2 * kProducerThreads];
+    // In a 1,024-row group both the ordered BF16 and the inverse row offset fit
+    // in 16 bits. Only the sixteen winners ever need full score/id keys.
+    unsigned v[kProducerItems];
 #pragma unroll
-    for (int item = 0; item < kProducerItems; ++item) {
-        const std::int32_t row = group * kLinearTopKProjectedRows + item * kProducerThreads + tid;
-        keys[item]             = row < valid_rows
-                                     ? score_id_order_key(__bfloat162float(
-                                                  logits[static_cast<std::int64_t>(column) * rows + row]),
-                                              row)
-                                     : 0;
+    for (int i = 0; i < kProducerItems; ++i) {
+        const int offset = i * kProducerThreads + tid;
+        const int row    = first + offset;
+        v[i]             = row < valid_rows
+                               ? (ordered_score_bits(__bfloat162float(logits[column * rows + row])) &
+                      0xffff0000U) |
+                         (0xffffU - offset)
+                               : 0U;
     }
-    ProducerSort(storage).Sort(keys, ScoreIdOrderGreater{});
-    // Blocked arrangement: thread t holds ranks [t * items, (t + 1) * items).
-#pragma unroll
-    for (int item = 0; item < kProducerItems; ++item) {
-        const int rank = tid * kProducerItems + item;
-        if (rank < kLinearTopK) {
-            partial_keys[(static_cast<std::int64_t>(column) * producer_groups + group) *
-                             kLinearTopK +
-                         rank] = keys[item];
-        }
+    const auto a   = top16::sort(v[0]);
+    const auto b   = top16::sort<true>(v[1]);
+    const auto c   = top16::sort(v[2]);
+    const auto d   = top16::sort<true>(v[3]);
+    const auto u   = top16::finish(max(a, b));
+    const auto w   = top16::finish<true>(max(c, d));
+    const auto key = top16::reduce<kProducerThreads / 16>(top16::finish(max(u, w)), scratch);
+    if (tid < kLinearTopK) {
+        const auto row    = static_cast<unsigned>(first) + ((~key) & 0xffffU);
+        const auto dst    = (column * producer_groups + group) * kLinearTopK + tid;
+        partial_keys[dst] = top16::expand(key, row);
     }
 }
 
