@@ -1,3 +1,8 @@
+ninferno_add_test(ninferno_nemochonk_relu2_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_nemochonk_relu2.cpp"
+  LIBRARIES ninferno_nemotron_h ninferno_ops ninferno_core)
+target_include_directories(ninferno_nemochonk_relu2_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
 ninferno_add_test(ninferno_dense_session_real_test LABELS real gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_session_real.cpp"
   LIBRARIES ninferno_dense)

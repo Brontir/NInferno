@@ -233,6 +233,20 @@ __global__ void add_kernel(__nv_bfloat16* __restrict__ x, const __nv_bfloat16* _
 }
 
 // relu(c tanh(u / c))^2 in place (c 0: plain relu^2).
+__global__ void relu2_pair_kernel(__nv_bfloat162* __restrict__ x, std::size_t n, float clamp) {
+    for (std::size_t i = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x; i < n;
+         i += std::size_t(gridDim.x) * blockDim.x) {
+        float2 v = __bfloat1622float2(x[i]);
+        if (clamp > 0.0F) {
+            v.x = clamp * tanhf(v.x / clamp);
+            v.y = clamp * tanhf(v.y / clamp);
+        }
+        v.x  = fmaxf(v.x, 0.0F);
+        v.y  = fmaxf(v.y, 0.0F);
+        x[i] = __floats2bfloat162_rn(v.x * v.x, v.y * v.y);
+    }
+}
+
 __global__ void relu2_kernel(__nv_bfloat16* __restrict__ x, std::size_t n, float clamp) {
     for (std::size_t i = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x; i < n;
          i += std::size_t(gridDim.x) * blockDim.x) {
@@ -410,6 +424,12 @@ void add_inplace(Tensor& x, const Tensor& y, cudaStream_t s) {
 
 void relu2_inplace(Tensor& x, float clamp, cudaStream_t s) {
     const std::size_t n = static_cast<std::size_t>(x.numel());
+    if (n >= (clamp > 0.0F ? 512 : 64) * 2 * kThreads && n % 2 == 0 &&
+        reinterpret_cast<std::uintptr_t>(x.data) % 4 == 0) {
+        relu2_pair_kernel<<<grid_for(n / 2), kThreads, 0, s>>>(static_cast<__nv_bfloat162*>(x.data),
+                                                               n / 2, clamp);
+        return;
+    }
     relu2_kernel<<<grid_for(n), kThreads, 0, s>>>(bf(x), n, clamp);
 }
 

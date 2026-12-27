@@ -2271,3 +2271,34 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFN03. NemoChonk squared ReLU
+- **Regime.** BF16 shared and dense expert intermediate activations with and without a tanh cap.
+- **Law.** Four bytes per element remain. Processing a BF16 pair halves load/store instructions and index arithmetic, with independent FP32 cap and square chains. The capped path may be SFU-bound.
+- **Frozen prediction.** 1.08–1.25× on multi-row inputs. Little change on a single short row.
+- **Acceptance.** Compare against `be4cf0f8b` in identical CUDA Graphs, ABBA medians.
+  Require byte-identical outputs, ≥1.05× on multiple GPU generations for multi-row activations, and no
+  repeatable loss over 3% elsewhere. Report misses and any fallback cases.
+- **Follow-up frozen after local A/B.** Capped pairs underfilled the GPU on short vectors (0.895× at 2048). Keep scalar whenever fewer than 512 pair CTAs would feed the cap math. Expect parity short and 1.08–1.20× on wide calls.
+- **Follow-up frozen after cross-GPU A/B.** The 2,048-lane plain call reached 0.967× on the RTX 2080 Ti. Require at least 64 blocks of pairs on the plain path too, retaining scalar below that and expecting parity there.
+- **Observed.** 8192 features, 128 rows, cap 0 or 6.
+  Two A/B/B/A sweeps per GPU, four on RTX 4070 Ti.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 20 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | Plain (μs) | A/B | Capped (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 7.681 → 4.898 | 1.568× | 11.584 → 10.144 | 1.142× | 0.997× |
+| RTX 2080 Ti | 6.741 → 4.594 | 1.467× | 12.089 → 9.958 | 1.214× | 0.983× |
+| RTX 3090 | 4.224 → 2.816 | 1.500× | 7.904 → 6.784 | 1.165× | 0.997× |
+| RTX 4060 Ti | 6.272 → 3.736 | 1.679× | 12.241 → 10.098 | 1.212× | 0.998× |
+| RTX 4070 Ti | 4.480 → 3.190 | 1.404× | 8.221 → 6.912 | 1.189× | 0.929× |
+| RTX 4070 Ti SUPER | 4.224 → 2.778 | 1.521× | 7.455 → 6.272 | 1.189× | 0.995× |
+| RTX 4090 | 3.264 → 2.304 | 1.417× | 4.768 → 4.032 | 1.183× | 0.991× |
+| RTX 5070 Ti | 4.096 → 2.560 | 1.600× | 6.891 → 5.534 | 1.245× | 0.989× |
+| RTX 5090 | 2.796 → 1.771 | 1.579× | 3.584 → 3.042 | 1.178× | 0.999× |
+
+- **Decision.** Use paired BF16 memory operations with independent FP32 cap and square chains. The scalar kernel is unchanged below the work threshold (64 blocks of 256 pairs for plain, 512 for the tanh path), or for odd counts and misaligned storage. Checked both cap modes and alignment fallbacks, including odd counts, offsets and guard elements.
+  Unchanged scalar controls at 2048 × 1 plain and 2048 × 32 capped measured 0.941× and 0.929× on the RTX 4070 Ti. The paired kernel never runs for either shape. Both remain in the table.
