@@ -2271,3 +2271,45 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFH04 — Qwen4 HC down activation
+
+- **Frozen regime and law.** Row decoding does a 64-bit division on every BF16 SiLU. For a
+  down projection without merged inject rows, linear addressing already
+  matches output. With merged rows, give each column a CTA and separate its
+  final four rows. Predict 1.08–1.4× for ranks 256,320 and T=1,8,64,256
+  (0.8–5 μs on Ada).
+  Model shapes from include/ninferno/ops/qwen4_hc.h and
+  src/models/qwen3_5/execution/text.cpp. Brackets from the launch sizes and
+  traffic in src/ops/qwen4_hc/qwen4_hc.cu and the 34–128 SM Ada range in
+  src/core/data/gpu_facts.json. No isolated gap-map price.
+- **Acceptance.** Byte-exact against be4cf0f8b, 1.05× or better on multiple
+  boards and no repeatable losses over 3% elsewhere. A/B/B/A CUDA graphs,
+  initial screen on RTX 4070 Ti then Volta through Blackwell.
+- **Revision.** An extra partly filled block at rank 320 and a divergent load
+  at merged rank 256 cost up to 5%. At separate rank the storage is already
+  contiguous, use a flat launch there. For merged rows use one CTA per
+  column with a dedicated tail warp. Expect 1.05–1.2×.
+- **Revision.** A dedicated tail warp at 260 rows and T=256 lost 7% on
+  RTX 2080 Ti. Use the joined launch only when two CTA waves suffice,
+  leaving the flat separate launch intact. Expect 1.06–1.2×.
+- **Observed.** T=8. Qwen4 uses rank 256 with joined inject rows and Flash-Next rank 320 with separate rows.
+  Two A/B/B/A sweeps per GPU, six on RTX 4070 Ti after single-leg spikes.
+  Each leg uses the median of nine CUDA graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 16 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | R=256 joined (μs) | A/B | R=320 separate (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 1.456 → 1.344 | 1.083× | 1.492 → 1.344 | 1.110× | 1.000× |
+| RTX 2080 Ti | 1.116 → 1.023 | 1.091× | 1.120 → 0.997 | 1.123× | 1.035× |
+| RTX 3090 | 1.088 → 1.006 | 1.081× | 1.088 → 0.983 | 1.107× | 1.000× |
+| RTX 4060 Ti | 0.832 → 0.752 | 1.106× | 0.842 → 0.762 | 1.105× | 1.000× |
+| RTX 4070 Ti | 0.868 → 0.820 | 1.059× | 0.865 → 0.795 | 1.089× | 1.007× |
+| RTX 4070 Ti SUPER | 0.848 → 0.784 | 1.082× | 0.848 → 0.768 | 1.104× | 1.000× |
+| RTX 4090 | 0.899 → 0.832 | 1.081× | 0.905 → 0.831 | 1.089× | 1.072× |
+| RTX 5070 Ti | 0.609 → 0.517 | 1.179× | 0.554 → 0.510 | 1.087× | 1.000× |
+| RTX 5090 | 0.616 → 0.519 | 1.186× | 0.584 → 0.519 | 1.123× | 1.063× |
+
+- **Decision.** Rows without merged inject data already map directly to the low-rank output. Merged rows of at most 512 values use one CTA per column on grids of up to two blocks per SM, with lanes at the end writing inject values. The previous kernel handles wider merged rows and longer joined grids. Checked BF16 SiLU, FP32 inject rows, FP64 values, guard words, separate and joined rows, and additional ranks 1,127,255,257,511,769.
