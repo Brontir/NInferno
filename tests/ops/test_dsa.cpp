@@ -122,7 +122,7 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
     }
     // Selection.
     const auto q  = randoms(std::size_t(kIx) * kHix * t, seed + 3, -1.0F, 1.0F);
-    auto hw = randoms(std::size_t(kHix) * t, seed + 4, -1.0F, 1.0F);
+    auto hw       = randoms(std::size_t(kHix) * t, seed + 4, -1.0F, 1.0F);
     if (flat) std::fill(hw.begin(), hw.end(), 0.0F);
     std::vector<int> pos(t);
     for (int c = 0; c < t; ++c) pos[c] = keys - width + c % width;
