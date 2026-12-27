@@ -164,8 +164,8 @@ struct Held {
         // its incumbent between one and several lanes.
         const bool shared_width =
             duel_width(group->call->problem, group->width - 1) == group->width;
-        const bool tile         = std::ranges::any_of(group->menu.routes,
-                                                      [](Route r) { return r.family == Family::RingMma; });
+        const bool tile = std::ranges::any_of(group->menu.routes,
+                                              [](Route r) { return r.family == Family::RingMma; });
         if (!group->own() && (shared_width || tile)) result.restrict_transfer();
         // Decide on the same row times as Duel::winner, before division can
         // round a lead across the threshold. Only the report is per launch.
