@@ -94,6 +94,12 @@ def native(host, pci, keys, identity):
 def gap(key, race, answer):
     if key[-1] > route_race.MAX_TOKENS:
         return "out_of_range"
+    if answer is not None:
+        menu = answer["fit_candidates"]
+        if menu == [] and answer.get("relative_abstain") == "profile":
+            return "no_menu"
+        if not 2 <= len(menu) <= 256 or len(set(menu)) != len(menu):
+            raise ValueError(f"{key}: expected 2 to 256 distinct native fit candidates")
     if race is None:
         return "unmeasured"
     times = race["times_us"]
@@ -176,14 +182,15 @@ def main():
     measured = archives(args.races, pci)
     first = next(iter(measured.values()))
     identity = route_race.fit_identity(first["arch"], first["fit_kernel_sha256"])
-    keys = [k for k in weights if k[-1] <= route_race.MAX_TOKENS and k in measured]
+    keys = [k for k in weights if k[-1] <= route_race.MAX_TOKENS]
     answers = native(args.analyzer.resolve(), pci, keys, identity)
     report = summarize(weights, measured, answers)
     if args.missing_input:
         with args.missing_input.open("x", encoding="utf-8", newline="\n") as file:
-            for key in weights:
-                if key[-1] <= route_race.MAX_TOKENS and key not in measured:
-                    print(json.dumps(dict(query(key), pci_id=pci)), file=file)
+            for row in report["missing"]:
+                if row["reason"] == "unmeasured":
+                    call = {name: row[name] for name in route_race.KEYS}
+                    print(json.dumps(dict(call, pci_id=pci)), file=file)
     print(json.dumps(dict(report, model=args.model, pci_id=pci, arch=identity[0],
                           fit_kernel_sha256=identity[1], unknown_shapes=unknown),
                      indent=2, allow_nan=False))

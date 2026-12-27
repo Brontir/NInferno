@@ -801,7 +801,10 @@ python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --analyze
 Pass `--census FILE` to both trace commands for a local profile. To reuse an incomplete
 collection, run the report with `--missing-input missing.jsonl`, race that file if nonempty
 and repeat the report with a second `--races`. Use disjoint round archives of the same board
-and kernel build. The host must match the recorded architecture, fit digest and timed menu.
+and kernel build. The initial call list uses only width shares. The report asks the host
+about all in-range calls, including absent races. A profile that reserves a call for its own
+kernel leaves no fit menu. Such calls count as `no_menu` and stay out of the retry file.
+The host must match the recorded architecture, fit digest and timed menu.
 Keep the source revision with the data. The fit digest excludes the ring tile, so a change
 to that kernel can require fresh timing even when the digest matches. Replace an incomplete
 race for a given call before including a new one for that same call.

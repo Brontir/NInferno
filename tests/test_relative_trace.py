@@ -96,7 +96,7 @@ def test_replay_checks_board_and_build_and_exports_only_missing(tmp_path, monkey
     shape = dict(format="q4k", policy="a8", epilogue="store", n=512, k=2048)
     census = tmp_path / "census.jsonl"
     census.write_text(json.dumps(dict(shape, models={"m": 2},
-                                      widths={"m": {"4": .4, "8": .5, "192": .1}})))
+                                      widths={"m": {"4": .4, "8": .3, "32": .2, "192": .1}})))
     archive = tmp_path / "races.jsonl.gz"
     digest = "1" * 64
     row = dict(query=dict(shape, tokens=4, pci_id=1), protocol="round", arch=89,
@@ -112,9 +112,12 @@ def test_replay_checks_board_and_build_and_exports_only_missing(tmp_path, monkey
                   executed="a", fit_candidates=["a", "b"])
 
     def run(cmd, *, input, **options):
-        assert json.loads(input) == dict(row["query"], relative=True, features_for=[],
-                                         fit_candidates=True)
-        return trace.subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(answer))
+        assert list(map(json.loads, input.splitlines())) == [
+            dict(row["query"], tokens=t, relative=True, features_for=[], fit_candidates=True)
+            for t in (4, 8, 32)]
+        profile = dict(answer, fit_candidates=[], relative_abstain="profile")
+        output = "\n".join(map(json.dumps, [answer, answer, profile]))
+        return trace.subprocess.CompletedProcess(cmd, 0, stdout=output)
 
     monkeypatch.setattr(trace.subprocess, "run", run)
     missing = tmp_path / "missing.jsonl"
@@ -124,6 +127,9 @@ def test_replay_checks_board_and_build_and_exports_only_missing(tmp_path, monkey
     trace.main()
     result = json.loads(capsys.readouterr().out)
     assert result["coverage_pct"] == pytest.approx(40)
+    assert {r["tokens"]: r["reason"] for r in result["missing"]} == {
+        8: "unmeasured", 32: "no_menu", 192: "out_of_range",
+    }
     assert result["scored"]["regret_pct"] == result["scored"]["menu_regret_pct"] == 100
     assert json.loads(missing.read_text()) == dict(shape, tokens=8, pci_id=1)
     answer["fit_kernel_sha256"] = "2" * 64
@@ -139,3 +145,11 @@ def test_bad_width_distribution(tmp_path, share):
     path.write_text(json.dumps(row))
     with pytest.raises(ValueError):
         trace.profile(path, "model")
+
+
+@pytest.mark.parametrize("names", [["a"], ["a", "a"], []])
+def test_bad_native_menu_is_not_a_comparison(names):
+    answer = dict(executed="a", fit_candidates=names)
+    race = dict(times_us={"a": 1}, unstable=[])
+    with pytest.raises(ValueError, match="distinct native fit candidates"):
+        trace.summarize({key(4): 1}, {key(4): race}, {key(4): answer})
