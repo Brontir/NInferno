@@ -145,6 +145,12 @@ void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Ten
  */
 void qwen4_hc_stream_mean(const Tensor& residual, Tensor& out, cudaStream_t stream);
 
+/// Combine in FP32, then take the streams' mean without writing the
+/// updated residual. Inputs match qwen4_hc_combine and out is BF16 [H, T],
+/// disjoint from all inputs.
+void qwen4_hc_combine_mean(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
+                           Tensor& out, cudaStream_t stream);
+
 /**
  * Op: grouped RMSNorm of the residual (the MTP block's hnorm on h):
  *

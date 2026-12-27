@@ -482,6 +482,12 @@ int standalone_cases(int tokens, std::uint32_t seed) {
     DeviceBuffer d_block = to_device_bf16(in.block), d_gamma = to_device_f32(in.gamma);
     const std::string t = " T=" + std::to_string(tokens);
 
+    DeviceBuffer tap(std::size_t(H) * tokens * 2);
+    Tensor tapped(tap.p, DType::BF16, {H, tokens});
+    ops::qwen4_hc_combine_mean(Tensor(d_res.p, DType::FP32, {K, tokens}),
+                               Tensor(d_block.p, DType::BF16, {H, tokens}),
+                               Tensor(d_inj.p, DType::FP32, {S, tokens}), tapped, nullptr);
+
     // combine, in place
     std::vector<double> combined(std::size_t(K) * tokens);
     for (int c = 0; c < tokens; ++c) {
@@ -528,6 +534,9 @@ int standalone_cases(int tokens, std::uint32_t seed) {
                                  mean, kBf16Out);
     failures += verify_reduction("qwen4_hc_group_rmsnorm" + t,
                                  from_device_bf16(d_norm, normed.size()), normed, kBf16Out);
+    failures += verify_reduction("qwen4_hc_combine_mean" + t, from_device_bf16(tap, mean.size()),
+                                 mean, kBf16Out);
+    if (from_device_bf16(tap, mean.size()) != from_device_bf16(d_mean, mean.size())) ++failures;
     return failures;
 }
 
