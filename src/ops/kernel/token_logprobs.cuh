@@ -269,7 +269,7 @@ __launch_bounds__(kLogprobBlock) __global__
         result.ids[i]     = id;
         result.values[i]  = logprob_value(x[id]) - lse;
     }
-    result.count        = count;
+    result.count = count;
 }
 
 } // namespace ninferno::ops
