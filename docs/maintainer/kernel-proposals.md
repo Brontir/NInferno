@@ -1172,6 +1172,54 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   qualified against llama.cpp mainline (`docs/maintainer/inkling2-model.md`). The packed
   projection waits for the A/B above.
 
+### WL15. Share a G32 scale request in a Q8 single-column GEMV
+
+- **Gap.** Registered Q8A16 decode tiles, including Gemma 4 assistant
+  projections. A warp consumes V signed bytes per lane. Its 32 V codes
+  need V halves. Instead of asking V lanes and shuffling, let each group
+  of 32 / V consumers ask for the same aligned half together. That keeps
+  the sectors of the load and removes a lane predicate and a shuffle.
+  A static K covers complete warp phases, even if the last round of a
+  row has no work for some of its W split warps.
+- **Discovery, frozen 27 Dec 2026.** Predicted 0.88–0.98 times current
+  latency for direct requests on static K. Rejected the unrestricted
+  change. A four-column K16384 GEMV on the RTX 4070 Ti regressed to
+  0.712× speed in a repeated-matrix graph. Even at one column the RTX
+  4090 saw 0.912× on a loop with 16 complete rounds. With equal visits
+  per warp the compiler can already schedule uniform scale requests.
+- **Confirmation, frozen before two fresh runs.** Try the single-column
+  loop with unequal visits only, `K % (W * 32 * V) != 0`. Expect 1.108×
+  reusing a matrix and 1.063× cycling code planes. Require at least 1.05×
+  in aggregate, no repeatable regression beyond 2%, and matching output
+  bytes. This is a repeatability check on the discovery fleet.
+- **Measured.** The 12 matching registered schedules on each of nine
+  boards gave **1.1064×** on 108 repeated-matrix cases. Cycling at least
+  128 MiB of code planes gave **1.0623×** on 99 cases. The matrix exceeding
+  128 MiB was measured only in the first set. The minimum paired result
+  was 0.9900×. The 135 unchanged controls gave 1.0002×. All BF16 bytes
+  and guards matched. On a rotating N10240 K2816 call the RTX 2080 Ti
+  went from 81.83 to 56.20 us. For N1024 K10752 the RTX 4090 went from
+  14.00 to 13.71 us.
+- **Protocol.** Against `be4cf0f8b`, same compiler per board, CUDA graph
+  ABBA with ten event samples per arm, one untimed replay before each
+  sample. Average each arm's two medians then take the geometric mean of
+  paired ratios over runs and cases. Repeating the same matrix does not
+  imply L2 residency. These are isolated projection times. The independent
+  full FP64 check including graph replay is
+  `ninferno_linear_q8_decode_scales_test`.
+
+| GPU | Repeated | Rotating |
+| --- | ---: | ---: |
+| GV100 | 1.135× | 1.159× |
+| RTX 2080 Ti | 1.190× | 1.209× |
+| RTX 3090 | 1.121× | 1.134× |
+| RTX 4060 Ti | 1.081× | 1.009× |
+| RTX 4070 Ti | 1.086× | 1.011× |
+| RTX 4070 Ti SUPER | 1.105× | 1.022× |
+| RTX 4090 | 1.137× | 1.021× |
+| RTX 5070 Ti | 1.059× | 1.006× |
+| RTX 5090 | 1.051× | 1.013× |
+
 ### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
 - **Process breach, stated first.** The tile was built and timed before this entry existed (codex
   review of #1263). One prediction was written in the session notes before the first A/B (below);

@@ -46,12 +46,17 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
             operands.scales + static_cast<std::int64_t>(row) * (padded_k / 32) * 2;
 #pragma unroll Schedule::kUnroll
         for (int phase = split; phase < (k + kPhaseValues - 1) / kPhaseValues; phase += W) {
-            // A phase spans V G32 groups: lane g loads group g's scale, lane l reads it from the
-            // lane that loaded the group its codes fall in.
             unsigned bits = 0;
-            if (lane < V && (Schedule::kStaticK > 0 || phase * kPhaseValues + lane * 32 < k))
-                bits = load_ldg<std::uint16_t>(scale_row + (phase * V + lane) * 2);
-            bits              = __shfl_sync(0xffffffffu, bits, lane * V / 32);
+            if constexpr (T == 1 && Schedule::kStaticK % (W * kPhaseValues) != 0) {
+                // In the last round only some warps own a phase. A static phase is always
+                // complete. Let the two or four consumers of each G32 scale ask for its
+                // half together, without a lane predicate and a shuffle on each visit.
+                bits = load_ldg<std::uint16_t>(scale_row + (phase * V + lane * V / 32) * 2);
+            } else {
+                if (lane < V && (Schedule::kStaticK > 0 || phase * kPhaseValues + lane * 32 < k))
+                    bits = load_ldg<std::uint16_t>(scale_row + (phase * V + lane) * 2);
+                bits = __shfl_sync(0xffffffffu, bits, lane * V / 32);
+            }
             const float scale = __half2float(__ushort_as_half(bits));
             const int kk      = phase * kPhaseValues + lane * V;
             if (Schedule::kStaticK > 0 || kk < k) {
