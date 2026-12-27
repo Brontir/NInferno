@@ -2271,3 +2271,38 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WL01. Specialize the scalar A16 fallback by codec
+
+- Gap: Family::Scalar, decode and short projections with K off the MMA
+  step or a BF16 input off 16-byte alignment (generic_resolve.cpp).
+  Compare only where the scalar path is the selected route. This does
+  not compete with aligned register MMA, ring or Volta tiles.
+- The warp for each output visits ceil(K/32) columns per lane. Each
+  visit passes a runtime codec to a 37-way decode. The same choice is
+  known on the host. A constant decoder lets the compiler hoist its
+  planes and overlap independent reads by unrolling four visits.
+  Keep each lane's FMA chain, warp sum and epilogue order. Handle a
+  final partial visit independently. Cost: one instance per codec.
+- Frozen 2026-12-27. Expect time ratios 0.25–0.65 for direct codecs,
+  0.45–0.85 for codebook codecs. Require >=1.05x geometric mean and no
+  repeatable loss >2% on eligible calls, bitwise output agreement and
+  the public Op oracle. Compare against be4cf0f8b, same compiler and
+  SM. CUDA graph ABBA with paired medians, 37 codecs, odd activation
+  offset, widths 1–8, Store, residual and both gate functions.
+- Result 2026-12-27. GV100, 2080 Ti, 3090, 4070 Ti, 4070 Ti Super,
+  4090, 5070 Ti and 5090. Each GPU ran 199 cases twice, each A or B
+  the median of ten warm graph replays. A replay has 32 calls below
+  one million products (K × N × T), two otherwise. In the 3,184
+  comparisons the geometric mean speedup was 2.238x, 1.162x worst
+  (1.159x worst individual pair). All final output bytes agreed.
+  The IQ formats averaged 1.939x (time ratio 0.516), the rest 2.334x
+  (0.428). Isolated Q4 G64, K2816 N2048 T1, 5090, first run:
+  28.672 to 8.192 microseconds.
+- The 37 formats ran with a one-BF16 offset for K2816 T1 store,
+  K2560 T2 residual, K2048 T3 SiLU, K5120 T4 GELU and K768 T8
+  squared ReLU. Seven also tested K131 and K4097 at natural alignment.
+  The test uses an independent FP64 product and the A16 criterion.
+  Synthetic data, repeated addresses, GPU time only. Aligned tile
+  performance and selection are unchanged. The sm_89 object grew
+  from 243,304 to 991,192 bytes.
