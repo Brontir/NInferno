@@ -1067,6 +1067,20 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "saved, with at least the same number of CTAs. All 86 additional choices on the "
      "development sweeps won over 3 %, on the two Ada boards only.",
      ""},
+    {"rank_small_ring: parallelism", Basis::Fitted, "route_authorities.cpp",
+     "const bool spread = launch.grid.ctas > ring_row_groups(p);", 0,
+     "ga102:82sm, ad104:60sm, gb203:70sm, gb202:170sm",
+     "RTX 3090, RTX 4070 Ti, RTX 5070 Ti, RTX 5090",
+     "Below the ordinary A8 work budget, the direct tile keeps its lead when it creates "
+     "more CTAs than independent groups of rows. The alternative must be a scored register MMA.",
+     ""},
+    {"rank_small_ring: warp work", Basis::Fitted, "route_authorities.cpp",
+     "if (ring_warps > rmma_warps) return std::nullopt;", 0,
+     "ga102:82sm, ad104:60sm, gb203:70sm, gb202:170sm",
+     "RTX 3090, RTX 4070 Ti, RTX 5070 Ti, RTX 5090",
+     "With a separate quantizer compare all ring warp steps to the register kernel's warps. "
+     "Counting only launched CTAs instead lost 16 % on an IQ3_XXS call on RTX 4070 Ti.",
+     ""},
     {"rank_short_ring: verify columns", Basis::PlacedBetweenMeasured, "route_authorities.cpp",
      "if (ask.tokens <= kRingDirectColumns || ask.tokens >= kRmmaMidMinTokens || "
      "ring_planes_of(ring.schedule) != 1)",

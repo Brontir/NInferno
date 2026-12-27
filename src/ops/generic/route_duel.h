@@ -192,9 +192,10 @@ struct DuelCall {
 struct DuelResult {
     std::optional<Route> route;
     std::vector<std::pair<std::string, double>> times_us; // by route_name, or "own"
-    // A close race can keep a different incumbent at another lane count.
-    std::optional<Route> keep_if_first{};
-    void check_incumbent(Route other);
+    // A shared race can find another incumbent at a different width or lane count.
+    // Where restricted, accept the winner only over these initial routes.
+    std::vector<std::string> allowed_first{};
+    void restrict_transfer();
 };
 
 // What a start tells of the calling thread's device.
@@ -309,7 +310,7 @@ void save_round_tiles();
 
 // The tile of the rounds where they gave it to the call, else the winner it takes: nullopt where
 // neither has a word on it, where
-// the winner is not one of the routes this very width would have been dueled on, and where a round
+// the winner is not in this width's menu or cannot displace its first route, and where a round
 // keeps the walk's matrix kernel (round_keeps_matrix).
 [[nodiscard]] std::optional<Route> dueled_route(const Ask& ask, const Problem& problem,
                                                 const Weight& weight);

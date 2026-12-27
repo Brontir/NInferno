@@ -67,8 +67,8 @@ companion](#the-companions-tile-is-for-whole-rounds) sends its halves to the til
 #### Where the fit has no score for Ring
 
 Before local timings, the verify rule and the ranking share the same starting order
-with the duel (`untimed_relative`). Two decisions use the work of the actual tile.
-Both require an accepted ranking. Neither gives Ring a fictitious score.
+with the duel (`untimed_relative`). These decisions use the work of the actual tile
+and require an accepted ranking. Ring itself has no fitted score.
 
 * At two to eight tokens a long K can leave a matrix kernel with very few independent
   groups of 16 rows. `narrow_ring` requires fewer groups than SMs and at least one pair
@@ -84,9 +84,16 @@ Both require an accepted ranking. Neither gives Ring a fictitious score.
   the chosen route, recheck the original scored choice. An arena with too few
   signal bytes for the direct tile uses a separate quantizer and can lose the
   saved launch. It must keep the same activation arithmetic (`launch_pass`).
-  This initial
-  preference applies only with at most one lane and without a companion, even with
+  This preference applies only with at most one lane and without a companion, even with
   `--start-timing off`. The host's `duel` describes the menu in an ordinary arena.
+* Conversely, where a rule already gives the tile a call of two to eight tokens,
+  `rank_small_ring` asks whether a small A8 call has enough K to spread the work.
+  Below the ordinary verify work budget, the first ranked register MMA can take
+  the call if the tile launches no more CTAs than independent groups of rows.
+  Where the tile needs a separate quantizer, it also yields if the number of
+  warp steps, including the K tail, is no greater than the number of register
+  MMA warps. The same lane and companion restrictions apply. The tile remains
+  available for timing.
 * At nine to 32 tokens many weight-tokens can still leave few independent row tiles.
   For an int8 tile with a separate activation launch, `rank_short_ring` lets the
   ranking try another route up to `tile.rows * tile.superblocks` weight rows per SM.
@@ -101,8 +108,9 @@ Both require an accepted ranking. Neither gives Ring a fictitious score.
   let through 42 losses over 3% on RTX 4090 and 53 on RTX 4070 Ti. Charging all
   traffic leaves two and three but costs wins on the RTX 4060 Ti.
 
-The development boards were RTX 4060 Ti, 4090, 5070 Ti and 5090. The final cache
-guard also used the RTX 4070 Ti. The checks use a host replay of the unaccompanied
+The depth and short-grid rules used RTX 4060 Ti, 4090, 5070 Ti and 5090. The cache
+guard also used the RTX 4070 Ti. The small-work check used the RTX 3090, 4070 Ti,
+5070 Ti and 5090. The checks use a host replay of the unaccompanied
 relative policy, with the same measured candidates before and after. Loss is the
 sum of chosen times over the sum of the fastest admitted times minus one. For a
 profile, weight both sums by its projection frequencies. Average percentages over
@@ -112,15 +120,23 @@ or a graph that never runs a particular width can change the result in serving.
 * The same Qwen4 35B A3B UD-IQ3_XXS profile on eight boards (the five above and
   RTX 2080 Ti, 3090 and 4070 Ti SUPER), 266 measured calls per board. Mean loss
   before timing fell from 2.86 to 2.20%. The weighted share within 3% rose from
-  65.33 to 78.13%. The profile came from one RTX 4090 and was also used in
+  65.33 to 78.17%. Of 94 changes, one lost over 3% (Q4_K 2048 by 4096 at five tokens
+  on RTX 4070 Ti). The profile came from one RTX 4090 and was also used in
   development. The RTX 2080 Ti has no such tile and its choices were identical.
 * A stress grid of 253 narrow A8 calls in Q4_K, Q6_K and Q8 and 571 wider Q8
   calls, one vote per shape and width, on the same boards except RTX 2080 Ti.
-  Mean loss fell from 3.21 to 2.15%. Of 722 changes, 690 won more than 3% and
-  seven lost more than 3%. The 824-call sweep on RTX 4070 Ti SUPER stayed closed
-  until the rules were fixed. There loss fell from 4.39 to 3.24%. Two changes
-  lost about 13%, Q8 at 768 rows and 24 tokens, K 5120 and 6144. Its common
-  model profile had already been seen. The existing fit was left intact.
+  Mean loss fell from 3.21 to 2.12%. Of 747 changes, 715 won more than 3% and
+  seven lost more than 3%. The RTX 4070 Ti SUPER sweep stayed closed until the
+  depth and traffic rules were fixed. These reduced loss from 4.39 to 3.24% on
+  it (3.23% with the later small-work check). Two changes lost about 13%, Q8 at
+  768 rows and 24 tokens, K 5120 and 6144. Its model profile was already visible.
+* Another grid of 704 calls per board across eight formats, on the same six
+  boards as the development work. Mean loss fell from 2.56 to 1.50%. The
+  small-work check alone took the narrow subset from 13.27 to 5.18% and made
+  little difference on the model trace. Its separate check on the 704 calls
+  of RTX 4060 Ti and RTX 4090 gave 55 changes. Of these 52 won more than 3%
+  and none lost more than 1%. These boards were seen by the earlier rules.
+  No experiment retrained the underlying fit.
 
 The host tool accepts the same per-projection query as below with `"relative":true`.
 For example, send this line to `ninferno_route_analyzer_host route-analyzer --execution --launch graph`.
@@ -283,12 +299,13 @@ The duels are held before the served graphs are captured:
   it enters first where the untimed call takes it and last where it is another option.
   On wider calls of the verify rule, time just the tile against the ranking's first route,
   in the same budget. The untimed choice comes first. The same timing can still answer
-  across lane counts where the actual menu permits it. If the narrow ring rule changes
-  the first route between one and several lanes, a winner must beat each incumbent by
-  2 % to displace it. The rule protecting several-lane MMQ remains in force. An int8 tile
-  beside a companion never enters an isolated duel.
+  across widths and lane counts where the actual menu permits it. A different first
+  route in the receiving menu can be displaced only if timed and beaten by 2 %.
+  A tie at T=16 can keep the tile there and still leave a matrix kernel first at T=9.
+  The rule protecting several-lane MMQ remains in force. An int8 tile beside a
+  companion never enters an isolated duel.
   The new incumbent and mixed graph choices invalidate previous results once
-  (duel schema 5 and round schema 2).
+  (duel schema 6 and round schema 2).
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in
@@ -535,7 +552,9 @@ entries: a build that would judge the same times otherwise raises it, and its fi
 them again. A later start takes them from there and times only what is still worth it: nothing,
 unless the seconds ended before the list did. `--start-timing retune` times all of them again,
 calls and rounds. The decision fingerprint names the winners and the verdicts of the model's
-calls (`sources.route_duel`, `sources.round_tiles`).
+calls (`sources.route_duel`, `sources.round_tiles`). For shared duels it also names
+the initial routes over which each winner can be used (`allowed_first`). The decision
+is stored once. Neither timings nor their order enter the fingerprint.
 
 The start's log has a line on each: `round tiles: 4 rounds timed in 0.1 s gave 44 calls the tile a
 companion reads ahead for` and `route duel: 7 calls timed in 0.3 s, 5 took another route`. A start

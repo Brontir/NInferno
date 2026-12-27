@@ -543,6 +543,38 @@ void check_ring(const std::filesystem::path& directory) {
         set_route_duel({.timing = TuneMode::On, .tiles = RoundTiles::On, .companion = true},
                        directory, "ranked-wide");
         check(answer().route == ring, "an explicit tile keeps the verify rule");
+        // The upper edge and a narrower call can have opposite incumbents.
+        // A retained winner at the edge must not move that narrower call.
+        Problem band = q;
+        band.k       = 5120;
+        next_start(directory, "shared");
+        const auto edge = duel_menu_query(board, band, 16, 1, false, 0).routes;
+        const auto low  = duel_menu_query(board, band, 9, 3, false, 0).routes;
+        check(edge.size() == 2 && low.size() == 2 && edge[0] == ring && low[0] == edge[1] &&
+                  low[1] == ring,
+              "the represented width starts differently");
+        if (edge.size() == 2 && low.size() == 2) {
+            const auto trial = [&](double us, bool timed) {
+                DuelResult result{ring, {{route_name(ring), us}}};
+                if (timed) result.times_us.emplace_back(route_name(edge[1]), 10.0);
+                result.restrict_transfer();
+                keep_duel_result({band, 16}, std::move(result));
+                save_duel_results();
+                next_start(directory, "shared");
+                const ops::ScopedRoundLanes three(3);
+                return route_answer_query(board, band.qtype, band.policy, band.epilogue, band.n,
+                                          band.k, 9)
+                    ->route;
+            };
+            const std::array model{SeenProblem{band}};
+            check(trial(10.0, true) == low.front(), "a tie at the edge keeps the local incumbent");
+            const auto held = route_duel_source(model);
+            check(trial(9.9, true) == low.front() && route_duel_source(model) == held,
+                  "the same verdict has one fingerprint at different times");
+            check(trial(9.0, false) == low.front(), "no measurement of the narrower incumbent");
+            check(trial(9.8, true) == ring && route_duel_source(model) != held,
+                  "a two percent lead carries to a narrower width");
+        }
         set_route_duel({}, {}, "");
     }
     // A format whose rule asks the tile's work at every width (ring_verify_by_work), and a matrix
@@ -579,6 +611,56 @@ void check_ring(const std::filesystem::path& directory) {
         check(answer().route == winner && answer().evidence.source == "duel",
               "the winner takes the call, the tile's or from it");
     }
+    set_route_duel({}, {}, "");
+}
+
+// A ruled tile of little work still races the scored kernel. Keep the two
+// orders distinct when a start changes its lanes or adds a companion.
+void check_small_ring(const std::filesystem::path& directory) {
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const ops::ScopedRoundLanes lanes(1);
+    constexpr Route ring{Family::RingMma, kRingA8};
+    if (!has_features(board.features, route_requires(ring))) return;
+    const Problem p{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, 32, 1024, Epilogue::Store};
+    const auto answer = [&](Problem q) {
+        return *route_answer_query(board, q.qtype, q.policy, q.epilogue, q.n, q.k, 8);
+    };
+    next_start(directory, "small");
+    const auto menu = duel_menu_query(board, p, 8, 1, false, 0).routes;
+    if (menu.empty()) return;
+    const auto ranked = answer(p);
+    check(ranked.evidence.source == "relative" && ranked.route.family == Family::RegisterMma &&
+              menu.front() == ranked.route && std::ranges::find(menu, ring) != menu.end(),
+          "a short reduction starts with the scored register kernel and still races the tile");
+    Problem q = p;
+    q.k       = 1536;
+    check(answer(q).route == ring, "an extra K step lets the direct tile spread over more CTAs");
+    q.qtype = QType::GGML_IQ3_XXS;
+    q.k     = 2304;
+    check(answer(q).route.family == Family::RegisterMma,
+          "a separate activation launch needs more warp work to keep the tile first");
+    q.k = 5120;
+    q.n = 1024;
+    check(answer(q).route == ring, "count every K step on a persistent ring grid");
+    {
+        const ops::ScopedRoundLanes several(2);
+        check(answer(p).route == ring, "several lanes keep the verify rule");
+    }
+    {
+        const ops::ScopedRoutePolicy walk(RoutePolicy::Evidence);
+        check(answer(p).route == ring, "the evidence walk retains its tile");
+    }
+    keep_duel_result({p, 8}, {ring, {}});
+    check(answer(p).evidence.source == "duel" && answer(p).route == ring,
+          "a measured tile outranks the small-grid prediction");
+    next_start(directory, "small", true);
+    check(answer(p).route == ring && duel_menu_query(board, p, 8, 1, false, 0).routes.empty(),
+          "a companion keeps the verify rule without any isolated duel");
+    set_route_duel({.timing = TuneMode::On, .tiles = RoundTiles::On, .companion = true}, directory,
+                   "small");
+    check(answer(p).route == ring, "an explicit tile keeps the verify rule");
     set_route_duel({}, {}, "");
 }
 
@@ -649,7 +731,7 @@ void check_narrow_ring(const std::filesystem::path& directory) {
             const Duel duel = play({us, 100.});
             DuelResult result{duel.winner() == 0 ? incumbent : alternative,
                               {{route_name(incumbent), us}, {route_name(alternative), 100.}}};
-            result.check_incumbent(alternative);
+            result.restrict_transfer();
             keep_duel_result({p, 4}, std::move(result));
             save_duel_results();
             next_start(directory, "narrow");
@@ -1071,6 +1153,7 @@ int main(int argc, char** argv) {
     std::filesystem::remove_all(directory);
     check_ring(directory);
     std::filesystem::remove_all(directory);
+    check_small_ring(directory);
     check_narrow_ring(directory);
     std::filesystem::remove_all(directory);
     check_rounds(directory);

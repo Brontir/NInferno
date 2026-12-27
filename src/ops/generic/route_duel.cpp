@@ -110,9 +110,10 @@ constexpr double kWorth = 0.0025;
 // The file of the winners, and that of the rounds' verdicts on the tile. The number stands for
 // the rules that judged the entries of a file: a build that would judge the same times otherwise
 // raises it, and its first start times them again. The two kinds of entry were one file's until
-// schema 3. Schema 5 changes the incumbent of some duels: a close race keeps a different route.
-// A mixed graph may also start its wider calls on another route, so recheck its tile verdict.
-constexpr std::string_view kSchema      = "ninferno-route-duel/5";
+// schema 3. Schemas 5 and 6 change the incumbent of some duels: a close race keeps a different
+// route. A mixed graph may also start its wider calls on another route, so recheck its tile
+// verdict.
+constexpr std::string_view kSchema      = "ninferno-route-duel/6";
 constexpr const char* kSection          = "duels";
 constexpr std::string_view kRoundSchema = "ninferno-round-tiles/2";
 constexpr const char* kRoundSection     = "rounds";
@@ -177,20 +178,14 @@ std::string winner_name(const DuelResult& r) {
 Json to_json(const DuelResult& r) {
     Json times = Json::object();
     for (const auto& [name, us] : r.times_us) times[name] = us;
-    return Json{{"route", winner_name(r)},
-                {"us", times},
-                {"keep_if_first", r.keep_if_first ? route_name(*r.keep_if_first) : ""}};
+    return Json{{"route", winner_name(r)}, {"us", times}, {"allowed_first", r.allowed_first}};
 }
 
 std::optional<DuelResult> from_json(const Json& entry) {
     const auto name = entry.at("route").get<std::string>();
     DuelResult r{parse_route(name), {}};
     if (!r.route && name != kOwnKernel) return std::nullopt; // one this build does not have
-    const auto kept = entry.at("keep_if_first").get<std::string>();
-    if (!kept.empty()) {
-        r.keep_if_first = parse_route(kept);
-        if (!r.keep_if_first) return std::nullopt;
-    }
+    entry.at("allowed_first").get_to(r.allowed_first);
     for (const auto& [timed, us] : entry.at("us").items()) {
         r.times_us.emplace_back(timed, us.get<double>());
     }
@@ -346,16 +341,20 @@ std::size_t Duel::winner() const {
     return row_us(best) <= row_us(0) * (1 - kLead) ? best : 0;
 }
 
-void DuelResult::check_incumbent(Route other) {
-    if (!route || *route == other) return;
-    const auto us = [&](const std::string& name) {
-        for (const auto& [timed, time] : times_us) {
-            if (timed == name) return time;
-        }
-        return 0.0;
-    };
-    const double winner = us(route_name(*route));
-    if (!(winner > 0 && winner <= us(route_name(other)) * (1 - kLead))) keep_if_first = other;
+// A retained incumbent is not proof of a lead over the first route of a
+// different menu. Record the decisions once. The raw times need not be consulted
+// on a cache hit, and the names alone can enter the fingerprint.
+void DuelResult::restrict_transfer() {
+    if (!route) return;
+    const auto winner = route_name(*route);
+    allowed_first     = {winner};
+    const auto it =
+        std::ranges::find_if(times_us, [&](const auto& t) { return t.first == winner; });
+    if (it == times_us.end() || !(it->second > 0)) return;
+    for (const auto& [name, us] : times_us) {
+        if (name != winner && it->second <= us * (1 - kLead)) allowed_first.push_back(name);
+    }
+    std::ranges::sort(allowed_first);
 }
 
 int Duel::rows() const {
@@ -810,8 +809,7 @@ std::string route_duel_source(std::span<const SeenProblem> calls) {
         for (auto it = s.results.lower_bound(name);
              it != s.results.end() && it->first.starts_with(name); ++it) {
             auto decision = winner_name(it->second);
-            if (it->second.keep_if_first)
-                decision += " keep " + route_name(*it->second.keep_if_first);
+            for (const auto& first : it->second.allowed_first) decision += " over " + first;
             winners.emplace(it->first, std::move(decision));
         }
     }
@@ -854,8 +852,11 @@ std::optional<Route> winner_of(const Ask& ask, const Problem& problem, const Wei
                                const std::optional<DuelResult>& duel) {
     if (!duel || !duel->route) return std::nullopt;
     const auto menu = duel_menu(ask, problem, weight).routes;
-    if (!menu.empty() && duel->keep_if_first == menu.front()) return std::nullopt;
-    return std::ranges::find(menu, *duel->route) == menu.end() ? std::nullopt : duel->route;
+    if (std::ranges::find(menu, *duel->route) == menu.end()) return std::nullopt;
+    const auto& allowed = duel->allowed_first;
+    if (!allowed.empty() && std::ranges::find(allowed, route_name(menu.front())) == allowed.end())
+        return std::nullopt;
+    return duel->route;
 }
 
 bool takes_duels(const Ask& ask) {

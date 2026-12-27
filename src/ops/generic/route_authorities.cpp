@@ -196,6 +196,13 @@ bool rank_short_ring(const Ask& ask, const Problem& problem, const Weight& weigh
     return issue <= kRingDirectShare * ring_unit_read_clocks(codec, tile, board);
 }
 
+std::int64_t ring_row_groups(const Problem& p) {
+    constexpr int kRowsPerWarp = 16;
+    static_assert(kRowsPerWarp * (RingTile{}.threads() / 32) ==
+                  RingTile{}.rows * RingTile{}.superblocks);
+    return (call_weight_rows(p) + kRowsPerWarp - 1) / kRowsPerWarp;
+}
+
 // Before a start times this call, consider the unscored A8 tile on a deep, narrow
 // matrix. A warp multiplies 16 rows. If even that many row groups leave SMs idle
 // and K has at least as many complete pairs of superblocks, the ring can spread
@@ -205,10 +212,7 @@ std::optional<Route> narrow_ring(const Ask& ask, const Problem& p, const Weight&
     if (ask.tokens < kRingMinTokens || ask.tokens > kRingContestedTokens || ask.lanes > 1 ||
         !allows_a8(p.policy))
         return std::nullopt;
-    constexpr int kRowsPerWarp = 16;
-    static_assert(kRowsPerWarp * (RingTile{}.threads() / 32) ==
-                  RingTile{}.rows * RingTile{}.superblocks);
-    const auto groups = (call_weight_rows(p) + kRowsPerWarp - 1) / kRowsPerWarp;
+    const auto groups = ring_row_groups(p);
     if (groups > p.k / (2 * kRingStageK) || groups >= device_class().sms || beside_companion())
         return std::nullopt;
     const Route ring{Family::RingMma, static_cast<std::uint8_t>(ring_call_schedule(p, ask.tokens))};
@@ -262,6 +266,39 @@ std::optional<RouteAnswer> scored_answer(const Ask& ask, const Problem& problem,
     if (!first) return std::nullopt;
     return RouteAnswer{*first,
                        Evidence{Evidence::Kind::Predicted, Evidence::Ranker::None, "relative"}};
+}
+
+// At the contested widths a verify rule can give the tile a call below its usual
+// work budget. If K cannot spread the tile beyond the independent row groups,
+// try the ranking's first register MMA. Keep the tile in the duel either way.
+std::optional<RouteAnswer> rank_small_ring(const Ask& ask, const Problem& p, const Weight& w,
+                                           Route ring) {
+    if (ask.tokens < kRingMinTokens || ask.lanes > 1 || ring_planes_of(ring.schedule) != 1 ||
+        beside_companion())
+        return std::nullopt;
+    const auto codec = codec_of(w);
+    if (ring_verify_takes(ring.schedule, codec, p.k, p.n, p.epilogue, ask.tokens))
+        return std::nullopt;
+    const auto launch = ring_launch(ring.schedule, codec, p.k, p.n, p.epilogue, ask.tokens);
+    const bool spread = launch.grid.ctas > ring_row_groups(p);
+    if (spread && launch.direct) return std::nullopt;
+    auto answer = scored_answer(ask, p, w);
+    if (!answer || answer->route.family != Family::RegisterMma) return std::nullopt;
+    if (!spread) return answer;
+
+    // A tile with a separate quantizer must also expose more warp work than
+    // the register kernel. Count every step, even one with a partial K tail.
+    // The register MMA covers the tokens in one tile and both SwiGLU rows in
+    // one output. Each CTA of a cluster handles a different slice of K.
+    const auto tile       = *route_tile(answer->route, p.epilogue, ask.tokens);
+    const auto s          = rmma_schedule_info(answer->route.schedule);
+    const auto rows       = static_cast<std::int64_t>(p.n);
+    const auto groups     = (rows + tile.out_rows - 1) / tile.out_rows;
+    const auto rmma_warps = groups * tile.k_split * s.warps_m * s.warps_k;
+    const auto ring_warps = static_cast<std::int64_t>(launch.grid.tiles) * launch.grid.steps *
+                            (launch.tile.threads() / 32);
+    if (ring_warps > rmma_warps) return std::nullopt;
+    return answer;
 }
 
 // The analyzer's ranked routes of a decode or verify call (T 1-8, T 9-16 on kVerifyChips;
@@ -783,9 +820,12 @@ static std::int32_t asked_tokens(Profile profile, std::int32_t tokens) {
 std::optional<RouteAnswer> untimed_relative(const Ask& ask, const Problem& problem,
                                             const Weight& weight, std::optional<Route> ruled) {
     if (ask.policy != RoutePolicy::Relative) return std::nullopt;
-    if (ruled &&
-        (!rank_short_ring(ask, problem, weight, *ruled) || round_tiles() == RoundTiles::On))
-        return std::nullopt;
+    if (ruled) {
+        if (round_tiles() == RoundTiles::On) return std::nullopt;
+        if (ask.tokens <= kRingContestedTokens)
+            return rank_small_ring(ask, problem, weight, *ruled);
+        if (!rank_short_ring(ask, problem, weight, *ruled)) return std::nullopt;
+    }
     auto answer = scored_answer(ask, problem, weight);
     if (!answer) return std::nullopt;
     if (ruled) {

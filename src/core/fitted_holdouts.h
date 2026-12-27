@@ -643,10 +643,20 @@ inline constexpr auto kRingRankHoldout = Holdout::quoted(
     "won over 3 %. The isolated timings are not in the repository",
     "docs/maintainer/route-regret.md at rank_short_ring and narrow_ring");
 
+inline constexpr auto kSmallRingRankHoldout = Holdout::quoted(
+    "A8 calls with little work on RTX 3090, 4070 Ti, 5070 Ti and 5090. The comparison "
+    "keeps the depth and traffic rules in both arms",
+    "On the 704-call grid held out from this additional rule, loss fell from 1.72 to "
+    "1.42 % on RTX 4060 Ti and from 2.54 to 2.19 % on RTX 4090. Of 55 changes, 52 won "
+    "over 3 % and none lost over 1 %. These boards were also used to develop other rules",
+    "docs/maintainer/route-regret.md at rank_small_ring");
+
 inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
     {kRouteRules, "narrow_ring: parallelism", kRingRankHoldout},
     {kRouteRules, "narrow_ring: useful bytes", kRingRankHoldout},
     {kRouteRules, "narrow_ring: saved quantization", kRingRankHoldout},
+    {kRouteRules, "rank_small_ring: parallelism", kSmallRingRankHoldout},
+    {kRouteRules, "rank_small_ring: warp work", kSmallRingRankHoldout},
     {kRouteRules, "rank_short_ring: instruction budget", kRingRankHoldout},
     {kRouteRules, "rank_short_ring: row budget", kRingRankHoldout},
     {kRouteRules, "short_ring_alternative: logical traffic", kRingRankHoldout},

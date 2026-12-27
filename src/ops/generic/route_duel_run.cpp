@@ -161,16 +161,12 @@ struct Held {
                                                    : std::string(kOwnKernel),
                                          duel.row_us(r) / launches);
         }
-        // One timing serves both lane counts. For a narrow ring the incumbent can differ:
-        // retaining it in one menu does not prove a lead over the other menu's first route.
-        const auto& g = *group;
-        if (!g.own() && g.menu.unranked) {
-            const ScopedRoundLanes lanes(g.lanes == 1 ? 2 : 1);
-            const auto other =
-                duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
-            if (!other.routes.empty() && other.routes.front() != g.menu.routes.front())
-                result.check_incumbent(other.routes.front());
-        }
+        // A wide duel serves a tile of widths. A narrow tile can change
+        // its incumbent between one and several lanes.
+        const bool shared_width = duel_width(group->width - 1) == group->width;
+        const bool tile         = std::ranges::any_of(group->menu.routes,
+                                                      [](Route r) { return r.family == Family::RingMma; });
+        if (!group->own() && (shared_width || tile)) result.restrict_transfer();
         return result;
     }
 };
