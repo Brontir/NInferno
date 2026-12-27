@@ -558,7 +558,7 @@ int gpu_checks() {
     std::uint32_t seed = 1;
     for (const int values : {32, 16}) {
         for (const int k : {256, 1024, 3840, 4096, 12288, 15360}) {
-            for (const int tokens : {1, 7, 17, 24, 33, 300}) {
+            for (const int tokens : {1, 7, 17, 24, 31, 32, 33, 300}) {
                 for (const int spread : {0, 8, 16, 24}) {
                     bad += prepass_case(k, tokens, values, spread, ++seed, true);
                 }

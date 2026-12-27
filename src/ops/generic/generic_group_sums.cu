@@ -67,6 +67,31 @@ __global__ __launch_bounds__(256) void rmma_group_sums_kernel(const __nv_bfloat1
     out[task] = sum;
 }
 
+// The contiguous plane has no padded groups or token pitch. Each lane
+// reads a consecutive 16-byte word. Combine adjacent subtrees in exactly
+// the same order as rmma_group_sum<G>, including the final partial warp.
+template <int G>
+__global__ void sum_words_kernel(const __nv_bfloat16* __restrict__ x, std::int64_t groups,
+                                 float* __restrict__ out) {
+    static_assert(G == 16 || G == 32);
+    constexpr int lanes = G / 8;
+    const auto at       = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const auto group    = at / lanes;
+    if (group >= groups) return;
+    const uint4 w       = load_vec<uint4>(x + 8 * at);
+    const unsigned u[4] = {w.x, w.y, w.z, w.w};
+    float v[8];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        v[2 * j]     = __uint_as_float(u[j] << 16);
+        v[2 * j + 1] = __uint_as_float(u[j] & 0xffff0000U);
+    }
+    float sum = rmma_group_sum<8>(v);
+#pragma unroll
+    for (int i = 1; i < lanes; i *= 2) sum += __shfl_xor_sync(0xffffffffU, sum, i);
+    if ((threadIdx.x & (lanes - 1)) == 0) out[group] = sum;
+}
+
 template <int G>
 void launch_group_sums(const GemmArgs& args, float* out, cudaStream_t stream) {
     const std::int64_t tasks = static_cast<std::int64_t>(args.tokens) * args.group_sums_ld;
@@ -74,7 +99,17 @@ void launch_group_sums(const GemmArgs& args, float* out, cudaStream_t stream) {
     const auto blocks = static_cast<unsigned>((tasks + 255) / 256);
     const auto* x     = static_cast<const __nv_bfloat16*>(args.x);
     const bool vec    = (reinterpret_cast<std::uintptr_t>(args.x) % 16) == 0 && (args.ldx % 8) == 0;
-    if (vec) {
+    constexpr int threads        = 128;
+    constexpr int groups_per_cta = threads * 8 / G;
+    // Up to 128 CTAs the short grid benefits from extra lanes. Larger
+    // planes keep one thread per group to avoid the shuffle overhead.
+    constexpr int max_word_ctas = 128;
+    if (vec && args.ldx == args.k && args.group_sums_ld == args.k / G &&
+        tasks <= max_word_ctas * groups_per_cta) {
+        const auto word_blocks =
+            static_cast<unsigned>((tasks + groups_per_cta - 1) / groups_per_cta);
+        sum_words_kernel<G><<<word_blocks, threads, 0, stream>>>(x, tasks, out);
+    } else if (vec) {
         rmma_group_sums_kernel<G, true>
             <<<blocks, 256, 0, stream>>>(x, args.ldx, args.k, args.tokens, args.group_sums_ld, out);
     } else {

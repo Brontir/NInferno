@@ -2194,6 +2194,49 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     the mean. The depth it ranks first is 0.2 % slower than the fastest on the mean and 4.4 at worst,
     the former price's 1.8 and 14.5 (DECISIONS 126).
 
+### WL02. Distribute the activation group sum over adjacent lanes
+
+- Gap: register MMA with the group-sums pre-pass, 16-value Q2_K and
+  32-value Q4_K/Q5_K/Q4_1/Q5_1. A lane now loads two or four 16-byte
+  words at a stride of two or four words across lanes, then computes an
+  entire tree. A signed 64-bit divide finds its token. Assign one word
+  per lane, combine two or four partials in the original binary tree,
+  and index contiguous groups directly. Keep the general path for
+  padding, pitch or an unaligned base.
+- Frozen 2026-12-27. Expect time ratio 0.45–0.85 at short T, 0.40–0.80
+  at prefill. Require byte-identical sums, >=1.05x geometric mean and
+  no repeatable losses >2%. Compare against be4cf0f8b via warm graph
+  ABBA on aligned whole groups, both G, K2048–16384, T1–2048.
+
+### WL05. Small activation planes and contiguous direct loads
+
+- WL02 lost to the original at prefill as the four partials require
+  extra thread groups. On at most 131,072 BF16 elements the input is
+  at most 256 KiB and WL02 has at most 128 CTAs. Check this limited
+  scope on new widths. Separately test a flat direct sum with a full
+  group per lane, suppressing the 64-bit divide and token bounds
+  without introducing shuffles at prefill.
+- Frozen 2026-12-27. Predict 0.72–0.90 of be4cf0f8b time for the word
+  kernel in the small regime and 0.80–0.98 for the direct kernel
+  on large calls. Same metrics as WL02, held-out K and token counts.
+- Result 2026-12-27. GV100, 2080 Ti, 3090, 4060 Ti, 4070 Ti,
+  4070 Ti Super, 4090, 5070 Ti and 5090. The original full-scope
+  WL02 averaged 1.106x but fell to 0.666x. The contiguous direct
+  alternative on larger calls averaged 1.060x, only 608 of 1,188
+  reached 1.05x and the worst was 0.933x. Neither is enabled.
+- Retain the cooperative variant only for contiguous unpadded calls
+  of up to 128 CTAs. A plane is contiguous when the activation
+  stride equals K, the base is aligned to 16 bytes, and the sum stride
+  equals K/G. Each GPU ran 290 small cases twice with synthetic BF16,
+  ten warm graph timings per median, 32 calls per graph.
+  The 5,220 ABBA comparisons gave 1.228x geometric mean (time ratio
+  0.814), 5,214 reached 1.05x, minimum 1.040x. G16 averaged 1.177x
+  and G32 1.281x. On 5090 G32 K5120 T8, 1.088 to 0.832 microseconds
+  in the first run. Output bytes matched throughout.
+- Scope is the pre-pass alone, including standalone tests on GPUs
+  that never select it by default. This does not change the process
+  gate (off by default), profile, admission or projection route.
+
 ### AN. The wide tile: a prompt's call in FP16 from registers alone (DECISIONS 135): built before its entry
 - **Regime.** A trunk projection of a prompt, 65 to 1 024 tokens a call, GGUF block formats, boards with
   `mma.sync` (RTX 30, 40 and 50). To 64 tokens the call waits for its weights, and the ring tile (AM)
