@@ -159,7 +159,12 @@ __launch_bounds__(kLogprobBlock) __global__
             }
             __syncthreads();
             const unsigned long long want_prefix = prefix;
-            for (int base = 0; base < token_domain; base += kLogprobBlock) {
+            // The final digit holds only the low id bits. The prefix already fixes
+            // the rest, so all its matches are inside one aligned id interval.
+            static_assert(logprob_width(2) <= kLogprobIdBits && logprob_shift(2) == 0);
+            const int begin = digit == 2 ? logprob_key_id(want_prefix | (bins - 1)) : 0;
+            const int end   = digit == 2 ? min(begin + bins, token_domain) : token_domain;
+            for (int base = begin; base < end; base += kLogprobBlock) {
                 const int v = base + static_cast<int>(threadIdx.x);
                 int bin     = -1;
                 if (v < token_domain) {
