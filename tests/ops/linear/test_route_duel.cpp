@@ -638,6 +638,13 @@ void check_small_ring(const std::filesystem::path& directory) {
     check(ranked.evidence.source == "relative" && ranked.route.family == Family::RegisterMma &&
               menu.front() == ranked.route && std::ranges::find(menu, ring) != menu.end(),
           "a short reduction starts with the scored register kernel and still races the tile");
+    for (const auto epilogue : {Epilogue::AddResidual, Epilogue::SwiGlu}) {
+        Problem fused     = p;
+        fused.epilogue    = epilogue;
+        const auto routes = duel_menu_query(board, fused, 8, 1, false, 0).routes;
+        check(answer(fused).route == ring && !routes.empty() && routes.front() == ring,
+              "warp counts for plain stores leave a fused epilogue to its duel");
+    }
     Problem q = p;
     q.k       = 1536;
     check(answer(q).route == ring, "an extra K step lets the direct tile spread over more CTAs");

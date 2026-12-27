@@ -1071,7 +1071,7 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "const bool spread = launch.grid.ctas > ring_row_groups(p);", 0,
      "ga102:82sm, ad104:60sm, gb203:70sm, gb202:170sm",
      "RTX 3090, RTX 4070 Ti, RTX 5070 Ti, RTX 5090",
-     "Below the ordinary A8 work budget, the direct tile keeps its lead when it creates "
+     "For Store below the ordinary A8 work budget, the direct tile stays first when it creates "
      "more CTAs than independent groups of rows. The alternative must be a scored register MMA.",
      ""},
     {"rank_small_ring: warp work", Basis::Fitted, "route_authorities.cpp",

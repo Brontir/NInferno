@@ -273,8 +273,10 @@ std::optional<RouteAnswer> scored_answer(const Ask& ask, const Problem& problem,
 // try the ranking's first register MMA. Keep the tile in the duel either way.
 std::optional<RouteAnswer> rank_small_ring(const Ask& ask, const Problem& p, const Weight& w,
                                            Route ring) {
-    if (ask.tokens < kRingMinTokens || ask.lanes > 1 || ring_planes_of(ring.schedule) != 1 ||
-        beside_companion())
+    // Warp counts compare a plain store. They omit the residual read and
+    // the paired gate reduction of the other epilogues. Let their duels decide.
+    if (p.epilogue != Epilogue::Store || ask.tokens < kRingMinTokens || ask.lanes > 1 ||
+        ring_planes_of(ring.schedule) != 1 || beside_companion())
         return std::nullopt;
     const auto codec = codec_of(w);
     if (ring_verify_takes(ring.schedule, codec, p.k, p.n, p.epilogue, ask.tokens))
@@ -288,8 +290,8 @@ std::optional<RouteAnswer> rank_small_ring(const Ask& ask, const Problem& p, con
 
     // A tile with a separate quantizer must also expose more warp work than
     // the register kernel. Count every step, even one with a partial K tail.
-    // The register MMA covers the tokens in one tile and both SwiGLU rows in
-    // one output. Each CTA of a cluster handles a different slice of K.
+    // The register MMA covers the tokens in one tile. Each CTA of a cluster
+    // handles a different slice of K.
     const auto tile       = *route_tile(answer->route, p.epilogue, ask.tokens);
     const auto s          = rmma_schedule_info(answer->route.schedule);
     const auto rows       = static_cast<std::int64_t>(p.n);

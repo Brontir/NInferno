@@ -87,7 +87,11 @@ and require an accepted ranking. Ring itself has no fitted score.
   This preference applies only with at most one lane and without a companion, even with
   `--start-timing off`. The host's `duel` describes the menu in an ordinary arena.
 * Conversely, where a rule already gives the tile a call of two to eight tokens,
-  `rank_small_ring` asks whether a small A8 call has enough K to spread the work.
+  `rank_small_ring` asks whether a small A8 Store has enough K to spread the work.
+  Counting warps alone misses the read of the residual and the gate reduction.
+  In a separate sweep of 192 Add and 192 SwiGLU calls per board, extending this
+  test to the other epilogues lost over 3% on 70 of 92 changes on RTX 5090
+  and 55 of 93 on RTX 5070 Ti. Leave their verify tile to a duel.
   Below the ordinary verify work budget, the first ranked register MMA can take
   the call if the tile launches no more CTAs than independent groups of rows.
   Where the tile needs a separate quantizer, it also yields if the number of
@@ -305,7 +309,7 @@ The duels are held before the served graphs are captured:
   The rule protecting several-lane MMQ remains in force. An int8 tile beside a
   companion never enters an isolated duel.
   The new incumbent and mixed graph choices invalidate previous results once
-  (duel schema 6 and round schema 2).
+  (duel schema 7 and round schema 2).
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in
