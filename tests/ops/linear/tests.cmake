@@ -441,6 +441,10 @@ ninferno_add_op_test(ninferno_ggml_vec_twin_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_ggml_vec_twin.cpp"
   LIBRARIES ninferno_linear_test_support ninferno_ggml_mmq ninferno_core)
 
+ninferno_add_op_test(ninferno_mmq_scatter_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mmq_scatter.cpp"
+  LIBRARIES ninferno_ops)
+
 # Side-by-side q/k/v and gate projections (segmented, joined, spread) equal the separate ones.
 ninferno_add_op_test(ninferno_side_by_side_projection_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_side_by_side_projection.cpp"
