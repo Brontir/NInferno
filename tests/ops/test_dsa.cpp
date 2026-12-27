@@ -247,6 +247,10 @@ int main() {
     run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
     run_case(3000, 2, 2048, 51U, true); // --kv-dtype fp8: the build's one-byte row codes
+    // Two rows straddle the warp-per-column threshold and leave a partial block.
+    run_case(1023, 2, 64, 90U);
+    run_case(1024, 2, 64, 91U);
+    run_case(1025, 2, 64, 92U);
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;

@@ -80,6 +80,41 @@ __global__ __launch_bounds__(kDim) void index_keys_kernel(const __nv_bfloat16* k
     row[d] = __float2bfloat16(y);
 }
 
+// A warp owns four consecutive D32 slices. Each butterfly and the order of its
+// four partial sums match the block reduction above. No cross-warp scratch.
+__global__ __launch_bounds__(128) void index_keys_warp_kernel(
+    const __nv_bfloat16* k_raw, const __nv_bfloat16* weight, const __nv_bfloat16* bias, float eps,
+    const std::int32_t* positions, int width, Gemma4KvAddress a, __nv_bfloat16* keys, int tokens) {
+    const int t = blockIdx.x * 4 + threadIdx.x / 32, lane = threadIdx.x & 31;
+    if (t >= tokens) return;
+    const int b = t / width, j = t % width;
+    if (!gemma4_kv_stores(a, b, j)) return;
+    float x[4], m[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const auto offset = static_cast<std::int64_t>(t) * kDim + i * 32 + lane;
+        x[i]              = __bfloat162float(k_raw[offset]);
+        m[i]              = warp_sum(x[i]);
+    }
+    const float mean = (m[0] + m[1] + m[2] + m[3]) / kDim;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        x[i] -= mean;
+        m[i] = warp_sum(x[i] * x[i]);
+    }
+    const float var    = (m[0] + m[1] + m[2] + m[3]) / kDim;
+    const int binding  = gemma4_kv_binding(a, b);
+    __nv_bfloat16* row = keys + gemma4_kv_plane_offset(a, binding) +
+                         static_cast<std::int64_t>(gemma4_kv_slot(a, binding, positions[t])) * kDim;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int d = i * 32 + lane;
+        const float y =
+            x[i] * rsqrtf(var + eps) * __bfloat162float(weight[d]) + __bfloat162float(bias[d]);
+        row[d] = __float2bfloat16(y);
+    }
+}
+
 // ---- selection --------------------------------------------------------------------------------
 
 // A float's order as an unsigned key: larger floats, larger keys.
@@ -628,12 +663,22 @@ void dsa_index_keys(const Tensor& k_raw, const Tensor& norm_weight, const Tensor
     if (t == 0) return;
     const detail::Gemma4KvBinding binding = detail::gemma4_kv_binding(as_layer(cache), kDim, 1, op);
     if (binding.fp8) fail(op, "the index cache is BF16");
-    index_keys_kernel<<<t, kDim, 0, stream>>>(static_cast<const __nv_bfloat16*>(k_raw.data),
-                                              static_cast<const __nv_bfloat16*>(norm_weight.data),
-                                              static_cast<const __nv_bfloat16*>(norm_bias.data),
-                                              eps, static_cast<const std::int32_t*>(positions.data),
-                                              t / batch, binding.address,
-                                              static_cast<__nv_bfloat16*>(cache.keys.data));
+    // Keep four warps per key until there are at least 512 independent blocks.
+    if (t >= 2048) {
+        index_keys_warp_kernel<<<(t - 1) / 4 + 1, 128, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(k_raw.data),
+            static_cast<const __nv_bfloat16*>(norm_weight.data),
+            static_cast<const __nv_bfloat16*>(norm_bias.data), eps,
+            static_cast<const std::int32_t*>(positions.data), t / batch, binding.address,
+            static_cast<__nv_bfloat16*>(cache.keys.data), t);
+    } else {
+        index_keys_kernel<<<t, kDim, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(k_raw.data),
+            static_cast<const __nv_bfloat16*>(norm_weight.data),
+            static_cast<const __nv_bfloat16*>(norm_bias.data), eps,
+            static_cast<const std::int32_t*>(positions.data), t / batch, binding.address,
+            static_cast<__nv_bfloat16*>(cache.keys.data));
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
