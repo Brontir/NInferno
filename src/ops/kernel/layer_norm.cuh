@@ -63,20 +63,33 @@ __launch_bounds__(Block) __global__
     if (row >= rows) { return; }
     const std::int64_t base = row * pairs;
 
+    constexpr unsigned mask = 0xffffffffu;
     LayerNormMoments local{0.0f, 0.0f, 0};
-    for (int pair = lane; pair < pairs; pair += 32) {
-        const float2 values = __bfloat1622float2(x[base + pair]);
+    __nv_bfloat162 input[pairs / 32];
+#pragma unroll
+    for (int i = 0; i < pairs / 32; ++i) {
+        input[i]            = x[base + lane + 32 * i];
+        const float2 values = __bfloat1622float2(input[i]);
         layer_norm_update(local, values.x);
         layer_norm_update(local, values.y);
     }
-    local                   = layer_norm_warp_reduce(local);
-    constexpr unsigned mask = 0xffffffffu;
-    const float mean        = __shfl_sync(mask, local.mean, 0);
-    const float m2          = __shfl_sync(mask, local.m2, 0);
-    const float inv         = rsqrtf(m2 / static_cast<float>(d) + eps);
+    // Every lane saw 36 elements. Two equal-count Welford states merge with
+    // ratio 1/2 and M2 correction count/2. Keep the descending tree.
+#pragma unroll
+    for (int step = 16; step > 0; step >>= 1) {
+        const float delta = __shfl_down_sync(mask, local.mean, step) - local.mean;
+        const float m2    = __shfl_down_sync(mask, local.m2, step);
+        local.mean += delta * 0.5F;
+        local.m2 = local.m2 + m2 + delta * delta * static_cast<float>(d / (4 * step));
+    }
+    const float mean = __shfl_sync(mask, local.mean, 0);
+    const float m2   = __shfl_sync(mask, local.m2, 0);
+    const float inv  = rsqrtf(m2 / static_cast<float>(d) + eps);
 
-    for (int pair = lane; pair < pairs; pair += 32) {
-        const float2 values = __bfloat1622float2(x[base + pair]);
+#pragma unroll
+    for (int i = 0; i < pairs / 32; ++i) {
+        const int pair      = lane + 32 * i;
+        const float2 values = __bfloat1622float2(input[i]);
         const float2 scales = __bfloat1622float2(weight[pair]);
         const float2 shifts = __bfloat1622float2(bias[pair]);
         out[base + pair]    = __floats2bfloat162_rn((values.x - mean) * inv * scales.x + shifts.x,
@@ -109,7 +122,7 @@ __global__ void layer_norm_kernel(const __nv_bfloat16* x, const __nv_bfloat16* w
     counts[threadIdx.x] = local.count;
     __syncthreads();
 
-    for (int offset = Block / 2; offset > 0; offset >>= 1) {
+    for (int offset = Block / 2; offset >= 32; offset >>= 1) {
         if (static_cast<int>(threadIdx.x) < offset) {
             const LayerNormMoments a{means[threadIdx.x], m2s[threadIdx.x], counts[threadIdx.x]};
             const LayerNormMoments b{means[threadIdx.x + offset], m2s[threadIdx.x + offset],
@@ -122,6 +135,29 @@ __global__ void layer_norm_kernel(const __nv_bfloat16* x, const __nv_bfloat16* w
         __syncthreads();
     }
 
+    // Warp zero holds the roots of the 32 subtrees. Its shuffle tree has
+    // the same merge order and retains the actual counts of ragged rows.
+    static_assert(Block >= 32);
+    if (threadIdx.x < 32) {
+        LayerNormMoments final{means[threadIdx.x], m2s[threadIdx.x], counts[threadIdx.x]};
+        if ((d % 32) == 0 && d <= 8192) {
+            // One tree for each lane modulo 32 has exactly d/32 inputs.
+#pragma unroll
+            for (int step = 16; step > 0; step >>= 1) {
+                const float delta = __shfl_down_sync(0xffffffffu, final.mean, step) - final.mean;
+                const float m2    = __shfl_down_sync(0xffffffffu, final.m2, step);
+                final.mean += delta * 0.5F;
+                final.m2 = final.m2 + m2 + delta * delta * (float(d) / float(4 * step));
+            }
+        } else {
+            final = layer_norm_warp_reduce(final);
+        }
+        if (threadIdx.x == 0) {
+            means[0] = final.mean;
+            m2s[0]   = final.m2;
+        }
+    }
+    __syncthreads();
     const float mean = means[0];
     const float inv  = rsqrtf(m2s[0] / static_cast<float>(d) + eps);
     for (std::int32_t i = static_cast<std::int32_t>(threadIdx.x); i < d; i += Block) {

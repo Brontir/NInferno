@@ -82,7 +82,56 @@ __device__ __forceinline__ void apply_rope_head(__nv_bfloat16* data, std::int64_
         __floats2bfloat162_rn(second.x * c0 + first.x * s0, second.y * c1 + first.y * s1);
 }
 
-template <RopeKernelMode Mode, int QHeads, int KHeads>
+// Two half-warps each hold one 64-channel rotation. Load the independent
+// head halves while the first warp prepares the token's 32 angles.
+template <RopeKernelMode Mode, int QHeads, int KHeads, int Threads>
+__global__ void rope_text_kernel(const std::int32_t* positions, __nv_bfloat16* q, __nv_bfloat16* k,
+                                 std::int32_t tokens, std::int64_t q_stride,
+                                 std::int64_t k_stride) {
+    constexpr int groups = Threads / 16;
+    constexpr int total  = QHeads + KHeads;
+    constexpr int rounds = (total + groups - 1) / groups;
+    static_assert(Threads % 32 == 0 && rounds > 0);
+    const int token    = blockIdx.x;
+    const int group    = threadIdx.x / 16;
+    const int lane     = threadIdx.x % 16;
+    const auto address = [&](int head) {
+        const bool query       = head < QHeads;
+        const std::int64_t off = std::int64_t(token) * (query ? q_stride : k_stride) +
+                                 256 * (query ? head : head - QHeads);
+        return reinterpret_cast<__nv_bfloat162*>((query ? q : k) + off) + lane;
+    };
+    __nv_bfloat162 a[rounds], b[rounds];
+#pragma unroll
+    for (int i = 0; i < rounds; ++i) {
+        const int head = group + i * groups;
+        if (head < total) {
+            const auto* p = address(head);
+            a[i]          = p[0];
+            b[i]          = p[16];
+        }
+    }
+    __shared__ float cosine[32], sine[32];
+    if (threadIdx.x < 32)
+        fixed_sincos<Mode>(positions, tokens, token, threadIdx.x, sine + threadIdx.x,
+                           cosine + threadIdx.x);
+    __syncthreads();
+    const float c0 = cosine[2 * lane], c1 = cosine[2 * lane + 1];
+    const float s0 = sine[2 * lane], s1 = sine[2 * lane + 1];
+#pragma unroll
+    for (int i = 0; i < rounds; ++i) {
+        const int head = group + i * groups;
+        if (head < total) {
+            auto* p        = address(head);
+            const float2 x = __bfloat1622float2(a[i]);
+            const float2 y = __bfloat1622float2(b[i]);
+            p[0]           = __floats2bfloat162_rn(x.x * c0 - y.x * s0, x.y * c1 - y.y * s1);
+            p[16]          = __floats2bfloat162_rn(y.x * c0 + x.x * s0, y.y * c1 + x.y * s1);
+        }
+    }
+}
+
+template <RopeKernelMode Mode, int QHeads, int KHeads, bool Flatten = false>
 __global__ void rope_fixed_kernel(const std::int32_t* positions, __nv_bfloat16* q, __nv_bfloat16* k,
                                   std::int32_t tokens, std::int64_t q_token_stride,
                                   std::int64_t k_token_stride) {
@@ -103,6 +152,21 @@ __global__ void rope_fixed_kernel(const std::int32_t* positions, __nv_bfloat16* 
     }
     __syncthreads();
 
+    if constexpr (Flatten) {
+        static_assert(Mode == RopeKernelMode::Vision2D);
+        // Flatten the 18 pairs per head so that 14 lanes in every warp no longer sit idle.
+        constexpr int per_head = kHalf / 2;
+        for (int item = threadIdx.x; item < (QHeads + KHeads) * per_head; item += blockDim.x) {
+            const int head   = item / per_head;
+            const int lane   = item % per_head;
+            const bool query = head < QHeads;
+            apply_rope_head<kHeadDim, kHalf>(query ? q : k, query ? q_token_stride : k_token_stride,
+                                             query ? head : head - QHeads, token, lane,
+                                             cos_cache[2 * lane], cos_cache[2 * lane + 1],
+                                             sin_cache[2 * lane], sin_cache[2 * lane + 1]);
+        }
+        return;
+    }
     const int lane        = static_cast<int>(threadIdx.x) & 31;
     const int warp        = static_cast<int>(threadIdx.x) >> 5;
     const int block_warps = static_cast<int>(blockDim.x) >> 5;
@@ -179,14 +243,13 @@ __device__ __forceinline__ void generic_axis_frequency(int axes, int head_dim, i
     }
 }
 
-static __global__ void rope_generic_kernel(const std::int32_t* positions, std::int32_t axes,
-                                           __nv_bfloat16* q, __nv_bfloat16* k,
-                                           std::int32_t head_dim, std::int32_t rotary_dim,
-                                           float theta, std::int32_t q_heads, std::int32_t k_heads,
-                                           std::int32_t tokens, std::int64_t q_token_stride,
-                                           std::int64_t k_token_stride,
-                                           const float* inverse_frequencies = nullptr,
-                                           float coefficient_scale         = 1.0F) {
+template <bool Packed = false>
+static __global__ void
+rope_generic_kernel(const std::int32_t* positions, std::int32_t axes, __nv_bfloat16* q,
+                    __nv_bfloat16* k, std::int32_t head_dim, std::int32_t rotary_dim, float theta,
+                    std::int32_t q_heads, std::int32_t k_heads, std::int32_t tokens,
+                    std::int64_t q_token_stride, std::int64_t k_token_stride,
+                    const float* inverse_frequencies = nullptr, float coefficient_scale = 1.0F) {
     const int token = static_cast<int>(blockIdx.x);
     if (token >= tokens) { return; }
     const int half = rotary_dim / 2;
@@ -231,13 +294,25 @@ static __global__ void rope_generic_kernel(const std::int32_t* positions, std::i
         const std::int64_t stride_t = is_q ? q_token_stride : k_token_stride;
         const std::int64_t base     = static_cast<std::int64_t>(token) * stride_t +
                                   static_cast<std::int64_t>(head) * head_dim;
-        for (int pair = lane; pair < half; pair += 32) {
-            const float first        = __bfloat162float(data[base + pair]);
-            const float second       = __bfloat162float(data[base + pair + half]);
-            const float c            = cos_cache[pair];
-            const float s            = sin_cache[pair];
-            data[base + pair]        = __float2bfloat16_rn(first * c - second * s);
-            data[base + pair + half] = __float2bfloat16_rn(second * c + first * s);
+        if constexpr (Packed) {
+            auto* p = reinterpret_cast<__nv_bfloat162*>(data + base);
+            for (int i = lane; i < half / 2; i += 32) {
+                const float2 a = __bfloat1622float2(p[i]);
+                const float2 b = __bfloat1622float2(p[i + half / 2]);
+                const float c0 = cos_cache[2 * i], c1 = cos_cache[2 * i + 1];
+                const float s0 = sin_cache[2 * i], s1 = sin_cache[2 * i + 1];
+                p[i]            = __floats2bfloat162_rn(a.x * c0 - b.x * s0, a.y * c1 - b.y * s1);
+                p[i + half / 2] = __floats2bfloat162_rn(b.x * c0 + a.x * s0, b.y * c1 + a.y * s1);
+            }
+        } else {
+            for (int pair = lane; pair < half; pair += 32) {
+                const float first        = __bfloat162float(data[base + pair]);
+                const float second       = __bfloat162float(data[base + pair + half]);
+                const float c            = cos_cache[pair];
+                const float s            = sin_cache[pair];
+                data[base + pair]        = __float2bfloat16_rn(first * c - second * s);
+                data[base + pair + half] = __float2bfloat16_rn(second * c + first * s);
+            }
         }
     }
 }

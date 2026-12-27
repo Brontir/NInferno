@@ -1411,6 +1411,289 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: a layout fix whose kernel-level gain was measured and whose output is exact.
   The acceptance was not frozen beforehand, and is named here as missing.
 
+### BR01. Equal-count Welford merge in the vision LayerNorm warp
+
+- Regime outside the linear gap map, Qwen vision D=1152 BF16, aligned, 128 threads.
+  Each of 32 lanes sees exactly 36 terms. At the five merge levels the two
+  child counts are equal, so the ratio is exactly 1/2 and the M2 coefficient
+  is exactly half the child count. Remove 5 count shuffles and 10 divisions,
+  keep the Welford updates and the original shuffle order. Retain the 18
+  packed inputs per lane to avoid the second read when applying scale and bias.
+- Frozen 2026-12-27. Expect time ratio 0.75–0.98 for 256–4096 rows, 0.85–1.05
+  for 1–8 rows. Long dependency chain of 36 updates may limit the gain.
+- Common protocol for BR01–BR08. ABBA vs 7cb3dbc3d, warm graph replays on Ada,
+  transfer to the available Ampere, Turing, Volta and Blackwell cards. CUDA 13.2
+  or the same available toolkit within each comparison. Test isolated production
+  kernel bodies at the launch geometries of their Ops. Each variant keeps only
+  with byte agreement, the Op's independent reference and at least 1.05x
+  geometric mean throughput in a stated regime with no repeatable regression
+  over 2% elsewhere in the changed path. No extrapolation to model speed.
+  The arithmetic model uses the 32 lanes of warp.cuh and isa_facts.json
+  (27 SM clocks for a dependent shuffle on sm_89) and four schedulers per SM.
+
+### BR02. Collapse the last five shared LayerNorm tree levels into a warp
+
+- Generic affine LayerNorm (Nemotron and other widths off the packed vision path),
+  D=1024, 1152 misaligned, 2688, 4608, 1–1024 rows. The 256-lane tree has
+  nine synchronizations. Once 32 threads remain, replace the five shared
+  levels with a fixed descending shuffle tree, retaining the per-node count
+  and Welford ordering. Four CTA barriers leave the tree, no extra storage.
+- Frozen 2026-12-27. Expect 0.72–0.97 of baseline with 1–8 rows, 0.70–0.96
+  with 256–1024 rows. The per-thread division chain remains at large D.
+  Protocol as BR01.
+
+### BR03. RMSNorm fallback with a warp tail
+
+- Unaligned, narrow D=384 or wide D=9600, plus odd D=319, 1–1024 rows.
+  A scalar fallback has nine barriers, a sum, then a second pass. Keep the
+  same ordered additions and leave only the last five levels to warp zero,
+  replacing four barriers with shuffles at the same offsets. No change to
+  the architecture-specific fast paths or to PDL.
+- Frozen 2026-12-27. Expect 0.65–0.94 for D up to 512 and 0.82–1.01 above
+  8192 for 1–1024 rows. Protocol as BR01.
+
+### BR04. Give a warp two full 64-wide text rotations
+
+- Standalone split Qwen text RoPE, D=256 R=64. Each warp has only 16 active
+  lanes. Map the two adjacent heads to half-warps. The number of head-loop
+  iterations on each CTA becomes ceil((Q+K)/(2*warps)), formerly
+  ceil((Q+K)/warps). Keep the coefficient setup, the strided token view
+  and the loads of adjacent BF16 pairs. Compare 16+2 and 24+4, 1 or 3 axes.
+- Frozen 2026-12-27. Expect 0.56–0.86 at 256–2048 tokens and 0.94–1.04
+  at 1–16 where many warps share the fixed coefficient barrier. Protocol as BR01.
+
+### BR05. Linear packed BF16 pairs in the generic RoPE kernel
+
+- Generic text and vision rotations outside the fixed headers at D/R=128/128,
+  256/64, 80/80. For aligned even half widths pack adjacent BF16 elements
+  per thread. Issue two instead of four loads and stores per two angles.
+  Keep exact scalar coefficients, the axes and the fallback for odd or
+  unaligned views. The coefficient arithmetic remains one call per angle.
+- Frozen 2026-12-27. Expect ratio 0.65–0.95 at R >= 128, 0.85–1.04 for
+  narrower widths. T=1–2048, same protocol as BR01.
+
+### BR06. Hide the D128 fused DFlash head read behind the angle barrier
+
+- D128 pair 32+8 or 16+2 and K alone, one or both cache lines per lane
+  currently depend on the CTA barrier for the 64 angles and norm weights.
+  Read the two independent packed values before that barrier so the 256 B
+  per head can overlap the position load and angle range reduction.
+  Predicate the idle key lanes, keep every lane at the barrier.
+- Frozen 2026-12-27. Expect 0.80–0.96 at T=1–16, 0.88–1.02 at 128–1024.
+  Cost two live registers. Protocol as BR01.
+
+### BR07. Broadcast wide RMSNorm through replicated final reductions
+
+- CTA RMSNorm D=5120, 2816, 4096 on aligned rows. Instead of the second
+  CTA barrier each of the 8 or 16 warps reads the same 8 or 16 partials.
+  Use a width-limited XOR sum producing lane zero's ordered additions in
+  every lane, with one shared read per participating lane. Duplicate the
+  inverse but remove one barrier, its store and the serialized broadcast.
+- Frozen 2026-12-27. Ratio 0.80–0.97 at 1–16 rows, 0.92–1.10 at 256–1024
+  due to replication. Protocol as BR01.
+
+### BR08. DFlash split RoPE preloads
+
+- The D128 standalone split kernel at 32+8, 5 or 8 heads per CTA. Each
+  thread touches the same two BF16 pairs as in BR06 but there is no norm.
+  Stage the pairs from both head halves while the angles are being computed.
+  No new memory traffic or new synchronization.
+- Frozen 2026-12-27. Expect 0.77–0.95 at T=1–16 and 0.88–1.03 at T=17–400.
+  Protocol as BR01.
+
+### BR09. Balanced Welford subtrees on general-width LayerNorm
+
+- BR02 recovered only 1.8–3.5% on average across the nine boards. Warp
+  communication was not dominant. For D divisible by 32, after reducing
+  the first three levels in shared memory the per-lane count is uniform.
+  Five serial Welford merges can use constant 0.5 and count/2. Up to D=8192
+  count squared is exact in float. Keep the general ordered tree otherwise.
+- Frozen 2026-12-27. Expect time ratio 0.62–0.90 at D=1024, 1152 misaligned,
+  2688 and 4608, T=1–1024. Include ragged controls. Protocol as BR01.
+
+### BR10. Preload text rotations in independent half-warps
+
+- BR04 lost 4–8% at T=1 and had uneven medium-token results. Its two-head
+  warps had better utilization but could not overlap loads between iterations
+  or with angle preparation. A text CTA with W warps and H heads has
+  ceil(H/(2W)) pairs of independent loads per lane. Stage up to the maximum
+  5 such pairs for the registered shapes in registers before the barrier.
+  Use the compile-time block size for the actual launcher at each width.
+  Cost additional code and 2–10 registers per lane, same angle count.
+- Frozen 2026-12-27. Ratio 0.78–0.96 at T=1–16 and 0.60–0.89 at
+  T=128–2048 for text and MRoPE, 8/2, 16/2, 16/4, 24/4 and 32/2.
+  Same protocol as BR01.
+
+### BR11. Generic RoPE packing as a launch-time geometry
+
+- BR05 improved R128 by 1.19–1.45x per board but added an alignment branch
+  to every head of other calls. Move it to the launcher. Each aligned head
+  with rotary width divisible by four from 128 through 256 takes 1 or 2
+  iterations of a 32-lane packed loop, rather than 2–4 scalar ones.
+  Retain exactly the original scalar kernel for all other calls.
+- Frozen 2026-12-27. Ratio 0.6–0.93 for aligned 128 and 256, 0.98–1.02 for
+  unaligned or shorter heads. Protocol as BR01.
+
+### BR12. Coalesced loads of the 64 full-head rotation frequencies
+
+- BR06 and BR08 lost on longer calls. DFlash uses 64 different double
+  constants, one per thread. A warp load from constant memory splits by
+  address into 32 transactions. Replace the lookup with a contiguous
+  immutable global table, a 256-byte warp load, eight 32-byte sectors.
+  Same row arithmetic, shared staging, FP64 range reduction and split.
+- Frozen 2026-12-27. Expect ratio 0.76–0.98 on prefill T >= 128, 0.87–1.05
+  at T up to 16. Test both fused RMSNorm + RoPE and split RoPE as BR01.
+
+### BR13. Gated RMSNorm head permutation in the validated row index domain
+
+- Qwen GDN output gate, sigmoid or SiLU with tiled head order. A warp spends
+  a 64-bit quotient on every head to find a token under a signed 32-bit
+  row count limit. Compute the permutation in unsigned 32-bit, then widen
+  once for the physical BF16 offset. The wrapper ensures groups divide
+  heads, and both are positive for a permuted call.
+- Frozen 2026-12-27. Expect 0.75–0.95 at T=1–16 and 0.84–0.99 for 128+
+  tokens, D128 with 32 or 48 heads. Nongrouped output as control.
+  Protocol as BR01.
+
+### BR14. Tile the D72 vision heads in units of one packed pair
+
+- A fixed Qwen vision warp activates only 18/32 lanes. A 128-thread CTA
+  sweeps 32 heads in eight rounds. Mapping 18 packed pairs per head
+  contiguously reduces that to five rounds with 64 inactive lanes at the
+  end. Each thread derives the head and position within it with a
+  constant divisor. Keep the 2-D coefficient table and view strides.
+- Frozen 2026-12-27. Ratio 0.65–0.95 on 16+16 and 16+0 at
+  T=128–2048 and 0.77–1.04 at T=1–16. Protocol as BR01.
+
+### BR15. Narrow generic RMSNorm with a register-resident row
+
+- BR03 recovered 5–16% for scalar D<=512 on all nine cards, none on
+  average at D=9600. A 256-thread CTA sees at most two values on these
+  narrow rows. Hold both values and gains during reduction to eliminate a
+  full read of x (2D bytes) and move the gain reads before the merge.
+  Keep the original generic kernel on larger dimensions.
+- Frozen 2026-12-27. Ratio 0.64–0.90 on odd and non-warp widths up to
+  512, 0.98–1.02 above. Compare all epilogues as BR01.
+
+### BR16. Require complete warp turns for packed generic RoPE
+
+- BR11 lost 2.7% and 2.9% of throughput on the Turing holdout D256,
+  R192, seven heads, 512 tokens. Three scalar warp turns there turn
+  into two packed turns with half the lanes inactive in the second.
+  Reject that unrestricted change, including the wins on other partial
+  widths. Pack only rotations where each warp turn handles 32 pairs
+  of adjacent elements and replaces two full scalar turns. This requires
+  a rotary dimension divisible by 128, irrespective of board, model,
+  tokens, scaling and head count.
+- Frozen 2026-12-27. Expect time ratio 0.6–0.95 at R128 or R256,
+  0.98–1.02 otherwise. Test both 1-D and 2-D heads, 1–2048 tokens,
+  odd and even numbers of heads, explicitly scaled frequency inputs,
+  unaligned views and partial-width controls. Protocol as BR01.
+
+### BR17. Separate the generic text and 2-D domains
+
+- BR16 produced a repeatable Turing miss for D256 two-axis rotation,
+  16+4 heads, 512 tokens. The 2-D kernel has a distinct coefficient
+  calculation with pair/quarter and pair%quarter. Neither registered
+  vision width (64 and 72) has a complete packed turn. Reject BR16
+  across domains, keep 2-D generic on its scalar implementation and
+  retest the one-axis text path including explicit frequency tables.
+- Frozen 2026-12-27. Expect time ratio 0.6–0.95 for packed text with
+  two complete scalar turns per packed warp, 0.98–1.02 in all generic
+  2-D controls and partial text rotations. Protocol as BR01.
+
+### BR01–BR17 results, 2026-12-27
+
+**Method.** The original side uses the sources of `7cb3dbc3d`. Its five
+affected production files match `be4cf0f8b`. CUDA launchers on both sides
+were compiled in separate translation units in one executable with the
+same toolkit on each board, `-O3 -std=c++20`, one native SM target.
+Each of A B B A measures the median of ten event timings of 32 calls in
+a CUDA graph (8 calls at three million elements or more). One warm replay
+precedes each timing. Input for in-place rotations resets before the warm
+replay. Repeated rotations create a hot-buffer microbenchmark. Per-cell
+speedup is (A1+A2)/(B1+B2), summarized by unweighted geometric means.
+This describes isolated kernels. It does not measure a model or the
+frequency with which fused graphs still use these standalone kernels.
+
+**Correctness.** One baseline and one candidate launch before timing
+compared every BF16 output bit. Zero differences across 4,266 runs
+(474 per GPU). An independent FP64 reference sampled up to 16 evenly
+spaced rows, including all heads. The largest relative L2 error was 0.0019493.
+The device tests also check the public Ops against independent references,
+including strided/padded storage, unrotated tails and guard regions.
+The earlier trials are separate experiments, excluded from these totals.
+
+**Coverage.** Remove seven fixed text cases also generated by the generic
+sweep and two repeated generic cases per board. Of 465 distinct fixtures,
+357 exercise a changed kernel and 108 exercise an unchanged route. Each
+fixture has nine board results. 3,021 of 3,213 changed cells reach 1.05x.
+The changed cells average 1.261x, the worst is 0.990x.
+The 972 controls average 1.000x (minimum 0.950x).
+Shapes absent from the second trial account for 1,233 changed
+cells, averaging 1.255x. They were used to check and revise the
+dispatch, so they are not an untouched validation set.
+
+| Change | 2080 Ti | 3090 | 4060 Ti | 4070 Ti | 4070 Ti S | 4090 | 5070 Ti | 5090 | GV100 | All | Minimum | ≥1.05x |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| BR01 | 1.262 | 1.197 | 1.230 | 1.180 | 1.171 | 1.175 | 1.166 | 1.130 | 1.220 | 1.192 | 1.113 | 45/45 |
+| BR09 | 1.113 | 1.104 | 1.105 | 1.101 | 1.098 | 1.092 | 1.089 | 1.084 | 1.111 | 1.099 | 0.990 | 217/396 |
+| BR10 | 1.333 | 1.241 | 1.254 | 1.240 | 1.236 | 1.218 | 1.291 | 1.289 | 1.236 | 1.259 | 1.000 | 1164/1170 |
+| BR14 | 1.213 | 1.201 | 1.181 | 1.196 | 1.195 | 1.212 | 1.181 | 1.183 | 1.215 | 1.197 | 1.060 | 126/126 |
+| BR15 | 1.258 | 1.258 | 1.299 | 1.290 | 1.263 | 1.217 | 1.385 | 1.340 | 1.207 | 1.278 | 1.055 | 1008/1008 |
+| BR17 | 1.199 | 1.295 | 1.608 | 1.499 | 1.515 | 1.405 | 1.501 | 1.424 | 1.292 | 1.410 | 1.012 | 461/468 |
+
+Examples, microseconds per launch, original → candidate.
+
+| Kernel and workload | GV100 | RTX 3090 | RTX 5090 |
+|---|---:|---:|---:|
+| Vision LayerNorm D1152, 256 rows | 13.128 → 10.304 | 8.704 → 7.456 | 7.296 → 6.526 |
+| LayerNorm D2688, 256 rows | 9.304 → 8.384 | 6.688 → 6.112 | 5.879 → 5.438 |
+| MRoPE D256 R64, 24+4, T128 | 3.520 → 2.752 | 2.368 → 1.760 | 1.984 → 1.280 |
+| Vision RoPE D72, 16+16, T128 | 4.640 → 3.600 | 3.088 → 2.528 | 2.624 → 2.048 |
+| Gated RMSNorm D384, 256 rows | 3.712 → 3.520 | 3.024 → 2.568 | 2.295 → 2.038 |
+| Generic 1-D R128, 16+4, T128 | 4.872 → 3.936 | 3.488 → 2.688 | 3.264 → 2.432 |
+| Scaled D256 R128, 7+2, T128 | 3.680 → 3.136 | 2.624 → 2.160 | 2.368 → 1.920 |
+
+**Decisions.** Six kernel changes remain. The BR labels include unsuccessful
+experiments and alternatives to the same change.
+
+- BR01 retained the aligned D1152 warp, tested with 1–4096 rows.
+  BR02 alone gave 1.018–1.035x per board, below the prediction. BR09
+  reached 1.150x for equal-count general widths through D8192.
+  Other rows averaged only 1.016x, below target in isolation.
+  They share the shortened shuffle tail and retain the actual counts.
+- BR03 gave 1.054–1.158x per board on narrow scalar rows but roughly
+  1.01x above D8192. BR15 retained only the narrow register-resident
+  path, covering plain, offset, sigmoid and SiLU, 1–1024 rows.
+  BR07 wide replicated reductions lost up to 10% at large row counts.
+- BR04 half-warps without preloads lost up to 9% at short T. BR10
+  preloads reached 1.280x on pairs (8+2, 16+2, 16+4, 24+4,
+  32+2), 1.218x on single inputs (4, 16, 24 heads), 1-D and
+  three axes, T1–2048. Leave single inputs with two heads on the
+  original kernel after a preliminary trial lost up to 4.8% there.
+- BR14 missed its long-sequence prediction, down to 0.955x at T≥256.
+  Retain the short-grid implementation through T128, including held-back
+  T64, 96 and 127 and the T129 fallback check. This cutoff is empirical.
+- BR05 runtime packing lost up to 11% on misaligned rows. BR11 moved
+  dispatch to the host but failed on partial turns. BR16 lost repeatedly
+  on synthetic 2-D R256 at T512 on 2080 Ti (0.968x, 0.964x, 0.964x).
+  BR17 covers aligned one-axis R128/R256 text, 1.404x unscaled and
+  1.417x scaled, T1–2048. Generic 2-D, partial and unaligned
+  controls stay scalar. Fixed 2-D D72 uses BR14 where applicable.
+- BR06 and BR08 preloads lost up to 10% and 13%. BR12 occasionally
+  lost 4.9%, despite good average gains. Retain the existing DFlash
+  code. BR13 improved grouped output by 1.045–1.070x per board but
+  cost up to 4.5% in regular order. No change to either warp route.
+- Benchmark correction. A preliminary combined translation unit put
+  the two identical text frequency tables at 0x200 and 0x4c8 on sm89.
+  Identical two-head SASS with identical launch dimensions measured
+  0.932x across the boards. Separate translation units restored 0x200
+  on both sides, matching the production object. The unchanged two-head
+  cases then averaged 0.999x. The table uses separate units only. The first two
+  exploratory rounds also shared a translation unit, so their small
+  differences, especially fixed-frequency RoPE, remain provisional.
+
 ### AB. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
 - **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
   82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous

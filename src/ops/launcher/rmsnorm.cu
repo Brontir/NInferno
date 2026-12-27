@@ -159,6 +159,9 @@ void launch_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor* z, Tens
             rmsnorm_cta_bf16x2_kernel<Epilogue, 512, 8, true, 0, true>
                 <<<grid, 512, 0, stream>>>(xv, wv, zv, ov, d, rows, eps);
         }
+    } else if (d <= 512) {
+        rmsnorm_narrow_kernel<Epilogue><<<static_cast<unsigned int>(rows), 256, 0, stream>>>(
+            x_bf16, w_bf16, z_bf16, out_bf16, d, rows, eps);
     } else {
         // Odd widths, narrow widths off the warp route, rows wider than 8192 and unaligned rows.
         rmsnorm_generic_kernel<Epilogue><<<static_cast<unsigned int>(rows), 256, 0, stream>>>(

@@ -177,6 +177,8 @@ int main() {
     }
     failures += run_case(execution, "gated_rmsnorm [128,32,7]", {128, 32, 7}, 1402U);
     failures += run_case(execution, "gated_rmsnorm [128,32,128]", {128, 32, 128}, 1403U);
+    failures += run_case(execution, "gated_rmsnorm odd D319", {319, 11}, 1410U);
+    failures += run_case(execution, "gated_rmsnorm unaligned D512", {512, 11}, 1411U, 4.0F, true);
     failures += run_case(execution, "gated_rmsnorm near-zero [128,32]", {128, 32}, 1404U, 1.0e-5F);
     failures +=
         run_case(execution, "gated_rmsnorm unaligned [128,48]", {128, 48}, 1405U, 4.0F, true);
