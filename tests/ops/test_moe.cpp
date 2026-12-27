@@ -1591,7 +1591,8 @@ const char* qname(QType q) {
 // just one live vector. Expert slots are deliberately out of order.
 int check_combine_order() {
     if (filtering()) return 0;
-    namespace moe        = ops::detail::moe;
+    namespace moe = ops::detail::moe;
+    DeviceContext context;
     constexpr int tokens = 3, hidden = 520;
     for (const int k : {1, 2, 3, 4, 6, 8, 12}) {
         const int slots = tokens * k;
@@ -1606,9 +1607,11 @@ int check_combine_order() {
                 y[i * hidden + c] = to_bf16(((13 * i + 19 * c) % 47 - 23) * 0.125);
             }
         }
-        const auto upload = [](const auto& values) {
+        const auto upload = [&](const auto& values) {
             DeviceBuffer b(values.size() * sizeof(values[0]));
-            b.copy_from_host(values.data(), b.bytes);
+            check(cudaMemcpyAsync(b.p, values.data(), b.bytes, cudaMemcpyHostToDevice,
+                                  context.stream),
+                  "combine input");
             return b;
         };
         auto dy = upload(y), di = upload(index), dw = upload(weights), dg = upload(gate);
@@ -1639,9 +1642,11 @@ int check_combine_order() {
                                         tokens,
                                         flags & 1,
                                         0};
-            moe::launch_combine(args, nullptr);
-            check(cudaMemcpy(out.data(), result.p, result.bytes, cudaMemcpyDeviceToHost),
+            moe::launch_combine(args, context.stream);
+            check(cudaMemcpyAsync(out.data(), result.p, result.bytes, cudaMemcpyDeviceToHost,
+                                  context.stream),
                   "combine");
+            context.synchronize();
             if (out != expected) {
                 std::cerr << "slot combine mismatch at k=" << k << " flags=" << flags << '\n';
                 return 1;
