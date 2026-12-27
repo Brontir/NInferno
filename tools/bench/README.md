@@ -390,12 +390,14 @@ Both servers receive the same prompts, seeds and token budgets at each concurren
 `corpus-makespan` both run the same 75 generation requests in the same shuffled order. Allow
 room for the long math prompts and their 65,536-token output budgets. For `decode-saturation`
 both run the same fixed wave. A request that finishes before its output limit invalidates the
-wave. The server may choose plain decode under `auto`.
+wave. The server may choose plain decode under `auto`. For a second run use
+`--compare-auto auto-first` and a fresh output directory to reverse the order. Compare
+independent starts before drawing a conclusion from a small difference.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--serve`, `--artifact`, `--mode`, `--sampling`, `--kv-dtype`, `--port`, `--device`, `--output`, `--prefill-route`, `--decode-route`, `--moe-path` | as for the corpus runner | `--artifact` and `--output` are required. |
-| `--compare-auto` | off | Run `plain` (`--spec none`) and `auto` (`--spec auto`) as a pair. Mutually exclusive with `--mode`. |
+| `--compare-auto [plain-first\|auto-first]` | off | Run `plain` (`--spec none`) and `auto` (`--spec auto`) as a pair. Mutually exclusive with `--mode`. |
 | `--suite S` | required | `decode-saturation` or `corpus-makespan`; repeat for both. |
 | `--concurrency N` | required | Server `--max-concurrency` and client worker count, 1..8; repeat to sweep. |
 | `--decode-tokens N` | 8192 | Per-request output budget for decode saturation. |

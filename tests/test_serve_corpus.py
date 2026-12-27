@@ -230,6 +230,8 @@ def test_compare_auto_pairs_the_same_requests(tmp_path, suite):
     args = concurrency.parse_args(argv)
     points = build_points([("local", tmp_path / "model")], args)
     fixtures = corpus.load_fixtures()
+    reversed_args = concurrency.parse_args([*argv, "auto-first"])
+    assert build_points([("local", tmp_path / "model")], reversed_args) == points[::-1]
     payloads = {}
     for point in points:
         command = concurrency.server_command(Path("serve"), point, tmp_path / "log", args)
@@ -317,7 +319,7 @@ def test_compare_auto_logs_selected_depth_and_pairs_by_concurrency(tmp_path, sui
         reports.append(concurrency.analyze_point(
             point, [], tmp_path / "log", event, "weights", [done, prefill, decode], [result], 0, seconds
         ))
-    concurrency.add_speedups(reports)
+    concurrency.add_speedups(reports[::-1])
     concurrency.write_summaries(reports, tmp_path)
     assert reports[1]["totals"]["request_windows"] == {"dflash2:5": 1}
     assert reports[1]["speedup_vs_c1"] == 1

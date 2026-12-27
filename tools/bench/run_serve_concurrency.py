@@ -118,9 +118,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     modes.add_argument(
         "--compare-auto",
-        dest="mode",
-        action="store_const",
-        const=tuple(COMPARISON_MODES),
+        nargs="?",
+        const="plain-first",
+        choices=("plain-first", "auto-first"),
         help="compare --spec none and --spec auto on identical generation requests",
     )
     parser.add_argument(
@@ -166,7 +166,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--dry-run", action="store_true", help="print point commands and request counts only"
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.compare_auto:
+        args.mode = ("auto", "plain") if args.compare_auto == "auto-first" else ("plain", "auto")
+    return args
 
 
 def validate_args(args: argparse.Namespace) -> None:
