@@ -702,10 +702,10 @@ Zero still launches the producer and keeps the eviction. An explicit size is
 recorded as `round_before_bytes` in the summary and each race. The collector
 checks the tuner's response on every pass.
 
-Use this as a sensitivity check. Keep these alternate labels separate from the
-training data. The same geometry can follow a normalization or a much smaller
-projection in a captured graph. When the measured order flips, time the actual
-round before promoting either schedule.
+Use this as a sensitivity check. The fitter refuses these diagnostic rows in both
+`--races` and `--rounds`. The same geometry can follow a normalization or a much
+smaller projection in a captured graph. When the measured order flips, time the
+actual round before promoting either schedule.
 
 The [reproduction data](../../tools/bench/data/relative/README.md) hold the archives whose
 SHA-256 digests head `src/ops/generic/relative_model.inc`: the frozen `train.jsonl.gz` of
