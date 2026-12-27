@@ -358,15 +358,22 @@ The duels are held before the served graphs are captured:
 - *What is timed.* For a call, the route it takes without a duel, the ranking's first six
   within three points of score, and the evidence walk's. A board the fit is not carried to
   takes the first eight within six: the ranking knows its kernels from other boards only. Up
-  to eight tokens every width is a call of its own; past eight a width stands for its tile of
-  eight, and its upper edge is timed. A round of several sequences keeps the walk's ggml
+  to eight tokens every width is a call of its own. Beyond eight, time the upper edge
+  of each eight-token band, with one exception. In the verify band of a two-plane
+  Ring tile, each token occupies two columns. Time a group of four tokens at its
+  upper edge. For example, on Ampere the 24 columns at T=12 quantize in place
+  while the 32 columns at T=16 need a separate launch. Both routes are named
+  `ring.exact`. A winner at T=16 can still serve T=13 but cannot serve T=12.
+  Both groups share the original eight-token band for the startup budget,
+  alongside the other projections of the same rounds. More groups can compete
+  for that budget. A round of several sequences keeps the walk's ggml
   matrix kernel here too. The ring tile has no inputs in the ranking. From two to eight tokens
   it enters first where the untimed call takes it and last where it is another option.
   On wider calls of the verify rule, time just the tile against the ranking's first route,
   in the same budget. The untimed choice comes first. The same timing can still answer
   across widths and lane counts where the actual menu permits it. A different first
   route in the receiving menu can be displaced only if timed and beaten by 2 %.
-  A tie at T=16 can keep the tile there and still leave a matrix kernel first at T=9.
+  For a single-plane tile, a tie at T=16 can still leave a matrix kernel first at T=9.
   The rule protecting several-lane MMQ remains in force. An int8 tile beside a
   companion never enters an isolated duel.
   The new incumbent and mixed graph choices invalidate previous results once

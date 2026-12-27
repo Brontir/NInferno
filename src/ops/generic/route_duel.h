@@ -34,11 +34,15 @@
 
 namespace ninferno::ops::detail::generic {
 
-// The width a call of `tokens` is dueled at. Past eight tokens one width, the upper edge, stands
-// for a tile of eight: the kernels run the tile whole. Up to eight tokens every width is its own.
-[[nodiscard]] constexpr std::int32_t duel_width(std::int32_t tokens) {
+// Account for all projections of a round in the same budget, even when
+// their activation formats give them different tile widths.
+[[nodiscard]] constexpr std::int32_t duel_band(std::int32_t tokens) {
     return tokens <= 8 ? tokens : (tokens + 7) / 8 * 8;
 }
+
+// The width to time and look up. From nine tokens, a band can span
+// two tiles when each token occupies two columns.
+[[nodiscard]] std::int32_t duel_width(const Problem& problem, std::int32_t tokens);
 
 // The name of a shape's own kernel beside the routes'.
 inline constexpr std::string_view kOwnKernel = "own";
@@ -162,7 +166,7 @@ private:
 
 // What a duel is worth to the start's budget, before any timing.
 struct DuelBid {
-    std::int32_t width = 0;     // DuelCall::width
+    std::int32_t width = 0;     // duel_band of the call
     double round_us  = 0;     // what the call takes of the model's rounds: its launches x its time
     double timing_us = 0;     // what its duel takes
     float gap        = 0;     // DuelMenu::gap
@@ -173,8 +177,8 @@ struct DuelBid {
 
 // The calls worth a duel, in the order the budget is spent in: the most time expected back for a
 // microsecond of timing first. Those left out would together save next to nothing of the rounds of
-// their width, whose dense calls take `rounds_us` of it, or of an even share of all the rounds
-// where that is more: a width that few rounds run is not worth the start's time.
+// their band, whose dense calls take `rounds_us` of it, or of an even share of all the rounds
+// where that is more: a band that few rounds run is not worth the start's time.
 [[nodiscard]] std::vector<std::size_t> duel_order(std::span<const DuelBid> bids,
                                                   const std::map<std::int32_t, double>& rounds_us);
 

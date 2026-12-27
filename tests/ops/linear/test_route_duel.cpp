@@ -271,12 +271,6 @@ void check_order() {
           "a clear lead is not timed again, unless the ring tile stands beside it unranked");
 }
 
-void check_width() {
-    for (int t = 1; t <= 8; ++t) check(duel_width(t) == t, "each width to 8 tokens is its own");
-    check(duel_width(9) == 16 && duel_width(16) == 16 && duel_width(28) == 32,
-          "past 8 tokens the upper edge of the tile");
-}
-
 BoardClassSpec raced_board() {
     BoardClassSpec spec;
     spec.major         = NINFERNO_BUILD_ARCH / 10;
@@ -286,6 +280,28 @@ BoardClassSpec raced_board() {
                                             : 0x1E07;
     spec.sms = spec.major == 8 ? (spec.minor == 6 ? 82 : 128) : spec.major == 12 ? 170 : 68;
     return spec;
+}
+
+void check_width() {
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    Problem p{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, 4096, 4096, Epilogue::Store};
+    for (int t = 1; t <= 8; ++t) check(duel_width(p, t) == t, "each width to 8 tokens is its own");
+    check(duel_width(p, 9) == 16 && duel_width(p, 16) == 16 && duel_width(p, 28) == 32,
+          "past 8 tokens the upper edge of the tile");
+    p.policy = ops::LinearPolicy::A16Only;
+    for (int t = 1; t <= 32; ++t) {
+        const auto width = duel_width(p, t);
+        check(duel_band(width) == duel_band(t), "both planes count toward the same round budget");
+        if (ring_on_device()) {
+            const int expected = t <= 8 ? t : (t + 3) / 4 * 4;
+            check(width == expected, "two-plane duels never cross a tile boundary");
+        } else {
+            check(width == duel_band(t), "no extra duels on a board without the tile");
+        }
+    }
+    p.qtype = QType::BF16;
+    check(duel_width(p, 12) == 16, "a format without a ring tile keeps the whole band");
 }
 
 // The next start of the program: it has only the files.
@@ -515,6 +531,39 @@ void check_ring(const std::filesystem::path& directory) {
         next_start(directory, "wide", true);
         check(menu(16).empty() && answer().route == ring,
               "an isolated duel cannot take the wider tile from the companion");
+        set_route_duel({}, {}, "");
+    }
+    // The exact tile spends two columns per token. On Ampere its 24 columns
+    // quantize in place and its 32 need a separate launch. Both are called
+    // ring.exact and can face the very same challenger.
+    {
+        const Problem q{QType::GGML_Q4_K, ops::LinearPolicy::A16Only, 4096, 4096, Epilogue::Store};
+        const Route exact{Family::RingMma, kRingExact};
+        next_start(directory, "two-planes");
+        const auto answer = [&](int tokens) {
+            return route_answer_query(board, q.qtype, q.policy, q.epilogue, q.n, q.k, tokens)
+                ->route;
+        };
+        const auto lower = duel_menu_query(board, q, 12, 1, false, 0).routes;
+        const auto upper = duel_menu_query(board, q, 16, 1, false, 0).routes;
+        check(lower.size() == 2 && upper.size() == 2 && lower.front() == exact &&
+                  upper.front() == exact,
+              "both exact tile widths have a challenger");
+        if (lower.size() == 2 && upper.size() == 2) {
+            const auto win = [&](int width, Route route) {
+                DuelResult result{route, {{route_name(exact), 12.0}, {route_name(route), 10.0}}};
+                result.restrict_transfer();
+                keep_duel_result({q, width}, std::move(result));
+                save_duel_results();
+                next_start(directory, "two-planes");
+            };
+            win(16, upper.back());
+            check(answer(16) == upper.back() && answer(12) == exact,
+                  "a win at 32 columns cannot replace the tile at 24");
+            win(12, lower.back());
+            check(answer(12) == lower.back() && answer(16) == upper.back(),
+                  "each exact tile has its own persistent winner");
+        }
         set_route_duel({}, {}, "");
     }
     // The challenged route must also be the incumbent when the ranking supersedes the

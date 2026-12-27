@@ -86,7 +86,7 @@ std::vector<Group> groups_of(std::span<const RecordedCall> calls) {
     std::map<CallKey, Group> groups;
     for (const auto& c : calls) {
         if (c.launches == c.paired) continue;
-        const auto width = duel_width(c.tokens);
+        const auto width = duel_width(c.problem, c.tokens);
         Group& g         = groups[key_of(c.problem, width, c.own != nullptr)];
         const double w   = weighted_launches(c, speculates, full);
         g.width          = width;
@@ -125,7 +125,7 @@ DuelBid bid_of(const Group& g, const DeviceClass& device) {
     const double us       = call_us(g.call->problem, device);
     const double evict_us =
         static_cast<double>(device.l2_bytes) * 1e-3 / std::max(device.dram_gbps(), 1.0) + 10;
-    return {.width     = g.width,
+    return {.width     = duel_band(g.width),
             .round_us  = g.launches * us,
             .timing_us = static_cast<double>(g.menu.routes.size() + g.own()) *
                          (launches * (us + evict_us) + kRouteUs),
@@ -162,7 +162,8 @@ struct Held {
         }
         // A wide duel serves a tile of widths. A narrow tile can change
         // its incumbent between one and several lanes.
-        const bool shared_width = duel_width(group->width - 1) == group->width;
+        const bool shared_width =
+            duel_width(group->call->problem, group->width - 1) == group->width;
         const bool tile         = std::ranges::any_of(group->menu.routes,
                                                       [](Route r) { return r.family == Family::RingMma; });
         if (!group->own() && (shared_width || tile)) result.restrict_transfer();
@@ -300,7 +301,8 @@ std::vector<TileRound> tile_rounds(const DenseCallRecorder& recorder) {
             const auto tile =
                 rounds_tile(resolve_ask(c.tokens, false), c.problem, c.weights.front());
             if (!tile) continue;
-            round.calls.push_back({{c.problem, duel_width(c.tokens), c.own != nullptr}, *tile});
+            round.calls.push_back(
+                {{c.problem, duel_width(c.problem, c.tokens), c.own != nullptr}, *tile});
             tiles_us += us;
         }
         const double weight = round_weight(round.lanes, full, speculates && round.tokens == 1);
@@ -353,9 +355,9 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     };
     std::vector<Group> groups;
     std::vector<DuelBid> bids;
-    std::map<std::int32_t, double> rounds_us; // by width
+    std::map<std::int32_t, double> rounds_us; // by band
     for (Group& g : groups_of(calls)) {
-        rounds_us[g.width] += g.launches * call_us(g.call->problem, device_class());
+        rounds_us[duel_band(g.width)] += g.launches * call_us(g.call->problem, device_class());
         const ScopedRoundLanes lanes(g.lanes);
         g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
         // Without another kernel to beat the call's there is no duel, and none of a call its

@@ -246,6 +246,17 @@ std::string_view duel_kernel_digest() {
     return identity;
 }
 
+std::int32_t duel_width(const Problem& problem, std::int32_t tokens) {
+    const auto band = duel_band(tokens);
+    // Keep distinct exact tiles apart even when their menus have the same names.
+    // Whether the tile takes the call can itself change within the band, so ask
+    // about the band's coverage, not the work threshold at this particular width.
+    if (tokens > kRingContestedTokens && !allows_a8(problem.policy) && ring_k(problem.k) &&
+        ring_on_device() && ring_verify_band(problem, band) == kRingExact)
+        return ring_columns(kRingExact, tokens) / ring_planes_of(kRingExact);
+    return band;
+}
+
 DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
     DuelMenu menu;
     // A tile beside its companion is for the rounds to judge, never an isolated call.
@@ -874,7 +885,7 @@ std::optional<Route> given_tile(const Ask& ask, const Problem& problem, const We
     if (mode == RoundTiles::Off) return std::nullopt;
     const auto tile = rounds_tile(ask, problem, weight);
     if (!tile || mode == RoundTiles::On) return tile;
-    const DuelCall call{problem, duel_width(ask.tokens), own};
+    const DuelCall call{problem, duel_width(problem, ask.tokens), own};
     const auto verdict = own ? round_verdict(call) : verdict_on(call);
     return verdict && verdict->tile ? tile : std::nullopt;
 }
@@ -882,19 +893,21 @@ std::optional<Route> given_tile(const Ask& ask, const Problem& problem, const We
 std::optional<Route> dueled_route(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (!takes_duels(ask)) return std::nullopt;
     if (const auto tile = given_tile(ask, problem, weight)) return tile;
-    return winner_of(ask, problem, weight, answering_duel({problem, duel_width(ask.tokens)}));
+    return winner_of(ask, problem, weight,
+                     answering_duel({problem, duel_width(problem, ask.tokens)}));
 }
 
 bool dueled_over_own(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (!takes_duels(ask)) return false;
     if (given_tile(ask, problem, weight, true)) return true;
-    return winner_of(ask, problem, weight, duel_result({problem, duel_width(ask.tokens), true}))
+    return winner_of(ask, problem, weight,
+                     duel_result({problem, duel_width(problem, ask.tokens), true}))
         .has_value();
 }
 
 bool own_won_duel(const Ask& ask, const Problem& problem) {
     if (!takes_duels(ask)) return false;
-    const auto duel = duel_result({problem, duel_width(ask.tokens), true});
+    const auto duel = duel_result({problem, duel_width(problem, ask.tokens), true});
     return duel && !duel->route;
 }
 
