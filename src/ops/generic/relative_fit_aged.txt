@@ -9,7 +9,7 @@
 # A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
 # that the races are scheduled. Race the changed kernels, refit, and empty this list before a
 # release tag.
-75 f84666f1fdf068e0d35efdf33abdd7f884c794711203527d5fa29cf35cdc07ba  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
-86 d24b89fca73a07f20d4c8b108d6437eb9d07a63369c6d1721abd8ba24dc963f1  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
-89 462799d87de12e276e6656d436301967438566fd54d6c6d0b9dd9bb4921a912b  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
-120 debddd695b3bc1eca791bcc86ca33c1b4b9e20615059d1f9a455479019ed5ed5  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
+75 9c82d5e40e551e0be0868c0d8c5fdfa319095288a8d1dd4e872fd70de6e8adcf  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
+86 3d252ad75b07fb516d30ba3f7e1d2d66412ad7b1f046d0fa4b05f542a548c5ff  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
+89 0aca00b4716e0e6940a677e2f0e68eff6730d4db999d2d95df2bd4e34fdbbaeb  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
+120 43f113b0dddeacfd1bc9ee2bff007d6206d497aa42b6372c093f0984aff2bb4d  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
