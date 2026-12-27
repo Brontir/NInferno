@@ -2271,3 +2271,43 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFM02 — Mamba2 gated norm, BF16 pairs
+
+- **Frozen regime and law.** The NemotronH mixer normalizes eight groups of 512 features per
+  column. Each warp lane converts 16 gains and 32 BF16 inputs, rounds 16 normalized BF16 values
+  and rounds the 16 products again. Use paired conversions for those two rounding boundaries and
+  retain the original FP32 summation order. Expect 1.05–1.2x for 4096 rows, G=8, T=64,256 (2–7 and
+  5–20 μs on Ada), assuming conversion issue is limiting. T=1,8 are controls.
+  Inputs follow the NemotronH geometry in tests/ops/test_mamba2.cpp and
+  src/models/nemotron_h/pass.cu. No isolated gap-map price yet. Brackets from
+  src/ops/mamba2/mamba2.cu and the 34–128 SM Ada range in src/core/data/gpu_facts.json.
+- **Acceptance.** Against be4cf0f8b require byte-exact results including state,
+  at least 1.05× on multiple boards and no repeatable losses over 3% elsewhere.
+  Screen on RTX 4070 Ti, then validate on Volta through Blackwell. Use paired
+  ABBA with repeated CUDA graphs and isolated kernel timings.
+- **Revision.** Paired conversions alone gave 1.008x and 1.012x at group 512,
+  T=64,256 on RTX 4070 Ti. The converter count was a poor predictor of the total.
+  Try removing runtime predicates and runtime division for a complete group of
+  256, 512 or 1024 values, preserving the original path for a partial run. Expect
+  1.06–1.2x on those full groups at T=1,8,64,256.
+- **Observed.** Width 512 with eight groups. Rows include all group widths 256, 512, 768 and 1024. The 768-feature groups are partial-run controls.
+  Two independent A/B/B/A sweeps on each board. A and B are the means of each side's
+  four leg medians in microseconds (nine CUDA graph replays per leg). A is be4cf0f8b.
+  The last column is the minimum ratio of means across all 16 timed cells
+  for that GPU, including the other shapes. Repeated buffers, isolated kernels,
+  deterministic generated inputs, no model-level throughput claim.
+
+| GPU | T=1 (μs) | A/B | T=256 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.456 → 4.128 | 1.079× | 11.823 → 11.776 | 1.004× | 0.997× |
+| RTX 2080 Ti | 3.632 → 3.461 | 1.049× | 12.857 → 12.582 | 1.022× | 0.984× |
+| RTX 3090 | 2.216 → 2.070 | 1.071× | 6.124 → 5.834 | 1.050× | 1.005× |
+| RTX 4060 Ti | 1.696 → 1.568 | 1.082× | 5.846 → 5.440 | 1.075× | 1.003× |
+| RTX 4070 Ti | 1.683 → 1.568 | 1.073× | 4.341 → 4.082 | 1.064× | 1.004× |
+| RTX 4070 Ti SUPER | 1.696 → 1.595 | 1.064× | 4.096 → 3.840 | 1.067× | 1.003× |
+| RTX 4090 | 1.824 → 1.712 | 1.065× | 3.450 → 3.286 | 1.050× | 1.002× |
+| RTX 5070 Ti | 1.333 → 1.210 | 1.102× | 3.803 → 3.681 | 1.033× | 0.997× |
+| RTX 5090 | 1.317 → 1.220 | 1.079× | 3.472 → 3.470 | 1.001× | 0.995× |
+
+- **Decision.** When a group fills the warp exactly, make its width static and remove per-run bounds checks. Pair conversions preserve both BF16 rounding boundaries. A partial group retains its bounds checks. Exact A/B checks passed. The harness also checked FP64 gated normalization, complete and partial groups, strided input and exact BF16 intermediate rounding.

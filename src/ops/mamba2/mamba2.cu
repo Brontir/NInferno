@@ -325,12 +325,13 @@ __global__ void gated_norm_kernel(const __nv_bfloat16* __restrict__ y, const __n
 // wait; y and z after it - z is the input projection's, and the projection, the conv and the scan
 // each release their dependent early, so only the scan's completion orders it. y and z are not
 // const __restrict__: nvcc hoisted their read-only loads above griddepcontrol.wait (Runs = 4).
-template <int Runs>
+template <int Runs, bool Complete = false>
 __global__ void __launch_bounds__(32)
     gated_norm_warp_kernel(const __nv_bfloat16* y, const __nv_bfloat16* z, std::int64_t ldz,
-                           const __nv_bfloat16* __restrict__ w, int rows, int group, float eps,
+                           const __nv_bfloat16* __restrict__ w, int rows, int features, float eps,
                            __nv_bfloat16* __restrict__ out) {
     if (threadIdx.x == 0) pdl::trigger_dependents();
+    const int group        = Complete ? Runs * 256 : features;
     const int lane         = static_cast<int>(threadIdx.x);
     const int r0           = static_cast<int>(blockIdx.x) * group;
     const std::int64_t col = blockIdx.y;
@@ -338,13 +339,13 @@ __global__ void __launch_bounds__(32)
 #pragma unroll
     for (int i = 0; i < Runs; ++i) {
         const int f = (lane + 32 * i) * 8;
-        if (f < group) wr[i] = *reinterpret_cast<const uint4*>(w + r0 + f);
+        if (Complete || f < group) wr[i] = *reinterpret_cast<const uint4*>(w + r0 + f);
     }
     pdl::wait_for_dependencies();
 #pragma unroll
     for (int i = 0; i < Runs; ++i) {
         const int f = (lane + 32 * i) * 8;
-        if (f < group) {
+        if (Complete || f < group) {
             yr[i] = *reinterpret_cast<const uint4*>(y + col * rows + r0 + f);
             zr[i] = *reinterpret_cast<const uint4*>(z + col * ldz + r0 + f);
         }
@@ -353,7 +354,7 @@ __global__ void __launch_bounds__(32)
     float sum = 0.0F;
 #pragma unroll
     for (int i = 0; i < Runs; ++i) {
-        if ((lane + 32 * i) * 8 >= group) continue;
+        if (!Complete && (lane + 32 * i) * 8 >= group) continue;
         const auto* yh = reinterpret_cast<const __nv_bfloat16*>(&yr[i]);
         const auto* zh = reinterpret_cast<const __nv_bfloat16*>(&zr[i]);
 #pragma unroll
@@ -367,14 +368,18 @@ __global__ void __launch_bounds__(32)
 #pragma unroll
     for (int i = 0; i < Runs; ++i) {
         const int f = (lane + 32 * i) * 8;
-        if (f >= group) continue;
-        const auto* wh = reinterpret_cast<const __nv_bfloat16*>(&wr[i]);
+        if (!Complete && f >= group) continue;
+        // Round both normalized values before multiplying by the gains. The
+        // packed conversions preserve the intermediate BF16 rounding boundary.
+        const auto* wh = reinterpret_cast<const __nv_bfloat162*>(&wr[i]);
         uint4 packed;
-        auto* o = reinterpret_cast<__nv_bfloat16*>(&packed);
+        auto* o = reinterpret_cast<__nv_bfloat162*>(&packed);
 #pragma unroll
-        for (int j = 0; j < 8; ++j) {
-            const float n = __bfloat162float(__float2bfloat16_rn(v[i][j] * inv));
-            o[j]          = __float2bfloat16_rn(bf(wh[j]) * n);
+        for (int j = 0; j < 4; ++j) {
+            const float2 gain = __bfloat1622float2(wh[j]);
+            const auto pair   = __floats2bfloat162_rn(v[i][2 * j] * inv, v[i][2 * j + 1] * inv);
+            const float2 n    = __bfloat1622float2(pair);
+            o[j]              = __floats2bfloat162_rn(gain.x * n.x, gain.y * n.y);
         }
         *reinterpret_cast<uint4*>(out + col * rows + r0 + f) = packed;
     }
@@ -643,7 +648,13 @@ void mamba2_gated_norm(const Tensor& y, const Tensor& z, const Tensor& weight, s
             CUDA_CHECK(pdl::launch({grid, dim3(32), 0, stream}, device_class().features.pdl, false,
                                    kernel, yp, zp, ldz, wp, rows, group, eps, op));
         };
-        if (runs == 1) {
+        if (group == 256) {
+            launch(gated_norm_warp_kernel<1, true>);
+        } else if (group == 512) {
+            launch(gated_norm_warp_kernel<2, true>);
+        } else if (group == 1024) {
+            launch(gated_norm_warp_kernel<4, true>);
+        } else if (runs == 1) {
             launch(gated_norm_warp_kernel<1>);
         } else if (runs == 2) {
             launch(gated_norm_warp_kernel<2>);
