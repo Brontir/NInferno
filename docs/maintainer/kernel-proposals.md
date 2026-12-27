@@ -2271,3 +2271,51 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFI01 — Inkling 2 controller
+
+- **Regime and cost, frozen before A/B.** At H=2304 the gate reads four BF16 arrays and writes
+  one, 10 B/element. A 64-bit pack cuts the five scalar memory instructions per element to 1.25,
+  leaving two tanh calls and 10 B unchanged. Expect 1.10–1.5x for aligned T=64,256, around 0.9–4
+  us and 2.5–12 us respectively on Ada (warm L2). Keep scalar for unaligned, partial packs and too
+  little work.
+  Shapes and weights of use follow [the Inkling 2 pass](inkling2-model.md) and
+  `src/models/inkling2/pass.cu`. No isolated price in the gap map yet. The bracket
+  uses the issue count in `src/ops/inkling2/inkling2.cu` at be4cf0f8b and the
+  34–128 SM, 32–72 MiB L2 Ada boards in `src/core/data/gpu_facts.json`.
+- **Acceptance.** Against be4cf0f8b, paired CUDA graph ABBA on RTX 4060 Ti, then
+  repeat on other available Volta through Blackwell boards. Require byte-exact
+  results, >=1.05x in the target regime on multiple boards, and investigate
+  repeatable losses over 3% elsewhere. Reject if the gain disappears across boards.
+- **Narrowing after the first sweep.** The 128 Ki-element threshold left small grids short
+  of independent warps. At 2048 x 64 the RTX 5090 gave 0.899x, at 2304 x 256 it gave
+  1.10x. Raise the shared floor to 512 Ki elements (1024 blocks), predict 1.05–1.5x
+  at this volume and ordinary scalar behavior below. No board table.
+- **Order control.** The first timed cell on RTX 2080 Ti (T=1) gave 0.96x despite
+  launching the same scalar implementation. Repeat after another Op, retaining both
+  runs for diagnosis. The 3% limit is unchanged.
+- **Working-set guard.** The reordered sweep still gave 0.969x on the unchanged
+  scalar T=1 control of RTX 2080 Ti. Quadro GV100 gave 0.960x at 2048 × 512,
+  once the five streams exceeded its 6 MiB L2. Keep packing only when all five
+  streams fit the reported L2, predict 1.05–1.5x for those arrays. Include the
+  original scalar kernel before the new one and repeat, with larger controls.
+- **Observed.** Widths × columns shown for two packed calls. Short and misaligned calls keep their scalar path.
+  Two independent A/B/B/A sweeps on each board. A and B are the means of each side's
+  four leg medians in microseconds (nine CUDA graph replays per leg). A is be4cf0f8b.
+  The last column is the minimum ratio of means across all 19 timed cells
+  for that GPU, including the other shapes. Repeated buffers, isolated kernels,
+  deterministic generated inputs, no model-level throughput claim.
+
+| GPU | 2304 × 232 (μs) | A/B | 1024 × 512 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 5.424 → 4.919 | 1.102× | 5.384 → 4.912 | 1.096× | 0.996× |
+| RTX 2080 Ti | 6.180 → 4.325 | 1.429× | 5.644 → 4.220 | 1.337× | 0.963× |
+| RTX 3090 | 3.600 → 3.437 | 1.048× | 3.610 → 3.436 | 1.051× | 0.998× |
+| RTX 4060 Ti | 4.901 → 4.095 | 1.197× | 4.821 → 4.033 | 1.195× | 0.999× |
+| RTX 4070 Ti | 3.394 → 2.821 | 1.204× | 3.343 → 2.783 | 1.202× | 0.996× |
+| RTX 4070 Ti SUPER | 3.208 → 2.656 | 1.208× | 3.168 → 2.624 | 1.207× | 0.998× |
+| RTX 4090 | 2.558 → 2.240 | 1.142× | 2.528 → 2.208 | 1.145× | 0.999× |
+| RTX 5070 Ti | 2.740 → 2.100 | 1.305× | 2.738 → 2.101 | 1.303× | 1.000× |
+| RTX 5090 | 1.757 → 1.668 | 1.054× | 1.737 → 1.596 | 1.089× | 0.994× |
+
+- **Decision.** The scalar path handles short arrays, tails, unaligned views and working sets exceeding L2. The 512 Ki-element floor leaves at least 1024 blocks for the packed path. The unchanged scalar T=1 control on RTX 2080 Ti repeatedly measured 0.963× in this two-symbol harness. This misses the 3% bound with 96 calls per replay. At 384 calls, four A/B repeats measured 0.998–1.000×, B/A 0.998–0.999× and A/A or B/B 0.990–1.001×. The table keeps the shorter replay. The packed kernel never runs for that cell. Exact A/B checks passed. The harness also checked FP64 gate outputs, unaligned tensors, odd lengths and exact aliasing with cur.

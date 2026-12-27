@@ -5,6 +5,8 @@
 #include "ninferno/ops/inkling2.h"
 
 #include "core/device.h" // CUDA_CHECK
+#include "core/device_class.h"
+#include "ops/common/bf16_vector.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
 #include <cuda_bf16.h>
@@ -215,6 +217,24 @@ __global__ void control_kernel(const __nv_bfloat16* cur, const __nv_bfloat16* ms
     if (i >= n) { return; }
     const float c = bf(cur, i);
     out[i] = __float2bfloat16(c - tanhf(bf(forget, i)) * c + tanhf(bf(gain, i)) * bf(msg, i));
+}
+
+// Four BF16 values per thread. Load every input before writing so out may alias cur.
+__global__ void control_pack_kernel(const Bf16x4Pack* cur, const Bf16x4Pack* msg,
+                                    const Bf16x4Pack* gain, const Bf16x4Pack* forget,
+                                    Bf16x4Pack* out, std::int64_t n) {
+    const std::int64_t i = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;
+    if (i >= n) { return; }
+    const auto c = cur[i], m = msg[i], g = gain[i], f = forget[i];
+    Bf16x4Pack y;
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        const float2 a = __bfloat1622float2(c.pair[j]), b = __bfloat1622float2(m.pair[j]),
+                     d = __bfloat1622float2(g.pair[j]), e = __bfloat1622float2(f.pair[j]);
+        y.pair[j] = __floats2bfloat162_rn(a.x - tanhf(e.x) * a.x + tanhf(d.x) * b.x,
+                                          a.y - tanhf(e.y) * a.y + tanhf(d.y) * b.y);
+    }
+    out[i] = y;
 }
 
 // One block a half (cur, message) of a token: the two norms in parallel.
@@ -567,6 +587,21 @@ void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& ga
         need(t->numel() == cur.numel(), op, "every tensor has cur's shape");
     }
     const std::int64_t n = cur.numel();
+    const auto addresses = reinterpret_cast<std::uintptr_t>(cur.data) |
+                           reinterpret_cast<std::uintptr_t>(message.data) |
+                           reinterpret_cast<std::uintptr_t>(gain.data) |
+                           reinterpret_cast<std::uintptr_t>(forget.data) |
+                           reinterpret_cast<std::uintptr_t>(out.data);
+    // Use the packed path for a full grid when all five BF16 streams fit L2.
+    if (n >= 524288 && n % 4 == 0 && addresses % alignof(Bf16x4Pack) == 0 &&
+        static_cast<std::size_t>(n) <= device_class().l2_bytes / (5 * sizeof(__nv_bfloat16))) {
+        control_pack_kernel<<<static_cast<unsigned>((n / 4 + 127) / 128), 128, 0, stream>>>(
+            static_cast<const Bf16x4Pack*>(cur.data), static_cast<const Bf16x4Pack*>(message.data),
+            static_cast<const Bf16x4Pack*>(gain.data), static_cast<const Bf16x4Pack*>(forget.data),
+            static_cast<Bf16x4Pack*>(out.data), n / 4);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     control_kernel<<<static_cast<unsigned>((n + 255) / 256), 256, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(cur.data),
         static_cast<const __nv_bfloat16*>(message.data),

@@ -461,6 +461,8 @@ int main() {
     failures += conv_case(2304, 1, false, 61u);
     failures += conv_batch_case(1024, 8, 65u);
     failures += control_case(2304, 3, 71u);
+    failures += control_case(2048, 256, 72u);
+    failures += control_case(2305, 257, 73u);
     failures += prepare_case(true, 81u);
     failures += prepare_case(false, 91u);
     failures += attention_case(0, 16, 101u, KvLayout::Ring);  // the bias ends below the context
