@@ -1130,6 +1130,55 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   R8-against-HMMA grid for NVFP4 at T 1-4 runs on the GV100 (cov nvr8gv), and its numbers go here.
 - **Decision.** Kept, on the HMMA route of the NVFP4 calls the dispatch takes it for.
 
+### CW01. Use exact midpoint regions in the software E2M1 encoder
+
+The software path used by NVFP4 and K8V4 append compares a candidate with seven code magnitudes
+per value. Use the exact midpoint regions for the first six comparisons. Keep the final FP32
+distance check to preserve ties for huge values and infinities, and the original sign test for
+negative zero. Native FP4 packing is unchanged.
+
+Expect 0.60–0.90 times the old duration on pre-Blackwell software targets. Frozen 2026-12-27.
+Require exact bytes, independent operator checks, at least 1.05× geometric mean throughput in
+the target regime on two architectures and no repeatable loss over 2% on changed paths.
+
+D=256, two or four KV heads. Direct widths 1, 4, 8, 32, 127, 128, 129, 512 and 2048.
+Four-request masked widths 1, 3, 64 and 129.
+
+Synthetic CUDA graph ABBA on nine devices, two sweeps with different seeds, page offsets and
+reverse suite order. Each arm uses the median of seven replays after warmup. A replay has 32
+launches through T128 and eight above it. Speedup is (A1+A2)/(B1+B2) for the isolated kernel.
+All output planes, untouched slots and scale bytes matched the original implementation. The
+combined KV changes passed the operation oracle on all nine cards.
+
+Against be4cf0f8b on the changed path, 691 of 728 comparisons reached 1.05×. The geometric mean
+was 1.106× and the minimum 1.031×. No active case lost over 2% on both sweeps. On 208 controls
+the geometric mean was 1.000× with a minimum of 0.971×. 0 control cases were below 0.98× in both
+sweeps.
+
+A separate exhaustive GPU comparison of the two software functions covered all 4,294,967,296
+FP32 bit patterns on every board with zero differences. The measured timings cover only append.
+The software helper is shared with other encoders and no gain is claimed for them.
+
+Times are geometric means across the affected sizes and both runs per GPU. Ratios use unrounded
+times. No model-level timing is inferred.
+
+| GPU | Path | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | NVFP4 | 9.303 | 7.963 | 1.168× | 1.150× | 52/52 |
+| Quadro GV100 | K8V4 | 7.795 | 7.168 | 1.087× | 1.065× | 52/52 |
+| RTX 2080 Ti | NVFP4 | 7.429 | 6.595 | 1.126× | 1.094× | 52/52 |
+| RTX 2080 Ti | K8V4 | 6.503 | 6.115 | 1.063× | 1.031× | 43/52 |
+| RTX 3090 | NVFP4 | 6.257 | 5.598 | 1.118× | 1.067× | 52/52 |
+| RTX 3090 | K8V4 | 5.661 | 5.335 | 1.061× | 1.034× | 41/52 |
+| RTX 4060 Ti | NVFP4 | 5.256 | 4.597 | 1.143× | 1.077× | 52/52 |
+| RTX 4060 Ti | K8V4 | 4.004 | 3.673 | 1.090× | 1.042× | 49/52 |
+| RTX 4070 Ti | NVFP4 | 4.816 | 4.217 | 1.142× | 1.078× | 52/52 |
+| RTX 4070 Ti | K8V4 | 3.759 | 3.462 | 1.086× | 1.043× | 48/52 |
+| RTX 4070 Ti SUPER | NVFP4 | 4.553 | 4.037 | 1.128× | 1.078× | 52/52 |
+| RTX 4070 Ti SUPER | K8V4 | 3.543 | 3.277 | 1.081× | 1.047× | 50/52 |
+| RTX 4090 | NVFP4 | 4.420 | 3.937 | 1.123× | 1.077× | 52/52 |
+| RTX 4090 | K8V4 | 3.444 | 3.213 | 1.072× | 1.038× | 44/52 |
+
 ### U. The Inkling 2 family's own kernels (`src/ops/inkling2/inkling2.cu`, PR #1226): built before its entry
 - **Process breach, stated first.** The family's kernels were built and timed before this entry
   existed (codex review of #1226, AGENTS.md). No time prediction was frozen before their first
