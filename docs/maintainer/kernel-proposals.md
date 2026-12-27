@@ -2311,3 +2311,61 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 62 | 19.50 | 9.05 | 1.570 | 2.142 | 2.543 | 0.998 |
 | 5070 Ti | 62 | 19.60 | 8.28 | 1.551 | 2.417 | 3.428 | 1.002 |
 | 5090 | 62 | 17.34 | 7.29 | 1.523 | 2.367 | 3.344 | 1.003 |
+
+### WS04. Cooperate on filtered sampling weights
+
+- **Regime.** Sample and speculative sampling positive-temperature groups, K=20,40,64, T=1 to
+  64 on sm70 to sm120a. Within WS02, group time on 4070 Ti grew by over 2 us from K=1 to K=64.
+- **Law.** Thread zero computes up to 64 exponentials, three ordered sums and up to 64 scalar
+  divisions by the retained mass via a common reciprocal. One prefix sum equals the retained
+  mass. Parallelize only independent calculations, skip the full sum when top-p is off and keep
+  the prefix additions and draw in order. The extra barriers cost at short widths.
+- **Prediction (frozen 2026-12-27).** 0.70 to 0.94 of WS02 time for K=20 to 64 per board,
+  unchanged short K and greedy. Same exact and >=1.05x ABBA gate as WS02. Never trade a rounding
+  change for speed. No new caller-owned storage.
+
+### WS04a. Compute each retained prefix in its original order
+
+- **Regime and law.** WS04's cooperative exponentials alone missed the gate (1.004x on a
+  speculative K=20 cell). On the same group calls, let each of up to 64 lanes accumulate its own
+  prefix in original FP32 order, then decide support membership using the previous prefix and
+  count the survivors. This replaces the serial filter and normalization and removes divisions
+  from the decision path. Costs up to 2080 adds per group, but only 64 dependent adds per lane.
+- **Prediction (frozen 2026-12-27).** Same WS04 ABBA gates and exact results. Predict 0.65–0.93
+  of WS02 time for K >= 20, parity for shorter lists by retaining the scalar path.
+
+### WS04b. Keep singletons direct and bound the loop body
+
+- **Regime and law.** WS04a cleared 306/306 targets but lost up to 4.7% in short-list controls.
+  A second scalar implementation and a fully unrolled 64-key scan add code to all paths. Keep
+  one direct singleton calculation. Run a loop of eight additions at a time for larger lists,
+  with the same FP32 prefix order and no duplicate serial filter.
+- **Prediction (frozen 2026-12-27).** Same WS04 ABBA gates and exact results. Predict 0.65–0.93
+  of WS02 time for K >= 20, 0.92–1.02 in short-list controls.
+
+- **GPU A/B.** WS02 (1a992bc2a) vs the changed kernel. Two graph ABBA runs per GPU, four on
+  the 4060 Ti for a greedy control. Eight
+  identical launches per graph, median of seven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded synthetic logits, no claim
+  about end-to-end inference. Checked partial keys against a CPU sort, exact picks, counts,
+  distributions where exposed, and counter reset against the old kernels.
+- **Observed.** 306/306 target cells reached 1.05x.
+  17 ordinary, 16 speculative and one sparse speculative target per board at K=20,40,64.
+  Keep the bounded prefix loop. It computes at most 2080 adds for the prefix masses. Its
+  4070 Ti single-block controls also matched all 10752 token and count results at K=1 to 64.
+  The slowest 4060 Ti greedy control, 131069 tokens, measured 0.973x and 0.969x, then 0.996x
+  and 0.997x in the repeats. Include all four. Consumer Blackwell exceeded the speed forecast
+  at large K. The ordered one-lane loop cost more there than assumed. The reason is unprofiled.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 34 | 23.58 | 21.20 | 1.059 | 1.184 | 1.493 | 0.990 |
+| 2080 Ti | 34 | 21.12 | 19.14 | 1.089 | 1.184 | 1.429 | 0.985 |
+| 3090 | 34 | 14.55 | 13.26 | 1.087 | 1.195 | 1.517 | 0.981 |
+| 4060 Ti | 34 | 13.59 | 11.82 | 1.065 | 1.152 | 1.410 | 0.984 |
+| 4070 Ti | 34 | 11.71 | 9.85 | 1.068 | 1.184 | 1.414 | 0.984 |
+| 4070 Ti Super | 34 | 10.81 | 9.93 | 1.083 | 1.189 | 1.417 | 0.980 |
+| 4090 | 34 | 11.05 | 9.39 | 1.081 | 1.187 | 1.512 | 0.985 |
+| 5070 Ti | 34 | 11.64 | 8.07 | 1.188 | 1.415 | 2.007 | 0.982 |
+| 5090 | 34 | 10.94 | 7.70 | 1.184 | 1.442 | 2.011 | 0.984 |

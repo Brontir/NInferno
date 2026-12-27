@@ -555,37 +555,41 @@ __device__ inline void sampling_normalize_support(const SamplingConfig& cfg, flo
                                                   int* cand_idx, float* prob, int* n_support,
                                                   int n) {
     const int tid = threadIdx.x;
-    if (tid == 0) {
-        const float inv_temp = 1.0f / cfg.temperature;
-        const float m        = cand_val[0] * inv_temp;
-        float sum            = 0.0f;
-        for (int j = 0; j < n; ++j) {
-            const float e = __expf(cand_val[j] * inv_temp - m);
-            prob[j]       = e;
-            sum += e;
+    if (n == 1) {
+        if (tid == 0) {
+            const float inv = 1.0f / cfg.temperature;
+            const float m   = cand_val[0] * inv;
+            const float e   = __expf(cand_val[0] * inv - m);
+            prob[0]         = e * (1.0f / e);
+            *n_support      = 1;
         }
-        const float e0           = prob[0];
-        const float min_p_thresh = (cfg.min_p > 0.0f) ? cfg.min_p * e0 : -1.0f;
-        const bool top_p_active  = (cfg.top_p < 1.0f);
-        const float top_p_target = cfg.top_p * sum;
-        float cum                = 0.0f;
-        int support              = 0;
-        for (int j = 0; j < n; ++j) {
-            // Candidates are sorted descending, so a -inf (mask-disallowed) value ends the
-            // support. Unmasked candidates are always finite, which keeps that route unchanged.
-            if (!(cand_val[j] > -CUDART_INF_F)) { break; }
-            if (min_p_thresh >= 0.0f && prob[j] < min_p_thresh) { break; }
-            cum += prob[j];
-            support = j + 1;
-            if (top_p_active && cum >= top_p_target) { break; }
-        }
-        if (support < 1) { support = 1; }
-        float ssum = 0.0f;
-        for (int j = 0; j < support; ++j) { ssum += prob[j]; }
-        const float inv = 1.0f / ssum;
-        for (int j = 0; j < support; ++j) { prob[j] *= inv; }
-        *n_support = support;
+        __syncthreads();
+        return;
     }
+    const bool valid = tid < n && cand_val[tid] > -CUDART_INF_F;
+    if (tid < n) {
+        const float inv = 1.0f / cfg.temperature;
+        const float m   = cand_val[0] * inv;
+        prob[tid]       = __expf(cand_val[tid] * inv - m);
+    }
+    __syncthreads();
+    // A lane computes its own prefix in the original sequential order. Reusing the
+    // consumed logits slots makes the exact full and retained masses available to all.
+    float prior = 0.0f;
+    if (tid < n) {
+#pragma unroll 8
+        for (int j = 0; j < tid; ++j) { prior += prob[j]; }
+        cand_val[tid] = prior + prob[tid];
+    }
+    __syncthreads();
+    // The retained prefix ends at the first disallowed token, the first rank below min-p
+    // or just after top-p is reached. The best token is always retained.
+    const float cutoff  = cfg.min_p > 0.0f ? cfg.min_p * prob[0] : -1.0f;
+    const bool included = tid == 0 || (valid && !(cutoff >= 0.0f && prob[tid] < cutoff) &&
+                                       !(cfg.top_p < 1.0f && prior >= cfg.top_p * cand_val[n - 1]));
+    const int support   = __syncthreads_count(included);
+    if (tid < support) prob[tid] *= 1.0f / cand_val[support - 1];
+    if (tid == 0) *n_support = support;
     __syncthreads();
 }
 
