@@ -220,8 +220,13 @@ follows neither the context nor the overlap.
   serves each: INT8 from sm_80 on the row kernel (`row_attention.cuh`), the others the union-sparse
   kernel (`sparse_attention.cu`; for W > 16 in one launch over groups of 8 rows, each group reading
   the union of its rows' blocks once). `qwen4_qsa_masked_attention` may run the dense kernels with
-  the bitmap as a key mask instead: BFloat16 always, FP8 (the MXFP8 tiled kernel and its merge) by
-  the rule below.
+  the bitmap as a key mask instead. BF16 and FP8 follow the rules below for 16 heads.
+- For BF16 KV on sm_80 and up, a single sequence of W >= 512 rows with N - W/2 >= 49,248 keys, N the
+  envelope's maximum, runs the [pair kernel (AQ)](kernel-proposals.md). One CTA takes the 16
+  queries of two adjacent rows for one KV head. It reads the union of their blocks and masks
+  each row separately, then writes both outputs without partials. Other BF16 calls of this Op
+  with 16 heads use dense attention. A different prompt cut can change the reduction order in
+  BF16 and FP8, including when a prefix is reused.
 - The FP8 choice is a fixed rule of the call's shape (`dense_masked_takes` in
   `masked_attention.cu`), never of the data, for 16 heads, sm_80 on, outside the invariant route
   profile. With N the envelope's max visible keys it takes the dense kernel while its products of a

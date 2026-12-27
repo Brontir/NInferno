@@ -2295,3 +2295,83 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   0xff, the original sparse route failed both rounds at W=4, B=2. Zero tiles past the
   live end before multiplication. The 5090 memcheck run of this case reported zero
   errors. The timings here do not count correcting missed writes as an optimization.
+
+### AQ. A long BF16 QSA prompt takes two rows' selected keys together
+- **Regime.** Qwen4 35B-A3B, BF16 KV, 16 query heads over 2 KV heads, D = 256, sm_80 and up.
+  The masked prefill call at W >= 512 rows and N - W/2 >= 24 x 2052 keys, N the envelope's
+  maximum. BF16 KV is explicit. Decode, INT8 and FP8 stay as they are.
+- **Weight.** Ten calls a chunk. [QSA section 6](qwen4-qsa.md) measured 86 ms a layer over a
+  24 Ki-token prompt in chunks of 2048 on an RTX 4070 Ti, against 20.4 ms on INT8's row kernel.
+- **Law.** The BF16 tile multiplies every key before it applies the row mask. QK and PV cost
+  4 x 16 x 256 x W x (N - W/2) FLOPs. The 86 ms give 57.5 TFLOP/s, 72 % of 60 SMs at
+  2.61 GHz and 512 FLOPs a clock. On consumer Blackwell take 4096 FLOPs per 8.5 SM clocks
+  ([gap map](gap-map.md)), 170 SMs at 2407 MHz and 70 at 2452 from `gpu_facts.json`.
+- **Variant.** One CTA a KV head and two rows. Their 16 query heads fill one MMA. Keep the union
+  of at most 2 x 513 four-key blocks in shared memory, apply each row's own mask and causal
+  bound and finish in the CTA. Four warps share D, each doing QK, so the worst product count
+  is 2.5 x 4104 keys a row. At the cut this is below a quarter of the dense tile's. The K and V
+  loads of W = 2048 are 4.30 to 8.61 GB depending on overlap, 2.4 to 4.8 ms at 1792 GB/s,
+  4.8 to 9.6 ms at 896 GB/s, before L2 reuse. Allow up to twice the streaming time for
+  scattered reads, softmax and one CTA per SM on these boards.
+- **Prediction (frozen 2026-12-27).** Masked call in ms at W = 2048, spreads 0.1 and 1.0,
+  baseline `be4cf0f8b` to the pair. At 65,536 keys RTX 5090 12–20 to 4–10, RTX 5070 Ti
+  30–47 to 9–20. At 131,072 keys RTX 5090 25–40 to 4–10, RTX 5070 Ti 60–94 to 9–20.
+  A 16,384-key control stays dense. Expect at least 5 % more prompt tokens/s on a long
+  (64–128 Ki-token) Qwen4 35B-A3B BF16 KV prompt, without prefix reuse.
+- **Prototype.** ABBA, same build options, both boards,
+  `ninferno_qwen4_qsa_test --bench 65536 2048 bf16 0.1 fast 16`, repeat at both spreads and
+  the other lengths. Read the masked time. Separately time complete prompts on real weights.
+- **Cost.** One BF16 kernel instance, about 76 KiB shared per CTA, no scratch or extra launches.
+- **Acceptance / refutation (frozen).** Each long cell saves at least half the lower predicted
+  gain, from the slow end of the pair against the fast end of the baseline. Require at least
+  5 % higher measured prompt throughput on one such real workload. Reject a repeatable loss
+  above 1 % outside the regime. Preserve the FP64 BF16 criterion of `ninferno_qwen4_qsa_test`,
+  all masks and cache bytes, and exact-mode bytes. For the changed summation require mean
+  KLD against the same exact FP8 reference over the affected positions <= 1.10 times the
+  baseline's (decision 194). BF16 KV itself has no exact mode.
+- **Method.** RTX cards, Release, CUDA 13.4, ABBA vs `be4cf0f8b`. Each time is the mean
+  of two runs per build. CUDA graph with 40 iterations and 128 MiB of writes before
+  each timed call. The fixture uses synthetic scores. The serving check uses real weights.
+- **A/B.** The matched masked op (including KV append), us, 2048 rows. Use
+  `--bench` and read the masked field. The lab used the `--bench-mask` mode from AT
+  to skip timing unrelated operations.
+  Two adjacent queries need not select the same pools. The higher spread reduces overlap.
+  These follow-up cells include the tail guard below.
+
+| Card | 16K / 0.1 control | 64K / 0.1 | 128K / 1.0 |
+|---|---:|---:|---:|
+| 3090 | 9517.9 → 9497.6 | 39901.6 → 5553.3 | 80784.7 → 8806.6 |
+| 5070 Ti | 6648.6 → 6645.8 | 27394.5 → 4341.9 | 55640.0 → 6961.2 |
+| 5090 | 3347.5 → 3345.2 | 13694.8 → 1875.2 | 27803.0 → 2943.3 |
+
+The initial comparison guarded the partial pool inside the pair only. At 64K / 1.0 and 128K / 0.1 it
+measured 13696 → 2963 and 27797 → 2043 us on 5090, 27316 → 6883 and 55474 → 4754 on 5070 Ti.
+The DRAM prediction overstated the cost. Nsight Compute for one 64K / 0.1 pair launch
+reported 98.8% L2 hits on both Blackwell boards, 180 registers and 8.33% occupancy.
+A different row does not imply a DRAM miss. The sampled score distributions are synthetic.
+On a real Qwen4 35B-A3B IQ2 request with 60001 input tokens the 5070 Ti trace contained 60
+pair launches. The INT8 default uses a different attention kernel.
+
+**AQ quality replication, frozen 2026-12-27.** The 1,024-target pilot at 100352 tokens
+(source, IQ3 on 5090) missed the relative KLD bound: 0.001685 to 0.001937, even as
+top-1 moved from 99.41 to 99.90 %. Keep this finding. With the same binaries and
+unchanged 1.10 bound, measure the target-weighted mean over the pilot and a further 4096
+targets per corpus (source at 98304, wikitext at 65536, pg19 at 120832, zhwiki at 100352).
+Report each domain and the holdout separately. No fitting the dispatch to a corpus.
+
+The lab used the perplexity driver's public score call on only the last stride, using
+the same input ids for all three builds, fast BF16 versus common exact FP8, top 64,
+2048-row prefill, IQ3_XXS on 5090. The regular whole-file PPL includes earlier positions.
+The suffix mean KLD moved from 0.001859 to 0.001909 on source, 0.005399 to 0.005432 on
+wikitext, 0.009412 to 0.009430 on pg19 and 0.009868 to 0.010344 on zhwiki. The holdout
+ratio was 1.022. Including the pilot, the means were 0.006343 → 0.006494 (1.024x). The pg19 top-1 rate fell 95.04% → 94.58%.
+The largest p99 change was zhwiki, 0.0992 → 0.1192.
+
+- **Decision.** Keep for review for one sequence, fast BF16 only. The aggregate passed
+  but the pilot missed. This changes rounding and has no guarantee of identical tokens.
+  Tested against the FP64 oracle at and across the width and length cuts. Preserve the
+  contract refusal for multiple wide rows. A 16K control and four-row calls stay dense.
+
+The 3090 flagged software thermal slowdown in one sample at 52 C in the follow-up.
+No sampled hardware slowdown. Short greedy responses matched on IQ2 and IQ3
+smoke prompts. This does not resolve the distribution shift.

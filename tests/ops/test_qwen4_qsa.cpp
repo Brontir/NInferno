@@ -1258,6 +1258,29 @@ int main(int argc, char** argv) {
                 e.seed    = seed++;
                 cases.push_back(e);
             }
+        // BF16 masked prefill at the long-call boundary (49,248 mean visible keys) and
+        // beyond it. Check an odd last row, a partially live call and the
+        // gate. Unwritten lanes of the last pool carry NaNs from the pages' previous owner.
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+        for (const auto [context, width] :
+             {std::pair{49504, 511}, {49503, 512}, {49504, 512}, {65537, 513}}) {
+            Case h;
+            h.name     = "bf16_long_ctx" + std::to_string(context) + "_T" + std::to_string(width);
+            h.width    = width;
+            h.contexts = {context};
+            h.valid    = {5};
+            if (context == 49504 && width == 512) {
+                h.valid.clear();
+                h.gate = true;
+            } else if (width == 513) {
+                h.valid        = {width - 2};
+                h.gate         = true;
+                h.poison_pages = true;
+            }
+            h.seed = context;
+            cases.push_back(h);
+        }
+#endif
     }
     int failures = 0;
     for (const auto& c : cases)

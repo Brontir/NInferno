@@ -182,8 +182,9 @@ qwen4_qsa_sparse_attention_workspace_bytes(KvCacheStorage storage, std::int32_t 
 
 /**
  * Op: the same attention for any W, prefill included. Same inputs, append and result as
- * causal_softmax_attention restricted to J(r); envelope as there. BFloat16 storage runs the dense
- * causal kernels with selection.row_blocks as a key mask (not under the invariant route profile).
+ * causal_softmax_attention restricted to J(r); envelope as there. For 16 heads BFloat16 storage
+ * runs the dense causal kernels with selection.row_blocks as a key mask or, for long prompts
+ * on sm_80+, takes the union of each pair of rows (outside the invariant route profile).
  * Int8Group64 runs the kernel of qwen4_qsa_sparse_attention. Fp8E4M3Row256 (sm_80+) runs the dense
  * prompt kernel with the same key mask, or the union-sparse one over groups of 8 rows; the choice
  * is a fixed rule of the call's shape (docs/maintainer/qwen4-qsa.md section 7), never of the data.
