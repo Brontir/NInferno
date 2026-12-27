@@ -667,6 +667,26 @@ int many_lanes_distribution_contract() {
     return failures;
 }
 
+// A wide list with its winners interleaved across two full groups and a one-token final group.
+// Invalid ranks in the final partial must not contribute, including when cap is odd.
+int uneven_groups_contract() {
+    constexpr int vocab = 32769;
+    std::vector<float> column(vocab + 1, -32.0f);
+    for (int i = 0; i < 64; ++i) { column[512 * i] = 0.125f * (i % 5); }
+    column[vocab - 1] = 1.0f;
+    column[vocab]     = 100.0f;
+    ops::SamplingConfig config;
+    config.temperature = 0.75f;
+    config.top_k       = 63;
+    config.top_p       = 0.91f;
+    config.seed        = 644811;
+    const auto oracle  = distribution_oracle(column, vocab, config);
+    const auto result =
+        run_repeated(column, vocab, 8192, 8, config, 701, ops::kSamplePurposeDecode);
+    return result.integrity_failures +
+           verify_distribution("sample uneven groups", result.tokens, oracle);
+}
+
 int real_shape_distribution_contract() {
     constexpr int physical_rows = 248320;
     constexpr int token_domain  = 248077;
@@ -1371,6 +1391,7 @@ int main() {
     failures += filtered_distribution_contract();
     failures += capped_distribution_contract();
     failures += many_lanes_distribution_contract();
+    failures += uneven_groups_contract();
     failures += real_shape_distribution_contract();
     failures += rng_key_contract();
     failures += workspace_route_boundary_contract();
