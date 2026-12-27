@@ -28,6 +28,7 @@
 #include <numeric>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -492,6 +493,10 @@ struct Fixture {
         cuda_synchronize(stream);
         check(from_device<std::uint16_t>(d_pooled.p, pool_values) == h_pooled,
               label + ": the pools of a call without queries");
+        if (selection.scores.ne[1] < width) {
+            check(false, label + ": FP64 comparison needs the scores of every row in one tile");
+            return;
+        }
         auto h_scores                = from_device<float>(selection.scores.data,
                                                           std::size_t(std::max(pools, 1)) * width * batch);
         auto h_bits                  = from_device<std::uint32_t>(selection.row_blocks.data,
@@ -833,7 +838,7 @@ struct BenchTimes {
 };
 
 BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionView execution,
-                      float spread = 0.1F, int heads = kHq) {
+                      float spread = 0.1F, int heads = kHq, bool mask_only = false) {
     Case c;
     c.name     = "bench";
     c.width    = width;
@@ -886,7 +891,7 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
     // Each call starts with a cold L2 (a decode step streams the other layers' weights between two
     // attention layers): 128 MB written before every timed call.
     DeviceBuffer flush(std::size_t(128) << 20);
-    const auto time = [&](auto&& fn) {
+    const auto time = [&](auto&& fn, bool select_only = false) {
         for (int i = 0; i < 3; ++i) fn();
         // Timed as a CUDA Graph, as the engine runs a round.
         cudaGraph_t graph;
@@ -896,6 +901,16 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
         fn();
         cuda_check(cudaStreamEndCapture(execution.stream, &graph), "end capture");
         cuda_check(cudaGraphInstantiate(&exec, graph, 0), "instantiate");
+        if (select_only) {
+            // A single tile is a score kernel followed by selection. Warm-up left exactly
+            // these scores in the buffer. With multiple tiles they'd overwrite one another.
+            std::size_t nodes = 0, roots = 1;
+            cudaGraphNode_t score{};
+            cuda_check(cudaGraphGetNodes(graph, nullptr, &nodes), "index nodes");
+            cuda_check(cudaGraphGetRootNodes(graph, &score, &roots), "index root");
+            if (nodes != 2 || roots != 1) throw std::logic_error("expected score then selection");
+            cuda_check(cudaGraphNodeSetEnabled(exec, score, 0), "disable score");
+        }
         cudaEvent_t a, b;
         cudaEventCreate(&a);
         cudaEventCreate(&b);
@@ -917,14 +932,21 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
         cudaGraphDestroy(graph);
         return total * 1000.0F / kIters;
     };
-    const float t_prepare = time([&] {
+    const auto prepare = [&] {
         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, 1}),
                                      Tensor(d_ik.p, DType::BF16, {128, width, 1}), f.norms(), rows,
                                      cache, query, execution.stream);
-    });
-    const float t_select =
-        time([&] { ops::qwen4_qsa_index_select(query, rows, cache, sel, execution.stream); });
-    const bool sparse    = width <= ops::kQwen4QsaMaxSparseRows;
+    };
+    if (mask_only) prepare();
+    const float t_prepare = mask_only ? 0.0F : time(prepare);
+    const auto select     = [&] {
+        ops::qwen4_qsa_index_select(query, rows, cache, sel, execution.stream);
+    };
+    const float t_select = time(select);
+    if (mask_only && sel.scores.ne[1] == width) {
+        std::printf("selector only %.2f us\n", time(select, true));
+    }
+    const bool sparse    = !mask_only && width <= ops::kQwen4QsaMaxSparseRows;
     const float t_sparse = !sparse ? 0.0F : time([&] {
         ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, sel, f.kv_view(), arena, out, execution);
     });
@@ -940,7 +962,7 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
         ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, sel, f.kv_view(), env, arena, out,
                                         execution);
     });
-    const float t_dense  = !has_dense ? 0.0F : time([&] {
+    const float t_dense  = mask_only || !has_dense ? 0.0F : time([&] {
         ops::causal_softmax_attention(qt, kt, vt, rows.positions, Tensor{}, rows.table_rows,
                                        {256, 16, 2}, 0.0625F, f.kv_view(), env, arena, out,
                                        execution);
@@ -949,6 +971,11 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
     const char* name = storage == KvCacheStorage::BFloat16        ? "bf16"
                        : storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8"
                                                                   : "int8";
+    if (mask_only) {
+        std::printf("bench %s ctx %6d T %2d H %d: select %6.1f us masked %6.1f us\n", name, context,
+                    width, heads, t_select, t_masked);
+        return {0, t_select, 0, 0, t_masked, 0};
+    }
     std::printf("bench %s ctx %6d T %2d H %d: prepare %6.1f us select %6.1f us sparse %6.1f us "
                 "masked %6.1f us | QSA chain %6.1f us | dense %6.1f us\n",
                 name, context, width, heads, t_prepare, t_select, t_sparse, t_masked, t_chain,
@@ -992,7 +1019,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     // --bench CTX ROWS bf16|fp8|int8 [SPREAD [exact|fast [HEADS]]]
-    if (only == "--bench" && argc >= 5) {
+    // --bench-mask takes the same arguments and times only selection and masked attention.
+    if ((only == "--bench" || only == "--bench-mask") && argc >= 5) {
         const std::string st = argv[4];
         const ops::ScopedInvariantRoutes routes(argc >= 7 && std::string(argv[6]) == "exact");
         bench_case(std::atoi(argv[2]), std::atoi(argv[3]),
@@ -1000,7 +1028,7 @@ int main(int argc, char** argv) {
                    : st == "int8" ? KvCacheStorage::Int8Group64
                                   : KvCacheStorage::BFloat16,
                    execution, argc >= 6 ? std::strtof(argv[5], nullptr) : 0.1F,
-                   argc >= 8 ? std::atoi(argv[7]) : kHq);
+                   argc >= 8 ? std::atoi(argv[7]) : kHq, only == "--bench-mask");
         cuda_check(cudaStreamDestroy(stream), "stream destroy");
         return 0;
     }
@@ -1219,6 +1247,17 @@ int main(int argc, char** argv) {
         c.gate     = false;
         c.seed     = seed++;
         cases.push_back(c);
+        // A row with over 16384 visible pools needs the streaming selection. Exercise
+        // ties cut in pool order, the boundary within one call, and a partial final word.
+        for (const bool ties : {true, false}) {
+            Case h;
+            h.name     = ties ? "ties_ctx65549_T4" : "stream_ctx65542_T4";
+            h.width    = 4;
+            h.contexts = {ties ? 65549 : 65542};
+            h.ties     = ties;
+            h.seed     = ties ? 4301 : 4302;
+            cases.push_back(h);
+        }
         // Under the invariant route profile: decode, verify and more rows than one launch takes,
         // with inert rows.
         for (const int heads : {16, 24})

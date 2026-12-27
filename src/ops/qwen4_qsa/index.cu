@@ -326,7 +326,7 @@ __global__ void __launch_bounds__(kSelectThreads)
             const float* s =
                 sel.scores +
                 (static_cast<std::int64_t>(b) * sel.score_rows + i - sel.row0) * sel.pools;
-            // Three radix passes (11, 11, 10 bits) find T, the 512th largest key, and how many of
+            // Three radix passes (12, 11, 8 bits) find T, the 512th largest key, and how many of
             // the keys equal to T the selection takes. Up to 16384 pools (64K keys) the row's
             // keys stay in registers, loaded once and all at once (the passes are latency-bound).
             constexpr int kHeld = 16;
@@ -381,6 +381,16 @@ __global__ void __launch_bounds__(kSelectThreads)
                 for (int e = 0; e < kHeld; ++e) {
                     const int j = e * kSelectThreads + tid;
                     if (j < nv && keys[e] >= prefix) atomicOr(bits + (j >> 5), 1U << (j & 31));
+                }
+            } else if (k == equal_total) {
+                // A long row spills out of the register tile. A warp re-reads one consecutive
+                // word of pools, with no first pass to count ties and no per-pool atomics.
+                const int lane = tid & 31;
+                for (int base = tid - lane; base < nv; base += kSelectThreads) {
+                    const int j         = base + lane;
+                    const bool take     = j < nv && score_key(__ldcg(s + j)) >= prefix;
+                    const unsigned word = __ballot_sync(0xffffffffU, take);
+                    if (lane == 0) bits[base >> 5] = word;
                 }
             } else {
                 // Keys above T, then the first k keys equal to T in pool order: thread t owns the

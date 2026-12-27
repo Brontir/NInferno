@@ -1573,6 +1573,73 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
   32K (cold L2), QSA ~1.5x slower (select latency).
 
+### AT. Streaming QSA top-512, coalesced threshold pass
+
+- Regime: Qwen4 index selection (the prefill gap map has no MoE law); see
+  [the QSA measurements](qwen4-qsa.md#6-ops-and-budgets) for the island, not a model time. At 24K the
+  indexer already took 7.2 ms/layer on a 4070 Ti. Above 65,539 visible tokens the scores no
+  longer fit in 16 registers/thread in the 1024-thread select CTA. W=2048, N=131072 and
+  262144, plus W=4 and N=32768 controls. No benchmark mix weight known.
+- Law: the last two passes of the streaming case count equal keys then set bits in rank order
+  even for a unique threshold. At 32K/64K pools, consecutive lanes read 128/256 B apart.
+  A warp load takes 32 sectors instead of four (32 B sectors, gpu_facts / isa_facts). For
+  2048 rows at 128K, ~4 GiB sector requests plus ~768 MiB from the three histograms vs
+  1 GiB for four coalesced passes. Not all these bytes reach DRAM. At 1,792/896/936 GB/s
+  (5090/5070 Ti/3090) four full reads cost at least 0.60/1.20/1.15 ms if cold. Score
+  arithmetic (34 G FFMA), atomics and launch latency stay. No generic GEMM snapshot covers
+  this selector. Predict the combined score + selection, not a 4.75x kernel speedup.
+- Variant: when all threshold ties are wanted, take the threshold in pool stripes in parallel.
+  Resolve a cut through a tie in pool order. No change to keys, mask layout, scratch or routes.
+- Frozen 2026-12-27: at 128K predict combined select 1.1–3.8 / 2.4–8 / 3–10 ms respectively,
+  twice these at 256K, 10–40% less time. Prototype: ninferno_qwen4_qsa_test --bench
+  131072 2048 int8 0.1 fast 16, likewise at 262144, ABBA. Accept at least 5% less select
+  time, exact bitmap vs oracle (including zero ties, repeated keys, tails), <=2% regression
+  in unchanged paths. Require >=5% higher prompt speed in the targeted real serving run for a
+  standalone product win. Otherwise report only the measured component or discard.
+- **Method.** RTX cards, Release, CUDA 13.4, ABBA vs `be4cf0f8b`. Each time is the mean
+  of two runs per build. CUDA graph with 40 iterations and 128 MiB of writes before
+  each timed call. The fixture uses synthetic scores. The serving check uses real weights.
+- **A/B.** In us, standalone threshold kernel at 128K and 256K (512 rows),
+  followed by the full score and selection at both lengths (2048 rows), INT8 fixture.
+  `--bench-mask` times the second graph node alone only for one score tile, with
+  the score buffer already populated. Timings for the full selection include all tiles.
+
+| Card | 128K select | 256K select | 128K full | 256K full |
+|---|---:|---:|---:|---:|
+| 3090 | 883.5 → 373.5 | 2213.3 → 717.3 | 8177.1 → 6580.5 | 18635.0 → 13046.6 |
+| 5070 Ti | 695.4 → 243.5 | 1388.2 → 446.9 | 6565.6 → 4849.9 | 13505.4 → 9796.5 |
+| 5090 | 375.4 → 123.8 | 739.6 → 247.0 | 3174.5 → 2220.6 | 6557.7 → 4620.2 |
+
+- **Decision.** Retain for review with the control miss below. At W=4 and 128K the threshold kernel took 64.0 → 33.6,
+  51.1 → 30.7 and 51.4 → 30.7 us respectively. The 32K controls at W=512 were
+  58.1 → 57.5, 43.9 → 44.6 and 24.4 → 24.5 us. Nsight Compute on a 3090
+  selection tile saw 63 registers in both builds, 71.9 → 42.2 warp cycles per issue
+  and 64.5 → 28.8% L2 throughput. The higher effective DRAM utilization after
+  coalescing explains why sector counts alone do not predict the ratio.
+  The bitmap tests compare with an independent ranking of the scored keys.
+
+A separate 3090 control at W=512 and 256K measured the unchanged INT8 attention
+*after* selection at 678.4 → 716.2 us. The second candidate sample was 737.3 us.
+This control exceeded the 2% bound in that run.
+
+A 3090 follow-up sample also flagged software thermal slowdown at 52 C in the
+combined 2048-row run. No sampled hardware slowdown.
+
+The follow-up on 3090 used fresh builds and ABBA then BAAB, with four runs per
+build. At W=512 and 256K, selection alone took 2209.19 → 714.37 us and score plus
+selection took 4668.83 → 3226.78 us. The 32K selector control was 57.67 → 57.67 us.
+The INT8 masked operation after repeated selection again exceeded the 2% noise
+budget at 256K (673.63 → 700.58 us). The original control remains a miss.
+
+Two further ABBA probes in a lab copy of the test used identical inputs and
+the same binaries apart from index.cu. For the first, run selection once,
+synchronize, read back the mask and replay only masked attention (12 sets of
+40 replays per process). Mask and output checksums matched, 697.52 → 699.52 us
+(+0.29%). One software thermal flag at 52 C. For the second, capture score,
+selection and masked attention in one graph, six sets of 40 replays per
+process. Same checksums, 5394.20 → 3965.74 us (1.36x). The original difference
+depends on benchmark order. The specific hardware cause has not been isolated.
+
 ### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather
