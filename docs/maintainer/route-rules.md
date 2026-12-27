@@ -14,7 +14,9 @@ vector verify edges, the speed profile's width bands (`kRmmaMidMinTokens`, `kTil
 one-token gate, the narrow register-MMA fallback tiles, the source of the lane count and
 the width, instruction and row budgets for ranking short int8 ring grids (`rank_short_ring`),
 the cache budget for logical traffic (`short_ring_alternative`) and the depth, saved
-launch and useful bytes of a narrow grid (`narrow_ring`). For a ruled tile of little work,
+launch and useful bytes of a narrow grid (`narrow_ring`). For a streaming vector,
+`streaming_ring` checks the read budget and the share of tiles that can split K.
+For a ruled tile of little work,
 `rank_small_ring` compares the parallelism and the warp work. The register also covers
 `spread_smem` with its table of measured boards, the verify widths (`kR8VerifyTokens`,
 `kMmqMinTokens`; `kMmqVerifyMinTokens` is in format_rules.h), Volta's routes, the byte thresholds of the register

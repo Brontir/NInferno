@@ -651,8 +651,29 @@ inline constexpr auto kSmallRingRankHoldout = Holdout::quoted(
     "over 3 % and none lost over 1 %. These boards were also used to develop other rules",
     "docs/maintainer/route-regret.md at rank_small_ring");
 
+inline constexpr auto kStreamingRingHoldout = Holdout::quoted(
+    "A8 vector calls on the RTX 3090, 124 weighted Gemma 4 projections. The cost of the "
+    "chosen routes over the fastest admitted fell from 3.62 to 0.47 %",
+    "Separate 192-call grid on the same board, predictions fixed before the timings. "
+    "Excess time fell from 5.10 to 4.61 %. All ten changes won over 3 %, nine Store and "
+    "one Add. The alternate rule was selected after comparing the grid results. No "
+    "independent board check is claimed here. The timings are outside the repository",
+    "docs/maintainer/route-regret.md at streaming_ring");
+
 inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
+    {kRouteRules, "streaming_ring: read budget", kStreamingRingHoldout},
+    {kRouteRules, "streaming_ring: split credit", kStreamingRingHoldout},
     {kRouteRules, "narrow_ring: parallelism", kRingRankHoldout},
+    {kRouteRules, "narrow_ring: fused grid",
+     Holdout::quoted(
+         "384 Add and SwiGLU calls per board on RTX 5090 and RTX 5070 Ti. The model sweep on "
+         "both boards informed the bound on CTAs. A T4 sweep on RTX 5090 added the product "
+         "guard after the first transfer tests. Partial rows on RTX 5090 added the full warp "
+         "condition",
+         "On the same shapes on RTX 3090 after fixing this rule, the single-lane untimed "
+         "choice lost 10.44 % against the fastest measured routes instead of 13.66 %. All 37 "
+         "changes won over 3 %. The board informed earlier rules. The timings are not shipped",
+         "docs/maintainer/route-regret.md at narrow_ring")},
     {kRouteRules, "narrow_ring: useful bytes", kRingRankHoldout},
     {kRouteRules, "narrow_ring: saved quantization", kRingRankHoldout},
     {kRouteRules, "rank_small_ring: parallelism", kSmallRingRankHoldout},

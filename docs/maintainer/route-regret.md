@@ -71,8 +71,8 @@ with the duel (`untimed_relative`). These decisions use the work of the actual t
 and require an accepted ranking. Ring itself has no fitted score.
 
 * At two to eight tokens a long K can leave a matrix kernel with very few independent
-  groups of 16 rows. `narrow_ring` requires fewer groups than SMs and at least one pair
-  of superblocks per group. It checks that the actual ring grid creates more CTAs,
+  groups of 16 rows. `narrow_ring` requires fewer groups than SMs and ordinarily
+  at least one pair of superblocks per group. It checks that the actual ring grid creates more CTAs,
   quantizes its input directly and stays light. Count all warps including the tails,
   add the quantizer instructions and divide by useful weight bytes. Above
   `kRingHeavyInstructions` keep the scored choice. This matters for expensive codecs.
@@ -86,6 +86,43 @@ and require an accepted ranking. Ring itself has no fitted score.
   saved launch. It must keep the same activation arithmetic (`launch_pass`).
   This preference applies only with at most one lane and without a companion, even with
   `--start-timing off`. The host's `duel` describes the menu in an ordinary arena.
+* For Add and SwiGLU, a light direct tile may also enter before the depth
+  and padded-work checks. Its grid must have at least two CTAs per 16 outputs,
+  more CTAs than groups of weight rows and no more CTAs than SMs. Ring batches
+  residual reads and keeps gate and up in the same fragment. These are grid
+  bounds fitted on timings, not a second launch charged to the register kernel.
+  Before the product check below, on 384 Add and SwiGLU calls per board, loss with one
+  lane and no companion fell from 10.26 to 4.31% on RTX 5090 and 8.85 to 4.70%
+  on RTX 5070 Ti. Of 135 changes, 129 won over 3% and one lost 4.27% (Q6_K
+  Add 80 by 7168 at two tokens on RTX 5070 Ti). A separate check after fixing
+  the rule took RTX 3090 from 13.66 to 10.44%. All 37 changes won over 3%.
+  The shapes were the same and cover widths 2, 3 and 5 to 8. Each call
+  contributes once to both sums of measured times.
+  A separate four-token sweep on RTX 5090 found four losses over 3%,
+  all for 16-value scales. A warp runs twice the products for those scales
+  (`ring_products`). Also require at least one group of 16 outputs. One output
+  left too many rows empty and lost 33% on Q5_K Add with K=1024 on RTX 5090.
+  Leave shorter groups and the 16-value scales on the ordinary depth and
+  padded-work path.
+* At the same widths `streaming_ring` considers replacing a scored GGML vector on
+  a weight larger than L2. Require the A8 work budget, a CTA for every SM and a
+  light decoder. The busiest SM's work must fit under the time of a full-speed
+  weight read. Charge direct quantization and partial sums. Compare graph prices
+  above that read time. Discount the vector's excess cost by multiplying it by
+  `min(tiles, CTAs - 1) / tiles`. Each boundary between contiguous CTA shares can
+  split at most one row tile along K. Where there are many independent rows,
+  this estimate gives the vector the benefit of an ideal read on all remaining
+  tiles. The fraction bounds how many tiles can be split. Its use as a time
+  discount is empirical. The authority is `ring-stream-rule`, with the same
+  lane, companion, layout and workspace checks as `ring-depth-rule`.
+
+  In the 124-call Gemma 4 development profile on RTX 3090, five changes took
+  weighted loss from 3.62 to 0.47%. A simpler fixed 3% price margin yielded
+  0.11% there. On a separate 192-call sweep the fixed margin raised SwiGLU
+  time by 0.95% across six changes. The split discount gave ten changes,
+  nine Store and one Add, each faster by over 3%. Loss across the sweep fell
+  from 5.10 to 4.61%. Both predictions preceded these measurements. The choice
+  between them used the results. This checks new shapes on the same board.
 * Conversely, where a rule already gives the tile a call of two to eight tokens,
   `rank_small_ring` asks whether a small A8 Store has enough K to spread the work.
   Counting warps alone misses the read of the residual and the gate reduction.
@@ -309,7 +346,7 @@ The duels are held before the served graphs are captured:
   The rule protecting several-lane MMQ remains in force. An int8 tile beside a
   companion never enters an isolated duel.
   The new incumbent and mixed graph choices invalidate previous results once
-  (duel schema 7 and round schema 2).
+  (duel schema 8 and round schema 2).
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in

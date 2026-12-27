@@ -16,6 +16,7 @@
 #include "ops/generic/route_table.h"
 #include "ops/route_pins.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstddef>
@@ -213,7 +214,9 @@ std::optional<Route> narrow_ring(const Ask& ask, const Problem& p, const Weight&
         !allows_a8(p.policy))
         return std::nullopt;
     const auto groups = ring_row_groups(p);
-    if (groups > p.k / (2 * kRingStageK) || groups >= device_class().sms || beside_companion())
+    const bool deep   = groups <= p.k / (2 * kRingStageK);
+    const bool fused  = p.epilogue != Epilogue::Store;
+    if ((!deep && !fused) || groups >= device_class().sms || beside_companion())
         return std::nullopt;
     const Route ring{Family::RingMma, static_cast<std::uint8_t>(ring_call_schedule(p, ask.tokens))};
     if (!route_admits(ring, w, p.policy) || !candidate_speed_width(ring, p, w, ask.tokens))
@@ -224,12 +227,25 @@ std::optional<Route> narrow_ring(const Ask& ask, const Problem& p, const Weight&
     const auto launch = ring_launch(ring.schedule, codec, p.k, p.n, p.epilogue, ask.tokens);
     if (!launch.direct || launch.grid.ctas <= groups) return std::nullopt;
     const auto& tile = launch.tile;
+    const bool light =
+        ring_instructions_a_byte(launch.codec, ring_work(codec), tile) <= kRingHeavyInstructions;
+    // A direct tile batches its residual reads and keeps gate and up in one
+    // fragment. For these epilogues try a shorter K only with enough work to
+    // assign two CTAs per 16 outputs but no more than one per SM on average.
+    // The test above already counts both sets of rows for SwiGLU.
+    // A scale shared by just 16 values doubles the number of products.
+    // Keep the ordinary padded-work check for those codecs.
+    // A partial group of outputs cannot fill even the first warp's rows.
+    if (fused && light && p.n >= 16 && ring_work(codec).group >= 32 &&
+        launch.grid.ctas <= device_class().sms &&
+        (p.epilogue == Epilogue::SwiGlu || launch.grid.ctas >= 2 * groups))
+        return ring;
+    if (!deep) return std::nullopt;
     // A prequantized R8 first launches the quantizer and then a product with
     // one CTA per warps * rows output rows (generic_r8.cuh r8_launch_tokens).
     // If the direct tile preserves at least that many CTAs, its own quantization
     // replaces the separate pass. Keep the tile's ordinary light-codec bound.
-    if (scored.family == Family::R8Mma &&
-        ring_instructions_a_byte(launch.codec, ring_work(codec), tile) <= kRingHeavyInstructions) {
+    if (scored.family == Family::R8Mma && light) {
         const auto s   = r8_schedule_info(scored.schedule);
         const int rows = s.warps * s.rows;
         if (launch.grid.ctas >= (p.n + rows - 1) / rows &&
@@ -246,6 +262,61 @@ std::optional<Route> narrow_ring(const Ask& ask, const Problem& p, const Weight&
     const double bytes =
         static_cast<double>(call_weight_rows(p)) * (p.k / kRingStageK) * launch.codec.row_bytes;
     if (instructions > kRingHeavyInstructions * bytes) return std::nullopt;
+    return ring;
+}
+
+// A large matrix can stream its weight and still leave a vector's last
+// row groups reducing K on only part of the board. The persistent tile
+// spreads K as well. Only credit it with the fraction of row tiles its
+// CTA boundaries could split. Both kernels stay in the duel.
+std::optional<Route> streaming_ring(const Ask& ask, const Problem& p, const Weight& w,
+                                    Route scored) {
+    if (scored.family != Family::GgmlVec || ask.tokens < kRingMinTokens ||
+        ask.tokens > kRingContestedTokens || ask.lanes > 1 || !allows_a8(p.policy) ||
+        beside_companion())
+        return std::nullopt;
+    const Route ring{Family::RingMma, static_cast<std::uint8_t>(ring_call_schedule(p, ask.tokens))};
+    if (!route_admits(ring, w, p.policy) || !candidate_speed_width(ring, p, w, ask.tokens))
+        return std::nullopt;
+    const auto codec = codec_of(w);
+    if (!ring_verify_takes(ring.schedule, codec, p.k, p.n, p.epilogue, ask.tokens))
+        return std::nullopt;
+    const auto& device = device_class();
+    const auto board   = ring_board(device);
+    const auto launch  = ring_launch(ring.schedule, codec, p.k, p.n, p.epilogue, ask.tokens);
+    const auto& grid   = launch.grid;
+    if (grid.tiles <= 0 || grid.ctas < board.sms || !(board.bytes_a_clock > 0)) return std::nullopt;
+
+    // Require a light decoder whose busiest SM fits under a full-speed
+    // read, counting quantization in the CTA and partial reductions.
+    const auto cache = class_l2_bytes(device);
+    const auto bytes = static_cast<std::size_t>(call_weight_rows(p)) * (p.k / kRingStageK) *
+                       launch.codec.row_bytes;
+    const auto work  = ring_work(codec);
+    const auto& tile = launch.tile;
+    if (!cache || bytes <= cache ||
+        ring_instructions_a_byte(launch.codec, work, tile) > kRingHeavyInstructions)
+        return std::nullopt;
+    const auto load = ring_load(grid, grid.ctas, board.sms);
+    const double unit =
+        std::max(ring_unit_run_clocks(work, tile), ring_lone_clocks(work, tile) / load.on_an_sm);
+    const double quantize = launch.direct ? kRingQuantizeInstructions * tile.threads() / 128.0 : 0;
+    const double run      = load.units * (unit + quantize) + load.others * ring_part_clocks(tile);
+    if (run > static_cast<double>(bytes) / (board.bytes_a_clock * board.sms)) return std::nullopt;
+
+    namespace ra    = route_analyzer;
+    const auto card = ra::card_of(device);
+    if (!card) return std::nullopt;
+    const ra::Call call{p.qtype, p.epilogue, p.n, p.k, ask.tokens};
+    constexpr ra::Settings graph{.launch = ra::LaunchMode::Graph};
+    const auto stream = ra::price_ns(*card, call, route_name(ring), graph);
+    const auto vector = ra::price_ns(*card, call, route_name(scored), graph);
+    if (!stream || !vector) return std::nullopt;
+    // Each CTA boundary can split at most one tile (generic_ring.cuh, share).
+    // Allow the vector just the cost of the read on all remaining tiles.
+    const double read = static_cast<double>(bytes) / card->bus;
+    const int split   = std::min(grid.ctas - 1, grid.tiles);
+    if (!(*stream - read < (*vector - read) * split / grid.tiles)) return std::nullopt;
     return ring;
 }
 
@@ -834,6 +905,8 @@ std::optional<RouteAnswer> untimed_relative(const Ask& ask, const Problem& probl
         if (!short_ring_alternative(answer->route, ask, problem, weight)) return std::nullopt;
     } else if (const auto ring = narrow_ring(ask, problem, weight, answer->route)) {
         return by_rule(*ring, "ring-depth-rule");
+    } else if (const auto stream = streaming_ring(ask, problem, weight, answer->route)) {
+        return by_rule(*stream, "ring-stream-rule");
     }
     return answer;
 }
@@ -990,11 +1063,12 @@ static CallLayout ordinary_layout(const Problem& problem, std::int32_t tokens,
 
 RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, bool prefill,
                                  const CallLayout& call) {
-    auto ask          = resolve_ask(call.tokens, prefill);
-    auto answer       = select_for_ask(ask, problem, weight);
-    const auto source = answer.evidence.source;
-    if (source != "shortlist" && source != "relative" && source != "ring-depth-rule" &&
-        source != "duel" && source != "round-tiles") {
+    auto ask                  = resolve_ask(call.tokens, prefill);
+    auto answer               = select_for_ask(ask, problem, weight);
+    const auto source         = answer.evidence.source;
+    const bool predicted_ring = source == "ring-depth-rule" || source == "ring-stream-rule";
+    if (source != "shortlist" && source != "relative" && !predicted_ring && source != "duel" &&
+        source != "round-tiles") {
         return answer;
     }
 
@@ -1016,7 +1090,7 @@ RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, b
     // the same arithmetic. This scratch choice must not change the route.
     if (launches(answer.route)) return answer;
     // A small arena or a strided call can lose the tile and still run the scored choice.
-    if (source == "ring-depth-rule") {
+    if (predicted_ring) {
         auto scored = scored_answer(ask, problem, weight);
         if (scored && launches(scored->route))
             return under_policy(std::move(*scored), ask, nullptr);

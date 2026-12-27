@@ -1046,11 +1046,22 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      16, "none recorded", "none recorded",
      "Rows of one superblock handled by a ring warp, checked against RingTile::threads().", ""},
     {"narrow_ring: parallelism", Basis::Fitted, "route_authorities.cpp",
-     "if (groups > p.k / (2 * kRingStageK) || groups >= device_class().sms || beside_companion())",
-     0, "ad106:34sm, ad102:128sm, gb203:70sm, gb202:170sm",
+     "const bool deep = groups <= p.k / (2 * kRingStageK);", 0,
+     "ad106:34sm, ad102:128sm, gb203:70sm, gb202:170sm",
      "RTX 4060 Ti, RTX 4090, RTX 5070 Ti, RTX 5090",
      "Development sweeps of narrow grids with deep K. Require a pair of superblocks per "
      "warp group and more CTAs than row groups. No isolated verdict beside a companion.",
+     ""},
+    {"narrow_ring: fused grid", Basis::Fitted, "route_authorities.cpp",
+     "if (fused && light && p.n >= 16 && ring_work(codec).group >= 32 && "
+     "launch.grid.ctas <= device_class().sms && "
+     "(p.epilogue == Epilogue::SwiGlu || launch.grid.ctas >= 2 * groups))",
+     0, "gb203:70sm, gb202:170sm", "RTX 5070 Ti, RTX 5090",
+     "For a direct light tile on residual or gated outputs, require two CTAs per 16 outputs "
+     "and no more CTAs than SMs. Require 16 outputs and at least 32 values per scale. Doubling the "
+     "products on a 16-value group lost 10.78 % on Q6_K Add at four tokens on RTX 5090. "
+     "Without the upper bound Q8 SwiGLU 512 by 2048 at T 2 to 8 "
+     "lost 8 to 13 % on RTX 5070 Ti.",
      ""},
     {"narrow_ring: useful bytes", Basis::Fitted, "route_authorities.cpp",
      "if (instructions > kRingHeavyInstructions * bytes) return std::nullopt;", 0,
@@ -1066,6 +1077,21 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "Compare a direct tile with a prequantized R8 on a narrow grid. A second launch is "
      "saved, with at least the same number of CTAs. All 86 additional choices on the "
      "development sweeps won over 3 %, on the two Ada boards only.",
+     ""},
+    {"streaming_ring: read budget", Basis::Fitted, "route_authorities.cpp",
+     "if (run > static_cast<double>(bytes) / (board.bytes_a_clock * board.sms)) "
+     "return std::nullopt;",
+     0, "ga102:82sm", "RTX 3090",
+     "Reuse the A8 work and light-decoder bounds on weights larger than L2. The busiest "
+     "SM's tile work must fit under the nominal read time. Scope and shape tested together "
+     "with the price guard on a 124-call Gemma 4 development profile.",
+     ""},
+    {"streaming_ring: split credit", Basis::Fitted, "route_authorities.cpp",
+     "if (!(*stream - read < (*vector - read) * split / grid.tiles)) return std::nullopt;", 0,
+     "ga102:82sm", "RTX 3090",
+     "Each boundary between persistent CTA shares can split at most one tile. Charge only "
+     "this fraction of the scored vector's modeled overhead above a full-speed weight read. "
+     "On a separate 192-call sweep all ten changes won over 3 %.",
      ""},
     {"rank_small_ring: parallelism", Basis::Fitted, "route_authorities.cpp",
      "const bool spread = launch.grid.ctas > ring_row_groups(p);", 0,

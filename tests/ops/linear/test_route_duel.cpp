@@ -703,8 +703,46 @@ void check_narrow_ring(const std::filesystem::path& directory) {
     other.n = 65;
     check(answer(other, 4).evidence.source != source, "a partial group also counts");
     other.n        = 48;
+    other.k        = 1024;
     other.epilogue = Epilogue::SwiGlu;
     check(answer(other, 4).evidence.source != source, "gate and up count as separate rows");
+    // Five groups of outputs, only four pairs of superblocks. The direct grid
+    // has twelve CTAs for Add and twenty for the two sets of SwiGLU rows.
+    other   = p;
+    other.n = 80;
+    check(answer(other, 4).evidence.source != source, "a plain store still requires a deep K");
+    for (const auto ep : {Epilogue::AddResidual, Epilogue::SwiGlu}) {
+        other.epilogue  = ep;
+        const auto menu = duel_menu_query(board, other, 4, 1, false, 0);
+        if (!menu.unranked ||
+            relative_abstain_query(board, other, 4, 1, false, 0) != RelativeAbstain::None)
+            continue;
+        check(answer(other, 4).evidence.source == source && menu.routes.front() == ring,
+              "a light fused call can use the tile below the depth bound");
+        const ops::ScopedRoundLanes several(2);
+        check(answer(other, 4).evidence.source != source, "a fused call also respects lanes");
+    }
+    {
+        Problem paired  = p;
+        paired.qtype    = QType::GGML_Q6_K;
+        paired.n        = 48;
+        paired.k        = 1280;
+        paired.epilogue = Epilogue::AddResidual;
+        check(answer(paired, 4).evidence.source != source,
+              "twice the products leaves a shallow fused call on the ordinary path");
+        paired.qtype = QType::Q8_G32_FP16;
+        paired.n     = 1;
+        paired.k     = 1024;
+        check(answer(paired, 4).evidence.source != source,
+              "a single output cannot fill the first group of a fused tile");
+    }
+    other.epilogue = Epilogue::AddResidual;
+    other.k        = 1536;
+    check(answer(other, 4).evidence.source != source, "nine CTAs cover fewer than five pairs");
+    other.epilogue = Epilogue::SwiGlu;
+    other.n        = 384;
+    other.k        = 4096;
+    check(answer(other, 4).evidence.source != source, "a grid above the SM count keeps its rank");
     {
         const ops::ScopedRoundLanes several(2);
         check(answer(p, 4).evidence.source != source, "several lanes keep their route");
@@ -765,6 +803,33 @@ void check_narrow_ring(const std::filesystem::path& directory) {
     }
     next_start(directory, "narrow", true);
     check(answer(p, 4).evidence.source != source, "a companion keeps the rounds' choice");
+    set_route_duel({}, {}, "");
+}
+
+// The untimed streaming preference changes only the starting order.
+void check_streaming_ring(const std::filesystem::path& directory) {
+    if (NINFERNO_BUILD_ARCH != 86 || relative_fit_status() != "active") return;
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const ops::ScopedRoundLanes lanes(1);
+    const Problem p{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, 4608, 24576, Epilogue::Store};
+    constexpr Route ring{Family::RingMma, kRingA8};
+    next_start(directory, "stream");
+    const auto answer = [&] {
+        return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 4);
+    };
+    const auto menu = duel_menu_query(board, p, 4, 1, false, 0).routes;
+    check(answer().evidence.source == "ring-stream-rule" && menu.size() >= 2 &&
+              menu.front() == ring && menu[1].family == Family::GgmlVec,
+          "a deep streaming call starts on the tile and still races the scored vector");
+    if (menu.size() >= 2) {
+        keep_duel_result({p, 4}, {menu[1], {}});
+        check(answer().route == menu[1] && answer().evidence.source == "duel",
+              "a timed vector wins over the streaming estimate");
+    }
+    next_start(directory, "stream", true);
+    check(answer().evidence.source != "ring-stream-rule", "a companion keeps the rounds' choice");
     set_route_duel({}, {}, "");
 }
 
@@ -1165,6 +1230,8 @@ int main(int argc, char** argv) {
     check_ring(directory);
     std::filesystem::remove_all(directory);
     check_small_ring(directory);
+    check_streaming_ring(directory);
+    std::filesystem::remove_all(directory);
     check_narrow_ring(directory);
     std::filesystem::remove_all(directory);
     check_rounds(directory);

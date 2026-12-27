@@ -87,7 +87,7 @@ class RelativeSelector(unittest.TestCase):
         abstain = answer["relative_abstain"]
         if diagnostic:
             self.assertEqual(abstain, "unverified")
-        if answer["authority"] in (RING, "ring-depth-rule"):
+        if answer["authority"] in (RING, "ring-depth-rule", "ring-stream-rule"):
             # The ranking is listed all the same.
             self.assertTrue(answer["executed"].startswith("ring"))
         elif abstain == "none":
@@ -260,6 +260,29 @@ class RelativeSelector(unittest.TestCase):
             self.assertIn(walk["executed"], answer["fit_candidates"], call)
             self.ranked(answer)
             self.assertEqual(answer["authority"], expected, call)
+
+    def test_streaming_ring_keeps_the_vector_available(self):
+        if self.fitted != 86:
+            self.skipTest("requires the Ampere fit")
+        # Same footprint and format. The long reduction gives the tile
+        # room to spread K. A surplus of whole rows weakens this case.
+        deep = projection(self.pci, n=4608, k=24576, tokens=3, relative=True)
+        tile, wide = self.query([deep, dict(deep, n=24576, k=4608)])
+        self.assertEqual(tile["authority"], "ring-stream-rule")
+        self.assertEqual(tile["executed"], "ring")
+        self.assertEqual(tile["shortlist"][0], "ggml_vec.mma")
+        self.assertEqual(tile["duel"][:2], ["ring", tile["shortlist"][0]])
+        self.assertEqual(wide["authority"], "relative")
+        self.assertEqual(wide["executed"], wide["shortlist"][0])
+        for answer in self.query([
+            dict(deep, workspace_bytes=tile["workspace_required"] - 1),
+            dict(deep, lanes=2),
+        ]):
+            self.assertEqual(answer["authority"], "relative")
+            self.assertEqual(answer["executed"], tile["shortlist"][0])
+            self.assertEqual(answer["demotion"], "none")
+        for answer in self.query([dict(deep, tokens=1), dict(deep, policy="a16")]):
+            self.assertNotEqual(answer["authority"], "ring-stream-rule")
 
     def test_a_narrow_ring_rechecks_its_workspace(self):
         if self.fitted != 89:
