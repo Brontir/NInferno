@@ -2271,3 +2271,41 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFX05 — Qwen4 synchronization of state planes
+
+- **Frozen regime and law.** One block per sequence moves the token and all
+  layer tails. Give each layer's 1 KiB transfer a block and leave
+  the first block responsible for the token history. Expect 1.5–4×
+  for 8–16 trunk layers at B=1,2,4,8 and both directions, parity
+  for a single MTP tail (0.8–6 μs on Ada).
+  Model shapes and traffic from src/models/qwen3_5/execution/qwen4_kernels.cu
+  and text.cpp. Brackets from the 34–128 SM Ada range in
+  src/core/data/gpu_facts.json. No isolated gap-map price.
+- **Acceptance.** Byte-exact against be4cf0f8b, 1.05× or better on multiple
+  boards and no repeatable losses over 3% elsewhere. A/B/B/A CUDA graphs,
+  initial screen on RTX 4070 Ti then Volta through Blackwell.
+- **Revision.** With a single MTP tail the layer dimension measured 0.969×
+  twice on RTX 2080 Ti at B=8. Keep the original one-dimensional
+  launch for zero and one layers. Expect parity there and 2–5×
+  on the 8–16-layer trunk.
+- **Observed.** Ten trunk layers, one sequence, three axes. Minimum includes one-layer MTP controls.
+  Two A/B/B/A sweeps per GPU, six on RTX 4070 Ti after single-leg spikes.
+  Each leg uses the median of nine CUDA graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 42 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | Load (μs) | A/B | Store (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 5.920 → 2.072 | 2.857× | 6.124 → 2.040 | 3.002× | 1.000× |
+| RTX 2080 Ti | 4.582 → 1.681 | 2.726× | 4.738 → 1.661 | 2.852× | 0.978× |
+| RTX 3090 | 4.534 → 1.571 | 2.886× | 4.710 → 1.543 | 3.053× | 1.000× |
+| RTX 4060 Ti | 3.383 → 1.210 | 2.796× | 3.512 → 1.168 | 3.007× | 0.998× |
+| RTX 4070 Ti | 3.296 → 1.166 | 2.827× | 3.469 → 1.136 | 3.054× | 1.001× |
+| RTX 4070 Ti SUPER | 3.379 → 1.191 | 2.838× | 3.539 → 1.167 | 3.031× | 1.000× |
+| RTX 4090 | 3.625 → 1.302 | 2.785× | 3.816 → 1.288 | 2.963× | 1.000× |
+| RTX 5070 Ti | 3.833 → 1.272 | 3.012× | 4.410 → 1.242 | 3.551× | 1.000× |
+| RTX 5090 | 3.835 → 1.284 | 2.987× | 4.420 → 1.248 | 3.541× | 0.996× |
+
+- **Decision.** Separate layers own disjoint key and position ranges. Allocate a block to each layer and sequence, keeping a single writer for token history. Use the original schedule when a call has no layer tails or just one. Trunk and MTP storage, inactive mappings and axis semantics stay unchanged. Checked an independent host reconstruction of every moved byte, token-only history, inactive slots and rows, permuted row mappings, MTP-only tails and one-axis position expansion.
