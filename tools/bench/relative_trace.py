@@ -4,8 +4,11 @@
 --calls writes JSONL for route_race.py --fit-races --round. Otherwise replay the
 given host's current Relative policy against one board's round archives. The
 analyzer gets only the original calls. Times enter only the offline comparison.
+--capture adds the routes of replayed graphs, priced by the same isolated races.
+--compare adds a second set of loads and compares only their common scored mass.
 """
 import argparse
+from collections import Counter, defaultdict
 import gzip
 import json
 import math
@@ -91,7 +94,7 @@ def native(host, pci, keys, identity):
     return answers
 
 
-def gap(key, race, answer):
+def gap(key, race, answer, *, captured=False):
     if key[-1] > route_race.MAX_TOKENS:
         return "out_of_range"
     if answer is not None:
@@ -106,9 +109,9 @@ def gap(key, race, answer):
     if (not times or any(type(t) not in (int, float) or not math.isfinite(t) or t <= 0
                          for t in times.values()) or not set(race["unstable"]) <= times.keys()):
         raise ValueError(f"{key}: invalid measured times or unstable routes")
-    if answer["executed"] not in times:
+    if not captured and answer["executed"] not in times:
         return "untimed_choice"
-    if not set(answer.get("duel", [])) <= times.keys():
+    if not captured and not set(answer.get("duel", [])) <= times.keys():
         return "untimed_duel"
     if set(answer["fit_candidates"]) != times.keys():
         return "incomplete_menu"
@@ -153,12 +156,175 @@ def summarize(weights, measured, answers):
                 missing=missing, ranked=ranked)
 
 
+def replayed(projections, graphs):
+    """One load. Graph IDs only mean something within this pair of files."""
+    replays = Counter()
+    for line in graphs.read_text(encoding="utf-8").splitlines():
+        stamp, graph = map(int, line.split())
+        if stamp <= 0 or graph <= 0:
+            raise ValueError(f"{graphs}: invalid replay")
+        replays[graph] += 1
+    if not replays:
+        raise ValueError(f"{graphs}: no replays")
+
+    # The writer records distinct launches, not their multiplicity within the graph.
+    # A fused pair's two records name its halves, neither timed as a pair by the races.
+    launches = defaultdict(set)
+    for line in projections.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("capture."):
+            continue
+        op, route, t, n, k = line.split()
+        if ".generic." not in op or ".decode." not in op:
+            continue
+        tag = op.removesuffix(".table")
+        match = relative_census.RECORD.fullmatch(tag.removesuffix(".pair"))
+        if not match:
+            raise ValueError(f"{projections}: invalid generic decode record {line}")
+        capture, fmt, policy, epilogue = match.groups()
+        graph = int(capture)
+        key = fmt, policy, epilogue, int(n), int(k), int(t)
+        lanes = int(tag.removesuffix(".pair").rsplit(".l", 1)[1])
+        if min(graph, *key[-3:]) < 1:
+            raise ValueError(f"{projections}: invalid capture or shape {line}")
+        if graph in replays:
+            launches[graph, key].add((lanes, route, tag.endswith(".pair")))
+
+    used = {graph for graph, _ in launches}
+    info = dict(replays=replays.total(),
+                without_generic=sum(n for g, n in replays.items() if g not in used))
+    counts = Counter()
+    for (graph, key), choices in launches.items():
+        lanes, route, paired = next(iter(choices))
+        reason = None
+        if len(choices) > 1:
+            reason = "ambiguous_capture"
+            if len({l for l, _, _ in choices}) > 1:
+                lanes = None
+        elif paired:
+            reason = "paired_launch"
+        elif not 1 <= lanes <= key[-1]:
+            reason = "unknown_lanes"
+        counts[key, lanes, route if not reason else None, reason] += replays[graph]
+    return counts, info
+
+
+def captured_totals(rows):
+    weight = math.fsum(r["weight"] for r in rows)
+    best = math.fsum(r["weight"] * r["best_us"] for r in rows)
+    chosen = math.fsum(r["weight"] * r["chosen_us"] for r in rows)
+    close = math.fsum(r["weight"] for r in rows if r["chosen_us"] <= 1.03 * r["best_us"])
+    return dict(weight=weight, best_us=best, chosen_us=chosen,
+                regret_pct=100 * (chosen - best) / best if best else None,
+                within_3pct=100 * close / weight if weight else None)
+
+
+def captured(loads, weights, measured, answers):
+    """Split each *fixed* census weight across the observed loads, lanes and routes.
+
+    As in relative_census.width_shares, a replay contributes 1 / replays in its load.
+    Keep undecidable observations in that denominator. Never fill them from the host.
+    """
+    seen = defaultdict(list)
+    metadata = []
+    for load, paths in enumerate(loads, start=1):
+        counts, info = replayed(*paths)
+        metadata.append(dict(load=load, **info))
+        for (key, lanes, route, reason), count in counts.items():
+            seen[key].append((count / info["replays"], load, lanes, route, reason))
+    ranked, missing = [], []
+    for key, weight in weights.items():
+        if key not in seen:
+            missing.append(dict(query(key), weight=weight, reason="not_replayed"))
+            continue
+        race = measured.get(key)
+        unavailable = gap(key, race, answers.get(key), captured=True)
+        mass = math.fsum(item[0] for item in seen[key])
+        for share, load, lanes, route, reason in seen[key]:
+            row = dict(query(key), load=load, lanes=lanes, chosen=route,
+                       weight=weight * share / mass)
+            reason = reason or unavailable
+            if not reason and route not in race["times_us"]:
+                reason = "untimed_capture"
+            if reason:
+                missing.append(dict(row, reason=reason))
+                continue
+            times = race["times_us"]
+            best = min(times, key=times.get)
+            ranked.append(dict(row, best=best, chosen_us=times[route], best_us=times[best],
+                               loss_us=row["weight"] * (times[route] - times[best]),
+                               unstable=race["unstable"]))
+    ranked.sort(key=lambda r: r["loss_us"], reverse=True)
+    total = math.fsum(weights.values())
+    scored = captured_totals(ranked)
+    missing_by_reason = Counter()
+    for row in missing:
+        missing_by_reason[row["reason"]] += row["weight"]
+    return dict(loads=metadata, observed_weight=total,
+                coverage_pct=100 * scored["weight"] / total if total else None,
+                scored=scored, stable=captured_totals([r for r in ranked if not r["unstable"]]),
+                missing_weight=math.fsum(r["weight"] for r in missing),
+                missing_by_reason=missing_by_reason, missing=missing,
+                outside_profile=[query(key) for key in sorted(seen.keys() - weights.keys())],
+                ranked=ranked)
+
+
+def compare_captures(before, after):
+    """Intersect scored mass by (load, shape, actual width, lanes), never by graph ID."""
+    def cells(arm):
+        out = defaultdict(list)
+        for row in arm["ranked"]:
+            out[tuple(row[k] for k in route_race.KEYS), row["load"], row["lanes"]].append(row)
+        return out
+
+    a, b = cells(before), cells(after)
+    left, right, changes = [], [], []
+    for cell in sorted(a.keys() & b.keys()):
+        key, load, lanes = cell
+        wa, wb = (math.fsum(row["weight"] for row in arm[cell]) for arm in (a, b))
+        common = min(wa, wb)
+        costs = []
+        routes = []
+        for rows, dest, mass in ((a[cell], left, wa), (b[cell], right, wb)):
+            # Route frequencies within the cell are observations. Preserve that mix.
+            dest.extend(dict(r, weight=common * r["weight"] / mass) for r in rows)
+            costs.append(math.fsum(r["weight"] * r["chosen_us"] for r in rows) / mass)
+            routes.append({r["chosen"]: r["weight"] / mass for r in rows})
+        if routes[0].keys() != routes[1].keys() or any(
+                not math.isclose(share, routes[1][name]) for name, share in routes[0].items()):
+            changes.append(dict(query(key), load=load, lanes=lanes, weight=common,
+                                before=routes[0], after=routes[1],
+                                saved_us=common * (costs[0] - costs[1])))
+
+    def totals_on_overlap(left, right):
+        old, new = captured_totals(left), captured_totals(right)
+        saved = old["chosen_us"] - new["chosen_us"]
+        return dict(before=old, after=new, saved_us=saved if old["weight"] else None,
+                    saved_pct=100 * saved / old["chosen_us"] if old["chosen_us"] else None)
+
+    total = before["observed_weight"]
+    scored = totals_on_overlap(left, right)
+    common = scored["before"]["weight"]
+    stable = totals_on_overlap([r for r in left if not r["unstable"]],
+                               [r for r in right if not r["unstable"]])
+    changes.sort(key=lambda r: abs(r["saved_us"]), reverse=True)
+    return dict(weight=common, coverage_pct=100 * common / total if total else None,
+                before_only_weight=max(0, before["scored"]["weight"] - common),
+                after_only_weight=max(0, after["scored"]["weight"] - common),
+                scored=scored, stable=stable, changes=changes)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
     parser.add_argument("--census", type=Path, default=relative_census.CENSUS)
     parser.add_argument("--pci-id", type=lambda s: int(s, 0), required=True)
     parser.add_argument("--analyzer", type=Path)
+    parser.add_argument("--capture", nargs=2, type=Path, action="append",
+                        metavar=("PROJECTIONS", "GRAPHS"),
+                        help="records of one run, repeat once per load in the reference arm")
+    parser.add_argument("--compare", nargs=2, type=Path, action="append",
+                        metavar=("PROJECTIONS", "GRAPHS"),
+                        help="second arm, one pair for each --capture in matching load order")
     parser.add_argument("--missing-input", type=Path,
                         help="also export in-range calls absent from the archives to a new file")
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -169,6 +335,10 @@ def main():
     if (not 1 <= pci <= 65535 or bool(args.races) != bool(args.analyzer)
             or args.calls and args.missing_input):
         parser.error("supply a PCI device id and either --calls or --races with --analyzer")
+    if (args.capture or args.compare) and not args.races:
+        parser.error("--capture and --compare need --races and --analyzer")
+    if args.compare and len(args.compare) != len(args.capture or []):
+        parser.error("supply one --compare for each --capture in matching load order")
     weights, unknown = profile(args.census, args.model)
     if args.calls:
         keys = [k for k in weights if k[-1] <= route_race.MAX_TOKENS]
@@ -191,6 +361,13 @@ def main():
                 if row["reason"] == "unmeasured":
                     call = {name: row[name] for name in route_race.KEYS}
                     print(json.dumps(dict(call, pci_id=pci)), file=file)
+    if args.capture:
+        before = captured(args.capture, weights, measured, answers)
+        captures = dict(before=before)
+        if args.compare:
+            after = captured(args.compare, weights, measured, answers)
+            captures.update(after=after, common=compare_captures(before, after))
+        report = dict(host=report, captured=captures, timing="isolated_round_races")
     print(json.dumps(dict(report, model=args.model, pci_id=pci, arch=identity[0],
                           fit_kernel_sha256=identity[1], unknown_shapes=unknown),
                      indent=2, allow_nan=False))

@@ -153,3 +153,134 @@ def test_bad_native_menu_is_not_a_comparison(names):
     race = dict(times_us={"a": 1}, unstable=[])
     with pytest.raises(ValueError, match="distinct native fit candidates"):
         trace.summarize({key(4): 1}, {key(4): race}, {key(4): answer})
+
+
+def records(tmp_path, name, projections, graph_ids):
+    folder = tmp_path / name
+    folder.mkdir()
+    p, g = folder / "projections", folder / "graphs"
+    p.write_text("\n".join(projections))
+    g.write_text("".join(f"{i + 1} {graph}\n" for i, graph in enumerate(graph_ids)))
+    return p, g
+
+
+def launch(graph, route, lanes=1, t=4, suffix=""):
+    return f"capture.{graph}.generic.q4k.a8.store.decode.l{lanes}{suffix} {route} {t} 512 2048"
+
+
+def captured(loads, weights=None, unstable=()):
+    race = dict(times_us={"slow": 8, "fast": 4}, unstable=unstable)
+    # This host's duel is incomplete. An observed launch needs only the validated race menu.
+    answer = dict(executed="slow", duel=["absent"], fit_candidates=["slow", "fast"])
+    return trace.captured(loads, weights or {key(4): 8}, {key(4): race}, {key(4): answer})
+
+
+def test_replayed_decisions_are_local_to_a_load(tmp_path):
+    a = records(tmp_path, "a", [
+        launch(1, "slow"), launch(1, "slow"), launch(2, "fast", lanes=2, suffix=".table"),
+        launch(1, "other", t=12), launch(9, "fast"),
+        launch(1, "fast").replace("decode", "prefill"),
+        "generic.q4k.a8.store.decode.l1 fast 4 512 2048",
+    ], [1] * 9 + [2])
+    b = records(tmp_path, "b", [launch(1, "fast", lanes=4)], [1])
+    report = captured([a, b], {key(4): 8, key(8): 2})
+    # Equal loads, then replay frequencies within a load. ID 1 is reused by each process.
+    actual = {(r["load"], r["lanes"], r["chosen"]): r["weight"] for r in report["ranked"]}
+    assert actual == pytest.approx({(1, 1, "slow"): 3.6, (1, 2, "fast"): .4, (2, 4, "fast"): 4})
+    assert report["outside_profile"] == [trace.query(key(12))]
+    assert report["missing_by_reason"] == {"not_replayed": 2}
+    assert report["coverage_pct"] == pytest.approx(80)
+    assert report["scored"]["regret_pct"] == pytest.approx(45)
+    assert report["scored"]["within_3pct"] == pytest.approx(55)
+    assert "menu_regret_pct" not in report["scored"]
+
+
+def test_unpriced_observations_keep_their_weight(tmp_path):
+    a = records(tmp_path, "a", [
+        launch(1, "slow"), launch(1, "fast"), launch(2, "slow", suffix=".pair.table"),
+        launch(3, "new"), launch(4, "fast"), launch(5, "fast", lanes=0),
+    ], [1, 2, 3, 4, 5, 6])
+    report = captured([a], {key(4): 5}, unstable=["slow"])
+    assert report["loads"][0]["without_generic"] == 1
+    assert report["coverage_pct"] == pytest.approx(20)
+    assert report["missing_by_reason"] == pytest.approx({
+        "ambiguous_capture": 1, "paired_launch": 1, "untimed_capture": 1, "unknown_lanes": 1,
+    })
+    assert report["scored"]["weight"] + report["missing_weight"] == pytest.approx(5)
+    assert report["stable"]["weight"] == 0
+    assert report["stable"]["regret_pct"] is None
+    race = dict(times_us={"fast": 4}, unstable=[])
+    host = dict(executed="fast", fit_candidates=["slow", "fast"])
+    incomplete = trace.captured([a], {key(4): 5}, {key(4): race}, {key(4): host})
+    assert incomplete["coverage_pct"] == 0
+    assert incomplete["missing_by_reason"]["incomplete_menu"] == pytest.approx(2)
+
+
+def test_compare_only_common_scored_load_lane_and_width_mass(tmp_path):
+    a = records(tmp_path, "a", [launch(1, "slow"), launch(2, "fast", lanes=4)], [1, 1, 1, 2])
+    b = records(tmp_path, "b", [launch(8, "fast"), launch(9, "slow", lanes=2)], [8, 9, 9, 9])
+    before, after = captured([a]), captured([b])
+    assert before["scored"] == after["scored"]
+    common = trace.compare_captures(before, after)
+    assert common["weight"] == 2
+    assert common["before_only_weight"] == common["after_only_weight"] == 6
+    assert common["coverage_pct"] == 25
+    assert common["scored"]["saved_us"] == 8
+    assert common["scored"]["saved_pct"] == 50
+    assert common["scored"]["before"]["regret_pct"] == 100
+    assert common["scored"]["after"]["regret_pct"] == 0
+    assert common["changes"][0]["lanes"] == 1
+    assert trace.compare_captures(after, before)["scored"]["saved_pct"] == -100
+
+    c = records(tmp_path, "c", [launch(1, "slow", lanes=3)], [1])
+    no_overlap = trace.compare_captures(captured([a, c]), captured([c, a]))
+    assert no_overlap["coverage_pct"] == 0
+    assert no_overlap["scored"]["saved_us"] is no_overlap["scored"]["saved_pct"] is None
+
+
+def test_within_cell_route_frequencies_and_stable_slice(tmp_path):
+    a = records(tmp_path, "a", [launch(1, "slow"), launch(2, "fast")], [1, 1, 1, 2])
+    b = records(tmp_path, "b", [launch(3, "fast")], [3])
+    before, after = (captured([arm], unstable=["slow"]) for arm in (a, b))
+    common = trace.compare_captures(before, after)
+    assert common["changes"][0]["before"] == {"slow": .75, "fast": .25}
+    assert common["scored"]["before"]["within_3pct"] == 25
+    assert common["scored"]["saved_us"] == 24
+    assert common["stable"]["saved_pct"] is None
+    assert not trace.compare_captures(before, before)["changes"]
+
+
+def test_capture_cli_separates_host_from_executed(tmp_path, monkeypatch, capsys):
+    census = tmp_path / "census"
+    shape = dict(format="q4k", policy="a8", epilogue="store", n=512, k=2048)
+    census.write_text(json.dumps(dict(shape, models={"m": 1}, widths={"m": {"4": 1}})))
+    archive = tmp_path / "races.gz"
+    digest = "1" * 64
+    row = dict(query=dict(shape, tokens=4, pci_id=1), protocol="round", arch=89,
+               device="one", fit_kernel_sha256=digest, times_us={"slow": 8, "fast": 4}, unstable=[])
+    with gzip.open(archive, "wt", encoding="utf-8") as file:
+        print(json.dumps(row), file=file)
+    a = records(tmp_path, "a", [launch(1, "fast")], [1])
+    b = records(tmp_path, "b", [launch(1, "slow")], [1])
+    answer = dict(launch="graph", relative_fit="active", fit_arch=89, fit_kernel_sha256=digest,
+                  executed="slow", fit_candidates=["slow", "fast"], duel=["fast"])
+    monkeypatch.setattr(trace.subprocess, "run", lambda cmd, **kw: trace.subprocess.CompletedProcess(
+        cmd, 0, stdout=json.dumps(answer)))
+    argv = ["relative_trace", "--model", "m", "--pci-id", "1", "--census", str(census),
+            "--analyzer", "host", "--races", str(archive)]
+    monkeypatch.setattr(sys, "argv", [*argv, "--capture", *map(str, a), "--compare", *map(str, b)])
+    trace.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["host"]["scored"]["regret_pct"] == 100
+    assert result["host"]["scored"]["menu_regret_pct"] == 0
+    assert result["captured"]["before"]["scored"]["regret_pct"] == 0
+    assert result["captured"]["common"]["scored"]["saved_pct"] == -100
+    monkeypatch.setattr(sys, "argv", [*argv, "--compare", *map(str, b)])
+    with pytest.raises(SystemExit):
+        trace.main()
+
+
+def test_nonpositive_graph_id_rejected(tmp_path):
+    a = records(tmp_path, "a", [launch(1, "fast")], [0])
+    with pytest.raises(ValueError, match="invalid replay"):
+        captured([a])
