@@ -2243,6 +2243,67 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept, under the prefill profile, for BF16 and Q8_0 rows.
 - **Open.** NVFP4 and FP8 rows keep the four launches, 19 us at 27 tokens on an RTX 4090 for this kernel's 5.
 
+### WL09. Cooperative permuted I8 activation blocks
+
+- Gap: Family::I8Mma, Q4/Q5/Q6 G64 quantized activation. A CTA spans
+  256 consecutive token slots of one group, so adjacent lanes read
+  128-byte units a whole token stride apart. One thread finds 64
+  magnitudes and emits 16 permuted int8 words. Each group has eight
+  16-byte source words. Give a word to each of eight lanes. Compute
+  the maximum and integer sum in each octet, write the even and odd
+  four-code words at their transposed positions. Keep the same CTA
+  count, group-major metadata, padded token rows and 64-byte code
+  layout. Compare a token-major scheduling alternative as well.
+- Frozen 2026-12-27. Expect time ratio 0.30–0.75 vs be4cf0f8b at
+  T128–2048, 0.75–1.2 on calls mostly padding T1–16. Compare all
+  bytes and require >=1.05x geometric mean and no repeatable losses
+  above 2% in the changed product path. Test K2048–16384, varying
+  pitch and padding, warm ABBA graphs. No route or cost changes.
+
+### WL11. Expose the I8 token tile as a grid axis
+
+- WL09's looped octet shape lost on small calls. The padded I8 token
+  extent is a multiple of 256. Assign one block to one group and 256
+  tokens, addressing the group and tile directly via grid Y and X.
+  Compare a full-scalar variant, partial unrolling with octets, and
+  the equivalent mapping where eight independent input word loads
+  overlap. Preserve both the CTA count and the I8 permutation.
+- Frozen 2026-12-27. Predict 0.6–0.9 for scalar at small calls,
+  0.35–0.8 for octets on long K. WL09 benchmarks, same acceptance.
+
+### WL14. Hide the cooperative I8 loop on long grids
+
+- The WL11 octets issue eight groups per worker. On a sparse grid
+  their loop depth costs more than coalescing saves. Keep the fully
+  unrolled form only for at least 256 CTAs (at least 4 MiB of codes),
+  enough CTAs to cover all supported SMs plus a partial second wave.
+  Smaller grids and an extent beyond grid Y use the old kernel.
+  Grid X counts 256-token tiles, Y counts 64-value groups.
+- Frozen 2026-12-27. Test held-out K and padding boundaries in the
+  actual I8 envelope (sm_80+, K a multiple of 512). Expect a time
+  ratio 0.4–0.85 on the long grid. Byte agreement, >=1.05x geometric
+  mean and no repeatable losses over 2%, same protocol as WL09.
+- Result 2026-12-27. The original looped octet prototype on 4070 Ti
+  averaged 1.459x and fell to 0.792x. With the new grid the broad
+  variants still lost on small calls. On eight test GPUs the scalar
+  grid averaged 1.021x. One, two and eight iterations unrolled gave
+  1.345x, 1.368x and 1.369x. These exploratory runs included standalone
+  quantizations on boards or K values the actual product cannot use.
+- The final long-grid checks used 3090, 4060 Ti, 4070 Ti, 4070 Ti Super,
+  4090, 5070 Ti and 5090. Each GPU ran 140 changed shapes twice.
+  Warm graph ABBA, median of ten timings per letter, four quantizations
+  per graph. All 1,960 results and all their individual pairs exceeded
+  1.05x. Geometric mean speedup 1.938x (time ratio 0.516), minimum
+  1.081x on 3090 K8192 T257, worst pair 1.075x. On 4090 K5120 T1024
+  the first comparison was 13.376 versus 6.144 microseconds.
+- The 866 controls, including stand-alone original-kernel pairs on
+  GV100 and 2080 Ti where the product is unavailable, averaged 1.000x,
+  minimum 0.975x. All measured planes matched exactly. An independent
+  test checks every code, scale, integer sum and padded token on both
+  sides of the launch boundary. The Q4, Q5 and Q6 products are checked
+  on selected output tokens against FP64 using the quantized activation.
+  Timing is for the isolated quantizer, with synthetic input only.
+
 ### AP. Qwen4's hyper-connection mix on int8 tiles in two passes (DECISIONS 162)
 - **Regime.** The mix of a prompt's call, 1 to 4 096 tokens, and since DECISIONS 194 of a round's under
   `fast`, `qwen4_hc_mix` of rank 256, down in Q8_0 and up in an integer format, boards whose tensor cores

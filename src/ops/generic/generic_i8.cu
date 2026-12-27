@@ -176,9 +176,67 @@ __global__ __launch_bounds__(kI8QuantThreads) void i8_quantize_kernel(
     sums[task]   = qsum;
 }
 
-// The quantizer's DRAM bytes and grid, counted from the kernel above for the cost model
+// A lane owns eight consecutive inputs, and emits their four even and
+// four odd codes into the I8 matrix permutation. A CTA still owns 256
+// groups so the route's launch and byte counts do not change.
+__global__ __launch_bounds__(kI8QuantThreads) void i8_octet_kernel(
+    const __nv_bfloat16* __restrict__ x, int ldx, int k, int tokens, int padded,
+    std::int8_t* __restrict__ codes, float* __restrict__ scales, int* __restrict__ sums) {
+    static_assert(kI8QuantThreads == 256 && kI8QuantGroup == 64);
+    const int lane = threadIdx.x & 7;
+    // The eight values at offset 8*lane go to two words, four words apart.
+    // The outer split is j = lane & 1, the inner word is t = lane / 2.
+    const int pos   = 8 * (lane & 1) + (lane >> 1);
+    const int group = blockIdx.y;
+#pragma unroll
+    for (int n = 0; n < 8; ++n) {
+        const int token = blockIdx.x * kI8QuantThreads + (threadIdx.x / 8) + n * 32;
+        unsigned even = 0, odd = 0;
+        int sum    = 0;
+        float amax = 0.0F;
+        if (token < tokens) {
+            const auto* src = x + static_cast<std::int64_t>(token) * ldx + group * kI8QuantGroup;
+            const auto in   = reinterpret_cast<const uint4*>(src)[lane];
+            const unsigned data[4] = {in.x, in.y, in.z, in.w};
+            float v[8];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                v[2 * i]     = __uint_as_float(data[i] << 16);
+                v[2 * i + 1] = __uint_as_float(data[i] & 0xffff0000U);
+                amax         = fmaxf(amax, fmaxf(fabsf(v[2 * i]), fabsf(v[2 * i + 1])));
+            }
+            // A whole octet belongs to a token. Padded octets skip both
+            // reductions and write zeros in the same layout.
+            const unsigned mask = 0xffU << (threadIdx.x & 24);
+#pragma unroll
+            for (int d = 4; d > 0; d >>= 1) amax = fmaxf(amax, __shfl_xor_sync(mask, amax, d, 8));
+            const float inv = amax > 0.0F ? 127.0F / amax : 0.0F;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const int lo = max(-127, min(127, __float2int_rn(v[2 * i] * inv)));
+                const int hi = max(-127, min(127, __float2int_rn(v[2 * i + 1] * inv)));
+                even |= (static_cast<unsigned>(lo) & 255U) << (i * 8);
+                odd |= (static_cast<unsigned>(hi) & 255U) << (i * 8);
+                sum += lo + hi;
+            }
+#pragma unroll
+            for (int d = 4; d > 0; d >>= 1) sum += __shfl_xor_sync(mask, sum, d, 8);
+        }
+        auto* dst    = reinterpret_cast<unsigned*>(codes + static_cast<std::int64_t>(token) * k +
+                                                   group * kI8QuantGroup);
+        dst[pos]     = even;
+        dst[pos + 4] = odd;
+        if (lane == 0) {
+            const auto slot = static_cast<std::int64_t>(group) * padded + token;
+            scales[slot]    = amax / 127.0F;
+            sums[slot]      = sum;
+        }
+    }
+}
+
+// The quantizer's DRAM bytes and grid, counted from both kernels above for the cost model
 // (route_cost::kQuantI8BytesPerValue / kQuantI8PadBytesPerValue / kQuantThreadsPerCta, #613
-// PR-8a): a thread's group of a real token reads its kI8QuantGroup BF16 values (kI8QuantLoads
+// PR-8a): each group of a real token reads its kI8QuantGroup BF16 values (kI8QuantLoads
 // uint4 loads) and writes its codes (kI8QuantStores uint4 stores of I8QuantCodes), an FP32 scale
 // and an int32 sum; a padding token's group writes the same and reads nothing. The group is the
 // tiles' activation scale group (i8_position's k-permutation, kI8StageK). A change of the group,
@@ -442,10 +500,20 @@ void launch_i8(int schedule, int bits, Epilogue epilogue, const GemmArgs& args,
     const std::int64_t tasks = static_cast<std::int64_t>(padded) * (args.k / kI8QuantGroup);
     // A described launch (i8 route_resources) quantizes nothing.
     if (kernel_describe_target() == nullptr) {
-        i8_quantize_kernel<<<static_cast<unsigned>((tasks + kI8QuantThreads - 1) / kI8QuantThreads),
-                             kI8QuantThreads, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(args.x), args.ldx, args.k, args.tokens, padded, codes,
-            scales, sums);
+        const auto* x     = static_cast<const __nv_bfloat16*>(args.x);
+        const int groups  = args.k / kI8QuantGroup;
+        const auto blocks = static_cast<unsigned>((tasks + kI8QuantThreads - 1) / kI8QuantThreads);
+        // Long grids hide the cooperating lanes' eight successive tokens.
+        // Each grid still covers 256 groups per CTA. i8_padded_tokens
+        // rounds the token count to a multiple of kI8QuantThreads.
+        if (blocks >= 256 && groups <= kMaxGridYZ && padded % kI8QuantThreads == 0) {
+            const dim3 grid(padded / kI8QuantThreads, groups);
+            i8_octet_kernel<<<grid, kI8QuantThreads, 0, stream>>>(x, args.ldx, args.k, args.tokens,
+                                                                  padded, codes, scales, sums);
+        } else {
+            i8_quantize_kernel<<<blocks, kI8QuantThreads, 0, stream>>>(
+                x, args.ldx, args.k, args.tokens, padded, codes, scales, sums);
+        }
         CUDA_CHECK(cudaGetLastError());
     }
     switch (epilogue) {

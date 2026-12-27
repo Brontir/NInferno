@@ -200,7 +200,8 @@ inline constexpr Scalar kQuantI8PadBytesPerValue{
     {1.125}, Provenance::Counted, "quant_i8_pad_bytes_per_value"};
 inline constexpr Scalar kQuantMmqBytesPerValue{
     {3.125}, Provenance::Counted, "quant_mmq_bytes_per_value"};
-// The quantizers' CTAs: W4A8 and I8 a thread a block or group in CTAs of 256 threads; MMQ a CTA of
+// W4A8 and I8 cover 256 blocks or groups per 256-thread CTA (I8's cooperative
+// quantizer uses eight lanes per group over eight iterations). MMQ uses a CTA of
 // 128 threads a column and 512 values of K (ggml_mmq.cu quantize_activation). Their dispatch ramp
 // reads these grids (launch_facts.h ramp_seconds).
 inline constexpr Scalar kQuantThreadsPerCta{{256.0}, Provenance::Counted, "quant_threads_per_cta"};
