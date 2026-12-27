@@ -606,6 +606,29 @@ int filtered_distribution_contract() {
            verify_distribution("sample top-k/top-p/min-p", result.tokens, oracle);
 }
 
+// The 33rd retained key crosses a warp. A second partial, an incomplete tile and a masked
+// physical tail must not change the tie break, including across signed zero.
+int tied_shortlist_contract() {
+    constexpr int vocab = 521;
+    std::vector<float> column(vocab + 3, -15.0f);
+    for (int i = 0; i < 70; ++i) { column[7 * i] = i % 2 ? -0.0f : 0.0f; }
+    column[vocab - 1] = 1.0f;
+    column[vocab]     = 99.0f;
+    int failures      = 0;
+    for (int cap : {31, 33, kMaximumTopK}) {
+        ops::SamplingConfig config;
+        config.temperature = 1.0f;
+        config.top_k       = cap;
+        config.seed        = 987321;
+        const auto oracle  = distribution_oracle(column, vocab, config);
+        const auto result =
+            run_repeated(column, vocab, 8192, 8, config, 17, ops::kSamplePurposeDecode);
+        failures += result.integrity_failures;
+        failures += verify_distribution("sample tied shortlist", result.tokens, oracle);
+    }
+    return failures;
+}
+
 int capped_distribution_contract() {
     // The widest public top_k over a few more candidates than it keeps.
     constexpr int columns = kMaximumTopK + 8;
@@ -1389,6 +1412,7 @@ int main() {
     failures += deterministic_stochastic_contract();
     failures += heterogeneous_batch_contract();
     failures += filtered_distribution_contract();
+    failures += tied_shortlist_contract();
     failures += capped_distribution_contract();
     failures += many_lanes_distribution_contract();
     failures += uneven_groups_contract();

@@ -12,7 +12,6 @@
 #include "ops/common/score_id_order.cuh"
 #include "ninferno/ops/sampling.h"
 
-#include <cub/block/block_merge_sort.cuh>
 #include <cub/warp/warp_merge_sort.cuh>
 
 #include <cuda_bf16.h>
@@ -22,8 +21,6 @@
 
 namespace ninferno::ops {
 
-using SamplingPartialSort =
-    cub::BlockMergeSort<unsigned long long, kSamplerBlock, kSamplerItemsPerThread>;
 inline constexpr int kSamplingTileWarps              = kSamplerBlock / 32;
 
 // The maximum over the lanes of a mask of the low power-of-two lanes. NINFERNO-SPECIAL(arch:sm75):
@@ -53,32 +50,20 @@ inline constexpr int kSamplingTileIndexBits          = 9;
 inline constexpr unsigned int kSamplingTileIndexMask = (1u << kSamplingTileIndexBits) - 1u;
 static_assert(kSamplerPartialTileItems == (1 << kSamplingTileIndexBits));
 
-using SamplingTileWarpSort     = cub::WarpMergeSort<unsigned long long, kSamplerItemsPerThread>;
-using SamplingBf16TileWarpSort = cub::WarpMergeSort<unsigned int, kSamplerItemsPerThread>;
-
+using SamplingTileWarpSort = cub::WarpMergeSort<unsigned long long, kSamplerItemsPerThread>;
 struct SamplingTileTopKStorage {
     typename SamplingTileWarpSort::TempStorage warp[kSamplingTileWarps];
     unsigned long long candidates[kSamplingTileWarps * kSamplerCandidateCap];
 };
 
-struct SamplingBf16TileTopKStorage {
-    typename SamplingBf16TileWarpSort::TempStorage warp[kSamplingTileWarps];
-    unsigned int candidates[kSamplingTileWarps * kSamplerCandidateCap];
-};
-
 union SamplingPartialTopKStorage {
-    SamplingTileTopKStorage fp32;
-    SamplingBf16TileTopKStorage bf16;
+    SamplingTileTopKStorage small;
+    unsigned long long fp32[(2 * kSamplingTileWarps - 2) * kSamplerCandidateCap];
+    unsigned int bf16[(2 * kSamplingTileWarps - 2) * kSamplerCandidateCap];
 };
 
 struct SamplingKeyGreater {
     __device__ __forceinline__ bool operator()(unsigned long long a, unsigned long long b) const {
-        return a > b;
-    }
-};
-
-struct SamplingUintGreater {
-    __device__ __forceinline__ bool operator()(unsigned int a, unsigned int b) const {
         return a > b;
     }
 };
@@ -100,6 +85,33 @@ __device__ inline unsigned long long sampling_block_max_key(unsigned long long k
             const unsigned long long other = __shfl_down_sync(kMask, key, offset);
             if (other > key) { key = other; }
         }
+    }
+    return key;
+}
+
+// A raw BF16 score and tile id fit one word. An adjusted FP32 score retains both.
+// NINFERNO-SPECIAL(arch:sm75): before redux.sync, reduce full keys as in the group pass.
+template <class Key>
+__device__ __forceinline__ Key sampling_tile_max(Key key, Key* warp_keys) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    if constexpr (sizeof(Key) == 8) { return sampling_block_max_key(key, warp_keys); }
+#endif
+    const auto winner = [](Key k) {
+        if constexpr (sizeof(Key) == 4) {
+            return lanes_max<0xffffffffu>(k);
+        } else {
+            const auto high = static_cast<unsigned int>(k >> 32);
+            const auto best = lanes_max<0xffffffffu>(high);
+            const auto low =
+                lanes_max<0xffffffffu>(high == best ? static_cast<unsigned int>(k) : 0u);
+            return (static_cast<unsigned long long>(best) << 32) | low;
+        }
+    };
+    key = winner(key);
+    if ((threadIdx.x & 31) == 0) { warp_keys[threadIdx.x >> 5] = key; }
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        key = winner(threadIdx.x < kSamplingTileWarps ? warp_keys[threadIdx.x] : Key{});
     }
     return key;
 }
@@ -219,37 +231,39 @@ __device__ inline void sampling_store_tile_topk(unsigned long long (&keys)[kSamp
     }
 }
 
-__device__ inline void sampling_store_bf16_tile_topk(unsigned int (&keys)[kSamplerItemsPerThread],
-                                                     int cap, int tile_start,
-                                                     SamplingWorkspace workspace, int col,
-                                                     int partial,
-                                                     SamplingBf16TileTopKStorage& storage) {
-    const int warp = static_cast<int>(threadIdx.x) >> 5;
-    const int lane = static_cast<int>(threadIdx.x) & 31;
-    SamplingBf16TileWarpSort(storage.warp[warp]).Sort(keys, SamplingUintGreater{});
+template <class Key>
+__device__ __forceinline__ void sampling_store_tile(Key (&keys)[kSamplerItemsPerThread], int cap,
+                                                    int tile_start, SamplingWorkspace workspace,
+                                                    int col, int partial, Key* scratch) {
+    static_assert(kSamplerItemsPerThread == 2 && kSamplingTileWarps == 8);
+    const int lane = threadIdx.x & 31;
+    // Create a bitonic 64-key run from two oppositely ordered halves in each warp.
+    Key a = keys[0], b = keys[1];
 #pragma unroll
-    for (int item = 0; item < kSamplerItemsPerThread; ++item) {
-        const int rank = lane * kSamplerItemsPerThread + item;
-        if (rank < kSamplerCandidateCap) {
-            storage.candidates[warp * kSamplerCandidateCap + rank] = keys[item];
+    for (int width = 2; width <= 32; width *= 2) {
+#pragma unroll
+        for (int delta = width / 2; delta; delta /= 2) {
+            const Key other_a = __shfl_xor_sync(0xffffffffu, a, delta);
+            const Key other_b = __shfl_xor_sync(0xffffffffu, b, delta);
+            const bool low    = bool(lane & width) != bool(lane & delta);
+            a                 = low ? min(a, other_a) : max(a, other_a);
+            b                 = low ? max(b, other_b) : min(b, other_b);
         }
     }
-    __syncthreads();
-
-    if (warp != 0) { return; }
-    if (lane < kSamplingTileWarps) {
-        constexpr unsigned int kMergeMask = (1u << kSamplingTileWarps) - 1u;
-        int position                      = 0;
-        for (int rank = 0; rank < cap; ++rank) {
-            const unsigned int key     = storage.candidates[lane * kSamplerCandidateCap + position];
-            const unsigned int best    = lanes_max<kMergeMask>(key);
-            const unsigned int winners = __ballot_sync(kMergeMask, key == best);
-            const int source           = __ffs(static_cast<int>(winners)) - 1;
-            if (lane == 0) {
-                const int off = sampling_partial_offset(workspace, col, partial, rank);
-                workspace.partial_keys[off] = sampling_expand_bf16_tile_sort_key(best, tile_start);
+    sampling_order_run(a, b);
+    sampling_merge_lists<kSamplingTileWarps>(scratch, a, b);
+    if (threadIdx.x >= 32) return;
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int rank = lane + 32 * i;
+        if (rank < cap) {
+            const Key key = i ? b : a;
+            const int off = sampling_partial_offset(workspace, col, partial, rank);
+            if constexpr (sizeof(Key) == 4) {
+                workspace.partial_keys[off] = sampling_expand_bf16_tile_sort_key(key, tile_start);
+            } else {
+                workspace.partial_keys[off] = key;
             }
-            if (lane == source) { ++position; }
         }
     }
 }
@@ -301,11 +315,15 @@ __device__ __forceinline__ int sampling_dist_offset(int col, int j) {
     return col * kSamplerCandidateCap + j;
 }
 
-// True when a row needs the adjusted-logit route: penalties or an allowed-token mask. Without
-// either, every route keeps its exact raw-logit fast path.
-__device__ __forceinline__ bool sampling_has_penalties(const SamplingConfig& c) {
+// Only count-based penalties need committed counts and the speculative prefix. A bias
+// or a mask alone still takes the adjusted route.
+__device__ __forceinline__ bool sampling_uses_counts(const SamplingConfig& c) {
     return c.presence_penalty != 0.0f || c.frequency_penalty != 0.0f ||
-           c.repetition_penalty != 1.0f || c.logit_bias != nullptr;
+           c.repetition_penalty != 1.0f;
+}
+
+__device__ __forceinline__ bool sampling_has_penalties(const SamplingConfig& c) {
+    return sampling_uses_counts(c) || c.logit_bias != nullptr;
 }
 
 __device__ __forceinline__ bool sampling_adjusts(const SamplingConfig& c) {
@@ -403,14 +421,8 @@ struct SamplingRoundPrefix {
     int own                   = -1;
 };
 
-// Applies the allowed-token mask and presence/frequency penalties to a raw logit. A disallowed
-// token becomes -inf. The scan of `prefix` is bounded by k and
-// only runs when penalties are active, so it is free on the no-penalty path. `column` selects
-// the mask row: 0 for sample(), the verify column for speculative acceptance.
-__device__ __forceinline__ float sampling_penalized_logit(float raw, int v, const SamplingConfig& c,
-                                                          const SamplingRoundPrefix& prefix) {
-    float x = raw;
-    if (!sampling_has_penalties(c)) { return x; }
+__device__ __forceinline__ float sampling_apply_penalties(float x, const SamplingConfig& c,
+                                                          float bias, int stored, int added) {
     if (c.logit_bias != nullptr) {
         // -100 (kLogitBiasLimit) is OpenAI's ban: the token loses to every token that is not
         // banned, whatever its logit and whatever a repetition_penalty below 1 would make of a
@@ -418,22 +430,74 @@ __device__ __forceinline__ float sampling_penalized_logit(float raw, int v, cons
         // kPromptTokenSeen). It stays finite, above a mask's -inf: where a constraint leaves only
         // banned tokens, the choice is still one the constraint allows (and a distribution over
         // them stays defined) rather than a tie of -inf candidates.
-        const float bias = c.logit_bias[v];
         if (bias <= -100.0f) { return kBannedLogit; }
         x += bias;
     }
-    const int stored = c.token_counts != nullptr ? c.token_counts[v] : 0;
-    int cnt          = stored & ~kPromptTokenSeen;
-    for (int j = 0; j < prefix.length; ++j) {
-        if (prefix.chain[j] == v) { ++cnt; }
-    }
-    if (prefix.own == v) { ++cnt; }
+    const int cnt = (stored & ~kPromptTokenSeen) + added;
     if (c.repetition_penalty != 1.0f && (cnt > 0 || (stored & kPromptTokenSeen) != 0)) {
         x = x > 0.0f ? x / c.repetition_penalty : x * c.repetition_penalty;
     }
     if (cnt > 0) { x -= c.presence_penalty; }
     if (c.frequency_penalty != 0.0f) { x -= c.frequency_penalty * static_cast<float>(cnt); }
     return x;
+}
+
+// The caller handles token masks. Count draft occurrences only for count-based penalties.
+__device__ __forceinline__ float sampling_penalized_logit(float raw, int v, const SamplingConfig& c,
+                                                          const SamplingRoundPrefix& prefix) {
+    if (!sampling_has_penalties(c)) { return raw; }
+    const float bias  = c.logit_bias != nullptr ? c.logit_bias[v] : 0.0f;
+    const bool counts = sampling_uses_counts(c);
+    const int stored  = counts && c.token_counts != nullptr ? c.token_counts[v] : 0;
+    int added         = 0;
+    if (counts) {
+        for (int j = 0; j < prefix.length; ++j) { added += prefix.chain[j] == v; }
+        added += prefix.own == v;
+    }
+    return sampling_apply_penalties(raw, c, bias, stored, added);
+}
+
+// Load both stripe tokens, their biases and their counts before consuming either. The draft
+// prefix belongs to the column, so one walk supplies both counts.
+__device__ __forceinline__ void
+sampling_adjusted_tile_keys(const __nv_bfloat16* logits, int vocab, int start,
+                            const SamplingConfig& cfg, const std::uint32_t* stage,
+                            unsigned long long (&keys)[kSamplerItemsPerThread],
+                            const SamplingRoundPrefix& prefix = {}) {
+    static_assert(kSamplerItemsPerThread == 2);
+    const int first   = start + threadIdx.x;
+    const bool counts = sampling_uses_counts(cfg);
+    float raw[2] = {}, bias[2] = {};
+    int stored[2] = {}, added[2] = {};
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int v = first + i * kSamplerBlock;
+        if (v < vocab) {
+            raw[i] = __bfloat162float(logits[v]);
+            if (cfg.logit_bias) bias[i] = cfg.logit_bias[v];
+            if (counts && cfg.token_counts) stored[i] = cfg.token_counts[v];
+        }
+    }
+    if (counts) {
+#pragma unroll 4
+        for (int j = 0; j < prefix.length; ++j) {
+            const int token = prefix.chain[j];
+            added[0] += token == first;
+            added[1] += token == first + kSamplerBlock;
+        }
+        added[0] += prefix.own == first;
+        added[1] += prefix.own == first + kSamplerBlock;
+    }
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int v        = first + i * kSamplerBlock;
+        const int offset   = v - start;
+        const bool allowed = stage == nullptr || (stage[offset / 32] & (1u << (offset % 32)));
+        const float x      = allowed
+                                 ? sampling_apply_penalties(raw[i], cfg, bias[i], stored[i], added[i])
+                                 : -CUDART_INF_F;
+        keys[i]            = v < vocab ? sampling_sort_key(x, v) : 0ull;
+    }
 }
 
 __device__ __forceinline__ float sampling_adjusted_logit(float raw, int v, const SamplingConfig& c,

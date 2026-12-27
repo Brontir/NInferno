@@ -2,7 +2,7 @@
 
 // Implements: include/ninferno/ops/sampling.h
 // Match: contiguous BF16 logits, physical stride >= token domain, and at most
-// sixteen columns on the multi-block route.
+// sixty-four columns on the multi-block route.
 // Algorithm assumptions: 256-thread/2-item partial tiles feed bounded top-64
 // group merges through caller-owned workspace; unsupported finite geometries
 // use the single-block fallback (top-20).
@@ -119,7 +119,7 @@ __launch_bounds__(kSamplerBlock) __global__
     const SamplingConfig cfg = cfg_ptr[col];
     if (partial == 0 && threadIdx.x == 0) { workspace.group_done[col] = 0; }
 
-    __shared__ typename SamplingPartialSort::TempStorage sort_storage;
+    __shared__ SamplingPartialTopKStorage topk_storage;
     __shared__ unsigned long long greedy_warp_keys[kSamplerBlock / 32];
     unsigned long long keys[kSamplerItemsPerThread];
 
@@ -129,46 +129,55 @@ __launch_bounds__(kSamplerBlock) __global__
     const std::int64_t base = static_cast<std::int64_t>(col) * physical_rows;
     const int tile_start    = partial * kSamplerPartialTileItems;
     __shared__ __align__(16) std::uint32_t mask_stage[kSamplerPartialTileItems / 32];
+    if (!adjusted) {
+        unsigned int raw_keys[kSamplerItemsPerThread];
+#pragma unroll
+        for (int item = 0; item < kSamplerItemsPerThread; ++item) {
+            const int local = item * blockDim.x + threadIdx.x;
+            const int v     = tile_start + local;
+            raw_keys[item]  = 0u;
+            if (v < token_domain) {
+                // Keep score_id_order_key's NaN-as-minus-infinity rule on the compact key.
+                const auto raw    = logits[base + v];
+                const auto ranked = (__bfloat16_as_ushort(raw) & 0x7fffu) > 0x7f80u
+                                        ? __ushort_as_bfloat16(0xff80u)
+                                        : raw;
+                raw_keys[item]    = sampling_bf16_tile_sort_key(ranked, local);
+            }
+        }
+        if (greedy) {
+            const unsigned int best =
+                sampling_tile_max(max(raw_keys[0], raw_keys[1]), topk_storage.bf16);
+            if (threadIdx.x == 0) {
+                const int off               = sampling_partial_offset(workspace, col, partial, 0);
+                workspace.partial_keys[off] = sampling_expand_bf16_tile_sort_key(best, tile_start);
+            }
+            return;
+        }
+        sampling_store_tile(raw_keys, cap, tile_start, workspace, col, partial, topk_storage.bf16);
+        return;
+    }
     sampling_acquire_token_mask(cfg);
     const std::uint32_t* stage = nullptr;
     if (cfg.token_mask != nullptr) {
         sampling_stage_mask_words(cfg, 0, tile_start, kSamplerPartialTileItems, mask_stage);
         stage = mask_stage;
     }
-#pragma unroll
-    for (int item = 0; item < kSamplerItemsPerThread; ++item) {
-        const int v = tile_start + item * blockDim.x + threadIdx.x;
-        if (v < token_domain) {
-            const float raw = __bfloat162float(logits[base + v]);
-            const float x   = adjusted ? sampling_staged_logit(raw, v, cfg, stage, tile_start) : raw;
-            keys[item]      = sampling_sort_key(x, v);
-        } else {
-            keys[item] = 0ull;
-        }
-    }
+    sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys);
     if (greedy) {
         unsigned long long best = keys[0];
 #pragma unroll
         for (int item = 1; item < kSamplerItemsPerThread; ++item) {
             if (keys[item] > best) { best = keys[item]; }
         }
-        best = sampling_block_max_key(best, greedy_warp_keys);
+        best = sampling_tile_max(best, greedy_warp_keys);
         if (threadIdx.x == 0) {
             const int off               = sampling_partial_offset(workspace, col, partial, 0);
             workspace.partial_keys[off] = best;
         }
         return;
     }
-    SamplingPartialSort(sort_storage).Sort(keys, SamplingKeyGreater{});
-
-#pragma unroll
-    for (int item = 0; item < kSamplerItemsPerThread; ++item) {
-        const int rank = threadIdx.x * kSamplerItemsPerThread + item;
-        if (rank < cap) {
-            const int off               = sampling_partial_offset(workspace, col, partial, rank);
-            workspace.partial_keys[off] = keys[item];
-        }
-    }
+    sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.fp32);
 }
 
 __launch_bounds__(kSamplerGroupBlock) __global__ void sampling_group_finalize_sample_kernel(

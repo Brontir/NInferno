@@ -2311,3 +2311,117 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 62 | 19.50 | 9.05 | 1.570 | 2.142 | 2.543 | 0.998 |
 | 5070 Ti | 62 | 19.60 | 8.28 | 1.551 | 2.417 | 3.428 | 1.002 |
 | 5090 | 62 | 17.34 | 7.29 | 1.523 | 2.367 | 3.344 | 1.003 |
+
+### WS01. Shortlist within one sampling tile
+
+- **Regime.** BF16 sample and speculative sampling partials, T = 1 to 64 over the 512-row
+  multiblock tiles, sm70 to sm120a. DECISIONS records 0.75 ms of sampling in a 64-column pass.
+- **Law.** A sample sorts all 512 keys to emit at most 64. The speculative implementation sorts
+  eight lists of 64, then serializes up to 64 dependent reads and winner ballots in eight lanes.
+  A shared load on sm89 takes 24.132 clocks (isa_facts), before those ballots. The compute and
+  communication after each tile's 1 KiB of input dominate.
+- **Variant.** Rank pairs of keys by warp shuffle, halve the number of sorted lists three times
+  with fixed-width merges and retain only their leading 64. Use tile-local BF16 keys where exact.
+- **Prediction (frozen 2026-12-27).** On each board and width, 0.30 to 0.90 of time at K=20,40,64.
+  For speculative K below 16 the old ballot loop may win and should remain if so. No scratch ABI
+  change. Exact keys, ids and counts, >=1.05x per target cell, reject repeatable >2% outside loss.
+  Compare be4cf0f8b and candidate via graph ABBA on 4070 Ti then across architectures.
+
+### WS01a. Keep the survivor in registers
+
+- **Regime and law.** WS01 lost 9% on an adjusted greedy control and 12% on adjusted speculative
+  K=1 in its first 4070 Ti run. Writing both children used 14 lists of 64 keys, 7 KiB per
+  partial block for FP32 keys, and loaded each survivor again. Retain the even child in registers,
+  staging only the odd child, seven lists and the same three barriers. WS02 uses 15 such lists.
+- **Prediction (frozen 2026-12-27).** Cut another 3–15% from positive-temperature WS01 and
+  WS02 on each board. Same ABBA and gates against be4cf0f8b. This is a refinement of both.
+
+### WS01b. Greedy control on the sampler tile and a short adjusted list
+
+- **Regime and law.** WS01a did not recover the greedy loss. Test the original list merge and
+  remove the 5+5 chained 64-bit lane exchanges of the greedy control. Reduce high words and the
+  low words of the winners, using the existing lanes_max (shuffles before sm80). Retain the
+  shorter ballot-based speculative FP32 path when the cap fits a half-warp.
+- **Prediction (frozen 2026-12-27).** Same WS01 gates against be4cf0f8b. Positive temperature
+  raw keys at 0.30–0.90 of time. Aim for 0.80–1.02 in greedy controls on sm80+, parity on earlier
+  boards. Compare adjusted speculative K=1,8,20 separately.
+
+### WS01c. Compact the greedy tile, specialize only the reduction primitive
+
+- **Regime and law.** WS01b missed the control bound on sm70/75 (up to 13.1%, adjusted), and
+  one 4070 Ti Super greedy shape (3.9%, raw). The older ISAs pay for two serial shuffle chains,
+  one for each word, rather than a pair of hardware reductions. Use the same 32-bit BF16 keys
+  in raw greedy rows. For adjusted scores before sm80 compare both words together and use the
+  actual eight warp winners in the final tree, cutting that chain from five to three steps.
+- **Prediction (frozen 2026-12-27).** Same WS01 gates against be4cf0f8b. Positive temperature
+  raw keys at 0.30–0.90 of time, controls at 0.80–1.02, each board. Compare both ordinary and
+  speculative controls separately, including the small adjusted lists.
+
+### WS01d. Adjusted greedy row tie order by ballot
+
+- **Regime and law.** WS01c recovered all raw greedy controls, but adjusted greedy on sm70/75
+  still lost up to 10.3%. Count the winner once in each warp by the maximum high word. A pair
+  of ballots resolves its tied ids: lower half then upper, lowest lane within each. This order
+  follows the partial's two striped loads. Cross-warp ties still use the full key.
+- **Prediction (frozen 2026-12-27).** Same WS01 targets and ABBA. Greedy controls 0.80–1.02 of
+  baseline, including an additional penalty test. Reject repeatable >2% outside loss.
+
+### WS05. Skip count lookups and draft history on a bias-only row
+
+- **Regime and law.** Adjusted speculative and ordinary BF16 sampling partials, T = 1 to 64.
+  For a row applying only logit bias, the old adjustment can read an occurrence count and
+  scans up to T−1 draft ids per token despite applying no count-based penalty. WS01 measured
+  a substantial fixed cost on these rows. Exit after the bias (including the finite ban) if
+  all three count-based penalties are inactive.
+- **Prediction (frozen 2026-12-27).** 0.60–0.92 of WS01 time on speculative bias rows with T >= 8,
+  0.85–1.02 on ordinary rows. Exact keys, ids, counters and probabilities. 1.05x per target cell,
+  no repeatable >2% outside loss. Graph ABBA on sm89 then sm70 to sm120a, actual penalties as a
+  control. No workspace change.
+
+### WS01e. Bound history work on adjusted partials
+
+- **Regime and law.** WS01d did not fix adjusted greedy losses on pre-redux architectures. Keep
+  the original paired reduction on those devices. A genuine penalty reads the same prefix for
+  both stripe tokens, a total of 2C dependent draft loads at prefix length C. Put four draft
+  loads in flight together in a loop and include WS05's zero-history branch for bias alone.
+- **Prediction (frozen 2026-12-27).** Same WS01 gates against be4cf0f8b. Positive temperature
+  0.30–0.90 of time, controls at 0.80–1.02, each board. WS05 is part of this proposal unless
+  validated independently. Exact keys, counts, ids and probabilities.
+
+### WS01f. Issue both stripes before computing adjusted scores
+
+- **Regime and law.** WS01e met the Turing controls but missed three Volta penalty cases,
+  by up to 9.2%. Each thread reads two BF16 logits with optional FP32 biases and counts.
+  Issue both sets of independent reads before computing either score. Count both stripe ids
+  in one prefix loop to halve the history reads. Reuse the scalar penalty formula.
+- **Prediction (frozen 2026-12-27).** Same WS01 gates against the unchanged partials in WS02.
+  Adjusted positive-temperature ordinary and long speculative lists at 0.30–0.90 of time,
+  greedy and short adjusted speculative controls at 0.75–1.02. Retain all other WS01 cases.
+
+- **GPU A/B.** WS02 (1a992bc2a) vs the changed partials. Two CUDA graph ABBA runs per board, eight
+  identical launches per graph, median of seven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded synthetic logits, no claim
+  about end-to-end inference. Checked partial keys against a CPU sort, exact picks, counts,
+  distributions where exposed, and counter reset against the old kernels.
+- **Observed.** 513/513 target cells reached 1.05x.
+  32 ordinary and 25 speculative targets per board, K=1,8,20,40,64 on 32768 to 524288
+  tokens. Greedy rows and adjusted speculative lists of up to 32 are the 19 controls. The latter
+  keep the old ballot merge for a whole warp of ranks, a conservative extension beyond the
+  half-warp prototype. Raw keys use 32 bits and adjusted keys retain the entire FP32 score.
+  The bias bypass (WS05) belongs to this change. It has no separate speed claim. Keep the
+  paired load, the original separate shared regions and the bounded tree. The largest gain,
+  5.056x on Turing, exceeded the forecast. Replacing the complete serial winner loop matters
+  more than estimated without native warp reductions. This explanation is not profiler-verified.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 57 | 31.30 | 15.97 | 1.225 | 2.056 | 3.580 | 0.998 |
+| 2080 Ti | 57 | 36.93 | 15.33 | 1.444 | 2.572 | 5.056 | 1.015 |
+| 3090 | 57 | 20.73 | 10.57 | 1.263 | 2.099 | 3.787 | 1.021 |
+| 4060 Ti | 57 | 30.94 | 14.77 | 1.234 | 1.999 | 3.737 | 1.035 |
+| 4070 Ti | 57 | 19.23 | 9.85 | 1.262 | 2.009 | 3.569 | 1.017 |
+| 4070 Ti Super | 57 | 17.41 | 9.02 | 1.271 | 2.013 | 3.598 | 1.011 |
+| 4090 | 57 | 10.75 | 5.88 | 1.227 | 1.919 | 3.700 | 1.037 |
+| 5070 Ti | 57 | 15.32 | 7.38 | 1.255 | 2.084 | 3.882 | 1.054 |
+| 5090 | 57 | 8.68 | 4.33 | 1.212 | 2.070 | 4.202 | 1.069 |
