@@ -782,6 +782,43 @@ Hold out entire GPUs and shape groups, keep the same reference set for every pol
 report both the mean per-case loss and the ratio of summed times. Record changes to greedy
 outputs and check end-to-end workloads separately.
 
+### Which calls cost one model the most
+
+Use [relative_trace.py](../../tools/bench/relative_trace.py) with the exact model and
+quantization whose width shares you recorded. This replays the current host without fitting
+anything. The first command restricts collection to that model's observed calls.
+
+```sh
+model=unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_S
+host=build/tests/ninferno_route_analyzer_host
+python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --calls > calls.jsonl
+python3 tools/bench/route_race.py --input calls.jsonl --output measured \
+  --fit-races --round --samples 15 --analyzer "$host" --tuner build/bench/ninferno_route_tune
+python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --analyzer "$host" \
+  --races measured/fit-races.jsonl.gz > loss.json
+```
+
+Pass `--census FILE` to both trace commands for a local profile. To reuse an incomplete
+collection, run the report with `--missing-input missing.jsonl`, race that file if nonempty
+and repeat the report with a second `--races`. Use disjoint round archives of the same board
+and kernel build. The host must match the recorded architecture, fit digest and timed menu.
+Keep the source revision with the data. The fit digest excludes the ring tile, so a change
+to that kernel can require fresh timing even when the digest matches. Replace an incomplete
+race for a given call before including a new one for that same call.
+
+Each call weighs its layer count times its observed width share. Coverage divides the
+scored weight by all known weight, including widths beyond the tuner's range. Shapes without
+shares are listed separately. Missing times never count as wins. The report shows the scored
+slice and the subset with no unstable routes. Within each, `within_3pct` is the share of
+weight within 3% of the fastest timed candidate. Regret divides total weighted lost time by
+total weighted best time.
+
+Read `ranked` in descending weighted microseconds lost. `inside_us` is what choosing perfectly
+among the initial route and the analyzer's static duel menu could save. `outside_us` is the
+remaining loss to the fastest candidate. These are isolated projection times before startup.
+A server can also time whole rounds, skip comparisons or reuse cached choices. Verify changes
+on a live workload before drawing conclusions about throughput.
+
 ### Held field measurements
 
 Across 1,064 held generic projection calls, summed times exceeded the sum of the fastest
