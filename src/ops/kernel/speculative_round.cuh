@@ -796,10 +796,10 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     }
 }
 
-__global__ void speculative_select_accepted_hidden_kernel(const __nv_bfloat16* hidden,
-                                                          const std::int32_t* selectors,
-                                                          __nv_bfloat16* out, std::int32_t rows,
-                                                          std::int32_t cols) {
+template <class Element>
+__global__ void
+speculative_select_accepted_hidden_kernel(const Element* hidden, const std::int32_t* selectors,
+                                          Element* out, std::int32_t rows, std::int32_t cols) {
     const int batch = static_cast<int>(blockIdx.y);
     const int row   = blockIdx.x * blockDim.x + threadIdx.x;
     if (row >= rows) { return; }
@@ -809,8 +809,8 @@ __global__ void speculative_select_accepted_hidden_kernel(const __nv_bfloat16* h
         hidden[(static_cast<std::int64_t>(batch) * cols + col) * rows + row];
 }
 
-__global__ void speculative_place_side_drafts_kernel(std::int32_t* verify_ids,
-                                                     __nv_bfloat16* hidden,
+template <class Element>
+__global__ void speculative_place_side_drafts_kernel(std::int32_t* verify_ids, Element* hidden,
                                                      const std::int32_t* accepted,
                                                      const std::int32_t* last_columns,
                                                      std::int32_t rows, std::int32_t cols) {
@@ -1002,8 +1002,8 @@ __launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDra
     }
 }
 
-__global__ void speculative_place_side_columns_kernel(__nv_bfloat16* columns,
-                                                      const std::int32_t* lanes,
+template <class Element>
+__global__ void speculative_place_side_columns_kernel(Element* columns, const std::int32_t* lanes,
                                                       const std::int32_t* accepted,
                                                       const std::int32_t* last_columns,
                                                       std::int32_t rows, std::int64_t lane_stride) {
@@ -1011,7 +1011,7 @@ __global__ void speculative_place_side_columns_kernel(__nv_bfloat16* columns,
     const int row   = blockIdx.x * blockDim.x + threadIdx.x;
     const int to = accepted[batch], from = last_columns[batch];
     if (from == to || row >= rows) { return; }
-    __nv_bfloat16* own = columns + lanes[batch] * lane_stride;
+    Element* own = columns + lanes[batch] * lane_stride;
     own[static_cast<std::int64_t>(to) * rows + row] =
         own[static_cast<std::int64_t>(from) * rows + row];
 }

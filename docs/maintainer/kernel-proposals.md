@@ -2271,3 +2271,78 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WS18. Vector transfers for accepted hidden columns
+
+- **Regime and law.** speculative_select_accepted_hidden reads one contiguous BF16 hidden
+  column per request. A 128-bit load and store replace eight scalar pairs. Each launch can
+  reduce the number of CTAs eightfold while preserving the number of bytes moved. Keep
+  unaligned views and partial vectors scalar. Measure D=1024 to 16384, B=1 to 64.
+- **Prediction (frozen 2026-12-27).** 0.50–0.90 of be4cf0f8b time for aligned B>=16 and
+  D>=4096, near parity for smaller batches which may benefit from more scalar CTAs. >=1.05x
+  per target and no consistent >2% outside loss. Graph ABBA on 4070 Ti then across GPUs.
+  Check every copied element and sentinel padding with a host oracle.
+
+### WS19. Pack the side draft hidden move
+
+- **Regime and law.** speculative_place_side_drafts. Same BF16 transfer unit and shape
+  regime as WS18. The first vector must update the verify id exactly once. Preserve all
+  untouched columns, including requests where from and to coincide.
+- **Prediction (frozen 2026-12-27).** Same WS18 gates, 0.50–0.90 of original time for aligned
+  B>=16 and D>=4096, including a mix of active and untouched requests.
+
+### WS20. Pack the lane-strided side move
+
+- **Regime and law.** speculative_place_side_columns. Same transfer as WS19 but request
+  lanes may be permuted and separated by a gap. Check the lane stride and base alignment
+  before selecting the vector route. No additional device state or launches.
+- **Prediction (frozen 2026-12-27).** Same WS18 gates, 0.50–0.90 of original time for aligned
+  B>=16 and D>=4096, retaining the existing scalar route for odd gaps and tails.
+
+### WS18a. Bound vector dispatch by the total copy volume for WS18–20
+
+- **Regime and law.** On the 4070 Ti unrestricted vectors missed 1.05x in three 16-request
+  targets at D=4096 or 5376. One-request controls lost up to 5.8%. Keep the scalar kernel
+  for fewer than 131072 BF16 elements across requests. At 128 threads and eight elements
+  per thread this floor admits at least 128 independent CTAs, keeping the copy distributed
+  even if some requests leave their state in place. Apply the same volume rule everywhere,
+  with distinct alignment and stride checks for the three operations.
+- **Prediction (frozen 2026-12-27).** Same WS18–20 ABBA and bitwise gates. For an aligned
+  vector grid reaching the floor, 0.35–0.94 of original kernel time. Other calls retain
+  scalar code. Include exact threshold pairs with smaller D and larger B, sparse placements,
+  no-op requests and non-vector-aligned views.
+
+### WS18b. Require a full-size vector grid for WS18–20
+
+- **Regime and law.** With 128 threads, the 4070 Ti missed one sparse lane-strided case
+  at 8 requests and 16384 features (1.032x). Test 256-thread CTAs at the same floor and
+  double the floor if fewer than 128 CTAs fail. Preserve scalar handling for smaller grids.
+- **Prediction (frozen 2026-12-27).** Same WS18a gates. 0.35–0.94 of original kernel time on
+  targets, parity outside. Include requests with every selector unchanged.
+
+- **GPU A/B.** be4cf0f8b vs the changed kernel. Two graph ABBA runs per board, four on
+  the 4090. Each graph has 64 launches. Take the median of eleven event samples
+  after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Checked copies bit-for-bit against
+  a CPU oracle including all untouched columns, verify ids, gaps, and sentinel padding.
+- **Observed.** 423/423 target cells reached 1.05x.
+  Keep a shared 256-thread dispatch at a floor of 128 vector CTAs, or B times D at
+  least 262144. One optimization covers all three operations. Test D=1024 to 16384, B=1 to
+  128, mixed and untouched placements, different lane strides, odd rows and offsets.
+  This measures warm repeated copies. The bytes transferred are unchanged. The results
+  do not measure uncached bandwidth or the full speculative round.
+  An initial RTX 4090 scalar control at B=16,D=1024 fell to 0.962x in one run (0.979x
+  over two trials). Include both repeats below. Other controls use the same scalar geometry.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 47 | 3.21 | 2.02 | 1.452 | 1.663 | 2.530 | 0.995 |
+| 2080 Ti | 47 | 2.93 | 1.52 | 1.379 | 1.972 | 2.722 | 0.991 |
+| 3090 | 47 | 2.32 | 1.50 | 1.272 | 1.594 | 2.332 | 0.991 |
+| 4060 Ti | 47 | 2.83 | 1.43 | 1.607 | 2.085 | 2.590 | 0.992 |
+| 4070 Ti | 47 | 2.06 | 1.22 | 1.406 | 1.741 | 2.268 | 0.991 |
+| 4070 Ti Super | 47 | 2.09 | 1.29 | 1.267 | 1.727 | 2.097 | 0.988 |
+| 4090 | 47 | 1.79 | 1.26 | 1.151 | 1.502 | 1.813 | 0.989 |
+| 5070 Ti | 47 | 2.10 | 1.22 | 1.191 | 1.738 | 2.409 | 0.989 |
+| 5090 | 47 | 1.79 | 1.19 | 1.111 | 1.477 | 2.584 | 0.984 |

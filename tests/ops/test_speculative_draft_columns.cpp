@@ -455,6 +455,8 @@ int main() {
             }
         }
     }
+    // Identical large views on either side of the lane-alignment check.
+    for (const int gap : {96, 97}) { failures += run_place(65536, 6, gap, seed++); }
     for (const int gap : {0, 96}) {
         for (const int rows : {2560, 100}) { failures += run_place(rows, 6, gap, seed++); }
     }

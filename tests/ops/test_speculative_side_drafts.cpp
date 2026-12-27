@@ -395,7 +395,8 @@ int main() {
         for (const int batch : {1, 4, 8, 8, 8}) { failures += run_case(domain, k, batch, seed++); }
     }
     failures += run_case(262144, 15, 4, seed++);
-    for (const int rows : {2560, 100}) { failures += run_place(rows, 6, seed++); }
+    // Four requests at the vector threshold, then a scalar tail.
+    for (const int rows : {2560, 100, 65536, 65537}) { failures += run_place(rows, 6, seed++); }
     std::cout << "side drafts taken: " << g_mended << '\n';
     if (g_mended < 40) {
         std::cerr << "too few rows went on from a side draft to prove anything\n";

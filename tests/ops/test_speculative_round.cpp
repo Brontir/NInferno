@@ -1336,6 +1336,7 @@ int transforms_conformance() {
         for (int batch : {1, 8}) failures += prepare_verify_case(k, batch);
     for (int width = 2; width <= 16; ++width)
         for (int batch : {1, 8}) failures += batched_select_hidden_case(width, batch);
+    failures += batched_select_hidden_case(16, 64);
     failures += select_hidden_case(5120, 6, 0);
     failures += select_hidden_case(5120, 6, 5);
     failures += select_hidden_case(2048, 16, 7);
