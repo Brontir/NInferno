@@ -28,6 +28,11 @@ set_tests_properties(ninferno_decoder_plan_workspace_test PROPERTIES
 add_test(NAME ninferno_decoder_plan_workspace_gpu_test COMMAND ninferno_decoder_plan_workspace_test)
 ninferno_label_tests(ninferno_decoder_plan_workspace_gpu_test LABELS gpu)
 
+ninferno_add_test(ninferno_nemochonk_wide_step_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_nemochonk_wide_step.cpp"
+  LIBRARIES ninferno_nemotron_h ninferno_ops ninferno_core)
+target_include_directories(ninferno_nemochonk_wide_step_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
 # The same against a real start (#615 W3): one dense_decoder, one moe_decoder and one nemotron_h
 # artifact loaded as ninferno-serve loads them; the start's planned arena equals --plan's workspace
 # to the byte, fast and exact. NINFERNO_TEST_PLAN_WORKSPACE_ARTIFACTS names them, else the converted

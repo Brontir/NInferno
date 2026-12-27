@@ -2271,3 +2271,35 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFN02. NemoChonk wide residual read and write
+- **Regime.** One or two output ports with or without a pending write. S=3, H=3072, T=1–8, and larger prefill.
+- **Law.** One 1,024-thread CTA per token. The dynamic four-stream, two-output body can issue 12 stream predicates per thread, up to three redundant second-output multiply chains, and a second warp/block reduction. Specialize full tiles, stream count and active ports to remove dead work while keeping FP32 reduction order.
+- **Frozen prediction.** 1.2–1.6× with a single read and 1.1–1.4× with both reads active.
+- **Acceptance.** Compare against `be4cf0f8b` in identical CUDA Graphs, ABBA medians.
+  Require byte-identical outputs, ≥1.05× on multiple GPU generations for decode, and no
+  repeatable loss over 3% elsewhere. Report misses and any fallback cases.
+- **Follow-up frozen after local A/B.** The first four port-specialized variants measured 1.14–1.65× at T=1. Try specializing the active ports with a dynamic stream count to cover all S=1–4, avoiding separate full/partial versions. Predict 1.1–1.5× single-read and parity dual-read.
+- **Second follow-up frozen after local A/B.** The dynamic stream count reduced the T=1 single-read speedup from 1.65× to 1.30×. Restore S=3 specialization, keep the old dynamic path for S=1,2,4, and check partial widths and long prefill. Expect the original prediction again.
+- **Follow-up frozen after cross-GPU A/B.** On both Blackwell boards the first port specializations changed the FP32 write by up to 2.384e-7 for H=769, including one BF16 rounding difference. Keep the original PER=1 kernel and dynamic fallbacks exactly as before. Specialize only reads and writes amortized over multiple elements per thread. Check all width bins and preserve the original acceptance.
+- **Follow-up after the second cross-GPU A/B.** The generic fallback still compiled different arithmetic on SM120 at PER=1. Preserve the old kernel body and pointer conditionals on default instantiations and let templates eliminate only unused ports and fourth-stream predicates. Expect 1.15–1.60× decode.
+- **Observed.** H=3072, T=1, three streams.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 24 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | Read (μs) | A/B | Write + read (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 6.032 → 3.980 | 1.516× | 7.124 → 5.880 | 1.212× | 1.021× |
+| RTX 2080 Ti | 5.224 → 3.519 | 1.485× | 6.770 → 5.601 | 1.209× | 1.011× |
+| RTX 3090 | 3.788 → 2.488 | 1.523× | 5.104 → 4.068 | 1.255× | 1.009× |
+| RTX 4060 Ti | 2.795 → 1.899 | 1.472× | 3.698 → 3.064 | 1.207× | 1.032× |
+| RTX 4070 Ti | 2.928 → 1.912 | 1.531× | 3.876 → 3.124 | 1.241× | 1.051× |
+| RTX 4070 Ti SUPER | 2.880 → 1.895 | 1.520× | 3.830 → 3.015 | 1.270× | 1.047× |
+| RTX 4090 | 3.072 → 2.048 | 1.500× | 4.104 → 3.376 | 1.216× | 1.025× |
+| RTX 5070 Ti | 2.624 → 1.728 | 1.519× | 3.584 → 2.976 | 1.204× | 1.019× |
+| RTX 5090 | 2.654 → 1.760 | 1.508× | 3.616 → 2.982 | 1.213× | 1.028× |
+
+- **Decision.** With three wide streams and multiple elements per thread, compile out unused ports and the fourth stream. Keep original summation order. Single-element lanes stay on the original path, because changing even a pointer predicate changed the FP32 contraction on SM120 in a rejected prototype. Checked stream updates, all four read/write combinations, 1–4 streams and 769–8192 hidden features.
