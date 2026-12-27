@@ -81,9 +81,11 @@ and require an accepted ranking. Ring itself has no fitted score.
   tile that supplies at least as many CTAs as R8 can remove that launch. In this
   case apply the ordinary light-codec bound to the tile itself.
   The authority is `ring-depth-rule`. If the call's layout or workspace prevents
-  the chosen route, recheck the original scored choice. An arena with too few
-  signal bytes for the direct tile uses a separate quantizer and can lose the
-  saved launch. It must keep the same activation arithmetic (`launch_pass`).
+  the chosen route, recheck the original scored choice. A cached duel keeps
+  this fallback only when the rule would pick the same tile for this call.
+  An arena with too few signal bytes for the direct tile uses a separate
+  quantizer and can lose the saved launch. It must keep the same activation
+  arithmetic (`launch_pass`).
   This preference applies only with at most one lane and without a companion, even with
   `--start-timing off`. The host's `duel` describes the menu in an ordinary arena.
 * For Add and SwiGLU, a light direct tile may also enter before the depth
@@ -625,6 +627,12 @@ with nothing to time says nothing, and one whose calls with another kernel to tr
 their timing says that: `route duel: no call timed: the 48 calls with another kernel to try would
 save too little together` (Qwen3.8-27B with its drafter on an RTX 5090, whose rounds gave 145 calls
 the tile).
+
+The duel log counts groups. Each group uses its upper token width and the fewest lanes seen
+in that group. A change compares the winner to the group's initial choice there, including a
+shape's own kernel when present. A launch at another width or lane count can make a different
+choice. Use projection records to count the changes in an actual graph.
+
 What can go wrong leaves the calls with the routes they had, and never stops a start:
 
 - *Other work on the board* only lengthens a row, which is why the fastest counts, and why rows

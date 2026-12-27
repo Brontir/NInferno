@@ -675,6 +675,60 @@ void check_small_ring(const std::filesystem::path& directory) {
     set_route_duel({}, {}, "");
 }
 
+// A cached victory for the predicted tile must preserve the layout fallback
+// of that prediction. The same tile can also win over a different incumbent.
+void check_duel_ring_workspace(const std::filesystem::path& directory) {
+    if ((NINFERNO_BUILD_ARCH != 86 && NINFERNO_BUILD_ARCH != 89) ||
+        relative_fit_status() != "active")
+        return;
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const ops::ScopedRoundLanes lanes(1);
+    const bool deep = NINFERNO_BUILD_ARCH == 89;
+    const Problem p{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, deep ? 32 : 4608,
+                    deep ? 6144 : 24576, Epilogue::Store};
+    constexpr Route ring{Family::RingMma, kRingA8};
+    next_start(directory, "workspace");
+    const auto call = [&](std::size_t bytes) {
+        return describe_call(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 4, bytes).value();
+    };
+    const auto full = call(1u << 24);
+    check(full.evidence->source == (deep ? "ring-depth-rule" : "ring-stream-rule") &&
+              full.resolved.executed == ring && full.workspace_bytes > 0,
+          "the rule supplies the initial tile");
+    const auto less     = full.workspace_bytes - 1;
+    const auto fallback = call(less);
+    check(fallback.evidence->source == "relative" && fallback.resolved.reason == Demotion::None,
+          "the scored kernel fits where the tile cannot");
+    DuelResult result{ring,
+                      {{route_name(ring), 9.0}, {route_name(fallback.resolved.executed), 10.0}}};
+    result.restrict_transfer();
+    keep_duel_result({p, 4}, result);
+    save_duel_results();
+    next_start(directory, "workspace");
+    const auto exact = call(full.workspace_bytes);
+    check(exact.evidence->source == "duel" && exact.resolved.executed == ring,
+          "the cached winner runs with exactly enough space");
+    const auto short_call = call(less);
+    check(short_call.evidence->source == "relative" &&
+              short_call.resolved.executed == fallback.resolved.executed &&
+              short_call.resolved.reason == Demotion::None,
+          "one byte short, the cached tile keeps the original scored fallback");
+    {
+        const ops::ScopedRoundLanes several(2);
+        check(call(full.workspace_bytes).evidence->source == "duel",
+              "the measured lead also carries to two lanes");
+        const auto transferred = call(less);
+        const ops::ScopedRoutePolicy walk(RoutePolicy::Evidence);
+        const auto baseline = call(less);
+        check(transferred.evidence->source == baseline.evidence->source &&
+                  transferred.resolved.executed == baseline.resolved.executed,
+              "a tile supplied only by the duel keeps the evidence fallback");
+    }
+    set_route_duel({}, {}, "");
+}
+
 // The narrow A8 rule is only a starting order. Keep the ranked kernel in the duel,
 // honour a different winner and leave a companion's round to its own timing.
 void check_narrow_ring(const std::filesystem::path& directory) {
@@ -1233,6 +1287,7 @@ int main(int argc, char** argv) {
     check_streaming_ring(directory);
     std::filesystem::remove_all(directory);
     check_narrow_ring(directory);
+    check_duel_ring_workspace(directory);
     std::filesystem::remove_all(directory);
     check_rounds(directory);
     std::filesystem::remove_all(directory);

@@ -1071,10 +1071,13 @@ static CallLayout ordinary_layout(const Problem& problem, std::int32_t tokens,
 
 RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, bool prefill,
                                  const CallLayout& call) {
-    auto ask                  = resolve_ask(call.tokens, prefill);
-    auto answer               = select_for_ask(ask, problem, weight);
-    const auto source         = answer.evidence.source;
-    const bool predicted_ring = source == "ring-depth-rule" || source == "ring-stream-rule";
+    auto ask                 = resolve_ask(call.tokens, prefill);
+    auto answer              = select_for_ask(ask, problem, weight);
+    const auto source        = answer.evidence.source;
+    const auto predicts_ring = [](std::string_view authority) {
+        return authority == "ring-depth-rule" || authority == "ring-stream-rule";
+    };
+    bool predicted_ring = predicts_ring(source);
     if (source != "shortlist" && source != "relative" && !predicted_ring && source != "duel" &&
         source != "round-tiles") {
         return answer;
@@ -1097,6 +1100,14 @@ RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, b
     // With fewer signal bytes launch_pass uses a separate quantizer with
     // the same arithmetic. This scratch choice must not change the route.
     if (launches(answer.route)) return answer;
+    // A duel can confirm the prediction or move a different incumbent. Only
+    // the same predicted tile carries its scored fallback to this call.
+    if (source == "duel" && answer.route.family == Family::RingMma) {
+        const auto ruled = ring_verify_route(problem, weight, ask.tokens);
+        const auto prior = untimed_relative(ask, problem, weight, ruled);
+        predicted_ring =
+            prior && prior->route == answer.route && predicts_ring(prior->evidence.source);
+    }
     // A small arena or a strided call can lose the tile and still run the scored choice.
     if (predicted_ring) {
         auto scored = scored_answer(ask, problem, weight);
