@@ -9,3 +9,8 @@
 # A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
 # that the races are scheduled. Race the changed kernels, refit, and empty this list before a
 # release tag.
+
+75 ffce8477174d39e059c0a1141d91af3e2cf03822253f875f5060345cb2b1f32f  #1807 Scalar fallback is outside the ranked route menu.
+86 d926d5a58b0b5c33c161f448dd39ae9c77d4713b012783b5373d3754bc8b52e9  #1807 Scalar fallback is outside the ranked route menu.
+89 d52f9a157aefd1b2f1d5e7c72ce0c64de71ebb0a06677d4f37526ea8fc309049  #1807 Scalar fallback is outside the ranked route menu.
+120 d2cba8e9fd3be4b4bcc6339b5dffb826ac376fa544b7d4e19851bf9223d79927  #1807 Scalar fallback is outside the ranked route menu.
