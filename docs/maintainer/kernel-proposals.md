@@ -1625,6 +1625,66 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and a parity word) would remove the plain call's second barrier (~2 us a step, 0.02 % of a
   ~10 ms token); not worth the state-contract change before the family runs e2e.
 
+### WL39 through WL46. Q5 projection tails on three separate planes
+
+- **Regime.** Q5 G64 FP16 with BF16 activations, N1152, K1152
+  and K4304, T4 and T8. The direct two-row schedules split K
+  between two or four warps. The last 1024-element stage has
+  only 128 or 208 live values. Use one index per live eight-value
+  chunk for four low bytes, one high byte and the scale shared
+  by eight adjacent lanes. This also removes a predicated
+  scale load and warp shuffle. Inactive lanes load no plane.
+- **Discovery, frozen 27 Dec 2026.** WL39 spread the eight sign
+  bits into half-word positions, predicting 0.90–0.99 of time.
+  On RTX 4070 Ti the gain was below 1%. WL40 combined that with
+  direct indexing (0.82–0.97 expected for dynamic K). WL41 used
+  static K for the tail (0.60–0.90 expected). WL42 combined
+  them. The vision cases averaged 1.111×, 1.001× and 1.184×.
+  Preserve the existing decode as the sign change added little.
+- **Transfer screen.** WL43 retained the index change alone.
+  On 234 static exact-token cases 1.0550× hid nine repeatable
+  regressions over 2%. On 72 vision cases 1.1206×, minimum
+  1.0266×. WL44 added static specialization to the index
+  change. It reached 1.1584× on vision but fell to 0.9424×
+  twice on the unseen N1024 K2432 T8 rotating on RTX 5090.
+  Reject the extra specialization and keep K dynamic. A complete
+  K stage also stays unchanged after an early T7 loss.
+- **WL46, frozen before fresh confirmation.** For the partial
+  K stage schedules with full token tiles, expect 0.80–0.98 of
+  time, require 1.05× aggregate, exact outputs and no repeatable
+  regression over 2%. Against `be4cf0f8b`, **1.1204×** over
+  72 changed cases, minimum 1.0292×. On N1152 K4304 T8 rotating,
+  RTX 3090 went from 18.41 to 15.97 us and RTX 5090 from
+  8.00 to 7.23 us. Each cell below shows repeated weights
+  and a rotation spanning at least 128 MiB of codes.
+
+| GPU | K1152 T4 | K1152 T8 | K4304 T4 | K4304 T8 |
+| --- | ---: | ---: | ---: | ---: |
+| GV100 | 1.084/1.122 | 1.118/1.154 | 1.042/1.093 | 1.152/1.201 |
+| RTX 2080 Ti | 1.085/1.078 | 1.089/1.118 | 1.051/1.104 | 1.084/1.082 |
+| RTX 3090 | 1.096/1.102 | 1.104/1.140 | 1.096/1.127 | 1.115/1.152 |
+| RTX 4060 Ti | 1.137/1.190 | 1.123/1.136 | 1.102/1.099 | 1.126/1.136 |
+| RTX 4070 Ti | 1.109/1.103 | 1.119/1.112 | 1.105/1.092 | 1.123/1.092 |
+| RTX 4070 Ti SUPER | 1.195/1.294 | 1.143/1.176 | 1.109/1.170 | 1.117/1.184 |
+| RTX 4090 | 1.098/1.143 | 1.214/1.220 | 1.107/1.126 | 1.244/1.143 |
+| RTX 5070 Ti | 1.084/1.105 | 1.083/1.117 | 1.036/1.228 | 1.076/1.114 |
+| RTX 5090 | 1.068/1.135 | 1.083/1.110 | 1.029/1.112 | 1.073/1.105 |
+
+- **Verification.** Two independent graph ABBA runs with ten
+  timed samples per arm and an untimed replay before each. Divide
+  the two A medians' mean by the two B medians' mean and aggregate
+  ratios geometrically. All BF16 bytes and output guards matched.
+  Across 216 extra cases, including K1040 and K2040, 1.1129×
+  with a minimum of 1.0219×. The 162 unmodified controls gave
+  1.0002×. The Q5 A16 graph test now checks all four calls
+  against the full CPU reference and passed on RTX 4070 Ti.
+- **Counters and decision.** At K4304 T8, Nsight Compute on RTX
+  4070 Ti measured 6,921,216 to 6,319,872 warp instructions,
+  62 to 55 registers per thread and active warps rising from
+  57.3% to 64.3%. Keep WL46 inside the direct two-row schedules.
+  The unrolled exact-token schedules and fused consumers keep
+  their original paths.
+
 ### AE. MoE router top-k select on four warps at small widths (#1359, PR #1403): built before its entry
 - **Regime.** The generic MoE's SIMT router (`router_simt_kernel`) at T 1-4 (and the fused
   select-and-plan at T up to 8), E 256, k 8: Qwen3.6-35B-A3B and Qwen4-35B-A3B decode and verify

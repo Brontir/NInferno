@@ -47,14 +47,24 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q5_a16_dir
         for (int phase = 0; phase < P; ++phase) {
             const int kk             = iteration * BK + (part * P + phase) * 256 + lane * 8;
             const bool active        = FullK || kk + 8 <= logical_k;
-            const auto group_index   = group0 + kk / 64;
-            std::uint32_t scale_bits = 0;
-            if ((lane & 7) == 0 && active)
-                scale_bits = load_vec<std::uint16_t>(scales + group_index * 2);
-            scale_bits = __shfl_sync(kFullWarpMask, scale_bits, lane & ~7);
+            // On a partial K stage the live chunks form a prefix. Address
+            // all three planes by that same eight-weight index and let the
+            // coalescer combine scale requests. Inactive lanes read nothing.
+            constexpr bool kDirectTail = !FullK && FullTokens && R == 2 && !Schedule::kExactTokens;
+            const auto group_index     = group0 + kk / 64;
+            std::uint32_t scale_bits   = 0;
+            if constexpr (!kDirectTail) {
+                if ((lane & 7) == 0 && active)
+                    scale_bits = load_vec<std::uint16_t>(scales + group_index * 2);
+                scale_bits = __shfl_sync(kFullWarpMask, scale_bits, lane & ~7);
+            }
             if (active) {
-                const auto word = load_vec<std::uint32_t>(codes + group_index * 32 + (kk % 64) / 2);
-                const auto high_byte = high[group_index * 8 + (kk % 64) / 8];
+                const auto chunk = group0 * 8 + kk / 8;
+                if constexpr (kDirectTail)
+                    scale_bits = load_vec<std::uint16_t>(scales + (chunk / 8) * 2);
+                const auto word = load_vec<std::uint32_t>(
+                    codes + (kDirectTail ? chunk * 4 : group_index * 32 + (kk % 64) / 2));
+                const auto high_byte = high[kDirectTail ? chunk : group_index * 8 + (kk % 64) / 8];
                 float weights[8];
                 Q5SimtDecodeAtom::decode_eight(word, high_byte, scale_bits, weights);
 #pragma unroll
