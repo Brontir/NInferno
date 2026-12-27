@@ -976,12 +976,23 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
                     at   = v;
                 }
             }
+            // best starts at positive zero and only increases. Its unsigned
+            // representation has exactly the order of the positive FP32 chances.
+#if __CUDA_ARCH__ >= 800
+            const float most =
+                __uint_as_float(__reduce_max_sync(0xffffffffU, __float_as_uint(best)));
+#else
             const float most = warp_max(best);
+#endif
             if (!(most > 0.0f)) { break; }
             at = best == most ? at : values;
-#pragma unroll
+#if __CUDA_ARCH__ >= 800
+            at = __reduce_min_sync(0xffffffffU, at);
+#else
+#    pragma unroll
             for (int offset = 16; offset > 0; offset /= 2)
                 at = min(at, __shfl_xor_sync(0xffffffffU, at, offset));
+#endif
             const bool own = at % slots == 0;
             if (lane == 0) {
                 if (!own) {
