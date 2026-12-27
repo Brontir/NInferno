@@ -282,6 +282,13 @@ int main() {
     Logits zeros(4097, f32_to_bf16(-1.0f));
     for (int i = 0; i < 1024; ++i) zeros[i] = f32_to_bf16(i % 2 ? 0.0f : -0.0f);
     failures += run_case("topk signed zeros by lower id K=64", 4097, 4097, 1, 64, zeros);
+    for (const int active : {63, 64, 65}) {
+        Logits support(4100, f32_to_bf16(-40.0f));
+        for (int i = 0; i < active; ++i) support[i * 61] = f32_to_bf16(static_cast<float>(i % 11));
+        support.back() = f32_to_bf16(99.0f); // Physical tail, never a valid candidate.
+        failures +=
+            run_case("topk active rows " + std::to_string(active), 4100, 4099, 1, 64, support);
+    }
     failures += run_case("topk one valid row", 13, 1, 7, 4, make_random(13, 1, 7, 3.0f));
     failures += run_validation_cases();
     std::cout << (failures ? "FAIL" : "OK") << " token_distribution\n";

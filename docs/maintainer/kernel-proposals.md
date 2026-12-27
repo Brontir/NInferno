@@ -2375,3 +2375,36 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 15 | 291.12 | 133.04 | 1.656 | 2.114 | 2.530 | 1.103 |
 | 5070 Ti | 15 | 217.99 | 145.92 | 1.372 | 1.485 | 1.650 | 1.244 |
 | 5090 | 15 | 225.97 | 148.67 | 1.376 | 1.499 | 1.675 | 1.245 |
+
+### WS13. Bound sorting by the active candidate count
+
+- **Regime and law.** Quality-measurement logprob_topk, T=1 to 64 and K=8,32,64. WS12b usually
+  leaves only K candidates. The old bitonic network schedules 55 block barriers and 1024 slots
+  at every level. Round only the live count up to a power of two. At 64 slots that is 21
+  barriers and 64 slot visits per level. Keep the existing padding for unlisted slots.
+- **Prediction (frozen 2026-12-27).** 0.35–0.93 of WS12b time per target at 32768 to 262144
+  tokens. Same exact and ABBA gates as WS12. No scratch ABI change.
+
+- **GPU A/B.** WS12f vs the changed kernel. Two CUDA graph ABBA runs per board, four
+  identical launches per graph, median of five event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded synthetic logits, no claim
+  about end-to-end inference. Checked timed outputs against the original kernel and
+  CPU top-id and FP64 log-softmax oracles. Added untimed signed-zero and 1024-tie cases using
+  the CPU rank in place of arbitrary picks by the original kernel.
+- **Observed.** 135/135 target cells reached 1.05x.
+  Rechecked the proposal on the final WS12f baseline. Same 15 broad targets per board plus
+  the six peaked and repeated-maximum controls, all faster. The slowest target was close
+  to the 0.93 upper bound for the time ratio. Keep the occupied-prefix network.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 15 | 267.65 | 230.52 | 1.081 | 1.161 | 1.697 | 1.316 |
+| 2080 Ti | 15 | 199.25 | 172.23 | 1.085 | 1.165 | 1.718 | 1.321 |
+| 3090 | 15 | 175.25 | 147.63 | 1.101 | 1.199 | 1.853 | 1.352 |
+| 4060 Ti | 15 | 127.91 | 108.18 | 1.098 | 1.195 | 1.824 | 1.346 |
+| 4070 Ti | 15 | 130.13 | 110.02 | 1.097 | 1.192 | 1.809 | 1.342 |
+| 4070 Ti Super | 15 | 135.49 | 113.53 | 1.093 | 1.185 | 1.828 | 1.333 |
+| 4090 | 15 | 133.07 | 113.15 | 1.095 | 1.187 | 1.796 | 1.337 |
+| 5070 Ti | 15 | 145.58 | 122.29 | 1.094 | 1.188 | 1.791 | 1.355 |
+| 5090 | 15 | 148.51 | 125.22 | 1.091 | 1.184 | 1.785 | 1.352 |

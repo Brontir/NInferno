@@ -201,9 +201,13 @@ __launch_bounds__(BlockSize) __global__
     const auto before = [&](int a, int b) {
         return s_value[a] > s_value[b] || (s_value[a] == s_value[b] && s_id[a] < s_id[b]);
     };
-    for (int size = 2; size <= kCap; size <<= 1) {
+    // Only the occupied prefix can win. Round it up for the bitonic network. The
+    // other slots were initialized to the same invalid row and need not be visited.
+    const unsigned live = min(s_count, kCap);
+    const int limit     = live <= 1 ? 1 : 1 << (32 - __clz(live - 1));
+    for (int size = 2; size <= limit; size <<= 1) {
         for (int stride = size >> 1; stride > 0; stride >>= 1) {
-            for (int i = tid; i < kCap; i += BlockSize) {
+            for (int i = tid; i < limit; i += BlockSize) {
                 const int j = i ^ stride;
                 if (j > i) {
                     const bool forward = (i & size) == 0;
