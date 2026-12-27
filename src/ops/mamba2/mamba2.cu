@@ -124,6 +124,48 @@ __device__ __forceinline__ void store_state(__half* p, float v) {
     *p = __float2half_rn(v != v ? v : fminf(fmaxf(v, -65504.0f), 65504.0f));
 }
 
+// A single-token scan has no next tile. Every eight lanes own one output.
+// Read the shared B/C column directly and keep the original per-lane and
+// butterfly orders, including the state's rounding after the output.
+template <class StateT>
+__global__ void scan_one_kernel(ScanArgs a) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    constexpr int kLanes = 8, kState = 128, kItems = kState / kLanes;
+    const int h = blockIdx.x, b = blockIdx.z, lane = threadIdx.x % kLanes;
+    const int p     = (blockIdx.y * blockDim.x + threadIdx.x) / kLanes;
+    const int inner = a.heads * a.head_dim;
+    const int g     = h / (a.heads / a.groups);
+    const int row   = h * a.head_dim + p;
+    auto* s         = static_cast<StateT*>(a.states) +
+              (static_cast<std::int64_t>(a.slots[b]) * inner + row) * kState + lane;
+    float r[kItems];
+#pragma unroll
+    for (int e = 0; e < kItems; ++e) r[e] = load_state(s + e * kLanes);
+    const float A = -__expf(a.a_log[h]), D = a.d[h], dtb = a.dt_bias[h];
+    pdl::wait_for_dependencies();
+    const auto* column = a.xbc + b * a.ldxbc;
+    const auto* bv     = column + inner + g * kState + lane;
+    const auto* cv     = bv + a.groups * kState;
+    const float v      = bf(a.dt[b * a.lddt + h]) + dtb;
+    float dt           = v > 20.0F ? v : log1pf(__expf(v));
+    dt                 = fmaxf(dt, a.dt_min);
+    if (a.dt_max > 0.0F) dt = fminf(dt, a.dt_max);
+    const float decay = __expf(dt * A);
+    const float x = bf(column[row]), dx = dt * x;
+    float acc = 0.0F;
+#pragma unroll
+    for (int e = 0; e < kItems; ++e) {
+        r[e] = fmaf(r[e], decay, dx * bf(bv[e * kLanes]));
+        acc  = fmaf(r[e], bf(cv[e * kLanes]), acc);
+    }
+#pragma unroll
+    for (int off = kLanes / 2; off; off >>= 1) acc += __shfl_xor_sync(0xffffffffU, acc, off);
+    if (lane == 0)
+        a.y[static_cast<std::int64_t>(b) * inner + row] = __float2bfloat16_rn(fmaf(D, x, acc));
+#pragma unroll
+    for (int e = 0; e < kItems; ++e) store_state(s + e * kLanes, r[e]);
+}
+
 template <int EPT, class StateT>
 __global__ void scan_kernel(ScanArgs a) {
     // The gated norm after it may launch now (a programmatic dependent): it loads its gain under
@@ -501,6 +543,14 @@ void launch_scan(ScanArgs& a, const Mamba2Geometry& g, const Tensor& dt_bias, co
         fail("state size " + std::to_string(g.state) + " exceeds a CTA's staged tile");
     }
     const std::size_t smem = sizeof(float) * a.tile * (2 * g.state + rows + 2);
+    if (!a.fold && a.row_tokens == 1 && a.store && a.dt_record == nullptr && g.state == 128) {
+        const auto kernel = states.dtype == DType::BF16   ? scan_one_kernel<__nv_bfloat16>
+                            : states.dtype == DType::FP16 ? scan_one_kernel<__half>
+                                                          : scan_one_kernel<float>;
+        launch_scan_kernel(kernel, a, grid, threads, 0, stream);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     switch (ept) {
 #define NINFERNO_MAMBA2_SCAN(E)                                                                    \
     case E:                                                                                        \
