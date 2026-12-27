@@ -9,13 +9,11 @@
 #include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/softmax_attention.h"
-#include "ninferno/ops/vision_pos_embed.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
-#include <vector>
 
 namespace ninferno::models::gemma4 {
 namespace {
@@ -23,7 +21,7 @@ namespace {
 constexpr std::size_t kAlignment = 256;
 
 struct Layout {
-    TensorRegion patches, positions, table_indices, table_weights;
+    TensorRegion patches, positions;
     TensorRegion x, normed, qkv, q, k, v, attended, projected, gate_up, activation, pooled;
     LayoutRegion patch_scratch, qkv_scratch, output_scratch, up_scratch, down_scratch,
         projection_scratch;
@@ -62,9 +60,7 @@ Layout build_layout(const VisionConfig& c, const VisionWeights& w, std::int32_t 
     };
     Layout out;
     out.patches       = add(DType::BF16, {c.patch_width(), patches}, "vision patches");
-    out.positions     = add(DType::I32, {2, patches}, "vision positions");
-    out.table_indices = add(DType::I32, {4, patches}, "vision table indices");
-    out.table_weights = add(DType::FP32, {4, patches}, "vision table weights");
+    out.positions      = add(DType::I32, {2, patches}, "vision positions");
     out.x             = add(DType::BF16, {h, patches}, "vision residual");
     out.normed        = add(DType::BF16, {h, patches}, "vision normed");
     out.qkv           = add(DType::BF16, {3 * h, patches}, "vision qkv");
@@ -107,6 +103,9 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
     if (image.width <= 0 || image.rows <= 0 || image.width % pool != 0 || image.rows % pool != 0) {
         throw std::invalid_argument("gemma4 vision: the patch grid must be whole pooling cells");
     }
+    if (image.width > c.table_size || image.rows > c.table_size) {
+        throw std::invalid_argument("gemma4 vision: the patch grid exceeds the position table");
+    }
     const std::uint64_t count =
         checked_mul(std::uint64_t(image.width), std::uint64_t(image.rows), "patch count");
     if (count > std::uint64_t(c.table_size) * std::uint64_t(c.table_size) ||
@@ -142,34 +141,12 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
     copy_from_host(image.patches.data(), patch_in, stream);
     project(patch_in, weights_.patch_embedding, x, layout.patch_scratch);
 
-    // Positions (x, y) per patch, and the table rows they add: row x of the x table, row y of the
-    // y table (the y table follows the x table's `table_size` rows).
-    std::vector<std::int32_t> positions(std::size_t(2) * patches);
-    std::vector<std::int32_t> indices(std::size_t(4) * patches, 0);
-    std::vector<float> weights(std::size_t(4) * patches, 0.0F);
-    for (std::int32_t p = 0; p < patches; ++p) {
-        const std::int32_t px = p % image.width, py = p / image.width;
-        if (px >= c.table_size || py >= c.table_size) {
-            throw std::invalid_argument("gemma4 vision: the image is wider than the position table");
-        }
-        positions[2 * std::size_t(p)]     = px;
-        positions[2 * std::size_t(p) + 1] = py;
-        indices[std::size_t(p)]           = px;
-        indices[std::size_t(patches) + p] = c.table_size + py;
-        weights[std::size_t(p)]           = 1.0F;
-        weights[std::size_t(patches) + p] = 1.0F;
-    }
-    Tensor position_ids  = layout.positions.bind(workspace);
-    Tensor table_indices = layout.table_indices.bind(workspace);
-    Tensor table_weights = layout.table_weights.bind(workspace);
-    copy_from_host(positions.data(), position_ids, stream);
-    copy_from_host(indices.data(), table_indices, stream);
-    copy_from_host(weights.data(), table_weights, stream);
+    Tensor position_ids = layout.positions.bind(workspace);
     const Tensor table = weights_.position_table.reshape({c.hidden_size, 2 * c.table_size});
-    ops::vision_pos_embed_add(table, table_indices, table_weights, x, stream);
-    // The host vectors must outlive the copies.
+    ops::gemma4_vision_add_position(table, image.width, position_ids, x, stream);
+    // Keep the borrowed host image alive until its upload has completed.
     if (cudaStreamSynchronize(stream) != cudaSuccess) {
-        throw std::runtime_error("gemma4 vision: position upload failed");
+        throw std::runtime_error("gemma4 vision: patch preparation failed");
     }
 
     const std::int32_t h  = c.hidden_size;
