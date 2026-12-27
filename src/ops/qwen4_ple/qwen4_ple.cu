@@ -203,11 +203,24 @@ __global__ void __launch_bounds__(256)
     const int item = int((blockIdx.x * std::int64_t(blockDim.x) + threadIdx.x) >> 5);
     const int lane = threadIdx.x & 31;
     if (item >= columns * src.heads) { return; }
-    const int j = item / src.heads, head = item - j * src.heads;
     std::int64_t row;
     if (src.rows != nullptr) {
         row = src.rows[item];
+    } else if (src.hash.ngram == 3 && src.hash.heads_per_ngram == 8) {
+        // Collapse the fixed loop trip counts for both direct and chain inputs.
+        // The column's own EOS does not cut preceding tokens.
+        const int head = item % 16;
+        auto fixed     = src.hash;
+        fixed.ngram    = 3;
+        std::int32_t tok[3];
+        column_context(fixed, src.tokens, item / 16, tok);
+        const auto eos         = src.hash.eos;
+        const auto prev        = tok[1] < 0 ? eos : tok[1];
+        const long long ctx[3] = {tok[0], prev, prev == eos || tok[2] < 0 ? eos : tok[2]};
+        const auto mix = head < 8 ? ngram_mix(src.hash, ctx, 2) : ngram_mix(src.hash, ctx, 3);
+        row            = mix % src.hash.head_vocab[head] + src.hash.head_offsets[head];
     } else {
+        const int j = item / src.heads, head = item - j * src.heads;
         std::int32_t in[kQwen4PleMaxNgram];
         long long ctx[kQwen4PleMaxNgram];
         column_context(src.hash, src.tokens, j, in);

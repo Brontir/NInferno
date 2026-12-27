@@ -304,6 +304,9 @@ int gather_case(QType qtype, int columns, bool host_mapped, std::uint32_t seed) 
     for (auto& t : context) {
         t = rng() % 9 == 0 ? std::int32_t(hp.eos) : std::int32_t(rng() % 248320);
     }
+    context[0] = static_cast<std::int32_t>(hp.eos);
+    if (columns > 1) context[4] = kNull;
+    if (columns > 2) context[7] = static_cast<std::int32_t>(hp.eos);
     std::vector<std::int32_t> rows(std::size_t(columns) * 16);
     for (int j = 0; j < columns; ++j) {
         const std::vector<std::int32_t> prev{context[std::size_t(j) * 3 + 2],
@@ -965,6 +968,7 @@ int main(int argc, char** argv) {
     failures += hash_chain_case(hp, 8, 3, true, 37u);
     failures += hash_chain_case(hp, 1, 2, true, 41u);
     for (QType q : {QType::GGML_IQ4_NL, QType::GGML_Q5_1, QType::Q8_G32_FP16, QType::BF16}) {
+        failures += gather_case(q, 1, false, 50u);
         failures += gather_case(q, 3, false, 51u);
         failures += gather_case(q, 64, false, 53u);
     }

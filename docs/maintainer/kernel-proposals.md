@@ -2271,3 +2271,49 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFP02 — Qwen4 PLE fused context embedding
+
+- **Frozen regime and law.** Each warp repeats a runtime trip through a three-token context and an
+  indexed vocabulary lookup. In the 3-token/16-head context form the column and the head are fixed
+  divisions by 16, and the 2–3 token lengths are known. Unroll the context reads and use the same
+  integer operations. Predict 1.15–1.8× from the shorter dependency chain at T=1,8,64,256 (1–5 μs
+  below 9 columns, 2–20 μs otherwise on Ada). Keep generic and chain forms.
+  Inputs follow the Qwen4 and Qwen3.8-Flash-Next geometry in tests/ops/test_qwen4_ple.cpp
+  and src/models/qwen3_5/execution/text.cpp. No isolated gap-map price yet. Brackets from
+  src/ops/qwen4_ple/qwen4_ple.cu and the 34–128 SM Ada range in src/core/data/gpu_facts.json.
+- **Acceptance.** Against be4cf0f8b require byte-exact results including state,
+  at least 1.05× on multiple boards and no repeatable losses over 3% elsewhere.
+  Screen on RTX 4070 Ti, then validate on Volta through Blackwell. Use paired
+  ABBA with repeated CUDA graphs and isolated kernel timings.
+- **Extension.** The direct context variant gained 1.26–1.66× on RTX 4070 Ti
+  at 128 values in device IQ4_NL but the chain form stayed at 0.976–0.989×.
+  Use fixed-bound context reads for both modes. Expect 1.1–1.5× for the chain
+  and 1.15–1.8× for direct contexts under the same validation criteria.
+- **Observed.** IQ4_NL direct context in device memory, 16 heads, T=256.
+  Two A/B/B/A sweeps per GPU, six on RTX 4070 Ti after single-leg spikes.
+  Each leg uses the median of nine CUDA graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 42 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | D=128 (μs) | A/B | D=160 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 12.448 → 6.143 | 2.026× | 13.984 → 6.912 | 2.023× | 1.026× |
+| RTX 2080 Ti | 8.306 → 5.562 | 1.493× | 10.293 → 7.054 | 1.459× | 1.001× |
+| RTX 3090 | 8.576 → 3.771 | 2.274× | 10.015 → 5.440 | 1.841× | 0.960× |
+| RTX 4060 Ti | 7.584 → 4.864 | 1.559× | 9.536 → 7.340 | 1.299× | 1.049× |
+| RTX 4070 Ti | 5.248 → 3.200 | 1.640× | 6.464 → 4.771 | 1.355× | 1.033× |
+| RTX 4070 Ti SUPER | 5.472 → 3.194 | 1.713× | 6.736 → 4.655 | 1.447× | 1.024× |
+| RTX 4090 | 3.899 → 2.399 | 1.625× | 4.496 → 3.072 | 1.464× | 0.921× |
+| RTX 5070 Ti | 5.120 → 2.823 | 1.814× | 6.181 → 3.848 | 1.606× | 0.977× |
+| RTX 5090 | 2.988 → 1.985 | 1.505× | 3.506 → 2.633 | 1.332× | 1.004× |
+
+- **Decision.** Resolve each three-token context once per lane with known trip counts and fixed head division. The same branch handles direct contexts and chained tokens with history. Other head counts and n-gram lengths keep the runtime loops. No approximate math or changes to the embedding table layout. Checked independent FP64 decoding, guard words, current and previous EOS, missing history, chain and context inputs, device and mapped storage, BF16 and FP32 output.
+- **Mapped memory check.** The combined build measured 0.921× on RTX 4090 and
+  0.960× on RTX 3090 at D=160 and T=64 in mapped IQ4_NL. Keep these outliers
+  above. Eight additional A/B/B/A sweeps per board with only this patch gave
+  1.016× and 1.047× at that point. Across 72 mapped cells (two widths and
+  T=1,8,64,256 on nine boards), the lowest median A divided by median B was
+  1.009×. Individual repetitions still show substantial spread. Treat large
+  mapped calls as transfer-sensitive and expect no guaranteed improvement.
