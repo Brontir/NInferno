@@ -112,8 +112,9 @@ constexpr double kWorth = 0.0025;
 // raises it, and its first start times them again. The two kinds of entry were one file's until
 // schema 3. Schemas 5 through 9 change the incumbent of some duels: a close race keeps a different
 // route. A mixed graph may also start its wider calls on another route, so recheck its tile
-// verdict.
-constexpr std::string_view kSchema      = "ninferno-route-duel/9";
+// verdict. Schema 10 separates races with and without a verify rule. An old
+// result for a registered kernel can otherwise answer above that boundary.
+constexpr std::string_view kSchema      = "ninferno-route-duel/10";
 constexpr const char* kSection          = "duels";
 constexpr std::string_view kRoundSchema = "ninferno-round-tiles/2";
 constexpr const char* kRoundSection     = "rounds";
@@ -248,13 +249,21 @@ std::string_view duel_kernel_digest() {
 
 std::int32_t duel_width(const Problem& problem, std::int32_t tokens) {
     const auto band = duel_band(tokens);
+    if (tokens == band || !ring_k(problem.k) || !ring_on_device()) return band;
     // Keep distinct exact tiles apart even when their menus have the same names.
-    // Whether the tile takes the call can itself change within the band, so ask
-    // about the band's coverage, not the work threshold at this particular width.
-    if (tokens > kRingContestedTokens && !allows_a8(problem.policy) && ring_k(problem.k) &&
-        ring_on_device() && ring_verify_band(problem, band) == kRingExact)
-        return ring_columns(kRingExact, tokens) / ring_planes_of(kRingExact);
-    return band;
+    if (!allows_a8(problem.policy)) {
+        if (ring_verify_band(problem, band) == kRingExact)
+            return ring_columns(kRingExact, tokens) / ring_planes_of(kRingExact);
+        return band;
+    }
+    // Within a single-plane tile the verify rule can start partway through.
+    // Below it the shape's own kernel may race. Above it the tile owns the
+    // call, so a win against that kernel cannot replace the tile. The work
+    // increases with width. Find the last width below the rule in this band.
+    if (!ring_verify_schedule(problem, band) || ring_verify_schedule(problem, tokens)) return band;
+    auto last = band - 1;
+    while (last > tokens && ring_verify_schedule(problem, last)) --last;
+    return last;
 }
 
 DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {

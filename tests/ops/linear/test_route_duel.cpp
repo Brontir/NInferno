@@ -289,6 +289,19 @@ void check_width() {
     for (int t = 1; t <= 8; ++t) check(duel_width(p, t) == t, "each width to 8 tokens is its own");
     check(duel_width(p, 9) == 16 && duel_width(p, 16) == 16 && duel_width(p, 28) == 32,
           "past 8 tokens the upper edge of the tile");
+    // At half the rows the work threshold can fall between T=9 and T=16.
+    // The split also applies where the shape has no registered kernel.
+    p.n = 2048;
+    for (int t = 9; t <= 16; ++t) {
+        const auto width = duel_width(p, t);
+        const auto ruled = [&](int tokens) {
+            return ring_on_device() && 1LL * p.n * p.k * tokens >= kRingVerifyWork * board.sms;
+        };
+        check(t <= width && width <= 16 && duel_width(p, width) == width &&
+                  ruled(t) == ruled(width) && (width == 16 || ruled(width + 1) != ruled(t)),
+              "time the last width under the same verify rule within the band");
+    }
+    p.n      = 4096;
     p.policy = ops::LinearPolicy::A16Only;
     for (int t = 1; t <= 32; ++t) {
         const auto width = duel_width(p, t);
@@ -496,6 +509,72 @@ void check_calls(const std::filesystem::path& directory) {
     check(walked.evidence.source != "relative" && longer.routes.size() > 2 &&
               longer.routes.front() == walked.route && longer.lag >= 0,
           "a board the fit is not carried to duels the walk's route against the ranking's first");
+}
+
+// A registered Q8 projection races its own kernel below the work threshold.
+// Above it the verify tile takes the call before the registered kernel. The
+// two winners can coexist in a cache and have to survive a restart.
+void check_verify_boundary(const std::filesystem::path& directory) {
+    if constexpr (NINFERNO_BUILD_ARCH != 86 && NINFERNO_BUILD_ARCH != 89) return;
+    if (relative_fit_status() != "active") return;
+    constexpr bool ampere = NINFERNO_BUILD_ARCH == 86;
+    auto spec             = raced_board();
+    if (!ampere) {
+        spec.pci_device_id = 0x2782;
+        spec.sms           = 60;
+    }
+    const auto board = board_class(spec);
+    const ScopedDeviceClass scoped(board);
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const ops::ScopedRoundLanes lanes(3);
+    const Problem p{QType::Q8_G32_FP16, ops::LinearPolicy::AllowA8, ampere ? 1024 : 2816,
+                    ampere ? 4096 : 1024, Epilogue::Store};
+    constexpr int low  = ampere ? 12 : 9;
+    constexpr int edge = ampere ? 13 : 14;
+    const Route ring{Family::RingMma, kRingA8};
+    next_start(directory, "verify-boundary");
+    const auto answer = [&](int t) {
+        return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, t);
+    };
+    const auto menu = [&](int t) { return duel_menu_query(board, p, t, 3, false, 0).routes; };
+    for (int t = 9; t <= 16; ++t) {
+        const int expected = t <= edge ? edge : 16;
+        check(duel_width(p, t) == expected && duel_band(expected) == 16,
+              "only the timing key splits at the verify work threshold");
+    }
+    const auto bottom = menu(low);
+    const auto top    = menu(16);
+    if (bottom.empty() || top.size() != 2 || std::ranges::find(top, ring) == top.end()) {
+        check(false, "expected a registered kernel below a ruled tile");
+        set_route_duel({}, {}, "");
+        return;
+    }
+    const auto alternate =
+        std::ranges::find(bottom, top.front() == ring ? top.back() : top.front());
+    if (alternate != bottom.end()) {
+        const auto challenger = *alternate;
+        const auto timed      = menu(edge);
+        check(std::ranges::find(timed, challenger) != timed.end(),
+              "the registered kernel's challenger also runs at the timed width");
+        keep_duel_result(
+            {p, duel_width(p, low), true},
+            {challenger, {{std::string(kOwnKernel), 110.0}, {route_name(challenger), 99.5}}});
+        save_duel_results();
+        next_start(directory, "verify-boundary");
+        check(answer(16).route == top.front() && answer(16).evidence.source != "duel",
+              "beating a registered kernel cannot displace a different verify incumbent");
+        DuelResult high{ring, {{route_name(ring), 80.0}, {route_name(challenger), 99.5}}};
+        high.restrict_transfer();
+        keep_duel_result({p, 16}, std::move(high));
+        save_duel_results();
+        next_start(directory, "verify-boundary");
+        check(answer(low).route == challenger && answer(low).evidence.source == "duel" &&
+                  answer(16).route == ring && answer(16).evidence.source == "duel",
+              "the generic result cannot mask the registered winner after a restart");
+    } else {
+        check(false, "the challenger must be admitted at both widths");
+    }
+    set_route_duel({}, {}, "");
 }
 
 // The ring tile, which the ranking has no inputs for: a duel times it at its first widths, where
@@ -1331,6 +1410,7 @@ int main(int argc, char** argv) {
     check_calls(directory);
     std::filesystem::remove_all(directory);
     check_ring(directory);
+    check_verify_boundary(directory);
     std::filesystem::remove_all(directory);
     check_small_ring(directory);
     check_streaming_ring(directory);

@@ -359,14 +359,19 @@ The duels are held before the served graphs are captured:
   within three points of score, and the evidence walk's. A board the fit is not carried to
   takes the first eight within six: the ranking knows its kernels from other boards only. Up
   to eight tokens every width is a call of its own. Beyond eight, time the upper edge
-  of each eight-token band, with one exception. In the verify band of a two-plane
+  of each eight-token band, with two exceptions. In the verify band of a two-plane
   Ring tile, each token occupies two columns. Time a group of four tokens at its
   upper edge. For example, on Ampere the 24 columns at T=12 quantize in place
   while the 32 columns at T=16 need a separate launch. Both routes are named
   `ring.exact`. A winner at T=16 can still serve T=13 but cannot serve T=12.
-  Both groups share the original eight-token band for the startup budget,
-  alongside the other projections of the same rounds. More groups can compete
-  for that budget. A round of several sequences keeps the walk's ggml
+  For a single-plane tile, if the verify rule starts within the band, end the
+  lower group at the last width below the rule. For example, on an 82-SM
+  Ampere a Q8 Store of 1024 by 4096 takes the tile from T=14. T=12 can
+  race a registered kernel at T=13. A victory against that kernel cannot
+  displace the T=16 tile, and a T=16 result cannot mask the earlier winner.
+  Both kinds of split keep the original eight-token band for the startup
+  budget alongside the other projections of the same rounds. More groups
+  can compete for that budget. A round of several sequences keeps the walk's ggml
   matrix kernel here too. The ring tile has no inputs in the ranking. From two to eight tokens
   it enters first where the untimed call takes it and last where it is another option.
   On wider calls of the verify rule, time just the tile against the ranking's first route,
@@ -376,8 +381,9 @@ The duels are held before the served graphs are captured:
   For a single-plane tile, a tie at T=16 can still leave a matrix kernel first at T=9.
   The rule protecting several-lane MMQ remains in force. An int8 tile beside a
   companion never enters an isolated duel.
-  The new incumbent and mixed graph choices invalidate previous results once
-  (duel schema 9 and round schema 2).
+  The previous grouping could leave a registered winner under a key now
+  used only above the verify threshold. Recheck earlier results once
+  (duel schema 10 and round schema 2).
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in

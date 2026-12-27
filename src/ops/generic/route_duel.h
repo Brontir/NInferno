@@ -40,8 +40,8 @@ namespace ninferno::ops::detail::generic {
     return tokens <= 8 ? tokens : (tokens + 7) / 8 * 8;
 }
 
-// The width to time and look up. From nine tokens, a band can span
-// two tiles when each token occupies two columns.
+// The width to time and look up. From nine tokens a band can span
+// two exact tiles or cross the work threshold of the int8 verify rule.
 [[nodiscard]] std::int32_t duel_width(const Problem& problem, std::int32_t tokens);
 
 // The name of a shape's own kernel beside the routes'.
