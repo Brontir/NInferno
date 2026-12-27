@@ -253,6 +253,11 @@ int main() {
     run_case(537, 9, 64, 111U, false, 2);
     run_case(537, 23, 64, 124U, false, 1);
     run_case(537, 7, 64, 110U, false, 3);
+    run_case(537, 16, 64, 117U, false, 1);
+    run_case(537, 8, 64, 110U, false, 2);
+    run_case(537, 4, 64, 108U, false, 4);
+    run_case(537, 2, 64, 110U, false, 8);
+    run_case(537, 3, 64, 111U, false, 8);
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;
