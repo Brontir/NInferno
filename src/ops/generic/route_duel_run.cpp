@@ -58,8 +58,8 @@ struct Group {
         const bool over_own = own() || std::ranges::any_of(result.times_us, [](const auto& t) {
                                   return t.first == kOwnKernel;
                               });
-        return over_own ? result.route.has_value()
-                        : !menu.routes.empty() && result.route != menu.routes[0];
+        const auto winner   = result.winner_in(menu.routes);
+        return winner && (over_own || *winner != menu.routes.front());
     }
 };
 
@@ -157,9 +157,8 @@ struct Held {
     [[nodiscard]] DuelResult result() const {
         DuelResult result{routes[duel.winner()], {}};
         for (std::size_t r = 0; duel.rows() > 0 && r < routes.size(); ++r) {
-            result.times_us.emplace_back(routes[r] ? route_name(*routes[r])
-                                                   : std::string(kOwnKernel),
-                                         duel.row_us(r) / launches);
+            result.times_us.emplace_back(
+                routes[r] ? route_name(*routes[r]) : std::string(kOwnKernel), duel.row_us(r));
         }
         // A wide duel serves a tile of widths. A narrow tile can change
         // its incumbent between one and several lanes.
@@ -167,6 +166,9 @@ struct Held {
         const bool tile         = std::ranges::any_of(group->menu.routes,
                                                       [](Route r) { return r.family == Family::RingMma; });
         if (!group->own() && (shared_width || tile)) result.restrict_transfer();
+        // Decide on the same row times as Duel::winner, before division can
+        // round a lead across the threshold. Only the report is per launch.
+        for (auto& t : result.times_us) t.second /= launches;
         return result;
     }
 };

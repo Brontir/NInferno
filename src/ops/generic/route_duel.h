@@ -196,6 +196,8 @@ struct DuelResult {
     // Where restricted, accept the winner only over these initial routes.
     std::vector<std::string> allowed_first{};
     void restrict_transfer();
+    // The same check governs dispatch and the count reported at startup.
+    [[nodiscard]] std::optional<Route> winner_in(std::span<const Route> menu) const;
 };
 
 // What a start tells of the calling thread's device.

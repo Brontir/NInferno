@@ -845,18 +845,20 @@ std::optional<DuelResult> answering_duel(const DuelCall& call) {
     return result;
 }
 
+std::optional<Route> DuelResult::winner_in(std::span<const Route> menu) const {
+    if (!route || std::ranges::find(menu, *route) == menu.end()) return std::nullopt;
+    if (!allowed_first.empty() &&
+        std::ranges::find(allowed_first, route_name(menu.front())) == allowed_first.end())
+        return std::nullopt;
+    return route;
+}
+
 namespace {
 
-// The route that won `duel`, where the call's menu still holds it.
 std::optional<Route> winner_of(const Ask& ask, const Problem& problem, const Weight& weight,
                                const std::optional<DuelResult>& duel) {
     if (!duel || !duel->route) return std::nullopt;
-    const auto menu = duel_menu(ask, problem, weight).routes;
-    if (std::ranges::find(menu, *duel->route) == menu.end()) return std::nullopt;
-    const auto& allowed = duel->allowed_first;
-    if (!allowed.empty() && std::ranges::find(allowed, route_name(menu.front())) == allowed.end())
-        return std::nullopt;
-    return duel->route;
+    return duel->winner_in(duel_menu(ask, problem, weight).routes);
 }
 
 bool takes_duels(const Ask& ask) {

@@ -558,6 +558,10 @@ void check_ring(const std::filesystem::path& directory) {
                 DuelResult result{ring, {{route_name(ring), us}}};
                 if (timed) result.times_us.emplace_back(route_name(edge[1]), 10.0);
                 result.restrict_transfer();
+                check(!result.winner_in({}) && result.winner_in(edge) == ring,
+                      "only an admitted route can count as a winner");
+                check(result.winner_in(low).has_value() == (timed && us <= 9.8),
+                      "a shared result only counts where dispatch can apply it");
                 keep_duel_result({band, 16}, std::move(result));
                 save_duel_results();
                 next_start(directory, "shared");
