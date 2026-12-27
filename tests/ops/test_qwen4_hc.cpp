@@ -498,6 +498,17 @@ int standalone_cases(int tokens, std::uint32_t seed) {
     failures += verify_pointwise("qwen4_hc_combine" + t, from_device_f32(d_res, combined.size()),
                                  combined, fp32_out(max_abs(combined)));
 
+    DeviceBuffer separate(sizeof(float) * in.residual.size());
+    auto original = to_device_f32(in.residual);
+    Tensor dst(separate.p, DType::FP32, {K, tokens});
+    ops::qwen4_hc_combine(Tensor(original.p, DType::FP32, {K, tokens}),
+                          Tensor(d_block.p, DType::BF16, {H, tokens}),
+                          Tensor(d_inj.p, DType::FP32, {S, tokens}), dst, nullptr);
+    cuda_synchronize();
+    failures += verify_pointwise("qwen4_hc_combine separate" + t,
+                                 from_device_f32(separate, combined.size()), combined,
+                                 fp32_out(max_abs(combined)));
+
     // stream mean and grouped norm of the combined residual (as the device holds it)
     const auto r = from_device_f32(d_res, combined.size());
     std::vector<double> mean(std::size_t(H) * tokens), normed(std::size_t(K) * tokens);
@@ -675,7 +686,7 @@ int main() {
         const Pair mtp = pair(QType::GGML_Q5_K, QType::GGML_Q5_K, Lr);
         for (int t : {1, 8}) { failures += mix_case(mtp, Qwen4HcEntry::Combine, t, 7100 + t); }
     }
-    for (int t : {1, 17}) { failures += standalone_cases(t, 8000 + t); }
+    for (int t : {1, 17, 64}) { failures += standalone_cases(t, 8000 + t); }
 
     if (failures != 0) {
         std::cerr << "qwen4_hc: " << failures << " failure(s)\n";

@@ -1576,6 +1576,21 @@ __global__ void gate_mix_kernel(const float* res, const float* rstd, const float
         __floats2bfloat162_rn(m.x * (1.0F / S), m.y * (1.0F / S));
 }
 
+__global__ void combine_streams_kernel(const float* res, const __nv_bfloat16* block,
+                                       const float* inject, int hidden, int tokens, float* out) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= hidden) return;
+
+    for (long long t = blockIdx.y; t < tokens; t += gridDim.y) {
+        const float b = __bfloat162float(block[t * hidden + c]);
+#pragma unroll
+        for (int stream = 0; stream < S; ++stream) {
+            const long long i = t * S + stream, at = i * hidden + c;
+            out[at] = fmaf(2.0F * sigmoidf_(inject[i]), b, res[at]);
+        }
+    }
+}
+
 __global__ void combine_kernel(const float* res, const __nv_bfloat16* block, const float* inject,
                                int hidden, long long count, float* out) {
     const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -2340,9 +2355,25 @@ void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Ten
          "out must alias residual exactly or not at all");
     need(is_f32(inject) && inject.numel() == static_cast<long long>(S) * tokens, op,
          "inject must be FP32 [4, T]");
-    combine_kernel<<<static_cast<unsigned>((count + 255) / 256), 256, 0, stream>>>(
-        static_cast<const float*>(residual.data), static_cast<const __nv_bfloat16*>(block_out.data),
-        static_cast<const float*>(inject.data), hidden, count, static_cast<float*>(out.data));
+    // Keep channel and stream parallelism on small grids. Once there are
+    // two channel blocks per SM, reuse block_out across streams instead.
+    const auto& device = device_class();
+    // In-place writeback loses locality once the active rows exceed L2.
+    const std::size_t active =
+        std::size_t(hidden) * tokens * (S * sizeof(float) + sizeof(__nv_bfloat16));
+    if (static_cast<long long>(hidden) * tokens >= 2 * 256 * device.sms &&
+        (out.data != residual.data || active <= device.l2_bytes)) {
+        combine_streams_kernel<<<dim3((hidden + 255u) / 256, std::min(tokens, 65535)), 256, 0,
+                                 stream>>>(static_cast<const float*>(residual.data),
+                                           static_cast<const __nv_bfloat16*>(block_out.data),
+                                           static_cast<const float*>(inject.data), hidden, tokens,
+                                           static_cast<float*>(out.data));
+    } else {
+        combine_kernel<<<static_cast<unsigned>((count + 255) / 256), 256, 0, stream>>>(
+            static_cast<const float*>(residual.data),
+            static_cast<const __nv_bfloat16*>(block_out.data),
+            static_cast<const float*>(inject.data), hidden, count, static_cast<float*>(out.data));
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

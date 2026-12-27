@@ -2271,3 +2271,52 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFH01 — Qwen4 HC combine
+
+- **Frozen regime and law.** An element's 64- and 32-bit divisions are
+  only there to decode the launch index. Give channels, streams and tokens
+  their own coordinates. Predict 1.10–1.5× for T=1,8,64 at H=2048,2560
+  (0.8–8 μs on Ada), parity once the four FP32 streams exceed cache.
+  Model shapes from include/ninferno/ops/qwen4_hc.h and
+  src/models/qwen3_5/execution/text.cpp. Brackets from the launch sizes and
+  traffic in src/ops/qwen4_hc/qwen4_hc.cu and the 34–128 SM Ada range in
+  src/core/data/gpu_facts.json. No isolated gap-map price.
+- **Acceptance.** Byte-exact against be4cf0f8b, 1.05× or better on multiple
+  boards and no repeatable losses over 3% elsewhere. A/B/B/A CUDA graphs,
+  initial screen on RTX 4070 Ti then Volta through Blackwell.
+- **Revision.** The three-dimensional grid reached 1.54× on RTX 4060 Ti but
+  0.838× on RTX 5070 Ti at T=256. Pack the four streams into a tile index,
+  schedule adjacent stream blocks on the same BF16 channels and keep
+  token coordinates in the second dimension. Expect 1.05–1.5×.
+- **Revision.** The token loop still costs 17% at T=256 on RTX 5070 Ti.
+  Compute the four stream updates together per channel, reuse the BF16
+  input and keep four independent FP32 outputs. Expect 1.1–1.5×.
+- **Revision.** Sharing a block channel improved T=256 to 1.87× on
+  RTX 4070 Ti but T=1 lost 16%. Keep the original kernel until the new
+  grid has two blocks per SM. Check intermediate 16/32/128-token calls.
+  Expect 1.05–1.8× on long calls, parity on small grids.
+- **Revision.** An in-place call at T=256 slowed to 0.915× on RTX 3090.
+  Its FP32 residual and BF16 input exceed L2. Fall back for such
+  in-place calls and keep the distinct-output path. Test T=512 as
+  a further cache-pressure control. Expect 1.05–1.8× when eligible.
+- **Observed.** In-place combine at T=64.
+  Two A/B/B/A sweeps per GPU, six on RTX 4070 Ti after single-leg spikes.
+  Each leg uses the median of nine CUDA graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 32 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H=2048 (μs) | A/B | H=2560 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 7.253 → 4.480 | 1.619× | 8.533 → 4.949 | 1.724× | 0.996× |
+| RTX 2080 Ti | 7.608 → 3.903 | 1.949× | 9.245 → 4.693 | 1.970× | 0.986× |
+| RTX 3090 | 4.949 → 2.901 | 1.706× | 5.803 → 3.243 | 1.789× | 0.997× |
+| RTX 4060 Ti | 7.335 → 3.855 | 1.903× | 8.875 → 4.687 | 1.894× | 0.994× |
+| RTX 4070 Ti | 4.736 → 2.939 | 1.612× | 5.632 → 3.413 | 1.650× | 0.984× |
+| RTX 4070 Ti SUPER | 4.349 → 2.942 | 1.478× | 5.120 → 3.400 | 1.506× | 0.997× |
+| RTX 4090 | 3.072 → 2.389 | 1.286× | 3.581 → 2.731 | 1.312× | 1.000× |
+| RTX 5070 Ti | 3.925 → 2.901 | 1.353× | 4.608 → 3.243 | 1.421× | 0.993× |
+| RTX 5090 | 2.261 → 1.920 | 1.178× | 2.731 → 2.218 | 1.231× | 0.992× |
+
+- **Decision.** One thread handles the same channel in all four streams, reusing a BF16 block input. Require at least two blocks per SM, and L2 capacity for the active inputs when updating in place. Each FP32 output is updated by the same fused multiply-add, and in-place residuals remain valid. Checked FP64 results, disjoint outputs, in-place residuals, partial blocks and guard words.
