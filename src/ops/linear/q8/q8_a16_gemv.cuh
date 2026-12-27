@@ -10,15 +10,16 @@
 #include <cstdint>
 
 namespace ninferno::ops::detail {
-template <class Schedule, bool FullRows, class Output, class Epilogue>
+template <class Schedule, bool FullRows, class Output, class Epilogue, bool Paired = false>
 __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q8_a16_gemv_kernel(
     Q8LinearOperands operands, Output output, Epilogue epilogue) {
     constexpr int R = Schedule::kBlockRows, W = Schedule::kWarpsPerRow;
     constexpr int T = Schedule::kBlockTokens, V = Schedule::kValuesPerLane;
     constexpr int kPhaseValues = Schedule::kPhaseValues;
-    const int k        = Schedule::kStaticK > 0 ? Schedule::kStaticK : operands.k;
-    const int padded_k = Schedule::kStaticK > 0 ? Schedule::kStaticK : operands.padded_k;
-    const int tokens   = T == 1 ? 1 : operands.tokens;
+    const int k                = Schedule::kStaticK > 0 ? Schedule::kStaticK : operands.k;
+    const int padded_k         = Schedule::kStaticK > 0 ? Schedule::kStaticK : operands.padded_k;
+    static_assert(!Paired || (T == 2 && V == 8 && Schedule::kStaticK > 0));
+    const int tokens   = T == 1 || Paired ? T : operands.tokens;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int local_row = warp / W, split = warp % W;
     const int row = blockIdx.x * R + local_row;
@@ -29,7 +30,9 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
     // (about 64 bytes per lane, the NVFP4 and FP8 GEMVs' ring depth) while the previous kernel
     // finishes; x and whatever the epilogue reads are its. After the wait the next kernel may
     // launch: it waits for this one before it reads what this one writes.
-    if (FullRows || row < operands.rows) {
+    // A full pair without a dependency can issue both activation loads alongside
+    // the code load. A separate speculative request just competes for bandwidth.
+    if (!Paired && (FullRows || row < operands.rows)) {
         const auto* code_row          = operands.codes + static_cast<std::int64_t>(row) * padded_k;
         constexpr int kPrefetchPhases = 64 / V;
 #pragma unroll
@@ -71,7 +74,7 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
                         scale;
 #pragma unroll
                 for (int t = 0; t < T; ++t) {
-                    if (T == 1 || t < tokens) {
+                    if (t < tokens) {
                         const auto* xt = operands.x + static_cast<std::int64_t>(t) * k + kk;
 #pragma unroll
                         for (int chunk = 0; chunk < V / 8; ++chunk) {

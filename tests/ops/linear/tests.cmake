@@ -4,6 +4,10 @@ ninferno_test_includes(ninferno_linear_test_support)
 ninferno_op_oracle_options(ninferno_linear_test_support)
 target_link_libraries(ninferno_linear_test_support PUBLIC ninferno::ops)
 
+ninferno_add_op_test(ninferno_linear_q8_pair_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q8_pair.cpp"
+  LIBRARIES ninferno_linear_test_support)
+
 ninferno_add_op_test(ninferno_linear_q4_a16_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q4_a16.cpp"
   LIBRARIES ninferno_linear_test_support)

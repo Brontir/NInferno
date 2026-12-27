@@ -32,10 +32,22 @@ void launch_q8_a16_gemv(const Q8LinearOperands& operands, Output output, Epilogu
                                false, q8_a16_gemv_kernel<Schedule, FullRows, Output, Epilogue>,
                                operands, output, epilogue));
     };
-    if (operands.rows % Schedule::kBlockRows == 0)
+    if (operands.rows % Schedule::kBlockRows == 0) {
+        if constexpr (Schedule::kBlockTokens == 2 && Schedule::kValuesPerLane == 8 &&
+                      Schedule::kStaticK > 0) {
+            if (!dependent && operands.tokens == 2) {
+                const unsigned blocks = operands.rows / Schedule::kBlockRows;
+                CUDA_CHECK(pdl::launch({dim3(blocks), dim3(Schedule::kThreads), 0, stream}, false,
+                                       false,
+                                       q8_a16_gemv_kernel<Schedule, true, Output, Epilogue, true>,
+                                       operands, output, epilogue));
+                return;
+            }
+        }
         launch.template operator()<true>();
-    else
+    } else {
         launch.template operator()<false>();
+    }
 }
 
 template <int BlockRows, class Output, class Epilogue>
