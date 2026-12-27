@@ -342,24 +342,29 @@ at stride max(1,n/65536). This measures isolated kernel time on warm tensors.
 
 | Op | Columns | Cases | A us | B us | A/B | GPU geomean range |
 |---|---|---:|---:|---:|---:|---:|
-| BP01 SwiGLU | 64,256 | 90 | 10.357 | 5.879 | 1.762 | 1.035–2.761 |
-| BP01 projection slices | 64,256 | 90 | 10.699 | 5.644 | 1.896 | 1.150–2.839 |
-| BP02 sigmoid rows | 1,8,64 | 162 | 1.725 | 1.541 | 1.119 | 1.085–1.186 |
-| BP03 GeGLU | 64,256 | 90 | 6.895 | 5.516 | 1.250 | 1.084–1.462 |
-| BP03 separate PLE planes | 64,256 | 54 | 1.201 | 1.158 | 1.037 | 1.018–1.060 |
-| BP04 residual | 1,8,16 | 162 | 1.171 | 1.031 | 1.136 | 1.087–1.223 |
-| BP05 bias + residual | 64,256,1024 | 108 | 4.367 | 2.455 | 1.779 | 1.600–1.966 |
-| BP06 bias + tanh GELU | 64,256,1024 | 108 | 8.909 | 4.587 | 1.942 | 1.758–2.123 |
-| BP06 bias + erf GELU | 64,256,1024 | 108 | 9.147 | 4.738 | 1.930 | 1.681–2.107 |
-| BP09 bias + position | 64,256,1024 | 108 | 6.299 | 3.000 | 2.100 | 1.917–2.335 |
+| BP01 SwiGLU | 64,256 | 90 | 10.451 | 5.921 | 1.765 | 1.035–2.795 |
+| BP01 projection slices | 64,256 | 90 | 10.739 | 5.662 | 1.897 | 1.150–2.839 |
+| BP02 sigmoid rows | 2,4,8,64 | 216 | 1.680 | 1.491 | 1.127 | 1.089–1.207 |
+| BP03 GeGLU | 64,256 | 90 | 6.797 | 5.440 | 1.249 | 1.083–1.460 |
+| BP03 separate PLE planes | 64,256 | 54 | 1.199 | 1.156 | 1.037 | 1.019–1.060 |
+| BP04 residual | 1,8,16 | 162 | 1.170 | 1.030 | 1.137 | 1.088–1.223 |
+| BP05 bias + residual | 64,256,1024 | 108 | 4.360 | 2.452 | 1.778 | 1.598–1.972 |
+| BP06 bias + tanh GELU | 64,256,1024 | 108 | 8.903 | 4.583 | 1.943 | 1.758–2.121 |
+| BP06 bias + erf GELU | 64,256,1024 | 108 | 9.147 | 4.737 | 1.931 | 1.687–2.106 |
+| BP09 bias + position | 64,256,1024 | 108 | 6.289 | 2.995 | 2.100 | 1.916–2.336 |
 
 - The nine GPUs are listed in the first screen. In the complete grid including
-  controls, 1,348 of 1,944 timing cells reach 1.05x. These are seven mechanisms.
+  controls, 1,402 of 2,052 timing cells reach 1.05x. These are seven mechanisms.
   PLE misses 1.05x at the target, as does dense SwiGLU on GV100. BP02 and BP04
   qualify in their narrowed short regimes. The one cell below 0.98x is
-  Turing SwiGLU slices 17408x8 (0.976x on an unchanged launch path). The
-  final GeGLU checks give 1.006x on GV100 8192x8 and 0.999x on 2080 Ti
+  Turing SwiGLU slices 12288x8 (0.974x on an unchanged launch path). The
+  final GeGLU checks give 1.006x on GV100 8192x8 and 0.993x on 2080 Ti
   12288x8.
+- The initial BP02 lab called the strided launcher directly even at T=1.
+  A one-column view is contiguous by Tensor::is_contiguous, so this would
+  misattribute a gain to single-token decode. The final suite calls both
+  full sigmoid_mul wrappers, counts T=1 as an unchanged control and adds
+  T=2,4 to the short strided coverage.
 - Repeated calls inside a timing graph mutate activations. As a sensitivity
   control on 4070 Ti, one logical call per replay, 39 samples per leg, restored
   input and 256/1024 columns gave 1.711x, 1.755x, 1.701x and 1.655x for BP05,
@@ -368,7 +373,7 @@ at stride max(1,n/65536). This measures isolated kernel time on warm tensors.
   `python3 make.py` from the candidate checkout. Compile with `nvcc -O3
   -std=c++20 -arch=sm_${SM} -DNINFERNO_BUILD_ARCH=${SM} point.cu -o point`.
   Run `./point 1234569` on each board. CUDA 12.8 on SM70, 13.4 otherwise.
-  The final suite uses point5 and replaces BP03 on SM70/75 with point8.
+  The final table uses a single suite (point9) on all nine devices.
   The production Op tests add_bias, gelu, vision_pos_embed, residual_add,
   silu_mul, sigmoid_mul and gemma4_fused also pass on the local 4070 Ti.
 
