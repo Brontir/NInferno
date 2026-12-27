@@ -2406,3 +2406,59 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 25 | 6.99 | 5.55 | 1.174 | 1.236 | 1.275 | 1.058 |
 | 5070 Ti | 25 | 7.91 | 6.39 | 1.149 | 1.207 | 1.252 | 1.041 |
 | 5090 | 25 | 7.91 | 6.40 | 1.151 | 1.206 | 1.252 | 1.044 |
+
+### WS26. Hold draft chances in registers during repeated selection
+
+- **Regime and law.** WS17 scans all places x (ranks+1) positive-FP32 chances for every
+  selected column. On a 15-draft, 16-rank row with room for 31 tokens a warp can load
+  7905 chances through shared memory. Stripe at most 32, 64, 128 or 256 values across
+  one warp. Load them once and clear the winner in that lane's registers. Keep the
+  shared scan above 256 values. Compare chance first and flattened position second.
+- **Prediction (frozen 2026-12-27).** Against WS17, 0.55–0.91 of baseline in non-empty
+  selection with room >=4, at least four draft places and 1–256 values per tree, including
+  early and late conflicts. Require exact tokens, side positions, RoPE, lengths and copy
+  metadata, >=1.05x per target cell, no consistent >2% outside loss. Check whole and empty
+  rows, identical copies, ties, zeros, small budgets and larger copy trees as controls.
+
+### WS26a/WS27b. Check both draft-column stages independently
+
+- **Regime and law.** WS26 reached 1.060–1.558x on the 4070 Ti. One empty control
+  measured 0.979x. WS27a over WS26 reached 1.048–1.203x but missed 1.05x on a two-rank
+  late fork. Repeat independently at larger batch, rank and tree widths. Longer capture
+  and an explicit device check of every admissible quotient address the control and
+  rounding questions.
+- **Prediction (frozen 2026-12-27).** Same WS26 gates. For WS27b use the same gates
+  as WS27a with >=8 ranks. Verify all 4864 index/slot pairs with device arithmetic.
+
+### WS26b. Keep bypasses independent of the stripe choice
+
+- **Regime and law.** WS26a missed a Turing four-draft tie at 1.0499x and one
+  4060 Ti empty row fell to 0.978x. Return from whole or empty rows before any
+  normalization and scheduling state. Use the same output mapping on both paths.
+  At one or two stripes, no inner-loop bound test is needed after the preload.
+- **Prediction (frozen 2026-12-27).** Same WS26 gates, including the original four-place
+  target floor. Keep the two original comparisons for context.
+
+- **GPU A/B.** WS17 vs the changed kernel. Two CUDA graph ABBA runs per board, 64
+  identical launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Synthetic choices and copies. All
+  nine outputs compared byte-for-byte against the original kernel. Whole chains and empty
+  rows also checked on the CPU. Another 180 untimed mixed-row cases per trial covered every
+  draft count from 1 to 15 and ranks 2,5,8,16. These are isolated kernel timings.
+- **Observed.** 378/378 target cells reached 1.05x.
+  The 42 targets per GPU cover 4–15 places, 2–16 choices, 4–31 slots available and
+  B=1 to 64. Cover ties and early/late conflicts. Check 51 controls per GPU including
+  long copy trees beyond 256 values, zeros, whole and empty rows and budget one.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 42 | 16.93 | 14.69 | 1.068 | 1.173 | 1.374 | 0.992 |
+| 2080 Ti | 42 | 12.39 | 11.01 | 1.051 | 1.163 | 1.346 | 0.995 |
+| 3090 | 42 | 9.36 | 8.17 | 1.063 | 1.220 | 1.555 | 0.995 |
+| 4060 Ti | 42 | 6.78 | 5.88 | 1.060 | 1.216 | 1.554 | 0.995 |
+| 4070 Ti | 42 | 6.86 | 6.00 | 1.060 | 1.217 | 1.555 | 0.996 |
+| 4070 Ti Super | 42 | 6.91 | 6.14 | 1.060 | 1.218 | 1.549 | 0.995 |
+| 4090 | 42 | 6.97 | 6.11 | 1.057 | 1.213 | 1.548 | 0.995 |
+| 5070 Ti | 42 | 8.03 | 6.47 | 1.106 | 1.323 | 1.704 | 1.028 |
+| 5090 | 42 | 8.03 | 6.56 | 1.103 | 1.317 | 1.697 | 1.024 |

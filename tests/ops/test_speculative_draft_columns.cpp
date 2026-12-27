@@ -461,6 +461,15 @@ int main() {
     // Nine ranks make the winning slot cross warp boundaries between successive places.
     // The full output width exercises repeated maximum and minimum reductions.
     for (bool copies : {false, true}) { failures += run_columns(9, 7, 32, 9, copies, seed++); }
+    // Hit the 32-, 64- and 128-entry stripe boundaries, their first overflow
+    // and a 255-entry draft. A longer copy may take the shared scan above 256.
+    for (bool copies : {false, true}) {
+        for (const int k : {2, 4, 8}) {
+            failures += run_columns(15, k, 32, 9, copies, seed++);
+            failures += run_columns(16, k, 32, 9, copies, seed++);
+        }
+        failures += run_columns(16, 15, 32, 9, copies, seed++);
+    }
     for (const int gap : {0, 96}) {
         for (const int rows : {2560, 100}) { failures += run_place(rows, 6, gap, seed++); }
     }
