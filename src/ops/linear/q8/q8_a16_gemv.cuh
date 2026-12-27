@@ -19,7 +19,7 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
     const int k                = Schedule::kStaticK > 0 ? Schedule::kStaticK : operands.k;
     const int padded_k         = Schedule::kStaticK > 0 ? Schedule::kStaticK : operands.padded_k;
     static_assert(!Paired || (T == 2 && V == 8 && Schedule::kStaticK > 0));
-    const int tokens   = T == 1 || Paired ? T : operands.tokens;
+    const int tokens = T == 1 || Paired ? T : operands.tokens;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int local_row = warp / W, split = warp % W;
     const int row = blockIdx.x * R + local_row;
