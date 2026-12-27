@@ -12,6 +12,10 @@ ninferno_add_op_test(ninferno_linear_q5_a16_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q5_a16.cpp"
   LIBRARIES ninferno_linear_test_support)
 
+ninferno_add_op_test(ninferno_linear_q8_multi_tile_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q8_multi_tile.cpp"
+  LIBRARIES ninferno_linear_test_support)
+
 ninferno_add_op_test(ninferno_linear_q6_a16_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q6_a16.cpp"
   LIBRARIES ninferno_linear_test_support)
