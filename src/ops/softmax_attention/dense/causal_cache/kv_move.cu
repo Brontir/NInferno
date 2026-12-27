@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail {
 namespace {
@@ -52,9 +53,17 @@ __device__ __forceinline__ void copy_heads(char* plane, int row_bytes, int heads
     }
 }
 
+// Fixed power-of-two plane widths fold both the head division and the word
+// remainder into shifts and masks. Unknown geometries keep the generic loop.
+template <int K, int V, int KS, int VS>
 __global__ __launch_bounds__(kMoveBlock) void causal_kv_move_kernel(const MoveArgs args) {
+    int first = 0;
+    if constexpr (K > 0) {
+        while (first < args.batch && args.from[first] < 0) { ++first; }
+        if (first == args.batch) { return; }
+    }
     const MovePlanes& layer = args.layers[blockIdx.x];
-    for (int b = 0; b < args.batch; ++b) {
+    for (int b = first; b < args.batch; ++b) {
         if (args.from[b] < 0) { continue; }
         const std::int32_t* const table =
             args.tables + static_cast<std::int64_t>(args.table_rows[b]) * args.table_stride;
@@ -65,12 +74,23 @@ __global__ __launch_bounds__(kMoveBlock) void causal_kv_move_kernel(const MoveAr
                    (position & kPagedKVPageMask);
         };
         const std::int64_t from = row_of(args.from[b]), to = row_of(args.to[b]);
-        for (int p = 0; p < 4; ++p) {
-            const int bytes = args.row_bytes[p];
-            if (bytes % 16 == 0) {
-                copy_heads<uint4>(layer.plane[p], bytes, args.heads, from, to);
-            } else {
-                copy_heads<std::uint16_t>(layer.plane[p], bytes, args.heads, from, to);
+        if constexpr (K > 0) {
+            copy_heads<uint4>(layer.plane[0], K, args.heads, from, to);
+            copy_heads<uint4>(layer.plane[1], V, args.heads, from, to);
+            if constexpr (KS != 0) {
+                copy_heads<std::conditional_t<KS == 16, uint4, std::uint16_t>>(
+                    layer.plane[2], KS, args.heads, from, to);
+                copy_heads<std::conditional_t<VS == 16, uint4, std::uint16_t>>(
+                    layer.plane[3], VS, args.heads, from, to);
+            }
+        } else {
+            for (int p = 0; p < 4; ++p) {
+                const int bytes = args.row_bytes[p];
+                if (bytes % 16 == 0) {
+                    copy_heads<uint4>(layer.plane[p], bytes, args.heads, from, to);
+                } else {
+                    copy_heads<std::uint16_t>(layer.plane[p], bytes, args.heads, from, to);
+                }
             }
         }
     }
@@ -107,7 +127,28 @@ void causal_kv_move_launch(std::span<const PagedKVBatchLayerView> layers,
                                                    static_cast<char*>(layer.k_scale_pages.data),
                                                    static_cast<char*>(layer.v_scale_pages.data)}};
         }
-        causal_kv_move_kernel<<<static_cast<unsigned int>(count), kMoveBlock, 0, stream>>>(args);
+        const auto blocks  = static_cast<unsigned>(count);
+        const auto matches = [&](int k, int v, int ks, int vs) {
+            return args.row_bytes[0] == k && args.row_bytes[1] == v && args.row_bytes[2] == ks &&
+                   args.row_bytes[3] == vs;
+        };
+        if (matches(512, 512, 0, 0)) {
+            causal_kv_move_kernel<512, 512, 0, 0><<<blocks, kMoveBlock, 0, stream>>>(args);
+        } else if (matches(256, 256, 0, 0)) {
+            causal_kv_move_kernel<256, 256, 0, 0><<<blocks, kMoveBlock, 0, stream>>>(args);
+        } else if (matches(256, 256, 8, 8)) {
+            causal_kv_move_kernel<256, 256, 8, 8><<<blocks, kMoveBlock, 0, stream>>>(args);
+        } else if (matches(128, 128, 4, 4)) {
+            causal_kv_move_kernel<128, 128, 4, 4><<<blocks, kMoveBlock, 0, stream>>>(args);
+        } else if (matches(256, 256, 2, 2)) {
+            causal_kv_move_kernel<256, 256, 2, 2><<<blocks, kMoveBlock, 0, stream>>>(args);
+        } else if (matches(128, 128, 16, 16)) {
+            causal_kv_move_kernel<128, 128, 16, 16><<<blocks, kMoveBlock, 0, stream>>>(args);
+        } else if (matches(256, 128, 2, 16)) {
+            causal_kv_move_kernel<256, 128, 2, 16><<<blocks, kMoveBlock, 0, stream>>>(args);
+        } else {
+            causal_kv_move_kernel<0, 0, 0, 0><<<blocks, kMoveBlock, 0, stream>>>(args);
+        }
         CUDA_CHECK(cudaGetLastError());
     }
 }
