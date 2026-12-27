@@ -427,6 +427,65 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - A/B: not run.
 - Decision: open.
 
+### CW12. Copy short paged BF16 prefixes with adjacent 16-byte transactions
+
+Each lane used two 16-byte copies spaced by half the lane stride. One contiguous transfer per
+lane halves the sectors per warp instruction and doubles the available blocks. Keep the original
+route beyond 128 slots across requests, the existing short ring envelope. Widths 64 and 128 each
+keep a whole number of warps per token.
+
+Expect 0.60–0.93 times the old duration within the short envelope. Frozen 2026-12-27. Require
+exact bytes, independent operator checks, at least 1.05× geometric mean throughput in the target
+regime on two architectures and no repeatable loss over 2% on changed paths.
+
+Eight KV heads. Single-request widths 1, 3, 7, 32, 64, 127, 128, 129, 256, 512, 1024 and 2048.
+Four-request widths 3, 17, 32, 33, 128 and 513. The envelope counts all requests.
+
+Synthetic CUDA graph ABBA on nine devices, two sweeps with different seeds, page offsets and
+reverse suite order. Each arm uses the median of seven replays after warmup. A replay has 32
+launches through T128 and eight above it. Speedup is (A1+A2)/(B1+B2) for the isolated kernel.
+All output planes, untouched slots and scale bytes matched the original implementation. The
+combined KV changes passed the operation oracle on all nine cards.
+
+Against be4cf0f8b on the changed path, 324 of 360 comparisons reached 1.05×. The geometric mean
+was 1.257× and the minimum 0.997×. No active case lost over 2% on both sweeps. On 288 controls
+the geometric mean was 1.001× with a minimum of 0.879×. 2 control cases were below 0.98× in both
+sweeps. The first sweep pair used different output addresses for the arms. A follow-up using the
+same timed output addresses on both arms after a disjoint byte check gave 1.260× geometrically
+across 360 active comparisons, minimum 1.001×. In 0 cases both follow-ups were below 0.98×. A
+follow-up using the same timed output addresses on both arms after a disjoint byte check gave
+1.000× geometrically across 288 control comparisons, minimum 0.962×. In 0 cases both follow-ups
+were below 0.98×.
+
+The unrestricted eight-value version lost 4.6% and 2.7% at D128 T2048 on the 2080 Ti. The
+alternative of interleaving two half-head copies also lost time on long calls. Both unrestricted
+variants are removed. Check 63, 64 and 65 tokens at batch two against the host copy and
+conversion oracle.
+
+Times are geometric means across the affected sizes and both runs per GPU. Ratios use unrounded
+times. No model-level timing is inferred.
+
+| GPU | Path | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | paged D128 | 2.897 | 2.227 | 1.301× | 1.087× | 20/20 |
+| Quadro GV100 | paged D64 | 2.767 | 2.161 | 1.280× | 1.066× | 20/20 |
+| RTX 2080 Ti | paged D128 | 2.531 | 1.926 | 1.314× | 1.073× | 20/20 |
+| RTX 2080 Ti | paged D64 | 2.435 | 1.865 | 1.306× | 1.037× | 18/20 |
+| RTX 3090 | paged D128 | 2.200 | 1.739 | 1.265× | 1.058× | 20/20 |
+| RTX 3090 | paged D64 | 2.117 | 1.694 | 1.249× | 1.021× | 17/20 |
+| RTX 4060 Ti | paged D128 | 1.747 | 1.395 | 1.252× | 1.051× | 20/20 |
+| RTX 4060 Ti | paged D64 | 1.588 | 1.307 | 1.215× | 1.026× | 18/20 |
+| RTX 4070 Ti | paged D128 | 1.732 | 1.363 | 1.271× | 1.027× | 18/20 |
+| RTX 4070 Ti | paged D64 | 1.605 | 1.310 | 1.225× | 1.025× | 16/20 |
+| RTX 4070 Ti SUPER | paged D128 | 1.759 | 1.406 | 1.251× | 1.029× | 18/20 |
+| RTX 4070 Ti SUPER | paged D64 | 1.653 | 1.355 | 1.220× | 1.015× | 18/20 |
+| RTX 4090 | paged D128 | 1.837 | 1.494 | 1.230× | 1.042× | 18/20 |
+| RTX 4090 | paged D64 | 1.775 | 1.459 | 1.216× | 1.024× | 16/20 |
+| RTX 5070 Ti | paged D128 | 1.760 | 1.381 | 1.275× | 1.000× | 18/20 |
+| RTX 5070 Ti | paged D64 | 1.684 | 1.344 | 1.253× | 1.006× | 16/20 |
+| RTX 5090 | paged D128 | 1.808 | 1.403 | 1.288× | 1.029× | 18/20 |
+| RTX 5090 | paged D64 | 1.690 | 1.377 | 1.227× | 0.997× | 15/20 |
+
 ### O. The natural merges' split loop and CTA count at one decode token (#865)
 - Regime: the split merge after the KV-grouped decode attention, `causal_natural_merge_kernel`
   (INT8, FP8, NVFP4, K8V4) and `bf16_kv_merge_kernel` (BF16), at W = 1 on the Qwen3.5 geometry

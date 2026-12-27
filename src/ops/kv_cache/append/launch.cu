@@ -135,13 +135,22 @@ void launch_paged(const Tensor& k, const Tensor& v, const Tensor& positions, con
     const auto* rows    = static_cast<const std::int32_t*>(table_rows.data);
     const auto* tables  = static_cast<const std::int32_t*>(cache.block_tables.data);
 
-    const auto launch = [&]<int HeadDim>() {
-        constexpr int TokensPerBlock = kBlock / (kKVCacheAppendPrefixHeads * HeadDim / 16);
+    const auto copy = [&]<int HeadDim, int Elements>() {
+        constexpr int TokensPerBlock = kBlock / (kKVCacheAppendPrefixHeads * HeadDim / Elements);
         const dim3 grid(1 + (plan.max_count - 1) / TokensPerBlock, k.ne[3], 1);
-        kv_cache_append_prefix_paged_kernel<HeadDim><<<grid, kBlock, 0, stream>>>(
+        kv_cache_append_prefix_paged_kernel<HeadDim, Elements><<<grid, kBlock, 0, stream>>>(
             input_k, input_v, pos, count, rows, cache_k, cache_v, tables, cache.k_pages.ne[2],
             cache.block_tables.ne[0], plan.min_count, plan.max_count, plan.tokens);
         CUDA_CHECK(cudaGetLastError());
+    };
+    // Give each lane one contiguous vector while the grid is short.
+    // Wide prefixes amortize the scattered loads across more tokens.
+    const auto launch = [&]<int HeadDim>() {
+        if (static_cast<std::int64_t>(plan.max_count) * k.ne[3] <= 128) {
+            copy.template operator()<HeadDim, 8>();
+        } else {
+            copy.template operator()<HeadDim, 16>();
+        }
     };
     if (cache.head_dim == 128) {
         launch.template operator()<128>();

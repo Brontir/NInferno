@@ -361,12 +361,12 @@ __device__ __forceinline__ void kv_cache_append_prefix_copy_cyclic_unit(
     *reinterpret_cast<int4*>(&cache_v[dst]) = value;
 }
 
-template <int HeadDim>
+template <int HeadDim, int ElementsPerUnit>
 __device__ __forceinline__ void kv_cache_append_prefix_copy_paged_unit(
     const __nv_bfloat16* __restrict__ k, const __nv_bfloat16* __restrict__ v,
     __nv_bfloat16* __restrict__ cache_k, __half* __restrict__ cache_v, int token, int unit_in_token,
     int page_offset, int physical_page, int physical_pages) {
-    constexpr int ElementsPerUnit = 16;
+    static_assert(ElementsPerUnit == 8 || ElementsPerUnit == 16);
     constexpr int UnitsPerHead    = HeadDim / ElementsPerUnit;
     const int kv_head             = unit_in_token / UnitsPerHead;
     const int d                   = (unit_in_token - kv_head * UnitsPerHead) * ElementsPerUnit;
@@ -382,10 +382,12 @@ __device__ __forceinline__ void kv_cache_append_prefix_copy_paged_unit(
     const int4 v0 = bf16x8_bits_to_f16x8_bits(*reinterpret_cast<const int4*>(&v[src]));
     *reinterpret_cast<int4*>(&cache_k[dst]) = k0;
     *reinterpret_cast<int4*>(&cache_v[dst]) = v0;
-    const int4 k1                           = *reinterpret_cast<const int4*>(&k[src + 8]);
-    const int4 v1 = bf16x8_bits_to_f16x8_bits(*reinterpret_cast<const int4*>(&v[src + 8]));
-    *reinterpret_cast<int4*>(&cache_k[dst + 8]) = k1;
-    *reinterpret_cast<int4*>(&cache_v[dst + 8]) = v1;
+    if constexpr (ElementsPerUnit == 16) {
+        const int4 k1 = *reinterpret_cast<const int4*>(&k[src + 8]);
+        const int4 v1 = bf16x8_bits_to_f16x8_bits(*reinterpret_cast<const int4*>(&v[src + 8]));
+        *reinterpret_cast<int4*>(&cache_k[dst + 8]) = k1;
+        *reinterpret_cast<int4*>(&cache_v[dst + 8]) = v1;
+    }
 }
 
 // Heads: 8 (every drafter's ring but one) or 2 (Qwen4's DFlash2 drafter, D128).
@@ -578,14 +580,14 @@ __global__ void kv_cache_append_prefix_cyclic_i8_kernel(
 }
 
 // A token's units are whole warps (lane 0 reads its position and page): D=128 and D=64 at Hkv=8.
-template <int HeadDim>
+template <int HeadDim, int Elements>
 __global__ void kv_cache_append_prefix_paged_kernel(
     const __nv_bfloat16* __restrict__ k, const __nv_bfloat16* __restrict__ v,
     const std::int32_t* __restrict__ positions, const std::int32_t* __restrict__ counts,
     const std::int32_t* __restrict__ table_rows, __nv_bfloat16* __restrict__ cache_k,
     __half* __restrict__ cache_v, const std::int32_t* __restrict__ block_tables, int physical_pages,
     int logical_pages, int min_count, int max_count, int width) {
-    constexpr int UnitsPerToken  = kKVCacheAppendPrefixHeads * HeadDim / 16;
+    constexpr int UnitsPerToken  = kKVCacheAppendPrefixHeads * HeadDim / Elements;
     constexpr int TokensPerBlock = 256 / UnitsPerToken;
     static_assert(TokensPerBlock * UnitsPerToken == 256 && UnitsPerToken % 32 == 0);
     const int batch = static_cast<int>(blockIdx.y);
@@ -614,10 +616,9 @@ __global__ void kv_cache_append_prefix_paged_kernel(
     position      = __shfl_sync(0xffffffffu, position, 0);
     physical_page = __shfl_sync(0xffffffffu, physical_page, 0);
     if (token < count) {
-        kv_cache_append_prefix_copy_paged_unit<HeadDim>(k, v, cache_k, cache_v, token,
-                                                        unit_in_token,
-                                               position & (kKVCacheAppendPrefixPage - 1),
-                                               physical_page, physical_pages);
+        kv_cache_append_prefix_copy_paged_unit<HeadDim, Elements>(
+            k, v, cache_k, cache_v, token, unit_in_token, position & (kKVCacheAppendPrefixPage - 1),
+            physical_page, physical_pages);
     }
 }
 
