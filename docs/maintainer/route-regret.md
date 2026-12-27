@@ -531,6 +531,15 @@ therefore time a launch behind
    there, which reads the memory to its last moment, and before a Store or SwiGLU projection
    the layer's norm, which lets the launch start under it.
 
+In the lab, `ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv --round 1`
+uses each measured weight's size for the preceding projection. Add `--round-before-bytes N`
+to try the same preceding read for every call in the plan. Give an unsigned decimal byte
+count. The projection reads whole turns up to half the timer's buffer. The eviction reads
+the rest. Zero keeps the producer and its activation writes but gives it no weight to read.
+Only runs with the option append `round_before_bytes` to the CSV, recording the requested
+count before rounding. Keep these diagnostic rows separate from ordinary fit races. The
+option has no effect on a model's startup duels.
+
 The row is timed once more without the launch, in the same turn, and the difference is the
 launch's time: what the launch hides under the kernel before it is not counted, what it
 waits for is. The second point matters where a launch may start under the one before it
@@ -682,6 +691,21 @@ out. The run checks the identity reported by the measuring tuner against the ana
 writes the medians, protocol, sample and call counts, and identity to
 `fit-races.jsonl.gz` in its output directory. Each run covers one GPU. A fit takes any number of
 archives with distinct queries and a matching feature exporter for each architecture.
+
+To test sensitivity to the preceding projection, run the **same calls** a second time
+in a separate directory. For example, append `--round-before-bytes 8388608` to the
+`--fit-races --round` command for an 8 MiB request. The usual request is the size
+of the weight being timed. A smaller request moves part of the read from the
+projection to the earlier eviction. The projection uses at most half the timer
+buffer and reads whole turns of 32 KiB per SM (`filler_step`, `TuneTimer::filler`).
+Zero still launches the producer and keeps the eviction. An explicit size is
+recorded as `round_before_bytes` in the summary and each race. The collector
+checks the tuner's response on every pass.
+
+Use this as a sensitivity check. Keep these alternate labels separate from the
+training data. The same geometry can follow a normalization or a much smaller
+projection in a captured graph. When the measured order flips, time the actual
+round before promoting either schedule.
 
 The [reproduction data](../../tools/bench/data/relative/README.md) hold the archives whose
 SHA-256 digests head `src/ops/generic/relative_model.inc`: the frozen `train.jsonl.gz` of

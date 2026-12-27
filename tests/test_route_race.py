@@ -37,7 +37,7 @@ class RaceTest(unittest.TestCase):
         self.queries.write_text(''.join(json.dumps(r)+'\n' for r in rows), encoding='utf-8')
         args = dict(input=self.queries, output=self.out, tuner='lab', launch='graph', samples=7,
                     k=6, analyzer=None, relative=False, serve=False, plan_only=False, stable=False,
-                    explore=False, fit_races=False, round=False)
+                    explore=False, fit_races=False, round=False, round_before_bytes=None)
         return race.argparse.Namespace(**dict(args, **kw))
 
     def test_bad_queries(self):
@@ -382,6 +382,13 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertFalse(self.out.exists())
 
+    def test_predecessor_requires_a_round_and_a_size(self):
+        for size in (-1, 2**64, 3.5, True):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, 'unsigned'):
+                race.run(self.args([QUERY], round=True, fit_races=True, round_before_bytes=size))
+        with self.assertRaisesRegex(ValueError, 'requires --fit-races --round'):
+            race.run(self.args([QUERY], fit_races=True, round_before_bytes=0))
+
     def test_fit_races_as_in_a_round(self):
         # The front an earlier race left, and every family of the menu it does not name.
         args = self.args([dict(QUERY, shortlist=[B])], fit_races=True, round=True, analyzer='host',
@@ -394,13 +401,22 @@ class RaceTest(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('--round') + 1], '1')
             plan = Path(cmd[cmd.index('--measure-only') + 1])
             header = HEADER + ['fit_arch', 'fit_kernel_sha256', 'spread']
+            extra = []
+            if args.round_before_bytes is None:
+                self.assertNotIn('--round-before-bytes', cmd)
+            else:
+                size = cmd[cmd.index('--round-before-bytes') + 1]
+                self.assertEqual(size, str(args.round_before_bytes))
+                if report != 'missing':
+                    header.append('round_before_bytes')
+                    extra = [0 if report == 'mismatch' and plan.stem == 'round-again' else size]
             with Path(cmd[cmd.index('--routes-out') + 1]).open('w', newline='') as file:
                 writer = csv.writer(file)
                 writer.writerow(header)
                 for line in plan.read_text().splitlines():
                     us, spread = times[plan.stem][line.split()[-1]]
                     writer.writerow(line.split() + [us, plan.stem, 'fixture', 'round', 8, 3,
-                                                    '0x2782', 89, DIGEST, spread])
+                                                    '0x2782', 89, DIGEST, spread] + extra)
 
         with patch.object(race.subprocess, 'run', side_effect=runner) as run:
             summary = race.run(args)
@@ -410,6 +426,23 @@ class RaceTest(unittest.TestCase):
             row = json.loads(file.readline())
         self.assertEqual((row['protocol'], row['calls'], row['samples']), ('round', 8, 3))
         self.assertEqual((row['times_us'], row['unstable']), ({B: 8., C: 11.}, [C]))
+
+        self.assertNotIn('round_before_bytes', row)
+        self.assertNotIn('round_before_bytes', summary)
+        report = 'ok'
+        for size in (0, 1048576):
+            args.output = self.root / str(size)
+            args.round_before_bytes = size
+            with patch.object(race.subprocess, 'run', side_effect=runner):
+                self.assertEqual(race.run(args)['round_before_bytes'], size)
+            with gzip.open(args.output / 'fit-races.jsonl.gz', 'rt', encoding='utf-8') as file:
+                self.assertEqual(json.loads(file.readline())['round_before_bytes'], size)
+        for report in ('missing', 'mismatch'):
+            args.output = self.root / report
+            with patch.object(race.subprocess, 'run', side_effect=runner):
+                with self.assertRaisesRegex(ValueError, 'wrong predecessor size'):
+                    race.run(args)
+        args.round_before_bytes = None
 
         # Other work lengthened the rows without the call: the second run's time stands, unstable.
         times = {'round': {B: (8., .01), C: (-1., -2.)}, 'round-again': {C: (12., .01)}}
@@ -463,7 +496,8 @@ class RaceTest(unittest.TestCase):
         args = self.args([wide, QUERY], fit_races=True, analyzer='host', plan_only=True)
         with patch.object(race.subprocess, 'run', side_effect=analyzer('profile')):
             self.assertEqual(race.run(args), dict(cases=1, plan_only=True, without_menu=1))
-        frozen = [json.loads(line) for line in (self.out/'shortlist.jsonl').open()]
+        with (self.out/'shortlist.jsonl').open(encoding='utf-8') as file:
+            frozen = [json.loads(line) for line in file]
         self.assertEqual([row['format'] for row in frozen], ['q4k'])
         # An empty menu for any other reason is a host that cannot plan the call.
         for rows, reason, error in (([wide, QUERY], 'format', 'nonempty list'),
