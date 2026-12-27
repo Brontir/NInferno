@@ -9,3 +9,7 @@
 # A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
 # that the races are scheduled. Race the changed kernels, refit, and empty this list before a
 # release tag.
+75 f84666f1fdf068e0d35efdf33abdd7f884c794711203527d5fa29cf35cdc07ba  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
+86 d24b89fca73a07f20d4c8b108d6437eb9d07a63369c6d1721abd8ba24dc963f1  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
+89 462799d87de12e276e6656d436301967438566fd54d6c6d0b9dd9bb4921a912b  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
+120 debddd695b3bc1eca791bcc86ca33c1b4b9e20615059d1f9a455479019ed5ed5  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
