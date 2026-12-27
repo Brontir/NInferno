@@ -9,3 +9,8 @@
 # A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
 # that the races are scheduled. Race the changed kernels, refit, and empty this list before a
 # release tag.
+
+75 93e85d534f2ab3b0e625c6a26a47a8c4ce4fba9ad3667bf8778bfbd2e00c531e  #1829 The I8 activation reduction change requires SM80 or later.
+86 5857143f1f4902f06374cb40390ec9176dc5899ccae7c4f48a963c9ad55926d4  #1829 I8 menu re-races scheduled. Refit before release.
+89 76c5ec8a67594a32a1596441a9073392b58a695a785481e7605b91d6cf09b94b  #1829 I8 menu re-races scheduled. Refit before release.
+120 40ee917c0e66d02839f72a8dc8558721e93ab6e897a3561d4bf11d188dbd218f  #1829 I8 menu re-races scheduled. Refit before release.
