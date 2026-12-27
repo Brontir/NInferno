@@ -243,6 +243,8 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
 int main() {
     if (cuda_unavailable()) return 0;
     run_case(40, 3, 64, 11U);       // every column sees at most top_k keys: all of them
+    run_case(65, 1, 64, 13U);       // one key beyond the selection threshold
+    run_case(1025, 2, 1, 17U);      // a single winner across tiles
     run_case(700, 3, 64, 21U);      // top 64 of 698..700
     run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column

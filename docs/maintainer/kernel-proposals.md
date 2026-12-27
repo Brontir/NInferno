@@ -1550,6 +1550,45 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   by side, 514 and 503 us at 1024; one CTA over all sixteen slices, 268 and 350, but 87 and 131 at
   32.
 
+### CW17. Locate the sparse attention radix cutoff in one warp
+
+Frozen 2026-12-27. Replace each of four serial searches over 256 histogram bins by one warp,
+eight reverse-order bins per lane and five shuffle stages. Expect 0.2–0.8 times the old
+duration, strongest on short selections. Require exact results and a geometric speedup of at
+least 1.05× on two or more generations with no repeated regression over 2%.
+
+The first warp computes an inclusive scan of 32 descending groups of eight bins and locates the
+rank in the unique covering group. The warp synchronizes before its winning lane updates the
+shared rank. Keep the four bytes and the tie convention. Check all-equal, repeated, random and
+concentrated scores, signed zeros and incomplete tiles. Some very long rows on older boards
+improve by less than 5%.
+
+Mistral 5 sparse attention. Synthetic CUDA graph ABBA against be4cf0f8b with two sweeps in
+reverse suite order on nine GPUs. Each letter is the median of seven replays after warmup.
+Speedup is (A1+A2)/(B1+B2) for the isolated kernel, excluding host overhead. Per-board rows
+cover active calls. Geometric means include both sweeps. Minimum ratios are single comparisons.
+Tested lengths 63–131073, 1 and 32 columns, K64 and K2048. Replays use 128 launches at length
+63, 24 through 8192, six above. All counts and positions agree with the host stable sort,
+including padding. Length 63 is the keep-all control.
+
+The combined sparse attention build passed the extended ninferno_dsa_test on nine GPUs. The
+operation tests include BF16 and one-byte KV, random scores, and the lowest tied positions over
+five tiles. No end-to-end inference measurements.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 54.837 | 27.676 | 1.981× | 1.039× | 86/88 |
+| RTX 2080 Ti | 41.164 | 21.404 | 1.923× | 1.004× | 78/88 |
+| RTX 3090 | 37.973 | 17.744 | 2.140× | 1.033× | 86/88 |
+| RTX 4060 Ti | 27.360 | 12.767 | 2.143× | 1.033× | 86/88 |
+| RTX 4070 Ti | 27.663 | 12.901 | 2.144× | 1.035× | 86/88 |
+| RTX 4070 Ti SUPER | 27.678 | 12.926 | 2.141× | 1.034× | 86/88 |
+| RTX 4090 | 27.940 | 13.142 | 2.126× | 1.033× | 85/88 |
+| RTX 5070 Ti | 25.916 | 11.033 | 2.349× | 1.037× | 86/88 |
+| RTX 5090 | 25.847 | 10.997 | 2.350× | 1.036× | 86/88 |
+| Active | 31.837 | 14.876 | 2.140× | 1.004× | 765/792 |
+| Control | 0.888 | 0.887 | 1.001× | 0.990× | 0/72 |
+
 ### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
   above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).
