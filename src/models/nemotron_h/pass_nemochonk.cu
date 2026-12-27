@@ -247,6 +247,7 @@ __global__ void relu2_kernel(__nv_bfloat16* __restrict__ x, std::size_t n, float
 // rows 0..), k [128, nh, H, T], v [dv, nh, H, T] (rows after q and k), beta [nh, H, T] logits and
 // decay [H, T] (rows of the projection after the conv channels); out q_e/k_e/v_e [128, H, T*nh]
 // BF16, g_e/beta_e [H, T*nh] FP32.
+template <bool Split>
 __global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::int64_t conv_ld,
                                   const __nv_bfloat16* __restrict__ proj, std::int64_t proj_ld,
                                   int beta_row, int decay_row, int heads, int nh, int dv,
@@ -259,7 +260,7 @@ __global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::i
     const __nv_bfloat16* c = conv + static_cast<std::int64_t>(t) * conv_ld;
     const int q_rows       = heads * 128;
     const int k_rows       = heads * nh * 128;
-    for (int j = 0; j < nh; ++j) {
+    for (int j = Split ? int(blockIdx.y) : 0; j < nh; j += Split ? nh : 1) {
         const std::int64_t col = step_major ? static_cast<std::int64_t>(j) * tokens + t
                                             : static_cast<std::int64_t>(t) * nh + j;
         for (int d = threadIdx.x; d < 128; d += blockDim.x) {
@@ -280,6 +281,21 @@ __global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::i
             ge[col * heads + hh] = g;
         }
     }
+}
+
+// Expose independent steps while the grid is short. Preserve the original
+// loop on longer calls where one block per token and head fills the device.
+void gdp_expand(const __nv_bfloat16* conv, std::int64_t conv_ld, const __nv_bfloat16* proj,
+                std::int64_t proj_ld, int beta_row, int decay_row, int heads, int nh, int dv,
+                int tokens, bool step_major, const float* a_log, const float* dt_bias,
+                __nv_bfloat16* qe, __nv_bfloat16* ke, __nv_bfloat16* ve, float* ge, float* be,
+                cudaStream_t s) {
+    const int blocks = tokens * heads;
+    const bool split = blocks < 256 && nh > 1 && nh <= 65535;
+    const dim3 grid(blocks, split ? nh : 1);
+    const auto kernel = split ? gdp_expand_kernel<true> : gdp_expand_kernel<false>;
+    kernel<<<grid, 128, 0, s>>>(conv, conv_ld, proj, proj_ld, beta_row, decay_row, heads, nh, dv,
+                                tokens, step_major, a_log, dt_bias, qe, ke, ve, ge, be);
 }
 
 // The last step's output of each token, its first dv rows: out_e [128, H, T*nh] -> y [dv*H, T].
@@ -522,10 +538,9 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     // Decode (a token a row, at most 8 rows): step j of every row is one contiguous [128, H, 1, B]
     // plane the batch Op updates in place in the slots; otherwise each row's steps in order.
     const bool step_major = !verify && row_tokens == 1 && rows <= 8;
-    gdp_expand_kernel<<<t * H, 128, 0, s>>>(
-        cbf(conv_out), C, cbf(proj), g.in_rows(), C, C + g.beta_rows(), H, nh, g.value_dim, t,
-        step_major, cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke), bf(ve),
-        static_cast<float*>(ge.data), static_cast<float*>(be.data));
+    gdp_expand(cbf(conv_out), C, cbf(proj), g.in_rows(), C, C + g.beta_rows(), H, nh, g.value_dim,
+               t, step_major, cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke), bf(ve),
+               static_cast<float*>(ge.data), static_cast<float*>(be.data), s);
     const float scale              = 1.0F / std::sqrt(128.0F);
     Tensor recurrent               = pool.recurrent;
     const std::int64_t slot_floats = 128LL * 128 * H;
@@ -631,10 +646,9 @@ void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecord
         Tensor oe                = arena.alloc(DType::BF16, {128, H, steps});
         Tensor ge                = arena.alloc(DType::FP32, {H, steps});
         Tensor be                = arena.alloc(DType::FP32, {H, steps});
-        gdp_expand_kernel<<<n * H, 128, 0, s>>>(
-            outs, C, outs, C, 0, g.beta_rows(), H, nh, g.value_dim, n, false, cf(m.a_log),
-            cf(m.dt_bias), bf(qe), bf(ke), bf(ve), static_cast<float*>(ge.data),
-            static_cast<float*>(be.data));
+        gdp_expand(outs, C, outs, C, 0, g.beta_rows(), H, nh, g.value_dim, n, false, cf(m.a_log),
+                   cf(m.dt_bias), bf(qe), bf(ke), bf(ve), static_cast<float*>(ge.data),
+                   static_cast<float*>(be.data), s);
         WorkspaceArena ws(arena.alloc_bytes(std::max<std::size_t>(
             ops::gated_delta_net_workspace_capacity_bytes(H, H, steps, steps), 256)));
         Tensor st = state.view({128, 128, H});

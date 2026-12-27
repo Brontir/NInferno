@@ -2271,3 +2271,35 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFN04. NemoChonk GDP step expansion
+- **Regime.** Packed GDP projection and convolution to padded GDN steps, step-major decode, token-major prefill, speculative fold. 24 heads, 3 Householder steps, Dv=64.
+- **Law.** One CTA per token and head currently serializes three 128-lane copies and three scalar sigmoid stores behind the first decay. Grid the independent steps separately, exposing 72 instead of 24 blocks at T=1, and remove integer divmod per thread. The 2304 output vector bytes per token/head remain.
+- **Frozen prediction.** 1.20–1.65× at T=1–8 with a smaller gain if dominated by bytes.
+- **Acceptance.** Compare against `be4cf0f8b` in identical CUDA Graphs, ABBA medians.
+  Require byte-identical outputs, ≥1.05× on multiple GPU generations for short GDP calls, and no
+  repeatable loss over 3% elsewhere. Report misses and any fallback cases.
+- **Follow-up frozen after local A/B.** Step-split blocks reached 1.56× at T=1 and 0.93× at T=512. Consecutive CTAs now walk heads with adjacent rows and step groups local to each token. Predict 1.25–1.55× short and at least parity on prefill.
+- **Second follow-up frozen after local A/B.** Keeping steps adjacent in the grid lost 25% on prefill. Reuse the token/head CTA for all steps once there are 256 token/head pairs and retain split steps on narrower grids. Predict 1.20–1.50× when underfilled, at least parity on large grids.
+- **Follow-up frozen after cross-GPU A/B.** The reordered token/head grid regressed long calls by up to 34% when sparse writes spilled L2. Retain the original flattened grid for wide calls. Split only calls with fewer than 256 token-heads into independent steps. Expect parity wide, 1.20–1.50× short.
+- **Follow-up after the second cross-GPU A/B.** Dynamic step strides retained a 16% prefill loss on one Blackwell. Make the split a compile-time choice with the exact original loop for the wide grid and one step per block below 256 token-heads. Expect the same short-grid gains and wide-grid parity.
+- **Observed.** 24 heads, three steps, one-token step-major decode and four-column verify fold.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 12 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | Decode (μs) | A/B | Fold (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.108 → 2.080 | 1.494× | 3.256 → 2.336 | 1.394× | 0.999× |
+| RTX 2080 Ti | 2.410 → 1.690 | 1.426× | 2.515 → 1.835 | 1.371× | 0.998× |
+| RTX 3090 | 2.592 → 1.632 | 1.588× | 2.630 → 1.792 | 1.468× | 0.996× |
+| RTX 4060 Ti | 1.888 → 1.264 | 1.494× | 2.064 → 1.573 | 1.312× | 0.999× |
+| RTX 4070 Ti | 2.016 → 1.326 | 1.520× | 2.127 → 1.488 | 1.430× | 0.998× |
+| RTX 4070 Ti SUPER | 2.096 → 1.354 | 1.548× | 2.179 → 1.520 | 1.434× | 0.998× |
+| RTX 4090 | 2.208 → 1.447 | 1.525× | 2.300 → 1.575 | 1.460× | 1.000× |
+| RTX 5070 Ti | 2.043 → 1.336 | 1.529× | 2.183 → 1.371 | 1.592× | 0.997× |
+| RTX 5090 | 2.181 → 1.381 | 1.579× | 2.212 → 1.380 | 1.603× | 1.001× |
+
+- **Decision.** Below 256 token-heads, expose each independent Householder step as a block. Wider calls keep the old loop. The decay remains on step zero and the query on the last step. Verify-fold still consumes committed columns in the original order. Checked host-generated q/k/v, FP64 beta and decay, step-major, token-major, recorded folds, value widths 8/64/72/128 and one to four steps.
