@@ -1248,8 +1248,7 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     tune_dense(problem, call, stream);
     const auto layout  = call_layout(call, workspace);
     const bool prefill = prefill_routes_active();
-    const auto signals = workspace ? workspace->page().signal_bytes : 0;
-    const auto answer  = select_launch_answer(problem, *call.weight, prefill, layout, signals);
+    const auto answer  = select_launch_answer(problem, *call.weight, prefill, layout);
     const Route route  = workspace_free_route(answer.route, problem, *call.weight, layout.tokens,
                                               prefill, workspace != nullptr);
     // Inspect the final route after workspace, layout and alignment demotions. CUDA graph

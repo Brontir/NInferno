@@ -596,26 +596,6 @@ void check_narrow_ring(const std::filesystem::path& directory) {
         return *route_answer_query(board, q.qtype, q.policy, q.epilogue, q.n, q.k, t);
     };
     constexpr auto source = "ring-depth-rule";
-    if (answer(p, 4).evidence.source == source) {
-        const std::uint64_t shape[2] = {32, 2048};
-        WeightParent parent;
-        parent.data     = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
-        parent.geometry = weight_geometry(p.qtype, default_weight_layout(p.qtype), shape);
-        WeightView view;
-        view.shape        = {shape[0], shape[1]};
-        view.parts        = {WeightRegion{&parent, 0, shape[0] * shape[1]}};
-        const auto weight = native_weight(view, 0.0F);
-        const CallLayout layout{.ldx            = p.k,
-                                .tokens         = 4,
-                                .rows           = p.n,
-                                .workspace_free = workspace_capacity_bytes(p, &weight, 4, 4)};
-        const auto direct = ring_launch(kRingA8, codec_of(weight), p.k, p.n, p.epilogue, 4);
-        const auto parts  = ring_planes(direct, p.k).parts;
-        check(parts > 0 && select_launch_answer(p, weight, false, layout, parts).route == ring &&
-                  select_launch_answer(p, weight, false, layout, parts - 1).evidence.source ==
-                      "relative",
-              "a custom arena must also hold the direct tile's signals");
-    }
     check(answer(p, 1).evidence.source != source, "one token keeps its decode");
     Problem other = p;
     other.n       = 16;

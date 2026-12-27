@@ -298,10 +298,8 @@ struct NamedAuthority {
 // Decline a ranked or shortlisted pick if the actual call would run a different route or
 // preparation, and take the evidence walk's answer.
 // The workspace-only adapter describes an aligned, contiguous, single-segment call.
-[[nodiscard]] RouteAnswer
-select_launch_answer(const Problem& problem, const Weight& weight, bool prefill,
-                     const CallLayout& call,
-                     std::optional<std::size_t> signal_bytes = std::nullopt);
+[[nodiscard]] RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight,
+                                               bool prefill, const CallLayout& call);
 [[nodiscard]] RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight,
                                                std::int32_t tokens, bool prefill,
                                                std::optional<std::size_t> workspace_free);

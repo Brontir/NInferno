@@ -947,7 +947,7 @@ static CallLayout ordinary_layout(const Problem& problem, std::int32_t tokens,
 }
 
 RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, bool prefill,
-                                 const CallLayout& call, std::optional<std::size_t> signal_bytes) {
+                                 const CallLayout& call) {
     auto ask          = resolve_ask(call.tokens, prefill);
     auto answer       = select_for_ask(ask, problem, weight);
     const auto source = answer.evidence.source;
@@ -957,29 +957,22 @@ RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, b
     }
 
     const auto launches = [&](Route r) {
-    if (workspace_free_route(r, problem, weight, call.tokens, prefill,
+        if (workspace_free_route(r, problem, weight, call.tokens, prefill,
                                  call.workspace_free.has_value()) != r)
             return false;
         const auto actual = resolve_route(r, weight, call);
         if (actual.reason != Demotion::None || actual.executed != r) return false;
-            // R8's in-CTA and prequantized forms share a schedule name. Compare to the
-            // preparation that the ranking and the shortlist priced with the ordinary arena.
+        // R8's in-CTA and prequantized forms share a schedule name. Compare to the
+        // preparation that the ranking and the shortlist priced with the ordinary arena.
         const auto capacity = workspace_capacity_bytes(problem, &weight, call.tokens, call.tokens);
-            const auto priced =
-                resolve_route(r, weight, ordinary_layout(problem, call.tokens, capacity));
+        const auto priced =
+            resolve_route(r, weight, ordinary_layout(problem, call.tokens, capacity));
         return actual.r8_prequantized == priced.r8_prequantized &&
                actual.group_sums == priced.group_sums;
     };
-    // launch_pass falls back to a separate quantizer when a custom arena
-    // has room for the workspace but too few signal bytes for the direct tile.
-    if (source == "ring-depth-rule" && signal_bytes) {
-        const auto ring = ring_launch(answer.route.schedule, codec_of(weight), problem.k, problem.n,
-                                      problem.epilogue, call.tokens);
-        if (ring_planes(ring, problem.k).parts <= *signal_bytes && launches(answer.route))
-            return answer;
-    } else if (launches(answer.route)) {
-                return answer;
-            }
+    // With fewer signal bytes launch_pass uses a separate quantizer with
+    // the same arithmetic. This scratch choice must not change the route.
+    if (launches(answer.route)) return answer;
     // A small arena or a strided call can lose the tile and still run the scored choice.
     if (source == "ring-depth-rule") {
         auto scored = scored_answer(ask, problem, weight);

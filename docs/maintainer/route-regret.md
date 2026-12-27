@@ -80,8 +80,11 @@ Both require an accepted ranking. Neither gives Ring a fictitious score.
   If the scored route would first launch a separate quantizer for R8, a direct
   tile that supplies at least as many CTAs as R8 can remove that launch. In this
   case apply the ordinary light-codec bound to the tile itself.
-  The authority is `ring-depth-rule`. If workspace, alignment or the arena's signal
-  bytes prevent a direct launch, recheck the original scored choice. This initial
+  The authority is `ring-depth-rule`. If the call's layout or workspace prevents
+  the chosen route, recheck the original scored choice. An arena with too few
+  signal bytes for the direct tile uses a separate quantizer and can lose the
+  saved launch. It must keep the same activation arithmetic (`launch_pass`).
+  This initial
   preference applies only with at most one lane and without a companion, even with
   `--start-timing off`. The host's `duel` describes the menu in an ordinary arena.
 * At nine to 32 tokens many weight-tokens can still leave few independent row tiles.
