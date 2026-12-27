@@ -295,6 +295,33 @@ __global__ void gdp_gather_kernel(const __nv_bfloat16* __restrict__ oe, int head
     }
 }
 
+// All value widths are multiples of eight. Each warp gathers one head in
+// pairs, with four adjacent heads sharing a block. Both buffers are arena-owned.
+__global__ void gdp_gather_group_kernel(const __nv_bfloat16* __restrict__ oe, int heads, int nh,
+                                        int dv, int tokens, bool step_major,
+                                        __nv_bfloat16* __restrict__ y) {
+    const int t  = blockIdx.x;
+    const int hh = blockIdx.y * 4 + threadIdx.x / 32;
+    if (hh >= heads) { return; }
+    const std::int64_t col = step_major ? static_cast<std::int64_t>(nh - 1) * tokens + t
+                                        : static_cast<std::int64_t>(t) * nh + nh - 1;
+    auto* out =
+        reinterpret_cast<__nv_bfloat162*>(y + (static_cast<std::int64_t>(t) * heads + hh) * dv);
+    const auto* in = reinterpret_cast<const __nv_bfloat162*>(oe + (col * heads + hh) * 128);
+    for (int d = threadIdx.x % 32; d < dv / 2; d += 32) { out[d] = in[d]; }
+}
+
+void gdp_gather(const __nv_bfloat16* oe, int heads, int nh, int dv, int tokens, bool step_major,
+                __nv_bfloat16* y, cudaStream_t s) {
+    const int groups = (heads + 3) / 4;
+    if (tokens * groups < 32) {
+        gdp_gather_kernel<<<tokens * heads, 64, 0, s>>>(oe, heads, nh, dv, tokens, step_major, y);
+    } else {
+        gdp_gather_group_kernel<<<dim3(tokens, groups), 128, 0, s>>>(oe, heads, nh, dv, tokens,
+                                                                     step_major, y);
+    }
+}
+
 // The beta and decay logits of every column (projection rows [from, from + n)) into rows [0, n) of
 // its value record column (whose q the expansion has read).
 __global__ void gdp_logit_record_kernel(const __nv_bfloat16* __restrict__ proj,
@@ -576,7 +603,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
                                                   C);
     }
     Tensor y = work.alloc(DType::BF16, {g.gate_rows(), t});
-    gdp_gather_kernel<<<t * H, 64, 0, s>>>(cbf(oe), H, nh, g.value_dim, t, step_major, bf(y));
+    gdp_gather(cbf(oe), H, nh, g.value_dim, t, step_major, bf(y), s);
     const Tensor z = proj.slice(0, C + g.beta_rows() + H, g.gate_rows());
     Tensor gated   = work.alloc(DType::BF16, {g.gate_rows(), t});
     ops::mamba2_gated_norm(y, z, m.output_norm, g.value_dim, c.rms_norm_eps, gated, s);

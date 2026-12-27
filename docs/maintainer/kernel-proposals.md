@@ -2271,3 +2271,33 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFN05. NemoChonk GDP value gather
+- **Regime.** Read the last step of each token and retain only the first Dv values in each head, Dv in multiples of eight.
+- **Law.** Each 64-thread block reads 128 B and writes 128 B at Dv=64 with two variable divisions for coordinates. Assign a warp to a head and use packed loads for short vectors to cut address work. A tail may only touch its own head.
+- **Frozen prediction.** 1.15–1.6× on multi-token gathers. Launch floor limits T=1.
+- **Acceptance.** Compare against `be4cf0f8b` in identical CUDA Graphs, ABBA medians.
+  Require byte-identical outputs, ≥1.05× on multiple GPU generations for multi-token gathers, and no
+  repeatable loss over 3% elsewhere. Report misses and any fallback cases.
+- **Follow-up frozen after local A/B.** One warp per CTA ranged from 0.938× to 1.067×, below target. Schedule four contiguous head warps per CTA so the block count at T=512 falls from 12,288 to 3,072. Predict 1.15–1.40× on prefill.
+- **Follow-up frozen after cross-GPU A/B.** Grouping four adjacent heads increases prefill throughput, but six CTAs at one token leave the 2080 Ti at 0.94×. Retain original single-head mapping where grouping yields fewer than 32 CTAs. Expect short calls near parity and 1.20–2.50× on prefill.
+- **Observed.** 24 heads, three steps, 64 retained features.
+  Two A/B/B/A sweeps per GPU, four on RTX 4070 Ti.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 9 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T=32 (μs) | A/B | T=512 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 2.624 → 1.792 | 1.464× | 20.224 → 6.654 | 3.039× | 1.000× |
+| RTX 2080 Ti | 1.493 → 1.204 | 1.240× | 7.822 → 3.840 | 2.037× | 0.980× |
+| RTX 3090 | 1.550 → 1.265 | 1.225× | 8.758 → 3.374 | 2.596× | 1.000× |
+| RTX 4060 Ti | 1.482 → 1.034 | 1.433× | 10.826 → 4.178 | 2.591× | 0.996× |
+| RTX 4070 Ti | 1.472 → 1.082 | 1.360× | 7.538 → 3.328 | 2.265× | 1.000× |
+| RTX 4070 Ti SUPER | 1.472 → 1.088 | 1.353× | 7.482 → 3.072 | 2.436× | 0.996× |
+| RTX 4090 | 1.504 → 1.155 | 1.303× | 7.296 → 2.996 | 2.435× | 1.000× |
+| RTX 5070 Ti | 1.010 → 0.872 | 1.158× | 6.564 → 2.978 | 2.204× | 1.000× |
+| RTX 5090 | 1.038 → 0.937 | 1.108× | 6.620 → 2.536 | 2.610× | 1.000× |
+
+- **Decision.** When at least 32 blocks remain, group four adjacent heads per CTA with a warp of paired BF16 loads per head. The arena owns both 256-byte-aligned buffers, and accepted value widths are multiples of eight. Keep the original one-head block on short grids. Checked exact host reconstruction for both layouts, partial four-head groups, value widths 8/64/72/128 and one to four steps.
