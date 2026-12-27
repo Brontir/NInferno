@@ -1,6 +1,7 @@
 #include "models/qwen3_5/execution/qwen4.h"
 
 #include "core/device.h"
+#include "core/device_class.h"
 
 #include <cuda_bf16.h>
 
@@ -131,6 +132,7 @@ __global__ void residual_bf16_kernel(const float4* in, __nv_bfloat162* out, std:
 }
 
 // One block a (column, stream): 2H outputs.
+template <int Rounds>
 __global__ void mtp_pack_kernel(const __nv_bfloat16* embedding, const __nv_bfloat16* hidden,
                                 const float* enorm, const float* hnorm, float eps, int H, int S,
                                 __nv_bfloat16* out) {
@@ -139,11 +141,20 @@ __global__ void mtp_pack_kernel(const __nv_bfloat16* embedding, const __nv_bfloa
     const __nv_bfloat16* e = embedding + std::size_t(t) * H;
     const __nv_bfloat16* h = hidden + (std::size_t(t) * S + s) * H;
     __nv_bfloat16* o       = out + (std::size_t(t) * S + s) * 2 * H;
+    // Retain input packets across the same pair of ordered reductions.
+    float emb[Rounds ? Rounds : 1], hid[Rounds ? Rounds : 1];
     float se               = 0.0F;
     float sh               = 0.0F;
-    for (int c = threadIdx.x; c < H; c += blockDim.x) {
+    for (int i = 0, c = threadIdx.x; Rounds ? i < Rounds : c < H; ++i, c += blockDim.x) {
+        if constexpr (Rounds > 0) {
+            if (c >= H) continue;
+        }
         const float ev = __bfloat162float(e[c]);
         const float hv = __bfloat162float(h[c]);
+        if constexpr (Rounds > 0) {
+            emb[i] = ev;
+            hid[i] = hv;
+        }
         se += ev * ev;
         sh += hv * hv;
     }
@@ -175,9 +186,13 @@ __global__ void mtp_pack_kernel(const __nv_bfloat16* embedding, const __nv_bfloa
     __syncthreads();
     const float ie = red[0][0];
     const float ih = red[1][0];
-    for (int c = threadIdx.x; c < H; c += blockDim.x) {
-        o[c]     = __float2bfloat16_rn(__bfloat162float(e[c]) * ie * enorm[c]);
-        o[H + c] = __float2bfloat16_rn(__bfloat162float(h[c]) * ih * hnorm[std::size_t(s) * H + c]);
+    for (int i = 0, c = threadIdx.x; Rounds ? i < Rounds : c < H; ++i, c += blockDim.x) {
+        if constexpr (Rounds > 0) {
+            if (c >= H) continue;
+        }
+        o[c]     = __float2bfloat16_rn((Rounds ? emb[i] : __bfloat162float(e[c])) * ie * enorm[c]);
+        o[H + c] = __float2bfloat16_rn((Rounds ? hid[i] : __bfloat162float(h[c])) * ih *
+                                       hnorm[std::size_t(s) * H + c]);
     }
 }
 
@@ -215,7 +230,12 @@ void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor&
         S < 1) {
         throw std::invalid_argument("qwen4_mtp_pack: shapes or dtypes mismatch");
     }
-    mtp_pack_kernel<<<dim3(S, T), 256, 0, stream>>>(
+    const auto cache = std::int64_t(S) * T <= std::min(128, 2 * device_class().sms);
+    auto kernel      = !cache      ? mtp_pack_kernel<0>
+                       : H <= 2048 ? mtp_pack_kernel<8>
+                       : H <= 2560 ? mtp_pack_kernel<10>
+                                   : mtp_pack_kernel<0>;
+    kernel<<<dim3(S, T), 256, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(embedding.data),
         static_cast<const __nv_bfloat16*>(hidden.data), static_cast<const float*>(enorm.data),
         static_cast<const float*>(hnorm.data), eps, H, S, static_cast<__nv_bfloat16*>(out.data));

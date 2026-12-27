@@ -2271,3 +2271,43 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFX02 — Qwen4 MTP pair normalization
+
+- **Frozen regime and law.** Each lane of a 256-thread CTA reads 8 or 10 BF16 values
+  from each of two streams, then rereads them after normalization.
+  Retain both input vectors for up to 16 rounds. Preserve the order
+  of every reduction. Expect 1.1–1.5× at H=2048,2560, T=1,8,32
+  (1–10 μs on Ada).
+  Model shapes and traffic from src/models/qwen3_5/execution/qwen4_kernels.cu
+  and text.cpp. Brackets from the 34–128 SM Ada range in
+  src/core/data/gpu_facts.json. No isolated gap-map price.
+- **Acceptance.** Byte-exact against be4cf0f8b, 1.05× or better on multiple
+  boards and no repeatable losses over 3% elsewhere. A/B/B/A CUDA graphs,
+  initial screen on RTX 4070 Ti then Volta through Blackwell.
+- **Revision.** The 16-round tile slowed T=64 at H=2560 to 0.716× on
+  RTX 4070 Ti. Cut the second tile to 10 rounds and stream beyond
+  that. Expect 1.10–1.25× at current widths.
+- **Revision.** Ten rounds still slowed H=2560 T=64 to 0.767×.
+  Keep packet registers on grids no larger than two CTAs per SM,
+  with a ceiling of 128 CTAs. Expect 1.1–1.25× on short calls.
+- **Observed.** T=8 and four streams. Minimum includes the original streaming fallback.
+  Two A/B/B/A sweeps per GPU, six on RTX 4070 Ti after single-leg spikes.
+  Each leg uses the median of nine CUDA graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 16 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H=2048 (μs) | A/B | H=2560 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 6.752 → 5.936 | 1.137× | 7.848 → 7.024 | 1.117× | 0.996× |
+| RTX 2080 Ti | 5.807 → 5.096 | 1.139× | 6.809 → 6.009 | 1.133× | 0.999× |
+| RTX 3090 | 5.040 → 4.258 | 1.183× | 6.143 → 5.112 | 1.202× | 0.997× |
+| RTX 4060 Ti | 3.872 → 3.275 | 1.182× | 4.579 → 3.822 | 1.198× | 0.992× |
+| RTX 4070 Ti | 3.709 → 3.088 | 1.201× | 4.381 → 3.609 | 1.214× | 0.998× |
+| RTX 4070 Ti SUPER | 4.043 → 3.351 | 1.207× | 4.832 → 3.944 | 1.225× | 0.998× |
+| RTX 4090 | 4.077 → 3.400 | 1.199× | 4.872 → 4.021 | 1.211× | 0.997× |
+| RTX 5070 Ti | 4.422 → 3.594 | 1.230× | 5.296 → 4.295 | 1.233× | 0.997× |
+| RTX 5090 | 4.643 → 3.775 | 1.230× | 5.595 → 4.558 | 1.227× | 0.999× |
+
+- **Decision.** Each CTA computes both the embedding RMS norm and the per-stream hidden RMS norm. Retain up to ten strided values from each input across the reduction for grids of at most 128 blocks and at most two blocks per SM. Larger grids or widths above 2560 use the original streaming loop. The per-lane and warp summation order stays unchanged. Checked independent FP64 paired RMS norms and weights, BF16 results, guard words, 1–8 streams, and hidden widths 127–4608.
