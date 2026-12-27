@@ -2271,3 +2271,42 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WS03. Sample greedy rows without group tickets
+
+- **Regime.** Greedy multiblock sample, T = 1 to 64, 32K to 524288 BF16 rows, sm70 to sm120a.
+  DECISIONS records 0.75 ms of sampling per 64-column pass, with no greedy breakdown.
+- **Law.** Up to 32 blocks of 1024 threads each contribute just 32 keys, issue a fence and
+  increment the same address. One 1024-thread group can hold every partial key. The 512-byte
+  stride still costs one sector per key. A second read and atomic queue disappear.
+- **Variant.** Let only group zero of a greedy row fold the partials. No change to partials,
+  physical strides or token-count side effects.
+- **Prediction (frozen 2026-12-27).** 0.55 to 0.94 of be4cf0f8b time per board and width.
+  Exact tokens and counts, >=1.05x per target cell, reject repeatable >2% outside loss.
+  Graph ABBA on 4070 Ti then across architectures.
+
+- **GPU A/B.** be4cf0f8b vs the changed kernel. Two CUDA graph ABBA runs per board, eight
+  identical launches per graph, median of seven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded synthetic logits, no claim
+  about end-to-end inference. Checked partial keys against a CPU sort, exact picks, counts,
+  distributions where exposed, and counter reset against the old kernels.
+- **Observed.** 126/126 target cells reached 1.05x.
+  Greedy raw and adjusted inputs cover 32768, 131069, 151936, 202048, 262144 and 524288 tokens,
+  one or eight columns, plus 64 columns at 32768. Eight positive-temperature controls per
+  board use K=1,20,40,64 on 131069 and 151936 tokens. Keep the one-group route.
+  The strongest gains, up to 2.60x at high column counts, exceeded the forecast. The
+  model counted the ticket queue but omitted the smaller number of resident groups needed
+  to finish useful work. This interpretation has no independent profiler confirmation.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 14 | 4.40 | 3.23 | 1.134 | 1.424 | 1.667 | 1.005 |
+| 2080 Ti | 14 | 4.05 | 2.95 | 1.245 | 1.586 | 2.131 | 0.994 |
+| 3090 | 14 | 3.13 | 2.14 | 1.223 | 1.576 | 2.210 | 1.000 |
+| 4060 Ti | 14 | 2.97 | 1.91 | 1.267 | 1.706 | 2.600 | 1.000 |
+| 4070 Ti | 14 | 2.85 | 1.71 | 1.287 | 1.714 | 2.363 | 0.999 |
+| 4070 Ti Super | 14 | 2.48 | 1.75 | 1.269 | 1.560 | 2.100 | 0.998 |
+| 4090 | 14 | 2.54 | 1.77 | 1.216 | 1.472 | 1.773 | 1.000 |
+| 5070 Ti | 14 | 2.51 | 1.61 | 1.435 | 1.695 | 2.301 | 1.000 |
+| 5090 | 14 | 2.57 | 1.56 | 1.410 | 1.646 | 1.889 | 0.999 |
