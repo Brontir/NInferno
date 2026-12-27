@@ -275,6 +275,13 @@ int main() {
                          make_leaders_over_ties(5003, 6, 3), false);
     failures += run_case("topk 5 leaders over 5000 rows tied near zero K=8", 5003, 5003, 6, 8,
                          make_near_zero_ties(5003, 6), false);
+    // The limit on arbitrary ties applies to the tied set alone. Three leaders cannot
+    // displace any lower-id token at a boundary of exactly 1024 identical followers.
+    failures += run_case("topk 3 leaders over exactly 1024 tied rows K=8", 1027, 1027, 1, 8,
+                         make_leaders_over_ties(1027, 1, 3));
+    Logits zeros(4097, f32_to_bf16(-1.0f));
+    for (int i = 0; i < 1024; ++i) zeros[i] = f32_to_bf16(i % 2 ? 0.0f : -0.0f);
+    failures += run_case("topk signed zeros by lower id K=64", 4097, 4097, 1, 64, zeros);
     failures += run_case("topk one valid row", 13, 1, 7, 4, make_random(13, 1, 7, 3.0f));
     failures += run_validation_cases();
     std::cout << (failures ? "FAIL" : "OK") << " token_distribution\n";

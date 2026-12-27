@@ -3,13 +3,14 @@
 // Implements: include/ninferno/ops/token_distribution.h
 // Match: contiguous BF16 [physical_rows,C], I32 / FP32 [K,C].
 // Algorithm assumptions: one 256-thread CTA per column. The log-sum-exp is target_logprobs'
-// single online pass. logprob_topk then narrows a threshold below the column's maximum until at
-// most kTokenTopkCandidates rows reach it (counting passes, bisection over the BF16 values),
-// collects those rows in shared memory and sorts them (bitonic, value descending, row ascending).
+// single online pass. logprob_topk narrows a wide window to the K-th BF16 value in two
+// histogram passes when the maximum alone does not fill the list. It collects the winners
+// in shared memory and sorts them (bitonic, value descending, row ascending).
 
 #include "ninferno/ops/token_distribution.h"
 #include "ops/common/warp.cuh"
 
+#include <cub/block/block_scan.cuh>
 #include <cuda_bf16.h>
 #include <math_constants.h>
 
@@ -62,10 +63,10 @@ __device__ __forceinline__ void token_column_lse(const __nv_bfloat16* column,
     lse = maximum + logf(block_sum<BlockSize>(local_sum, scratch));
 }
 
-// A BF16 value's bits as a key whose unsigned order is the values' order (NaN aside; -0 just
-// below +0).
+// Ordered keys for finite BF16 logits. Signed zeros share the same cutoff.
 __device__ __forceinline__ unsigned bf16_order_key(__nv_bfloat16 value) {
     const unsigned bits = __bfloat16_as_ushort(value);
+    if ((bits & 0x7fffU) == 0) return 0x8000U;
     return (bits & 0x8000U) != 0 ? (~bits & 0xffffU) : (bits | 0x8000U);
 }
 
@@ -87,79 +88,111 @@ __launch_bounds__(BlockSize) __global__
     float maximum = 0.0f, lse = 0.0f;
     token_column_lse<BlockSize>(values, valid_rows, scratch, maximum, lse);
 
-    // Rows at or above maximum - delta.
-    const auto count_at = [&](float delta) {
-        const float threshold = maximum - delta;
-        float count           = 0.0f;
-        for (std::int32_t row = tid; row < valid_rows; row += BlockSize) {
-            count += __bfloat162float(values[row]) >= threshold ? 1.0f : 0.0f;
-        }
-        return block_sum<BlockSize>(count, scratch);
-    };
-    // Rows whose order key (bf16_order_key) is at least `key`.
-    const auto count_key = [&](unsigned key) {
-        float count = 0.0f;
-        for (std::int32_t row = tid; row < valid_rows; row += BlockSize) {
-            count += bf16_order_key(values[row]) >= key ? 1.0f : 0.0f;
-        }
-        return block_sum<BlockSize>(count, scratch);
-    };
-    // The 30-logit window when its rows fit the buffer. Otherwise a bisection over the BF16 values
-    // themselves (their order keys, 16 steps at most) for the first threshold whose rows fit and
-    // number K or more; if none does (more than kCap rows tie at the K-th value), it ends on two
-    // adjacent values: the rows above (fewer than K) go in first, then the tied rows of the value
-    // below, truncated to the buffer, so only tied rows are dropped.
-    bool keyed = false, truncating = false;
-    unsigned key_hi = 0, key_lo = 0;
-    if (count_at(kTokenTopkWindow) > static_cast<float>(kCap)) {
-        keyed = true;
-        // Every row reaches key 0, more than kCap of them; the maximum's key, at least one.
-        unsigned lo = 0, hi = bf16_order_key(__float2bfloat16(maximum));
-        float hi_count = count_key(hi);
-        if (hi_count <= static_cast<float>(kCap)) { // else more than kCap rows tie at the maximum
-            while (hi - lo > 1 && hi_count < static_cast<float>(k)) {
-                const unsigned mid = (lo + hi) / 2;
-                const float count  = count_key(mid);
-                if (count > static_cast<float>(kCap)) {
-                    lo = mid;
-                } else {
-                    hi       = mid;
-                    hi_count = count;
-                }
-            }
-            truncating = hi_count < static_cast<float>(k);
-        }
-        key_hi = hi;
-        key_lo = lo;
-    }
-
     const float threshold = maximum - kTokenTopkWindow;
+    float window          = 0.0f;
+    for (int row = tid; row < valid_rows; row += BlockSize) {
+        window += __bfloat162float(values[row]) >= threshold ? 1.0f : 0.0f;
+    }
+    const bool crowded = block_sum<BlockSize>(window, scratch) > static_cast<float>(kCap);
     for (int i = tid; i < kCap; i += BlockSize) {
         s_value[i] = -CUDART_INF_F;
         s_id[i]    = INT_MAX;
     }
     if (tid == 0) s_count = 0;
     __syncthreads();
-    if (truncating) { // uniform: the rows above the tie, fewer than K
+    // On a wide window try just the maxima first. If they fill K there is no
+    // reason to compute the cutoff. Otherwise the final gather overwrites them all.
+    const auto gather = [&](float cutoff) {
+#pragma unroll 8
         for (std::int32_t row = tid; row < valid_rows; row += BlockSize) {
-            if (bf16_order_key(values[row]) >= key_hi) {
+            const float value = __bfloat162float(values[row]);
+            if (value >= cutoff) {
                 const int slot = atomicAdd(&s_count, 1);
-                s_value[slot]  = __bfloat162float(values[row]);
-                s_id[slot]     = row;
+                if (slot < kCap) {
+                    s_value[slot] = value;
+                    s_id[slot]    = row;
+                }
             }
         }
-        __syncthreads();
-    }
-    for (std::int32_t row = tid; row < valid_rows; row += BlockSize) {
-        const float value  = __bfloat162float(values[row]);
-        const unsigned key = bf16_order_key(values[row]);
-        const bool take = truncating ? key == key_lo : keyed ? key >= key_hi : value >= threshold;
-        if (take) {
-            const int slot = atomicAdd(&s_count, 1);
-            if (slot < kCap) {
-                s_value[slot] = value;
-                s_id[slot]    = row;
+    };
+    gather(crowded ? maximum : threshold);
+    __syncthreads();
+    if (crowded && s_count < k) {
+        // Count each byte of the ordered BF16 key in turn. Only a digit containing
+        // the K-th key proceeds to the next pass.
+        static_assert(BlockSize == 256);
+        using Scan = cub::BlockScan<int, BlockSize>;
+        __shared__ typename Scan::TempStorage scan;
+        __shared__ int hist[256];
+        __shared__ unsigned prefix;
+        __shared__ int needed, size;
+        if (tid == 0) {
+            prefix = 0;
+            needed = k;
+        }
+#pragma unroll
+        for (int shift = 8; shift >= 0; shift -= 8) {
+            hist[tid] = 0;
+            __syncthreads();
+            const unsigned high = prefix;
+#pragma unroll 4
+            for (int row = tid; row < valid_rows; row += BlockSize) {
+                const unsigned key = bf16_order_key(values[row]);
+                if (shift == 8 || (key & 0xff00u) == high) {
+                    atomicAdd(&hist[(key >> shift) & 255], 1);
+                }
             }
+            __syncthreads();
+            const int digit     = 255 - tid;
+            const int count     = hist[digit];
+            const int remaining = needed;
+            int before;
+            Scan(scan).ExclusiveSum(count, before);
+            __syncthreads();
+            if (before < remaining && remaining <= before + count) {
+                prefix = high | (digit << shift);
+                needed = remaining - before;
+                size   = count;
+            }
+            __syncthreads();
+        }
+        // The final bin has size entries tied at the cutoff and k-needed winners
+        // above it. Keep the latter first if the combined set overflows the buffer.
+        const bool truncating = size > kCap - (k - needed);
+        const unsigned bits   = (prefix & 0x8000U) ? (prefix ^ 0x8000U) : (~prefix & 0xffffU);
+        const float cutoff    = __uint_as_float(bits << 16);
+        if (tid == 0) s_count = 0;
+        __syncthreads();
+        if (truncating) { // uniform: the rows above the tie, fewer than K
+            for (std::int32_t row = tid; row < valid_rows; row += BlockSize) {
+                if (__bfloat162float(values[row]) > cutoff) {
+                    const int slot = atomicAdd(&s_count, 1);
+                    s_value[slot]  = __bfloat162float(values[row]);
+                    s_id[slot]     = row;
+                }
+            }
+            __syncthreads();
+            // With leaders, even <=1024 tied rows can exceed the remaining capacity. Keep
+            // earlier ids first. A warp scans consecutive rows until all K ranks are known.
+            if (tid < kWarpSize) {
+                int taken = s_count;
+                __syncwarp();
+                for (unsigned base = 0; base < static_cast<unsigned>(valid_rows) && taken < k;
+                     base += kWarpSize) {
+                    const int row   = base + tid;
+                    const bool keep = row < valid_rows && __bfloat162float(values[row]) == cutoff;
+                    const unsigned mask = __ballot_sync(0xffffffffu, keep);
+                    const int slot      = taken + __popc(mask & ((1u << tid) - 1u));
+                    if (keep && slot < k) {
+                        s_value[slot] = __bfloat162float(values[row]);
+                        s_id[slot]    = row;
+                    }
+                    taken += __popc(mask);
+                }
+                if (tid == 0) s_count = k;
+            }
+        } else {
+            gather(cutoff);
         }
     }
     __syncthreads();

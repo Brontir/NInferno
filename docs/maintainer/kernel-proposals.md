@@ -2271,3 +2271,107 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WS11. Stage BF16 loads for quality-measurement log probabilities
+
+- **Regime.** token_distribution gather_logprobs and logprob_topk, K=1 to 64, T=1 to 64.
+  These are the two halves of the KLD measurement, outside the serving gap map. One 256-thread
+  CTA per column on sm70 to sm120a.
+- **Law.** A 262144-token input takes 1024 online LSE updates per thread. Stage four or eight
+  independent BF16 loads before consuming the group in sequential order, preserving every
+  floating-point operation and the original block reduction.
+- **Prediction (frozen 2026-12-27).** 0.30–0.80 of be4cf0f8b time per gather cell, 0.55–0.98 for
+  top-k as its bisection and sort remain. Target gather >=1.05x, reject repeatable >2% outside
+  loss. Exact ids except the documented >1024 tied rows, exact gathered FP32 bytes. Graph ABBA
+  on 4070 Ti then across architectures.
+
+### WS12. Count BF16 cutoffs by two histogram digits
+
+- **Regime.** Quality-measurement top-k, same WS11 widths and boards. Window over 1024 rows.
+- **Law.** The current BF16 bisection may count the whole vocabulary sixteen times. Identify
+  the K-th key by its high then low byte using two 256-bin histograms. Keep the 30-logit
+  window on small sets and preserve lower-id priority, including ties at a signed zero.
+- **Prediction (frozen 2026-12-27).** 0.30–0.80 of WS11 top-k time for broad distributions
+  requiring bisection. Exact results, at least 1.05x per target cell, no repeatable >2%
+  outside loss, same ABBA.
+
+### WS12a. Narrow only an ambiguous cutoff
+
+- **Regime and law.** WS11's direct grouped loads slowed the 4070 Ti gather, by 25% for four
+  stripes on a 32768-token call. Keep the existing LSE. In WS12 retain the maximum count shortcut
+  when that alone fills K. Two histogram passes replace only actual bisections. Typical row
+  families with one high maximum and a wide shoulder force several such counts.
+- **Prediction (frozen 2026-12-27).** Same WS12 gates against be4cf0f8b. 0.30–0.80 in the broad
+  distribution cases, parity outside except that signed zeros intentionally share one rank.
+
+### WS12b. Combine the maximum tie count and the window count
+
+- **Regime and law.** WS12a improved normal-distribution rows by 1.51–2.20x but cost 3% in
+  the random control already filled by maximum ties. Count rows at the maximum in the window
+  pass and save a separate column read. This leaves two histograms only for ambiguous cutoffs.
+- **Prediction (frozen 2026-12-27).** Same WS12 gates against be4cf0f8b. 0.30–0.80 in the broad
+  distribution cases and 0.70–1.02 in peak or maximum-tie controls.
+
+### WS12c. Preserve id order at an overflowing tie
+
+- **Regime and law.** With a few leaders and exactly 1024 identical followers an unordered
+  truncated gather can drop lower ids even though the public contract permits arbitrary ties
+  only past 1024. Keep every leader, then select the remaining at most 64 ties by an ordered
+  warp ballot. WS12b's peaked control was near 0.98x on the 4070 Ti. Count exact integer
+  matches four rows at a time to overlap independent reads in the window count.
+- **Prediction (frozen 2026-12-27).** Same WS12 gates and window. For broad distributions,
+  0.30–0.80 of original time, peaks and maximum-tie controls 0.70–1.02, exact lower ids
+  wherever the public contract requires them. The 1024-tie boundary uses a CPU oracle.
+
+### WS12d. Decode the cutoff once
+
+- **Regime and law.** WS12c's unrolled count slowed the peaked control to 0.849x on the 4070 Ti.
+  Keep the original accumulation order and float counters. Convert the selected digit pair into
+  a single FP32 cutoff so the final scan compares values directly. Use the same ordered ballot
+  when a boundary tie would otherwise displace the leaders.
+- **Prediction (frozen 2026-12-27).** Same WS12 gates. 0.30–0.80 of original time for broad
+  distributions, 0.70–1.02 in peak or maximum-tie controls.
+
+### WS12e. Probe the maxima by gathering them
+
+- **Regime and law.** WS12d missed the peaked control at 0.976–0.978x. Return to the simple
+  window count. Gather the full window when it fits, or only maxima when it overflows. If
+  fewer than K maxima were gathered, overwrite them after resolving the two histogram digits.
+  This saves the second count for the peaked and common maximum cases. Broad distributions
+  pay for an extra pass.
+- **Prediction (frozen 2026-12-27).** Same WS12 gates. 0.40–0.85 of original time for broad
+  distributions, 0.75–1.02 in peak or maximum-tie controls.
+
+### WS12f. Increase memory overlap in the sparse gather
+
+- **Regime and law.** WS12e reached 1.274–3.264x on 135 broad cases across nine GPUs, but
+  one GV100 peaked control cost 2.1%. Probe the window with an unrolled gather to overlap
+  independent reads. Also test retaining a per-thread witness when the window is sparse.
+- **Prediction (frozen 2026-12-27).** Same WS12 gates. 0.30–0.85 of original time for broad
+  distributions, 0.75–1.02 in peak or maximum-tie controls.
+
+- **GPU A/B.** be4cf0f8b vs the changed kernel. Two CUDA graph ABBA runs per board, four
+  identical launches per graph, median of five event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded synthetic logits, no claim
+  about end-to-end inference. Checked timed outputs against the original kernel and
+  CPU top-id and FP64 log-softmax oracles. Added untimed signed-zero and 1024-tie cases using
+  the CPU rank in place of arbitrary picks by the original kernel.
+- **Observed.** 135/135 target cells reached 1.05x.
+  Keep WS12f with the eight-way unrolled gather. The alternative per-thread witness helped
+  peaked rows but slowed all broad cases tested on the 4070 Ti. The strongest GV100 gains
+  exceeded the forecast. On each GPU the 15 broad targets used seeded normal BF16 inputs
+  with standard deviation 3, 32768 to 262144 tokens, T=1 to 64 and K=8,32,64. Six peaked
+  or repeated-maximum controls per GPU also passed. This is the KLD measurement operator.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 15 | 872.45 | 267.65 | 2.269 | 3.081 | 3.624 | 1.090 |
+| 2080 Ti | 15 | 373.83 | 199.13 | 1.452 | 1.857 | 2.121 | 1.097 |
+| 3090 | 15 | 374.72 | 175.36 | 1.618 | 2.095 | 2.487 | 1.099 |
+| 4060 Ti | 15 | 278.78 | 127.83 | 1.634 | 2.175 | 2.502 | 1.101 |
+| 4070 Ti | 15 | 284.67 | 130.11 | 1.634 | 2.157 | 2.521 | 1.103 |
+| 4070 Ti Super | 15 | 298.48 | 135.41 | 1.643 | 2.181 | 2.510 | 1.107 |
+| 4090 | 15 | 291.12 | 133.04 | 1.656 | 2.114 | 2.530 | 1.103 |
+| 5070 Ti | 15 | 217.99 | 145.92 | 1.372 | 1.485 | 1.650 | 1.244 |
+| 5090 | 15 | 225.97 | 148.67 | 1.376 | 1.499 | 1.675 | 1.245 |
