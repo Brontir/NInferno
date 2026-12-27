@@ -96,6 +96,7 @@ struct Case {
     std::uint32_t seed     = 1;
     int heads              = kHq; // query heads: 16 (Qwen4-35B-A3B) or 24 (Qwen3.8-Flash-Next)
     bool exact             = false; // under the invariant route profile (--activations exact)
+    bool poison_pages      = false;
 };
 
 // Host copy of one sequence's inputs, by rank.
@@ -146,6 +147,10 @@ struct Fixture {
         case KvCacheStorage::BFloat16:
             d_kpages = DeviceBuffer(vectors * kD * 2);
             d_vpages = DeviceBuffer(vectors * kD * 2);
+            if (c.poison_pages) {
+                d_kpages.fill(0xff);
+                d_vpages.fill(0xff);
+            }
             break;
         case KvCacheStorage::Fp8E4M3Row256:
             d_kpages = DeviceBuffer(vectors * kD);
@@ -526,6 +531,21 @@ struct Fixture {
         for (int b = 0; b < batch; ++b) {
             const int L = first[b], V = valid[b];
             const int* tb = table.data() + b * logical_pages;
+            // Check the append independently of the attention reference, which decodes
+            // the device cache and would otherwise agree with a missed write.
+            if (c.storage == KvCacheStorage::BFloat16) {
+                bool written = true;
+                for (int i = 0; i < V; ++i)
+                    for (int head = 0; head < kHkv; ++head)
+                        for (int d = 0; d < kD; ++d) {
+                            const int rank = L + i;
+                            const auto src = (std::size_t(rank) * kHkv + head) * kD + d;
+                            written &= cache_value(h_k, h_ks, b, rank, head, d) == seqs[b].k[src];
+                            written &= std::abs(value_value(h_v, h_vs, b, rank, head, d) -
+                                                seqs[b].v[src]) <= 0x1p-25;
+                        }
+                check(written, label + ": BF16 cache append of sequence " + std::to_string(b));
+            }
             // Pooled keys of every complete pool of the live prefix.
             const int n_pools = (L + V) / 4;
             std::vector<std::vector<double>> kernel_pool(n_pools), oracle_pools(n_pools);
@@ -1083,12 +1103,14 @@ int main(int argc, char** argv) {
     {
         Case c;
         c.name     = "ties_ctx6000_T4_B2";
+        c.poison_pages = true;
         c.width    = 4;
         c.contexts = {6000, 4003};
         c.ties     = true;
         c.seed     = seed++;
         cases.push_back(c);
         c.name     = "mrope_gate_ctx3000_T16_B2";
+        c.poison_pages = false;
         c.width    = 16;
         c.contexts = {3000, 2700};
         c.ties     = false;

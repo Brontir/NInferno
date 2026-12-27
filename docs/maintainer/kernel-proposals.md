@@ -2271,3 +2271,27 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### AW. BF16 append for all sequences of a paged batch
+
+- Correctness prerequisite discovered while checking AQ. The supported QSA shape W=4, B=3,
+  D=256, two KV heads at 5K on 5090 and 5070 Ti leaves sequences 1 and 2 unwritten on
+  both rounds. The old attention oracle decodes the cache to form its answer, so it could
+  agree even with the missing writes. A separate W=513, B=2 probe was outside the BF16
+  execution contract. That combination must keep going through existing validation.
+- Law: one warp reads and writes 2 x 256 x 2 bytes each way per KV head. For three
+  sequences of 4/3/4 rows the old one-dimensional grid writes only 8 of 22 heads.
+  Keep the single-sequence kernel and put the sequence on grid.z as INT8 already does.
+- Frozen 2026-12-27: 22 KiB of input and 22 KiB of stores, below 0.06 us of DRAM time on
+  3090/5070 Ti/5090 (gpu_facts.json), still one launch and less than one wave. Expect
+  1–5 us on a warm device. No speed claim against a kernel doing incomplete work.
+- Accept only exact BF16 keys and rounded FP16 values for every live row in both rounds,
+  FP64 attention checks and no change to the single-sequence launch. Test
+  `ninferno_qwen4_qsa_test ctx5000_T4_B3`, plus all-live and uneven batches.
+- **Decision.** Keep. Three sequences passed at W=1, 4 and 8 after the fix on 5070 Ti.
+  Check the contents of the appended keys and values against the inputs before trusting
+  the attention oracle. The QSA suite also caught a second failure: a partial final pool
+  could feed NaNs to PV, even at zero probability. With an unwritten suffix filled with
+  0xff, the original sparse route failed both rounds at W=4, B=2. Zero tiles past the
+  live end before multiplication. The 5090 memcheck run of this case reported zero
+  errors. The timings here do not count correcting missed writes as an optimization.

@@ -282,7 +282,7 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
                             block_m + meta_at(tile), page_m + meta_at(tile), kvh, tid, Threads);
         else
             codec.issue(codec_s[stage], k_at(stage), v_at(stage), block_m + meta_at(tile),
-                        page_m + meta_at(tile), kvh, tid, Threads);
+                        page_m + meta_at(tile), kvh, tid, Threads, first + live - 1);
         cp_commit();
     };
     // Q staged through the second tile stage when it fits there (W <= 8 on cp.async builds): one
