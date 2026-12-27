@@ -1000,6 +1000,74 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     BF16 kernel has neither: it widens Q to FP32 once and starts its keys. Recorded, not fitted.
 - Decision: kept on sm_70 (the slope acceptance, at least 0.75x INT8's, is met).
 
+### WL27 through WL30. Live Q6 tiles for vocabulary and vision projections
+
+- **Regime.** Registered Q6 G64 FP16 with BF16 activations. One warp
+  per row, eight rows per CTA, exactly one full tile of 4, 5 or 6
+  tokens. Each lane consumes one 32-bit low word and one 16-bit
+  high word per 256 K, plus a scale shared with seven other lanes.
+  Neither plane changes ownership. Keep the existing Q6 decode,
+  eight FMAs in order and the original warp sum. Load both planes
+  directly and unroll the phase loop twice. This removes two
+  warp barriers per stage and 12,800 B of staging per CTA.
+- **Discovery, frozen 27 Dec 2026.** WL27 estimated 0.74–0.99 of
+  vocabulary time, 0.65–0.95 of small projection time. On RTX
+  4070 Ti the first two tokens at N248320 K5120 were already near
+  DRAM throughput, 1.001× and 1.003×. WL28 and WL29 (high bits
+  spread with a byte permute, then deeper unrolling) predicted
+  incremental ratios of 0.90–1.00 and 0.95–1.02. No reliable
+  further win. Drop both variants, W2 and partial tiles.
+- **WL30, frozen before fresh confirmation.** For a full tile
+  and K divisible by 256, expect 0.60–0.90 of time on cache-sized
+  matrices and 0.82–1.00 on vocabulary matrices. Require 1.05×
+  aggregate speedup, no repeatable regression over 2% on a changed
+  registered call and exact bytes with an intact output guard.
+  The six columns below cover every changed call. N1152 K1536
+  T4 repeats weights or cycles across at least 128 MiB of codes.
+  For N262144 one matrix already exceeds cache by a wide margin.
+- **Result.** Across nine devices and two fresh runs, **1.3746×**
+  over 54 cases, 1.4986× on the vision matrix and 1.3165× on the
+  vocabulary matrices. Minimum 1.0224×. At K5376 T5 on RTX 3090,
+  4346.11 to 2152.34 us. On RTX 5090, 1064.63 to 986.07 us.
+  Measurements use isolated CUDA graph ABBA against `be4cf0f8b`,
+  ten samples per arm with an untimed replay before each. Divide
+  the two baseline medians' mean by the candidate medians' mean.
+  Aggregate ratios geometrically. All bytes and guards matched.
+
+| GPU | Vision | Cycling | K2816 T4 | K5376 T4 | K5376 T5 | K5376 T6 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GV100 | 1.221× | 1.304× | 1.328× | 1.429× | 1.497× | 1.703× |
+| RTX 2080 Ti | 1.402× | 1.464× | 1.584× | 2.257× | 2.580× | 1.253× |
+| RTX 3090 | 1.743× | 1.777× | 1.679× | 1.934× | 2.019× | 1.558× |
+| RTX 4060 Ti | 1.561× | 1.611× | 1.064× | 1.113× | 1.294× | 1.195× |
+| RTX 4070 Ti | 1.653× | 1.664× | 1.086× | 1.022× | 1.177× | 1.065× |
+| RTX 4070 Ti SUPER | 1.707× | 1.697× | 1.323× | 1.360× | 1.459× | 1.182× |
+| RTX 4090 | 1.722× | 1.795× | 1.120× | 1.027× | 1.224× | 1.115× |
+| RTX 5070 Ti | 1.286× | 1.329× | 1.172× | 1.159× | 1.142× | 1.157× |
+| RTX 5090 | 1.149× | 1.181× | 1.133× | 1.156× | 1.080× | 1.109× |
+
+- **Why the gains vary.** Nsight Compute on RTX 4070 Ti measured
+  1,688,832 to 1,139,328 executed warp instructions on the vision
+  matrix. At K5376 T5 the instruction count fell from 1.299 to
+  0.940 billion while DRAM throughput rose from 70.2% to 94.0%
+  of peak. Register use grew from 44 to 53 per thread. The T4
+  DRAM throughput was already 82.6% and reached 95.6%. These
+  counters describe separate profiled launches. The much larger
+  wins on RTX 2080 Ti and RTX 3090 exceed the forecast. Their
+  limiting counters remain unverified.
+- **Limits.** Ninety synthetic cases with padding gave 1.4205×.
+  On RTX 5090 the unregistered N1536 K2048 T6 padded to K2176
+  lost in both runs, 0.952× repeated and 0.957× cycling. Do not
+  infer general performance on future shapes. The 36 unmodified
+  controls gave 0.9998×. The RTX 3090 T3 control had 0.947×
+  despite identical code. A1 took 1109 us and A2 1263 us in one
+  run. Keep that timing drift in mind for small differences.
+- **Decision.** Keep WL30 inside the registered W1 launchers.
+  The code never chooses a device or changes a shape route.
+  The existing Q6 A16 and Gemma 4 Q6 suites now replay the changed
+  widths under CUDA graphs. Both passed on RTX 4070 Ti, using full
+  comparisons for vision and sampled CPU references for vocabulary.
+
 ### R. Q6_K W4A8 halves weighed in the integer domain (#1116, #1126): removed
 - Regime: generic W4A8 prefill, Q6_K, T 32-512, every dense W4A8 tile (classic `w4a8_kernel` and producer-warp
   `w4a8ws.128x64.p4`). Boards: RTX 3090, 3060, 4070 Ti, 4060 Ti, 4090, 5090. #1116 shows the producer-warp kernel
