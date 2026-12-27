@@ -997,6 +997,8 @@ int main(int argc, char** argv) {
     failures += post_chain_case({3, 1, 8}, 3, true, true, 167u);
     failures += post_chunked_case({5, 16, 1, 42}, 179u);
     failures += post_round_case(8, 3, true, 197u);
+    failures += post_chunked_case({1, 128, 8, 9}, 199u);
+    failures += post_round_case(48, 3, true, 200u);
     std::cout << (failures ? "FAIL" : "OK") << " qwen4_ple\n";
     return failures ? 1 : 0;
 }
