@@ -126,6 +126,7 @@ def test_replay_checks_board_and_build_and_exports_only_missing(tmp_path, monkey
     monkeypatch.setattr(sys, "argv", [*argv, "--missing-input", str(missing)])
     trace.main()
     result = json.loads(capsys.readouterr().out)
+    assert result["round_before_bytes"] is None
     assert result["coverage_pct"] == pytest.approx(40)
     assert {r["tokens"]: r["reason"] for r in result["missing"]} == {
         8: "unmeasured", 32: "no_menu", 192: "out_of_range",
@@ -134,6 +135,123 @@ def test_replay_checks_board_and_build_and_exports_only_missing(tmp_path, monkey
     assert json.loads(missing.read_text()) == dict(shape, tokens=8, pci_id=1)
     answer["fit_kernel_sha256"] = "2" * 64
     with pytest.raises(ValueError, match="different kernel builds"):
+        trace.main()
+
+
+def race(t, a, b, **extra):
+    return dict(query=dict(trace.query(key(t)), pci_id=1), protocol="round", arch=89,
+                device="one", fit_kernel_sha256="1" * 64, times_us={"a": a, "b": b},
+                unstable=[]) | extra
+
+
+def write_races(path, *rows):
+    with gzip.open(path, "wt", encoding="utf-8") as file:
+        for row in rows:
+            print(json.dumps(row), file=file)
+    return path
+
+
+def test_control_prices_one_replay_on_complete_common_menus(tmp_path, monkeypatch, capsys):
+    census = tmp_path / "census"
+    widths = {"1": .4, "2": .2, "4": .1, "8": .2, "192": .1}
+    census.write_text(json.dumps(dict(format="q4k", policy="a8", epilogue="store", n=512, k=2048,
+                                      models={"m": 10}, widths={"m": widths})))
+    primary = write_races(tmp_path / "primary.gz", race(1, 10, 12),
+                          race(2, 110, 100), race(4, 2, 1))
+    control = write_races(tmp_path / "control.gz", race(1, 24, 20, round_before_bytes=0),
+                          race(2, 100, 103, unstable=["b"], round_before_bytes=0))
+    more = write_races(tmp_path / "more.gz", race(4, 2, 1, times_us={"a": 2}, round_before_bytes=0),
+                       race(8, 20, 10, round_before_bytes=0))
+    calls = []
+
+    def run(cmd, *, input, **options):
+        body = list(map(json.loads, input.splitlines()))
+        assert all("round_before_bytes" not in q for q in body)
+        calls.append([q["tokens"] for q in body])
+        answer = dict(launch="graph", relative_fit="active", fit_arch=89,
+                      fit_kernel_sha256="1" * 64, executed="a", fit_candidates=["a", "b"])
+        output = (json.dumps(answer) + "\n") * len(body)
+        return trace.subprocess.CompletedProcess(cmd, 0, stdout=output)
+
+    monkeypatch.setattr(trace.subprocess, "run", run)
+    argv = ["relative_trace", "--model", "m", "--pci-id", "1", "--census", str(census),
+            "--analyzer", "host", "--races", str(primary)]
+    monkeypatch.setattr(sys, "argv", [*argv, "--control-races", str(control),
+                                      "--control-races", str(more)])
+    trace.main()
+    result = json.loads(capsys.readouterr().out)
+    assert calls == [[1, 2, 4, 8]]
+    assert result["scored"]["pairs"] == 3  # Primary ranking is still the full primary slice.
+    ctx = result["contexts"]
+    assert ctx["primary_round_before_bytes"] is None
+    assert ctx["control_round_before_bytes"] == 0
+    assert ctx["missing_weight"] == 4
+    assert {r["tokens"]: (r["primary"], r["control"]) for r in ctx["missing"]} == {
+        4: (None, "incomplete_menu"), 8: ("unmeasured", None),
+        192: ("out_of_range", "out_of_range"),
+    }
+    scored = ctx["scored"]
+    assert scored["coverage_pct"] == 60
+    assert scored["pairs"] == scored["different_winners"] == 2
+    assert scored["reversals_over_3pct"] == 1  # At width 2 the transfer costs exactly 3%.
+    assert scored["primary"]["excess_us"] == 20
+    assert scored["control"]["excess_us"] == 16
+    assert scored["primary"]["regret_pct"] == pytest.approx(100 * 20 / 240)
+    assert scored["control"]["regret_pct"] == pytest.approx(100 * 16 / 280)
+    assert scored["primary"]["other_winner_excess_us"] == 28
+    assert scored["control"]["other_winner_excess_us"] == 22
+    assert ctx["stable"]["coverage_pct"] == 40
+    assert ctx["stable"]["primary"]["excess_us"] == 0
+    assert ctx["stable"]["control"]["excess_us"] == 16
+    assert [r["tokens"] for r in ctx["pairs"] if r["reversal_over_3pct"]] == [1]
+
+
+def test_shared_tied_winner_and_no_common_mass():
+    weights = {key(4): 3}
+    answers = {key(4): dict(executed="a", fit_candidates=["a", "b", "c"])}
+    left = {key(4): dict(times_us={"a": 1, "b": 1, "c": 2}, unstable=["c"])}
+    right = {key(4): dict(times_us={"c": 1, "b": 1, "a": 2}, unstable=[])}
+    ctx = trace.compare_contexts(weights, left, right, answers)
+    assert ctx["scored"]["different_winners"] == 0
+    assert ctx["scored"]["control"]["other_winner_excess_us"] == 0
+    assert ctx["stable"]["pairs"] == 0
+    assert ctx["stable"]["control"]["excess_us"] is None
+    disjoint = trace.compare_contexts(weights, left, {key(8): race(8, 1, 2)}, answers)
+    assert disjoint["scored"]["coverage_pct"] == 0
+    assert disjoint["scored"]["primary"]["regret_pct"] is None
+    assert disjoint["scored"]["control"]["excess_us"] is None
+    for bad in (dict(times_us={"a": 1, "b": float("nan"), "c": 2}),
+                dict(unstable=""), dict(unstable=["absent"])):
+        with pytest.raises(ValueError, match="invalid measured times"):
+            trace.compare_contexts(weights, left, {key(4): dict(right[key(4)], **bad)}, answers)
+
+
+@pytest.mark.parametrize("size", [None, False, -1, 2**64, 42.0, "0"])
+def test_invalid_round_context(tmp_path, size):
+    path = write_races(tmp_path / "race.gz", race(4, 1, 2, round_before_bytes=size))
+    with pytest.raises(ValueError, match="uint64"):
+        trace.archives([path], 1)
+
+
+def test_mixed_round_contexts_rejected_even_for_disjoint_queries(tmp_path):
+    a = write_races(tmp_path / "a.gz", race(4, 1, 2))
+    b = write_races(tmp_path / "b.gz", race(8, 1, 2, round_before_bytes=0))
+    with pytest.raises(ValueError, match="mixed round_before_bytes"):
+        trace.archives([a, b], 1)
+
+
+@pytest.mark.parametrize(("change", "error"), [
+    ({"device": "another"}, "GPUs"), ({"arch": 120}, "architectures"),
+    ({"fit_kernel_sha256": "2" * 64}, "kernel builds"), ({"device": ""}, "GPU identity"),
+])
+def test_control_requires_same_device_and_build(tmp_path, monkeypatch, change, error):
+    a = write_races(tmp_path / "a.gz", race(4, 1, 2))
+    b = write_races(tmp_path / "b.gz", race(4, 2, 1, **change))
+    monkeypatch.setattr(trace, "profile", lambda *args: ({key(4): 1}, []))
+    monkeypatch.setattr(sys, "argv", ["relative_trace", "--model", "m", "--pci-id", "1",
+                                     "--analyzer", "host", "--races", str(a),
+                                     "--control-races", str(b)])
+    with pytest.raises(ValueError, match=error):
         trace.main()
 
 
@@ -147,7 +265,7 @@ def test_bad_width_distribution(tmp_path, share):
         trace.profile(path, "model")
 
 
-@pytest.mark.parametrize("names", [["a"], ["a", "a"], []])
+@pytest.mark.parametrize("names", [["a"], ["a", "a"], [], "ab", ["a", ""]])
 def test_bad_native_menu_is_not_a_comparison(names):
     answer = dict(executed="a", fit_candidates=names)
     race = dict(times_us={"a": 1}, unstable=[])
@@ -257,7 +375,8 @@ def test_capture_cli_separates_host_from_executed(tmp_path, monkeypatch, capsys)
     archive = tmp_path / "races.gz"
     digest = "1" * 64
     row = dict(query=dict(shape, tokens=4, pci_id=1), protocol="round", arch=89,
-               device="one", fit_kernel_sha256=digest, times_us={"slow": 8, "fast": 4}, unstable=[])
+               device="one", fit_kernel_sha256=digest, times_us={"slow": 8, "fast": 4}, unstable=[],
+               round_before_bytes=0)
     with gzip.open(archive, "wt", encoding="utf-8") as file:
         print(json.dumps(row), file=file)
     a = records(tmp_path, "a", [launch(1, "fast")], [1])
@@ -271,6 +390,7 @@ def test_capture_cli_separates_host_from_executed(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(sys, "argv", [*argv, "--capture", *map(str, a), "--compare", *map(str, b)])
     trace.main()
     result = json.loads(capsys.readouterr().out)
+    assert result["round_before_bytes"] == 0
     assert result["host"]["scored"]["regret_pct"] == 100
     assert result["host"]["scored"]["menu_regret_pct"] == 0
     assert result["captured"]["before"]["scored"]["regret_pct"] == 0

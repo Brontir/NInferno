@@ -822,6 +822,30 @@ remaining loss to the fastest candidate. These are isolated projection times bef
 A server can also time whole rounds, skip comparisons or reuse cached choices. Verify changes
 on a live workload before drawing conclusions about throughput.
 
+#### Does the preceding projection change the winner?
+
+The report's `round_before_bytes` labels the [preceding projection](#a-launch-as-a-round-runs-it).
+A null value means the archive omitted the override and used the usual weight size.
+An explicit zero is a separate context. To check a second collection, for example one
+made with `--round-before-bytes 0`, reuse the same host decisions:
+
+```sh
+python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --analyzer "$host" \
+  --races measured/fit-races.jsonl.gz --control-races control/fit-races.jsonl.gz
+```
+
+Repeat either archive option for disjoint calls in that context. Both sets must name the
+same device and kernel build. The primary ranking, retry file and any capture costs use
+only `--races`. In the host report, `contexts` compares complete menus on both sides.
+`missing` gives each side's reason for exclusion (null for a complete side). Coverage uses
+all known profile weight. `stable` excludes a pair if either menu has an unstable route.
+
+In `scored` and `stable`, each side's `excess_us` sums weighted time lost by the host
+choice against that side's fastest route. `other_winner_excess_us` instead prices the other
+side's winner. Exact ties favour the cheapest transfer. `different_winners` counts calls
+without a shared winner. `reversals_over_3pct` counts those where the other winner costs
+over 3% more **in both directions**. See `pairs` for the individual times in microseconds.
+
 #### Which routes actually ran
 
 For each load and each build, start the server with fresh paths for
