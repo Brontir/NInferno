@@ -80,12 +80,21 @@ __global__ void state_sync_kernel(SyncArgs a) {
     }
 }
 
+template <bool Rows>
 __global__ void gdn_gating_kernel(const __nv_bfloat16* ba, const float* a_log, const float* dt_bias,
                                   float* g, float* beta, int heads, int tokens) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= heads * tokens) { return; }
-    const int h          = i % heads;
-    const int t          = i / heads;
+    int h, t, i;
+    if constexpr (Rows) {
+        h = threadIdx.x;
+        t = blockIdx.x * blockDim.y + threadIdx.y;
+        if (t >= tokens) { return; }
+        i = t * heads + h;
+    } else {
+        i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= heads * tokens) { return; }
+        h = i % heads;
+        t = i / heads;
+    }
     const float b        = __bfloat162float(ba[t * 2 * heads + h]);
     const float a        = __bfloat162float(ba[t * 2 * heads + heads + h]) + dt_bias[h];
     const float softplus = a > 20.0F ? a : log1pf(expf(a));
@@ -394,10 +403,19 @@ void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bi
         throw std::invalid_argument("qwen4_gdn_gating: shapes or dtypes mismatch");
     }
     const int n = heads * tokens;
-    gdn_gating_kernel<<<(n + 255) / 256, 256, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(ba.data), static_cast<const float*>(a_log.data),
-        static_cast<const float*>(dt_bias.data), static_cast<float*>(g.data),
-        static_cast<float*>(beta.data), heads, tokens);
+    // Short gate grids have few warps to hide the variable integer divide.
+    if (n <= 4096 && heads >= 16 && heads <= 64 && heads % 16 == 0) {
+        const int rows = 128 / heads;
+        gdn_gating_kernel<true><<<(tokens + rows - 1) / rows, dim3(heads, rows), 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(ba.data), static_cast<const float*>(a_log.data),
+            static_cast<const float*>(dt_bias.data), static_cast<float*>(g.data),
+            static_cast<float*>(beta.data), heads, tokens);
+    } else {
+        gdn_gating_kernel<false><<<(n + 255) / 256, 256, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(ba.data), static_cast<const float*>(a_log.data),
+            static_cast<const float*>(dt_bias.data), static_cast<float*>(g.data),
+            static_cast<float*>(beta.data), heads, tokens);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

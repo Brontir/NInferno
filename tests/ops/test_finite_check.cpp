@@ -15,12 +15,12 @@ using namespace ninferno::test;
 
 namespace {
 
-// Values [H,C,R] of finite numbers; `poison` lists (column,row) cells whose middle element is set
-// to `bits` (a NaN or an infinity). A row is flagged when a poisoned cell lies inside its valid
-// columns.
+// Values [H,C,R] of finite numbers; `poison` lists (column,row) cells whose middle or last element
+// is set to `bits` (a NaN or an infinity). A row is flagged when a poisoned cell lies inside its
+// valid columns.
 int run_case(DType dtype, std::int32_t hidden, std::int32_t columns, std::int32_t rows,
              const std::vector<std::int32_t>& valid, std::uint32_t bits,
-             const std::vector<std::pair<std::int32_t, std::int32_t>>& poison) {
+             const std::vector<std::pair<std::int32_t, std::int32_t>>& poison, bool last = false) {
     const std::size_t element = dtype == DType::FP32 ? 4U : 2U;
     const std::size_t count   = static_cast<std::size_t>(hidden) * columns * rows;
     std::vector<unsigned char> host(count * element);
@@ -42,8 +42,8 @@ int run_case(DType dtype, std::int32_t hidden, std::int32_t columns, std::int32_
                                                           : 0x7C00U;
     const bool flags             = (bits & exponent) == exponent;
     for (const auto& [column, row] : poison) {
-        const std::size_t index =
-            (static_cast<std::size_t>(row) * columns + column) * hidden + hidden / 2;
+        const std::size_t index = (static_cast<std::size_t>(row) * columns + column) * hidden +
+                                  (last ? hidden - 1 : hidden / 2);
         if (dtype == DType::FP32) {
             std::memcpy(host.data() + index * 4U, &bits, 4U);
         } else {
@@ -100,6 +100,14 @@ int main() {
     failures += run_case(DType::BF16, 4096, 5, 3, {2, 5, 1}, 0x7FC0U, {{3, 0}, {4, 1}, {0, 2}});
     failures += run_case(DType::FP16, 1000, 3, 2, {3, 3}, 0x7C00U, {{2, 1}});
     failures += run_case(DType::FP32, 777, 2, 2, {}, 0x7FC00000U, {{1, 0}});
+    // Tile and grid boundaries. Poison the last word even in a short last tile.
+    failures += run_case(DType::BF16, 3073, 64, 2, {63, 64}, 0xFF80U, {{63, 0}, {63, 1}}, true);
+    failures += run_case(DType::FP32, 8193, 1, 2, {}, 0x7FC00000U, {{0, 0}}, true);
+    failures += run_case(DType::FP16, 2048, 1, 2, {}, 0x7C00U, {{0, 1}}, true);
+    failures += run_case(DType::BF16, 2049, 129, 1, {}, 0x7FC0U, {{128, 0}}, true);
+    // More than one active tile publishes into the same status word.
+    failures += run_case(DType::BF16, 5120, 4, 2, {4, 0}, 0x7FC0U,
+                         {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {0, 1}});
     // The largest finite magnitudes are not flagged.
     failures += run_case(DType::BF16, 64, 1, 2, {}, 0x7F7FU, {{0, 1}});
     failures += run_case(DType::FP16, 64, 1, 2, {}, 0xFBFFU, {{0, 0}});
