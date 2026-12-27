@@ -136,6 +136,11 @@ void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weig
 void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
                       Tensor& out, cudaStream_t stream);
 
+/// Combine directly to BF16 [4H, T] for a carried residual. Inputs
+/// match qwen4_hc_combine. Output must be disjoint from all inputs.
+void qwen4_hc_combine_bf16(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
+                           Tensor& out, cudaStream_t stream);
+
 /**
  * Op: the streams' mean (hc_stream_mean, a DFlash drafter's layer input):
  *
