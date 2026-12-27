@@ -703,6 +703,11 @@ int qualify() {
         Cache edge(2048, true, true);
         failures += run_case(edge, 3, 8, 2048, 2048, Prefix::Full, true);
         failures += edge.verify();
+        // Same physical wrap on both sides of the short-prefix limit.
+        for (const int width : {31, 32, 33}) {
+            failures += append_int8_case(2048, width, 4, 2040);
+            failures += append_int8_case(4096, width, 4, 4088);
+        }
         failures += append_int8_case(2048, 16, 3, 2040);
         failures += append_int8_case(4096, 7, 8, 0);
         failures += append_int8_case(2048, 1, 2, 5);

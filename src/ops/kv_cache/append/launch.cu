@@ -110,19 +110,28 @@ void launch_paged(const Tensor& k, const Tensor& v, const Tensor& positions, con
     validate_plan(k, plan);
     if (plan.max_count == 0) return;
     if (cache.storage == KvCacheStorage::Int8Group64) {
-        constexpr int TokensPerBlock = kBlock / (kKVCacheAppendPrefixHeads * 128 / 16);
-        const dim3 grid(1 + (plan.max_count - 1) / TokensPerBlock, k.ne[3], 1);
-        kv_cache_append_prefix_paged_i8_kernel<<<grid, kBlock, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(k.data), static_cast<const __nv_bfloat16*>(v.data),
-            static_cast<const std::int32_t*>(positions.data),
-            static_cast<const std::int32_t*>(counts.data),
-            static_cast<const std::int32_t*>(table_rows.data),
-            static_cast<std::int8_t*>(cache.k_pages.data),
-            static_cast<std::int8_t*>(cache.v_pages.data),
-            static_cast<__half*>(cache.k_scale_pages.data),
-            static_cast<__half*>(cache.v_scale_pages.data),
-            static_cast<const std::int32_t*>(cache.block_tables.data), cache.k_pages.ne[2],
-            cache.block_tables.ne[0], plan.min_count, plan.max_count, plan.tokens);
+        const auto append = [&]<int Elements>() {
+            constexpr int TokensPerBlock = kBlock / (kKVCacheAppendPrefixHeads * 128 / Elements);
+            const dim3 grid(1 + (plan.max_count - 1) / TokensPerBlock, k.ne[3], 1);
+            kv_cache_append_prefix_paged_i8_kernel<Elements><<<grid, kBlock, 0, stream>>>(
+                static_cast<const __nv_bfloat16*>(k.data),
+                static_cast<const __nv_bfloat16*>(v.data),
+                static_cast<const std::int32_t*>(positions.data),
+                static_cast<const std::int32_t*>(counts.data),
+                static_cast<const std::int32_t*>(table_rows.data),
+                static_cast<std::int8_t*>(cache.k_pages.data),
+                static_cast<std::int8_t*>(cache.v_pages.data),
+                static_cast<__half*>(cache.k_scale_pages.data),
+                static_cast<__half*>(cache.v_scale_pages.data),
+                static_cast<const std::int32_t*>(cache.block_tables.data), cache.k_pages.ne[2],
+                cache.block_tables.ne[0], plan.min_count, plan.max_count, plan.tokens);
+        };
+        // At most 64 blocks of two tokens. Larger grids reuse the wide lane.
+        if (static_cast<std::int64_t>(plan.max_count) * k.ne[3] <= 128) {
+            append.template operator()<8>();
+        } else {
+            append.template operator()<16>();
+        }
         CUDA_CHECK(cudaGetLastError());
         return;
     }
@@ -158,15 +167,26 @@ void launch_cyclic_profile(const Tensor& k, const Tensor& v, const Tensor& posit
                            const KVCacheAppendPrefixPlan& plan, cudaStream_t stream) {
     if (plan.max_count == 0) return;
     if (cache.int8) {
-        constexpr int TokensPerBlock = kBlock / (kKVCacheAppendPrefixHeads * 128 / 16);
-        const dim3 grid(1 + (plan.max_count - 1) / TokensPerBlock, k.ne[3], 1);
-        kv_cache_append_prefix_cyclic_i8_kernel<Capacity><<<grid, kBlock, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(k.data), static_cast<const __nv_bfloat16*>(v.data),
-            static_cast<const std::int32_t*>(positions.data),
-            static_cast<const std::int32_t*>(counts.data),
-            static_cast<const std::int32_t*>(lanes.data), static_cast<std::int8_t*>(cache.k.data),
-            static_cast<std::int8_t*>(cache.v.data), plan.min_count, plan.max_count, plan.tokens,
-            static_cast<int>(cache.padded_capacity));
+        const auto append = [&]<int Elements>() {
+            constexpr int TokensPerBlock = kBlock / (kKVCacheAppendPrefixHeads * 128 / Elements);
+            const dim3 grid(1 + (plan.max_count - 1) / TokensPerBlock, k.ne[3], 1);
+            kv_cache_append_prefix_cyclic_i8_kernel<Capacity, Elements>
+                <<<grid, kBlock, 0, stream>>>(static_cast<const __nv_bfloat16*>(k.data),
+                                              static_cast<const __nv_bfloat16*>(v.data),
+                                              static_cast<const std::int32_t*>(positions.data),
+                                              static_cast<const std::int32_t*>(counts.data),
+                                              static_cast<const std::int32_t*>(lanes.data),
+                                              static_cast<std::int8_t*>(cache.k.data),
+                                              static_cast<std::int8_t*>(cache.v.data),
+                                              plan.min_count, plan.max_count, plan.tokens,
+                                              static_cast<int>(cache.padded_capacity));
+        };
+        // At most 64 blocks of two tokens. Larger grids reuse the wide lane.
+        if (static_cast<std::int64_t>(plan.max_count) * k.ne[3] <= 128) {
+            append.template operator()<8>();
+        } else {
+            append.template operator()<16>();
+        }
         CUDA_CHECK(cudaGetLastError());
         return;
     }
