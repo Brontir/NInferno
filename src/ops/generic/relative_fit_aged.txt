@@ -9,3 +9,8 @@
 # A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
 # that the races are scheduled. Race the changed kernels, refit, and empty this list before a
 # release tag.
+
+75 409a3d1b2ce4ae5ab54d50220e03fe82b9f7d9feea204a494fa368b9fbd5398f  #1808 The vector reduction change requires SM80 or later.
+86 16d9829adcca92e0aa26f8fb1d67f56569b13820273a53aeb7aedc257354a365  #1808 Vector menu re-races scheduled. Refit before release.
+89 6162916b3a7f57180513c976dfe98ef47815abaaea3229cb5df64d016f2cdab5  #1808 Vector menu re-races scheduled. Refit before release.
+120 58577c17b53b3a792da1fed12f8f330dc4c18ed2206afee562e622a98a626279  #1808 Vector menu re-races scheduled. Refit before release.
