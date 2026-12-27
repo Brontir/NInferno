@@ -1856,6 +1856,61 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
   the banks.
 
+### CW15. Static fan-in for the MoE slot combine
+
+- Prediction frozen 2026-12-27. The separate combine after routed down
+  projection tests every entry of an eight-element load batch twice.
+  Most current calls have two, four, six or eight experts. Specialize
+  these arities so each of the 2K predicates and the outer loop disappear.
+  Preserve the 64-thread layout, K scalar weights, K 16-byte reads per
+  thread and ordered FMAs, including optional shared expert and residual.
+  Expect 0.75–0.94 times the old duration, strongest at low token counts.
+- Test current H2048, 2816, 4096 and 5120 across 1–512 tokens and K2/4/6/8
+  plus generic odd K. Compare output bytes with nontrivial slot order,
+  mixed-sign weights, and all public epilogue kinds. Warm graph ABBA,
+  seven replays per letter, two run orders. Require byte equivalence and
+  geometric mean throughput ratio at least 1.05 on at least two generations
+  with no repeatable losses over 2%. Check actual production launch also.
+- Follow-up frozen before measurement. K=6/8 specialization alone gave
+  regressions of up to 23%, concentrated at short calls. Pair slot numbers
+  and weights to halve their load instruction count, before fetching the
+  expert data. Restrict pairs to aligned bases. Expect 0.80–0.94x time.
+  K=2/4 retain the original static experiment. Test additional widths,
+  batch counts and the dynamic fallback on K=7 and K=12. Same acceptance.
+- Pairing improved K6 on average but not on all devices and did not fix K8.
+  K=2 and K=4 form a distinct regime where the unused suffix is at least
+  half of every load batch. Keep specialization there alone. Expect the
+  original targets in this range, no changes for dynamic fan-ins. Compare
+  all of these paths in a separate build, including K1 and non-power-of-two
+  widths and nearly empty last CTAs. Check repeated controls and a host
+  reference before submission. No endpoint or fused-down claim.
+
+The first static K8 variant fell to 0.771×. Pair loads did not fix that. An initial K1 control
+fixture overread its host initializer in the optional shared input, so that entire trial was
+discarded and repeated with bounded inputs and longer replays. Across nine devices no final case
+lost 2% twice. Tested H520–5120 and T1–512. Replays use 96 calls through T16 and 48 above. A
+focused build of the production launch passed all 28 ordered CPU FMA comparisons per card.
+Generated inputs only. Some memory-bound larger batches gain less than 5%.
+
+Synthetic CUDA graph ABBA against be4cf0f8b. Each letter is the median of seven replays after
+warmup. Two runs reverse the order of the layouts or fan-ins. Speedup is (A1+A2)/(B1+B2) for the
+isolated kernel, excluding host overhead. Per-board rows cover the active regime. Times and
+ratios are geometric means across both runs. The minimum uses a single ABBA comparison.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 4.163 | 3.753 | 1.109× | 0.996× | 190/224 |
+| RTX 2080 Ti | 3.582 | 3.235 | 1.107× | 0.996× | 162/224 |
+| RTX 3090 | 3.003 | 2.551 | 1.177× | 0.990× | 187/224 |
+| RTX 4060 Ti | 2.447 | 2.098 | 1.166× | 1.004× | 215/224 |
+| RTX 4070 Ti | 2.076 | 1.765 | 1.176× | 1.051× | 224/224 |
+| RTX 4070 Ti SUPER | 2.158 | 1.847 | 1.169× | 1.052× | 224/224 |
+| RTX 4090 | 1.980 | 1.726 | 1.147× | 1.015× | 209/224 |
+| RTX 5070 Ti | 1.924 | 1.682 | 1.144× | 0.995× | 196/224 |
+| RTX 5090 | 1.749 | 1.551 | 1.127× | 0.976× | 203/224 |
+| K2 and K4 | 2.458 | 2.143 | 1.147× | 0.976× | 1810/2016 |
+| Dynamic fan-in | 2.967 | 2.967 | 1.000× | 0.969× | 0/6048 |
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
