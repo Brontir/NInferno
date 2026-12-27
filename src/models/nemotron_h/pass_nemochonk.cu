@@ -53,7 +53,7 @@ constexpr int kWideThreads = 1024;
 constexpr int kWideMaxPer  = 8;
 constexpr int kWideStreams = 4;
 
-template <int PER>
+template <int PER, bool Specialize = false, bool Write = true, bool Pair = true>
 __global__ void __launch_bounds__(kWideThreads)
     wide_step_kernel(float* __restrict__ x, int h, int s, const float* __restrict__ write,
                      const float* __restrict__ retention, float max_forget,
@@ -61,6 +61,13 @@ __global__ void __launch_bounds__(kWideThreads)
                      const __nv_bfloat16* __restrict__ w_a, __nv_bfloat16* __restrict__ out_a,
                      const float* __restrict__ logit_b, const __nv_bfloat16* __restrict__ w_b,
                      __nv_bfloat16* __restrict__ out_b, float eps) {
+    // With three streams, the absent fourth stream and unused read or write
+    // ports are known before launch. Keep the general arithmetic path intact.
+    if constexpr (Specialize) {
+        s = 3;
+        if constexpr (!Write) { u = nullptr; }
+        if constexpr (!Pair) { out_b = nullptr; }
+    }
     const int t = blockIdx.x;
     float* xt   = x + static_cast<std::size_t>(t) * h * s;
     __shared__ float red[2][kWideThreads / 32];
@@ -403,21 +410,41 @@ void wide_step(Tensor& streams, const WidePort* port, const Tensor* u, float max
             b != nullptr ? cf(*b->logit) : nullptr, b != nullptr ? cbf(*b->norm) : nullptr,
             b != nullptr ? bf(*b->out) : nullptr, eps);
     };
+    // With only one element per thread keep the original arithmetic path.
+    const auto dispatch = [&]<int N>() {
+        if (k != 3) {
+            launch(wide_step_kernel<N>);
+            return;
+        }
+        if (u != nullptr) {
+            if (b != nullptr) {
+                launch(wide_step_kernel<N, true, true, true>);
+            } else {
+                launch(wide_step_kernel<N, true, true, false>);
+            }
+        } else {
+            if (b != nullptr) {
+                launch(wide_step_kernel<N, true, false, true>);
+            } else {
+                launch(wide_step_kernel<N, true, false, false>);
+            }
+        }
+    };
     switch ((h + kWideThreads - 1) / kWideThreads) {
     case 1:
         launch(wide_step_kernel<1>);
         break;
     case 2:
-        launch(wide_step_kernel<2>);
+        dispatch.template operator()<2>();
         break;
     case 3:
-        launch(wide_step_kernel<3>);
+        dispatch.template operator()<3>();
         break;
     case 4:
-        launch(wide_step_kernel<4>);
+        dispatch.template operator()<4>();
         break;
     default:
-        launch(wide_step_kernel<kWideMaxPer>);
+        dispatch.template operator()<kWideMaxPer>();
         break;
     }
 }
