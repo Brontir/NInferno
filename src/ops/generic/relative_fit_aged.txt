@@ -9,3 +9,8 @@
 # A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
 # that the races are scheduled. Race the changed kernels, refit, and empty this list before a
 # release tag.
+
+75 5e79254728358fdf551b0d1f00c9d4f592833d185c0dc6196fc3540af455a17a  #1812 The fitted races keep the optional group sums plane off.
+86 a95556a0358bbab2a49a5ecb2e2e2676a6131546cd49d7c773508e550b50cc19  #1812 The fitted races keep the optional group sums plane off.
+89 9537696d43a8894cc4a7e873153cbf082fa12ac10e1788f8a33ebd8dc2f48c29  #1812 The fitted races keep the optional group sums plane off.
+120 a1541d636f226744bb0f6b3939988bc29c6c7e8b5469be2d7bf43a57f3ea846f  #1812 The fitted races keep the optional group sums plane off.
