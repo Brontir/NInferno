@@ -2269,7 +2269,7 @@ KV, FP64 key normalization, selection and attention. No inference speed claim.
     the mean. The depth it ranks first is 0.2 % slower than the fastest on the mean and 4.4 at worst,
     the former price's 1.8 and 14.5 (DECISIONS 126).
 
-### CW28. Expose one key tile per block for small DSA score grids
+### CW28. Use two key tiles per block for small DSA score grids
 
 Frozen 2026-12-27. At decode or when groups are scarce, the 8-key-tile CTA results in only 5–64
 blocks. Try scheduling just one key tile per block up to N65K and reusing no data across tiles.
