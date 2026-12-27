@@ -2271,3 +2271,38 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFI04 — Inkling 2 depth mix, chunk sums
+
+- **Regime and cost, frozen before A/B.** Per 256-channel block the first kernel reduces 60
+  scalars per lane even for 1 query with 1–6 states (2–12 live sums). Specialize by a state bound
+  and query count, keeping scratch offsets. Expect the first stage at T=64,256 to take 1.6–4x less
+  time for a single query (2–12 us and 6–35 us on Ada). Preserve the full-capacity path.
+  Shapes and weights of use follow [the Inkling 2 pass](inkling2-model.md) and
+  `src/models/inkling2/pass.cu`. No isolated price in the gap map yet. The bracket
+  uses the issue count in `src/ops/inkling2/inkling2.cu` at be4cf0f8b and the
+  34–128 SM, 32–72 MiB L2 Ada boards in `src/core/data/gpu_facts.json`.
+- **Acceptance.** Against be4cf0f8b, paired CUDA graph ABBA on RTX 4060 Ti, then
+  repeat on other available Volta through Blackwell boards. Require byte-exact
+  results, >=1.05x in the target regime on multiple boards, and investigate
+  repeatable losses over 3% elsewhere. Reject if the gain disappears across boards.
+- **Observed.** H=2304, five states and one query. The minimum includes full-capacity cases.
+  Two independent A/B/B/A sweeps on each board. A and B are the means of each side's
+  four leg medians in microseconds (nine CUDA graph replays per leg). A is be4cf0f8b.
+  The last column is the minimum ratio of means across all 48 timed cells
+  for that GPU, including the other shapes. Repeated buffers, isolated kernels,
+  deterministic generated inputs, no model-level throughput claim.
+
+| GPU | T=1 (μs) | A/B | T=256 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.437 → 1.920 | 2.311× | 85.024 → 18.032 | 4.715× | 0.998× |
+| RTX 2080 Ti | 4.472 → 1.884 | 2.374× | 109.840 → 26.700 | 4.114× | 0.999× |
+| RTX 3090 | 4.277 → 1.725 | 2.480× | 91.216 → 20.768 | 4.392× | 0.999× |
+| RTX 4060 Ti | 3.123 → 1.296 | 2.410× | 149.094 → 33.146 | 4.498× | 1.000× |
+| RTX 4070 Ti | 3.104 → 1.269 | 2.446× | 87.018 → 19.579 | 4.444× | 0.999× |
+| RTX 4070 Ti SUPER | 3.165 → 1.312 | 2.413× | 78.875 → 17.948 | 4.395× | 1.000× |
+| RTX 4090 | 3.212 → 1.364 | 2.355× | 41.245 → 9.942 | 4.149× | 0.999× |
+| RTX 5070 Ti | 3.088 → 1.228 | 2.514× | 71.850 → 16.213 | 4.432× | 0.998× |
+| RTX 5090 | 3.113 → 1.260 | 2.471× | 31.163 → 7.407 | 4.207× | 0.998× |
+
+- **Decision.** Only the first kernel is timed here. The dispatch specializes a half or full state bound and one or all queries. The scratch pitch, inactive zeros and downstream consumer are unchanged. The full-capacity case is a control. Exact A/B checks passed. The harness also checked every FP32 scratch byte against the original, including skipped slots, and composed BF16 outputs against FP64.
