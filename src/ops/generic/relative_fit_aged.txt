@@ -9,3 +9,8 @@
 # A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
 # that the races are scheduled. Race the changed kernels, refit, and empty this list before a
 # release tag.
+
+75 3aa3b4b8e000954968bbffcfc059fde17ed26d703137699b8f8484f348bdc531  #1815 Fitted single-segment stores do not use the multi-segment scatter.
+86 2b9bc52542724e8ad2bf6ff3fafd018835344d95fb8d4ad35376002a5e650b1e  #1815 Fitted single-segment stores do not use the multi-segment scatter.
+89 ebb5d20e6d85a2e9b9c7be7a54aeeddcbbdce25cb5462186f4649c1a92fda031  #1815 Fitted single-segment stores do not use the multi-segment scatter.
+120 44179ae54388040791393ef54924465bd5922c3c1dc4c03c2a67faaa864a1c27  #1815 Fitted single-segment stores do not use the multi-segment scatter.
