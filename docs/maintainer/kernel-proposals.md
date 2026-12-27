@@ -1856,6 +1856,77 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
   the banks.
 
+### WL31 through WL38. Two-warp Q4 and Q8 projections with a partial token tile
+
+- **Regime.** Registered N1024 K5120 projections with BF16
+  activations, Q4 G64 T2–3 and Q8 G32 T1–3. The original W2 SIMT
+  path stages codes and scales through shared memory and predicates
+  the columns within each phase. A four-column tile with fewer live
+  tokens can instead instantiate the exact column count. Keep the two
+  contiguous K halves and all arithmetic in order. With 256 values
+  per warp per phase, unroll K / 512 phases, sharing only the right
+  warp's reduced sums across one CTA barrier.
+- **Discovery, frozen 27 Dec 2026.** WL31 predicted 0.62–0.91 of
+  baseline time with direct loads, WL32 and WL33 tried two and one
+  row per CTA (0.80–1.02 and 0.85–1.06 of WL31). Two rows won the
+  RTX 4070 Ti pilot. The unrelated Q4 W2 LM head at T1 gave only
+  1.001× and stays unchanged. Across nine GPUs WL32 gained 1.3175×
+  overall but lost over 2% twice on 20 of 198 cases. A 1024-row
+  launch supplies only 2048 warps, about 12 per SM on RTX 5090.
+- **Second pilot.** WL34 unrolled four phases. WL35 used static K
+  and unrolled every phase to expose more loads to the compiler.
+  WL36 tiled by pairs of tokens to increase the CTA count. Forecast
+  ratios to WL32 for up to four tokens were 0.80–1.00, 0.65–0.90
+  and 0.70–0.95 when grid-limited. RTX 4070 Ti whole-sweep speedups
+  against the original were 1.412×, 1.542× and 1.080×. WL35 reached
+  1.3732× on nine boards, with nine repeatable regressions out of
+  198. All nine occurred on complete or multiple tiles. Complete
+  tiles already have an unpredicated path, and combining two tiles
+  removes another source of parallel work.
+- **WL38, frozen before fresh confirmation.** Retain WL35 for a
+  single partial tile only. Predict 0.60–0.90 of time repeating a
+  matrix and 0.65–1.00 cycling weights. Require 1.05× aggregate,
+  no repeatable regression over 2%, and exact bytes with an intact
+  output guard. Confirm the shared template on both formats.
+- **Result.** Against `be4cf0f8b`, **1.3933×** over 90 changed cases.
+  Two independent graph ABBA runs, ten event samples per arm with
+  an untimed graph replay before each. Divide the mean of the two A
+  medians by the mean of the two B medians. Aggregate geometrically.
+  Columns below pair a repeating matrix with a rotation spanning at
+  least 128 MiB of codes. Q4 gave 1.4404× repeating and 1.3248×
+  rotating. Q8 gave 1.6120× and 1.2183×. For Q8 T1 on RTX 3090,
+  10.22 to 5.35 us repeating and 11.54 to 8.18 us rotating.
+
+| GPU | Q4 T2 | Q4 T3 | Q8 T1 | Q8 T2 | Q8 T3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GV100 | 1.671/1.716 | 1.560/1.617 | 2.108/1.652 | 1.790/1.673 | 1.624/1.641 |
+| RTX 2080 Ti | 1.363/1.310 | 1.173/1.158 | 1.826/1.367 | 1.600/1.355 | 1.391/1.234 |
+| RTX 3090 | 1.575/1.505 | 1.482/1.515 | 1.912/1.411 | 1.684/1.396 | 1.600/1.420 |
+| RTX 4060 Ti | 1.548/1.110 | 1.511/1.178 | 1.889/1.045 | 1.739/1.053 | 1.615/1.057 |
+| RTX 4070 Ti | 1.830/1.395 | 1.786/1.501 | 2.137/1.093 | 1.847/1.116 | 1.639/1.118 |
+| RTX 4070 Ti SUPER | 1.440/1.183 | 1.376/1.297 | 1.961/1.273 | 1.714/1.313 | 1.570/1.318 |
+| RTX 4090 | 1.297/1.226 | 1.303/1.336 | 1.532/1.047 | 1.145/1.054 | 1.071/1.057 |
+| RTX 5070 Ti | 1.653/1.508 | 1.407/1.393 | 1.979/1.150 | 1.658/1.138 | 1.466/1.144 |
+| RTX 5090 | 1.167/1.156 | 1.053/0.985 | 1.490/1.100 | 1.198/1.062 | 1.060/0.999 |
+
+- **Scope.** The minimum was 0.9854× on RTX 5090 Q4 T3 rotating
+  (5.317 to 5.396 us). Repeating this matrix gave 1.0531×.
+  Across 180 unregistered cases including K3584 and padded rows,
+  1.4297× with a minimum of 1.0188×. The 54 unchanged complete
+  and multiple tile controls gave 1.0001×. All bytes and guards
+  matched. The Q4 and Q8 A16 suites replay the partial widths with
+  full CPU references and passed on RTX 4070 Ti.
+- **Counters and decision.** Nsight Compute on RTX 4070 Ti shows
+  Q8 T1 dropping from 3,211,264 to 1,167,360 warp instructions and
+  78 to 40 registers per thread. Active warps rose from 42.9% to
+  69.0% and DRAM throughput from 69.9% to 82.1% of peak. The
+  instruction savings help more when the weight reads hit cache.
+  Q4 T3 dropped from 3,043,328 to 2,084,864 instructions and
+  4,352 to 24 static shared bytes per CTA. Transfer outside this
+  board is based on paired time measurements. Keep the partial
+  tile implementation, with existing shape routes and W1 kernels
+  unchanged.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
