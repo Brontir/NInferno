@@ -701,14 +701,19 @@ int uneven_groups_contract() {
     column[vocab]     = 100.0f;
     ops::SamplingConfig config;
     config.temperature = 0.75f;
-    config.top_k       = 63;
     config.top_p       = 0.91f;
     config.seed        = 644811;
-    const auto oracle  = distribution_oracle(column, vocab, config);
-    const auto result =
-        run_repeated(column, vocab, 8192, 8, config, 701, ops::kSamplePurposeDecode);
-    return result.integrity_failures +
-           verify_distribution("sample uneven groups", result.tokens, oracle);
+    int failures       = 0;
+    for (const int cap : {31, 32, 33, 63}) {
+        config.top_k      = cap;
+        const auto oracle = distribution_oracle(column, vocab, config);
+        const auto result =
+            run_repeated(column, vocab, 8192, 8, config, 701, ops::kSamplePurposeDecode);
+        const std::string name = "sample uneven groups K=" + std::to_string(cap);
+        failures +=
+            result.integrity_failures + verify_distribution(name.c_str(), result.tokens, oracle);
+    }
+    return failures;
 }
 
 int real_shape_distribution_contract() {

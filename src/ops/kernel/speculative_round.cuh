@@ -614,7 +614,8 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     int group_partials    = partial_blocks - group_begin;
     if (group_partials < 0) { group_partials = 0; }
     if (group_partials > kSamplerPartialsPerGroup) { group_partials = kSamplerPartialsPerGroup; }
-    sampling_merge_group(workspace, col, group_begin, group_partials, cap, sort_storage, keys);
+    sampling_merge_group<true>(workspace, col, group_begin, group_partials, cap, sort_storage,
+                               keys);
     sampling_store_group_topk(keys, cap, workspace, col, partial_blocks + group);
     __syncthreads();
 
@@ -626,7 +627,8 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     __syncthreads();
     if (!is_last_group) { return; }
 
-    sampling_merge_group(workspace, col, partial_blocks, group_count, cap, sort_storage, keys);
+    sampling_merge_group<true>(workspace, col, partial_blocks, group_count, cap, sort_storage,
+                               keys);
 #pragma unroll
     for (int item = 0; item < kSamplerGroupItemsPerThread; ++item) {
         const int rank = tid + 32 * item;
