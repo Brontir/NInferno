@@ -640,6 +640,7 @@ int main() {
             failures += mix_case(flash, Qwen4HcEntry::Combine, t, 9000 + t);
         }
         failures += mix_case(flash, Qwen4HcEntry::Plain, 3, 9100);
+        failures += mix_case(flash, Qwen4HcEntry::Widen, 256, 9101);
         failures += mix_case(flash, Qwen4HcEntry::Init, 2, 9200);
         const Pair head{make_weight(QType::Q8_G32_FP16, R, K, seed + 2),
                         make_weight(QType::Q8_G32_FP16, K, R, seed + 3)};

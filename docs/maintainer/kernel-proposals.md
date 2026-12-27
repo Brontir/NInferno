@@ -2271,3 +2271,47 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFH05 — Qwen4 HC separate inject rows
+
+- **Frozen regime and law.** A lane consumes 16 or 20 strided terms in one accumulator.
+  Group four loads ahead of the ordered FMAs, keeping the reduction and
+  warp partition unchanged. Predict 1.15–1.8× for H=2048,2560 and T=1,8,64,256
+  (1–40 μs on Ada).
+  Model shapes from include/ninferno/ops/qwen4_hc.h and
+  src/models/qwen3_5/execution/text.cpp. Brackets from the launch sizes and
+  traffic in src/ops/qwen4_hc/qwen4_hc.cu and the 34–128 SM Ada range in
+  src/core/data/gpu_facts.json. No isolated gap-map price.
+- **Acceptance.** Byte-exact against be4cf0f8b, 1.05× or better on multiple
+  boards and no repeatable losses over 3% elsewhere. A/B/B/A CUDA graphs,
+  initial screen on RTX 4070 Ti then Volta through Blackwell.
+- **Revision.** Unrolling four FMAs improved under 3%. A whole register tile
+  at widths up to 4096 can expose the independent reads across all sixteen
+  or twenty terms. Specialize by the multiple of 512, keep the same lane dots.
+  Expect 1.08–1.25×.
+- **Revision.** Full-loop unrolling was at parity. Shift the final reduction
+  from sixteen serial shared reads to four groups of vector reads.
+  Expect 1.05–1.15× with the same reduction order.
+- **Revision.** Vectorizing partials was level. Test a two-row CTA, loading
+  each normalized input once per pair of accumulator chains. Limit to
+  fills with 512 or more CTAs. Expect 1.05–1.25×.
+- **Observed.** T=256. Separate FP32 inject rows.
+  Two A/B/B/A sweeps per GPU, six on RTX 4070 Ti after single-leg spikes.
+  Each leg uses the median of nine CUDA graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 10 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H=2048 (μs) | A/B | H=2560 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 16.555 → 13.312 | 1.244× | 21.419 → 15.829 | 1.353× | 0.996× |
+| RTX 2080 Ti | 26.980 → 25.261 | 1.068× | 34.493 → 30.336 | 1.137× | 0.996× |
+| RTX 3090 | 17.408 → 15.056 | 1.156× | 22.891 → 20.303 | 1.127× | 0.999× |
+| RTX 4060 Ti | 23.936 → 18.075 | 1.324× | 31.753 → 24.743 | 1.283× | 0.998× |
+| RTX 4070 Ti | 15.259 → 12.303 | 1.240× | 20.123 → 15.360 | 1.310× | 0.999× |
+| RTX 4070 Ti SUPER | 13.593 → 11.257 | 1.208× | 18.077 → 14.208 | 1.272× | 1.000× |
+| RTX 4090 | 9.387 → 8.533 | 1.100× | 12.225 → 10.552 | 1.159× | 1.000× |
+| RTX 5070 Ti | 12.587 → 9.956 | 1.264× | 16.240 → 12.828 | 1.266× | 0.992× |
+| RTX 5090 | 7.609 → 6.083 | 1.251× | 9.980 → 8.381 | 1.191× | 0.994× |
+
+- **Decision.** Each lane reuses one normalized value across two ordered dots. A smaller grid runs only for long batches. Checked FP64 inject outputs, exact agreement with the previous dots and guard words.

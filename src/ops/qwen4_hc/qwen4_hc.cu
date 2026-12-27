@@ -1531,6 +1531,34 @@ __global__ void lo_inject_kernel(const __nv_bfloat16* y, int n, int rank, int to
     }
 }
 
+// Two output rows share each load of the normalized input.
+__global__ void __launch_bounds__(kNormThreads)
+    inject_pair_kernel(const float* w, const __nv_bfloat16* xn, int K, float* inject) {
+    __shared__ float part[2][kNormThreads / 32];
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int r = blockIdx.x * 2, t = blockIdx.y, tid = threadIdx.x;
+    const auto row = w + static_cast<long long>(r) * K;
+    const auto x   = xn + static_cast<long long>(t) * K;
+    float acc[2]   = {};
+    for (int k = tid; k < K; k += kNormThreads) {
+        const float v = __bfloat162float(x[k]);
+        acc[0]        = fmaf(row[k], v, acc[0]);
+        acc[1]        = fmaf(row[k + K], v, acc[1]);
+    }
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        acc[i] = warp_sum(acc[i]);
+        if ((tid & 31) == 0) part[i][tid >> 5] = acc[i];
+    }
+    __syncthreads();
+    if (tid < 2) {
+        float sum = 0;
+        for (int i = 0; i < kNormThreads / 32; ++i) sum += part[tid][i];
+        inject[t * S + r + tid] = sum * (1.0F / S);
+    }
+}
+
 // inject[t, r] = 1/4 <w[r], xn[:, t]> for inject rows stored apart from down (FP32 [S, K]): a CTA
 // a (row, column). The same dot the merged rows take through linear(down), in FP32.
 __global__ void __launch_bounds__(kNormThreads)
@@ -2240,8 +2268,10 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
                               weights.down.n, rank, tokens, static_cast<__nv_bfloat16*>(lo.data),
                               inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr));
     if (weights.inject.data != nullptr) {
+        const bool pair = tokens >= 256;
         CUDA_CHECK(pdl::launch_dependent(
-            {dim3(S, tokens), dim3(kNormThreads), 0, stream}, inject_rows_kernel,
+            {dim3(pair ? S / 2 : S, tokens), dim3(kNormThreads), 0, stream},
+            pair ? inject_pair_kernel : inject_rows_kernel,
             static_cast<const float*>(weights.inject.data),
             static_cast<const __nv_bfloat16*>(xn.data), K, static_cast<float*>(out.inject.data)));
     }
