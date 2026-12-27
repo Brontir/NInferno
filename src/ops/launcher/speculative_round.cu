@@ -13,6 +13,28 @@
 
 namespace ninferno::ops::detail {
 
+namespace {
+
+// A pair of descending lists needs one warp. On a busy grid, launch exactly
+// those warps. Schedule each column across requests before moving to later
+// columns: short chains can put a long unused tail behind the active prefix.
+template <bool Sparse, class... Args>
+void launch_speculative_groups(int batch, int cols, int groups, cudaStream_t stream, Args... args) {
+    constexpr int kMergeThreads = (kSamplerPartialsPerGroup / 2) * kWarpSize;
+    const auto blocks           = static_cast<std::int64_t>(batch) * cols * groups;
+    if (blocks >= 256) {
+        const dim3 grid(groups, batch, cols);
+        speculative_sampling_group_finalize_kernel<Sparse, true>
+            <<<grid, kMergeThreads, 0, stream>>>(args...);
+    } else {
+        const dim3 grid(groups, cols, batch);
+        speculative_sampling_group_finalize_kernel<Sparse, false>
+            <<<grid, kSamplerGroupBlock, 0, stream>>>(args...);
+    }
+}
+
+} // namespace
+
 void speculative_prepare_verify_inputs_launch(const Tensor& anchors, const Tensor& drafts,
                                               const Tensor& base_positions,
                                               const Tensor& current_extents, Tensor& verify_ids,
@@ -92,19 +114,14 @@ void speculative_accept_greedy_drafts_launch(const Tensor& target_tokens, const 
         static_cast<const std::int32_t*>(current_extents.data), configs, token_domain,
         physical_rows, cols, drafts.ne[0], scratch, layout.bytes, sides);
     CUDA_CHECK(cudaGetLastError());
-    const dim3 batched_group_grid(static_cast<unsigned int>(groups),
-                                  static_cast<unsigned int>(cols),
-                                  static_cast<unsigned int>(batch));
-    speculative_sampling_group_finalize_kernel<false>
-        <<<batched_group_grid, kSamplerGroupBlock, 0, stream>>>(
-            static_cast<const std::int32_t*>(target_tokens.data),
-            static_cast<const std::int32_t*>(drafts.data), nullptr, nullptr,
-            static_cast<const std::int32_t*>(current_extents.data),
-            static_cast<std::int32_t*>(lengths.data), static_cast<std::int32_t*>(anchors.data),
-            static_cast<std::int32_t*>(licensed_tokens.data),
-            static_cast<std::int32_t*>(licensed_counts.data),
-            static_cast<std::int32_t*>(accepted.data), configs, token_domain, cols, partial_blocks,
-            groups, scratch, layout.bytes, sides);
+    launch_speculative_groups<false>(
+        batch, cols, groups, stream, static_cast<const std::int32_t*>(target_tokens.data),
+        static_cast<const std::int32_t*>(drafts.data), nullptr, nullptr,
+        static_cast<const std::int32_t*>(current_extents.data),
+        static_cast<std::int32_t*>(lengths.data), static_cast<std::int32_t*>(anchors.data),
+        static_cast<std::int32_t*>(licensed_tokens.data),
+        static_cast<std::int32_t*>(licensed_counts.data), static_cast<std::int32_t*>(accepted.data),
+        configs, token_domain, cols, partial_blocks, groups, scratch, layout.bytes, sides);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -140,11 +157,8 @@ void speculative_accept_sparse_drafts_launch(
         cols, k, scratch, layout.bytes, SpeculativeSides{});
     CUDA_CHECK(cudaGetLastError());
 
-    const dim3 group_grid(static_cast<unsigned int>(groups), static_cast<unsigned int>(cols),
-                          static_cast<unsigned int>(batch));
-
-    speculative_sampling_group_finalize_kernel<true><<<group_grid, kSamplerGroupBlock, 0, stream>>>(
-        static_cast<const std::int32_t*>(target_tokens.data),
+    launch_speculative_groups<true>(
+        batch, cols, groups, stream, static_cast<const std::int32_t*>(target_tokens.data),
         static_cast<const std::int32_t*>(drafts.data),
         static_cast<const std::int32_t*>(candidate_ids.data),
         static_cast<const float*>(proposal_q.data),

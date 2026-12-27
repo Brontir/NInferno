@@ -395,6 +395,10 @@ int main() {
         for (const int batch : {1, 4, 8, 8, 8}) { failures += run_case(domain, k, batch, seed++); }
     }
     failures += run_case(262144, 15, 4, seed++);
+    // Four requests and eight columns. One extra token introduces group eight and
+    // reaches the 256-block launch boundary, including the side-column replays.
+    failures += run_case(114688, 7, 4, seed++);
+    failures += run_case(114689, 7, 4, seed++);
     for (const int rows : {2560, 100}) { failures += run_place(rows, 6, seed++); }
     std::cout << "side drafts taken: " << g_mended << '\n';
     if (g_mended < 40) {

@@ -2369,3 +2369,87 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 34 | 11.05 | 9.39 | 1.081 | 1.187 | 1.512 | 0.985 |
 | 5070 Ti | 34 | 11.64 | 8.07 | 1.188 | 1.415 | 2.007 | 0.982 |
 | 5090 | 34 | 10.94 | 7.70 | 1.184 | 1.442 | 2.011 | 0.984 |
+
+### WS23. Match group launches to the pairwise merge
+
+- **Regime and law.** Sample and speculative group finalizers after WS02 and WS04b. The
+  pairwise merge of 32 descending lists uses 16 warps at its widest point. The current CTA
+  still schedules 32 warps for a 2048-element block sort. Launch 512 threads instead of 1024
+  except when ordinary greedy sampling needs more than 512 partials in its single group
+  (WS03). Keep logical list counts, workspace, ticket order and launch bounds unchanged.
+- **Prediction (frozen 2026-12-27).** 0.40–0.90 of WS04b time for grids of at least 64 CTAs
+  over 32768 to 262144 tokens, near parity to 0.90 at smaller grids. Exact picks, support,
+  accepted outputs and counters, no consistent >2% outside loss. Graph ABBA on 4070 Ti then
+  all boards. Test the combined WS03 greedy path including 262145 and 524288 tokens.
+
+### WS23a. Require enough CTAs to benefit from the smaller launch
+
+- **Regime and law.** WS23 lost on the 5090 at 262144 tokens and T=1 (greedy 0.877x).
+  The grid had only 16 blocks and no occupancy pressure. At 64 to 160 blocks, large GPUs
+  often gained less than 5%. At 256 or more blocks all measured positive-K grids passed.
+  Apply the smaller launch only above that crossover on all architectures. Keep 1024
+  threads for ordinary rows with more than 512 partials. The WS03 greedy single-group path
+  never merges lists. Measure it as a control, including its unchanged 524288-token limit.
+- **Prediction (frozen 2026-12-27).** Same WS23 gates. 0.40–0.91 on active 256+ CTA merge
+  grids, parity outside. Add 4, 8, 13 and 16 groups, including the exact grid floor, to
+  check the revised crossover. Compare against the combined WS03 and WS04b baseline.
+
+### WS23b. Resolve the shortest greedy control
+
+- **Regime and law.** WS23a leaves the 32768-token, one-request greedy control at the
+  original 1024 threads. On the 4060 Ti, its first two trials nevertheless gave 0.929x
+  and 0.963x (1.408 to 1.524 us). A single event timing quantum across eight launches
+  is comparable to the gap. Recheck ordinary greedy controls with longer graphs and a
+  warm-up while retaining both original measurements.
+- **Prediction (frozen 2026-12-27).** Same compiled kernels and geometry. 128 launches per
+  graph, eleven event samples. The unchanged calls should be at parity within 2%.
+
+### WS23c. Limit the smaller grid to speculative finalization
+
+- **Regime and law.** WS23a missed eight ordinary positive targets on GV100 and lost
+  8.8% in its 131069-token, 32-column greedy call. Drop the ordinary dispatch change.
+  Speculative regular and sparse calls reached the target on all boards in WS23a. Measure
+  independent scratch and counters for B=1 to 8, T=4 to 16. Include shorter active extents
+  and raw greedy, where the launched grid can be much wider than the useful work.
+- **Prediction (frozen 2026-12-27).** Same WS23 gates against WS04b alone. 0.40–0.95 of
+  original time for full speculative merge grids >=256 CTAs. No consistent >2% outside loss.
+  Exact distributions, reset counters, lengths, picks and accepted tokens for every row.
+
+### WS23d. Schedule the active prefix before padded speculative columns
+
+- **Regime and law.** WS23c reached >=1.05x in all 540 full-grid targets, but shortened
+  extents on a 256-block launch lost up to 10.2% on Ada. A request-major launch can put
+  many padding CTAs before useful work in later requests. Schedule columns across all
+  requests first, keeping the group index contiguous. Also check a conservative 512-CTA
+  floor separately. Add empty, alternating and short extents around both grid boundaries.
+- **Prediction (frozen 2026-12-27).** Same WS23c gates against WS04b, including 0.40–0.95
+  for full grids in the selected regime and no consistent >2% outside loss.
+
+- **GPU A/B.** WS04b (62ff72748) vs the changed kernel. Two CUDA graph ABBA runs per board, eight
+  identical launches per graph, median of seven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Timed speculative finalizers only, with
+  synthetic sorted partial lists and distinct 256-byte-aligned workspaces per request.
+  Checked the entire scratch buffer, counters and accepted outputs against the original.
+- **Observed.** 990/990 target cells reached 1.05x.
+  Keep WS23d, including the transposed launch only on grids of 256+ CTAs. All targets
+  passed. The slowest time ratio was 0.951. The 66 ordinary and 44 sparse targets per GPU
+  span B=1 to 8, T=4 to 16, 131069 to 262144 tokens, adjusted greedy or K=1,20,32,40,64
+  (sparse through 32). The 192 controls cover small grids, unadjusted greedy, short,
+  empty and mixed prefixes. No extra launches or workspace.
+  The longer WS23b check recovered the unchanged 4060 Ti ordinary control to 0.999x
+  or better, and confirmed the 131069-token GV100 ordinary greedy loss (0.898x).
+  All ordinary sampling launch changes were dropped. The separate 512-CTA floor retained
+  fewer winning cases, so the column-first launch remained the candidate.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 110 | 45.71 | 33.14 | 1.153 | 1.410 | 1.836 | 0.993 |
+| 2080 Ti | 110 | 41.93 | 27.83 | 1.246 | 1.530 | 1.808 | 0.996 |
+| 3090 | 110 | 34.00 | 24.92 | 1.223 | 1.450 | 1.810 | 0.982 |
+| 4060 Ti | 110 | 53.50 | 31.02 | 1.459 | 1.691 | 1.871 | 0.993 |
+| 4070 Ti | 110 | 32.87 | 21.03 | 1.252 | 1.575 | 1.836 | 0.993 |
+| 4070 Ti Super | 110 | 30.73 | 20.30 | 1.321 | 1.565 | 1.830 | 0.993 |
+| 4090 | 110 | 19.62 | 14.60 | 1.113 | 1.416 | 1.750 | 0.982 |
+| 5070 Ti | 110 | 22.73 | 15.09 | 1.205 | 1.550 | 1.857 | 0.992 |
+| 5090 | 110 | 14.26 | 10.77 | 1.052 | 1.322 | 1.712 | 0.997 |
