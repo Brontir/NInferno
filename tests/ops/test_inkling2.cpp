@@ -460,6 +460,9 @@ int main() {
     failures += conv_case(1024, 8, true, 51u);
     failures += conv_case(2304, 1, false, 61u);
     failures += conv_batch_case(1024, 8, 65u);
+    failures += control_case(1032, 5, 66u);
+    failures += control_case(4096, 2, 67u);
+    failures += control_case(4104, 2, 68u);
     failures += control_case(2304, 3, 71u);
     failures += prepare_case(true, 81u);
     failures += prepare_case(false, 91u);
