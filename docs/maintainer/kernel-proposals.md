@@ -2271,3 +2271,40 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFM01 — Mamba2 four-tap prefill convolution
+
+- **Frozen regime and law.** The NemotronH mixer at H=64, P=64, N=128, G=8 has 6144 channels, a
+  10304-value input stride and only 48 independent 128-thread blocks at batch one. The baseline
+  serializes L steps on each block. Let disjoint blocks read tiles of eight raw columns, with
+  three prior columns as a halo. Only the initial tile accesses persistent history. Its owner
+  reads the last three projected inputs of the entire row when committing. At L=64,256 expect
+  1.5–5x (2–8 μs and 5–25 μs on Ada), limited by 11 input loads per eight outputs and repeated
+  weights. L<16 retains the previous code.
+  Inputs follow the NemotronH geometry in tests/ops/test_mamba2.cpp and
+  src/models/nemotron_h/pass.cu. No isolated gap-map price yet. Brackets from
+  src/ops/mamba2/mamba2.cu and the 34–128 SM Ada range in src/core/data/gpu_facts.json.
+- **Acceptance.** Against be4cf0f8b require byte-exact results including state,
+  at least 1.05× on multiple boards and no repeatable losses over 3% elsewhere.
+  Screen on RTX 4070 Ti, then validate on Volta through Blackwell. Use paired
+  ABBA with repeated CUDA graphs and isolated kernel timings.
+- **Observed.** H=64, P=64, G=8, N=128, B=1. The minimum includes controls at L=1 and 8, tail lengths and B=3. Timings use a plain producer-free launch.
+  Two independent A/B/B/A sweeps on each board. A and B are the means of each side's
+  four leg medians in microseconds (nine CUDA graph replays per leg). A is be4cf0f8b.
+  The last column is the minimum ratio of means across all 10 timed cells
+  for that GPU, including the other shapes. Repeated buffers, isolated kernels,
+  deterministic generated inputs, no model-level throughput claim.
+
+| GPU | L=64 (μs) | A/B | L=256 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 20.416 → 5.220 | 3.911× | 107.120 → 18.576 | 5.767× | 0.999× |
+| RTX 2080 Ti | 17.332 → 4.785 | 3.622× | 98.935 → 17.412 | 5.682× | 1.005× |
+| RTX 3090 | 13.864 → 3.295 | 4.208× | 75.360 → 8.496 | 8.870× | 1.000× |
+| RTX 4060 Ti | 11.135 → 3.403 | 3.272× | 41.328 → 9.712 | 4.255× | 1.000× |
+| RTX 4070 Ti | 10.810 → 2.616 | 4.132× | 40.304 → 6.640 | 6.070× | 0.980× |
+| RTX 4070 Ti SUPER | 11.436 → 2.720 | 4.204× | 42.656 → 6.158 | 6.927× | 0.994× |
+| RTX 4090 | 11.738 → 2.732 | 4.297× | 43.503 → 4.412 | 9.860× | 1.000× |
+| RTX 5070 Ti | 12.192 → 2.752 | 4.430× | 45.723 → 5.806 | 7.874× | 0.974× |
+| RTX 5090 | 12.679 → 2.812 | 4.508× | 47.725 → 3.663 | 13.031× | 0.976× |
+
+- **Decision.** The first tile alone touches persistent history. Other tiles use the preceding three immutable projection columns. The owner commits the last three projected inputs of the full row. Rows shorter than 16 or too long for the CUDA grid keep a sequential loop. The convolution still waits for the producer before reading its inputs. A conservative overlap guard includes the entire projection stride. All timed buffers are separate. The guard was added after timing and exercised by the standalone test suite. Exact A/B checks passed. The harness also checked FP64 convolution outputs and state, permuted slots, strided input, no bias, partial tiles and raw input recording without committing state.
