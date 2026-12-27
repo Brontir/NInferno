@@ -918,6 +918,11 @@ int main() {
     failures += run_geglu("geglu 26B dense", 2112, 7);
     failures += run_geglu("geglu 31B dense", 21504, 3);
     failures += run_geglu("geglu single", 704, 1);
+    failures += run_geglu("geglu partial pack", 516, 19);
+    failures += run_geglu("geglu long slice", 8, 65536);
+    failures += run_geglu_planes("geglu narrow slice", 384, 3, 1, 257);
+    failures += run_geglu_planes("geglu pair-aligned slice", 514, 3, 1, 23);
+    failures += run_geglu_planes("geglu packed slice", 1024, 3, 1, 23);
     failures += run_residual_norm("residual_norm 26B after attention", 2816, 5, false, 1.0f, true);
     failures += run_residual_norm("residual_norm 26B GGUF router norm", 2816, 5, false, 1.0f, true,
                                   false, true);

@@ -169,6 +169,8 @@ int main() {
     for (int columns : {1, 4, 33})
         failures += run_rows_case("sigmoid_mul rows of [q;k;gate;v]", 4096, 9216, 4608, columns,
                                   401u + columns);
+    failures += run_rows_case("sigmoid_mul partial rows", 1032, 3096, 1032, 9, 502u);
+    failures += run_rows_case("sigmoid_mul long slice", 8, 24, 8, 65536, 503u);
     failures += run_rows_case("sigmoid_mul rows of [q;k;gate]", 4096, 8704, 4608, 16, 501u);
     std::cout << (failures ? "FAIL" : "OK") << " sigmoid_mul\n";
     return failures ? 1 : 0;

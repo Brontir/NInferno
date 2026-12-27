@@ -20,6 +20,15 @@ void residual_add_launch(const Tensor& y, Tensor& x, cudaStream_t stream) {
     const auto x_addr      = reinterpret_cast<std::uintptr_t>(x.data);
     if (((y_addr | x_addr) & (alignof(Bf16x8Pack) - 1)) == 0 && (n % 8) == 0) {
         const std::int64_t packs = n / 8;
+        constexpr int kShortBlock = 128;
+        if (packs <= 128 * kShortBlock) {
+            const int grid = div_up(static_cast<int>(packs), kShortBlock);
+            residual_add_short_kernel<<<grid, kShortBlock, 0, stream>>>(
+                static_cast<const Bf16x8Pack*>(y.data), static_cast<Bf16x8Pack*>(x.data),
+                static_cast<int>(packs));
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
         const int grid           = static_cast<int>(std::min<std::int64_t>(
             kMaxGrid, std::max<std::int64_t>(1, div_up(packs, static_cast<std::int64_t>(kBlock)))));
         residual_add_bf16x8_kernel<<<grid, kBlock, 0, stream>>>(

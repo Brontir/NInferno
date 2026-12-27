@@ -24,4 +24,11 @@ namespace ninferno::ops {
 void vision_pos_embed_add(const Tensor& table, const Tensor& indices, const Tensor& weights,
                           Tensor& x, cudaStream_t stream);
 
+/**
+ * As above with a contiguous BF16 [D] bias, disjoint from x. The input to
+ * interpolation is BF16(x[d,p] + bias[d]), rounded before adding position.
+ */
+void vision_pos_embed_add_bias(const Tensor& table, const Tensor& indices, const Tensor& weights,
+                               const Tensor& bias, Tensor& x, cudaStream_t stream);
+
 } // namespace ninferno::ops

@@ -10,7 +10,6 @@
 #include "ninferno/ops/gelu.h"
 #include "ninferno/ops/layer_norm.h"
 #include "ninferno/ops/linear.h"
-#include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rope.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ninferno/ops/vision_pos_embed.h"
@@ -300,7 +299,6 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
         copy_from_host(control.position_ids.data(), position_ids, stream);
         copy_from_host(item.patches.data(), patch_bf16, stream);
         project(patch_bf16, parameters_.patch_embedding, x, layout.patch_scratch);
-        ops::add_bias(parameters_.patch_embedding_bias, x, stream);
         // The artifact records the source table shape [rows,hidden], while Tensor's
         // contiguous matrix convention is [inner,columns]. The payload is already
         // row-major, so this is a zero-copy [hidden,rows] view, not a transpose.
@@ -308,7 +306,8 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
         copy_from_host(control.position_table_weights.data(), pos_weights, stream);
         Tensor position_table = parameters_.position_embedding.reshape(
             {dimension(config_.hidden_size), dimension(config_.num_position_embeddings)});
-        ops::vision_pos_embed_add(position_table, pos_indices, pos_weights, x, stream);
+        ops::vision_pos_embed_add_bias(position_table, pos_indices, pos_weights,
+                                       parameters_.patch_embedding_bias, x, stream);
     }
     for (std::size_t layer = 0; layer < parameters_.layers.size(); ++layer) {
         nvtx::ScopedRange layer_range(nvtx::Name::VisionLayer, nvtx::Category::Vision,
@@ -356,8 +355,7 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
             }
             Tensor projected = layout.projected.bind(backing);
             project(attended, block.output, projected, layout.projection_scratch);
-            ops::add_bias(block.output_bias, projected, stream);
-            ops::residual_add(projected, x, stream);
+            ops::add_bias_residual(block.output_bias, projected, x, stream);
         }
         {
             nvtx::ScopedRange mlp_range(nvtx::Name::VisionMlp, nvtx::Category::PostMixer,
@@ -369,11 +367,9 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
                 ops::layer_norm(x, block.norm2.weight, block.norm2.bias, 1.0e-6F, h, stream);
                 project(h, block.fc1, up, layout.up_scratch);
             }
-            ops::add_bias(block.fc1_bias, up, stream);
-            ops::gelu(up, ops::GeluMode::Tanh, stream);
+            ops::add_bias_gelu(block.fc1_bias, up, ops::GeluMode::Tanh, stream);
             project(up, block.fc2, down, layout.down_scratch);
-            ops::add_bias(block.fc2_bias, down, stream);
-            ops::residual_add(down, x, stream);
+            ops::add_bias_residual(block.fc2_bias, down, x, stream);
         }
     }
 
@@ -386,8 +382,7 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
         Tensor merged = normalized.view({dimension(config_.merger_width()), tokens});
         Tensor hidden = layout.merger_hidden.bind(backing);
         project(merged, parameters_.merger_fc1, hidden, layout.merger_first_scratch);
-        ops::add_bias(parameters_.merger_fc1_bias, hidden, stream);
-        ops::gelu(hidden, ops::GeluMode::Exact, stream);
+        ops::add_bias_gelu(parameters_.merger_fc1_bias, hidden, ops::GeluMode::Exact, stream);
         project(hidden, parameters_.merger_fc2, output, layout.merger_second_scratch);
         ops::add_bias(parameters_.merger_fc2_bias, output, stream);
     }

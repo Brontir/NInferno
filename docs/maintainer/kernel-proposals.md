@@ -159,6 +159,219 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - Decision: run the kit first. Build only if the loss is above 3 % and #606's rule holds on the
   3090.
 
+### BP01. Coalesce SwiGLU projection reads and stores
+
+- **Regime.** The pointwise side of the gap map's SwiGLU, separate BF16 gate/up (dense
+  and DFlash) and slices of a joint projection (Qwen3.8 dense FFN). Also see BP02–07
+  below for the other post-projection kernels. These are isolated Ops, no model share.
+- **Method shared by BP01–07, frozen 2026-12-27.** Compare against 7cb3dbc3d, same
+  Release compiler flags, CUDA graphs, warm-cache ABBA in a lab driver using production
+  kernel and launch source. Transfer from RTX 4070 Ti to at least one other chip
+  among GA10x, AD10x and GB20x. For each proposal require >=1.05x geometric mean
+  throughput in the target shapes, preserve finite BF16 outputs against the original
+  route and compare with an independent FP64 calculation. Investigate any repeatable
+  loss over 2% out of regime and narrow or discard that change. Timings are A/B per
+  call or per pair of calls where fused. Output rounding and algebra must not change.
+  No board names in dispatch, workspace, extra launches or global state.
+- **Law.** A lane's four adjacent pair instructions per plane are 16 bytes apart
+  across lanes. The warp issues 4 x 16 sectors of 32 bytes per plane instead of
+  16 with a 128-bit access. Two reads plus a write cost 6 bytes/element to DRAM
+  in both cases (11.9 us per million at 504 GB/s on 4070 Ti, gpu_facts.json). Only the issue and cache transactions can fall.
+- **Variant and prediction.** Pack all eight adjacent elements if the source strides
+  and addresses permit. At D=12288 or 17408 and T=64,256 expect 0.60–0.92 times
+  original time on the three architecture groups. Control T=1 and 8.
+
+### BP02. Address the row of a sliced sigmoid gate by CTA
+
+- **Regime.** Qwen and dense packed attention gates, contiguous x, strided gate.
+- **Law.** Each thread currently divides a 64-bit dynamic element index by the
+  row size before its 16-byte gate read. At 6144 x 256 this is 196608 divisions
+  with quotient reconstruction for 9 MiB total traffic. One y coordinate per CTA
+  removes the quotient. A 128-thread CTA covers a whole 1024-element tile.
+- **Prediction.** BP01 method. For D=4096,6144 and T=64,256 expect 0.64–0.92
+  times the original. Check T=1,8 and a partial tile, preserve the PDL trigger.
+
+### BP03. Address both GeGLU column planes directly
+
+- **Regime.** Gemma 4 GeGLU, both a packed MLP and a sliced PLE multiplier.
+- **Law.** One signed dynamic division per pair dominates the address dependency
+  before 8 input bytes and 4 output bytes. For D=12288,T=256 the current grid
+  does 1572864 divisions. Give each CTA one column and 128 pairs instead.
+  Packed and separate planes share a single kernel using independent strides.
+- **Prediction.** BP01 method. At D=8192,12288 and T=64,256 expect 0.45–0.85
+  times the original with unchanged tanhf and FMA. Check D=256 PLE and T=1,8.
+
+### BP04. A single packed add per BF16 residual pair
+
+- **Regime.** Residual addition on dense Qwen, DFlash and Inkling.
+- **Law.** Replacing four conversions, two adds and one pack per pair by an
+  explicitly rounded pair addition removes up to six instructions per 12 B.
+  BF16 addition cannot double-round through FP32: at an exponent distance over
+  16 the smaller operand is too small to affect BF16 rounding, otherwise the sum
+  fits the 24-bit significand. Use only where the hardware supports BF16.
+- **Prediction.** BP01 method. D=4096,5120, T=64,256, warm resident inputs:
+  0.70–0.94 times original. Check tiny and large widths. Cold traffic unchanged.
+
+### BP05. Fuse a projected bias into a residual update
+
+- **Regime.** Attention output and FFN down projection in the Qwen vision encoder.
+- **Law.** With the vector bias cached, the two calls read/write 4+6 bytes per
+  element. Elide the first write and second read, keeping its BF16 rounding
+  in registers. Two launches become one. Projected data is dead after the sum.
+- **Prediction.** BP01 method. D=1152,1536, T=64,256,1024: 0.48–0.78 times
+  the paired time. Check odd widths and the tail. No intermediate storage.
+
+### BP06. Fold a projected bias into GELU
+
+- **Regime.** The same vision encoder's FC1 and merger use Tanh and Exact.
+- **Law.** A cached bias plus 8 B per activation becomes a bias plus 4 B
+  by feeding the rounded BF16 bias sum directly to the existing GELU expression.
+  One launch remains. Unlike BP05 the special function cost stays on the critical path.
+- **Prediction.** BP01 method. D=4304,4608, T=64,256,1024: expect 0.55–0.87
+  times paired time. Check both formulas separately and include misaligned input.
+
+### BP07. A packed logit softcap
+
+- **Regime.** Gemma 4 and Inkling output heads, aligned groups of eight logits.
+- **Law.** At 262144 logits, 131072 threads currently perform an indexed pair
+  operation, an explicit scalar-tail check and two tanhf calls. Packing four
+  pairs together leaves 32768 threads computing the same tanh at 1 MiB per
+  column, with one quarter as many addresses and no scalar tail.
+- **Prediction.** BP01 method. At 131072 or 262144 rows and 4,16 columns
+  expect 0.62–0.93 times the original. Check C=1, odd and padded tails.
+
+### BP01–07. First screen and follow-up predictions (2026-12-27)
+
+- Warm ABBA on GV100, 2080 Ti, 3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090,
+  5070 Ti and 5090. BP01 gains 1.09–2.93x dense except GV100 at 0.986x and
+  1.14–3.06x sliced. Short dense rows lose up to 9%. BP02 gains 1.01–1.08x
+  at 64/256 and 1.06–1.22x at 1/8. BP03 misses its prediction (0.95–1.19x,
+  packed) and BP04 regresses about 10% on GB20x. BP05 and BP06 pass on every
+  board (1.59–1.95x and 1.69–2.11x). BP07 fails the local screen (0.905x
+  on 4070 Ti) and is discarded. Every compared result matches baseline.
+- **Second screen, same method.** BP01 use the pair route for fewer than 256
+  1024-element CTAs, keeping the packed load above this crossover. Expect
+  0.98–1.02x for short cases, at least 1.10x on SM75+ for long cases. Also
+  test 6144 and 14336 rows. BP03 try a native four-element access to halve
+  CTA and addressing overhead per element at wide D. Expect 1.05–1.20x at
+  D>=4096 vs original. BP04 try one pack per thread without the grid-stride
+  loop for aligned data. Avoid two 64-bit adds and a branch on a single pass.
+  Expect 1.05–1.20x for T>=64 on Ampere through Blackwell, 0.98–1.05x on older
+  chips. Reject if a second chip regresses.
+
+### BP08. Stream aligned bias at large column counts
+
+- **Regime.** Qwen vision QKV, FC2 and output bias, D=3456,4608,5120.
+- **Law.** The current dispatch switches back from 128-bit to four scattered
+  32-bit lane accesses for long sequences. Retain the coalesced 128-bit loads
+  and change four serial rows per CTA to one, giving more independent loads.
+  At D=4608,T=4096, one write plus a read transfer 72 MiB at minimum.
+- **Prediction.** BP01 method. T=1024,4096: 0.55–0.92 times current. Check
+  T=1,64,256 and odd or misaligned fallback. Include T=8192 at D=4608 to
+  cross the 32 Mi-element cache cutoff.
+
+### BP09. Combine patch bias with vision position interpolation
+
+- **Regime.** Vision patch projection before position lookup, D=1152,1536.
+- **Law.** A live patch is updated twice. Merging bias and bilinear position
+  updates saves 4 B per element and one launch, retaining the indexed table
+  traffic and BF16 sum rounding. At D=1152,T=1024, about 4.5 MiB is saved.
+  Broaden the 1152-specific pair addressing to any aligned even width. One
+  128-thread CTA per 256 features no longer needs a shared-memory barrier
+  when controls are read directly for the owning patch.
+- **Prediction.** BP01 method. T=64,256,1024: 0.52–0.88 times current at
+  D=1152, 0.25–0.75 at D=1536. Check partial tiles, odd and misaligned data.
+
+### BP01–09. Broad screen and retained scopes (2026-12-27)
+
+- BP08 loses 7–11% at 1024 columns on 4070 Ti. Keep the existing reuse.
+  BP09 gains 1.91–2.33x on nine GPUs. BP03 now gains 1.06–1.46x packed
+  and 1.04–1.10x on PLE slices. The large Volta cases run up to 10% slower.
+- BP01 loses on Volta inputs fitting in its cache. Three planes consume
+  6 bytes/element. A 2 Mi-element floor puts 12 MiB of traffic above the
+  cache and uses the existing pair route for smaller operands on SM70.
+  Expect 1.09–1.50x on this subset, unchanged short shapes elsewhere.
+- BP04 still costs 4–11% at 1024 tokens on Blackwell. Keep the old grid-stride
+  route in the bandwidth regime. Use the single-pass kernel for at most 128
+  CTAs of 1024 elements (one 256 KiB plane). Expect 1.08–1.22x at T=1,8,
+  repeat on new widths and check T=16. Neither of the rejected BP04 long
+  variants counts as an improvement. BP01 method throughout.
+- BP03 retain one pair/thread at D*T>=2 Mi on SM70. The first screen showed
+  almost neutral performance at these large sizes. At 6 B/element this region
+  is bandwidth limited. Predict 0.98–1.03x there.
+- BP02 repeatedly loses ~9% at D=3072,T=256 on GV100 and D=4096,T=256
+  on 5090. Keep the 1D streaming route for more than 512 Ki elements or
+  fewer than 256 channels. The 2D route then has at most 2048 columns and
+  needs neither a stride loop nor a per-lane division. Predict 1.08–1.25x
+  at T=1,8, up to 1.10x at T=64 and unchanged at T=256.
+- BP03 repeats a 2.8% loss for 256-wide PLE at 1024 tokens on 4090.
+  Two pairs/thread let one 64-thread CTA cover a full 256-wide column,
+  halving live addressing lanes even here. Test the same four-wide access
+  below D=512 whenever D>=256 and aligned. Predict 1.05–1.20x at T>=256
+  vs original with no repeated short-shape losses. Keep the two-wide
+  fallback for unaligned columns.
+- BP03 64-thread trial loses up to 17% at 384 rows, 1024 tokens. Discard it.
+  Keep the original streaming kernel for separate narrow inputs spanning a
+  partial CTA or more than 64 columns, and the 128-thread variant on short
+  whole-CTA columns. BP02 now restricts its 2D route to <=64 columns as
+  well as <=512 Ki elements. The fourth screen found 4–7% losses at the new
+  128/256-token probes. These changes select already measured code paths.
+- BP03 D=12288,T=8 repeats at 0.975x on Turing, 1.052x on 3090 and
+  1.091x on 5090. Before native BF16, small grids benefit from exposing
+  two independent threads per four values instead of one. Use the original
+  BP03 single-pair variant below 128 Ki elements on SM70/75 (up to 256
+  four-wide CTAs). Predict 1.00–1.10x in the latency regime and check
+  the full short sweep on both chips.
+- **BP03 final scope correction.** The repeat on GV100 confirms 0.971x at
+  8192x8. The same small-input guard that repaired Turing is counterproductive
+  on Volta. Keep the two-pair short path measured in point5 on SM70 and the
+  single-pair short path measured in point7 on SM75. This combines the existing
+  build choices without adding another kernel or dispatch threshold. Confirm
+  on both chips against the original. Expect 1.00–1.10x in the latency regime.
+
+### BP01–09. Final paired measurements (2026-12-27)
+
+Baseline 7cb3dbc3d, also identical to be4cf0f8b for these original kernels and
+launchers. Seeded BF16 activations at Op dimensions, CUDA graphs and events,
+ABBA with the median of nine warm replays per leg. Each replay restores in-place
+inputs and performs 96 calls below 400,000 elements or 32 otherwise. A and B
+are geometric means of the leg-pair averages in microseconds per logical call.
+A fusion's A includes both original launches. Checks use a separate single call,
+full BF16 equality, guards, preserved inputs and an independent FP64 calculation
+at stride max(1,n/65536). This measures isolated kernel time on warm tensors.
+
+| Op | Columns | Cases | A us | B us | A/B | GPU geomean range |
+|---|---|---:|---:|---:|---:|---:|
+| BP01 SwiGLU | 64,256 | 90 | 10.357 | 5.879 | 1.762 | 1.035–2.761 |
+| BP01 projection slices | 64,256 | 90 | 10.699 | 5.644 | 1.896 | 1.150–2.839 |
+| BP02 sigmoid rows | 1,8,64 | 162 | 1.725 | 1.541 | 1.119 | 1.085–1.186 |
+| BP03 GeGLU | 64,256 | 90 | 6.895 | 5.516 | 1.250 | 1.084–1.462 |
+| BP03 separate PLE planes | 64,256 | 54 | 1.201 | 1.158 | 1.037 | 1.018–1.060 |
+| BP04 residual | 1,8,16 | 162 | 1.171 | 1.031 | 1.136 | 1.087–1.223 |
+| BP05 bias + residual | 64,256,1024 | 108 | 4.367 | 2.455 | 1.779 | 1.600–1.966 |
+| BP06 bias + tanh GELU | 64,256,1024 | 108 | 8.909 | 4.587 | 1.942 | 1.758–2.123 |
+| BP06 bias + erf GELU | 64,256,1024 | 108 | 9.147 | 4.738 | 1.930 | 1.681–2.107 |
+| BP09 bias + position | 64,256,1024 | 108 | 6.299 | 3.000 | 2.100 | 1.917–2.335 |
+
+- The nine GPUs are listed in the first screen. In the complete grid including
+  controls, 1,348 of 1,944 timing cells reach 1.05x. These are seven mechanisms.
+  PLE misses 1.05x at the target, as does dense SwiGLU on GV100. BP02 and BP04
+  qualify in their narrowed short regimes. The one cell below 0.98x is
+  Turing SwiGLU slices 17408x8 (0.976x on an unchanged launch path). The
+  final GeGLU checks give 1.006x on GV100 8192x8 and 0.999x on 2080 Ti
+  12288x8.
+- Repeated calls inside a timing graph mutate activations. As a sensitivity
+  control on 4070 Ti, one logical call per replay, 39 samples per leg, restored
+  input and 256/1024 columns gave 1.711x, 1.755x, 1.701x and 1.655x for BP05,
+  BP06 tanh, BP06 erf and BP09, respectively. All 32 cases exceed 1.05x.
+- Reproduction in the paired lab package: generate the translation unit with
+  `python3 make.py` from the candidate checkout. Compile with `nvcc -O3
+  -std=c++20 -arch=sm_${SM} -DNINFERNO_BUILD_ARCH=${SM} point.cu -o point`.
+  Run `./point 1234569` on each board. CUDA 12.8 on SM70, 13.4 otherwise.
+  The final suite uses point5 and replaces BP03 on SM70/75 with point8.
+  The production Op tests add_bias, gelu, vision_pos_embed, residual_add,
+  silu_mul, sigmoid_mul and gemma4_fused also pass on the local 4070 Ti.
+
 ### G. NVFP4 KV decode attention: register decode on warp-private key slabs (#849)
 - Regime: causal attention over the NVFP4 G16 KV cache at decode, the grouped calls whose query
   rows fit one n8 tile (W = 1 on every geometry, W = 2 at four query heads per KV head), sm_80
