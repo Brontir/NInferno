@@ -392,14 +392,19 @@ __global__ __launch_bounds__(kSelectThreads) void select_kernel(const std::int32
         const std::uint32_t k = s < n ? order_key(row_scores[s]) : 0U;
         const bool above      = s < n && k > threshold;
         const bool equal      = s < n && k == threshold;
-        int equal_total       = 0;
-        const int tie_rank    = block_exclusive_scan(equal ? 1 : 0, warp_sums, &equal_total);
-        const bool take       = above || (equal && ties_seen + tie_rank < ties);
-        int taken_total       = 0;
-        const int slot        = block_exclusive_scan(take ? 1 : 0, warp_sums, &taken_total);
-        if (take) out[written + slot] = s;
-        written += taken_total;
-        ties_seen += equal_total;
+        // Count both predicates at once. A tile has at most 1024 keys,
+        // so neither field can carry or reach the sign bit. The first
+        // remaining ties are the only equal keys admitted into this tile.
+        static_assert(kSelectThreads < (1 << 15));
+        const int flags  = (int(above) << 16) | int(equal);
+        int total        = 0;
+        const int before = block_exclusive_scan(flags, warp_sums, &total);
+        const int left   = max(0, ties - ties_seen);
+        const int prior  = before & 0xffff;
+        const int slot   = (before >> 16) + min(prior, left);
+        if (above || (equal && prior < left)) out[written + slot] = s;
+        written += (total >> 16) + min(total & 0xffff, left);
+        ties_seen += total & 0xffff;
     }
     for (int i = written + tid; i < top_k; i += kSelectThreads) out[i] = -1;
     if (tid == 0) counts[t] = written;

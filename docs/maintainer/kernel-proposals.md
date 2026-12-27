@@ -1411,6 +1411,46 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: a layout fix whose kernel-level gain was measured and whose output is exact.
   The acceptance was not frozen beforehand, and is named here as missing.
 
+### CW18. Count selected positions and boundary ties in a single scan
+
+Frozen 2026-12-27. The key set needs the number of earlier above-threshold and equal keys, both
+bounded by 1024 per tile. Pack two counts into one scan, compute taken ties by clamping their
+prefix. Remove three block barriers per tile. Expect 0.6–0.93 times CW17 on long contexts.
+Require exact results and a geometric speedup of at least 1.05× on two or more generations with
+no repeated regression over 2%.
+
+Stacked on CW17. The high field counts scores above the threshold and the low field counts ties.
+Each count is bounded by the 1024 entries of a tile. Clamp only the tie prefix to the remaining
+quota. This keeps the first matching positions and ascending output order even across tiles.
+Grouping updates to the first histogram digit was tested separately and regressed by up to 39%,
+so that change is excluded.
+
+Mistral 5 sparse attention. Synthetic CUDA graph ABBA against CW17 with two sweeps in reverse
+suite order on nine GPUs. Each letter is the median of seven replays after warmup. Speedup is
+(A1+A2)/(B1+B2) for the isolated kernel, excluding host overhead. Per-board rows cover active
+calls. Geometric means include both sweeps. Minimum ratios are single comparisons. Tested
+lengths 63–131073, 1 and 32 columns, K64 and K2048. Replays use 128 launches at length 63, 24
+through 8192, six above. All counts and positions agree with the host stable sort, including
+padding. Length 63 is the keep-all control.
+
+The combined sparse attention build passed the extended ninferno_dsa_test on nine GPUs. The
+operation tests include BF16 and one-byte KV, random scores, and the lowest tied positions over
+five tiles. No end-to-end inference measurements.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 27.680 | 24.381 | 1.135× | 1.056× | 88/88 |
+| RTX 2080 Ti | 21.402 | 18.179 | 1.177× | 1.070× | 88/88 |
+| RTX 3090 | 17.743 | 14.471 | 1.226× | 1.103× | 88/88 |
+| RTX 4060 Ti | 12.766 | 10.450 | 1.222× | 1.098× | 88/88 |
+| RTX 4070 Ti | 12.904 | 10.565 | 1.221× | 1.096× | 88/88 |
+| RTX 4070 Ti SUPER | 12.923 | 10.583 | 1.221× | 1.095× | 88/88 |
+| RTX 4090 | 13.143 | 10.795 | 1.218× | 1.097× | 88/88 |
+| RTX 5070 Ti | 11.030 | 8.765 | 1.258× | 1.083× | 88/88 |
+| RTX 5090 | 10.998 | 8.744 | 1.258× | 1.081× | 88/88 |
+| Active | 14.876 | 12.247 | 1.215× | 1.056× | 792/792 |
+| Control | 0.888 | 0.886 | 1.002× | 0.986× | 0/72 |
+
 ### AB. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
 - **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
   82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous
