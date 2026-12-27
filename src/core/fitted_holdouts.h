@@ -661,6 +661,14 @@ inline constexpr auto kStreamingRingHoldout = Holdout::quoted(
     "docs/maintainer/route-regret.md at streaming_ring");
 
 inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
+    {kRouteRules, "streaming_ring: vector tail",
+     Holdout::quoted(
+         "GGML vector calls on two 192-call development grids, RTX 3090 and RTX 5090",
+         "On the same grid on four other boards, the tail check added three changes on "
+         "RTX 5070 Ti and one on RTX 4070 Ti SUPER. Each won over 10 %. It changed none on "
+         "RTX 4070 Ti and 4090. The read budget was active in both arms. The timings are "
+         "outside the repository",
+         "docs/maintainer/route-regret.md at vec_short_second_round")},
     {kRouteRules, "streaming_ring: read budget", kStreamingRingHoldout},
     {kRouteRules, "streaming_ring: split credit", kStreamingRingHoldout},
     {kRouteRules, "narrow_ring: parallelism", kRingRankHoldout},

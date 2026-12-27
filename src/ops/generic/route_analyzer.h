@@ -189,6 +189,10 @@ struct Call {
                                              std::string_view route, const Settings& s = {},
                                              bool finite_launch = false);
 
+// Whether ggml_vec, on the grid the analyzer prices, would run only
+// part of the board for a second traversal of K.
+[[nodiscard]] bool vec_short_second_round(const Card& card, const Call& call);
+
 // The CTAs of a register-MMA route's launch an SM holds at once: what its registers and its shared
 // memory leave room for. nullopt for another family, or where the kernel has no facts row.
 [[nodiscard]] std::optional<double> resident_ctas(const Card& card, const Call& call,

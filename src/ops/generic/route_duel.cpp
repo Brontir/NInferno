@@ -110,10 +110,10 @@ constexpr double kWorth = 0.0025;
 // The file of the winners, and that of the rounds' verdicts on the tile. The number stands for
 // the rules that judged the entries of a file: a build that would judge the same times otherwise
 // raises it, and its first start times them again. The two kinds of entry were one file's until
-// schema 3. Schemas 5 through 8 change the incumbent of some duels: a close race keeps a different
+// schema 3. Schemas 5 through 9 change the incumbent of some duels: a close race keeps a different
 // route. A mixed graph may also start its wider calls on another route, so recheck its tile
 // verdict.
-constexpr std::string_view kSchema      = "ninferno-route-duel/8";
+constexpr std::string_view kSchema      = "ninferno-route-duel/9";
 constexpr const char* kSection          = "duels";
 constexpr std::string_view kRoundSchema = "ninferno-round-tiles/2";
 constexpr const char* kRoundSection     = "rounds";

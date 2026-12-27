@@ -1792,6 +1792,13 @@ std::optional<double> price_ns(const Card& card, const Call& call, std::string_v
     return t && std::isfinite(*t) && *t > 0 ? t : std::nullopt;
 }
 
+bool vec_short_second_round(const Card& card, const Call& call) {
+    const auto grid = vec_launch(card, call.qtype, call.epilogue, call.n, call.k, call.tokens, {});
+    if (!grid) return false;
+    const int left = grid->groups - grid->ctas;
+    return left > 0 && left < card.sms;
+}
+
 std::optional<double> resident_ctas(const Card& card, const Call& call, std::string_view route) {
     const auto m = parse_rmma(route);
     if (!m) return std::nullopt;

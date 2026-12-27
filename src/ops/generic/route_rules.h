@@ -1078,6 +1078,13 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "saved, with at least the same number of CTAs. All 86 additional choices on the "
      "development sweeps won over 3 %, on the two Ada boards only.",
      ""},
+    {"streaming_ring: vector tail", Basis::Fitted, "route_authorities.cpp",
+     "if (tail) return *stream < *vector ? std::optional(ring) : std::nullopt;", 0,
+     "ga102:82sm, gb202:170sm", "RTX 3090, RTX 5090",
+     "A persistent vector grid with fewer than one extra group per SM leaves a short "
+     "second traversal of K. Use the two graph prices, including a compute-bound ring. "
+     "Five additional changes on two 192-call grids all won over 3 % in development.",
+     ""},
     {"streaming_ring: read budget", Basis::Fitted, "route_authorities.cpp",
      "if (run > static_cast<double>(bytes) / (board.bytes_a_clock * board.sms)) "
      "return std::nullopt;",

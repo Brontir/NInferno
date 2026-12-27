@@ -261,6 +261,21 @@ class RelativeSelector(unittest.TestCase):
             self.ranked(answer)
             self.assertEqual(answer["authority"], expected, call)
 
+    def test_partial_second_vector_round(self):
+        if self.fitted != 86:
+            self.skipTest("requires the Ampere fit")
+        # At T4 seven resident CTAs on each of 82 SMs cover 4592 rows.
+        # At 4608 rows two groups repeat K, at 5248 every SM can work.
+        case = projection(self.pci, n=4608, k=24576, tokens=4, format="iq3xxs", relative=True)
+        full, extra, many, several = self.query([
+            dict(case, n=4592), case, dict(case, n=5248), dict(case, lanes=2)])
+        self.assertEqual(extra["authority"], "ring-stream-rule")
+        self.assertEqual(extra["duel"][:2], ["ring", "ggml_vec"])
+        self.assertEqual(extra["executed"], "ring")
+        for answer in (full, many, several):
+            self.assertEqual(answer["executed"], "ggml_vec")
+            self.assertEqual(answer["authority"], "relative")
+
     def test_streaming_ring_keeps_the_vector_available(self):
         if self.fitted != 86:
             self.skipTest("requires the Ampere fit")

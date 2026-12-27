@@ -104,6 +104,11 @@ and require an accepted ranking. Ring itself has no fitted score.
   left too many rows empty and lost 33% on Q5_K Add with K=1024 on RTX 5090.
   Leave shorter groups and the 16-value scales on the ordinary depth and
   padded-work path.
+  With both checks in place the 384 calls on each of seven boards gave
+  13.59 to 7.94% mean loss. Of 421 changes, 420 won over 3% and none lost
+  over 3%. This sweep omits T=4. On a separate test of partial groups,
+  Q4_K Add at 16 by 1024 and T=4 lost 11.11% on RTX 3090. The conditions
+  limit wasted work but do not guarantee that the tile fills.
 * At the same widths `streaming_ring` considers replacing a scored GGML vector on
   a weight larger than L2. Require the A8 work budget, a CTA for every SM and a
   light decoder. The busiest SM's work must fit under the time of a full-speed
@@ -123,6 +128,22 @@ and require an accepted ranking. Ring itself has no fitted score.
   nine Store and one Add, each faster by over 3%. Loss across the sweep fell
   from 5.10 to 4.61%. Both predictions preceded these measurements. The choice
   between them used the results. This checks new shapes on the same board.
+
+  A separate case, `vec_short_second_round`, uses the persistent vector grid
+  priced by the analyzer. If the remaining groups after one full traversal are
+  fewer than the SMs, only those CTAs must traverse all of K twice. Allow even
+  a compute-bound tile to compete on full graph prices, keeping the A8 work
+  and grid checks. This applies only to the non-MMA vector. On RTX 3090 with
+  576 groups and 574 slots, the tile beat the vector by 35.6 to 41.4% on the
+  deep IQ3_XXS calls at T=3 and T=4. These examples informed the rule.
+  The compiled kernel's occupancy can differ from the analyzer's estimate.
+  With the read budget in both arms, adding this check to a 192-call sweep
+  on each of four other GPUs changed three choices on RTX 5070 Ti and one
+  on RTX 4070 Ti SUPER. Each won over 10%. It changed none on RTX 4070 Ti
+  or 4090. A further 96-call sweep per board targeted the boundary using
+  the predicted grid, without using the timings to select cases. Of 99
+  additional changes on RTX 3090, 5070 Ti and 5090, 97 won over 3% and
+  none lost over 3%. The sweep overrepresents partial traversals.
 * Conversely, where a rule already gives the tile a call of two to eight tokens,
   `rank_small_ring` asks whether a small A8 Store has enough K to spread the work.
   Counting warps alone misses the read of the residual and the gate reduction.
@@ -160,8 +181,9 @@ or a graph that never runs a particular width can change the result in serving.
 
 * The same Qwen4 35B A3B UD-IQ3_XXS profile on eight boards (the five above and
   RTX 2080 Ti, 3090 and 4070 Ti SUPER), 266 measured calls per board. Mean loss
-  before timing fell from 2.86 to 2.20%. The weighted share within 3% rose from
-  65.33 to 78.17%. Of 94 changes, one lost over 3% (Q4_K 2048 by 4096 at five tokens
+  before timing fell from 2.86 to 2.04% (2.20% before the fused and streaming
+  checks). The weighted share within 3% rose from 65.33 to 80.34%. Of 113
+  changes, 105 won over 3% and one lost over 3% (Q4_K 2048 by 4096 at five tokens
   on RTX 4070 Ti). The profile came from one RTX 4090 and was also used in
   development. The RTX 2080 Ti has no such tile and its choices were identical.
 * A stress grid of 253 narrow A8 calls in Q4_K, Q6_K and Q8 and 571 wider Q8
@@ -346,7 +368,7 @@ The duels are held before the served graphs are captured:
   The rule protecting several-lane MMQ remains in force. An int8 tile beside a
   companion never enters an isolated duel.
   The new incumbent and mixed graph choices invalidate previous results once
-  (duel schema 8 and round schema 2).
+  (duel schema 9 and round schema 2).
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in

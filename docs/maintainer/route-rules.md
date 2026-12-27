@@ -16,6 +16,7 @@ the width, instruction and row budgets for ranking short int8 ring grids (`rank_
 the cache budget for logical traffic (`short_ring_alternative`) and the depth, saved
 launch and useful bytes of a narrow grid (`narrow_ring`). For a streaming vector,
 `streaming_ring` checks the read budget and the share of tiles that can split K.
+It also checks the number of row groups the persistent vector runs in a second traversal.
 For a ruled tile of little work,
 `rank_small_ring` compares the parallelism and the warp work. The register also covers
 `spread_smem` with its table of measured boards, the verify widths (`kR8VerifyTokens`,

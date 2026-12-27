@@ -287,31 +287,39 @@ std::optional<Route> streaming_ring(const Ask& ask, const Problem& p, const Weig
     const auto& grid   = launch.grid;
     if (grid.tiles <= 0 || grid.ctas < board.sms || !(board.bytes_a_clock > 0)) return std::nullopt;
 
-    // Require a light decoder whose busiest SM fits under a full-speed
-    // read, counting quantization in the CTA and partial reductions.
-    const auto cache = class_l2_bytes(device);
-    const auto bytes = static_cast<std::size_t>(call_weight_rows(p)) * (p.k / kRingStageK) *
-                       launch.codec.row_bytes;
-    const auto work  = ring_work(codec);
-    const auto& tile = launch.tile;
-    if (!cache || bytes <= cache ||
-        ring_instructions_a_byte(launch.codec, work, tile) > kRingHeavyInstructions)
-        return std::nullopt;
-    const auto load = ring_load(grid, grid.ctas, board.sms);
-    const double unit =
-        std::max(ring_unit_run_clocks(work, tile), ring_lone_clocks(work, tile) / load.on_an_sm);
-    const double quantize = launch.direct ? kRingQuantizeInstructions * tile.threads() / 128.0 : 0;
-    const double run      = load.units * (unit + quantize) + load.others * ring_part_clocks(tile);
-    if (run > static_cast<double>(bytes) / (board.bytes_a_clock * board.sms)) return std::nullopt;
-
     namespace ra    = route_analyzer;
     const auto card = ra::card_of(device);
     if (!card) return std::nullopt;
     const ra::Call call{p.qtype, p.epilogue, p.n, p.k, ask.tokens};
+    const auto bytes = static_cast<std::size_t>(call_weight_rows(p)) * (p.k / kRingStageK) *
+                       launch.codec.row_bytes;
+    // A partial second traversal leaves fewer than one row group per SM.
+    // Even a compute-bound tile can finish ahead of those last groups.
+    const bool tail = scored.schedule == 0 && ra::vec_short_second_round(*card, call);
+    if (!tail) {
+        // Require a light decoder whose busiest SM fits under a full-speed
+        // read, counting quantization in the CTA and partial reductions.
+        const auto cache = class_l2_bytes(device);
+
+        const auto work  = ring_work(codec);
+        const auto& tile = launch.tile;
+        if (!cache || bytes <= cache ||
+            ring_instructions_a_byte(launch.codec, work, tile) > kRingHeavyInstructions)
+            return std::nullopt;
+        const auto load   = ring_load(grid, grid.ctas, board.sms);
+        const double unit = std::max(ring_unit_run_clocks(work, tile),
+                                     ring_lone_clocks(work, tile) / load.on_an_sm);
+        const double quantize =
+            launch.direct ? kRingQuantizeInstructions * tile.threads() / 128.0 : 0;
+        const double run = load.units * (unit + quantize) + load.others * ring_part_clocks(tile);
+        if (run > static_cast<double>(bytes) / (board.bytes_a_clock * board.sms))
+            return std::nullopt;
+    }
     constexpr ra::Settings graph{.launch = ra::LaunchMode::Graph};
     const auto stream = ra::price_ns(*card, call, route_name(ring), graph);
     const auto vector = ra::price_ns(*card, call, route_name(scored), graph);
     if (!stream || !vector) return std::nullopt;
+    if (tail) return *stream < *vector ? std::optional(ring) : std::nullopt;
     // Each CTA boundary can split at most one tile (generic_ring.cuh, share).
     // Allow the vector just the cost of the read on all remaining tiles.
     const double read = static_cast<double>(bytes) / card->bus;
