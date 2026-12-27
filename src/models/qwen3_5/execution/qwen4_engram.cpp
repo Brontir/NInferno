@@ -5,15 +5,12 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 namespace ninferno::models::qwen3_5::execution {
 namespace {
-
-std::uint64_t aligned(std::uint64_t value, std::uint64_t to) { return (value + to - 1) / to * to; }
 
 WeightGeometry staging_geometry(const WeightGeometry& table, std::int32_t heads,
                                 std::uint32_t max_columns) {
@@ -27,7 +24,7 @@ WeightGeometry staging_geometry(const WeightGeometry& table, std::int32_t heads,
 std::uint64_t Qwen4EngramStage::device_bytes(const WeightGeometry& table, std::int32_t heads,
                                              std::uint32_t max_columns) {
     const WeightGeometry g = staging_geometry(table, heads, max_columns);
-    return aligned(g.bytes, 256) + std::uint64_t(heads) * max_columns * sizeof(std::int32_t);
+    return g.bytes;
 }
 
 Qwen4EngramStage::Qwen4EngramStage(artifact::TableRowsLayout layout, const WeightGeometry& table,
@@ -63,14 +60,8 @@ Qwen4EngramStage::Qwen4EngramStage(artifact::TableRowsLayout layout, const Weigh
                 "Qwen4 engram stage: a plane's row differs from the table's");
         }
     }
-    const std::uint64_t index_offset = aligned(geometry_.bytes, 256);
-    const std::uint64_t index_count  = std::uint64_t(heads_) * max_columns_;
-    device_ = DeviceBuffer(index_offset + index_count * sizeof(std::int32_t));
-    std::vector<std::int32_t> identity(index_count);
-    std::iota(identity.begin(), identity.end(), 0);
-    device_.copy_from_host(identity.data(), identity.size() * sizeof(std::int32_t), index_offset);
-    row_index_ = Tensor(static_cast<unsigned char*>(device_.p) + index_offset, DType::I32,
-                        {static_cast<std::int32_t>(index_count)});
+    const std::uint64_t index_count = std::uint64_t(heads_) * max_columns_;
+    device_                         = DeviceBuffer(geometry_.bytes);
     for (std::size_t b = 0; b < pinned_.size(); ++b) {
         CUDA_CHECK(cudaHostAlloc(&pinned_[b], geometry_.bytes, cudaHostAllocDefault));
         // Zeros until staged: a warm-up call before any request (graphs.cpp) gathers finite rows.
@@ -296,10 +287,6 @@ void Qwen4EngramStage::copy(std::int32_t columns, cudaStream_t stream, int table
         CUDA_CHECK(cudaEventRecord(copied_[t], stream));
     }
     if (t != 0) { pending_[t] = true; }
-}
-
-Tensor Qwen4EngramStage::rows(std::int32_t columns) const {
-    return row_index_.slice(0, 0, heads_ * columns).view({heads_, columns});
 }
 
 } // namespace ninferno::models::qwen3_5::execution

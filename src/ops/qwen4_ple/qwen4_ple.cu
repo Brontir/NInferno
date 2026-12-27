@@ -197,6 +197,34 @@ struct RowSource {
     int heads = 0;
 };
 
+// The disk stage places each row exactly where it will be consumed. A
+// packed plane is a sequence of 32-value blocks, so a partially filled warp
+// can continue into the next row without fetching a row index.
+template <TableFormat F>
+__global__ void ple_staged_kernel(TableView table, float scale, __nv_bfloat16* out,
+                                  std::int64_t packets) {
+    const std::int64_t packet = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;
+    if (packet >= packets) return;
+    std::int64_t row = packet / 8;
+    int pos          = static_cast<int>(packet % 8) * 4;
+    if constexpr (F == TableFormat::Q8) {
+        if (table.q8_row_bytes != table.dim) {
+            const int per_row = table.dim / 4;
+            row               = packet / per_row;
+            pos               = static_cast<int>(packet % per_row) * 4;
+        } else {
+            table.q8_row_bytes = 32;
+        }
+    }
+    table.dim    = 32;
+    const auto v = decode4<F>(table, row, pos, scale);
+    const auto a = __floats2bfloat162_rn(v.x, v.y), b = __floats2bfloat162_rn(v.z, v.w);
+    uint2 w;
+    w.x                                         = *reinterpret_cast<const unsigned*>(&a);
+    w.y                                         = *reinterpret_cast<const unsigned*>(&b);
+    *reinterpret_cast<uint2*>(out + packet * 4) = w;
+}
+
 template <TableFormat F, bool Bf16Out>
 __global__ void __launch_bounds__(256)
     ple_gather_kernel(RowSource src, TableView table, float scale, void* out, int columns) {
@@ -601,6 +629,38 @@ void qwen4_ple_gather(const Tensor& rows, const Weight& table, float scale, Tens
     src.rows  = static_cast<const std::int32_t*>(rows.data);
     src.heads = rows.ne[0];
     launch_gather(src, table, scale, out, int(rows.numel() / rows.ne[0]), stream, op);
+}
+
+void qwen4_ple_gather_staged(const Weight& table, std::int32_t heads, float scale, Tensor& out,
+                             cudaStream_t stream) {
+    constexpr const char* op = "qwen4_ple_gather_staged";
+    TableFormat format{};
+    const TableView view = table_view(table, format, op);
+    need(heads >= 1 && heads <= kQwen4PleMaxHeads && out.data != nullptr && out.is_contiguous() &&
+             out.dtype == DType::BF16 && out.ne[0] == heads * view.dim && out.ne[1] > 0 &&
+             out.ne[2] == 1 && out.ne[3] == 1 && std::int64_t(out.ne[1]) * heads <= view.rows &&
+             aligned_to(out.data, 16),
+         op, "out must cover staged rows as aligned BF16 [heads * D, N]");
+    const auto packets = out.numel() / 4;
+    auto go            = [&](auto kernel) {
+        kernel<<<static_cast<unsigned>((packets + 255) / 256), 256, 0, stream>>>(
+            view, scale, static_cast<__nv_bfloat16*>(out.data), packets);
+    };
+    switch (format) {
+    case TableFormat::Iq4Nl:
+        go(ple_staged_kernel<TableFormat::Iq4Nl>);
+        break;
+    case TableFormat::Q5_1:
+        go(ple_staged_kernel<TableFormat::Q5_1>);
+        break;
+    case TableFormat::Q8:
+        go(ple_staged_kernel<TableFormat::Q8>);
+        break;
+    case TableFormat::Bf16:
+        go(ple_staged_kernel<TableFormat::Bf16>);
+        break;
+    }
+    CUDA_CHECK(cudaGetLastError());
 }
 
 void qwen4_ple_embed(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std::int32_t columns,

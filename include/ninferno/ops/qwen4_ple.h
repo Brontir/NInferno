@@ -123,6 +123,12 @@ void qwen4_ple_rows(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std:
 void qwen4_ple_gather(const Tensor& rows, const Weight& table, float scale, Tensor& out,
                       cudaStream_t stream);
 
+/// Dequantize the first N * heads rows of a staged table in order, applying
+/// scale. The table formats match qwen4_ple_gather. Output is contiguous,
+/// 16-byte aligned BF16 [heads * D, N]. No row index array is needed.
+void qwen4_ple_gather_staged(const Weight& table, std::int32_t heads, float scale, Tensor& out,
+                             cudaStream_t stream);
+
 /// Op: qwen4_ple_rows followed by qwen4_ple_gather in one launch (the rows are not stored).
 void qwen4_ple_embed(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std::int32_t columns,
                      const Weight& table, float scale, Tensor& out, cudaStream_t stream);

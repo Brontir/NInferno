@@ -2271,3 +2271,43 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+## WFP01 — Qwen4 PLE staged gather
+
+- **Frozen regime and law.** In the staged input form every row index is already on device. One
+  warp per 160-value table row takes two passes, with 8 active lanes on the second. Map adjacent
+  four-value packets to adjacent threads, specializing the 128- and 160-wide row strides and
+  bypassing token-form work. Predict 1.15–1.6× at width 160, 1.04–1.2× at 128, BF16 output,
+  T=64,256 (1–6 and 2–15 μs on Ada). Retain the general variant for other widths and output types.
+  Inputs follow the Qwen4 and Qwen3.8-Flash-Next geometry in tests/ops/test_qwen4_ple.cpp
+  and src/models/qwen3_5/execution/text.cpp. No isolated gap-map price yet. Brackets from
+  src/ops/qwen4_ple/qwen4_ple.cu and the 34–128 SM Ada range in src/core/data/gpu_facts.json.
+- **Acceptance.** Against be4cf0f8b require byte-exact results including state,
+  at least 1.05× on multiple boards and no repeatable losses over 3% elsewhere.
+  Screen on RTX 4070 Ti, then validate on Volta through Blackwell. Use paired
+  ABBA with repeated CUDA graphs and isolated kernel timings.
+- **Revision.** Indexed flattening at 160 values lost on mapped host tables
+  (0.703× on RTX 5070 Ti at T=64). The disk stage always produces exactly the
+  needed rows in output order. Eliminate the identity array and load contiguous
+  staged rows directly. Keep generic indexed and mapped table dispatch intact.
+  Predict 1.15–1.8× on the device-resident staged buffers at both widths.
+- **Observed.** IQ4_NL staged decode, 16 heads, T=256.
+  Two A/B/B/A sweeps per GPU, six on RTX 4070 Ti after single-leg spikes.
+  Each leg uses the median of nine CUDA graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 32 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | D=128 (μs) | A/B | D=160 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.736 → 3.808 | 1.244× | 5.984 → 4.128 | 1.450× | 1.131× |
+| RTX 2080 Ti | 4.155 → 3.333 | 1.246× | 5.787 → 3.716 | 1.557× | 1.203× |
+| RTX 3090 | 2.432 → 1.901 | 1.280× | 4.256 → 2.158 | 1.972× | 1.157× |
+| RTX 4060 Ti | 2.958 → 2.144 | 1.380× | 5.804 → 2.524 | 2.300× | 1.145× |
+| RTX 4070 Ti | 2.078 → 1.620 | 1.283× | 3.606 → 1.867 | 1.931× | 1.116× |
+| RTX 4070 Ti SUPER | 2.173 → 1.721 | 1.262× | 3.504 → 1.888 | 1.856× | 1.125× |
+| RTX 4090 | 1.776 → 1.536 | 1.156× | 2.549 → 1.635 | 1.559× | 1.097× |
+| RTX 5070 Ti | 1.841 → 1.461 | 1.260× | 2.835 → 1.594 | 1.779× | 1.171× |
+| RTX 5090 | 1.360 → 1.085 | 1.253× | 1.934 → 1.206 | 1.605× | 1.231× |
+
+- **Decision.** The host disk stage already arranges requested rows in output order. Treat its device copy as a stream of 32-value blocks, with a separate address calculation for padded Q8. This deletes the identity index, its upload and its memory budget. The general indexed gather and host-mapped path stay unchanged. All measured numbers here are staged device decodes, excluding disk I/O, host preprocessing and H2D copies. Checked independent FP64 decoding, guard words, all four table encodings, dimensions 32 through 512 and padded Q8 rows.
