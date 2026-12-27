@@ -87,7 +87,7 @@ class RelativeSelector(unittest.TestCase):
         abstain = answer["relative_abstain"]
         if diagnostic:
             self.assertEqual(abstain, "unverified")
-        if answer["authority"] == RING:
+        if answer["authority"] in (RING, "ring-depth-rule"):
             # The ranking is listed all the same.
             self.assertTrue(answer["executed"].startswith("ring"))
         elif abstain == "none":
@@ -165,9 +165,14 @@ class RelativeSelector(unittest.TestCase):
         stood = yielded = rescheduled = 0
         for call, walk, answer, pair in zip(calls, walks, answers, pairs):
             routes = self.ranked(answer)
-            if walk["authority"] == RING:
+            if answer["authority"] == RING:
+                self.assertEqual(walk["authority"], RING, call)
                 self.assertEqual(answer["executed"], walk["executed"], call)
                 continue
+            if walk["authority"] == RING:
+                self.assertEqual(call["format"], "q8", call)
+                self.assertTrue(8 < call["tokens"] <= 32, call)
+                self.assertEqual(answer["authority"], "relative", call)
             scores, held = answer["relative_scores"], walk["executed"]
             held_family, first_family = pair["relative_families"]
             changes = held_family != first_family
@@ -182,6 +187,95 @@ class RelativeSelector(unittest.TestCase):
         self.assertGreater(stood, 0, "no call of the grid left the walk's family in place")
         self.assertGreater(yielded, 0, "no call of the grid changed the walk's family")
         self.assertGreater(rescheduled, 0, "no call of the grid changed the walk's schedule")
+
+    def test_direct_tile_can_replace_a_separate_r8_quantizer(self):
+        if self.fitted != 89:
+            self.skipTest("requires the Ada fit")
+        # At 32 rows r8.w4r1 uses eight CTAs. A long reduction lets the
+        # direct tile match that grid and remove one kernel launch.
+        deep = projection(0x2805, n=32, k=6144, tokens=4, relative=True)
+        tile, = self.query([deep])
+        self.assertEqual(tile["shortlist"][0], "r8.w4r1")
+        self.assertEqual(tile["authority"], "ring-depth-rule")
+        self.assertEqual(tile["executed"], "ring")
+        self.assertEqual(tile["duel"][:2], ["ring", "r8.w4r1"])
+        self.assertEqual(tile["demotion"], "none")
+
+        # Losing one byte of workspace restores the prequantized R8 kernel.
+        # With a shorter reduction the tile has only six CTAs, fewer than R8.
+        for answer in self.query([
+            dict(deep, workspace_bytes=tile["workspace_required"] - 1),
+            dict(deep, lanes=2),
+            projection(0x2684, n=32, k=3072, tokens=2, relative=True),
+        ]):
+            self.assertEqual(answer["authority"], "relative")
+            self.assertEqual(answer["executed"], "r8.w4r1")
+            self.assertTrue(answer["r8_prequantized"])
+            self.assertEqual(answer["demotion"], "none")
+
+    def test_a_short_int8_grid_keeps_the_ring_available_for_timing(self):
+        if self.fitted not in (89, 120):
+            self.skipTest("requires both the tile and the verify ranking")
+        base = projection(self.pci, format="q8", n=2048, k=4096, tokens=16)
+        calls = [dict(base, **change) for change in (
+            {}, dict(tokens=8), dict(tokens=9), dict(tokens=32), dict(tokens=33),
+            dict(n=17408), dict(policy="a16"), dict(format="q4k"), dict(format="q6k"),
+            dict(n=1536, k=3072, tokens=9), dict(n=1536, k=3072),
+            dict(n=1536, k=3072, tokens=32))]
+        walks = self.query(calls)
+        answers = self.query([dict(c, relative=True, features_for=[], fit_candidates=True)
+                              for c in calls])
+        # At 32 columns the Q8 tile and its quantizer issue at most 8680 instructions.
+        # The 4070 Ti fixture has 3.2 bytes per SM clock, the 5080 fixture has 4.4.
+        # Reading the tile's 34816 bytes covers those instructions only on the former.
+        for i, (call, walk, answer) in enumerate(zip(calls, walks, answers)):
+            if i >= 9 and self.pci != BOARDS[89]:
+                self.assertEqual(answer["executed"], walk["executed"], call)
+                continue
+            self.assertEqual(walk["authority"], RING, call)
+            self.assertIn(walk["executed"], answer["fit_candidates"], call)
+            self.assertIn(walk["executed"], answer["fit_undescribed"], call)
+            self.ranked(answer)
+            if self.pci == BOARDS[89] and i in (9, 10, 11):
+                self.assertEqual(answer["authority"], "relative", call)
+                self.assertEqual(answer["executed"], answer["shortlist"][0], call)
+            else:
+                self.assertEqual(answer["authority"], RING, call)
+                self.assertEqual(answer["executed"], walk["executed"], call)
+
+    def test_the_short_grid_budget_counts_activation_reads(self):
+        if self.fitted != 89:
+            self.skipTest("requires the Ada fit")
+        # A 32 MiB L2. Both candidates read a 3.19 MiB weight twice.
+        # Each of 96 row warps reads the activation, 9 MiB total at
+        # T=24 and 12 MiB at T=32. Only the first fits in half the L2.
+        base = projection(0x2805, format="q8", n=1536, k=2048, tokens=32)
+        calls = [dict(base, tokens=24), base, dict(base, n=1024, k=2560)]
+        walks = self.query(calls)
+        answers = self.query([dict(c, relative=True, features_for=[], fit_candidates=True)
+                              for c in calls])
+        for call, walk, answer, expected in zip(calls, walks, answers,
+                                                 ("relative", RING, "relative")):
+            self.assertEqual(walk["authority"], RING, call)
+            self.assertIn(walk["executed"], answer["fit_candidates"], call)
+            self.ranked(answer)
+            self.assertEqual(answer["authority"], expected, call)
+
+    def test_a_narrow_ring_rechecks_its_workspace(self):
+        if self.fitted != 89:
+            self.skipTest("requires the Ada fit")
+        base = projection(0x2805, format="q8", n=32, k=2048, tokens=4, relative=True)
+        full, = self.query([base])
+        self.assertEqual(full["authority"], "ring-depth-rule")
+        need = full["workspace_required"]
+        self.assertGreater(need, 0)
+        exact, *short = self.query([dict(base, workspace_bytes=n)
+                                    for n in (need, need - 1, 0, None)])
+        self.assertEqual(exact["authority"], full["authority"])
+        for answer in short:
+            self.assertEqual(answer["authority"], "relative")
+            self.assertEqual(answer["executed"], full["shortlist"][0])
+            self.assertEqual(answer["demotion"], "none")
 
     def test_a_round_of_several_sequences_keeps_the_walks_matrix_kernel(self):
         # The ring tile takes the K-quants and the codebook formats from five tokens on, but for a

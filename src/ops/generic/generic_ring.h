@@ -16,11 +16,9 @@
 
 namespace ninferno::ops::detail::generic {
 
-// The narrowest call a duel times the tile for. Below the rule's first width
-// (ring_verify_min_tokens) nothing but a board's own timing gives it a call: there it leads the
-// vector kernel and R8 on some formats and boards and trails them on others. At one token it leads
-// nowhere alone, and beside a companion the rounds decide (rounds_tile). The widest is one pass
-// over the weight, ring_pass_tokens; a launch takes any width, a pass at a time.
+// The narrowest call a duel times the tile for. Below the verify rule, a narrow
+// grid can start on the tile (narrow_ring). At one token it leads nowhere alone.
+// Beside a companion the rounds decide (rounds_tile).
 inline constexpr std::int32_t kRingMinTokens = 2;
 
 // Whether a weight format has a ring codec (NINFERNO_RING_CODECS, generic_ring_compiled.h).
@@ -42,9 +40,8 @@ inline constexpr std::int32_t kRingMinTokens = 2;
 [[nodiscard]] std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass& board,
                                                                  QType qtype);
 
-// The widest call another route may still lead the tile at: one tile of eight columns, where a row
-// a warp (R8, the vector kernel) does. To it a duel (route_duel.h) stands over the rule and over
-// the ranking; past it the tile takes the formats of the rule and no others.
+// The last width of the full duel. Past one tile of eight columns, only the
+// ranking's first route can challenge a ruled tile in a duel.
 inline constexpr std::int32_t kRingContestedTokens = 8;
 
 // The launch of `tokens` tokens (a pass at most) into `rows` output rows on the current device.

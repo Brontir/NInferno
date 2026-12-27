@@ -161,6 +161,16 @@ struct Held {
                                                    : std::string(kOwnKernel),
                                          duel.row_us(r) / launches);
         }
+        // One timing serves both lane counts. For a narrow ring the incumbent can differ:
+        // retaining it in one menu does not prove a lead over the other menu's first route.
+        const auto& g = *group;
+        if (!g.own() && g.menu.unranked) {
+            const ScopedRoundLanes lanes(g.lanes == 1 ? 2 : 1);
+            const auto other =
+                duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
+            if (!other.routes.empty() && other.routes.front() != g.menu.routes.front())
+                result.check_incumbent(other.routes.front());
+        }
         return result;
     }
 };
@@ -429,9 +439,10 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     report.left +=
         static_cast<int>(std::erase_if(duels, [](const Held& h) { return !h.duel.sound(); }));
     report.held = static_cast<int>(duels.size());
-    for (const Held& h : duels) report.changed += h.group->moved_by(h.result());
     for (const Held& h : duels) {
-        if (!report.busy) keep_duel_result(h.group->key(), h.result());
+        auto result = h.result();
+        report.changed += h.group->moved_by(result);
+        if (!report.busy) keep_duel_result(h.group->key(), std::move(result));
     }
     write();
     report.retaken   = timer.retaken();

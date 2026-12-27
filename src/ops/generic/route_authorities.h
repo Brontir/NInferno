@@ -286,14 +286,22 @@ struct NamedAuthority {
 // route and the margin's outcome with it follow what the tuner has timed.
 [[nodiscard]] Route evidence_route(const Ask& ask, const Problem& problem, const Weight& weight);
 
+// The initial routing decision before timing. A null answer keeps the existing walk,
+// including the ring where its verify rule holds the call. A duel starts in this order.
+[[nodiscard]] std::optional<RouteAnswer> untimed_relative(const Ask& ask, const Problem& problem,
+                                                          const Weight& weight,
+                                                          std::optional<Route> ruled);
+
 // select_route, auto_route and heuristic_route with the evidence of the answer.
 [[nodiscard]] RouteAnswer select_answer(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens, bool prefill);
 // Decline a ranked or shortlisted pick if the actual call would run a different route or
 // preparation, and take the evidence walk's answer.
 // The workspace-only adapter describes an aligned, contiguous, single-segment call.
-[[nodiscard]] RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight,
-                                               bool prefill, const CallLayout& call);
+[[nodiscard]] RouteAnswer
+select_launch_answer(const Problem& problem, const Weight& weight, bool prefill,
+                     const CallLayout& call,
+                     std::optional<std::size_t> signal_bytes = std::nullopt);
 [[nodiscard]] RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight,
                                                std::int32_t tokens, bool prefill,
                                                std::optional<std::size_t> workspace_free);

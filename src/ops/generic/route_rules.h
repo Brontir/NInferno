@@ -194,8 +194,8 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "selector's route, the mean on the RTX 5090 and the 5070 Ti: Q4_K 3 and 4 % ahead (at most "
      "14), Q3_K 7 and 2 ahead, IQ4_XS 2 behind and level, Q5_K 5 behind and 3 ahead, IQ3_S 6 "
      "behind "
-     "on both, Q6_K of 2048 rows 4 to 23 behind. An edge of what a duel times (duel_menu), not a "
-     "choice: the duel decides there. One token is for the rounds beside a companion "
+     "on both, Q6_K of 2048 rows 4 to 23 behind. The first width of a duel and the lower "
+     "edge of narrow_ring. One token is for the rounds beside a companion "
      "(rounds_tile)",
      ""},
     {"kRingContestedTokens", Basis::Measured, "generic_ring.h",
@@ -207,7 +207,7 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "the sweeps of ring_verify (format_rules.h): at 5 to 8 tokens another route still leads the "
      "tile on single matrices, up to 20 % at 1024 rows on the RTX 5070 Ti and the 3090, and Q3_K "
      "on the RTX 3090 by 2 %; at 12 to 32 on none of five (RTX 3060, 4070 Ti). Nothing timed at 9 "
-     "to 11. No choice of a route: the widths a duel is held at under the rule",
+     "to 11. The edge between the regular duel and a single challenger to the ruled tile",
      ""},
     {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
      "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",
@@ -1041,6 +1041,61 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "invariant register MMA (WarpsK 8) on an RTX 5090: -8..-40 % from there on the Muse Glimmer "
      "30B MLP and a synthetic [4096, 4096]; below one wave, or at one token tile, it loses (up to "
      "5x at T = 32)",
+     ""},
+    {"kRowsPerWarp", Basis::Structural, "route_authorities.cpp", "constexpr int kRowsPerWarp = 16;",
+     16, "none recorded", "none recorded",
+     "Rows of one superblock handled by a ring warp, checked against RingTile::threads().", ""},
+    {"narrow_ring: parallelism", Basis::Fitted, "route_authorities.cpp",
+     "if (groups > p.k / (2 * kRingStageK) || groups >= device_class().sms || beside_companion())",
+     0, "ad106:34sm, ad102:128sm, gb203:70sm, gb202:170sm",
+     "RTX 4060 Ti, RTX 4090, RTX 5070 Ti, RTX 5090",
+     "Development sweeps of narrow grids with deep K. Require a pair of superblocks per "
+     "warp group and more CTAs than row groups. No isolated verdict beside a companion.",
+     ""},
+    {"narrow_ring: useful bytes", Basis::Fitted, "route_authorities.cpp",
+     "if (instructions > kRingHeavyInstructions * bytes) return std::nullopt;", 0,
+     "ad106:34sm, ad102:128sm, gb203:70sm, gb202:170sm",
+     "RTX 4060 Ti, RTX 4090, RTX 5070 Ti, RTX 5090",
+     "Reuse the tile's heavy instruction boundary after charging padded warps and quantization. "
+     "Omitting this guard cost 56 % on Q6_K 16 by 2048 at T=2 on RTX 5090.",
+     ""},
+    {"narrow_ring: saved quantization", Basis::Fitted, "route_authorities.cpp",
+     "if (launch.grid.ctas >= (p.n + rows - 1) / rows &&", 0,
+     "ad106:34sm, ad102:128sm, gb203:70sm, gb202:170sm",
+     "RTX 4060 Ti, RTX 4090, RTX 5070 Ti, RTX 5090",
+     "Compare a direct tile with a prequantized R8 on a narrow grid. A second launch is "
+     "saved, with at least the same number of CTAs. All 86 additional choices on the "
+     "development sweeps won over 3 %, on the two Ada boards only.",
+     ""},
+    {"rank_short_ring: verify columns", Basis::PlacedBetweenMeasured, "route_authorities.cpp",
+     "if (ask.tokens <= kRingDirectColumns || ask.tokens >= kRmmaMidMinTokens || "
+     "ring_planes_of(ring.schedule) != 1)",
+     0, "ad106:34sm, ad102:128sm", "RTX 4060 Ti, RTX 4090",
+     "A8 above the direct tile and through 32 columns. On the Qwen4 development trace all 15 "
+     "changed calls won over 3 %. Extending the same row budget to 48 and 64 tokens lost up to "
+     "25 % on the RTX 4090. No timed point between 32 and 48.",
+     ""},
+    {"rank_short_ring: instruction budget", Basis::Fitted, "route_authorities.cpp",
+     "return issue <= kRingDirectShare * ring_unit_read_clocks(codec, tile, board);", 0,
+     "ad106:34sm, ad102:128sm, gb203:70sm, gb202:170sm",
+     "RTX 4060 Ti, RTX 4090, RTX 5070 Ti, RTX 5090",
+     "The development replay in route-regret.md. One SM issue slot through the read, with "
+     "the headroom of ring_hides_quantizer. Removing just that headroom changes four more "
+     "calls on the RTX 5090 trace, two win and two lose over 3 %.",
+     ""},
+    {"rank_short_ring: row budget", Basis::Fitted, "route_authorities.cpp",
+     "if (call_weight_rows(problem) > static_cast<std::int64_t>(board.sms) * tile.rows * "
+     "tile.superblocks) return false;",
+     0, "ad106:34sm, ad102:128sm", "RTX 4060 Ti, RTX 4090",
+     "At most one ring tile of row-superblock pairs per SM. Before the L2 guard, "
+     "of 27 changes in the grid, 21 won over 3 % and one lost 9.5 %.",
+     ""},
+    {"short_ring_alternative: logical traffic", Basis::Fitted, "route_authorities.cpp",
+     "return 2.0 * bytes <= static_cast<double>(class_l2_bytes(device_class()));", 0,
+     "ad106:34sm, ad102:128sm, ad104:60sm", "RTX 4060 Ti, RTX 4090, RTX 4070 Ti",
+     "Charge every read of the weight and activation and the output against half the L2. "
+     "The 824-call sweeps in route-regret.md. With just the weight, 42 and 53 losses over "
+     "3 % on the RTX 4090 and 4070 Ti. With all traffic, two and three.",
      ""},
     {"nvfp4_half_l2: half the L2", Basis::PlacedBetweenMeasured, "route_authorities.cpp",
      "if (2 * weight_bytes <= class_l2_bytes(device_class())) {", 0, "ad102:128sm", "RTX 4090",

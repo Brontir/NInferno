@@ -110,10 +110,11 @@ constexpr double kWorth = 0.0025;
 // The file of the winners, and that of the rounds' verdicts on the tile. The number stands for
 // the rules that judged the entries of a file: a build that would judge the same times otherwise
 // raises it, and its first start times them again. The two kinds of entry were one file's until
-// schema 3, whose winners led by 1 %: a file of an older build is read by neither.
-constexpr std::string_view kSchema      = "ninferno-route-duel/4";
+// schema 3. Schema 5 changes the incumbent of some duels: a close race keeps a different route.
+// A mixed graph may also start its wider calls on another route, so recheck its tile verdict.
+constexpr std::string_view kSchema      = "ninferno-route-duel/5";
 constexpr const char* kSection          = "duels";
-constexpr std::string_view kRoundSchema = "ninferno-round-tiles/1";
+constexpr std::string_view kRoundSchema = "ninferno-round-tiles/2";
 constexpr const char* kRoundSection     = "rounds";
 
 using Json = nlohmann::json;
@@ -176,13 +177,20 @@ std::string winner_name(const DuelResult& r) {
 Json to_json(const DuelResult& r) {
     Json times = Json::object();
     for (const auto& [name, us] : r.times_us) times[name] = us;
-    return Json{{"route", winner_name(r)}, {"us", times}};
+    return Json{{"route", winner_name(r)},
+                {"us", times},
+                {"keep_if_first", r.keep_if_first ? route_name(*r.keep_if_first) : ""}};
 }
 
 std::optional<DuelResult> from_json(const Json& entry) {
     const auto name = entry.at("route").get<std::string>();
     DuelResult r{parse_route(name), {}};
     if (!r.route && name != kOwnKernel) return std::nullopt; // one this build does not have
+    const auto kept = entry.at("keep_if_first").get<std::string>();
+    if (!kept.empty()) {
+        r.keep_if_first = parse_route(kept);
+        if (!r.keep_if_first) return std::nullopt;
+    }
     for (const auto& [timed, us] : entry.at("us").items()) {
         r.times_us.emplace_back(timed, us.get<double>());
     }
@@ -245,20 +253,29 @@ std::string_view duel_kernel_digest() {
 
 DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
     DuelMenu menu;
-    // Where the rule gives the ring tile the call, another kernel can still be the faster one to
-    // eight tokens (a matrix of 1024 rows on an RTX 5070 Ti, Q3_K on an RTX 3090). Past them none
-    // was, and none is beside a companion (rounds_tile).
+    // A tile beside its companion is for the rounds to judge, never an isolated call.
     const auto ruled = ring_verify_route(problem, weight, ask.tokens);
-    if (ruled && (ask.tokens > kRingContestedTokens || followed(ruled))) return menu;
+    if (ruled && followed(ruled)) return menu;
     auto ranked = relative_shortlist(ask, problem, weight);
     if (ranked.empty()) return menu;
+    // The rule gives even a wide verify to the tile where there is enough work for its CTAs.
+    // The ranking has no score for it. Let just the first alternative challenge it there:
+    // timing the full list at every width would compete with the narrow calls for the budget.
+    if (ruled && ask.tokens > kRingContestedTokens) {
+        if (ranked.front().route == *ruled) return menu;
+        menu.routes = {*ruled, ranked.front().route};
+        if (untimed_relative(ask, problem, weight, ruled))
+            std::swap(menu.routes.front(), menu.routes.back());
+        return menu;
+    }
     // No score says how far the ring lies from the others.
     if (ranked.size() > 1 && !ruled) menu.gap = ranked[1].score - ranked[0].score;
     const Route walk = evidence_route(ask, problem, weight);
     const auto add   = [&](Route r) {
         if (std::ranges::find(menu.routes, r) == menu.routes.end()) menu.routes.push_back(r);
     };
-    add(ruled ? *ruled : relative_route(ask, problem, weight).value_or(walk));
+    const auto choice = untimed_relative(ask, problem, weight, ruled);
+    add(choice ? choice->route : ruled.value_or(walk));
     const float first = ranked.front().score;
     if (const auto taken = std::ranges::find(ranked, menu.routes[0], &RelativeCandidate::route);
         taken != ranked.end())
@@ -268,8 +285,8 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > list.span; });
     for (const auto& c : ranked) add(c.route);
     add(walk);
-    // The ranking has no inputs of the ring tile: where no rule names it, nothing but a duel can,
-    // or the rounds beside a companion.
+    // The fit has no score for the ring. Keep it in the race even when the narrow
+    // matrix rule has already put it first, except beside a companion.
     const auto ring = ring_of(problem, weight, ask.tokens);
     const bool here = ring && ask.tokens >= kRingMinTokens && !followed(ring);
     if (here) add(*ring);
@@ -327,6 +344,18 @@ std::size_t Duel::winner() const {
         if (row_us(r) < row_us(best)) best = r;
     }
     return row_us(best) <= row_us(0) * (1 - kLead) ? best : 0;
+}
+
+void DuelResult::check_incumbent(Route other) {
+    if (!route || *route == other) return;
+    const auto us = [&](const std::string& name) {
+        for (const auto& [timed, time] : times_us) {
+            if (timed == name) return time;
+        }
+        return 0.0;
+    };
+    const double winner = us(route_name(*route));
+    if (!(winner > 0 && winner <= us(route_name(other)) * (1 - kLead))) keep_if_first = other;
 }
 
 int Duel::rows() const {
@@ -780,7 +809,10 @@ std::string route_duel_source(std::span<const SeenProblem> calls) {
         const auto name = call_name(s, call.problem);
         for (auto it = s.results.lower_bound(name);
              it != s.results.end() && it->first.starts_with(name); ++it) {
-            winners.emplace(it->first, winner_name(it->second));
+            auto decision = winner_name(it->second);
+            if (it->second.keep_if_first)
+                decision += " keep " + route_name(*it->second.keep_if_first);
+            winners.emplace(it->first, std::move(decision));
         }
     }
     std::string text;
@@ -822,6 +854,7 @@ std::optional<Route> winner_of(const Ask& ask, const Problem& problem, const Wei
                                const std::optional<DuelResult>& duel) {
     if (!duel || !duel->route) return std::nullopt;
     const auto menu = duel_menu(ask, problem, weight).routes;
+    if (!menu.empty() && duel->keep_if_first == menu.front()) return std::nullopt;
     return std::ranges::find(menu, *duel->route) == menu.end() ? std::nullopt : duel->route;
 }
 

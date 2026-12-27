@@ -464,7 +464,7 @@ void check_calls(const std::filesystem::path& directory) {
 
     // A board no race holds, at a width the fit is not carried to: without a duel the walk serves,
     // the menu starts with its route, and the ranking still fills it. A matrix of too little work
-    // for the ring tile, whose rule leaves a wide call no menu (check_ring).
+    // for the ring tile, whose wide calls have a separate menu (check_ring).
     spec.sms -= 8;
     const auto unseen = board_class(spec);
     const ScopedDeviceClass other(unseen);
@@ -483,7 +483,7 @@ void check_calls(const std::filesystem::path& directory) {
 }
 
 // The ring tile, which the ranking has no inputs for: a duel times it at its first widths, where
-// its rule names it and where it does not, and past eight tokens its rule needs none.
+// its rule names it and where it does not. Wider calls of the rule get one challenger.
 void check_ring(const std::filesystem::path& directory) {
     const auto board = board_class(raced_board());
     const ScopedDeviceClass scoped(board);
@@ -498,8 +498,53 @@ void check_ring(const std::filesystem::path& directory) {
         const auto routes = menu(tokens);
         return std::ranges::find(routes, ring) != routes.end();
     };
-    check(!held(kRingMinTokens - 1) && held(kRingMinTokens) && held(8) && menu(12).empty(),
-          "the ring tile is timed to eight tokens, and nothing is past them");
+    check(!held(kRingMinTokens - 1) && held(kRingMinTokens) && held(8),
+          "the first tile races the ring above one token");
+    const auto wide = menu(16);
+    check(wide.size() == 2 && wide.front() == ring && wide.back() != ring,
+          "one route challenges the rule at a wider verify");
+    if (wide.size() == 2) {
+        const auto answer = [&] {
+            return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 16);
+        };
+        next_start(directory, "wide");
+        check(answer().route == ring, "until timed the wider tile keeps the call");
+        keep_duel_result({p, 16}, {wide.back(), {}});
+        check(answer().route == wide.back() && answer().evidence.source == "duel",
+              "the wider tile yields to a measured challenger");
+        next_start(directory, "wide", true);
+        check(menu(16).empty() && answer().route == ring,
+              "an isolated duel cannot take the wider tile from the companion");
+        set_route_duel({}, {}, "");
+    }
+    // The challenged route must also be the incumbent when the ranking supersedes the
+    // verify rule. An actual win for the tile survives a restart on the same board.
+    if constexpr (NINFERNO_BUILD_ARCH == 89) {
+        const Problem q{QType::Q8_G32_FP16, ops::LinearPolicy::AllowA8, 2048, 4096,
+                        Epilogue::Store};
+        const auto answer = [&] {
+            return *route_answer_query(board, q.qtype, q.policy, q.epilogue, q.n, q.k, 16);
+        };
+        next_start(directory, "ranked-wide");
+        const auto alternatives = duel_menu_query(board, q, 16, 1, false, 0).routes;
+        const auto ranked       = answer();
+        check(ranked.evidence.source == "relative" && alternatives.size() == 2 &&
+                  alternatives.front() == ranked.route && alternatives.back() == ring,
+              "a duel starts with the ranked incumbent and keeps the contested tile");
+        keep_duel_result({q, 16}, {ring, {}});
+        save_duel_results();
+        next_start(directory, "ranked-wide");
+        check(answer().route == ring && answer().evidence.source == "duel",
+              "a persisted timing beats the short-grid prediction");
+        next_start(directory, "ranked-wide", true);
+        check(duel_menu_query(board, q, 16, 1, false, 0).routes.empty() &&
+                  answer().route == ranked.route,
+              "an isolated result cannot override a companion graph");
+        set_route_duel({.timing = TuneMode::On, .tiles = RoundTiles::On, .companion = true},
+                       directory, "ranked-wide");
+        check(answer().route == ring, "an explicit tile keeps the verify rule");
+        set_route_duel({}, {}, "");
+    }
     // A format whose rule asks the tile's work at every width (ring_verify_by_work), and a matrix
     // of too little of it.
     Problem loose = p;
@@ -534,6 +579,119 @@ void check_ring(const std::filesystem::path& directory) {
         check(answer().route == winner && answer().evidence.source == "duel",
               "the winner takes the call, the tile's or from it");
     }
+    set_route_duel({}, {}, "");
+}
+
+// The narrow A8 rule is only a starting order. Keep the ranked kernel in the duel,
+// honour a different winner and leave a companion's round to its own timing.
+void check_narrow_ring(const std::filesystem::path& directory) {
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const ops::ScopedRoundLanes lanes(1);
+    const Problem p{QType::Q8_G32_FP16, ops::LinearPolicy::AllowA8, 32, 2048, Epilogue::Store};
+    constexpr Route ring{Family::RingMma, kRingA8};
+    next_start(directory, "narrow");
+    const auto answer = [&](Problem q, int t) {
+        return *route_answer_query(board, q.qtype, q.policy, q.epilogue, q.n, q.k, t);
+    };
+    constexpr auto source = "ring-depth-rule";
+    if (answer(p, 4).evidence.source == source) {
+        const std::uint64_t shape[2] = {32, 2048};
+        WeightParent parent;
+        parent.data     = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
+        parent.geometry = weight_geometry(p.qtype, default_weight_layout(p.qtype), shape);
+        WeightView view;
+        view.shape        = {shape[0], shape[1]};
+        view.parts        = {WeightRegion{&parent, 0, shape[0] * shape[1]}};
+        const auto weight = native_weight(view, 0.0F);
+        const CallLayout layout{.ldx            = p.k,
+                                .tokens         = 4,
+                                .rows           = p.n,
+                                .workspace_free = workspace_capacity_bytes(p, &weight, 4, 4)};
+        const auto direct = ring_launch(kRingA8, codec_of(weight), p.k, p.n, p.epilogue, 4);
+        const auto parts  = ring_planes(direct, p.k).parts;
+        check(parts > 0 && select_launch_answer(p, weight, false, layout, parts).route == ring &&
+                  select_launch_answer(p, weight, false, layout, parts - 1).evidence.source ==
+                      "relative",
+              "a custom arena must also hold the direct tile's signals");
+    }
+    check(answer(p, 1).evidence.source != source, "one token keeps its decode");
+    Problem other = p;
+    other.n       = 16;
+    check(answer(other, 4).evidence.source != source, "a half-empty tile pays for all its warps");
+    other       = p;
+    other.qtype = QType::GGML_Q6_K;
+    check(answer(other, 4).evidence.source != source, "costly codecs keep their ranked route");
+    other        = p;
+    other.policy = ops::LinearPolicy::A16Only;
+    check(answer(other, 4).evidence.source != source, "A16 keeps its route");
+    other   = p;
+    other.n = 65;
+    check(answer(other, 4).evidence.source != source, "a partial group also counts");
+    other.n        = 48;
+    other.epilogue = Epilogue::SwiGlu;
+    check(answer(other, 4).evidence.source != source, "gate and up count as separate rows");
+    {
+        const ops::ScopedRoundLanes several(2);
+        check(answer(p, 4).evidence.source != source, "several lanes keep their route");
+    }
+    {
+        const ops::ScopedRoutePolicy walk(RoutePolicy::Evidence);
+        check(answer(p, 4).evidence.source != source, "the evidence walk is unchanged");
+    }
+    for (int t = kRingMinTokens; t <= kRingContestedTokens; ++t) {
+        const auto menu   = duel_menu_query(board, p, t, 1, false, 0);
+        const auto before = answer(p, t);
+        if (!menu.unranked ||
+            relative_abstain_query(board, p, t, 1, false, 0) != RelativeAbstain::None) {
+            check(before.evidence.source != source, "a missing tile or an abstention is respected");
+            continue;
+        }
+        check(before.route == ring && before.evidence.source == source &&
+                  menu.routes.front() == ring,
+              "an admissible narrow A8 call starts on the tile");
+        if (menu.routes.size() < 2) {
+            check(false, "the scored competitor remains available");
+            continue;
+        }
+        keep_duel_result({p, t}, {menu.routes[1], {}});
+        const auto after = answer(p, t);
+        check(after.route == menu.routes[1] && after.evidence.source == "duel",
+              "an isolated duel still overrules the tile");
+    }
+    // A speculative round of one sequence and a plain round of four can both issue T4.
+    // Even after a restart the first route's protection belongs to each menu separately.
+    const auto one  = duel_menu_query(board, p, 4, 1, false, 0).routes;
+    const auto many = duel_menu_query(board, p, 4, 4, false, 0).routes;
+    if (!one.empty() && !many.empty() && one.front() == ring && many.front() != ring) {
+        const auto trial = [&](Route incumbent, Route alternative, double us) {
+            const Duel duel = play({us, 100.});
+            DuelResult result{duel.winner() == 0 ? incumbent : alternative,
+                              {{route_name(incumbent), us}, {route_name(alternative), 100.}}};
+            result.check_incumbent(alternative);
+            keep_duel_result({p, 4}, std::move(result));
+            save_duel_results();
+            next_start(directory, "narrow");
+        };
+        const auto several = [&] {
+            const ops::ScopedRoundLanes four(4);
+            return answer(p, 4);
+        };
+        const std::array model{SeenProblem{p}};
+        trial(ring, many.front(), 101.);
+        const auto close = route_duel_source(model);
+        check(answer(p, 4).route == ring && several().route == many.front(),
+              "a retained ring has no lead over the other lane count's initial route");
+        trial(ring, many.front(), 98.);
+        check(several().route == ring && route_duel_source(model) != close,
+              "an actual two percent gain carries over and changes the fingerprint");
+        trial(many.front(), ring, 99.);
+        check(answer(p, 4).route == ring && several().route == many.front(),
+              "a close race also respects the tile when several lanes ran first");
+    }
+    next_start(directory, "narrow", true);
+    check(answer(p, 4).evidence.source != source, "a companion keeps the rounds' choice");
     set_route_duel({}, {}, "");
 }
 
@@ -932,6 +1090,8 @@ int main(int argc, char** argv) {
     check_calls(directory);
     std::filesystem::remove_all(directory);
     check_ring(directory);
+    std::filesystem::remove_all(directory);
+    check_narrow_ring(directory);
     std::filesystem::remove_all(directory);
     check_rounds(directory);
     std::filesystem::remove_all(directory);

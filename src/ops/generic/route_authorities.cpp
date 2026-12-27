@@ -169,6 +169,101 @@ std::optional<RouteAnswer> volta_hmma(const Ask& ask, const Problem& problem,
     return std::nullopt;
 }
 
+// Work in weight-tokens grows with K even when there are few independent row tiles.
+// On a short grid the separate activation launch and reduction over K can outweigh
+// the savings from the tile's arithmetic. Try the ranking only if the tile is light
+// enough to issue all its instructions on a single SM partition during its DRAM read.
+bool rank_short_ring(const Ask& ask, const Problem& problem, const Weight& weight, Route ring) {
+    if (ask.tokens <= kRingDirectColumns || ask.tokens >= kRmmaMidMinTokens ||
+        ring_planes_of(ring.schedule) != 1)
+        return false;
+    const auto& d    = device_class();
+    const auto board = ring_board(d);
+    if (!(board.bytes_a_clock > 0)) return false;
+    const auto format = codec_of(weight);
+    const auto codec  = ring_codec(format);
+    const auto tile =
+        ring_schedule_tile(codec, ring.schedule, ring_columns(ring.schedule, ask.tokens), problem.k,
+                           d.compute_capability());
+    if (call_weight_rows(problem) >
+        static_cast<std::int64_t>(board.sms) * tile.rows * tile.superblocks)
+        return false;
+    // Count even a fresh activation per unit. Quantization takes one thread per
+    // 32 values (ring_quantize_kernel). Keep the headroom of ring_hides_quantizer.
+    const int blocks = tile.columns * tile.superblocks * kRingStageK / 32;
+    const int issue  = tile.threads() / 32 * ring_warp_instructions(ring_work(format), tile) +
+                      blocks / 32 * kRingQuantizeInstructions;
+    return issue <= kRingDirectShare * ring_unit_read_clocks(codec, tile, board);
+}
+
+// Before a start times this call, consider the unscored A8 tile on a deep, narrow
+// matrix. A warp multiplies 16 rows. If even that many row groups leave SMs idle
+// and K has at least as many complete pairs of superblocks, the ring can spread
+// the reduction over CTAs. Keep a single token, several lanes and the rounds
+// beside a companion on their existing paths. A duel still races both choices.
+std::optional<Route> narrow_ring(const Ask& ask, const Problem& p, const Weight& w, Route scored) {
+    if (ask.tokens < kRingMinTokens || ask.tokens > kRingContestedTokens || ask.lanes > 1 ||
+        !allows_a8(p.policy))
+        return std::nullopt;
+    constexpr int kRowsPerWarp = 16;
+    static_assert(kRowsPerWarp * (RingTile{}.threads() / 32) ==
+                  RingTile{}.rows * RingTile{}.superblocks);
+    const auto groups = (call_weight_rows(p) + kRowsPerWarp - 1) / kRowsPerWarp;
+    if (groups > p.k / (2 * kRingStageK) || groups >= device_class().sms || beside_companion())
+        return std::nullopt;
+    const Route ring{Family::RingMma, static_cast<std::uint8_t>(ring_call_schedule(p, ask.tokens))};
+    if (!route_admits(ring, w, p.policy) || !candidate_speed_width(ring, p, w, ask.tokens))
+        return std::nullopt;
+    // A long reduction only helps when the tile actually creates more CTAs,
+    // quantizes its own input and stays light.
+    const auto codec  = codec_of(w);
+    const auto launch = ring_launch(ring.schedule, codec, p.k, p.n, p.epilogue, ask.tokens);
+    if (!launch.direct || launch.grid.ctas <= groups) return std::nullopt;
+    const auto& tile = launch.tile;
+    // A prequantized R8 first launches the quantizer and then a product with
+    // one CTA per warps * rows output rows (generic_r8.cuh r8_launch_tokens).
+    // If the direct tile preserves at least that many CTAs, its own quantization
+    // replaces the separate pass. Keep the tile's ordinary light-codec bound.
+    if (scored.family == Family::R8Mma &&
+        ring_instructions_a_byte(launch.codec, ring_work(codec), tile) <= kRingHeavyInstructions) {
+        const auto s   = r8_schedule_info(scored.schedule);
+        const int rows = s.warps * s.rows;
+        if (launch.grid.ctas >= (p.n + rows - 1) / rows &&
+            r8_prequantized_takes(scored, p.qtype, p.k, ask.tokens,
+                                  workspace_capacity_bytes(p, &w, ask.tokens, ask.tokens)))
+            return ring;
+    }
+    // With no saved launch, charge all warps for decoding and quantizing,
+    // including the padded rows and K tail. Credit only useful weight bytes.
+    const double warps =
+        static_cast<double>(launch.grid.tiles) * launch.grid.steps * (tile.threads() / 32);
+    const double instructions =
+        warps * (ring_warp_instructions(ring_work(codec), tile) + kRingQuantizeInstructions);
+    const double bytes =
+        static_cast<double>(call_weight_rows(p)) * (p.k / kRingStageK) * launch.codec.row_bytes;
+    if (instructions > kRingHeavyInstructions * bytes) return std::nullopt;
+    return ring;
+}
+
+// Charge all logical traffic against half the L2, including a read of the
+// activation by each independent reader. The alternative can reread its input
+// many times even on one pass over the weight. A timing can still overrule it.
+bool short_ring_alternative(Route other, const Ask& ask, const Problem& problem,
+                            const Weight& weight) {
+    const auto traffic = route_traffic(other, weight, problem, ask.tokens);
+    if (!traffic || traffic->weight_bytes <= 0) return false;
+    const auto bytes = traffic->weight_bytes + traffic->activation_bytes + traffic->output_bytes;
+    return 2.0 * bytes <= static_cast<double>(class_l2_bytes(device_class()));
+}
+
+std::optional<RouteAnswer> scored_answer(const Ask& ask, const Problem& problem,
+                                         const Weight& weight) {
+    const auto first = relative_route(ask, problem, weight);
+    if (!first) return std::nullopt;
+    return RouteAnswer{*first,
+                       Evidence{Evidence::Kind::Predicted, Evidence::Ranker::None, "relative"}};
+}
+
 // The analyzer's ranked routes of a decode or verify call (T 1-8, T 9-16 on kVerifyChips;
 // route_analyzer.h device_routes, priced on this board's facts and the build's kernel facts at
 // the call, any shape): the first
@@ -190,10 +285,7 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
     if (ask.policy == RoutePolicy::Relative) {
         // What this board's own timing of the call's routes gave it, before their order.
         if (const auto timed = timed_here(ask, problem, weight)) return *timed;
-        if (const auto r = relative_route(ask, problem, weight)) {
-            return RouteAnswer{
-                *r, Evidence{Evidence::Kind::Predicted, Evidence::Ranker::None, "relative"}};
-        }
+        if (const auto answer = untimed_relative(ask, problem, weight, std::nullopt)) return answer;
     }
     const std::vector<Route> ranked = route_analyzer::device_routes(problem, ask.tokens);
     const auto r                    = analyzer_walk(ranked, ask, problem, weight);
@@ -216,6 +308,8 @@ std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
     const auto ring = ring_verify_route(problem, weight, ask.tokens);
     if (!ring) return std::nullopt;
     if (const auto timed = timed_here(ask, problem, weight)) return *timed;
+    // Keep the tile admitted for timing, workspace and fallback. An abstention leaves it in place.
+    if (auto alternative = untimed_relative(ask, problem, weight, ring)) return alternative;
     return by_rule(*ring, "ring-verify-rule");
 }
 
@@ -686,6 +780,22 @@ static std::int32_t asked_tokens(Profile profile, std::int32_t tokens) {
     return profile == Profile::Prefill ? std::max(tokens, kPrefillBandMinTokens) : tokens;
 }
 
+std::optional<RouteAnswer> untimed_relative(const Ask& ask, const Problem& problem,
+                                            const Weight& weight, std::optional<Route> ruled) {
+    if (ask.policy != RoutePolicy::Relative) return std::nullopt;
+    if (ruled &&
+        (!rank_short_ring(ask, problem, weight, *ruled) || round_tiles() == RoundTiles::On))
+        return std::nullopt;
+    auto answer = scored_answer(ask, problem, weight);
+    if (!answer) return std::nullopt;
+    if (ruled) {
+        if (!short_ring_alternative(answer->route, ask, problem, weight)) return std::nullopt;
+    } else if (const auto ring = narrow_ring(ask, problem, weight, answer->route)) {
+        return by_rule(*ring, "ring-depth-rule");
+    }
+    return answer;
+}
+
 Ask resolve_ask(std::int32_t tokens, bool prefill) {
     const Profile profile = invariant_routes_active() ? Profile::Invariant
                             : prefill                 ? Profile::Prefill
@@ -837,31 +947,44 @@ static CallLayout ordinary_layout(const Problem& problem, std::int32_t tokens,
 }
 
 RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, bool prefill,
-                                 const CallLayout& call) {
+                                 const CallLayout& call, std::optional<std::size_t> signal_bytes) {
     auto ask          = resolve_ask(call.tokens, prefill);
     auto answer       = select_for_ask(ask, problem, weight);
     const auto source = answer.evidence.source;
-    if (source != "shortlist" && source != "relative" && source != "duel" &&
-        source != "round-tiles") {
+    if (source != "shortlist" && source != "relative" && source != "ring-depth-rule" &&
+        source != "duel" && source != "round-tiles") {
         return answer;
     }
 
-    const auto r = answer.route;
+    const auto launches = [&](Route r) {
     if (workspace_free_route(r, problem, weight, call.tokens, prefill,
-                             call.workspace_free.has_value()) == r) {
+                                 call.workspace_free.has_value()) != r)
+            return false;
         const auto actual = resolve_route(r, weight, call);
-        if (actual.reason == Demotion::None && actual.executed == r) {
+        if (actual.reason != Demotion::None || actual.executed != r) return false;
             // R8's in-CTA and prequantized forms share a schedule name. Compare to the
             // preparation that the ranking and the shortlist priced with the ordinary arena.
-            const auto capacity =
-                workspace_capacity_bytes(problem, &weight, call.tokens, call.tokens);
+        const auto capacity = workspace_capacity_bytes(problem, &weight, call.tokens, call.tokens);
             const auto priced =
                 resolve_route(r, weight, ordinary_layout(problem, call.tokens, capacity));
-            if (actual.r8_prequantized == priced.r8_prequantized &&
-                actual.group_sums == priced.group_sums) {
+        return actual.r8_prequantized == priced.r8_prequantized &&
+               actual.group_sums == priced.group_sums;
+    };
+    // launch_pass falls back to a separate quantizer when a custom arena
+    // has room for the workspace but too few signal bytes for the direct tile.
+    if (source == "ring-depth-rule" && signal_bytes) {
+        const auto ring = ring_launch(answer.route.schedule, codec_of(weight), problem.k, problem.n,
+                                      problem.epilogue, call.tokens);
+        if (ring_planes(ring, problem.k).parts <= *signal_bytes && launches(answer.route))
+            return answer;
+    } else if (launches(answer.route)) {
                 return answer;
             }
-        }
+    // A small arena or a strided call can lose the tile and still run the scored choice.
+    if (source == "ring-depth-rule") {
+        auto scored = scored_answer(ask, problem, weight);
+        if (scored && launches(scored->route))
+            return under_policy(std::move(*scored), ask, nullptr);
     }
 
     const auto policy      = ask.policy;

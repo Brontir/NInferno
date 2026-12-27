@@ -11,7 +11,10 @@ vector verify edges, the speed profile's width bands (`kRmmaMidMinTokens`, `kTil
 `tiled_speed_pays`, `nvfp4_tiled_route`, the two of a prompt's small BF16 matrices (`kFewRows`,
 `kStagedMinK`), the half-the-L2 rule for NVFP4 (`nvfp4_half_l2` in
 `route_authorities.cpp`, with its weight-bytes factor) and, in the same file, the R8 table's
-one-token gate, the narrow register-MMA fallback tiles and the source of the lane count,
+one-token gate, the narrow register-MMA fallback tiles, the source of the lane count and
+the width, instruction and row budgets for ranking short int8 ring grids (`rank_short_ring`),
+the cache budget for logical traffic (`short_ring_alternative`) and the depth, saved
+launch and useful bytes of a narrow grid (`narrow_ring`),
 `spread_smem` with its table of measured boards, the verify widths (`kR8VerifyTokens`,
 `kMmqMinTokens`; `kMmqVerifyMinTokens` is in format_rules.h), Volta's routes, the byte thresholds of the register
 MMA and the three constants of the ring tile's CTAs an SM (`kRingBankShare`, `kRingRichBytes`,

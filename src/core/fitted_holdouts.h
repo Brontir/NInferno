@@ -632,7 +632,24 @@ inline constexpr Holdout h_volta_copy_bound = Holdout::none(
     "route_rules.h at kVoltaCopyMinDramGbps; generic_gemm.cpp",
     "the same bound as choice_constants.h kVoltaCopyMinDramBps (the estimate's copy)");
 
+// The final traffic guard used the RTX 4070 Ti as well. Keep the 824-call
+// RTX 4070 Ti SUPER sweep separate from the common model trace.
+inline constexpr auto kRingRankHoldout = Holdout::quoted(
+    "Relative before startup on RTX 4060 Ti, 4090, 5070 Ti and 5090, plus RTX 4070 Ti for "
+    "the cache guard. Qwen4-35B-A3B UD-IQ3_XXS, a 747-call grid and narrow and wide sweeps",
+    "On the 824-call RTX 4070 Ti SUPER sweep held out from the rule changes, excess time over "
+    "the best admitted projection fell from 4.39 to 3.24 %. Of 103 changes, 97 won over 3 % "
+    "and two lost up to 12.8 %. All 37 additional switches away from a prequantized R8 "
+    "won over 3 %. The isolated timings are not in the repository",
+    "docs/maintainer/route-regret.md at rank_short_ring and narrow_ring");
+
 inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
+    {kRouteRules, "narrow_ring: parallelism", kRingRankHoldout},
+    {kRouteRules, "narrow_ring: useful bytes", kRingRankHoldout},
+    {kRouteRules, "narrow_ring: saved quantization", kRingRankHoldout},
+    {kRouteRules, "rank_short_ring: instruction budget", kRingRankHoldout},
+    {kRouteRules, "rank_short_ring: row budget", kRingRankHoldout},
+    {kRouteRules, "short_ring_alternative: logical traffic", kRingRankHoldout},
     {kRouteRules, "kRingVerifyUnits",
      Holdout::quoted(
          "timings of the 16-bit ring tile against the board's other route on an RTX 3060 and an "

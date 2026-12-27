@@ -64,6 +64,61 @@ ranking, a duel or a shortlist says of one alone: isolated Store timings do not 
 quantization and the product of planes a pair saves. Only the time of whole rounds [beside a
 companion](#the-companions-tile-is-for-whole-rounds) sends its halves to the tile.
 
+#### Where the fit has no score for Ring
+
+Before local timings, the verify rule and the ranking share the same starting order
+with the duel (`untimed_relative`). Two decisions use the work of the actual tile.
+Both require an accepted ranking. Neither gives Ring a fictitious score.
+
+* At two to eight tokens a long K can leave a matrix kernel with very few independent
+  groups of 16 rows. `narrow_ring` requires fewer groups than SMs and at least one pair
+  of superblocks per group. It checks that the actual ring grid creates more CTAs,
+  quantizes its input directly and stays light. Count all warps including the tails,
+  add the quantizer instructions and divide by useful weight bytes. Above
+  `kRingHeavyInstructions` keep the scored choice. This matters for expensive codecs.
+  Geometry alone lost 56% on Q6_K 16 by 2048 at T=2 on RTX 5090.
+  If the scored route would first launch a separate quantizer for R8, a direct
+  tile that supplies at least as many CTAs as R8 can remove that launch. In this
+  case apply the ordinary light-codec bound to the tile itself.
+  The authority is `ring-depth-rule`. If workspace, alignment or the arena's signal
+  bytes prevent a direct launch, recheck the original scored choice. This initial
+  preference applies only with at most one lane and without a companion, even with
+  `--start-timing off`. The host's `duel` describes the menu in an ordinary arena.
+* At nine to 32 tokens many weight-tokens can still leave few independent row tiles.
+  For an int8 tile with a separate activation launch, `rank_short_ring` lets the
+  ranking try another route up to `tile.rows * tile.superblocks` weight rows per SM.
+  The instructions must fit in one SM issue slot during the weight's DRAM read,
+  allowing a fresh quantization per unit and the headroom of `ring_hides_quantizer`.
+  At 32 columns a Q8 unit reads 34,816 bytes for 6,640 tile instructions plus 2,040
+  for quantization. It fits at 3.34 bytes per SM clock and falls outside at 4.38.
+  `short_ring_alternative` charges all logical traffic to half the L2. Count the
+  weight once per token tile, the activation for every reader and the output once
+  (`route_traffic`). This is a conservative budget on requests. Actual cache misses
+  depend on the execution. On the 824-call sweeps below, charging just the weight
+  let through 42 losses over 3% on RTX 4090 and 53 on RTX 4070 Ti. Charging all
+  traffic leaves two and three but costs wins on the RTX 4060 Ti.
+
+The development boards were RTX 4060 Ti, 4090, 5070 Ti and 5090. The final cache
+guard also used the RTX 4070 Ti. The checks use a host replay of the unaccompanied
+relative policy, with the same measured candidates before and after. Loss is the
+sum of chosen times over the sum of the fastest admitted times minus one. For a
+profile, weight both sums by its projection frequencies. Average percentages over
+boards equally. These are isolated projection costs. A startup duel, a companion
+or a graph that never runs a particular width can change the result in serving.
+
+* The same Qwen4 35B A3B UD-IQ3_XXS profile on eight boards (the five above and
+  RTX 2080 Ti, 3090 and 4070 Ti SUPER), 266 measured calls per board. Mean loss
+  before timing fell from 2.86 to 2.20%. The weighted share within 3% rose from
+  65.33 to 78.13%. The profile came from one RTX 4090 and was also used in
+  development. The RTX 2080 Ti has no such tile and its choices were identical.
+* A stress grid of 253 narrow A8 calls in Q4_K, Q6_K and Q8 and 571 wider Q8
+  calls, one vote per shape and width, on the same boards except RTX 2080 Ti.
+  Mean loss fell from 3.21 to 2.15%. Of 722 changes, 690 won more than 3% and
+  seven lost more than 3%. The 824-call sweep on RTX 4070 Ti SUPER stayed closed
+  until the rules were fixed. There loss fell from 4.39 to 3.24%. Two changes
+  lost about 13%, Q8 at 768 rows and 24 tokens, K 5120 and 6144. Its common
+  model profile had already been seen. The existing fit was left intact.
+
 The host tool accepts the same per-projection query as below with `"relative":true`.
 For example, send this line to `ninferno_route_analyzer_host route-analyzer --execution --launch graph`.
 
@@ -99,8 +154,8 @@ contains ranked legal candidates with a parallel `relative_scores` array, lowest
 An active fit can still abstain on an individual call. Scores compare candidates of one
 call only.
 
-The first candidate takes the call. Where it is a kernel of another family than the
-evidence walk's route, it needs a lead over that route of `fit_margin` score units. A
+For the `relative` authority, the first candidate takes the call. Where it belongs to a
+different family from the evidence walk, it needs a lead of `fit_margin` score units. A
 schedule of the walk's own family needs none, and neither does a walk's route the ranking
 does not hold. A race times a kernel alone, over rotated weights, and what it leaves out
 belongs to the family: the kernel a round runs before it, and the activation preparation a
@@ -222,10 +277,15 @@ The duels are held before the served graphs are captured:
   to eight tokens every width is a call of its own; past eight a width stands for its tile of
   eight, and its upper edge is timed. A round of several sequences keeps the walk's ggml
   matrix kernel here too. The ring tile has no inputs in the ranking. From two to eight tokens
-  it is timed all the same: first in the menu where its rule (`ring_verify`) gives it the call,
-  last in a format or at a width the rule does not name. There the duel stands over the rule. The
-  wider calls of the rule's formats have none, and beside a companion [the rounds
-  decide](#the-companions-tile-is-for-whole-rounds).
+  it enters first where the untimed call takes it and last where it is another option.
+  On wider calls of the verify rule, time just the tile against the ranking's first route,
+  in the same budget. The untimed choice comes first. The same timing can still answer
+  across lane counts where the actual menu permits it. If the narrow ring rule changes
+  the first route between one and several lanes, a winner must beat each incumbent by
+  2 % to displace it. The rule protecting several-lane MMQ remains in force. An int8 tile
+  beside a companion never enters an isolated duel.
+  The new incumbent and mixed graph choices invalidate previous results once
+  (duel schema 5 and round schema 2).
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in
@@ -259,8 +319,9 @@ The duels are held before the served graphs are captured:
 The kernel that reads weights ahead of the ring tile ([DECISIONS 132](decisions.md)) pays where it
 follows all the large calls of a round. Where it follows a few it costs more than it brings, for the
 others wait for its places on the SMs ([DECISIONS 137](decisions.md)). The row of one call shows
-neither. So on a board that has it no duel sets the tile against another kernel. Where the tile's
-rule gives it a call it keeps the call, and for the other calls of up to eight tokens the rounds
+neither. So an isolated duel cannot change the companion's int8 tile. Wide calls keep their
+static choice, including the short grid exception above. Explicit `--round-tiles on` keeps
+the ruled tile. For the other calls of up to eight tokens the rounds
 decide before the duels are held (`--round-tiles auto`, the default; `on` gives every such round
 the tile and `off` none, without timing). This is no duel, and it has its own key, file and
 authority. A start that times nothing (`--start-timing off`) times no round either and reads no

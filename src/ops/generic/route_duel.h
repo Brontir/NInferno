@@ -192,6 +192,9 @@ struct DuelCall {
 struct DuelResult {
     std::optional<Route> route;
     std::vector<std::pair<std::string, double>> times_us; // by route_name, or "own"
+    // A close race can keep a different incumbent at another lane count.
+    std::optional<Route> keep_if_first{};
+    void check_incumbent(Route other);
 };
 
 // What a start tells of the calling thread's device.
