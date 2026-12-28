@@ -2271,3 +2271,20 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3S07 (2026-12-28) — MoE staging compact prefix
+
+- **Regime.** Offloaded MoE, per-layer staging and background prestaging. Up to 1024
+  experts, one 256-thread CTA for each plan.
+- **Counted law.** Both plans compact by ID with eight shared-memory scan levels and
+  17 CTA barriers. Each thread covers at most four experts. A warp scan followed by
+  one shared exchange of the eight totals removes 16 barriers and preserves stable order.
+- **Frozen gate.** Expect 1.20x for prestaging and held-cache calls, require >=1.05x
+  group median there and no repeated >2% control losses on partial and empty cache.
+  Check exact copy lists, slot map, output tables and counters against a serial host plan.
+- **Measured.** Two CUDA graph ABBA passes on GV100, 2080 Ti, 3090, four Ada and two
+  Blackwell cards. Prestaging or fully held plans gave 1.089x median (1203/1575 at
+  >=1.05x), below the 1.20x prediction. Prestaging alone gave 1.138x. RTX 5070 Ti
+  was only 1.036x on the combined target. Across all 4455 cells median was 1.041x
+  (0.991–1.267x, 17 below parity, none repeatedly below 0.98x). Host plan checks
+  passed. The protected scope is the plan kernel alone, without the following weight copy.

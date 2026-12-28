@@ -255,6 +255,10 @@ ninferno_add_op_test(ninferno_prepare_masked_block_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_prepare_masked_block.cpp"
   LIBRARIES ninferno_ops)
 
+ninferno_add_op_test(ninferno_moe_staging_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_staging.cpp"
+  LIBRARIES ninferno_ops)
+
 ninferno_add_op_test(ninferno_gemma4_moe_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gemma4_moe.cpp"
   LIBRARIES ninferno_ops)
