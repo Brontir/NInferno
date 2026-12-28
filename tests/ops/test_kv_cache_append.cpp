@@ -802,6 +802,115 @@ CyclicKVCacheLayerView cyclic_view(GuardedDeviceBuffer& k, GuardedDeviceBuffer& 
     };
 }
 
+// A pitched pair from a packed projection. The rows cross both page and ring boundaries.
+int run_projected_prefix(int d, bool cyclic) {
+    constexpr int width = 5, batch = 2, padded = kDFlash2Window + 8;
+    const int h            = kKVHeads * d;
+    const int stride       = 3 * h;
+    const bool bias        = d == 64;
+    const int pitch        = cyclic ? padded : kPhysicalPages;
+    const std::size_t size = std::size_t(h) * pitch * (cyclic ? batch : kPage);
+    const std::vector<std::int32_t> selectors{1, 0}, counts{5, 2}, pages{2, 0, 1, 4, 5, 3};
+    std::vector<std::int32_t> positions(width * batch);
+    for (int i = 0; i < width * batch; ++i) positions[i] = (cyclic ? kDFlash2Window - 2 : 62) + i;
+    std::vector<std::uint16_t> packed(stride * width * batch), shifts(h), gain(d);
+    std::vector<float> freq(d / 2);
+    for (int i = 0; i < stride * width * batch; ++i)
+        packed[i] = f32_to_bf16(float((i * 13) % 371 - 185) / 64.f);
+    packed[2 * h] = f32_to_bf16(1.e6f);
+    for (int i = 0; i < h; ++i) shifts[i] = f32_to_bf16(float(i % 11 - 5) / 256.f);
+    for (int i = 0; i < d; ++i) gain[i] = f32_to_bf16(0.75f + float(i % 7) / 8.f);
+    for (int i = 0; i < d / 2; ++i) freq[i] = std::pow(1.e7f, -2.f * i / d);
+
+    auto data = to_device(packed), shift = to_device(shifts), weight = to_device(gain);
+    auto inv = to_device(freq), pos = to_device(positions), n = to_device(counts);
+    auto lanes = to_device(selectors), table = to_device(pages);
+    GuardedDeviceBuffer k(2 * size), v(2 * size);
+    Tensor input(data.p, DType::BF16, {stride, width * batch});
+    Tensor offsets = bias ? Tensor(shift.p, DType::BF16, {h}) : Tensor{};
+    const ops::KVCachePrefixProjection src{input.slice(0, h, h),
+                                           input.slice(0, 2 * h, h),
+                                           offsets,
+                                           offsets,
+                                           Tensor(weight.p, DType::BF16, {d}),
+                                           Tensor(inv.p, DType::FP32, {d / 2}),
+                                           1.e-6f,
+                                           1.125f};
+    const Tensor p(pos.p, DType::I32, {width, batch}), c(n.p, DType::I32, {batch});
+    const Tensor l(lanes.p, DType::I32, {batch});
+    const auto append = [&](const ops::KVCachePrefixProjection& source) {
+        if (cyclic) {
+            CyclicKVCacheLayerView cache{
+                .k               = Tensor(k.data(), DType::BF16, {d, padded, kKVHeads, batch}),
+                .v               = Tensor(v.data(), DType::FP16, {d, padded, kKVHeads, batch}),
+                .capacity        = kDFlash2Window,
+                .padded_capacity = padded,
+                .num_kv_heads    = kKVHeads,
+                .head_dim        = d,
+                .lane_capacity   = batch};
+            ops::kv_cache_append_prefix(source, p, c, l, {0, width}, cache, nullptr);
+        } else {
+            PagedKVBatchLayerView cache{
+                .k_pages      = Tensor(k.data(), DType::BF16, {d, kPage, pitch, kKVHeads}),
+                .v_pages      = Tensor(v.data(), DType::FP16, {d, kPage, pitch, kKVHeads}),
+                .block_tables = Tensor(table.p, DType::I32, {kLogicalPages, batch}),
+                .head_dim     = d,
+                .num_kv_heads = kKVHeads,
+                .storage      = KvCacheStorage::BFloat16};
+            ops::kv_cache_append_prefix(source, p, c, l, {0, width}, cache, nullptr);
+        }
+    };
+    append(src);
+    cuda_synchronize();
+    const auto got = from_device<std::uint16_t>(k.data(), size);
+    std::vector<std::uint16_t> expected_v(size, 0xa5a5);
+    std::vector<bool> live(size);
+    std::vector<double> x(d);
+    int failures = 0;
+    for (int b = 0; b < batch; ++b)
+        for (int j = 0; j < counts[b]; ++j) {
+            const int t = b * width + j, at = positions[t], lane = selectors[b];
+            for (int head = 0; head < kKVHeads; ++head) {
+                const int row =
+                    cyclic ? (lane * kKVHeads + head) * padded + at % kDFlash2Window
+                           : (head * pitch + pages[lane * kLogicalPages + at / kPage]) * kPage +
+                                 at % kPage;
+                double sum = 0;
+                for (int i = 0; i < d; ++i) {
+                    const int f        = head * d + i;
+                    const float offset = bias ? bf16_to_f32(shifts[f]) : 0.f;
+                    x[i]               = double(bf16_to_f32(packed[t * stride + h + f])) + offset;
+                    sum += x[i] * x[i];
+                    const float value       = bf16_to_f32(packed[t * stride + 2 * h + f]) + offset;
+                    expected_v[row * d + i] = bf16_bits_to_f16_bits(f32_to_bf16(value));
+                    live[row * d + i]       = true;
+                }
+                const double scale = 1. / std::sqrt(sum / d + src.eps);
+                for (int i = 0; i < d; ++i) x[i] *= scale * bf16_to_f32(gain[i]);
+                for (int i = 0; i < d; ++i) {
+                    const double angle = double(at) * freq[i % (d / 2)];
+                    const double ref   = src.rotary_scale *
+                                       (x[i] * std::cos(angle) +
+                                        (i < d / 2 ? -1. : 1.) * x[i ^ (d / 2)] * std::sin(angle));
+                    const double error = std::abs(bf16_to_f32(got[row * d + i]) - ref);
+                    if (!(error <= .008 * std::abs(ref) + .006)) ++failures;
+                }
+            }
+        }
+    for (std::size_t i = 0; i < size; ++i)
+        if (!live[i] && got[i] != 0xa5a5) ++failures;
+    failures += verify_exact("projected V", from_device<std::uint16_t>(v.data(), size), expected_v);
+    failures += k.verify_guards("projected K") + v.verify_guards("projected V");
+    auto bad   = src;
+    bad.k_norm = bad.k_norm.slice(0, 0, d - 1);
+    try {
+        append(bad);
+        ++failures;
+    } catch (const std::invalid_argument&) {}
+    if (failures) std::cerr << "projected prefix D=" << d << " cyclic=" << cyclic << " failed\\n";
+    return failures;
+}
+
 int run_case(int tokens, int commit_count, int first_position, bool cyclic,
              std::vector<std::int32_t> mapping = {}, int min_count = 0,
              int cyclic_capacity = kDFlashWindow) {
@@ -1642,6 +1751,10 @@ int main(int argc, char** argv) {
     failures += run_case(1, 1, 63, false, {2, 3, 4});
     failures += run_case(16, 7, 60, false, {5, 1, 4}, 5);
     failures += run_case(16, 16, 120, false, {2, 5, 0});
+    for (int d : {64, 128}) {
+        failures += run_projected_prefix(d, true);
+        failures += run_projected_prefix(d, false);
+    }
     failures += run_case(1, 0, kDFlashWindow - 1, true);
     failures += run_case(1, 1, 2 * kDFlashWindow - 1, true);
     failures += run_case(16, 7, 2 * kDFlashWindow - 2, true);

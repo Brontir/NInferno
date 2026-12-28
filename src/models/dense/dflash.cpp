@@ -476,8 +476,6 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
         const std::int32_t offset        = local ? skipped : 0;
         const std::int32_t layer_width   = width - offset;
         const std::int32_t layer_columns = layer_width * batch;
-        Tensor value = work.alloc(DType::BF16, {dc.head_dim, dc.kv_heads, layer_width, batch});
-        Tensor key   = work.alloc(DType::BF16, {dc.head_dim, dc.kv_heads, layer_width, batch});
         // The projected keys and values: row slices of the packed projection, or their own.
         Tensor key_src, value_src;
         if (dw.context_kv) {
@@ -493,10 +491,29 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
         }
         // Bias, the per-head key norm and the rotation, in one pass (no queries).
         const Tensor layer_positions = positions.slice(0, offset, layer_width);
+        const std::uint32_t index    = drafter_index_[static_cast<std::size_t>(layer)];
+        // The short BF16 prefix writer transforms each committed head in registers.
+        // Longer prefills and quantized caches retain their two-stage paths.
+        if (layer_columns <= 128 &&
+            (local ? !dflash.local_layer(index).int8
+                   : dflash.full_batch_layer(index).storage == KvCacheStorage::BFloat16)) {
+            const ops::KVCachePrefixProjection source{
+                key_src,          value_src,        weights.key_bias, weights.value_bias,
+                weights.key_norm, dw.rope_inv_freq, dc.rms_norm_eps,  dc.rope_attention_scaling};
+            if (local) {
+                ops::kv_cache_append_prefix(source, layer_positions, local_counts, lanes,
+                                            local_envelope, dflash.local_layer(index), s);
+            } else {
+                ops::kv_cache_append_prefix(source, layer_positions, commit_counts, table_rows,
+                                            envelope, dflash.full_batch_layer(index), s);
+            }
+            continue;
+        }
+        Tensor value = work.alloc(DType::BF16, {dc.head_dim, dc.kv_heads, layer_width, batch});
+        Tensor key   = work.alloc(DType::BF16, {dc.head_dim, dc.kv_heads, layer_width, batch});
         prepare_keys_values(weights, key_src, value_src, layer_positions.view({layer_columns}),
                             key.view({dc.head_dim, dc.kv_heads, layer_columns}),
                             value.view({dc.head_dim, dc.kv_heads, layer_columns}), s);
-        const std::uint32_t index = drafter_index_[static_cast<std::size_t>(layer)];
         if (local) {
             ops::kv_cache_append_prefix(key, value, layer_positions, local_counts, lanes,
                                         local_envelope, dflash.local_layer(index), s);
