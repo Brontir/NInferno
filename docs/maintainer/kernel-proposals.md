@@ -2293,6 +2293,40 @@ largest envelope is 262144.
   Q8_0 on an RTX 4060 Ti loses up to 14 % to ggml's kernel. A ring tile of 96 columns is the kernel for
   them.
 
+### CW412. Hold the FOLD window base angle across rows of each key tile
+
+Stacked on CW402. Partition the row walk by frequency. When the warp count is odd, two passes
+cover complementary halves of a 64-pair row. Each thread keeps its FP64-reduced base phase for a
+whole stripe, preserving the existing row-angle composition and shared-memory swizzle. Neither
+the far-query rotation nor the final merge is timed here.
+
+Compared every BF16 accumulator bit and FP32 maximum and denominator bit with the original
+partial kernel. Both BF16/FP16 and G64 INT8 pages are covered, with physical pages deliberately
+reused in the largest logical tables. The ordinary Qwen full DFlash cache uses INT8. Added paged
+BF16 and INT8 FOLD cases covering the four warp counts. Extremely short rows can lose time, and
+even-warp grids on SM120 gain less. No change in precision or model selection.
+
+Two A/B/B/A CUDA Graph sweeps. Seven replays per leg. Timing covers the complete 32-key window
+partial kernel with generated query, cache and page table data. T1,4,5,8,9,12,13,16, batches
+1,2,8, windows 64 to 2048. Nominal length 1 includes zero-length rows. Large positions reach
+261729. One measurement per full block of split outputs.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 112.781 | 101.102 | 1.116× | 0.974× | 2457/3072 |
+| RTX 2080 Ti | 66.825 | 53.619 | 1.246× | 0.886× | 2575/3072 |
+| RTX 3090 | 35.103 | 22.120 | 1.587× | 0.923× | 2688/3072 |
+| RTX 4060 Ti | 33.397 | 20.994 | 1.591× | 0.935× | 2689/3072 |
+| RTX 4070 Ti | 27.929 | 17.694 | 1.578× | 0.928× | 2688/3072 |
+| RTX 4070 Ti SUPER | 26.577 | 16.964 | 1.567× | 0.928× | 2689/3072 |
+| RTX 4090 | 22.974 | 14.765 | 1.556× | 0.919× | 2689/3072 |
+| RTX 5070 Ti | 18.930 | 14.639 | 1.293× | 0.860× | 1919/3072 |
+| RTX 5090 | 16.003 | 12.412 | 1.289× | 0.913× | 2031/3072 |
+| All targets | 32.939 | 23.304 | 1.413× | 0.860× | 22425/27648 |
+| BF16, nominal length ≥17 | 36.626 | 24.118 | 1.519× | 0.939× | 11250/12096 |
+| G64, nominal length ≥17 | 41.756 | 28.637 | 1.458× | 0.957× | 11164/12096 |
+| Nominal length 1, both formats | 9.906 | 10.046 | 0.986× | 0.860× | 11/3456 |
+
 ### AO. A Gated DeltaNet's control over a prompt's call: K split among CTAs (DECISIONS 152): built before its entry
 - **Regime.** The norm, two matrices of a row a head (32 x 4096, 48 x 5120, BF16 or Q8_0) and the two
   gates over a prompt's call of up to 4 096 tokens, every board.

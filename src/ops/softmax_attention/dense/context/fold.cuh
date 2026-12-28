@@ -22,21 +22,29 @@ template <int Threads>
 __device__ __forceinline__ void fold_rotate_tile(__nv_bfloat16* tile, int rows, double base, int tid) {
     constexpr int D    = 128;
     constexpr int Half = D / 2;
-    for (int item = tid; item < rows * Half; item += Threads) {
-        const int row  = item / Half;
-        const int pair = item - row * Half;
+    // A second pass covers the other half of the frequencies for odd
+    // warp counts. The inner loop visits only rows with the same pair.
+    constexpr int Passes = Threads % Half == 0 ? 1 : 2;
+#pragma unroll
+    for (int pass = 0; pass < Passes; ++pass) {
+        const int first = tid + pass * Threads;
+        if (first >= rows * Half) continue;
+        const int pair = first % Half;
         float s0, c0;
         rope_angle_sincos(base * kDflashRopeInvFrequency[pair], &s0, &c0);
-        float s1, c1;
-        sincosf(static_cast<float>(row * kDflashRopeInvFrequency[pair]), &s1, &c1);
-        const float c    = c0 * c1 - s0 * s1; // cos(a + b)
-        const float s    = s0 * c1 + c0 * s1; // sin(a + b)
-        __nv_bfloat16& x = tile[row * D + context_query_swz(row, pair)];
-        __nv_bfloat16& y = tile[row * D + context_query_swz(row, pair + Half)];
-        const float xf   = __bfloat162float(x);
-        const float yf   = __bfloat162float(y);
-        x                = __float2bfloat16(xf * c - yf * s);
-        y                = __float2bfloat16(yf * c + xf * s);
+#pragma unroll 4
+        for (int row = first / Half; row < rows; row += Threads * Passes / Half) {
+            float s1, c1;
+            sincosf(static_cast<float>(row * kDflashRopeInvFrequency[pair]), &s1, &c1);
+            const float c    = c0 * c1 - s0 * s1; // cos(a + b)
+            const float s    = s0 * c1 + c0 * s1; // sin(a + b)
+            __nv_bfloat16& x = tile[row * D + context_query_swz(row, pair)];
+            __nv_bfloat16& y = tile[row * D + context_query_swz(row, pair + Half)];
+            const float xf   = __bfloat162float(x);
+            const float yf   = __bfloat162float(y);
+            x                = __float2bfloat16(xf * c - yf * s);
+            y                = __float2bfloat16(yf * c + xf * s);
+        }
     }
 }
 
