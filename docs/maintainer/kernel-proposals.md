@@ -7269,6 +7269,11 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 
 - Gap-map regime and counted law. The first staged key and value tile follows an expensive Hadamard transform. Move the query scales into the not-yet-live half expansion buffer and start K and V together with that transform.
 - Prediction before timing. 1.05–1.25x speedup for grouped quantized attention, over NA54 if it wins. Compare with
+
+### NA82. Exchange only complementary fragments across two KV warp slices
+
+- Gap-map regime and counted law. Every output warp can keep half of its own accumulators and write only the half the other warp needs. Reduce each owned output from one local and one remote FP32 contribution in ascending split order.
+- Prediction before timing. 1.05–1.2x speedup for GroupedDecode BF16, relative to NA81 if selected. Compare with
   be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
   where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
   initial checks. The bounds estimate issue and latency savings on the full kernel.
@@ -7330,6 +7335,26 @@ smaller than 5% each in the pilot. They form one scheduling change here.
 #### Measurements
 
 Synthetic CUDA Graph kernel timing on the listed GPUs against the NA55 parent.
+GroupedDecode on the native BF16 path. Keep the low eight query rows
+and rolling page table window in registers. Two KV partners retain
+half of their own value fragments and publish the complementary
+half. Both participate in the epilogue, still using weights in
+the original KV order. No change in schedule, cache format, split
+counts, reduction order or workspace. Predicated loads skip inactive
+rows. Turing retains shared staging after a forced candidate measured
+0.834×. Volta has a separate width-one implementation.
+
+The pilot measured the exchange alone at 1.01–1.02×. Publish it
+together with the query/page lifetime change as one kernel design.
+Compare all four supported geometries, the two-SM-wave production
+target, fixed and extended capacities, cached calls, masks and
+fused append. Check every partial, statistic and complete cache byte.
+The public identity test runs the one-D-warp reference and the
+two-D-warp production schedule independently.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
 Two ABBA passes with different seeds. Each leg uses the median of seven
 warm CUDA event times with reused buffers. Compute the ratio of the two leg
 means per comparison, then geometric means across comparisons. The minimum
@@ -7655,3 +7680,14 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | K8V4 | 12240 | 18.885 | 17.904 | 1.055× | 0.900× | 6450 | 539 |
 | Single tile of queries | 21600 | 17.621 | 16.660 | 1.058× | 0.892× | 12499 | 967 |
 | Two query tiles | 2880 | 29.255 | 28.364 | 1.031× | 0.927× | 515 | 325 |
+| 3090 | 440 | 8.589 | 7.971 | 1.078× | 0.998× | 336 | 1 |
+| 4060ti | 440 | 6.467 | 5.952 | 1.087× | 0.996× | 362 | 3 |
+| 4070tis | 440 | 6.208 | 5.688 | 1.091× | 0.998× | 382 | 1 |
+| 4070ti | 440 | 5.962 | 5.492 | 1.085× | 0.947× | 370 | 7 |
+| 4090 | 440 | 5.506 | 5.074 | 1.085× | 0.969× | 362 | 5 |
+| 5070ti | 440 | 5.553 | 5.143 | 1.080× | 0.984× | 308 | 42 |
+| 5090 | 440 | 5.278 | 4.839 | 1.091× | 0.857× | 348 | 24 |
+| All | 3080 | 6.147 | 5.665 | 1.085× | 0.857× | 2468 | 83 |
+| Append | 1232 | 6.208 | 5.784 | 1.073× | 0.857× | 918 | 37 |
+| Read-only | 1232 | 5.911 | 5.397 | 1.095× | 0.909× | 1061 | 26 |
+| Ragged | 616 | 6.519 | 5.983 | 1.090× | 0.923× | 489 | 20 |

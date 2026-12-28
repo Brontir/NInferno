@@ -72,6 +72,10 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
     // accumulator registers across the key loop instead of Q's 64 and O's 128 at D=256, which
     // ptxas spilled on sm_75/80/86/89, reloading Q from local memory every tile (#856).
     constexpr bool kLowRowsOnly = kBf16KvLowRowsOnly<G, S>;
+    // The D-split kernel keeps just the eight live Q rows in 32
+    // registers per lane on native BF16. Turing's conversion and
+    // emulated BF16 paths keep the shared staging above.
+    constexpr bool RegisterDecode = kLowRowsOnly && S::kWarpsKV == 2 && NINFERNO_HAS_CP_ASYNC;
     constexpr int kRowHalves    = kLowRowsOnly ? 1 : 2;
     // Aligned: one KV warp, and a row's split closes on a key tile boundary.
     static_assert(!Aligned || S::kWarpsKV == 1);
@@ -115,6 +119,21 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
             static_cast<std::int64_t>(batch) * width * G::QHeads * partition.capacity;
         partial.sum += static_cast<std::int64_t>(batch) * width * G::QHeads * partition.capacity;
     }
+    [[maybe_unused]] unsigned low[QKKs][2];
+    if constexpr (RegisterDecode) {
+        const int row = lane >> 2;
+        const int h   = head * G::GroupSize + row;
+#pragma unroll
+        for (int k = 0; k < QKKs; k++) {
+#pragma unroll
+            for (int j = 0; j < 2; j++) {
+                const auto p = causal_q_index<G>(h, k * 16 + 8 * j + 2 * (lane & 3), 0);
+                low[k][j]    = row < G::GroupSize && live > 0
+                                   ? mma_a_bf16(__ldg(reinterpret_cast<const unsigned*>(q + p)))
+                                   : 0u;
+            }
+        }
+    }
     const auto neutral = [&]() {
         for (int i = tid; i < M * (D / 2); i += S::kThreads) {
             const int row = row_begin + i / (D / 2), d = i % (D / 2) * 2;
@@ -157,11 +176,20 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
         if constexpr (!Aligned) neutral();
         return;
     }
-    // kLowRowsOnly: Q's rows 0-7, prepared for the MMA (mma_a_bf16), after the K and V tiles;
-    // the first key tile's barrier publishes them.
+    int page_window                = -Storage::kPageWindow;
+    [[maybe_unused]] int page_slot = 0;
+    if constexpr (RegisterDecode) {
+        page_window = start >> kPagedKVPageShift;
+        page_slot =
+            lane < div_up(end, kPagedKVPageSize) - page_window ? table[page_window + lane] : 0;
+    }
+    // Shared fallback for kLowRowsOnly: Q's rows 0-7, prepared for the MMA (mma_a_bf16), after the
+    // K and V tiles; the first key tile's barrier publishes them.
     [[maybe_unused]] auto* q_s = storage->qkv + 2 * N * D;
     [[maybe_unused]] unsigned q_frag[kLowRowsOnly ? 1 : QKKs][4];
-    if constexpr (kLowRowsOnly) {
+    if constexpr (RegisterDecode) {
+        // Loaded directly above.
+    } else if constexpr (kLowRowsOnly) {
         for (int i = tid; i < 8 * (D / 8); i += S::kThreads) {
             const int row = i / (D / 8), d = i % (D / 8) * 8, packed = row_begin + row;
             const int token = packed / G::GroupSize,
@@ -222,7 +250,7 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
     [[maybe_unused]] const CausalAlignedRow own[2] = {
         Aligned ? CausalKvPartition::aligned_row(qabs[0]) : CausalAlignedRow{},
         Aligned ? CausalKvPartition::aligned_row(qabs[1]) : CausalAlignedRow{}};
-    int page_window = -Storage::kPageWindow;
+
     for (int k0 = start; k0 < end; k0 += N) {
         if constexpr (Aligned) {
             // Every lane joins the sum reduction; a closing row is uniform over its four lanes.
@@ -258,13 +286,19 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
             page_window = logical_page;
             const int page_count =
                 min(Storage::kPageWindow, div_up(end, kPagedKVPageSize) - page_window);
-            for (int i = tid; i < page_count; i += S::kThreads)
-                storage->pages[i] = table[page_window + i];
-            __syncthreads();
+            if constexpr (RegisterDecode) {
+                page_slot = lane < page_count ? table[page_window + lane] : 0;
+            } else {
+                for (int i = tid; i < page_count; i += S::kThreads)
+                    storage->pages[i] = table[page_window + i];
+                __syncthreads();
+            }
         }
-        bf16_kv_load_grouped_tile<G, S>(k_s, v_s, cache_k, cache_v, input,
-                                        storage->pages[logical_page - page_window], head, k0, end,
-                                        first, tid);
+        bf16_kv_load_grouped_tile<G, S>(
+            k_s, v_s, cache_k, cache_v, input,
+            RegisterDecode ? __shfl_sync(0xffffffffu, page_slot, logical_page - page_window)
+                           : storage->pages[logical_page - page_window],
+            head, k0, end, first, tid);
         cp_commit();
         cp_wait<0>();
         __syncthreads();
@@ -281,8 +315,12 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
             for (int k = 0; k < QKKs; ++k) {
                 unsigned qa[2];
                 const int d = k * 16 + ((lane >> 3) & 1) * 8;
-                ldmatrix_x2(qa[0], qa[1],
-                            smem_addr(q_s + (lane & 7) * D + causal_swizzle(lane & 7, d)));
+                if constexpr (RegisterDecode) {
+                    qa[0] = low[k][0];
+                    qa[1] = low[k][1];
+                } else
+                    ldmatrix_x2(qa[0], qa[1],
+                                smem_addr(q_s + (lane & 7) * D + causal_swizzle(lane & 7, d)));
 #pragma unroll
                 for (int n = 0; n < QKNt; ++n) {
                     unsigned bf[2];
@@ -437,7 +475,53 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
         sums[0] = state[0].sum;
         sums[1] = state[1].sum;
     }
-    if constexpr (S::kWarpsKV > 1) {
+    if constexpr (RegisterDecode) {
+        // The loop's final barrier released the K/V tile. Each warp
+        // now publishes just the columns its partner will own. Combine
+        // the local half with that remote half in original KV order.
+        const int half = PVNt / 2;
+        const int at   = warp_kv * M + gid;
+        if (lid == 0 && warp_d == 0) {
+            storage->maximum[at] = m[0];
+            storage->sum[at]     = sums[0];
+        }
+#pragma unroll
+        for (int n = 0; n < PVNt; ++n) {
+            if ((n / half) != warp_kv) {
+                const int d = d0 + n * 8 + 2 * lid;
+                *reinterpret_cast<float2*>(storage->reduction + at * D + d) =
+                    make_float2(acc[n][0], acc[n][1]);
+            }
+        }
+        __syncthreads();
+        if (gid >= G::GroupSize) return;
+        const float peak = fmaxf(storage->maximum[gid], storage->maximum[M + gid]);
+        const float w0   = bf16_kv_state_weight(storage->maximum[gid], storage->sum[gid], peak);
+        const float w1 =
+            bf16_kv_state_weight(storage->maximum[M + gid], storage->sum[M + gid], peak);
+        float sum = 0.f;
+        sum += w0 * storage->sum[gid];
+        sum += w1 * storage->sum[M + gid];
+#pragma unroll
+        for (int n = 0; n < half; ++n) {
+            const int d = d0 + (warp_kv * half + n) * 8 + 2 * lid;
+            const auto v0 =
+                warp_kv == 0 ? make_float2(acc[n][0], acc[n][1])
+                             : *reinterpret_cast<const float2*>(storage->reduction + gid * D + d);
+            const auto v1 =
+                warp_kv == 1
+                    ? make_float2(acc[n + half][0], acc[n + half][1])
+                    : *reinterpret_cast<const float2*>(storage->reduction + (M + gid) * D + d);
+            float a = 0, b = 0;
+            a += w0 * v0.x;
+            b += w0 * v0.y;
+            a += w1 * v1.x;
+            b += w1 * v1.y;
+            bf16_kv_store_pair<G, true>(partial, nullptr, head * G::GroupSize + gid, 0, d, width,
+                                        split, a, b, peak, sum);
+        }
+        return;
+    } else if constexpr (S::kWarpsKV > 1) {
         __syncthreads();
 #pragma unroll
         for (int j = 0; j < kRowHalves; ++j) {
