@@ -219,7 +219,11 @@ private:
 
     const TensorInfo& info() const {
         const auto& tensor = checkpoint_.readable(name_);
-        if (tensor.shape != source_shape_) {
+        // A stack of matrices [n, rows, columns] is the one matrix [n rows, columns] in memory.
+        const auto& own    = tensor.shape;
+        const bool stacked = own.size() == 3 && source_shape_.size() == 2 &&
+                             own[0] * own[1] == source_shape_[0] && own[2] == source_shape_[1];
+        if (own != source_shape_ && !stacked) {
             throw std::runtime_error(name_ + ": expected source shape " +
                                      shape_text(source_shape_) + ", got " +
                                      shape_text(tensor.shape));
