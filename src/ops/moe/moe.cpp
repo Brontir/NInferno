@@ -1735,6 +1735,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         }
     }
     run_shared_late();
+    // Reserve NT=1 for a one-token call. Its gate/up uses token zero
+    // and its down projection has one slot per selected expert. Even a
+    // custom one-column plan on multiple tokens needs the general route.
+    const int r8_slots = std::min(t, std::max(2, p.job_columns));
     GemmArgs grouped;
     grouped.job_expert   = static_cast<const int*>(ws.job_expert.data);
     grouped.job_begin    = static_cast<const int*>(ws.job_begin.data);
@@ -1816,8 +1820,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.r8_lanes  = r8_lanes(w.gate_up);
             const int rows = r8_schedule_info(p.gate_up_r8).rows_per_cta() * (32 / args.r8_lanes);
             launch_r8_gemm(generic::codec_of(w.gate_up), is_frag(w.gate_up), first, p.gate_up_r8,
-                           std::min(t, p.job_columns), args,
-                           dim3(blocks(g.inter, rows), static_cast<unsigned>(jobs)), stream);
+                           r8_slots, args, dim3(blocks(g.inter, rows), static_cast<unsigned>(jobs)),
+                           stream);
         } else {
             const auto s   = schedule_info(p.gate_up_schedule);
             args.sub_tiles = sub_tiles(p.gate_up_schedule);
@@ -1877,7 +1881,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                 args.combine         = combine_args(ws, g, c, epilogue, out, t, false);
             }
             launch_r8_gemm(generic::codec_of(w.down), is_frag(w.down), Stage::Down, p.down_r8,
-                           std::min(t, p.job_columns), args,
+                           r8_slots, args,
                            dim3(blocks(g.hidden, rows), static_cast<unsigned>(jobs)), stream);
         } else {
             const auto s   = schedule_info(p.down_schedule);

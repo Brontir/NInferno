@@ -17,12 +17,19 @@ extern __shared__ __align__(16) unsigned char moe_r8_shared[];
 // GemmArgs::pdl: the plan and the activation come from the producer.
 pdl::wait_for_dependencies();
 const int job = static_cast<int>(blockIdx.y);
-if (job >= *a.job_total) return;
+constexpr bool kDecodeDown = NT == 1 && St == Stage::Down && !kRelocated && kSpan > 1;
+if constexpr (!kDecodeDown) {
+    if (job >= *a.job_total) return;
+} else {
+    // At T=1 the top-k choices are distinct. The grid has exactly
+    // top_k jobs, and the slot and job prefixes are identical.
+    assert(job < *a.job_total && a.job_begin[job] == job && a.job_count[job] == 1);
+}
 const int expert = a.job_expert[job];
-const int col0   = a.job_begin[job];
+const int col0   = kDecodeDown ? job : a.job_begin[job];
 // At most NT slots: the launch takes the least NT that holds the plan's jobs.
 assert(a.job_count[job] <= NT);
-const int count = min(NT, a.job_count[job]);
+const int count = kDecodeDown ? 1 : min(NT, a.job_count[job]);
 
 const int tid    = static_cast<int>(threadIdx.x);
 const int lane   = tid & 31;

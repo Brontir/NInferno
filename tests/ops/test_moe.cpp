@@ -795,6 +795,14 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
             ++failures;
         }
     };
+    // Even one-slot jobs can belong to distinct tokens. A forced
+    // width-one plan must not specialize them as single-token decode.
+    if (!shared) {
+        auto single_job        = forced(2, 0, 0);
+        single_job.job_columns = 1;
+        const Run run          = run_op(c, l, x, 0, 2, residual, &single_job);
+        same_bytes(run, reference, both, 0, c.label + " R8 width-one jobs");
+    }
     for (const std::int32_t t : widths) {
         if (t > both) {
             std::cerr << c.label << ": width " << t << " past the SIMT router's " << both << '\n';
