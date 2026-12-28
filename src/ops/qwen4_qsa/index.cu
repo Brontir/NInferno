@@ -201,36 +201,36 @@ __global__ void __launch_bounds__(P* RS)
         for (int h = 0; h < Heads; ++h) acc[r][h] = 0.0F;
     if (j < nv_last) {
 #pragma unroll 2
-    for (int c = 0; c < kDim / 8; ++c) {
-        const uint4 packed = key[c];
-        float k[8];
-        const auto unpack = [](unsigned w, float& lo, float& hi) {
-            lo = __uint_as_float(w << 16);
-            hi = __uint_as_float(w & 0xffff0000U);
-        };
-        unpack(packed.x, k[0], k[1]);
-        unpack(packed.y, k[2], k[3]);
-        unpack(packed.z, k[4], k[5]);
-        unpack(packed.w, k[6], k[7]);
+        for (int c = 0; c < kDim / 8; ++c) {
+            const uint4 packed = key[c];
+            float k[8];
+            const auto unpack = [](unsigned w, float& lo, float& hi) {
+                lo = __uint_as_float(w << 16);
+                hi = __uint_as_float(w & 0xffff0000U);
+            };
+            unpack(packed.x, k[0], k[1]);
+            unpack(packed.y, k[2], k[3]);
+            unpack(packed.z, k[4], k[5]);
+            unpack(packed.w, k[6], k[7]);
 #pragma unroll
-        for (int r = 0; r < RR; ++r)
+            for (int r = 0; r < RR; ++r)
 #pragma unroll
-            for (int h = 0; h < Heads; ++h) {
-                const float* qv = qs + ((rs * RR + r) * kHeads + first_head + h) * kDim + c * 8;
-                const float4 a  = *reinterpret_cast<const float4*>(qv);
-                const float4 d  = *reinterpret_cast<const float4*>(qv + 4);
-                float s         = acc[r][h];
-                s               = fmaf(a.x, k[0], s);
-                s               = fmaf(a.y, k[1], s);
-                s               = fmaf(a.z, k[2], s);
-                s               = fmaf(a.w, k[3], s);
-                s               = fmaf(d.x, k[4], s);
-                s               = fmaf(d.y, k[5], s);
-                s               = fmaf(d.z, k[6], s);
-                s               = fmaf(d.w, k[7], s);
-                acc[r][h]       = s;
-            }
-    }
+                for (int h = 0; h < Heads; ++h) {
+                    const float* qv = qs + ((rs * RR + r) * kHeads + first_head + h) * kDim + c * 8;
+                    const float4 a  = *reinterpret_cast<const float4*>(qv);
+                    const float4 d  = *reinterpret_cast<const float4*>(qv + 4);
+                    float s         = acc[r][h];
+                    s               = fmaf(a.x, k[0], s);
+                    s               = fmaf(a.y, k[1], s);
+                    s               = fmaf(a.z, k[2], s);
+                    s               = fmaf(a.w, k[3], s);
+                    s               = fmaf(d.x, k[4], s);
+                    s               = fmaf(d.y, k[5], s);
+                    s               = fmaf(d.z, k[6], s);
+                    s               = fmaf(d.w, k[7], s);
+                    acc[r][h]       = s;
+                }
+        }
     }
     if constexpr (Shares > 1) {
 // The output owner still applies the four ReLUs and weights in head order.
