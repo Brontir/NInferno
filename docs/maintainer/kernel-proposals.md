@@ -2311,3 +2311,39 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 4.643 → 3.775 | 1.230× | 5.595 → 4.558 | 1.227× | 0.999× |
 
 - **Decision.** Each CTA computes both the embedding RMS norm and the per-stream hidden RMS norm. Retain up to ten strided values from each input across the reduction for grids of at most 128 blocks and at most two blocks per SM. Larger grids or widths above 2560 use the original streaming loop. The per-lane and warp summation order stays unchanged. Checked independent FP64 paired RMS norms and weights, BF16 results, guard words, 1–8 streams, and hidden widths 127–4608.
+
+### WFX09. Normalize the MTP token embedding once per column
+- **Regime.** Qwen4 MTP prompt and decode stem with multiple HC streams.
+  WFX02 keeps both source rows in registers, but repeats the embedding
+  normalization and gain reads for every hidden stream.
+- **Law.** Use a single embedding CTA per token alongside one hidden
+  CTA per stream. The embedding CTA broadcasts the rounded normalized
+  value to every packed stream. This eliminates S−1 identical embedding
+  reductions and their operand loads at the cost of one additional CTA.
+- **Frozen prediction.** 1.1–1.35× over 68cdcdda2 on sufficiently wide
+  prompts. Short sequences may favor the existing two-row CTA.
+- **Acceptance.** Byte-exact packed output for supplied embeddings and
+  several stream counts, with an independent FP64 test. Require ≥1.05×
+  over the strongest existing implementation on multiple generations,
+  and no repeatable losses over 3% in active cases.
+- **Observed.** 1.723× geometric mean over
+  882 active cells, 1.895× at T≤16 and
+  1.548× over 216 displaced-row controls.
+  A uses the 68cdcdda2 register-retained MTP pack including its large-grid fallback. Two ABBA sweeps per cell. Each leg is the
+  median of nine CUDA Graph replays. The table shows medians of
+  leg-pair means across sweeps, with geometric mean and minimum
+  over each GPU's active cells.
+
+| GPU | D2048 S4 T1 (μs) | A/B | D2048 S4 T128 (μs) | A/B | Mean | Min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 5.912 → 2.848 | 2.076× | 17.037 → 11.981 | 1.422× | 1.810× | 1.206× |
+| RTX 2080 Ti | 5.576 → 2.629 | 2.121× | 17.020 → 13.390 | 1.271× | 1.733× | 1.186× |
+| RTX 3090 | 4.151 → 1.926 | 2.155× | 13.012 → 8.276 | 1.572× | 1.895× | 1.276× |
+| RTX 4060 Ti | 3.104 → 1.406 | 2.207× | 11.655 → 7.051 | 1.653× | 1.728× | 1.040× |
+| RTX 4070 Ti | 3.159 → 1.408 | 2.244× | 8.829 → 5.046 | 1.750× | 1.787× | 1.106× |
+| RTX 4070 Ti SUPER | 3.283 → 1.406 | 2.335× | 9.673 → 5.232 | 1.849× | 1.880× | 1.119× |
+| RTX 4090 | 3.342 → 1.507 | 2.218× | 5.432 → 4.423 | 1.228× | 1.935× | 1.228× |
+| RTX 5070 Ti | 3.536 → 2.265 | 1.561× | 9.280 → 6.022 | 1.541× | 1.379× | 0.993× |
+| RTX 5090 | 3.636 → 2.341 | 1.553× | 5.336 → 3.616 | 1.476× | 1.455× | 0.971× |
+
+- **Decision.** Use the split for widths 1,536–3,072 divisible by 256. Allow up to 256 columns for four streams and 64 for two or three. The generic three-stream grid lost up to 7.5% at T128 on RTX 5070 Ti. The first dynamic broadcast also lost 3.5% at four streams with displaced inputs. Fixing the store count in that path recovered the lost time.
