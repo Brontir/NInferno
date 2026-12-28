@@ -653,6 +653,62 @@ __device__ __forceinline__ void stage_activation(const GemmArgs& a, int col0, in
 #endif
 }
 
+// A short R8 down activation has at most half a warp of 32-value
+// blocks per slot. Four lanes share each block, so both slots fit in
+// one CTA pass. The high and low halves retain the existing slot order.
+template <bool Sums>
+__device__ __forceinline__ void stage_short_down(const GemmArgs& a, int col0, int count,
+                                                 int x_blocks, int tid, uint4* x_lo, uint4* x_hi,
+                                                 float* x_scale, float* x_sum) {
+    const auto* x   = static_cast<const __nv_bfloat16*>(a.x);
+    const int tasks = count * x_blocks;
+
+    const int task  = tid / 4;
+    const int part  = tid & 3;
+    const auto mask = __ballot_sync(0xffffffffu, task < tasks);
+    if (task < tasks) {
+        const auto v = load_vec<uint4>(x + static_cast<std::int64_t>(col0) * a.ldx + tid * 8);
+        const unsigned raw[4] = {v.x, v.y, v.z, v.w};
+        float vals[8];
+        float amax = 0.0F;
+#pragma unroll
+        for (int p = 0; p < 4; ++p) {
+            vals[2 * p]     = __uint_as_float(raw[p] << 16);
+            vals[2 * p + 1] = __uint_as_float(raw[p] & 0xffff0000u);
+            amax            = fmaxf(amax, fmaxf(fabsf(vals[2 * p]), fabsf(vals[2 * p + 1])));
+        }
+        amax            = fmaxf(amax, __shfl_xor_sync(mask, amax, 2, 4));
+        amax            = fmaxf(amax, __shfl_xor_sync(mask, amax, 1, 4));
+        const float inv = amax > 0.0F ? 127.0F / amax : 0.0F;
+        unsigned words[2];
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            unsigned word = 0;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int q = max(-127, min(127, __float2int_rn(vals[4 * i + j] * inv)));
+                word |= (static_cast<unsigned>(q) & 0xffu) << (8 * j);
+            }
+            words[i] = word;
+        }
+        auto* plane = part < 2 ? x_lo : x_hi;
+        store_vec(reinterpret_cast<uint2*>(plane + task) + (part & 1),
+                  make_uint2(words[0], words[1]));
+        int sum = 0;
+        if constexpr (Sums) {
+            sum = __dp4a(static_cast<int>(words[0]), 0x01010101, 0);
+            sum = __dp4a(static_cast<int>(words[1]), 0x01010101, sum);
+            sum += __shfl_xor_sync(mask, sum, 2, 4);
+            sum += __shfl_xor_sync(mask, sum, 1, 4);
+        }
+        if (part == 0) {
+            const float scale = amax / 127.0F;
+            x_scale[task]     = scale;
+            if constexpr (Sums) x_sum[task] = scale * static_cast<float>(sum);
+        }
+    }
+}
+
 // Below sm_80 an SM must have the registers for four CTAs, 128 a thread at four warps: ptxas gave
 // Q6_K at eight slots 133, a CTA fewer (RTX 2080 Ti, the stage 7 to 20 % behind the kernel of four
 // slots). From sm_80 on every kernel is within them by itself, and on sm_120a the bound is taken as
@@ -666,12 +722,23 @@ __device__ __forceinline__ void stage_activation(const GemmArgs& a, int col0, in
 template <class C, class S, int NT, Stage St>
 __global__ NINFERNO_MOE_R8_BOUNDS(S) void moe_r8_kernel(GemmArgs a) {
     constexpr bool kRelocated = false;
+    constexpr bool kShortDown = false;
 #include "ops/moe/moe_r8_body.inc"
 }
 
 template <class C, class S, int NT, Stage St>
 __global__ NINFERNO_MOE_R8_BOUNDS(S) void relocated_moe_r8(GemmArgs a) {
     constexpr bool kRelocated = true;
+    constexpr bool kShortDown = false;
+#include "ops/moe/moe_r8_body.inc"
+}
+
+template <class C, class S, int NT, bool Relocated>
+__global__ NINFERNO_MOE_R8_BOUNDS(S) void short_down_moe_r8(GemmArgs a) {
+    constexpr Stage St        = Stage::Down;
+    constexpr bool kRelocated = Relocated;
+    constexpr bool kShortDown = true;
+    static_assert(NT <= 2 && S::kThreads >= 128);
 #include "ops/moe/moe_r8_body.inc"
 }
 
@@ -689,6 +756,19 @@ void launch_moe_r8_slots(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
         staged + static_cast<std::size_t>(staged > 0 ? moe_r8_grid_offset<C>(slots, k)
                                                      : generic::r8_smem_bytes(slots, k, C::kMin));
     const pdl::LaunchConfig launch{grid, dim3(S::kThreads), smem, stream};
+    if constexpr (St == Stage::Down && NT <= 2 && S::kThreads >= 128) {
+        // Keep the larger calls on their existing register allocation.
+        if (k <= 16 * 32 && args.ldx == k) {
+            if (args.expert_codes != nullptr) {
+                CUDA_CHECK(pdl::launch(launch, args.pdl != 0, false,
+                                       short_down_moe_r8<C, S, NT, true>, args));
+            } else {
+                CUDA_CHECK(pdl::launch(launch, args.pdl != 0, false,
+                                       short_down_moe_r8<C, S, NT, false>, args));
+            }
+            return;
+        }
+    }
     if (args.expert_codes != nullptr) {
         CUDA_CHECK(pdl::launch(launch, args.pdl != 0, false, relocated_moe_r8<C, S, NT, St>, args));
     } else {
