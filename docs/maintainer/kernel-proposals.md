@@ -2108,6 +2108,40 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - The served-round share is to be measured with nsys on a DFlash2 run. Both are follow-ups in
     #1626.
 
+### CW395. Stage the split denominator and weights once for DFlash context attention
+
+Use one warp to read up to two panels of split statistics for plain and window context
+attention. Pair splits i and i+32 before the warp tree, round the products individually, and
+publish the weights and denominator at a single block barrier. Keep the numerator FMA chain in
+split order. The existing strided path remains available if a plan ever has more than 64 live
+splits.
+
+All BF16 output bytes compared against the original reducer before timing. Added public
+fragmented cases either side of the panel boundary with sparse backing for a large envelope. The
+plain and window calls use the same helper. These CUDA timings use the plain wrapper with
+generated partials, outside the paged K/V reads. Direct attention without splits does not enter
+the reducer. No end-to-end claim.
+
+Two A/B/B/A CUDA Graph sweeps. Each leg takes the median of seven replays with 2 to 32 launches
+depending on rows. Compared to be4cf0f8b at D64 Q64 and D128 Q32. Token counts 1, 2, 4, 7, 8, 9,
+12, 16, batches 1, 2, 8. Covers short, extended and underfilled plans, including live lengths
+smaller than the envelope. Timing includes count resolution and output stores.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 9.125 | 6.565 | 1.390× | 1.083× | 1632/1632 |
+| RTX 2080 Ti | 10.646 | 6.659 | 1.599× | 1.088× | 1632/1632 |
+| RTX 3090 | 7.346 | 4.872 | 1.508× | 1.060× | 1632/1632 |
+| RTX 4060 Ti | 8.195 | 4.890 | 1.676× | 0.954× | 1621/1632 |
+| RTX 4070 Ti | 5.956 | 3.707 | 1.607× | 1.231× | 1632/1632 |
+| RTX 4070 Ti SUPER | 5.889 | 3.853 | 1.528× | 1.091× | 1632/1632 |
+| RTX 4090 | 4.766 | 3.408 | 1.399× | 1.055× | 1632/1632 |
+| RTX 5070 Ti | 5.516 | 3.722 | 1.482× | 0.999× | 1617/1632 |
+| RTX 5090 | 4.303 | 3.179 | 1.354× | 0.993× | 1607/1632 |
+| All targets | 6.583 | 4.385 | 1.501× | 0.954× | 14637/14688 |
+| D64 Q64 | 7.272 | 4.669 | 1.558× | 0.978× | 7335/7344 |
+| D128 Q32 | 5.959 | 4.119 | 1.447× | 0.954× | 7302/7344 |
+
 ### AM. The ring tile: a verify's weight read once, by every SM, to the end (PR B): built before its entry
 - **Regime.** A dense projection of a speculative round: 5 to 64 tokens (streams × (drafts + 1)), GGUF
   block formats, boards with `mma.sync` on int8 (sm_80 on).
