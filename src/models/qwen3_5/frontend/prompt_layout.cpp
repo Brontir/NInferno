@@ -162,7 +162,8 @@ PromptLayout inspect_prompt_layout(const text::TemplateOutput& output,
                                                  : find_marker(output, reasoning->close, open_end);
                     result.starts_in_reasoning =
                         open_end != std::string::npos && close_think == std::string::npos;
-                    result.reasoning_open_allowed = body.find(marker) == std::string_view::npos;
+                    result.reasoning_open_allowed =
+                        body.find(marker) == std::string_view::npos;
                 }
             }
         }

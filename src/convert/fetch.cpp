@@ -1107,8 +1107,8 @@ public:
     Resolved resolve(const std::string& repo, const std::string& commit,
                      const RemoteFile& file) override {
         Resolved out;
-        out.url = endpoint_ + "/models/" + repo + "/resolve/" + url_path(commit) + "/" +
-                  url_path(file.path);
+        out.url        = endpoint_ + "/models/" + repo + "/resolve/" + url_path(commit) + "/" +
+                         url_path(file.path);
         out.size       = file.size;
         out.sha256     = file.sha256;
         out.authorized = true;
@@ -1382,8 +1382,7 @@ std::vector<RemoteFile> choose_files(const Listing& listing, const FetchOptions&
         std::vector<const RemoteFile*> named;
         for (const auto& file : listing.files) {
             const auto name = ascii_lower(std::filesystem::path(file.path).filename().string());
-            if (name == want && gguf_auxiliary_file(name) &&
-                name.find("mmproj") == std::string::npos &&
+            if (name == want && gguf_auxiliary_file(name) && name.find("mmproj") == std::string::npos &&
                 name.find("imatrix") == std::string::npos) {
                 named.push_back(&file);
             }
@@ -1502,7 +1501,6 @@ RepoQuant listed_quant_for(const std::vector<RepoQuant>& quants, const std::stri
         const RepoQuant* entry;
         const RemoteFile* file;
     };
-
     std::map<std::string, std::uint64_t> groups;
     std::map<std::string, std::vector<Member>> members;
     for (const auto& q : quants) {
@@ -1513,7 +1511,7 @@ RepoQuant listed_quant_for(const std::vector<RepoQuant>& quants, const std::stri
             members[group].push_back({&q, &file});
         }
     }
-    const auto chosen    = gguf_group_for_quant(groups, quant, repo);
+    const auto chosen   = gguf_group_for_quant(groups, quant, repo);
     const auto& of      = members.at(chosen);
     const RepoQuant* one = of.front().entry;
     const bool whole     = std::all_of(of.begin(), of.end(), [&](const Member& m) {
@@ -3056,8 +3054,8 @@ RepoListing list_quants(const std::string& spec, const FetchOptions& options) {
             // Beside the model, not a model (gguf_auxiliary_file, the fetch's own rule): a model
             // whose name holds DFlash2 or Assistant (a merge, a fine-tune) is a quantization.
             const bool sidecar = gguf_auxiliary_file(name);
-            auto label         = gguf_quant_label(file.path);
-            const auto group   = gguf_group(fs::path(file.path).filename().string());
+            auto label       = gguf_quant_label(file.path);
+            const auto group = gguf_group(fs::path(file.path).filename().string());
             const auto key =
                 sidecar || label.empty() ? "file:" + file.path : "quant:" + ascii_lower(label);
             if (label.empty() || sidecar) {
