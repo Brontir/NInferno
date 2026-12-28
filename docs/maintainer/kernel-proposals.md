@@ -1625,6 +1625,39 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and a parity word) would remove the plain call's second barrier (~2 us a step, 0.02 % of a
   ~10 ms token); not worth the state-contract change before the family runs e2e.
 
+### CW47. Rotate quantized QSA queries in warp registers
+
+One warp transforms a 256-element BF16 query. XOR shuffles exchange the first five Hadamard
+butterfly stages. The last three operate on each lane’s eight registers. Keep the signs, FP32
+evaluation order, exact 1/16 scale and final BF16 rounding. Applies to rotated FP8 and INT8 key
+paths only. BF16 cache dispatch and other RoPE kernels are unchanged.
+
+Check every output byte, with aligned and one-element-offset buffers, 16 and 24 heads, widths 1
+to 2048 and batches 1 to 32. Additional untimed zero and arbitrary BF16 patterns. Use 64 calls
+per graph through 262144 elements, 16 through 1048576 and six above. Long widths stress the
+kernel in isolation. Some attention dispatches bypass this rotation, including the dedicated
+INT8 row route.
+
+Synthetic CUDA graph ABBA against be4cf0f8b. Each letter is the median of seven replays after
+warmup. Two runs reverse the width or capacity sweep. Speedup is (A1+A2)/(B1+B2) for the
+isolated kernel, excluding host overhead. Geometric means include both sweeps and the minimum
+uses individual ABBA comparisons. No throughput claim for a whole model.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 7.163 | 4.648 | 1.541× | 1.206× | 136/136 |
+| RTX 2080 Ti | 8.689 | 3.935 | 2.208× | 1.209× | 136/136 |
+| RTX 3090 | 6.548 | 3.066 | 2.136× | 1.305× | 136/136 |
+| RTX 4060 Ti | 8.161 | 3.162 | 2.581× | 1.279× | 136/136 |
+| RTX 4070 Ti | 5.660 | 2.403 | 2.355× | 1.273× | 136/136 |
+| RTX 4070 Ti SUPER | 5.501 | 2.453 | 2.242× | 1.279× | 136/136 |
+| RTX 4090 | 4.016 | 2.307 | 1.741× | 1.217× | 136/136 |
+| RTX 5070 Ti | 4.389 | 2.053 | 2.138× | 1.139× | 136/136 |
+| RTX 5090 | 2.756 | 1.768 | 1.559× | 1.110× | 136/136 |
+| At most 16 rows | 1.545 | 1.130 | 1.368× | 1.110× | 432/432 |
+| Over 16 rows | 11.162 | 4.447 | 2.510× | 1.218× | 792/792 |
+| All | 5.554 | 2.742 | 2.026× | 1.110× | 1224/1224 |
+
 ### AE. MoE router top-k select on four warps at small widths (#1359, PR #1403): built before its entry
 - **Regime.** The generic MoE's SIMT router (`router_simt_kernel`) at T 1-4 (and the fused
   select-and-plan at T up to 8), E 256, k 8: Qwen3.6-35B-A3B and Qwen4-35B-A3B decode and verify

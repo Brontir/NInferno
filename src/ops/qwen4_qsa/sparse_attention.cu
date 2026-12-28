@@ -115,23 +115,39 @@ __device__ __forceinline__ SplitRange split_range(int union_count, int live, int
 }
 
 // q in the cache's Hadamard basis for FP8 / INT8 K rows: R q = H q / 16 (H the 256-point
-// Walsh-Hadamard matrix), rounded to BF16. Grid (16, W, B), 256 threads.
-__global__ void __launch_bounds__(kHeadDim)
+// Walsh-Hadamard matrix), rounded to BF16. Grid (heads, W, B), one warp per row.
+__global__ void __launch_bounds__(32)
     qsa_rotate_query_kernel(const __nv_bfloat16* __restrict__ q, __nv_bfloat16* __restrict__ out) {
-    __shared__ float x[kHeadDim];
     const std::int64_t row =
         (static_cast<std::int64_t>(blockIdx.z) * gridDim.y + blockIdx.y) * gridDim.x + blockIdx.x;
-    const int d = threadIdx.x;
-    x[d]        = __bfloat162float(q[row * kHeadDim + d]);
-    __syncthreads();
+    // Preserve all eight butterfly stages. The first five exchange lanes and
+    // the final three exchange the eight registers held by one lane.
+    const int lane = threadIdx.x;
+    float x[8];
 #pragma unroll
-    for (int stride = 1; stride < kHeadDim; stride <<= 1) {
-        const float self = x[d], other = x[d ^ stride];
-        __syncthreads();
-        x[d] = (d & stride) ? other - self : self + other;
-        __syncthreads();
+    for (int i = 0; i < 8; ++i) x[i] = __bfloat162float(q[row * kHeadDim + i * 32 + lane]);
+#pragma unroll
+    for (int stride = 1; stride < 32; stride <<= 1) {
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const float other = __shfl_xor_sync(kFullWarpMask, x[i], stride);
+            x[i]              = (lane & stride) ? other - x[i] : x[i] + other;
+        }
     }
-    out[row * kHeadDim + d] = __float2bfloat16_rn(x[d] * 0.0625F);
+#pragma unroll
+    for (int step = 1; step < 8; step <<= 1) {
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            if ((i & step) == 0) {
+                const float a = x[i], b = x[i + step];
+                x[i]        = a + b;
+                x[i + step] = a - b;
+            }
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+        out[row * kHeadDim + i * 32 + lane] = __float2bfloat16_rn(x[i] * 0.0625F);
 }
 
 // K/V tile stages: two on cp.async builds (the next tile lands while this one computes), one on
@@ -676,7 +692,7 @@ void sparse_attention_cached(const __nv_bfloat16* q, int heads, RowsView r,
     // Quantized K rows hold R k: their scores take R q.
     const auto rotated_query = [&]() {
         Tensor rq = workspace.alloc(DType::BF16, {kHeadDim, kQueryHeads, width * batch});
-        qsa_rotate_query_kernel<<<dim3(kQueryHeads, width, batch), kHeadDim, 0, execution.stream>>>(
+        qsa_rotate_query_kernel<<<dim3(kQueryHeads, width, batch), 32, 0, execution.stream>>>(
             q, static_cast<__nv_bfloat16*>(rq.data));
         CUDA_CHECK(cudaGetLastError());
         return static_cast<const __nv_bfloat16*>(rq.data);
