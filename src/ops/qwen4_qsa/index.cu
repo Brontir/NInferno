@@ -508,11 +508,12 @@ struct CommitLayers {
 };
 
 // Grid (layers, B), 128 threads.
+template <int Anchor>
 __global__ void __launch_bounds__(128)
     qsa_commit_kernel(CommitLayers layers, RowsView rows, const std::int32_t* committed) {
     const int layer = blockIdx.x, b = blockIdx.y, tid = threadIdx.x;
     const int width = rows.width, first = rows.positions[b * width];
-    const int next      = first + committed[b];
+    const int next      = first + committed[b] + Anchor;
     const int head      = max(next - 1, 0) / kPool * kPool; // first member of the last pool begun
     const int table_row = rows.table_rows[b];
     for (int rank = max(first, head); rank < next; ++rank) {
@@ -528,11 +529,12 @@ __global__ void __launch_bounds__(128)
 }
 
 // Grid (layers, B), 128 threads.
+template <int Anchor>
 __global__ void __launch_bounds__(128)
     qsa_commit_warps_kernel(CommitLayers layers, RowsView rows, const std::int32_t* committed) {
     const int layer = blockIdx.x, b = blockIdx.y, tid = threadIdx.x;
     const int width = rows.width, first = rows.positions[b * width];
-    const int next      = first + committed[b];
+    const int next      = first + committed[b] + Anchor;
     const int head      = (next - 1) & ~(kPool - 1); // first member of the last pool begun
     const int table_row = rows.table_rows[b];
     static_assert(kPool == 4 && kDim == 128);
@@ -728,7 +730,8 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
 }
 
 void qwen4_qsa_commit(std::span<const Tensor> index_k, std::span<const Qwen4QsaIndexCache> caches,
-                      const Qwen4QsaRows& rows, const Tensor& committed, cudaStream_t stream) {
+                      const Qwen4QsaRows& rows, const Tensor& committed, cudaStream_t stream,
+                      Qwen4QsaCount count) {
     constexpr const char* op = "qwen4_qsa_commit";
     if (index_k.empty() || index_k.size() != caches.size() ||
         index_k.size() > static_cast<std::size_t>(kMaxCommitLayers))
@@ -752,7 +755,9 @@ void qwen4_qsa_commit(std::span<const Tensor> index_k, std::span<const Qwen4QsaI
         layers.tail_positions[l] = c.tail_positions;
         packed = packed && aligned_to(layers.index_k[l], 8) && aligned_to(c.tail_keys, 8);
     }
-    const auto kernel = packed ? qsa_commit_warps_kernel : qsa_commit_kernel;
+    const bool drafts = count == Qwen4QsaCount::Drafts;
+    const auto kernel = packed ? (drafts ? qsa_commit_warps_kernel<1> : qsa_commit_warps_kernel<0>)
+                               : (drafts ? qsa_commit_kernel<1> : qsa_commit_kernel<0>);
     kernel<<<dim3(static_cast<unsigned>(index_k.size()), batch), 128, 0, stream>>>(
         layers, r, static_cast<const std::int32_t*>(committed.data));
     CUDA_CHECK(cudaGetLastError());

@@ -1666,7 +1666,8 @@ void TextContext::qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std
     }
 }
 
-void TextContext::qwen4_qsa_commit(std::int32_t columns, const Tensor& committed) {
+void TextContext::qwen4_qsa_commit(std::int32_t columns, const Tensor& committed,
+                                   ops::Qwen4QsaCount count) {
     const auto view   = qwen4_qsa_rows(columns);
     const auto axes   = view.rows.rope_positions.ne[2];
     const auto layers = static_cast<std::int32_t>(q4_index_keys_.ne[2]);
@@ -1677,7 +1678,7 @@ void TextContext::qwen4_qsa_commit(std::int32_t columns, const Tensor& committed
             q4_index_keys_.slice(2, l, 1).view({ops::kQwen4QsaIndexDim, view.width, view.batch}));
         caches.push_back(qwen4_qsa_cache(l, false, axes));
     }
-    ops::qwen4_qsa_commit(keys, caches, view.rows, committed, ctx_.stream);
+    ops::qwen4_qsa_commit(keys, caches, view.rows, committed, ctx_.stream, count);
 }
 
 // Qwen4's MTP block (llama.cpp graph_mtp) to its attention's input: eh_proj over
@@ -1886,8 +1887,6 @@ void TextContext::qwen4_commit_round(const Tensor& ids, const Tensor& cache_posi
                               parameters_.qwen4->ple_hash.ngram - 1, s);
     }
     if (qwen4_qsa_available()) {
-        Tensor committed = state.round_committed.slice(0, 0, batch);
-        qwen4_round_committed(accepted.view({batch}), committed, s);
         ScopedPositions cache_binding(active_cache_positions_, cache_positions);
         ScopedPositions rope_binding(active_rope_positions_, rope_positions);
         ScopedValue<const Tensor*> kv_binding(active_kv_table_rows_, &kv_table_rows);
@@ -1896,7 +1895,7 @@ void TextContext::qwen4_commit_round(const Tensor& ids, const Tensor& cache_posi
         ScopedValue<std::int32_t> width_binding(active_sequence_width_, width);
         q4_index_keys_ =
             qwen4_round_index_keys(q4_state(), columns, dimension(config_.full_attention_layers));
-        qwen4_qsa_commit(columns, committed);
+        qwen4_qsa_commit(columns, accepted.view({batch}), ops::Qwen4QsaCount::Drafts);
         q4_index_keys_ = Tensor{};
     }
     qwen4_state_store(q4_state(), destination, kv_table_rows, batch,
@@ -2089,7 +2088,9 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
     t_dump_layer = 99;
     mix(q.head, true, hidden);
     if (carried != nullptr) { qwen4_residual_to_bf16(res[cur], *carried, s); }
-    if (qsa_committed != nullptr && qwen4_qsa_available()) { qwen4_qsa_commit(T, *qsa_committed); }
+    if (qsa_committed != nullptr && qwen4_qsa_available()) {
+        qwen4_qsa_commit(T, *qsa_committed, ops::Qwen4QsaCount::Rows);
+    }
     q4_index_keys_ = Tensor{};
 }
 

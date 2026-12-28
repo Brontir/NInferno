@@ -254,8 +254,8 @@ private:
                              const Tensor& hidden, std::int32_t dense, const Tensor& qn,
                              const Tensor& kn, const Tensor& v, const Tensor& gate, Tensor& a,
                              Phase phase);
-    // Every trunk QSA layer's tail after the call: `committed` device I32 [B] rows a sequence.
-    void qwen4_qsa_commit(std::int32_t columns, const Tensor& committed);
+    // Update all trunk QSA tails from I32 [B] counts in the specified units.
+    void qwen4_qsa_commit(std::int32_t columns, const Tensor& committed, ops::Qwen4QsaCount count);
     // The decode / verify PLE call of `ids` [W, B] (chain form over the token history).
     [[nodiscard]] Qwen4PleCall qwen4_chain_call(const Tensor& ids, std::int32_t width,
                                                 std::int32_t batch, const Tensor& slots,

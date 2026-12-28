@@ -756,7 +756,7 @@ int check_prepare_tails(cudaStream_t stream) {
 
 // Several layers can commit together. One unaligned layer sends the whole call down
 // the scalar path. Both layouts must keep the previous members of a partial pool.
-int check_commit_layers(cudaStream_t stream) {
+int check_commit_layers(cudaStream_t stream, ops::Qwen4QsaCount count) {
     constexpr int width = 4, batch = 4;
     Case c;
     c.width    = width;
@@ -769,7 +769,8 @@ int check_commit_layers(cudaStream_t stream) {
         for (int axis = 0; axis < 3; ++axis) rope[axis * width * batch + i] = 100 + 11 * axis + i;
     }
     const auto dp = to_device_i32(pos), dr = to_device_i32(rope);
-    const auto dc = to_device_i32(std::vector<int>{4, 2, 0, 3});
+    const int anchor = count == ops::Qwen4QsaCount::Drafts ? 1 : 0;
+    const auto dc    = to_device_i32(std::vector<int>{4 - anchor, 2 - anchor, -anchor, 3 - anchor});
     const ops::Qwen4QsaRows rows{Tensor(dp.p, DType::I32, {width, batch}),
                                  Tensor(dr.p, DType::I32, {width, batch, 3}), Tensor{},
                                  Tensor(a.d_table_rows.p, DType::I32, {batch})};
@@ -787,7 +788,7 @@ int check_commit_layers(cudaStream_t stream) {
             f->d_tail.fill(0);
             f->d_tail_pos.fill(0);
         }
-        ops::qwen4_qsa_commit(keys, caches, rows, Tensor(dc.p, DType::I32, {batch}), stream);
+        ops::qwen4_qsa_commit(keys, caches, rows, Tensor(dc.p, DType::I32, {batch}), stream, count);
         cuda_synchronize(stream);
         for (auto* f : {&a, &b}) {
             const auto tail      = from_device<std::uint16_t>(f->d_tail.p, size);
@@ -1534,7 +1535,10 @@ int main(int argc, char** argv) {
             }
     int failures = 0;
     if (only.empty() || only == "prepare_tails") failures += check_prepare_tails(stream) != 0;
-    if (only.empty() || only == "commit_layers") failures += check_commit_layers(stream) != 0;
+    if (only.empty() || only == "commit_layers") {
+        failures += check_commit_layers(stream, ops::Qwen4QsaCount::Rows) != 0;
+        failures += check_commit_layers(stream, ops::Qwen4QsaCount::Drafts) != 0;
+    }
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
             failures += run_case(c, execution) ? 1 : 0;
