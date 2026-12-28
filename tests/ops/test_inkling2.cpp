@@ -146,7 +146,7 @@ int conv_batch_case(int channels, int heads, std::uint32_t seed) {
                             history, {1e-6, 1e-6});
 }
 
-int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed) {
+int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed, bool in_place = false) {
     auto weight = std::vector<float>(std::size_t(channels) * 4);
     fill_uniform(weight, seed, -0.8f, 0.8f);
     std::vector<float> state(std::size_t(channels) * 3, 0.0f);
@@ -157,7 +157,7 @@ int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed) {
     for (std::size_t i = 0; i < history.size(); ++i) { history[i] = state[i]; }
     int failures = 0;
     for (int call = 0; call < 2; ++call) {
-        const int tokens = call == 0 ? 5 : 1;
+        const int tokens = call == 0 ? (in_place ? 21 : 5) : 1;
         auto x        = bf16_values(std::size_t(channels) * tokens, seed + 10 + call, -2.0f, 2.0f);
         auto taps     = bf16_values(std::size_t(heads) * 4 * tokens, seed + 20 + call, -0.5f, 0.5f);
         auto device_x = to_device_bf16(x);
@@ -167,7 +167,7 @@ int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed) {
         Tensor tw(device_weight.p, DType::FP32, {4, channels});
         Tensor tt = dynamic ? Tensor(device_taps.p, DType::BF16, {heads * 4, tokens}) : Tensor();
         const ops::Inkling2ConvState ts{static_cast<float*>(device_state.p), 0, nullptr};
-        Tensor to(device_out.p, DType::BF16, {channels, tokens});
+        Tensor to(in_place ? device_x.p : device_out.p, DType::BF16, {channels, tokens});
         ops::inkling2_conv(tx, tw, tt, heads, ts, to, nullptr);
         cuda_synchronize();
         const double scale = 1.0 / std::sqrt(4.0 * (dynamic ? 2 : 1) + 1.0);
@@ -197,7 +197,8 @@ int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed) {
         }
         failures +=
             verify_pointwise(dynamic ? "inkling2_conv dynamic" : "inkling2_conv",
-                             from_device_bf16(device_out, expected.size()), expected, kBf16Out);
+                             from_device_bf16(in_place ? device_x : device_out, expected.size()),
+                             expected, kBf16Out);
         failures +=
             verify_pointwise("inkling2_conv state", from_device_f32(device_state, history.size()),
                              history, PointwiseCriterion{1e-6, 1e-6});
@@ -463,6 +464,8 @@ int main() {
     failures += conv_case(1024, 8, false, 41u);
     failures += conv_case(1024, 8, true, 51u);
     failures += conv_case(2304, 1, false, 61u);
+    failures += conv_case(1032, 8, true, 62u, true);
+    failures += conv_case(2304, 1, false, 63u, true);
     failures += conv_batch_case(1024, 8, 65u);
     failures += control_case(1032, 5, 66u);
     failures += control_case(4096, 2, 67u);

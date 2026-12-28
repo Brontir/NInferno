@@ -174,33 +174,54 @@ __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
 
 constexpr int kConvThreads = 256;
 
+template <int kStep, bool Dynamic>
 __global__ void conv_kernel(const __nv_bfloat16* x, const float* w, const __nv_bfloat16* taps,
                             int heads, Inkling2ConvState st, __nv_bfloat16* out, int channels,
                             int tokens, float scale) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x, b = blockIdx.y;
     if (c >= channels) { return; }
-    const int head = taps ? c / (channels / heads) : 0;
+    const int head = Dynamic ? c / (channels / heads) : 0;
     float* state   = st.data + (st.slots ? st.slots[b] : b) * st.slot_stride;
     x += static_cast<std::int64_t>(b) * tokens * channels;
     out += static_cast<std::int64_t>(b) * tokens * channels;
-    if (taps) { taps += static_cast<std::int64_t>(b) * tokens * heads * 4; }
+    if constexpr (Dynamic) { taps += static_cast<std::int64_t>(b) * tokens * heads * 4; }
     float u0 = state[c * 3 + 0], u1 = state[c * 3 + 1],
           u2       = state[c * 3 + 2]; // u[t-3], u[t-2], u[t-1]
     const float w0 = w[c * 4 + 0], w1 = w[c * 4 + 1], w2 = w[c * 4 + 2], w3 = w[c * 4 + 3];
-    for (int t = 0; t < tokens; ++t) {
-        const std::int64_t i = static_cast<std::int64_t>(t) * channels + c;
-        const float xt       = bf(x, i);
-        float y              = xt + w0 * u0 + w1 * u1 + w2 * u2 + w3 * xt;
-        if (taps) {
-            const std::int64_t tb = static_cast<std::int64_t>(t) * heads * 4 + head * 4;
-            // lag 0 reads u[t], lag 1 u[t-1], lag 2 u[t-2], lag 3 u[t-3]
-            y += bf(taps, tb + 0) * xt + bf(taps, tb + 1) * u2 + bf(taps, tb + 2) * u1 +
-                 bf(taps, tb + 3) * u0;
+    // A channel owns its history for the entire sequence. Bring the raw inputs in
+    // together before any in-place stores, then advance the history in token order.
+    for (int start = 0; start < tokens;) {
+        float raw[kStep], coeff[kStep][4];
+#pragma unroll
+        for (int j = 0; j < kStep; ++j) {
+            if (start + j < tokens) {
+                raw[j] = bf(x, static_cast<std::int64_t>(start + j) * channels + c);
+                if constexpr (Dynamic) {
+                    const std::int64_t tb =
+                        (static_cast<std::int64_t>(start + j) * heads + head) * 4;
+#pragma unroll
+                    for (int lag = 0; lag < 4; ++lag) coeff[j][lag] = bf(taps, tb + lag);
+                }
+            }
         }
-        out[i] = __float2bfloat16(y * scale);
-        u0     = u1;
-        u1     = u2;
-        u2     = xt;
+#pragma unroll
+        for (int j = 0; j < kStep; ++j) {
+            const int t = start + j;
+            if (t >= tokens) { break; }
+            const std::int64_t i = static_cast<std::int64_t>(t) * channels + c;
+            const float xt       = raw[j];
+            float y              = xt + w0 * u0 + w1 * u1 + w2 * u2 + w3 * xt;
+            if constexpr (Dynamic) {
+                // lag 0 reads u[t], lag 1 u[t-1], lag 2 u[t-2], lag 3 u[t-3]
+                y += coeff[j][0] * xt + coeff[j][1] * u2 + coeff[j][2] * u1 + coeff[j][3] * u0;
+            }
+            out[i] = __float2bfloat16(y * scale);
+            u0     = u1;
+            u1     = u2;
+            u2     = xt;
+        }
+        if (tokens - start <= kStep) { break; }
+        start += kStep;
     }
     state[c * 3 + 0] = u0;
     state[c * 3 + 1] = u1;
@@ -593,11 +614,20 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
              op, "taps must be [heads * 4, T, B] with C % heads == 0");
     }
     const float scale = 1.0F / std::sqrt(4.0F * (dynamic ? 2.0F : 1.0F) + 1.0F);
-    conv_kernel<<<dim3((channels + kConvThreads - 1) / kConvThreads, batch), kConvThreads, 0,
-                  stream>>>(
-        static_cast<const __nv_bfloat16*>(x.data), static_cast<const float*>(weight.data),
-        dynamic ? static_cast<const __nv_bfloat16*>(taps.data) : nullptr, dynamic ? heads : 1,
-        state, static_cast<__nv_bfloat16*>(out.data), channels, tokens, scale);
+    const auto launch = [&](auto kernel) {
+        kernel<<<dim3((channels + kConvThreads - 1) / kConvThreads, batch), kConvThreads, 0,
+                 stream>>>(
+            static_cast<const __nv_bfloat16*>(x.data), static_cast<const float*>(weight.data),
+            dynamic ? static_cast<const __nv_bfloat16*>(taps.data) : nullptr, dynamic ? heads : 1,
+            state, static_cast<__nv_bfloat16*>(out.data), channels, tokens, scale);
+    };
+    if (dynamic) {
+        launch(conv_kernel<1, true>);
+    } else if (tokens < 8) {
+        launch(conv_kernel<1, false>);
+    } else {
+        launch(conv_kernel<8, false>);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
