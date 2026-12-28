@@ -41,4 +41,17 @@ void embedding(const Tensor& ids, const Weight& table, Tensor& out, cudaStream_t
 bool try_embedding_norm(const Tensor& ids, const Weight& table, float scale, const Tensor& weight,
                         float eps, Tensor& x, Tensor& out, cudaStream_t stream);
 
+/**
+ * Op: masked_embedding
+ *
+ * Prepare the same [W,B] I32 IDs and positions as prepare_masked_block, then
+ * gather each ID from table into contiguous BF16 out [D,W*B]. The columns
+ * after the first have the same mask embedding even past the valid extent.
+ * The two input contracts apply, including W=1..16, B=1..8, in-range token
+ * IDs and disjoint outputs. The operation has no workspace.
+ */
+void masked_embedding(const Tensor& anchors, const Tensor& lengths, const Tensor& valid_columns,
+                      std::int32_t mask_id, const Weight& table, Tensor& ids, Tensor& positions,
+                      Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops
