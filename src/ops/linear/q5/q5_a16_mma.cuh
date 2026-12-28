@@ -28,6 +28,7 @@ void q5_a16_mma_kernel(
     std::int32_t cols,
     std::int32_t padded_k, std::int32_t token_begin) {
     // clang-format on
+    constexpr bool kPanel = Schedule::kScaleLoadMode == Q5ScaleLoad::Panel128;
     constexpr bool kFull = Full;
     constexpr int BM     = Schedule::kBlockRows;
     constexpr int BN     = Schedule::kBlockTokens;
@@ -93,6 +94,10 @@ void q5_a16_mma_kernel(
             if constexpr (kFull) {
                 cp_async<16, Schedule::kActivationCache>(
                     dst, &x[static_cast<std::int64_t>(col) * k + kk]);
+            } else if constexpr (kPanel) {
+                const bool valid = col < cols;
+                cp_async_zfill<16, Schedule::kActivationCache>(
+                    dst, &x[static_cast<std::int64_t>(valid ? col : 0) * k + kk], valid ? 16 : 0);
             } else {
                 if (col < cols && kk + 8 <= k) {
                     cp_async<16, Schedule::kActivationCache>(
@@ -114,7 +119,7 @@ void q5_a16_mma_kernel(
             const int group     = row_group - local_row * GPB;
             const int row       = row0 + local_row;
             auto* dst = &Cr[stage][row_group * Q5RowSplitStorage::kCodeBytesPerGroup + half * 16];
-            if constexpr (kFull) {
+            if constexpr (kFull || kPanel) {
                 const std::int64_t group_index =
                     static_cast<std::int64_t>(row) * groups_per_row + group0 + group;
                 cp_async<16, Schedule::kWeightCache>(
@@ -130,6 +135,19 @@ void q5_a16_mma_kernel(
                     store_vec(dst, make_int4(0, 0, 0, 0));
                 }
             }
+        }
+
+        if constexpr (kPanel) {
+            // A K128 tile uses two groups. Each 16-byte scale copy supplies
+            // four consecutive tiles. Alternate slots only on a panel boundary.
+            if (tid < BM) {
+                const auto gi = static_cast<std::int64_t>(row0 + tid) * groups_per_row + group0;
+                cp_async<16, Schedule::kWeightCache>(&Hr[stage][tid * 16], high + gi * 8);
+                if ((group0 & 7) == 0)
+                    cp_async<16, Schedule::kWeightCache>(&Sr[(group0 / 8) % S][tid * 16],
+                                                         scales + gi * 2);
+            }
+            return;
         }
 
         constexpr int kHighGroups = GPB % 2 == 0 ? 2 : 1;
@@ -214,21 +232,41 @@ void q5_a16_mma_kernel(
 
     auto decode_weight = [&](int stage, int k_tile) {
         const int scale_group = (k_tile * BK) / Q5RowSplitStorage::kGroupK;
-        for (int local_row = warp; local_row < BM; local_row += Schedule::kWarps) {
-            auto* dst = &As[local_row * BK];
+        if constexpr (kPanel) {
+            // One lane decodes a complete aligned stripe. The XOR permutation
+            // moves eight-code chunks intact, so one vector can store all pairs.
 #pragma unroll
-            for (int group = 0; group < GPB; ++group) {
-                const int staged_group = local_row * GPB + group;
-                const std::uint8_t* scale_ptr =
-                    &Sr[stage][staged_group * SB + (Schedule::kScaleLoadMode == Q5ScaleLoad::Pair32
-                                                        ? ((scale_group + group) & 1) *
-                                                              Q5RowSplitStorage::kScaleBytesPerGroup
-                                                        : 0)];
-                const __nv_bfloat162 weights = Q5MmaDecodeAtom::decode_pair(
-                    Cr[stage], Hr[stage], scale_ptr, staged_group, lane);
-                const int shared_col =
-                    q5_mma_swizzle_k64(local_row, group * Q5RowSplitStorage::kGroupK + 2 * lane);
-                store_vec(&dst[shared_col], weights);
+            for (int chunk = tid; chunk < BM * GPB * 8; chunk += Schedule::kThreads) {
+                const int row          = chunk / 16;
+                const int group        = (chunk / 8) & 1;
+                const auto* scales_row = &Sr[(scale_group / 8) % S][row * 16];
+                const auto scale =
+                    reinterpret_cast<const __half*>(scales_row)[(scale_group & 7) + group];
+                const auto word = *reinterpret_cast<const unsigned*>(&Cr[stage][chunk * 4]);
+                unsigned packed[4];
+                Q5MmaDecodeAtom::decode_eight(word, &Hr[stage][chunk], __half2float(scale), packed);
+                const int col = q5_mma_swizzle_k64(row, (chunk % 16) * 8);
+                *reinterpret_cast<uint4*>(&As[row * BK + col]) =
+                    make_uint4(packed[0], packed[1], packed[2], packed[3]);
+            }
+        } else {
+            for (int local_row = warp; local_row < BM; local_row += Schedule::kWarps) {
+                auto* dst = &As[local_row * BK];
+#pragma unroll
+                for (int group = 0; group < GPB; ++group) {
+                    const int staged_group = local_row * GPB + group;
+                    const std::uint8_t* scale_ptr =
+                        &Sr[stage]
+                           [staged_group * SB + (Schedule::kScaleLoadMode == Q5ScaleLoad::Pair32
+                                                     ? ((scale_group + group) & 1) *
+                                                           Q5RowSplitStorage::kScaleBytesPerGroup
+                                                     : 0)];
+                    const __nv_bfloat162 weights = Q5MmaDecodeAtom::decode_pair(
+                        Cr[stage], Hr[stage], scale_ptr, staged_group, lane);
+                    const int shared_col = q5_mma_swizzle_k64(
+                        local_row, group * Q5RowSplitStorage::kGroupK + 2 * lane);
+                    store_vec(&dst[shared_col], weights);
+                }
             }
         }
     };
