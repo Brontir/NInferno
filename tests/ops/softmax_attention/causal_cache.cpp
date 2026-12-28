@@ -3685,6 +3685,13 @@ int run_storage_cases(DeviceExecutionView execution, KvCacheStorage storage) {
     if (storage != KvCacheStorage::BFloat16) {
         failures += run_quantized_causal_cases(execution, storage);
     } else {
+        // Complete cache tiles, a mixed append tile, and a page tail.
+        for (const auto& g : kGeometries) {
+            failures +=
+                run_a1_case(execution, g, storage, {3, 127, 192, 751u}, MappingPattern::Fragmented);
+            failures +=
+                run_a3_case(execution, g, storage, {4, 126, 192, 752u}, MappingPattern::Offset);
+        }
         const std::array<int, 7> queries{0, 63, 64, 127, 128, 511, 1023};
         for (const auto& geometry : kGeometries)
             failures += run_a1_case(execution, geometry, storage, {1024, 8192, 9216, 951u},
