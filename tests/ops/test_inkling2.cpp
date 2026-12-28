@@ -306,8 +306,8 @@ std::vector<double> clipped(const std::vector<double>& x, double c) {
     return out;
 }
 
-int prepare_case(bool full, std::uint32_t seed) {
-    const int d = 128, hq = 24, hkv = 8, dr = 16, tokens = 3;
+int prepare_case(bool full, std::uint32_t seed, int hq = 24, int hkv = 8, int dr = 16) {
+    const int d = 128, tokens = 3;
     const std::vector<int> positions = {9000, 9001, 20000};
     auto q                           = bf16_values(std::size_t(d) * hq * tokens, seed, -3, 3),
          k                           = bf16_values(std::size_t(d) * hkv * tokens, seed + 1, -3, 3);
@@ -538,6 +538,8 @@ int main() {
     }
     failures += control_case(2304, 3, 71u);
     failures += prepare_case(true, 81u);
+    failures += prepare_case(true, 83u, 15, 6);      // two unused warps in the final CTA
+    failures += prepare_case(false, 84u, 12, 4, 17); // generic relative width
     failures += prepare_case(false, 91u);
     failures += attention_case(0, 16, 101u, KvLayout::Ring);  // the bias ends below the context
     failures += attention_case(8, 8, 111u, KvLayout::Ring);   // a ring of window + chunk - 1 slots
