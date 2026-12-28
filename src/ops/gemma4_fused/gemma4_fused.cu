@@ -116,7 +116,7 @@ __device__ __forceinline__ void store_features(__nv_bfloat16* out, const float (
     }
 }
 
-template <int D>
+template <int D, bool Packed = false>
 __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvParams p) {
     constexpr int E = D / 32;
     __shared__ float cosines[D / 2];
@@ -185,6 +185,10 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
         load_features<E>(src + lane * E, x);
         // Warp-uniform: every lane of the warp works on the same row.
         if (rotate || p.v_norm) {
+            float gain[E];
+            if constexpr (Packed) {
+                if (weight) load_features<E>(weight + lane * E, gain);
+            }
             float squares = 0.0f;
 #pragma unroll
             for (int j = 0; j < E; ++j) { squares += x[j] * x[j]; }
@@ -193,7 +197,9 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
 #pragma unroll
             for (int j = 0; j < E; ++j) {
                 x[j] *= inv;
-                if (weight != nullptr) { x[j] *= __bfloat162float(weight[lane * E + j]); }
+                if (weight != nullptr) {
+                    x[j] *= Packed ? gain[j] : __bfloat162float(weight[lane * E + j]);
+                }
             }
         }
         if (rotate) {
@@ -821,9 +827,17 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
     case 256:
         launch(gemma4_qkv_prepare_kernel<256>);
         break;
-    case 512:
-        launch(gemma4_qkv_prepare_kernel<512>);
+    case 512: {
+        // Each lane consumes two aligned 16-byte vectors of learned gain.
+        // A sliced weight can start at any BF16 address.
+        const auto address = reinterpret_cast<std::uintptr_t>(p.q_weight) |
+                             reinterpret_cast<std::uintptr_t>(p.k_weight);
+        if ((address & 15U) == 0)
+            launch(gemma4_qkv_prepare_kernel<512, true>);
+        else
+            launch(gemma4_qkv_prepare_kernel<512>);
         break;
+    }
     default:
         check(false, "unsupported head_dim");
     }
