@@ -213,6 +213,10 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
 std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
                                        const Weight& weight) {
     if (ask.prefill()) return std::nullopt;
+    // Outside a round a wide NVFP4 call keeps a prefill's one summation order.
+    if (ask.lanes == 0 && problem.qtype == QType::NVFP4 && ask.tokens >= kPrefillBandMinTokens) {
+        return std::nullopt;
+    }
     const auto ring = ring_verify_route(problem, weight, ask.tokens, ask.followed);
     if (!ring) return std::nullopt;
     if (const auto timed = timed_here(ask, problem, weight)) return *timed;
