@@ -254,7 +254,7 @@ private:
     // The decode / verify PLE call of `ids` [W, B] (chain form over the token history).
     [[nodiscard]] Qwen4PleCall qwen4_chain_call(const Tensor& ids, std::int32_t width,
                                                 std::int32_t batch, const Tensor& slots,
-                                                const std::int32_t* parents);
+                                                bool keep_round);
     template <class Tap>
     void target_verify_batch_impl(const Tensor& ids, const Tensor& cache_positions,
                                   const Tensor& rope_positions, const Tensor& valid_columns,

@@ -11,9 +11,6 @@
 namespace ninferno::models::qwen3_5::execution {
 namespace {
 
-constexpr std::int32_t kChainRows      = 32;
-constexpr std::int32_t kChainSequences = 8;
-
 // The aux row of a slot (bytes from its start): the token history (2 I32), then from byte 256 the
 // tails' keys (layer l: 128 x 4 BF16 at 256 + 1024 l), then their positions (layer l: 3 I32 at
 // 256 + 1024 L + 12 l), L the bound QSA layers.
@@ -188,22 +185,7 @@ __global__ void round_committed_kernel(const std::int32_t* accepted, std::int32_
     if (i < n) { committed[i] = accepted[i] + 1; }
 }
 
-__global__ void chain_parents_kernel(std::int32_t* parents, int width, int n) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) { parents[i] = i % width - 1; }
-}
-
 } // namespace
-
-void qwen4_fill_chain_parents(Tensor& parents, cudaStream_t stream) {
-    const int n = static_cast<int>(parents.numel());
-    if (parents.dtype != DType::I32 || n <= 0) {
-        throw std::invalid_argument("qwen4_fill_chain_parents: I32 [W, B] expected");
-    }
-    chain_parents_kernel<<<(n + 255) / 256, 256, 0, stream>>>(
-        static_cast<std::int32_t*>(parents.data), parents.ne[0], n);
-    CUDA_CHECK(cudaGetLastError());
-}
 
 void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor& enorm,
                     const Tensor& hnorm, float eps, Tensor& out, cudaStream_t stream) {
@@ -286,23 +268,14 @@ void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_
     state.conv_rows          = conv_rows;
     state.trunk_layers       = trunk_layers;
     const std::size_t token_bytes = std::size_t(2) * slots * sizeof(std::int32_t);
-    const std::size_t parent_bytes =
-        std::size_t(kChainRows) * kChainSequences * sizeof(std::int32_t);
-    const std::size_t parent_offset = align(token_bytes);
-    const std::size_t ones_offset   = parent_offset + align(parent_bytes);
+    const std::size_t ones_offset   = align(token_bytes);
     state.storage                   = DeviceBuffer(ones_offset + 256);
     const std::vector<std::int32_t> host(std::size_t(2) * slots, -1);
     state.storage.copy_from_host(host.data(), token_bytes);
-    std::vector<std::int32_t> parents(std::size_t(kChainRows) * kChainSequences);
-    for (int b = 0; b < kChainSequences; ++b) {
-        for (int t = 0; t < kChainRows; ++t) { parents[std::size_t(b) * kChainRows + t] = t - 1; }
-    }
-    state.storage.copy_from_host(parents.data(), parent_bytes, parent_offset);
     const std::vector<std::int32_t> ones(32, 1);
     state.storage.copy_from_host(ones.data(), ones.size() * sizeof(std::int32_t), ones_offset);
     auto* base          = static_cast<std::byte*>(state.storage.p);
     state.token_history = Tensor(base, DType::I32, {2, slots});
-    state.chain_parents = Tensor(base + parent_offset, DType::I32, {kChainRows, kChainSequences});
     state.ones          = Tensor(base + ones_offset, DType::I32, {32});
     // A verify round's state up to 8 sequences x 32 rows.
     {

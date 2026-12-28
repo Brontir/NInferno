@@ -904,8 +904,8 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
                 static_cast<const std::int32_t*>(linear_state_destination_slots.data);
             qwen4_ple_move_slots(q4_state(), source, destination, batch, stream);
             qwen4_state_load(q4_state(), destination, kv_table_rows, batch, stream);
-            const Qwen4PleCall call =
-                qwen4_chain_call(ids, 1, batch, linear_state_destination_slots, nullptr);
+            const Qwen4PleCall call = qwen4_chain_call(
+                ids, 1, batch, linear_state_destination_slots, /*keep_round=*/false);
             const Tensor committed = q4_state().ones.slice(0, 0, batch);
             Tensor head = work_.alloc(DType::BF16, {dimension(config_.hidden_size), batch});
             qwen4_forward(x, Phase::Verify, tap, call, head, &hidden, &committed);
@@ -989,11 +989,8 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
             qwen4_state_load(q4_state(),
                              static_cast<const std::int32_t*>(linear_state_source_slots.data),
                              kv_table_rows, batch, stream);
-            Tensor parents = work_.alloc(DType::I32, {width, batch});
-            qwen4_fill_chain_parents(parents, stream);
-            const Qwen4PleCall call =
-                qwen4_chain_call(flat_ids, width, batch, linear_state_source_slots,
-                                 static_cast<const std::int32_t*>(parents.data));
+            const Qwen4PleCall call = qwen4_chain_call(
+                flat_ids, width, batch, linear_state_source_slots, /*keep_round=*/true);
             Tensor head = work_.alloc(DType::BF16, {dimension(config_.hidden_size), columns});
             qwen4_forward(x, Phase::Verify, tap, call, head, &flat_hidden, nullptr);
             project(head, *lm_head_, flat_logits, work_, stream);
@@ -1943,14 +1940,13 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
 
 Qwen4PleCall TextContext::qwen4_chain_call(const Tensor& ids, std::int32_t width,
                                            std::int32_t batch, const Tensor& slots,
-                                           const std::int32_t* parents) {
+                                           bool keep_round) {
     const auto& state = q4_state();
     if (state.conv_history.data == nullptr) {
         throw std::logic_error("Qwen4 PLE state is not bound to this program");
     }
     Qwen4PleCall call;
     call.tokens.tokens            = static_cast<const std::int32_t*>(ids.data);
-    call.tokens.parents           = parents;
     call.tokens.history           = static_cast<const std::int32_t*>(state.token_history.data);
     call.tokens.slots             = static_cast<const std::int32_t*>(slots.data);
     call.tokens.rows_per_sequence = width;
@@ -1961,9 +1957,8 @@ Qwen4PleCall TextContext::qwen4_chain_call(const Tensor& ids, std::int32_t width
     call.state.slots       = static_cast<const std::int32_t*>(slots.data);
     call.rows_per_sequence = width;
     call.sequences         = batch;
-    if (parents != nullptr) {
+    if (keep_round) {
         // A verify round: the state is read, its rows' convolution inputs kept for the commit.
-        call.round.parents    = parents;
         call.round.normalized = static_cast<float*>(state.round_ple_inputs.data);
     }
     return call;
