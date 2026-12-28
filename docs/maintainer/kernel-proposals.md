@@ -1521,6 +1521,41 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: a layout fix whose kernel-level gain was measured and whose output is exact.
   The acceptance was not frozen beforehand, and is named here as missing.
 
+### CW72. Select the GDN destination plane once per projected channel
+
+In the materialized BF16 GDN input path, each channel writes to exactly one of query, key or
+value. Move this choice and the column pitch out of the token loop for widths greater than four.
+Preserve the width-four unrolled kernel, the shorter dynamic loop and every fused projection. No
+snapshots are removed.
+
+Check the complete BF16 query, key, value and state buffers, including untouched slots, with and
+without live counts. Cover one, two, four and eight requests, widths 5 to 512, and initial
+states disjoint or overlapping snapshot storage. The new public case also exercises width five
+with in-place state under the invariant route.
+
+Two CUDA Graph ABBA sweeps per GPU with the second reversing width order. The baseline is
+be4cf0f8b. Generated BF16 projections at 8192 and 10240 channels, with 2048 query and 2048 key
+rows. Each letter is the median of seven replays after warmup. A graph contains 32 calls below
+32 columns, 12 below 256 and four above. The state is reused in timed replays. Correctness is
+checked with independent fresh buffers before timing. Speedup is (A1+A2)/(B1+B2) for the
+isolated convolution with state publication. Geometric means include both sweeps. Per-board rows
+cover active calls. No claim for projection, dependent recurrence, or complete inference.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 13.850 | 12.541 | 1.104× | 1.038× | 145/148 |
+| RTX 2080 Ti | 11.656 | 10.689 | 1.090× | 1.009× | 140/148 |
+| RTX 3090 | 9.343 | 8.710 | 1.073× | 1.000× | 118/148 |
+| RTX 4060 Ti | 7.965 | 7.367 | 1.081× | 0.988× | 110/148 |
+| RTX 4070 Ti | 7.070 | 6.549 | 1.080× | 1.005× | 110/148 |
+| RTX 4070 Ti SUPER | 7.037 | 6.553 | 1.074× | 1.000× | 107/148 |
+| RTX 4090 | 6.972 | 6.461 | 1.079× | 1.014× | 116/148 |
+| RTX 5070 Ti | 6.997 | 6.440 | 1.087× | 1.034× | 144/148 |
+| RTX 5090 | 6.952 | 6.381 | 1.089× | 1.048× | 147/148 |
+| All active | 8.375 | 7.725 | 1.084× | 0.988× | 1137/1332 |
+| Active W ≤ 16 | 4.383 | 4.079 | 1.075× | 0.988× | 717/900 |
+| Active W ≥ 17 | 32.273 | 29.227 | 1.104× | 1.009× | 420/432 |
+
 ### AB. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
 - **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
   82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous
