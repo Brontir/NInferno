@@ -2351,6 +2351,52 @@ claim.
 - **Decision.** Kept, under the prefill profile, for BF16 and Q8_0 rows.
 - **Open.** NVFP4 and FP8 rows keep the four launches, 19 us at 27 tokens on an RTX 4090 for this kernel's 5.
 
+### CW36. Resolve short QSA boundary ties in bitmap order
+
+Frozen 2026-12-27. On ties, only a contiguous suffix of the key range is affected. For one or
+two groups of 1024 keys convert the tied flags to ballots, scan the population counts for
+consecutive words, and form the tie suffix with a lane prefix. Replace 512 atomic operations and
+duplicate key reads. Predict 0.75–0.92 on rows with a partial winning bin. Require exact results
+and at least 1.05× geometric speedup on two or more generations.
+
+When the final digit leaves more equal keys than available slots, each warp ballots one bitmap
+word per register. Scan both populations as two 16-bit integers. Each count is bounded by 1024,
+so the low half cannot carry into the high half. Count equals in earlier words and earlier lanes
+to keep precisely the first k. No score reread or per-key shared atomic is needed on this path.
+At 66 rows an earlier variant lost up to 3.6% on broadly distributed scores. Limit the
+specialization to at most 32 blocks and keep the previous instantiation thereafter. Rows without
+boundary ties are controls.
+
+Qwen4 QSA. Synthetic row positions, valid lengths and scores on nine GPUs. Two paired CUDA graph
+ABBA sweeps per GPU against CW34. Each letter is the median of seven replays after warmup.
+Speedup is (A1+A2)/(B1+B2) for the isolated mask kernel, excluding host overhead. Per-board rows
+cover active calls. Geometric means include both sweeps. Minimum ratios are single comparisons.
+All words match both the predecessor and the CPU top-512 with a lower-index tie break. The
+active group covers 513–2048 visible pools with 1–32 rows across all requests. Tie-heavy scores
+are measured separately from broadly distributed values. This is a stress distribution, not an
+estimate of tie frequency in a model. Test 1, 8, 16, 32, 33 and 66 rows per request, one or four
+requests. Each replay uses 48 launches through width 32 or 32 above that. At 512 pools and 66
+rows on RTX 5070 Ti, controls moved by 4.1% even with identical code on both sides. The earlier
+all-pools bypass in #1871 supersedes that case.
+
+The combined build passed the extended ninferno_qwen4_qsa_test on nine GPUs. It includes the
+FP64 reference, a partial commit, invalid tail rows and the mask transitions. No inference speed
+claim.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 9.132 | 7.612 | 1.200× | 1.000× | 254/256 |
+| RTX 2080 Ti | 6.887 | 5.899 | 1.168× | 0.992× | 254/256 |
+| RTX 3090 | 5.551 | 4.671 | 1.189× | 0.996× | 254/256 |
+| RTX 4060 Ti | 4.062 | 3.404 | 1.193× | 0.998× | 254/256 |
+| RTX 4070 Ti | 4.078 | 3.409 | 1.196× | 0.996× | 254/256 |
+| RTX 4070 Ti SUPER | 4.118 | 3.440 | 1.197× | 1.000× | 254/256 |
+| RTX 4090 | 4.166 | 3.494 | 1.192× | 0.998× | 254/256 |
+| RTX 5070 Ti | 4.105 | 3.466 | 1.184× | 1.000× | 254/256 |
+| RTX 5090 | 4.148 | 3.498 | 1.186× | 0.996× | 254/256 |
+| Active | 4.920 | 4.137 | 1.189× | 0.992× | 2286/2304 |
+| Control | 3.973 | 3.971 | 1.000× | 0.958× | 9/3096 |
+
 ### AP. Qwen4's hyper-connection mix on int8 tiles in two passes (DECISIONS 162)
 - **Regime.** The mix of a prompt's call, 1 to 4 096 tokens, and since DECISIONS 194 of a round's under
   `fast`, `qwen4_hc_mix` of rank 256, down in Q8_0 and up in an integer format, boards whose tensor cores

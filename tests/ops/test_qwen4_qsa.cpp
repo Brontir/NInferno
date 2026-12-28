@@ -1257,6 +1257,17 @@ int main(int argc, char** argv) {
             h.seed     = 4120 + total;
             cases.push_back(h);
         }
+        // A partial boundary bin must take the lowest positions across warps.
+        for (const int total : {2111, 4099, 7429}) {
+            Case h;
+            h.name     = "pool_ties_" + std::to_string(total);
+            h.width    = 4;
+            h.contexts = {total - h.width, 2019};
+            h.valid    = {h.width, 1};
+            h.ties     = true;
+            h.seed     = 4420 + total;
+            cases.push_back(h);
+        }
         // A row with over 16384 visible pools needs the streaming selection. Exercise
         // ties cut in pool order, the boundary within one call, and a partial final word.
         for (const bool ties : {true, false}) {

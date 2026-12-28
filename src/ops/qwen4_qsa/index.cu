@@ -303,7 +303,7 @@ __device__ __forceinline__ unsigned score_key(float s) { return __float_as_uint(
 // One CTA selects one row. The register capacity bounds the number of keys held by
 // a thread. Larger rows use the streaming path when the capacity is exhausted.
 // Thread t owns the contiguous pools [t c, t c + c), c = ceil(n / 1024), where order matters.
-template <int kHeld>
+template <int kHeld, bool TieBallots = false>
 __global__ void __launch_bounds__(kSelectThreads)
     qsa_select_kernel(RowsView rows, SelectionView sel) {
     extern __shared__ __align__(16) unsigned char select_smem[];
@@ -391,6 +391,42 @@ __global__ void __launch_bounds__(kSelectThreads)
                     const bool take     = j < nv && score_key(__ldcg(s + j)) >= prefix;
                     const unsigned word = __ballot_sync(0xffffffffU, take);
                     if (lane == 0) bits[base >> 5] = word;
+                }
+            } else if (TieBallots && held) {
+                // In the small kernels each warp contributes one word per
+                // register. Resolve ties in increasing word and lane order.
+                const int lane     = tid & 31;
+                const int warp     = tid >> 5;
+                const unsigned eq0 = __ballot_sync(0xffffffffU, tid < nv && keys[0] == prefix);
+                unsigned eq1       = 0;
+                if constexpr (kHeld == 2) {
+                    eq1 =
+                        __ballot_sync(0xffffffffU, tid + kSelectThreads < nv && keys[1] == prefix);
+                }
+                // Two independent counts. Neither can exceed 1024.
+                if (lane == 31) warp_totals[warp] = __popc(eq0) | (__popc(eq1) << 16);
+                __syncthreads();
+                if (tid < 32) {
+                    int incl = warp_totals[lane];
+#pragma unroll
+                    for (int d = 1; d < 32; d *= 2) {
+                        const int y = __shfl_up_sync(0xffffffffU, incl, d);
+                        if (lane >= d) incl += y;
+                    }
+                    warp_totals[lane] = incl;
+                }
+                __syncthreads();
+                const int prior = warp == 0 ? 0 : warp_totals[warp - 1];
+#pragma unroll
+                for (int e = 0; e < kHeld; ++e) {
+                    const int j = e * kSelectThreads + tid;
+                    const int base =
+                        e == 0 ? prior & 65535 : (warp_totals[31] & 65535) + (prior >> 16);
+                    const int local = __popc((e == 0 ? eq0 : eq1) & ((1U << lane) - 1));
+                    const bool take =
+                        j < nv && (keys[e] > prefix || (keys[e] == prefix && base + local < k));
+                    const unsigned word = __ballot_sync(0xffffffffU, take);
+                    if (lane == 0 && j < nv) bits[j >> 5] = word;
                 }
             } else {
                 // Keys above T, then the first k keys equal to T in pool order: thread t owns the
@@ -590,7 +626,13 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
             launch_score<8, 64, 4>(q, r, c, s, stream);
         else
             launch_score<16, 64, 4>(q, r, c, s, stream);
-        select<<<dim3(tile, batch), kSelectThreads, shared, stream>>>(r, s);
+        auto kernel = select;
+        // Limit the additional tie bookkeeping to short grids.
+        if (tile <= 32 / batch && s.pools > kTopPools && s.pools <= 2 * kSelectThreads) {
+            kernel =
+                s.pools <= kSelectThreads ? qsa_select_kernel<1, true> : qsa_select_kernel<2, true>;
+        }
+        kernel<<<dim3(tile, batch), kSelectThreads, shared, stream>>>(r, s);
         CUDA_CHECK(cudaGetLastError());
     }
 }
