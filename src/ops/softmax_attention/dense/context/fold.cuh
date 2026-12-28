@@ -147,34 +147,6 @@ __launch_bounds__(WarpsPerCta * 32, 2) __global__ void context_fold_partial_kern
     }
 }
 
-// One branch's splits of a (head, token): their log-sum-exp (natural log, in the branch's own
-// score units) and the normalized output component `d`, from the partials as the split body wrote
-// them (an inactive split: m = -inf).
-template <int Tokens, class Geo>
-__device__ __forceinline__ void fold_branch(const __nv_bfloat16* acc, const float* m, const float* l,
-                                            int splits, int q_head, int token, int d, float& lse,
-                                            float& value) {
-    float global_m = -CUDART_INF_F;
-    for (int split = 0; split < splits; ++split) {
-        global_m = fmaxf(global_m, m[context_query_stat_index<Tokens, Geo>(q_head, token, split)]);
-    }
-    if (global_m == -CUDART_INF_F) {
-        lse   = -CUDART_INF_F;
-        value = 0.0f;
-        return;
-    }
-    float sum = 0.0f, numerator = 0.0f;
-    for (int split = 0; split < splits; ++split) {
-        const auto stat = context_query_stat_index<Tokens, Geo>(q_head, token, split);
-        const float w   = expf(m[stat] - global_m);
-        sum += l[stat] * w;
-        numerator +=
-            __bfloat162float(acc[context_query_partial_index<Tokens, Geo>(q_head, d, token, split)]) * w;
-    }
-    lse   = sum > 0.0f ? global_m + logf(sum) : -CUDART_INF_F;
-    value = sum > 0.0f ? numerator / sum : 0.0f;
-}
-
 // The merge: o = (Z_N o_N + Z_F o_F) / (Z_N + Z_F), log Z_N the window's log-sum-exp, log Z_F the
 // far branch's divided by alpha (its scores were alpha times the ordinary ones).
 template <class Geo, int Tokens>
@@ -206,20 +178,65 @@ __launch_bounds__(128) __global__ void context_fold_reduce_kernel(
         out[context_query_q_index<Geo>(q_head, d, token)] = __float2bfloat16(0.0f);
         return;
     }
+    // select_key_block admits only 32 and 64.
     const auto active = [](int count, int key_block, int capacity) {
-        const int tiles = (count + key_block - 1) / key_block;
+        const int tiles =
+            (static_cast<unsigned>(count) + key_block - 1) >> (key_block == 32 ? 5 : 6);
         return tiles > 0 ? min(tiles, capacity) : 1;
     };
     float window_lse, window_value, far_lse, far_value;
     // The window's tiles start at a multiple of the tile height
     // (ContextWindowPolicy::context_count).
     const int window_begin = max(length - window, 0);
-    const int window_count = length - (window_begin / window_key_block) * window_key_block;
-    fold_branch<Tokens, Geo>(window_acc, window_m, window_l,
-                             active(window_count, window_key_block, window_splits), q_head, token, d,
-                             window_lse, window_value);
-    fold_branch<Tokens, Geo>(far_acc, far_m, far_l, active(length, far_key_block, far_splits), q_head,
-                             token, d, far_lse, far_value);
+    const int window_count = length - (window_begin & -window_key_block);
+    const int nw           = active(window_count, window_key_block, window_splits);
+    const int nf           = active(length, far_key_block, far_splits);
+    // Warp zero stages the window and warp one the far memory. Each lane
+    // owns up to two splits. Keep every output's two FMA chains in the
+    // original order, including the per-branch normalization.
+    __shared__ float weight[2][64];
+    __shared__ float normalizer[2][64];
+    __shared__ float peaks[2];
+    if (d < 64) {
+        const int half              = d / 32;
+        const int lane              = d & 31;
+        const int n                 = half == 0 ? nw : nf;
+        const float* pm             = half == 0 ? window_m : far_m;
+        const float* pl             = half == 0 ? window_l : far_l;
+        const auto lo               = context_query_stat_index<Tokens, Geo>(q_head, token, lane);
+        const auto hi               = lo + 32 * Geo::Hq * Tokens;
+        const float ml              = lane < n ? pm[lo] : -CUDART_INF_F;
+        const float mh              = lane + 32 < n ? pm[hi] : -CUDART_INF_F;
+        const float peak            = warp_max(fmaxf(ml, mh));
+        const float wl              = peak == -CUDART_INF_F ? 0.f : expf(ml - peak);
+        const float wh              = peak == -CUDART_INF_F ? 0.f : expf(mh - peak);
+        weight[half][lane]          = wl;
+        weight[half][lane + 32]     = wh;
+        normalizer[half][lane]      = lane < n ? pl[lo] : 0.f;
+        normalizer[half][lane + 32] = lane + 32 < n ? pl[hi] : 0.f;
+        if (!lane) peaks[half] = peak;
+    }
+    __syncthreads();
+    const auto finish = [&](int half, int n, const __nv_bfloat16* acc, float& lse, float& value) {
+        const float peak = peaks[half];
+        if (peak == -CUDART_INF_F) {
+            lse   = -CUDART_INF_F;
+            value = 0.f;
+            return;
+        }
+        float sum = 0.f, numerator = 0.f;
+#pragma unroll 8
+        for (int split = 0; split < n; ++split) {
+            const auto idx = context_query_partial_index<Tokens, Geo>(q_head, d, token, split);
+            const float w  = weight[half][split];
+            sum += normalizer[half][split] * w;
+            numerator += __bfloat162float(acc[idx]) * w;
+        }
+        lse   = sum > 0.f ? peak + logf(sum) : -CUDART_INF_F;
+        value = sum > 0.f ? numerator / sum : 0.f;
+    };
+    finish(0, nw, window_acc, window_lse, window_value);
+    finish(1, nf, far_acc, far_lse, far_value);
     far_lse = far_lse == -CUDART_INF_F ? far_lse : far_lse / alpha;
     const float top = fmaxf(window_lse, far_lse);
     float value     = 0.0f;

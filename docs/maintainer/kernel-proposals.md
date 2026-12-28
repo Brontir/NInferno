@@ -2228,6 +2228,41 @@ rotation, excluding the two attention branches and their merge.
     the mean. The depth it ranks first is 0.2 % slower than the fastest on the mean and 4.4 at worst,
     the former price's 1.8 and 14.5 (DECISIONS 126).
 
+### CW402. Prepare both FOLD branch weights in parallel
+
+Stacked on CW359. During the final merge of the window and far memories, one warp prepares each
+set of split statistics. Share both sets across the 128 output channels after one barrier. Each
+branch retains the original log normalization and numerator and denominator FMA order. The plan
+selects 32 or 64 keys per tile and at most 64 splits per branch.
+
+All BF16 output bytes compared against the parent. Synthetic partials include entirely empty far
+rows and interleaved empty splits, mixed valid columns, alpha 2 and 1.625. Added public BF16 and
+INT8 FOLD cases. An earlier warp-per-output-group version slowed 257-entry lists down to 0.675×.
+The new implementation gives each branch its own warp instead. Very short or empty controls can
+still be slower. This measures the merge only.
+
+Two CUDA Graph A/B/B/A sweeps on nine GPUs. Median of seven replays per leg, 2 to 32 launches
+depending on rows. Token counts 1, 4, 7, 8, 9, 12, 16, batches 1, 2, 8 and windows 64, 256,
+1024. Lengths are nominal first-row lengths. Other rows include ragged and near-empty cases. The
+largest envelope is 262144.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 12.961 | 9.316 | 1.391× | 1.000× | 1382/1386 |
+| RTX 2080 Ti | 12.401 | 9.113 | 1.361× | 1.076× | 1386/1386 |
+| RTX 3090 | 8.401 | 6.628 | 1.268× | 1.009× | 1363/1386 |
+| RTX 4060 Ti | 9.474 | 6.424 | 1.475× | 0.977× | 1370/1386 |
+| RTX 4070 Ti | 6.896 | 4.902 | 1.407× | 1.000× | 1374/1386 |
+| RTX 4070 Ti SUPER | 6.836 | 5.010 | 1.364× | 0.991× | 1376/1386 |
+| RTX 4090 | 5.609 | 4.412 | 1.271× | 1.000× | 1339/1386 |
+| RTX 5070 Ti | 6.838 | 4.852 | 1.409× | 0.953× | 1223/1386 |
+| RTX 5090 | 5.930 | 4.043 | 1.467× | 0.906× | 1249/1386 |
+| All targets | 8.019 | 5.822 | 1.377× | 0.906× | 12062/12474 |
+| 0 or 33 | 4.949 | 4.239 | 1.167× | 0.906× | 3064/3402 |
+| 257 boundary | 6.802 | 5.005 | 1.359× | 1.008× | 1133/1134 |
+| Other 255–513 | 7.108 | 5.196 | 1.368× | 0.949× | 3360/3402 |
+| Over 513 | 13.139 | 8.353 | 1.573× | 0.977× | 4505/4536 |
+
 ### AN. The wide tile: a prompt's call in FP16 from registers alone (DECISIONS 135): built before its entry
 - **Regime.** A trunk projection of a prompt, 65 to 1 024 tokens a call, GGUF block formats, boards with
   `mma.sync` (RTX 30, 40 and 50). To 64 tokens the call waits for its weights, and the ring tile (AM)
