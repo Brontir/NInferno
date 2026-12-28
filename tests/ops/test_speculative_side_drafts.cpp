@@ -417,12 +417,14 @@ int main() {
     }
     int failures       = 0;
     std::uint32_t seed = 1;
-    // One block a row (a small vocabulary, or more than sixteen columns), then the multi-block
+    // One block a row for small vocabularies, then the multi-block
     // route.
     for (const auto& [domain, k] :
          {std::pair{64, 7}, {64, 15}, {2000, 18}, {4099, 7}, {4099, 15}}) {
         for (const int batch : {1, 4, 8, 8, 8}) { failures += run_case(domain, k, batch, seed++); }
     }
+    // Chain plus terminal fills a warp at k=31. The next size needs the wide path.
+    for (int k : {30, 31, 32}) { failures += run_case(4099, k, 4, seed++); }
     failures += run_case(262144, 15, 4, seed++);
     // Four requests and eight columns. One extra token introduces group eight and
     // reaches the 256-block launch boundary, including the side-column replays.
