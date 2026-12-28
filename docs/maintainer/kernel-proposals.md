@@ -3945,3 +3945,23 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | RTX 5090 | 22.082 → 12.308 | 66.720 → 41.018 | 1.683× | 1.104× |
 
 - **Decision.** Apply for one query, one to eight states, whole 256-channel chunks at H1024–3072 and at least two rows per SM. Earlier grids and larger banks remain on two kernels. These controls averaged 1.441× with a 0.579× minimum.
+### W3F35. Process an in-place temporal strip of paired Inkling 2 key and value filters
+- **Regime and cost law.** K and V update their input planes in place. The existing per-channel recurrence serializes a long sequence. Give a warp a token strip slice and share FP32 taps' input history across warps while one block retains exclusive ownership of all tokens for its channel range. Compare against paired WFI07, including the static eight-step path.
+- **Frozen prediction.** 1.5× for T≥32, channels 512–2304 and dynamic taps in full layers. Check static layers and batches with permuted slots.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 3.009× geometric mean over 3049 GPU and shape pairs. Minimum 1.056×. Before is WFI07, the paired production launch with the dynamic recurrence or eight-step static read-ahead. Dynamic cases average 3.220× and static cases 2.553×. Additional edge widths and tails average 2.765×.
+- **Method.** CUDA Graph replays use 32 calls below T64, 12 through T128 and four at wider T. The initial weights and taps are scaled to avoid overflow in repeated in-place filtering. Inputs and slot history are restored before each graph. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | C1024 T64 static in μs | C1024 T256 dynamic in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 14.485 → 3.584 | 68.288 → 11.520 | 3.514× | 1.277× |
+| RTX 2080 Ti | 6.695 → 2.731 | 50.616 → 8.620 | 2.731× | 1.056× |
+| RTX 3090 | 6.571 → 2.667 | 44.608 → 7.536 | 2.913× | 1.203× |
+| RTX 4060 Ti | 4.864 → 2.299 | 32.768 → 7.424 | 2.725× | 1.221× |
+| RTX 4070 Ti | 4.970 → 2.219 | 34.048 → 7.424 | 2.879× | 1.217× |
+| RTX 4070 Ti SUPER | 5.205 → 2.133 | 36.092 → 6.136 | 2.896× | 1.232× |
+| RTX 4090 | 5.202 → 2.133 | 35.318 → 6.054 | 2.992× | 1.138× |
+| RTX 5070 Ti | 4.608 → 2.219 | 41.472 → 6.144 | 3.009× | 1.120× |
+| RTX 5090 | 4.779 → 2.219 | 43.992 → 6.064 | 3.310× | 1.109× |
+
+- **Decision.** Apply for channels divisible by 32, at most four strip blocks per SM, and T≥16 with dynamic taps or T≥64 with static taps. The short static tail at T33 and large batches motivated those bounds. Other cases averaged 1.353× with a 0.404× minimum and retain WFI07.

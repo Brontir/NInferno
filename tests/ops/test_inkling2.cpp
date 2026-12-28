@@ -231,8 +231,8 @@ int conv_add_case(int tokens, bool in_place) {
            from_device<float>(sa, history.size()) != from_device<float>(sb, history.size());
 }
 
-int conv_pair_case(int tokens, bool dynamic) {
-    constexpr int channels = 1024, heads = 8, batch = 3;
+int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
+    constexpr int heads = 8, batch = 3;
     const int n = tokens * channels * batch;
     auto x = bf16_values(n, 130u, -1.f, 1.f), y = bf16_values(n, 131u, -1.f, 1.f);
     auto k = to_device_bf16(x), v = to_device_bf16(y), kr = to_device_bf16(x),
@@ -539,6 +539,11 @@ int main() {
         failures += conv_pair_case(t, true);
         failures += conv_pair_case(t, false);
     }
+    for (int t : {16, 17, 31, 32, 33, 65, 257}) {
+        failures += conv_pair_case(t, true, 512);
+        failures += conv_pair_case(t, false, 512);
+    }
+    failures += conv_pair_case(33, true, 520);
     failures += control_case(2304, 3, 71u);
     failures += prepare_case(true, 81u);
     failures += prepare_case(true, 83u, 15, 6);      // two unused warps in the final CTA
