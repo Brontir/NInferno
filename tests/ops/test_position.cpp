@@ -183,6 +183,27 @@ int feed_case(std::int32_t count) {
     return failures;
 }
 
+int immediate_offset_case() {
+    int bad = 0;
+    for (int n : {1, 8, 33}) {
+        std::vector<int> expected(n);
+        for (int i = 0; i < n; ++i) expected[i] = i * i;
+        auto input  = to_device(expected);
+        auto output = to_device(expected);
+        Tensor x(input.p, DType::I32, {n}), y(output.p, DType::I32, {n});
+        ops::offset_i32_immediate(x, -1, y, nullptr);
+        cuda_synchronize();
+        bad += verify_exact("offset source", from_device<int>(input.p, n), expected);
+        for (auto& t : expected) --t;
+        bad += verify_exact("offset output", from_device<int>(output.p, n), expected);
+        ops::offset_i32_immediate(y, -7, y, nullptr);
+        cuda_synchronize();
+        for (auto& t : expected) t -= 7;
+        bad += verify_exact("in-place offset", from_device<int>(output.p, n), expected);
+    }
+    return bad;
+}
+
 } // namespace
 
 int main() {
@@ -197,6 +218,7 @@ int main() {
             for (int axes : {1, 3})
                 for (bool in_place : {false, true})
                     failures += lane_offset_case(width, batch, axes, in_place);
+    failures += immediate_offset_case();
     failures += fill_case(1, 0);
     failures += fill_case(6, 262144);
     failures += fill_case(1024, 131072);

@@ -53,7 +53,7 @@ constexpr int kWideThreads = 1024;
 constexpr int kWideMaxPer  = 8;
 constexpr int kWideStreams = 4;
 
-template <int PER>
+template <int PER, bool Specialize = false, bool Write = true, bool Pair = true>
 __global__ void __launch_bounds__(kWideThreads)
     wide_step_kernel(float* __restrict__ x, int h, int s, const float* __restrict__ write,
                      const float* __restrict__ retention, float max_forget,
@@ -61,6 +61,13 @@ __global__ void __launch_bounds__(kWideThreads)
                      const __nv_bfloat16* __restrict__ w_a, __nv_bfloat16* __restrict__ out_a,
                      const float* __restrict__ logit_b, const __nv_bfloat16* __restrict__ w_b,
                      __nv_bfloat16* __restrict__ out_b, float eps) {
+    // With three streams, the absent fourth stream and unused read or write
+    // ports are known before launch. Keep the general arithmetic path intact.
+    if constexpr (Specialize) {
+        s = 3;
+        if constexpr (!Write) { u = nullptr; }
+        if constexpr (!Pair) { out_b = nullptr; }
+    }
     const int t = blockIdx.x;
     float* xt   = x + static_cast<std::size_t>(t) * h * s;
     __shared__ float red[2][kWideThreads / 32];
@@ -411,7 +418,16 @@ void wide_step(Tensor& streams, const WidePort* port, const Tensor* u, float max
         launch(wide_step_kernel<2>);
         break;
     case 3:
-        launch(wide_step_kernel<3>);
+        // Mistral 5 Nano's width (3,072) and its three streams: a kernel for the ports in use.
+        if (k != 3) {
+            launch(wide_step_kernel<3>);
+        } else if (u != nullptr) {
+            launch(b != nullptr ? wide_step_kernel<3, true, true, true>
+                                : wide_step_kernel<3, true, true, false>);
+        } else {
+            launch(b != nullptr ? wide_step_kernel<3, true, false, true>
+                                : wide_step_kernel<3, true, false, false>);
+        }
         break;
     case 4:
         launch(wide_step_kernel<4>);
@@ -641,11 +657,18 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
         gdp_logit_record_kernel<<<t, 128, 0, s>>>(cbf(proj), g.in_rows(), C, logits, bf(conv_out),
                                                   C);
     }
-    Tensor y = work.alloc(DType::BF16, {g.gate_rows(), t});
-    gdp_gather_kernel<<<t * H, 64, 0, s>>>(cbf(oe), H, nh, g.value_dim, t, step_major, bf(y));
     const Tensor z = proj.slice(0, C + g.beta_rows() + H, g.gate_rows());
     Tensor gated   = work.alloc(DType::BF16, {g.gate_rows(), t});
-    ops::mamba2_gated_norm(y, z, m.output_norm, g.value_dim, c.rms_norm_eps, gated, s);
+    // The last step of each token is a regular view, even with padding between
+    // heads. In token-major order the stride skips the other steps as well.
+    Tensor last = oe.slice(0, 0, g.value_dim).slice(2, step_major ? (nh - 1) * t : nh - 1, 1);
+    last.ne[2]  = t;
+    if (!step_major) last.nb[2] *= nh;
+    if (!ops::try_mamba2_gated_norm_grouped(last, z, m.output_norm, c.rms_norm_eps, gated, s)) {
+        Tensor y = work.alloc(DType::BF16, {g.gate_rows(), t});
+        gdp_gather_kernel<<<t * H, 64, 0, s>>>(cbf(oe), H, nh, g.value_dim, t, step_major, bf(y));
+        ops::mamba2_gated_norm(y, z, m.output_norm, g.value_dim, c.rms_norm_eps, gated, s);
+    }
     auto os = work.scope();
     ops::linear(gated, m.out_proj.weight, u, m.out_proj.policy, work, s);
 }

@@ -422,6 +422,20 @@ __global__ void gated_norm_kernel(const __nv_bfloat16* __restrict__ y, const __n
     }
 }
 
+struct GroupedInput {
+    const __nv_bfloat16* ptr;
+    std::int64_t group_stride;
+    std::int64_t token_stride;
+};
+
+__device__ const __nv_bfloat16* norm_group(const __nv_bfloat16* y, int rows, int r0) {
+    return y + static_cast<std::int64_t>(blockIdx.y) * rows + r0;
+}
+
+__device__ const __nv_bfloat16* norm_group(GroupedInput y, int, int) {
+    return y.ptr + blockIdx.y * y.token_stride + blockIdx.x * y.group_stride;
+}
+
 // The same norm by one warp per (group, column), for a group of at most 32 * 8 * Runs features in
 // 16-byte runs: lane l holds runs l, l + 32, ... of y, z and the gain in registers, so each is read
 // once (the CTA form reads y and z twice, two features a thread, and reduces through shared
@@ -429,9 +443,9 @@ __global__ void gated_norm_kernel(const __nv_bfloat16* __restrict__ y, const __n
 // wait; y and z after it - z is the input projection's, and the projection, the conv and the scan
 // each release their dependent early, so only the scan's completion orders it. y and z are not
 // const __restrict__: nvcc hoisted their read-only loads above griddepcontrol.wait (Runs = 4).
-template <int Runs>
+template <int Runs, class Input = const __nv_bfloat16*>
 __global__ void __launch_bounds__(32)
-    gated_norm_warp_kernel(const __nv_bfloat16* y, const __nv_bfloat16* z, std::int64_t ldz,
+    gated_norm_warp_kernel(Input y, const __nv_bfloat16* z, std::int64_t ldz,
                            const __nv_bfloat16* __restrict__ w, int rows, int group, float eps,
                            __nv_bfloat16* __restrict__ out) {
     if (threadIdx.x == 0) pdl::trigger_dependents();
@@ -449,7 +463,7 @@ __global__ void __launch_bounds__(32)
     for (int i = 0; i < Runs; ++i) {
         const int f = (lane + 32 * i) * 8;
         if (f < group) {
-            yr[i] = *reinterpret_cast<const uint4*>(y + col * rows + r0 + f);
+            yr[i] = *reinterpret_cast<const uint4*>(norm_group(y, rows, r0) + f);
             zr[i] = *reinterpret_cast<const uint4*>(z + col * ldz + r0 + f);
         }
     }
@@ -819,6 +833,31 @@ void mamba2_gated_norm(const Tensor& y, const Tensor& z, const Tensor& weight, s
     const int threads = group >= 256 ? 256 : ((group + 31) / 32) * 32;
     gated_norm_kernel<<<grid, threads, 0, stream>>>(yp, zp, ldz, wp, rows, group, eps, op);
     CUDA_CHECK(cudaGetLastError());
+}
+
+bool try_mamba2_gated_norm_grouped(const Tensor& y, const Tensor& z, const Tensor& weight,
+                                   float eps, Tensor& out, cudaStream_t stream) {
+    const int group = y.ne[0], groups = y.ne[1], t = y.ne[2];
+    const int rows = out.ne[0];
+    if (group < 1 || group > 256 || group % 8 != 0 || groups < 1 || t < 1 || t > 65535 ||
+        rows != std::int64_t(group) * groups || y.dtype != DType::BF16 || y.ne[3] != 1 ||
+        y.nb[0] != 2 || y.nb[1] % 16 != 0 || y.nb[2] % 16 != 0 || y.nb[1] < 2 * group ||
+        y.nb[2] / groups < y.nb[1] || z.dtype != DType::BF16 || z.ne[0] != rows || z.ne[1] != t ||
+        z.ne[2] != 1 || z.ne[3] != 1 || z.nb[0] != 2 || z.nb[1] % 16 != 0 || z.nb[1] < 2LL * rows ||
+        weight.dtype != DType::BF16 || !weight.is_contiguous() || weight.numel() != rows ||
+        !contiguous_bf16(out, rows, t) || !aligned16(y.data) || !aligned16(z.data) ||
+        !aligned16(weight.data) || !aligned16(out.data)) {
+        return false;
+    }
+    const GroupedInput input{static_cast<const __nv_bfloat16*>(y.data), y.nb[1] / 2, y.nb[2] / 2};
+    const auto* zp = static_cast<const __nv_bfloat16*>(z.data);
+    const auto* wp = static_cast<const __nv_bfloat16*>(weight.data);
+    auto* op       = static_cast<__nv_bfloat16*>(out.data);
+    const dim3 grid(groups, t);
+    CUDA_CHECK(pdl::launch({grid, dim3(32), 0, stream}, device_class().features.pdl, false,
+                           gated_norm_warp_kernel<1, GroupedInput>, input, zp, z.nb[1] / 2, wp,
+                           rows, group, eps, op));
+    return true;
 }
 
 } // namespace ninferno::ops

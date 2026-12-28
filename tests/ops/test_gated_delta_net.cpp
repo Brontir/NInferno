@@ -61,7 +61,7 @@ constexpr std::array<Criteria, 3> kCriteria{{
 
 PrecisionProfile prefill_profile(int tokens, bool normalize_qk) {
     // Qualify the current public prefill boundary explicitly, including T=15/16/17.
-    if (tokens < 16) return PrecisionProfile::Recurrent;
+    if (tokens < 16 || ops::invariant_routes_active()) return PrecisionProfile::Recurrent;
     return normalize_qk ? PrecisionProfile::ChunkedNormalized : PrecisionProfile::ChunkedRaw;
 }
 
@@ -1178,6 +1178,16 @@ int main() {
     failures += run_case({"27b recurrent", 16, 48, 1, true}, 12001U, InputPattern::Ordinary, true);
     failures += run_case({"27b recurrent", 16, 48, 7, false}, 12007U);
     failures += run_case({"35b recurrent", 16, 32, 15, true}, 12015U);
+
+    {
+        const ops::ScopedInvariantRoutes invariant;
+        for (bool normalize : {false, true}) {
+            failures += run_case({"lane recurrence", 16, 48, 33, normalize}, 17254U,
+                                 InputPattern::Ordinary, !normalize);
+            failures += run_case({"lane boundaries", 16, 32, 55, normalize}, 18254U,
+                                 InputPattern::Ordinary, normalize, {7, 15, 16, 17});
+        }
+    }
 
     struct Geometry {
         const char* name;

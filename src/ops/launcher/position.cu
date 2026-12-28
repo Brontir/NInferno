@@ -40,4 +40,12 @@ void feed_sampled_tokens_launch(const Tensor& sampled, Tensor& record, Tensor& t
     CUDA_CHECK(cudaGetLastError());
 }
 
+void offset_i32_immediate_launch(const Tensor& source, int delta, Tensor& destination,
+                                 cudaStream_t stream) {
+    const int n = source.ne[0];
+    offset_i32_immediate_kernel<<<div_up(n, 32), 32, 0, stream>>>(
+        static_cast<const int*>(source.data), delta, static_cast<int*>(destination.data), n);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail
