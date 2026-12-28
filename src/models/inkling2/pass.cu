@@ -105,9 +105,8 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             {static_cast<std::int32_t>(ops::inkling2_depth_mix_scratch_bytes(H, n) / 4)});
         ops::inkling2_depth_mix(in, q, H, n, out, scratch, s);
     };
-    const auto control = [&](const Tensor& cur, const Tensor& msg, const Controller& ctrl) {
-        Tensor pair = tmp(2 * H);
-        ops::inkling2_norm_pair(cur, msg, pair, s);
+    const auto control = [&](const Tensor& cur, const Tensor& msg, const Controller& ctrl,
+                             Tensor pair) {
         Tensor z = tmp(c_.gate_rank), gain = tmp(H), forget = tmp(H), out = tmp(H);
         project(pair, ctrl.down, z, work, s);
         project(z, ctrl.gain, gain, work, s);
@@ -192,8 +191,10 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             for (int j = 0; j < 3; ++j) { in[j] = mixed[full ? j : 0]; }
         }
         if (messages) {
+            Tensor pairs[3] = {tmp(2 * H), tmp(2 * H), tmp(2 * H)};
+            ops::inkling2_message_pairs(in, msg, pairs, s);
             for (int j = 0; j < 3; ++j) {
-                in[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)]);
+                in[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)], pairs[j]);
             }
         }
         Tensor hq, hk, hv;
@@ -294,7 +295,11 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         // MoE.
         Tensor f = tmp(H);
         mix(blocks, x, L.ffn_query, std::span<Tensor>(&f, 1));
-        if (messages) { f = control(f, msg[3], L.control[3]); }
+        if (messages) {
+            Tensor pair = tmp(2 * H);
+            ops::inkling2_norm_pair(f, msg[3], pair, s);
+            f = control(f, msg[3], L.control[3], pair);
+        }
         Tensor fn = rms(f, L.ffn_norm);
         see("node_108", fn);
         Tensor y = tmp(H);

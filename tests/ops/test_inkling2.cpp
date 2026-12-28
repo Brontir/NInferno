@@ -266,6 +266,29 @@ int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
            from_device<float>(sa, history.size()) != from_device<float>(sb, history.size());
 }
 
+int message_pairs_case(int h, int t, bool common) {
+    const std::size_t n = std::size_t(h) * t;
+    auto values         = to_device_bf16(bf16_values(7 * n, 82u, -3, 3));
+    const auto input    = [&](int i) {
+        return Tensor(static_cast<std::uint16_t*>(values.p) + n * i, DType::BF16, {h, t});
+    };
+    const Tensor cur[3] = {input(0), input(common ? 0 : 1), input(common ? 0 : 2)};
+    const Tensor msg[4] = {input(3), input(4), input(5), input(6)};
+    DeviceBuffer result(12 * n), ref(12 * n);
+    Tensor out[3], expected[3];
+    DeviceContext device;
+    for (int i = 0; i < 3; ++i) {
+        out[i] = Tensor(static_cast<std::uint16_t*>(result.p) + 2 * n * i, DType::BF16, {2 * h, t});
+        expected[i] =
+            Tensor(static_cast<std::uint16_t*>(ref.p) + 2 * n * i, DType::BF16, {2 * h, t});
+        ops::inkling2_norm_pair(cur[i], msg[i], expected[i], device.stream);
+    }
+    ops::inkling2_message_pairs(cur, msg, out, device.stream);
+    cuda_synchronize(device.stream);
+    return verify_exact("inkling2_message_pairs", from_device<std::uint16_t>(result, 6 * n),
+                        from_device<std::uint16_t>(ref, 6 * n));
+}
+
 int control_case(int hidden, int tokens, std::uint32_t seed) {
     const std::size_t n = std::size_t(hidden) * tokens;
     auto cur = bf16_values(n, seed, -3, 3), msg = bf16_values(n, seed + 1, -3, 3);
@@ -588,6 +611,11 @@ int main() {
         failures += conv_pair_case(t, false, 512);
     }
     failures += conv_pair_case(33, true, 520);
+    for (bool common : {false, true}) {
+        failures += message_pairs_case(2304, 7, common);
+        failures += message_pairs_case(1536, 13, common);
+        failures += message_pairs_case(512, 1, common);
+    }
     failures += control_case(2304, 3, 71u);
     failures += prepare_case(true, 81u);
     failures += prepare_case(true, 83u, 15, 6);      // two unused warps in the final CTA

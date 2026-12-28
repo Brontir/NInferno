@@ -5,6 +5,7 @@
 #include "ninferno/ops/inkling2.h"
 
 #include "core/device.h" // CUDA_CHECK
+#include "core/device_class.h"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
 #include <cuda_bf16.h>
@@ -416,6 +417,48 @@ __global__ void norm_pair_resident_kernel(const __nv_bfloat16* a, const __nv_bfl
         }
     }
 }
+
+struct ControllerPairs {
+    const __nv_bfloat16* cur[3];
+    const __nv_bfloat16* msg[3];
+    __nv_bfloat16* out[3];
+};
+
+template <int Items, bool Common>
+__global__ void controller_pairs_kernel(ControllerPairs p, int hidden) {
+    constexpr int threads = 256;
+    __shared__ float scratch[threads / 32];
+    const std::int64_t t = blockIdx.x;
+    const int plane      = blockIdx.y;
+    const bool message   = Common ? plane != 0 : plane % 2 != 0;
+    const int i          = Common ? (message ? plane - 1 : 0) : plane / 2;
+    const auto* msg      = i == 0 ? p.msg[0] : i == 1 ? p.msg[1] : p.msg[2];
+    const auto* cur      = i == 0 ? p.cur[0] : i == 1 ? p.cur[1] : p.cur[2];
+    auto* out            = i == 0 ? p.out[0] : i == 1 ? p.out[1] : p.out[2];
+    const auto* x        = (message ? msg : cur) + t * hidden;
+    float values[Items];
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Items; ++j) {
+        const int h = threadIdx.x + j * threads;
+        values[j]   = h < hidden ? bf(x, h) : 0.0F;
+        sum += values[j] * values[j];
+    }
+    const float inv = rsqrtf(block_sum(sum, scratch) / hidden + 1e-6F);
+#pragma unroll
+    for (int j = 0; j < Items; ++j) {
+        const int h = threadIdx.x + j * threads;
+        if (h >= hidden) continue;
+        const auto v   = __float2bfloat16(values[j] * inv);
+        const auto dst = (2 * t + int(message)) * hidden + h;
+        out[dst]       = v;
+        if (Common && !message) {
+            p.out[1][dst] = v;
+            p.out[2][dst] = v;
+        }
+    }
+}
+
 
 // One block a half (cur, message) of a token: the two norms in parallel.
 __global__ void norm_pair_kernel(const __nv_bfloat16* a, const __nv_bfloat16* b, __nv_bfloat16* out,
@@ -980,6 +1023,39 @@ void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStrea
     norm_pair_kernel<<<dim3(2, a.ne[1]), 256, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(a.data), static_cast<const __nv_bfloat16*>(b.data),
         static_cast<__nv_bfloat16*>(out.data), a.ne[0]);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tensor (&out)[3],
+                            cudaStream_t stream) {
+    const int h = cur[0].ne[0], t = cur[0].ne[1];
+    // Beyond L2 the old grids can reuse the common source more effectively.
+    // Charge all six inputs even if three are views of one source.
+    if (h < 1024 || h > 4096 || t < 1 ||
+        static_cast<std::size_t>(h) * t * 12 * sizeof(__nv_bfloat16) >
+            class_l2_bytes(device_class())) {
+        for (int i = 0; i < 3; ++i) inkling2_norm_pair(cur[i], msg[i], out[i], stream);
+        return;
+    }
+    ControllerPairs p{};
+    constexpr const char* op = "inkling2_message_pairs";
+    for (int i = 0; i < 3; ++i) {
+        need_bf16(cur[i], op, "current");
+        need_bf16(msg[i], op, "message");
+        need_bf16(out[i], op, "pair");
+        need(cur[i].ne[0] == h && msg[i].ne[0] == h && out[i].ne[0] == 2 * h && cur[i].ne[1] == t &&
+                 msg[i].ne[1] == t && out[i].ne[1] == t,
+             op, "[H,T] halves and [2H,T] outputs");
+        p.cur[i] = static_cast<const __nv_bfloat16*>(cur[i].data);
+        p.msg[i] = static_cast<const __nv_bfloat16*>(msg[i].data);
+        p.out[i] = static_cast<__nv_bfloat16*>(out[i].data);
+    }
+    const bool common = p.cur[0] == p.cur[1] && p.cur[0] == p.cur[2];
+    const auto kernel =
+        h <= 2048
+            ? (common ? controller_pairs_kernel<8, true> : controller_pairs_kernel<8, false>)
+            : (common ? controller_pairs_kernel<16, true> : controller_pairs_kernel<16, false>);
+    kernel<<<dim3(t, common ? 4 : 6), 256, 0, stream>>>(p, h);
     CUDA_CHECK(cudaGetLastError());
 }
 
