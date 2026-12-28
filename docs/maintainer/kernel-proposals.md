@@ -2347,3 +2347,38 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 3.636 → 2.341 | 1.553× | 5.336 → 3.616 | 1.476× | 1.455× | 0.971× |
 
 - **Decision.** Use the split for widths 1,536–3,072 divisible by 256. Allow up to 256 columns for four streams and 64 for two or three. The generic three-stream grid lost up to 7.5% at T128 on RTX 5070 Ti. The first dynamic broadcast also lost 3.5% at four streams with displaced inputs. Fixing the store count in that path recovered the lost time.
+
+### WFX10. Fold native table reads into the MTP embedding lane
+- **Regime.** Qwen4 MTP calls that receive IDs, excluding calls that
+  already supply embeddings. Include native Q6 G64 and Q8 G32 rows.
+- **Law.** Decode an exact BF16 row in the embedding CTA itself and
+  keep the rounded values through the original normalization. Avoid a
+  separate gather, its scratch column, and 4 DT bytes of traffic.
+- **Frozen prediction.** 1.15–1.4× at T=1–16 vs 68d44842a followed by
+  the better of WFX01 and WFX09. Large tables can reverse the result
+  on cold reads, so rotate disjoint IDs as a control.
+- **Acceptance.** Byte-exact agreement for all streams and lanes with
+  the staged reference. Keep unsupported layouts on their current path,
+  require ≥1.05× on multiple generations and exclude reproducible losses
+  above 3%.
+- **Observed.** 1.460× geometric mean over
+  1116 active cells, 1.507× at T≤16 and
+  1.476× over 405 displaced-row controls.
+  A uses 68d44842a native gather followed by WFX09 (7dc19343a). Two ABBA sweeps per cell. Each leg is the
+  median of nine CUDA Graph replays. The table shows medians of
+  leg-pair means across sweeps, with geometric mean and minimum
+  over each GPU's active cells.
+
+| GPU | Q8 H2048 T1 (μs) | A/B | Q6 H2048 T16 cold (μs) | A/B | Mean | Min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.304 → 3.144 | 1.369× | 5.484 → 5.324 | 1.030× | 1.382× | 1.030× |
+| RTX 2080 Ti | 3.358 → 2.417 | 1.389× | 4.966 → 3.367 | 1.475× | 1.454× | 1.118× |
+| RTX 3090 | 2.944 → 2.083 | 1.413× | 3.644 → 2.904 | 1.255× | 1.439× | 1.183× |
+| RTX 4060 Ti | 2.214 → 1.520 | 1.456× | 3.600 → 2.840 | 1.268× | 1.422× | 1.112× |
+| RTX 4070 Ti | 2.203 → 1.538 | 1.433× | 3.384 → 2.828 | 1.197× | 1.409× | 1.158× |
+| RTX 4070 Ti SUPER | 2.275 → 1.542 | 1.476× | 3.140 → 2.468 | 1.272× | 1.456× | 1.171× |
+| RTX 4090 | 2.398 → 1.616 | 1.484× | 2.976 → 2.408 | 1.236× | 1.479× | 1.197× |
+| RTX 5070 Ti | 3.128 → 2.496 | 1.253× | 4.000 → 3.472 | 1.152× | 1.547× | 1.074× |
+| RTX 5090 | 3.131 → 2.515 | 1.245× | 3.991 → 3.616 | 1.104× | 1.563× | 1.104× |
+
+- **Decision.** Enable bounded four-stream ID grids with H=1536–3072 in 256-wide stripes and T=1–256 for BF16 and Q8 G32. Restrict Q6 G64 to H≤2048 and T≥16. Wide or underfilled Q6 grids expose the latency of three cold planes. On GV100, H2048 Q6 cold at T4 repeatedly lost 4.2–4.5%. A generic predicated stripe loop also lost throughput on Q6, so exact stripes issue all loads before conversion. Other formats and grids retain native gather plus pack.

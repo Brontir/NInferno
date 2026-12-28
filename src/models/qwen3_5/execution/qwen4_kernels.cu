@@ -1,8 +1,10 @@
 #include "models/qwen3_5/execution/qwen4.h"
 
+#include "ninferno/ops/embedding.h"
 #include "core/device.h"
 #include "core/device_class.h"
 
+#include <cuda_fp16.h>
 #include <cuda_bf16.h>
 
 #include <algorithm>
@@ -131,6 +133,39 @@ __global__ void residual_bf16_kernel(const float4* in, __nv_bfloat162* out, std:
     }
 }
 
+template <int Rounds>
+__device__ __forceinline__ void mtp_emit_rows(bool emb, int row, int S, float (&values)[Rounds],
+                                              float (&gains)[Rounds], float sum, float eps, int H,
+                                              __nv_bfloat16* out) {
+    for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, off);
+    __shared__ float red[8];
+    const int lane = threadIdx.x % 32;
+    const int warp = threadIdx.x / 32;
+    if (lane == 0) red[warp] = sum;
+    __syncthreads();
+    if (warp == 0) {
+        sum = lane < 8 ? red[lane] : 0.f;
+        for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, off);
+        if (lane == 0) red[0] = rsqrtf(sum / float(H) + eps);
+    }
+    __syncthreads();
+    const float inv = red[0];
+    const auto base = row * 2 * H;
+#pragma unroll
+    for (int j = 0; j < Rounds; ++j) {
+        const int c = threadIdx.x + 256 * j;
+        if (c < H) {
+            const auto v = __float2bfloat16_rn(values[j] * inv * gains[j]);
+            if (emb) {
+#pragma unroll
+                for (int p = 0; p < S; ++p) out[base + p * 2 * H + c] = v;
+            } else
+                out[base + H + c] = v;
+        }
+    }
+}
+
+
 // One embedding CTA broadcasts the first half of every packed row.
 // Each remaining CTA owns one hidden half. The two reductions from
 // the original kernel have the same lane order and rounding.
@@ -158,32 +193,65 @@ __global__ void mtp_rows_kernel(const __nv_bfloat16* __restrict__ embedding,
             sum += v * v;
         }
     }
-    for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, off);
-    __shared__ float red[8];
-    const int lane = threadIdx.x % 32;
-    const int warp = threadIdx.x / 32;
-    if (lane == 0) red[warp] = sum;
-    __syncthreads();
-    if (warp == 0) {
-        sum = lane < 8 ? red[lane] : 0.f;
-        for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, off);
-        if (lane == 0) red[0] = rsqrtf(sum / float(H) + eps);
-    }
-    __syncthreads();
-    const float inv = red[0];
-    const auto base = row * 2 * H;
+    mtp_emit_rows<Rounds>(emb, row, S, values, gains, sum, eps, H, out);
+}
+
+// Use exact stripe counts. Issue all code, high and scale loads before
+// decoding and round into BF16 before the unchanged normalization.
+struct PackRows {
+    const std::int32_t* ids  = nullptr;
+    const void* codes        = nullptr;
+    const std::uint8_t* high = nullptr;
+    const __half* scales     = nullptr;
+};
+
+template <int Rounds, int Bits>
+__global__ void mtp_lookup_kernel(PackRows lookup, const __nv_bfloat16* __restrict__ hidden,
+                                  const float* __restrict__ enorm, const float* __restrict__ hnorm,
+                                  float eps, int H, int /*streams*/,
+                                  __nv_bfloat16* __restrict__ out) {
+    constexpr int S  = 4;
+    const bool emb   = blockIdx.x == 0;
+    const int s      = emb ? 0 : int(blockIdx.x) - 1;
+    const auto row   = int(blockIdx.y) * S + s;
+    const auto src   = emb ? std::int64_t(lookup.ids[blockIdx.y]) * H : std::int64_t(row) * H;
+    const auto* gain = emb ? enorm : hnorm + s * H;
+    float values[Rounds], gains[Rounds];
 #pragma unroll
-    for (int j = 0; j < Rounds; ++j) {
-        const int c = threadIdx.x + 256 * j;
-        if (c < H) {
-            const auto v = __float2bfloat16_rn(values[j] * inv * gains[j]);
-            if (emb) {
+    for (int j = 0; j < Rounds; ++j) gains[j] = gain[threadIdx.x + 256 * j];
+    if (!emb || Bits == 16) {
+        const auto* p = emb ? static_cast<const __nv_bfloat16*>(lookup.codes) : hidden;
 #pragma unroll
-                for (int p = 0; p < S; ++p) out[base + p * 2 * H + c] = v;
-            } else
-                out[base + H + c] = v;
+        for (int j = 0; j < Rounds; ++j)
+            values[j] = __bfloat162float(p[src + threadIdx.x + 256 * j]);
+    } else {
+        std::uint8_t lo[Rounds], hi[Rounds];
+        __half scales[Rounds];
+#pragma unroll
+        for (int j = 0; j < Rounds; ++j) {
+            const auto idx = src + threadIdx.x + 256 * j;
+            scales[j]      = lookup.scales[idx / (Bits == 8 ? 32 : 64)];
+            lo[j] = static_cast<const std::uint8_t*>(lookup.codes)[idx / (Bits == 8 ? 1 : 2)];
+            if constexpr (Bits == 6) hi[j] = lookup.high[idx / 4];
+        }
+#pragma unroll
+        for (int j = 0; j < Rounds; ++j) {
+            int code;
+            if constexpr (Bits == 8)
+                code = int(lo[j] ^ 128u) - 128;
+            else {
+                const unsigned bits = ((lo[j] >> (4 * (threadIdx.x & 1))) & 15u) |
+                                      (((hi[j] >> (2 * (threadIdx.x & 3))) & 3u) << 4);
+                code = int(bits ^ 32u) - 32;
+            }
+            const float f = __half2float(scales[j]);
+            values[j]     = __bfloat162float(__float2bfloat16_rn(float(code) * f));
         }
     }
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Rounds; ++j) sum += values[j] * values[j];
+    mtp_emit_rows<Rounds>(emb, row, S, values, gains, sum, eps, H, out);
 }
 
 // One block a (column, stream): 2H outputs.
@@ -272,6 +340,67 @@ void qwen4_fill_chain_parents(Tensor& parents, cudaStream_t stream) {
     chain_parents_kernel<<<(n + 255) / 256, 256, 0, stream>>>(
         static_cast<std::int32_t*>(parents.data), parents.ne[0], n);
     CUDA_CHECK(cudaGetLastError());
+}
+
+bool try_qwen4_mtp_lookup_pack(const Tensor& ids, const Weight& table, const Tensor& hidden,
+                               const Tensor& enorm, const Tensor& hnorm, float eps, Tensor& out,
+                               cudaStream_t stream) {
+    const auto H = enorm.ne[0], T = ids.ne[0];
+    constexpr int S = 4;
+    // Wide or underfilled Q6 grids expose the latency of three cold planes.
+    if (H < 1536 || H > 3072 || H % 256 != 0 || T < 1 || T > 256 ||
+        (table.qtype == QType::Q6_G64_FP16 && (H > 2048 || T < 16)))
+        return false;
+    const auto valid = [](const Tensor& x, DType dtype, int n) {
+        return x.dtype == dtype && x.data != nullptr && x.is_contiguous() && x.numel() == n;
+    };
+    if (!valid(ids, DType::I32, T) || !valid(hidden, DType::BF16, S * H * T) ||
+        !valid(enorm, DType::FP32, H) || !valid(hnorm, DType::FP32, S * H) ||
+        !valid(out, DType::BF16, 2 * S * H * T) || overlaps(out, ids) || overlaps(out, hidden) ||
+        overlaps(out, enorm) || overlaps(out, hnorm) ||
+        !ops::validate_native_embedding_table(table, H))
+        return false;
+    const PackRows rows{static_cast<const std::int32_t*>(ids.data), table.qdata,
+                        static_cast<const std::uint8_t*>(table.qhigh),
+                        static_cast<const __half*>(table.scales)};
+    const auto run = [&]<int Rounds>() {
+        auto kernel = table.qtype == QType::BF16 ? mtp_lookup_kernel<Rounds, 16>
+                                                 : mtp_lookup_kernel<Rounds, 8>;
+        if constexpr (Rounds <= 8) {
+            if (table.qtype == QType::Q6_G64_FP16) kernel = mtp_lookup_kernel<Rounds, 6>;
+        }
+        kernel<<<dim3(S + 1, T), 256, 0, stream>>>(
+            rows, static_cast<const __nv_bfloat16*>(hidden.data),
+            static_cast<const float*>(enorm.data), static_cast<const float*>(hnorm.data), eps, H, S,
+            static_cast<__nv_bfloat16*>(out.data));
+    };
+    switch (H / 256) {
+    case 6:
+        run.template operator()<6>();
+        break;
+    case 7:
+        run.template operator()<7>();
+        break;
+    case 8:
+        run.template operator()<8>();
+        break;
+    case 9:
+        run.template operator()<9>();
+        break;
+    case 10:
+        run.template operator()<10>();
+        break;
+    case 11:
+        run.template operator()<11>();
+        break;
+    case 12:
+        run.template operator()<12>();
+        break;
+    default:
+        return false;
+    }
+    CUDA_CHECK(cudaGetLastError());
+    return true;
 }
 
 void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor& enorm,

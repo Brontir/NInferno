@@ -5,6 +5,7 @@
 // covers (the GatedDeltaNet control without Qwen 3.5's fused input norm, the PLE slot moves).
 
 #include "core/arena.h"
+#include "core/weight.h"
 #include "core/tensor.h"
 
 #include <cuda_runtime.h>
@@ -87,6 +88,14 @@ void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bi
 
 // out[k, t] = BF16_RNE(residual[k, t]): the FP32 residual as the BF16 hidden the program carries.
 void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream);
+
+// As qwen4_mtp_pack with embedding(ids,table). Requires fresh output
+// disjoint from the table. Returns false without writing for unsupported
+// formats and grids so the caller can use the staged path.
+[[nodiscard]] bool try_qwen4_mtp_lookup_pack(const Tensor& ids, const Weight& table,
+                                             const Tensor& hidden, const Tensor& enorm,
+                                             const Tensor& hnorm, float eps, Tensor& out,
+                                             cudaStream_t stream);
 
 // The MTP block's eh_proj input (llama.cpp graph_mtp): for every column t and stream s,
 //   out[0:H, s, t]  = rmsnorm(embedding[:, t]) * enorm

@@ -262,4 +262,23 @@ void embedding(const Tensor& ids, const Weight& table, Tensor& out, cudaStream_t
     }
 }
 
+bool validate_native_embedding_table(const Weight& table, std::int32_t width) {
+    const Tensor row(nullptr, DType::BF16, {width});
+    switch (table.qtype) {
+    case QType::BF16:
+        require_dense_metadata(table, row);
+        if (table.qdata == nullptr)
+            throw std::invalid_argument("embedding: dense table data must be non-null");
+        return true;
+    case QType::Q8_G32_FP16:
+        require_q8_metadata(table, row);
+        return true;
+    case QType::Q6_G64_FP16:
+        require_q6_metadata(table, row);
+        return true;
+    default:
+        return false;
+    }
+}
+
 } // namespace ninferno::ops

@@ -26,4 +26,8 @@ namespace ninferno::ops {
  */
 void embedding(const Tensor& ids, const Weight& table, Tensor& out, cudaStream_t stream);
 
+// Shared by fused table readers. False for other formats. Throws if
+// a native BF16, Q8 G32 or Q6 G64 table fails embedding's checks.
+[[nodiscard]] bool validate_native_embedding_table(const Weight& table, std::int32_t width);
+
 } // namespace ninferno::ops

@@ -1684,18 +1684,23 @@ void TextContext::qwen4_mtp_stem(const Tensor& ids, const Tensor& hidden,
     const auto hc      = carried_hidden();
     const float eps    = config_.rms_norm_eps;
     auto stem          = work_.scope();
-    Tensor emb;
-    if (input_embeddings != nullptr) {
-        emb = input_embeddings->view({h, T});
-    } else {
-        emb = work_.alloc(DType::BF16, {h, T});
-        ops::embedding(ids.view({T}), *embed_, emb, s);
-    }
     Tensor widened = work_.alloc(DType::BF16, {h, streams * T});
     {
         auto scope    = work_.scope();
         Tensor packed = work_.alloc(DType::BF16, {2 * h, streams * T});
-        qwen4_mtp_pack(emb, hidden.view({hc, T}), m.embedding_norm, m.hidden_norm, eps, packed, s);
+        const Tensor carried = hidden.view({hc, T});
+        if (input_embeddings != nullptr ||
+            !try_qwen4_mtp_lookup_pack(ids.view({T}), *embed_, carried, m.embedding_norm,
+                                       m.hidden_norm, eps, packed, s)) {
+            Tensor emb;
+            if (input_embeddings != nullptr) {
+                emb = input_embeddings->view({h, T});
+            } else {
+                emb = work_.alloc(DType::BF16, {h, T});
+                ops::embedding(ids.view({T}), *embed_, emb, s);
+            }
+            qwen4_mtp_pack(emb, carried, m.embedding_norm, m.hidden_norm, eps, packed, s);
+        }
         ops::linear(packed, m.input_projection.weight, widened, m.input_projection.policy, work_,
                     s);
     }
