@@ -266,7 +266,7 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     const __nv_bfloat16* q, const __nv_bfloat16* head_weights, float weight_scale, int head_count,
     const std::int32_t* positions, int width, int column0, int row_columns, int groups,
     Gemma4KvAddress a, const __nv_bfloat16* keys, int top_k, float* scores, int stride) {
-    const int heads = FixedHeads ? FixedHeads : head_count;
+    const int heads    = FixedHeads ? FixedHeads : head_count;
     constexpr int Rows = Short ? 16 : kMmaRows;
     constexpr int Keys = Short ? kMmaKeys / 4 : kMmaKeys;
     __shared__ __align__(16) __nv_bfloat16 sa[Rows * kMmaStride];

@@ -436,6 +436,11 @@ def gemma4_key(demangled):
     args = next((a for a in (template_args(demangled, "void " + GEMMA4_NAMESPACE + name + "<")
                              for name in ("gemma4_attention_kernel", "gemma4_attention_thin_kernel"))
                  if a is not None), None)
+    if args is not None and len(args) == 7:
+        # Compact: the launch's own stand-in for the instance of the other arguments. The plan reads
+        # that one's residency, so this one has no row.
+        if as_bool(args.pop()):
+            return None
     if args is not None:
         m = GEMMA4_GEOMETRY.fullmatch(args[0]) if len(args) == 6 else None
         if not m or not all(re.fullmatch(r"\d+|true|false", a) for a in args[1:]):

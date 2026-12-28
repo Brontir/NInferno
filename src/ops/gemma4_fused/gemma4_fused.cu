@@ -412,7 +412,7 @@ __global__ void ple_register_kernel(PleParams p, PleTable table) {
         warp += std::int64_t(blockIdx.y) * p.slices;
         row += std::int64_t(table.ids[blockIdx.y]) * p.slices;
     }
-    const auto base = warp * Pairs * 32 + lane;
+    const auto base       = warp * Pairs * 32 + lane;
     const auto embed_base = row * Pairs * 32 + lane;
     unsigned words[(Pairs + 1) / 2];
     float q8_scale[Pairs];
@@ -451,7 +451,7 @@ __global__ void ple_register_kernel(PleParams p, PleTable table) {
         } else {
             embed[j] = reinterpret_cast<const __nv_bfloat162*>(p.table_rows)[k];
         }
-        gain[j]  = reinterpret_cast<const __nv_bfloat162*>(p.weight)[lane + 32 * j];
+        gain[j] = reinterpret_cast<const __nv_bfloat162*>(p.weight)[lane + 32 * j];
     }
     const float inverse = rsqrtf(warp_sum(sum) / (Pairs * 64) + p.eps);
 #pragma unroll
@@ -922,7 +922,6 @@ __global__ void token_norm_kernel(const std::int32_t* __restrict__ ids,
     }
     rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps);
 }
-
 
 template <int Block, int Passes, bool FourTerms>
 __global__ void scale_norm_kernel(__nv_bfloat162* x, float scale, const __nv_bfloat162* weight,

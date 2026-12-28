@@ -488,15 +488,6 @@ void gemma4_vision_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const T
         case 72:
             tile(vision_head_tile<72>);
             return check_launch(op);
-        case 80:
-            tile(vision_head_tile<80>);
-            return check_launch(op);
-        case 96:
-            tile(vision_head_tile<96>);
-            return check_launch(op);
-        case 128:
-            tile(vision_head_tile<128>);
-            return check_launch(op);
         }
     }
     const std::int64_t warps = std::int64_t(tokens) * heads * 3;

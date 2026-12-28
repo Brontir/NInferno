@@ -1038,7 +1038,6 @@ int check_token_norm(int d, bool q8, bool scaled) {
            x.verify_guards("token residual") + y.verify_guards("token norm");
 }
 
-
 int check_scale_norm(int d, int tokens) {
     const auto n    = std::size_t(d) * tokens;
     const auto seed = bits(random_bf16_values(n, 241 + d, -3.f, 3.f));
