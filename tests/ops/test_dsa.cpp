@@ -324,6 +324,9 @@ int main() {
     run_case(537, 4, 64, 108U, false, 4);
     run_case(537, 2, 64, 110U, false, 8);
     run_case(537, 3, 64, 111U, false, 8);
+    // Two sequences, one partial key tile and a grid just past the expansion limit.
+    run_case(397, 1, 64, 151U, false, 8);
+    run_case(4097, 2, 64, 152U, false, 8);
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;

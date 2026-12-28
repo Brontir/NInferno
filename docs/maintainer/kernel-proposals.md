@@ -4570,6 +4570,50 @@ largest envelope is 262144.
 | Other 255–513 | 7.108 | 5.196 | 1.368× | 0.949× | 3360/3402 |
 | Over 513 | 13.139 | 8.353 | 1.573× | 0.977× | 4505/4536 |
 
+### CW28. Use two key tiles per block for small DSA score grids
+
+Frozen 2026-12-27. At decode or when groups are scarce, the 8-key-tile CTA results in only 5–64
+blocks. Try scheduling just one key tile per block up to N65K and reusing no data across tiles.
+Predict latency 0.3–0.9 times CW23 for short calls in the small grid, before saturation, higher
+on long calls. Decide the grid threshold using the first sweep and run a separate validation on
+new lengths. Require exact results and at least 1.05× geometric speedup on two or more
+generations.
+
+The multi-tile kernel can leave most of the machine idle at decode. For small grids only, issue
+one block per 128 keys when the original grid has at most 16 blocks, using the same MMA, head
+reduction, slots and output order. The initial unguarded experiment regressed at 65535 keys. At
+32 blocks the single-tile version also slowed padded controls by up to 33%. Exit before the
+first barrier if all positions in the panel are inactive. Padded cases in the final changed path
+were within 2% across both trials. The unchanged larger-grid control showed up to 3.3% movement
+across paired ratios. Retain the eight-tile kernel for larger grids and calls beyond one query
+panel.
+
+Mistral 5 NemoChonk DSA, D128. Generated BF16 inputs with ring and shuffled paged storage, two
+paired CUDA graph ABBA sweeps per GPU against CW23. Each letter is the median of seven replays
+after warmup. Speedup is (A1+A2)/(B1+B2) for the isolated kernel, excluding host overhead.
+Per-board rows cover active calls. Geometric means include both sweeps. Minimum ratios are
+single comparisons. Each replay uses 32 calls. Compare every FP32 score byte including untouched
+stride padding and whole inactive columns. K2048, H1/2/4/8 with a 2017-key padded control.
+Tested 1, 2, 4 and 8 sequences at new lengths up to 13849. The two sweeps use opposite cache
+layouts.
+
+The combined build passed the extended ninferno_dsa_test on nine GPUs. It checks BF16 and coded
+KV, FP64 key normalization, selection and attention. No inference speed claim.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 57.529 | 17.053 | 3.373× | 3.051× | 224/224 |
+| RTX 2080 Ti | 30.138 | 9.479 | 3.179× | 2.792× | 224/224 |
+| RTX 3090 | 22.950 | 7.596 | 3.022× | 2.707× | 224/224 |
+| RTX 4060 Ti | 16.873 | 5.848 | 2.885× | 2.427× | 224/224 |
+| RTX 4070 Ti | 17.159 | 5.710 | 3.005× | 2.562× | 224/224 |
+| RTX 4070 Ti SUPER | 17.740 | 5.829 | 3.043× | 2.788× | 224/224 |
+| RTX 4090 | 17.593 | 5.829 | 3.018× | 2.771× | 224/224 |
+| RTX 5070 Ti | 13.544 | 4.755 | 2.849× | 2.376× | 224/224 |
+| RTX 5090 | 13.944 | 4.937 | 2.824× | 2.354× | 224/224 |
+| Active | 20.637 | 6.838 | 3.018× | 2.354× | 2016/2016 |
+| Control | 14.973 | 14.934 | 1.003× | 0.968× | 113/4464 |
+
 ### AN. The wide tile: a prompt's call in FP16 from registers alone (DECISIONS 135): built before its entry
 - **Regime.** A trunk projection of a prompt, 65 to 1 024 tokens a call, GGUF block formats, boards with
   `mma.sync` (RTX 30, 40 and 50). To 64 tokens the call waits for its weights, and the ring tile (AM)

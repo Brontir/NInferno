@@ -253,17 +253,15 @@ __global__ __launch_bounds__(kScoreKeys* kScoreColumns) void score_kernel(
     scores[static_cast<std::int64_t>(first + c - column0) * stride + s] = score;
 }
 
-// The scores on tensor cores (heads dividing 64): a block takes 64 query rows, 64 / H columns of
-// one batch row times their H heads, and kMmaKeyTiles tiles of 64 keys. Per key tile the four
-// warps each multiply 16 rows by the 64 keys (m16n8k16 BF16, FP32 sums, K = 128), then sum each
-// column's ReLU'd head dots times its weights across the lanes holding its H rows. Same output as
-// score_kernel up to FP32 summation order.
+// Score 64 query rows across four warps, or give each warp 16 of the keys
+// when only 16 query rows are needed. Reuse the queries for Tiles groups
+// of 64 keys. Both schedules keep the same MMA and head reduction order.
 constexpr int kMmaRows     = 64;
 constexpr int kMmaKeys     = 64;
 constexpr int kMmaKeyTiles = 8;
 constexpr int kMmaStride   = kDim + 8; // BF16 values a staged row: 68 words, conflict-free reads
 
-template <int FixedHeads, bool Short>
+template <int FixedHeads, bool Short, int Tiles = kMmaKeyTiles>
 __global__ __launch_bounds__(128) void score_mma_kernel(
     const __nv_bfloat16* q, const __nv_bfloat16* head_weights, float weight_scale, int head_count,
     const std::int32_t* positions, int width, int column0, int row_columns, int groups,
@@ -281,6 +279,13 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     const int r = blockIdx.y / groups, grp = blockIdx.y % groups;
     const int first = column0 + r * width + grp * per_group;
     const int cols  = min(per_group, row_columns - grp * per_group);
+    // All four warps can check the complete panel before any block barrier.
+    if constexpr (Short && Tiles == 2) {
+        const int end = lane < cols ? positions[first + lane] + 1 : 0;
+        if (!__any_sync(0xffffffffU,
+                        end > top_k && end > static_cast<int>(blockIdx.x) * (Tiles * kMmaKeys)))
+            return;
+    }
     if (tid < per_group) {
         int n = 0;
         if (tid < cols) {
@@ -292,7 +297,7 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     __syncthreads();
     int reach = 0;
     for (int c = 0; c < per_group; ++c) reach = max(reach, s_n[c]);
-    const int s_begin = blockIdx.x * kMmaKeys * kMmaKeyTiles;
+    const int s_begin = blockIdx.x * kMmaKeys * Tiles;
     if (s_begin >= reach) return;
     const int b       = first / width;
     const int binding = gemma4_kv_binding(a, b);
@@ -318,7 +323,7 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     }
     const int row0 = Short ? 0 : warp * 16;
     const int key0 = Short ? warp * Keys : 0;
-    for (int tile = 0; tile < kMmaKeyTiles; ++tile) {
+    for (int tile = 0; tile < Tiles; ++tile) {
         const int s0 = s_begin + tile * kMmaKeys;
         if (s0 >= reach) break;
         __syncthreads(); // the previous tile's keys are read
@@ -855,8 +860,7 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
         if (mma) {
             const int per    = kMmaRows / heads;
             const int groups = (row_columns + per - 1) / per;
-            const dim3 grid((max_keys + kMmaKeys * kMmaKeyTiles - 1) / (kMmaKeys * kMmaKeyTiles),
-                            rows * groups);
+            dim3 grid((max_keys - 1) / (kMmaKeys * kMmaKeyTiles) + 1, rows * groups);
             // Only H4 and H8 amortize a fixed reduction across the measured range.
             auto score = heads == 4   ? score_mma_kernel<4, false>
                          : heads == 8 ? score_mma_kernel<8, false>
@@ -867,6 +871,14 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
                         : heads == 2 ? score_mma_kernel<2, true>
                         : heads == 4 ? score_mma_kernel<4, true>
                                      : score_mma_kernel<8, true>;
+                // Trade query reuse across tiles with parallel CTAs only on small grids.
+                if (grid.x <= 16 / grid.y) {
+                    grid.x = (max_keys - 1) / (2 * kMmaKeys) + 1;
+                    score  = heads == 1   ? score_mma_kernel<1, true, 2>
+                             : heads == 2 ? score_mma_kernel<2, true, 2>
+                             : heads == 4 ? score_mma_kernel<4, true, 2>
+                                          : score_mma_kernel<8, true, 2>;
+                }
             }
             score<<<grid, 128, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(q.data),
