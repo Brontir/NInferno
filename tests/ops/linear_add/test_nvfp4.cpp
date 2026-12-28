@@ -4,6 +4,7 @@
 
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
+#include "ops/workspace_query.h"
 
 #include <cuda_runtime.h>
 
@@ -158,7 +159,10 @@ int run_shape(std::int32_t n, std::int32_t k, std::uint32_t seed) {
         const std::string label = "NVFP4 linear_add [" + std::to_string(n) + "," +
                                   std::to_string(k) + "] " + (a4 ? "A4" : "A16") +
                                   " T=" + std::to_string(invocation.tokens);
-        if (workspace.peak_used() != capacity) {
+        const bool covers_ring = test::query_covers_duel(
+            {QType::NVFP4, invocation.policy, n, k, ops::detail::generic::Epilogue::AddResidual},
+            invocation.tokens);
+        if (!test::workspace_query_holds(workspace.peak_used(), capacity, covers_ring)) {
             std::cerr << label << ": workspace query/execution high-water mismatch\n";
             ++failures;
         }

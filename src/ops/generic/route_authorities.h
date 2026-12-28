@@ -105,6 +105,10 @@ struct Ask {
     [[nodiscard]] bool prefill() const noexcept { return profile == Profile::Prefill; }
 };
 
+// The ring tile where its verify rule has the call (ring_verify_route), a round's or a narrow one.
+[[nodiscard]] std::optional<Route> ring_verify_answer(const Ask& ask, const Problem& problem,
+                                                      const Weight& weight);
+
 // Whether the dense calls launched on this thread now are of a graph whose companion reads their
 // weights ahead of them (core/weight_walk.h WeightWalk::reads_ahead). run() and run_registered()
 // say it of their call's stream while they last.

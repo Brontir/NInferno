@@ -103,6 +103,13 @@ int verify_workspace_envelopes(QType qtype, std::int32_t n, std::int32_t k);
 // activation (nvfp4_a4_activation), whose rounding is not the kernel's.
 ReductionCriterion linear_criterion(ActivationCompute activation_compute);
 
+// The W4A8 route's activation quantization (generic_w4a8.cu), in the same FP32 operations: per
+// token and 32 values, s = amax/127 and q = rint(x * (127/amax)) clamped to [-127, 127]; x_q = q*s.
+// The I8 route's (generic_i8.cu) is the same per 64 values. The ring's (`fused`) rounds the exact
+// product once, to the nearest integer (generic_ring_quantize.cuh code_bits), not the FP32 product:
+// of these activations, multiples of one power of two a superblock, one code in 300 differs.
+void quantize_a8(std::vector<float>& x, std::int32_t k, int group = 32, bool fused = false);
+
 // The activation run_shape feeds a path: token-major BF16 bits, T rows of K values. The tokens'
 // largest values lie up to twelve binades apart, those of a token's superblocks (256 values) up to
 // three (A4: four and two).

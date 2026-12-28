@@ -9,12 +9,14 @@
 //   forcing A16 keeps the tuned A16 routes (fused through T=16, the Linear A16 projection above).
 // Each plan sizes its workspace from the route it takes, so the capacity shows the route without a
 // launch: W4A4 takes the quantized-activation planes, the fused A16 routes take none, and a
-// materialized A16 projection takes its BF16 plane.
+// materialized A16 projection takes its BF16 plane. LinearAdd and LinearSwiGLU also cover the ring
+// tile, which may take a round's call from the plan (registered_workspace_bytes).
 #include "ninferno/ops/attn_input_proj.h"
 #include "ninferno/ops/gdn_input_proj.h"
 #include "ninferno/ops/linear_add.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ops/common/route_probe.h"
+#include "ops/generic/registered_claim.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -39,19 +41,27 @@ void expect(bool ok, const std::string& what) {
 
 struct Sizes {
     std::size_t attn, gdn, add, swiglu, gdn_conv;
+    std::size_t ring_add, ring_swiglu; // of add and swiglu, what the generic routes may take
 };
 
 Sizes sizes(LinearPolicy policy, std::int32_t tokens) {
-    return {ops::attn_input_proj_workspace_capacity_bytes(QType::NVFP4, 14336, 5120, policy, tokens,
-                                                          tokens),
-            ops::gdn_input_proj_workspace_capacity_bytes(QType::NVFP4, 16384, 5120, policy, tokens,
-                                                         tokens),
-            ops::linear_add_workspace_capacity_bytes(QType::NVFP4, 5120, 6144, policy, tokens,
+    namespace generic = ops::detail::generic;
+    const auto ring   = [&](std::int32_t rows, std::int32_t k, generic::Epilogue epilogue) {
+        return generic::registered_workspace_bytes({QType::NVFP4, policy, rows, k, epilogue},
+                                                     tokens, tokens);
+    };
+    return {
+        ops::attn_input_proj_workspace_capacity_bytes(QType::NVFP4, 14336, 5120, policy, tokens,
+                                                      tokens),
+        ops::gdn_input_proj_workspace_capacity_bytes(QType::NVFP4, 16384, 5120, policy, tokens,
                                                      tokens),
-            ops::linear_swiglu_workspace_capacity_bytes(QType::NVFP4, 34816, 5120, policy, tokens,
-                                                        tokens),
-            ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(QType::NVFP4, 16384, 5120,
-                                                                       policy, 1, tokens, tokens)};
+        ops::linear_add_workspace_capacity_bytes(QType::NVFP4, 5120, 6144, policy, tokens, tokens),
+        ops::linear_swiglu_workspace_capacity_bytes(QType::NVFP4, 34816, 5120, policy, tokens,
+                                                    tokens),
+        ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(QType::NVFP4, 16384, 5120,
+                                                                   policy, 1, tokens, tokens),
+        ring(5120, 6144, generic::Epilogue::AddResidual),
+        ring(17408, 5120, generic::Epilogue::SwiGlu)};
 }
 
 // No quantized-activation plane anywhere. A16Only: no SwiGLU workspace, the GDN conv's projected
@@ -59,8 +69,10 @@ Sizes sizes(LinearPolicy policy, std::int32_t tokens) {
 // A16 routes (T > 16).
 void expect_a16(const Sizes& s, std::int32_t tokens, bool exact, const std::string& what) {
     const std::string at = what + " T=" + std::to_string(tokens);
-    expect(s.attn == 0 && s.gdn == 0 && s.add == 0, at + ": a projection takes W4A4 workspace");
-    expect((s.swiglu > 0) == (!exact && tokens > 16), at + ": SwiGLU is not the expected route");
+    expect(s.attn == 0 && s.gdn == 0 && s.add == s.ring_add,
+           at + ": a projection takes W4A4 workspace");
+    expect(!exact && tokens > 16 ? s.swiglu > 0 : s.swiglu == s.ring_swiglu,
+           at + ": SwiGLU is not the expected route");
     expect((s.gdn_conv > 0) == (exact || tokens > 16), at + ": GDN conv is not the expected route");
     if (exact) {
         // The projected plane alone: [10240, T] BF16, 256-byte aligned.
@@ -90,11 +102,12 @@ int main() {
         // AllowA4 (the Fast mode's recorded policy): A16 below each crossover, W4A4 above it; the
         // GDN projection is always A4.
         const Sizes t1 = sizes(LinearPolicy::AllowA4, 1);
-        expect(t1.attn == 0 && t1.add == 0 && t1.swiglu == 0, "AllowA4 T=1 is A16");
+        expect(t1.attn == 0 && t1.add == t1.ring_add && t1.swiglu == t1.ring_swiglu,
+               "AllowA4 T=1 is A16");
         expect(t1.gdn > 0, "AllowA4 T=1 GDN projection is W4A4");
         // LinearAdd [5120,6144] keeps A16 through T=16; every plan is W4A4 from T=17.
         const Sizes t12 = sizes(LinearPolicy::AllowA4, 12);
-        expect(t12.attn > 0 && t12.gdn > 0 && t12.add == 0 && t12.swiglu > 0,
+        expect(t12.attn > 0 && t12.gdn > 0 && t12.add == t12.ring_add && t12.swiglu > 0,
                "AllowA4 T=12 is W4A4 but for LinearAdd");
         const Sizes t17 = sizes(LinearPolicy::AllowA4, 17);
         expect(t17.attn > 0 && t17.gdn > 0 && t17.add > 0 && t17.swiglu > 0,
@@ -115,7 +128,7 @@ int main() {
             }
         }
         const Sizes back = sizes(LinearPolicy::AllowA4, 1);
-        expect(back.attn == 0 && back.gdn == t1.gdn && back.swiglu == 0,
+        expect(back.attn == 0 && back.gdn == t1.gdn && back.swiglu == t1.swiglu,
                "the tables after the probe");
     } catch (const std::exception& error) {
         expect(false, std::string("refused: ") + error.what());

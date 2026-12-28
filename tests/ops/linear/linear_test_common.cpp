@@ -6,6 +6,8 @@
 #include "core/device.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_ring_shape.h"
+#include "ops/generic/route_authorities.h"
 #include "ops/nvfp4_activation.h"
 #include "ops/op_tester.h"
 
@@ -375,6 +377,23 @@ void cpu_linear_gemm_fp64(const float* weight, const float* activation, double* 
     });
 }
 
+void quantize_a8(std::vector<float>& x, std::int32_t k, int group, bool fused) {
+    constexpr float kRound = 12582912.0F; // 1.5 x 2^23
+    const auto g           = static_cast<std::size_t>(group);
+    for (std::size_t base = 0; base + g <= x.size(); base += g) {
+        if ((base % static_cast<std::size_t>(k)) + g > static_cast<std::size_t>(k)) continue;
+        float amax = 0.0F;
+        for (std::size_t i = 0; i < g; ++i) amax = std::max(amax, std::fabs(x[base + i]));
+        const float inv   = amax > 0.0F ? 127.0F / amax : 0.0F;
+        const float scale = amax / 127.0F;
+        for (std::size_t i = 0; i < g; ++i) {
+            const float rounded = fused ? std::fma(x[base + i], inv, kRound) - kRound
+                                        : std::nearbyint(x[base + i] * inv);
+            x[base + i]         = std::min(127.0F, std::max(-127.0F, rounded)) * scale;
+        }
+    }
+}
+
 bool cuda_available() { return !test::cuda_unavailable(); }
 
 int run_shape(std::string_view label, ActivationCompute activation_compute,
@@ -448,6 +467,15 @@ int run_shape(std::string_view label, ActivationCompute activation_compute,
                                                               invocation.t))
                 ? ActivationCompute::A8
                 : activation_compute;
+        // A round's NVFP4 call that may take int8 activations takes the ring tile where its rule
+        // has it: its outputs are the sums of what that tile's quantizer makes of the activation.
+        const auto ring = ops::detail::generic::ring_verify_answer(
+            ops::detail::generic::resolve_ask(invocation.t, false),
+            {weight.qtype, invocation.policy, shape.n, shape.k,
+             ops::detail::generic::Epilogue::Store},
+            weight);
+        const bool int8_ring = weight.qtype == QType::NVFP4 && ring &&
+                               ring->schedule != ops::detail::generic::kRingExact;
         GuardedOutput output(checked_elements(shape.n, invocation.t, "guarded output"));
         Tensor input(device_activation.p, DType::BF16, {shape.k, invocation.t});
         Tensor destination(output.data(), DType::BF16, {shape.n, invocation.t});
@@ -501,11 +529,12 @@ int run_shape(std::string_view label, ActivationCompute activation_compute,
                 std::vector<float> activation =
                     materialize_activation(activation_bits, shape.k, columns);
                 const std::vector<double> sizes = token_sizes(activation, shape.k);
+                if (int8_ring) quantize_a8(activation, shape.k, 32, true);
                 std::vector<std::vector<double>> references =
-                    shape.comparison == Comparison::Full
+                    shape.comparison == Comparison::Full && !int8_ring
                         ? full_references
                         : references_of(std::move(activation), replay == 1);
-                if (shape.comparison == Comparison::Full && replay == 1) {
+                if (shape.comparison == Comparison::Full && !int8_ring && replay == 1) {
                     for (auto& reference : references) {
                         for (double& value : reference) value = -value;
                     }

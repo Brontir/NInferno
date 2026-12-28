@@ -215,12 +215,7 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
 // that beat it on this board takes the call from it.
 std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
                                        const Weight& weight) {
-    if (ask.prefill()) return std::nullopt;
-    // Outside a round a wide NVFP4 call keeps a prefill's one summation order.
-    if (ask.lanes == 0 && problem.qtype == QType::NVFP4 && ask.tokens >= kPrefillBandMinTokens) {
-        return std::nullopt;
-    }
-    const auto ring = ring_verify_route(problem, weight, ask.tokens, ask.followed);
+    const auto ring = ring_verify_answer(ask, problem, weight);
     if (!ring) return std::nullopt;
     if (const auto timed = timed_here(ask, problem, weight)) return *timed;
     return by_rule(*ring, "ring-verify-rule");
@@ -277,6 +272,16 @@ std::optional<RouteAnswer> nvfp4_half_l2(const Ask& ask, const Problem& problem,
 }
 
 } // namespace
+
+std::optional<Route> ring_verify_answer(const Ask& ask, const Problem& problem,
+                                        const Weight& weight) {
+    if (ask.prefill()) return std::nullopt;
+    // Outside a round a wide NVFP4 call keeps a prefill's one summation order.
+    if (ask.lanes == 0 && problem.qtype == QType::NVFP4 && ask.tokens >= kPrefillBandMinTokens) {
+        return std::nullopt;
+    }
+    return ring_verify_route(problem, weight, ask.tokens, ask.followed);
+}
 
 std::optional<int> nvfp4_wide_k_warps(const Ask& ask, const Problem& problem,
                                       const Weight& weight) {

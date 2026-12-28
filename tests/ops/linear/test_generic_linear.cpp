@@ -342,28 +342,6 @@ std::vector<std::uint16_t> download_bf16(const void* p, std::size_t count) {
     return out;
 }
 
-// The W4A8 route's activation quantization (generic_w4a8.cu), in the same FP32 operations: per
-// token and 32 values, s = amax/127 and q = rint(x * (127/amax)) clamped to [-127, 127]; x_q = q*s.
-// The I8 route's (generic_i8.cu) is the same per 64 values. The ring's (`fused`) rounds the exact
-// product once, to the nearest integer (generic_ring_quantize.cuh code_bits), not the FP32 product:
-// of these activations, multiples of one power of two a superblock, one code in 300 differs.
-void quantize_a8(std::vector<float>& x, std::int32_t k, int group = 32, bool fused = false) {
-    constexpr float kRound = 12582912.0F; // 1.5 x 2^23
-    const auto g = static_cast<std::size_t>(group);
-    for (std::size_t base = 0; base + g <= x.size(); base += g) {
-        if ((base % static_cast<std::size_t>(k)) + g > static_cast<std::size_t>(k)) continue;
-        float amax = 0.0F;
-        for (std::size_t i = 0; i < g; ++i) amax = std::max(amax, std::fabs(x[base + i]));
-        const float inv   = amax > 0.0F ? 127.0F / amax : 0.0F;
-        const float scale = amax / 127.0F;
-        for (std::size_t i = 0; i < g; ++i) {
-            const float rounded = fused ? std::fma(x[base + i], inv, kRound) - kRound
-                                        : std::nearbyint(x[base + i] * inv);
-            x[base + i]         = std::min(127.0F, std::max(-127.0F, rounded)) * scale;
-        }
-    }
-}
-
 // ggml's q8_1 activation error enters the projections (gate and up, or relu's v), and the epilogue
 // carries it to f with the sensitivity |g df/dg| + |u df/du|, not with |f|: where GELU flattens, a
 // gate near -5 gives f near 1e-5 while the gate keeps its projection's error, and that error
