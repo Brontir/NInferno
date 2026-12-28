@@ -2271,3 +2271,28 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+### AQ. Volta's HMMA tile for every block format, up to 128 columns (DECISIONS 217)
+- **Regime.** Dense calls of 1 to 128 columns on Volta, whose tensor cores multiply f16 by f16 alone
+  (`mma.m8n8k4`): the rounds of one to eight requests with drafts.
+- **Weight.** Qwen3.8 27B UD-IQ2_XXS on a Quadro GV100, three drafts: 37 ms a round at one request, 450 at
+  eight. In the second, 135 ms are the tiled route's (weights written out as f16, then CUTLASS) on a sixth
+  of the file, IQ1_S.
+- **Law.** A sub-core issues one instruction a clock and holds 512 registers a lane. A warp's superblock is
+  350 to 650 instructions at eight columns, and one that is alone waits about 1300 clocks for it. So a grid
+  of few CTAs an SM lasts as long as a lone warp's waits, and one of many as its instructions.
+- **Variant.** One tile, `volta_hmma_kernel<codec, epilogue, column groups, halves, sides, own>`: codes go
+  into their MMA fragments without passing through a value; the activation is converted once a call into
+  that order; up to eight columns one team of four warps or two that halve K, and x converted by a launch
+  or by the CTAs, by a law of the CTAs an SM and the kernels' own registers and instructions
+  (`volta_hmma_form.cpp`); at 32 columns a team a side of a SwiGLU where the registers do not hold both; a
+  wider call in launches of 32.
+- **Prediction** (25.12, before the last three formats): 70 to 80 ms for the round of eight requests.
+- **Acceptance.** A token's bytes the same at every width, cut and form (`linear_generic_test`, windows of
+  1 to 71 of 128 columns, every format); no cell of 1 to 8 requests slower than before.
+- **Measured.** Rounds with three drafts, ms, before and after, from a board of 60 °C: Qwen3.8 27B
+  UD-IQ2_XXS 36.8 → 32.1 for one request, 66.9 → 34.1 for two, 121 → 45.2 for four, 451 → 73.0 for eight;
+  Qwen3.5 9B Q4_K_M 15.7 → 15.5, 20.4 → 17.4, 30.7 → 21.6, 49.3 → 32.6. Plain decode of the 27B 25.0 → 21.8
+  and 68.3 → 35.9 for one and eight.
+- **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
+  allows them.
+- **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.

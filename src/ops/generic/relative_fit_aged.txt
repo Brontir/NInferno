@@ -9,3 +9,7 @@
 # A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
 # that the races are scheduled. Race the changed kernels, refit, and empty this list before a
 # release tag.
+75 3c35e93f7ae81688cfc4283b318628b9dffa3a0654c2dbec0e0df85327fb23f1  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
+86 a9e2d3338fc84a9b9808229aa7fa212800e00e41ef5a93041b3fbded7013656a  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
+89 edec4ca82f7fef1277eea9b2e8fca3b1bbbcc846e564b9a89cfe0a461a12c52f  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
+120 ba009b655171ce2d841b1333e67c19890a7d6ff36b5564a1d1e1c799208f13ce  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here

@@ -10,6 +10,7 @@
 #include "core/machine_facts.h"
 #include "core/mmq_columns.h"
 #include "core/sm_rate_facts.h"
+#include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_rmma_decoders.h"
@@ -1410,41 +1411,29 @@ std::optional<double> price_ring(const Card& c, const Settings& s, const Call& c
 enum class VoltaKind { None, Hmma, Gemv };
 
 VoltaKind volta_takes(QType q, int k, int T) {
-    int hk = 0, gk = 0;
-    switch (q) {
-    case QType::GGML_Q4_K:
-    case QType::GGML_Q5_K:
-    case QType::GGML_Q6_K:
-        hk = 256, gk = 256;
-        break;
-    case QType::Q8_G32_FP16:
-        hk = 64, gk = 256;
-        break;
-    case QType::BF16:
-        gk = 8;
-        break;
-    default:
-        break;
-    }
-    if (hk > 0 && T >= 1 && T <= 32 && k % hk == 0) return VoltaKind::Hmma;
-    if (gk > 0 && T >= 1 && T <= 4 && k % gk == 0) return VoltaKind::Gemv;
+    namespace g      = detail::generic;
+    const auto codec = codec_of(q);
+    if (!codec) return VoltaKind::None;
+    if (g::volta_hmma_codec(*codec) && T >= g::kVoltaHmmaMinTokens && T <= g::kVoltaHmmaMaxTokens &&
+        k % g::volta_hmma_k_multiple(*codec) == 0)
+        return VoltaKind::Hmma;
+    const bool gemv = g::compiled(g::Variant::VoltaGemv, *codec);
+    if (gemv && T >= 1 && T <= 4 && k % (*codec == WeightCodec::Bf16 ? 8 : 256) == 0)
+        return VoltaKind::Gemv;
     return VoltaKind::None;
 }
 
-std::pair<std::string_view, std::string_view> volta_fmt(QType q) {
-    switch (q) {
-    case QType::GGML_Q4_K:
-        return {"HK45<4>", "K45<4>"};
-    case QType::GGML_Q5_K:
-        return {"HK45<5>", "K45<5>"};
-    case QType::GGML_Q6_K:
-        return {"HK6", "K6"};
-    case QType::Q8_G32_FP16:
-        return {"HQ8", "Q8G32"};
-    case QType::BF16:
-        return {"", "Bf16Rows"};
+// The formats' names in the kernels' rows (compiled_codecs.h).
+std::string_view volta_fmt(WeightCodec codec, VoltaKind kind) {
+    if (kind == VoltaKind::Hmma) return detail::generic::volta_hmma_format(codec);
+    switch (codec) {
+#define NINFERNO_VOLTA_NAME(CODEC, TYPE)                                                           \
+    case WeightCodec::CODEC:                                                                       \
+        return #TYPE;
+        NINFERNO_VOLTA_GEMV_CODECS(NINFERNO_VOLTA_NAME)
+#undef NINFERNO_VOLTA_NAME
     default:
-        return {"", ""};
+        return "";
     }
 }
 
@@ -1464,30 +1453,48 @@ std::optional<KernelFacts> section_row(const Card& c, std::string_view family,
 std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n, double k,
                                       double T, double bits, double sets, QType q, Epilogue ep,
                                       VoltaKind kind) {
+    namespace g         = detail::generic;
     const std::string E = std::to_string(epi_of(ep));
-    const auto [hf, gf] = volta_fmt(q);
-    double warps = 0, rows_cta = 0, ctas = 0, depth = 1.0;
+    const auto codec    = codec_of(q);
+    if (!codec) return std::nullopt;
+    const std::string fmt(volta_fmt(*codec, kind));
+    double warps = 0, rows_cta = 0, ctas = 0, depth = 1.0, iters = std::ceil(k / 256.0);
+    double stage = 0.0; // the launch that stages the activation
     std::optional<KernelFacts> r;
     if (kind == VoltaKind::Hmma) {
-        warps = 4, rows_cta = kVoltaCtaRows;
-        ctas                    = std::ceil(n / rows_cta);
-        // NG = 4 (17..32 columns) always launches one stage ahead (launch_format).
-        const std::string ahead = T > 16 || ctas >= 2 * c.sms ? "1" : "2";
-        r                       = section_row(c, "vhmma",
-                                              std::string(hf) + ' ' + E + ' ' +
-                                                  (T <= 8    ? "1"
-                                                   : T <= 16 ? "2"
-                                                             : "4") +
-                                                  ' ' + ahead);
-        depth                   = ahead == "1" ? 2.0 : 3.0;
+        // A wide call: launches of kVoltaHmmaColumns columns, then one of what is left.
+        if (T > g::kVoltaHmmaColumns) {
+            const double whole = std::floor((T - 1) / g::kVoltaHmmaColumns);
+            const auto a =
+                volta_sub_price(c, s, n, k, g::kVoltaHmmaColumns, bits, sets, q, ep, kind);
+            const auto b = volta_sub_price(c, s, n, k, T - whole * g::kVoltaHmmaColumns, bits, sets,
+                                           q, ep, kind);
+            if (!a || !b) return std::nullopt;
+            return whole * *a + *b;
+        }
+        const int t = static_cast<int>(T), groups = g::volta_hmma_groups(t);
+        const bool sides = g::volta_hmma_sides(*codec, ep, groups);
+        const auto [halves, own] =
+            groups == 1 ? g::volta_hmma_form(*codec, ep, static_cast<int>(n), static_cast<int>(k),
+                                             t, static_cast<int>(c.sms))
+                        : g::VoltaHmmaForm{};
+        warps = 4.0 * (halves ? 2 : 1) * (sides ? 2 : 1), rows_cta = kVoltaCtaRows;
+        ctas = std::ceil(n / rows_cta);
+        r    = section_row(c, "vhmma",
+                           fmt + ' ' + E + ' ' + std::to_string(groups) + (halves ? " 1" : " 0") +
+                               (sides ? " 1" : " 0") + (own ? " 1" : " 0"));
+        // The superblocks of weights a warp loads ahead, and the one it works on.
+        depth = groups == 1 ? 3.0 : 2.0;
+        if (!own) stage = launch_ns(c, s, std::min(std::ceil(iters * groups * 4), 640.0)) + c.l0;
+        if (halves) iters = std::ceil(iters / 2);
+        if (sides) sets = 1.0;
     } else {
         const int R = ep == Epilogue::Store && std::ceil(n / 32) >= 4 * c.sms ? 4 : 1;
         warps = 8, rows_cta = 8.0 * R;
         ctas                 = std::ceil(n / rows_cta);
         const std::string nt = T <= 1 ? "1" : T <= 2 ? "2" : "4";
-        r                    = R > 1 ? section_row(c, "vgemvr",
-                                                   std::string(gf) + ' ' + E + ' ' + nt + ' ' + std::to_string(R))
-                                     : section_row(c, "vgemv", std::string(gf) + ' ' + E + ' ' + nt);
+        r = R > 1 ? section_row(c, "vgemvr", fmt + ' ' + E + ' ' + nt + ' ' + std::to_string(R))
+                  : section_row(c, "vgemv", fmt + ' ' + E + ' ' + nt);
     }
     if (!r) return std::nullopt;
     double occ          = occupancy(c, warps, r->registers);
@@ -1498,10 +1505,9 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
                  stall      = sched(*r, &StaticSchedule::stall_sum);
     const double rows_warp  = kind == VoltaKind::Hmma ? 8.0 : rows_cta / warps;
     const double bytes_iter = rows_warp * 256.0 * bits / 8.0 * sets;
-    const double iters      = std::ceil(k / 256.0);
     const double kloops =
         kind == VoltaKind::Hmma ? 1.0 : std::max(loop_i(*r, &LoopCounts::loops), 1.0);
-    double t    = launch_ns(c, s, ctas) + c.l0;
+    double t = stage + launch_ns(c, s, ctas) + c.l0;
     note("launch + L0", t);
     note("ctas", ctas);
     note("ctas an SM", occ);
