@@ -251,4 +251,28 @@ void proposal_remap_token_ids_launch(Tensor& proposal_tokens, const std::int32_t
     CUDA_CHECK(cudaGetLastError());
 }
 
+void speculative_select_scatter_hidden_launch(const Tensor& hidden, const Tensor& selectors,
+                                              const Tensor& destinations, Tensor& selected,
+                                              Tensor& store, cudaStream_t stream) {
+    const auto bases = reinterpret_cast<std::uintptr_t>(hidden.data) |
+                       reinterpret_cast<std::uintptr_t>(selected.data) |
+                       reinterpret_cast<std::uintptr_t>(store.data);
+    const int rows = hidden.ne[0];
+    const auto run = [&]<class Element>(int width, int block) {
+        const dim3 grid(div_up(width, block), hidden.ne[2]);
+        speculative_select_scatter_hidden_kernel<<<grid, block, 0, stream>>>(
+            static_cast<const Element*>(hidden.data),
+            static_cast<const std::int32_t*>(selectors.data),
+            static_cast<const std::int32_t*>(destinations.data),
+            static_cast<Element*>(selected.data), static_cast<Element*>(store.data), width,
+            hidden.ne[1]);
+    };
+    if (rows % 8 == 0 && bases % alignof(uint4) == 0) {
+        run.template operator()<uint4>(rows / 8, 128);
+    } else {
+        run.template operator()<__nv_bfloat16>(rows, 256);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail

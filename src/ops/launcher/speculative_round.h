@@ -53,4 +53,8 @@ void speculative_place_side_columns_launch(Tensor& columns, const Tensor& lanes,
 void proposal_remap_token_ids_launch(Tensor& proposal_tokens, const std::int32_t* id_map,
                                      std::int32_t n, cudaStream_t stream);
 
+void speculative_select_scatter_hidden_launch(const Tensor& hidden, const Tensor& selectors,
+                                              const Tensor& destinations, Tensor& selected,
+                                              Tensor& store, cudaStream_t stream);
+
 } // namespace ninferno::ops::detail

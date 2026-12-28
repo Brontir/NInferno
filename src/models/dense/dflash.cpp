@@ -844,8 +844,8 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
                     frame.sampling, work, s);
             }
         }
-        ops::speculative_select_accepted_hidden(target_hidden, accepted, selected_hidden, s);
-        ops::scatter(selected_hidden, destinations, state.continuation_hidden_store, s);
+        ops::speculative_select_scatter_hidden(target_hidden, accepted, destinations,
+                                               selected_hidden, state.continuation_hidden_store, s);
         ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
                                  qwen3_5::kDFlashDecodeRoundEgressBytes, s);
     };
