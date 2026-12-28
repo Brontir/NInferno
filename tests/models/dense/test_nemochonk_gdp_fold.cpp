@@ -48,14 +48,13 @@ int main() {
     int failures = 0;
     for (int dest : {0, 1}) {
         for (int n = 1; n <= width; ++n) {
-            state.fill(0);
-            CUDA_CHECK(cudaMemcpy(pool.conv_slot(0, 0).data, history.data(), 3 * channels * 2,
-                                  cudaMemcpyHostToDevice));
-            cuda_synchronize();
+            CUDA_CHECK(cudaMemsetAsync(state.p, 0, state.bytes, device.stream));
+            CUDA_CHECK(cudaMemcpyAsync(pool.conv_slot(0, 0).data, history.data(), 3 * channels * 2,
+                                       cudaMemcpyHostToDevice, device.stream));
             const ops::GdnReplayFoldRow row{0, dest, n};
             gdp_verify_fold(c, m, rec, width, std::span(&row, 1), pool, 0,
                             {scratch.p, scratch.bytes}, device.execution_view());
-            cuda_synchronize();
+            device.synchronize();
             const auto actual =
                 from_device<std::uint16_t>(pool.conv_slot(0, dest).data, 3 * channels);
             const auto source = from_device<std::uint16_t>(pool.conv_slot(0, 0).data, 3 * channels);
