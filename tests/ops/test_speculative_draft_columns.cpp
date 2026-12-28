@@ -475,6 +475,8 @@ int main() {
         failures += run_columns(ranks, 15, 32, 9, true, seed++);
         failures += run_columns(ranks, 15, 32, 9, false, seed++);
     }
+    // Every legal prefix length, including ties and zero-share places.
+    for (int k = 1; k <= 15; ++k) { failures += run_columns(7, k, 32, 9, false, seed++); }
     for (const int gap : {0, 96}) {
         for (const int rows : {2560, 100}) { failures += run_place(rows, 6, gap, seed++); }
     }

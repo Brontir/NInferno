@@ -10998,3 +10998,39 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 48 | 3.78 | 3.18 | 1.101 | 1.154 | 1.352 | 0.995 |
 | 5070 Ti | 48 | 4.28 | 3.66 | 1.080 | 1.114 | 1.261 | 0.985 |
 | 5090 | 48 | 4.37 | 3.76 | 1.079 | 1.112 | 1.258 | 0.989 |
+
+### WS30. Compute unopposed draft prefix chances in parallel
+
+- **Regime and law.** WS29b retains a serial loop in warp zero even though all K<=15
+  preparation warps remain available. Let each warp multiply its earlier normalized
+  own shares in the original left-to-right order, then write that place's contiguous
+  choices once. Unroll at most 14 prior factors. Avoid changes in reduction or tie order.
+- **Prediction (frozen 2026-12-28).** Against WS29b, 0.58–0.91 of baseline at K>=4
+  with room>=4 for unopposed rows, including ties and zero scores. Keep exact nine
+  outputs and >=1.05x per target. Check conflicting copies and smaller budgets as
+  controls, no consistent >2% outside loss.
+
+- **GPU A/B.** WS29b vs the changed kernel. Two CUDA graph ABBA runs per board, 64
+  identical launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Synthetic choices and copies. All
+  nine outputs compared byte-for-byte against the original kernel. Whole chains and empty
+  rows also checked on the CPU. Another 675 untimed mixed-row cases per trial covered every
+  draft count from 1 to 15 and every rank from 2 to 16. These are isolated kernel timings.
+- **Observed.** 432/432 target cells reached 1.05x.
+  Each board has 48 targets spanning absent copy inputs, ties and all-zero scores
+  with explicit zero counts. K=4 to 15, ranks 2 to 16, T=5 to 32 and B=1 to 64.
+  Controls cover 87 cases per GPU including copied rows with short and long shared
+  prefixes. Keep the parallel prefix on every measured generation.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 48 | 7.51 | 6.74 | 1.072 | 1.167 | 1.704 | 0.985 |
+| 2080 Ti | 48 | 5.67 | 5.13 | 1.072 | 1.155 | 1.647 | 0.990 |
+| 3090 | 48 | 4.12 | 3.62 | 1.087 | 1.161 | 1.505 | 0.996 |
+| 4060 Ti | 48 | 3.03 | 2.68 | 1.085 | 1.151 | 1.493 | 0.995 |
+| 4070 Ti | 48 | 3.07 | 2.70 | 1.084 | 1.157 | 1.487 | 0.994 |
+| 4070 Ti Super | 48 | 3.11 | 2.79 | 1.086 | 1.155 | 1.485 | 0.996 |
+| 4090 | 48 | 3.18 | 2.81 | 1.080 | 1.154 | 1.464 | 0.997 |
+| 5070 Ti | 48 | 3.69 | 3.21 | 1.102 | 1.205 | 1.603 | 0.995 |
+| 5090 | 48 | 3.76 | 3.26 | 1.101 | 1.195 | 1.596 | 0.995 |

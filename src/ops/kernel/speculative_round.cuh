@@ -874,7 +874,7 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
     // Warp i prepares the i-th place. Share normalization is independent of every
     // earlier place and identical in the draft and copy trees.
     // The operator admits at most 15 drafts and 16 choices per place.
-    __shared__ float part[15][16];
+    __shared__ float part[15][16], own_share[15];
     __shared__ int choice[15][16], own_rank[15];
     if (warp < extent) {
         const int i        = warp;
@@ -888,12 +888,31 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
             __ballot_sync(0xffffffffU, lane < ranks && token == a.drafts[first + i]);
         const int rank = own_lanes ? __ffs(own_lanes) - 1 : 0;
         if (lane == 0) own_rank[i] = rank;
+        if (lane == rank) own_share[i] = share;
         if (lane < ranks) {
             part[i][lane]   = share;
             choice[i][lane] = token;
         }
     }
     __syncthreads();
+    // No copy leaves ranks consecutive slots per place. Warp i follows the same
+    // left-to-right probability products as the serial chain. Each warp has at
+    // most 14 prior places. Only side slots consume token_of during selection.
+    if (copied == 0) {
+        if (warp < extent && lane < ranks) {
+            const int i    = warp;
+            const int rank = own_rank[i];
+            float reached  = 1.0f;
+#pragma unroll
+            for (int j = 0; j < 14; ++j)
+                if (j < i) reached *= own_share[j];
+            const float held           = reached * own_share[i];
+            const int slot             = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
+            chance[i * ranks + slot]   = lane == rank ? held : fminf(reached * part[i][lane], held);
+            token_of[i * ranks + slot] = choice[i][lane];
+        }
+        __syncthreads();
+    }
     if (warp != 0) return;
     const float* miss_of = copied > 0 ? a.copy_misses + row * (a.cols - 1) : nullptr;
     const int both       = min(extent, copied);
@@ -909,23 +928,7 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
         const bool copies = tree != 0;
         const int places  = copies ? copied : forks ? extent : max(extent, copied);
         float held        = 1.0f; // the chance the chain holds up to the place
-        // Without a copy the extra fork slot is always zero. Keep the own slot first
-        // and all other choices in rank order, so a tie still picks the same place.
-        if (copied == 0) {
-#pragma unroll 1
-            for (int i = 0; i < extent; ++i) {
-                const int rank      = own_rank[i];
-                const float share   = lane < ranks ? part[i][lane] : 0.0f;
-                const float reached = held;
-                held *= __shfl_sync(0xffffffffU, share, rank);
-                if (lane < ranks) {
-                    const int slot           = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
-                    chance[i * ranks + slot] = lane == rank ? held : fminf(reached * share, held);
-                    token_of[i * ranks + slot] =
-                        lane == rank ? a.drafts[first + i] : choice[i][lane];
-                }
-            }
-        } else {
+        if (copied > 0) {
 #pragma unroll 1
             for (int i = 0; i < places; ++i) {
                 const float miss = i < copied ? miss_of[i] : 1.0f;
@@ -1011,8 +1014,8 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
                         }
                     }
                 }
-            // best starts at positive zero and only increases. Its unsigned
-            // representation has exactly the order of the positive FP32 chances.
+                // best starts at positive zero and only increases. Its unsigned
+                // representation has exactly the order of the positive FP32 chances.
 #if __CUDA_ARCH__ >= 800
                 const float most =
                     __uint_as_float(__reduce_max_sync(0xffffffffU, __float_as_uint(best)));
@@ -1028,9 +1031,9 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
                 for (int offset = 16; offset > 0; offset /= 2)
                     at = min(at, __shfl_xor_sync(0xffffffffU, at, offset));
 #endif
-            // At most 32 places with up to 17 slots each. Shifting the
-            // integer index by half a slot keeps the quotient at least 1/34
-            // from either integer boundary, far beyond fast division error.
+                // At most 32 places with up to 17 slots each. Shifting the
+                // integer index by half a slot keeps the quotient at least 1/34
+                // from either integer boundary, far beyond fast division error.
 #if __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 1000
                 const int place = int(__fdividef(float(at) + 0.5f, float(slots)));
                 const bool own  = at == place * slots;
