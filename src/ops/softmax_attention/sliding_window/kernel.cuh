@@ -10,6 +10,7 @@ template <class Geometry>
 struct SlidingWindowAttentionPolicy {
     using Geo                        = Geometry;
     static constexpr bool PageMapped = false;
+    static constexpr bool kRegisterSplitQ = true;
 
     const std::int32_t* positions;
     int padded_context;

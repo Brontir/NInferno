@@ -5654,6 +5654,11 @@ path is identical to the parent for the other attention policies.
 
 - Gap-map regime and counted law. Each sparse DSA row has a bounded front of matching keys. The launch duplicates control work and reissues selected metadata and scale lookups per tile. Jointly preload and reuse live descriptors or specialize the known extent.
 - Prediction before timing. 1.08–1.35x speedup for multi-tile DSA sparse attention. Compare with
+
+### NA24. Keep drafter query fragments in lane registers from initial load
+
+- Gap-map regime and counted law. The query is consumed by one warp and loaded exactly once per split. Replace staging and two barriers with a warp-local gather into A registers.
+- Prediction before timing. 1.05–1.2x speedup for short DFlash queries and few context tiles. Compare with
   be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
   where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
   initial checks. The bounds estimate issue and latency savings on the full kernel.
@@ -5828,6 +5833,22 @@ slot order, shuffled page tables and ragged pages with empty columns.
 Verify every split record including neutral records and final direct outputs.
 The short paged cases can still lose, especially when only a few lanes
 hold live indices. The table includes the unchanged BF16 control.
+## Scope
+
+For split sliding-window attention with at most two warps per CTA,
+issue the first key tile ahead of Q. A lane can directly load the four
+BF16 pairs that form its A fragment. Each query is private to one warp.
+Skip shared Q staging and the two corresponding barriers. Also simplify
+the tile interval math for this schedule. Co-staging Q through the other
+shared buffer gained little, and interval math alone did not pass the gate.
+Keep one change for the working combination.
+
+The D64, D128 group four and D128 group eight profiles use the production
+2048 and 4096 window plans. Time partials including inactive splits,
+wraps, causal and symmetric blocks, mixed validity, BF16 and G64 INT8
+where supported. Check the full FP32 partial and statistics buffers.
+Direct routes, larger CTAs and other policies keep the old schedule.
+Blackwell showed smaller gains and some individual regressions.
 
 #### Measurements
 
@@ -7219,3 +7240,17 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | RTX 5090 | 6.147 → 4.772 | 8.611 → 7.141 | 1.227× | 1.102× |
 
 - **Decision.** Use the paired call for sparse batches up to 64 rows. Larger 256-row controls averaged 1.109× with a 0.976× minimum, so retain the independent launches on wide batches.
+| gv100 | 4608 | 99.495 | 93.428 | 1.065× | 0.834× | 3253 | 10 |
+| 2080ti | 4608 | 43.022 | 37.933 | 1.134× | 0.965× | 4155 | 25 |
+| 3090 | 4608 | 16.456 | 15.000 | 1.097× | 0.967× | 3348 | 96 |
+| 4060ti | 4608 | 15.690 | 14.372 | 1.092× | 0.928× | 3409 | 142 |
+| 4070tis | 4608 | 11.451 | 10.468 | 1.094× | 0.967× | 3463 | 84 |
+| 4070ti | 4608 | 12.004 | 10.913 | 1.100× | 0.964× | 3710 | 64 |
+| 4090 | 4608 | 9.586 | 8.711 | 1.100× | 0.959× | 3632 | 99 |
+| 5070ti | 4608 | 9.681 | 9.291 | 1.042× | 0.799× | 1976 | 730 |
+| 5090 | 4608 | 7.929 | 7.581 | 1.046× | 0.870× | 2232 | 511 |
+| All | 41472 | 16.889 | 15.563 | 1.085× | 0.799× | 29178 | 1761 |
+| D64 | 6912 | 11.875 | 10.756 | 1.104× | 0.870× | 5526 | 327 |
+| D128 group 8 | 13824 | 12.651 | 11.580 | 1.092× | 0.799× | 10546 | 431 |
+| G64 INT8 | 6912 | 29.264 | 27.517 | 1.063× | 0.834× | 3863 | 449 |
+| Long window | 10368 | 35.388 | 33.888 | 1.044× | 0.881× | 4196 | 792 |

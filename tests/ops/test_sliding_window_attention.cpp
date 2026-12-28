@@ -748,6 +748,11 @@ int qualify() {
         for (int width = 1; width <= 16; ++width)
             failures += run_case(ring, width, width % 8 + 1, -1, width % 2 ? 96 : 2048,
                                  Prefix::Mixed, width == 1 || width == 8 || width == 16);
+        // Two warps of query rows at width four. The fifth uses staged Q.
+        for (int width : {4, 5}) {
+            failures += run_case(ring, width, 3, 97, 97, Prefix::Mixed, true);
+            failures += run_case(ring, width, 3, 4103, 8192, Prefix::Full, true);
+        }
         for (int width : {8, 9, 16})
             for (int batch : {1, 4, 8}) {
                 failures += run_case(ring, width, batch, 2048, 2048, Prefix::Mixed, false);
