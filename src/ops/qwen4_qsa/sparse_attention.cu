@@ -514,7 +514,6 @@ __global__ void __launch_bounds__(kHeadDim)
     }
     // The splits' weights once in shared memory (at most kHeadDim splits), then the columns.
     __shared__ float weight[kHeadDim];
-    __shared__ float maximum;
     const int splits = split_range(uni.count[z], live, split_cap, 0).live_splits;
     const std::int64_t row0 =
         (static_cast<std::int64_t>(z) * split_cap * stride + li) * kQueryHeads + h;
@@ -527,17 +526,21 @@ __global__ void __launch_bounds__(kHeadDim)
             if (l > 0.0F) m = partials.maximum[row0 + d * split_stride];
         }
     }
-    float block_max = warp_max(m);
-    if ((d & 31) == 0) weight[d >> 5] = block_max;
-    __syncthreads();
-    if (d == 0) {
-        float x = -INFINITY;
-        for (int w = 0; w < kHeadDim / 32; ++w) x = fmaxf(x, weight[w]);
-        maximum = x;
+    // For a short reduction the first warp has every valid term.
+    // Larger reductions publish one maximum per warp in separate storage.
+    float top = warp_max(m);
+    if (splits > 32) {
+        __shared__ float maxima[kHeadDim / 32];
+        if ((d & 31) == 0) maxima[d >> 5] = top;
+        __syncthreads();
+        top = -INFINITY;
+#pragma unroll
+        for (int w = 0; w < kHeadDim / 32; ++w) top = fmaxf(top, maxima[w]);
     }
-    __syncthreads();
-    weight[d]            = l > 0.0F ? exp2f(m - maximum) : 0.0F;
-    const float den_part = weight[d] * l;
+    const float wgt = l > 0.0F ? exp2f(m - top) : 0.0F;
+    __shared__ float den_parts[kHeadDim];
+    den_parts[d] = wgt * l;
+    weight[d]    = wgt;
     __syncthreads();
     float den = 0.0F, num = 0.0F;
     // Every thread forms the denominator from the weights' products in split order.
@@ -548,9 +551,6 @@ __global__ void __launch_bounds__(kHeadDim)
         const float w = weight[sp];
         num += w != 0.0F ? w * a : 0.0F;
     }
-    __shared__ float den_parts[kHeadDim];
-    den_parts[d] = den_part;
-    __syncthreads();
     for (int sp = 0; sp < splits; ++sp) den += den_parts[sp];
     float y = den > 0.0F ? num / den : 0.0F;
     if (gate) y *= 1.0F / (1.0F + expf(-__bfloat162float(gate[o])));

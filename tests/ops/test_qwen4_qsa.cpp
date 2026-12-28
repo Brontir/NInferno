@@ -1082,6 +1082,19 @@ int main(int argc, char** argv) {
         }
     {
         Case c;
+        {
+            Case probe;
+            probe.name     = "split_sum_gate";
+            probe.width    = 2;
+            probe.contexts = {1061, 1031};
+            probe.valid    = {2, 1};
+            probe.axes     = 1;
+            probe.heads    = 24;
+            probe.storage  = KvCacheStorage::BFloat16;
+            probe.gate     = true;
+            probe.seed     = 4448;
+            cases.push_back(probe);
+        }
         c.name     = "ties_ctx6000_T4_B2";
         c.width    = 4;
         c.contexts = {6000, 4003};
