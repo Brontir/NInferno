@@ -20,4 +20,7 @@ void feed_sampled_tokens_launch(const Tensor& sampled, Tensor& record, Tensor& t
 void mtp_seed_positions_launch(int first, const Tensor& delta, Tensor& positions, Tensor& rope,
                                Tensor& frontier, cudaStream_t stream);
 
+void prefill_positions_launch(Tensor& positions, Tensor* rope, Tensor* next, Tensor* next_rope,
+                              int start, int delta, cudaStream_t stream);
+
 } // namespace ninferno::ops::detail

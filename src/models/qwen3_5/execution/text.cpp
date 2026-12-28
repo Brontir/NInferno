@@ -2273,7 +2273,16 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             copy_from_host(ids.data() + t0, ids_device, s);
 
             Tensor positions = roots.positions;
-            ops::fill_i32_positions(positions, base_i + t0, s);
+            // The final draw and the next decode step use the coordinate
+            // just past this chunk. Do not write either on an intermediate chunk.
+            if (is_last || rope_axes == 1) {
+                Tensor rotary = roots.rope_positions;
+                ops::prefill_positions(
+                    positions, rope_axes == 1 ? &rotary : nullptr, is_last ? &io_.pos : nullptr,
+                    is_last ? &io_.rope_pos : nullptr, base_i + t0, rope_delta_, s);
+            } else {
+                ops::fill_i32_positions(positions, base_i + t0, s);
+            }
 
             Tensor rope_positions = positions;
             std::vector<std::int32_t> rope_positions_host;
@@ -2290,7 +2299,6 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 copy_from_host(rope_positions_host.data(), rope_positions, s);
             } else if (rope_delta_ != 0) {
                 rope_positions = roots.rope_positions;
-                ops::offset_i32_positions(positions, io_.rope_delta, rope_positions, s);
             }
             ScopedPositions scoped_cache(active_cache_positions_, positions);
             ScopedPositions scoped_rope(active_rope_positions_, rope_positions);
@@ -2377,11 +2385,6 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 Tensor last_xf = xh.slice(1, len - 1, 1);
                 Tensor logits  = matrix_window(io_.logits, 1);
                 project(last_xf, *lm_head_, logits, work_, s);
-                // Set io_.pos to the bonus token's absolute position (base + T) before picking so
-                // the sampler RNG is keyed by it (prefill purpose keeps it distinct from the first
-                // decode step, which reuses the same io_.pos).
-                ops::set_i32_scalar(io_.pos, base_i + T, s);
-                ops::set_i32_scalar(io_.rope_pos, base_i + T + rope_delta_, s);
                 if (sampling_config_ != nullptr) {
                     ops::sample(logits, io_.token,
                                 dimension(parameters_.model.resources().public_token_count),

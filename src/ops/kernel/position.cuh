@@ -39,4 +39,17 @@ __global__ void mtp_seed_positions_kernel(int first, const int* delta, int* posi
     if (i == 0) frontier[0] = first + count;
 }
 
+__global__ void prefill_positions_kernel(int* positions, int* rope, int* next, int* next_rope,
+                                         int first, int delta, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        positions[i] = first + i;
+        if (rope) rope[i] = first + i + delta;
+    }
+    if (i == 0 && next) {
+        next[0]      = first + count;
+        next_rope[0] = first + count + delta;
+    }
+}
+
 } // namespace ninferno::ops

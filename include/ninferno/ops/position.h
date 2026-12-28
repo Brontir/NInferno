@@ -83,4 +83,11 @@ void feed_sampled_tokens(const Tensor& sampled, Tensor& record, Tensor& tokens,
 void mtp_seed_positions(int first, const Tensor& delta, Tensor& positions, Tensor& rope,
                         Tensor& frontier, cudaStream_t stream);
 
+
+// Write cache coordinates [T] and optional rotary coordinates [T] at
+// start+i and start+i+delta. Optional next positions are a pair of
+// scalars, written only on the final chunk. All outputs are disjoint.
+void prefill_positions(Tensor& positions, Tensor* rope, Tensor* next, Tensor* next_rope, int start,
+                       int delta, cudaStream_t stream);
+
 } // namespace ninferno::ops

@@ -204,6 +204,32 @@ int test_f1() {
     return failures;
 }
 
+int test_f2() {
+    int bad = 0;
+    for (int n : {1, 257, 4096})
+        for (bool final : {false, true})
+            for (bool separate : {false, true}) {
+                auto buf = to_device(std::vector<int>(2 * n + 2, -1));
+                Tensor slots(buf.p, DType::I32, {2 * n + 2});
+                auto p = slots.slice(0, 0, n), r = slots.slice(0, n, n),
+                     a = slots.slice(0, 2 * n, 1), b = slots.slice(0, 2 * n + 1, 1);
+                ops::prefill_positions(p, separate ? &r : nullptr, final ? &a : nullptr,
+                                       final ? &b : nullptr, 233, -104, nullptr);
+                cuda_synchronize();
+                auto got = from_device<int>(buf.p, 2 * n + 2);
+                if (got[2 * n] != (final ? 233 + n : -1) ||
+                    got[2 * n + 1] != (final ? 129 + n : -1))
+                    ++bad;
+                for (int i = 0; i < n; ++i)
+                    if (got[i] != 233 + i || got[n + i] != (separate ? 129 + i : -1)) ++bad;
+                try {
+                    ops::prefill_positions(p, &r, &a, &a, 0, 0, nullptr);
+                    ++bad;
+                } catch (const std::invalid_argument&) {}
+            }
+    return bad;
+}
+
 } // namespace
 
 int main() {
@@ -219,6 +245,7 @@ int main() {
                 for (bool in_place : {false, true})
                     failures += lane_offset_case(width, batch, axes, in_place);
     failures += test_f1();
+    failures += test_f2();
     failures += fill_case(1, 0);
     failures += fill_case(6, 262144);
     failures += fill_case(1024, 131072);

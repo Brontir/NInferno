@@ -49,4 +49,13 @@ void mtp_seed_positions_launch(int first, const Tensor& delta, Tensor& positions
     CUDA_CHECK(cudaGetLastError());
 }
 
+void prefill_positions_launch(Tensor& positions, Tensor* rope, Tensor* next, Tensor* next_rope,
+                              int start, int delta, cudaStream_t stream) {
+    const int n     = positions.ne[0];
+    const auto data = [](Tensor* x) { return x ? static_cast<int*>(x->data) : nullptr; };
+    prefill_positions_kernel<<<div_up(n, 256), 256, 0, stream>>>(
+        data(&positions), data(rope), data(next), data(next_rope), start, delta, n);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail

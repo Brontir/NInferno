@@ -2290,3 +2290,22 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 2.686 → 0.936 | 7.934 → 0.873 | 5.507× | 2.869× |
 
 - **Decision.** Keep the scalar initialization for a single draft. All larger supported Qwen depths, positive and negative rotary deltas, are included. No hidden tensor is aliased.
+
+### W3F02. Fill cache, rotary and next-token coordinates together in text prefill
+- **Regime and cost law.** Qwen prefill with a continued rotary offset or a final bonus token, including shared text prefill on Dense, Gemma 4, Nemotron-H and Inkling 2. Generate T positions, optional RoPE positions and the two next-token coordinates in one grid. Eliminate 1–3 launches and the intermediate positions read for rotary offsets.
+- **Frozen prediction.** 1.4–3.5× for T=1–4096. Check no bonus write on non-final chunks and the unchanged single-vector route when no optional output is needed.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 2.746× geometric mean over 140 GPU and shape pairs. Minimum 1.834×. The baseline issues fill, optional offset and two scalar setters on a final chunk. Axes 0 denotes the shared cache and rotary strip. Axes 1 has a shifted rotary strip. Axes 3 receives separate multimodal coordinates, whose common upload is excluded.
+- **Method.** Direct stream submissions, including launch costs. Use 64 repetitions below 64 columns, 20 below 256 and 8 otherwise. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | Shared T17 in μs | Shifted T1024 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 3090 | 4.387 → 1.507 | 6.079 → 1.698 | 2.742× | 1.923× |
+| RTX 4060 Ti | 3.563 → 1.239 | 4.991 → 1.348 | 2.764× | 1.912× |
+| RTX 4070 Ti | 3.364 → 1.192 | 4.770 → 1.270 | 2.737× | 1.900× |
+| RTX 4070 Ti SUPER | 4.916 → 1.656 | 6.711 → 1.766 | 2.808× | 1.904× |
+| RTX 4090 | 3.611 → 1.300 | 5.097 → 1.408 | 2.684× | 1.895× |
+| RTX 5070 Ti | 2.542 → 0.861 | 3.571 → 1.020 | 2.730× | 1.879× |
+| RTX 5090 | 2.588 → 0.869 | 3.632 → 0.927 | 2.761× | 1.834× |
+
+- **Decision.** Preserve the single-vector route when no extra output is required. Intermediate chunks never change the bonus-token scalars. The sole extra non-final case generates a shifted rotary strip.

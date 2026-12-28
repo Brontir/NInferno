@@ -95,4 +95,30 @@ void mtp_seed_positions(int first, const Tensor& delta, Tensor& positions, Tenso
     detail::mtp_seed_positions_launch(first, delta, positions, rope, frontier, stream);
 }
 
+void prefill_positions(Tensor& positions, Tensor* rope, Tensor* next, Tensor* next_rope, int start,
+                       int delta, cudaStream_t stream) {
+    require_i32_vector(positions, "prefill cache positions");
+    if ((next == nullptr) != (next_rope == nullptr))
+        throw std::invalid_argument("prefill next positions must be paired");
+    const std::int64_t last = std::int64_t(start) + positions.ne[0];
+    const auto rotary_last  = last + (next ? 0 : -1) + delta;
+    if (start < 0 || last > std::numeric_limits<int>::max() ||
+        rotary_last > std::numeric_limits<int>::max())
+        throw std::invalid_argument("prefill coordinate overflow");
+    if (rope) {
+        require_i32_vector(*rope, "prefill rotary positions");
+        if (rope->ne[0] != positions.ne[0] || overlaps(*rope, positions))
+            throw std::invalid_argument("invalid prefill rotary positions");
+    }
+    if (next) {
+        require_i32_scalar(*next, "prefill next position");
+        require_i32_scalar(*next_rope, "prefill next rotary position");
+        if (overlaps(*next, *next_rope)) throw std::invalid_argument("next positions overlap");
+        for (auto* t : {next, next_rope})
+            if (overlaps(*t, positions) || (rope && overlaps(*t, *rope)))
+                throw std::invalid_argument("prefill next position overlaps input");
+    }
+    detail::prefill_positions_launch(positions, rope, next, next_rope, start, delta, stream);
+}
+
 } // namespace ninferno::ops

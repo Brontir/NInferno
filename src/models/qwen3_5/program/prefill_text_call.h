@@ -72,7 +72,12 @@ struct PrefillTextInputs {
                           .positions = core.work.alloc(DType::I32, {call.t})};
     CUDA_CHECK(cudaMemcpyAsync(out.ids.data, ids.data() + call.base, sizeof(TokenId) * call.len,
                                cudaMemcpyHostToDevice, s));
-    ops::fill_i32_positions(out.positions, static_cast<std::int32_t>(call.base), s);
+    if (call.is_last) {
+        ops::prefill_positions(out.positions, nullptr, &core.io.pos, &core.io.rope_pos,
+                               static_cast<std::int32_t>(call.base), 0, s);
+    } else {
+        ops::fill_i32_positions(out.positions, static_cast<std::int32_t>(call.base), s);
+    }
     return out;
 }
 
@@ -97,9 +102,6 @@ void finish_prefill_text(PrefillContext& state, const PrefillTextCall& call,
     auto scope    = core.work.scope();
     Tensor logits = core.io.logits.slice(1, 0, 1);
     head(core.work, last, logits);
-    const auto next = static_cast<std::int32_t>(call.base + call.len);
-    ops::set_i32_scalar(core.io.pos, next, s);
-    ops::set_i32_scalar(core.io.rope_pos, next, s);
     if (state.sampling != nullptr) {
         ops::sample(logits, core.io.token, public_tokens, state.sampling, core.io.pos,
                     ops::kSamplePurposePrefill, core.work, s);
