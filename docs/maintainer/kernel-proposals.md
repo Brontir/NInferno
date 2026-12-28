@@ -2480,3 +2480,19 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 894 | 6.79 | 1.92 | 1.482 | 3.634 | 7.496 |
 | 5070 Ti | 894 | 7.13 | 2.03 | 1.399 | 3.292 | 7.645 |
 | 5090 | 894 | 7.40 | 2.09 | 1.524 | 3.729 | 7.680 |
+
+- **Standalone controls.** All eight pre-existing kernel text
+  sections matched on sm75/86/89. On sm120a three ring kernels
+  changed instruction scheduling after inlining. Time the live
+  ring variants (BF16 both widths and rotating D128 G64) against
+  36fe79c39 at identical addresses, with 64 calls per graph.
+  Both sm120a boards passed all 540 controls at 0.992–1.013x,
+  median 1.000x. Their tested binaries match production. FOLD
+  full layers use pages, never an unrotated ring.
+- **Layer indexing.** The loader collects consecutive K,V pairs,
+  accepting a packed view only when the parts exhaust one parent
+  in order. Layer i reads rows 2i and 2i+1 in units of 8*D. The
+  execution constructor assigns independent monotonically
+  increasing indices to local and full layers. Each addresses
+  its own cache region. The grouped public test compares both
+  regions against separate launches with different selectors.
