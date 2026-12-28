@@ -2271,3 +2271,36 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFM04. Commit the final three Mamba2 convolution inputs directly
+- **Regime.** Nemotron speculative verification commits a prefix of each
+  row, retaining just three convolution taps per channel.
+- **Law.** Read the three required elements of old history concatenated
+  with the accepted prefix. A full window needs no old reads. Handle
+  short prefixes and shared source/destination in place.
+- **Frozen prediction.** 1.15–1.6× over conv_fold_kernel for prefixes
+  of 4–32 columns, with a negligible change on short prefixes.
+- **Acceptance.** Byte-exact mixed commits, in-place and distinct
+  slots. Require ≥1.05× on multiple generations without reliable
+  losses above 3%.
+- **Observed.** Nemotron convolution commit. A is the original rolling window. B loads the final three taps directly.
+  All active cells across both sweeps have a geometric mean of 1.102×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is conv_fold_kernel in be4cf0f8b. Last column
+  is the minimum ratio across all 48 timed cells including controls for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H64 B1 W8 (μs) | A/B | H32 B4 W16 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 2.636 → 2.320 | 1.136× | 3.048 → 2.724 | 1.119× | 1.002× |
+| RTX 2080 Ti | 2.203 → 1.937 | 1.138× | 2.472 → 2.257 | 1.095× | 0.999× |
+| RTX 3090 | 1.784 → 1.560 | 1.144× | 2.140 → 1.903 | 1.125× | 0.997× |
+| RTX 4060 Ti | 1.680 → 1.539 | 1.092× | 2.434 → 2.312 | 1.053× | 0.993× |
+| RTX 4070 Ti | 1.519 → 1.375 | 1.105× | 1.984 → 1.824 | 1.088× | 0.999× |
+| RTX 4070 Ti SUPER | 1.576 → 1.424 | 1.106× | 2.131 → 1.952 | 1.092× | 1.008× |
+| RTX 4090 | 1.423 → 1.251 | 1.138× | 1.776 → 1.614 | 1.101× | 1.006× |
+| RTX 5070 Ti | 1.280 → 1.120 | 1.143× | 1.696 → 1.568 | 1.082× | 1.000× |
+| RTX 5090 | 1.213 → 1.054 | 1.151× | 1.292 → 1.117 | 1.158× | 1.000× |
+
+- **Decision.** The final three columns of the old history concatenated with the accepted inputs determine the state. Read each of the three sources before overwriting any of this channel's state. This preserves in-place commits and has no cost growing with the accepted prefix. The recurrent-state scan is unchanged. Checked the full BF16 pool against a CPU oracle and the original kernel, including spare destinations, in-place commits, mixed lengths and zero acceptance.
