@@ -18,6 +18,9 @@ void fold_branch_launch(const ContextCall& c, std::int32_t window, const Context
     using Geo = ContextQueryD128;
     dispatch_tokens<Geo>(c.q.ne[2], kOp, [&]<int Tokens, int Warps>() {
         require_split_plan(plan, Warps, kOp);
+        if (plan.split_capacity > 64) {
+            throw std::invalid_argument("context_fold_attention: more than two split panels");
+        }
         select_key_block<Tokens, Warps>(plan, kOp, [&]<int KeyBlock>() {
             launch_window_partial_by_storage<
                 Geo, KeyBlock, &context_fold_partial_kernel<Geo, Tokens, Warps, KeyBlock, Far>,
