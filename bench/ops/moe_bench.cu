@@ -10,6 +10,7 @@
 //                         [--plans auto|sweep|gate-up|down|widths|tiles] [--prefill] [--repeat 20]
 //                         [--passes 3]
 //                         [--flush-mib 256] [--graph 0|1] [--stages 0|1] [--a8 0|1]
+//                         [--shared F] [--shared-format q6_k] [--cold-code 0|1]
 //                         [--frag 0|1] [--waits 0|1] [--ctas n]
 //
 // Formats: mxfp4 nvfp4 bf16 fp8 q4 q5 q6 q8, and ggml's blocks as published: q4_k q5_k q6_k q3_k
@@ -34,6 +35,11 @@
 // (--repeat rounded up to sixteens) less the mean of the waits alone; the mean's standard error
 // stands in place of the minimum.
 //
+// --shared F adds a shared expert of F features (its gate/up and down in --shared-format, default
+// the expert's, and its BF16 gate row), whose three calls run on the branch stream beside the
+// router and the experts. --cold-code 1 runs 150 KiB of other code on every SM before a sample, as
+// the kernels between two calls of a model's step do: an SM keeps up to 128 KiB of code, and the
+// CTA that routes runs 40 KiB of it once.
 // --ctas n has an SM hold n CTAs of the W4A8 tiles, 0 as many as fit (moe_w4a8_ctas chooses).
 //
 // Every row ends with a digest of the plan's output (one eager call): two builds whose digests
@@ -223,7 +229,9 @@ StageGraph stage_graph(cudaGraphNode_t node) {
     CUDA_CHECK(cudaGraphCreate(&s.graph, 0));
     cudaGraphNode_t copy = nullptr;
     CUDA_CHECK(cudaGraphAddKernelNode(&copy, s.graph, nullptr, 0, &params));
-    CUDA_CHECK(cudaGraphInstantiate(&s.exec, s.graph, 0));
+    // The nodes' own priorities, as the engine's graphs (core/decode_graph.cpp).
+    CUDA_CHECK(
+        cudaGraphInstantiateWithFlags(&s.exec, s.graph, cudaGraphInstantiateFlagUseNodePriority));
     return s;
 }
 
@@ -273,6 +281,30 @@ __global__ void wait_clocks(unsigned clocks) {
 
 constexpr int kWaits = 16; // over 2.048 us
 
+// --cold-code 1: 150 KiB of code no other kernel has.
+template <int Part>
+__device__ __noinline__ float other_code(float v) {
+#pragma unroll 480
+    for (int i = 0; i < 480; ++i) {
+        const int n = Part * 480 + i;
+        v = fmaf(v, 1.0F + static_cast<float>(n) * 1e-6F, 0.5F + static_cast<float>(n) * 1e-5F);
+    }
+    return v;
+}
+
+template <int... Parts>
+__global__ void run_other_code(float* out, std::integer_sequence<int, Parts...>) {
+    float v = static_cast<float>(threadIdx.x);
+    ((v = other_code<Parts>(v)), ...);
+    if (v == 12345.0F) *out = v;
+}
+
+void evict_code(float* out, int sms, cudaStream_t stream) {
+    run_other_code<<<static_cast<unsigned>(sms), 1024, 0, stream>>>(
+        out, std::make_integer_sequence<int, 20>{});
+    CUDA_CHECK(cudaGetLastError());
+}
+
 int main(int argc, char** argv) {
     try {
         std::map<std::string, std::string> a{{"format", "mxfp4"}, {"experts", "32"}, {"topk", "4"},
@@ -319,6 +351,19 @@ int main(int argc, char** argv) {
         w.gate_up = gate_up.weight;
         w.down    = down.weight;
         if (a.count("a8") && a["a8"] == "1") w.expert_policy = ops::LinearPolicy::AllowA8;
+        const int shared = a.count("shared") ? std::stoi(a["shared"]) : 0;
+        DeviceMatrix shared_gate_up, shared_down, shared_gate;
+        if (shared > 0) {
+            const QType qs = a.count("shared-format") ? parse_format(a["shared-format"]) : q;
+            shared_gate_up =
+                make_matrix(qs, static_cast<std::uint64_t>(shared) * gate_up_rows, H, 5);
+            shared_down      = make_matrix(qs, H, shared, 6);
+            shared_gate      = make_matrix(QType::BF16, 1, H, 7);
+            w.shared_gate_up = shared_gate_up.weight;
+            w.shared_down    = shared_down.weight;
+            w.shared_gate    = shared_gate.weight;
+            if (a.count("a8") && a["a8"] == "1") w.shared_policy = ops::LinearPolicy::AllowA8;
+        }
         if (a.count("frag") && a["frag"] == "1") {
             for (Weight* bank : {&w.gate_up, &w.down}) {
                 if (ggml_frag_format(bank->qtype)) bank->layout = QuantLayout::GgmlFrag;
@@ -340,6 +385,10 @@ int main(int argc, char** argv) {
         // A read flush (L2FlushBuffer): a memset one left the L2 dirty and the timed call paid
         // its write-back (core/tune_timer.h).
         bench::L2FlushBuffer flush(static_cast<std::size_t>(std::stoi(a["flush-mib"])) << 20);
+        const bool cold_code = a.count("cold-code") && a["cold-code"] == "1";
+        const DeviceBuffer code_out(sizeof(float));
+        int sms = 0;
+        CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
         cudaEvent_t e0, e1;
         CUDA_CHECK(cudaEventCreate(&e0));
         CUDA_CHECK(cudaEventCreate(&e1));
@@ -441,6 +490,8 @@ int main(int argc, char** argv) {
             }
             std::size_t ws_bytes = 0;
             for (const auto& p : plans) ws_bytes = std::max(ws_bytes, moe::plan_workspace_bytes(w, c, t, p));
+            // The shared expert's projections take theirs behind the Op's buffers.
+            if (shared > 0) ws_bytes = std::max(ws_bytes, 2 * ops::moe_workspace_bytes(w, c, t, t));
             DeviceArena workspace(std::max<std::size_t>(ws_bytes, 256));
             Tensor tx(x.p, DType::BF16, {H, t});
             Tensor tout(out.p, DType::BF16, {H, t});
@@ -460,7 +511,9 @@ int main(int argc, char** argv) {
                     moe::moe_with_plan(tx, w, c, ops::MoeEpilogue::Store, tout, workspace,
                                        device.stream, plans[i]);
                     CUDA_CHECK(cudaStreamEndCapture(device.stream, &captured[i]));
-                    CUDA_CHECK(cudaGraphInstantiate(&execs[i], captured[i], 0));
+                    // The nodes' own priorities, as the engine's graphs (core/decode_graph.cpp).
+                    CUDA_CHECK(cudaGraphInstantiateWithFlags(
+                        &execs[i], captured[i], cudaGraphInstantiateFlagUseNodePriority));
                     if (stages) {
                         const auto rows = [](int schedule, int r8, const Weight& bank) {
                             return r8 >= 0 ? moe::r8_schedule_info(r8).rows_per_cta() * 32 /
@@ -502,6 +555,9 @@ int main(int argc, char** argv) {
                             // A stage replays on the job list and inputs its whole call leaves.
                             if (sr > 0 && r == 0) {
                                 CUDA_CHECK(cudaGraphLaunch(execs[i], device.stream));
+                            }
+                            if (cold_code) {
+                                evict_code(static_cast<float*>(code_out.p), sms, device.stream);
                             }
                             flush.evict(device.stream);
                             workspace.reset();

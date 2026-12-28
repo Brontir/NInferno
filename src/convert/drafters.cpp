@@ -666,6 +666,14 @@ DrafterPlan plan_drafters(DrafterTarget target, const spec::Registry& registry) 
                                    found->id + ", whose drafters and profiles it takes");
             }
         }
+        if (found && plan.matched_by != "repo") {
+            const std::string name = t.repo.empty() ? t.artifact.filename().string() : t.repo;
+            if (const auto* trained = registry.qat_entry(*found, name)) {
+                found = trained;
+                plan.notes.push_back("its name says these weights were trained for four bits: " +
+                                     found->id);
+            }
+        }
         // A fine-tune of the entry's model (DrafterPlan::base_model): not a repository it lists,
         // matched through a base model it declares, unless it is a GGUF whose own base model is
         // the one matched (a quantization of that model: its weights, quantized), or by its shape
@@ -893,9 +901,6 @@ void check_drafter(const DrafterTarget& target, const Json& config,
     if (d.decl.kind == "gemma4_assistant") {
         expect("backbone_hidden_size", spec::json_unsigned(config, "backbone_hidden_size"),
                target.geometry.hidden_size);
-        if (config.value("use_ordered_embeddings", false)) {
-            fail("use_ordered_embeddings drafters (Gemma 4 E-models) are not supported");
-        }
         const auto window = spec::json_unsigned(scope, "sliding_window");
         if (window != 0 && target.sliding_window != 0) {
             expect("sliding_window", window, target.sliding_window);

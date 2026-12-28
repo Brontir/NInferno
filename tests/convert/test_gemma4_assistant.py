@@ -55,6 +55,21 @@ def test_assistant_config_reads_geometry_and_backbone():
     }
 
 
+def test_assistant_config_of_the_e_models():
+    # Gemma 4 E4B's: the head's clusters are an index over the same tied embedding, and the full
+    # layers have the sliding ones' KV heads.
+    source = _source_config(
+        num_attention_heads=4, num_key_value_heads=2, num_global_key_value_heads=None
+    )
+    source |= {"use_ordered_embeddings": True, "num_centroids": 2048}
+    config = assistant_config(source)
+    assert config["num_attention_heads"] == 4
+    assert config["attention_geometry"]["full_attention"] == {
+        "head_dim": 512,
+        "num_key_value_heads": 2,
+    }
+
+
 @pytest.mark.parametrize(
     "change, message",
     [

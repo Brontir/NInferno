@@ -10,6 +10,7 @@
 #include "state_only_engine.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <exception>
 #include <initializer_list>
@@ -176,6 +177,8 @@ public:
         ask(chat, known, "the question in other words");
     }
 
+    [[nodiscard]] ninferno::RuntimeStats stats() const { return engine_.stats(); }
+
 private:
     void check(const Chat& chat, const ninferno::GenerationResult& answer, std::uint32_t known,
                const char* what) {
@@ -302,6 +305,26 @@ void test_two_lanes(bool keyed) {
     }
 }
 
+// Forty chats of two turns, the first of four and then their second ones, on a server with the
+// places that one of four requests gets. After some twenty requests all are taken; the states of
+// each new chat then take those of a chat that is over, and no second turn is read from the start.
+void test_forty_chats(bool keyed) {
+    ninferno::EngineOptions options                 = small_server(4, 5, 24);
+    options.context_cache.max_private_continuations = 12;
+    options.context_cache.max_shared_prefixes       = 32;
+    Server server(with("forty chats", keyed), options, 16);
+    constexpr std::array<std::uint32_t, 3> kFirst{520, 1700, 3390};
+    for (std::uint32_t begun = 0; begun < 40; begun += 4) {
+        std::vector<Chat> chats;
+        for (std::uint32_t id = begun; id < begun + 4; ++id) {
+            chats.push_back({.id = id + 1, .keyed = keyed});
+            chats.back().question_of(kFirst[id % 3]);
+            server.ask(chats.back(), 0, "a first turn");
+        }
+        for (Chat& chat : chats) { server.next(chat, 40); }
+    }
+}
+
 // A text fills the KV memory, and nearly all of it is a shared prefix too. The next text leaves it
 // early and has room only without that prefix. The pages of both are free when both have let go, no
 // sooner: the plan has to count them, or the engine stops at what it did not expect.
@@ -353,6 +376,90 @@ void test_page_on_the_host(bool keyed) {
     other.question_of(1098);
     (void)server.computed(other, "somebody else");
     server.edit(chat, 70);
+}
+
+// More people than there are Device images, one after another and then all of them again: each
+// request takes the image of whoever was here longest ago, and so does what is kept of its prompt.
+// Those states are on Host by then, so nobody waits for a copy out, and they are the right ones
+// when their turn comes again.
+void test_copied_ahead(bool keyed) {
+    constexpr std::uint32_t kPeople = 7;
+    Server server(with("one after another", keyed), small_server(1, 2, 2 * kPeople), 40);
+    std::vector<Chat> chats;
+    for (std::uint32_t person = 0; person < kPeople; ++person) {
+        chats.push_back({.id = person + 1, .keyed = keyed});
+        chats.back().question_of(300 + 20 * person);
+        server.ask(chats.back(), 0, "a first turn");
+    }
+    for (Chat& chat : chats) { server.next(chat, 60); }
+    const ninferno::RuntimeStats stats = server.stats();
+    const std::uint64_t waited         = stats.state_d2h_count - stats.state_d2h_ahead_count;
+    if (stats.state_d2h_count < 2 * kPeople || stats.state_h2d_count < kPeople || waited != 0) {
+        throw std::runtime_error(with("one after another", keyed) + ": of " +
+                                 std::to_string(stats.state_d2h_count) + " states copied to Host " +
+                                 std::to_string(waited) + " were waited for, " +
+                                 std::to_string(stats.state_h2d_count) + " came back");
+    }
+}
+
+// One Device image, so nothing can be copied beside a request: the state that an answer leaves goes
+// to Host while the server idles. The requests come after a pause, and it is enough that one of
+// them found its copy.
+void test_copied_while_idle(bool keyed) {
+    Server server(with("one image", keyed), small_server(1, 0, 16), 4);
+    for (std::uint32_t person = 0; person < 8; ++person) {
+        Chat chat{.id = person + 1, .keyed = keyed};
+        chat.question_of(100 + 20 * person);
+        server.ask(chat, 0, "a first turn");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const ninferno::RuntimeStats stats = server.stats();
+    if (stats.state_d2h_ahead_count == 0) {
+        throw std::runtime_error(with("one image", keyed) + ": all of the " +
+                                 std::to_string(stats.state_d2h_count) +
+                                 " states copied to Host were waited for");
+    }
+}
+
+// The same with states of 256 MiB, no pause and texts that go on from their answers: a request
+// comes while the state it displaces, where its owner goes on, is still on its way to Host. It
+// takes the image only when that copy has ended, so everyone's next turn finds what their last one
+// left.
+void test_displaced_while_it_copies(bool keyed) {
+    Served engine(small_server(1, 0, 3), 8192);
+    std::vector<std::vector<TokenId>> texts;
+    const auto turn = [&](std::uint8_t person) {
+        std::vector<TokenId>& text   = texts[person];
+        qwen::PreparedPromptData out = prompt(0, static_cast<std::uint32_t>(text.size()));
+        out.token_ids                = text;
+        if (keyed) {
+            qwen::PreparedSessionKey& key = out.context_cache.session_key.emplace();
+            key.size                      = 1;
+            key.bytes[0]                  = static_cast<char>('a' + person);
+        }
+        out.context_cache.update_session_index = keyed;
+        const auto answer                      = engine.run(std::move(out), 4);
+        text.insert(text.end(), answer.generated_token_ids.begin(),
+                    answer.generated_token_ids.end());
+        return answer.reused_prompt_tokens;
+    };
+    for (std::uint8_t person = 0; person < 3; ++person) {
+        texts.push_back(prompt(person + 1U, 100U + 20U * person).token_ids);
+        (void)turn(person);
+    }
+    for (std::uint8_t person = 0; person < 3; ++person) {
+        const auto before = static_cast<std::uint32_t>(texts[person].size()) - 1U;
+        const auto more   = prompt(person + 11U, 60).token_ids;
+        texts[person].insert(texts[person].end(), more.begin(), more.end());
+        const std::uint32_t reused            = turn(person);
+        const std::string name                = with("a copy that still runs", keyed);
+        const std::vector<std::string> faults = engine.model().texts.take_faults();
+        if (!faults.empty()) { throw std::runtime_error(name + ": " + faults.front()); }
+        if (reused != before) {
+            throw std::runtime_error(name + ": the text went on from " + std::to_string(reused) +
+                                     ", not " + std::to_string(before));
+        }
+    }
 }
 
 // A client marks its prompt where the server puts the conversation's anchor. The conversation has
@@ -539,8 +646,12 @@ int main() {
     test(test_shared_prompt);
     test(test_people_in_turns);
     test(test_two_lanes);
+    test(test_forty_chats);
     test(test_both_let_go);
     test(test_page_on_the_host);
+    test(test_copied_ahead);
+    test(test_copied_while_idle);
+    test(test_displaced_while_it_copies);
     test(test_mark_on_the_anchor);
     test(test_closed_in_a_capture);
     test(test_closed_on_the_way_back);

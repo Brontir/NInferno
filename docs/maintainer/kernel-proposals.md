@@ -2297,3 +2297,9 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   1.000x (0.976–1.053x), no repeated >2% loss. A separate two-warp planner caused
   repeatable losses on biased calls and was dropped. Exact IDs, weights, ordered
   slot and job maps, ticket clearing and sentinels passed.
+
+- **After #1759.** Keep the SIMT wait separate from the standalone one-job plan.
+  Against 1f9723472, 2724/2790 changed cases reached 1.05x in four runs on nine GPUs
+  (median 1.114x). At 9–16 tokens, outside the SIMT path, 1400/1440 reached 1.05x
+  (median 1.106x) for top-1 or top-2 and widths 16–64. The 990 unchanged controls
+  had a 1.000x median and no repeated loss above 2%. No speedup is claimed inside SIMT.

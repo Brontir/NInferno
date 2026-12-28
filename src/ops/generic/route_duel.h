@@ -115,11 +115,11 @@ private:
 // millisecond of work on. Hot from the minute of measures that a model's first start takes, one
 // fell into its hardware's thermal slowdown (the driver's count of it rose by 0.2 to 0.3 s a
 // start) for 3 to 50 ms at a time, through a quarter of a duel's rows: each 1.5 times longer, one
-// kernel more than another. And under the limit of its power its clocks moved between 1350 and
-// 1965 MHz, the rows of one call 4 to 21 % longer at the lower ones. A route's fastest row mends
-// neither: the stretches outlast every turn of a call, or take the same route's row in two. The
-// timer waits for a settled pace before it times, counts a turn whose rows each lie between two
-// of its own that kept the pace, and waits behind any other for the pace to come back.
+// kernel more than another. And one that has had little to do runs at the clocks it idles at
+// (woke_since, below). A route's fastest row mends none of them: the stretches outlast every turn
+// of a call, or take the same route's row in two. The timer waits for a settled pace before it
+// times, counts a turn whose rows each lie between two of its own that kept the pace, and waits
+// behind any other for the pace to come back.
 class Pace {
 public:
     // Before a wait. `back`: for the pace the board had, which a turn left; the wait is over as
@@ -159,6 +159,19 @@ private:
     int kept_  = 0;     // the rows in a row that kept it
     int moved_ = 0;
 };
+
+// Whether a board timed at the pace `then_us` was still on its way to its work, by the pace
+// `now_us` it has since: faster by more than a row may lie off a settled pace. A board lowers its
+// clocks while it has little to do, and a start leaves it little between its warm-up and its
+// duels wherever the host is slow or busy. An RTX 2080 Ti is at 0.71 of its top clock after 1.6 to
+// 2 s without work, or with work for a twelfth of the time, and stays there through the first 150
+// to 250 ms of the work that follows, its pace level all the while: register arithmetic takes
+// 1.40 times as long, a read of memory 1.01, the timer's row 1.24. So the kernels that wait for
+// their arithmetic lose to those that wait for the memory: of five starts beside a busy host
+// (a load average of 16) four timed their largest calls so, and a SwiGLU call of four tokens took
+// the register MMA, 4.5 % slower at the board's working clocks than the kernel it has there. What
+// a start timed at such a pace it times again (route_duel_run.h, hold_duels).
+[[nodiscard]] bool woke_since(double then_us, double now_us);
 
 // What a duel is worth to the start's budget, before any timing.
 struct DuelBid {

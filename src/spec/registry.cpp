@@ -219,6 +219,17 @@ const ModelEntry* Registry::by_lineage(std::string_view base) const {
     return nullptr;
 }
 
+const ModelEntry* Registry::qat_entry(const ModelEntry& entry, std::string_view name) const {
+    const std::string text = ascii_lower(name);
+    const auto in_word     = [&](std::size_t at) {
+        return at < text.size() && std::isalnum(static_cast<unsigned char>(text[at])) != 0;
+    };
+    for (auto at = text.find("qat"); at != std::string::npos; at = text.find("qat", at + 1)) {
+        if ((at == 0 || !in_word(at - 1)) && !in_word(at + 3)) { return by_id(entry.id + "-qat"); }
+    }
+    return nullptr;
+}
+
 std::string engine_for_architecture(std::string_view architecture) {
     if (architecture.starts_with("Gemma4") && architecture.find("Assistant") == std::string::npos) {
         return "gemma4";
