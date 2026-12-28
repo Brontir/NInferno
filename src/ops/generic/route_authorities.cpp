@@ -234,13 +234,12 @@ constexpr NamedAuthority kSelectAuthorities[] = {
 // ---- auto: the measured answers ---------------------------------------------------------------
 
 // An NVFP4 A16 call of 17 tokens or more: the scope of the half-L2 rule, and the calls the rest of
-// the automatic selection treats as the prefill profile's (nvfp4_promoted). Not a round's (its lanes
-// are set, ops::round_lanes): no chunk's size reaches its bytes, and a verify of 24 columns is
-// ranked as one of 16 is. On an RTX 4090 the prefill route took 2.41 ms for Qwen3.8 27B's head at 24
-// columns, the fastest 1.05.
+// the automatic selection treats as the prefill profile's (nvfp4_promoted). Not a round's (its
+// lanes are set, ops::round_lanes): no chunk's size reaches its bytes, and a verify of 24 columns
+// is ranked as one of 16 is. On an RTX 4090 the prefill route took 2.41 ms for Qwen3.8 27B's head
+// at 24 columns, the fastest 1.05.
 bool nvfp4_a16_wide(const Ask& ask, const Problem& problem, const Weight& weight) {
-    return problem.qtype == QType::NVFP4 && ask.lanes == 0 &&
-           ask.tokens >= kPrefillBandMinTokens &&
+    return problem.qtype == QType::NVFP4 && ask.lanes == 0 && ask.tokens >= kPrefillBandMinTokens &&
            !allows_w4a4(weight, problem.policy) && !allows_w4a8(weight, problem.policy);
 }
 

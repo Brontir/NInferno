@@ -76,8 +76,9 @@ source. `relative_fit` reports `active`, `stale` or `unsupported` for the build,
 `relative_fit_raced` whether the fit's races timed this build's kernels.
 `relative_abstain` names the one reason the engine leaves the call to Evidence, or `none`:
 `policy`, `profile` (prefill and invariant calls, and an NVFP4 A16 call of 17 tokens or
-more that the prefill profile's route takes: such a call keeps one summation order at every
-width; where the half-L2 rule gives it a register MMA, its menu is the schedules of that
+more outside a round that the prefill profile's route takes: such a call keeps one summation order
+at every width, so that a prompt's bytes do not follow the size of its chunks; a round, whose
+`lanes` are set, is ranked at these widths too; where the half-L2 rule gives it a register MMA, its menu is the schedules of that
 K split alone, which write the same bytes), `call` (a
 shape or layout the ranker does not describe, or a call a kernel of 4-bit activations can take:
 NVFP4 under AllowA4 on SM120 from 17 tokens; every other call under AllowA4 is ranked as under

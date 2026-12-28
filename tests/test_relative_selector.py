@@ -246,6 +246,23 @@ class RelativeSelector(unittest.TestCase):
         if narrow["fit_tokens"] >= 16:
             self.ranked(narrow)
 
+    def test_a_round_of_wide_nvfp4_a16_is_ranked(self):
+        # The one summation order is a prefill's, whose bytes must not follow its chunk's size. A
+        # round (its lanes are set) has no chunk: past 16 tokens it is ranked as below them, one
+        # request's as several requests', whether or not the half-L2 rule would take the call.
+        base = projection(self.pci, format="nvfp4", policy="a16", n=5120, k=5120, relative=True)
+        for n, k in ((5120, 5120), (43008, 5376), (248320, 5120)):
+            for tokens in (17, 24, 32):
+                call = dict(base, n=n, k=k, tokens=tokens)
+                outside, one, eight = self.query([call, dict(call, lanes=1), dict(call, lanes=8)])
+                for answer in (one, eight):
+                    self.assertNotEqual(answer["relative_abstain"], "profile", call)
+                    self.assertNotEqual(answer["authority"], "nvfp4-half-l2", call)
+                    if answer["fit_tokens"] >= tokens and answer["relative_abstain"] == "none":
+                        self.assertEqual(answer["authority"], "relative", call)
+                self.assertIn(outside["authority"] == "nvfp4-half-l2" or
+                              outside["relative_abstain"] == "profile", (True,), call)
+
     def test_opt_in_and_row_isolation(self):
         base = projection(self.pci)
         trial = dict(base, relative=True)
