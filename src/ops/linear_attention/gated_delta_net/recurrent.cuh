@@ -503,6 +503,8 @@ run_recurrent_sequence(float (&state)[kDvPerWarp][kQkPerLane], const Access& acc
     }
 }
 
+inline constexpr int kDirectStageMinTokens = 2;
+
 template <bool NormalizeInputs, class StateT = float>
 __global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
     recurrent_bf16_direct_kernel(const __nv_bfloat16* __restrict__ q,
@@ -522,13 +524,16 @@ __global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
     // is a plain one, DeviceExecutionView::state_loads_early); q, k, v, g and beta are this call's.
     // In a plain launch the wait returns at once.
     pdl::wait_for_dependencies();
-    run_recurrent_sequence<NormalizeInputs, OutputEffects>(state, access, coord, width);
+    // Only the single-column direct launch reaches this kernel. Let the compiler
+    // eliminate the loop and the next-key prefetch for reduced storage.
+    static_assert(kDirectStageMinTokens == 2);
+    const int count = sizeof(StateT) == 2 ? 1 : width;
+    run_recurrent_sequence<NormalizeInputs, OutputEffects>(state, access, coord, count);
     store_state_tile(state, access.state_write_base(coord), coord);
 }
 
 // The direct recurrence over two staged windows (DirectStage). Launched for calls of
 // kDirectStageMinTokens tokens or more; decode's one-token calls keep recurrent_bf16_direct_kernel.
-inline constexpr int kDirectStageMinTokens = 2;
 
 template <bool NormalizeInputs, class StateT = float>
 __global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)

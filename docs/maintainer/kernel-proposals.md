@@ -1550,6 +1550,39 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   by side, 514 and 503 us at 1024; one CTA over all sixteen slices, 268 and 350, but 87 and 131 at
   32.
 
+### CW214. Specialize one direct GDN step with 16-bit state
+
+Compile out the dynamic sequence loop in the already separate one-token direct Gated DeltaNet
+kernel when the stored state uses two bytes per element. A static assertion guards the
+direct/staged threshold. The selected-slot batch kernel already runs one step and is unchanged.
+The FP32 trial dipped to 0.949×, so it retains the dynamic form.
+
+The output and the entire stored state were compared byte for byte with be4cf0f8b before timing.
+Raw and normalized Q/K, FP16, BF16 and FP32 state storage, 16 Q/K heads with 32 and 48 value
+heads and additional grouped geometries are included. No model-level timing.
+
+Synthetic BF16 activations, generated nonzero state and independent gate inputs. Two paired
+A/B/B/A sweeps per GPU using different initial data. Each leg uses the median of seven warmed
+CUDA Graph replays with 32 calls. Compare standalone recurrent kernels with identical state
+inputs and separate output buffers, without a concurrent projection or PDL producer. The FP32
+row shows the rejected experiment, excluded from GPU rows and totals.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 5.338 | 5.027 | 1.062× | 1.000× | 25/64 |
+| RTX 2080 Ti | 4.873 | 4.470 | 1.090× | 1.023× | 58/64 |
+| RTX 3090 | 3.328 | 3.082 | 1.080× | 0.982× | 51/64 |
+| RTX 4060 Ti | 3.468 | 3.211 | 1.080× | 1.027× | 51/64 |
+| RTX 4070 Ti | 2.577 | 2.352 | 1.096× | 1.000× | 58/64 |
+| RTX 4070 Ti SUPER | 2.537 | 2.330 | 1.089× | 1.026× | 52/64 |
+| RTX 4090 | 2.181 | 2.048 | 1.065× | 1.011× | 51/64 |
+| RTX 5070 Ti | 2.399 | 2.093 | 1.147× | 1.040× | 62/64 |
+| RTX 5090 | 1.898 | 1.676 | 1.133× | 1.035× | 63/64 |
+| All targets | 2.997 | 2.742 | 1.093× | 0.982× | 471/576 |
+| BF16 state | 3.061 | 2.825 | 1.084× | 1.000× | 230/288 |
+| FP16 state | 2.934 | 2.661 | 1.103× | 0.982× | 241/288 |
+| Rejected FP32 trial | 4.116 | 3.930 | 1.047× | 0.949× | 126/288 |
+
 ### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
   above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).
