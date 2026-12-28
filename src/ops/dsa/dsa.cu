@@ -12,6 +12,7 @@
 #include <cuda_bf16.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -824,7 +825,13 @@ void dsa_sparse_attention(const Tensor& q, const Gemma4KvLayer& kv, std::int32_t
     if (kv.window != 0) fail(op, "the layer must be a full layer");
     const detail::Gemma4KvBinding binding = detail::gemma4_kv_binding(kv, kAttnDim, 1, op);
     const auto top_k                      = static_cast<std::int32_t>(indices.numel() / t);
-    const int splits                      = attention_splits(t);
+    // A nonempty part owns at least one 32-key tile. Beyond the
+    // top-k tile count all remaining records are neutral, regardless
+    // of device counts. Round the cap up to preserve grid packing.
+    // Keep at least two slots when split to preserve merge arithmetic.
+    const int tiles  = top_k / kAttnTile + static_cast<int>(top_k % kAttnTile != 0);
+    const auto limit = std::bit_ceil(static_cast<unsigned>(std::max(2, tiles)));
+    const int splits = std::min(attention_splits(t), static_cast<int>(limit));
     auto scope                            = workspace.scope();
     float* partial                        = nullptr;
     if (splits > 1) {

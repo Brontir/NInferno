@@ -235,6 +235,17 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
             }
         }
     }
+    // A wholly empty selection must overwrite stale output for both
+    // direct and split grids, including partial records with no mass.
+    std::vector<std::int32_t> zeros(t);
+    auto empty = to_device(zeros);
+    ops::dsa_sparse_attention(Tensor(d_qa.p, DType::BF16, {kD, kHq, t}), kv, kBatch, idx,
+                              Tensor(empty.p, DType::I32, {t}), attn_scale, attn_arena, out,
+                              nullptr);
+    cuda_synchronize();
+    const auto cleared = from_device_bf16(d_out, std::size_t(kD) * kHq * t);
+    check(std::all_of(cleared.begin(), cleared.end(), [](float x) { return x == 0.0F; }),
+          "empty column", 0, 0);
     std::printf("dsa keys %d width %d top_k %d%s: %s\n", keys, width, top_k,
                 coded ? " (one-byte KV rows)" : "", failures == 0 ? "ok" : "FAILED");
 }
@@ -258,6 +269,7 @@ int main() {
     // One head in the second half of a tile. Both direct and split writes.
     run_case(391, 192, 32, 75U, false, 9);
     run_case(391, 2, 32, 76U, true, 9);
+    for (int k : {64, 65, 128, 129, 256, 257}) { run_case(500, 3, k, 80U + k, k % 2 != 0, 8); }
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;

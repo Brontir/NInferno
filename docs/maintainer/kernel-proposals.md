@@ -2430,3 +2430,62 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Split records | 31248 | 12.572 | 11.353 | 1.107× | 0.894× | 17718 | 2687 |
 | 1 head | 6804 | 14.355 | 14.225 | 1.009× | 0.855× | 650 | 1604 |
 | 8+ heads | 27216 | 20.980 | 18.390 | 1.141× | 0.894× | 18897 | 1421 |
+
+### NA21. Bypass empty DSA splits at entry
+
+- Gap-map regime and counted law. Empty key ranges still cause 16 fragment loads, shared initialization and matrix state traffic. Return neutral records through one coalesced warp group before mainloop initialization.
+- Prediction before timing. 1.05–1.3x speedup for ragged and short sparse sets with many empty splits. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Bound the CTA count before launch using the host top-k width, without
+reading counts back from the device. When this cap takes effect, a nonempty
+part already processes exactly one 32-key tile. Every omitted part is
+neutral, even for ragged columns. Keep the two-slot minimum on split routes
+so that direct versus merge arithmetic cannot change. The existing public
+workspace function remains a safe upper bound.
+
+The initial device early return sped empty blocks but slowed some long
+rows. A tight cap then had losses with irregular grid counts. Rounding
+the cap up to a power of two preserves packing. This deliberately does
+nothing at the default top-k of 2048. It helps short preselected sets,
+with no gain claimed where only the live count happens to be short.
+
+Time the producer and combine together, including both NA20's stock
+combine and the faster one-block-per-head combine from #1839 in both arms
+of a second comparison. Check final BF16 bytes, cover shuffled and ragged
+rows and zero selections, and test the public call around every transition.
+The suite samples widths where the unrounded cap could trim blocks plus
+512 as a control. The rows below labelled changed use only the rounded cap.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA20 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 4176 | 31.105 | 25.706 | 1.210× | 0.828× | 2779 | 190 |
+| 2080ti | 4176 | 19.650 | 16.662 | 1.179× | 0.979× | 2959 | 346 |
+| 3090 | 4176 | 12.032 | 9.896 | 1.216× | 0.970× | 3193 | 234 |
+| 4060ti | 3456 | 9.155 | 7.617 | 1.202× | 0.930× | 2611 | 241 |
+| 4070tis | 4176 | 9.283 | 7.621 | 1.218× | 0.937× | 3224 | 237 |
+| 4070ti | 3672 | 8.987 | 7.469 | 1.203× | 0.936× | 2432 | 324 |
+| 4090 | 4392 | 8.916 | 7.453 | 1.196× | 0.925× | 3188 | 290 |
+| 5070ti | 4176 | 9.312 | 7.418 | 1.255× | 0.959× | 3338 | 326 |
+| 5090 | 4896 | 9.661 | 7.506 | 1.287× | 0.891× | 4024 | 388 |
+| All | 37296 | 11.857 | 9.720 | 1.220× | 0.828× | 27748 | 2576 |
+| Changed, current combine | 15228 | 14.612 | 10.686 | 1.367× | 0.848× | 14664 | 32 |
+| Changed, #1839 combine | 15228 | 7.982 | 6.709 | 1.190× | 0.828× | 13043 | 68 |
+| Unchanged controls | 6840 | 17.974 | 17.970 | 1.000× | 0.891× | 41 | 2476 |
