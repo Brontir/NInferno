@@ -8722,6 +8722,24 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
   2934 active cells, 1.569× at T≤16 and
   1.486× over 1071 displaced-row controls.
   A uses the 68d44842a gather plus plain RMSNorm or the WFG03 rounded scale/norm route including its fallback. Two ABBA sweeps per cell. Each leg is the
+
+### WFX11. Pack both unit-offset MTP normalized projections in place
+- **Regime.** Qwen3.5-family MTP stem, hidden and embedding input `[H,T]`
+  with BF16 offset gains, including calls with supplied vision embeddings.
+- **Law.** Two CTAs per column normalize the independent planes into
+  their final halves. Replace two RMSNorms plus the packing transfer
+  with one grid and avoid 8 HT bytes of normalized scratch traffic.
+  Use the existing BF16 pair placement, block geometry and epilogue.
+- **Frozen prediction.** 1.8–2.6× at T=1–16 and 1.25–1.65× at T=256
+  vs the current pair of PDL-aware RMSNorms followed by the FC pack.
+- **Acceptance.** Byte agreement with the staged projection input
+  including off-stripe widths. Require ≥1.05× on multiple generations,
+  exclude repeatable losses larger than 3%, and preserve fallback on
+  unsupported layouts and sizes.
+- **Observed.** 2.467× geometric mean over
+  882 active cells, 2.551× at T≤16 and
+  2.327× over 126 T=256 cells.
+  A uses the two production offset RMSNorm calls plus mtp_pack_fc_input. Two ABBA sweeps per cell. Each leg is the
   median of nine CUDA Graph replays. The table shows medians of
   leg-pair means across sweeps, with geometric mean and minimum
   over each GPU's active cells.
@@ -13018,3 +13036,16 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 1008 | 5.83 | 1.75 | 1.281 | 2.900 | 7.832 | 0.942 |
 | 5070 Ti | 1008 | 5.52 | 1.79 | 1.192 | 2.673 | 7.957 | 0.906 |
 | 5090 | 1008 | 5.36 | 1.60 | 1.583 | 3.000 | 8.060 | 0.926 |
+| GPU | D2048 T1 (μs) | A/B | D5120 T16 (μs) | A/B | Mean | Min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 6.040 → 2.268 | 2.663× | 7.764 → 3.352 | 2.316× | 2.378× | 1.833× |
+| RTX 2080 Ti | 4.612 → 1.704 | 2.707× | 6.420 → 2.689 | 2.387× | 2.442× | 1.874× |
+| RTX 3090 | 4.048 → 1.504 | 2.691× | 4.781 → 2.118 | 2.257× | 2.427× | 1.965× |
+| RTX 4060 Ti | 3.002 → 1.112 | 2.700× | 4.019 → 1.696 | 2.370× | 2.514× | 1.795× |
+| RTX 4070 Ti | 3.000 → 1.118 | 2.683× | 3.616 → 1.525 | 2.371× | 2.465× | 1.811× |
+| RTX 4070 Ti SUPER | 3.011 → 1.120 | 2.689× | 3.807 → 1.568 | 2.428× | 2.495× | 1.892× |
+| RTX 4090 | 3.456 → 1.264 | 2.734× | 3.999 → 1.597 | 2.504× | 2.540× | 1.870× |
+| RTX 5070 Ti | 2.463 → 1.081 | 2.278× | 3.199 → 1.560 | 2.051× | 2.492× | 1.995× |
+| RTX 5090 | 2.517 → 1.090 | 2.309× | 3.268 → 1.541 | 2.121× | 2.454× | 1.996× |
+
+- **Decision.** Enable on pair-aligned contiguous BF16 inputs of even width 1024–8192 and T=1–1024 with fresh packed output. Other layouts keep both normalizations and the original pack. The scratch traffic disappears on hits. The workspace plan stays conservative for fallback and the measurements exclude any allocator change.

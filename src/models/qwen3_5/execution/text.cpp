@@ -404,13 +404,15 @@ void TextContext::mtp_forward_stem(const Tensor& ids, const Tensor& hidden,
         ops::embedding(flat_ids, *embed_, emb, s);
     }
 
-    Tensor e = roots.normalized_embedding;
-    Tensor h = roots.normalized_hidden;
-    ops::rmsnorm(emb, mtp_->embedding_norm, config_.rms_norm_eps, true, e, s);
-    ops::rmsnorm(flat_hidden, mtp_->hidden_norm, config_.rms_norm_eps, true, h, s);
-
     Tensor fc_in = roots.packed_input;
-    ops::mtp_pack_fc_input(e, h, fc_in, s);
+    if (!ops::try_mtp_norm_pack(emb, flat_hidden, mtp_->embedding_norm, mtp_->hidden_norm,
+                                config_.rms_norm_eps, fc_in, s)) {
+        Tensor e = roots.normalized_embedding;
+        Tensor h = roots.normalized_hidden;
+        ops::rmsnorm(emb, mtp_->embedding_norm, config_.rms_norm_eps, true, e, s);
+        ops::rmsnorm(flat_hidden, mtp_->hidden_norm, config_.rms_norm_eps, true, h, s);
+        ops::mtp_pack_fc_input(e, h, fc_in, s);
+    }
 
     x = roots.residual;
     project(fc_in, mtp_->input_projection, x, work_, s);
