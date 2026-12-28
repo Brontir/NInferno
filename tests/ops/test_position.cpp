@@ -251,6 +251,29 @@ int test_f3() {
     return bad;
 }
 
+int test_f4() {
+    int bad = 0;
+    for (int n : {1, 2, 17, 257, 4096}) {
+        std::vector<int> expected(n);
+        for (int i = 0; i < n; ++i) expected[i] = i * i;
+        auto input  = to_device(expected);
+        auto output = to_device(expected);
+        auto token  = to_device(std::vector<int>{524288});
+        Tensor x(input.p, DType::I32, {n}), y(output.p, DType::I32, {n}),
+            b(token.p, DType::I32, {1});
+        ops::mtp_final_ids(x, b, y, nullptr);
+        cuda_synchronize();
+        expected.erase(expected.begin());
+        expected.push_back(524288);
+        bad += verify_exact("MTP final shifted IDs", from_device<int>(output.p, n), expected);
+        try {
+            ops::mtp_final_ids(x, b, x, nullptr);
+            ++bad;
+        } catch (const std::invalid_argument&) {}
+    }
+    return bad;
+}
+
 } // namespace
 
 int main() {
@@ -268,6 +291,7 @@ int main() {
     failures += test_f1();
     failures += test_f2();
     failures += test_f3();
+    failures += test_f4();
     failures += fill_case(1, 0);
     failures += fill_case(6, 262144);
     failures += fill_case(1024, 131072);

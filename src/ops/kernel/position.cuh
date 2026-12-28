@@ -58,4 +58,10 @@ __global__ void offset_i32_immediate_kernel(const int* source, int delta, int* d
     if (i < count) destination[i] = source[i] + delta;
 }
 
+__global__ void mtp_final_ids_kernel(const int* current, const int* bonus, int* shifted,
+                                     int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) shifted[i] = i + 1 < count ? current[i + 1] : bonus[0];
+}
+
 } // namespace ninferno::ops

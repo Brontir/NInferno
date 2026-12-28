@@ -2418,15 +2418,24 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 const int prompt_columns =
                     len - static_cast<int>(mtp_window.final_column_uses_generated_token);
                 Tensor mtp_ids = work_.alloc(DType::I32, {len});
-                if (prompt_columns != 0) {
-                    Tensor prompt_mtp_ids = mtp_ids.slice(0, 0, prompt_columns);
-                    copy_from_host(alignment_ids.data() + mtp_window.shifted_embedding_begin,
-                                   prompt_mtp_ids, s);
-                }
-                if (mtp_window.final_column_uses_generated_token) {
-                    Tensor generated_mtp_id = mtp_ids.slice(0, len - 1, 1);
-                    CUDA_CHECK(cudaMemcpyAsync(generated_mtp_id.data, io_.token.data,
-                                               sizeof(std::int32_t), cudaMemcpyDeviceToDevice, s));
+                // Reuse device IDs only when the alignment and embedding
+                // windows are the same host span. Separate alignment
+                // prompts retain their own values.
+                if (mtp_window.final_column_uses_generated_token && len > 1 &&
+                    alignment_ids.data() + alignment_begin == ids.data() + t0) {
+                    ops::mtp_final_ids(ids_device, io_.token, mtp_ids, s);
+                } else {
+                    if (prompt_columns != 0) {
+                        Tensor prompt_mtp_ids = mtp_ids.slice(0, 0, prompt_columns);
+                        copy_from_host(alignment_ids.data() + mtp_window.shifted_embedding_begin,
+                                       prompt_mtp_ids, s);
+                    }
+                    if (mtp_window.final_column_uses_generated_token) {
+                        Tensor generated_mtp_id = mtp_ids.slice(0, len - 1, 1);
+                        CUDA_CHECK(cudaMemcpyAsync(generated_mtp_id.data, io_.token.data,
+                                                   sizeof(std::int32_t), cudaMemcpyDeviceToDevice,
+                                                   s));
+                    }
                 }
 
                 Tensor mtp_input_embeddings;

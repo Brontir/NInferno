@@ -2328,3 +2328,22 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.187 → 0.677 | 1.188 → 0.677 | 1.755× | 1.754× |
 
 - **Decision.** Use the immediate offset on the Gemma 4 assistant key frontier. Keep the existing device-delta operator for changing rotary positions.
+
+### W3F04. Derive final MTP prompt IDs from the resident chunk and generated token
+- **Regime and cost law.** Qwen MTP final alignment when the chunk aliases the token span used for embedding. Existing transfers upload T−1 IDs from the host again and copy the generated token. Read the resident suffix and append the accepted bonus token in one device pass.
+- **Frozen prediction.** 1.3–3× at T=2–4096 versus pinned upload plus D2D. Keep independent host spans and non-final windows on the ordinary path. Validate suffix bits and generated token at every length.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 2.120× geometric mean over 56 GPU and shape pairs. Minimum 1.833×. Use the faster of two controls per cell. One repeats the suffix upload from pinned host storage and copies the generated token. The other reads the resident suffix and copies the generated token in two D2D commands. Each candidate time comes from the same paired measurement as the winning control.
+- **Method.** Direct stream submissions, including launch costs. Use 64 repetitions below 64 columns, 20 below 256 and 8 otherwise. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | T17 in μs | T1024 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 3090 | 3.054 → 1.606 | 3.328 → 1.728 | 1.908× | 1.883× |
+| RTX 4060 Ti | 2.476 → 1.261 | 2.646 → 1.408 | 1.925× | 1.879× |
+| RTX 4070 Ti | 2.452 → 1.260 | 2.619 → 1.368 | 1.913× | 1.857× |
+| RTX 4070 Ti SUPER | 3.693 → 1.639 | 3.916 → 1.755 | 2.241× | 2.024× |
+| RTX 4090 | 2.640 → 1.328 | 2.794 → 1.430 | 1.938× | 1.833× |
+| RTX 5070 Ti | 2.348 → 0.858 | 2.519 → 0.990 | 2.617× | 2.471× |
+| RTX 5090 | 2.273 → 0.868 | 2.454 → 1.147 | 2.413× | 2.139× |
+
+- **Decision.** Only the final alignment window with at least two IDs uses the new kernel. Distinct alignment spans, a one-column suffix and intermediate chunks keep their existing transfer paths.

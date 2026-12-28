@@ -581,14 +581,19 @@ program::PrefillChunkResult NemotronExecution::prefill_text_chunk(
         const bool generated              = static_cast<std::size_t>(base) + len == ids.size();
         const std::int32_t prompt_columns = t - (generated ? 1 : 0);
         Tensor mtp_ids                    = core.work.alloc(DType::I32, {t});
-        if (prompt_columns > 0) {
-            CUDA_CHECK(cudaMemcpyAsync(mtp_ids.data, ids.data() + base + 1,
-                                       sizeof(TokenId) * static_cast<std::size_t>(prompt_columns),
-                                       cudaMemcpyHostToDevice, s));
-        }
-        if (generated) {
-            CUDA_CHECK(cudaMemcpyAsync(mtp_ids.slice(0, t - 1, 1).data, core.io.token.data,
-                                       sizeof(TokenId), cudaMemcpyDeviceToDevice, s));
+        if (generated && t > 1) {
+            ops::mtp_final_ids(device_ids, core.io.token, mtp_ids, s);
+        } else {
+            if (prompt_columns > 0) {
+                CUDA_CHECK(
+                    cudaMemcpyAsync(mtp_ids.data, ids.data() + base + 1,
+                                    sizeof(TokenId) * static_cast<std::size_t>(prompt_columns),
+                                    cudaMemcpyHostToDevice, s));
+            }
+            if (generated) {
+                CUDA_CHECK(cudaMemcpyAsync(mtp_ids.slice(0, t - 1, 1).data, core.io.token.data,
+                                           sizeof(TokenId), cudaMemcpyDeviceToDevice, s));
+            }
         }
         const ops::Gemma4KvLayer kv = sequence_mtp_binding(state, rows.slice(0, 0, 1));
         Tensor u                    = core.work.alloc(DType::BF16, {c_.hidden_size, t});

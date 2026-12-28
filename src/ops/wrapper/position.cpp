@@ -132,4 +132,14 @@ void offset_i32_immediate(const Tensor& source, int delta, Tensor& destination,
     detail::offset_i32_immediate_launch(source, delta, destination, stream);
 }
 
+void mtp_final_ids(const Tensor& current, const Tensor& bonus, Tensor& shifted,
+                   cudaStream_t stream) {
+    require_i32_vector(current, "MTP current IDs");
+    require_i32_scalar(bonus, "MTP bonus token");
+    require_i32_vector(shifted, "MTP shifted IDs");
+    if (current.ne[0] != shifted.ne[0] || overlaps(current, shifted) || overlaps(bonus, shifted))
+        throw std::invalid_argument("invalid MTP shifted output");
+    detail::mtp_final_ids_launch(current, bonus, shifted, stream);
+}
+
 } // namespace ninferno::ops

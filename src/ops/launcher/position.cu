@@ -66,4 +66,13 @@ void offset_i32_immediate_launch(const Tensor& source, int delta, Tensor& destin
     CUDA_CHECK(cudaGetLastError());
 }
 
+void mtp_final_ids_launch(const Tensor& current, const Tensor& bonus, Tensor& shifted,
+                          cudaStream_t stream) {
+    const int n = current.ne[0];
+    mtp_final_ids_kernel<<<div_up(n, 256), 256, 0, stream>>>(static_cast<const int*>(current.data),
+                                                             static_cast<const int*>(bonus.data),
+                                                             static_cast<int*>(shifted.data), n);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail

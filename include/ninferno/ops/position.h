@@ -96,4 +96,10 @@ void prefill_positions(Tensor& positions, Tensor* rope, Tensor* next, Tensor* ne
 void offset_i32_immediate(const Tensor& source, int delta, Tensor& destination,
                           cudaStream_t stream);
 
+
+// Shift the resident final MTP prompt [T] left one and append the device
+// bonus ID. The I32 destination must not overlap either input.
+void mtp_final_ids(const Tensor& current, const Tensor& bonus, Tensor& shifted,
+                   cudaStream_t stream);
+
 } // namespace ninferno::ops
