@@ -2379,3 +2379,54 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Group 4 | 24192 | 11.567 | 10.688 | 1.082× | 0.935× | 16400 | 372 |
 | 64-row context tile | 6912 | 22.997 | 17.382 | 1.323× | 1.026× | 6816 | 0 |
 | Empty context | 6048 | 8.050 | 6.527 | 1.233× | 0.977× | 6047 | 1 |
+
+### NA28. Expand G64 context codes two half lanes at once
+
+- Gap-map regime and counted law. Eight scalar conversions and products per G64 lane for each K and V in the INT8 context path dominate the short tile. Use packed operations or exact vectorized unpack without moving the rounding boundary.
+- Prediction before timing. 1.05–1.3x speedup for int8 sliding window context. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Load pairs of ring scales in a contiguous pass, then reconstruct signed
+value bytes two at a time in FP16. Key expansion still rounds to BF16.
+Only INT8 staging and expansion change. The two parts by themselves each
+averaged about 4% in a pilot. Keep them together as a single codec change.
+
+In a separate GPU check, exhaust all 256 signed codes times the 63,488
+finite FP16 scale patterns, including signed zeros and subnormals. Packed
+results equal float multiplication followed by FP16 rounding in all
+16,252,928 cases per GPU. Non-finite scales are outside this check.
+The timing compares the full D128 partial kernel with NA25 including
+direct outputs, split records, mixed prefixes, ring wrap and causal cases.
+Improvement concentrates at long context. Very short calls may lose.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA25 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 4224 | 126.679 | 120.933 | 1.048× | 0.966× | 1912 | 387 |
+| 2080ti | 4224 | 64.725 | 61.743 | 1.048× | 0.908× | 2222 | 787 |
+| 3090 | 4224 | 21.350 | 20.341 | 1.050× | 0.973× | 1908 | 341 |
+| 4060ti | 4224 | 21.515 | 20.458 | 1.052× | 0.983× | 1942 | 416 |
+| 4070tis | 4224 | 16.222 | 15.479 | 1.048× | 0.971× | 1757 | 311 |
+| 4070ti | 4224 | 17.025 | 16.209 | 1.050× | 0.973× | 1908 | 346 |
+| 4090 | 4224 | 13.000 | 12.447 | 1.044× | 0.957× | 1665 | 373 |
+| 5070ti | 4224 | 14.324 | 13.027 | 1.100× | 0.954× | 3516 | 154 |
+| 5090 | 4224 | 11.197 | 10.209 | 1.097× | 0.938× | 3473 | 137 |
+| All | 38016 | 23.480 | 22.164 | 1.059× | 0.908× | 20303 | 3252 |
+| At least 1024 keys | 13824 | 59.032 | 54.362 | 1.086× | 0.937× | 10613 | 176 |
+| Up to 96 keys | 13824 | 12.584 | 12.061 | 1.043× | 0.958× | 5242 | 2344 |

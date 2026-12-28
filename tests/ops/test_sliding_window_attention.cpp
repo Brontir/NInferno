@@ -697,6 +697,9 @@ int qualify() {
                 failures += run_case(ring, width, batch, 4103, 262144, Prefix::Mixed, true);
         failures += ring.verify();
         Cache wide(4096, false, true);
+        for (int width : {1, 5, 12, 16}) {
+            failures += run_case(wide, width, 3, 4097, 8192, Prefix::Mixed, true);
+        }
         failures += run_case(wide, 8, 1, 96, 4096, Prefix::Full, true);
         failures += run_case(wide, 16, 2, 8194, 8194, Prefix::Mixed, true);
         failures += wide.verify();
