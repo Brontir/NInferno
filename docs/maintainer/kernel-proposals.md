@@ -9921,3 +9921,101 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 21 | 164.12 | 135.29 | 1.124 | 1.221 | 1.286 | 1.000 |
 | 5070 Ti | 21 | 159.06 | 133.38 | 1.084 | 1.199 | 1.260 | 1.000 |
 | 5090 | 21 | 160.78 | 134.84 | 1.080 | 1.200 | 1.266 | 0.998 |
+### WS09a. Stage four logit loads before ordered updates
+
+- **Regime and law.** WS09's compiler-only unroll gained at most 4% on the 4070 Ti. Explicitly
+  separate four coalesced BF16 loads from the dependent sum and atomic histogram. A 262144-row
+  column then has 64 groups of independent loads before the original ordered updates.
+- **Prediction (frozen 2026-12-27).** Same WS09 regime and gates. 0.60–0.91 of WS07 time for
+  K=0, 0.75–0.95 for K>0 at all widths.
+
+### WS10. Pipeline logprob radix and shortlist reads
+
+- **Regime and law.** WS07 positive K. One full pass for the second radix digit and another
+  for the final candidate list, 256 dependent loops each at 262144 rows. Neither pass updates
+  the online sum. Stage four keys at once before the match and atomic count, then retain key
+  ordering at output. The limited third pass is at most four iterations.
+- **Prediction (frozen 2026-12-27).** 0.65–0.91 of the best WS07/09 time per board and width for
+  K=1,5,20. K=0 is a control. Same graph ABBA and exact requirements as WS06.
+
+### WS10a. Count directly in id order for the final lookups
+
+- **Regime and law.** WS09a helped sampled-only rows by 1.30–1.63x, WS10 helped long
+  positive-K rows by 1.18–1.28x and only 1.01x at 32768 tokens on a 4070 Ti. The last
+  4096-bin histogram is over ids, so each bin can hold at most one token. Read four consecutive
+  ids per thread in increasing order and scan their match counts directly. Drop the histogram
+  clear and all atomics for that digit. Couple it to the explicit four-key staging from WS09a
+  and WS10 as one optimization of the logprob scans.
+- **Prediction (frozen 2026-12-27).** Same WS07 ABBA and exact requirements. 0.60–0.90 of
+  WS07 time for K=0, 0.70–0.94 for K=1,5,20, including 32768 rows.
+
+### WS10b. Match only participating histogram lanes
+
+- **Regime and law.** Alternative to WS10a, same explicit staging and gate. Among 32 lanes,
+  unmatched logits need neither a histogram group nor an atomic. Ballot the active lanes
+  first, then match equal bins only among participants. Predict 0.60–0.90 of WS07 time for
+  K=0, 0.70–0.94 for K=1,5,20, including 32768 rows (frozen 2026-12-27).
+
+### WS10c. Count the dense first digit without matching every distinct bin
+
+- **Regime and law.** WS10a and WS10b still missed the 32768-token cells (1.01 to 1.03x).
+  For the first digit most logits have different bins. A match for every group competes with
+  direct shared atomics. Compare four staged loads plus one direct histogram update per token
+  against a single common-bin shortcut (one atomic only when a whole warp agrees). Keep the
+  ordered LSE and WS07's id bound. Test both direct and scanned id counts for the last digit.
+- **Prediction (frozen 2026-12-27).** Same WS07 ABBA and exact requirements. 0.60–0.90 of
+  WS07 time for K=0, 0.65–0.93 for K=1,5,20, including 32768 rows. Check repeated-bin inputs
+  separately and reject a consistent >2% loss.
+
+### WS10d. Share a bounded BF16 read loop across logprob passes
+
+- **Regime and law.** On a 4070 Ti, WS10c's direct first-digit counter and four loaded keys
+  improved positive K by 1.46–2.11x and K=0 by 1.32–1.63x. Retain WS07's interval. Issue four
+  stripes of coalesced BF16 reads before each pass consumes them in original order. Compare
+  one common loop with direct high-digit updates against a whole-warp equal-bin shortcut.
+  Include a flat row and a one-CTA-sized tail so contention and short-loop costs are visible.
+- **Prediction (frozen 2026-12-27).** Same exact and ABBA gates against WS07. 0.45–0.87 of
+  WS07 time for rows >=32768. At smaller sizes reject a consistent >2% loss.
+
+### WS10e. Separate the tail and collapse equal-bin updates
+
+- **Regime and law.** WS10d missed flat positive-K controls on sm70/75 (0.906–0.952x)
+  where dense updates contended for a single histogram bin. Collapse an entire equal-bin warp
+  to one atomic. A 1025-row sampled-only control also lost up to 5%. Feed fewer than four
+  stripes directly into the original consume order instead of staging and padding four.
+- **Prediction (frozen 2026-12-27).** Same WS10d gates against WS07. 0.48–0.90 of time per
+  target, parity on small controls. One generic path, no board names or workspace changes.
+
+### WS10f. Finish sampled-only requests in the LSE reduction
+
+- **Regime and law.** WS10e recovered flat distributions. On a 1025-row control asking for no
+  alternatives it still cost 3 to 8% on some GPUs. Skip the unused histogram initialization,
+  write the sampled token from the lane that just computed the LSE, and stop there when K=0.
+  This removes three block barriers and 4096 shared writes in a sampled-only row.
+- **Prediction (frozen 2026-12-27).** Same WS10d ABBA gates against WS07. 0.40–0.90 of time per
+  target, parity or faster on small controls. Keep the same FP32 reduction order and exact bytes.
+
+- **GPU A/B.** WS07 (2579317c3) vs the changed kernel. Two CUDA graph ABBA runs per board, eight
+  identical launches per graph, median of seven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded synthetic logits, no claim
+  about end-to-end inference. Checked the full output including untouched
+  entries against the old kernel, plus ids by a CPU sort and values by an FP64 log-softmax.
+- **Observed.** 288/288 target cells reached 1.05x.
+  Keep the shared four-stripe loop, uniform high-digit shortcut and sampled-only exit.
+  The 32 targets per board cover 32768 to 1048576 tokens, T=1 to 16, K=0,1,5,20, including
+  repeated bins, near-flat values and padded tails. Controls at 1025 and 8201 rows reached
+  1.015x or better. The fastest targets slightly exceeded the 2.50x forecast. Another 160
+  untimed cases per trial cover small rows, odd tails, mixed K and signed zeros.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 32 | 192.91 | 133.73 | 1.260 | 1.461 | 2.009 | 1.025 |
+| 2080 Ti | 32 | 146.85 | 98.28 | 1.275 | 1.539 | 2.109 | 1.015 |
+| 3090 | 32 | 147.92 | 90.51 | 1.415 | 1.648 | 2.297 | 1.038 |
+| 4060 Ti | 32 | 108.58 | 65.23 | 1.425 | 1.640 | 2.314 | 1.038 |
+| 4070 Ti | 32 | 110.39 | 65.58 | 1.438 | 1.648 | 2.335 | 1.042 |
+| 4070 Ti Super | 32 | 114.10 | 66.89 | 1.423 | 1.669 | 2.323 | 1.037 |
+| 4090 | 32 | 112.41 | 66.68 | 1.441 | 1.658 | 2.344 | 1.044 |
+| 5070 Ti | 32 | 111.56 | 63.63 | 1.502 | 1.990 | 2.525 | 1.019 |
+| 5090 | 32 | 113.79 | 63.77 | 1.525 | 2.001 | 2.510 | 1.017 |

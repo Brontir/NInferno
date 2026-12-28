@@ -851,10 +851,10 @@ int increment_counts_contract() {
 
 // token_logprobs: an FP64 log_softmax over the BF16 logits and the top list by (logit descending,
 // id ascending), NaN as -inf. Row 1 asks for nothing and must stay untouched; row 2 has many
-// equal logits, so the id order decides the list.
+// equal logits, so the id order decides the list. Row 3 requests only the sampled token.
 int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_winners = false) {
-    constexpr int batch = 3;
-    const std::vector<int> wanted{5, -1, ops::kMaximumTopLogprobs};
+    constexpr int batch = 4;
+    const std::vector<int> wanted{5, -1, ops::kMaximumTopLogprobs, 0};
     std::vector<float> logits(static_cast<std::size_t>(physical_rows) * batch, 0.0f);
     std::uint64_t state = 0x9e3779b97f4a7c15ull ^ static_cast<std::uint64_t>(token_domain);
     const auto next = [&state] {
@@ -877,8 +877,9 @@ int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_w
     logits[static_cast<std::size_t>(physical_rows) * 2 + 7] =
         std::numeric_limits<float>::quiet_NaN();
     round_to_bf16(logits);
-    const std::vector<std::int32_t> sampled{std::min(token_domain - 1, 3), std::min(token_domain - 1, 4),
-                                            std::min(token_domain - 1, 7)};
+    const std::vector<std::int32_t> sampled{std::min(token_domain - 1, 3),
+                                            std::min(token_domain - 1, 4),
+                                            std::min(token_domain - 1, 7), token_domain - 1};
 
     std::vector<ops::SamplingConfig> configs(batch);
     for (int row = 0; row < batch; ++row) { configs[static_cast<std::size_t>(row)].logprobs = wanted[row]; }

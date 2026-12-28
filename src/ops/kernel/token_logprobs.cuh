@@ -68,6 +68,27 @@ __device__ __forceinline__ void logprob_count(int* hist, int bin) {
     }
 }
 
+// Keep independent BF16 loads in flight before consuming them. The callback sees the
+// original per-thread order, including uniform participation at the tail for warp matches.
+template <class Consume>
+__device__ __forceinline__ void logprob_stripes(const __nv_bfloat16* x, int begin, int end,
+                                                Consume consume) {
+    constexpr int kBatch = 4;
+    int base             = begin;
+    for (; base + kBatch * kLogprobBlock <= end; base += kBatch * kLogprobBlock) {
+        const int start = base + static_cast<int>(threadIdx.x);
+        __nv_bfloat16 values[kBatch];
+#pragma unroll
+        for (int i = 0; i < kBatch; ++i) { values[i] = x[start + i * kLogprobBlock]; }
+#pragma unroll
+        for (int i = 0; i < kBatch; ++i) { consume(values[i], start + i * kLogprobBlock, true); }
+    }
+    for (; base < end; base += kLogprobBlock) {
+        const int v = base + static_cast<int>(threadIdx.x);
+        consume(v < end ? x[v] : __float2bfloat16(0.0f), v, v < end);
+    }
+}
+
 __launch_bounds__(kLogprobBlock) __global__
     void token_logprobs_kernel(const __nv_bfloat16* logits, std::int32_t physical_rows,
                                std::int32_t token_domain, const std::int32_t* sampled,
@@ -91,24 +112,24 @@ __launch_bounds__(kLogprobBlock) __global__
     __shared__ int picked_count;
     __shared__ unsigned long long picked[kMaximumTopLogprobs];
 
-    for (int i = static_cast<int>(threadIdx.x); i < kLogprobBins; i += kLogprobBlock) {
-        hist[i] = 0;
+    if (top > 0) {
+        for (int i = static_cast<int>(threadIdx.x); i < kLogprobBins; i += kLogprobBlock) {
+            hist[i] = 0;
+        }
+        if (threadIdx.x == 0) {
+            prefix       = 0ull;
+            remaining    = top;
+            picked_count = 0;
+        }
+        __syncthreads();
     }
-    if (threadIdx.x == 0) {
-        prefix       = 0ull;
-        remaining    = top;
-        picked_count = 0;
-    }
-    __syncthreads();
 
     // Pass 1: the online log-sum-exp and the top digit's histogram.
     float m = -CUDART_INF_F;
     float s = 0.0f;
-    for (int base = 0; base < token_domain; base += kLogprobBlock) {
-        const int v = base + static_cast<int>(threadIdx.x);
-        int bin     = -1;
-        if (v < token_domain) {
-            const __nv_bfloat16 raw = x[v];
+    logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
+        int bin = -1;
+        if (live) {
             const float value       = logprob_value(raw);
             if (value > m) {
                 s = s * expf(m - value) + 1.0f;
@@ -121,8 +142,14 @@ __launch_bounds__(kLogprobBlock) __global__
                       ((1 << logprob_width(0)) - 1);
             }
         }
-        logprob_count(hist, bin);
-    }
+        // Direct updates avoid a match for every distinct high digit. A flat warp is the
+        // opposite case and contributes its full count in one update.
+        if (top > 0) {
+            const int first = __shfl_sync(0xffffffffu, bin, 0);
+            const bool same = __all_sync(0xffffffffu, first == bin);
+            if (bin >= 0 && (!same || lane == 0)) { atomicAdd(&hist[bin], same ? 32 : 1); }
+        }
+    });
     for (int offset = 16; offset > 0; offset >>= 1) {
         logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, offset),
                       __shfl_down_sync(0xffffffffu, s, offset));
@@ -139,8 +166,19 @@ __launch_bounds__(kLogprobBlock) __global__
             logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, offset),
                           __shfl_down_sync(0xffffffffu, s, offset));
         }
-        if (lane == 0) { warp_m[0] = m + logf(s); }
+        if (lane == 0) {
+            const float total = m + logf(s);
+            const int token   = sampled[row];
+            out[row].sampled  = token >= 0 && token < token_domain ? logprob_value(x[token]) - total
+                                                                   : -CUDART_INF_F;
+            if (top == 0) {
+                out[row].count = 0;
+            } else {
+                warp_m[0] = total;
+            }
+        }
     }
+    if (top == 0) { return; }
     __syncthreads();
     const float lse = warp_m[0];
 
@@ -149,7 +187,6 @@ __launch_bounds__(kLogprobBlock) __global__
     unsigned long long prefix_mask = 0ull;
 #pragma unroll
     for (int digit = 0; digit < kLogprobDigits; ++digit) {
-        if (top == 0) { break; }
         const int shift = logprob_shift(digit);
         const int bins  = 1 << logprob_width(digit);
         if (digit > 0) {
@@ -164,17 +201,15 @@ __launch_bounds__(kLogprobBlock) __global__
             static_assert(logprob_width(2) <= kLogprobIdBits && logprob_shift(2) == 0);
             const int begin = digit == 2 ? logprob_key_id(want_prefix | (bins - 1)) : 0;
             const int end   = digit == 2 ? min(begin + bins, token_domain) : token_domain;
-            for (int base = begin; base < end; base += kLogprobBlock) {
-                const int v = base + static_cast<int>(threadIdx.x);
-                int bin     = -1;
-                if (v < token_domain) {
-                    const unsigned long long key = logprob_key(x[v], v);
-                    if ((key & prefix_mask) == want_prefix) {
+            logprob_stripes(x, begin, end, [&](__nv_bfloat16 raw, int v, bool live) {
+                int bin = -1;
+                if (live) {
+                    const unsigned long long key = logprob_key(raw, v);
+                    if ((key & prefix_mask) == want_prefix)
                         bin = static_cast<int>(key >> shift) & (bins - 1);
-                    }
                 }
                 logprob_count(hist, bin);
-            }
+            });
             __syncthreads();
         }
         // Thread t owns kBinsPerThread consecutive bins counted from the top bin down.
@@ -206,19 +241,16 @@ __launch_bounds__(kLogprobBlock) __global__
     }
 
     // The key is unique, so exactly `top` keys are at or above the threshold.
-    if (top > 0) {
-        const unsigned long long threshold = prefix;
-        for (int base = 0; base < token_domain; base += kLogprobBlock) {
-            const int v = base + static_cast<int>(threadIdx.x);
-            if (v < token_domain) {
-                const unsigned long long key = logprob_key(x[v], v);
-                if (key >= threshold) {
-                    const int slot = atomicAdd(&picked_count, 1);
-                    if (slot < kMaximumTopLogprobs) { picked[slot] = key; }
-                }
+    const unsigned long long threshold = prefix;
+    logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
+        if (live) {
+            const unsigned long long key = logprob_key(raw, v);
+            if (key >= threshold) {
+                const int slot = atomicAdd(&picked_count, 1);
+                if (slot < kMaximumTopLogprobs) { picked[slot] = key; }
             }
         }
-    }
+    });
     __syncthreads();
     if (threadIdx.x != 0) { return; }
     TokenLogprobs& result = out[row];
@@ -237,10 +269,7 @@ __launch_bounds__(kLogprobBlock) __global__
         result.ids[i]     = id;
         result.values[i]  = logprob_value(x[id]) - lse;
     }
-    result.count        = count;
-    const int token     = sampled[row];
-    result.sampled      = token >= 0 && token < token_domain ? logprob_value(x[token]) - lse
-                                                             : -CUDART_INF_F;
+    result.count = count;
 }
 
 } // namespace ninferno::ops
