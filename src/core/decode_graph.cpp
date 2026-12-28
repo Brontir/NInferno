@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <optional>
 #include <utility>
 #include <stdexcept>
 #include <string>
@@ -118,26 +119,66 @@ void discard_capture(cudaStream_t stream) noexcept {
 
 } // namespace
 
+// The capture under way on this thread.
+struct DecodeGraphDefinition::Capture {
+    static thread_local Capture* now;
+
+    DecodeGraphDefinition& into;
+    const cudaStream_t stream;
+    WeightWalk* const walk;
+    bool open = false; // the stream captures
+
+    Capture(DecodeGraphDefinition& definition, cudaStream_t on, WeightWalk* with)
+        : into(definition), stream(on), walk(with) {
+        now = this;
+    }
+
+    ~Capture() { // after a body that threw as well
+        now = nullptr;
+        if (open) { discard_capture(stream); }
+        if (walk != nullptr) { walk->abandon(); }
+    }
+
+    Capture(const Capture&)            = delete;
+    Capture& operator=(const Capture&) = delete;
+
+    void begin() {
+        if (walk != nullptr) { walk->begin(stream); }
+        CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+        open = true;
+    }
+
+    void end() {
+        if (walk != nullptr) { walk->close(); }
+        cudaGraph_t graph     = nullptr;
+        open                  = false;
+        const cudaError_t err = cudaStreamEndCapture(stream, &graph);
+        if (err != cudaSuccess) {
+            destroy_graph(graph);
+            CUDA_CHECK(err);
+        }
+        into.parts_.push_back({graph, {}});
+        const std::uint32_t kernels = count_kernel_nodes(graph);
+        into.kernel_nodes_ += kernels;
+        if (walk != nullptr) { into.parts_.back().companion = {walk, walk->plan(kernels)}; }
+    }
+};
+
+thread_local DecodeGraphDefinition::Capture* DecodeGraphDefinition::Capture::now = nullptr;
+
 DecodeGraphDefinition::~DecodeGraphDefinition() { reset(); }
 
 DecodeGraphDefinition::DecodeGraphDefinition(DecodeGraphDefinition&& other) noexcept
-    : graph_(other.graph_), companion_(std::exchange(other.companion_, {})),
-      trace_id_(std::exchange(other.trace_id_, 0)), kernel_nodes_(other.kernel_nodes_) {
-    other.graph_        = nullptr;
-    other.kernel_nodes_ = 0;
-}
+    : parts_(std::exchange(other.parts_, {})), trace_id_(std::exchange(other.trace_id_, 0)),
+      kernel_nodes_(std::exchange(other.kernel_nodes_, 0)) {}
 
 DecodeGraphDefinition& DecodeGraphDefinition::operator=(DecodeGraphDefinition&& other) noexcept {
     if (this == &other) { return *this; }
 
     reset();
-    companion_    = std::exchange(other.companion_, {});
+    parts_        = std::exchange(other.parts_, {});
     trace_id_     = std::exchange(other.trace_id_, 0);
-    graph_        = other.graph_;
-    kernel_nodes_ = other.kernel_nodes_;
-
-    other.graph_        = nullptr;
-    other.kernel_nodes_ = 0;
+    kernel_nodes_ = std::exchange(other.kernel_nodes_, 0);
     return *this;
 }
 
@@ -145,47 +186,32 @@ void DecodeGraphDefinition::capture(cudaStream_t stream, const std::function<voi
                                     WeightWalk* walk) {
     nvtx::ScopedRange capture_range(nvtx::Name::CudaGraphCapture, nvtx::Category::Graph);
     reset();
-
-    struct Following { // of the capture's calls, to its end on every path
-        WeightWalk* walk;
-
-        ~Following() {
-            if (walk != nullptr) { walk->abandon(); }
-        }
-    } const following{walk};
-
-    if (walk != nullptr) { walk->begin(stream); }
-    CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
-
     const auto id = next_trace_id();
     try {
+        Capture capture(*this, stream, walk);
+        capture.begin();
         const Recording scope(id);
         body();
-        if (walk != nullptr) { walk->close(); }
+        capture.end();
     } catch (...) {
-        discard_capture(stream);
+        reset(); // of the graphs before the one that failed
         throw;
     }
-
-    cudaGraph_t graph = nullptr;
-
-    cudaError_t err = cudaStreamEndCapture(stream, &graph);
-    if (err != cudaSuccess) {
-        destroy_graph(graph);
-        CUDA_CHECK(err);
-    }
-
-    trace_id_     = id;
-    graph_        = graph;
-    kernel_nodes_ = count_kernel_nodes(graph_);
-    if (walk != nullptr) { companion_ = {walk, walk->plan(kernel_nodes_)}; }
+    trace_id_ = id;
 }
 
-bool DecodeGraphDefinition::ready() const noexcept { return graph_ != nullptr; }
+void DecodeGraphDefinition::seam(cudaStream_t stream) {
+    Capture* const capture = Capture::now;
+    if (capture == nullptr || capture->stream != stream || capture->walk == nullptr) { return; }
+    capture->end();
+    capture->begin();
+}
+
+bool DecodeGraphDefinition::ready() const noexcept { return !parts_.empty(); }
 
 void DecodeGraphDefinition::reset() noexcept {
-    destroy_graph(graph_);
-    companion_    = {};
+    for (Part& part : parts_) { destroy_graph(part.graph); }
+    parts_.clear();
     trace_id_     = 0;
     kernel_nodes_ = 0;
 }
@@ -193,24 +219,18 @@ void DecodeGraphDefinition::reset() noexcept {
 DecodeGraphExecutable::~DecodeGraphExecutable() { reset(); }
 
 DecodeGraphExecutable::DecodeGraphExecutable(DecodeGraphExecutable&& other) noexcept
-    : exec_(other.exec_), companion_(std::exchange(other.companion_, {})),
-      trace_id_(std::exchange(other.trace_id_, 0)), kernel_nodes_(other.kernel_nodes_),
-      uploaded_(std::exchange(other.uploaded_, false)) {
-    other.exec_         = nullptr;
-    other.kernel_nodes_ = 0;
-}
+    : parts_(std::exchange(other.parts_, {})), trace_id_(std::exchange(other.trace_id_, 0)),
+      kernel_nodes_(std::exchange(other.kernel_nodes_, 0)),
+      uploaded_(std::exchange(other.uploaded_, false)) {}
 
 DecodeGraphExecutable& DecodeGraphExecutable::operator=(DecodeGraphExecutable&& other) noexcept {
     if (this == &other) { return *this; }
 
     reset();
-    companion_          = std::exchange(other.companion_, {});
-    trace_id_           = std::exchange(other.trace_id_, 0);
-    exec_               = other.exec_;
-    kernel_nodes_       = other.kernel_nodes_;
-    uploaded_           = std::exchange(other.uploaded_, false);
-    other.exec_         = nullptr;
-    other.kernel_nodes_ = 0;
+    parts_        = std::exchange(other.parts_, {});
+    trace_id_     = std::exchange(other.trace_id_, 0);
+    kernel_nodes_ = std::exchange(other.kernel_nodes_, 0);
+    uploaded_     = std::exchange(other.uploaded_, false);
     return *this;
 }
 
@@ -221,11 +241,15 @@ void DecodeGraphExecutable::instantiate(const DecodeGraphDefinition& definition)
     }
     reset();
 
-    cudaGraphExec_t exec = nullptr;
-    // The nodes' own priorities (an urgent launch's, pdl::launch), not the launch stream's.
-    const cudaError_t err = cudaGraphInstantiateWithFlags(&exec, definition.graph_,
-                                                          cudaGraphInstantiateFlagUseNodePriority);
-    if (err != cudaSuccess) {
+    for (const DecodeGraphDefinition::Part& part : definition.parts_) {
+        cudaGraphExec_t exec = nullptr;
+        // The nodes' own priorities (an urgent launch's, pdl::launch), not the launch stream's.
+        const cudaError_t err = cudaGraphInstantiateWithFlags(
+            &exec, part.graph, cudaGraphInstantiateFlagUseNodePriority);
+        if (err == cudaSuccess) {
+            parts_.push_back({exec, {}});
+            continue;
+        }
         destroy_graph_exec(exec);
         // Instantiation failures are not sticky: clear the error so the context stays usable and
         // the caller can report or recover (a smaller context, chunk or draft depth).
@@ -242,14 +266,13 @@ void DecodeGraphExecutable::instantiate(const DecodeGraphDefinition& definition)
             }
             message += ". The session left too little device memory for its captured graphs: "
                        "use a smaller context or prefill chunk, or fewer draft tokens.";
+            reset();
             throw GraphMemoryError(message);
         }
+        reset(); // the parts before it
         throw std::runtime_error(message);
     }
-    exec_         = exec;
-    companion_    = definition.companion_;
-    trace_id_     = definition.trace_id_;
-    kernel_nodes_ = definition.kernel_nodes_;
+    install(definition);
 }
 
 namespace {
@@ -271,51 +294,53 @@ bool rejected_update(cudaError_t err, const cudaGraphExecUpdateResultInfo& resul
 
 } // namespace
 
-void DecodeGraphExecutable::update(const DecodeGraphDefinition& definition) {
+std::optional<std::string> DecodeGraphExecutable::updated(const DecodeGraphDefinition& definition) {
     nvtx::ScopedRange update_range(nvtx::Name::CudaGraphUpdate, nvtx::Category::Graph);
     if (!ready() || !definition.ready()) {
         throw std::logic_error("CUDA Graph update requires a definition and executable");
     }
+    if (parts_.size() != definition.parts_.size()) {
+        return std::to_string(definition.parts_.size()) + " graphs for " +
+               std::to_string(parts_.size());
+    }
+    for (std::size_t i = 0; i < parts_.size(); ++i) {
+        cudaGraphExecUpdateResultInfo result{};
+        const cudaError_t err = exec_update(parts_[i].exec, definition.parts_[i].graph, result);
+        if (rejected_update(err, result)) {
+            return std::string(cudaGetErrorName(err)) + " (update result " +
+                   std::to_string(static_cast<int>(result.result)) + ")";
+        }
+        if (err != cudaSuccess) { // the context's failure, not the definition's
+            throw CudaError(err, "CUDA Graph executable update failed: " +
+                                     std::string(cudaGetErrorName(err)));
+        }
+    }
+    install(definition);
+    return std::nullopt;
+}
 
-    cudaGraphExecUpdateResultInfo result{};
-    const cudaError_t err = exec_update(exec_, definition.graph_, result);
-    if (err != cudaSuccess && !rejected_update(err, result)) { // the context's failure
-        throw CudaError(err, "CUDA Graph executable update failed: " +
-                                 std::string(cudaGetErrorName(err)));
+void DecodeGraphExecutable::update(const DecodeGraphDefinition& definition) {
+    if (const auto refusal = updated(definition)) {
+        throw std::runtime_error("CUDA Graph executable update failed: " + *refusal);
     }
-    if (err != cudaSuccess || result.result != cudaGraphExecUpdateSuccess) {
-        throw std::runtime_error(
-            "CUDA Graph executable update failed: " + std::string(cudaGetErrorName(err)) +
-            " (update result " + std::to_string(static_cast<int>(result.result)) + ")");
-    }
-    companion_    = definition.companion_;
-    trace_id_     = definition.trace_id_;
-    kernel_nodes_ = definition.kernel_nodes_;
 }
 
 bool DecodeGraphExecutable::try_update(const DecodeGraphDefinition& definition) {
-    nvtx::ScopedRange update_range(nvtx::Name::CudaGraphUpdate, nvtx::Category::Graph);
-    if (!ready() || !definition.ready()) {
-        throw std::logic_error("CUDA Graph update requires a definition and executable");
-    }
+    return !updated(definition);
+}
 
-    cudaGraphExecUpdateResultInfo result{};
-    const cudaError_t err = exec_update(exec_, definition.graph_, result);
-    if (rejected_update(err, result)) { return false; }
-    if (err != cudaSuccess) { // the context's failure, not the definition's
-        throw CudaError(err, "CUDA Graph executable update failed: " +
-                                 std::string(cudaGetErrorName(err)));
+void DecodeGraphExecutable::install(const DecodeGraphDefinition& definition) {
+    for (std::size_t i = 0; i < parts_.size(); ++i) {
+        parts_[i].companion = definition.parts_[i].companion;
     }
-    companion_    = definition.companion_;
     trace_id_     = definition.trace_id_;
     kernel_nodes_ = definition.kernel_nodes_;
-    return true;
 }
 
 void DecodeGraphExecutable::upload(cudaStream_t stream) {
     nvtx::ScopedRange upload_range(nvtx::Name::CudaGraphUpload, nvtx::Category::Graph);
     if (!ready()) { throw std::logic_error("cannot upload an empty CUDA Graph executable"); }
-    CUDA_CHECK(cudaGraphUpload(exec_, stream));
+    for (const Part& part : parts_) { CUDA_CHECK(cudaGraphUpload(part.exec, stream)); }
     if (!std::exchange(uploaded_, true)) {
         g_graph_uploads_unlaunched.fetch_add(1, std::memory_order_relaxed);
     }
@@ -325,9 +350,11 @@ void DecodeGraphExecutable::launch(cudaStream_t stream) {
     // This range executes for every replay; ranges in the captured body execute only at capture.
     nvtx::ScopedRange launch_range(nvtx::Name::CudaGraphLaunch, nvtx::Category::Graph);
     if (!ready()) { throw std::logic_error("cannot launch an empty CUDA Graph executable"); }
-    if (companion_.plan != nullptr) { companion_.walk->launch(*companion_.plan, stream); }
-    CUDA_CHECK(cudaGraphLaunch(exec_, stream));
-    if (companion_.plan != nullptr) { companion_.walk->launched(*companion_.plan, stream); }
+    for (const auto& [exec, companion] : parts_) {
+        if (companion.plan != nullptr) { companion.walk->launch(*companion.plan, stream); }
+        CUDA_CHECK(cudaGraphLaunch(exec, stream));
+        if (companion.plan != nullptr) { companion.walk->launched(*companion.plan, stream); }
+    }
     if (std::exchange(uploaded_, false)) {
         g_graph_uploads_unlaunched.fetch_sub(1, std::memory_order_relaxed);
     }
@@ -348,11 +375,11 @@ std::uint64_t graph_uploads_unlaunched() noexcept {
     return g_graph_uploads_unlaunched.load(std::memory_order_relaxed);
 }
 
-bool DecodeGraphExecutable::ready() const noexcept { return exec_ != nullptr; }
+bool DecodeGraphExecutable::ready() const noexcept { return !parts_.empty(); }
 
 void DecodeGraphExecutable::reset() noexcept {
-    destroy_graph_exec(exec_);
-    companion_    = {};
+    for (Part& part : parts_) { destroy_graph_exec(part.exec); }
+    parts_.clear();
     trace_id_     = 0;
     kernel_nodes_ = 0;
     uploaded_     = false; // an upload never launched stays counted
