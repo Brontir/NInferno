@@ -12697,3 +12697,79 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 1372 | 3.07 | 1.46 | 1.599 | 1.958 | 2.636 | 0.995 |
 | 5070 Ti | 1372 | 3.05 | 1.35 | 1.530 | 1.942 | 3.707 | 0.985 |
 | 5090 | 1372 | 2.99 | 1.40 | 1.522 | 2.011 | 3.525 | 0.990 |
+
+### WS65. Read several feature-row packets before writing a pitched destination
+
+- **Regime and law.** Dense and Gemma 4 DFlash taps, and preparation
+  of the feature projection's input. One CTA currently owns up to 1024
+  uint4 positions, iterating eight times at a single load/store in
+  flight per lane. Give a CTA 64 or 128 lanes and 1, 2 or 4 packets
+  per lane. Hoist independent reads before the writes. Compare against
+  master and the analogous 128-lane immediate-copy layout from
+  68d44842a (which changes scatter only). Check both pitch directions.
+- **Prediction (frozen 2026-12-28).** Against current copy, 0.55–0.88x
+  elapsed on rows at least 2048 BF16 wide in calls of 1..16 columns.
+  Prefetching 2 packets per lane should reach 0.84–0.95x against a
+  direct tiled copy when there are at least 32 full tiles. Require
+  exact bytes including gaps and guards, >=1.05x in the target regime
+  and no systematic regression in controls. Check warm and displaced
+  input sets and long rows as controls.
+- **Exploration.** The 4070 Ti six-variant screen favored a single
+  packet per lane over 2 or 4: 1.063–2.200x, versus minima of
+  0.980 and 0.859x respectively with 128 threads. Keep 128 lanes
+  with no overlap between CTAs. A wider nine-board sweep exposed
+  occupancy loss above 32 columns and bandwidth saturation beyond
+  1 MiB. The weakest full sweep cell was 0.927x on GV100 for
+  [1536,512]. At 1024 BF16 each lane already issues just one
+  packet. Leave that size and smaller with the original kernel.
+- **WS65b prediction (frozen 2026-12-28).** One packet per thread,
+  only when at least two tiles are required per column, <=32
+  columns and <=1 MiB total payload. Expect 0.40–0.91x elapsed
+  for verification, 0.98–1.02x elsewhere. Rerun with new widths,
+  whole and partial last tiles, short and wide windows and both
+  pitch directions before promoting this route.
+- **Observed.** Splitting one extra packet into its own CTA was too
+  little work. All seven misses were 1032 BF16. Four reused calls
+  on 5090 reached 1.013–1.042x, two displaced calls on GV100 and
+  one on 4060 Ti reached 1.037–1.040x. Unchanged control cells
+  showed up to 7.3% timing noise at the shortest sample length.
+- **WS65c prediction (frozen 2026-12-28).** Require at least one full
+  warp of work beyond the first tile (160 vectors). Expect all
+  affected cases to reach 1.05x in both regimes. Increase median
+  sample count and repeated launches for reused buffers. Verify
+  the original binary of the unchanged controls separately.
+
+- **GPU A/B.** Against be4cf0f8b and the unchanged copy in
+  68d44842a. CUDA graph ABBA, median of thirteen event samples
+  after warm-up. Two runs per board.
+  Divide mean A by mean B per cell. Report minimum, median, maximum
+  ratios and median times in us for reused rows, 48 copies through
+  64 columns, 24 above. Full-byte checks against CPU copies,
+  including gaps and guards, with pitches on source or destination.
+  The shape sweep uses 26 widths from 768 to 46592 BF16 and
+  23 column counts from 1 to 128.
+- **Observed.** 7650/7650 target cells reached 1.05x.
+  Reused rows, 7650 targets at 1.132–2.569x. Displace 128 MiB
+  before each graph and rotate through up to 32 distinct source and
+  output sets. This yielded 1026 targets at 1.055–3.444x. All
+  rotated bytes were also checked. The four-packet attempt lost
+  occupancy on long rows. One packet per lane removes the dependent
+  trips through memory with no second live packet.
+- **Controls.** Reused, 2/3114 controls below 0.98x (minimum 0.972x).
+  Displaced, 1/486 controls below 0.98x (minimum 0.977x). One early
+  5070 Ti [2816,128] pair was 0.966/0.978x. Both arms launch the same
+  kernel for controls. Verified identical copy_bf16_rows_kernel device
+  text before and after the patch on sm75/86/89/120a, both on master
+  and with 68d44842a applied.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 850 | 2.36 | 1.39 | 1.165 | 1.588 | 2.206 | 0.990 |
+| 2080 Ti | 850 | 1.78 | 1.02 | 1.182 | 1.629 | 2.238 | 0.988 |
+| 3090 | 850 | 1.83 | 1.05 | 1.195 | 1.693 | 2.288 | 0.992 |
+| 4060 Ti | 850 | 1.39 | 0.83 | 1.132 | 1.526 | 2.230 | 0.977 |
+| 4070 Ti | 850 | 1.38 | 0.81 | 1.191 | 1.667 | 2.278 | 0.987 |
+| 4070 Ti Super | 850 | 1.45 | 0.85 | 1.196 | 1.652 | 2.243 | 0.981 |
+| 4090 | 850 | 1.49 | 0.90 | 1.169 | 1.582 | 2.177 | 0.983 |
+| 5070 Ti | 850 | 1.49 | 0.76 | 1.213 | 1.845 | 2.569 | 0.972 |
+| 5090 | 850 | 1.58 | 0.82 | 1.203 | 1.924 | 2.541 | 0.986 |

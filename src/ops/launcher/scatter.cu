@@ -57,10 +57,19 @@ void copy_bf16_rows_launch(const Tensor& source, const Tensor& destination, cuda
         return;
     }
     const auto vectors = static_cast<std::int32_t>(row / sizeof(uint4));
-    copy_bf16_rows_kernel<<<dim3(source.ne[1], div_up(vectors, kCopyRowsTile)), 128, 0, stream>>>(
-        static_cast<const uint4*>(source.data), static_cast<uint4*>(destination.data),
-        static_cast<std::int64_t>(source.nb[1] / sizeof(uint4)),
-        static_cast<std::int64_t>(destination.nb[1] / sizeof(uint4)), vectors);
+    const auto* src    = static_cast<const uint4*>(source.data);
+    auto* dst          = static_cast<uint4*>(destination.data);
+    const auto sp      = static_cast<std::int64_t>(source.nb[1] / sizeof(uint4));
+    const auto dp      = static_cast<std::int64_t>(destination.nb[1] / sizeof(uint4));
+    // A multi-packet lane serializes reads and writes in a short feature tap. Keep
+    // wider CTA ownership for large transfers and one-tile columns.
+    if (split_row_copy(vectors, source.ne[1])) {
+        const dim3 grid(source.ne[1], div_up(vectors, kPacketThreads));
+        column_packets<<<grid, kPacketThreads, 0, stream>>>(src, dst, sp, dp, vectors);
+    } else {
+        const dim3 grid(source.ne[1], div_up(vectors, kCopyRowsTile));
+        copy_bf16_rows_kernel<<<grid, 128, 0, stream>>>(src, dst, sp, dp, vectors);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

@@ -243,6 +243,14 @@ int main() {
     failures += scatter_case(2048, {5, 1, 3}, 7);
     failures += scatter_case(1032, {3, 2, 0}, 4);
     failures += scatter_case(1024, {0, 2, 1}, 4);
+    // Exercise partial final packets at the one-tile boundary, and
+    // mapped layers on either side of the column and payload limits.
+    for (int rows : {1024, 1032, 1272, 1280, 2816, 5376}) {
+        for (int columns : {1, 16, 32, 33}) {
+            failures += copy_rows_case(3 * rows, rows, rows, columns);
+        }
+    }
+    for (int rows : {16'384, 16'392}) failures += copy_rows_case(2 * rows, rows, 8, 32);
     failures += copy_rows_case(33'280, 6'656, 13'312, 8);
     failures += copy_rows_case(53'248, 46'592, 6'656, 2);
     failures += copy_rows_case(24, 24, 0, 5);
