@@ -1130,6 +1130,41 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   R8-against-HMMA grid for NVFP4 at T 1-4 runs on the GV100 (cov nvr8gv), and its numbers go here.
 - **Decision.** Kept, on the HMMA route of the NVFP4 calls the dispatch takes it for.
 
+### CW109. Overlap the GDN gate epilogue with normalized output writes
+
+The registered BF16 control projection has at most fourteen eight-element vectors of normalized
+output per head. Warp zero finishes the norm and broadcasts it to the writers. Warp one emits
+the controls concurrently, using the same ordered sums of per-warp dot products. The run-time
+geometry and Q8 forms keep the original two barriers.
+
+Compare every BF16 normalized activation and both FP32 control arrays by bytes. Cover every
+registered width and odd final tiles. Extend the public FP64 checks around all thread and tile
+boundaries. An earlier preload of normalization vectors lost up to 14% on long calls. It is not
+included.
+
+Qwen 27B control shape, D=5120 and 48 heads, widths 1 to 42 on nine GPUs. Each leg is the median
+of seven CUDA Graph replays after warmup. Two paired ABBA sweeps with different seeds and
+reverse width order. Use 32 calls per graph through 16 columns and eight above. A/B is
+(A1+A2)/(B1+B2) for the isolated kernel, excluding downstream overlap, with reused buffers.
+Generated inputs. Reference be4cf0f8b.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 14.334 | 13.709 | 1.046× | 1.003× | 40/84 |
+| RTX 2080 Ti | 13.465 | 12.779 | 1.054× | 1.023× | 48/84 |
+| RTX 3090 | 9.920 | 9.375 | 1.058× | 1.021× | 50/84 |
+| RTX 4060 Ti | 12.149 | 11.550 | 1.052× | 1.017× | 43/84 |
+| RTX 4070 Ti | 8.204 | 7.749 | 1.059× | 1.010× | 50/84 |
+| RTX 4070 Ti SUPER | 7.991 | 7.539 | 1.060× | 1.023× | 53/84 |
+| RTX 4090 | 6.507 | 6.111 | 1.065× | 1.023× | 64/84 |
+| RTX 5070 Ti | 8.049 | 7.520 | 1.070× | 1.035× | 75/84 |
+| RTX 5090 | 5.328 | 5.090 | 1.047× | 1.003× | 26/84 |
+| All targets | 9.094 | 8.607 | 1.057× | 1.003× | 449/756 |
+| T = 1 to 2 | 3.154 | 2.905 | 1.086× | 1.014× | 34/36 |
+| T = 3 to 14 | 6.477 | 6.059 | 1.069× | 1.007× | 189/216 |
+| T = 15 to 28 | 9.992 | 9.498 | 1.052× | 1.003× | 128/252 |
+| T = 29 to 42 | 12.881 | 12.306 | 1.047× | 1.003× | 98/252 |
+
 ### U. The Inkling 2 family's own kernels (`src/ops/inkling2/inkling2.cu`, PR #1226): built before its entry
 - **Process breach, stated first.** The family's kernels were built and timed before this entry
   existed (codex review of #1226, AGENTS.md). No time prediction was frozen before their first
