@@ -1003,6 +1003,19 @@ int inkling2() {
     failures += same(f.model.state.kv_heads, 8, "inkling2 kv heads");
     failures += same(f.model.state.window, 1024U, "inkling2 window");
     failures += same(f.model.recurrent_conv_bytes, 48ULL * 3 * 6656 * 4, "inkling2 conv bytes");
+    // What a token runs beyond each layer once: the core's 12 layers twice more, over 24 layers.
+    // The parameters stay the weights' (24 layers); a token's linears run by its 48 visits.
+    failures += same(f.shape.revisit_share, 1.0, "inkling2 revisits over its layers");
+    double runs = 0;
+    for (const auto& l : f.model.linears) { runs += l.expert ? 0 : l.per_token; }
+    failures += same(runs, 2.0 * 48, "inkling2 attention linears a token: two a visit");
+    json once           = config;
+    once["loop_config"] = {{"core_start", 6}, {"core_end", 18}, {"num_passes", 1}};
+    const auto unlooped = pr::plan_facts_of_config(once, 1, rt::WeightBasis::Artifact);
+    failures += same(unlooped.shape.revisit_share, 0.0, "one pass: every layer once");
+    failures += same(unlooped.model.params, f.model.params, "the loop adds no weights");
+    failures += same(unlooped.shape.active_params, f.shape.active_params,
+                     "nor a parameter to the layers a token runs, each counted once");
     // The same model from its GGUF header (llama.cpp's inkling2 keys).
     json swa = json::array();
     for (int i = 0; i < 24; ++i) { swa.push_back(i % 6 != 5); }
@@ -1025,6 +1038,7 @@ int inkling2() {
     failures += same(g.model.state.full_layers, 8U, "inkling2 gguf full visits");
     failures += same(g.model.state.sliding_layers, 40U, "inkling2 gguf sliding visits");
     failures += same(g.model.state.conv_channels, 6656, "inkling2 gguf convolution channels");
+    failures += same(g.shape.revisit_share, 1.0, "inkling2 gguf revisits over its layers");
     return failures;
 }
 

@@ -142,6 +142,7 @@ struct DecodeLaunches {
     double fixed_small; // of the small ones once a step (gather, final norm, sampling)
     bool moe = false;   // an MoE's graph (router, select, combine): its family's every quantization
 };
+
 inline constexpr DecodeLaunches kDecodeLaunches[] = {
     {"qwen3_5_text", WeightClass::KQuant, 32, 145, {167, 295, 215}, 1, 7},
     {"qwen3_5_text", WeightClass::Q8, 32, 177, {191, 367, 368}, 1, 7},
@@ -149,6 +150,14 @@ inline constexpr DecodeLaunches kDecodeLaunches[] = {
     {"qwen3_5_moe_text", WeightClass::Other, 40, 311, {267, 267, 267}, 1, 6, true},
     {"moe_decoder", WeightClass::Other, 24, 97, {199, 199, 199}, 1, 6, true},
     {"gemma4_text", WeightClass::Other, 30, 181, {219, 219, 219}, 1, 9, true},
+    // Inkling 2 (nsys, master 5fe54a69, RTX 4090, Inkling-2-Mini UD-Q4_K_M, 255 decode steps of one
+    // row, then of four and of eight): 785 + 1162 = 1947 a step, 40.6 a visit of its looped
+    // schedule. The row's layers are the 48 visits a token makes of its 24 layers
+    // (ModelFacts::revisit_share scales a model's layers to its visits). A visit's 13 projections,
+    // its router and two bank calls read weights; its depth mixes (two kernels each), four
+    // convolutions, norms, the loop's controls, the attention with its join, prepare and append
+    // are the small ones. Eight rows add the router's short-route kernel a visit (1205).
+    {"inkling2_text", WeightClass::Other, 48, 785, {1162, 1162, 1205}, 1, 10, true},
     {"qwen3_5_text", WeightClass::IQ4, 32, 161, {167, 295, 167}, 1, 7}, // RTX 4060 Ti's census
 };
 

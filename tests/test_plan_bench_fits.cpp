@@ -25,6 +25,7 @@
 // A row that does not fit is a failure unless it is a known exception below (each names why);
 // an exception that fits now fails too, so the list only shrinks. CPU, no network, no GPU.
 
+#include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
 #include "product/plan/plan_quants.h"
 #include "product/plan/plan_speculation.h"
@@ -223,7 +224,7 @@ int main() {
     }
     check(started > 0, "bench.jsonl has started server rows");
 
-    std::size_t fit = 0, exceptions = 0;
+    std::size_t fit = 0, exceptions = 0, looped = 0;
     std::set<const Exception*> used; // the exceptions a setup that does not fit needs
     for (const Setup& s : setups) {
         if (!models.contains(s.recipe)) {
@@ -295,6 +296,34 @@ int main() {
         }
         std::cout << line.str() << '\n';
 
+        // A looped schedule from its stored facts to the speed a plan shows
+        // (PlanTargetShape::revisit_share, choice::ModelFacts::revisit_share): Inkling-2-Mini
+        // UD-Q4_K_M at one stream on the RTX 4090 measured 115.1 tok/s (the mix of forty
+        // ordinary requests, 2026-12-25). The stored facts hold no tensor table, so the banks'
+        // bytes are their parameters' share of the file and the plan says 126.8 (116.8 from the
+        // file's own header); priced by its layers once it said over 300. No exam holds a
+        // looped schedule's error, so the estimate is a transferred one.
+        if (s.gpu == "NVIDIA GeForce RTX 4090" &&
+            s.recipe == "unsloth/Inkling-2-Mini-GGUF --quant UD-Q4_K_M" &&
+            s.flags == "--max-context 32768 --max-concurrency 1" && !drafts) {
+            pr::DryRunInputs at = inputs;
+            at.gpu.streams      = at.options.max_concurrency;
+            at.gpu.activations  = at.options.activations;
+            const auto served   = pr::choose_at_weights(facts, at, pr::ChoicePins{}, "UD-Q4_K_M");
+            const bool chosen   = served && served->choice.chosen;
+            check(chosen, s.label() + ": no choice at the stored facts");
+            if (chosen) {
+                const auto& speed = served->choice.scored[*served->choice.chosen].speed;
+                std::cout << "       planned " << speed.decode_per_stream
+                          << " tok/s at one stream against 115.1 measured\n";
+                check(std::abs(speed.decode_per_stream / 115.1 - 1) < 0.15,
+                      s.label() + ": a looped schedule's step within 15 % of the measured");
+                check(speed.transferred,
+                      s.label() + ": a looped schedule's estimate is a transferred one");
+            }
+            ++looped;
+        }
+
         const Exception* known = known_exception(s);
         if (known != nullptr && !plan.fits) {
             used.insert(known);
@@ -306,6 +335,8 @@ int main() {
         check(plan.fits, s.label() + ": started by the lab, but the plan does not fit");
         if (plan.fits) { ++fit; }
     }
+    check(looped == 1,
+          "the bench holds Inkling-2-Mini UD-Q4_K_M's one-stream start on the RTX 4090");
     for (const Exception& e : kKnownExceptions) {
         check(used.contains(&e), "the known exception " + e.gpu + " | " + e.recipe + " | " +
                                      e.flags + " | " + e.spec +
