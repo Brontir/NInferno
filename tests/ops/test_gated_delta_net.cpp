@@ -1118,14 +1118,13 @@ int main() {
                                   {1, 3, 5, 7}, 8, 13101u);
 
     failures += bf16_state_contract_cases();
+    failures += bf16_state_case({"direct one step", 16, 48, 0, true}, 17214U, {1, 1, 1}, 1);
     failures += bf16_state_case({"27b", 16, 48, 0, true}, 17001U, {1024, 1024, 17}, 64);
     failures += bf16_state_case({"35b-a3b", 16, 32, 0, true}, 17002U, {4096}, 256);
     failures += bf16_state_case({"35b-a3b raw", 16, 32, 0, false}, 17003U, {15, 17}, 32);
     for (const DType dtype : {DType::FP16, DType::BF16}) {
         failures +=
             rounded_state_oracle_case({"27b", 16, 48, 0, true}, 17101U, {1024, 1024, 17}, dtype);
-        failures +=
-            rounded_state_oracle_case({"direct one step", 16, 48, 0, true}, 17214U, {1}, dtype);
         failures += rounded_state_oracle_case({"35b-a3b", 16, 32, 0, true}, 17102U, {2048}, dtype);
         failures += rounded_state_oracle_case({"35b-a3b raw", 16, 32, 0, false}, 17103U,
                                               {15, 17, 7, 100, 33}, dtype);
