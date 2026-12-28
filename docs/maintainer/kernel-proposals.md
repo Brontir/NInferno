@@ -12036,3 +12036,41 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 2.335 → 2.084 | 1.120× | 3.396 → 2.780 | 1.222× | 0.990× |
 
 - **Decision.** For full rotary width every partner belongs to the opposite half-warp at the same register index. Exchange registers directly and retain the original FP64 angle reduction and multiply/FMA order. Projection-wide normalization, partial rotary, query scaling and NoPE remain on their previous paths. Stacks on WFE01. Its NoPE selector cannot activate on any timed WFE02 row. Checked Q/K/V planes and scales bitwise including packed sources, KV-only columns, head norms, unit-offset gains and FP32 row scales.
+
+### WFE03. Stripe the plain Dense residual update over features
+- **Regime.** The last DFlash MLP branch without post- or output
+  normalization. Allow any optional bias or multiplier.
+- **Law.** No row reduction is needed. A single block per long vector
+  needlessly limits available concurrency for short draft windows.
+  Divide the row among smaller blocks of contiguous BF16 vectors.
+- **Frozen prediction.** 1.1–1.5× over residual_norm_kernel in be4cf0f8b
+  at 8–64 tokens for hidden widths of 4096 and above.
+- **Acceptance.** Exact rounded residuals, unchanged dependent launches,
+  at least 1.05× across generations without repeated losses above 3%.
+- **Revision.** Local tests lost up to 15% for narrow or long
+  matrices. Restrict the split to three or more blocks per row
+  at most 32 tokens, keeping the previous geometry otherwise.
+- **Revision.** The dependent 3072-wide grid lost 8% on SM120. Keep
+  real PDL calls on the previous kernel. Restrict the split to
+  windows no longer than 16, the DFlash block-width bound. Remeasure
+  bias and dependent scheduling independently.
+- **Observed.** Plain DFlash residual update, no bias, unit scale.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is residual_norm_kernel in be4cf0f8b. Last column
+  is the minimum ratio across all 35 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H4096 · T8 (μs) | A/B | H6656 · T16 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 2.144 → 1.548 | 1.385× | 2.768 → 1.823 | 1.518× | 1.156× |
+| RTX 2080 Ti | 2.097 → 1.542 | 1.360× | 2.589 → 1.831 | 1.414× | 1.198× |
+| RTX 3090 | 1.387 → 1.144 | 1.213× | 1.612 → 1.267 | 1.272× | 1.059× |
+| RTX 4060 Ti | 1.048 → 0.935 | 1.120× | 1.255 → 1.166 | 1.077× | 1.030× |
+| RTX 4070 Ti | 1.008 → 0.899 | 1.122× | 1.188 → 1.000 | 1.188× | 1.051× |
+| RTX 4070 Ti SUPER | 1.060 → 0.904 | 1.172× | 1.259 → 1.012 | 1.244× | 1.035× |
+| RTX 4090 | 1.120 → 0.967 | 1.158× | 1.288 → 1.071 | 1.203× | 1.032× |
+| RTX 5070 Ti | 1.088 → 0.896 | 1.214× | 1.344 → 1.024 | 1.312× | 0.982× |
+| RTX 5090 | 1.151 → 0.960 | 1.199× | 1.376 → 0.960 | 1.433× | 0.988× |
+
+- **Decision.** The last DFlash MLP branch can require only an in-place residual add. Stripe the row across CTAs of 128 lanes each, preserving a bias and residual multiplier when supplied. Rows narrower than 3072, windows longer than 16 tokens and actual programmatic dependent launches keep the original schedule. Checked the complete rounded residual and the untouched output buffer bitwise, with and without branch bias.

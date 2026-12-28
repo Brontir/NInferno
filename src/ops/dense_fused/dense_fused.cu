@@ -427,6 +427,31 @@ __global__ void __launch_bounds__(kResidualThreads) residual_norm_kernel(Residua
     }
 }
 
+// A plain residual update has no cross-feature dependency. Split
+// short draft windows across contiguous vectors of the same column.
+constexpr int kAddThreads = 128;
+
+__global__ void residual_add_kernel(ResidualParams p) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int v = blockIdx.y * blockDim.x + threadIdx.x;
+    if (v >= p.width / 8) return;
+    const auto i    = static_cast<std::int64_t>(blockIdx.x) * (p.width / 8) + v;
+    const auto read = [](const __nv_bfloat16* ptr, std::int64_t n) {
+        return reinterpret_cast<const uint4*>(ptr)[n];
+    };
+    float x[8], b[8], bias[8];
+    unpack8(read(p.branch, i), b);
+    unpack8(read(p.x, i), x);
+    if (p.bias) unpack8(read(p.bias, v), bias);
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        if (p.bias) b[j] += bias[j];
+        x[j] = fmaf(b[j], p.scale, x[j]);
+    }
+    store_features<8>(p.x + i * 8, x);
+}
+
 // ---- host-side validation ---------------------------------------------------------------------
 
 void require(bool condition, const std::string& message) {
@@ -711,7 +736,14 @@ void residual_norm(const ResidualNorm& a, cudaStream_t stream) {
     } else if (emit) {
         launch(residual_norm_kernel<false, true>);
     } else {
-        launch(residual_norm_kernel<false, false>);
+        // Larger grids already have enough independent columns. A dependent
+        // launch keeps the producer's original block schedule.
+        if (width < 3072 || tokens > 16 || (a.join_previous && pdl::supported())) {
+            launch(residual_norm_kernel<false, false>);
+        } else {
+            const dim3 grid(tokens, (width + 8 * kAddThreads - 1) / (8 * kAddThreads));
+            residual_add_kernel<<<grid, kAddThreads, 0, stream>>>(p);
+        }
     }
     CUDA_CHECK(cudaGetLastError());
 }

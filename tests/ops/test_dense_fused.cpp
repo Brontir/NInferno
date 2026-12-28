@@ -779,6 +779,8 @@ int main() {
     failures += run_qkv_bound("bound pages, head norm", ops::QkNorm::Head, false, true);
     failures += run_qkv_bound("bound pages, projection norm", ops::QkNorm::Projection, false,
                               true);
+    failures += run_residual("residual plain partial tile", 6656, 8, false, false, 1.0f, false);
+    failures += run_residual("residual plain bias and scale", 4096, 16, true, false, 0.22f, false);
     failures += run_residual("residual pre-norm 4096", 4096, 3, false, false, 1.0f, true);
     failures += run_residual("residual post-norm 3072", 3072, 17, false, true, 1.0f, false);
     failures += run_residual("residual granite scale 2048", 2048, 2, true, true, 0.22f, true);
