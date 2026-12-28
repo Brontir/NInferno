@@ -266,6 +266,54 @@ struct ConvPlane {
     Inkling2ConvState state;
 };
 
+// A block owns 32 channels of one sequence for the entire call. Each
+// warp supplies the raw input for one token, before any in-place stores.
+template <int Strip, bool Dynamic>
+__global__ void conv_strip_kernel(ConvPlane key, ConvPlane value, int channels, int tokens,
+                                  int heads, float scale) {
+    const auto p = blockIdx.z == 0 ? key : value;
+    const int b = blockIdx.y, c = blockIdx.x * 32 + threadIdx.x % 32;
+    const int lane = threadIdx.x % 32, r = threadIdx.x / 32;
+    const int head = Dynamic ? c / (channels / heads) : 0;
+    float* state =
+        p.state.data + (p.state.slots ? p.state.slots[b] : b) * p.state.slot_stride + 3 * c;
+    const auto base = std::int64_t(b) * tokens;
+    __shared__ float history[Strip + 3][32];
+    float carry    = r < 3 ? state[r] : 0.f;
+    const float w0 = p.weight[4 * c], w1 = p.weight[4 * c + 1], w2 = p.weight[4 * c + 2],
+                w3 = p.weight[4 * c + 3];
+    for (int start = 0;; start += Strip) {
+        const int n      = min(Strip, tokens - start);
+        const auto token = base + start + r;
+        const auto i     = token * channels + c;
+        const float x    = r < n ? bf(p.data, i) : 0.f;
+        float a0, a1, a2, a3;
+        if constexpr (Dynamic) {
+            if (r < n) {
+                const auto tap = (token * heads + head) * 4;
+                a0             = bf(p.taps, tap);
+                a1             = bf(p.taps, tap + 1);
+                a2             = bf(p.taps, tap + 2);
+                a3             = bf(p.taps, tap + 3);
+            }
+        }
+        if (r < 3) history[r][lane] = carry;
+        history[r + 3][lane] = x;
+        __syncthreads();
+        if (r < n) {
+            const float u0 = history[r][lane], u1 = history[r + 1][lane], u2 = history[r + 2][lane];
+            float y = x + w0 * u0 + w1 * u1 + w2 * u2 + w3 * x;
+            if constexpr (Dynamic) y += a0 * x + a1 * u2 + a2 * u1 + a3 * u0;
+            p.data[i] = __float2bfloat16(y * scale);
+        }
+        if (r < 3) carry = history[n + r][lane];
+        if (tokens - start <= Strip) break;
+        __syncthreads();
+    }
+    if (r < 3) state[r] = carry;
+}
+
+
 template <int Step, bool Dynamic>
 __global__ void conv_pair_kernel(ConvPlane key, ConvPlane value, int channels, int tokens,
                                  int heads, float scale) {
@@ -682,6 +730,22 @@ void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key
              key_state.data != value_state.data,
          "inkling2_conv_pair", "equal shapes, matching tap modes and disjoint planes");
     const float scale = 1.f / std::sqrt(4.f * (dynamic ? 2.f : 1.f) + 1.f);
+    // A temporal strip makes 16 token slices live at once. Stay on the
+    // ordinary channel recurrence when that would overfill the grid.
+    if (channels % 32 == 0 && tokens >= (dynamic ? 16 : 64) &&
+        std::int64_t(channels) * batch <= 64 * device_sms()) {
+        constexpr int strip = 16;
+        const dim3 strips(channels / 32, batch, 2);
+        if (dynamic) {
+            conv_strip_kernel<strip, true>
+                <<<strips, strip * 32, 0, stream>>>(k, v, channels, tokens, heads, scale);
+        } else {
+            conv_strip_kernel<strip, false>
+                <<<strips, strip * 32, 0, stream>>>(k, v, channels, tokens, heads, scale);
+        }
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const dim3 grid((channels + kConvThreads - 1) / kConvThreads, batch, 2);
     const auto launch = [&](auto kernel) {
         kernel<<<grid, kConvThreads, 0, stream>>>(k, v, channels, tokens, heads, scale);
