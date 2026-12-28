@@ -1350,6 +1350,51 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (invariance test at K = 1088, a partial last stage).
 - **Decision.** Kept.
 
+### CW79. Pair BF16 channels across batched GDN snapshot tiles
+
+Load, update and publish two independent channels per thread in batched materialized GDN. Use
+128 threads per CTA and four time steps. Retain all four FP32 FMAs per channel and delay aliased
+state publication exactly as in the one-request implementation. Keep the prior kernel for odd or
+misaligned planes, width below 8 or over 16, and ragged batches over four requests below three
+full tiles. The single-request path is unchanged.
+
+Check every BF16 output and snapshot byte against fresh parent buffers. Both dense and ragged
+invocations cover initial histories in the first, last or middle slot and disjoint histories.
+The public test covers a three-request batch with widths eight through eleven, feeding
+materialized BF16 projections directly into the convolution. The original Q4/Q5 cases remain.
+The earlier additional Q4/Q5 case at B=3 W=11 exceeded the FP64 criterion on state element
+15518. Relinking with the baseline convolution produced exactly the same failure on RTX 4070 Ti.
+See the original test in cf50e7b50 to reproduce the remaining projection discrepancy. No
+tolerances were changed. Unpaired scalar time tiling lost up to 30% in earlier trials.
+
+CUDA Graph ABBA on nine devices against CW77, which retains CW72 for batches. Two sweeps with
+different seeds and reverse width order. Median of seven replays per leg. Use 32 calls per graph
+below 32 aggregate columns and 12 above, with reused state for the timed runs. Geometric means
+of (A1+A2)/(B1+B2) for the isolated convolution. Every batch size from two to eight, every width
+from eight to sixteen, 8192 and 10240 channels. The final row measures an excluded region. No
+projection or model throughput claim.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 13.054 | 10.076 | 1.296× | 1.012× | 476/480 |
+| RTX 2080 Ti | 12.256 | 10.095 | 1.214× | 0.987× | 461/480 |
+| RTX 3090 | 7.620 | 5.301 | 1.437× | 1.063× | 480/480 |
+| RTX 4060 Ti | 6.566 | 5.637 | 1.165× | 0.973× | 466/480 |
+| RTX 4070 Ti | 5.131 | 4.056 | 1.265× | 1.018× | 464/480 |
+| RTX 4070 Ti SUPER | 5.113 | 4.141 | 1.235× | 0.968× | 445/480 |
+| RTX 4090 | 4.584 | 3.244 | 1.413× | 0.986× | 464/480 |
+| RTX 5070 Ti | 4.783 | 3.607 | 1.326× | 1.000× | 453/480 |
+| RTX 5090 | 4.400 | 2.649 | 1.661× | 1.161× | 480/480 |
+| All active | 6.484 | 4.884 | 1.327× | 0.968× | 4189/4320 |
+| Active B = 2 | 4.913 | 3.094 | 1.588× | 1.127× | 720/720 |
+| Active B = 3 | 5.202 | 3.647 | 1.426× | 1.013× | 717/720 |
+| Active B = 4 | 5.509 | 4.147 | 1.328× | 0.987× | 710/720 |
+| Active B = 5 | 6.883 | 5.343 | 1.288× | 1.023× | 534/540 |
+| Active B = 6 | 7.793 | 6.357 | 1.226× | 0.968× | 499/540 |
+| Active B = 7 | 8.617 | 7.173 | 1.201× | 1.001× | 514/540 |
+| Active B = 8 | 9.230 | 7.888 | 1.170× | 0.973× | 495/540 |
+| Rejected short ragged | 5.496 | 4.651 | 1.182× | 0.925× | 624/720 |
+
 ### X. KV4 tiled attention on sm_80-89 (#1256, PR #1268): built before its entry
 - **Process breach, stated first.** The variant was built and timed before this entry existed.
   Its prediction was written in the session notes before the A/B; it was not frozen here. No

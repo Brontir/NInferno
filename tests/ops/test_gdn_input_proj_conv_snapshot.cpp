@@ -4,6 +4,7 @@
 #include "ninferno/ops/gdn_input_proj.h"
 #include "ninferno/ops/prefill_routes.h"
 
+#include "ops/gdn_input_proj/gdn_projected_conv.h"
 #include "ops/generic/registered_claim.h"
 #include "ops/input_projection_test_common.h"
 #include "ops/workspace_query.h"
@@ -849,6 +850,27 @@ int run_q4_q5() {
                                               workspace, nullptr);
         },
         QType::Q4_G64_FP16);
+    // Give the convolution the already rounded projection. This separates
+    // tail and slot handling from the two upstream quantized dot products.
+    for (const int width : {8, 9, 10, 11}) {
+        constexpr int channels = kQueryRows + kKeyRows + kValueRows;
+        failures += run_batched_case(
+            "materialized BF16 B=3 masked", channels, kValueRows, kZRows, width, 3,
+            {width, width - 2, 1}, conv_weight, 0, kGdnInputProjConvSnapshotA16Tolerance,
+            [](int row, int column, const std::vector<float>& projected) {
+                return projected[static_cast<std::size_t>(column) * channels + row];
+            },
+            [](int, int, const std::vector<float>&) { return 0.0; },
+            [](const Tensor& x, const Tensor& conv, Tensor& state, const Tensor& valid,
+               const Tensor& initial, const Tensor& snapshot_base, Tensor& q, Tensor& k, Tensor& v,
+               Tensor& z, WorkspaceArena&) {
+                ops::detail::gdn_projected_conv_snapshot_launch(x, conv, state, valid, initial,
+                                                                snapshot_base, q, k, v, nullptr);
+                // Z bypasses this operation. Supply the harness with its zero control.
+                CUDA_CHECK(cudaMemsetAsync(z.data, 0, z.bytes(), nullptr));
+            },
+            QType::BF16);
+    }
     // One batched case with mixed valid prefixes whose aggregate column count is 48 (16 x 3). The
     // projection is routed once for the whole call from that aggregate column count - so this case
     // exercises the mixed valid prefixes and the exact-zero invalid tails, not three different
