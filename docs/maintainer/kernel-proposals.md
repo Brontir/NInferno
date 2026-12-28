@@ -2271,3 +2271,41 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFR02. Quantize only the Qwen4 HC codes consumed by up
+- **Regime.** A standalone HC reduction after WFR01. Q8 and Q6_K
+  up weights do not consume the sum of quantized codes. Q4_K and
+  Q5_K need the sum for their per-group minimum correction.
+- **Law.** Skip the sum for symmetric formats. For asymmetric formats
+  use integer warp reduction where supported. The inject warp needs
+  no SiLU or quantization, so release it after storing means.
+- **Frozen prediction.** 1.05–1.2× over WFR01 alone. Compare both
+  weight families and both split counts.
+- **Acceptance.** Every consumed code, sum, scale, inverse RMS and
+  inject value bitwise equal. Require ≥1.05× on multiple generations,
+  no repeatable losses beyond 3%.
+- **Revision.** Local SM89 averaged only 1.035× after dropping
+  unused sums. Use a native warp integer maximum where available
+  as well, since the nonnegative magnitudes share integer ordering.
+  Preserve the existing shuffle loop for older devices and partial
+  warp groups. Predict 1.06–1.2× on full warps with native reduction.
+- **Observed.** Standalone middle reduction, four merged inject rows, symmetric up projection.
+  All active cells across both sweeps have a geometric mean of 1.052×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the original reduce_kernel in be4cf0f8b. Last column
+  is the minimum ratio across all 56 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T16 · 4 splits (μs) | A/B | T36 · 1 split (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RTX 2080 Ti | 2.255 → 2.135 | 1.056× | 2.249 → 2.134 | 1.054× | 0.997× |
+| RTX 3090 | 2.224 → 2.080 | 1.069× | 2.272 → 2.112 | 1.076× | 1.003× |
+| RTX 4060 Ti | 1.664 → 1.566 | 1.062× | 1.886 → 1.776 | 1.062× | 0.997× |
+| RTX 4070 Ti | 1.658 → 1.566 | 1.059× | 1.680 → 1.568 | 1.072× | 1.001× |
+| RTX 4070 Ti SUPER | 1.707 → 1.603 | 1.065× | 1.727 → 1.620 | 1.066× | 1.001× |
+| RTX 4090 | 1.759 → 1.662 | 1.059× | 1.767 → 1.664 | 1.062× | 1.028× |
+| RTX 5070 Ti | 1.445 → 1.304 | 1.107× | 1.526 → 1.400 | 1.090× | 1.003× |
+| RTX 5090 | 1.477 → 1.381 | 1.070× | 1.349 → 1.222 | 1.104× | 1.022× |
+
+- **Decision.** The last warp writes the four optional inject means and returns. Compute weighted code sums only for affine Q4_K and Q5_K weights. Q8 and Q6_K do not read this field. Native warp reduction handles nonnegative FP32 magnitudes as unsigned values and sums signed integer codes where available. Turing keeps the same shuffle order. This measures the quantizer alone, before specializing the split count. The first experiment in the opposite order is retained in the proposal log. Checked all consumed intermediate bytes for symmetric and affine layouts including both code planes, inverse RMS, scales, injected values and affine group sums. Unused symmetric sums remain at their initialization pattern.

@@ -535,9 +535,17 @@ struct LoCodes {
             y[i] *= sigmoid_approx(y[i]);
             scale = fmaxf(scale, fabsf(y[i]));
         }
+// The maximum is over nonnegative magnitudes, whose unsigned
+// float representations have the same ordering.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        if constexpr (Rows == 1)
+            scale = __uint_as_float(__reduce_max_sync(0xffffffffU, __float_as_uint(scale)));
+        else
+#endif
+        {
 #pragma unroll
-        for (int o = 16 / Rows; o > 0; o >>= 1) {
-            scale = fmaxf(scale, __shfl_xor_sync(0xffffffffU, scale, o));
+            for (int o = 16 / Rows; o > 0; o >>= 1)
+                scale = fmaxf(scale, __shfl_xor_sync(0xffffffffU, scale, o));
         }
         const float inv = code_scale(scale, kLoCodes);
         int codes       = 0;
@@ -549,9 +557,15 @@ struct LoCodes {
             codes += code;
         }
         if constexpr (Sum) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+            if constexpr (Rows == 1)
+                codes = __reduce_add_sync(0xffffffffU, codes);
+            else
+#endif
+            {
 #pragma unroll
-            for (int o = 16 / Rows; o > 0; o >>= 1) {
-                codes += __shfl_xor_sync(0xffffffffU, codes, o);
+                for (int o = 16 / Rows; o > 0; o >>= 1)
+                    codes += __shfl_xor_sync(0xffffffffU, codes, o);
             }
             sum = scale * static_cast<float>(codes);
         }
@@ -559,6 +573,7 @@ struct LoCodes {
 };
 
 // A warp a group of 32 of lo, and one for the inject rows.
+template <bool Sum>
 __global__ void __launch_bounds__(kReducers) reduce_kernel(Params a) {
     const Int8Mix& m = a.mix;
     __shared__ float rstd[S];
@@ -574,17 +589,18 @@ __global__ void __launch_bounds__(kReducers) reduce_kernel(Params a) {
     if (tid < m.rows) { row.load(a, t, tid); }
     __syncthreads();
     row.add(rstd);
-    const float mean = row.y[0];
-    const LoCodes<1, true> lo(row.y); // in the inject rows' warp too: a shuffle there is no call
+
     if (tid >= L) {
-        if (tid < m.rows) { m.inject_out[t * S + (tid - L)] = mean; }
+        if (tid < m.rows) { m.inject_out[t * S + (tid - L)] = row.y[0]; }
         return;
     }
+    // Only the affine weight formats read the group sum.
+    const LoCodes<1, Sum> lo(row.y);
     out.lo[0][tid] = lo.high[0];
     out.lo[1][tid] = lo.low[0];
     if (tid % 32 == 0) {
         out.scale[tid / 32] = lo.scale;
-        out.sum[tid / 32]   = lo.sum;
+        if constexpr (Sum) out.sum[tid / 32] = lo.sum;
     }
 }
 
@@ -849,7 +865,8 @@ void launch(Params a, int bands, cudaStream_t stream) {
     if constexpr (NT == 1 && kReducedColumns > 0) {
         if (tokens <= kReducedColumns) { return up(std::true_type{}); }
     }
-    CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kReducers), 0, stream}, reduce_kernel, a));
+    CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kReducers), 0, stream},
+                                     reduce_kernel<kHasMin<F>>, a));
     up(std::false_type{});
 }
 

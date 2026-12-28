@@ -617,7 +617,9 @@ int main() {
         failures += one_arithmetic_case(q8, false, 150, 5100);
         for (int t : {150, 1100}) { failures += one_arithmetic_case(q8, true, t, 5200 + t); }
         for (const QType up : {QType::GGML_Q4_K, QType::GGML_Q5_K, QType::GGML_Q6_K}) {
-            failures += one_arithmetic_case(pair(QType::Q8_G32_FP16, up, Lr + S), true, 150, 5400);
+            const auto profile = pair(QType::Q8_G32_FP16, up, Lr + S);
+            failures += mix_case(profile, Qwen4HcEntry::Combine, 13, 5450, true, Form::Prompt);
+            failures += one_arithmetic_case(profile, true, 150, 5400);
         }
         const Pair twice{make_weight(QType::Q8_G32_FP16, Lr + S, 2 * K, seed),
                          make_weight(QType::Q8_G32_FP16, 2 * K, Lr, seed + 1)};
