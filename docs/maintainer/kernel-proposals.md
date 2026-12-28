@@ -3449,6 +3449,45 @@ ratios are geometric means across both runs. The minimum uses a single ABBA comp
   - a union kernel only if the gathers come to dominate. On 30k-121k prompts the union of 16
     neighbouring columns' sets is 4.1-4.8 x 2048 keys.
 
+### CW27. Normalize long DSA index key batches in independent warps
+
+Frozen 2026-12-27. CW26 improved throughput for sustained writes but underfilled short grids and
+regressed long paged writes on a fast device. Bundle four independent warp-columns per CTA and
+test T512–32768 in both layouts. Amortize the CTA limit and the index loads, predict 0.6–0.9
+times the original latency from T4096. Check partial CTAs. A failed trial stays out of dispatch.
+Require exact results and at least 1.05× geometric speedup on two or more generations.
+
+One warp normalizes a column in four 32-value slices. The four butterfly reductions and
+left-to-right combination preserve the original order of floating point operations. Group four
+independent columns per CTA. Shorter launches underfill the GPU. A single column per CTA lost on
+paged keys and even the packed schedule lost at T1024, so retain the original layout for T below
+2048.
+
+Mistral 5 NemoChonk DSA, D128. Generated BF16 inputs with ring and shuffled paged storage, two
+paired CUDA graph ABBA sweeps per GPU against be4cf0f8b. Each letter is the median of seven
+replays after warmup. Speedup is (A1+A2)/(B1+B2) for the isolated kernel, excluding host
+overhead. Per-board rows cover active calls. Geometric means include both sweeps. Minimum ratios
+are single comparisons. All BF16 output buffers matched including untouched locations. Each
+replay uses 96 calls, T from 1 to 32768, including 2047, 2048, 2049 and partial CTAs. Active
+calls start at T2048.
+
+The combined build passed the extended ninferno_dsa_test on nine GPUs. It checks BF16 and coded
+KV, FP64 key normalization, selection and attention. No inference speed claim.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 11.874 | 6.551 | 1.813× | 1.575× | 40/40 |
+| RTX 2080 Ti | 13.206 | 7.413 | 1.781× | 1.557× | 40/40 |
+| RTX 3090 | 8.661 | 5.675 | 1.526× | 1.349× | 40/40 |
+| RTX 4060 Ti | 12.277 | 7.733 | 1.588× | 1.475× | 40/40 |
+| RTX 4070 Ti | 7.689 | 4.965 | 1.549× | 1.388× | 40/40 |
+| RTX 4070 Ti SUPER | 7.321 | 4.687 | 1.562× | 1.475× | 40/40 |
+| RTX 4090 | 4.777 | 3.194 | 1.495× | 1.349× | 40/40 |
+| RTX 5070 Ti | 6.946 | 4.177 | 1.663× | 1.548× | 40/40 |
+| RTX 5090 | 3.926 | 2.678 | 1.466× | 1.159× | 40/40 |
+| Active | 7.918 | 4.946 | 1.601× | 1.159× | 360/360 |
+| Control | 1.990 | 1.990 | 1.000× | 0.982× | 0/252 |
+
 ### AL. Top 16 of a logit column for DFlash2's candidate selector (#1617, PR #1625): built before its entry
 - **Regime.** The DFlash2 round of a dense-family target (Muse Glimmer 1.5).
   - The drafter's head writes one BF16 logit column per draft position: V = 202048 rows, k = 7-15

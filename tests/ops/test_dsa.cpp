@@ -253,6 +253,10 @@ int main() {
     run_case(73, 1, 64, 61U, false, 1); // single-head fallback
     run_case(79, 3, 64, 62U, false, 3); // partial head tile
     run_case(57, 2, 17, 63U, true, 7);
+    // Two rows straddle the warp-per-column threshold and leave a partial block.
+    run_case(1023, 2, 64, 90U);
+    run_case(1024, 2, 64, 91U);
+    run_case(1025, 2, 64, 92U);
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;
