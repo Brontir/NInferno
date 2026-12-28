@@ -576,11 +576,12 @@ __global__ void __launch_bounds__(128)
 
 // Only the maximum plane is defined for empty splits. Read gate groups
 // while the live map resolves, then consume the selected partials in order.
-template <int Group>
+template <int Group, bool Trim = false>
 __global__ void __launch_bounds__(128)
     qsa_live_row_merge_kernel(RowPartials partials, RowsView rows, int count, float scale_l2,
                               const __nv_bfloat16* __restrict__ gate,
-                              __nv_bfloat16* __restrict__ out) {
+                              __nv_bfloat16* __restrict__ out, int limit = kRowSplits) {
+    const int active          = Trim ? limit : kRowSplits;
     constexpr int kQueryHeads = Group * kRowKvHeads, kAhead = 4;
     const int lane = threadIdx.x & 31, index = blockIdx.x * 4 + (threadIdx.x >> 5);
     const int row = index / kQueryHeads, head = index % kQueryHeads;
@@ -588,7 +589,7 @@ __global__ void __launch_bounds__(128)
     const auto at = [&](int split) {
         return (static_cast<std::int64_t>(row) * kRowSplits + split) * kQueryHeads + head;
     };
-    const float maxima = lane < kRowSplits ? partials.maximum[at(lane)] : -CUDART_INF_F;
+    const float maxima = lane < active ? partials.maximum[at(lane)] : -CUDART_INF_F;
     static_assert(kRowSplits <= 32);
     // Only maximum is defined for empty splits. Avoid loading their sums and
     // value planes. The producer emits an occupied prefix for every live row.

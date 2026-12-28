@@ -2325,3 +2325,51 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | All | 9216 | 5.660 | 2.663 | 2.126× | 1.005× | 9201 | 0 |
 | SM80+ gated, no holes | 2240 | 5.576 | 2.996 | 1.861× | 1.005× | 2234 | 0 |
 | SM80+ ungated, short | 1344 | 3.915 | 1.989 | 1.968× | 1.036× | 1341 | 0 |
+
+### NA10. Fit the INT8 QSA producer grid to its selection domain
+
+- Gap-map regime and counted law. The QSA producer dispatches 17 CTAs per head and row even when the host selection has fewer than 17 words. A 32-pool word covers one complete split. Cap launched splits and coordinate its consumer with that bound.
+- Prediction before timing. 1.1–1.6x speedup for short selection envelopes with fewer than eight bitmap words. Compare with
+  NA09 on be4cf0f8b. Use Ampere through Blackwell where INT8 QSA row attention is supported. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+The 17-way row grid executes empty producer CTAs even when the host can
+prove they own no blocks. The selection bitmap has 32 pools per word and
+each split processes 32 pools. Cap the grid by the number of words and pass
+that limit to the live merge. Preserve all workspace strides. At one and
+two rows the improvement was near parity. Keep the parent path below four
+rows and above eight words.
+
+Time the producer and its dependent merge together, compared with NA09.
+Use the actual split route limit by SM count, row counts 4–64, H16 and H24,
+shuffled pages, masked tails, random holes, gates on and off, and an offset
+in a larger output buffer. Poison the maximum and value planes before the
+candidate correctness run to expose omitted producers. B in the CSV is
+the word count. This is the INT8-G64 row kernel, available on SM80+ only.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against NA09 on be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 3090 | 1152 | 20.895 | 17.877 | 1.169× | 0.976× | 856 | 54 |
+| 4060ti | 576 | 15.498 | 12.016 | 1.290× | 1.016× | 527 | 0 |
+| 4070tis | 960 | 15.382 | 12.595 | 1.221× | 0.985× | 885 | 4 |
+| 4070ti | 960 | 15.400 | 12.977 | 1.187× | 1.011× | 891 | 0 |
+| 4090 | 1344 | 15.185 | 12.727 | 1.193× | 0.980× | 1066 | 21 |
+| 5070ti | 960 | 14.278 | 12.316 | 1.159× | 0.988× | 746 | 37 |
+| 5090 | 1344 | 14.834 | 12.276 | 1.208× | 0.970× | 1083 | 168 |
+| All | 7296 | 15.855 | 13.238 | 1.198× | 0.970× | 6054 | 284 |
+| 4 through 8 rows | 2688 | 12.288 | 10.770 | 1.141× | 0.970× | 1918 | 246 |
+| At least 16 rows | 4608 | 18.395 | 14.931 | 1.232× | 0.976× | 4136 | 38 |
