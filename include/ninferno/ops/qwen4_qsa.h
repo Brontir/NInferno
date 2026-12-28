@@ -204,14 +204,18 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     KvCacheStorage storage, CausalAttentionExecutionEnvelope envelope, std::int32_t width,
     std::int32_t batch, std::int32_t heads, DeviceExecutionView execution);
 
+enum class Qwen4QsaCount { Rows, Drafts };
+
 /**
  * Op: commit after acceptance, every QSA layer in one launch. committed is device I32 [B], the
- * number c_b <= V_b of the call's rows that become committed (L'_b = L_b + c_b, L_b the call's
- * first rank). For each layer and sequence the tail becomes that of L'_b (Qwen4QsaIndexCache), the
- * keys of ranks >= L_b from index_k[layer], the layer's BF16 [128, W, B] raw keys of the call. A
- * sequence with c_b = 0 keeps the tail it has.
+ * number c_b <= V_b of the call's rows that become committed. Rows gives c_b directly. Drafts
+ * excludes the anchor and gives c_b - 1 (including -1 when no row commits).
+ * L'_b = L_b + c_b where L_b is the call's first rank. For each layer and sequence the tail becomes
+ * that of L'_b (Qwen4QsaIndexCache), the keys of ranks >= L_b from index_k[layer], the layer's BF16
+ * [128, W, B] raw keys of the call. A sequence with c_b = 0 keeps the tail it has.
  */
 void qwen4_qsa_commit(std::span<const Tensor> index_k, std::span<const Qwen4QsaIndexCache> caches,
-                      const Qwen4QsaRows& rows, const Tensor& committed, cudaStream_t stream);
+                      const Qwen4QsaRows& rows, const Tensor& committed, cudaStream_t stream,
+                      Qwen4QsaCount count = Qwen4QsaCount::Rows);
 
 } // namespace ninferno::ops

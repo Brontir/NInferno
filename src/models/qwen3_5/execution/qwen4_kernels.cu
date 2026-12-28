@@ -181,12 +181,6 @@ __global__ void mtp_pack_kernel(const __nv_bfloat16* embedding, const __nv_bfloa
     }
 }
 
-__global__ void round_committed_kernel(const std::int32_t* accepted, std::int32_t* committed,
-                                       int n) {
-    const int i = threadIdx.x;
-    if (i < n) { committed[i] = accepted[i] + 1; }
-}
-
 __global__ void chain_parents_kernel(std::int32_t* parents, int width, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) { parents[i] = i % width - 1; }
@@ -219,17 +213,6 @@ void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor&
         static_cast<const __nv_bfloat16*>(embedding.data),
         static_cast<const __nv_bfloat16*>(hidden.data), static_cast<const float*>(enorm.data),
         static_cast<const float*>(hnorm.data), eps, H, S, static_cast<__nv_bfloat16*>(out.data));
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void qwen4_round_committed(const Tensor& accepted, Tensor& committed, cudaStream_t stream) {
-    const int n = static_cast<int>(accepted.numel());
-    if (accepted.dtype != DType::I32 || committed.dtype != DType::I32 || committed.numel() < n ||
-        n > 32) {
-        throw std::invalid_argument("qwen4_round_committed: shapes or dtypes mismatch");
-    }
-    round_committed_kernel<<<1, 32, 0, stream>>>(static_cast<const std::int32_t*>(accepted.data),
-                                                 static_cast<std::int32_t*>(committed.data), n);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -308,12 +291,11 @@ void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_
         constexpr std::int32_t kRoundColumns = 8 * 32;
         const std::size_t keys_bytes         = align(std::size_t(128) * kRoundColumns * 2 * 16);
         const std::size_t inputs_bytes = align(std::size_t(conv_history.ne[0]) * kRoundColumns * 4);
-        state.round_storage            = DeviceBuffer(keys_bytes + inputs_bytes + 256);
+        state.round_storage            = DeviceBuffer(keys_bytes + inputs_bytes);
         auto* round                    = static_cast<std::byte*>(state.round_storage.p);
         state.round_index_keys         = Tensor(round, DType::BF16, {128, kRoundColumns, 16});
         state.round_ple_inputs =
             Tensor(round + keys_bytes, DType::FP32, {conv_history.ne[0], kRoundColumns});
-        state.round_committed = Tensor(round + keys_bytes + inputs_bytes, DType::I32, {32});
     }
     // The QSA tails: per layer BF16 [128, 4, rows], then I32 [3, rows], then I32 [1, rows].
     const std::size_t key_bytes  = align(std::size_t(128) * 4 * table_rows * 2);

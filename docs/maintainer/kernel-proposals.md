@@ -2307,3 +2307,38 @@ and the minimum uses individual ABBA comparisons.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFP06. Consume accepted draft counts directly in QSA tail commit
+- **Regime.** Qwen4 and Qwen3.8 Flash-Next speculative commit.
+  The accepted draft count excludes the anchor. Every QSA layer
+  reads the count of rows to retain including that anchor.
+- **Law.** Add one directly in the tail CTA for accepted drafts.
+  Other users still supply counts including the anchor. Remove the
+  count-only launch and compact the per-round scratch allocation.
+- **Frozen prediction.** 1.3–1.8× versus the count kernel followed by
+  #1901, at B=1–16 and one to sixteen QSA layers. Include scalar,
+  packed and ordinary direct-count controls.
+- **Acceptance.** Byte-exact tail keys and positions across slots,
+  including zero counts. Require ≥1.05× on multiple generations
+  with no reliable active regressions >3%.
+- **Observed.** Speculative QSA commit. The two example columns compare the count kernel and the #1901 tail kernel against a single tail update.
+  All active cells across both sweeps have a geometric mean of 1.550×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the round count kernel followed by #1901 on speculative calls, or #1901 alone on ordinary controls. Last column
+  is the minimum ratio across all 90 timed cells including controls for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | 8 layers B1 T8 (μs) | A/B | 16 layers B4 T16 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 2.872 → 1.684 | 1.705× | 2.976 → 1.776 | 1.676× | 0.991× |
+| RTX 2080 Ti | 2.531 → 1.470 | 1.722× | 2.576 → 1.499 | 1.719× | 0.994× |
+| RTX 3090 | 2.260 → 1.368 | 1.652× | 2.264 → 1.388 | 1.631× | 0.996× |
+| RTX 4060 Ti | 1.736 → 1.032 | 1.682× | 1.728 → 1.040 | 1.661× | 0.995× |
+| RTX 4070 Ti | 1.728 → 1.032 | 1.674× | 1.737 → 1.065 | 1.632× | 0.997× |
+| RTX 4070 Ti SUPER | 1.704 → 1.051 | 1.621× | 1.774 → 1.120 | 1.585× | 0.997× |
+| RTX 4090 | 1.856 → 1.113 | 1.667× | 1.856 → 1.120 | 1.658× | 0.997× |
+| RTX 5070 Ti | 1.664 → 1.024 | 1.625× | 1.696 → 1.024 | 1.656× | 1.000× |
+| RTX 5090 | 1.728 → 1.088 | 1.588× | 1.760 → 1.087 | 1.620× | 0.999× |
+
+- **Decision.** Pass the number of accepted drafts directly to QSA commit. The scalar and packed tail kernels add the anchor as a compile-time constant. Remove the count-only kernel and its 256-byte round allocation. Other callers retain the row-count contract. This change is based on #1901 and requires neither the PLE operator nor a revised cache layout. A trial with an unconditional runtime add cost 3.2% on a packed row-count control locally, so the final variant resolves the units at launch. Checked complete BF16 key and I32 position buffers against a CPU oracle, mixed accepted counts including -1, permuted rows, three-axis positions, packed and unaligned inputs, and both counting conventions.
