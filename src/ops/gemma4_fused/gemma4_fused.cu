@@ -876,6 +876,7 @@ __global__ void token_norm_kernel(const std::int32_t* __restrict__ ids,
                                   float scale, const __nv_bfloat162* __restrict__ weight, float eps,
                                   __nv_bfloat162* __restrict__ x, __nv_bfloat162* __restrict__ out,
                                   int input_d) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
     // rounded_dispatch reserves ten passes for the fixed 5120-wide row.
     const int d    = Passes == 10 ? 5120 : input_d;
     const auto src = std::int64_t(ids[blockIdx.x]) * (d / 2);
@@ -926,6 +927,7 @@ __global__ void token_norm_kernel(const std::int32_t* __restrict__ ids,
 template <int Block, int Passes, bool FourTerms>
 __global__ void scale_norm_kernel(__nv_bfloat162* x, float scale, const __nv_bfloat162* weight,
                                   float eps, __nv_bfloat162* out, int d) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
     const auto base = std::int64_t(blockIdx.x) * (d / 2);
     __nv_bfloat162 values[Passes], w[Passes];
 #pragma unroll
