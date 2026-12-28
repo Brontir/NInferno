@@ -206,6 +206,31 @@ int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed, bool in
     return failures;
 }
 
+int conv_add_case(int tokens, bool in_place) {
+    constexpr int channels = 2304;
+    const int count        = tokens * channels;
+    auto values            = bf16_values(count, 116u, -1.f, 1.f);
+    auto skip              = bf16_values(count, 117u, -1.f, 1.f);
+    auto x = to_device_bf16(values), residual = to_device_bf16(skip);
+    std::vector<float> gains(4 * channels), history(3 * channels);
+    fill_uniform(gains, 118u, -0.5f, 0.5f);
+    fill_uniform(history, 119u, -1.f, 1.f);
+    auto w = to_device_f32(gains), sa = to_device_f32(history), sb = to_device_f32(history);
+    DeviceBuffer tmp(count * 2), storage(count * 2);
+    Tensor input(x.p, DType::BF16, {channels, tokens}),
+        branch(tmp.p, DType::BF16, {channels, tokens});
+    Tensor add(residual.p, DType::BF16, {channels, tokens}),
+        out(in_place ? x.p : storage.p, DType::BF16, {channels, tokens});
+    Tensor weight(w.p, DType::FP32, {4, channels});
+    ops::inkling2_conv(input, weight, {}, 1, {static_cast<float*>(sa.p)}, branch, nullptr);
+    ops::inkling2_conv(input, weight, {}, 1, {static_cast<float*>(sb.p)}, out, nullptr, &add);
+    cuda_synchronize();
+    auto expected = from_device<std::uint16_t>(tmp, count);
+    for (int i = 0; i < count; ++i) expected[i] = f32_to_bf16(skip[i] + bf16_to_f32(expected[i]));
+    return expected != from_device<std::uint16_t>(out.data, count) ||
+           from_device<float>(sa, history.size()) != from_device<float>(sb, history.size());
+}
+
 int control_case(int hidden, int tokens, std::uint32_t seed) {
     const std::size_t n = std::size_t(hidden) * tokens;
     auto cur = bf16_values(n, seed, -3, 3), msg = bf16_values(n, seed + 1, -3, 3);
@@ -463,6 +488,10 @@ int main() {
     failures += conv_case(1032, 8, true, 62u, true);
     failures += conv_case(2304, 1, false, 63u, true);
     failures += conv_batch_case(1024, 8, 65u);
+    for (int t : {1, 4, 8, 9, 21, 128}) {
+        failures += conv_add_case(t, false);
+        failures += conv_add_case(t, true);
+    }
     failures += control_case(2304, 3, 71u);
     failures += prepare_case(true, 81u);
     failures += prepare_case(false, 91u);

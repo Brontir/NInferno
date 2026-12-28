@@ -68,6 +68,8 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
  * per head and token; C % heads == 0). The state of batch row b is the FP32 [C, 3] plane at
  * state.data + slot_b * state.slot_stride, slot_b = state.slots[b] (device I32 [B]; null: b),
  * read and replaced; the rows' planes are distinct. T >= 1.
+ * With a residual (static taps only), round y to BF16 before adding the
+ * contiguous BF16 [C,T,B] residual and rounding the output again.
  */
 struct Inkling2ConvState {
     float* data               = nullptr;
@@ -76,7 +78,8 @@ struct Inkling2ConvState {
 };
 
 void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, std::int32_t heads,
-                   const Inkling2ConvState& state, Tensor& out, cudaStream_t stream);
+                   const Inkling2ConvState& state, Tensor& out, cudaStream_t stream,
+                   const Tensor* residual = nullptr);
 
 /**
  * Op: loop controller update (graph::control), the elementwise half after the low-rank pair.
