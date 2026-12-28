@@ -1617,6 +1617,75 @@ const char* qname(QType q) {
     }
 }
 
+// Cover both static fan-ins and adjacent dynamic values. The last CTA has
+// just one live vector. Expert slots are deliberately out of order.
+int check_combine_order() {
+    if (filtering()) return 0;
+    namespace moe = ops::detail::moe;
+    DeviceContext context;
+    constexpr int tokens = 3, hidden = 520;
+    for (const int k : {1, 2, 3, 4, 6, 8, 12}) {
+        const int slots = tokens * k;
+        std::vector<std::uint16_t> y(slots * hidden), out(tokens * hidden), expected(out.size());
+        std::vector<std::uint16_t> shared(out.size()), gate(tokens, to_bf16(0.0));
+        std::vector<int> index(slots);
+        std::vector<float> weights(slots);
+        for (int i = 0; i < slots; ++i) {
+            index[i]   = slots - i - 1;
+            weights[i] = float(i + 1) / 37.0f;
+            for (int c = 0; c < hidden; ++c) {
+                y[i * hidden + c] = to_bf16(((13 * i + 19 * c) % 47 - 23) * 0.125);
+            }
+        }
+        const auto upload = [&](const auto& values) {
+            DeviceBuffer b(values.size() * sizeof(values[0]));
+            check(cudaMemcpyAsync(b.p, values.data(), b.bytes, cudaMemcpyHostToDevice,
+                                  context.stream),
+                  "combine input");
+            return b;
+        };
+        auto dy = upload(y), di = upload(index), dw = upload(weights), dg = upload(gate);
+        for (int flags = 0; flags < 4; ++flags) {
+            for (int i = 0; i < tokens * hidden; ++i) {
+                shared[i] = to_bf16((i % 5 - 2) * 0.25);
+                out[i]    = to_bf16((i % 11 - 5) * 0.03125);
+                float sum = 0.0f;
+                for (int j = 0; j < k; ++j) {
+                    const int at = (i / hidden) * k + j;
+                    const float x =
+                        static_cast<float>(from_bf16(y[index[at] * hidden + i % hidden]));
+                    sum = std::fma(weights[at], x, sum);
+                }
+                if (flags & 2) sum = std::fma(0.5f, static_cast<float>(from_bf16(shared[i])), sum);
+                if (flags & 1) sum += static_cast<float>(from_bf16(out[i]));
+                expected[i] = to_bf16(sum);
+            }
+            auto ds = upload(shared), result = upload(out);
+            const moe::CombineArgs args{dy.p,
+                                        static_cast<const int*>(di.p),
+                                        static_cast<const float*>(dw.p),
+                                        flags & 2 ? ds.p : nullptr,
+                                        flags & 2 ? dg.p : nullptr,
+                                        result.p,
+                                        hidden,
+                                        k,
+                                        tokens,
+                                        flags & 1,
+                                        0};
+            moe::launch_combine(args, context.stream);
+            check(cudaMemcpyAsync(out.data(), result.p, result.bytes, cudaMemcpyDeviceToHost,
+                                  context.stream),
+                  "combine");
+            context.synchronize();
+            if (out != expected) {
+                std::cerr << "slot combine mismatch at k=" << k << " flags=" << flags << '\n';
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 // The load-time tuner (ops::tune_moe): its plans are in place after it runs and moe() takes them
@@ -2928,6 +2997,7 @@ int main(int argc, char** argv) {
     try {
         if (runs("layers")) failures += check_expected_bytes();
         if (runs("layers")) failures += check_told_bytes();
+        if (runs("layers")) failures += check_combine_order();
         if (runs("layers")) failures += check_short_plan();
         if (runs("layers")) failures += check_router_route();
         // 1. Random geometries in every expert format.

@@ -86,7 +86,9 @@ void launch_route_short(const SelectArgs& select, const PlanArgs& plan, cudaStre
 // loop that loaded one run at a time, the same bytes (one CTA per token with a load per k waited
 // on L2 eight times; Qwen3.6-35B 1.86 -> 1.40 us, Nemotron 2.48 -> 1.36 us, Gemma 4 26B 2.31 ->
 // 1.22 us in a graph, RTX 5090).
+template <int FixedK>
 __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a) {
+    const int top_k = FixedK != 0 ? FixedK : a.top_k;
     // CombineArgs::pdl: y comes from the down stage.
     pdl::wait_for_dependencies();
     if (threadIdx.x == 0) pdl::trigger_dependents();
@@ -96,8 +98,8 @@ __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a)
     if (h >= a.hidden) return;
     const auto* y    = static_cast<const __nv_bfloat16*>(a.y);
     auto* out        = static_cast<__nv_bfloat16*>(a.out) + static_cast<std::int64_t>(t) * a.hidden;
-    const int* slots = a.slot_of + static_cast<std::int64_t>(t) * a.top_k;
-    const float* weights = a.weights + static_cast<std::int64_t>(t) * a.top_k;
+    const int* slots     = a.slot_of + static_cast<std::int64_t>(t) * top_k;
+    const float* weights = a.weights + static_cast<std::int64_t>(t) * top_k;
     uint4 shared{};
     uint4 residual{};
     if (a.shared != nullptr) {
@@ -111,12 +113,12 @@ __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a)
         gate          = 1.0F / (1.0F + expf(-l));
     }
     float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    for (int k0 = 0; k0 < a.top_k; k0 += kCombineBatch) {
+    for (int k0 = 0; k0 < top_k; k0 += kCombineBatch) {
         uint4 raw[kCombineBatch];
         float w[kCombineBatch];
 #pragma unroll
         for (int i = 0; i < kCombineBatch; ++i) {
-            if (k0 + i < a.top_k) {
+            if (k0 + i < top_k) {
                 w[i]   = weights[k0 + i];
                 raw[i] = *reinterpret_cast<const uint4*>(
                     y + static_cast<std::int64_t>(slots[k0 + i]) * a.hidden + h);
@@ -124,7 +126,7 @@ __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a)
         }
 #pragma unroll
         for (int i = 0; i < kCombineBatch; ++i) {
-            if (k0 + i < a.top_k) {
+            if (k0 + i < top_k) {
                 const auto* v = reinterpret_cast<const __nv_bfloat162*>(&raw[i]);
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
@@ -158,6 +160,20 @@ __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a)
 #pragma unroll
     for (int j = 0; j < 4; ++j) o[j] = __floats2bfloat162_rn(acc[2 * j], acc[2 * j + 1]);
     *reinterpret_cast<uint4*>(out + h) = packed;
+}
+
+template <int K>
+void launch_combine_k(const CombineArgs& args, cudaStream_t stream) {
+    const dim3 grid(
+        static_cast<unsigned>(args.tokens),
+        static_cast<unsigned>((args.hidden / 8 + kCombineThreads - 1) / kCombineThreads));
+    if (args.pdl != 0) {
+        CUDA_CHECK(pdl::launch_dependent({grid, dim3(kCombineThreads), 0, stream},
+                                         combine_kernel<K>, args));
+        return;
+    }
+    combine_kernel<K><<<grid, kCombineThreads, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
 }
 
 } // namespace
@@ -220,16 +236,14 @@ void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStre
 }
 
 void launch_combine(const CombineArgs& args, cudaStream_t stream) {
-    const dim3 grid(
-        static_cast<unsigned>(args.tokens),
-        static_cast<unsigned>((args.hidden / 8 + kCombineThreads - 1) / kCombineThreads));
-    if (args.pdl != 0) {
-        CUDA_CHECK(
-            pdl::launch_dependent({grid, dim3(kCombineThreads), 0, stream}, combine_kernel, args));
-        return;
+    switch (args.top_k) {
+    case 2:
+        return launch_combine_k<2>(args, stream);
+    case 4:
+        return launch_combine_k<4>(args, stream);
+    default:
+        return launch_combine_k<0>(args, stream);
     }
-    combine_kernel<<<grid, kCombineThreads, 0, stream>>>(args);
-    CUDA_CHECK(cudaGetLastError());
 }
 
 } // namespace ninferno::ops::detail::moe
