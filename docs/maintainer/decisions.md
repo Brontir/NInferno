@@ -11768,3 +11768,27 @@ The texts stay the same: ten answers of Gemma 4 12B at temperature 0, one reques
 **What the tests of a kernel alone do not see.** The audit of early launches (`pdl_sass_audit`) named four new kernels that read before they wait for the one ahead. All four read what is finished by then, and say so in its list now; one of them was safe only because a field was left at zero, and sets it itself now.
 
 **Left.** The vector family of kernels is faster and the fit still ranks it by its old races (#2122).
+
+## 271. A round of NVFP4 weights past 16 columns is ranked: neither the prefill's one summation order nor the kernel of 4-bit activations is a round's (28.12, the exam on five boards, live pairs on two)
+
+**Question.** After the December drafts (270) the engine's choice was held to the fastest route timed on the board, for every linear of a served model at 1 to 32 columns. Up to 8 columns it lost 0 to 2 % on five boards. At 24 and 32 an RTX 4090 with NVIDIA's NVFP4 file of Qwen3.8 27B lost 47 and 37 %, nearly all of it in the head: 2,412 us where the fastest route takes 1,046. And an RTX 5090 served Muse Glimmer 1.5 in NVFP4 at 117 tok/s to four requests, where its Q4_K file of the same size gives 207.
+
+**Cause.** Two rules from before the ranking read the width of a call and not what it is for. An NVFP4 call of 17 tokens or more on 16-bit activations takes one summation order at every width, so that the bytes of a prompt do not follow the size of its chunks. And on sm_120a a call of 17 tokens or more takes the W4A4 tile where the artifact allows 4-bit activations; the rule's own comment kept it from T <= 16, "which is where decode and speculative verify run". A round of eight requests with two drafts is 24 columns, one of four with seven 32.
+
+**Decision.** Both hold outside a round. A round says how many sequences it carries (`ops::round_lanes`), and no chunk size reaches its bytes: its verify is already summed one way at 8 columns and another at 16. It is ranked at every width the races hold. The ranking does not score the W4A4 tile, which no race holds.
+
+**Measured.** Automatic starts, forty ordinary questions, servers in turn, tokens a second a request:
+
+| board, file | requests | before | after | |
+|---|---:|---:|---:|---:|
+| RTX 5090, Muse Glimmer 1.5 30B | 4 | 117.7 | 144.3 | +23 % |
+| | 8 | 89.8 | 110.8 | +23 % |
+| | 2 | 137.4 | 165.8 | +21 % |
+| RTX 4090, Qwen3.8 27B (NVIDIA) | 1 | 166.1 | 166.1 | 0 |
+| | 4 | 110.3 | 113.2 | +2.6 % |
+| | 6 | 82.6 | 84.6 | +2.4 % |
+| | 8 | 73.5 | 75.6 | +2.9 % |
+
+**Left.** NVFP4 has no ring tile, which is what keeps Glimmer's file behind its GGUF at several requests (#2132). A head left in BF16 (Red Hat's Gemma 4 12B) is ranked wrong from 12 columns on, and the wide tile is ahead of the ring tile for a Q4_K head at 24 and 32 columns on an RTX 4070 Ti SUPER; both need races (#2129).
+
+**What would reverse it.** A round that has to give the bytes of a prefill of the same tokens. The invariant profile, which promises that, is not touched.

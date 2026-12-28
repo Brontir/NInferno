@@ -234,9 +234,12 @@ constexpr NamedAuthority kSelectAuthorities[] = {
 // ---- auto: the measured answers ---------------------------------------------------------------
 
 // An NVFP4 A16 call of 17 tokens or more: the scope of the half-L2 rule, and the calls the rest of
-// the automatic selection treats as the prefill profile's (nvfp4_promoted).
+// the automatic selection treats as the prefill profile's (nvfp4_promoted). Not a round's (its
+// lanes are set, ops::round_lanes): no chunk's size reaches its bytes, and a verify of 24 columns
+// is ranked as one of 16 is. On an RTX 4090 the prefill route took 2.41 ms for Qwen3.8 27B's head
+// at 24 columns, the fastest 1.05.
 bool nvfp4_a16_wide(const Ask& ask, const Problem& problem, const Weight& weight) {
-    return problem.qtype == QType::NVFP4 && ask.tokens >= kPrefillBandMinTokens &&
+    return problem.qtype == QType::NVFP4 && ask.lanes == 0 && ask.tokens >= kPrefillBandMinTokens &&
            !allows_w4a4(weight, problem.policy) && !allows_w4a8(weight, problem.policy);
 }
 
@@ -386,9 +389,10 @@ constexpr NamedAuthority kAutoAuthorities[] = {
 
 // ---- rules: the shape-class heuristic -----------------------------------------------------------
 
-// A4 only where the policy allows it, and never at T <= 16, which is where decode and speculative
-// verify run.
+// A4 only where the policy allows it, never at T <= 16, and never in a round, however many columns
+// its sequences make together: decode and speculative verify keep 16-bit activations.
 std::optional<RouteAnswer> w4a4_rule(const Ask& ask, const Problem& problem, const Weight& weight) {
+    if (ask.lanes != 0) return std::nullopt;
     if (ask.tokens < kPrefillBandMinTokens || !allows_w4a4(weight, problem.policy))
         return std::nullopt;
     const Route r{Family::W4a4Mma, static_cast<std::uint8_t>(

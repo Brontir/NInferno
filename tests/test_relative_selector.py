@@ -246,6 +246,31 @@ class RelativeSelector(unittest.TestCase):
         if narrow["fit_tokens"] >= 16:
             self.ranked(narrow)
 
+    def test_a_round_of_wide_nvfp4_a16_is_ranked(self):
+        # The one summation order is a prefill's, whose bytes must not follow its chunk's size. A
+        # round (its lanes are set) has no chunk: past 16 tokens it is ranked as below them, one
+        # request's as several requests', whether or not the half-L2 rule would take the call.
+        base = projection(self.pci, format="nvfp4", policy="a16", n=5120, k=5120, relative=True)
+        for n, k in ((5120, 5120), (43008, 5376), (248320, 5120)):
+            for tokens in (17, 24, 32):
+                call = dict(base, n=n, k=k, tokens=tokens)
+                for answer in self.query([dict(call, lanes=1), dict(call, lanes=8)]):
+                    self.assertNotEqual(answer["relative_abstain"], "profile", call)
+                    self.assertNotEqual(answer["authority"], "nvfp4-half-l2", call)
+                    if answer["fit_tokens"] >= tokens and answer["relative_abstain"] == "none":
+                        self.assertEqual(answer["authority"], "relative", call)
+
+    def test_no_round_takes_four_bit_activations(self):
+        # Under AllowA4 a prompt's chunk may run the W4A4 tile. A round never does, at any width: the
+        # tile was up to 2.2 times slower there, and rounds of 16 columns and less never took it.
+        base = projection(self.pci, format="nvfp4", policy="a4", n=3840, k=15360, relative=True)
+        for n, k, epilogue in ((3840, 15360, "store"), (512, 3840, "store"), (15360, 3840, "swiglu")):
+            for tokens in (16, 24, 32, 64):
+                call = dict(base, n=n, k=k, epilogue=epilogue, tokens=tokens)
+                for answer in self.query([dict(call, lanes=1), dict(call, lanes=8)]):
+                    self.assertFalse(answer["executed"].startswith("w4a4"), call)
+                    self.assertNotEqual(answer["authority"], "w4a4-rule", call)
+
     def test_opt_in_and_row_isolation(self):
         base = projection(self.pci)
         trial = dict(base, relative=True)

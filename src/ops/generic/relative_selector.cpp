@@ -104,6 +104,8 @@ std::vector<RelativeCandidate> rank(const DeviceClass& d, const Problem& p, cons
                                     int tokens, int k_warps) {
     std::vector<RelativeCandidate> candidates;
     admitted(p, w, tokens, k_warps, [&](Route r) {
+        // No race holds the kernel of 4-bit activations, and no round takes it (w4a4_rule).
+        if (r.family == Family::W4a4Mma) return;
         const auto score = relative_score(d, p, tokens, r);
         if (score && std::isfinite(*score)) candidates.push_back({r, *score});
     });
@@ -144,7 +146,8 @@ Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
     if (ask.policy != RoutePolicy::Relative) return {nullptr, Policy};
     if (ask.profile != Profile::Speed) return {nullptr, Profile};
     if (ask.tokens < 1 || ask.lanes < 0 || ask.lanes > ask.tokens ||
-        ask.lanes > static_cast<int>(kMaximumConcurrency) || a4_candidate(p, w, ask.tokens) ||
+        ask.lanes > static_cast<int>(kMaximumConcurrency) ||
+        (ask.lanes == 0 && a4_candidate(p, w, ask.tokens)) ||
         (p.epilogue != Epilogue::Store && p.epilogue != Epilogue::AddResidual &&
          p.epilogue != Epilogue::SwiGlu) ||
         p.n < 1 || p.n > max_dim || p.k < 1 || p.k > max_dim || w.qtype != p.qtype || w.k != p.k ||

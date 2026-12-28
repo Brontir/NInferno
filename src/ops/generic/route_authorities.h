@@ -279,8 +279,9 @@ struct NamedAuthority {
                                                  const Problem& problem, const Weight& weight);
 
 // The Ask the authorities after the half-L2 rule see, and the ranking with them: an NVFP4 A16
-// call of 17 tokens or more as the prefill profile's. Such a call takes one summation order at
-// every width (route_authorities.cpp nvfp4_half_l2), which no speed ranking may reorder.
+// call of 17 tokens or more outside a round as the prefill profile's. Such a call takes one
+// summation order at every width (route_authorities.cpp nvfp4_half_l2), which no speed ranking may
+// reorder.
 [[nodiscard]] Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight);
 
 // The summation order such a call keeps, for the ranking: nullopt for any other call; the K
