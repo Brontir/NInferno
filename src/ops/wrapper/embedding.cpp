@@ -1,5 +1,6 @@
 // ninferno::ops - embedding wrapper: public api validation and qtype dispatch.
 #include "ninferno/ops/embedding.h"
+#include "ninferno/ops/scalar.h"
 
 #include "ops/common/math.h"
 #include "ops/common/tensor_checks.h"
@@ -263,10 +264,15 @@ void embedding(const Tensor& ids, const Weight& table, Tensor& out, cudaStream_t
     }
 }
 
-void masked_embedding(const Tensor& anchors, const Tensor& lengths, const Tensor& valid_columns,
-                      std::int32_t mask_id, const Weight& table, Tensor& ids, Tensor& positions,
-                      Tensor& out, cudaStream_t stream) {
+namespace {
+
+void build_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor valid_columns,
+                            std::int32_t mask_id, const Weight& table, Tensor& ids,
+                            Tensor& positions, Tensor& out, bool full, cudaStream_t stream) {
     detail::validate_masked_block(anchors, lengths, valid_columns, mask_id, ids, positions);
+    if (full && (overlaps(valid_columns, anchors) || overlaps(valid_columns, lengths))) {
+        throw std::invalid_argument("full_masked_embedding: extent overlaps input");
+    }
     const Tensor flat_ids = ids.view({ids.ne[0] * ids.ne[1]});
     require_out_shape(flat_ids, out);
     require_non_empty_tensors(flat_ids, out);
@@ -281,7 +287,7 @@ void masked_embedding(const Tensor& anchors, const Tensor& lengths, const Tensor
         require_dense_metadata(table, out);
         if (!table.qdata) throw std::invalid_argument("masked_embedding: null table");
         detail::masked_embedding_dense_launch(anchors, lengths, valid_columns, mask_id, table, ids,
-                                              positions, out, stream);
+                                              positions, out, full, stream);
         return;
     }
     const bool q6  = table.qtype == QType::Q6_G64_FP16;
@@ -298,12 +304,29 @@ void masked_embedding(const Tensor& anchors, const Tensor& lengths, const Tensor
         else
             require_fp8_metadata(table, out);
         detail::masked_embedding_quant_launch(anchors, lengths, valid_columns, mask_id, table, ids,
-                                              positions, out, stream);
+                                              positions, out, full, stream);
         return;
     }
+    if (full) fill_i32(valid_columns, ids.ne[0], stream);
     detail::prepare_masked_block_launch(anchors, lengths, valid_columns, mask_id, ids, positions,
                                         ids.ne[0], stream);
     embedding(flat_ids, table, out, stream);
+}
+
+} // namespace
+
+void masked_embedding(const Tensor& anchors, const Tensor& lengths, const Tensor& valid_columns,
+                      std::int32_t mask_id, const Weight& table, Tensor& ids, Tensor& positions,
+                      Tensor& out, cudaStream_t stream) {
+    build_masked_embedding(anchors, lengths, valid_columns, mask_id, table, ids, positions, out,
+                           false, stream);
+}
+
+void full_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor& valid_columns,
+                           std::int32_t mask_id, const Weight& table, Tensor& ids,
+                           Tensor& positions, Tensor& out, cudaStream_t stream) {
+    build_masked_embedding(anchors, lengths, valid_columns, mask_id, table, ids, positions, out,
+                           true, stream);
 }
 
 } // namespace ninferno::ops

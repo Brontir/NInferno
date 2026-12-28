@@ -631,6 +631,24 @@ int masked_quantized_case(Table& table, int d, int anchor, int mask) {
                                  expected_positions);
         failures +=
             ii.verify_guards("ids") + pp.verify_guards("positions") + yy.verify_guards("rows");
+        // A full block ignores poisoned old extents and supplies the
+        // live-column counts for the following attention operators.
+        Tensor extent(vv.p, DType::I32, {batch});
+        CUDA_CHECK(cudaMemset(vv.p, 0xFF, vv.bytes));
+        ops::full_masked_embedding(Tensor(aa.p, DType::I32, {batch}),
+                                   Tensor(ll.p, DType::I32, {batch}), extent, mask, table.weight(),
+                                   ids, pos, out, nullptr);
+        cuda_synchronize();
+        for (int i = 0; i < columns; ++i) expected_positions[i] = lengths[i / width] + i % width;
+        failures += verify_exact("full extents", from_device<std::int32_t>(vv, batch),
+                                 std::vector<std::int32_t>(batch, width));
+        failures += verify_quantized("full quantized rows", yy, table.oracle(expected_ids));
+        failures += verify_exact("full positions", guarded_to_host<std::int32_t>(pp, columns),
+                                 expected_positions);
+        failures +=
+            verify_exact("full ids", guarded_to_host<std::int32_t>(ii, columns), expected_ids);
+        failures += ii.verify_guards("full ids") + pp.verify_guards("full positions") +
+                    yy.verify_guards("full rows");
         failures += table.verify_unchanged("masked table");
     }
     return failures;

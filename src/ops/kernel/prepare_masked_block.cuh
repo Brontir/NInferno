@@ -27,19 +27,27 @@ __global__ void prepare_masked_block_kernel(const std::int32_t* anchors,
 struct MaskedBlockRows {
     const std::int32_t* anchors;
     const std::int32_t* lengths;
-    const std::int32_t* valid;
+    std::int32_t* valid;
     std::int32_t* ids;
     std::int32_t* positions;
     int mask;
     int width;
 
+    template <bool Full>
     __device__ __forceinline__ void emit(int b, int column, int id) const {
         const int offset  = b * width + column;
         ids[offset]       = id;
-        positions[offset] = lengths[b] + min(column, valid[b] - 1);
+        if constexpr (Full) {
+            // Column zero has one writer. No other lane reads this output.
+            if (column == 0) valid[b] = width;
+            positions[offset] = lengths[b] + column;
+        } else {
+            positions[offset] = lengths[b] + min(column, valid[b] - 1);
+        }
     }
 };
 
+template <bool Full>
 __global__ void prepare_masked_dense_kernel(MaskedBlockRows rows, const uint4* table, uint4* out,
                                             int vectors) {
     const int batch = blockIdx.z, column = blockIdx.y;
@@ -48,7 +56,7 @@ __global__ void prepare_masked_dense_kernel(MaskedBlockRows rows, const uint4* t
     const int id             = column == 0 ? rows.anchors[batch] : rows.mask;
     const std::int64_t token = batch * rows.width + column;
     out[token * vectors + j] = table[static_cast<std::int64_t>(id) * vectors + j];
-    if (j == 0) rows.emit(batch, column, id);
+    if (j == 0) rows.emit<Full>(batch, column, id);
 }
 
 enum class MaskedCodec { Q6, Q8, Fp8 };
@@ -103,7 +111,7 @@ __device__ __forceinline__ MaskedQuartet masked_decode(int id, int k, int stride
 // one mask quartet and writes it into up to four adjacent proposal columns.
 inline constexpr int kMasksPerGroup = 4;
 
-template <MaskedCodec Codec>
+template <MaskedCodec Codec, bool Full>
 __global__ void prepare_masked_quant_kernel(MaskedBlockRows rows, const std::uint8_t* codes,
                                             const std::uint8_t* high, const std::uint8_t* scales,
                                             MaskedQuartet* out, int dim, int stride) {
@@ -118,7 +126,7 @@ __global__ void prepare_masked_quant_kernel(MaskedBlockRows rows, const std::uin
         const std::int64_t token   = batch * rows.width + start + i;
         out[token * (dim / 4) + j] = values;
     }
-    if (blockIdx.x == 0 && threadIdx.x < count) rows.emit(batch, start + threadIdx.x, id);
+    if (blockIdx.x == 0 && threadIdx.x < count) rows.emit<Full>(batch, start + threadIdx.x, id);
 }
 
 } // namespace ninferno::ops
