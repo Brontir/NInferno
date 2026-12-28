@@ -2301,7 +2301,7 @@ the 256-row boundary and checks the decoded rows against a CPU reference.
 
 #### Measurements
 
-Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA29 parent.
 Two ABBA passes with different seeds. Each leg uses the median of seven
 warm CUDA event times with reused buffers. Compute the ratio of the two leg
 means per comparison, then geometric means across comparisons. The minimum
@@ -2324,3 +2324,54 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | D64 and D128 | 5760 | 1.792 | 1.522 | 1.178× | 1.052× | 5760 | 0 |
 | D256 and D512 | 5760 | 2.205 | 1.722 | 1.281× | 1.014× | 5730 | 0 |
 | Paged | 5760 | 2.019 | 1.651 | 1.223× | 1.034× | 5747 | 0 |
+
+### NA30. Stripe wide BF16 input rows into the single-byte cache codec
+
+- Gap-map regime and counted law. A 512-value encoder lane holds sixteen values and requests eight 32-bit operands at stride 32 bytes. Consume 16-byte stripes directly per half-row with coalesced code stores using the shared maximum.
+- Prediction before timing. 1.05–1.5x speedup for D256 and D512 appends beyond one wave. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Read eight adjacent BF16 values per lane in each of two contiguous
+warp-wide stripes. Use one warp maximum over both stripes, then store
+the two packed stripes in their original positions. Only aligned D512
+input pointers participate. Keep the parent schedule on small grids and
+the pair loader for unaligned views. The row codec is unchanged.
+
+This is the two-plane throughput path. NA29 optimizes the separate-plane
+latency path. Compare against its unchanged two-plane parent on 257–4096
+rows, with page tables, wrap, stored tails, both single-byte codecs and
+unaltered output and scale bytes checked throughout. Four-value stripes
+were also tried. Above 4096 rows both layouts approached memory bandwidth
+and saved less than 5% so that range keeps the original implementation.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA29 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 172 | 12.049 | 11.440 | 1.053× | 0.971× | 106 | 8 |
+| 2080ti | 172 | 5.674 | 4.765 | 1.191× | 0.978× | 127 | 8 |
+| 3090 | 172 | 4.180 | 3.870 | 1.080× | 0.992× | 133 | 5 |
+| 4060ti | 172 | 3.710 | 3.335 | 1.112× | 0.981× | 147 | 7 |
+| 4070tis | 172 | 2.992 | 2.736 | 1.093× | 0.979× | 137 | 5 |
+| 4070ti | 172 | 3.081 | 2.724 | 1.131× | 1.002× | 142 | 0 |
+| 4090 | 172 | 2.735 | 2.496 | 1.096× | 0.980× | 153 | 11 |
+| 5070ti | 172 | 2.717 | 2.522 | 1.077× | 0.992× | 143 | 2 |
+| 5090 | 172 | 2.448 | 2.256 | 1.085× | 1.000× | 159 | 1 |
+| All | 1548 | 3.831 | 3.478 | 1.101× | 0.971× | 1247 | 47 |
+| Through 1024 rows | 792 | 2.959 | 2.636 | 1.123× | 1.012× | 780 | 0 |
+| Larger | 756 | 5.022 | 4.651 | 1.080× | 0.971× | 467 | 47 |

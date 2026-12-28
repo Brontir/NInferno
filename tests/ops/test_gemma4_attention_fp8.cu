@@ -543,6 +543,8 @@ int main() {
                 failures += run(g, {1, edge, Call::Short});
                 failures += run(g, {1, edge + 1, Call::Uneven});
             }
+            // The 256-column history append spans both D512 stripes.
+            if (g.head_dim == 512 && g.kv_heads == 2) failures += run(g, {1, 259, Call::Short});
             for (const Call& c : kCalls) {
                 if (c.block && (g.head_dim != 256 || g.window == 0)) { continue; }
                 failures += run(g, c);

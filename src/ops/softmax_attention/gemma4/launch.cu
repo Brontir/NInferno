@@ -816,9 +816,17 @@ void gemma4_kv_append_launch(const Tensor& k, const Tensor& v, const Tensor& pos
             // a short grid. Keep the two-plane loop for throughput.
             const std::int64_t rows = columns * kv_heads;
             const bool separate     = rows <= 256;
-            const auto encode       = separate ? gemma4_kv_append_fp8_kernel<D, true>
+            auto encode             = separate ? gemma4_kv_append_fp8_kernel<D, true>
                                                : gemma4_kv_append_fp8_kernel<D, false>;
-            const unsigned threads  = separate ? 128 : 256;
+            if constexpr (D == 512) {
+                // Keep scalar pair loads for offset BF16 views. The
+                // striped form reads aligned chunks of eight elements.
+                const auto addresses = reinterpret_cast<std::uintptr_t>(k.data) |
+                                       reinterpret_cast<std::uintptr_t>(v.data);
+                if (!separate && rows <= 4096 && (addresses & 15u) == 0)
+                    encode = gemma4_kv_append_fp8_kernel<D, false, true>;
+            }
+            const unsigned threads = separate ? 128 : 256;
             const dim3 grid(static_cast<unsigned>(div_up<std::int64_t>(rows, threads / 32)),
                             separate ? 2 : 1);
             encode<<<grid, threads, 0, stream>>>(

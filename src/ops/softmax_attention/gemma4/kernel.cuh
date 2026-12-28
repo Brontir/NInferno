@@ -1541,7 +1541,7 @@ __launch_bounds__(256) __global__
 // FP8 planes: one warp per row (one column of one KV head), which quantizes it with the row codec
 // of fp8_row.cuh. Column c of the call belongs to batch row c / row_tokens; a column past the
 // row's stored count writes nothing.
-template <int D, bool SeparatePlanes>
+template <int D, bool SeparatePlanes, bool Striped = false>
 __launch_bounds__(256) __global__
     void gemma4_kv_append_fp8_kernel(const __nv_bfloat16* __restrict__ k,
                                      const __nv_bfloat16* __restrict__ v,
@@ -1566,9 +1566,38 @@ __launch_bounds__(256) __global__
                              static_cast<std::int64_t>(head) * kv.capacity + slot; // row index
 #pragma unroll
     for (int i = 0; i < (SeparatePlanes ? 1 : 2); ++i) {
-        const int plane          = SeparatePlanes ? static_cast<int>(blockIdx.y) : i;
-        const __nv_bfloat16* src = (plane == 0 ? k : v) + row * D + lane * E;
-        float x[E];
+        const int plane = SeparatePlanes ? static_cast<int>(blockIdx.y) : i;
+        if constexpr (Striped) {
+            static_assert(D == 512 && !SeparatePlanes);
+            // Preserve the codec's full row maximum, but store the two
+            // D512 half rows as separately coalesced warp stripes.
+            const auto* src      = (plane == 0 ? k : v) + row * D;
+            auto* codes          = (plane == 0 ? cache_k : cache_v) + dst * D;
+            auto* scales         = (plane == 0 ? k_scale : v_scale) + dst;
+            constexpr int Chunk  = 8;
+            constexpr int Pieces = E / Chunk;
+            float values[Pieces][Chunk];
+            float peak = 0.f;
+#pragma unroll
+            for (int p = 0; p < Pieces; p++) {
+                const auto v = load_vec<uint4>(src + (p * 32 + lane) * Chunk);
+#pragma unroll
+                for (int j = 0; j < Chunk; j++) {
+                    const float f = __bfloat162float(reinterpret_cast<const __nv_bfloat16*>(&v)[j]);
+                    values[p][j]  = f;
+                    peak          = fmaxf(peak, fabsf(f));
+                }
+            }
+            float scale, inverse;
+            detail::gemma4_fp8_row_scale(warp_max(peak), scale, inverse);
+#pragma unroll
+            for (int p = 0; p < Pieces; p++)
+                detail::gemma4_fp8_store<Chunk>(codes + (p * 32 + lane) * Chunk, values[p],
+                                                inverse);
+            if (lane == 0) *scales = scale;
+        } else {
+            const __nv_bfloat16* src = (plane == 0 ? k : v) + row * D + lane * E;
+            float x[E];
 #pragma unroll
         for (int j = 0; j < E; j += 2) {
             const float2 f = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(src + j));
@@ -1577,7 +1606,7 @@ __launch_bounds__(256) __global__
         }
         detail::gemma4_fp8_store_row<E>((plane == 0 ? cache_k : cache_v) + dst * D,
                                         (plane == 0 ? k_scale : v_scale) + dst, x, lane);
+        }
     }
 }
-
 } // namespace ninferno::ops
