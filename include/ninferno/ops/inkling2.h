@@ -48,9 +48,13 @@ struct Inkling2MixOutputs {
 [[nodiscard]] std::size_t inkling2_depth_mix_scratch_bytes(std::int32_t hidden,
                                                            std::int32_t tokens);
 
+/// reuse_bank_squares is only valid for consecutive four-query mixes on the
+/// same unchanged bank, with unchanged shape and the same dedicated scratch
+/// buffer. The first call of every bank must leave it false. Enqueue all of
+/// those calls on the same stream so earlier scratch writes are visible.
 void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, std::int32_t hidden,
                         std::int32_t tokens, const Inkling2MixOutputs& out, const Tensor& scratch,
-                        cudaStream_t stream);
+                        cudaStream_t stream, bool reuse_bank_squares = false);
 
 /**
  * Op: short causal convolution with its state and a residual (graph::convolve).

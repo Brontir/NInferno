@@ -2327,3 +2327,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 22.082 → 12.308 | 66.720 → 41.018 | 1.683× | 1.104× |
 
 - **Decision.** Apply for one query, one to eight states, whole 256-channel chunks at H1024–3072 and at least two rows per SM. Earlier grids and larger banks remain on two kernels. These controls averaged 1.441× with a 0.579× minimum.
+
+### W3F34. Share controller down-projection normalization across the previous loop bank
+- **Regime and cost law.** A looped core reads the same bank and its terminal stream at every message layer. The sum of squares is query independent. Retain the per-state normalization factor across layers of a pass while each layer still computes its own message scores.
+- **Frozen prediction.** 1.1× for repeated four-query message mixes after including the first pass, without changing query-dependent reductions. Test against the fastest existing multi-query depth mix.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.102× geometric mean over 2160 GPU and shape pairs. Minimum 1.004×. Before includes both the sized reductions from WFI04 (505de6869) and the warp-parallel softmax from WFI05 (c15ce5032). The preceding single-query change is inactive here. H2304 cases average 1.103×. The T1 subset averages 1.079×.
+- **Method.** Each sequence is four message mixes on an unchanged bank including the first complete reduction. CUDA Graph replays use 32 sequences below T64, 12 through T128 and four at wider T. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H2304 T1 S3 in μs | H2304 T512 S3 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 25.760 → 25.520 | 452.606 → 414.720 | 1.051× | 1.004× |
+| RTX 2080 Ti | 22.414 → 21.323 | 678.150 → 618.412 | 1.079× | 1.032× |
+| RTX 3090 | 21.135 → 19.408 | 492.718 → 438.400 | 1.115× | 1.054× |
+| RTX 4060 Ti | 15.791 → 14.469 | 781.184 → 693.746 | 1.120× | 1.056× |
+| RTX 4070 Ti | 15.699 → 14.341 | 453.192 → 402.432 | 1.120× | 1.057× |
+| RTX 4070 Ti SUPER | 15.982 → 14.608 | 414.900 → 368.384 | 1.118× | 1.054× |
+| RTX 4090 | 16.358 → 15.031 | 220.376 → 195.694 | 1.111× | 1.049× |
+| RTX 5070 Ti | 15.612 → 14.448 | 379.370 → 336.818 | 1.109× | 1.051× |
+| RTX 5090 | 16.136 → 14.983 | 167.490 → 148.966 | 1.102× | 1.047× |
+
+- **Decision.** Reuse the first partial group only for the loop's four-message bank of one to six states across two or more core layers. Pass entry, changed banks, ordinary callers and larger banks keep the complete reduction.

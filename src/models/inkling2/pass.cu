@@ -61,7 +61,9 @@ std::size_t Pass::work_bytes(const Model& model, std::int32_t columns) {
     // context, the MoE's input and output): below 40 H BF16 rows a column; the projections' own
     // scratch (an A8 call's quantized activation) below 4 H bytes a column more.
     const std::size_t per_column = std::size_t(60) * c.hidden_size * 2;
-    return per_column * columns + moe + (std::size_t(64) << 20);
+    const auto bank_scratch =
+        c.looped() ? ops::inkling2_depth_mix_scratch_bytes(c.hidden_size, columns) : 0;
+    return per_column * columns + bank_scratch + moe + (std::size_t(64) << 20);
 }
 
 Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& positions,
@@ -91,8 +93,15 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
               "stream copy");
         return to;
     };
+    // A pass reads an immutable bank. Keep its FP32 sum-of-squares group
+    // outside the per-visit scope and rebuild it on every core entrance.
+    const auto scratch_words =
+        static_cast<std::int32_t>(ops::inkling2_depth_mix_scratch_bytes(H, n) / 4);
+    const bool retain =
+        c_.looped() && max_bank_ <= ops::kInkling2MaxMixStates / 2 && c_.core_layers() > 1;
+    const Tensor bank_scratch = retain ? work.alloc(DType::FP32, {scratch_words}) : Tensor{};
     const auto mix = [&](const std::vector<Tensor>& states, const Tensor& cur, const Tensor& query,
-                         std::span<Tensor> outs) {
+                         std::span<Tensor> outs, bool messages = false, bool repeat = false) {
         ops::Inkling2MixStates in;
         for (const auto& b : states) { in.data[static_cast<std::size_t>(in.count++)] = b.data; }
         in.data[static_cast<std::size_t>(in.count++)] = cur.data;
@@ -100,10 +109,9 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         for (auto& o : outs) { out.data[static_cast<std::size_t>(out.count++)] = o.data; }
         const Tensor q(query.data, DType::FP32, {H, static_cast<std::int32_t>(outs.size())});
         auto scope           = work.scope();
-        const Tensor scratch = work.alloc(
-            DType::FP32,
-            {static_cast<std::int32_t>(ops::inkling2_depth_mix_scratch_bytes(H, n) / 4)});
-        ops::inkling2_depth_mix(in, q, H, n, out, scratch, s);
+        const bool bank      = messages && retain;
+        const Tensor scratch = bank ? bank_scratch : work.alloc(DType::FP32, {scratch_words});
+        ops::inkling2_depth_mix(in, q, H, n, out, scratch, s, bank && repeat);
     };
     const auto control = [&](const Tensor& cur, const Tensor& msg, const Controller& ctrl) {
         Tensor pair = tmp(2 * H);
@@ -177,7 +185,8 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         Tensor msg[4];
         if (messages) {
             for (auto& m : msg) { m = tmp(H); }
-            mix(bank, bank_out, L.message_query, std::span<Tensor>(msg, 4));
+            mix(bank, bank_out, L.message_query, std::span<Tensor>(msg, 4), true,
+                v.layer != c_.core_start);
         }
         // Attention inputs.
         Tensor in[3] = {cur, cur, cur};

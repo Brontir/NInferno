@@ -89,6 +89,22 @@ int depth_mix_case(int hidden, int tokens, int count, int queries, std::uint32_t
                                      from_device_bf16(device_out[std::size_t(r)], expected.size()),
                                      expected, kBf16Out);
     }
+    if (queries == 4) {
+        fill_uniform(query, seed + 72, -0.5f, 0.5f);
+        auto device_next = to_device_f32(query);
+        Tensor next(device_next.p, DType::FP32, {hidden, queries});
+        ops::inkling2_depth_mix(in, next, hidden, tokens, out, scratch_t, nullptr, true);
+        cuda_synchronize();
+        std::vector<std::vector<std::uint16_t>> repeated;
+        for (auto& d : device_out)
+            repeated.push_back(from_device<std::uint16_t>(d, std::size_t(hidden) * tokens));
+        ops::inkling2_depth_mix(in, next, hidden, tokens, out, scratch_t, nullptr);
+        cuda_synchronize();
+        for (std::size_t r = 0; r < device_out.size(); ++r)
+            failures += verify_exact(
+                "inkling2_depth_mix reuse", repeated[r],
+                from_device<std::uint16_t>(device_out[r], std::size_t(hidden) * tokens));
+    }
     return failures;
 }
 
@@ -453,6 +469,8 @@ int main() {
         return 77;
     }
     int failures = 0;
+    failures += depth_mix_case(2304, 17, 3, 4, 94u);
+    failures += depth_mix_case(1032, 8, 6, 4, 95u);
     failures += depth_mix_case(2304, 385, 3, 1, 92u);
     failures += depth_mix_case(3072, 385, 8, 1, 93u);
     failures += depth_mix_case(2304, 1, 1, 1, 11u);
