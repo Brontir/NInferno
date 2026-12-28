@@ -2439,21 +2439,38 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 
 The single-warp-row D256 hardware FP8 partial reads both K and V
 directly after NA39. Pack their two planes and move the score exchange
-down. Keep the existing planner, dynamic memory opt-in ceiling, grid
-and number of splits. Admit extra blocks only at four or more batch
-rows. Smaller grids keep the previous dynamic allocation. Prefill,
-thin decode, BF16 and D128 retain their old layout.
+down. Keep the existing planner, grid and split count. Use a separate
+physical tile only when the grid has at least 32 independent (batch
+row, KV head) groups. Its shared storage fits below the default ceiling.
+The original launch, specialization and allocation are unchanged for
+smaller grids. Prefill, thin decode, BF16 and D128 stay on their paths.
 
-Time the producer only. Vary batch, context, head grouping, causal
-and sliding ranges, slots and shuffled pages. Batch rows use distinct
-queries and endpoints on a shared KV binding. Derive the number of
-splits from the BF16 kernel occupancy and the attention window.
-Compare all partials and both score statistics byte for byte. The
-table includes forced compact allocation for one and two rows as
-experimental controls. The latter lost up to 30% and is not enabled.
-The D128 exploratory batch sweep is outside this PR. No claim for
-single-sequence latency. The public binding tests also use independent
-histories and columns beside the main sequence.
+## Revision and controls
+
+The first version used batch >= 4. It averaged 1.231× in that
+profile, but a small number of heads left too little independent work.
+The worst comparison was 0.792×. The new
+criterion uses the grid's z extent. It was chosen after that sweep,
+then challenged on six unseen context lengths and irregular numbers
+of rows and heads. In the new regime that pilot reached 1.314×
+on 9216 comparisons. Retaining only the old dynamic allocation
+on small grids was insufficient. They now use the original kernel too.
+
+Run the final specialization over 27648 comparisons. 14976
+of these call the same baseline function below 32 groups (mean
+1.001×). For enabled cases with up to eight batch rows the
+geometric mean is 1.284×, for four rows with eight heads
+1.244×. The table covers only enabled calls. The six target
+GPUs have hardware FP8 conversion. This is a producer measurement.
+
+## Correctness
+
+Compare all split outputs, maxima and sums byte for byte with NA39.
+Batches use distinct queries and positions on a shared KV binding.
+Sweep slot and page addressing, full and sliding attention, runtime
+and fixed groups, one to 32 rows and contexts 47 to 8001. Public KV
+binding tests include separate histories at three and four rows with
+eight KV heads and adjacent sequence positions.
 
 #### Measurements
 
@@ -2467,14 +2484,13 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 
 | GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 4060ti | 1536 | 14.845 | 12.441 | 1.193× | 0.787× | 1064 | 181 |
-| 4070tis | 1536 | 11.028 | 9.534 | 1.157× | 0.778× | 971 | 231 |
-| 4070ti | 1536 | 11.596 | 9.926 | 1.168× | 0.764× | 999 | 219 |
-| 4090 | 1536 | 8.642 | 7.718 | 1.120× | 0.793× | 900 | 235 |
-| 5070ti | 1536 | 9.638 | 8.541 | 1.128× | 0.722× | 940 | 352 |
-| 5090 | 1536 | 7.217 | 6.721 | 1.074× | 0.697× | 831 | 415 |
-| All | 9216 | 10.222 | 8.972 | 1.139× | 0.697× | 5705 | 1633 |
-| Enabled batch 4+ | 4608 | 15.437 | 12.541 | 1.231× | 0.792× | 4231 | 244 |
-| Batch 4 | 2304 | 12.093 | 10.173 | 1.189× | 0.792× | 1969 | 226 |
-| Batch 8 | 2304 | 19.706 | 15.461 | 1.275× | 0.859× | 2262 | 18 |
-| Forced small control | 4608 | 6.769 | 6.419 | 1.055× | 0.697× | 1474 | 1389 |
+| 4060ti | 2112 | 44.289 | 32.380 | 1.368× | 0.992× | 2092 | 13 |
+| 4070tis | 2112 | 29.155 | 21.622 | 1.348× | 0.991× | 2106 | 3 |
+| 4070ti | 2112 | 30.941 | 22.728 | 1.361× | 1.009× | 2108 | 0 |
+| 4090 | 2112 | 19.939 | 15.308 | 1.303× | 0.956× | 2054 | 26 |
+| 5070ti | 2112 | 25.567 | 19.560 | 1.307× | 1.045× | 2110 | 0 |
+| 5090 | 2112 | 15.544 | 12.683 | 1.226× | 0.975× | 2064 | 4 |
+| All | 12672 | 26.106 | 19.809 | 1.318× | 0.956× | 12534 | 46 |
+| Up to eight rows | 3840 | 18.793 | 14.636 | 1.284× | 0.993× | 3791 | 2 |
+| Four rows, eight KV heads | 384 | 13.640 | 10.962 | 1.244× | 1.004× | 372 | 0 |
+| Exactly 32 groups | 1920 | 18.103 | 14.313 | 1.265× | 0.956× | 1838 | 21 |

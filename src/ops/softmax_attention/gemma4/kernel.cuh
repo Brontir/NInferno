@@ -182,7 +182,7 @@ inline constexpr bool kGemma4VoltaHmma = gemma4_arch_facts(kGemma4BuildArch).vol
 // One tile of geometry Geo, WR warp rows and Bc keys, as the build of architecture `Arch` compiles
 // it (the kernels: the build's own).
 template <class Geo, int WR, int Bc, bool Fp8 = false, int Arch = kGemma4BuildArch,
-          bool Partial = false>
+          bool Compact = false>
 struct Gemma4Tile {
     static constexpr Gemma4ArchFacts ArchFacts = gemma4_arch_facts(Arch);
     static constexpr int Warps      = WR * Geo::WC;
@@ -193,7 +193,7 @@ struct Gemma4Tile {
     // With a single warp row the D256 partial uses both direct readers.
     // The full tile remains the planner's basis, including its split count.
     static constexpr bool CodesOnly =
-        Fp8 && ArchFacts.fp8_hardware && (Geo::D >= 512 || (Partial && WR == 1 && Geo::D == 256));
+        Fp8 && ArchFacts.fp8_hardware && (Geo::D >= 512 || (Compact && WR == 1 && Geo::D == 256));
     static constexpr int PlaneBytes = Bc * Geo::D * (CodesOnly ? 1 : 2); // one K or V tile
     static constexpr int CodeOffset = CodesOnly ? 0 : PlaneBytes / 2;    // FP8 codes in a plane
     // Slice-partial score exchange; a 128-wide head (one warp column) needs none.
@@ -373,10 +373,12 @@ inline constexpr int kGemma4ChainMinTiles = 64;
 
 // thin_decode.cu compiles the kernel a second time, under a name and a register bound of its own.
 #if defined(NINFERNO_GEMMA4_THIN_DECODE)
-template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false>
+template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false,
+          bool Compact = false>
 __global__ __maxnreg__(208) void gemma4_attention_thin_kernel(const Gemma4AttentionArgs args) {
 #else
-template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false>
+template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false,
+          bool Compact = false>
 __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     void gemma4_attention_kernel(const Gemma4AttentionArgs args) {
 #endif
@@ -384,7 +386,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     constexpr bool Beside = Partial && Geo::D >= detail::kGemma4PlacesHeadDim;
     const Gemma4BatchRow row_ =
         gemma4_batch_row(args, Partial ? static_cast<int>(blockIdx.z) / args.kv_heads : 0, Geo::D);
-    using Tile               = Gemma4Tile<Geo, WR, Bc, Fp8, kGemma4BuildArch, Partial>;
+    using Tile               = Gemma4Tile<Geo, WR, Bc, Fp8, kGemma4BuildArch, Compact>;
     constexpr int D          = Geo::D;
     constexpr int WC         = Geo::WC;
     constexpr int Threads    = Tile::Threads;
