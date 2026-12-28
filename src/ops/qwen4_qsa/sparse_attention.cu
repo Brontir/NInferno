@@ -496,10 +496,10 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
 
 // Grid (heads, W, B), or (heads, groups) for a launch of single-row groups; 256 threads: one output
 // column.
-__global__ void __launch_bounds__(kHeadDim)
-    qsa_sparse_merge_kernel(Partials partials, RowsView rows, UnionView uni, int split_cap,
-                            const __nv_bfloat16* __restrict__ gate,
-                            __nv_bfloat16* __restrict__ out) {
+template <bool Short>
+__device__ __forceinline__ void
+qsa_merge_partials(Partials partials, RowsView rows, UnionView uni, int split_cap,
+                   const __nv_bfloat16* __restrict__ gate, __nv_bfloat16* __restrict__ out) {
     const int width = rows.width, row = rows.first_group + blockIdx.z * width + blockIdx.y;
     const int h = blockIdx.x, i = row % width, b = row / width, d = threadIdx.x;
     const int kQueryHeads = gridDim.x, live_all = live_rows(rows, b);
@@ -518,43 +518,74 @@ __global__ void __launch_bounds__(kHeadDim)
     const std::int64_t row0 =
         (static_cast<std::int64_t>(z) * split_cap * stride + li) * kQueryHeads + h;
     const std::int64_t split_stride = static_cast<std::int64_t>(stride) * kQueryHeads;
-    float m = -INFINITY, l = 0.0F;
-    if (d < splits) {
-        const auto r = split_range(uni.count[z], live, split_cap, d);
-        if (r.begin < r.end) {
-            l = partials.sum[row0 + d * split_stride];
-            if (l > 0.0F) m = partials.maximum[row0 + d * split_stride];
+    float den, num;
+    // Short verification grids can reserve several splits even when the
+    // live union has only one. Its sole weight is one for a finite maximum.
+    if (Short && splits == 1) {
+        const float l = partials.sum[row0];
+        den           = isfinite(partials.maximum[row0]) ? l : 0.0F;
+        num           = 0.0F + partials.acc[row0 * kHeadDim + d];
+    } else {
+        float m = -INFINITY, l = 0.0F;
+        if (d < splits) {
+            const auto r = split_range(uni.count[z], live, split_cap, d);
+            if (r.begin < r.end) {
+                const auto idx = row0 + d * split_stride;
+                if constexpr (Short) {
+                    const float m0 = partials.maximum[idx];
+                    l              = partials.sum[idx];
+                    if (l > 0.0F) m = m0;
+                } else {
+                    l = partials.sum[idx];
+                    if (l > 0.0F) m = partials.maximum[idx];
+                }
+            }
         }
-    }
-    // For a short reduction the first warp has every valid term.
-    // Larger reductions publish one maximum per warp in separate storage.
-    float top = warp_max(m);
-    if (splits > 32) {
-        __shared__ float maxima[kHeadDim / 32];
-        if ((d & 31) == 0) maxima[d >> 5] = top;
-        __syncthreads();
-        top = -INFINITY;
+        // For a short reduction the first warp has every valid term.
+        // Larger reductions publish one maximum per warp in separate storage.
+        float top = warp_max(m);
+        if (splits > 32) {
+            __shared__ float maxima[kHeadDim / 32];
+            if ((d & 31) == 0) maxima[d >> 5] = top;
+            __syncthreads();
+            top = -INFINITY;
 #pragma unroll
-        for (int w = 0; w < kHeadDim / 32; ++w) top = fmaxf(top, maxima[w]);
-    }
-    const float wgt = l > 0.0F ? exp2f(m - top) : 0.0F;
-    __shared__ float den_parts[kHeadDim];
-    den_parts[d] = wgt * l;
-    weight[d]    = wgt;
-    __syncthreads();
-    float den = 0.0F, num = 0.0F;
-    // Every thread forms the denominator from the weights' products in split order.
+            for (int w = 0; w < kHeadDim / 32; ++w) top = fmaxf(top, maxima[w]);
+        }
+        const float wgt = l > 0.0F ? exp2f(m - top) : 0.0F;
+        __shared__ float den_parts[kHeadDim];
+        den_parts[d] = wgt * l;
+        weight[d]    = wgt;
+        __syncthreads();
+        den = 0.0F;
+        num = 0.0F;
+        // Every thread forms the denominator from the weights' products in split order.
 #pragma unroll 8
-    for (int sp = 0; sp < splits; ++sp) {
-        // Loaded whatever the weight, so the loads overlap; an unwritten (empty) split weighs 0.
-        const float a = partials.acc[(row0 + sp * split_stride) * kHeadDim + d];
-        const float w = weight[sp];
-        num += w != 0.0F ? w * a : 0.0F;
+        for (int sp = 0; sp < splits; ++sp) {
+            // Overlap unconditional loads. Empty splits have zero weight.
+            const float a = partials.acc[(row0 + sp * split_stride) * kHeadDim + d];
+            const float w = weight[sp];
+            num += w != 0.0F ? w * a : 0.0F;
+        }
+        for (int sp = 0; sp < splits; ++sp) den += den_parts[sp];
     }
-    for (int sp = 0; sp < splits; ++sp) den += den_parts[sp];
     float y = den > 0.0F ? num / den : 0.0F;
     if (gate) y *= 1.0F / (1.0F + expf(-__bfloat162float(gate[o])));
     out[o] = __float2bfloat16_rn(y);
+}
+
+__global__ void __launch_bounds__(kHeadDim)
+    qsa_sparse_merge_kernel(Partials partials, RowsView rows, UnionView uni, int split_cap,
+                            const __nv_bfloat16* __restrict__ gate,
+                            __nv_bfloat16* __restrict__ out) {
+    qsa_merge_partials<false>(partials, rows, uni, split_cap, gate, out);
+}
+
+__global__ void __launch_bounds__(kHeadDim, 4)
+    qsa_short_merge_kernel(Partials partials, RowsView rows, UnionView uni, int split_cap,
+                           const __nv_bfloat16* __restrict__ gate,
+                           __nv_bfloat16* __restrict__ out) {
+    qsa_merge_partials<true>(partials, rows, uni, split_cap, gate, out);
 }
 
 int split_capacity(int max_keys, int batch, DeviceExecutionView execution) {
@@ -668,8 +699,9 @@ void sparse_attention_cached(const __nv_bfloat16* q, int heads, RowsView r,
             if (direct) continue;
             const dim3 grid =
                 invariant ? dim3(kQueryHeads, count) : dim3(kQueryHeads, width, batch);
-            qsa_sparse_merge_kernel<<<grid, kHeadDim, 0, execution.stream>>>(partials, r, uni,
-                                                                                     split_cap, gate, out);
+            // Keep the wide merge's register budget for prefill.
+            const auto merge = width <= 8 ? qsa_short_merge_kernel : qsa_sparse_merge_kernel;
+            merge<<<grid, kHeadDim, 0, execution.stream>>>(partials, r, uni, split_cap, gate, out);
             CUDA_CHECK(cudaGetLastError());
         }
     };

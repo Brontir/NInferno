@@ -1101,6 +1101,20 @@ int main(int argc, char** argv) {
         c.ties     = true;
         c.seed     = seed++;
         cases.push_back(c);
+        {
+            // Reserve the invariant split grid with a single live tile.
+            Case probe;
+            probe.name     = "fp8_one_live_split";
+            probe.width    = 2;
+            probe.contexts = {17, 23};
+            probe.valid    = {2, 1};
+            probe.heads    = 24;
+            probe.storage  = KvCacheStorage::Fp8E4M3Row256;
+            probe.gate     = true;
+            probe.exact    = true;
+            probe.seed     = 9179;
+            cases.push_back(probe);
+        }
         c.name     = "mrope_gate_ctx3000_T16_B2";
         c.width    = 16;
         c.contexts = {3000, 2700};
