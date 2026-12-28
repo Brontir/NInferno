@@ -76,4 +76,11 @@ void offset_i32_positions(const Tensor& source, const Tensor& delta, Tensor& des
 void feed_sampled_tokens(const Tensor& sampled, Tensor& record, Tensor& tokens,
                          Tensor& cache_positions, Tensor& rope_positions, cudaStream_t stream);
 
+
+// First-draft continuation. For I32 strips of length N, emit first+i,
+// first+i+delta[0] and the scalar frontier first+N. All buffers must be
+// disjoint and every sum representable in I32.
+void mtp_seed_positions(int first, const Tensor& delta, Tensor& positions, Tensor& rope,
+                        Tensor& frontier, cudaStream_t stream);
+
 } // namespace ninferno::ops

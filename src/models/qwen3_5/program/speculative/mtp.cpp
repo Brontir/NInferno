@@ -54,20 +54,18 @@ void mtp_bridge_and_propose(PrefillContext& state, const Tensor& next_token,
         throw std::logic_error("MTP bridge proposal extent is outside the configured window");
     }
 
-    Tensor ar_position = state.execution.io.mtp->position.slice(0, 0, 1);
-    ops::set_i32_scalar(ar_position, position + 1, state.execution.device.stream);
+    card.prepare_mtp_ar(position + 1, state.mtp_proposal_extent);
     for (int i = 1; i < static_cast<int>(state.mtp_proposal_extent); ++i) {
         Tensor previous_token = state.execution.io.mtp->draft_tokens.slice(0, i - 1, 1);
         Tensor next_draft     = state.execution.io.mtp->draft_tokens.slice(0, i, 1);
         Tensor next_hidden    = state.execution.prefill_hidden.slice(1, i, 1);
         const auto visible    = static_cast<std::uint32_t>(position + i + 1);
         const ops::CausalAttentionExecutionEnvelope envelope{visible, visible};
-        card.mtp_forward_ar_step(previous_token, state.execution.io.mtp->ar_hidden, ar_position,
-                                 envelope, next_hidden, logits, next_draft);
+        card.mtp_forward_ar_step(previous_token, state.execution.io.mtp->ar_hidden, i, envelope,
+                                 next_hidden, logits, next_draft);
         CUDA_CHECK(cudaMemcpyAsync(state.execution.io.mtp->ar_hidden.data, next_hidden.data,
                                    state.execution.io.mtp->ar_hidden.bytes(),
                                    cudaMemcpyDeviceToDevice, state.execution.device.stream));
-        ops::increment_i32_scalar(ar_position, state.execution.device.stream);
     }
 }
 

@@ -832,12 +832,27 @@ void TextContext::mtp_forward_batch(const Tensor& ids, const Tensor& hidden,
     }
 }
 
+void TextContext::prepare_mtp_ar(int first, std::uint32_t extent) {
+    auto& seed = *io_.mtp;
+    if (extent == 1) {
+        ops::set_i32_scalar(seed.position, first, ctx_.stream);
+        return;
+    }
+    // Only element zero of each target strip is live in the bridge.
+    // The remaining slots hold one cache and rotary coordinate per draft.
+    auto positions = seed.target_positions.slice(0, 1, static_cast<int>(extent) - 1);
+    auto rope      = seed.target_input_ids.slice(0, 1, static_cast<int>(extent) - 1);
+    ops::mtp_seed_positions(first, io_.rope_delta, positions, rope, seed.position, ctx_.stream);
+}
+
 void TextContext::mtp_forward_ar_step(const Tensor& token, const Tensor& previous_hidden,
-                                      const Tensor& position,
+                                      int draft_slot,
                                       ops::CausalAttentionExecutionEnvelope envelope,
                                       Tensor& mtp_hidden, Tensor& logits, Tensor& draft_token) {
     if (batch_mtp_kv_ == nullptr) { throw std::runtime_error("MTP forward is not enabled"); }
     require_tensor_shape(token, DType::I32, {1}, "MTP AR token");
+    const auto position      = io_.mtp->target_positions.slice(0, draft_slot, 1);
+    const auto rope_position = io_.mtp->target_input_ids.slice(0, draft_slot, 1);
     require_tensor_shape(position, DType::I32, {1}, "MTP AR position");
     require_tensor_shape(previous_hidden, DType::BF16, {carried_hidden(), 1},
                          "MTP AR previous hidden");
@@ -845,9 +860,6 @@ void TextContext::mtp_forward_ar_step(const Tensor& token, const Tensor& previou
     require_tensor_shape(logits, DType::BF16, {dimension(config_.vocab_size), 1}, "MTP AR logits");
     require_tensor_shape(draft_token, DType::I32, {1}, "MTP AR draft token");
 
-    auto position_scope  = work_.scope();
-    Tensor rope_position = work_.alloc(DType::I32, {1});
-    ops::offset_i32_positions(position, io_.rope_delta, rope_position, ctx_.stream);
     // Qwen4: a draft step's key joins the working tail (a later pool closes over it); the next
     // committing call loads the committed tail back.
     const Tensor one = config_.qwen4 ? q4_state().ones.slice(0, 0, 1) : Tensor{};
@@ -2440,8 +2452,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                                       rope_positions, chunk_envelope, true, &io_.mtp->ar_hidden,
                                       &logits, &draft0);
 
-                    Tensor ar_position = io_.mtp->position.slice(0, 0, 1);
-                    ops::set_i32_scalar(ar_position, base_i + T, s);
+                    prepare_mtp_ar(base_i + T, mtp_proposal_extent_);
                     for (int i = 1; i < static_cast<int>(mtp_proposal_extent_); ++i) {
                         Tensor prev_token = io_.mtp->draft_tokens.slice(0, i - 1, 1);
                         Tensor next_token = io_.mtp->draft_tokens.slice(0, i, 1);
@@ -2449,12 +2460,11 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                         const auto ar_visible = static_cast<std::uint32_t>(base_i + T + i);
                         const ops::CausalAttentionExecutionEnvelope ar_envelope{ar_visible,
                                                                                 ar_visible};
-                        mtp_forward_ar_step(prev_token, io_.mtp->ar_hidden, ar_position,
-                                            ar_envelope, next_hidden, logits, next_token);
+                        mtp_forward_ar_step(prev_token, io_.mtp->ar_hidden, i, ar_envelope,
+                                            next_hidden, logits, next_token);
                         CUDA_CHECK(cudaMemcpyAsync(io_.mtp->ar_hidden.data, next_hidden.data,
                                                    io_.mtp->ar_hidden.bytes(),
                                                    cudaMemcpyDeviceToDevice, s));
-                        ops::increment_i32_scalar(ar_position, s);
                     }
                 } else {
                     mtp_prefill_chunk(mtp_ids, xf, mtp_input_embeddings_ptr, positions,

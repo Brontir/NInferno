@@ -29,4 +29,14 @@ __global__ void feed_sampled_tokens_kernel(const std::int32_t* sampled, std::int
     }
 }
 
+__global__ void mtp_seed_positions_kernel(int first, const int* delta, int* positions, int* rope,
+                                          int* frontier, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        positions[i] = first + i;
+        rope[i]      = first + i + delta[0];
+    }
+    if (i == 0) frontier[0] = first + count;
+}
+
 } // namespace ninferno::ops

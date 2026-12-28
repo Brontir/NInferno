@@ -183,6 +183,27 @@ int feed_case(std::int32_t count) {
     return failures;
 }
 
+int test_f1() {
+    int failures = 0;
+    for (int n : {1, 3, 7, 31, 33}) {
+        auto buf = to_device(std::vector<int>(2 * n + 2, -53));
+        Tensor slots(buf.p, DType::I32, {2 * n + 2});
+        auto delta = slots.slice(0, 0, 1), p = slots.slice(0, 1, n), r = slots.slice(0, n + 1, n),
+             end = slots.slice(0, 2 * n + 1, 1);
+        ops::mtp_seed_positions(120000, delta, p, r, end, nullptr);
+        cuda_synchronize();
+        auto got = from_device<int>(buf.p, 2 * n + 2);
+        if (got[0] != -53 || got.back() != 120000 + n) ++failures;
+        for (int i = 0; i < n; ++i)
+            if (got[1 + i] != 120000 + i || got[1 + n + i] != 119947 + i) ++failures;
+        try {
+            ops::mtp_seed_positions(11, delta, p, p, end, nullptr);
+            ++failures;
+        } catch (const std::invalid_argument&) {}
+    }
+    return failures;
+}
+
 } // namespace
 
 int main() {
@@ -197,6 +218,7 @@ int main() {
             for (int axes : {1, 3})
                 for (bool in_place : {false, true})
                     failures += lane_offset_case(width, batch, axes, in_place);
+    failures += test_f1();
     failures += fill_case(1, 0);
     failures += fill_case(6, 262144);
     failures += fill_case(1024, 131072);

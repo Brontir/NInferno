@@ -77,4 +77,22 @@ void feed_sampled_tokens(const Tensor& sampled, Tensor& record, Tensor& tokens,
                                        stream);
 }
 
+void mtp_seed_positions(int first, const Tensor& delta, Tensor& positions, Tensor& rope,
+                        Tensor& frontier, cudaStream_t stream) {
+    require_i32_vector(positions, "MTP seed positions");
+    require_i32_vector(rope, "MTP seed rotary coordinates");
+    require_i32_scalar(delta, "MTP rotary offset");
+    require_i32_scalar(frontier, "MTP seed frontier");
+    if (first < 0 || first > std::numeric_limits<int>::max() - positions.ne[0] ||
+        positions.ne[0] != rope.ne[0])
+        throw std::invalid_argument("MTP seed position range mismatch");
+    if (overlaps(positions, rope)) throw std::invalid_argument("position buffers overlap");
+    if (overlaps(positions, delta)) throw std::invalid_argument("position buffers overlap");
+    if (overlaps(positions, frontier)) throw std::invalid_argument("position buffers overlap");
+    if (overlaps(rope, delta)) throw std::invalid_argument("position buffers overlap");
+    if (overlaps(rope, frontier)) throw std::invalid_argument("position buffers overlap");
+    if (overlaps(delta, frontier)) throw std::invalid_argument("position buffers overlap");
+    detail::mtp_seed_positions_launch(first, delta, positions, rope, frontier, stream);
+}
+
 } // namespace ninferno::ops

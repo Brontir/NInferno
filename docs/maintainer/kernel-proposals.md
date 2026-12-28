@@ -2271,3 +2271,22 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3F01. Prepare the Qwen MTP autoregressive seed positions as one strip
+- **Regime and cost law.** MTP prefill or bridge proposals with K≥2. The K−1 dependent model steps have independent cache and RoPE positions. The loop launches 1 + 2(K−1) scalar/offset kernels. Write both strips and the final frontier in one grid from the device delta. Reuse existing draft buffers.
+- **Frozen prediction.** At least 2× at K=2 and 5× at K≥4 for position preparation. Exclude the common model forward and any hidden moves. Preserve the K=1 scalar path.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 5.286× geometric mean over 56 GPU and shape pairs. Minimum 2.704×. The baseline writes the first position and applies the device rotary delta and scalar increment per step. The new launch emits both strips and the final frontier. The dependent model forwards and hidden copies are common and excluded.
+- **Method.** Direct stream submissions, including launch costs. Use 64 repetitions below 64 columns, 20 below 256 and 8 otherwise. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | K2, δ−129 in μs | K5, δ103 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 3090 | 4.572 → 1.632 | 13.795 → 1.632 | 5.191× | 2.790× |
+| RTX 4060 Ti | 3.781 → 1.346 | 11.568 → 1.344 | 5.243× | 2.802× |
+| RTX 4070 Ti | 3.542 → 1.294 | 10.848 → 1.296 | 5.115× | 2.738× |
+| RTX 4070 Ti SUPER | 5.250 → 1.668 | 14.644 → 1.656 | 5.552× | 2.990× |
+| RTX 4090 | 3.830 → 1.415 | 11.638 → 1.419 | 5.030× | 2.704× |
+| RTX 5070 Ti | 2.718 → 0.945 | 7.646 → 0.871 | 5.388× | 2.877× |
+| RTX 5090 | 2.686 → 0.936 | 7.934 → 0.873 | 5.507× | 2.869× |
+
+- **Decision.** Keep the scalar initialization for a single draft. All larger supported Qwen depths, positive and negative rotary deltas, are included. No hidden tensor is aliased.

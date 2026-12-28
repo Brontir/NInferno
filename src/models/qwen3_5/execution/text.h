@@ -201,9 +201,10 @@ public:
                             const Tensor& rope_positions, const Tensor& valid_columns,
                             const Tensor& kv_table_rows, const Tensor& source_slots,
                             const Tensor& destination_slots, const Tensor& accepted);
-    void mtp_forward_ar_step(const Tensor& token, const Tensor& previous_hidden,
-                             const Tensor& position, ops::CausalAttentionExecutionEnvelope envelope,
-                             Tensor& mtp_hidden, Tensor& logits, Tensor& draft_token);
+    void prepare_mtp_ar(int first, std::uint32_t extent);
+    void mtp_forward_ar_step(const Tensor& token, const Tensor& previous_hidden, int draft_slot,
+                             ops::CausalAttentionExecutionEnvelope envelope, Tensor& mtp_hidden,
+                             Tensor& logits, Tensor& draft_token);
 private:
     // The hidden a call hands on (prefill, decode and verify outputs, the MTP's input): the final
     // norm's H values, or Qwen4's whole residual (S*H, BF16).

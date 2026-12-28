@@ -40,4 +40,13 @@ void feed_sampled_tokens_launch(const Tensor& sampled, Tensor& record, Tensor& t
     CUDA_CHECK(cudaGetLastError());
 }
 
+void mtp_seed_positions_launch(int first, const Tensor& delta, Tensor& positions, Tensor& rope,
+                               Tensor& frontier, cudaStream_t stream) {
+    const int n = positions.ne[0];
+    mtp_seed_positions_kernel<<<div_up(n, 32), 32, 0, stream>>>(
+        first, static_cast<const int*>(delta.data), static_cast<int*>(positions.data),
+        static_cast<int*>(rope.data), static_cast<int*>(frontier.data), n);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail
