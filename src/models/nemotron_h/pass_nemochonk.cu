@@ -23,14 +23,17 @@
 #include "ninferno/ops/mamba2.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/rmsnorm.h"
+#include "ninferno/ops/segmented_projection.h"
 
 #include <cuda_bf16.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <optional>
 #include <cmath>
 #include <stdexcept>
+#include <variant>
 
 namespace ninferno::models::nemotron_h {
 namespace {
@@ -438,19 +441,32 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
     add(std::int64_t(c.moe.latent) * 3 * t, 2); // latent in / out / router logits
     std::size_t op = ops::gated_delta_net_workspace_capacity_bytes(
         g.heads, g.heads, 1, std::max<std::int32_t>(g.householder * tokens, 1));
+    const auto projection = [&](const Projection& p) {
+        op = std::max(op, ops::linear_workspace_capacity_bytes(p, 1, tokens));
+    };
     for (const auto& layer : model.weights().layers) {
         if (layer.shortcut) {
-            op = std::max(op, ops::moe_workspace_bytes(layer.shortcut->moe, c.moe.op, 1, tokens));
-            op =
-                std::max(op, ops::linear_workspace_capacity_bytes(layer.shortcut->gate, 1, tokens));
-            op = std::max(
-                op, ops::linear_workspace_capacity_bytes(layer.shortcut->shared_up, 1, tokens));
+            const auto& m = *layer.shortcut;
+            op            = std::max(op, ops::moe_workspace_bytes(m.moe, c.moe.op, 1, tokens));
+            projection(m.gate);
+            projection(m.latent_down);
+            projection(m.latent_up);
+            projection(m.shared_up);
+            op = std::max(op, ops::linear_add_workspace_capacity_bytes(m.shared_down, 1, tokens));
         }
         if (layer.gdp) {
-            op = std::max(op, ops::linear_workspace_capacity_bytes(layer.gdp->in_proj, 1, tokens));
+            if (const auto* slices =
+                    std::get_if<ops::SegmentedProjectionWeights>(&layer.gdp->in_proj)) {
+                op = std::max(
+                    op, ops::segmented_projection_workspace_capacity_bytes(*slices, 1, tokens));
+            } else {
+                projection(std::get<Projection>(layer.gdp->in_proj));
+            }
+            projection(layer.gdp->out_proj);
         }
         if (layer.mlp) {
-            op = std::max(op, ops::linear_workspace_capacity_bytes(layer.mlp->up, 1, tokens));
+            projection(layer.mlp->up);
+            projection(layer.mlp->down);
         }
     }
     // The routed half's own arena while the mixer runs (kShortcutOverlapRows and narrower), and
@@ -484,7 +500,13 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     Tensor proj           = work.alloc(DType::BF16, {g.in_rows(), t});
     {
         auto ps = work.scope();
-        ops::linear(input, m.in_proj.weight, proj, m.in_proj.policy, work, s);
+        if (const auto* slices = std::get_if<ops::SegmentedProjectionWeights>(&m.in_proj)) {
+            const std::array outputs{ops::ProjectionOutput{&proj, 0, g.in_rows()}};
+            ops::segmented_projection(input, *slices, outputs, work, s);
+        } else {
+            const auto& packed = std::get<Projection>(m.in_proj);
+            ops::linear(input, packed.weight, proj, packed.policy, work, s);
+        }
     }
     // A speculative verify (records): the conv writes its outputs into the value records and its
     // inputs into the conv records, leaving the windows; the GDN runs on copies of the rows'

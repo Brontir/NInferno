@@ -110,6 +110,18 @@ def main() -> int:
                                                   tensor_info("output.weight", [256, 1024], 14)),
     }
     hub.add_repo("org/ggufsplit", ggufsplit)
+    # A model without its MTP block beside the block's own file (#1588), by architecture.
+    def gguf_metadata(architecture, **counts):
+        def key(name):
+            return struct.pack("<Q", len(name)) + name.encode()
+        value = architecture.encode()
+        return (b"GGUF" + struct.pack("<IQQ", 3, 0, 1 + len(counts)) + key("general.architecture") +
+                struct.pack("<IQ", 8, len(value)) + value +
+                b"".join(key(f"{architecture}.{name}") + struct.pack("<II", 4, n) for name, n in counts.items()))
+    for architecture in ("qwen35", "nemochonk"):
+        hub.add_repo(f"org/beside-{architecture}", {
+            "m-Q8_0.gguf": gguf_metadata(architecture, block_count=4),
+            "mtp-m-Q8_0.gguf": gguf_metadata(architecture, block_count=5, nextn_predict_layers=1)})
     # A split model tying its head: no part names output.weight, part 0 holds the token table,
     # its later part a whole GGUF header (one F32 norm) the 1 MiB window holds.
     def gguf_part(size):
@@ -465,6 +477,17 @@ def main() -> int:
              and picked == {"4bit": ["m-UD-Q4_K_XL.gguf"], "8-bit": ["m-Q8_0.gguf"]}
              and ambiguous.returncode != 0 and "m-UD-Q4_K_XL.gguf" in ambiguous.stderr
              and "MTP-ONLY" not in ambiguous.stderr)
+
+        # 9b. The MTP block's own file comes with a model that lacks the block, unless the converter
+        # does not read that architecture's (Mistral 5 Nano, #1608: 3.5 GB for nothing).
+        beside = {}
+        for architecture in ("qwen35", "nemochonk"):
+            fetch(f"org/beside-{architecture}", cache=f"cache-{architecture}")
+            beside[architecture] = sorted(
+                p.name for p in (work / f"cache-{architecture}" / f"models--org--beside-{architecture}" /
+                                 "snapshots" / "c0ffee0123456789abcdef0123456789abcdef01").iterdir())
+        case("the MTP block's file beside a model without the block",
+             beside == {"qwen35": ["m-Q8_0.gguf", "mtp-m-Q8_0.gguf"], "nemochonk": ["m-Q8_0.gguf"]})
 
         # 10. ModelScope.
         result = fetch("org/tiny", "--hub", "modelscope", "--streams", "3", cache="cache-ms")

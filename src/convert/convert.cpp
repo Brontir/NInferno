@@ -2557,7 +2557,7 @@ RecipeChoice choose_recipe(const std::filesystem::path& checkpoint, GgufRequest 
         return out;
     }
     if (is_nemochonk_architecture(architecture)) {
-        out.recipe = default_nemochonk_recipe(config);
+        out.recipe = default_nemochonk_recipe(config, gguf);
         return out;
     }
     if (is_qwen4_architecture(architecture)) {

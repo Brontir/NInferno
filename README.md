@@ -53,9 +53,9 @@ Exact mode (`--activations exact`), the same tokens whatever the load: the defau
 - **GPUs:** NVIDIA only: GeForce RTX 20 to 50, RTX PRO and workstation cards, V100, T4, A10, A100,
   L4, L40S. H100, H200, B200 and B300 have their own engines in the release, but nobody has run
   them on those cards yet.
-- **Models:** Qwen4, Qwen3.5, 3.6 and 3.8, Gemma 4, gpt-oss, Nemotron 3.5, Muse Glimmer and Inkling 2, and fine-tunes of those
-  architectures with their weights merged, as published on Hugging Face: GGUF, NVFP4, MXFP4, FP8, AWQ,
-  GPTQ. Llama, Mistral, Qwen2/3, Phi-3, Gemma 3 and similar decoders run on a generic path that is
+- **Models:** Qwen4, Qwen3.5, 3.6 and 3.8, Gemma 4, gpt-oss, Nemotron 3.5, Muse Glimmer, Inkling 2
+  and Mistral 5 Nano, and fine-tunes of those architectures with their weights merged, as published
+  on Hugging Face: GGUF, NVFP4, MXFP4, FP8, AWQ, GPTQ. Llama, Mistral, Qwen2/3, Phi-3, Gemma 3 and similar decoders run on a generic path that is
   less tuned; other architectures are refused at start.
 - **Speed:** speculative decoding (MTP, DFlash, DFlash2, the Gemma 4 assistant), every drafted token
   checked by the full model; kernels chosen per GPU; one to eight concurrent streams.
@@ -185,6 +185,7 @@ The server and the local page listen on `127.0.0.1` only unless you pass `--host
 | Nemotron 3.5 | Nemotron 3.5 Lightning 30B-A3B (MoE) | MTP | text |
 | Muse Glimmer | Muse Glimmer 30B | DFlash | text |
 | Inkling 2 | [Inkling-2-Mini](#inkling-2-mini) (MoE) | none yet ([#1421](https://github.com/Brontir/NInferno/issues/1421)) | text |
+| Mistral 5 | Mistral 5 Nano (NemoChonk-Nano-95B-A7B, MoE; its GGUF files, on a card they do not fit with `--expert-offload auto`) | none yet ([#1608](https://github.com/Brontir/NInferno/issues/1608)) | text |
 
 - **Weights:** each model runs as published on Hugging Face (GGUF, NVFP4, MXFP4, FP8, AWQ,
   GPTQ), and so do its fine-tunes. A quantization the engine cannot read is refused at start,

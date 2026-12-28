@@ -54,11 +54,12 @@ struct WidePort {
     Tensor read, write, retention;
 };
 
-// The GDP mixer: one packed projection [q; k; v; beta; decay; gate] (GdpSpec::in_rows), the
+// The GDP mixer: the projection [q; k; v; beta; decay; gate] (GdpSpec::in_rows), one packed weight
+// or, where the six matrices are published in formats of their own (a GGUF), their slices; the
 // depthwise convolution over q, k and v (BF16 [4, C], no bias), the decay's A_log and dt_bias (FP32
 // [heads]), the gated RMSNorm over each head's values, the output projection.
 struct GdpWeights {
-    Projection in_proj;
+    ops::ProjectionWeights in_proj;
     Tensor conv_weight;
     Tensor a_log, dt_bias;
     Tensor output_norm; // BF16 [heads * value_dim]
