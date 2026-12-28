@@ -124,35 +124,37 @@ __device__ __forceinline__ void store_state(__half* p, float v) {
     *p = __float2half_rn(v != v ? v : fminf(fmaxf(v, -65504.0f), 65504.0f));
 }
 
-template <int EPT, class StateT>
+template <int EPT, class StateT, bool FoldOnly = false>
 __global__ void scan_kernel(ScanArgs a) {
     // The gated norm after it may launch now (a programmatic dependent): it loads its gain under
     // this grid's tail and waits before it reads y or z.
     if (threadIdx.x == 0) pdl::trigger_dependents();
     StateT* const states = static_cast<StateT*>(a.states);
     extern __shared__ float shared[];
-    const int threads = static_cast<int>(blockDim.x);
-    const int tpp     = a.state / EPT;
-    const int rows    = threads / tpp;
-    float* bs    = shared;                // [tile][N]
-    float* cs    = bs + a.tile * a.state; // [tile][N]
-    float* xs    = cs + a.tile * a.state; // [tile][rows]
-    float* steps = xs + a.tile * rows;    // [tile][2]: dt, exp(dt * A)
-    const int h     = static_cast<int>(blockIdx.x);
-    const int b     = static_cast<int>(blockIdx.z);
-    const int t     = static_cast<int>(threadIdx.x);
-    const int q     = t % tpp;
-    const int p0    = static_cast<int>(blockIdx.y) * rows;
-    const int pr    = t / tpp;
-    const int p     = p0 + pr;
-    const int g     = h / (a.heads / a.groups);
-    const int inner = a.heads * a.head_dim;
-    const std::int64_t head_state = static_cast<std::int64_t>(a.state) * a.head_dim;
-    const int source = a.fold ? a.rows[b].source_slot : a.slots[b];
-    const int dest   = a.fold ? a.rows[b].dest_slot : source;
-    const int tokens = a.fold ? a.rows[b].commit : a.row_tokens;
-    const std::int64_t offset = static_cast<std::int64_t>(p) * a.state + q;
-    const StateT* s = states + (static_cast<std::int64_t>(source) * a.heads + h) * head_state + offset;
+    const int state               = FoldOnly ? 128 : a.state;
+    const int threads             = static_cast<int>(blockDim.x);
+    const int tpp                 = state / EPT;
+    const int rows                = threads / tpp;
+    float* bs                     = shared;                              // [tile][N]
+    float* cs                     = bs + a.tile * state;                 // [tile][N]
+    float* xs                     = FoldOnly ? cs : cs + a.tile * state; // [tile][rows]
+    float* steps                  = xs + a.tile * rows; // [tile][2]: dt, exp(dt * A)
+    const int h                   = static_cast<int>(blockIdx.x);
+    const int b                   = static_cast<int>(blockIdx.z);
+    const int t                   = static_cast<int>(threadIdx.x);
+    const int q                   = t % tpp;
+    const int p0                  = static_cast<int>(blockIdx.y) * rows;
+    const int pr                  = t / tpp;
+    const int p                   = p0 + pr;
+    const int g                   = h / (a.heads / a.groups);
+    const int inner               = a.heads * a.head_dim;
+    const std::int64_t head_state = static_cast<std::int64_t>(state) * a.head_dim;
+    const int source              = FoldOnly || a.fold ? a.rows[b].source_slot : a.slots[b];
+    const int dest                = FoldOnly || a.fold ? a.rows[b].dest_slot : source;
+    const int tokens              = FoldOnly || a.fold ? a.rows[b].commit : a.row_tokens;
+    const std::int64_t offset     = static_cast<std::int64_t>(p) * state + q;
+    const StateT* s =
+        states + (static_cast<std::int64_t>(source) * a.heads + h) * head_state + offset;
     float r[EPT];
 #pragma unroll
     for (int e = 0; e < EPT; ++e) r[e] = load_state(s + e * tpp);
@@ -172,12 +174,12 @@ __global__ void scan_kernel(ScanArgs a) {
 #pragma unroll
         for (int u = 0; u < kScanStaged; ++u) {
             const int i = t + u * threads;
-            if (i < n * a.state) {
-                const int j = i / a.state;
-                const int k = i - j * a.state;
+            if (i < n * state) {
+                const int j                 = i / state;
+                const int k                 = i - j * state;
                 const __nv_bfloat16* column = a.xbc + (first + j0 + j) * a.ldxbc;
-                staged_b[u] = column[inner + g * a.state + k];
-                staged_c[u] = column[inner + (a.groups + g) * a.state + k];
+                staged_b[u]                 = column[inner + g * state + k];
+                if constexpr (!FoldOnly) staged_c[u] = column[inner + (a.groups + g) * state + k];
             }
         }
         if (t < n * rows) {
@@ -192,14 +194,15 @@ __global__ void scan_kernel(ScanArgs a) {
 #pragma unroll
         for (int u = 0; u < kScanStaged; ++u) {
             const int i = t + u * threads;
-            if (i < n * a.state) {
+            if (i < n * state) {
                 bs[i] = bf(staged_b[u]);
-                cs[i] = bf(staged_c[u]);
+                if constexpr (!FoldOnly) cs[i] = bf(staged_c[u]);
             }
         }
         if (t < n * rows) xs[t] = bf(staged_x);
         if (t < n) {
-            if (a.dt_record != nullptr) a.dt_record[(first + j0 + t) * a.heads + h] = staged_dt;
+            if (!FoldOnly && a.dt_record != nullptr && blockIdx.y == 0)
+                a.dt_record[(first + j0 + t) * a.heads + h] = staged_dt;
             const float v = bf(staged_dt) + dtb;
             float dt      = v > 20.0F ? v : log1pf(__expf(v));
             dt            = fmaxf(dt, a.dt_min);
@@ -214,29 +217,29 @@ __global__ void scan_kernel(ScanArgs a) {
         // Each tree is the butterfly a token alone would take, so the bytes do not depend on the
         // tile or on the call's length.
         float acc[kScanTile];
-#pragma unroll
-        for (int j = 0; j < kScanTile; ++j) {
+#pragma unroll(FoldOnly ? 1 : kScanTile)
+        for (int j = 0; j < (FoldOnly ? n : kScanTile); ++j) {
             acc[j] = 0.0F;
             if (j < n) {
                 const float dt = steps[2 * j], decay = steps[2 * j + 1];
                 const float dx = dt * xs[j * rows + pr];
-                const float* bj = bs + j * a.state;
-                const float* cj = cs + j * a.state;
+                const float* bj = bs + j * state;
+                const float* cj = cs + j * state;
 #pragma unroll
                 for (int e = 0; e < EPT; ++e) {
                     r[e]   = fmaf(r[e], decay, dx * bj[q + e * tpp]);
-                    acc[j] = fmaf(r[e], cj[q + e * tpp], acc[j]);
+                    if constexpr (!FoldOnly) acc[j] = fmaf(r[e], cj[q + e * tpp], acc[j]);
                 }
             }
         }
         // Only the tile's tokens: a decode step's tile of one runs one butterfly, not kScanTile.
-        for (int off = tpp >> 1; off > 0; off >>= 1) {
+        for (int off = tpp >> 1; !FoldOnly && off > 0; off >>= 1) {
 #pragma unroll
             for (int j = 0; j < kScanTile; ++j) {
                 if (j < n) acc[j] += __shfl_xor_sync(0xffffffffU, acc[j], off);
             }
         }
-        if (q == 0 && a.y != nullptr) {
+        if (!FoldOnly && q == 0 && a.y != nullptr) {
 #pragma unroll
             for (int j = 0; j < kScanTile; ++j) {
                 if (j < n) {
@@ -501,6 +504,17 @@ void launch_scan(ScanArgs& a, const Mamba2Geometry& g, const Tensor& dt_bias, co
         fail("state size " + std::to_string(g.state) + " exceeds a CTA's staged tile");
     }
     const std::size_t smem = sizeof(float) * a.tile * (2 * g.state + rows + 2);
+    // Replaying the accepted prefix updates only the recurrent state. No C tile,
+    // dot products, tree reduction or dt recording are needed.
+    if (a.fold && g.state == 128) {
+        const auto kernel    = states.dtype == DType::BF16   ? scan_kernel<16, __nv_bfloat16, true>
+                               : states.dtype == DType::FP16 ? scan_kernel<16, __half, true>
+                                                             : scan_kernel<16, float, true>;
+        const auto fold_smem = sizeof(float) * a.tile * (g.state + rows + 2);
+        launch_scan_kernel(kernel, a, grid, threads, fold_smem, stream);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     switch (ept) {
 #define NINFERNO_MAMBA2_SCAN(E)                                                                    \
     case E:                                                                                        \

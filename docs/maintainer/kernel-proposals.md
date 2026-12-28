@@ -2304,3 +2304,36 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.213 → 1.054 | 1.151× | 1.292 → 1.117 | 1.158× | 1.000× |
 
 - **Decision.** The final three columns of the old history concatenated with the accepted inputs determine the state. Read each of the three sources before overwriting any of this channel's state. This preserves in-place commits and has no cost growing with the accepted prefix. The recurrent-state scan is unchanged. Checked the full BF16 pool against a CPU oracle and the original kernel, including spare destinations, in-place commits, mixed lengths and zero acceptance.
+
+### WFM05. Eliminate readout work in accepted Mamba2 state replay
+- **Regime.** Verify fold on Nemotron. The recurrent state is written
+  once. No consumer requests an output vector or another dt record.
+- **Law.** Specialize the recurrence-only scan. Skip C loads and
+  shared storage, dot products, tree reductions and residual updates
+  while retaining the exact per-entry recurrence.
+- **Frozen prediction.** 1.15–1.6× versus the generic folded scan
+  at N=128, accepted lengths 1 through 32 and B=1–4.
+- **Acceptance.** Byte-exact state replay for FP32, BF16 and FP16
+  storage. Require ≥1.05× on multiple generations without reliable
+  losses above 3%.
+- **Observed.** Nemotron accepted-state replay, excluding the independent convolution window.
+  All active cells across both sweeps have a geometric mean of 1.402×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the be4cf0f8b generic fold scan with the WFM03 code present (WFM03 itself applies only to ordinary single-token decode). Last column
+  is the minimum ratio across all 48 timed cells including controls for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H64 B1 W8 FP32 (μs) | A/B | H64 B4 W16 BF16 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 10.624 → 6.912 | 1.537× | 29.380 → 21.568 | 1.362× | 1.014× |
+| RTX 2080 Ti | 11.898 → 7.740 | 1.537× | 38.274 → 27.136 | 1.410× | 1.011× |
+| RTX 3090 | 9.696 → 6.272 | 1.546× | 25.088 → 16.384 | 1.531× | 1.012× |
+| RTX 4060 Ti | 11.830 → 7.476 | 1.582× | 36.608 → 23.936 | 1.529× | 1.041× |
+| RTX 4070 Ti | 9.182 → 5.950 | 1.543× | 22.400 → 15.104 | 1.483× | 1.044× |
+| RTX 4070 Ti SUPER | 7.232 → 5.016 | 1.442× | 22.272 → 14.848 | 1.500× | 1.019× |
+| RTX 4090 | 5.376 → 4.096 | 1.312× | 18.176 → 12.608 | 1.442× | 1.000× |
+| RTX 5070 Ti | 8.693 → 4.842 | 1.795× | 27.582 → 12.628 | 2.184× | 1.255× |
+| RTX 5090 | 4.854 → 3.564 | 1.362× | 13.824 → 7.148 | 1.934× | 1.091× |
+
+- **Decision.** For N=128, replay only needs the B tile and the ordered FP32 recurrence. Omitting C avoids both the readout and its butterfly reductions. Keep a single writer per recorded dt on ordinary scans. A naive unroll used 255 registers on SM89 and fell to 0.686×. A register cap spilled to local memory and fell to 0.356×. Keeping the replay time loop rolled and fixing N at compile time retained independent state updates without those spills. An intermediate local harness used the wrong shared offset after code generation and failed synchronization. The final variant starts x where the omitted C tile would have started and passed the full sweep. Checked the recurrent state byte for byte including FP16, BF16 and FP32 storage, in-place and distinct destinations, clamped and unclamped dt and mixed accepted lengths.
