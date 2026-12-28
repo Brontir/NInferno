@@ -1,5 +1,4 @@
 #include "core/weight.h"
-#include "ninferno/ops/speculative_round.h"
 #include "ninferno/ops/linear_topk.h"
 #include "ninferno/ops/linear.h"
 
@@ -189,8 +188,12 @@ Tensor column_slice(const Tensor& tensor, int first, int columns) {
 }
 
 void execute_projected(const Tensor& hidden, const Weight& head, std::int32_t valid_rows,
-                       Tensor& ids, Tensor& scores, WorkspaceArena& workspace,
-                       cudaStream_t stream) {
+                       Tensor& ids, Tensor& scores, WorkspaceArena& workspace, cudaStream_t stream,
+                       const Tensor* id_map = nullptr) {
+    validate_io(hidden, ids, scores, head.k);
+    if (valid_rows < detail::kLinearTopK || valid_rows > head.n || head.ndim != 2) {
+        throw std::invalid_argument("linear_topk: invalid projected head or valid_rows");
+    }
     for (int first = 0; first < hidden.ne[1];) {
         const int columns  = std::min(detail::kLinearTopKMaxChunkColumns, hidden.ne[1] - first);
         auto x             = column_slice(hidden, first, columns);
@@ -200,12 +203,15 @@ void execute_projected(const Tensor& hidden, const Weight& head, std::int32_t va
         const auto scratch = detail::allocate_linear_topk_workspace(
             workspace, head.n, columns, detail::kLinearTopKProjectedRows);
         Tensor logits = workspace.alloc(DType::BF16, {head.n, columns}, 256);
-        require_scratch_nonoverlap(hidden, ids, scores, nullptr, scratch);
+        require_scratch_nonoverlap(hidden, ids, scores, id_map, scratch);
+        if (id_map && overlaps(*id_map, logits)) {
+            throw std::invalid_argument("linear_topk: id map overlaps logits");
+        }
         require_no_weight_overlap(head, hidden, ids, scores, nullptr, scratch, &logits);
         // The head keeps BF16 activations, as every full-head profile computes A16.
         linear(x, head, logits, LinearPolicy::A16Only, workspace, stream);
         detail::linear_topk_projected_launch(logits, valid_rows, scratch, stream);
-        detail::linear_topk_merge_launch(scratch, out_ids, out_scores, stream);
+        detail::linear_topk_merge_launch(scratch, out_ids, out_scores, stream, id_map);
         first += columns;
     }
 }
@@ -280,10 +286,6 @@ void linear_topk(const Tensor& hidden, const Weight& head, std::int32_t valid_ro
                  cudaStream_t stream) {
     const HeadProfile profile = resolve_profile(head.qtype, head.n, head.k);
     if (profile == HeadProfile::Projected) {
-        validate_io(hidden, candidate_ids, candidate_scores, head.k);
-        if (valid_rows < detail::kLinearTopK || valid_rows > head.n || head.ndim != 2) {
-            throw std::invalid_argument("linear_topk: invalid projected head or valid_rows");
-        }
         execute_projected(hidden, head, valid_rows, candidate_ids, candidate_scores, workspace,
                           stream);
         return;
@@ -304,7 +306,8 @@ void linear_topk(const Tensor& hidden, const Weight& head, std::int32_t valid_ro
 void linear_topk(const Tensor& hidden, const Weight& head, const Tensor& row_to_global_ids,
                  Tensor& candidate_ids, Tensor& candidate_scores, WorkspaceArena& workspace,
                  cudaStream_t stream) {
-    if (resolve_profile(head.qtype, head.n, head.k) != HeadProfile::Q4Optimized) {
+    const HeadProfile profile = resolve_profile(head.qtype, head.n, head.k);
+    if (profile != HeadProfile::Q4Optimized) {
         // Any other subset head (another format, width or row count, e.g. a proposal head kept
         // in its checkpoint's encoding): its rows projected, then each candidate row mapped to
         // its vocabulary id. Ties break by row rather than by id.
@@ -313,11 +316,11 @@ void linear_topk(const Tensor& hidden, const Weight& head, const Tensor& row_to_
             overlaps(candidate_scores, row_to_global_ids)) {
             throw std::invalid_argument("linear_topk: id map overlaps input or output");
         }
-        linear_topk(hidden, head, head.n, candidate_ids, candidate_scores, workspace, stream);
-        Tensor flat = candidate_ids.view(
-            {static_cast<std::int32_t>(candidate_ids.ne[0] * candidate_ids.ne[1])});
-        proposal_remap_token_ids(flat, static_cast<const std::int32_t*>(row_to_global_ids.data),
-                                 head.n, stream);
+        if (profile != HeadProfile::Projected) {
+            throw std::invalid_argument("linear_topk: full head cannot use a subset map");
+        }
+        execute_projected(hidden, head, head.n, candidate_ids, candidate_scores, workspace, stream,
+                          &row_to_global_ids);
         return;
     }
     validate_io(hidden, candidate_ids, candidate_scores);
