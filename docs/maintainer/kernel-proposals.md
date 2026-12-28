@@ -5644,6 +5644,11 @@ path is identical to the parent for the other attention policies.
 
 - Gap-map regime and counted law. A Qwen4 row merge streams all 17 D256 vectors even for unoccupied partitions. Use the maximum plane as a 17-bit directory, never read omitted values or sums and pipeline the live entries in order.
 - Prediction before timing. 1.2–2.0x speedup for one through eight populated INT8 row partitions, with and without gating. Compare with
+
+### NA16. Fold independent Gemma attention statistics ahead of output loads
+
+- Gap-map regime and counted law. A warp keeps several independent statistics and value paths. Empty suffixes and the dependency on normalizers stall narrow combine grids. Reorder statistic and gate work or specialize small split bounds.
+- Prediction before timing. 1.05–1.3x speedup for skinny Gemma split grids. Compare with
   be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
   where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
   initial checks. The bounds estimate issue and latency savings on the full kernel.
@@ -5788,6 +5793,21 @@ models envelopes up to eight words. The real dispatch needs SM80+. Results
 on the two older boards exercise the isolated fold only. Include a nonzero
 first-group offset and compare every BF16 byte including untouched margins.
 The public FP64 oracle adds gated, ungated and ragged cases.
+## Scope
+
+Instantiate a smaller form of the existing eight-chain Gemma attention
+combine. A warp keeps four float4 partials. Two warps cover up to eight
+splits. The reduction and chain ordering, PDL waits, grid, KV split plan and
+sink handling are unchanged. Fully unrolled single-warp accumulation
+regressed. Two and four warp variants above eight splits were inconsistent,
+so retain the existing four and eight warp forms there.
+
+Compare against the production four-warp form for 2–8 splits with D64,
+D128, D256 and D512, runtime and fixed groups, sinks, repeated final
+positions and windows. Some combinations force a form in isolation. The
+test times the combine in a graph, without concurrent producers or
+projections. On larger GPUs the smallest grids can be close to parity.
+The bitwise test checks the crossover against the independent reference.
 
 #### Measurements
 
@@ -7131,3 +7151,15 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Forced holes | 3388 | 18.514 | 16.489 | 1.123× | 0.964× | 3274 | 8 |
 | Compact | 4784 | 13.738 | 12.027 | 1.142× | 0.975× | 4730 | 7 |
 | Full | 6212 | 23.297 | 20.764 | 1.122× | 0.964× | 5985 | 9 |
+| gv100 | 4032 | 4.178 | 3.214 | 1.300× | 1.006× | 3822 | 0 |
+| 2080ti | 4032 | 3.449 | 2.583 | 1.336× | 1.041× | 4028 | 0 |
+| 3090 | 4032 | 2.995 | 2.338 | 1.281× | 0.985× | 3905 | 8 |
+| 4060ti | 4032 | 3.351 | 2.144 | 1.563× | 1.021× | 4008 | 0 |
+| 4070tis | 4032 | 2.494 | 1.887 | 1.321× | 0.979× | 3892 | 5 |
+| 4070ti | 4032 | 2.501 | 1.837 | 1.362× | 0.979× | 3956 | 9 |
+| 4090 | 4032 | 2.097 | 1.814 | 1.156× | 0.994× | 3533 | 2 |
+| 5070ti | 4032 | 2.221 | 1.777 | 1.250× | 0.954× | 2923 | 118 |
+| 5090 | 4032 | 1.863 | 1.754 | 1.062× | 0.931× | 1350 | 827 |
+| All | 36288 | 2.708 | 2.106 | 1.286× | 0.931× | 31417 | 969 |
+| One token | 6048 | 1.837 | 1.675 | 1.096× | 0.950× | 4449 | 302 |
+| Six or more tokens | 12096 | 3.818 | 2.605 | 1.465× | 0.931× | 11396 | 150 |

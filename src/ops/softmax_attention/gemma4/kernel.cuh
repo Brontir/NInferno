@@ -1331,8 +1331,15 @@ struct Gemma4CombineForm {
 };
 
 inline constexpr Gemma4CombineForm kGemma4CombineForms[] = {
-    {4, 12, 88}, {4, 16, 104}, {8, 16, 104}, {8, 24, 128}};
-inline constexpr int kGemma4CombineFormCount = 4;
+    // A compact merge carries the same eight chains on two warps. Four
+    // feature vectors per warp suffice for the entire small grid.
+    {2, 4, 80},
+    {4, 12, 88},
+    {4, 16, 104},
+    {8, 16, 104},
+    {8, 24, 128}};
+inline constexpr int kGemma4CombineFormCount =
+    static_cast<int>(sizeof(kGemma4CombineForms) / sizeof(kGemma4CombineForms[0]));
 inline constexpr int kGemma4CombineMostSplits =
     kGemma4CombineForms[kGemma4CombineFormCount - 1].splits();
 
