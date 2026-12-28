@@ -12121,3 +12121,144 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 1.792 → 1.631 | 1.099× | 1.942 → 1.836 | 1.058× | 0.988× |
 
 - **Decision.** Specialize the live register vector count for widths that fit a single vector per lane, with the block sized to cover the required warps. Warp sums remain in their original order, dropping only zero terms. With a post norm the compact path covers widths up to 2048 at all token counts and through 3072 up to 128 tokens. Without a post norm it handles unbiased output normalization through 2048 features and 128 tokens. Keep actual programmatic dependent launches on the existing kernel. The slowest ratio of 0.957× belongs to the unchanged fallback at H=2056, T=512 on RTX 4070 Ti. Stacks on WFE03, which only activates when neither norm is present. Checked the complete rounded residual and the optional normalized output bitwise for post-only, output-only and both norms.
+
+### WS54. Share one lattice successor across four predecessor scores
+
+- **Regime and law.** The K=5..15 selector lattice stages sixteen copies
+  of every BF16 successor and hidden row, one per predecessor. Give each
+  warp the same candidate across four predecessors. Share the successor
+  vector in registers, the four products in shared memory and reduce the
+  dot products in the same lane order. Position zero has just one predecessor.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.61–0.90 on
+  complete lattice plus walk for batches of four or more, 0.76–1.08 for
+  smaller batches. Check exact FP32 q and drafts, FP64 probabilities and
+  greedy tie order across both registered vocabulary sizes. Require >=1.05x
+  per target and no consistent >2% outside loss.
+
+### WS54a. Balance lattice parallelism with predecessor reuse
+
+- **Regime and law.** The four-predecessor implementation won all 32
+  4070 Ti eight-row cases, but just eight of 32 single-row cases.
+  Halve the predecessor group to expose twice as many concurrent blocks,
+  keeping the same per-lane product order. Compare separate-register
+  accumulators across predecessors with the simple unrolled loop.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.80–0.94 for
+  the two-predecessor variant at B=1..4 and 0.72–0.90 at B=8. Same gates.
+
+- **Rejected alone.** The two-predecessor implementation missed 14/128
+  complete lattice cells on 4070 Ti, with a 1.019x floor. Retain the
+  original single-predecessor scoring order as the reference.
+
+### WS55. Produce a selector row's counter draws in parallel
+
+- **Regime and law.** Every draw depends only on base position, seed and
+  step. Give the first K lanes one draw each before following the path,
+  then broadcast the proper lane on each positive-temperature selection.
+  Keep the original purpose, FP32 softmax and ordered cumulative sums.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.74–0.93 on
+  sampled direct steps 2..4 and sampled lattice steps 5..15. Controls are
+  step 1 and greedy inputs, including null configurations. Check exact
+  ranks, FP32 probabilities, mixed batch and ties, using both vocabulary
+  sizes. Require >=1.05x per target and no repeated >2% outside loss.
+
+- **Rejected alone.** No direct cell cleared 1.05x on 4070 Ti. The sampled
+  K=1 minimum fell to 0.928x, while the K=15 lattice median reached only
+  1.056x. The dependent edge reads remain in the per-step loop.
+
+### WS56. Stage the selector lattice before walking its dependent path
+
+- **Regime and law.** Every selected predecessor index depends on the
+  previous step, but all edge data already exist. A CTA can stage up to
+  15 KiB of edges before the serial walk. Keep position zero restricted
+  to predecessor zero and skip all other (uninitialized) edges there.
+  Positive rows can prepare independent draws while loading the table.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.68–0.91 on
+  complete K=5..15 calls. Also isolate the walk in a separate timing pass,
+  aiming for 0.45–0.78. Compare a staged-only and parallel-draw variant.
+  Keep all WS55 correctness, gain and control gates.
+
+- **Rejected alone.** Even on resident edge data, staging improved
+  only 44/128 complete calls by 5% on 4070 Ti. The sampled and greedy
+  loops still serialized all reductions.
+
+### WS57. Evaluate next-rank choices before following the path
+
+- **Regime and law.** Every lattice tile already knows all sixteen edges
+  for one (step, predecessor). Compute its choice and q immediately. The
+  anchor step has 15 unused predecessor slots, exactly 240 floats, enough
+  for a 15-step by 16-rank transition table with no workspace growth. The
+  final warp follows only integer choices and copies the selected q rows.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.45–0.75
+  for the complete lattice at B=1..4 and 0.58–0.92 at B=5..8. Preserve
+  the RNG key and order of all reductions. Check complete K/B grids and
+  untouched direct routes. Require exact FP32 q and drafts, >=1.05x per
+  target and no repeated >2% outside loss.
+
+### WS57a. Pack only the live predecessor states and follow choices by warp
+
+- **Regime and law.** WS57 cleared 112 of 128 cells on the local 4070 Ti,
+  missing at B=8 greedy. Eliminate the fifteen inactive blocks per
+  request, expose adjacent predecessors of the same column together,
+  and replace division and modulus by the run-time step count with
+  constant 16-way indexing. Preload draft IDs in the walk warp.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.49–0.91 on
+  all complete BF16 lattice calls. Same WS57 correctness and control gates.
+
+### WS57b. Separate launch compaction from the path transformation
+
+- **Regime and law.** Compaction and parallel transitions together ran
+  1.130–2.155x in all 128 local cells. Isolate the less expensive grid
+  change first, retaining the entire serial walk, then rerace the
+  transition method against it. Keep these changes together unless
+  both components independently meet the target across devices.
+- **Prediction (frozen 2026-12-28).** Packed-only 0.84–0.99 against
+  be4cf0f8b, parallel transitions 0.54–0.89 against packed-only.
+
+- **Decision.** Grid compaction alone reached 0.980–1.077x, median
+  1.013x. It is not a separate gain. Keep it with the path transformation
+  and independent token prefetch. Probe K=5 through 15, every B=1..8,
+  BF16 and GGUF Q4_0, both V=202048 and 248320, greedy, sampled,
+  mixed and tied rows. Also check unchanged direct calls at K=1,2,4.
+
+- **GPU A/B.** be4cf0f8b vs the changed lattice and walk. Two CUDA graph ABBA
+  runs per board, eight
+  two-launch calls (32 launches for direct controls) per graph, median of
+  eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded synthetic
+  full codebooks. Check probabilities against FP64, greedy winners against
+  the CPU and all draft IDs and FP32 q bytes against the original kernels.
+  Replay the captured sequence and verify exact-size workspace guards. The
+  timings cover the complete selector. No change to graph launch count.
+- **Observed.** 12672/12672 target cells reached 1.05x.
+  Primary live-domain sweep, seed 293. Qwen uses the producer's
+  [0,248077) ID range inside its 248320-row table. Muse Glimmer uses all
+  202048 rows. Every batch and step combination ran for both codebook
+  types with four sampling distributions. Full target ratios span
+  1.058–2.745x. A few wide calls fell below the forecast.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 1408 | 23.39 | 16.26 | 1.099 | 1.312 | 2.564 | 0.998 |
+| 2080 Ti | 1408 | 22.26 | 17.49 | 1.071 | 1.217 | 2.207 | 0.969 |
+| 3090 | 1408 | 18.49 | 13.06 | 1.115 | 1.327 | 2.512 | 0.997 |
+| 4060 Ti | 1408 | 22.10 | 17.51 | 1.058 | 1.314 | 1.943 | 0.993 |
+| 4070 Ti | 1408 | 16.37 | 11.77 | 1.137 | 1.377 | 2.300 | 0.995 |
+| 4070 Ti Super | 1408 | 16.03 | 11.26 | 1.136 | 1.392 | 2.330 | 0.994 |
+| 4090 | 1408 | 12.67 | 8.19 | 1.158 | 1.490 | 2.558 | 0.996 |
+| 5070 Ti | 1408 | 16.33 | 11.73 | 1.061 | 1.297 | 2.577 | 0.994 |
+| 5090 | 1408 | 12.37 | 7.46 | 1.138 | 1.479 | 2.745 | 0.995 |
+
+- **Controls.** One of 432 direct controls, K=1 B=1 on the 2080 Ti with
+  Q4_0 and positive temperature, measured 0.969x. Compiling the production
+  CUDA unit at sm_75 with CUDA 13.2 before and after the patch produced
+  byte-identical direct kernel text, 57088 bytes for generic and 9600 bytes
+  for BF16. The A/B harness times two separately named copies. The source
+  change affects only K>=5. Keep the low observation in the table.
+- **Stress sweep.** Seed 73 sampled all table rows, including reserved Qwen
+  IDs outside the producer range. That independent replay reached
+  1.060–2.740x again on 12672/12672 targets. The same 2080 Ti control
+  reached 0.970x and 0.984x, then 0.988–1.009x in eight extra direct-only
+  passes. One BF16 control moved from 0.893x on pass one to 1.000x on pass
+  two and median 1.000x across those eight extra passes. The stress
+  sweep's minimum control ratio including all repeats was 0.985x.
