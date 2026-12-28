@@ -53,6 +53,47 @@ inline constexpr int q8_mma_shared_bytes = [] {
     return Schedule::kSharedBytes > extra ? Schedule::kSharedBytes : extra;
 }();
 
+// A compact 32x64 CTA has exactly two eight-code chunks per thread.
+// Each pair of K64 steps shares one vector of four FP16 scales per row.
+struct Q8RegisterPrefetch {
+    uint2 words[2];
+    uint2 scale_bits[2];
+
+    __device__ __forceinline__ void load(const std::uint8_t* codes, const std::uint8_t* scales,
+                                         int row0, int k, int kt, int tid) {
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const int row  = row0 + j * 16 + tid / 8;
+            const auto idx = static_cast<std::int64_t>(row) * k + kt * 64;
+            words[j]       = load_ldg<uint2>(codes + idx + (tid % 8) * 8);
+            if ((kt & 1) == 0) scale_bits[j] = load_ldg<uint2>(scales + idx / 16);
+        }
+    }
+
+    __device__ __forceinline__ void decode(__nv_bfloat16* dst, int kt, int tid) const {
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const int row       = j * 16 + tid / 8;
+            const int col       = (tid % 8) * 8;
+            const unsigned both = (kt & 1) ? scale_bits[j].y : scale_bits[j].x;
+            const float scale   = __half2float(__ushort_as_half(both >> (col >= 32 ? 16 : 0)));
+            Q8Bf16x8Bits decoded;
+#pragma unroll
+            for (int pair = 0; pair < 4; ++pair) {
+                // In 0x47000000 (32768), byte one has unit weight.
+                // Undo the signed-byte bias before multiplying the FP16 scale.
+                const unsigned word = (pair < 2 ? words[j].x : words[j].y) ^ 0x80808080u;
+                const int offset    = (pair & 1) * 32;
+                const float f0 = __uint_as_float(__byte_perm(word, 0x47000000u, 0x7604 + offset));
+                const float f1 = __uint_as_float(__byte_perm(word, 0x47000000u, 0x7614 + offset));
+                decoded.pair[pair] = __floats2bfloat162_rn(__fsub_rn(f0, 32896.f) * scale,
+                                                           __fsub_rn(f1, 32896.f) * scale);
+            }
+            store_vec(dst + row * 64 + q8_g32_swz64(row, col), decoded.raw);
+        }
+    }
+};
+
 template <class Cfg, bool Full, bool FullK, class Output, class Epilogue, class RowPolicy>
 __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mma_kernel(
     Q8LinearOperands operands, Output output, Epilogue epilogue, RowPolicy row_policy,
@@ -79,11 +120,22 @@ __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mm
         alignas(16) std::uint8_t scales[BM * Cfg::kScaleCacheBytes];
     };
 
-    static_assert(sizeof(OperandStorage) == Cfg::kSharedBytes);
+    constexpr bool kRegisters = requires { typename Cfg::RegisterWeights; };
+    static_assert(!kRegisters || (BM == 32 && BN == 64 && BK == 64 && Cfg::kThreads == 128 &&
+                                  Cfg::kActivationStages == 2 && Cfg::kStages == 2));
+
+    struct RegisterStorage {
+        alignas(16) __nv_bfloat16 weights[2][BM * BK];
+        alignas(16) __nv_bfloat16 activations[2][BN * BK];
+    };
+
+    static_assert((kRegisters ? sizeof(RegisterStorage) : sizeof(OperandStorage)) ==
+                  Cfg::kSharedBytes);
     auto* scratch = q8_shared_storage<q8_mma_shared_bytes<Cfg, Epilogue>>();
     auto& shared  = *reinterpret_cast<OperandStorage*>(scratch);
     auto& As      = shared.weights;
-    auto& Bs      = shared.activations;
+    auto* registers = reinterpret_cast<RegisterStorage*>(scratch);
+    auto* Bs        = kRegisters ? registers->activations : shared.activations;
     auto& Cr      = shared.codes;
     auto& Sr      = shared.scales;
 
@@ -141,7 +193,7 @@ __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mm
         }
     };
 
-    auto stage_w = [&](int kt) {
+    auto stage_raw = [&](int kt) {
         constexpr int GROUPS            = BK / 32;
         constexpr int SCALE_CACHE_TILES = 8 / GROUPS;
         const int g0                    = kt * GROUPS;
@@ -225,19 +277,36 @@ __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mm
         }
     };
 
+    Q8RegisterPrefetch prefetch;
+    auto stage_w = [&](int kt) {
+        if constexpr (kRegisters)
+            prefetch.load(codes, scales, m0, padded_k, kt, tid);
+        else
+            stage_raw(kt);
+    };
     const int nkt = padded_k / BK;
     stage_x(0, 0);
     stage_w(0);
     ninferno::ops::cp_commit();
 
-#pragma unroll 4
+    // Keep the prefetched weights live across one MMA step. A larger
+    // unroll moved their decoding ahead of the current fragment loads.
+    constexpr int kUnroll = kRegisters ? 1 : 4;
+#pragma unroll kUnroll
     for (int kt = 0; kt < nkt; ++kt) {
         const int stage = kt % Cfg::kStages;
+        auto* weights   = kRegisters ? registers->weights[stage] : As;
+        if constexpr (kRegisters) {
+            // The previous fence protects the inactive decoded tile.
+            // Publish this tile and the asynchronous X copy together.
+            prefetch.decode(weights, kt, tid);
+        }
         ninferno::ops::cp_wait<0>();
         __syncthreads();
-
-        dequant_w(kt);
-        __syncthreads();
+        if constexpr (!kRegisters) {
+            dequant_w(kt);
+            __syncthreads();
+        }
 
         const int next = kt + 1;
         if (next < nkt) {
@@ -256,7 +325,7 @@ __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mm
                 const int ar = wm * WM + mi * 16 + a_rowoff;
                 const int ac = ks * 16 + a_coloff;
                 ldmatrix_x4(af[slot][mi][0], af[slot][mi][1], af[slot][mi][2], af[slot][mi][3],
-                            smem_addr(&As[ar * BK + q8_g32_swz64(ar, ac)]));
+                            smem_addr(&weights[ar * BK + q8_g32_swz64(ar, ac)]));
             }
 #pragma unroll
             for (int ni = 0; ni < NT; ++ni) {

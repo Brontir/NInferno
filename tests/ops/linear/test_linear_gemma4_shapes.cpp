@@ -503,6 +503,11 @@ int run_format() {
             kFormat, host, ActivationCompute::A16, ops::LinearPolicy::A16Only, "A16", 64,
             {1, 2, 5, 9}, {Corruption::ScaleShift, Corruption::LastBlockZero, Corruption::RowSwap});
     }
+    // Exercise full and partial R32T64 tiles with every output checked.
+    const auto compact =
+        policy_calls(ops::LinearPolicy::A16Only, {17, 31, 63, 64, 65}, {17, 64, 65});
+    failures += run_shape("Q8_A16", ActivationCompute::A16, make_q8_g32_fp16_weight,
+                          {1024, 4096, 997U, Comparison::Full, false, compact});
     // DFlash runs its block at T=16 and its fc / context K/V at the accepted count, T=1..17, plus
     // prefill chunks up to 2048: every T through 17, every capacity edge through 65 and the tiled
     // bands up to 4096.
