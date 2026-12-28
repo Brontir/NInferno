@@ -739,12 +739,11 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     // Columns 1..k of each row's block are its drafts (column 0 re-reads the anchor): the drafter's
     // final norm, then the target's head, whose argmax is the draft (its logit multiplier and soft
     // cap are monotonic).
-    Tensor tail = work.alloc(DType::BF16, {h, drafted});
-    ops::copy_bf16_rows(
-        residual.view({h * block, batch_size}).slice(0, h, h * static_cast<std::int32_t>(k)),
-        tail.view({h * static_cast<std::int32_t>(k), batch_size}), s);
-    Tensor normed = work.alloc(DType::BF16, {h, drafted});
+    const auto depth  = static_cast<std::int32_t>(k);
+    const Tensor tail = residual.view({h, block, batch_size}).slice(1, 1, depth);
+    Tensor normed     = work.alloc(DType::BF16, {h, depth, batch_size});
     ops::rmsnorm(tail, dw.final_norm, eps, false, normed, s);
+    normed        = normed.view({h, drafted});
     Tensor logits = work.alloc(DType::BF16, {c_.vocab_size, drafted});
     pass_.uncapped_head(work, normed, logits, Activations::Recorded);
     Tensor drafts = frame.draft_tokens.slice(1, 0, batch_size).view({drafted});
@@ -760,8 +759,7 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     // The candidates and the distribution each draft was drawn from stay in the round's frame: the
     // verify accepts a draft d with probability min(1, p(d)/q(d)) over them (a one-hot proposal
     // would accept with p(d) only).
-    const std::int32_t rank  = dc.dflash2->selector_rank;
-    const std::int32_t depth = static_cast<std::int32_t>(k);
+    const std::int32_t rank = dc.dflash2->selector_rank;
     if (frame.candidate_ids.data == nullptr || frame.proposal_q.data == nullptr) {
         throw std::logic_error("dflash2: the round frame has no candidate or proposal buffers");
     }

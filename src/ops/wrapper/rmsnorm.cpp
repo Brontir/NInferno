@@ -56,9 +56,19 @@ void rmsnorm_impl(const Tensor& x, const Tensor& weight, float eps, bool unit_of
         throw std::overflow_error("rmsnorm: row count exceeds CUDA grid limit");
     }
 
-    if (!x.is_contiguous() || !weight.is_contiguous() || !out.is_contiguous() ||
-        (z != nullptr && !z->is_contiguous())) {
-        throw std::invalid_argument("rmsnorm: x/weight/z/out must be contiguous");
+    if (!x.is_contiguous()) {
+        // Plain RMSNorm may skip a gap between contiguous [D, K] planes.
+        // Check the physical span as well as the logical element count.
+        const std::int64_t width = 2LL * x.ne[0];
+        const std::int64_t plane = width * x.ne[1];
+        if (unit_offset || z != nullptr || x.ne[3] != 1 || x.ne[2] < 2 || x.nb[0] != 2 ||
+            x.nb[1] != width || x.nb[2] < plane || x.nb[2] % 2 != 0 ||
+            x.nb[2] > (std::numeric_limits<std::int64_t>::max() - plane) / (x.ne[2] - 1)) {
+            throw std::invalid_argument("rmsnorm: invalid input plane layout");
+        }
+    }
+    if (!weight.is_contiguous() || !out.is_contiguous() || (z != nullptr && !z->is_contiguous())) {
+        throw std::invalid_argument("rmsnorm: weight/z/out must be contiguous");
     }
     if (x.data == nullptr || weight.data == nullptr || out.data == nullptr ||
         (z != nullptr && z->data == nullptr)) {

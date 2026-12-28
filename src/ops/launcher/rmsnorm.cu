@@ -2,6 +2,7 @@
 #include "ops/launcher/rmsnorm.h"
 
 #include "core/pdl.cuh"
+#include "ops/common/arch_limits.h"
 #include "ops/kernel/rmsnorm.cuh"
 #include "core/device.h"
 
@@ -169,6 +170,40 @@ void launch_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor* z, Tens
     }
 }
 
+// A sliced batch of contiguous [D, K] planes. Keep the same reduction
+// order as a packed call, including both fixed-width specializations.
+void launch_pitched(const Tensor& x, const Tensor& weight, float eps, Tensor& out, bool aligned,
+                    cudaStream_t stream) {
+    constexpr auto plain = RmsEpilogue::Plain;
+    const int d          = x.ne[0];
+    if (!aligned || d < 512 || d > 8192 || d % 2 || x.nb[2] % 4 || x.ne[2] > kMaxGridYZ) {
+        for (int b = 0; b < x.ne[2]; ++b) {
+            Tensor dest = out.slice(2, b, 1);
+            rmsnorm_launch(x.slice(2, b, 1), weight, eps, false, nullptr, dest, 0, x.ne[1], 0,
+                           stream);
+        }
+        return;
+    }
+    const auto* src          = static_cast<const __nv_bfloat162*>(x.data);
+    const auto* gains        = static_cast<const __nv_bfloat162*>(weight.data);
+    auto* dst                = static_cast<__nv_bfloat162*>(out.data);
+    const std::int64_t pitch = x.nb[2] / sizeof(__nv_bfloat162);
+    const dim3 grid(x.ne[1], x.ne[2]);
+    if (d == 2048) {
+        rmsnorm_d2048_bf16x2_kernel<plain, true>
+            <<<grid, 512, 0, stream>>>(src, gains, nullptr, dst, pitch, eps);
+    } else if (d == 5120) {
+        rmsnorm_cta_bf16x2_kernel<plain, 256, 10, true, 5120, false, true>
+            <<<grid, 256, 0, stream>>>(src, gains, nullptr, dst, d, pitch, eps);
+    } else if (d <= 3072) {
+        rmsnorm_cta_bf16x2_kernel<plain, 256, 6, true, 0, true, true>
+            <<<grid, 256, 0, stream>>>(src, gains, nullptr, dst, d, pitch, eps);
+    } else {
+        rmsnorm_cta_bf16x2_kernel<plain, 512, 8, true, 0, true, true>
+            <<<grid, 512, 0, stream>>>(src, gains, nullptr, dst, d, pitch, eps);
+    }
+}
+
 } // namespace
 
 void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
@@ -189,7 +224,9 @@ void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_
     const bool aligned2 =
         ((x_addr | w_addr | z_addr | o_addr) & (alignof(__nv_bfloat162) - 1)) == 0;
 
-    if (z != nullptr && sigmoid_gate) {
+    if (!x.is_contiguous()) {
+        launch_pitched(x, weight, eps, out, aligned2, stream);
+    } else if (z != nullptr && sigmoid_gate) {
         launch_rmsnorm<RmsEpilogue::GatedSigmoid>(x, weight, z, out, d, rows, eps, aligned2,
                                                   multiprocessor_count, heads, groups, stream);
     } else if (z != nullptr) {
