@@ -7259,6 +7259,11 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 
 - Gap-map regime and counted law. The query tile contains at most sixteen keys while the common path transfers and scores 32 or 64. Use the same first MMA fragment and bound zero padding, while keeping the score reduction order.
 - Prediction before timing. 1.05–1.3x speedup for query-containing context partials. Compare with
+
+### NA35. Resolve a page per tile for partial Gemma calls
+
+- Gap-map regime and counted law. The stage loop looks up each row through the block table even though a 16- or 32-key tile occupies at most two pages. Hoist first and last pages for valid rows and reuse their bases across chunks.
+- Prediction before timing. 1.05–1.2x speedup for paged BF16 and byte-coded Gemma decode. Compare with
   be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
   where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
   initial checks. The bounds estimate issue and latency savings on the full kernel.
@@ -7284,6 +7289,22 @@ Wider four-head groups and coded rings may only break even.
 #### Measurements
 
 Synthetic CUDA Graph kernel timing on the listed GPUs against the NA24 parent.
+A partial tile can intersect at most two physical pages. Compute one base
+for the initial fragment, and a second one only if the tile reaches into
+another page. Keep slot arithmetic, prefill bindings and call-owned rows
+on their existing path. The guarded second lookup matters at a table's
+exact end, even if a later load discards the value.
+
+Compare all partial values and both statistics in slots and shuffled
+page pools. Include D64–512, runtime and fixed groups, 4–32 splits,
+causal and sliding calls, repeated endpoints and BF16 or coded KV. The
+test forces the ordinary producer in isolation, including shapes that may
+use a different route in a session. The gain is strongest on paged
+Ampere and newer GPUs. Older architectures improved less than 5% overall.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
 Two ABBA passes with different seeds. Each leg uses the median of seven
 warm CUDA event times with reused buffers. Compute the ratio of the two leg
 means per comparison, then geometric means across comparisons. The minimum
@@ -7358,3 +7379,17 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | All | 38016 | 23.480 | 22.164 | 1.059× | 0.908× | 20303 | 3252 |
 | At least 1024 keys | 13824 | 59.032 | 54.362 | 1.086× | 0.937× | 10613 | 176 |
 | Up to 96 keys | 13824 | 12.584 | 12.061 | 1.043× | 0.958× | 5242 | 2344 |
+| gv100 | 2400 | 40.060 | 39.053 | 1.026× | 0.814× | 488 | 333 |
+| 2080ti | 2400 | 24.955 | 24.374 | 1.024× | 0.850× | 272 | 141 |
+| 3090 | 2400 | 8.991 | 8.436 | 1.066× | 0.942× | 1398 | 199 |
+| 4060ti | 2400 | 6.771 | 6.386 | 1.060× | 0.956× | 1259 | 195 |
+| 4070tis | 2400 | 6.264 | 5.887 | 1.064× | 0.921× | 1327 | 167 |
+| 4070ti | 2400 | 6.208 | 5.830 | 1.065× | 0.889× | 1323 | 199 |
+| 4090 | 2400 | 6.158 | 5.783 | 1.065× | 0.912× | 1327 | 174 |
+| 5070ti | 2400 | 5.512 | 5.149 | 1.070× | 0.929× | 1249 | 154 |
+| 5090 | 2400 | 5.408 | 5.036 | 1.074× | 0.886× | 1313 | 68 |
+| All | 21600 | 9.115 | 8.624 | 1.057× | 0.814× | 9956 | 1630 |
+| Page table | 10800 | 9.356 | 8.677 | 1.078× | 0.814× | 7013 | 495 |
+| Slot control | 10800 | 8.881 | 8.572 | 1.036× | 0.850× | 2943 | 1135 |
+| Paged BF16 | 5400 | 8.919 | 8.121 | 1.098× | 0.924× | 3911 | 243 |
+| Paged byte cache | 5400 | 9.816 | 9.271 | 1.059× | 0.814× | 3102 | 252 |

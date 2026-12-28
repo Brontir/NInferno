@@ -655,11 +655,23 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         const int valid_rows = min(Bc, range_hi - k0);
         // The tile's rows from this one on are the call's own, in their own storage.
         const int own_from  = !Partial && args.call_k != nullptr ? p0 - k0 : Bc;
-        const int slot0     = k0 % capacity;
+        // A decode tile spans at most two pages. Resolve its two
+        // origins once, without indexing a page past the live end.
+        int slot0 = k0 % capacity, tail = 0;
+        constexpr int Page       = 1 << detail::kGemma4PageTokensLog2;
+        const int first          = Page - (k0 & (Page - 1));
+        constexpr bool TilePages = Partial && Bc <= Page;
+        if (TilePages && table != nullptr) {
+            slot0 = detail::gemma4_kv_page_slot(table, k0);
+            if (first < valid_rows) tail = detail::gemma4_kv_page_slot(table, k0 + first) - first;
+        }
         const int own_slot0 = own_from < Bc ? k0 % args.call_capacity : 0;
         // Where a row lies: its slot there, as rows from the start of the KV head's plane.
         const auto slot_of = [&](int row) {
-            if (table != nullptr) { return detail::gemma4_kv_page_slot(table, k0 + row); }
+            if (table != nullptr) {
+                return TilePages ? row + (row < first ? slot0 : tail)
+                                                         : detail::gemma4_kv_page_slot(table, k0 + row);
+            }
             const int rows = row >= own_from ? args.call_capacity : capacity;
             const int slot = (row >= own_from ? own_slot0 : slot0) + row;
             return slot >= rows ? slot - rows : slot;
