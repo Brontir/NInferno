@@ -606,6 +606,30 @@ int filtered_distribution_contract() {
            verify_distribution("sample top-k/top-p/min-p", result.tokens, oracle);
 }
 
+// Equal weights make the top-p boundary exactly representable. One float step above half
+// retains rank 33, while equality retains just 32. Exercise both public sampling paths.
+int support_boundary_contract() {
+    int failures = 0;
+    for (int vocab : {64, 16401}) {
+        std::vector<float> column(vocab, -32.0f);
+        for (int i = 0; i < 64; ++i) { column[vocab - 1 - i] = 0.0f; }
+        for (float threshold : {0.5f, std::nextafter(0.5f, 1.0f)}) {
+            ops::SamplingConfig config;
+            config.temperature = 1.0f;
+            config.top_k       = 64;
+            config.top_p       = threshold;
+            config.min_p       = 1.0f;
+            config.seed        = 50319;
+            const auto oracle  = distribution_oracle(column, vocab, config);
+            const auto result =
+                run_repeated(column, vocab, 4096, 8, config, 25, ops::kSamplePurposeDecode);
+            failures += result.integrity_failures;
+            failures += verify_distribution("sample exact support boundary", result.tokens, oracle);
+        }
+    }
+    return failures;
+}
+
 int capped_distribution_contract() {
     // The widest public top_k over a few more candidates than it keeps.
     constexpr int columns = kMaximumTopK + 8;
@@ -1401,6 +1425,7 @@ int main() {
     failures += deterministic_stochastic_contract();
     failures += heterogeneous_batch_contract();
     failures += filtered_distribution_contract();
+    failures += support_boundary_contract();
     failures += capped_distribution_contract();
     failures += many_lanes_distribution_contract();
     failures += uneven_groups_contract();
