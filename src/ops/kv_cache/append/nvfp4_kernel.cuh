@@ -13,34 +13,39 @@
 
 namespace ninferno::ops {
 
-template <typename Geometry>
+template <typename Geometry, bool Split = false>
 __device__ __forceinline__ void kv_cache_append_full_nvfp4_row(
     const __nv_bfloat16* __restrict__ k, const __nv_bfloat16* __restrict__ v,
     std::uint8_t* __restrict__ cache_k, std::uint8_t* __restrict__ cache_v,
     std::uint8_t* __restrict__ scale_k, std::uint8_t* __restrict__ scale_v, int token, int kv_head,
     int physical_page, int page_offset, int lane, float* scratch) {
-    float values[8];
+    // The short launch assigns the two planes to separate CTA rows.
+    if (!Split || blockIdx.y == 0) {
+        float values[8];
 #pragma unroll
-    for (int r = 0; r < 8; ++r) {
-        const int d = lane + 32 * r;
-        values[r]   = __bfloat162float(k[kv_cache_nvfp4_src_index<Geometry>(kv_head, d, token)]);
+        for (int r = 0; r < 8; ++r) {
+            const int d = lane + 32 * r;
+            values[r] = __bfloat162float(k[kv_cache_nvfp4_src_index<Geometry>(kv_head, d, token)]);
+        }
+        normalized_hadamard_d256_inplace(values, lane);
+        kv_cache_store_rotated_nvfp4<Geometry>(values, scratch, cache_k, scale_k, physical_page,
+                                               kv_head, page_offset, lane);
+        if constexpr (!Split) __syncwarp();
     }
-    normalized_hadamard_d256_inplace(values, lane);
-    kv_cache_store_rotated_nvfp4<Geometry>(values, scratch, cache_k, scale_k, physical_page,
-                                           kv_head, page_offset, lane);
-    __syncwarp();
-
+    if (!Split || blockIdx.y == 1) {
+        float values[8];
 #pragma unroll
-    for (int r = 0; r < 8; ++r) {
-        const int d = lane + 32 * r;
-        values[r]   = __bfloat162float(v[kv_cache_nvfp4_src_index<Geometry>(kv_head, d, token)]);
+        for (int r = 0; r < 8; ++r) {
+            const int d = lane + 32 * r;
+            values[r] = __bfloat162float(v[kv_cache_nvfp4_src_index<Geometry>(kv_head, d, token)]);
+        }
+        normalized_hadamard_d256_inplace(values, lane);
+        kv_cache_store_rotated_nvfp4<Geometry>(values, scratch, cache_v, scale_v, physical_page,
+                                               kv_head, page_offset, lane);
     }
-    normalized_hadamard_d256_inplace(values, lane);
-    kv_cache_store_rotated_nvfp4<Geometry>(values, scratch, cache_v, scale_v, physical_page,
-                                           kv_head, page_offset, lane);
 }
 
-template <typename Geometry, typename Metadata, bool MultiBatch = false>
+template <typename Geometry, typename Metadata, bool MultiBatch = false, bool Split = false>
 __launch_bounds__(256) __global__
     void kv_cache_append_full_nvfp4_kernel(const __nv_bfloat16* __restrict__ k,
                                            const __nv_bfloat16* __restrict__ v,
@@ -58,7 +63,7 @@ __launch_bounds__(256) __global__
         v += offset;
         positions += batch * width;
     }
-    constexpr int Warps         = 8;
+    constexpr int Warps         = Split ? kKVRotatedSplitWarps : 8;
     constexpr unsigned FullMask = 0xffffffffU;
     __shared__ float scratch[Warps][kKVCacheNvfp4HeadDim];
     const int tokens = metadata.valid_tokens(width);
@@ -74,9 +79,9 @@ __launch_bounds__(256) __global__
     const std::int32_t* block_table = metadata.block_table();
     int physical_page               = lane == 0 ? paged_kv_physical_page(block_table, position) : 0;
     physical_page                   = __shfl_sync(FullMask, physical_page, 0);
-    kv_cache_append_full_nvfp4_row<Geometry>(k, v, cache_k, cache_v, scale_k, scale_v, token,
-                                             kv_head, physical_page, position & kPagedKVPageMask,
-                                             lane, scratch[warp]);
+    kv_cache_append_full_nvfp4_row<Geometry, Split>(
+        k, v, cache_k, cache_v, scale_k, scale_v, token, kv_head, physical_page,
+        position & kPagedKVPageMask, lane, scratch[warp]);
 }
 
 template <typename Geometry, typename Metadata>

@@ -7539,3 +7539,25 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | All | 6912 | 6.046 | 5.537 | 1.092× | 0.909× | 6179 | 107 |
 | Page table | 3456 | 6.139 | 5.628 | 1.091× | 0.909× | 3097 | 50 |
 | Slot | 3456 | 5.955 | 5.448 | 1.093× | 0.921× | 3082 | 57 |
+
+### W3S35 (2026-12-28) — expose independent rotated KV planes
+
+- **Regime.** D256 K8V4 and NVFP4 KV append, both head counts, direct and
+  batched calls including per-row valid lengths. Incremental against CW07.
+- **Counted law.** Every warp serially rotates and encodes K then V. At decode
+  width, only two or four warps can make progress. Split K and V into separate
+  CTA rows, with the original page address and per-group codec. Test a shorter
+  block for sparse grids. Preserve the tiled wide kernel if it remains faster.
+- **Frozen gate.** Expect 1.4x on 1–16-token calls. Require >=1.05x median,
+  bit-identical cache, code and scale planes through page and batch boundaries,
+  no repeated loss beyond 2% in controls. Verify all GPUs against CW07.
+- Two warps per CTA won through the small calls in initial screening. Wide
+  and heavily batched grids showed repeated losses on a smaller GPU. Check
+  the first CTA wave via total physical row count, including padded batches.
+  Preserve the launch and tiled path beyond the one-wave range.
+- **Measured.** Across nine boards, 320/324 one-to-sixteen-token cells met
+  1.05x, median 1.431x. The changed grid measured 1.400x (1.079–1.726x),
+  all 594 cells above 1.05x. NVFP4 alone 1.470x, asymmetric K8V4 alone
+  1.356x. All four planes matched including padding. 450 unchanged controls
+  measured 1.000x, minimum 0.982x. Using the split for all sizes instead
+  regressed to 0.913x with two warps on the 4060 Ti screening run.
