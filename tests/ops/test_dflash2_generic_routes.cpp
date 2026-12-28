@@ -614,6 +614,7 @@ int main() {
         failures += test_qkv_bank(32); // four lanes
         // Width 2048: the attention output (C 2048) and the MLP (C 6144) of Qwen4's drafter.
         for (const bool q8 : {false, true}) {
+            failures += test_conv_prepare_w2048(5, 3, q8);
             failures += test_conv_prepare_w2048(2, 1, q8);
             failures += test_conv_prepare_w2048(8, 3, q8);
             failures += test_conv_prepare_w2048(16, 2, q8);

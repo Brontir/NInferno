@@ -3108,3 +3108,38 @@ cover active calls. No claim for projection, dependent recurrence, or complete i
 | RTX 5090 | 2.080 → 1.120 | 1.857× | 2.112 → 1.184 | 1.784× | 1.784× |
 
 - **Decision.** Use a second plane in the convolution grid for the two disjoint in-place temporal filters. Each plane keeps its own weights, taps, slot mapping and three-column history. Full and local layers share the same arithmetic with the serial convolution. This change builds on WFI06. The heaviest static control C=4096, T=256, B=4 measured 0.976× on Quadro GV100. The other eight GPUs improved for this cell. This single repeatable loss is below the predeclared 3% threshold. Checked both in-place BF16 planes and the complete FP32 history, including reversed slot indices, guard regions, short and long sequences, with and without dynamic taps.
+
+### WFD01. Prepare DFlash2 filter inputs in channel groups
+- **Regime.** Decomposed DFlash2 preparation at H=2048,5120,6656,
+  W=2–16, B=1–8 after the coefficient projection. This covers Qwen4
+  35B-A3B and the 6656-wide Muse Glimmer drafter.
+- **Law.** A row-aware grid eliminates the dynamic 64-bit channel
+  division and indexes the adjacent groups directly. A lane can reuse
+  both dynamic coefficients across a contiguous pack of channels while
+  copying the finish taps from the coefficient tail.
+- **Frozen prediction.** 1.3–2.2× against the scalar prepare epilogue
+  from be4cf0f8b. Other stages are unchanged.
+- **Acceptance.** Compare all BF16 prepared features and both tap
+  planes bitwise for every registered hidden width and multiple sequence
+  boundaries. Require ≥1.05× on multiple generations without repeatable
+  losses above 3%.
+- **Observed.** Prepare BF16 inputs and extract the two finish tap planes.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the decomposed prepare_kernel in be4cf0f8b. Last column
+  is the minimum ratio across all 54 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | 2048 · W8 B3 (μs) | A/B | 6656 · W16 B8 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 2.384 → 2.080 | 1.146× | 13.152 → 5.368 | 2.450× | 1.082× |
+| RTX 2080 Ti | 2.513 → 2.079 | 1.209× | 12.282 → 5.032 | 2.441× | 1.083× |
+| RTX 3090 | 1.975 → 1.563 | 1.263× | 8.600 → 3.932 | 2.187× | 1.104× |
+| RTX 4060 Ti | 1.746 → 1.225 | 1.425× | 13.482 → 3.991 | 3.378× | 1.083× |
+| RTX 4070 Ti | 1.520 → 1.144 | 1.329× | 8.084 → 2.968 | 2.724× | 1.062× |
+| RTX 4070 Ti SUPER | 1.416 → 1.216 | 1.164× | 7.536 → 3.072 | 2.453× | 1.070× |
+| RTX 4090 | 1.415 → 1.240 | 1.142× | 4.614 → 2.668 | 1.729× | 1.049× |
+| RTX 5070 Ti | 1.248 → 1.056 | 1.182× | 6.704 → 2.816 | 2.381× | 1.108× |
+| RTX 5090 | 1.280 → 0.992 | 1.290× | 3.295 → 2.334 | 1.412× | 1.048× |
+
+- **Decision.** The decomposed path uses one aligned four-channel word per lane within each group of 16. The CTA grid encodes sequence position and batch. A subset of the lanes also copies the two finish planes from the projected coefficients. This removes 64-bit index division and retains the original FP32 product and FMA order. Checked the prepared tensor and both finish tap planes bitwise, W=2 through 16 with B=1,3,8.
