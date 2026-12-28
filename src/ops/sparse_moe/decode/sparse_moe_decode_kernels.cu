@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstdint>
 #include <stdexcept>
+#include <type_traits>
 
 namespace ninferno::ops::detail {
 namespace {
@@ -166,6 +167,27 @@ struct Q4Codec {
     }
 };
 
+// Bring the two high planes to matching positions in the two halfwords.
+// Each following shift then exposes both high fields for a pair at once.
+template <int Bits>
+__device__ __forceinline__ void decode_split_pairs(unsigned packed, unsigned high_bits,
+                                                   std::uint16_t scale_bits, float (&weights)[8]) {
+    static_assert(Bits == 1 || Bits == 2);
+    const unsigned high     = Bits == 1 ? ((high_bits * 0x1001u ^ 0x000f000fu) & 0x000f000fu) << 4
+                                        : (__byte_perm(high_bits, 0, 0x4140) ^ 0x00aa00aau) << 4;
+    constexpr unsigned mask = Bits == 1 ? 0x00100010u : 0x00300030u;
+    const auto bias         = __half2half2(__ushort_as_half(Bits == 1 ? 0x6410 : 0x6420));
+    const float scale       = __half2float(__ushort_as_half(scale_bits));
+#pragma unroll
+    for (int pair = 0; pair < 4; ++pair) {
+        const unsigned low  = (packed >> (4 * pair)) & 0x000f000fu;
+        const unsigned bits = 0x64006400u | low | ((high >> (Bits * pair)) & mask);
+        const auto values   = __half22float2(__hsub2(half2_from_bits(bits), bias));
+        weights[pair]       = values.x * scale;
+        weights[pair + 4]   = values.y * scale;
+    }
+}
+
 struct Q5Codec {
     static constexpr int kGroupK = 64;
 
@@ -173,7 +195,7 @@ struct Q5Codec {
         return 1.0F;
     }
 
-    template <int K>
+    template <int K, bool Paired = false>
     __device__ static __forceinline__ void load_eight(const SparseMoePlanes& planes, int row,
                                                       int group, int lane_in_group, float,
                                                       float (&weights)[8]) {
@@ -184,7 +206,11 @@ struct Q5Codec {
             planes.high[index * Q5RowSplitStorage::kHighBytesPerGroup + lane_in_group];
         const auto scale_bits = *reinterpret_cast<const std::uint16_t*>(
             planes.scales + index * Q5RowSplitStorage::kScaleBytesPerGroup);
-        Q5SimtDecodeAtom::decode_eight(packed, high_bits, scale_bits, weights);
+        if constexpr (Paired) {
+            decode_split_pairs<1>(packed, high_bits, scale_bits, weights);
+        } else {
+            Q5SimtDecodeAtom::decode_eight(packed, high_bits, scale_bits, weights);
+        }
     }
 };
 
@@ -195,7 +221,7 @@ struct Q6Codec {
         return 1.0F;
     }
 
-    template <int K>
+    template <int K, bool Paired = false>
     __device__ static __forceinline__ void load_eight(const SparseMoePlanes& planes, int row,
                                                       int group, int lane_in_group, float,
                                                       float (&weights)[8]) {
@@ -206,7 +232,11 @@ struct Q6Codec {
             planes.high + index * Q6RowSplitStorage::kHighBytesPerGroup + lane_in_group * 2);
         const auto scale_bits = *reinterpret_cast<const std::uint16_t*>(
             planes.scales + index * Q6RowSplitStorage::kScaleBytesPerGroup);
-        Q6SimtDecodeAtom::decode_eight(packed, high_bits, scale_bits, weights);
+        if constexpr (Paired) {
+            decode_split_pairs<2>(packed, high_bits, scale_bits, weights);
+        } else {
+            Q6SimtDecodeAtom::decode_eight(packed, high_bits, scale_bits, weights);
+        }
     }
 };
 
@@ -441,7 +471,7 @@ __global__ void sparse_moe_d3_path_tiled_kernel(const __nv_bfloat16* __restrict_
     }
 }
 
-template <class Codec, int K, int Rows>
+template <class Codec, int K, int Rows, bool Octets = false>
 __device__ __forceinline__ void dot_fp32_rows(const SparseMoePlanes& planes, int row_base,
                                               const float* x, int first_group, int last_group,
                                               float (&result)[Rows]) {
@@ -469,16 +499,38 @@ __device__ __forceinline__ void dot_fp32_rows(const SparseMoePlanes& planes, int
 #pragma unroll
         for (int row = 0; row < Rows; ++row) {
             float weights[8];
-            Codec::template load_eight<K>(planes, row_base + row, group, lane_in_group,
-                                          row_scale[row], weights);
+            if constexpr (Octets &&
+                          (std::is_same_v<Codec, Q5Codec> || std::is_same_v<Codec, Q6Codec>)) {
+                Codec::template load_eight<K, true>(planes, row_base + row, group, lane_in_group,
+                                                    row_scale[row], weights);
+            } else {
+                Codec::template load_eight<K>(planes, row_base + row, group, lane_in_group,
+                                              row_scale[row], weights);
+            }
 #pragma unroll
             for (int item = 0; item < 8; ++item) {
                 acc[row] = fmaf(weights[item], values[item], acc[row]);
             }
         }
     }
+    if constexpr (Octets) {
+        static_assert(Rows == 4);
+        // Keep the 16, 8, 4, 2, 1 reduction tree. After the first
+        // exchange the upper half owns rows 2/3. The second hands
+        // the odd rows to the odd octets. Only lane 8*r needs row r.
+        auto exchange = [](float lo, float hi, int bit) {
+            const bool upper   = (threadIdx.x & bit) != 0;
+            const float mine   = upper ? hi : lo;
+            const float theirs = upper ? lo : hi;
+            return mine + __shfl_xor_sync(0xffffffffu, theirs, bit);
+        };
+        const float even = exchange(acc[0], acc[2], 16);
+        const float odd  = exchange(acc[1], acc[3], 16);
+        result[0]        = warp_reduce_sum<8>(exchange(even, odd, 8));
+    } else {
 #pragma unroll
     for (int row = 0; row < Rows; ++row) { result[row] = warp_reduce_sum(acc[row]); }
+    }
 }
 
 template <class RoutedCodec, class SharedCodec, int Rows>
@@ -547,6 +599,16 @@ sparse_moe_d4_token_kernel(const int* __restrict__ token_ids, const float* __res
     if constexpr (Adaptive) {
         if (*adaptive_route_jobs >= 0) { return; }
     }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    // NINFERNO-SPECIAL(arch:sm70): the octet reduction lost 11% on Volta.
+    // NINFERNO-SPECIAL(arch:sm75): parity on Turing. Keep the older builds
+    // together until a four-row schedule beats their existing reduction.
+    constexpr bool kOctets = false;
+#else
+    constexpr bool kOctets =
+        !Adaptive && Rows == 4 &&
+        (std::is_same_v<RoutedCodec, Q5Codec> || std::is_same_v<RoutedCodec, Q6Codec>);
+#endif
     constexpr int kRowBlocks = kHidden / Rows;
     const int total_work     = tokens * kRowBlocks;
     const int first_work =
@@ -562,11 +624,15 @@ sparse_moe_d4_token_kernel(const int* __restrict__ token_ids, const float* __res
         if (warp < kTopK) {
             const int expert = token_ids[token * kTopK + warp];
             float dot[Rows];
-            dot_fp32_rows<RoutedCodec, kIntermediate, Rows>(
+            dot_fp32_rows<RoutedCodec, kIntermediate, Rows, kOctets>(
                 routed, expert * kHidden + row_base,
                 act + static_cast<std::int64_t>(warp) * kIntermediate, 0,
                 kIntermediate / RoutedCodec::kGroupK, dot);
-            if (lane == 0) {
+            if constexpr (kOctets) {
+                if ((lane & 7) == 0) {
+                    paths[warp][lane >> 3] = token_alpha[token * kTopK + warp] * dot[0];
+                }
+            } else if (lane == 0) {
 #pragma unroll
                 for (int row = 0; row < Rows; ++row) {
                     paths[warp][row] = token_alpha[token * kTopK + warp] * dot[row];
@@ -574,10 +640,12 @@ sparse_moe_d4_token_kernel(const int* __restrict__ token_ids, const float* __res
             }
         } else {
             float dot[Rows];
-            dot_fp32_rows<SharedCodec, kIntermediate, Rows>(
+            dot_fp32_rows<SharedCodec, kIntermediate, Rows, kOctets>(
                 shared, row_base, act + static_cast<std::int64_t>(kTopK) * kIntermediate, 0,
                 kIntermediate / SharedCodec::kGroupK, dot);
-            if (lane == 0) {
+            if constexpr (kOctets) {
+                if ((lane & 7) == 0) { paths[kTopK][lane >> 3] = shared_scale[token] * dot[0]; }
+            } else if (lane == 0) {
 #pragma unroll
                 for (int row = 0; row < Rows; ++row) {
                     paths[kTopK][row] = shared_scale[token] * dot[row];
