@@ -193,12 +193,20 @@ __device__ __forceinline__ void context_query_decode_i8(T* dst, const std::int8_
     }
 }
 
-template <typename ContextPolicy, int KeyBlock, int Threads, typename KT>
+template <typename ContextPolicy, int KeyBlock, int Threads, int QueryRows = KeyBlock, typename KT>
 __device__ __forceinline__ void
 context_query_stage_tile(__nv_bfloat16* dst, const KT* context, const __nv_bfloat16* query,
                          int key0, int valid_keys, bool query_tile, int kv_head, int physical_page,
                          ContextPolicy& policy, int tid, std::int8_t* raw = nullptr,
                          __half* raw_scale = nullptr) {
+    if constexpr (QueryRows < KeyBlock) {
+        if (query_tile) {
+            context_query_stage_tile<ContextPolicy, QueryRows, Threads, QueryRows>(
+                dst, context, query, key0, valid_keys, true, kv_head, physical_page, policy, tid,
+                raw, raw_scale);
+            return;
+        }
+    }
     using Geo = typename ContextPolicy::Geo;
     if constexpr (std::is_same_v<KT, std::int8_t>) {
         // The query tile stays BF16 (cp.async straight into the MMA tile, below).
@@ -227,12 +235,20 @@ context_query_stage_tile(__nv_bfloat16* dst, const KT* context, const __nv_bfloa
     }
 }
 
-template <typename ContextPolicy, int KeyBlock, int Threads, typename VT>
+template <typename ContextPolicy, int KeyBlock, int Threads, int QueryRows = KeyBlock, typename VT>
 __device__ __forceinline__ void
 context_query_stage_v_tile(__half* dst, const VT* context, const __nv_bfloat16* query, int key0,
                            int valid_keys, bool query_tile, int kv_head, int physical_page,
                            ContextPolicy& policy, int tid, std::int8_t* raw = nullptr,
                            __half* raw_scale = nullptr) {
+    if constexpr (QueryRows < KeyBlock) {
+        if (query_tile) {
+            context_query_stage_v_tile<ContextPolicy, QueryRows, Threads, QueryRows>(
+                dst, context, query, key0, valid_keys, true, kv_head, physical_page, policy, tid,
+                raw, raw_scale);
+            return;
+        }
+    }
     using Geo                = typename ContextPolicy::Geo;
     constexpr int VecsPerRow = Geo::D / 8;
     if (query_tile) {
@@ -318,6 +334,11 @@ __device__ __forceinline__ void context_query_split_partial_body(
 
     // A one- or two-warp split can read its own A fragments while the
     // initial K copy is in flight. No other warp consumes those Q rows.
+    // A direct D128 ring call has at most sixteen query keys. For
+    // this final tile, load and consume just one 16-row MMA operand.
+    constexpr bool ShortQuery =
+        DirectOutput && D == 128 && Tokens <= 16 && requires { ContextPolicy::kRegisterSplitQ; };
+    constexpr int QueryRows = ShortQuery ? 16 : KeyBlock;
     constexpr bool RegisterQ =
         !DirectOutput && Wc <= 2 && requires { ContextPolicy::kRegisterSplitQ; };
     static_assert(RowCount <= Br);
@@ -446,7 +467,7 @@ __device__ __forceinline__ void context_query_split_partial_body(
             current_is_query ? 0 : policy.template page<Tokens>(current_key0, lane, FullMask);
     }
     const auto first_key = [&]() {
-        context_query_stage_tile<ContextPolicy, KeyBlock, Threads>(
+        context_query_stage_tile<ContextPolicy, KeyBlock, Threads, QueryRows>(
             k_s, context_k, query_k, current_key0, current_valid, current_is_query, kv_head,
             current_page, policy, tid, k_raw, k_raw_scale);
         cp_commit();
@@ -533,7 +554,7 @@ __device__ __forceinline__ void context_query_split_partial_body(
         cp_wait<0>();
         __syncthreads();
 
-        context_query_stage_v_tile<ContextPolicy, KeyBlock, Threads>(
+        context_query_stage_v_tile<ContextPolicy, KeyBlock, Threads, QueryRows>(
             v_s, context_v, query_v, current_key0, current_valid, current_is_query, kv_head,
             current_page, policy, tid, v_raw, v_raw_scale);
         cp_commit();
@@ -559,6 +580,7 @@ __device__ __forceinline__ void context_query_split_partial_body(
             score[nt][0] = score[nt][1] = score[nt][2] = score[nt][3] = 0.0f;
 #pragma unroll
             for (int ks = 0; ks < QKKs; ++ks) {
+                if (ShortQuery && nt >= 2 && current_is_query) break;
                 unsigned bf[2];
                 const int brow = nt * 8 + b_rin;
                 const int bcol = ks * 16 + b_koff;
@@ -585,7 +607,7 @@ __device__ __forceinline__ void context_query_split_partial_body(
                                        ? current_page
                                        : policy.template page<Tokens>(next_key0, lane, FullMask));
             }
-            context_query_stage_tile<ContextPolicy, KeyBlock, Threads>(
+            context_query_stage_tile<ContextPolicy, KeyBlock, Threads, QueryRows>(
                 k_s, context_k, query_k, next_key0, next_valid, next_is_query, kv_head, next_page,
                 policy, tid, k_raw, k_raw_scale);
             cp_commit();
@@ -603,6 +625,10 @@ __device__ __forceinline__ void context_query_split_partial_body(
         float block_m1 = -CUDART_INF_F;
 #pragma unroll
         for (int nt = 0; nt < QKNt; ++nt) {
+            if (ShortQuery && current_is_query && nt >= 2) {
+                score[nt][0] = score[nt][1] = score[nt][2] = score[nt][3] = -CUDART_INF_F;
+                continue;
+            }
             const int col0       = nt * 8 + 2 * lid;
             const int col1       = col0 + 1;
             const bool row0_live = row0 < RowCount && row0 / Geo::Group < valid;
@@ -644,6 +670,10 @@ __device__ __forceinline__ void context_query_split_partial_body(
         float block_l1 = 0.0f;
 #pragma unroll
         for (int nt = 0; nt < QKNt; ++nt) {
+            if (ShortQuery && current_is_query && nt >= 2) {
+                p_frag[nt / 2][(nt & 1) * 2] = p_frag[nt / 2][(nt & 1) * 2 + 1] = 0;
+                continue;
+            }
             const float p00 =
                 score[nt][0] > -CUDART_INF_F ? exp2_approx((score[nt][0] - next_m0) * Log2E) : 0.0f;
             const float p01 =
@@ -686,10 +716,12 @@ __device__ __forceinline__ void context_query_split_partial_body(
 #pragma unroll
         for (int load = 0; load < PVLoads; ++load) {
             const int pk   = load / PVTilePairs;
+            if (ShortQuery && pk >= 1 && current_is_query) break;
             const int n2   = (load % PVTilePairs) * 2;
             const int cur  = load & 1;
             const int next = cur ^ 1;
-            if (load + 1 < PVLoads) {
+            if (load + 1 < PVLoads &&
+                (!ShortQuery || !current_is_query || load + 1 < PVTilePairs)) {
                 const int next_pk = (load + 1) / PVTilePairs;
                 const int next_n2 = ((load + 1) % PVTilePairs) * 2;
                 ldmatrix_x4_t(vf[next][0], vf[next][1], vf[next][2], vf[next][3],

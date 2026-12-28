@@ -753,6 +753,11 @@ int qualify() {
             failures += run_case(ring, width, 3, 97, 97, Prefix::Mixed, true);
             failures += run_case(ring, width, 3, 4103, 8192, Prefix::Full, true);
         }
+        // Direct query tails consume one 16-key operand, even at width 16.
+        for (int width : {1, 8, 9, 16}) {
+            failures += run_case(ring, width, 1, 0, 96, Prefix::Full, true);
+            failures += run_case(ring, width, 2, 63, 96, Prefix::Mixed, true);
+        }
         for (int width : {8, 9, 16})
             for (int batch : {1, 4, 8}) {
                 failures += run_case(ring, width, batch, 2048, 2048, Prefix::Mixed, false);
