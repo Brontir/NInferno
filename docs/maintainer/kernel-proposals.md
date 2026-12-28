@@ -14732,3 +14732,50 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 188 | 1.88 | 1.11 | 1.509 | 1.678 | 1.764 | 1.000 |
 | 5070 Ti | 188 | 1.67 | 1.03 | 1.417 | 1.625 | 1.933 | 0.999 |
 | 5090 | 188 | 1.73 | 1.06 | 1.542 | 1.664 | 1.905 | 0.987 |
+
+### WS48. Share a decoded mask across quantized DFlash proposal columns
+
+- **Regime and law.** The Q6, Q8 and FP8 proposal embeddings decode the same mask
+  W-1 times per request. Decode each quartet once for an anchor and once for up to
+  four consecutive mask columns. Write BF16 in packed quartets. The first tile of
+  a group emits its IDs and positions, preserving the valid tail. Compare directly
+  with both the generic quartet gather and the specialized 2048/5120 launchers.
+- **Prediction (frozen 2026-12-28).** Against the WS47 fallback (prepare plus
+  68d44842a), 0.40–0.85 for D=2048–8192, W=4–16, B=1–8. Exact BF16 bytes, IDs and
+  positions, including padding and repeated row IDs. Require >=1.05x per target.
+  Include shorter widths, byte-aligned fallbacks and irregular rows with no
+  consistent >2% outside loss. Keep unsupported layouts on the original route.
+
+### WS48a. Test quantized tails and incomplete groups of masks
+
+- **Regime and law.** WS48 improved all 139 local targets by 1.437–1.883x. Check
+  the remaining registered Q8 widths 2816 and 5376 and every partial group size.
+- **Prediction (frozen 2026-12-28).** Same WS48 gates. Include W=1–3 as primary
+  targets because even those improved locally. Preserve the byte-read fallback.
+
+- **GPU A/B.** Masked preparation plus 68d44842a gather vs fused. Two CUDA graph
+  ABBA runs per board, 64
+  pairs or fused launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Compact synthetic
+  97-row tables exercise anchor and mask addressing, including repeated tokens.
+  Check BF16 bytes, IDs, positions, guard zones and input vectors against the CPU
+  reference. These are isolated kernel timings, not full-model measurements.
+- **Observed.** 3195/3195 target cells reached 1.05x.
+  159 Q6 and 159 Q8 targets per board at D=2048–8192, including padded
+  2052, 2816 and 5376. FP8 has 37 targets per board at D=5120. Every W=1–16
+  is present. Retain the original path for unsupported layouts and alignment,
+  including eight odd-width and unaligned controls per board. Include Q8's
+  dedicated 2048 and 5120 kernels and FP8's ten-block route in the reference.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 355 | 3.20 | 1.98 | 1.232 | 1.584 | 2.046 | 0.996 |
+| 2080 Ti | 355 | 2.56 | 1.41 | 1.586 | 1.797 | 2.322 | 0.999 |
+| 3090 | 355 | 2.32 | 1.39 | 1.444 | 1.642 | 2.013 | 0.999 |
+| 4060 Ti | 355 | 1.79 | 1.07 | 1.343 | 1.641 | 1.900 | 1.000 |
+| 4070 Ti | 355 | 1.73 | 1.04 | 1.434 | 1.649 | 1.884 | 1.000 |
+| 4070 Ti Super | 355 | 1.82 | 1.10 | 1.436 | 1.659 | 1.810 | 1.000 |
+| 4090 | 355 | 1.97 | 1.14 | 1.531 | 1.689 | 1.918 | 0.998 |
+| 5070 Ti | 355 | 1.70 | 1.06 | 1.375 | 1.579 | 1.801 | 0.998 |
+| 5090 | 355 | 1.73 | 1.09 | 1.512 | 1.606 | 1.967 | 1.000 |

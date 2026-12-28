@@ -609,6 +609,41 @@ int run_quantized_case(const char* label, Table& table, const std::vector<std::i
 }
 
 template <typename Table>
+int masked_quantized_case(Table& table, int d, int anchor, int mask) {
+    constexpr int batch = 3;
+    int failures        = 0;
+    for (int width : {1, 4, 5, 7, 16}) {
+        const int columns                       = width * batch;
+        const std::vector<std::int32_t> anchors = {0, anchor, anchor}, lengths = {15, 63, 1024},
+                                        valid = {1, width, (width + 1) / 2};
+        std::vector<std::int32_t> expected_ids(columns, mask), expected_positions(columns);
+        for (int r = 0; r < batch; ++r) {
+            expected_ids[r * width] = anchors[r];
+            for (int j = 0; j < width; ++j)
+                expected_positions[r * width + j] = lengths[r] + std::min(j, valid[r] - 1);
+        }
+        auto aa = to_device(anchors), ll = to_device(lengths), vv = to_device(valid);
+        GuardedDeviceBuffer ii(columns * 4), pp(columns * 4), yy(d * columns * 2);
+        Tensor ids(ii.data(), DType::I32, {width, batch}),
+            pos(pp.data(), DType::I32, {width, batch});
+        Tensor out(yy.data(), DType::BF16, {d, columns});
+        ops::masked_embedding(Tensor(aa.p, DType::I32, {batch}), Tensor(ll.p, DType::I32, {batch}),
+                              Tensor(vv.p, DType::I32, {batch}), mask, table.weight(), ids, pos,
+                              out, nullptr);
+        cuda_synchronize();
+        failures += verify_quantized("masked quantized rows", yy, table.oracle(expected_ids));
+        failures +=
+            verify_exact("masked ids", guarded_to_host<std::int32_t>(ii, columns), expected_ids);
+        failures += verify_exact("masked positions", guarded_to_host<std::int32_t>(pp, columns),
+                                 expected_positions);
+        failures +=
+            ii.verify_guards("ids") + pp.verify_guards("positions") + yy.verify_guards("rows");
+        failures += table.verify_unchanged("masked table");
+    }
+    return failures;
+}
+
+template <typename Table>
 int qualify_dflash2(const char* format, Table& table, std::size_t aligned_offset) {
     int failures = 0;
     for (int t = 1; t <= 128; ++t) {
@@ -638,6 +673,7 @@ int test_q6() {
     failures += run_quantized_case("embedding Q6 [248320,5120] T=7", table, repeated_ids(7), kQ6D);
     failures +=
         run_quantized_case("embedding Q6 [248320,5120] T=128", table, repeated_ids(128), kQ6D);
+    failures += masked_quantized_case(table, kQ6D, kVocab - 1, kMaskToken);
     return failures;
 }
 
@@ -645,6 +681,8 @@ int test_q8() {
     int failures = 0;
     for (const std::int32_t d : {kQ8VisionD, kQ8TextD}) {
         Q8Table table(d);
+        failures +=
+            masked_quantized_case(table, d, kVocab - 1, d == 5120 ? kDFlash2MaskToken : kMaskToken);
         if (d == 5120) {
             failures += qualify_dflash2("Q8 [248320,5120]", table, 2);
             continue;
@@ -676,6 +714,7 @@ int test_q8_gemma4() {
     int failures = 0;
     for (const std::int32_t d : {2816, 5376}) {
         Q8Table table(d, kGemma4Vocab, gemma4_ids(10));
+        failures += masked_quantized_case(table, d, kGemma4Vocab - 1, 255999);
         for (const std::size_t t : {1u, 6u, 7u, 16u, 129u, 1024u}) {
             const std::string label = "embedding Q8 [262144," + std::to_string(d) +
                                       "] T=" + std::to_string(static_cast<unsigned long long>(t));
@@ -693,6 +732,7 @@ int test_q8_gemma4() {
 int test_fp8() {
     Fp8Table table;
     int failures = 0;
+    failures += masked_quantized_case(table, kFp8D, kVocab - 1, kDFlash2MaskToken);
     failures += qualify_dflash2("FP8 [248320,5120]", table, 4);
     const std::vector<std::int32_t> ids = {0};
     GuardedDeviceBuffer device_ids(sizeof(std::int32_t));
