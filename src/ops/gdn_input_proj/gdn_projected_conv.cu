@@ -16,7 +16,7 @@ namespace {
 // The depthwise causal convolution of the projected q/k/v rows, the channel partition read at run
 // time: one thread per channel, the tokens in order. StaticWidth (0: the width argument) unrolls a
 // verify-sized call's token loop.
-template <int StaticWidth, class Publish>
+template <int StaticWidth, class Publish, bool FixedRoute = false>
 __global__ void gdn_projected_conv_kernel(
     const __nv_bfloat16* __restrict__ projected, const __nv_bfloat16* __restrict__ conv_weight,
     const __nv_bfloat16* __restrict__ state_read, const std::int32_t* __restrict__ valid_columns,
@@ -45,6 +45,13 @@ __global__ void gdn_projected_conv_kernel(
     const float w2 = __bfloat162float(conv_weight[2LL * channels + row]);
     const float w3 = __bfloat162float(conv_weight[3LL * channels + row]);
 
+    // Every token in the call writes this same channel into the same plane.
+    const int step = row < query_rows              ? query_rows
+                     : row < query_rows + key_rows ? key_rows
+                                                   : value_rows;
+    auto* out      = row < query_rows              ? query + row
+                     : row < query_rows + key_rows ? key + (row - query_rows)
+                                                   : value + (row - query_rows - key_rows);
     for (std::int32_t token = 0; token < width; ++token) {
         const std::int64_t column = static_cast<std::int64_t>(batch) * width + token;
         float result              = 0.0F;
@@ -58,7 +65,9 @@ __global__ void gdn_projected_conv_kernel(
             result     = silu(conv);
         }
         const __nv_bfloat16 output = __float2bfloat16_rn(result);
-        if (row < query_rows) {
+        if constexpr (FixedRoute) {
+            out[column * step] = output;
+        } else if (row < query_rows) {
             query[column * query_rows + row] = output;
         } else if (row < query_rows + key_rows) {
             key[column * key_rows + row - query_rows] = output;
@@ -96,7 +105,11 @@ void launch(const Tensor& projected, const Tensor& conv_weight, const Tensor& st
             const Tensor& valid_columns, const Tensor& initial_state_slots, Tensor& query,
             Tensor& key, Tensor& value, Publish publish, cudaStream_t stream) {
     const ConvGrid shape(projected.ne[0], projected.ne[2]);
-    gdn_projected_conv_kernel<StaticWidth><<<shape.grid, shape.threads, 0, stream>>>(
+    auto kernel = gdn_projected_conv_kernel<StaticWidth, Publish>;
+    if constexpr (StaticWidth == 0) {
+        if (projected.ne[1] > 4) kernel = gdn_projected_conv_kernel<0, Publish, true>;
+    }
+    kernel<<<shape.grid, shape.threads, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(projected.data),
         static_cast<const __nv_bfloat16*>(conv_weight.data),
         static_cast<const __nv_bfloat16*>(state_read.data),
