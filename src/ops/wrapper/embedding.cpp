@@ -11,6 +11,7 @@
 #include "ops/launcher/embed_gather.h" // detail::embed_gather_*_launch
 #include "core/weight_view.h"
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
