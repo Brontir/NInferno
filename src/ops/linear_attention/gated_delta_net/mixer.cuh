@@ -202,12 +202,16 @@ struct MixTile {
     std::int64_t column;                         // the sequence's first token of the call's
 };
 
-// The CTA's value rows and the gates: 32 tokens at a time, one a lane, and a warp its four rows.
-template <bool Sides, class StateT>
+// A masked call stages the four adjacent value packets of a token
+// together. Short calls keep a full warp along the time axis.
+template <bool Sides, bool Together, class StateT>
 __device__ __forceinline__ void mix_values(const MixStage& stage, const MixCall<StateT>& c,
                                            const MixTile& t) {
-    const int warp = threadIdx.x >> 5, row = t.rows + warp * kDvPerWarp;
-    for (int token = threadIdx.x & 31; token < t.valid; token += kWarpSize) {
+    static_assert(mixer::kWarps == 4);
+    const int warp = Together ? (threadIdx.x & 3) : (threadIdx.x >> 5);
+    const int row  = t.rows + warp * kDvPerWarp;
+    for (int token = Together ? (threadIdx.x >> 2) : (threadIdx.x & 31); token < t.valid;
+         token += kWarpSize) {
         const std::int64_t head = (t.column + token) * c.heads.H_v + t.head;
         if (warp == 0) {
             const RawGatePair gate  = load_source_gate(c.g, c.beta, head);
@@ -264,7 +268,7 @@ __device__ __forceinline__ float mix_sum(const float (&value)[4], int lane) {
 
 // The recurrence over the staged tokens, in recurrent.cuh's arithmetic. A token's output and the
 // next token's product read the same state, so one reduction gives both.
-template <bool Sides, class StateT>
+template <bool Sides, class StateT, int Masks>
 struct MixRecurrence {
     const MixCall<StateT>& c;
     const MixStage& stage;
@@ -289,24 +293,57 @@ struct MixRecurrence {
         }
     }
 
-    // The columns beside the chain that start from the state after `parent`.
-    __device__ __forceinline__ void sides(const LaneState& state, int chain, int parent) const {
-        for (int side = chain; side < t.valid; ++side) {
-            if (c.template parent<true>(t.batch, side) != parent) { continue; }
-            LaneVector vector;
-            LaneState own;
-            float sums[4]{};
-            load(vector, side, 1);
-            lane_products(state, vector, sums + 2);
-            step(own, state, vector, side, mix_sum(sums, lane));
-            load(vector, side, 0);
-            lane_products(own, vector, sums);
-            publish(side, mix_sum(sums, lane));
+    // A side column starts with its parent's state and leaves it untouched.
+    __device__ __forceinline__ void branch(const LaneState& state, int side) const {
+        LaneVector vector;
+        LaneState own;
+        float sums[4]{};
+        load(vector, side, 1);
+        lane_products(state, vector, sums + 2);
+        step(own, state, vector, side, mix_sum(sums, lane));
+        load(vector, side, 0);
+        lane_products(own, vector, sums);
+        publish(side, mix_sum(sums, lane));
+    }
+
+    __device__ __forceinline__ void sides(const LaneState& state, int chain, int parent, int first,
+                                          int second) const {
+        if constexpr (Masks == 0) {
+            for (int side = chain; side < t.valid; ++side) {
+                if (c.template parent<true>(t.batch, side) == parent) branch(state, side);
+            }
+        } else if (chain < t.valid) {
+            // Visit the matches in order, even across the 32-column boundary.
+            unsigned lo = __ballot_sync(kFullWarpMask, first == parent);
+            unsigned hi = 0;
+            if constexpr (Masks == 2) hi = __ballot_sync(kFullWarpMask, second == parent);
+            while (lo || hi) {
+                const int side = lo ? __ffs(lo) - 1 : kWarpSize + __ffs(hi) - 1;
+                if (lo)
+                    lo &= lo - 1;
+                else
+                    hi &= hi - 1;
+                branch(state, side);
+            }
         }
     }
 
     __device__ __forceinline__ void run(LaneState& state) const {
         const int chain = Sides ? c.chain_columns[t.batch] : t.valid;
+        // Each lane reads at most two parent positions for the whole chain.
+        // Never consult places for a padded column, including an empty row.
+        static_assert(mixer::most_tokens(1) <= 2 * kWarpSize);
+        int first = -1, second = -1;
+        if constexpr (Masks != 0) {
+            static_assert(Sides);
+            const auto parent_of = [&](int side) {
+                return side >= chain && side < t.valid
+                           ? c.places[t.column + side] - c.places[t.column] - 1
+                           : -1;
+            };
+            first = parent_of(lane);
+            if constexpr (Masks == 2) second = parent_of(lane + kWarpSize);
+        }
         LaneVector key, query;
         float sums[4]{};
         load(key, 0, 1);
@@ -322,7 +359,7 @@ struct MixRecurrence {
             }
             mine = mix_sum(sums, lane);
             publish(token, mine);
-            if constexpr (Sides) { sides(state, chain, token); }
+            if constexpr (Sides) { sides(state, chain, token, first, second); }
         }
     }
 };
@@ -394,7 +431,7 @@ __device__ __forceinline__ void mix_norm(const MixCall<StateT>& c, const MixTile
 
 // Grid: mixer::convolvers CTAs, then mixer::kTiles a value head and sequence; shared memory
 // width * mixer::kStageBytes. Sides: a call with side columns, which cost the others registers.
-template <RmsEpilogue Gate, bool Sides, class StateT>
+template <RmsEpilogue Gate, bool Sides, class StateT, int Masks = 0>
 __global__ void __launch_bounds__(mixer::kThreads)
     gdn_mix_record_kernel(const __grid_constant__ MixCall<StateT> c) {
     const int convolvers = mixer::convolvers(c.heads.H_qk, c.width, c.batches);
@@ -423,10 +460,11 @@ __global__ void __launch_bounds__(mixer::kThreads)
                               kStateDim,
                row0, lane);
     pdl::wait_for_dependencies();
-    mix_values<Sides>(stage, c, t);
+    mix_values<Sides, (Masks != 0)>(stage, c, t);
     mix_fetch(stage, c, t, convolvers);
-    MixRecurrence<Sides, StateT>{c, stage, t, lane, row0 + (lane >> 4) * 2 + ((lane >> 2) & 1)}.run(
-        state);
+    MixRecurrence<Sides, StateT, Masks>{c, stage, t, lane,
+                                        row0 + (lane >> 4) * 2 + ((lane >> 2) & 1)}
+        .run(state);
     __threadfence();
     __syncthreads();
     auto* last = reinterpret_cast<int*>(smem);
