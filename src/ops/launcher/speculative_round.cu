@@ -271,13 +271,44 @@ void proposal_remap_token_ids_launch(Tensor& proposal_tokens, const std::int32_t
     CUDA_CHECK(cudaGetLastError());
 }
 
-void speculative_select_scatter_hidden_launch(const Tensor& hidden, const Tensor& selectors,
-                                              const Tensor& destinations, Tensor& selected,
-                                              Tensor& store, cudaStream_t stream) {
+namespace {
+
+template <class Launch>
+void launch_continuation(const Tensor& hidden, const Tensor& selected, const Tensor& store,
+                         Launch run) {
     const auto bases = reinterpret_cast<std::uintptr_t>(hidden.data) |
                        reinterpret_cast<std::uintptr_t>(selected.data) |
                        reinterpret_cast<std::uintptr_t>(store.data);
     const int rows = hidden.ne[0];
+    if (rows % 8 == 0 && bases % alignof(uint4) == 0) {
+        run.template operator()<uint4>(rows / 8, 128);
+    } else {
+        run.template operator()<__nv_bfloat16>(rows, 256);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace
+
+void speculative_place_scatter_hidden_launch(Tensor& verify_ids, Tensor& hidden,
+                                             const Tensor& accepted, const Tensor& last_columns,
+                                             const Tensor& destinations, Tensor& selected,
+                                             Tensor& store, cudaStream_t stream) {
+    launch_continuation(hidden, selected, store, [&]<class Element>(int width, int block) {
+        const dim3 grid(div_up(width, block), hidden.ne[2]);
+        speculative_place_scatter_hidden_kernel<<<grid, block, 0, stream>>>(
+            static_cast<std::int32_t*>(verify_ids.data), static_cast<Element*>(hidden.data),
+            static_cast<const std::int32_t*>(accepted.data),
+            static_cast<const std::int32_t*>(last_columns.data),
+            static_cast<const std::int32_t*>(destinations.data),
+            static_cast<Element*>(selected.data), static_cast<Element*>(store.data), width,
+            hidden.ne[1]);
+    });
+}
+
+void speculative_select_scatter_hidden_launch(const Tensor& hidden, const Tensor& selectors,
+                                              const Tensor& destinations, Tensor& selected,
+                                              Tensor& store, cudaStream_t stream) {
     const auto run = [&]<class Element>(int width, int block) {
         const dim3 grid(div_up(width, block), hidden.ne[2]);
         speculative_select_scatter_hidden_kernel<<<grid, block, 0, stream>>>(
@@ -287,12 +318,7 @@ void speculative_select_scatter_hidden_launch(const Tensor& hidden, const Tensor
             static_cast<Element*>(selected.data), static_cast<Element*>(store.data), width,
             hidden.ne[1]);
     };
-    if (rows % 8 == 0 && bases % alignof(uint4) == 0) {
-        run.template operator()<uint4>(rows / 8, 128);
-    } else {
-        run.template operator()<__nv_bfloat16>(rows, 256);
-    }
-    CUDA_CHECK(cudaGetLastError());
+    launch_continuation(hidden, selected, store, run);
 }
 
 } // namespace ninferno::ops::detail
