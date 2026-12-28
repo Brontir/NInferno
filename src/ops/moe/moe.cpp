@@ -1917,8 +1917,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         CUDA_CHECK(cudaEventRecord(branch->join, branch->stream));
         CUDA_CHECK(cudaStreamWaitEvent(stream, branch->join, 0));
         // Launched on the branch, its calls told the companion of a captured graph nothing.
-        WeightWalk::passes(stream, static_cast<std::uint64_t>(bank_bytes(w.shared_gate_up) +
-                                                              bank_bytes(w.shared_down)));
+        WeightWalk::passes(stream, static_cast<std::uint64_t>(
+                                       bank_bytes(w.shared_gate_up) + bank_bytes(w.shared_down) +
+                                       (present(w.shared_up) ? bank_bytes(w.shared_up) : 0.0)));
     } else {
         run_shared(stream, &workspace);
     }
