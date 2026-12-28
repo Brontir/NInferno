@@ -176,6 +176,41 @@ void require_non_empty_tensors(const Tensor& ids, const Tensor& out) {
 
 } // namespace
 
+bool try_gemma4_ple_lookup(const Tensor& ids, const Weight& table, const Tensor& weight, float eps,
+                           float projection_scale, float embedding_scale, float input_scale,
+                           Tensor& projection, cudaStream_t stream) {
+    const auto width  = weight.ne[0];
+    const auto rows   = projection.ne[0];
+    const auto tokens = ids.ne[0];
+    const bool dense  = table.qtype == QType::BF16;
+    // Longer gathers can saturate the mapped link. For narrow Q8 slices
+    // the separate scale-plane transactions dominate the saved launch.
+    if ((!dense && (table.qtype != QType::Q8_G32_FP16 || width < 256)) ||
+        (width != 64 && width != 128 && width != 256 && width != 512) || rows < 3072 ||
+        rows % width || rows % 128 || tokens < 1 || tokens > 3 ||
+        std::int64_t(tokens) * rows > 32768)
+        return false;
+    require_ids_shape(ids);
+    require_out_shape(ids, projection);
+    require_non_empty_tensors(ids, projection);
+    if (ids.dtype != DType::I32 || !table.qdata) {
+        throw std::invalid_argument("gemma4_ple_lookup: expected I32 ids and a non-null table");
+    }
+    if (dense)
+        require_dense_metadata(table, projection);
+    else
+        require_q8_metadata(table, projection);
+    const auto alignment = reinterpret_cast<std::uintptr_t>(table.qdata) |
+                           reinterpret_cast<std::uintptr_t>(projection.data) |
+                           reinterpret_cast<std::uintptr_t>(ids.data) |
+                           reinterpret_cast<std::uintptr_t>(weight.data) |
+                           (dense ? 0 : reinterpret_cast<std::uintptr_t>(table.scales));
+    if (alignment % 4) return false;
+    detail::gemma4_ple_lookup_launch(ids, table, weight, eps, projection_scale, embedding_scale,
+                                     input_scale, projection, stream);
+    return true;
+}
+
 void embedding(const Tensor& ids, const Weight& table, Tensor& out, cudaStream_t stream) {
     if (ids.dtype != DType::I32) { throw std::invalid_argument("embedding: ids must be I32"); }
     if (out.dtype != DType::BF16) { throw std::invalid_argument("embedding: out must be BF16"); }

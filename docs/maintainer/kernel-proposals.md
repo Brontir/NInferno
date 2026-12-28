@@ -6096,3 +6096,42 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | 4090 | 524 | 2.88 | 2.14 | 1.151 | 1.367 | 1.546 | 0.977 |
 | 5070 Ti | 1048 | 2.94 | 2.05 | 1.148 | 1.436 | 1.948 | 0.976 |
 | 5090 | 1048 | 3.00 | 2.04 | 1.146 | 1.458 | 1.955 | 0.981 |
+### WFG09. Gather per-layer embeddings inside the projection epilogue
+- **Regime.** Gemma 4 text models with mapped per-layer token tables.
+  Evaluate BF16 and Q8 G32 FP16 rows including the host mapping used by
+  the loader. The existing per-layer-input epilogue already keeps the
+  rounded projection in registers (WFG01).
+- **Law.** A warp can read its layer slice directly, indexed by a token
+  ID. Keep the rounded table value and preserve the original reduction.
+  This removes a gather launch, 4 LPT bytes of device traffic and 2 LPT
+  bytes of live scratch. PCIe traffic remains unchanged.
+- **Frozen prediction.** Expect 1.15–1.5× for one to four decode tokens
+  vs 68d44842a vector/quartet lookup + WFG01. Longer host-mapped grids
+  should trend to parity. Compare mapped and device-resident controls
+  across several layer counts, widths and sequence lengths.
+- **Acceptance.** Byte-exact in-place output against both existing Ops,
+  including repeated and out-of-order IDs. Require ≥1.05× on multiple
+  generations for mapped tables, retain two Ops outside the winning
+  regime and reject reproducible losses above 3%.
+- **Observed.** 1.355× geometric mean over
+  360 mapped-table cells and 1.852× on
+  180 device-resident controls. A uses the 68d44842a dense
+  vector or Q8 quartet gather followed by WFG01. B gathers during
+  projection normalization. Both use the same BF16 in-place result.
+  Two ABBA sweeps per cell. Each leg is the median of nine CUDA Graph
+  replays of 64 calls. The table gives medians of the two leg-pair
+  means across sweeps. Mapped aggregates use the active route only.
+
+| GPU | BF16 P256 L35 T1, μs | A/B | Q8 P256 L42 T3, μs | A/B | Mapped mean | Mapped min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 6.400 → 4.136 | 1.547× | 9.880 → 7.256 | 1.362× | 1.371× | 1.125× |
+| RTX 2080 Ti | 5.329 → 3.491 | 1.526× | 6.243 → 4.468 | 1.397× | 1.435× | 1.256× |
+| RTX 3090 | 3.672 → 2.404 | 1.527× | 4.464 → 3.340 | 1.337× | 1.450× | 1.299× |
+| RTX 4060 Ti | 3.860 → 2.875 | 1.343× | 5.335 → 4.375 | 1.219× | 1.277× | 1.157× |
+| RTX 4070 Ti | 3.612 → 2.676 | 1.350× | 4.952 → 4.048 | 1.223× | 1.289× | 1.154× |
+| RTX 4070 Ti SUPER | 3.912 → 2.840 | 1.377× | 5.184 → 4.212 | 1.231× | 1.286× | 1.160× |
+| RTX 4090 | 3.402 → 2.248 | 1.514× | 3.950 → 2.923 | 1.351× | 1.382× | 1.222× |
+| RTX 5070 Ti | 3.144 → 2.176 | 1.445× | 6.160 → 5.444 | 1.132× | 1.348× | 1.042× |
+| RTX 5090 | 3.168 → 2.206 | 1.436× | 4.775 → 3.647 | 1.309× | 1.367× | 1.134× |
+
+- **Decision.** Use the fused route for up to three tokens and 32,768 values in total. Dense widths are 64, 128, 256 and 512. Q8 uses only the last two. The 64- and 128-wide Q8 sweeps had repeatable mapped losses on GV100. Random-ID trials alone also missed regressions with repeated IDs on Blackwell (0.76× on 512-wide, three-token rows of 49,152 values). Those cases keep the two original Ops.

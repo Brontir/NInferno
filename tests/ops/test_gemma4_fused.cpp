@@ -2,6 +2,7 @@
 #include "ninferno/ops/gemma4_fused.h"
 #include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rmsnorm.h"
+#include "ninferno/ops/embedding.h"
 #include "ops/op_tester.h"
 #include "ops/oracle.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
@@ -729,10 +730,11 @@ int run_scale(const std::string& label, int width, int tokens) {
     return failures ? 1 : 0;
 }
 
-int run_ple_inputs(const std::string& label, int width, int slices, int tokens, int hidden) {
+int run_ple_inputs(const std::string& label, int width, int slices, int tokens, int hidden,
+                   bool lookup = false, bool q8 = false) {
     const auto rows       = std::size_t(width) * slices;
     const auto projection = random_bf16_values(rows * tokens, 211 + width, -40.0f, 40.0f);
-    const auto table      = random_bf16_values(rows * tokens, 223 + width, -0.5f, 0.5f);
+    auto table            = random_bf16_values(rows * tokens, 223 + width, -0.5f, 0.5f);
     const auto weight     = random_bf16_values(width, 227 + width, 0.1f, 2.0f);
     auto d_proj = upload(bits(projection)), d_table = upload(bits(table));
     auto d_weight = upload(bits(weight));
@@ -744,8 +746,46 @@ int run_ple_inputs(const std::string& label, int width, int slices, int tokens, 
     const float embedding_scale  = bf16_to_f32(f32_to_bf16(std::sqrt(float(width))));
     const float input_scale      = static_cast<float>(1.0 / std::sqrt(2.0));
     // In place, as the forward pass calls it.
-    ops::gemma4_ple_inputs(tproj, ttable, tweight, float(eps), projection_scale, embedding_scale,
-                           input_scale, tproj, nullptr);
+    if (lookup) {
+        // Decode the stored planes independently and feed their rounded values
+        // to the same FP64 oracle used for a pre-gathered table.
+        constexpr int vocab = 17;
+        const std::vector<std::int32_t> ids{16, 0, 16, 5};
+        auto d_ids = upload(ids);
+        Tensor tid(d_ids.data(), DType::I32, {tokens});
+        const auto dense = random_bf16_values(rows * vocab, 912, -0.5f, 0.5f);
+        std::vector<std::int8_t> codes(rows * vocab);
+        std::vector<std::uint16_t> scales(codes.size() / 32);
+        for (std::size_t k = 0; k < codes.size(); ++k) codes[k] = int((k * 127 + 11) % 255) - 127;
+        for (std::size_t k = 0; k < scales.size(); ++k) scales[k] = (k % 2 ? 0x1c00 : 0x1800);
+        auto d_codes = upload(codes), d_scales = upload(scales), d_dense = upload(bits(dense));
+        Weight w{};
+        w.qtype    = q8 ? QType::Q8_G32_FP16 : QType::BF16;
+        w.layout   = q8 ? QuantLayout::RowSplit : QuantLayout::Contiguous;
+        w.ndim     = 2;
+        w.shape[0] = w.padded_shape[0] = vocab;
+        w.shape[1] = w.padded_shape[1] = int(rows);
+        w.qdata                        = q8 ? d_codes.data() : d_dense.data();
+        if (q8) {
+            w.scales      = d_scales.data();
+            w.scale_dtype = DType::FP16;
+            w.group = w.group_size = 32;
+        }
+        for (std::size_t i = 0; i < table.size(); ++i) {
+            const auto k = rows * ids[i / rows] + i % rows;
+            table[i] =
+                q8 ? codes[k] * (scales[k / 32] == 0x1c00 ? 1.f / 256 : 1.f / 512) : dense[k];
+        }
+        if (!ops::try_gemma4_ple_lookup(tid, w, tweight, float(eps), projection_scale,
+                                        embedding_scale, input_scale, tproj, nullptr)) {
+            std::cerr << label << " did not run\n";
+            return 1;
+        }
+        cuda_synchronize();
+    } else {
+        ops::gemma4_ple_inputs(tproj, ttable, tweight, float(eps), projection_scale,
+                               embedding_scale, input_scale, tproj, nullptr);
+    }
     cuda_synchronize();
     std::vector<double> ref(rows * tokens), unscaled(ref.size());
     for (int t = 0; t < tokens; ++t) {
@@ -1055,6 +1095,8 @@ int main() {
                                   false, true);
     failures += run_geglu_planes("geglu E2B per-layer slice", 256, 35, 17, 5);
     failures += run_geglu_planes("geglu E4B per-layer slice decode", 256, 42, 41, 1);
+    failures += run_ple_inputs("ple_inputs dense lookup", 256, 35, 3, 1536, true);
+    failures += run_ple_inputs("ple_inputs Q8 lookup", 256, 42, 3, 2560, true, true);
     failures += run_ple_inputs("ple_inputs E2B", 256, 35, 3, 1536);
     failures += run_ple_inputs("ple_inputs E4B decode", 256, 42, 1, 2560);
     failures += run_ple_inputs("ple_inputs 2 pairs", 128, 33, 8, 1536);
