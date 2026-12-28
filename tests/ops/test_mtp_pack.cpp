@@ -146,7 +146,8 @@ int split_case(std::int32_t tokens, int dim = 256, int q_heads = 24, int kv_head
                            nullptr);
     cuda_synchronize();
 
-    const std::string label = "mtp_split_attn_in T=" + std::to_string(tokens);
+    const std::string label = "mtp_split_attn_in Q=" + std::to_string(query_heads) +
+                              " K=" + std::to_string(key_heads) + " T=" + std::to_string(tokens);
     int failures            = 0;
     failures += verify_exact((label + " query").c_str(),
                              from_device<std::uint16_t>(device_query.data(), expected_query.size()),
@@ -189,6 +190,10 @@ int main() {
     failures += pack_case(2048, 1);
     failures += pack_case(2048, 6);
     failures += pack_case(2048, 48);
+    failures += split_case(1, 16, 2);
+    failures += split_case(37, 16, 2);
+    failures += split_case(73, 32, 8);
+    failures += split_case(3, 7, 3); // scalar fallback
     failures += split_case(1);
     failures += split_case(6);
     failures += split_case(48);
