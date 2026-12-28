@@ -2346,3 +2346,45 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.379 → 0.869 | 1.588× | 2.586 → 1.538 | 1.681× | 1.173× |
 
 - **Decision.** Stack on WFR02. Resolve one or four partial dots per stream on the host for both RMS and weighted means. Keep the existing loop for other split counts. The reduction order and workspace layout stay unchanged. This measures the geometry change on top of the format-aware quantizer. The combined direct control against be4cf0f8b measured 1.504× geometric mean over 56 cells on eight GPUs. Checked both code planes, scales, any consumed group sums, inverse RMS values and optional inject rows bitwise for one and four splits, including untimed wider controls.
+
+### WFR03. Remove dynamic split indexing in short HC up tiles
+- **Regime.** The 1–4-column non-PDL int8 HC path where up CTAs
+  recompute the middle reduction for themselves.
+- **Law.** These calls use the narrow split geometry. Explicitly
+  load contiguous pairs from each stream, aggregate each RMS and
+  eliminate dynamic slice guards in the up kernel. Retain the full
+  fallback for extended hidden profiles.
+- **Frozen prediction.** 1.1–1.35× over up_kernel with Reduces=true
+  in #1732. A standalone middle pass is absent in this regime.
+- **Acceptance.** Byte-identical residuals, inject and mixed rows
+  across all entry modes, no repeatable loss above 3% and at least
+  1.05× on multiple generations.
+- **Revision.** Four constant splits gained across Q4/5/6_K, but
+  Q8 Init and Plain lost up to 7% in two independent SM89 sweeps.
+  For two rows per lane each half warp holds one quantization group.
+  Use disjoint half masks to reduce their magnitudes and integer
+  sums independently on hardware with native warp reductions.
+  Predict 1.05–1.2× combined. Keep the existing path if losses recur.
+- **Revision.** A second two-sweep SM89 control reproduced Q8 Init
+  and Plain losses of 3.5–6%. Native masked reduction reduced those
+  rates further to 0.912×. Discard the masked reduction. Keep Q8
+  Init and Plain dynamic, enabling four fixed splits for Q8 Combine
+  and Widen and all Q4_K, Q5_K, Q6_K up layouts.
+- **Observed.** Up tile with integrated reduction, merged inject rows and Combine entry. This tile is selected only at 1–4 columns without programmatic dependent launches.
+  All active cells across both sweeps have a geometric mean of 1.135×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the WFR01 up_kernel, which still reduces these short tiles with dynamic splits. Last column
+  is the minimum ratio across all 56 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | Q8 · T2 (μs) | A/B | Q4_K · T4 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RTX 2080 Ti | 8.475 → 7.115 | 1.191× | 8.049 → 7.089 | 1.135× | 1.058× |
+| RTX 3090 | 6.192 → 5.411 | 1.144× | 7.000 → 6.048 | 1.157× | 1.088× |
+| RTX 4060 Ti | 5.064 → 4.844 | 1.045× | 5.441 → 4.869 | 1.117× | 0.993× |
+| RTX 4070 Ti | 4.587 → 4.256 | 1.078× | 5.258 → 4.604 | 1.142× | 1.039× |
+| RTX 4070 Ti SUPER | 4.628 → 4.272 | 1.083× | 5.031 → 4.432 | 1.135× | 1.060× |
+| RTX 4090 | 4.611 → 3.954 | 1.166× | 5.071 → 4.399 | 1.153× | 1.089× |
+
+- **Decision.** Stack on WFR01. In short calls up CTAs add the partials themselves, with no standalone reduction. Instantiate the four-split reduction directly in this kernel. Other split counts and Q8 Init and Plain entries use the old dynamic loop. Those two layouts had repeatable regressions during the experiment. No changes to the GEMM, weights, quantization or scheduling law. Checked BF16 mixed rows, FP32 residual updates and inject values bitwise across Q8, Q4_K, Q5_K and Q6_K layouts with and without merged inject rows.

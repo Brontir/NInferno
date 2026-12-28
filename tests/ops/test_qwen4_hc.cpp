@@ -619,6 +619,9 @@ int main() {
         for (const QType up : {QType::GGML_Q4_K, QType::GGML_Q5_K, QType::GGML_Q6_K}) {
             const auto profile = pair(QType::Q8_G32_FP16, up, Lr + S);
             failures += mix_case(profile, Qwen4HcEntry::Combine, 13, 5450, true, Form::Prompt);
+            failures += mix_case(profile, Qwen4HcEntry::Init, 2, 5460, true, Form::Prompt);
+            failures += mix_case(profile, Qwen4HcEntry::Widen, 3, 5461, true, Form::Prompt);
+            failures += mix_case(profile, Qwen4HcEntry::Plain, 4, 5462, true, Form::Prompt);
             failures += one_arithmetic_case(profile, true, 150, 5400);
         }
         const Pair twice{make_weight(QType::Q8_G32_FP16, Lr + S, 2 * K, seed),
