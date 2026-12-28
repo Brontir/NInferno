@@ -363,8 +363,8 @@ TransferWork dflash_local_transfer_work(const StateImageHostLayout& layout) {
 }
 
 HostStatePool::HostStatePool(StateImageHostLayout layout, std::uint32_t capacity,
-                             std::optional<PinnedHostBuffer> backing)
-    : layout_(std::move(layout)), slots_(capacity), free_slots_(capacity), free_count_(capacity) {
+                             std::optional<PinnedHostBuffer> backing, bool spare)
+    : layout_(std::move(layout)), capacity_(capacity) {
     if (!same_host_layout(layout_, plan_host_state_image(layout_.spec))) {
         throw std::invalid_argument("HostStatePool image layout is invalid");
     }
@@ -382,18 +382,45 @@ HostStatePool::HostStatePool(StateImageHostLayout layout, std::uint32_t capacity
     } else if (bytes != 0) {
         backing_.emplace(bytes);
     }
-    for (std::uint32_t index = 0; index < capacity; ++index) {
-        free_slots_[index] = capacity - 1U - index;
+    if (spare && bytes != 0) {
+        try {
+            spare_backing_.emplace(layout_.image_bytes);
+        } catch (const PinnedHostError&) {} // a copy ahead of need is all it is for
+    }
+    slots_.resize(capacity + (spare_backing_ ? 1U : 0U));
+    free_count_ = static_cast<std::uint32_t>(slots_.size());
+    free_slots_.resize(slots_.size());
+    for (std::uint32_t index = 0; index < free_count_; ++index) {
+        free_slots_[index] = free_count_ - 1U - index;
     }
 }
 
-std::optional<HostStateSlotHandle> HostStatePool::allocate() noexcept {
-    if (free_count_ == 0) { return std::nullopt; }
+HostStateSlotHandle HostStatePool::take_slot(bool spare) noexcept {
     const std::uint32_t index = free_slots_[--free_count_];
     Slot& slot                = slots_[index];
     slot.occupied             = true;
-    ++occupied_;
+    slot.spare                = spare;
     return HostStateSlotHandle{.index = index, .generation = slot.generation};
+}
+
+std::optional<HostStateSlotHandle> HostStatePool::allocate() noexcept {
+    if (occupied_ == capacity_) { return std::nullopt; }
+    ++occupied_;
+    return take_slot(false);
+}
+
+std::optional<HostStateSlotHandle> HostStatePool::allocate_spare() noexcept {
+    if (!spare_backing_ || spare_out_) { return std::nullopt; }
+    spare_out_ = true;
+    return take_slot(true);
+}
+
+bool HostStatePool::count_spare(HostStateSlotHandle handle) noexcept {
+    if (!valid(handle) || !slots_[handle.index].spare || occupied_ == capacity_) { return false; }
+    slots_[handle.index].spare = false;
+    spare_out_                 = false;
+    ++occupied_;
+    return true;
 }
 
 bool HostStatePool::release(HostStateSlotHandle handle) noexcept {
@@ -402,7 +429,11 @@ bool HostStatePool::release(HostStateSlotHandle handle) noexcept {
     slot.occupied = false;
     if (++slot.generation == 0) { ++slot.generation; }
     free_slots_[free_count_++] = handle.index;
-    --occupied_;
+    if (slot.spare) {
+        spare_out_ = false;
+    } else {
+        --occupied_;
+    }
     return true;
 }
 
@@ -416,16 +447,13 @@ HostStateImageConstView HostStatePool::view(HostStateSlotHandle handle) const {
     return {.data = slot_data(handle.index), .layout = &layout_};
 }
 
-std::uint32_t HostStatePool::capacity() const noexcept {
-    return static_cast<std::uint32_t>(slots_.size());
-}
-
 bool HostStatePool::valid(HostStateSlotHandle handle) const noexcept {
     return handle.index < slots_.size() && slots_[handle.index].occupied &&
            slots_[handle.index].generation == handle.generation;
 }
 
 std::byte* HostStatePool::slot_data(std::uint32_t index) const noexcept {
+    if (index == capacity_) { return static_cast<std::byte*>(spare_backing_->data()); }
     return static_cast<std::byte*>(backing_->data()) +
            static_cast<std::size_t>(index) * layout_.image_bytes;
 }

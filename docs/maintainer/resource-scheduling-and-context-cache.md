@@ -408,6 +408,14 @@ the server two copies out and a copy back at each turn, all before the first tok
 running sequences that no admission could move, they left the late requests of a burst waiting for a finish: 17 s at 8
 lanes and no cached image (#1633).
 
+Nobody waits for the copy of a move either. As soon as no image is free, the checkpoint that moves next is copied to
+Host at a worker boundary, and the copy runs beside a prompt, a round or an idle Engine
+(`ProgramImpl::copy_checkpoint_ahead`, `StateImageStore::next_copy_ahead`). It lies in a slot beyond the Host tier's
+capacity that nothing counts: until the checkpoint moves every plan sees it on Device alone, and its move takes a Host
+slot as before and finds the copy made. A copy whose image is resumed from or given up first is forgotten.
+`RuntimeStats::state_d2h_ahead_count` counts the moves that found their copy; for the others of `state_d2h_count` a
+request waited.
+
 More conversations than images are no worse off. Each turn brings its state back from Host under any rule; the one used
 longest ago costs the fewest copies out. Gemma 4 12B on an RTX 2080 Ti, 4 lanes and no cached image, time to first token
 over turns 2-10, images kept for the idle lanes against this rule: 212 against 178 ms for conversations one after

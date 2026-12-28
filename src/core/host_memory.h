@@ -121,6 +121,11 @@ struct HostTierBytes {
 // takes the memory until the host has none and stops answering (#1745).
 void require_host_tier_fits(const HostTierBytes& tier, const HostMemory& memory);
 
+// Whether `spare` bytes more may be pinned beside a Host tier of which `pinned` bytes are pinned
+// already, and so are out of what `memory` has available: the same limit, over all of them.
+[[nodiscard]] bool fits_beside_host_tier(std::uint64_t spare, const HostTierBytes& tier,
+                                         std::uint64_t pinned, const HostMemory& memory) noexcept;
+
 // What to tell the user when the driver refused a pin: MemFree, Cached and the free pages above the
 // watermarks as they are now, why a full page cache refuses a pin MemAvailable allows (#480), and
 // what to do. Empty where the host memory cannot be read.
