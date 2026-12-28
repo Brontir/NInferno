@@ -86,8 +86,8 @@ __global__ void sparse_moe_d1_kernel(const __nv_bfloat16* __restrict__ x,
                                      unsigned int* __restrict__ ticket) {
     __shared__ float partial[kD1Warps];
     __shared__ float selected_logits[kTopK];
-    __shared__ bool is_last_block;
-    const int row   = static_cast<int>(blockIdx.x);
+    // Put the shared row first to overlap its additional sigmoid with the grid.
+    const int row   = blockIdx.x == 0 ? kExperts : static_cast<int>(blockIdx.x) - 1;
     const int warp  = static_cast<int>(threadIdx.x) >> 5;
     const int lane  = static_cast<int>(threadIdx.x) & 31;
     // D3 is the dependent launch now that D2 is gone: let it start its shared-expert warp, which
@@ -99,26 +99,31 @@ __global__ void sparse_moe_d1_kernel(const __nv_bfloat16* __restrict__ x,
     if (warp == 0) {
         float value = lane < kD1Warps ? partial[lane] : 0.0f;
         value       = warp_reduce_sum<kD1Warps>(value);
-        if (lane == 0) { scores[row] = value; }
+        unsigned arrived = 0;
+        if (lane == 0) {
+            scores[row] = value;
+            // The extra row is independent of the ranked experts. Publish
+            // its gate before taking the ticket so the last warp never has
+            // to fetch the score again on the selection critical path.
+            if (row == kExperts) *shared_scale = sigmoid(value);
+            __threadfence();
+            arrived = atomicInc(ticket, gridDim.x - 1U);
+        }
+        // Only this warp can perform selection. The other warps can start
+        // retiring without a second CTA barrier.
+        if (__shfl_sync(kFullWarpMask, arrived, 0) == gridDim.x - 1U) {
+            sparse_moe_select_top8_warp<false>(scores, ids, alpha, nullptr, selected_logits);
+        }
     }
-    // The top-8 router selection used to be a separate single-warp kernel whose cost
-    // was dominated by the fixed price of a graph node rather than by its work. The block that
-    // arrives last here runs the identical selection instead, so the node disappears. The routine,
-    // its inputs and its comparison order are unchanged, hence the routing is bit-identical.
-    if (threadIdx.x == 0) {
-        __threadfence();
-        const unsigned int arrived = atomicInc(ticket, gridDim.x - 1u);
-        is_last_block              = arrived == gridDim.x - 1u;
-    }
-    __syncthreads();
-    if (is_last_block && warp == 0) {
-        sparse_moe_select_top8_warp(scores, ids, alpha, shared_scale, selected_logits);
-    }
-    if (shared_down_codes != nullptr) {
+    if (shared_down_codes != nullptr && warp == 1) {
+        // The first idle warp of each CTA issues hints. The 257 warps
+        // cover both legal planes (at most kHidden * kIntermediate bytes).
+        static_assert(static_cast<unsigned long long>(kRouterRows) * 32 * 128 >=
+                      kHidden * kIntermediate);
         // Warm L2 for the shared-expert down codes that D4's shared warp
         // (the block's long pole) will stream at t~14.3us. Pure cache hint.
         const unsigned long long offset =
-            (static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x) * 128ull;
+            (static_cast<unsigned long long>(blockIdx.x) * 32 + lane) * 128ull;
         if (offset < shared_down_bytes) {
             asm volatile("prefetch.global.L2 [%0];" ::"l"(shared_down_codes + offset));
         }
