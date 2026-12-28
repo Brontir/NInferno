@@ -7304,7 +7304,7 @@ Ampere and newer GPUs. Older architectures improved less than 5% overall.
 
 #### Measurements
 
-Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA35 parent.
 Two ABBA passes with different seeds. Each leg uses the median of seven
 warm CUDA event times with reused buffers. Compute the ratio of the two leg
 means per comparison, then geometric means across comparisons. The minimum
@@ -7393,3 +7393,53 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Slot control | 10800 | 8.881 | 8.572 | 1.036× | 0.850× | 2943 | 1135 |
 | Paged BF16 | 5400 | 8.919 | 8.121 | 1.098× | 0.924× | 3911 | 243 |
 | Paged byte cache | 5400 | 9.816 | 9.271 | 1.059× | 0.814× | 3102 | 252 |
+
+### NA36. Submit Ampere zero-fill for partial tails
+
+- Gap-map regime and counted law. A partial tile mixes vector shared writes of zero with async copies inside the warp and branch. Use a valid dummy row and asynchronous zero fill for lanes beyond each partial's end.
+- Prediction before timing. 1.05–1.2x speedup for narrow BF16 tail grids. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Use one 16-byte async copy instruction per BF16 or byte-coded fragment
+of a partial tile, selecting zero source bytes and a safe row pointer
+when a lane lies outside the live range. This replaces a mixed warp of
+shared zero stores and async copies. Scale records, prefill, old
+architectures without async copy and all arithmetic retain their paths.
+
+Compare with NA35 including shuffled page tables and slots. Verify every
+partial and statistic, including unchanged memory for skipped splits. The
+producer is measured independently of the combine and PDL scheduling.
+Very short contexts can lose or break even. Coded and BF16 coverage
+extends through 4097 keys, 32 splits and repeated query positions.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA35 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 3090 | 2400 | 8.429 | 7.929 | 1.063× | 0.857× | 1284 | 243 |
+| 4060ti | 2400 | 6.408 | 6.032 | 1.062× | 0.889× | 1155 | 337 |
+| 4070tis | 2400 | 5.900 | 5.517 | 1.069× | 0.837× | 1302 | 213 |
+| 4070ti | 2400 | 5.848 | 5.479 | 1.067× | 0.871× | 1270 | 245 |
+| 4090 | 2400 | 5.808 | 5.396 | 1.076× | 0.894× | 1426 | 189 |
+| 5070ti | 2400 | 5.146 | 4.744 | 1.085× | 0.907× | 1513 | 148 |
+| 5090 | 2400 | 5.048 | 4.646 | 1.087× | 0.897× | 1560 | 96 |
+| All | 16800 | 6.004 | 5.596 | 1.073× | 0.837× | 9510 | 1471 |
+| 1024+ keys | 5040 | 14.138 | 12.596 | 1.122× | 0.837× | 4014 | 278 |
+| Through 16 keys | 3360 | 3.486 | 3.416 | 1.020× | 0.871× | 865 | 690 |
+| BF16 | 8400 | 5.886 | 5.436 | 1.083× | 0.837× | 5016 | 1206 |
+| Byte cache | 8400 | 6.124 | 5.762 | 1.063× | 0.895× | 4494 | 265 |
