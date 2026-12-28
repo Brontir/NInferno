@@ -653,6 +653,9 @@ int main() {
         const Pair head{make_weight(QType::Q8_G32_FP16, R, K, seed + 2),
                         make_weight(QType::Q8_G32_FP16, K, R, seed + 3)};
         for (int t : {1, 17}) { failures += mix_case(head, Qwen4HcEntry::Combine, t, 9300 + t); }
+        Pair merged{make_weight(QType::Q8_G32_FP16, R + S, K, seed + 7),
+                    make_weight(QType::Q8_G32_FP16, K, R, seed + 8)};
+        failures += mix_case(merged, Qwen4HcEntry::Combine, 7, 9450, true, Form::Unfused);
         Pair q8{make_weight(QType::Q8_G32_FP16, Lr, K, seed + 4),
                 make_weight(QType::Q8_G32_FP16, K, Lr, seed + 5), flash.apart};
         failures += refusal_cases(q8);

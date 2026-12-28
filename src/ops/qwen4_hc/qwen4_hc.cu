@@ -1557,6 +1557,22 @@ void launch_entry(EntryNormParams p, int tokens, cudaStream_t stream) {
 
 // lo = silu(y / 4) (BF16), inject = y / 4 (FP32) from the down projection's BF16 [N, T]: its
 // first `rank` rows are the low rank, the rest (if any) the inject rows.
+template <bool Joined>
+__global__ void lo_contiguous_kernel(const __nv_bfloat16* y, int n, int rank, int tokens,
+                                     __nv_bfloat16* lo, float* inject) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const long long i  = blockIdx.x;
+    const long long at = Joined ? i * n + threadIdx.x : i * blockDim.x + threadIdx.x;
+    if (Joined ? threadIdx.x >= n : at >= static_cast<long long>(rank) * tokens) return;
+    const float v = __bfloat162float(y[at]) * (1.0F / S);
+    if (Joined && threadIdx.x >= rank) {
+        inject[i * S + threadIdx.x - rank] = v;
+    } else {
+        lo[Joined ? i * rank + threadIdx.x : at] = __float2bfloat16(v * sigmoidf_(v));
+    }
+}
+
 __global__ void lo_inject_kernel(const __nv_bfloat16* y, int n, int rank, int tokens,
                                  __nv_bfloat16* lo, float* inject) {
     pdl::trigger_dependents();
@@ -2295,10 +2311,17 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     launch_entry(e, tokens, stream);
     linear(xn, weights.down, y, policy, workspace, stream);
     const long long ny = static_cast<long long>(weights.down.n) * tokens;
+    const bool joined =
+        weights.down.n != rank && weights.down.n <= 512 && tokens <= 2 * device_class().sms;
+    const auto lo_kernel  = weights.down.n == rank ? lo_contiguous_kernel<false>
+                            : joined               ? lo_contiguous_kernel<true>
+                                                   : lo_inject_kernel;
+    const auto lo_blocks  = joined ? unsigned(tokens) : unsigned((ny + 255) / 256);
+    const auto lo_threads = joined ? (weights.down.n + 31) / 32 * 32 : 256;
     CUDA_CHECK(
-        pdl::launch_dependent({dim3(static_cast<unsigned>((ny + 255) / 256)), dim3(256), 0, stream},
-                              lo_inject_kernel, static_cast<const __nv_bfloat16*>(y.data),
-                              weights.down.n, rank, tokens, static_cast<__nv_bfloat16*>(lo.data),
+        pdl::launch_dependent({dim3(lo_blocks), dim3(lo_threads), 0, stream}, lo_kernel,
+                              static_cast<const __nv_bfloat16*>(y.data), weights.down.n, rank,
+                              tokens, static_cast<__nv_bfloat16*>(lo.data),
                               inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr));
     if (weights.inject.data != nullptr) {
         CUDA_CHECK(pdl::launch_dependent(
