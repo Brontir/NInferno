@@ -186,6 +186,7 @@ struct PreparedRequest {
     bool enable_thinking = true;
     std::optional<std::uint32_t> thinking_budget;
     std::optional<ninferno::ReasoningEffort> reasoning_effort;
+    std::optional<ninferno::ReasoningEffort> effort_taken; // PromptSummary::effort_taken
     std::optional<bool> preserve_thinking;
     std::shared_ptr<RequestLifetime> lifetime;
     // The speculation chosen for the request (GenerationMetrics' speculative_* fields).
