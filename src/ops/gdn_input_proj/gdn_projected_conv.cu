@@ -119,18 +119,29 @@ __global__ void gdn_projected_tiles_kernel(
     const float w2   = __bfloat162float(conv_weight[2LL * channels + row]);
     const float w3   = __bfloat162float(conv_weight[3LL * channels + row]);
 
+    // Make all the independent projection loads available before the
+    // causal chain. A final short tile must not read the next request.
+    float inputs[Tile];
+#pragma unroll
+    for (int i = 0; i < Tile; ++i) {
+        const auto col = std::int64_t(batch) * width + first + i;
+        inputs[i] = first + i < valid ? __bfloat162float(projected[col * channels + row]) : 0.0F;
+    }
     const int step = row < query_rows              ? query_rows
                      : row < query_rows + key_rows ? key_rows
                                                    : value_rows;
     auto* out      = row < query_rows              ? query + row
                      : row < query_rows + key_rows ? key + (row - query_rows)
                                                    : value + (row - query_rows - key_rows);
-    for (int token = first; token < end; ++token) {
+#pragma unroll
+    for (int i = 0; i < Tile; ++i) {
+        const int token = first + i;
+
         const std::int64_t column = static_cast<std::int64_t>(batch) * width + token;
         float result              = 0.0F;
         float p                   = 0.0F;
         if (token < valid) {
-            p          = __bfloat162float(projected[column * channels + row]);
+            p          = inputs[i];
             float conv = fmaf(w0, s0, 0.0F);
             conv       = fmaf(w1, s1, conv);
             conv       = fmaf(w2, s2, conv);
@@ -138,7 +149,7 @@ __global__ void gdn_projected_tiles_kernel(
             result     = silu(conv);
         }
         const __nv_bfloat16 output = __float2bfloat16_rn(result);
-        out[column * step]         = output;
+        if (token < end) out[column * step] = output;
         if (token >= valid) { continue; }
         // Tile zero owns the initial slot. A later tile writing it would
         // race the three initial loads, so let tile zero publish it below.

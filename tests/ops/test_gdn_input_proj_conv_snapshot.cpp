@@ -737,6 +737,11 @@ int run_q4_q5() {
         for (int slot : {5, 9})
             failures += run_q4_q5_case(query_key, value_z_weight, 9, slot, true);
     }
+    // Prefetched tiles of two and three live columns at the end.
+    {
+        const ops::ScopedInvariantRoutes invariant(true);
+        for (int n : {10, 11}) failures += run_q4_q5_case(query_key, value_z_weight, n, n, true);
+    }
     // Every PDL-chained width, 10^4 NaN-filled replays each.
     for (const std::int32_t tokens : {1, 2, 3, 4, 5, 6}) {
         failures += run_q4_q5_pdl_replays(query_key, value_z_weight, tokens, 10000);
