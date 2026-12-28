@@ -3097,6 +3097,81 @@ nor end-to-end inference gains follow from them.
   patterns against CUDA's published FP16 pair conversion expanded
   to FP32. All 64,516 finite pairs passed on GV100, RTX 2080 Ti
   and RTX 4070 Ti. The converter excludes E4M3 NaN codes.
+### W3L010. Cooperative sparse R8 activation quantization
+
+A grouped R8 down CTA quantizes all 32 values of each
+activation block in one lane. At K512 and a single
+slot only 16 lanes work, and each owns 32 floats on
+top of the live weight registers. Try four and eight
+adjacent lanes per activation block. Exchange absolute
+maxima, round and pack the local signed codes, and
+reduce integer sums only for affine decoders. Preserve
+the near-slot layout, tails and all dot reductions.
+Predict 1.10–1.40× for short rows and less for several
+slots. Check all schedules, min-term, symmetric and
+codebook codecs, including short tails. Require exact
+outputs and guards, ≥1.05× geometric mean against the
+best incumbent and no repeated loss over 2%.
+
+The 4-lane pilot gained 14–20% at K512, one slot,
+and 9–15% at two slots, but lost on larger tiles.
+Eight lanes cost more. Quantizing only live slots
+is valid because the down stage has no far reads
+and every near consumer checks count. Test that
+independently. For one cooperative pass per CTA at
+K512 and one or two slots, use warp-aligned groups
+and a DP4A with unit bytes for the affine sum.
+Compare a two-lane implementation and measure the
+live-slot loop as the general fallback.
+
+A live-count scalar fallback removes work on sparse
+eight-slot jobs but is nearly neutral elsewhere.
+Four lanes won at one CTA pass (32 active 32-value
+blocks). Try a compact runtime path at that boundary:
+each lane reads a BF16 vector, the group exchanges two
+maxima, each lane stores a 64-bit half of one uint4.
+Address the flattened active row directly because
+a.ldx equals the expert K in the down stage unless a
+bank is padded. Keep the existing pitched path for
+padded calls. Remeasure broad jobs for register cost.
+
+A CTA-wide runtime branch gained 5–9% at short widths,
+but its register allocation cost up to 10% on longer
+Q4_K rows on Blackwell. Keep stock binaries for those
+calls. Instantiate the four-lane loop only for the two
+smallest job schedules, and only dispatch it when the
+entire scheduled activation fits in one CTA pass and
+the input has no pitch. Do not retain the scalar loop
+change, which did not pay for itself independently.
+Test staged experts and codebooks explicitly.
+
+Three of 1044 narrow comparisons regressed repeatedly,
+all on 3090 with a single slot and K768 or K1024,
+including a 0.956× Q6_K result. These are the large
+planes of the contiguous K-block formats. Test a
+two-lane reduction for one slot and use the explicit
+half-warp ceiling if it also loses: at most 16 input
+blocks per slot and two slots in one pass. No board
+or format branch.
+
+Two-lane packing retained the Q6_K losses on 3090.
+Adopt the half-warp limit of 16 blocks per slot at
+NT1 or NT2 across formats. Keep the aligned four-lane
+path as a separate task, leaving longer widths on the
+existing kernels. Check the production entry, staged
+and regular experts, and an independent two-token
+test for each R8 profile.
+
+With the half-warp limit, the production entry was
+1.163× over 1404 active pairs on nine GPUs from GV100
+to RTX 5090. The slowest pair was 0.999×. All outputs
+and guards matched across two CUDA Graph ABBA runs.
+Each leg used the median of nine samples of 16 calls.
+K256 and K512 cover Q4_K, Q5_K, Q6_K, Q4_0 and IQ4_NL
+at one and two slots in both direct and relocated banks.
+The G32 formats also cover narrower widths and tails.
+The layer tests with a new two-token R8 case passed
+on 3090. The measurements cover isolated down kernels.
 
 ### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
 - **Process breach, stated first.** The tile was built and timed before this entry existed (codex

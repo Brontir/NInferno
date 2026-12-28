@@ -3277,7 +3277,7 @@ int main(int argc, char** argv) {
                                   " F" + std::to_string(c.inter) + " act" +
                                   std::to_string(static_cast<int>(c.config.activation)) +
                                   (rep ? " interleaved" : "");
-                        failures += check_r8(c, 97U + static_cast<std::uint32_t>(index), {1, 3});
+                        failures += check_r8(c, 97U + static_cast<std::uint32_t>(index), {1, 2, 3});
                         failures +=
                             check_invariant_profile(c, 140U + static_cast<std::uint32_t>(index));
                         Case a8          = c;

@@ -108,6 +108,8 @@ if (sl < groups) fetch(sl);
 if constexpr (kPre) {
     stage_activation<C::kMin, kNear, S::kThreads>(a, col0, min(count, kNear), x_blocks, tid, x_lo,
                                                   x_hi, x_scale, x_sum);
+} else if constexpr (kShortDown) {
+    stage_short_down<C::kMin>(a, col0, count, x_blocks, tid, x_lo, x_hi, x_scale, x_sum);
 } else {
     const auto* x = static_cast<const __nv_bfloat16*>(a.x);
     for (int task = tid; task < NT * x_blocks; task += S::kThreads) {
