@@ -207,11 +207,11 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
  * Op: commit a speculative round's accepted branch. tips: device I32 [B], the last accepted row of
  * each sequence (-1: none accepted; that sequence's state stays). For tip >= 0 the state becomes
  * the nine u along the branch ending at the tip: column 8 - d = normalized[:, anc(tip, d)], or the
- * old column 9 - (d - i) where the walk leaves the round after i steps (parents as in the round).
- * normalized: FP32 [4H, T, B] from qwen4_ple_post's round. With `history` non-null (the chain
- * form's token history, I32 [ngram - 1, Slots], the same slots) and `tokens` (I32 [T, B]) the
- * token history moves along the same branch: entry e - 1 = tokens[anc(tip, e - 1)], or the old
- * entry where the walk leaves the round.
+ * old column 9 - (d - i) where the walk leaves the round after i steps (null parents: a chain with
+ * predecessor t - 1). normalized: FP32 [4H, T, B] from qwen4_ple_post's round. With `history`
+ * non-null (the chain form's token history, I32 [ngram - 1, Slots], the same slots) and `tokens`
+ * (I32 [T, B]) the token history moves along the same branch: entry e - 1 = tokens[anc(tip, e -
+ * 1)], or the old entry where the walk leaves the round.
  */
 void qwen4_ple_commit(const Qwen4PleConvState& state, const Tensor& normalized,
                       const std::int32_t* parents, const std::int32_t* tips,
