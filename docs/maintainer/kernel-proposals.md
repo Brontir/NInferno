@@ -5624,6 +5624,11 @@ path is identical to the parent for the other attention policies.
 
 - Gap-map regime and counted law. Tiled FP8 and rotated K8V4 attention issue eight FP32 loads per lane per split and eight output stores. Group four adjacent dimensions per access and compute the low Hadamard butterfly stages locally before lane exchange.
 - Prediction before timing. 1.08–1.6x speedup for tiled prompts of at least two splits. Compare with
+
+### NA07. Pipeline prompt rescaling independently of value folds
+
+- Gap-map regime and counted law. Each FP16 prompt block pays two exponentials under a dependent online maximum and rereads the inactive suffix. Compute maxima and exponentials per lane for 32 blocks before the ordered sum and skip inactive tail loads.
+- Prediction before timing. 1.1–1.5x speedup for long parallel prompt runs with 16 or more blocks. Compare with
   be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
   where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
   initial checks. The bounds estimate issue and latency savings on the full kernel.
@@ -5698,6 +5703,26 @@ their existing kernel too. The smaller grids also have individual losses.
 The table reports the isolated merge, including forced standalone coverage
 where the complete codec is unavailable. The public K8V4 oracle adds the
 first tiled width and both sides of the dispatch threshold.
+## Scope
+
+Scan the online maximum independently of the running sum in groups of 32.
+A lane computes the two rescalings for its block. Keep the sum serial and
+round every intermediate mean through FP16 exactly as the sweep does.
+Skip empty panels. The dense four-block loop has no per-block predicates.
+The tail handles holes. No extra storage or launches.
+
+The first version only helped sparse panels. An explicit next-panel pipeline
+added register pressure. The final version specializes full panels and limits
+dispatch to at most 32 CTAs and at least 16 blocks. Shorter launches and
+larger grids stay on the original code. The public operator test compares the
+threshold and its neighbor to a wide sweep. Prompt dispatch requires SM80 or
+later. Volta and Turing are standalone stress checks only.
+
+Use all four head pairs, 16 through 95 blocks, fresh and resumed state,
+intermediate and final outputs. Check either the BF16 destination or the
+updated half values and FP32 statistics. Include deliberately sparse panels
+with holes as stress tests. The main comparison without those is listed
+separately. B denotes KV heads.
 
 #### Measurements
 
@@ -6891,3 +6916,15 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | 5090 | 1224 | 3.782 | 3.392 | 1.115× | 0.930× | 913 | 62 |
 | All | 8370 | 5.673 | 5.176 | 1.096× | 0.918× | 6191 | 364 |
 | Two or more splits | 6804 | 6.151 | 5.616 | 1.095× | 0.918× | 5035 | 290 |
+| gv100 | 2496 | 12.932 | 11.437 | 1.131× | 1.005× | 2332 | 0 |
+| 2080ti | 2496 | 10.561 | 9.009 | 1.172× | 1.055× | 2496 | 0 |
+| 3090 | 2496 | 8.577 | 7.652 | 1.121× | 1.009× | 2327 | 0 |
+| 4060ti | 2496 | 6.261 | 5.610 | 1.116× | 1.000× | 2290 | 0 |
+| 4070tis | 2496 | 6.407 | 5.752 | 1.114× | 1.000× | 2293 | 0 |
+| 4070ti | 2496 | 6.214 | 5.582 | 1.113× | 1.007× | 2245 | 0 |
+| 4090 | 2496 | 6.548 | 5.872 | 1.115× | 1.025× | 2337 | 0 |
+| 5070ti | 2496 | 6.302 | 5.465 | 1.153× | 0.997× | 2417 | 2 |
+| 5090 | 2496 | 6.454 | 5.624 | 1.148× | 0.989× | 2370 | 5 |
+| All | 22464 | 7.529 | 6.656 | 1.131× | 0.989× | 21107 | 7 |
+| SM80+ without sparse stress | 11648 | 7.102 | 6.515 | 1.090× | 0.989× | 10481 | 5 |
+| SM80+ fresh final | 2912 | 7.061 | 6.457 | 1.094× | 1.000× | 2697 | 0 |

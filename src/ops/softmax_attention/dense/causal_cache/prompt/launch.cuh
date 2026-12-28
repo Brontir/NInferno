@@ -88,9 +88,17 @@ void launch_causal_prompt(const CausalAttentionOperands& p, typename Codec::Cach
         invoke_causal_prompt<Parallel, G>(last, cache, metadata, dim3(ctas, G::KVHeads, part),
                                           blocks, stream);
         if (count == 1) continue;
-        causal_prompt_merge_kernel<G><<<div_up(rest * G::QHeads, 8), 256, 0, stream>>>(
-            blocks.partial, metadata, rest, part, schedule.at_once, blocks.first == 0,
-            blocks.first + part == count, p.scale, last.out);
+        const auto merge = [&]<bool Scan>() {
+            causal_prompt_merge_kernel<G, Scan><<<div_up(rest * G::QHeads, 8), 256, 0, stream>>>(
+                blocks.partial, metadata, rest, part, schedule.at_once, blocks.first == 0,
+                blocks.first + part == count, p.scale, last.out);
+        };
+        // At most 32 CTAs. Overlap the serial sum with precomputed rescaling
+        // factors when at least half a warp of statistics will be consumed.
+        if (part >= 16 && rest * G::QHeads <= 256)
+            merge.template operator()<true>();
+        else
+            merge.template operator()<false>();
         CUDA_CHECK(cudaGetLastError());
     }
 }
