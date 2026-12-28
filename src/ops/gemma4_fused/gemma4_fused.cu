@@ -450,7 +450,7 @@ __device__ __forceinline__ void unpack8(const uint4& raw, float* out) {
 // single rounding of x; only the reduction order differs.
 constexpr int kResidualVectors = kResidualMaxWidth / 8 / kResidualThreads; // per thread, max
 
-template <bool kTwoBranches>
+template <bool kTwoBranches, int Vectors = kResidualVectors, int Outputs = -1>
 __global__ void __launch_bounds__(kResidualThreads)
     gemma4_residual_norm_vector_kernel(ResidualNormParams p) {
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
@@ -460,22 +460,22 @@ __global__ void __launch_bounds__(kResidualThreads)
     __shared__ float scratch[kResidualThreads / 32];
     const int vectors       = p.width / 8;
     const std::int64_t base = static_cast<std::int64_t>(blockIdx.x) * p.width;
-    const bool second       = p.out_weight2 != nullptr;
-    const bool third        = p.out_weight3 != nullptr;
+    const bool second       = Outputs < 0 ? p.out_weight2 != nullptr : Outputs >= 2;
+    const bool third        = Outputs < 0 ? p.out_weight3 != nullptr : Outputs >= 3;
     const auto load         = [](const __nv_bfloat16* src, int v) {
         return *reinterpret_cast<const uint4*>(src + static_cast<std::int64_t>(v) * 8);
     };
-    uint4 ra[kResidualVectors], rb[kResidualVectors], rx[kResidualVectors];
-    uint4 wa[kResidualVectors], wb[kResidualVectors], wp[kResidualVectors];
-    uint4 w1[kResidualVectors], w2[kResidualVectors], w3[kResidualVectors];
+    uint4 ra[Vectors], rb[Vectors], rx[Vectors];
+    uint4 wa[Vectors], wb[Vectors], wp[Vectors];
+    uint4 w1[Vectors], w2[Vectors], w3[Vectors];
     // The weights first: under a programmatic launch (gemma4_residual_norm's join_previous) they
     // load under the previous kernel, and x and the branch, its output, after the wait.
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
+    for (int c = 0; c < Vectors; ++c) {
         const int v = threadIdx.x + c * kResidualThreads;
         if (v < vectors) {
             wp[c] = load(p.post_weight, v);
-            if (p.out1 != nullptr) { w1[c] = load(p.out_weight1, v); }
+            if (Outputs < 0 ? p.out1 != nullptr : Outputs >= 1) { w1[c] = load(p.out_weight1, v); }
             if constexpr (kTwoBranches) {
                 wa[c] = load(p.a_weight, v);
                 wb[c] = load(p.b_weight, v);
@@ -486,7 +486,7 @@ __global__ void __launch_bounds__(kResidualThreads)
     }
     pdl::wait_for_dependencies();
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
+    for (int c = 0; c < Vectors; ++c) {
         const int v = threadIdx.x + c * kResidualThreads;
         if (v < vectors) {
             ra[c] = load(p.a + base, v);
@@ -495,13 +495,13 @@ __global__ void __launch_bounds__(kResidualThreads)
         }
     }
 
-    float t[kResidualVectors][8];
+    float t[Vectors][8];
     float st = 0.0f;
     if constexpr (kTwoBranches) {
         float2 s = make_float2(0.0f, 0.0f);
-        float fb[kResidualVectors][8];
+        float fb[Vectors][8];
 #pragma unroll
-        for (int c = 0; c < kResidualVectors; ++c) {
+        for (int c = 0; c < Vectors; ++c) {
             if (threadIdx.x + c * kResidualThreads < vectors) {
                 unpack8(ra[c], t[c]);
                 unpack8(rb[c], fb[c]);
@@ -516,7 +516,7 @@ __global__ void __launch_bounds__(kResidualThreads)
         const float ia = rsqrtf(s.x / p.width + p.eps);
         const float ib = rsqrtf(s.y / p.width + p.eps);
 #pragma unroll
-        for (int c = 0; c < kResidualVectors; ++c) {
+        for (int c = 0; c < Vectors; ++c) {
             if (threadIdx.x + c * kResidualThreads < vectors) {
                 float fa[8], fwb[8];
                 unpack8(wa[c], fa);
@@ -530,7 +530,7 @@ __global__ void __launch_bounds__(kResidualThreads)
         }
     } else {
 #pragma unroll
-        for (int c = 0; c < kResidualVectors; ++c) {
+        for (int c = 0; c < Vectors; ++c) {
             if (threadIdx.x + c * kResidualThreads < vectors) {
                 unpack8(ra[c], t[c]);
 #pragma unroll
@@ -542,7 +542,7 @@ __global__ void __launch_bounds__(kResidualThreads)
 
     float sx = 0.0f;
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
+    for (int c = 0; c < Vectors; ++c) {
         const int v = threadIdx.x + c * kResidualThreads;
         if (v < vectors) {
             float fx[8], fp[8];
@@ -564,10 +564,12 @@ __global__ void __launch_bounds__(kResidualThreads)
             *reinterpret_cast<uint4*>(p.x + base + static_cast<std::int64_t>(v) * 8) = stored;
         }
     }
-    if (p.out1 == nullptr) { return; } // update only: nothing reads a normalized x
+    if (Outputs < 0 ? p.out1 == nullptr : Outputs == 0) {
+        return;
+    } // update only: nothing reads a normalized x
     const float x_inverse = rsqrtf(block_sum<kResidualThreads>(sx, scratch) / p.width + p.eps);
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
+    for (int c = 0; c < Vectors; ++c) {
         const int v = threadIdx.x + c * kResidualThreads;
         if (v < vectors) {
             float f1[8];
@@ -1113,9 +1115,34 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
                              aligned(p.out_weight2) && aligned(p.out2) && aligned(p.out_weight3) &&
                              aligned(p.out3);
     if (vector_path) {
-        auto* kernel = two ? gemma4_residual_norm_vector_kernel<true>
-                           : gemma4_residual_norm_vector_kernel<false>;
-        if (join_previous && device_class().features.pdl) {
+        const bool dependent = join_previous && device_class().features.pdl;
+        // A PDL grid fitting in one wave can overlap successive grids early.
+        // On medium single-wave joins that contention costs more than the
+        // smaller register set saves. Keep their previous residency.
+        const bool compact = width <= 8 * kResidualThreads &&
+                             (!dependent || tokens <= 8 || tokens > device_class().sms);
+        const auto variant = [&]<bool Two>() {
+            if (compact) {
+                switch (outputs.size()) {
+                case 0:
+                    return gemma4_residual_norm_vector_kernel<Two, 1, 0>;
+                case 1:
+                    return gemma4_residual_norm_vector_kernel<Two, 1, 1>;
+                case 2:
+                    return gemma4_residual_norm_vector_kernel<Two, 1, 2>;
+                case 3:
+                    // Three gains at full occupancy lose more to live values
+                    // than they save. Keep this variant to <=3/4 active lanes.
+                    if (width <= 6 * kResidualThreads)
+                        return gemma4_residual_norm_vector_kernel<Two, 1, 3>;
+                    break;
+                }
+            }
+            return gemma4_residual_norm_vector_kernel<Two>;
+        };
+        auto* kernel =
+            two ? variant.template operator()<true>() : variant.template operator()<false>();
+        if (dependent) {
             CUDA_CHECK(pdl::launch_dependent(
                 {dim3(static_cast<unsigned>(tokens)), dim3(kResidualThreads), 0, stream}, kernel,
                 p));

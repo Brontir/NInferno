@@ -2271,3 +2271,46 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFG02. Reduce the Gemma 4 residual vector footprint
+- **Regime.** Gemma 4 residual updates, one or two active branches and
+  zero to three requested normalized outputs. Widths 1536–4096 need only
+  a single 8-value vector per lane on a 512-thread block.
+- **Law.** The current maximum-size vector kernel reserves a second set
+  of branch and gain vectors up to width 8192. Specialize the vector count
+  and number of live gains. Preserve block size, reductions and PDL waits.
+- **Frozen prediction.** 1.10–1.5× at widths up to 4096 over be4cf0f8b.
+  The wide fallback should retain its old instruction path.
+- **Acceptance.** Require byte-identical residuals and all active normalized
+  outputs including mixed-branch gains, ≥1.05× on multiple generations,
+  and no repeatable losses over 3% in active use.
+- **After the first sweep.** The 2816-wide two-branch update consistently
+  measured 0.835× at 128 rows on RTX 5090. A PDL on/off sweep of 1–512
+  rows on both Blackwell GPUs reproduced losses only with dependent grids
+  in one wave, beyond the shortest decode batches. Keep those dependent
+  grids on the old kernel past eight rows through one block per SM.
+  Expect parity there. Independent or longer grids retain the new route.
+- **Expanded sweep.** The full 4096-wide 3-output join at T=256 reached
+  0.967× on RTX 2080 Ti and 0.968× on RTX 4090, while 2816-wide joins
+  gained on both. Retain the old kernel for three gains past three quarters
+  of active lanes. Expect parity on those controls and a gain at 2816.
+- **Observed.** Width 2816, T=1. Single-branch attention requests three outputs. A two-branch MoE join requests one.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the two-vector residual kernel from be4cf0f8b. Last column
+  is the minimum ratio across all 168 timed cells for that GPU, or 208 on the two devices with PDL.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | Single branch (μs) | A/B | Two branches (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.372 → 4.160 | 1.051× | 4.608 → 4.144 | 1.112× | 0.998× |
+| RTX 2080 Ti | 3.543 → 3.232 | 1.096× | 3.663 → 3.348 | 1.094× | 0.982× |
+| RTX 3090 | 2.400 → 2.095 | 1.146× | 2.800 → 2.460 | 1.138× | 0.998× |
+| RTX 4060 Ti | 1.768 → 1.552 | 1.139× | 2.055 → 1.854 | 1.108× | 0.999× |
+| RTX 4070 Ti | 1.880 → 1.655 | 1.136× | 2.220 → 2.012 | 1.103× | 0.996× |
+| RTX 4070 Ti SUPER | 1.856 → 1.648 | 1.126× | 2.167 → 1.936 | 1.119× | 1.000× |
+| RTX 4090 | 2.016 → 1.824 | 1.105× | 2.336 → 2.096 | 1.115× | 0.998× |
+| RTX 5070 Ti | 1.408 → 1.312 | 1.073× | 1.728 → 1.600 | 1.080× | 0.990× |
+| RTX 5090 | 1.440 → 1.344 | 1.071× | 1.760 → 1.632 | 1.078× | 0.982× |
+
+- **Decision.** The vector path uses one set of eight values per lane up to width 4096, with the live gain count specialized for zero to three outputs. The two-vector kernel remains in use for dependent grids of 9 rows through one row per SM and for three outputs above width 3072. PDL trigger, weight preloads, dependency wait and FP32 reduction order are preserved. Checked the residual, all BF16 outputs and unrequested sentinels, plus untimed controls at 1540, 2808, 2816, 5376 and 8192.

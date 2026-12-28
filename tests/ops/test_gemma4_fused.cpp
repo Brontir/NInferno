@@ -918,6 +918,10 @@ int main() {
     failures += run_geglu("geglu 26B dense", 2112, 7);
     failures += run_geglu("geglu 31B dense", 21504, 3);
     failures += run_geglu("geglu single", 704, 1);
+    failures += run_residual_norm("residual_norm full single-vector boundary", 4096, 8, false, 1.f,
+                                  true, false, true);
+    failures +=
+        run_residual_norm("residual_norm two-branch update", 2560, 4, true, .25f, false, true);
     failures += run_residual_norm("residual_norm 26B after attention", 2816, 5, false, 1.0f, true);
     failures += run_residual_norm("residual_norm 26B GGUF router norm", 2816, 5, false, 1.0f, true,
                                   false, true);
