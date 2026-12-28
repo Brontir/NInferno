@@ -2,6 +2,7 @@
 // mathematics, evaluated from the represented (BF16 / FP32) inputs.
 #include "core/device.h"
 #include "ninferno/ops/inkling2.h"
+#include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
 
 #include <algorithm>
@@ -203,6 +204,38 @@ int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed) {
                              history, PointwiseCriterion{1e-6, 1e-6});
     }
     return failures;
+}
+
+int control_norm_case(int h, int t, int count) {
+    const std::size_t n = std::size_t(h) * t;
+    auto values         = to_device_bf16(bf16_values(12 * n, 93u, -2, 2));
+    const auto input    = [&](int i) {
+        return Tensor(static_cast<std::uint16_t*>(values.p) + n * i, DType::BF16, {h, t});
+    };
+    DeviceBuffer result(2 * n * count), ref(2 * n * count), scratch(2 * n);
+    DeviceContext device;
+    Tensor tmp(scratch.p, DType::BF16, {h, t}), outputs[3];
+    ops::Inkling2ControlInput x[3];
+    for (int i = 0; i < count; ++i) {
+        Tensor weight(input(3 * i).data, DType::BF16, {h});
+        x[i]       = {input(i), input(i + 3), input(i + 6), input(i + 9), weight};
+        outputs[i] = Tensor(static_cast<std::uint16_t*>(result.p) + n * i, DType::BF16, {h, t});
+        Tensor target(static_cast<std::uint16_t*>(ref.p) + n * i, DType::BF16, {h, t});
+        ops::inkling2_control(x[i].current, x[i].message, x[i].gain, x[i].forget, tmp,
+                              device.stream);
+        ops::rmsnorm(tmp, weight, 1e-6F, false, target, device.stream);
+    }
+    const auto run = [&] {
+        return ops::try_inkling2_control_norm({x, std::size_t(count)},
+                                              {outputs, std::size_t(count)}, 1e-6F, device.stream);
+    };
+    bool ok    = run();
+    outputs[0] = x[count - 1].gain;
+    ok         = !run() && ok;
+    cuda_synchronize(device.stream);
+    if (!ok) return 1;
+    return verify_exact("inkling2_control_norm", from_device<std::uint16_t>(ref, n * count),
+                        from_device<std::uint16_t>(result, n * count));
 }
 
 int message_pairs_case(int h, int t, bool common) {
@@ -476,6 +509,10 @@ int main() {
         return 77;
     }
     int failures = 0;
+    failures += control_norm_case(2304, 7, 3);
+    failures += control_norm_case(2048, 5, 3);
+    failures += control_norm_case(4096, 2, 3);
+    failures += control_norm_case(2304, 512, 1);
     failures += depth_mix_case(2304, 1, 1, 1, 11u);
     failures += depth_mix_case(2304, 3, 5, 3, 21u);
     failures += depth_mix_case(2304, 2, 12, 4, 31u);

@@ -10,6 +10,7 @@
 #include <cuda_runtime.h>
 
 #include <array>
+#include <span>
 #include <cstddef>
 #include <cstdint>
 
@@ -94,6 +95,17 @@ void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& ga
  * a, b contiguous BF16 [H, T]; out contiguous BF16 [2H, T].
  */
 void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStream_t stream);
+
+// A rounded controller update followed by an ordinary weighted RMSNorm.
+// Each output must be fresh. Returns false without launching if the geometry,
+// alignment or disjointness of one FFN or three attention planes does not fit.
+struct Inkling2ControlInput {
+    Tensor current, message, gain, forget, weight;
+};
+
+[[nodiscard]] bool try_inkling2_control_norm(std::span<const Inkling2ControlInput> inputs,
+                                             std::span<Tensor> outputs, float eps,
+                                             cudaStream_t stream);
 
 // The three Q/K/V controller inputs [n(cur); n(message)] for a loop visit.
 // Inputs are contiguous BF16 [H,T]. Each output is a distinct BF16 [2H,T]

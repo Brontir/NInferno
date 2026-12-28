@@ -6,6 +6,7 @@
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
+#include "ops/common/warp.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
 #include <cuda_bf16.h>
@@ -217,6 +218,50 @@ __global__ void control_kernel(const __nv_bfloat16* cur, const __nv_bfloat16* ms
     const float c = bf(cur, i);
     out[i] = __float2bfloat16(c - tanhf(bf(forget, i)) * c + tanhf(bf(gain, i)) * bf(msg, i));
 }
+
+struct ControllerNorm {
+    const __nv_bfloat162 *cur, *msg, *gain, *forget, *weight;
+    __nv_bfloat162* out;
+};
+
+template <int Block, int Passes, bool FourTerms>
+__global__ void controller_norm_kernel(ControllerNorm first, ControllerNorm second,
+                                       ControllerNorm third, int d, float eps) {
+    const auto p    = blockIdx.y == 0 ? first : blockIdx.y == 1 ? second : third;
+    const int pairs = d / 2;
+    const auto base = static_cast<std::int64_t>(blockIdx.x) * pairs;
+    __nv_bfloat162 values[Passes], weights[Passes];
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + j * Block;
+        if (i >= pairs) continue;
+        const auto at = base + i;
+        const auto a = __bfloat1622float2(p.cur[at]), b = __bfloat1622float2(p.msg[at]),
+                   g = __bfloat1622float2(p.gain[at]), f = __bfloat1622float2(p.forget[at]);
+        values[j]      = __floats2bfloat162_rn(a.x - tanhf(f.x) * a.x + tanhf(g.x) * b.x,
+                                               a.y - tanhf(f.y) * a.y + tanhf(g.y) * b.y);
+        weights[j]     = p.weight[i];
+        const float2 v = __bfloat1622float2(values[j]);
+        if constexpr (FourTerms)
+            sum = sum + v.x * v.x + v.y * v.y;
+        else
+            sum += v.x * v.x + v.y * v.y;
+    }
+    __shared__ float warps[Block / 32];
+    __shared__ float inv;
+    const float total = block_reduce_sum<Block>(sum, warps);
+    if (threadIdx.x == 0) inv = rsqrtf(total / static_cast<float>(d) + eps);
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + j * Block;
+        if (i >= pairs) continue;
+        const float2 v = __bfloat1622float2(values[j]), w = __bfloat1622float2(weights[j]);
+        p.out[base + i] = __floats2bfloat162_rn(v.x * inv * w.x, v.y * inv * w.y);
+    }
+}
+
 
 struct ControllerPairs {
     const __nv_bfloat16* cur[3];
@@ -630,6 +675,51 @@ void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStrea
         static_cast<const __nv_bfloat16*>(a.data), static_cast<const __nv_bfloat16*>(b.data),
         static_cast<__nv_bfloat16*>(out.data), a.ne[0]);
     CUDA_CHECK(cudaGetLastError());
+}
+
+bool try_inkling2_control_norm(std::span<const Inkling2ControlInput> inputs,
+                               std::span<Tensor> outputs, float eps, cudaStream_t stream) {
+    if ((inputs.size() != 1 && inputs.size() != 3) || outputs.size() != inputs.size() ||
+        !std::isfinite(eps) || eps <= 0)
+        return false;
+    const int d = inputs[0].current.ne[0], t = inputs[0].current.ne[1];
+    if (d < 1024 || d > 4096 || d % 2 != 0 || t < 1) return false;
+    if (inputs.size() == 1 && (d > 3072 || t < 2 * device_class().sms)) return false;
+    auto fits = [&](const Tensor& x, int rows) {
+        return x.dtype == DType::BF16 && x.ne[0] == d && x.ne[1] == rows && x.ne[2] == 1 &&
+               x.ne[3] == 1 && x.data != nullptr && x.is_contiguous() &&
+               reinterpret_cast<std::uintptr_t>(x.data) % 4 == 0;
+    };
+    for (const auto& x : inputs) {
+        if (!fits(x.current, t) || !fits(x.message, t) || !fits(x.gain, t) || !fits(x.forget, t) ||
+            !fits(x.weight, 1))
+            return false;
+    }
+    ControllerNorm p[3]{};
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        const auto& out = outputs[i];
+        if (!fits(out, t)) return false;
+        for (std::size_t j = 0; j < i; ++j)
+            if (overlaps(out, outputs[j])) return false;
+        for (const auto& x : inputs)
+            for (const auto* src : {&x.current, &x.message, &x.gain, &x.forget, &x.weight})
+                if (overlaps(out, *src)) return false;
+        const auto& x    = inputs[i];
+        const auto pairs = [](const Tensor& v) {
+            return static_cast<const __nv_bfloat162*>(v.data);
+        };
+        p[i] = {pairs(x.current), pairs(x.message), pairs(x.gain),
+                pairs(x.forget),  pairs(x.weight),  static_cast<__nv_bfloat162*>(out.data)};
+    }
+    // Match the exact ordinary RMSNorm reduction, including its 2048-wide topology.
+    const auto kernel = d == 2048   ? controller_norm_kernel<512, 2, true>
+                        : d <= 3072 ? controller_norm_kernel<256, 6, false>
+                                    : controller_norm_kernel<512, 8, false>;
+    const dim3 grid(t, static_cast<unsigned>(inputs.size()));
+    const int block = d == 2048 || d > 3072 ? 512 : 256;
+    kernel<<<grid, block, 0, stream>>>(p[0], p[1], p[2], d, eps);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
 }
 
 void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tensor (&out)[3],
