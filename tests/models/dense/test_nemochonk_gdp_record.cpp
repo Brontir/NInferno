@@ -61,7 +61,7 @@ bool check(DeviceContext& device, int t) {
     auto zeros = to_device_f32(std::vector<float>(heads));
     Layer layer{};
     auto& m           = layer.gdp.emplace();
-    m.in_proj.weight  = bf16_matrix(gu, P, hidden);
+    m.in_proj         = ops::SingleProjectionWeight{bf16_matrix(gu, P, hidden)};
     m.out_proj.weight = bf16_matrix(gd, hidden, R);
     m.conv_weight     = Tensor(tap.p, DType::BF16, {4, C});
     m.output_norm     = Tensor(weight.p, DType::BF16, {R});
