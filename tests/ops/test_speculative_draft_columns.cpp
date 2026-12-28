@@ -470,9 +470,10 @@ int main() {
         }
         failures += run_columns(16, 15, 32, 9, copies, seed++);
     }
-    // Place recovery uses ranks + 1 as the divisor. Include every legal width.
+    // Place recovery uses ranks, or ranks + 1 with a copy. Include every legal width.
     for (int ranks = 2; ranks <= 16; ++ranks) {
         failures += run_columns(ranks, 15, 32, 9, true, seed++);
+        failures += run_columns(ranks, 15, 32, 9, false, seed++);
     }
     for (const int gap : {0, 96}) {
         for (const int rows : {2560, 100}) { failures += run_place(rows, 6, gap, seed++); }

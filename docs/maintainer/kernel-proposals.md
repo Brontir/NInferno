@@ -10889,3 +10889,56 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 2.752 → 1.471 | 1.871× | 2.880 → 1.598 | 1.803× | 1.602× |
 
 - **Decision.** Keep the shortcut MTP residual sum in registers, round it to BF16, reduce exactly that value and overwrite the source only after the row reduction. The original additive kernel, separate normalization and D2D copy remain available as a fallback. This change depends on WFN08 but measures a separate normalization site. Checked a BF16-rounded FP32 addition before the FP64 reference norm, input preservation for rejected aliasing and byte comparison with the unfused chain.
+
+### WS29. Omit the always-empty copy slot in unopposed draft trees
+
+- **Regime and law.** With no copied token there is no conflict or extra choice per
+  draft. The last slot of each place is always zero. Use exactly ranks consecutive
+  entries, keep the same own-first order and probability clipping, and skip evaluating
+  any copy weights. Treat an absent pointer and a per-row zero length identically.
+- **Prediction (frozen 2026-12-27).** Against WS27c over WS26, 0.65–0.92 of baseline
+  for draft-only trees of at least four places, including ties and zero shares.
+  Require >=1.05x per target, unchanged nine outputs and no consistent >2% outside loss,
+  including identical and conflicting copies, small budgets and bypasses.
+
+### WS29a. Cover every draft rank and stripe boundary
+
+- **Regime and law.** WS29 reached 1.114–1.300x on 4070 Ti. The compacted list can
+  cross 32-, 64-, and 128-entry stripe boundaries, particularly with 16 ranks.
+  Exercise every permitted 2–16 rank count and every 1–15 draft extent.
+- **Prediction (frozen 2026-12-27).** Same WS29 gates on all boards. Add untimed mixed
+  rows at every rank and measure powers of two plus 3, 5, 9 and 15 ranks. Verify ties,
+  absent copy metadata, explicit zero counts and dirty tail positions.
+
+### WS29b. Rebase the compacted draft tree on WS26b and WS27d
+
+- **Regime and law.** WS26b now emits bypass rows early and WS27d restored the
+  disabled quotient branch. Compare the compacted list directly to this combination.
+- **Prediction (frozen 2026-12-27).** Same WS29 and WS29a gates. Include all zero-share
+  and non-null, zero-count controls.
+
+- **GPU A/B.** WS27d vs the changed kernel. Two or eight CUDA graph ABBA runs per board, 64
+  identical launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Synthetic choices and copies. All
+  nine outputs compared byte-for-byte against the original kernel. Whole chains and empty
+  rows also checked on the CPU. Another 675 untimed mixed-row cases per trial covered every
+  draft count from 1 to 15 and every rank from 2 to 16. These are isolated kernel timings.
+- **Observed.** 432/432 target cells reached 1.05x.
+  Each board has 48 targets spanning absent copy inputs, ties and all-zero scores
+  with explicit zero counts. K=4 to 15, ranks 2 to 16, T=5 to 32 and B=1 to 64.
+  Controls cover 87 cases per GPU including copied rows with short and long shared
+  prefixes. An empty 2080 Ti control measured 0.855x then 1.018x on the first two
+  trials. Include all eight trials on that board.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 48 | 8.58 | 7.51 | 1.115 | 1.177 | 1.474 | 0.991 |
+| 2080 Ti | 48 | 6.43 | 5.71 | 1.098 | 1.158 | 1.431 | 0.983 |
+| 3090 | 48 | 5.00 | 4.13 | 1.107 | 1.168 | 1.382 | 0.995 |
+| 4060 Ti | 48 | 3.69 | 3.02 | 1.103 | 1.160 | 1.365 | 0.995 |
+| 4070 Ti | 48 | 3.71 | 3.07 | 1.102 | 1.156 | 1.362 | 0.993 |
+| 4070 Ti Super | 48 | 3.79 | 3.12 | 1.101 | 1.159 | 1.356 | 0.989 |
+| 4090 | 48 | 3.78 | 3.18 | 1.101 | 1.154 | 1.352 | 0.995 |
+| 5070 Ti | 48 | 4.28 | 3.66 | 1.080 | 1.114 | 1.261 | 0.985 |
+| 5090 | 48 | 4.37 | 3.76 | 1.079 | 1.112 | 1.258 | 0.989 |
