@@ -2271,3 +2271,22 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3S01 (2026-12-28) — single-sequence speculative acceptance
+
+- **Regime.** Decoder round tail, one sequence, depths 1–64, with and without hidden carry.
+- **Counted law.** On a matching prefix of length P, one thread currently serializes P+1
+  dependent comparisons and P+1 token stores, then the CTA copies H scalar BF16 values.
+  A warp can compare up to 32 pairs and emit the target prefix together. A 16-byte aligned
+  carry moves eight values per lane. Neither operation changes the selected column.
+- **Frozen gate.** Against be4cf0f8b expect at least 1.10x median at depths 4 and up with
+  partial/full acceptance. Keep above 1.05x there across GPU families, with no repeatable
+  >2% slowdown on short, mismatch-first or odd-width controls. Require exact oracle tokens,
+  canaries, next position, carried bits and cumulative counts.
+- **Measured.** CUDA graph ABBA, two repetitions, nine GPUs from GV100 through RTX 5090,
+  width 0/2816/4096/5376/8191/8192, depths 1–65. Matching and half-matching prefixes at
+  depth >=4 gave 2.827x median (1.019–5.022x, 1077/1080 at >=1.05x). All 1890 cells gave
+  2.281x median, 1766 at >=1.05x. Two controls below parity, worst 0.978x for immediate
+  rejection without carry at depth 4 on RTX 5070 Ti (0.955x and 1.002x). None repeatedly
+  below 0.98x. Exact host comparison passed, including every rejection point across warp
+  boundaries, repeated replay and misaligned carry. Isolated kernel times only.

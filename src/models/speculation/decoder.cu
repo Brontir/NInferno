@@ -21,23 +21,45 @@ __global__ void spec_accept(const std::int32_t* draft_ids, const std::int32_t* t
                             __nv_bfloat16* carry, std::int32_t* token, std::int32_t* position,
                             std::int32_t* out, std::int32_t* step, long long* stats) {
     __shared__ std::int32_t accepted;
-    if (threadIdx.x == 0) {
-        std::int32_t n = 0;
-        while (n < k && draft_ids[n + 1] == target_ids[n]) { ++n; }
-        accepted             = n;
-        const std::int32_t s = *step;
-        for (std::int32_t i = 0; i < n; ++i) { out[s + i] = draft_ids[i + 1]; }
-        out[s + n] = target_ids[n];
-        *step      = s + n + 1;
-        *token     = target_ids[n];
-        *position += n + 1;
-        stats[0] += 1;
-        stats[1] += k;
-        stats[2] += n;
+    if (threadIdx.x < 32) {
+        constexpr unsigned mask = 0xffffffffu;
+        const int lane          = threadIdx.x;
+        const int start         = __shfl_sync(mask, lane == 0 ? *step : 0, 0);
+        const int pos           = lane == 0 ? *position : 0;
+        const long long count   = lane < 3 ? stats[lane] : 0;
+        // The target already contains every matched draft and the mandatory bonus.
+        // Include k as a stop so a full match at a warp boundary emits its bonus too.
+        for (int base = 0;; base += 32) {
+            const int i         = base + lane;
+            const int id        = i <= k ? target_ids[i] : 0;
+            const unsigned stop = __ballot_sync(mask, i >= k || draft_ids[i + 1] != id);
+            const int last      = stop ? __ffs(stop) - 1 : 31;
+            if (lane <= last) { out[start + i] = id; }
+            if (stop) {
+                const int n = base + last;
+                if (lane == last) { *token = id; }
+                if (lane == 0) {
+                    accepted  = n;
+                    *step     = start + n + 1;
+                    *position = pos + n + 1;
+                }
+                if (lane < 3) { stats[lane] = count + (lane == 0 ? 1 : lane == 1 ? k : n); }
+                break;
+            }
+        }
     }
+    if (!width) { return; }
     __syncthreads();
     const __nv_bfloat16* column = hidden + static_cast<std::int64_t>(accepted) * width;
-    for (std::int32_t i = threadIdx.x; i < width; i += blockDim.x) { carry[i] = column[i]; }
+    const auto addresses =
+        reinterpret_cast<std::uintptr_t>(column) | reinterpret_cast<std::uintptr_t>(carry);
+    if (width % 8 == 0 && addresses % alignof(uint4) == 0) {
+        for (int i = threadIdx.x; i < width / 8; i += blockDim.x) {
+            reinterpret_cast<uint4*>(carry)[i] = reinterpret_cast<const uint4*>(column)[i];
+        }
+    } else {
+        for (int i = threadIdx.x; i < width; i += blockDim.x) { carry[i] = column[i]; }
+    }
 }
 
 } // namespace
