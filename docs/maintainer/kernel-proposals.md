@@ -2337,3 +2337,36 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 4.854 → 3.564 | 1.362× | 13.824 → 7.148 | 1.934× | 1.091× |
 
 - **Decision.** For N=128, replay only needs the B tile and the ordered FP32 recurrence. Omitting C avoids both the readout and its butterfly reductions. Keep a single writer per recorded dt on ordinary scans. A naive unroll used 255 registers on SM89 and fell to 0.686×. A register cap spilled to local memory and fell to 0.356×. Keeping the replay time loop rolled and fixing N at compile time retained independent state updates without those spills. An intermediate local harness used the wrong shared offset after code generation and failed synchronization. The final variant starts x where the omitted C tile would have started and passed the full sweep. Checked the recurrent state byte for byte including FP16, BF16 and FP32 storage, in-place and distinct destinations, clamped and unclamped dt and mixed accepted lengths.
+
+### WFM06. Commit convolution windows in the Mamba2 state scan
+- **Regime.** Speculative commit advances the convolution window
+  and recurrence from two independent read-only records.
+- **Law.** Assign the convolution work to separate CTAs in the
+  recurrence grid. Preserve the existing state offsets for every
+  head, row and token. Remove the second launch.
+- **Frozen prediction.** 1.06–1.2× versus the combined WFM04
+  convolution and WFM05 folded scan for short accepted paths.
+- **Acceptance.** Both output states byte-identical, across mixed
+  duplicate-source commits and in-place rows. Require ≥1.05× on
+  multiple generations with no reliable losses above 3%.
+- **Observed.** Nemotron commit, both the convolution window and the recurrence.
+  All active cells across both sweeps have a geometric mean of 1.279×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the already optimized WFM04 and WFM05 sequence. Last column
+  is the minimum ratio across all 48 timed cells including controls for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H64 B1 W8 FP32 (μs) | A/B | H64 B4 W16 BF16 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 9.417 → 7.159 | 1.315× | 32.776 → 21.400 | 1.532× | 1.100× |
+| RTX 2080 Ti | 11.355 → 8.714 | 1.303× | 33.208 → 21.945 | 1.513× | 1.112× |
+| RTX 3090 | 7.864 → 6.000 | 1.311× | 22.696 → 15.800 | 1.436× | 1.105× |
+| RTX 4060 Ti | 8.876 → 7.783 | 1.140× | 26.608 → 23.261 | 1.144× | 1.054× |
+| RTX 4070 Ti | 6.832 → 5.648 | 1.210× | 16.895 → 14.552 | 1.161× | 1.084× |
+| RTX 4070 Ti SUPER | 6.238 → 4.671 | 1.335× | 16.607 → 13.493 | 1.231× | 1.126× |
+| RTX 4090 | 4.928 → 3.632 | 1.357× | 13.376 → 9.936 | 1.346× | 1.152× |
+| RTX 5070 Ti | 5.760 → 4.608 | 1.250× | 14.336 → 12.352 | 1.161× | 1.096× |
+| RTX 5090 | 4.416 → 3.392 | 1.302× | 8.192 → 6.523 | 1.256× | 1.135× |
+
+- **Decision.** The convolution and selective scan consume separate immutable records and update separate pools. Commit the three retained taps in existing scan CTAs after issuing the state loads. Separate history CTAs interfered with the schedule. Interleaving along x fell to 0.827× at H64 W32 on RTX 4090, y stripes reached 0.961× in another cell, and a separate z stripe fell to 0.904× at H32 W16 on RTX 4060 Ti. A local trial mismatched its grid and branch axis and the oracle rejected it. The final implementation leaves the recurrence grid unchanged, retaining the original separate launch for N other than 128. Checked both state buffers byte for byte and the convolution history against an independent CPU oracle with mixed prefix lengths, spare and in-place destinations.

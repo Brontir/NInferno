@@ -572,6 +572,7 @@ int main() {
         }
         failures += check_fold(geometries[0], 1, 16, seed += 10);
         failures += check_fold(geometries[0], 3, 8, seed += 10);
+        failures += check_fold(geometries[2], 3, 10, seed += 10);
         failures += check_bf16_state(geometries[0], 1, 64, true, seed += 10);
         failures += check_bf16_state(geometries[0], 3, 40, false, seed += 10);
         failures += check_bf16_state(geometries[1], 3, 256, true, seed += 10);
