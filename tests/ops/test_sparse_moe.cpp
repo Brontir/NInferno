@@ -1165,7 +1165,7 @@ int main() {
     // Small-T supported-domain edges, each profile's first prefill T, the wide-prefill boundary,
     // and one call crossing the 4096-token internal slice without observing any private plan.
     constexpr std::array<std::int32_t, 6> kQ4Q5Tokens{{1, 2, 46, 47, 768, 4097}};
-    constexpr std::array<std::int32_t, 5> kQ4Q6Tokens{{1, 2, 46, 47, 768}};
+    constexpr std::array<std::int32_t, 7> kQ4Q6Tokens{{1, 2, 46, 47, 127, 257, 768}};
     // 4097 ends on a one-token slice, which is the only way a profile whose prefill starts at
     // twenty reaches the route's small-token branch.
     constexpr std::array<std::int32_t, 6> kQ8Q8Tokens{{1, 2, 19, 20, 768, 4097}};

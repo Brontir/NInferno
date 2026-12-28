@@ -1350,6 +1350,12 @@ union alignas(16) SparseMoeBf16x8 {
 
 // Arch-neutral: every non-NVFP4 down codec's grouped route ends in this reduction, so it lives
 // outside the NVFP4 guard below (its old home was inside, which hid it from the Ada build).
+// Four 64-thread strips cover the 2048 output channels without
+// sharing partial sums or changing a lane's rank-order accumulation.
+constexpr int kReduceStrips  = 4;
+constexpr int kReduceThreads = kHidden / (8 * kReduceStrips);
+static_assert(kReduceThreads >= kTopK && kReduceThreads * kReduceStrips * 8 == kHidden);
+
 template <bool Adaptive>
 __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict__ grouped_output,
                                                  const int* __restrict__ packed_index,
@@ -1359,10 +1365,13 @@ __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict
     if constexpr (Adaptive) {
         if (*route_job_count < 0) { return; }
     }
+    // An adaptive call can be empty, so avoid multiplying those CTAs.
+    constexpr int strips = Adaptive ? 1 : kReduceStrips;
     __shared__ int columns[kTopK];
     __shared__ float weights[kTopK];
-    const int token = static_cast<int>(blockIdx.x);
+    const int token = static_cast<int>(blockIdx.x) / strips;
     const int tid   = static_cast<int>(threadIdx.x);
+    const int lane  = (static_cast<int>(blockIdx.x) % strips) * kReduceThreads + tid;
     if (tid < kTopK) {
         columns[tid] = packed_index[token * kTopK + tid];
         weights[tid] = alpha[token * kTopK + tid];
@@ -1373,8 +1382,8 @@ __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict
 #pragma unroll
     for (int route = 0; route < kTopK; ++route) {
         SparseMoeBf16x8 packed;
-        packed.raw = load_vec<uint4>(grouped_output +
-                                     static_cast<std::int64_t>(columns[route]) * kHidden + tid * 8);
+        packed.raw = load_vec<uint4>(
+            grouped_output + static_cast<std::int64_t>(columns[route]) * kHidden + lane * 8);
 #pragma unroll
         for (int pair = 0; pair < 4; ++pair) {
             const float2 decoded = __bfloat1622float2(packed.pair[pair]);
@@ -1382,10 +1391,10 @@ __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict
             values[2 * pair + 1] += weights[route] * decoded.y;
         }
     }
-#pragma unroll
-    for (int item = 0; item < 8; ++item) {
-        routed_sum[static_cast<std::int64_t>(token) * kHidden + tid * 8 + item] = values[item];
-    }
+    // routed_sum aliases the 256-byte-aligned routed storage.
+    auto* dst = routed_sum + static_cast<std::int64_t>(token) * kHidden + lane * 8;
+    store_vec(dst, make_float4(values[0], values[1], values[2], values[3]));
+    store_vec(dst + 4, make_float4(values[4], values[5], values[6], values[7]));
 }
 
 // A route job is one column tile of one expert, so every routed schedule's token tile has to be the
@@ -2115,8 +2124,9 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
             sparse_moe_prefill_reduce_kernel<true><<<tokens, kExpertThreads, 0, stream>>>(
                 grouped_io, packed_index, alpha, routed_sum, route_job_count);
         } else {
-            sparse_moe_prefill_reduce_kernel<false><<<tokens, kExpertThreads, 0, stream>>>(
-                grouped_io, packed_index, alpha, routed_sum, nullptr);
+            sparse_moe_prefill_reduce_kernel<false>
+                <<<tokens * kReduceStrips, kReduceThreads, 0, stream>>>(grouped_io, packed_index,
+                                                                        alpha, routed_sum, nullptr);
         }
         CUDA_CHECK(cudaGetLastError());
 

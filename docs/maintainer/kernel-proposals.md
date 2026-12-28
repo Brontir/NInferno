@@ -1733,6 +1733,53 @@ multi-tile grids. Nsight Compute saw DRAM reads fall from 207 to
 down from 311 to 245 million and 1103 to 877 million. Barrier
 stalls rose from 11.0% to 20.5% and 9.9% to 19.3%, respectively.
 The smaller traffic and instruction counts outweighed the stalls.
+### W3L001. Sparse MoE grouped down-projection reduction
+
+Regime: MoE prefill, K512→2048 projection, Q4/Q5, Q4/Q6 and
+Q8 experts. The gap map has no model for the dispatch or
+gating mix, so no change to dispatch pricing is proposed.
+The rank-order output reduction reads eight BF16 2048-vectors
+and writes one FP32 vector per token. Eight scalar stores
+per thread span eight 32-byte sectors per 8 threads, four
+times the minimum sector requests. One CTA per token also
+leaves SMs idle for short prefill slices. Try paired 128-bit
+stores, splitting a token over adjacent CTAs, and loading
+the rank metadata as uniform vectors without a shared barrier.
+No workspace or graph changes. Predict 1.2–1.8× for 16–128
+tokens, 1.05–1.25× above it until DRAM saturates, first
+3090 and 5070 Ti, then all eligible boards. Require exact
+output bytes and guards, ≥1.05× geometric mean against the
+best shipped reduction with no repeated regression >2%.
+Test adaptive skip and nonadaptive calls, cycling packed
+indices and the maximum prefill slice before keeping it.
+
+The first integrated run on 3090 and 5070 Ti at four
+strips gained 1.21/1.41× on active cases. Inactive
+adaptive launches outside the legal window paid for more
+empty CTAs (at T128, 0.84× on 3090). The actual launcher
+only selects adaptive T47–52. Keep its one-CTA grid and
+test the store change alone there. Retest every legal
+adaptive width including its skip, and add independent
+awkward prefill widths on the other path. Predict at
+least 1.05× on active calls and parity on skips.
+
+The 4090 inactive T50 control shifted 0.864 to 0.896
+µs in both runs. This is one timer-sized step. Resolve
+skips independently with 256 graph nodes per replay,
+all legal widths, changing nothing else. Require no
+persistent regression above 2% when measured this way.
+
+Final decision: retain four strips outside adaptive
+launches and the store change on both. On 3090, 4060 Ti,
+4070 Ti, 4070 Ti Super, 4090, 5070 Ti and 5090 this gave
+1.390× geometric mean against stock, worst 0.992× over
+392 active cases. ABBA, two runs, nine warmed CUDA graph
+timings per leg. All 434 pairs matched every byte and
+the guard. The independent 256-call check over 42 skips
+gave 0.999×, worst 0.996×. The public sparse MoE
+correctness test passed with the replacement object on
+3090, including two new Q4/Q6 widths. These numbers
+cover the reduction alone, with synthetic inputs.
 
 ### P. R8 decode schedule of the wide-K Q6_K down projection (#850 candidate (a))
 - Regime: the R8 decode kernel (`r8_kernel`, A8) at T = 1, store and add epilogues: Qwen3.5-9B's
