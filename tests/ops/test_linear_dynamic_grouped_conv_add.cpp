@@ -223,6 +223,7 @@ int run_profile(std::int32_t input_rows) {
             const bool graph_case =
                 (width == 3 && batch_size == 3) || (width == 13 && batch_size == 5) ||
                 (width == 11 && batch_size == 7) || (width == 14 && batch_size == 6) ||
+                (width == 2 && batch_size == 1) || (width == 15 && batch_size == 3) ||
                 (width == 15 && batch_size == 6) || (width == 16 && batch_size == 8);
             for (int replay = 0; replay < (graph_case ? 2 : 1); ++replay) {
                 residual_device.copy_from_host(residual.data(), bytes);

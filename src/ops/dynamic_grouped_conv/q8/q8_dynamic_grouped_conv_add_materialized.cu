@@ -71,6 +71,36 @@ __global__ void finish_kernel(const __nv_bfloat16* projected, const __nv_bfloat1
                  residual);
 }
 
+// A lane updates a 2-by-2 tile. The current projection and both
+// base taps are reused by the second column. A final odd column
+// never reads across the batch boundary.
+__global__ void finish_tile_kernel(const __nv_bfloat16* projected, const __nv_bfloat16* base,
+                                   const __nv_bfloat16* delta, __nv_bfloat16* residual, int width) {
+    constexpr int stride = kRows / 2;
+    const int row        = blockIdx.x * blockDim.x + threadIdx.x;
+    const int pos        = blockIdx.y * 2;
+    const int col        = blockIdx.z * width + pos;
+    const int i          = col * stride + row;
+    const int g          = col * 2 * kGroups + row / 8;
+    const auto get       = [](const __nv_bfloat16* p, int j) {
+        return __bfloat1622float2(reinterpret_cast<const __nv_bfloat162*>(p)[j]);
+    };
+    const auto tap = [](float2 s, float2 b, float w, float2 v) {
+        return make_float2(fmaf(b.x + w, v.x, s.x), fmaf(b.y + w, v.y, s.y));
+    };
+    const float2 a = get(base, 2 * stride + row), b = get(base, 3 * stride + row);
+    const float2 z = get(projected, i);
+    auto v         = tap(get(residual, i), a, __bfloat162float(delta[g]), z);
+    if (pos > 0) v = tap(v, b, __bfloat162float(delta[g + kGroups]), get(projected, i - stride));
+    reinterpret_cast<__nv_bfloat162*>(residual)[i] = __floats2bfloat162_rn(v.x, v.y);
+    if (pos + 1 < width) {
+        auto y = tap(get(residual, i + stride), a, __bfloat162float(delta[g + 2 * kGroups]),
+                     get(projected, i + stride));
+        y      = tap(y, b, __bfloat162float(delta[g + 3 * kGroups]), z);
+        reinterpret_cast<__nv_bfloat162*>(residual)[i + stride] = __floats2bfloat162_rn(y.x, y.y);
+    }
+}
+
 void materialized(Q8DynamicConvAddSchedule schedule, const Tensor& x, const Weight& weight,
                   const Tensor& base, const Tensor& delta, Tensor& residual, Tensor& projected,
                   cudaStream_t stream) {
@@ -87,11 +117,24 @@ void materialized(Q8DynamicConvAddSchedule schedule, const Tensor& x, const Weig
         launch_q8_a16_mma_r64x32_t64_k128_a1(flat, weight, result, stream);
         break;
     }
-    const dim3 grid((kRows + 255) / 256, tokens);
-    finish_kernel<<<grid, 256, 0, stream>>>(static_cast<const __nv_bfloat16*>(projected.data),
-                                            static_cast<const __nv_bfloat16*>(base.data),
-                                            static_cast<const __nv_bfloat16*>(delta.data),
-                                            static_cast<__nv_bfloat16*>(residual.data), x.ne[1]);
+    // A tiled lane computes four residual values. Only complete
+    // column pairs share both base taps. Leave the scalar epilogue
+    // for sparse grids that cannot amortize the extra work per lane.
+    if ((x.ne[1] / 2) * x.ne[2] < 16) {
+        const dim3 grid((kRows + 255) / 256, tokens);
+        finish_kernel<<<grid, 256, 0, stream>>>(static_cast<const __nv_bfloat16*>(projected.data),
+                                                static_cast<const __nv_bfloat16*>(base.data),
+                                                static_cast<const __nv_bfloat16*>(delta.data),
+                                                static_cast<__nv_bfloat16*>(residual.data),
+                                                x.ne[1]);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    const dim3 grid(kRows / 128, (x.ne[1] + 1) / 2, x.ne[2]);
+    finish_tile_kernel<<<grid, 64, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(projected.data),
+        static_cast<const __nv_bfloat16*>(base.data), static_cast<const __nv_bfloat16*>(delta.data),
+        static_cast<__nv_bfloat16*>(residual.data), x.ne[1]);
     CUDA_CHECK(cudaGetLastError());
 }
 } // namespace

@@ -2271,3 +2271,45 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFD04. Reuse adjacent projected columns in Q8 DFlash2 finish
+- **Regime.** The Q8_G32_FP16 route at hidden 5120 after materialized
+  projection for both attention outputs and MLP down projections.
+- **Law.** Two adjacent updates need only three projected values per
+  channel instead of four, and reuse the base kernel taps. A position
+  pair cannot cross a sequence boundary. Preserve the final odd tail
+  and Q8's distinct residual-first FMA order.
+- **Frozen prediction.** 1.1–1.5× over the existing finish_kernel in
+  be4cf0f8b. Compare the finish stage in isolation.
+- **Acceptance.** Exact BF16 residuals at every W=2–16, B=1–8 including
+  odd lengths. Require ≥1.05× across generations without repeatable
+  loss over 3%.
+- **Revision.** Scalar column pairs improved larger windows but lost
+  2–7% at the smallest windows. Try sharing each coefficient across
+  adjacent channels as well, keeping a 64-lane CTA to expose more
+  blocks. Expect 1.15–1.6× at 24+ tokens. Retain the original path
+  for short windows if the launch-limited regime regresses.
+- **Revision.** W=3, B=8 reaches 24 tokens but has only eight
+  complete column pairs, regressing 7.5% at worst. Count complete
+  pairs, since an odd tail cannot reuse taps. Retain the scalar
+  path below 16 complete pairs and test more boundary shapes.
+- **Observed.** Apply Q8 projection outputs and their dynamic taps to the residual at 64 and 128 tokens.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the Q8 materialized finish_kernel in be4cf0f8b. Last column
+  is the minimum ratio across all 28 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | W8 B8 (μs) | A/B | W16 B8 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.760 → 3.576 | 1.051× | 5.876 → 5.500 | 1.068× | 0.980× |
+| RTX 2080 Ti | 5.435 → 4.005 | 1.357× | 6.604 → 4.071 | 1.622× | 0.987× |
+| RTX 3090 | 2.840 → 2.280 | 1.246× | 4.184 → 3.136 | 1.334× | 0.994× |
+| RTX 4060 Ti | 3.512 → 2.576 | 1.363× | 5.916 → 3.576 | 1.654× | 0.996× |
+| RTX 4070 Ti | 2.496 → 1.700 | 1.468× | 4.132 → 2.560 | 1.614× | 0.990× |
+| RTX 4070 Ti SUPER | 2.448 → 1.760 | 1.391× | 3.932 → 2.576 | 1.526× | 0.997× |
+| RTX 4090 | 2.160 → 1.888 | 1.144× | 3.151 → 2.528 | 1.246× | 0.997× |
+| RTX 5070 Ti | 2.176 → 1.408 | 1.545× | 3.552 → 2.112 | 1.682× | 0.999× |
+| RTX 5090 | 1.472 → 1.344 | 1.095× | 2.112 → 2.016 | 1.047× | 0.997× |
+
+- **Decision.** Keep a projected channel pair and both base taps in registers across adjacent columns on the 5120-wide materialized Q8 path. Use the same residual-first FMA order. A scalar control remains below 16 complete column pairs because the smaller grids failed to amortize the extra work per lane. Timings below that cutoff compare identical kernels. Checked the complete BF16 residual bitwise, including odd widths and fallback grids, all 120 combinations of W=2 through 16 and B=1 through 8.
