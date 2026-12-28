@@ -81,7 +81,17 @@ __device__ int draw_rank(float edge, float temperature, unsigned long long seed,
 __device__ __forceinline__ float as_float(float value) { return value; }
 __device__ __forceinline__ float as_float(__nv_bfloat16 value) { return __bfloat162float(value); }
 
-template <bool Generic>
+using Codec = generic::WeightCodec;
+
+// A BF16 codebook always has its own native path. In the generic path
+// Bf16 is therefore available as a tag for runtime codec selection.
+template <Codec Fixed>
+__device__ __forceinline__ float read_codebook(const generic::GemmArgs& args, Codec codec,
+                                               int token, int feature) {
+    return generic::decode_element(args, Fixed == Codec::Bf16 ? codec : Fixed, token, feature);
+}
+
+template <bool Generic, Codec Fixed = Codec::Bf16>
 __device__ void score_row(const DeviceArgs& a, int column, SelectorShared<Generic>& shared) {
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
     int token = lane == 0 ? a.ids[column * kCandidates + warp] : 0;
@@ -89,7 +99,7 @@ __device__ void score_row(const DeviceArgs& a, int column, SelectorShared<Generi
     if constexpr (Generic) {
         for (int r = lane; r < kRank; r += 32)
             shared.successors[warp * kRank + r] =
-                generic::decode_element(a.successor_args, a.successor_codec, token, r);
+                read_codebook<Fixed>(a.successor_args, a.successor_codec, token, r);
     } else {
         cp_async<16, Cache::cg>(&shared.successors[warp * kRank + lane * 8],
                                 a.successor + static_cast<std::int64_t>(token) * kRank + lane * 8);
@@ -100,8 +110,8 @@ __device__ void score_row(const DeviceArgs& a, int column, SelectorShared<Generi
     if (tid < kRank) {
         float predecessor = 0.0F;
         if constexpr (Generic) {
-            predecessor = generic::decode_element(a.predecessor_args, a.predecessor_codec,
-                                                  shared.predecessor, tid);
+            predecessor = read_codebook<Fixed>(a.predecessor_args, a.predecessor_codec,
+                                               shared.predecessor, tid);
         } else {
             predecessor = __bfloat162float(
                 a.predecessor[static_cast<std::int64_t>(shared.predecessor) * kRank + tid]);
@@ -124,7 +134,7 @@ __device__ void score_row(const DeviceArgs& a, int column, SelectorShared<Generi
     __syncthreads();
 }
 
-template <bool Generic>
+template <bool Generic, Codec Fixed = Codec::Bf16>
 __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
     __shared__ SelectorShared<Generic> shared;
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, batch = blockIdx.x;
@@ -137,7 +147,7 @@ __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
 #pragma unroll 1
     for (int step = 0; step < a.steps; ++step) {
         const int column = batch * a.steps + step;
-        score_row<Generic>(a, column, shared);
+        score_row<Generic, Fixed>(a, column, shared);
         if (warp == 0) {
             const float edge   = lane < kCandidates ? shared.edge[lane] : -CUDART_INF_F;
             const int selected = draw_rank(edge, shared.temperature, shared.seed,
@@ -150,7 +160,7 @@ __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
     }
 }
 
-template <bool Generic>
+template <bool Generic, Codec Fixed = Codec::Bf16>
 __global__ __launch_bounds__(512, 2) void selector_lattice_kernel(DeviceArgs a, float* edges) {
     // The anchor owns just one state. Subsequent steps have one
     // state per predecessor rank, with contiguous ranks along x.
@@ -161,7 +171,7 @@ __global__ __launch_bounds__(512, 2) void selector_lattice_kernel(DeviceArgs a, 
     __shared__ SelectorShared<Generic> shared;
     if (threadIdx.x == 0)
         shared.predecessor = step == 0 ? a.anchors[batch] : a.ids[(column - 1) * kCandidates + p];
-    score_row<Generic>(a, column, shared);
+    score_row<Generic, Fixed>(a, column, shared);
     if (threadIdx.x < 32) {
         const int lane    = threadIdx.x;
         const auto config = row_config(a, batch);
@@ -236,21 +246,28 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
     args.drafts            = static_cast<std::int32_t*>(drafts.data);
     args.q                 = static_cast<float*>(proposal_q.data);
     args.steps             = candidate_ids.ne[1];
-    const bool generic_books = predecessor_codebook.generic;
-    if (route == SelectorRoute::Direct) {
-        if (generic_books)
-            selector_walk_kernel<true><<<candidate_ids.ne[2], 512, 0, stream>>>(args);
-        else
-            selector_walk_kernel<false><<<candidate_ids.ne[2], 512, 0, stream>>>(args);
+    const int batch        = candidate_ids.ne[2];
+    const auto launch      = [&]<bool Generic, Codec Fixed = Codec::Bf16>() {
+        if (route == SelectorRoute::Direct) {
+            selector_walk_kernel<Generic, Fixed><<<batch, 512, 0, stream>>>(args);
+        } else {
+            auto* edges = static_cast<float*>(workspace.edges.data);
+            const dim3 grid(1 + (args.steps - 1) * kCandidates, batch);
+            selector_lattice_kernel<Generic, Fixed><<<grid, 512, 0, stream>>>(args, edges);
+            CUDA_CHECK(cudaGetLastError());
+            selector_lattice_walk_kernel<<<batch, 32, 0, stream>>>(args, edges);
+        }
+    };
+    // Only fix a codec if both books use it. A mixed pair retains the
+    // independent runtime decoders and the original accumulation order.
+    if (!predecessor_codebook.generic) {
+        launch.template operator()<false>();
+    } else if (args.predecessor_codec == Codec::GgmlQ40 && args.successor_codec == Codec::GgmlQ40) {
+        launch.template operator()<true, Codec::GgmlQ40>();
+    } else if (args.predecessor_codec == Codec::Q8 && args.successor_codec == Codec::Q8) {
+        launch.template operator()<true, Codec::Q8>();
     } else {
-        auto* edges = static_cast<float*>(workspace.edges.data);
-        const dim3 grid(1 + (args.steps - 1) * kCandidates, candidate_ids.ne[2]);
-        if (generic_books)
-            selector_lattice_kernel<true><<<grid, 512, 0, stream>>>(args, edges);
-        else
-            selector_lattice_kernel<false><<<grid, 512, 0, stream>>>(args, edges);
-        CUDA_CHECK(cudaGetLastError());
-        selector_lattice_walk_kernel<<<candidate_ids.ne[2], 32, 0, stream>>>(args, edges);
+        launch.template operator()<true>();
     }
     CUDA_CHECK(cudaGetLastError());
 }
