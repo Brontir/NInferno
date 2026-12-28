@@ -3593,6 +3593,21 @@ int run_prompt_schedule_cases(KvCacheStorage storage) {
             ShapedCaches caches(geometry, storage, context);
             const auto wide = shaped_request_output(geometry, storage, context,
                                                     {.width = 1024, .valid = 1024}, caches);
+            if (blocks >= 16) {
+                const int limit = 256 / geometry.q_heads;
+                for (int width : {limit, limit + 1}) {
+                    failures += verify_shape_prefix(
+                        name + "prompt merge boundary W=" + std::to_string(width),
+                        shaped_request_output(geometry, storage, context,
+                                              {.width   = width,
+                                               .valid   = width,
+                                               .scratch = ops::causal_prompt_partial_bytes(
+                                                   geometry.q_heads, width, blocks),
+                                               .multiprocessors = kMultiprocessors},
+                                              caches),
+                        wide);
+                }
+            }
             for (std::size_t kind = 0; kind < kinds.size(); ++kind) {
                 // Half-height CTAs only end a wave that full ones would leave idle.
                 if (widest[kind].width == 0 && kind != 4) {
