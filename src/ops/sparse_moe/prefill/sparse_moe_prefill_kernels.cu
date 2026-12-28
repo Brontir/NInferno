@@ -247,64 +247,103 @@ __global__ void sparse_moe_prefill_select_count_kernel(const float* __restrict__
     }
 }
 
-__global__ void sparse_moe_prefill_scan_kernel(const int* __restrict__ tile_counts,
-                                               int* __restrict__ tile_bases,
-                                               int* __restrict__ expert_offsets,
-                                               int* __restrict__ route_job_experts,
-                                               int* __restrict__ route_job_columns,
-                                               int* __restrict__ route_job_count, int route_tiles,
-                                               int job_bn, int tokens, bool adaptive) {
-    __shared__ int scan[kExperts];
-    const int expert = static_cast<int>(threadIdx.x);
-    int count        = 0;
-    for (int tile = 0; tile < route_tiles; ++tile) {
-        count += tile_counts[static_cast<std::int64_t>(tile) * kExperts + expert];
+// Partition each expert's history into Segments contiguous ranges. Each
+// segment has a full expert row, so loads from adjacent threads are contiguous.
+template <int Segments>
+__global__ __launch_bounds__(Segments* kExperts) void sparse_moe_prefill_scan_kernel(
+    const int* __restrict__ tile_counts, int* __restrict__ tile_bases,
+    int* __restrict__ expert_offsets, int* __restrict__ route_job_experts,
+    int* __restrict__ route_job_columns, int* __restrict__ route_job_count, int route_tiles,
+    int job_bn, int tokens, bool adaptive) {
+    static_assert(kExperts == 256 && Segments * kExperts <= 1024);
+    constexpr int warps = kExperts / 32;
+    __shared__ int prefix[Segments][kExperts];
+    __shared__ int slots[warps], work[warps];
+    const int tid     = static_cast<int>(threadIdx.x);
+    const int segment = tid / kExperts;
+    const int expert  = tid % kExperts;
+    const int lane    = tid & 31;
+    const int warp    = tid >> 5;
+    const int span    = (route_tiles + Segments - 1) / Segments;
+    const int lo      = span * segment;
+    const int hi      = min(lo + span, route_tiles);
+    int own           = 0;
+    for (int t = lo; t < hi; ++t) own += tile_counts[t * kExperts + expert];
+    if constexpr (Segments > 1) {
+        prefix[segment][expert] = own;
+        __syncthreads();
     }
-    scan[expert] = count;
-    __syncthreads();
-
+    int count = 0, jobs = 0, start = 0, job = 0;
+    if (segment == 0) {
+        if constexpr (Segments > 1) {
 #pragma unroll
-    for (int offset = 1; offset < kExperts; offset <<= 1) {
-        const int add = expert >= offset ? scan[expert - offset] : 0;
-        __syncthreads();
-        scan[expert] += add;
-        __syncthreads();
-    }
-
-    const int base         = expert == 0 ? 0 : scan[expert - 1];
-    expert_offsets[expert] = base;
-    if (expert == kExperts - 1) { expert_offsets[kExperts] = scan[expert]; }
-
-    int cursor = base;
-    for (int tile = 0; tile < route_tiles; ++tile) {
-        const std::int64_t index = static_cast<std::int64_t>(tile) * kExperts + expert;
-        tile_bases[index]        = cursor;
-        cursor += tile_counts[index];
-    }
-
-    // Reuse scan only after every expert has consumed the assignment prefix.
-    __syncthreads();
-    scan[expert] = (count + job_bn - 1) / job_bn;
-    __syncthreads();
+            for (int i = 0; i < Segments; ++i) count += prefix[i][expert];
+        } else
+            count = own;
+        jobs  = (count + job_bn - 1) / job_bn;
+        start = count;
+        job   = jobs;
 #pragma unroll
-    for (int offset = 1; offset < kExperts; offset <<= 1) {
-        const int add = expert >= offset ? scan[expert - offset] : 0;
-        __syncthreads();
-        scan[expert] += add;
-        __syncthreads();
+        for (int d = 1; d < 32; d <<= 1) {
+            const int a = __shfl_up_sync(0xffffffffU, start, d);
+            const int b = __shfl_up_sync(0xffffffffU, job, d);
+            if (lane >= d) {
+                start += a;
+                job += b;
+            }
+        }
+        if (lane == 31) {
+            slots[warp] = start;
+            work[warp]  = job;
+        }
     }
-    const int touched   = __syncthreads_count(count > 0);
-    const int job_begin = expert == 0 ? 0 : scan[expert - 1];
-    const int jobs      = (count + job_bn - 1) / job_bn;
-    for (int job = 0; job < jobs; ++job) {
-        route_job_experts[job_begin + job] = expert;
-        route_job_columns[job_begin + job] = job * job_bn;
+    const int touched = __syncthreads_count(count > 0);
+    if (segment == 0) {
+        int x = lane < warp ? slots[lane] : 0;
+        int y = lane < warp ? work[lane] : 0;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        x = __reduce_add_sync(0xffffffffU, x);
+        y = __reduce_add_sync(0xffffffffU, y);
+#else
+#    pragma unroll
+        for (int d = 16; d > 0; d >>= 1) {
+            x += __shfl_xor_sync(0xffffffffU, x, d);
+            y += __shfl_xor_sync(0xffffffffU, y, d);
+        }
+#endif
+        start += x - count;
+        job += y - jobs;
+        expert_offsets[expert] = start;
+        if (expert == kExperts - 1) {
+            const int total          = job + jobs;
+            expert_offsets[kExperts] = start + count;
+            route_job_count[0]       = adaptive && total * 2 > 7 * tokens ? -total : total;
+            route_job_count[1]       = touched;
+        }
+        if constexpr (Segments > 1) {
+            int cursor = start;
+#pragma unroll
+            for (int i = 0; i < Segments; ++i) {
+                const int n       = prefix[i][expert];
+                prefix[i][expert] = cursor;
+                cursor += n;
+            }
+        }
     }
-    if (expert == kExperts - 1) {
-        const int jobs = scan[expert];
-        // Above 3.5 grouped jobs per token, fixed token work wins by avoiding sparse expert tiles.
-        route_job_count[0] = adaptive && jobs * 2 > 7 * tokens ? -jobs : jobs;
-        route_job_count[1] = touched;
+    if constexpr (Segments > 1) {
+        __syncthreads();
+        start = prefix[segment][expert];
+    }
+    for (int t = lo; t < hi; ++t) {
+        const int at   = t * kExperts + expert;
+        tile_bases[at] = start;
+        start += tile_counts[at];
+    }
+    if (segment == 0) {
+        for (int j = 0; j < jobs; ++j) {
+            route_job_experts[job + j] = expert;
+            route_job_columns[job + j] = j * job_bn;
+        }
     }
 }
 
@@ -1976,7 +2015,13 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
         const int routed_gate_blocks = std::min(routed_gate_work, kPrefillMaxBlocks);
         const int routed_down_blocks = std::min(routed_down_work, kPrefillMaxBlocks);
         if (!fused_route) {
-            sparse_moe_prefill_scan_kernel<<<1, kExpertThreads, 0, stream>>>(
+            // One, two or four contiguous partitions of the tile history.
+            // Unit-stride loads per expert row at every partition count.
+            const int segments     = route_tiles <= 16 ? 1 : route_tiles <= 64 ? 2 : 4;
+            const auto scan_kernel = segments == 1   ? sparse_moe_prefill_scan_kernel<1>
+                                     : segments == 2 ? sparse_moe_prefill_scan_kernel<2>
+                                                     : sparse_moe_prefill_scan_kernel<4>;
+            scan_kernel<<<1, segments * kExpertThreads, 0, stream>>>(
                 tile_counts, tile_bases, offsets, route_job_experts, route_job_columns,
                 route_job_count, route_tiles, route_job_bn, tokens, adaptive);
         }
