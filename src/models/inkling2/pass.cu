@@ -226,8 +226,8 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             Tensor k_rows = k.view({KV, T, B}), v_rows = vv.view({KV, T, B});
             const Tensor kt = full ? ktaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
             const Tensor vt = full ? vtaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
-            ops::inkling2_conv(k_rows, L.key_conv, kt, Hkv, conv_at(v.slot, 0), k_rows, s);
-            ops::inkling2_conv(v_rows, L.value_conv, vt, Hkv, conv_at(v.slot, KV), v_rows, s);
+            ops::inkling2_conv_pair(k_rows, L.key_conv, kt, conv_at(v.slot, 0), v_rows,
+                                    L.value_conv, vt, conv_at(v.slot, KV), Hkv, s);
         }
         Tensor q3(q.data, DType::BF16, {D, Hq, n}), k3(k.data, DType::BF16, {D, Hkv, n});
         Tensor v3(vv.data, DType::BF16, {D, Hkv, n}), r3(r.data, DType::BF16, {Dr, Hq, n});

@@ -81,6 +81,14 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
                    const Inkling2ConvState& state, Tensor& out, cudaStream_t stream,
                    const Tensor* residual = nullptr);
 
+// Two in-place convolutions with the same shape and tap mode. The K and V
+// planes, including their histories, must be disjoint.
+void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key_taps,
+                        const Inkling2ConvState& key_state, Tensor& value,
+                        const Tensor& value_weight, const Tensor& value_taps,
+                        const Inkling2ConvState& value_state, std::int32_t heads,
+                        cudaStream_t stream);
+
 /**
  * Op: loop controller update (graph::control), the elementwise half after the low-rank pair.
  *
