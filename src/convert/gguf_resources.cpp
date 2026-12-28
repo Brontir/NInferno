@@ -27,6 +27,9 @@ constexpr const char* kLlama3Split =
     R"re((?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)re";
 constexpr const char* kTekkenSplit =
     R"re([^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+)re";
+// Tekken's words with the digits of a number in groups of three from its right end.
+constexpr const char* kTekkenNum3Split =
+    R"re([^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+)re";
 constexpr const char* kGpt4oSplit =
     R"re([^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+)re";
 
@@ -67,6 +70,8 @@ constexpr Gpt2Pre kGpt2Pres[] = {
     {"smaug-bpe", kLlama3Split, false, true, false, false},
     // mistralai/Ministral-3-*, Mistral Small 3.x (Tekken)
     {"tekken", kTekkenSplit, false, true, true, false},
+    // mistralai/NemoChonk-* (tekken v15: its tekken.json's pattern)
+    {"tekken-num3", kTekkenNum3Split, false, true, true, false},
     // mistral-community/pixtral-12b (its tokenizer.json: the Llama 3 regex). llama.cpp gives the
     // same hash, "pixtral", to NVIDIA Nemotron 3's Tekken vocabulary, whose tokenizer.json splits
     // with tekken's regex: a nemotron_h file takes "tekken" (gguf_frontend_resources).
