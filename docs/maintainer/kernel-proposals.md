@@ -2377,3 +2377,56 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | 13 heads | 4860 | 30.261 | 27.826 | 1.088× | 0.834× | 3697 | 188 |
 | 16 heads | 4860 | 33.175 | 30.627 | 1.083× | 0.872× | 3501 | 263 |
 | Multiple tiles | 6480 | 57.817 | 52.320 | 1.105× | 0.834× | 5652 | 105 |
+
+### NA20. Write out sparse attention records by pair
+
+- Gap-map regime and counted law. Every DSA output thread scatters 16 individual values into records with a 258-float stride. Write adjacent pairs together and bypass redundant reads of the scale.
+- Prediction before timing. 1.05–1.15x speedup for short sparse attention with many empty splits. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Each MMA thread owns adjacent dimensions. Store them as float2 into
+the aligned workspace (stride 258 floats) or as a packed BF16 pair
+for a direct output. An output view offset by one BF16 keeps individual
+stores. The division and rounding remain independent per element.
+
+Time the aligned split records and direct outputs, checking every byte
+against NA17 at 1, 4, 8, 12, 13 and 16 heads. Both head regimes, physical
+slot order, shuffled pages, ragged and zero counts, and both codecs are
+included. In the one-head case the write saving is small, and a long
+gather can hide it almost completely. This is a store optimization only.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA17 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 4536 | 60.701 | 59.368 | 1.022× | 0.855× | 1258 | 1418 |
+| 2080ti | 4536 | 42.853 | 40.845 | 1.049× | 0.867× | 1615 | 802 |
+| 3090 | 4536 | 17.528 | 16.054 | 1.092× | 0.924× | 2417 | 272 |
+| 4060ti | 4536 | 18.277 | 16.385 | 1.115× | 0.932× | 2370 | 208 |
+| 4070tis | 4536 | 14.291 | 12.572 | 1.137× | 0.917× | 2616 | 183 |
+| 4070ti | 4536 | 15.080 | 13.491 | 1.118× | 0.951× | 2544 | 194 |
+| 4090 | 4536 | 10.943 | 9.561 | 1.145× | 0.905× | 2770 | 158 |
+| 5070ti | 4536 | 13.273 | 11.999 | 1.106× | 0.946× | 2712 | 523 |
+| 5090 | 4536 | 10.311 | 9.314 | 1.107× | 0.898× | 2810 | 377 |
+| All | 40824 | 18.619 | 16.952 | 1.098× | 0.855× | 21112 | 4135 |
+| Up to 32 selected keys | 11664 | 8.497 | 7.286 | 1.166× | 0.867× | 8441 | 633 |
+| 1024+ selected keys | 11664 | 56.105 | 54.351 | 1.032× | 0.894× | 2717 | 1949 |
+| Direct result | 9576 | 67.070 | 62.706 | 1.070× | 0.855× | 3394 | 1448 |
+| Split records | 31248 | 12.572 | 11.353 | 1.107× | 0.894× | 17718 | 2687 |
+| 1 head | 6804 | 14.355 | 14.225 | 1.009× | 0.855× | 650 | 1604 |
+| 8+ heads | 27216 | 20.980 | 18.390 | 1.141× | 0.894× | 18897 | 1421 |
