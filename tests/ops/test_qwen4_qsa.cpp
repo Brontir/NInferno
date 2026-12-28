@@ -688,6 +688,67 @@ struct Fixture {
     }
 };
 
+// Complete the first pool from one, two or three retained keys. A fourth, inactive
+// request must neither write the poisoned cache nor leave a nonzero query.
+int check_prepare_tails(cudaStream_t stream) {
+    constexpr int batch = 4, width = 3, axes = 3;
+    Case c;
+    c.width    = width;
+    c.axes     = axes;
+    c.contexts = {4, 4, 4, 4};
+    c.seed     = 4445;
+    Fixture f(c);
+    std::vector<int> valid{3, 2, 1, 0}, pos(batch * width), rope(batch * width * axes);
+    std::vector<float> in(batch * width * 128);
+    for (int b = 0; b < batch; ++b) {
+        const int first = b == 3 ? 1 : b + 1;
+        f.generate(b, 0, first + width);
+        f.build_history(b, first, stream);
+        for (int i = 0; i < width; ++i) {
+            const int col = b * width + i;
+            pos[col]      = first + i;
+            for (int a = 0; a < axes; ++a) rope[a * batch * width + col] = f.rope_pos(first + i, a);
+            std::copy_n(f.seqs[b].raw_k.data() + (first + i) * 128, 128, in.data() + col * 128);
+        }
+    }
+    const auto iq = bf16_random(batch * width * 512, f.rng, -1.0F, 1.0F);
+    const auto dq = upload_bf16(iq.data(), iq.size()), dk = upload_bf16(in.data(), in.size());
+    const auto dp = to_device_i32(pos), dr = to_device_i32(rope), dv = to_device_i32(valid);
+    const ops::Qwen4QsaRows rows{
+        Tensor(dp.p, DType::I32, {width, batch}), Tensor(dr.p, DType::I32, {width, batch, axes}),
+        Tensor(dv.p, DType::I32, {batch}), Tensor(f.d_table_rows.p, DType::I32, {batch})};
+    DeviceBuffer output(iq.size() * sizeof(float));
+    Tensor query(output.p, DType::FP32, {128, 4, width, batch});
+    ops::qwen4_qsa_index_prepare(Tensor(dq.p, DType::BF16, {128, 4, width, batch}),
+                                 Tensor(dk.p, DType::BF16, {128, width, batch}), f.norms(), rows,
+                                 f.index_cache(), query, stream);
+    cuda_synchronize(stream);
+    const auto q     = from_device<float>(output.p, iq.size());
+    const auto pools = from_device<std::uint16_t>(f.d_pooled.p, f.d_pooled.bytes / 2);
+    std::vector<double> expected(q.size(), 0.0);
+    int errors = 0;
+    for (int b = 0; b < batch; ++b) {
+        const int offset = f.table[b * f.logical_pages] * 16 * 128;
+        if (valid[b]) {
+            std::vector<double> got(128);
+            for (int d = 0; d < 128; ++d) got[d] = bf16_to_f32(pools[offset + d]);
+            errors += verify_pointwise("prepare tail", got, f.oracle_pool(b, 0), {1.0e-3, 8.0e-3});
+        } else {
+            for (int d = 0; d < 128; ++d) errors += pools[offset + d] != 0x7f7f;
+        }
+        for (int i = 0; i < valid[b]; ++i) {
+            const int col = b * width + i;
+            int p[axes];
+            for (int a = 0; a < axes; ++a) p[a] = rope[a * batch * width + col];
+            const auto ref =
+                oq::index_query(iq.data() + col * 512, f.q_norm.data(), kEps, p, axes, kTheta);
+            std::copy_n(ref.begin(), 512, expected.begin() + col * 512);
+        }
+    }
+    return errors + verify_pointwise("prepare query", std::vector<double>(q.begin(), q.end()),
+                                     expected, {1.0e-4, 1.0e-4});
+}
+
 int run_case(const Case& c, DeviceExecutionView execution) {
     const ops::ScopedInvariantRoutes routes(c.exact);
     const auto start = std::chrono::steady_clock::now();
@@ -1096,19 +1157,6 @@ int main(int argc, char** argv) {
         c.gate     = true;
         c.seed     = seed++;
         cases.push_back(c);
-        {
-            Case probe;
-            probe.name     = "partial_pool_mrope";
-            probe.width    = 4;
-            probe.contexts = {17, 18, 19, 20};
-            probe.valid    = {4, 3, 2, 0};
-            probe.axes     = 3;
-            probe.heads    = 16;
-            probe.storage  = KvCacheStorage::BFloat16;
-            probe.gate     = true;
-            probe.seed     = 4445;
-            cases.push_back(probe);
-        }
         // Eight sequences of 16 random rows: splits of more than 32 tiles (the metadata ring).
         c.name     = "ring_ctx20000_T16_B8";
         c.width    = 16;
@@ -1251,6 +1299,7 @@ int main(int argc, char** argv) {
             }
     }
     int failures = 0;
+    if (only.empty() || only == "prepare_tails") failures += check_prepare_tails(stream) != 0;
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
             failures += run_case(c, execution) ? 1 : 0;
