@@ -178,6 +178,19 @@
             "budget_control": "<channel|>"
         },
         {
+            "name": "mistral_think",
+            "detect": [
+                "[THINK]",
+                "[/THINK]"
+            ],
+            "open": "[THINK]",
+            "open_suffix": "",
+            "close": "[/THINK]",
+            "canonical_close": "[/THINK]",
+            "budget_control":
+                "\n\nConsidering the limited time by the user, I have to give the solution based on the thinking directly now.[/THINK]"
+        },
+        {
             "name": "harmony_analysis",
             "detect": [
                 "<|channel|>analysis<|message|>",

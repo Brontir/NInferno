@@ -252,6 +252,7 @@ public:
             free_[index] = static_cast<std::uint32_t>(pages_.size()) - 1U - index;
         }
         materialization_scratch_.reserve(physical.capacity_pages());
+        unreferenced_.reserve(pages_.size());
     }
 
     LogicalKVPageStore(const LogicalKVPageStore&)            = delete;
@@ -704,8 +705,22 @@ public:
         // allocation. Keep the zero-reference logical descriptor alive long enough for
         // HostKVExtentStore to detach that replica; without a Host replica the descriptor can be
         // reclaimed immediately.
-        if (!page.host_replica) { release_descriptor(handle, page); }
+        if (page.host_replica) {
+            unreferenced_.push_back(handle);
+        } else {
+            release_descriptor(handle, page);
+        }
         return true;
+    }
+
+    // Offers `take` each page that no address refers to any more while a Host extent still holds
+    // its replica. One that is not taken is offered again.
+    template <class Take>
+    void take_unreferenced(Take&& take) {
+        std::erase_if(unreferenced_, [&](LogicalKVPageHandle handle) {
+            return !valid(handle) || pages_[handle.index_].references != 0 ||
+                   !pages_[handle.index_].host_replica || take(handle);
+        });
     }
 
     [[nodiscard]] bool can_attach_host_replica(LogicalKVPageHandle handle, std::uint64_t epoch,
@@ -828,6 +843,7 @@ private:
     std::vector<Page> pages_;
     std::vector<std::uint32_t> free_;
     std::vector<DeviceKVPageLease> materialization_scratch_;
+    std::vector<LogicalKVPageHandle> unreferenced_; // take_unreferenced
     std::uint32_t free_count_ = 0;
 };
 

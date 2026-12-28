@@ -87,15 +87,18 @@ struct PlanArgs {
     int zero_count    = 0;
 };
 
-// The SIMT router (moe_router_simt.cu): warps per CTA, the widest call, and its dynamic shared
+// The SIMT router (moe_router_simt.cu): the widest call, warps per CTA, and its dynamic shared
 // memory: x staged as BF16 (read from global memory when it does not fit). A verify of up to eight
 // tokens routes as decode does (with the register-MMA router from T = 5 it did not: other logits,
 // other weights), and where both expert stages keep one kernel its tokens' bytes are a decode
 // call's.
-inline constexpr int kRouterSimtWarps     = 4;
 inline constexpr int kRouterSimtMaxTokens = 8;
-// The layers a short call routes by counting (moe_route_short.cuh): up to kRouterSimtWarps tokens
-// on the router's last CTA, up to kPlanWarps in a launch of their own.
+
+// As many warps as tokens at least: a warp of the CTA that routes selects a token's experts.
+[[nodiscard]] constexpr int router_simt_warps(int tokens) { return tokens <= 4 ? 4 : 8; }
+
+// The layers a short call routes by counting (moe_route_short.cuh): up to kRouterSimtMaxTokens
+// tokens on a CTA of the router's grid, up to kPlanWarps in a launch of their own.
 inline constexpr int kShortRouteExperts = 256;
 inline constexpr int kShortRouteTopK    = 8;
 
@@ -880,19 +883,17 @@ void launch_combine(const CombineArgs& args, cudaStream_t stream);
 // global was shared by every engine's MoE on the GPU), its plan zeroes them, and each run's last
 // CTA sets its ticket back to zero.
 inline constexpr int kCombineTickets = 1024;
-static_assert(arena_tickets::kMoeCombine + kCombineTickets <= kArenaTicketInts,
-              "the fused combine's tickets fit the arena's ticket page");
+static_assert(arena_tickets::kMoeCombine + kCombineTickets <= arena_tickets::kMoeLogits &&
+                  arena_tickets::kMoeLogits + kRouterSimtMaxTokens * kShortRouteExperts <=
+                      static_cast<int>(kArenaTicketInts),
+              "the fused combine's tickets and the router's logits fit the arena's ticket page");
 // The BF16 router at 1..kRouterSimtMaxTokens tokens, one warp per expert (GemmArgs of the
-// register-MMA router: weights, x, bias, logits and xq). With select and plan (at most
-// kRouterSimtWarps tokens of a short_route layer) its last CTA also selects and plans:
-// launch_select_plan's results. The CTAs then
-// count themselves in on route_ticket, one int of the arena's ticket page (#889) or of the call's
-// workspace, zero in stream order when the router starts (#882); the last CTA sets it back to
-// zero.
+// register-MMA router: weights, x, bias, logits and xq). With select and plan (a short_route layer)
+// one CTA of the grid also selects and plans: launch_select_plan's results. The logits, select's
+// too, are then words that the grid's CTAs leave one another, [T, E] zeros in stream order when it
+// starts and when it ends: the arena's ticket page (kMoeLogits) or the call's workspace.
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
-                        const SelectArgs* select = nullptr, const PlanArgs* plan = nullptr,
-                        int* route_ticket = nullptr);
-
+                        const SelectArgs* select = nullptr, const PlanArgs* plan = nullptr);
 
 // Route choices the test compares with their alternatives, process-wide: the MXFP4 banks'
 // block-scaled MMA against MXFP8 activations (sm_120a family builds; the int8 W4A8 otherwise) and

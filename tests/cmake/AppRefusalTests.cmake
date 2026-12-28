@@ -34,6 +34,10 @@ ninferno_add_refusal_test(ninferno_spec_tune_reselect_flag_test ninferno
   "spec-tune: unknown flag --engine" spec-tune missing.ninferno --engine qwen3_5)
 ninferno_add_refusal_test(ninferno_spec_tune_device_test ninferno
   "--device must be N .*not \"abc\"" spec-tune missing.ninferno --device abc)
+ninferno_add_refusal_test(ninferno_spec_tune_weight_walk_test ninferno
+  "--weight-walk must be auto, on or off" spec-tune missing.ninferno --weight-walk yes)
+ninferno_add_refusal_test(ninferno_spec_tune_start_timing_test ninferno
+  "--start-timing must be off, on or retune" spec-tune missing.ninferno --start-timing yes)
 
 ninferno_add_refusal_test(ninferno_ui_port_text_test ninferno-ui "invalid port: abc" --port abc)
 ninferno_add_refusal_test(ninferno_ui_port_range_test ninferno-ui

@@ -223,7 +223,8 @@ void check_pace() {
     check(returns(hot, 300, [](int t) { return 220.0 * (1.0 + 0.02 * std::min(t, 4)); }) == 3 &&
               hot.us() > 222 && hot.moved() == 0,
           "rows within what the clocks move the pace by are the pace, which follows them");
-    // The limit of its power lets go of the board: its row takes 165 us where it took 204.
+    // A board comes to another pace (back from the clocks it idles at): its row takes 165 us
+    // where it took 204.
     Pace freed;
     (void)settles(freed, 60, [](int) { return 204.0; });
     const int other = returns(freed, 300, [](int t) { return 165.0 + t % 2; });
@@ -235,6 +236,28 @@ void check_pace() {
     freed.take_last();
     check(freed.us() > 1.15 * 165 && freed.moved() == 2,
           "which the caller's clock ends, on the last rows: another pace again");
+    // A board that had gone idle (an RTX 2080 Ti, two seconds without work before the start
+    // timed): its row took 208 us, level from the first, through the first wait and the two duels
+    // behind it; then 174, falling to 168 within 22 rows, where it stayed.
+    Pace idle;
+    check(settles(idle, 60, [](int t) { return 207.8 + 0.4 * (t % 3); }) <= 52 &&
+              std::abs(idle.us() - 208.2) < 0.5,
+          "the pace of a board at the clocks it idles at lies level, and a wait takes it");
+    const double asleep = idle.us();
+    check(!idle.keeps(174.05), "the row of a board that comes out of them leaves that pace");
+    const int woken = returns(idle, 300, [](int t) {
+        return t <= 10 ? 173.6 : t <= 22 ? 171.6 : 168.2 + 0.3 * (t % 2);
+    });
+    check(woken >= 22 + 40 && woken <= 22 + 52 && std::abs(idle.us() - 168.3) < 0.5 &&
+              idle.moved() == 1,
+          "and the wait behind it settles at the pace of the board's work");
+    check(woke_since(asleep, idle.us()) && !woke_since(idle.us(), asleep),
+          "what was timed at the first pace was timed on its way there; a pace that slows is none");
+    // The last step of a board that had rested, 240 us to 217, is within what a row may lie off a
+    // pace: the wait for a level pace outlasts it, and nothing is timed before.
+    check(!woke_since(240.0, 217.5) && woke_since(244.0, 217.5) && !woke_since(0, 217.5) &&
+              !woke_since(217.5, 0),
+          "a pace within a row's allowance of the later one is the same pace, and no pace is none");
     // Before any pace a wait for its return is a first wait.
     Pace first;
     check(returns(first, 300, [](int) { return 37.4; }) >= 50 && first.moved() == 0 &&
@@ -523,6 +546,22 @@ void check_ring(const std::filesystem::path& directory) {
     check(!far.routes.empty() && far.routes.front() != ring &&
               far.unranked == (std::ranges::find(far.routes, ring) != far.routes.end()),
           "and is ranked past them");
+    // Where a companion reads the weights ahead of the calls the tile has it there too, its int8
+    // activations and not those of 16 bits.
+    for (const auto policy : {ops::LinearPolicy::AllowA8, ops::LinearPolicy::A16Only}) {
+        small.policy     = policy;
+        const auto tiled = [&] {
+            const auto a = route_answer_query(board, small.qtype, policy, small.epilogue, small.n,
+                                              small.k, 12);
+            return a->route.family == Family::RingMma && a->evidence.source == "ring-verify-rule";
+        };
+        const bool alone = tiled();
+        const ScopedFollowed followed(true);
+        check(!alone && tiled() == (policy == ops::LinearPolicy::AllowA8),
+              "the calls a companion follows are the int8 tile's");
+        const ScopedFollowed other(false);
+        check(!tiled(), "and no others");
+    }
     const auto answer = [&] {
         return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 6);
     };

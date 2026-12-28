@@ -103,6 +103,12 @@ inline constexpr std::uint64_t kShortArray = 4096; // items, at most
                                        std::uint64_t file_size, const std::string& label,
                                        GgufArrays arrays = GgufArrays::All);
 
+// Whether a GGUF's matrices are stored as W * D * H (prism.hadamard.*, PrismML's ternary models): D
+// signs of the input's columns, H a Walsh-Hadamard transform in blocks. The input has to be
+// multiplied by the same before every product, and a token's row by its inverse; read as they lie
+// they give noise.
+[[nodiscard]] bool gguf_rotated(const GgufFile& file);
+
 // The Hugging Face repository (org/name) a GGUF's metadata names as the model's source: the first
 // of general.base_model.0.repo_url, general.source.repo_url, general.source.huggingface.repository
 // and general.source.url that is a Hugging Face address or an org/name
@@ -138,6 +144,12 @@ struct GgufMetadataPrefix {
 gguf_tensor_info_bytes(const std::byte* data, std::size_t size, std::string_view name,
                        const std::vector<std::uint64_t>& ne);
 
+// A GGUF file this build does not read: not one, of a version or with a tensor type it does not
+// know, or broken. (GgufTruncated: the bytes given end inside its header.)
+struct GgufUnreadable : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 struct GgufTruncated : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
@@ -147,8 +159,13 @@ struct GgufTruncated : std::runtime_error {
 // Qwen3.8-27B-iMatrix-NVFP4-MTP.gguf), an MTP-only sidecar (a4lg's <model>-MTP-ONLY-<quant>.gguf,
 // mtp-*.gguf: the NextN block of a model whose GGUF dropped it, read as a target's mtp source), a
 // drafter published beside the model (dflash-*.gguf, dspark-*.gguf, eagle*.gguf: meta-models'
-// dflash-Muse-Glimmer-30B-Q4_K_M.gguf next to the Q4_K_M model). By file name, case ignored.
+// dflash-Muse-Glimmer-30B-Q4_K_M.gguf next to the Q4_K_M model), an n-gram table by itself. By file
+// name, case ignored.
 [[nodiscard]] bool gguf_auxiliary_file(const std::string& file_name);
+
+// Qwen4's n-gram table without the rest of its model: ngram/Qwen4-35B-A3B-ngram-BF16.gguf, which
+// ISTA-DASLab keeps once for eight builds. By file name, case ignored.
+[[nodiscard]] bool gguf_ngram_table(const std::string& file_name);
 
 // The binary32 value `value` as the double of its shortest round-trip decimal.
 [[nodiscard]] double f32_shortest(float value);

@@ -45,6 +45,10 @@ struct OutputConventions {
     std::vector<TokenId> reasoning_tokens;
     // The reasoning close, when it is one token.
     std::optional<TokenId> reasoning_close_token;
+    // The same when it is a control token, and also where the answer opens with a header that
+    // shares its tokens (harmony's <|end|>, Muse Glimmer's <|eom|>; ::reasoning_tokens is empty
+    // there): written by the model, it ends the reasoning whatever stands before it.
+    std::optional<TokenId> control_close_token;
 
     [[nodiscard]] bool structural(TokenId token) const noexcept;
 };
@@ -56,7 +60,8 @@ struct OutputStart {
     bool reasoning_open_allowed = false;
     // A reasoning close the model writes right after a quote mark or backtick, and follows with
     // anything but a line break, is it quoting the marker (code or prose about the format), not
-    // ending its reasoning. Off under an output constraint, whose grammar opens at the first close.
+    // ending its reasoning; a close that is a control token always ends it. Off under an output
+    // constraint, whose grammar opens at the first close.
     bool quoted_close_is_text = false;
     // The call is refused (tool_choice none): outside reasoning, a token of
     // OutputConventions::call_tokens or ::reasoning_tokens ends the turn instead of reaching the

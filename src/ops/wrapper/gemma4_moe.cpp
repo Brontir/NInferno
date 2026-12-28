@@ -6,6 +6,7 @@
 #include "ops/common/native_nvfp4.h"
 #include "ops/gemma4_moe/gemma4_moe_internal.h"
 #include "ops/linear/nvfp4/nvfp4_format.h"
+#include "ops/moe/moe_cost.h"
 
 #include <algorithm>
 #include <cmath>
@@ -253,6 +254,12 @@ std::size_t gemma4_moe_workspace_bytes(std::int32_t min_tokens, std::int32_t max
     required = std::max({required, route_workspace_bytes(Route::PrefillA4, max_tokens),
                          route_workspace_bytes(Route::PrefillA16, max_tokens)});
     return required;
+}
+
+std::uint64_t gemma4_moe_expected_bytes(const Gemma4MoeWeights& weights, std::int32_t tokens) {
+    return static_cast<std::uint64_t>(
+        detail::moe::expected_experts_touched(kExperts, kTopK, tokens) / kExperts *
+        static_cast<double>(weights.gate_up.payload_bytes + weights.down.payload_bytes));
 }
 
 void gemma4_moe(const Tensor& router_input, const Tensor& expert_input,

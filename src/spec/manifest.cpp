@@ -175,7 +175,10 @@ const ModelEntry* entry_by_shape(const std::filesystem::path& artifact,
         const auto* entry =
             Registry::builtin().nearest(engine, shape, fingerprint, components.contains("mtp"));
         if (entry == nullptr || shape_distance(entry->geometry, shape) != 0.0) { return nullptr; }
-        return entry;
+        const auto named    = std::string(repo.substr(0, repo.find('@')));
+        const auto* trained = Registry::builtin().qat_entry(
+            *entry, named.empty() ? artifact.filename().string() : named);
+        return trained != nullptr ? trained : entry;
     } catch (const std::exception&) { return nullptr; }
 }
 

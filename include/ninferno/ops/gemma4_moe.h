@@ -58,6 +58,10 @@ enum class Gemma4MoeActivations : std::uint8_t { Recorded, A16Only };
 [[nodiscard]] std::size_t gemma4_moe_workspace_bytes(std::int32_t min_tokens,
                                                      std::int32_t max_tokens);
 
+/// As ops::moe_expected_bytes, for these weights. gemma4_moe itself tells them no companion.
+[[nodiscard]] std::uint64_t gemma4_moe_expected_bytes(const Gemma4MoeWeights& weights,
+                                                      std::int32_t tokens);
+
 /**
  * Whether this build runs gemma4_moe (its NVFP4 expert banks are sm_120a kernels). Elsewhere a
  * Gemma 4 MoE layer takes the generic moe Op, whatever its expert format.

@@ -228,6 +228,12 @@ cmake_language(DEFER CALL ninferno_assert_host_only ninferno_execution_analysis_
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_tile_work_test)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_residency_cost_test)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_route_duel_test)
+# The int8 ring tile's border past eight tokens against whole rounds of real models
+# (tests/fixtures/ring_border/rounds.json, DECISIONS 186). No GPU.
+ninferno_add_test(ninferno_ring_border_test LABELS host NEEDS_SOURCE_DIR
+  SOURCES "${PROJECT_SOURCE_DIR}/tests/ops/linear/test_ring_border.cpp"
+  LIBRARIES ninferno_decisions ninferno::json)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_ring_border_test)
 add_test(NAME ninferno_execution_tool_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_execution_tool.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)

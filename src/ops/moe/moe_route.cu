@@ -67,8 +67,8 @@ template <int C>
 __global__ __launch_bounds__(kPlanWarps * 32) void route_short_kernel(SelectArgs s, PlanArgs p) {
     extern __shared__ __align__(16) unsigned char route_smem[];
     pdl::wait_for_dependencies();
-    route_short<C, kPlanShortWarps>(s, p, static_cast<int>(threadIdx.x) >> 5,
-                                    static_cast<int>(threadIdx.x) & 31, route_smem);
+    route_short<C, kPlanShortWarps, false>(s, p, static_cast<int>(threadIdx.x) >> 5,
+                                           static_cast<int>(threadIdx.x) & 31, route_smem);
 }
 
 template <int C>

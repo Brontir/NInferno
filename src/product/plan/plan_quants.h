@@ -73,6 +73,9 @@ struct GgufTensorTable {
     std::string head_format;
     // What a decode round of the file reads (PlanSourceFacts::round_facts); null: none read.
     std::shared_ptr<const spec::RoundFacts> round_facts;
+    // Why the engine does not read the file at all (a tensor type it does not know): its row is
+    // not served. "" when it does.
+    std::string refused;
 };
 
 // Whether a read table prices its row (ninferno-ui counts it, and plans its repository again):
@@ -303,6 +306,9 @@ struct QuantRow {
     // The plan counts a default proposal head whose size its own header did not give (the
     // parsed header's head taken as this row's).
     bool proposal_head_assumed = false;
+    // The model has a drafter nobody measured on this file, and its header was not read: nothing
+    // tells what its rounds cost (plan_quants_read reads it where a larger pick decodes plainly).
+    bool drafter_unread = false;
     // Whether the row's accuracy term may decide between quantizations (choice::quant_authority:
     // direct, transfer, estimate, unknown); the trade weighs the direct and transfer rows.
     choice::QualityAuthority quality_authority = choice::QualityAuthority::Unknown;
@@ -362,8 +368,12 @@ struct QuantPlan {
 // choice) or its read fails; then the row ranked next above it, still at its file size (header
 // and padding counted: a row just over the line may fit by its tensors), is read once: when it
 // does not become the pick, the rows above it (larger) are not read. Nothing chosen: the
-// lowest-ranked row at its file size is read once. One code for ninferno-serve --plan --no-load and
-// ninferno-ui's /api/plan: the bytes a row shows are the ones its start reads.
+// lowest-ranked row at its file size is read once. Under --spec auto a pick that decodes plainly
+// stands against files whose drafting only their own tables price: those below it are read too,
+// from the largest down, until one drafts and fits as the pick does (none lower than the pick may
+// give up for a drafter, kPlanDraftingBitsDrop, unless the worth weighs the rows). One code for
+// ninferno-serve --plan --no-load and ninferno-ui's /api/plan: the bytes a row shows are the ones
+// its start reads.
 // The reader returns nullopt when the read fails, an empty table (tensor_bytes 0) when the header
 // was read but holds no whole table (a split file's part).
 using ReadTensorTable = std::function<std::optional<GgufTensorTable>(const std::string& quant)>;
@@ -383,9 +393,10 @@ using ReadTensorTable = std::function<std::optional<GgufTensorTable>(const std::
 
 // Whether a row decodes plainly at the asked streams only by what nobody measured: a preliminary
 // resolution (a sibling's or the group's pair, this quantization unmeasured), drafting at depth 0
-// or choosing plain decode, or a drafter served at depth 0 under a placeholder load table (basis
-// none). Its speculation is unknown, not off: it never moves the automatic pick to a smaller
-// quantization (#1437).
+// or choosing plain decode, a drafter served at depth 0 under a placeholder load table (basis
+// none), or no profile where the file's header was not read (QuantRow::drafter_unread). Its
+// speculation is unknown, not off: it never moves the automatic pick to a smaller quantization
+// (#1437). A drafter that does not fit beside the row's weights is off, whoever measured it.
 [[nodiscard]] bool quant_row_plain_unknown(const QuantRow& row);
 
 // The cached quantization a start without --quant keeps (other flags never download another file

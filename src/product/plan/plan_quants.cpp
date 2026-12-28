@@ -12,6 +12,7 @@
 #include "core/ascii.h"
 #include "core/machine_facts.h"
 #include "spec/engine_support.h"
+#include "spec/pairs.h"
 #include "spec/round_cost.h"
 
 #include "product/activation_options.h"
@@ -73,6 +74,7 @@ struct Unsupported {
 Unsupported unsupported(const QuantListing& q, double bits_per_weight,
                         const runtime::PlanDeviceFacts& device) {
     if (q.drafter) { return {"drafter_file", "a drafter or sidecar file, not a model"}; }
+    if (q.table && !q.table->refused.empty()) { return {"unreadable", q.table->refused}; }
     if (q.format == "safetensors") {
         if (q.converted_bytes) { return {}; }
         return {"converted_size_unknown",
@@ -801,6 +803,13 @@ bool quant_row_drafts(const QuantRow& row) {
 bool quant_row_plain_unknown(const QuantRow& row) {
     const SpeculationReport& s = row.planned.speculation;
     if (!row.candidate.supported || quant_row_drafts(row)) { return false; }
+    // Its drafter does not fit beside these weights, nor any the start would fall back to.
+    const bool no_room = s.engine.backend == SpeculativeBackend::None &&
+                         std::any_of(s.fallbacks.begin(), s.fallbacks.end(), [](const auto& at) {
+                             return at.step == "profile" && at.tried && !at.fits;
+                         });
+    if (no_room) { return false; }
+    if (row.drafter_unread) { return true; }
     // A preliminary resolution (a sibling's or the group's pair, this quantization unmeasured),
     // whether it drafts at depth 0 or its choice is plain decode.
     if (s.basis == "preliminary") { return true; }
@@ -854,6 +863,22 @@ public:
 private:
     std::map<std::pair<std::size_t, OwnContext>, std::optional<ServedChoice>> kept_;
 };
+
+// Whether a start of the subject has a drafter to choose: one attached, or its own MTP layers.
+bool has_drafter(const SpeculationSubject& subject) {
+    return !subject.attached_drafters.empty() ||
+           std::any_of(subject.components.begin(), subject.components.end(),
+                       [](const auto& kind) { return spec::drafter_kind_mode(kind).has_value(); });
+}
+
+// Whether a plain pick of `plain` bits a weight gives way to a drafting file of `draft`:
+// kPlanDraftingBitsDrop below it at most, bits above Q8_0's counted as Q8_0's, and not below
+// kPlanLowQualityBits.
+bool within_drafting_drop(double plain, double draft) {
+    constexpr double kMost = runtime::kPlanDraftingBitsSaturation;
+    return plain > 0 && draft >= runtime::kPlanLowQualityBits &&
+           std::min(plain, kMost) - std::min(draft, kMost) <= runtime::kPlanDraftingBitsDrop;
+}
 
 QuantPlan plan_rows(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
                     const DryRunInputs& inputs, RowChoices& choices) {
@@ -999,6 +1024,10 @@ QuantPlan plan_rows(const PlanSourceFacts& shape, const std::vector<QuantListing
                     row.planned        = std::move(capped);
                 }
             }
+            const std::string& basis = row.planned.speculation.basis;
+            row.drafter_unread       = q.format == "gguf" && !q.table &&
+                                 (basis == "none" || basis == "preliminary") &&
+                                 own.subject != nullptr && has_drafter(*own.subject);
         } else {
             row.fit.state = row.unsupported_code == "converted_size_unknown"
                                 ? runtime::QuantFitState::Unknown
@@ -1147,11 +1176,8 @@ QuantPlan plan_rows(const PlanSourceFacts& shape, const std::vector<QuantListing
         const double draft_bits = drafted ? out.rows[drafted->index].candidate.bits_per_weight : 0;
         if (drafted && quant_row_drafts(out.rows[drafted->index]) &&
             drafted->tier == out.pick->tier &&
-            drafted->target_context >= out.pick->target_context && plain_bits > 0 &&
-            draft_bits > 0 &&
-            std::min(plain_bits, runtime::kPlanDraftingBitsSaturation) -
-                    std::min(draft_bits, runtime::kPlanDraftingBitsSaturation) <=
-                runtime::kPlanDraftingBitsDrop) {
+            drafted->target_context >= out.pick->target_context &&
+            within_drafting_drop(plain_bits, draft_bits)) {
             out.plain_largest_index = out.pick->index;
             out.pick                = drafted;
         }
@@ -1937,12 +1963,41 @@ QuantPlan plan_quants_read(const PlanSourceFacts& shape, std::vector<QuantListin
         return r.listing.format == "gguf" && !r.listing.table &&
                (r.candidate.supported || by_file_width) && !tried.contains(r.listing.quant);
     };
+    // The row ranked next above the pick still at its file size: a larger one that may fit.
+    const auto next_above = [&](const QuantRow& chosen) {
+        const QuantRow* next = nullptr;
+        for (const QuantRow& r : plan.rows) {
+            if (unread(r) && runtime::quant_ranks_above(r.candidate, chosen.candidate) &&
+                (next == nullptr || runtime::quant_ranks_above(next->candidate, r.candidate))) {
+                next = &r;
+            }
+        }
+        return next;
+    };
+    // The largest below a pick that decodes plainly whose drafting only its table prices; none on
+    // the other side of the quality floor, from where the rule takes nothing in the pick's place.
+    const auto next_drafting = [&](const QuantRow& chosen) {
+        const QuantRow* next = nullptr;
+        if (!inputs.ask.automatic || quant_row_drafts(chosen)) { return next; }
+        const bool low = runtime::below_quality_floor(chosen.candidate);
+        for (const QuantRow& r : plan.rows) {
+            if (unread(r) && r.drafter_unread && runtime::below_quality_floor(r.candidate) == low &&
+                runtime::quant_ranks_above(chosen.candidate, r.candidate) &&
+                (plan.worth_weighed || within_drafting_drop(chosen.candidate.bits_per_weight,
+                                                            r.candidate.bits_per_weight)) &&
+                (next == nullptr || runtime::quant_ranks_above(r.candidate, next->candidate))) {
+                next = &r;
+            }
+        }
+        return next;
+    };
+    bool above_read = false, drafting_read = false; // nothing more to read above, below the pick
     for (std::size_t step = 0; step <= listing.size() && read_table; ++step) {
         const QuantRow* chosen = plan.chosen ? &plan.rows[*plan.chosen] : nullptr;
-        // The row to read: the chosen one without its table, else the one ranked next above it
-        // still at its file size; nothing chosen: the lowest-ranked one at its file size (it may
-        // fit by its tensors).
+        // The row to read: the chosen one without its table, else those beside it; nothing chosen:
+        // the lowest-ranked one at its file size (it may fit by its tensors).
         const QuantRow* next = nullptr;
+        bool below           = false;
         if (chosen == nullptr) {
             for (const QuantRow& r : plan.rows) {
                 if (unread(r) && (next == nullptr ||
@@ -1953,22 +2008,19 @@ QuantPlan plan_quants_read(const PlanSourceFacts& shape, std::vector<QuantListin
         } else if (chosen->listing.format == "gguf" && !chosen->listing.table) {
             next = chosen;
         } else {
-            for (const QuantRow& r : plan.rows) {
-                if (!unread(r) || !runtime::quant_ranks_above(r.candidate, chosen->candidate)) {
-                    continue;
-                }
-                if (next == nullptr || runtime::quant_ranks_above(next->candidate, r.candidate)) {
-                    next = &r;
-                }
+            if (!above_read) { next = next_above(*chosen); }
+            if (next == nullptr && !drafting_read) {
+                next  = next_drafting(*chosen);
+                below = next != nullptr;
             }
         }
         if (next == nullptr || tried.contains(next->listing.quant)) { break; }
         const std::string quant = next->listing.quant;
         tried.insert(quant);
         const auto table = read_table(quant);
-        // A read that fails leaves the file size, and nothing larger is read.
+        // A read that fails leaves the file size, and nothing more is read.
         if (!table) { break; }
-        const bool above = chosen != nullptr && next != chosen;
+        const bool above  = chosen != nullptr && next != chosen && !below;
         std::size_t index = 0; // of its row
         for (auto& q : listing) {
             if (q.drafter) { continue; }
@@ -1984,10 +2036,19 @@ QuantPlan plan_quants_read(const PlanSourceFacts& shape, std::vector<QuantListin
             continue;
         }
         plan = plan_rows(shape, listing, inputs, choices);
-        // The lowest does not fit by its tensors, or the row above did not become the pick: the
-        // rows above it are larger and fit no better.
-        if (!plan.chosen) { break; }
-        if (above && plan.rows[*plan.chosen].listing.quant != quant) { break; }
+        if (!plan.chosen) { break; } // the lowest does not fit by its tensors
+        // The row above did not become the pick: those above it are larger and fit no better.
+        if (above && plan.rows[*plan.chosen].listing.quant != quant) { above_read = true; }
+        // One that drafts and holds what the pick does was weighed at its price: those below it are
+        // smaller.
+        const auto row = std::find_if(plan.rows.begin(), plan.rows.end(),
+                                      [&](const QuantRow& r) { return r.listing.quant == quant; });
+        if (below && plan.pick && row != plan.rows.end() && quant_row_drafts(*row) &&
+            row->fit.state == plan.rows[*plan.chosen].fit.state &&
+            (runtime::own_tier(plan.pick->tier) ? row->fit.own_context : row->fit.context) >=
+                plan.pick->target_context) {
+            drafting_read = true;
+        }
     }
     return plan;
 }

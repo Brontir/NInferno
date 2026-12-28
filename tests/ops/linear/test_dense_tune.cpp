@@ -166,7 +166,7 @@ int check_case(const Case& c, cudaStream_t stream) {
             if (generic::select_answer(problem, d.weight, t, false).evidence.source == "relative")
                 continue;
             // A verify the ring tile takes whole is its rule's, ahead of the analyzer.
-            if (const auto ring = generic::ring_verify_route(problem, d.weight, t)) {
+            if (const auto ring = generic::ring_verify_route(problem, d.weight, t, false)) {
                 if (!(chosen == *ring)) {
                     std::cerr << c.name << " T=" << t << ": untuned width "
                               << generic::route_name(chosen) << " left the ring tile's rule\n";
