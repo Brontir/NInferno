@@ -412,10 +412,12 @@ void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden
         ops::rmsnorm(out, mtp_.ffn_norm, eps, false, normed, s);
         Tensor u = work.alloc(DType::BF16, {H, t});
         shortcut_moe(work, c_, sc, routed_in, normed, u, s, false);
-        add_inplace(out, u, s);
-        ops::rmsnorm(out, mtp_.final_norm, eps, false, normed, s);
-        CUDA_CHECK(
-            cudaMemcpyAsync(out.data, normed.data, normed.bytes(), cudaMemcpyDeviceToDevice, s));
+        if (!ops::try_rmsnorm_add_inplace(out, u, mtp_.final_norm, eps, s)) {
+            add_inplace(out, u, s);
+            ops::rmsnorm(out, mtp_.final_norm, eps, false, normed, s);
+            CUDA_CHECK(cudaMemcpyAsync(out.data, normed.data, normed.bytes(),
+                                       cudaMemcpyDeviceToDevice, s));
+        }
         return;
     }
     Tensor normed = work.alloc(DType::BF16, {H, t});

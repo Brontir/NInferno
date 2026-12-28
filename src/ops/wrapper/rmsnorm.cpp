@@ -166,4 +166,14 @@ bool try_rmsnorm_dual(const Tensor& x, const Tensor& wa, const Tensor& wb, float
     return true;
 }
 
+bool try_rmsnorm_add_inplace(Tensor& x, const Tensor& branch, const Tensor& weight, float eps,
+                             cudaStream_t stream) {
+    if (!fused_row(x, weight, eps) || !fused_operand(branch, x.ne[0], x.ne[1]) ||
+        !apart(x, {&branch, &weight}))
+        return false;
+    detail::rmsnorm_transform_launch(detail::RmsTransform::Add, x, weight, &branch, nullptr, x,
+                                     nullptr, eps, stream);
+    return true;
+}
+
 } // namespace ninferno::ops

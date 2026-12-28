@@ -239,6 +239,9 @@ void rmsnorm_transform_launch(RmsTransform mode, const Tensor& x, const Tensor& 
             dispatch.template operator()<RmsTransform::Dual>();
         }
         break;
+    case RmsTransform::Add:
+        dispatch.template operator()<RmsTransform::Add>();
+        break;
     }
     CUDA_CHECK(cudaGetLastError());
 }
