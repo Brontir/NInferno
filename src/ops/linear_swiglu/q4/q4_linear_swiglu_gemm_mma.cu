@@ -4,6 +4,7 @@
 #include "ops/linear_swiglu/q4/q4_linear_swiglu_kernels.h"
 
 #include "core/device.h"
+#include "core/device_class.h"
 #include "ops/common/math.h"
 #include "ops/common/token_slices.h"
 
@@ -19,22 +20,27 @@ template <class Cfg, bool Full>
 void launch_folded(const Tensor& x, const Weight& weight, Tensor& out, cudaStream_t stream) {
     constexpr int PM = Cfg::BM / 2;
     const int t      = x.ne[1];
-    const dim3 grid(static_cast<unsigned>(div_up(out.ne[0], PM)),
-                    static_cast<unsigned>(div_up(t, Cfg::BN)));
-    if constexpr (Full) {
-        q4_linear_swiglu_mma_split_half_pair_kernel<Cfg, true><<<grid, Cfg::THREADS, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(x.data),
-            static_cast<const std::uint8_t*>(weight.qdata),
-            static_cast<const std::uint8_t*>(weight.scales), static_cast<__nv_bfloat16*>(out.data),
-            out.ne[0], x.ne[0], t, weight.padded_shape[1]);
-    } else {
-        q4_linear_swiglu_mma_split_half_pair_kernel<Cfg, false><<<grid, Cfg::THREADS, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(x.data),
-            static_cast<const std::uint8_t*>(weight.qdata),
-            static_cast<const std::uint8_t*>(weight.scales), static_cast<__nv_bfloat16*>(out.data),
-            out.ne[0], x.ne[0], t, weight.padded_shape[1]);
+    const auto rows   = static_cast<unsigned>(div_up(out.ne[0], PM));
+    const auto cols   = static_cast<unsigned>(div_up(t, Cfg::BN));
+    const auto launch = [&]<bool PairedTiles>(dim3 grid) {
+        q4_linear_swiglu_mma_split_half_pair_kernel<Cfg, Full, PairedTiles>
+            <<<grid, Cfg::THREADS, 0, stream>>>(static_cast<const __nv_bfloat16*>(x.data),
+                                                static_cast<const std::uint8_t*>(weight.qdata),
+                                                static_cast<const std::uint8_t*>(weight.scales),
+                                                static_cast<__nv_bfloat16*>(out.data), out.ne[0],
+                                                x.ne[0], t, weight.padded_shape[1]);
+        CUDA_CHECK(cudaGetLastError());
+    };
+    if constexpr (Cfg::BN == 128) {
+        // The paired grid only masks tokens. Complete row blocks and scale pairs
+        // make its unguarded quantized loads safe.
+        if (cols >= 2 && rows <= kMaxGridYZ && out.ne[0] % PM == 0 &&
+            x.ne[0] == weight.padded_shape[1] && x.ne[0] % (2 * Cfg::BK) == 0 &&
+            build_features().mma_tensor) {
+            return launch.template operator()<true>(dim3(2, rows, (cols + 1) / 2));
+        }
     }
-    CUDA_CHECK(cudaGetLastError());
+    launch.template operator()<false>(dim3(rows, cols));
 }
 
 template <class Cfg>
