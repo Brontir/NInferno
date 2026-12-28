@@ -152,38 +152,57 @@ __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
 
 template <bool Generic>
 __global__ __launch_bounds__(512, 2) void selector_lattice_kernel(DeviceArgs a, float* edges) {
-    const int column = blockIdx.x, p = blockIdx.y;
-    const int step = column % a.steps, batch = column / a.steps;
-    if (step == 0 && p != 0) return;
+    // The anchor owns just one state. Subsequent steps have one
+    // state per predecessor rank, with contiguous ranks along x.
+    const int item = blockIdx.x, batch = blockIdx.y;
+    const int step   = (item + kCandidates - 1) / kCandidates;
+    const int p      = item == 0 ? 0 : (item - 1) % kCandidates;
+    const int column = batch * a.steps + step;
     __shared__ SelectorShared<Generic> shared;
     if (threadIdx.x == 0)
         shared.predecessor = step == 0 ? a.anchors[batch] : a.ids[(column - 1) * kCandidates + p];
     score_row<Generic>(a, column, shared);
-    if (threadIdx.x < kCandidates)
-        edges[(static_cast<std::int64_t>(column) * kCandidates + p) * kCandidates + threadIdx.x] =
-            shared.edge[threadIdx.x];
+    if (threadIdx.x < 32) {
+        const int lane    = threadIdx.x;
+        const auto config = row_config(a, batch);
+        const float edge  = lane < kCandidates ? shared.edge[lane] : -CUDART_INF_F;
+        // The counter depends on step, not on earlier decisions. Only
+        // the realized path will expose this distribution and choice.
+        const int selected =
+            draw_rank(edge, config.temperature, config.seed, a.positions[batch] + step,
+                      edges + (column * kCandidates + p) * kCandidates);
+        // Position zero has one predecessor. Use its fifteen unused
+        // probability rows for the at-most-fifteen rows of rank choices.
+        if (lane == 0)
+            edges[batch * a.steps * kCandidates * kCandidates + (step + 1) * kCandidates + p] =
+                static_cast<float>(selected);
+    }
 }
 
 __global__ __launch_bounds__(32) void selector_lattice_walk_kernel(DeviceArgs a,
                                                                    const float* edges) {
     const int lane = threadIdx.x, batch = blockIdx.x;
-    const auto seed         = row_config(a, batch).seed;
-    const float temperature = row_config(a, batch).temperature;
-    const int position      = a.positions[batch];
-    int predecessor_rank    = 0;
-#pragma unroll 1
-    for (int step = 0; step < a.steps; ++step) {
-        const int column = batch * a.steps + step;
-        const float edge =
-            lane < kCandidates
-                ? edges[(static_cast<std::int64_t>(column) * kCandidates + predecessor_rank) *
-                            kCandidates +
-                        lane]
-                : -CUDART_INF_F;
-        int selected =
-            draw_rank(edge, temperature, seed, position + step, a.q + column * kCandidates);
-        predecessor_rank = selected;
-        if (lane == 0) a.drafts[column] = a.ids[column * kCandidates + selected];
+    const int col0       = batch * a.steps;
+    const float* choices = edges + col0 * kCandidates * kCandidates + kCandidates;
+    // Each lane prefetches one possible next state. Only the shuffle
+    // source depends on the preceding choice. Float holds ranks 0..15
+    // exactly, keeping workspace typed and sized as before.
+    int predecessor = 0;
+#pragma unroll
+    for (int step = 0; step < kCandidates - 1; step++) {
+        if (step >= a.steps) break;
+        const int column   = col0 + step;
+        const int id       = lane < kCandidates ? a.ids[column * kCandidates + lane] : 0;
+        const int choice   = lane < kCandidates && (step != 0 || lane == 0)
+                                 ? static_cast<int>(choices[step * kCandidates + lane])
+                                 : 0;
+        const int selected = __shfl_sync(kFullWarpMask, choice, predecessor);
+        if (lane < kCandidates)
+            a.q[column * kCandidates + lane] =
+                edges[(column * kCandidates + predecessor) * kCandidates + lane];
+        const int selected_id = __shfl_sync(kFullWarpMask, id, selected);
+        if (lane == 0) a.drafts[column] = selected_id;
+        predecessor = selected;
     }
 }
 
@@ -225,7 +244,7 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
             selector_walk_kernel<false><<<candidate_ids.ne[2], 512, 0, stream>>>(args);
     } else {
         auto* edges = static_cast<float*>(workspace.edges.data);
-        const dim3 grid(args.steps * candidate_ids.ne[2], kCandidates);
+        const dim3 grid(1 + (args.steps - 1) * kCandidates, candidate_ids.ne[2]);
         if (generic_books)
             selector_lattice_kernel<true><<<grid, 512, 0, stream>>>(args, edges);
         else

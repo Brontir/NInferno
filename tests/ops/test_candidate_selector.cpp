@@ -731,8 +731,12 @@ int main() {
         for (const auto form : {CodebookForm::Bf16Weight, CodebookForm::Q4_0Weight}) {
             g_form = form;
             for (kSteps = 1; kSteps <= 15; kSteps += 7) failures += run();
-            kSteps = 15;
-            failures += run(false, true);
+            // The first and last lattice sizes, with a different
+            // predecessor at each step and exactly the advertised workspace.
+            for (int steps : {5, 15}) {
+                kSteps = steps;
+                failures += run(false, true);
+            }
         }
         g_form = CodebookForm::Bf16Tensor;
         {
