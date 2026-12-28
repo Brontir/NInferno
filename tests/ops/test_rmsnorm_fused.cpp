@@ -59,6 +59,17 @@ int check(int d, int t) {
     }
     int failures = packed.verify_guards("concat");
     failures += verify_reduction("concat", from_device_bf16(out.data, 2 * n), expected, limit);
+    GuardedDeviceBuffer left(n * 2), right(n * 2);
+    Tensor l(left.data(), DType::BF16, {d, t}), r(right.data(), DType::BF16, {d, t});
+    if (ops::try_rmsnorm_dual(a, wa, wb, eps, l, l, nullptr) ||
+        ops::try_rmsnorm_dual(a, wa, wb, eps, l, a, nullptr))
+        return 1;
+    if (!ops::try_rmsnorm_dual(a, wa, wb, eps, l, r, nullptr)) return 1;
+    cuda_synchronize();
+    failures += left.verify_guards("dual left") + right.verify_guards("dual right");
+    failures += verify_reduction("dual left", from_device_bf16(l.data, n), ref_a, limit);
+    failures +=
+        verify_reduction("dual right", from_device_bf16(r.data, n), oracle(x, v, d, t), limit);
     return failures;
 }
 } // namespace
@@ -68,5 +79,6 @@ int main() {
     for (int d : {512, 514, 2048, 2688, 3072, 3074, 4096, 5120, 6656, 8192}) {
         for (int t : {1, 8}) failures += check(d, t);
     }
+    failures += check(2688, 512);
     return failures != 0;
 }

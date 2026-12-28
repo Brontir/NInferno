@@ -155,4 +155,15 @@ bool try_rmsnorm_concat(const Tensor& a, const Tensor& wa, const Tensor& b, cons
     return true;
 }
 
+bool try_rmsnorm_dual(const Tensor& x, const Tensor& wa, const Tensor& wb, float eps, Tensor& a,
+                      Tensor& b, cudaStream_t stream) {
+    const int d = x.ne[0], t = x.ne[1];
+    if (!fused_row(x, wa, eps) || !fused_operand(wb, d) || !fused_operand(a, d, t) ||
+        !fused_operand(b, d, t) || !apart(a, {&x, &wa, &wb, &b}) || !apart(b, {&x, &wa, &wb}))
+        return false;
+    detail::rmsnorm_transform_launch(detail::RmsTransform::Dual, x, wa, nullptr, &wb, a, &b, eps,
+                                     stream);
+    return true;
+}
+
 } // namespace ninferno::ops

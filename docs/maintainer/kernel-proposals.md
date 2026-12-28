@@ -10828,3 +10828,36 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 3.680 → 1.152 | 3.194× | 3.904 → 1.214 | 3.216× | 2.756× |
 
 - **Decision.** Replace the two independent RMSNorm calls and two pitched copies in the Nemotron-H MTP input path with one grid. Each CTA keeps the source row in registers and writes directly into its half of the interleaved projection input. Both gains and both reductions stay independent. The existing composition remains the fallback for unsupported layouts, including odd widths and unaligned inputs. Checked both halves of every packed token, input and gain ordering, unsupported and overlapping layouts, and direct FP64 formulas.
+
+### WFN08. NemoChonk MTP shared-input normalization
+- **Regime.** Shortcut MTP produces attention and routed inputs from the same hidden vector with different RMS gains.
+- **Law.** Two separate RMS norms read the same input and reduce its sum of squares twice. Sharing both the load and reduction cuts traffic from twelve to ten bytes per hidden feature and exposes one output pair per gain.
+- **Frozen prediction.** 1.45–1.9× on short calls. Prefill benefit may be smaller if the extra gain raises register pressure.
+- **Acceptance.** Compare against `be4cf0f8b` in identical CUDA Graphs, ABBA medians.
+  Require byte-identical outputs, ≥1.05× on multiple GPU generations for the two-gain read, and no
+  repeatable loss over 3% elsewhere. Report misses and any fallback cases.
+- **Follow-up after the cross-GPU A/B.** At D=2688 T=512 the Quadro GV100
+  measured 0.96× across both rounds. Try fetching the second gain after
+  reduction on wide grids using the existing RMSNorm prefetch threshold.
+  This removes up to ten packed words held across the reduction. Predict
+  1.05–1.35× on this long-grid regime, unchanged timings for short calls.
+- **Observed.** D=3072, one or eight tokens.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 30 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T=1 (μs) | A/B | T=8 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 5.180 → 3.136 | 1.652× | 5.204 → 3.172 | 1.641× | 1.152× |
+| RTX 2080 Ti | 4.795 → 2.777 | 1.727× | 4.923 → 2.852 | 1.726× | 1.192× |
+| RTX 3090 | 3.120 → 1.664 | 1.875× | 3.152 → 1.688 | 1.867× | 0.997× |
+| RTX 4060 Ti | 2.400 → 1.260 | 1.905× | 2.400 → 1.247 | 1.924× | 1.132× |
+| RTX 4070 Ti | 2.427 → 1.292 | 1.878× | 2.416 → 1.276 | 1.893× | 1.096× |
+| RTX 4070 Ti SUPER | 2.352 → 1.236 | 1.903× | 2.464 → 1.348 | 1.828× | 1.073× |
+| RTX 4090 | 2.656 → 1.398 | 1.900× | 2.688 → 1.447 | 1.858× | 1.235× |
+| RTX 5070 Ti | 1.760 → 1.120 | 1.571× | 1.888 → 1.248 | 1.513× | 0.990× |
+| RTX 5090 | 1.824 → 1.120 | 1.629× | 1.920 → 1.293 | 1.485× | 1.083× |
+
+- **Decision.** The shortcut MTP attention and routed inputs share the same source and epsilon, but have different RMS gains. Load the source once and use a single reduction, then write both disjoint output rows. On grids with more than 170 rows the second gain is loaded after the reduction to reduce register pressure. Keep independent norms as the fallback. This change builds on WFN07 and affects a separate normalization site. Checked both independent gains on the shared normalized row, disjoint outputs and FP64 formulas.

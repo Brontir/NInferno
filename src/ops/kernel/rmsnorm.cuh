@@ -384,7 +384,7 @@ __launch_bounds__(256) __global__
 
 // Preserve the plain RMSNorm row geometry and accumulation order, including
 // the four-term reduction for 2048. One CTA owns one source row.
-template <auto Mode, int Block, int Passes, bool FourTerms = false>
+template <auto Mode, int Block, int Passes, bool FourTerms = false, bool Prefetch = true>
 __global__ void rmsnorm_transform_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
                                          const __nv_bfloat162* other, const __nv_bfloat162* gain,
                                          __nv_bfloat162* out, __nv_bfloat162* second, int d,
@@ -401,13 +401,15 @@ __global__ void rmsnorm_transform_kernel(const __nv_bfloat162* x, const __nv_bfl
         }
     }
     __nv_bfloat162 values[Passes], weights[Passes];
+    __nv_bfloat162 extra[Passes];
     float sum = 0;
 #pragma unroll
     for (int j = 0; j < Passes; ++j) {
         const int i = threadIdx.x + j * Block;
         if (i < pairs) {
-            values[j]      = x[base + i];
-            weights[j]     = weight[i];
+            values[j]  = x[base + i];
+            weights[j] = weight[i];
+            if constexpr (Mode == decltype(Mode)::Dual && Prefetch) { extra[j] = gain[i]; }
             const float2 v = __bfloat1622float2(values[j]);
             if constexpr (FourTerms) {
                 sum = sum + v.x * v.x + v.y * v.y;
@@ -428,6 +430,10 @@ __global__ void rmsnorm_transform_kernel(const __nv_bfloat162* x, const __nv_bfl
             const float2 v = __bfloat1622float2(values[j]);
             const float2 w = __bfloat1622float2(weights[j]);
             out[dst + i]   = __floats2bfloat162_rn(v.x * inv * w.x, v.y * inv * w.y);
+            if constexpr (Mode == decltype(Mode)::Dual) {
+                const float2 q   = __bfloat1622float2(Prefetch ? extra[j] : gain[i]);
+                second[base + i] = __floats2bfloat162_rn(v.x * inv * q.x, v.y * inv * q.y);
+            }
         }
     }
 }
