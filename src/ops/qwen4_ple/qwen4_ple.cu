@@ -547,22 +547,15 @@ __global__ void ple_commit_kernel(float* state, std::int64_t slot_stride, const 
     const std::int32_t* par = parents != nullptr ? parents + std::int64_t(b) * T : nullptr;
     if (c < channels) {
         float* st = state + std::int64_t(slot) * slot_stride + c;
-        float old[kQwen4PleConvHistory], next[kQwen4PleConvHistory];
+        // A negative cursor counts positions before the root. Walk backwards once,
+        // reading the entire window before overwriting any of this channel's state.
+        float next[kQwen4PleConvHistory];
+        int row = tip;
 #pragma unroll
-        for (int i = 0; i < kQwen4PleConvHistory; ++i) { old[i] = st[std::int64_t(i) * channels]; }
-#pragma unroll
-        for (int m = 0; m < kQwen4PleConvHistory; ++m) {
-            const int an = ancestor(par, tip, kQwen4PleConvHistory - 1 - m);
-            float u      = 0;
-            if (an >= 0) {
-                u = normalized[(std::int64_t(b) * T + an) * channels + c];
-            } else {
-#pragma unroll
-                for (int i = 0; i < kQwen4PleConvHistory; ++i) {
-                    if (i == kQwen4PleConvHistory + an) { u = old[i]; }
-                }
-            }
-            next[m] = u;
+        for (int m = kQwen4PleConvHistory - 1; m >= 0; --m) {
+            next[m] = row >= 0 ? normalized[(std::int64_t(b) * T + row) * channels + c]
+                               : st[std::int64_t(kQwen4PleConvHistory + row) * channels];
+            row     = par != nullptr && row >= 0 ? par[row] : row - 1;
         }
 #pragma unroll
         for (int m = 0; m < kQwen4PleConvHistory; ++m) { st[std::int64_t(m) * channels] = next[m]; }

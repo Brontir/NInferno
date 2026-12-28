@@ -709,10 +709,11 @@ int post_round_case(int T, int B, bool tree, std::uint32_t seed) {
          dhist = to_device_i32(history);
     ops::Qwen4PleConvState st{static_cast<float*>(d.state.p), std::int64_t(kHistory) * kChannels,
                               static_cast<const std::int32_t*>(d.slots.p)};
-    ops::qwen4_ple_commit(
-        st, Tensor(dnorm.p, DType::FP32, {kChannels, T * B}),
-        static_cast<const std::int32_t*>(dpar.p), static_cast<const std::int32_t*>(dtips.p), T, B,
-        static_cast<const std::int32_t*>(dtok.p), static_cast<std::int32_t*>(dhist.p), 2, nullptr);
+    ops::qwen4_ple_commit(st, Tensor(dnorm.p, DType::FP32, {kChannels, T * B}),
+                          tree ? static_cast<const std::int32_t*>(dpar.p) : nullptr,
+                          static_cast<const std::int32_t*>(dtips.p), T, B,
+                          static_cast<const std::int32_t*>(dtok.p),
+                          static_cast<std::int32_t*>(dhist.p), 2, nullptr);
     cuda_synchronize();
     std::vector<std::int32_t> expected_history = history;
     for (int b = 0; b < B; ++b) {
@@ -979,6 +980,8 @@ int main(int argc, char** argv) {
     failures += post_chunked_case({5, 16, 1, 42}, 79u);
     failures += post_chunked_case({7, 9, 2, 30, 1}, 83u);
     failures += post_round_case(8, 1, false, 89u);
+    failures += post_round_case(1, 3, false, 92u);
+    failures += post_round_case(24, 4, false, 93u);
     failures += post_round_case(8, 3, true, 97u);
     failures += post_round_case(3, 3, true, 101u);
     failures += linear_case(1, 103u);

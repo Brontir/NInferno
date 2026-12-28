@@ -2318,3 +2318,37 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 51.840 → 45.568 | 1.138× | 68.800 → 55.296 | 1.244× | 0.999× |
 
 - **Decision.** One lane per stream computes the ordered gate reduction and records both factors in consumed scratch. Other streams only read the fourth component, which stays immutable. A grid barrier publishes the factors for convolution and history writes. Dispatch retains the original schedule below 4096 channel chunks. Scratch size is unchanged. The cooperative launch checks residency of the selected specialization. Checked byte-exact FP32 residuals and state, permuted slots, aliased and distinct outputs, tree parents, normalized values and unchanged verify histories.
+
+### WFP04. Resolve accepted Qwen PLE rows directly
+- **Regime.** Qwen4 and Qwen3.8 Flash-Next speculative commit. The
+  model creates a parent chain for every accepted path, even though
+  each row's predecessor is exactly the previous row.
+- **Law.** Use implicit chain indices for the model. In commit, read
+  each old or new history entry once before any stores. Explicit
+  trees still walk from the accepted tip, once over the horizon.
+- **Frozen prediction.** 1.3–1.8× over parent fill + commit at B=1–16
+  and H=2048,2560. Include standalone explicit-tree controls.
+- **Acceptance.** Bitwise state and token history, including rejected
+  entries, shuffled slots and short tips. Require ≥1.05× on multiple
+  generations with no reliable active regressions >3%.
+- **Observed.** Speculative PLE commit. The two example columns include the model's chain construction in A and only the commit in B.
+  All active cells across both sweeps have a geometric mean of 1.930×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the be4cf0f8b commit kernel with explicit parent generation for model calls. Last column
+  is the minimum ratio across all 54 timed cells including controls for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H2048 B1 T8 (μs) | A/B | H2560 B4 T16 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 6.652 → 3.356 | 1.982× | 6.496 → 3.568 | 1.821× | 1.124× |
+| RTX 2080 Ti | 5.857 → 2.898 | 2.021× | 5.594 → 2.862 | 1.954× | 1.117× |
+| RTX 3090 | 4.632 → 2.272 | 2.039× | 4.816 → 2.508 | 1.920× | 1.150× |
+| RTX 4060 Ti | 3.598 → 1.818 | 1.979× | 4.867 → 2.446 | 1.990× | 1.181× |
+| RTX 4070 Ti | 3.502 → 1.772 | 1.976× | 4.182 → 2.333 | 1.792× | 1.125× |
+| RTX 4070 Ti SUPER | 3.431 → 1.736 | 1.977× | 4.032 → 2.144 | 1.881× | 1.133× |
+| RTX 4090 | 3.647 → 1.808 | 2.017× | 3.864 → 2.000 | 1.932× | 1.147× |
+| RTX 5070 Ti | 3.552 → 1.984 | 1.790× | 3.808 → 2.464 | 1.546× | 1.065× |
+| RTX 5090 | 3.424 → 1.952 | 1.754× | 3.968 → 2.336 | 1.699× | 1.065× |
+
+- **Decision.** The model can pass an implicit chain. Read the nine history sources in a single backwards walk before any stores. Explicit parents remain valid, with at most eight parent loads for the convolution horizon instead of 36. The separate token history follows its existing order. No changes to slot movement. Checked the complete state including guard zones, token histories, mixed rejected and accepted requests, permuted slots, and an independent path oracle.

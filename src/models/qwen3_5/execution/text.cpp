@@ -1860,15 +1860,12 @@ void TextContext::qwen4_commit_round(const Tensor& ids, const Tensor& cache_posi
     // round's (loaded from the source by the verify call).
     qwen4_ple_move_slots(q4_state(), source, destination, batch, s);
     if (parameters_.qwen4->ple_layer >= 0) {
-        Tensor parents = work_.alloc(DType::I32, {width, batch});
-        qwen4_fill_chain_parents(parents, s);
         ops::Qwen4PleConvState conv;
         conv.data = static_cast<float*>(state.conv_history.data);
         conv.slot_stride =
             static_cast<std::int64_t>(state.conv_history.ne[0]) * state.conv_history.ne[1];
         conv.slots = destination;
-        ops::qwen4_ple_commit(conv, state.round_ple_inputs.slice(1, 0, columns),
-                              static_cast<const std::int32_t*>(parents.data),
+        ops::qwen4_ple_commit(conv, state.round_ple_inputs.slice(1, 0, columns), nullptr,
                               static_cast<const std::int32_t*>(accepted.data), width, batch,
                               static_cast<const std::int32_t*>(ids.data),
                               static_cast<std::int32_t*>(state.token_history.data),
