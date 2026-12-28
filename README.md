@@ -270,10 +270,8 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   largest file that fits the context and requests you ask for on your kind of card, planned before
   the download. On a real 24 GB card the page and the start pick `UD-Q4_K_M`: an RTX 3090 with no
   display started it with 57,536 tokens of context. A plan for a named board
-  (`--plan-device "RTX 3090"`) is conservative: it counts 0.3-0.9 GiB less free memory than the
-  real card has, so it may name a smaller quant
-  ([#1435](https://github.com/Brontir/NInferno/issues/1435)). Both quants work; choose by what you
-  need, with `--quant` or the page's row:
+  (`--plan-device "RTX 3090"`) counts 40 to 180 MiB less free memory than the real card's start
+  finds. Both quants work; choose by what you need, with `--quant` or the page's row:
   - `UD-Q4_K_M`: more bits, so closer to the original model, but a much shorter context (see yours
     with `--quant UD-Q4_K_M --plan --no-load`; the start decides and logs `plan | ...`). With
     several requests `auto` drafts nothing for it: on the RTX 3090 from 4 requests at a 32K context
@@ -342,15 +340,15 @@ ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --max-concurrency 8
 ```
 
 **Context per user.** The 8 requests of the second line share one KV pool. On a 24 GB RTX 4090
-under Linux with no display attached, the plan holds 480,768 tokens (int8 KV, the engram table in
-system RAM): one request may grow to all of it, and 8 long ones get about 60K each. With 1 request
-the plan holds 547,456 tokens; the model's own limit is 1,048,576. So 128K fits on a 24 GB card at
+under Linux with no display attached, the plan holds 440,832 tokens (int8 KV, the engram table in
+system RAM): one request may grow to all of it, and 8 long ones get about 55K each. With 1 request
+the plan holds 480,768 tokens; the model's own limit is 1,048,576. So 128K fits on a 24 GB card at
 the default KV, and `--max-context` is not needed; give one only to cap every request. When the pool
 runs short, the request admitted last pauses and resumes from its text later; its stream does not
 break. On Windows with the card driving the display, the [desktop reserve](docs/serving.md#memory-context-and-concurrency)
-brings the 8-request pool to 115,072 tokens (about 14K each when all 8 are long). A 16 GB RTX
-5070 Ti driving a Windows desktop keeps 18,624 tokens with `UD-IQ2_XXS` at one request by the plan
-(298,496 without the reserve). These are the plan's estimates; the start decides and logs the
+brings the 8-request pool to 77,888 tokens (about 9K each when all 8 are long). A 16 GB RTX
+5070 Ti driving a Windows desktop keeps 17,856 tokens with `UD-IQ2_XXS` at one request by the plan
+(251,008 without the reserve). These are the plan's estimates; the start decides and logs the
 context it got (`plan | ...`). Check your own
 card without loading anything: add `--plan --no-load` (and `--plan-device "RTX 4090"` for another
 card, [names](docs/serving.md#start-the-server)).

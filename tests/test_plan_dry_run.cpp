@@ -491,6 +491,16 @@ void test_seams() {
         const rt::DryRunPlan d = rt::dry_run_plan(make(15 * kGiB), device, o);
         check(d.planned && d.axes.round_tokens == 4, "MTP with an explicit copy window plans");
     }
+    // A start resolves an automatic context to the model's own before it plans: no cap, and the
+    // pool shrinks before the cached states go. A shorter one is each request's.
+    {
+        EngineOptions o         = serve_like(262144, 8);
+        o.max_context_automatic = true;
+        const bool own          = rt::plan_axes(o, 262144, true, 0, 0).context_capped;
+        o.max_context           = 32768;
+        check(!own && rt::plan_axes(o, 262144, true, 0, 0).context_capped,
+              "an automatic context's cap is one below the model's own");
+    }
     // #1483: an MoE at one stream starts at its widest automatic chunk (each of 256 experts takes
     // 128 tokens of 4096 at 8 a token) and serves it where the memory has room after the context;
     // at two streams, with --prefill-chunk, or a dense model, the top keeps the configured 1024.
@@ -1024,6 +1034,119 @@ void test_rule() {
     pick = rt::largest_fitting_quant(c, fits, auto1);
     check(pick && c[pick->index].label == "Q4_K_M" && pick->tier == QuantPickTier::OwnStepped,
           "one stream with a short context: an own pick, never called shared");
+    // Speculation is the default: for a file whose start has no room for its drafter a smaller one
+    // stands in that keeps its own beside 8K or more and half of the longest request, whatever the
+    // floor says, at most one bit down by the label and not from 3 bits a weight to less.
+    using rt::QuantDrafter;
+    std::vector<QuantCandidate> near = {
+        {.label = "UD-IQ3_XXS", .bytes = 12 * kGiB, .label_bits = 3, .bits_per_weight = 3.1},
+        {.label = "Q3_K_M", .bytes = 15 * kGiB, .label_bits = 3, .bits_per_weight = 3.9},
+        {.label = "Q4_K_M", .bytes = 18 * kGiB, .label_bits = 4, .bits_per_weight = 4.8}};
+    const auto own = [&](std::uint32_t tokens, QuantDrafter drafter) {
+        return QuantFit{.state       = QuantFitState::Own,
+                        .context     = tokens,
+                        .own_context = tokens,
+                        .drafter     = drafter};
+    };
+    const QuantFit none = fit(QuantFitState::No);
+    // The stand-in for candidate `first`, "none" where none does.
+    const auto stands_in = [&](std::size_t first, const QuantFit& iq3, const QuantFit& q3,
+                               const QuantFit& q4) {
+        const auto p = rt::drafting_stand_in(near, {iq3, q3, q4}, first, auto1);
+        return p ? near[p->index].label : std::string("none");
+    };
+    const QuantFit large = own(60096, QuantDrafter::NoRoom);
+    const QuantFit kept  = own(65536, QuantDrafter::Kept);
+    check(stands_in(2, none, own(32768, QuantDrafter::Kept), large) == "Q3_K_M",
+          "a drafter at 32K before a larger file at 60K without one");
+    check(stands_in(1, kept, own(18624, QuantDrafter::NoRoom), none) == "UD-IQ3_XXS",
+          "below the quality floor too");
+    check(stands_in(2, kept, none, large) == "UD-IQ3_XXS",
+          "one bit down by the label, however many a weight");
+    check(stands_in(1, none, large, own(32768, QuantDrafter::Kept)) == "Q4_K_M",
+          "a larger one that shares a shorter pool beside its drafter");
+    near[0] = {.label = "Q2_K_L", .bytes = 12 * kGiB, .label_bits = 2, .bits_per_weight = 3.1};
+    check(stands_in(2, kept, none, large) == "none" && stands_in(1, kept, large, none) == "Q2_K_L",
+          "from Q3 to Q2, not from Q4");
+    near[0].bits_per_weight = 2.9;
+    check(stands_in(1, kept, large, none) == "none", "not from 3 bits a weight to less");
+    near[1].bits_per_weight = 2.95;
+    check(stands_in(1, kept, large, none) == "Q2_K_L", "below 3 bits already");
+    near[0] = {.label = "UD-IQ3_XXS", .bytes = 12 * kGiB, .label_bits = 3, .bits_per_weight = 3.1};
+    near[1].bits_per_weight                 = 3.9;
+    const std::vector<QuantCandidate> eight = {
+        {.label = "Q5_K_M", .bytes = 6 * kGiB, .label_bits = 5, .bits_per_weight = 5.9},
+        {.label = "Q6_K", .bytes = 7 * kGiB, .label_bits = 6, .bits_per_weight = 6.7},
+        {.label = "Q8_0", .bytes = 9 * kGiB, .label_bits = 8, .bits_per_weight = 8.5}};
+    check(rt::within_drafting_step(eight[2], eight[1]) &&
+              !rt::within_drafting_step(eight[2], eight[0]) &&
+              rt::within_drafting_step(eight[1], eight[0]),
+          "there is no Q7: Q8 steps down to Q6, not to Q5");
+    // One that keeps its drafter itself, beside a shorter step for each: whichever of them holds
+    // the longer step, itself where none does.
+    check(stands_in(2, none, kept, own(16384, QuantDrafter::Kept)) == "Q3_K_M" &&
+              stands_in(2, none, own(20480, QuantDrafter::Kept), own(16384, QuantDrafter::Kept)) ==
+                  "Q4_K_M",
+          "a longer step beside the drafter, or none");
+    check(stands_in(2, kept, kept, own(262144, QuantDrafter::NoRoom)) == "Q3_K_M",
+          "64K beside the drafter is enough, however long a request is without one");
+    check(stands_in(2, none, own(18624, QuantDrafter::Kept), large) == "none",
+          "not for a request less than half as long");
+    check(stands_in(2, none, own(7936, QuantDrafter::Kept), own(8192, QuantDrafter::NoRoom)) ==
+              "none",
+          "nor for less than 8K");
+    QuantFit desktop = own(40960, QuantDrafter::Kept);
+    desktop.state    = QuantFitState::Desktop;
+    check(stands_in(2, none, desktop, large) == "none", "nor by giving up the desktop's reserve");
+    check(stands_in(2, none, own(65536, QuantDrafter::None), large) == "none" &&
+              stands_in(2, none, own(65536, QuantDrafter::NoRoom), large) == "none",
+          "nor one that decodes plainly itself");
+    // The tiers alone, whatever becomes of the drafters; but what a larger file holds only over a
+    // rougher KV codec is no gain over a smaller one there over a finer one that is as exact in all
+    // (Qwen3.6 35B-A3B, two requests on a Quadro GV100: UD-Q6_K_XL over K8V4, 0.0126, against
+    // UD-Q6_K over INT8, 0.0120; Qwen3.5 9B, four on an RTX 4070 Ti SUPER: UD-Q8_K_XL over NVFP4,
+    // 0.0106, against Q8_0 over INT8, 0.0042).
+    const auto picked = [&](const QuantFit& iq3, const QuantFit& q3, const QuantFit& q4) {
+        const auto p = rt::largest_fitting_quant(near, {iq3, q3, q4}, auto1);
+        return p ? near[p->index].label : std::string("none");
+    };
+    check(picked(kept, kept, large) == "Q4_K_M" &&
+              picked(none, kept, own(8192, QuantDrafter::Kept)) == "Q3_K_M" &&
+              picked(none, kept, own(40960, QuantDrafter::Kept)) == "Q4_K_M",
+          "the tiers alone");
+    // `storages` of `kld` is the KV cache's: 0.004 over INT8, 0.010 over NVFP4.
+    const auto stored = [&](std::uint32_t tokens, double kld, double storages,
+                            bool for_room = false) {
+        QuantFit out     = own(tokens, QuantDrafter::None);
+        out.for_room     = for_room;
+        out.kld          = kld;
+        out.storages_kld = storages;
+        return out;
+    };
+    check(picked(none, stored(131072, 0.0120, 0.004), stored(32768, 0.0126, 0.010)) == "Q3_K_M",
+          "the smaller file over a finer KV cache is no less exact");
+    check(picked(none, stored(131072, 0.0140, 0.004), stored(32768, 0.0126, 0.010)) == "Q4_K_M" &&
+              picked(none, stored(131072, 0.0120, 0.010), stored(32768, 0.0126, 0.010)) ==
+                  "Q4_K_M" &&
+              picked(none, stored(131072, 0, 0), stored(32768, 0.0126, 0.010)) == "Q4_K_M" &&
+              picked(none, stored(16384, 0.0120, 0.004), stored(32768, 0.0126, 0.010)) == "Q4_K_M",
+          "less exact, over the same cache, its error unknown, or with a shorter step: the larger");
+    const auto down = rt::largest_fitting_quant(
+        eight,
+        {stored(32768, 0.0100, 0.004), stored(32768, 0.0110, 0.006), stored(32768, 0.0126, 0.010)},
+        auto1);
+    check(down && eight[down->index].label == "Q5_K_M", "and so on down");
+    // Nor does one there by a narrower prompt chunk or a KV codec the choice does not weigh outrank
+    // for the floor's sake at a shorter step: Qwen3.8 27B on an RTX 3060, UD-IQ3_S with 9,280
+    // tokens over NVFP4 at a chunk of 128 against UD-IQ3_XXS with 34,176 over INT8.
+    check(picked(stored(34176, 0.0978, 0.004), stored(9280, 0.0826, 0.010, true), none) ==
+                  "UD-IQ3_XXS" &&
+              picked(stored(34176, 0.0978, 0.004), stored(9280, 0.0826, 0.010), none) == "Q3_K_M" &&
+              picked(stored(16384, 0.0978, 0.004), stored(9280, 0.0826, 0.010, true), none) ==
+                  "Q3_K_M" &&
+              picked(stored(34176, 0.0978, 0.004, true), stored(9280, 0.0826, 0.010, true), none) ==
+                  "Q3_K_M",
+          "below the floor with the first step, before one above it lifted to a shorter one");
     // A strict weak order.
     for (const QuantCandidate& a : c) {
         check(!rt::quant_ranks_above(a, a), "irreflexive: " + a.label);
@@ -1706,7 +1829,7 @@ void test_automatic_start_keeps_the_drafter() {
     // One request beside weights that leave MTP its context and beside ones that hardly do: it
     // holds 32K or half of what plain decode does, at the widest prefill chunk that leaves it so.
     bool wide = false, narrow = false;
-    for (const double gib : {12.0, 13.5, 14.1, 14.2}) {
+    for (const double gib : {12.3, 13.8, 14.4, 14.5}) {
         const auto start       = start_of("RTX 4070 Ti SUPER", "UD-IQ4_XS",
                                           static_cast<std::uint64_t>(gib * kGiB), 1, std::nullopt);
         const std::string what = "one request beside " + std::to_string(gib) + " GiB: ";
@@ -1828,12 +1951,18 @@ void test_launch_ceiling() {
         rt::PlanModelFacts facts;
         const char* kv;
         bool drafts;
+        // Ada, or Ampere, which has no reference card: a choice there weighs no plain decode.
+        int minor;
+        int first, last, stride; // tenths of a GiB beside the weights
     };
 
-    int pooled = 0, promised = 0, drafted = 0;
-    for (const Model& m : {Model{"gpt-oss", gptoss20b(12 * kGiB), "fp8", false},
-                           Model{"27B", qwen27b(12 * kGiB), "int8", false},
-                           Model{"27B behind its drafter", qwen27b(12 * kGiB), "int8", true}}) {
+    int pooled = 0, promised = 0, drafted = 0, beside = 0;
+    for (const Model& m :
+         {Model{"gpt-oss", gptoss20b(12 * kGiB), "fp8", false, 89, 10, 110, 4},
+          Model{"27B", qwen27b(12 * kGiB), "int8", false, 89, 10, 110, 4},
+          Model{"27B behind its drafter", qwen27b(12 * kGiB), "int8", true, 89, 10, 110, 20},
+          Model{"27B behind its drafter on Ampere", qwen27b(12 * kGiB), "int8", true, 86, 50, 74,
+                4}}) {
         pr::PlanSourceFacts shape;
         shape.model                   = m.facts;
         shape.shape.hidden_size       = 5120;
@@ -1846,10 +1975,9 @@ void test_launch_ceiling() {
         for (const std::uint32_t streams : {2U, 4U, 8U}) {
             if (m.drafts && streams != 4) { continue; } // a plan with drafters is a second's work
             std::uint32_t longest = 0;
-            // 1 to 11 GiB beside the weights
-            for (int step = 10; step <= 110; step += m.drafts ? 20 : 4) {
+            for (int step = m.first; step <= m.last; step += m.stride) {
                 pr::DryRunInputs inputs;
-                inputs.device            = card(24, 89);
+                inputs.device            = card(24, m.minor);
                 inputs.device.free_bytes = static_cast<std::uint64_t>((12 + step * 0.1) * kGiB);
                 inputs.gpu               = pr::gpu_key_of(inputs.device);
                 inputs.gpu.streams       = streams;
@@ -1889,10 +2017,20 @@ void test_launch_ceiling() {
                               (drafts(row.planned) && !drafts(pool)),
                           at + ": a ceiling that only refuses a longer request");
                 }
+                check(row.launch_context == 0 || own_fit(row.planned.plan),
+                      at + ": a ceiling promises each what the pool holds for all (" + plan.rule +
+                          ")");
                 if (own && row.fit.own_context >= 32768) {
                     ++promised;
-                    check(row.launch_context >= 32768 || own_fit(row.planned.plan),
-                          at + ": each keeps what it is promised");
+                    // Beside the drafter a start may keep less for each than plain decode would.
+                    const bool less = row.drafter_context != 0;
+                    beside += less ? 1 : 0;
+                    check(less ? row.drafter_context < row.fit.own_context &&
+                                     chosen->rung.kv_pages >=
+                                         std::uint64_t{streams} *
+                                             rt::plan_context_pages(row.drafter_context)
+                               : row.launch_context >= 32768 || own_fit(row.planned.plan),
+                          at + ": each keeps what it is told (" + plan.rule + ")");
                     continue;
                 }
                 if (!m.drafts) {
@@ -1921,7 +2059,8 @@ void test_launch_ceiling() {
     check(pooled > 0 && promised > 0 && drafted > 0,
           "starts without a ceiling, plain and behind a drafter, and starts at the promise");
     std::cout << "ceilings: " << pooled << " pools without one, " << drafted
-              << " behind a drafter, " << promised << " promised\n";
+              << " behind a drafter, " << promised << " promised, " << beside
+              << " of them less beside the drafter\n";
 }
 
 // Its rule by itself: four requests that hold 16,384 tokens each of their own.
@@ -1986,11 +2125,12 @@ void test_rule_line_names_longer_pools() {
           "one that holds the step too is not: " + as_long);
 }
 
-// DECISIONS 197. The choice plans an idle RTX 5070 Ti on 15.06 GiB, by its estimate, and the start
-// on the 15.44 it measured there. Where the choice narrowed the chunk for the drafter, the start
-// has the context and the pool it had at the narrowed chunk, whatever the memory: a pinned pool the
-// usual chunk on what was measured, an automatic one the longer context. An automatic start is
-// tried with heavier and heavier weights, to the lightest for which the choice narrows it.
+// DECISIONS 197. The choice plans an idle card by an estimate and the start on the memory it
+// measured: here an RTX 5070 Ti that has 15.44 GiB where the plan sees 15.06. Where the choice
+// narrowed the chunk for the drafter, the start has the context and the pool it had at the narrowed
+// chunk, whatever the memory: a pinned pool the usual chunk on what was measured, an automatic one
+// the longer context. An automatic start is tried with heavier and heavier weights, to the lightest
+// for which the choice narrows it.
 void test_start_widens_a_narrowed_chunk() {
     struct Start {
         std::uint64_t weights;
@@ -2019,7 +2159,7 @@ void test_start_widens_a_narrowed_chunk() {
         facts.shape.active_params     = 27e9;
         pr::DryRunInputs inputs;
         inputs.device                        = *device;
-        inputs.device.total_bytes            = 16707092480ULL; // as CUDA reads the card
+        inputs.device.total_bytes = 16707092480ULL - 335 * kMiB; // the card's, less what it hides
         inputs.gpu                           = pr::gpu_key_of(*device);
         inputs.gpu.streams                   = s.lanes;
         const pr::SpeculationSubject subject = pr::planned_subject(
@@ -2751,9 +2891,51 @@ void test_device_facts() {
     check(rt::plan_idle_free_bytes(d) == d.total_bytes - 512 * kMiB - 1536 * kMiB,
           "idle WDDM desktop card");
     d.drives_display = false;
-    check(rt::plan_idle_free_bytes(d) == d.total_bytes - 512 * kMiB, "idle headless card");
-    check(rt::plan_board_total_bytes(32) <= static_cast<std::uint64_t>(31.36 * kGiB),
-          "a named 32 GiB board is no larger than the 5090 reads under Linux");
+    check(rt::plan_idle_free_bytes(d) == d.total_bytes - 512 * kMiB, "idle headless WDDM card");
+
+    // A headless Linux card: the least and the usual a start had free with its weights, driver
+    // 615.71 (Volta 580.178), against the plan of its idle class, by its own total and by the
+    // marketed one: never more than any start had, and a little less than the usual one.
+    struct Measured {
+        const char* board;
+        double vram_gib;
+        int cc, sms;
+        std::uint64_t total_mib, least_mib, usual_mib;
+    };
+
+    for (const Measured& m :
+         std::initializer_list<Measured>{{"RTX 2080 Ti", 11, 75, 68, 10835, 10711, 10742},
+                                         {"RTX 3060", 12, 86, 28, 11962, 11837, 11889},
+                                         {"RTX 4070 Ti", 12, 89, 60, 11956, 11796, 11837},
+                                         {"RTX 4060 Ti", 16, 89, 34, 16030, 15933, 15954},
+                                         {"RTX 4070 Ti SUPER", 16, 89, 66, 16026, 15892, 15903},
+                                         {"RTX 5070 Ti", 16, 120, 70, 15933, 15790, 15800},
+                                         {"RTX 3090", 24, 86, 82, 24176, 23992, 24013},
+                                         {"RTX 4090", 24, 89, 128, 24163, 23931, 23941},
+                                         {"RTX 5090", 32, 120, 170, 32202, 31908, 31928},
+                                         {"Quadro GV100", 32, 70, 80, 32491, 32328, 32338}}) {
+        rt::PlanDeviceFacts own   = card(m.vram_gib, m.cc, false, false);
+        own.sms                   = m.sms;
+        const std::uint64_t named = rt::plan_idle_free_bytes(own) / kMiB;
+        own.total_bytes           = m.total_mib * kMiB;
+        const std::uint64_t idle  = rt::plan_idle_free_bytes(own) / kMiB;
+        check(idle <= m.least_mib && idle + 48 <= m.usual_mib && idle + 98 >= m.usual_mib,
+              std::string(m.board) + ": the idle card's plan and a start: " + std::to_string(idle) +
+                  " and " + std::to_string(m.usual_mib));
+        check(named <= m.least_mib && named + 420 >= m.usual_mib,
+              std::string(m.board) + " by name: " + std::to_string(named));
+    }
+    // Where no card was measured the plan takes what it did: another architecture, an unknown SM
+    // count, a GPU that shares the host's memory.
+    rt::PlanDeviceFacts other = card(80, 90, false, false);
+    other.sms                 = 132;
+    check(rt::plan_idle_context_bytes(other) == 512 * kMiB, "an architecture none of them has");
+    other     = card(16, 120, false, false);
+    other.sms = 0;
+    check(rt::plan_idle_context_bytes(other) == 512 * kMiB, "an unknown SM count");
+    other.sms        = 48;
+    other.integrated = true;
+    check(rt::plan_idle_context_bytes(other) == 512 * kMiB, "a GPU sharing the host's memory");
     rt::PlanModelFacts m = qwen27b(0);
     check(rt::plan_kv_bytes_per_token(m, KvCacheStorage::Int8Group64) == 64ULL * 528,
           "int8 KV per token (D256: 528 per head)");
@@ -3692,8 +3874,9 @@ void test_plan_now() {
               n["reason_code_now"] == "weights_too_big",
           "the weights do not fit what is free now: said with the code");
     // NVML's free bytes less the context a start creates first (the idle plan's rule).
-    check(pr::plan_free_now_of_nvml(rt::kPlanIdleContextBytes + kGiB) == kGiB &&
-              pr::plan_free_now_of_nvml(rt::kPlanIdleContextBytes / 2) == 0,
+    const std::uint64_t context = rt::plan_idle_context_bytes(inputs.device);
+    check(pr::plan_free_now_of_nvml(context + kGiB, inputs.device) == kGiB &&
+              pr::plan_free_now_of_nvml(context / 2, inputs.device) == 0,
           "the start's own context counted");
 }
 

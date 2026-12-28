@@ -173,8 +173,9 @@ struct StartAxes {
     // (EngineOptions::prefill_chunk_widens, #1483). Else `chunk` is the default that stood, and
     // the ladder's widest automatic chunk still applies.
     bool chunk_by_speed = false;
-    // The usual chunk where the choice narrowed `chunk` for the drafter: the start may widen it up
-    // to that (EngineOptions::prefill_chunk_narrowed_from, DECISIONS 197).
+    // The usual chunk where the choice narrowed `chunk` (for the drafter, or for a longer request
+    // on its last step): the start may widen it up to that
+    // (EngineOptions::prefill_chunk_narrowed_from, DECISIONS 197).
     std::uint32_t chunk_narrowed_from = 0;
     // The speculation mode the choice took (None: plain decode), where it chose a drafter: a
     // --spec auto start serves its profile chosen again for that mode (subject_of_mode).
@@ -225,9 +226,10 @@ void refuse_unrun_pins(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                        PlannedSpeculation& planned);
 
 // The free memory a start would find now from what NVML reports free outside any process: less
-// the CUDA context the start itself creates first (runtime::kPlanIdleContextBytes, the idle plan's
-// rule), as ninferno-serve's free_now is read after its context exists (cudaMemGetInfo).
-[[nodiscard]] std::uint64_t plan_free_now_of_nvml(std::uint64_t nvml_free_bytes) noexcept;
+// the CUDA context the start itself creates first (runtime::plan_idle_context_bytes, the idle
+// plan's rule), as ninferno-serve's free_now is read after its context exists (cudaMemGetInfo).
+[[nodiscard]] std::uint64_t plan_free_now_of_nvml(std::uint64_t nvml_free_bytes,
+                                                  const runtime::PlanDeviceFacts& device) noexcept;
 // The plan a start right now would get: `inputs` (an idle card's plan inputs) with the device's
 // free memory now, at the storages and drafter the choice (`served`, nullptr: none) takes, the pins
 // a start refuses refused. The configuration choice itself stays the idle card's (choose_at_weights:

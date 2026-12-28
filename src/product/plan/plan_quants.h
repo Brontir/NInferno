@@ -156,6 +156,12 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
 [[nodiscard]] AttachedDrafterMemory
 supplied_drafter_memory(const std::filesystem::path& artifact, std::uint32_t target_hidden);
 
+// The memory of the drafter a start of a converted artifact uploads beside it, in a file of its own
+// (Gemma 4's assistant, gpt-oss's DFlash, Muse Glimmer's DFlash2): the largest of those the
+// subject's speculation names. Nothing for a drafter that is a component of the artifact.
+[[nodiscard]] AttachedDrafterMemory resolved_drafter_memory(const SpeculationSubject& subject,
+                                                            std::uint32_t target_hidden);
+
 // A safetensors checkpoint's weights after the recipe a start converts it with (convert.cpp's
 // default recipe choice): a recipe that keeps the published encodings (dense BF16, a published
 // checkpoint) keeps its bytes; Qwen3.5/3.6 MoE BF16 takes qwen3_6_35b_a3b's (routed experts Q4
@@ -260,10 +266,10 @@ struct LaunchPlanOptions {
 // what each of them holds of its own. `pool` is the plan without one, whose streams share its KV
 // pool, `capped` the plan under it. The ceiling keeps what every request is promised (the first of
 // quant_own_targets, 32,768 tokens): out of a pool one long request would take it from the others.
-// Below that it promises nothing. Where the pool holds as much for all of them at once as the plan
-// under the ceiling (`context` each; beside a drafter that plan may hold less), one may be longer
-// too, and a ceiling would only refuse it (DECISIONS 187). It stays where the pool leaves no room
-// for the drafter.
+// Below that it promises the step `context` reaches. Where the pool holds as much for all of them
+// at once (or as the plan under the ceiling, which may hold less beside a drafter), one may be
+// longer too, and a ceiling would only refuse it (DECISIONS 187). It stays where the pool leaves no
+// room for the drafter.
 [[nodiscard]] bool launch_takes_ceiling(const PlannedSpeculation& pool,
                                         const PlannedSpeculation& capped, std::uint32_t context,
                                         const runtime::QuantAsk& ask);
@@ -329,7 +335,8 @@ struct QuantPlan {
     bool by_worth = false;
     std::optional<std::size_t> largest_index;
     // Under --spec auto, the rule's largest where it decodes plainly and a quantization of its tier
-    // that drafts at the asked streams was picked instead (#1437); nullopt otherwise.
+    // that drafts at the asked streams was picked instead (#1437), or one that keeps its drafter
+    // where this one has no room for its own (runtime::drafting_stand_in); nullopt otherwise.
     std::optional<std::size_t> plain_largest_index;
     // The worth weighed the rows against a rule's pick with measured accuracy
     // (choice::QuantAxisPick weighs and not withheld): its verdict stands, whichever row it kept,
@@ -444,10 +451,11 @@ using PlanAt = std::function<PlannedSpeculation(const DryRunInputs&)>;
 // The longest context each of the inputs' streams holds on its own for a model at its weights
 // (0: none): the served plan's when private, else the longest of the declared probe contexts
 // (8K .. the model's own) whose plan at that pinned context (`plan_at`, plan_model when empty)
-// keeps every stream's own.
+// keeps every stream's own, and the drafter `keeps` (None: whatever drafter it serves).
 [[nodiscard]] std::uint32_t own_context_of(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                                            const PlannedSpeculation& served,
-                                           const PlanAt& plan_at = {});
+                                           const PlanAt& plan_at    = {},
+                                           SpeculativeBackend keeps = SpeculativeBackend::None);
 
 // Whether the streams share a pool the user pinned beside an automatic context (--kv-capacity): it
 // is theirs whatever context each takes, so no shorter context makes room for a candidate and none

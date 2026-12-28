@@ -284,10 +284,7 @@ struct PoolSize {
     bool below_floor = false;
 };
 
-// The loads the pool rule prices a pool at (#1389): a server of `concurrency` streams runs every
-// load up to it, and the benchmark's runs measure the doubling ones (tools/bench/perf_matrix.py and
-// the oracle sweeps: C 1, 2, 4, 8); so 1, 2, 4, ... below `concurrency`, and `concurrency` itself.
-// Empty for 0.
+// The loads the pool rule prices a pool at (#1389): choice::server_loads.
 [[nodiscard]] std::vector<std::uint32_t> pool_loads(std::uint32_t concurrency);
 
 // The requests of `request` tokens a pool holds at once (#777): its KV tokens over the request's (a

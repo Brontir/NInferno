@@ -89,6 +89,26 @@ bool below_quality_floor(const QuantCandidate& q) noexcept {
     return bits > 0 && bits < kPlanQualityFloorBits;
 }
 
+bool within_drafting_drop(const QuantCandidate& larger, const QuantCandidate& smaller) noexcept {
+    if (larger.bits_per_weight <= 0 || smaller.bits_per_weight < kPlanLowQualityBits) {
+        return false;
+    }
+    return std::min(larger.bits_per_weight, kPlanDraftingBitsSaturation) -
+               std::min(smaller.bits_per_weight, kPlanDraftingBitsSaturation) <=
+           kPlanDraftingBitsDrop;
+}
+
+bool within_drafting_step(const QuantCandidate& larger, const QuantCandidate& smaller) noexcept {
+    if (quant_rank_bits(larger) >= kPlanLowQualityBits &&
+        quant_rank_bits(smaller) < kPlanLowQualityBits) {
+        return false;
+    }
+    if (larger.label_bits > 0 && smaller.label_bits > 0) {
+        return larger.label_bits - smaller.label_bits <= (larger.label_bits == 8 ? 2 : 1);
+    }
+    return within_drafting_drop(larger, smaller);
+}
+
 bool quant_ranks_above(const QuantCandidate& a, const QuantCandidate& b) noexcept {
     const double x = quant_rank_bits(a), y = quant_rank_bits(b);
     if (x != y) { return x > y; }
@@ -103,11 +123,24 @@ std::optional<QuantPick> largest_fitting_quant(const std::vector<QuantCandidate>
         throw std::invalid_argument("largest_fitting_quant: a fit for every candidate");
     }
     const auto above_floor = [&](std::size_t i) { return !below_quality_floor(candidates[i]); };
-    const auto best_of = [&](auto&& admits) -> std::optional<std::size_t> {
+    const auto largest     = [&](auto&& admits) -> std::optional<std::size_t> {
         std::optional<std::size_t> best;
         for (std::size_t i = 0; i < candidates.size(); ++i) {
             if (!candidates[i].supported || !admits(i)) { continue; }
             if (!best || quant_ranks_above(candidates[i], candidates[*best])) { best = i; }
+        }
+        return best;
+    };
+    const auto best_of = [&](auto&& admits) -> std::optional<std::size_t> {
+        std::optional<std::size_t> best = largest(admits);
+        while (best) {
+            const QuantFit& rough                  = fits[*best];
+            const std::optional<std::size_t> finer = largest([&](std::size_t i) {
+                return admits(i) && fits[i].kld > 0 && fits[i].kld <= rough.kld &&
+                       fits[i].storages_kld < rough.storages_kld;
+            });
+            if (!finer) { break; }
+            best = finer;
         }
         return best;
     };
@@ -136,12 +169,23 @@ std::optional<QuantPick> largest_fitting_quant(const std::vector<QuantCandidate>
         }
         return std::nullopt;
     };
-    for (const bool floor : {true, false}) {
+    const auto own_at = [&](std::size_t i, std::uint32_t target) {
+        return fits[i].state == QuantFitState::Own && fits[i].own_context >= target;
+    };
+    // Whether one below the floor holds the first target without what is taken for room.
+    const bool below =
+        largest([&](std::size_t i) {
+            return !above_floor(i) && !fits[i].for_room && own_at(i, targets.front());
+        }).has_value();
+    // One side of the floor.
+    const auto tiers = [&](bool floor) -> std::optional<QuantPick> {
+        const auto admitted = [&](std::size_t i) {
+            return above_floor(i) == floor && !(floor && below && fits[i].for_room);
+        };
         for (std::size_t t = 0; t < targets.size(); ++t) {
             const std::uint32_t target = targets[t];
             if (const auto best = best_of([&](std::size_t i) {
-                    return above_floor(i) == floor && fits[i].state == QuantFitState::Own &&
-                           fits[i].own_context >= target;
+                    return (t == 0 ? above_floor(i) == floor : admitted(i)) && own_at(i, target);
                 })) {
                 const QuantPickTier tier = !floor   ? QuantPickTier::OwnBelowFloor
                                            : t == 0 ? QuantPickTier::Own
@@ -150,7 +194,7 @@ std::optional<QuantPick> largest_fitting_quant(const std::vector<QuantCandidate>
             }
         }
         if (const auto best =
-                best_at_steps([&](std::size_t i) { return above_floor(i) == floor && runs(i); })) {
+                best_at_steps([&](std::size_t i) { return admitted(i) && runs(i); })) {
             const auto [i, step] = *best;
             // A plan whose streams each hold a context of their own, shorter than the targets.
             if (fits[i].state == QuantFitState::Own) {
@@ -159,12 +203,33 @@ std::optional<QuantPick> largest_fitting_quant(const std::vector<QuantCandidate>
             }
             return pick(i, floor ? QuantPickTier::Shared : QuantPickTier::SharedBelowFloor, step);
         }
+        return std::nullopt;
+    };
+    for (const bool floor : {true, false}) {
+        if (const auto best = tiers(floor)) { return best; }
     }
     if (const auto best =
             best_at_steps([&](std::size_t i) { return fits[i].state == QuantFitState::Desktop; })) {
         return pick(best->first, QuantPickTier::Desktop, best->second);
     }
     return std::nullopt;
+}
+
+std::optional<QuantPick> drafting_stand_in(const std::vector<QuantCandidate>& candidates,
+                                           const std::vector<QuantFit>& started, std::size_t pick,
+                                           const QuantAsk& ask) {
+    const auto longest = [](const QuantFit& fit) { return std::max(fit.context, fit.own_context); };
+    const std::uint32_t request = drafter_keeps(longest(started.at(pick)));
+    std::vector<QuantFit> kept  = started;
+    for (std::size_t i = 0; i < kept.size(); ++i) {
+        if (kept[i].drafter != QuantDrafter::Kept || kept[i].state == QuantFitState::Desktop ||
+            longest(kept[i]) < request || !within_drafting_step(candidates[pick], candidates[i])) {
+            kept[i].state = QuantFitState::No;
+        }
+    }
+    const std::optional<QuantPick> out = largest_fitting_quant(candidates, kept, ask);
+    if (!out || out->target_context < quant_own_targets(ask).back()) { return std::nullopt; }
+    return out;
 }
 
 } // namespace ninferno::runtime

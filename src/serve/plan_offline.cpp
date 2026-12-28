@@ -7,6 +7,7 @@
 #include "convert/fetch.h"
 #include "convert/gguf_headers.h"
 #include "convert/gguf_model.h"
+#include "convert/mtp_sidecar.h"
 #include "convert/support.h"
 #include "core/quant_label.h"
 #include "product/plan/plan_cached.h"
@@ -159,7 +160,7 @@ std::optional<product::GgufTensorTable> hub_tensor_table(const std::string& spec
     fetch.quant                 = quant;
     try {
         const auto header =
-            convert::fetch_gguf_model_header(spec, fetch, convert::GgufArrays::Short);
+            convert::fetch_model_header(spec, fetch, convert::GgufArrays::Short);
         return product::table_of_gguf_header(header.file, header.file_bytes);
     } catch (const convert::GgufUnreadable& error) {
         product::GgufTensorTable table;
@@ -281,7 +282,7 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
             };
             fetch.quant = q.quant;
             try {
-                const auto file  = convert::fetch_gguf_model_header(spec, fetch).file;
+                const auto file  = convert::fetch_model_header(spec, fetch).file;
                 const auto facts = product::plan_facts_of_gguf(file, q.bytes);
                 if (header == nullptr || facts.model.known()) {
                     header    = &q;
@@ -397,7 +398,7 @@ ModelRead read_model(const ServeOptions& options) {
         if (ascii_lower(path.extension().string()) == ".gguf") {
             out.kind  = "gguf";
             out.gguf  = true;
-            out.facts = product::plan_facts_of_gguf(convert::read_gguf_model_header(path),
+            out.facts = product::plan_facts_of_gguf(convert::read_model_header(path),
                                                     local_gguf_bytes(path));
             return out;
         }
@@ -520,14 +521,20 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
                                                  .depth_from_profile = options.draft_tokens_from_model};
     if (!model.artifact.empty()) {
         out.subject = product::speculation_subject(model.artifact, gpu, options.spec_profile);
-        // A drafter file given (--drafter) is uploaded beside the artifact.
-        if (!options.speculative.drafter.empty()) {
-            const product::AttachedDrafterMemory drafter = product::supplied_drafter_memory(
-                options.speculative.drafter, model.facts.model.hidden);
-            out.inputs.drafter_bytes = drafter.bytes;
-            out.inputs.drafter_state = drafter.state;
-            out.inputs.drafter_geometry = drafter.assistant;
+        // A drafter in a file of its own is uploaded beside the artifact: the one given
+        // (--drafter), or the model's, which an explicit --spec takes as the start does.
+        SpeculativeOptions& given = out.inputs.ask.given;
+        if (!out.inputs.ask.automatic && given.drafter.empty()) {
+            given.drafter = product::model_drafter(model.artifact, given.backend);
+            out.inputs.options.speculative.drafter = given.drafter;
         }
+        const std::uint32_t hidden = model.facts.model.hidden;
+        const product::AttachedDrafterMemory drafter =
+            given.drafter.empty() ? product::resolved_drafter_memory(*out.subject, hidden)
+                                  : product::supplied_drafter_memory(given.drafter, hidden);
+        out.inputs.drafter_bytes    = drafter.bytes;
+        out.inputs.drafter_state    = drafter.state;
+        out.inputs.drafter_geometry = drafter.assistant;
         return out;
     }
     // A quantization converted here with its drafters is started from that conversion, the
@@ -684,10 +691,12 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
                 const auto* cuda         = dynamic_cast<const product::PlanDeviceError*>(&measured);
                 const bool out_of_memory = cuda != nullptr && cuda->out_of_memory;
                 // The cap first, then the context's reserve, as on a card that reads its own.
-                device.free_bytes = out_of_memory
-                                        ? product::plan_free_now_of_nvml(std::min<std::uint64_t>(
-                                              *options.plan_free_now, device.total_bytes))
-                                        : 0;
+                device.free_bytes =
+                    out_of_memory
+                        ? product::plan_free_now_of_nvml(
+                              std::min<std::uint64_t>(*options.plan_free_now, device.total_bytes),
+                              device)
+                        : 0;
                 if (!out_of_memory) refused_now = measured.what();
             }
         }
@@ -1073,8 +1082,8 @@ largest_fitting_hub_quant(const ServeOptions& options,
                     if (ascii_lower(path.extension().string()) == ".gguf") {
                         bytes = local_gguf_bytes(path);
                         if (!shaped) {
-                            local.facts =
-                                product::plan_facts_of_gguf(convert::read_gguf_header(path), bytes);
+                            local.facts = product::plan_facts_of_gguf(
+                                convert::read_model_header(path), bytes);
                             shaped      = local.facts.model.known();
                         }
                     } else {

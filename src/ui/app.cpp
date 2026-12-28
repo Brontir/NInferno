@@ -1189,7 +1189,9 @@ bool host_ram_verdict_moved(const Json& doc, std::optional<std::uint64_t> limit)
 std::optional<std::uint64_t> free_now_of(const std::vector<GpuStat>& stats, int gpu) {
     for (const auto& stat : stats) {
         if (stat.index == gpu && stat.memory_total > 0) {
-            return product::plan_free_now_of_nvml(static_cast<std::uint64_t>(stat.memory_free));
+            const auto device = plan_device(stats, gpu);
+            return product::plan_free_now_of_nvml(static_cast<std::uint64_t>(stat.memory_free),
+                                                  device ? *device : runtime::PlanDeviceFacts{});
         }
     }
     return std::nullopt;
@@ -3284,7 +3286,7 @@ std::optional<product::GgufTensorTable> App::gguf_table(const std::string& repo,
     const std::string spec = at_commit(repo, commit);
     try {
         const auto header =
-            convert::fetch_gguf_model_header(spec, fetch, convert::GgufArrays::Short);
+            convert::fetch_model_header(spec, fetch, convert::GgufArrays::Short);
         const product::GgufTensorTable table =
             product::table_of_gguf_header(header.file, header.file_bytes);
         std::lock_guard lock(sizes_mutex_);
@@ -3439,7 +3441,7 @@ Json App::kv_json(const std::string& repo, const Json& listing, const std::strin
     fetch.quant = quant;
     bool read   = false;
     try {
-        auto facts = product::plan_facts_of_gguf(convert::fetch_gguf_model_header(at, fetch).file,
+        auto facts = product::plan_facts_of_gguf(convert::fetch_model_header(at, fetch).file,
                                                  static_cast<std::uint64_t>(smallest));
         out = kv_summary(&facts);
         std::lock_guard lock(sizes_mutex_);

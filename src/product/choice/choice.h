@@ -471,6 +471,8 @@ struct Candidate {
     ActivationMode activations = ActivationMode::Fast;
     std::uint32_t chunk = kDefaultChunk; // the widest prefill chunk (the ladder may narrow it)
     std::size_t drafter = 0; // 0: plain decode; i: ModelFacts::drafters[i - 1]
+
+    friend bool operator==(const Candidate&, const Candidate&) = default;
 };
 
 // ---- The three estimates.
@@ -543,6 +545,18 @@ class PrefillRates;
                                             const Task& task, std::uint32_t prompt,
                                             SpeedBasis* basis   = nullptr,
                                             PrefillRates* rates = nullptr);
+
+// The loads a server of `streams` streams is priced at: it runs every load up to them, and the
+// benchmark's runs measure the doubling ones (tools/bench/perf_matrix.py and the oracle sweeps: 1,
+// 2, 4, 8); so 1, 2, 4, ... below `streams`, and `streams` itself. Empty for 0.
+[[nodiscard]] inline std::vector<std::uint32_t> server_loads(std::uint32_t streams) {
+    std::vector<std::uint32_t> out;
+    for (std::uint64_t load = 1; load < streams; load *= 2) {
+        out.push_back(static_cast<std::uint32_t>(load));
+    }
+    if (streams > 0) { out.push_back(streams); }
+    return out;
+}
 
 // The task's request mix (DECISIONS 73): the geometric mean of the short request (task.prompt) and
 // the long one (task.long_prompt()) weighted by kMixShortRequests and kMixLongRequests, so that
@@ -834,20 +848,19 @@ struct Scored {
         false; // own_context, or a pool the rule keeps, holds the context the choice settled on
     Speed speed;                   // on the board (an estimate to show)
     Accuracy accuracy;
-    double seconds = 0;            // request_seconds on the board (an estimate to show)
-    double decision_seconds = 0;   // request_seconds on the reference card (0: none)
+    // The request mix's time: request_seconds at the asked streams, a drafter's as plain decode's
+    // there over the mean of what the drafter saves at each load the server runs (server_loads,
+    // each weighing the same in ln). On the board (an estimate to show), and on the reference card
+    // (0: none).
+    double seconds            = 0;
+    double decision_seconds   = 0;
     SpeedBasis decision_basis = SpeedBasis::Own; // what decision_seconds rests on (request_seconds)
     // The width the resolution rule weighed it at against the best worth: resolution_width of the
     // band of the wider of the two bases (Choice::resolutions). 0: not held, or no reference.
     double weighed_at   = 0;
     double worth = 0;              // -ln(decision_seconds) - lambda kld (0 without a reference)
     bool variant = false;          // a coupled storage's other value beside the chosen (not eligible)
-    std::string drafter = "plain"; // its drafter's configuration (DrafterOption::label)
-    // Its drafter's decode gain at 1 .. the task's streams - 1 (DrafterOption::speedup_at where
-    // measured_at, else 1; plain decode: empty, every gain 1). Breaks a tie of worth at the asked
-    // streams (better(): a drafter its load table turns plain there gains nothing at the asked
-    // streams, all it gains is below them).
-    std::vector<double> lighter_gains;
+    std::string drafter = "plain";        // its drafter's configuration (DrafterOption::label)
     // The measured error of its prefill estimate (`speed`, at the task's short prompt), shown only.
     PrefillBand prefill_band;
 };
@@ -886,11 +899,6 @@ struct OwnContext {
 
 using OwnContextFn = std::function<OwnContext(const Candidate&)>;
 
-// A start that gives up a longer own context for its drafter gives up pool with it, and the pool is
-// what its longest request has. It does so while a request of this many tokens still fits, or one
-// half as long as without the drafter where that is shorter (DECISIONS 188).
-inline constexpr std::uint32_t kDrafterKeepsRequest = 65536;
-
 struct Choice {
     std::vector<Scored> scored;        // every candidate in enumeration order, then the variants
     std::optional<std::size_t> chosen; // into scored; nullopt: nothing fits
@@ -898,6 +906,13 @@ struct Choice {
     // The longer of Auto's steps that plain decode alone holds, passed over for the drafter chosen
     // at `context`; 0: none.
     std::uint32_t plain_context = 0;
+    // Plain decode is served for want of room: every drafter leaves the longest request too little
+    // (runtime::drafter_keeps). Not told where the choice stops at its first step
+    // (Task::first_step).
+    bool drafterless = false;
+    // Taken for its room, where the rule's own candidates hold less or leave a drafter none: a KV
+    // codec past those weighed, or a narrower prompt chunk.
+    bool for_room = false;
     bool by_worth = false;             // the worth decided the KV codec and activations (else the defaults)
     // The worth decided the activations too (by_worth and the reference card's exact-route factor
     // on two lab cards, Reference::activations_decide); else the default (or the pin) stood.
@@ -990,7 +1005,7 @@ struct Alternative {
     std::string why_not;  // "" for the chosen value
     std::string
         why_code; // "" (chosen), no_fit, lower_worth, within_resolution, outside_resolution,
-                  // tie_context, tie_lighter_load, tie_order, default, unmeasured, coupled
+                  // tie_context, tie_order, default, unmeasured, coupled
 };
 [[nodiscard]] std::vector<Alternative> explain(const Choice& choice);
 

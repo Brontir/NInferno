@@ -12,6 +12,7 @@
 #include "ops/generic/mmq_unit.h"
 #include "ops/softmax_attention/gemma4/prompt_cut.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
+#include "runtime/engine/quant_rule.h"
 
 #include <algorithm>
 #include <cctype>
@@ -625,32 +626,10 @@ void canonical(std::vector<T>& values, const T (&order)[N]) {
     values.erase(std::unique(values.begin(), values.end()), values.end());
 }
 
-// The two drafters' gains below the asked streams compared from the heaviest lighter load down
-// (streams - 1 .. 1, #1344): 1 where `a`'s is larger by more than the tie at the first load they
-// differ, -1 where `b`'s is, 0 where none differs. A total order (a dominance alone is partial,
-// and the index would close cycles among three drafters); where one drafter dominates the other,
-// it agrees.
-int lighter_load_order(const Scored& a, const Scored& b) noexcept {
-    const std::size_t n = std::max(a.lighter_gains.size(), b.lighter_gains.size());
-    for (std::size_t i = n; i-- > 0;) {
-        const double ga = i < a.lighter_gains.size() ? a.lighter_gains[i] : 1.0;
-        const double gb = i < b.lighter_gains.size() ? b.lighter_gains[i] : 1.0;
-        if (!(ga > 0) || !(gb > 0)) { continue; }
-        const double gap = std::log(ga / gb);
-        if (gap > kWorthTie) { return 1; }
-        if (gap < -kWorthTie) { return -1; }
-    }
-    return 0;
-}
-
 // The order among candidates: the larger worth, then the longer context held (held_context), then
-// the drafter faster at the lighter loads (lighter_load_order: the server runs every load up to the
-// asked streams, and a drafter its load table turns plain at the asked streams weighs there as
-// plain decode does; #1344, the 9B's DFlash at 8 streams lost to plain decode on the label order
-// alone, at half its speed for one request), then the enumeration order. The context per stream a
-// candidate holds: its own, or the context of the pool the rule keeps for a drafter of none (#1349:
-// the pool rule priced that pool's fewer contexts against plain decode's over the mix, so a tie at
-// the asked streams does not price them again).
+// the enumeration order. The context per stream a candidate holds: its own, or the context of the
+// pool the rule keeps for a drafter of none (#1349: the pool rule priced that pool's fewer contexts
+// against plain decode's over the mix, so a tie at the asked streams does not price them again).
 std::uint32_t held_context(const Scored& s) noexcept {
     return s.pool_contexts > 0 ? std::max(s.own_context, s.pool_context) : s.own_context;
 }
@@ -658,7 +637,6 @@ std::uint32_t held_context(const Scored& s) noexcept {
 bool better(const Scored& a, std::size_t ia, const Scored& b, std::size_t ib) {
     if (std::abs(a.worth - b.worth) > kWorthTie) { return a.worth > b.worth; }
     if (held_context(a) != held_context(b)) { return held_context(a) > held_context(b); }
-    if (const int order = lighter_load_order(a, b); order != 0) { return order > 0; }
     return ia < ib;
 }
 
@@ -726,6 +704,29 @@ private:
 
 namespace {
 
+// The request mix's time a candidate is weighed by: request_seconds at the asked streams, a
+// drafter's as plain decode's there over the mean of what the drafter saves at each load the server
+// runs up to them (server_loads, each weighing the same in ln: DECISIONS 117's price of one drafter
+// against another). Priced at the asked streams alone, a drafter that its load table turns plain
+// there weighed nothing and lost to plain decode for its memory, though it is the lighter loads
+// that it saves most at.
+double weighed_seconds(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
+                       const Candidate& c, const Task& task, SpeedBasis* basis,
+                       PrefillRates* rates) {
+    if (c.drafter == 0) { return request_seconds(model, card, quant, c, task, basis, rates); }
+    Candidate bare                         = c;
+    bare.drafter                           = 0;
+    const std::vector<std::uint32_t> loads = server_loads(task.concurrency);
+    double plain = 0, saved = 0; // the last load's, the asked streams; ln over the loads
+    for (const std::uint32_t streams : loads) {
+        Task at        = task;
+        at.concurrency = streams;
+        plain          = request_seconds(model, card, quant, bare, at, nullptr, rates);
+        saved += std::log(plain / request_seconds(model, card, quant, c, at, basis, rates));
+    }
+    return plain / std::exp(saved / static_cast<double>(loads.size()));
+}
+
 // `rates`: of the model on its card; `reference_rates`: of the reference model on its own.
 Scored score(const ModelFacts& model, const ModelFacts& reference_model, const CardFacts& card,
              const std::optional<Reference>& ref, const QuantOption& quant, const Candidate& c,
@@ -747,19 +748,13 @@ Scored score(const ModelFacts& model, const ModelFacts& reference_model, const C
         s.served_chunk = held.chunk;
         priced.chunk   = held.chunk;
     }
-    if (c.drafter > 0 && c.drafter <= model.drafters.size()) {
-        const DrafterOption& d = model.drafters[c.drafter - 1];
-        for (std::uint32_t streams = 1; streams < task.concurrency; ++streams) {
-            s.lighter_gains.push_back(d.measured_at(streams) ? d.speedup_at(streams) : 1.0);
-        }
-    }
     s.speed        = speed_of(model, card, quant, priced, task.concurrency,
                               task.prompt + task.answer / 2.0, task.prompt, &rates);
     s.accuracy    = accuracy_of(model, quant, c, card);
     s.prefill_band = prefill_band_of(model, card, quant, priced, s.speed.basis, task.prompt);
-    s.seconds      = request_seconds(model, card, quant, priced, task, nullptr, &rates);
+    s.seconds      = weighed_seconds(model, card, quant, priced, task, nullptr, &rates);
     if (ref) {
-        s.decision_seconds = request_seconds(reference_model, ref->card, quant, priced, task,
+        s.decision_seconds = weighed_seconds(reference_model, ref->card, quant, priced, task,
                                              &s.decision_basis, &reference_rates);
         s.worth = -std::log(s.decision_seconds) - task.accuracy_weight * s.accuracy.kld;
     }
@@ -2801,20 +2796,27 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     // drafters measured at these streams are eligible; 2, every other drafter, as the start's fit
     // fallbacks serve one that fits. Never plain decode for it: speculation stays the default.
     int widened = 0;
-    // Raised where no drafter has room at the default chunk (settle, below): the drafters at
-    // kNarrowChunks are candidates too.
-    bool narrowed       = false;
-    const auto eligible = [&](const Scored& s) {
+    // Raised where kNarrowChunks are candidates too (add_narrow, below): the drafters', where none
+    // has room at the default chunk; all, where nothing holds the asked context.
+    bool narrowed = false;
+    // What the selection may take whatever the drafter: the chunk and the activations, then the KV
+    // codec too.
+    const auto runs = [&](const Scored& s) {
         const bool chunk_ok = out.chunk_by_speed || s.candidate.chunk == default_chunk ||
                               (narrowed && s.candidate.chunk < default_chunk);
-        const bool wide       = s.candidate.drafter != 0 &&
-                          (widened >= 2 || (widened == 1 && weighable(s.candidate.drafter)));
-        const bool drafter_ok = wide || s.candidate.drafter == default_drafter ||
-                                (out.drafter_by_worth && weighable(s.candidate.drafter));
-        return chunk_ok && drafter_ok &&
-               (kv_by_worth(s.candidate.kv) || s.candidate.kv == default_kv) &&
+        return chunk_ok &&
                (out.activations_by_worth || s.candidate.activations == default_activations);
     };
+    const auto stored = [&](const Scored& s) {
+        return runs(s) && (kv_by_worth(s.candidate.kv) || s.candidate.kv == default_kv);
+    };
+    const auto weighed = [&](const Scored& s) { // its drafter
+        const bool wide = s.candidate.drafter != 0 &&
+                          (widened >= 2 || (widened == 1 && weighable(s.candidate.drafter)));
+        return wide || s.candidate.drafter == default_drafter ||
+               (out.drafter_by_worth && weighable(s.candidate.drafter));
+    };
+    const auto eligible = [&](const Scored& s) { return stored(s) && weighed(s); };
     // Each stream's own context in turn (a pinned one, or Auto's steps): the first that holds an
     // eligible candidate takes its best.
     // The request mix is priced at the context being tried: its long prompt is the context less
@@ -2855,32 +2857,38 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
             drafts = drafts || s.candidate.drafter != 0;
             if (!chosen || better(s, i, out.scored[*chosen], *chosen)) { chosen = i; }
         }
-        // Among the drafters that beat plain decode here by worth (its memory priced), the one
-        // the load price ranks first (ModelFacts::drafter_load_price, DECISIONS 117): the worth
-        // prices a drafter at the task's streams alone, the server runs every load up to them.
-        if (chosen && out.drafter_by_worth && out.scored[*chosen].candidate.drafter != 0 &&
-            model.drafter_load_price.size() == model.drafters.size()) {
-            std::optional<std::size_t> plain_best;
+        // A drafter that answers the request mix sooner than plain decode's best is served, over
+        // whatever codec it has room for: speculation comes before the codec's error, as each
+        // request's own context comes before both. Among several the one the load price ranks first
+        // (ModelFacts::drafter_load_price, DECISIONS 117), else the best worth.
+        if (chosen && out.drafter_by_worth) {
             std::vector<std::optional<std::size_t>> best_of(model.drafters.size() + 1);
             for (const std::size_t i : holding) {
                 auto& best = best_of[out.scored[i].candidate.drafter];
                 if (!best || better(out.scored[i], i, out.scored[*best], *best)) { best = i; }
             }
-            plain_best       = best_of[0];
-            std::size_t pick = out.scored[*chosen].candidate.drafter;
+            const bool priced_loads = model.drafter_load_price.size() == model.drafters.size();
+            std::size_t pick        = 0;
             for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
-                const bool beats_plain =
-                    best_of[d] && (!plain_best || better(out.scored[*best_of[d]], *best_of[d],
-                                                         out.scored[*plain_best], *plain_best));
-                if (beats_plain &&
-                    model.drafter_load_price[d - 1] > model.drafter_load_price[pick - 1]) {
-                    pick = d;
+                const auto& own = best_of[d];
+                const bool sooner =
+                    own && (!best_of[0] || std::log(out.scored[*best_of[0]].decision_seconds /
+                                                    out.scored[*own].decision_seconds) > kWorthTie);
+                if (!sooner) { continue; }
+                const bool first =
+                    pick == 0 ||
+                    (priced_loads
+                         ? model.drafter_load_price[d - 1] > model.drafter_load_price[pick - 1]
+                         : better(out.scored[*own], *own, out.scored[*best_of[pick]],
+                                  *best_of[pick]));
+                if (first) { pick = d; }
+            }
+            if (priced_loads && pick != 0) {
+                for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
+                    if (d != pick && best_of[d]) { out.drafter_by_load_out.push_back(d); }
                 }
             }
-            for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
-                if (d != pick && best_of[d]) { out.drafter_by_load_out.push_back(d); }
-            }
-            if (pick != out.scored[*chosen].candidate.drafter) {
+            if (best_of[pick]) {
                 chosen = best_of[pick];
                 std::erase_if(holding, [&](std::size_t i) {
                     const std::size_t d = out.scored[i].candidate.drafter;
@@ -2901,15 +2909,46 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         }
         return drafts;
     };
+    // The candidates `admits` takes at the default chunk, at the narrower ones too: their working
+    // memory is smaller, and the worth prices their prompts (DECISIONS 197). An MoE's below
+    // kMoeNarrowestChunk are the `last` ones: drafters that still answer the usual request sooner
+    // than plain decode does at the default chunk.
+    const auto add_narrow = [&](const auto& admits, bool last = false) {
+        const auto seconds = [&](const Candidate& c) {
+            return single_request_seconds(model, card, quant, c, task, task.prompt, nullptr,
+                                          &rates);
+        };
+        const std::size_t listed = out.scored.size();
+        for (std::size_t i = 0; i < listed; ++i) {
+            const Candidate wide = out.scored[i].candidate;
+            if (wide.chunk != default_chunk || !admits(out.scored[i])) { continue; }
+            Candidate bare = wide;
+            bare.drafter   = 0;
+            for (const std::uint32_t chunk : kNarrowChunks) {
+                Candidate c = wide;
+                c.chunk     = chunk;
+                if ((model.moe() && chunk < kMoeNarrowestChunk) != last ||
+                    (last && seconds(c) >= seconds(bare)) ||
+                    std::any_of(out.scored.begin(), out.scored.end(),
+                                [&](const Scored& s) { return s.candidate == c; })) {
+                    continue;
+                }
+                out.scored.push_back(score(model, reference_model, card, ref, quant, c, priced,
+                                           own_context, rates, reference_rates));
+            }
+        }
+        narrowed = true;
+    };
     // Auto's steps are this rule's own, not the user's ask: one plain decode holds alone does not
     // take a drafter from the model (DECISIONS 188). The walk goes on to the first shorter step a
-    // drafter holds with room for a long request (kDrafterKeepsRequest), and it is served from
+    // drafter holds with room for a long request (runtime::drafter_keeps), and it is served from
     // there where it beats plain decode there; else plain decode has the longest step it holds.
     // Where no drafter has room on any step, the walk is taken once more with the drafters at
     // narrower prefill chunks, whose working memory is smaller: the worth prices their prompts. An
     // asked context has one step. The quantization rule reads a row's first step whatever holds it
     // (Task::first_step).
-    const auto settle = [&] {
+    std::uint32_t plain_reach = 0; // the longest request plain decode takes, where it is weighed so
+    const auto settle         = [&] {
         const bool waits = !task.first_step &&
                            std::any_of(out.scored.begin(), out.scored.end(), [&](const Scored& s) {
                                return s.candidate.drafter != 0 && eligible(s);
@@ -2931,28 +2970,21 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
                 if (room || !waits) { break; }
                 if (plain_alone == 0) {
                     plain_alone = context;
-                    request     = std::min(kDrafterKeepsRequest, out.scored[*chosen].longest / 2);
+                    plain_reach = out.scored[*chosen].longest;
+                    request     = runtime::drafter_keeps(plain_reach);
                 }
             }
             if (plain_alone != 0) { try_step(plain_alone, 0); }
             return waits && !room && plain_alone != 0;
         };
-        if (!walk() || narrowed || pins.chunk) { return; }
-        const std::size_t listed = out.scored.size();
-        for (std::size_t i = 0; i < listed; ++i) {
-            const Candidate wide = out.scored[i].candidate;
-            if (wide.drafter == 0 || wide.chunk != default_chunk || !eligible(out.scored[i])) {
-                continue;
-            }
-            for (const std::uint32_t chunk : kNarrowChunks) {
-                Candidate c = wide;
-                c.chunk     = chunk;
-                out.scored.push_back(score(model, reference_model, card, ref, quant, c, priced,
-                                           own_context, rates, reference_rates));
-            }
+        out.drafterless = walk();
+        if (narrowed || pins.chunk) { return; }
+        for (const bool last : {false, true}) {
+            if (!out.drafterless || (last && !model.moe())) { return; }
+            add_narrow([&](const Scored& s) { return s.candidate.drafter != 0 && eligible(s); },
+                       last);
+            out.drafterless = walk();
         }
-        narrowed = true;
-        walk();
     };
     settle();
     // The profile's own drafter holds no context (a measured DFlash2 profile whose drafter leaves
@@ -2964,52 +2996,100 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         widened = step;
         settle();
     }
-    // No candidate holds the asked context at the asked streams (#1599: RTX 3090, gemma-4-31B
-    // UD-Q4_K_XL at --max-concurrency 8: the family's bf16 window rings leave no rung, FP8 rings
-    // 15,680 tokens for the 8 lanes): the start is not left on the family's defaults, which hold
-    // nothing; the choice takes the candidate holding the most context per stream up to the asked
-    // one, the better worth among equals: of the eligible ones first, then of any storages beside
-    // any drafter, never plain decode where the model has drafters (speculation stays the
-    // default). Below the asked context the plan's survival rung warns as before.
+    // What the rule's own candidates leave short: none holds the asked context (#1599: RTX 3090,
+    // gemma-4-31B UD-Q4_K_XL at --max-concurrency 8: the family's bf16 window rings leave no rung,
+    // FP8 rings 15,680 tokens for the 8 lanes), each request gets a shorter step than Auto's first,
+    // or no drafter has room. A request's context and the drafter come before the means (DECISIONS
+    // 216): every KV codec and every chunk is a candidate there, and what a start gives its
+    // requests orders them by the quantization rule's steps: the context each holds of its own,
+    // then the longest request; at the same steps the storages and the drafter the rule weighs,
+    // then the worth, which prices the rougher codec's error and the narrower chunk's prompts
+    // (without a reference card on the board's own estimate). A drafter counts as on the steps
+    // above (DECISIONS 188): while it leaves the longest request what runtime::drafter_keeps asks
+    // beside the best plain decode's at the default chunk. Else plain decode is served. Below the
+    // asked context the plan's survival rung warns as before.
     const std::uint32_t asked = task.contexts.empty() ? 0 : task.contexts.back();
-    bool beyond_defaults      = false;
-    // The context each stream is served: its own up to the asked one, else its survival rung's.
+    bool beyond_defaults      = false; // chosen among those, not the rule's own
+    bool drafter_kept         = false; // for the drafter, where plain decode was the rule's own
+    // The context each stream is served: its own up to the asked one, that of the pool the rule
+    // keeps for a drafter, else its survival rung's.
     const auto served_of = [&](const Scored& s) {
         const OwnContext held = held_of(s);
-        return held.tokens != 0 ? std::min(held.tokens, asked) : held.survival;
+        if (held.tokens != 0) { return std::min(held.tokens, asked); }
+        return held.pool_contexts != 0 ? held.pool_context : held.survival;
     };
-    if (!chosen) {
-        const auto most = [&](const auto& admitted) -> std::optional<std::size_t> {
+    const auto plain    = [&](const Scored& s) { return s.candidate.drafter == 0; };
+    const auto own_step = [&](const Scored& s) -> std::uint32_t {
+        const OwnContext held = held_of(s);
+        for (const std::uint32_t step : task.contexts) {
+            if (held.holds(step)) { return step; }
+        }
+        return 0;
+    };
+    if (!chosen || out.drafterless || settled < task.contexts.front()) {
+        // Plain decode chosen beside drafters with room: the worth's, whatever the means.
+        const bool plain_wins = chosen && plain(out.scored[*chosen]) && !out.drafterless;
+        const auto before     = std::tuple{out, chosen, settled, resolved, anchor, priced};
+        widened               = 0; // `eligible` is the rule's own drafter again
+        // The longest request the start that serves a candidate takes, and the step it holds: an
+        // asked context, below them their last one halved.
+        const auto reach = [&](const Scored& s) {
+            return std::max(
+                {s.longest, s.own_context, served_of(s), s.pool_contexts * s.pool_context});
+        };
+        const auto step_of = [&](std::uint32_t tokens) -> std::uint32_t {
+            for (const std::uint32_t step : task.contexts) {
+                if (tokens >= step) { return step; }
+            }
+            std::uint32_t step = asked;
+            while (step > tokens) { step /= 2; }
+            return step;
+        };
+        // The rule's own storages: beside a reference card those the worth weighs, without one the
+        // default codec at the default chunk. Another drafter of the model that holds the step in
+        // them comes before the rule's own over a rougher codec.
+        const auto usual = [&](const Scored& s) {
+            return ref ? stored(s)
+                       : s.candidate.kv == default_kv && s.candidate.chunk == default_chunk;
+        };
+        const auto gives = [&](const Scored& s) {
+            return std::tuple{own_step(s), step_of(reach(s)), usual(s), weighed(s)};
+        };
+        const auto worth = [&](const Scored& s) {
+            return ref ? s.worth : -std::log(s.seconds) - task.accuracy_weight * s.accuracy.kld;
+        };
+        const auto best_of = [&](const auto& admitted) -> std::optional<std::size_t> {
             std::optional<std::size_t> best;
             for (std::size_t i = 0; i < out.scored.size(); ++i) {
-                const Scored& s         = out.scored[i];
-                const std::uint32_t own = served_of(s);
-                if (own == 0 || !admitted(s)) { continue; }
-                const std::uint32_t best_own = best ? served_of(out.scored[*best]) : 0;
-                if (!best || own > best_own ||
-                    (own == best_own && better(s, i, out.scored[*best], *best))) {
+                const Scored& s = out.scored[i];
+                if (served_of(s) == 0 || !runs(s) || !admitted(s)) { continue; }
+                if (!best) {
                     best = i;
+                    continue;
                 }
+                const Scored& b = out.scored[*best];
+                const auto x = gives(s), y = gives(b);
+                const double gap         = worth(s) - worth(b);
+                const std::uint32_t wide = s.candidate.chunk, other = b.candidate.chunk;
+                // Where the estimate prices no chunk (Q8_0 on Turing), the wider one: it costs no
+                // prompt anything.
+                const bool above = x != y                      ? x > y
+                                   : std::abs(gap) > kWorthTie ? gap > 0
+                                   : wide != other             ? wide > other
+                                                               : better(s, i, b, *best);
+                if (above) { best = i; }
             }
             return best;
         };
-        // The context the pick settles on: the largest asked step it holds, as settle() takes,
-        // else the context it is served. The candidates are scored again at it before the worth
-        // breaks the ties (Codex on #1603: a 1,024-token rung was ranked by the long request of
-        // the last step settle() tried, which it cannot serve).
-        const auto settle_at = [&](std::size_t i) {
-            const OwnContext held = held_of(out.scored[i]);
-            for (const std::uint32_t context : task.contexts) {
-                if (held.holds(context)) { return context; }
-            }
-            return served_of(out.scored[i]);
-        };
+        // The candidates are scored again at the step the pick reached before the worth breaks the
+        // ties (Codex on #1603: a 1,024-token rung was ranked by the long request of the last step
+        // settle() tried, which it cannot serve).
         const auto pick = [&](const auto& admitted) -> std::optional<std::size_t> {
-            const std::optional<std::size_t> first = most(admitted);
+            const std::optional<std::size_t> first = best_of(admitted);
             if (!first) { return first; }
-            settled     = settle_at(*first);
-            Task at     = task;
-            at.contexts = {settled};
+            const std::uint32_t own = own_step(out.scored[*first]);
+            Task at                 = task;
+            at.contexts             = {own != 0 ? own : step_of(reach(out.scored[*first]))};
             if (at.long_prompt() != priced.long_prompt()) {
                 for (Scored& s : out.scored) {
                     s = score(model, reference_model, card, ref, quant, s.candidate, at,
@@ -3017,27 +3097,50 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
                 }
                 priced = at;
             }
-            return most(admitted);
+            const std::size_t last = *best_of(admitted);
+            settled                = own != 0 ? own : served_of(out.scored[last]);
+            return last;
         };
-        const auto drafter_taken = [&](const Scored& s) { return s.candidate.drafter != 0; };
-        chosen                   = pick([&](const Scored& s) {
-            return eligible(s) && (model.drafters.empty() || s.candidate.drafter != 0);
-        });
-        if (!chosen) { chosen = pick(drafter_taken); }
-        // Plain decode only for a model without drafters: one whose drafters hold nothing keeps
-        // its defaults (no choice), and the start fits its drafter as before. Plain decode picked
-        // here served RTX 5070 Ti Qwen3.8-27B UD-IQ4_XS at 57 / 199 / 279 tok/s (C1 / C4 / C8)
-        // where mtp:5 on its survival rung ran 113 / 322 / 463 (its default_drafter was 0: the
-        // axis's base plans no drafter there, while the start serves the profile's).
-        // Beside a pinned pool nothing smaller can be fitted afterwards (Task::pool_pinned).
-        if (!chosen && (model.drafters.empty() || task.pool_pinned)) {
-            chosen = pick([](const Scored&) { return true; });
+        if (const auto bare = best_of(plain)) { plain_reach = reach(out.scored[*bare]); }
+        // An explicit --spec has no plain decode beside it: it stays with what it holds.
+        const auto drafting = [&](const Scored& s) {
+            return !plain(s) && reach(s) >= runtime::drafter_keeps(plain_reach);
+        };
+        std::optional<std::size_t> room;
+        if (!pins.chunk) { add_narrow(runs); }
+        if (!plain_wins) {
+            room = pick(drafting);
+            if (!room && !pins.chunk && model.moe()) {
+                add_narrow([&](const Scored& s) { return !plain(s) && runs(s); }, true);
+                room = pick(drafting);
+            }
         }
-        if (chosen) {
-            beyond_defaults = true;
-            anchor          = *chosen;
+        if (!room) { room = pick(plain); }
+        // Over the rule's own means only for a longer step, or for the drafter on one of the steps
+        // (the asked one, where a context is asked). Plain decode over the profile's own drafter,
+        // which has no plain decode weighed beside it without a reference card, by the same
+        // measure.
+        const auto gains = [&](const Scored& r, const Scored& own) {
+            if (plain(own) && !plain(r)) { return own_step(r) != 0; }
+            const bool kept = plain(r) && !plain(own) && (out.drafter_by_worth || drafting(own));
+            return !kept && own_step(r) > own_step(own);
+        };
+        if (chosen && !gains(out.scored[*room], out.scored[*chosen])) {
+            std::tie(out, chosen, settled, resolved, anchor, priced) = before;
+        } else if (room) {
+            const Scored& s   = out.scored[*room];
+            drafter_kept      = out.drafterless && !plain(s);
+            chosen            = room;
+            beyond_defaults   = true;
+            anchor            = *room;
+            resolved          = false;
+            out.plain_context = 0;
+            out.for_room      = !stored(s) || s.candidate.chunk < default_chunk;
+            out.drafterless   = plain(s) && !plain_wins && !pins.drafter && !model.drafters.empty();
         }
     }
+    // A drafter the rule's own candidates keep at a narrower chunk (DECISIONS 197) is for room too.
+    if (chosen && out.scored[*chosen].candidate.chunk < default_chunk) { out.for_room = true; }
     const Resolution& band =
         resolution_for(bands, chosen ? out.scored[anchor].decision_basis : SpeedBasis::Own);
     out.resolution         = band.rms;
@@ -3092,8 +3195,21 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
             }
         }
     }
+    // The plain decode of a larger worth that the drafter came before (its KV codec errs less).
+    const Scored* finer = nullptr;
+    if (out.by_worth && !pins.drafter && !plain(c)) {
+        for (const Scored& s : out.scored) {
+            if (plain(s) && eligible(s) && s.fits &&
+                s.worth > (finer != nullptr ? finer->worth : c.worth) + kWorthTie) {
+                finer = &s;
+            }
+        }
+    }
+    // Below its steps a candidate is served on a rung whose pool the streams share.
+    const bool each = !beyond_defaults || c.own_context >= settled;
     out.why =
-        quant.label + ": every stream holds " + std::to_string(settled) + " tokens" +
+        quant.label + (each ? ": every stream holds " : ": one request holds up to ") +
+        std::to_string(settled) + " tokens" +
         (out.plain_context != 0
              ? " beside the drafter (" + std::to_string(out.plain_context) + " only without one)"
              : std::string()) +
@@ -3128,15 +3244,28 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
                                   ": the fastest prefill on the reference card"
                             : "") +
         (narrowed && c.candidate.chunk < default_chunk
-             ? "; chunk " + std::to_string(c.candidate.chunk) + ": the drafter has no room at " +
+             ? "; chunk " + std::to_string(c.candidate.chunk) +
+                   (beyond_defaults ? ": a longer request than at "
+                                    : ": the drafter has no room at ") +
                    std::to_string(default_chunk)
              : std::string()) +
         (model.drafters.empty() ? std::string() : "; speculation " + c.drafter) +
+        (finer != nullptr ? " (plain decode has room for KV " +
+                                std::string(kv_cache_storage_name(finer->candidate.kv)) +
+                                " and would take " + fixed(finer->decision_seconds, 2) + " s)"
+                          : std::string()) +
+        (out.drafterless ? " (beside a drafter a request would have less than " +
+                               std::to_string(runtime::drafter_keeps(plain_reach)) + " of the " +
+                               std::to_string(plain_reach) + " tokens it has without one)"
+                         : std::string()) +
         (!beyond_defaults ? std::string()
-         : settled < asked
+         : drafter_kept   ? "; no drafter has room among the candidates the rule weighs: the best "
+                            "beyond them"
+         : settled < asked || !each
              ? "; no candidate holds " + std::to_string(asked) + " tokens for each of " +
-                   std::to_string(task.concurrency) + " streams: the one holding the most"
-             : "; the candidates the rule weighs hold no " + std::to_string(asked) +
+                   std::to_string(task.concurrency) +
+                   " streams: the best of those with the longest request"
+             : "; the candidates the rule weighs hold no " + std::to_string(settled) +
                    " tokens for each of " + std::to_string(task.concurrency) +
                    " streams: the best that does beyond them");
     // The coupled storages' other values beside the chosen (to explain them; never chosen).
@@ -3183,12 +3312,11 @@ namespace {
 // Between two candidates of equal KLD (#918: the drafters of one set of storages, whose accuracy
 // terms are the same), the fewer seconds by more than the tie, then the lower index: the index
 // alone handed the pick to the earliest listed, often plain decode, whatever the drafters' worth.
-// As fast: the drafter faster at the lighter loads (lighter_load_order, #1344), then the index.
+// As fast: the index.
 bool faster_or_first(const Scored& s, std::size_t i, const Scored& p, std::size_t at) noexcept {
     const double gap = std::log(s.decision_seconds / p.decision_seconds);
     if (gap < -kWorthTie) { return true; }
     if (gap > kWorthTie) { return false; }
-    if (const int order = lighter_load_order(s, p); order != 0) { return order > 0; }
     return i < at;
 }
 
@@ -3403,11 +3531,6 @@ std::vector<Alternative> explain(const Choice& choice) {
                        held_context(s) != held_context(chosen)) {
                 alt.why_code = "tie_context";
                 alt.why_not  = "the same worth: the chosen keeps more context per stream";
-            } else if (std::abs(s.worth - chosen.worth) <= kWorthTie &&
-                       lighter_load_order(chosen, s) > 0) {
-                alt.why_code = "tie_lighter_load";
-                alt.why_not  = "the same worth at the asked streams: the chosen's drafter decodes "
-                               "faster at the most streams below them where the two differ";
             } else if (std::abs(s.worth - chosen.worth) <= kWorthTie) {
                 alt.why_code = "tie_order";
                 alt.why_not  = axis == Axis::Activations
