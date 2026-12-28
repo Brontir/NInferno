@@ -2,6 +2,7 @@
 // mathematics, evaluated from the represented (BF16 / FP32) inputs.
 #include "core/device.h"
 #include "ninferno/ops/inkling2.h"
+#include "ninferno/ops/linear.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
 
@@ -204,6 +205,43 @@ int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed) {
                              history, PointwiseCriterion{1e-6, 1e-6});
     }
     return failures;
+}
+
+int projection_pair_case(int t) {
+    constexpr int n = 2304, k = 64;
+    auto values       = to_device_bf16(bf16_values(k * t, 91u, -2, 2));
+    auto matrix       = to_device_bf16(bf16_values(2 * n * k, 97u, -1, 1));
+    const auto weight = [&](int size, int offset) {
+        Weight w{};
+        w.qtype  = QType::BF16;
+        w.layout = QuantLayout::Contiguous;
+        w.qdata = w.payload = static_cast<std::uint16_t*>(matrix.p) + offset;
+        w.payload_bytes     = std::size_t(size) * k * 2;
+        w.n = w.shape[0] = w.padded_shape[0] = size;
+        w.k = w.shape[1] = w.padded_shape[1] = k;
+        w.ndim                               = 2;
+        return w;
+    };
+    const auto a = weight(n, 0), b = weight(n, n * k), parent = weight(2 * n, 0);
+    DeviceBuffer result(4 * n * t), ref(4 * n * t);
+    Tensor x(values.p, DType::BF16, {k, t});
+    const auto plane = [&](auto& buf, int index) {
+        return Tensor(static_cast<std::uint16_t*>(buf.p) + index * n * t, DType::BF16, {n, t});
+    };
+    auto gain = plane(result, 0), forget = plane(result, 1), ga = plane(ref, 0), fb = plane(ref, 1);
+    DeviceArena work(4U << 20);
+    DeviceContext device;
+    ops::linear(x, a, ga, ops::LinearPolicy::A16Only, work, device.stream);
+    ops::linear(x, b, fb, ops::LinearPolicy::A16Only, work, device.stream);
+    const bool ran =
+        ops::try_inkling2_control_pair(x, a, b, parent, gain, forget, work, device.stream);
+    cuda_synchronize(device.stream);
+    if (ops::try_inkling2_control_pair(x, b, a, parent, gain, forget, work, device.stream))
+        return 1;
+    if (ops::try_inkling2_control_pair(x, a, b, parent, gain, gain, work, device.stream)) return 1;
+    if (!ran) return 0;
+    return verify_exact("inkling2_control_pair", from_device<std::uint16_t>(ref, 2 * n * t),
+                        from_device<std::uint16_t>(result, 2 * n * t));
 }
 
 int control_norm_case(int h, int t, int count) {
@@ -509,6 +547,7 @@ int main() {
         return 77;
     }
     int failures = 0;
+    for (int t : {1, 3, 16, 64}) failures += projection_pair_case(t);
     failures += control_norm_case(2304, 7, 3);
     failures += control_norm_case(2048, 5, 3);
     failures += control_norm_case(4096, 2, 3);
