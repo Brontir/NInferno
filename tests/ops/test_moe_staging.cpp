@@ -115,7 +115,32 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
         if (from_device_i32(map, experts) != slot) {
             throw std::runtime_error("incorrect slot map");
         }
-        return;
+        // A wide successor consumes this partially populated bank. No regular
+        // staging space is available. Uncovered experts must stay in place.
+        std::vector<int> wide;
+        for (int i = 0; i < 6; ++i) wide.insert(wide.end(), ids.begin(), ids.end());
+        DeviceBuffer routes = to_device_i32(wide), stats(8 * sizeof(unsigned long long));
+        stats.fill();
+        a.ids              = static_cast<int*>(routes.p);
+        a.assignments      = static_cast<int>(wide.size());
+        a.staging_slots    = 0;
+        a.prestage         = copies;
+        a.prestage_slot_of = static_cast<int*>(map.p);
+        a.stats            = static_cast<unsigned long long*>(stats.p);
+        moe::launch_stage(a, 4, false, device.stream);
+        device.synchronize();
+        std::vector<unsigned long long> counters(8);
+        const int offset = a.assignments <= a.cache.admit_assignments ? 0 : 4;
+        ++counters[offset];
+        for (int e = 0; e < experts; ++e) {
+            if (!count[e]) continue;
+            ++counters[offset + 1];
+            if (e % 3 != 0) ++counters[offset + 2];
+        }
+        if (from_device<unsigned long long>(stats, 8) != counters ||
+            from_device<Byte>(staging, expected.size()) != expected) {
+            throw std::runtime_error("incorrect prestaged counters or modified bank");
+        }
     }
     for (int e = 0; e < experts; ++e) {
         if (!count[e]) {
