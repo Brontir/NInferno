@@ -29,9 +29,6 @@ struct Qwen4RuntimeState {
     std::int32_t conv_rows    = 0;
     std::int32_t trunk_layers = 0; // trunk QSA layers (the MTP block's tail follows them)
     Tensor token_history;
-    // I32 [32, 8]: parent t - 1 of row t (-1 for row 0) for every sequence, the linear chains of
-    // a verify round.
-    Tensor chain_parents;
     // I32 [32]: ones (every row of a plain decode commits).
     Tensor ones;
     DeviceBuffer storage;
@@ -95,9 +92,6 @@ void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t st
 // stored); out BF16 [2H, S, T].
 void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor& enorm,
                     const Tensor& hnorm, float eps, Tensor& out, cudaStream_t stream);
-
-// parents[t, b] = t - 1: the linear draft chain of every sequence (device I32 [W, B]).
-void qwen4_fill_chain_parents(Tensor& parents, cudaStream_t stream);
 
 // committed[b] = accepted[b] + 1: the rows of a verify round that commit (the anchor and its
 // accepted drafts).

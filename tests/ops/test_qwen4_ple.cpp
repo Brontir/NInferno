@@ -580,7 +580,7 @@ void run_post(const PostWeights& w, PostDevice& d, const CallInputs& in, int T, 
     ops::Qwen4PleConvState st{static_cast<float*>(d.state.p), std::int64_t(kHistory) * kChannels,
                               static_cast<const std::int32_t*>(d.slots.p)};
     ops::Qwen4PleRound round;
-    if (parents) {
+    if (normalized) {
         round.parents    = static_cast<const std::int32_t*>(dpar.p);
         round.normalized = static_cast<float*>(dnorm.p);
     }
@@ -674,7 +674,7 @@ int post_chunked_case(const std::vector<int>& chunks, std::uint32_t seed) {
 
 // A speculative round: rows on a tree (or a chain given as parents), the state unchanged by the
 // call, then qwen4_ple_commit at each sequence's tip; then a plain call continues from it.
-int post_round_case(int T, int B, bool tree, std::uint32_t seed) {
+int post_round_case(int T, int B, bool tree, std::uint32_t seed, bool implicit = false) {
     const PostWeights w = make_post_weights(seed);
     auto hist           = random_history(B, seed + 3, false);
     PostDevice d        = make_state(B, hist);
@@ -691,7 +691,7 @@ int post_round_case(int T, int B, bool tree, std::uint32_t seed) {
     auto oracle_hist    = hist;
     const PostOracle o  = post_oracle(w, in.key, in.value, in.res, T, B, &parents, oracle_hist);
     std::vector<double> out, normalized;
-    run_post(w, d, in, T, B, &parents, false, false, out, &normalized);
+    run_post(w, d, in, T, B, implicit ? nullptr : &parents, implicit, implicit, out, &normalized);
     const std::string label = std::string("qwen4_ple_post round ") + (tree ? "tree" : "chain") +
                               " T=" + std::to_string(T) + " B=" + std::to_string(B);
     int failures = verify_pointwise(label, out, o.out, kPostOut);
@@ -1000,6 +1000,8 @@ int main(int argc, char** argv) {
     failures += post_chain_case({3, 1, 8}, 3, true, true, 167u);
     failures += post_chunked_case({5, 16, 1, 42}, 179u);
     failures += post_round_case(8, 3, true, 197u);
+    failures += post_round_case(32, 4, false, 198u, true);
+    failures += post_round_case(3, 5, false, 214u, true);
     failures += post_chunked_case({1, 128, 8, 9}, 199u);
     failures += post_round_case(48, 3, true, 200u);
     std::cout << (failures ? "FAIL" : "OK") << " qwen4_ple\n";

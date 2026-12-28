@@ -153,7 +153,8 @@ struct Qwen4PleConvState {
 };
 
 /**
- * A speculative round's rows (null pointers: a plain call). parents: device I32 [T, B], row t's
+ * A speculative round's rows (both null: plain call). With normalized set, null parents
+ * describe a linear chain (predecessor t - 1). Explicit parents: device I32 [T, B], row t's
  * parent within its sequence (-1: the root, whose predecessor is the committed state; a parent
  * index is < its row), T <= kQwen4PleMaxRoundRows. normalized: device FP32 [4H, N], receives
  * every row's conv input u (below) for qwen4_ple_commit. A call with a round reads the conv state

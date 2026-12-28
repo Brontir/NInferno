@@ -2352,3 +2352,38 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 3.424 → 1.952 | 1.754× | 3.968 → 2.336 | 1.699× | 1.065× |
 
 - **Decision.** The model can pass an implicit chain. Read the nine history sources in a single backwards walk before any stores. Explicit parents remain valid, with at most eight parent loads for the convolution horizon instead of 36. The separate token history follows its existing order. No changes to slot movement. Checked the complete state including guard zones, token histories, mixed rejected and accepted requests, permuted slots, and an independent path oracle.
+
+### WFP05. Evaluate speculative Qwen PLE convolution as a chain
+- **Regime.** During verification the convolution sees a regular
+  chain and must preserve old state until acceptance. Staged
+  engram tables bypass device hashing altogether.
+- **Law.** Let normalized output mark a speculative call, with an
+  omitted parent table selecting the chain. Resolve the 3, 6, 9 tap
+  distances arithmetically and skip the state update. The verify
+  call needs neither a parent fill nor a parent buffer.
+- **Frozen prediction.** 1.1–1.4× versus parent fill + post at H=2048
+  and 2560, T=4–32, B=1–16, including WFP03 normalization reuse.
+- **Acceptance.** Byte-exact residuals and normalized inputs,
+  read-only state, ordered tree and plain control calls intact.
+  Require ≥1.05× on multiple generations without reliable losses >3%.
+- **Observed.** Verify convolution. The two example columns include explicit chain construction in A and implicit chains in B.
+  All active cells across both sweeps have a geometric mean of 1.151×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the WFP03 post kernel with explicit parent generation for verify calls. Last column
+  is the minimum ratio across all 34 timed cells including controls for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H2048 B1 T8 (μs) | A/B | H2560 B4 T16 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 10.264 → 8.376 | 1.225× | 62.976 → 56.320 | 1.118× | 0.995× |
+| RTX 2080 Ti | 8.518 → 7.062 | 1.206× | 58.806 → 51.766 | 1.136× | 0.991× |
+| RTX 3090 | 7.910 → 6.464 | 1.224× | 43.968 → 38.656 | 1.137× | 0.981× |
+| RTX 4060 Ti | 8.736 → 7.300 | 1.197× | 67.326 → 58.112 | 1.159× | 0.997× |
+| RTX 4070 Ti | 7.836 → 6.592 | 1.189× | 38.400 → 33.280 | 1.154× | 0.992× |
+| RTX 4070 Ti SUPER | 6.048 → 5.262 | 1.149× | 36.542 → 32.256 | 1.133× | 0.991× |
+| RTX 4090 | 5.167 → 4.373 | 1.181× | 22.508 → 20.480 | 1.099× | 0.991× |
+| RTX 5070 Ti | 7.360 → 6.336 | 1.162× | 41.984 → 37.354 | 1.124× | 0.991× |
+| RTX 5090 | 5.184 → 4.282 | 1.211× | 21.444 → 19.768 | 1.085× | 0.979× |
+
+- **Decision.** Use the normalized output to distinguish speculative calls from ordinary ones. This lets a verify call use implicit chain indices for both hashing and convolution. Only a genuine tree needs explicit parents. The plain decode path still updates history, while verification leaves it intact. Depends on WFP04 because the chain constructor has no remaining callers and is deleted here. Checked bitwise residual and normalized values, state preservation, explicit trees, ordinary history updates, permuted slots and guard zones.

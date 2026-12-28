@@ -495,7 +495,7 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
         if (a.normalized != nullptr) { a.normalized[at] = x[0]; }
         if constexpr (!Reuse) { __syncthreads(); }
     }
-    if (tree) { return; }
+    if (a.normalized != nullptr) { return; }
 
     // Phase 3 (plain calls): each state becomes the last nine u of (state ++ rows), after every
     // read of it above.
@@ -669,10 +669,9 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
              ((B == 1 && state.slots == nullptr) ||
               state.slot_stride >= std::int64_t(channels) * kQwen4PleConvHistory),
          op, "the conv state needs a plane of 4H x 9 floats a slot");
-    need((round.parents == nullptr) == (round.normalized == nullptr), op,
-         "a round sets both parents and normalized");
-    const bool tree = round.parents != nullptr;
-    need(!tree || T <= kQwen4PleMaxRoundRows, op,
+    need(round.parents == nullptr || round.normalized != nullptr, op,
+         "a round with parents requires normalized");
+    need(round.normalized == nullptr || T <= kQwen4PleMaxRoundRows, op,
          "a round takes at most " + std::to_string(kQwen4PleMaxRoundRows) + " rows a sequence");
     need(workspace.data != nullptr &&
              workspace.bytes() >= qwen4_ple_post_workspace_bytes(N, hidden) &&
