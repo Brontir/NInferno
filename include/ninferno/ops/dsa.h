@@ -49,6 +49,25 @@ void dsa_index_keys(const Tensor& k_raw, const Tensor& norm_weight, const Tensor
                     float eps, const Tensor& positions, std::int32_t batch,
                     const DsaIndexCache& cache, cudaStream_t stream);
 
+// The sparse branch also projects a normalized query input. Its
+// [H,T] activation and destination and [H] weights and bias are
+// contiguous BF16. The stored-column mask applies only to keys.
+struct DsaQueryNorm {
+    const Tensor& input;
+    const Tensor& weight;
+    const Tensor& bias;
+    Tensor& output;
+};
+
+// Write the same keys as dsa_index_keys and the same query input as
+// layer_norm. Both outputs are disjoint from one another and the inputs.
+// Returns false, writing neither, for unsupported shapes.
+[[nodiscard]] bool try_dsa_prepare_index(const Tensor& k_raw, const Tensor& norm_weight,
+                                         const Tensor& norm_bias, float eps,
+                                         const Tensor& positions, int batch,
+                                         const DsaIndexCache& cache, const DsaQueryNorm& query,
+                                         cudaStream_t stream);
+
 /**
  * Op: each query column's key set. q is contiguous BF16 [128, H, T] (H <= kDsaMaxIndexHeads
  * indexer heads), head_weights BF16 [H, T] (the projection's raw weights). Column t at position

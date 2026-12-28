@@ -239,10 +239,57 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
                 coded ? " (one-byte KV rows)" : "", failures == 0 ? "ok" : "FAILED");
 }
 
+void test_paired_index() {
+    constexpr int h = 2688, t = 6, batch = 2;
+    const auto x = randoms(h * t, 821, -1, 1), k = randoms(kIx * t, 822, -1, 1);
+    const auto w = randoms(h, 823, 0.5F, 1.5F), b = randoms(h, 824, -0.25F, 0.25F);
+    auto dx = to_device_bf16(x), dk = to_device_bf16(k), dw = to_device_bf16(w),
+         db  = to_device_bf16(b);
+    auto row = to_device_i32({1, 0}), pos = to_device_i32({0, 1, 2, 0, 1, 2}),
+         valid = to_device_i32({1, 3});
+    auto keys  = to_device_bf16(std::vector<float>(kIx * t, 7.0F));
+    DeviceBuffer result(h * t * 2);
+    Tensor tx(dx.p, DType::BF16, {h, t}), tk(dk.p, DType::BF16, {kIx, t});
+    Tensor tw(dw.p, DType::BF16, {h}), tb(db.p, DType::BF16, {h});
+    Tensor positions(pos.p, DType::I32, {t}), out(result.p, DType::BF16, {h, t});
+    ops::DsaIndexCache cache;
+    cache.keys   = Tensor(keys.p, DType::BF16, {kIx, 3, 1, batch});
+    cache.rows   = Tensor(row.p, DType::I32, {batch});
+    cache.stored = Tensor(valid.p, DType::I32, {batch});
+    check(ops::try_dsa_prepare_index(tk, tw.slice(0, 0, kIx), tb.slice(0, 0, kIx), 1e-6F, positions,
+                                     batch, cache, {tx, tw, tb, out}, nullptr),
+          "paired call");
+    cuda_synchronize();
+    auto expected = [&](const float* a, int width, const double* y) {
+        double sum = 0, sq = 0;
+        for (int i = 0; i < width; ++i) {
+            sum += a[i];
+            sq += double(a[i]) * a[i];
+        }
+        const double mean = sum / width, inv = 1.0 / std::sqrt(sq / width - mean * mean + 1e-6);
+        for (int i = 0; i < width; ++i) {
+            const auto v = (double(a[i]) - mean) * inv * w[i] + b[i];
+            check(std::abs(v - y[i]) <= 1.e-2 * std::max(1.0, std::abs(v)), "paired index", width,
+                  i);
+        }
+    };
+    auto normed = from_device_bf16(result, h * t), cache_rows = from_device_bf16(keys, kIx * t);
+    for (int j = 0; j < t; ++j) {
+        expected(x.data() + j * h, h, normed.data() + j * h);
+        const double* dest = cache_rows.data() + ((j + 3) % 6) * kIx;
+        if (j == 1 || j == 2) {
+            for (int i = 0; i < kIx; ++i) check(dest[i] == 7.0, "masked key", j, i);
+        } else {
+            expected(k.data() + j * kIx, kIx, dest);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     if (cuda_unavailable()) return 0;
+    test_paired_index();
     run_case(40, 3, 64, 11U);       // every column sees at most top_k keys: all of them
     run_case(65, 1, 64, 13U);       // one key beyond the selection threshold
     run_case(1025, 2, 1, 17U);      // a single winner across tiles

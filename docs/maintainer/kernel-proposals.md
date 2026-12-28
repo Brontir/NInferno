@@ -7198,3 +7198,24 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Page table | 5760 | 30.043 | 27.326 | 1.099× | 0.795× | 3569 | 847 |
 | Coded rows | 4320 | 36.115 | 32.523 | 1.110× | 0.899× | 3233 | 314 |
 | BF16 sync control | 960 | 80.737 | 80.746 | 1.000× | 0.947× | 3 | 389 |
+
+### W3F19. Publish DSA index keys while preparing normalized queries
+- **Regime and cost law.** NemoChonk's sparse index path appends LayerNorm of the projected keys and then normalizes the unprojected query input. The two operations read independent data, while the key projection has already completed and no selector can run yet. Co-schedule the paged writes and the query normalization in one grid, preserving the original per-lane reductions and the key storage mask.
+- **Frozen prediction.** 1.12–1.6× for short sparse decode or verify calls T≤32 and H=2048–8192 versus the strongest published index key and LayerNorm launches in order. Verify both products exactly and keep long calls on their current routes.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.252× geometric mean over 864 GPU and shape pairs. Minimum 1.090×. Before is the faster of the two published key launch geometries (81d9eb8f4, codex/w2-cw27) plus the published affine query LayerNorm (8f814a9d1, codex/group-norms) at each tested shape. After is their joint launch. The head projections are excluded.
+- **Method.** CUDA Graph replays with 64 calls per sample below T64 and 20 calls at T64. Separate slot and paged-cache cases use the same arithmetic and the same function. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H2688 T8 paged in μs | H4608 T32 slot in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 9.172 → 7.220 | 12.532 → 10.320 | 1.256× | 1.120× |
+| RTX 2080 Ti | 7.403 → 5.487 | 9.763 → 7.852 | 1.284× | 1.150× |
+| RTX 3090 | 6.912 → 5.086 | 9.210 → 7.433 | 1.262× | 1.140× |
+| RTX 4060 Ti | 5.154 → 4.039 | 6.965 → 5.723 | 1.252× | 1.101× |
+| RTX 4070 Ti | 5.216 → 3.936 | 6.988 → 5.728 | 1.249× | 1.135× |
+| RTX 4070 Ti SUPER | 5.440 → 4.192 | 7.392 → 6.048 | 1.239× | 1.090× |
+| RTX 4090 | 5.484 → 4.058 | 7.392 → 6.045 | 1.268× | 1.139× |
+| RTX 5070 Ti | 5.958 → 4.601 | 8.094 → 6.740 | 1.233× | 1.103× |
+| RTX 5090 | 6.147 → 4.772 | 8.611 → 7.141 | 1.227× | 1.102× |
+
+- **Decision.** Use the paired call for sparse batches up to 64 rows. Larger 256-row controls averaged 1.109× with a 0.976× minimum, so retain the independent launches on wide batches.
