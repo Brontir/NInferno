@@ -349,14 +349,36 @@ __global__ __launch_bounds__(kSelectThreads) void select_kernel(const std::int32
             if ((k & mask) == prefix) atomicAdd(&hist[(k >> shift) & 255U], 1);
         }
         __syncthreads();
-        if (tid == 0) {
-            int need = s_need, bin = 255;
-            for (; bin > 0; --bin) {
-                if (hist[bin] >= need) break;
-                need -= hist[bin];
+        if (tid < 32) {
+            // Lane zero owns the largest eight bins. Count an entire
+            // lane before selecting the unique lane containing the rank.
+            int local[8];
+            int count = 0;
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                local[j] = hist[255 - 8 * tid - j];
+                count += local[j];
             }
-            s_need   = need;
-            s_prefix = prefix | (static_cast<std::uint32_t>(bin) << shift);
+            int through = count;
+#pragma unroll
+            for (int offset = 1; offset < 32; offset <<= 1) {
+                const int prev = __shfl_up_sync(0xffffffffU, through, offset);
+                if (tid >= offset) through += prev;
+            }
+            const int rank = s_need;
+            __syncwarp();
+            if (rank > through - count && rank <= through) {
+                int need = rank - (through - count);
+                int bin  = 255 - 8 * tid;
+#pragma unroll
+                for (int j = 0; j < 7; ++j) {
+                    if (need <= local[j]) break;
+                    need -= local[j];
+                    --bin;
+                }
+                s_need   = need;
+                s_prefix = prefix | (static_cast<std::uint32_t>(bin) << shift);
+            }
         }
         mask |= 255U << shift;
         __syncthreads();
