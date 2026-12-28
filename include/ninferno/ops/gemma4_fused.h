@@ -184,6 +184,10 @@ struct ResidualNormOutput {
  * branch read-only); weights contiguous BF16 [H]. H <= 8192. FP64 oracle from represented
  * inputs, rounding x' once and each output once. No workspace.
  *
+ * With one normalized output, feature may name another destination for the rounded x'.
+ * It must be BF16 [H,T] with dense columns, an optional pitch, and no overlap with
+ * any inputs or outputs.
+ *
  * join_previous: launch as a programmatic dependent of the kernel before on the stream (on a
  * device with programmatic dependent launch): the weights load before griddepcontrol.wait, x and
  * the branch after it. It pays when that kernel releases early (a projection launched with
@@ -191,15 +195,17 @@ struct ResidualNormOutput {
  */
 void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
                           float eps, float scale, std::span<const ResidualNormOutput> outputs,
-                          cudaStream_t stream, bool join_previous = false);
+                          cudaStream_t stream, bool join_previous = false,
+                          const Tensor* feature = nullptr);
 
 inline void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
                                  float eps, float scale,
                                  std::initializer_list<ResidualNormOutput> outputs,
-                                 cudaStream_t stream, bool join_previous = false) {
+                                 cudaStream_t stream, bool join_previous = false,
+                                 const Tensor* feature = nullptr) {
     gemma4_residual_norm(x, branch, post_weight, eps, scale,
                          std::span<const ResidualNormOutput>(outputs.begin(), outputs.size()),
-                         stream, join_previous);
+                         stream, join_previous, feature);
 }
 
 } // namespace ninferno::ops

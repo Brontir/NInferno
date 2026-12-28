@@ -2314,3 +2314,60 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.440 → 1.344 | 1.071× | 1.760 → 1.632 | 1.078× | 0.982× |
 
 - **Decision.** The vector path uses one set of eight values per lane up to width 4096, with the live gain count specialized for zero to three outputs. The two-vector kernel remains in use for dependent grids of 9 rows through one row per SM and for three outputs above width 3072. PDL trigger, weight preloads, dependency wait and FP32 reduction order are preserved. Checked the residual, all BF16 outputs and unrequested sentinels, plus untimed controls at 1540, 2808, 2816, 5376 and 8192.
+
+### WS67. Publish the rounded Gemma 4 layer output during its residual update
+
+- **Regime and law.** A DFlash tap consumes exactly the BF16 stream
+  produced after the final feed-forward or per-layer update. Store
+  that packet into the current feature plane while it remains live.
+  This removes one short copy launch and 2 * h * tokens read bytes.
+  Leave the stream store and normalized output unchanged.
+- **Prediction (frozen 2026-12-28).** Against 7db36fca6 plus the
+  faster WS65c copy, expect 0.50–0.80x elapsed for 1..16 tokens
+  with one or two branches and 0.75–0.95x near 64. Include plain
+  and programmatic joins when supported, H=1536..5376, multiple
+  layer pitches, reused and displaced operands. Require exact stream,
+  feature slice, guard and norm bytes, independent FP64 checks and
+  >=1.05x per target. Keep large prefills out if memory bound.
+- **Local screen.** All 220 reused cells passed (1.113–1.602x).
+  Displacing 128 MiB and rotating through distinct buffers exposed
+  28 misses at 128–512 tokens. The worst was 0.936x on [5120,512].
+  Removing an L2 read saves little when interleaved writes to the
+  full feature stack and two streams dominate external bandwidth.
+- **WS67b prediction (frozen 2026-12-28).** Limit the fused write
+  to short calls of at most 32 tokens, the same launch-bound band
+  as WS65c. Predict 0.60–0.91x elapsed there. Require all active
+  cells >=1.05x in both the reused and rotated check. Include
+  longer controls which keep the split copy, and PDL joins on
+  supporting devices.
+
+- **GPU A/B.** Against 7db36fca6 plus the WS65c copy. Two CUDA
+  graph ABBA passes per board, median of eleven event samples
+  after warm-up, 32 calls through 64 tokens and eight above.
+  The rotating check displaces 128 MiB before a graph of 4–24
+  independent input/output sets. Divide mean A by mean B per cell.
+  Min, median, max speedups and median times in us. Synthetic data,
+  H=1536..6144 and T=1..128. Ordinary launches, and programmatic
+  joins on the two Blackwell cards. Each branch type has a single
+  normalized output. Check against the FP64 oracle and exact stream,
+  feature slice, guard and norm bytes after capture and replay.
+- **Observed.** 5764/5764 target cells reached 1.05x.
+  Reused inputs reached 1.146–1.955x for 4840 cases, rotating
+  inputs 1.076–1.877x for 924 cases. The join can save more than
+  forecast when the split copy had serialized neighboring calls.
+  Two of 990 controls fell below 0.98x, to 0.976x on 5070 Ti and
+  0.977x on 4090, both arms using identical code. Each of the ten
+  original vector residual kernel text sections was byte-identical
+  before and after the patch on sm75/86/89/120a.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 524 | 5.89 | 4.71 | 1.147 | 1.261 | 1.474 | 0.989 |
+| 2080 Ti | 524 | 4.86 | 3.60 | 1.193 | 1.345 | 1.588 | 0.991 |
+| 3090 | 524 | 3.62 | 2.74 | 1.152 | 1.335 | 1.528 | 0.981 |
+| 4060 Ti | 524 | 2.76 | 2.08 | 1.076 | 1.339 | 1.573 | 0.989 |
+| 4070 Ti | 524 | 2.69 | 2.04 | 1.112 | 1.341 | 1.551 | 0.987 |
+| 4070 Ti Super | 524 | 2.77 | 2.09 | 1.095 | 1.345 | 1.527 | 0.985 |
+| 4090 | 524 | 2.88 | 2.14 | 1.151 | 1.367 | 1.546 | 0.977 |
+| 5070 Ti | 1048 | 2.94 | 2.05 | 1.148 | 1.436 | 1.948 | 0.976 |
+| 5090 | 1048 | 3.00 | 2.04 | 1.146 | 1.458 | 1.955 | 0.981 |
