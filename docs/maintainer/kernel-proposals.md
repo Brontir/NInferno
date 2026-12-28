@@ -1737,6 +1737,45 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and a parity word) would remove the plain call's second barrier (~2 us a step, 0.02 % of a
   ~10 ms token); not worth the state-contract change before the family runs e2e.
 
+### CW254. Pair GDN readout and the next state product on multi-wave grids
+
+Use the existing verification lane layout for direct Gated DeltaNet calls from seven columns on.
+Cooperatively permute pairs of Q/K halves and reduce each norm once per block. Read out one
+column and prepare the next update in the same shuffle tree. State storage precision and update
+order stay fixed. Grids at or below one block per SM retain the staged implementation. On RTX
+5090 at 16 heads an unrestricted trial fell below 0.88×.
+
+Compare the complete output and state byte for byte with the staged baseline for both normalized
+and raw Q/K, including ragged final windows. The public test forces recurrent execution across a
+16-column boundary and over successive 7, 15, 16 and 17 column calls. The selected-slot update,
+fused verify and the chunked prefill path are unchanged. Timings exclude an upstream PDL
+producer and model execution.
+
+Two A/B/B/A sweeps of CUDA Graphs on nine physical GPUs. Each leg uses the median of seven
+warmed runs over 3 to 27 calls, using generated BF16 activations and nonzero states. Sequence
+lengths 7 through 512, 16, 32, 48 and 64 value heads. The last row shows rejected single-wave
+trials, excluded from GPU rows and aggregates. A separate boundary experiment with fixed window
+increments on eight boards covered 13 intervening and smaller head counts, including odd group
+sizes. Of 4320 selected boundary samples 4320 achieved 1.05×, with a minimum of 1.059× and
+geometric mean of 1.431×. The 1296 unselected trials reached as low as 0.866×.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 48.594 | 35.443 | 1.371× | 1.064× | 576/576 |
+| RTX 2080 Ti | 50.046 | 31.088 | 1.610× | 1.103× | 576/576 |
+| RTX 3090 | 39.483 | 23.529 | 1.678× | 1.105× | 576/576 |
+| RTX 4060 Ti | 54.946 | 28.729 | 1.913× | 1.331× | 576/576 |
+| RTX 4070 Ti | 36.051 | 19.846 | 1.817× | 1.291× | 576/576 |
+| RTX 4070 Ti SUPER | 30.119 | 18.138 | 1.661× | 1.097× | 576/576 |
+| RTX 4090 | 21.279 | 14.120 | 1.507× | 1.057× | 432/432 |
+| RTX 5070 Ti | 28.759 | 18.441 | 1.560× | 1.067× | 576/576 |
+| RTX 5090 | 20.225 | 14.018 | 1.443× | 1.056× | 432/432 |
+| All targets | 35.647 | 22.035 | 1.618× | 1.056× | 4896/4896 |
+| FP32 state | 36.455 | 23.195 | 1.572× | 1.057× | 1632/1632 |
+| BF16 state | 35.455 | 21.501 | 1.649× | 1.056× | 1632/1632 |
+| FP16 state | 35.046 | 21.453 | 1.634× | 1.057× | 1632/1632 |
+| Rejected single wave | 10.996 | 10.675 | 1.030× | 0.869× | 114/288 |
+
 ### AE. MoE router top-k select on four warps at small widths (#1359, PR #1403): built before its entry
 - **Regime.** The generic MoE's SIMT router (`router_simt_kernel`) at T 1-4 (and the fused
   select-and-plan at T up to 8), E 256, k 8: Qwen3.6-35B-A3B and Qwen4-35B-A3B decode and verify
