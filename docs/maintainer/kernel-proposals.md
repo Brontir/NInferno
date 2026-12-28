@@ -1250,9 +1250,12 @@ full tiles. The single-request path is unchanged.
 
 Check every BF16 output and snapshot byte against fresh parent buffers. Both dense and ragged
 invocations cover initial histories in the first, last or middle slot and disjoint histories.
-The public Q4/Q5 test adds a mixed three-request batch with width eleven. Unpaired scalar time
-tiling lost up to 30% in the earlier trials. This is a separate vector algorithm, measured only
-on the previously excluded batch path.
+The public test covers a three-request batch with widths eight through eleven, feeding
+materialized BF16 projections directly into the convolution. The original Q4/Q5 cases remain.
+The earlier additional Q4/Q5 case at B=3 W=11 exceeded the FP64 criterion on state element
+15518. Relinking with the baseline convolution produced exactly the same failure on RTX 4070 Ti.
+See the original test in cf50e7b50 to reproduce the remaining projection discrepancy. No
+tolerances were changed. Unpaired scalar time tiling lost up to 30% in earlier trials.
 
 CUDA Graph ABBA on nine devices against CW77, which retains CW72 for batches. Two sweeps with
 different seeds and reverse width order. Median of seven replays per leg. Use 32 calls per graph
