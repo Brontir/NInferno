@@ -652,15 +652,15 @@ private:
             const Tensor places        = fb.target_places.view({columns});
             {
                 auto scope          = core.work.scope();
-                const Tensor normed = pass_.forward(
-                    core.work, fb.verify_ids.view({columns}), fb.target_positions.view({columns}),
-                    {.layers = layers,
-                     .batch  = b,
-                     .places = state.verifies_sides() ? &places : nullptr},
-                    {.max_visible_keys = envelopes.target_verify.max_visible_keys,
-                     .max_tokens       = width},
-                    Activations::Verify);
-                ops::copy_bf16_rows(normed, fb.target_hidden.view({normed.ne[0], columns}), s);
+                const Tensor output = fb.target_hidden.view({c_.hidden_size, columns});
+                pass_.forward(core.work, fb.verify_ids.view({columns}),
+                              fb.target_positions.view({columns}),
+                              {.layers = layers,
+                               .batch  = b,
+                               .places = state.verifies_sides() ? &places : nullptr},
+                              {.max_visible_keys = envelopes.target_verify.max_visible_keys,
+                               .max_tokens       = width},
+                              Activations::Verify, nullptr, nullptr, &output);
             }
             const ops::SpeculativeSideDrafts sides{.valid_columns = fb.target_valid_columns,
                                                    .places        = fb.target_places,

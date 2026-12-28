@@ -263,7 +263,8 @@ std::size_t Target::workspace_bytes(const Model& model, std::int32_t max_context
 // FUSION-SITE: gemma4_target_geglu
 void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& pos, KvBindings kv,
                         ops::Gemma4AttentionEnvelope envelope, Activations activations,
-                        const FeatureTap* tap, const Tensor* ple) const {
+                        const FeatureTap* tap, const Tensor* ple,
+                        const Tensor* final_output) const {
     const cudaStream_t s     = device_.stream;
     const std::int32_t t     = x.ne[1];
     const std::int32_t batch = kv.batch;
@@ -525,6 +526,8 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 layer.has_moe() ? ops::ResidualBranch{branch, &layer.post_mlp_norm, &experts,
                                                       &layer.post_moe_norm}
                                 : ops::ResidualBranch{branch};
+            // The final layer has consumed h. Its closing norm serves the verifier directly.
+            if (i + 1 == c_.layers && final_output != nullptr) h = *final_output;
             if (ple != nullptr) {
                 // The per-layer embedding block reads the stream after the feed-forward update,
                 // and the layer scalar applies after it:
@@ -569,7 +572,8 @@ void Model::embed(const Tensor& ids, Tensor& out, cudaStream_t stream) const {
 
 Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, KvBindings kv,
                            ops::Gemma4AttentionEnvelope envelope, Activations activations,
-                           const FeatureTap* tap, const Tensor* embeddings) const {
+                           const FeatureTap* tap, const Tensor* embeddings,
+                           const Tensor* final_output) const {
     const std::int32_t t = ids.ne[0];
     const auto& w        = model_.weights();
     Tensor x             = work.alloc(DType::BF16, {c_.hidden_size, t});
@@ -609,7 +613,8 @@ Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& p
     }
     if (!normalized)
         ops::rmsnorm(x, w.layers.front().input_norm, c_.rms_norm_eps, false, h, device_.stream);
-    layers(work, x, h, pos, kv, envelope, activations, tap, c_.ple() ? &ple : nullptr);
+    layers(work, x, h, pos, kv, envelope, activations, tap, c_.ple() ? &ple : nullptr,
+           final_output);
     return h;
 }
 

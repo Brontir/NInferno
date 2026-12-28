@@ -362,7 +362,8 @@ void Target::draft_embedding(const Tensor& ids, Tensor& out) {
 // FUSION-SITE: dense_out_residual_norm
 Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& pos, KvBindings kv,
                           std::int32_t session_context, ops::Gemma4AttentionEnvelope envelope,
-                          Activations activations, const FeatureTap* tap) const {
+                          Activations activations, const FeatureTap* tap,
+                          const Tensor* final_output) const {
     const cudaStream_t s     = device_.stream;
     const std::int32_t t     = ids.ne[0];
     const std::int32_t batch = kv.batch;
@@ -631,6 +632,8 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
             const Tensor* next     = last  ? &w.final_norm
                                      : pre ? &w.layers[i + 1].attention_norm
                                            : nullptr;
+            // Wait until h is dead as an input. An embedding norm may have swapped x and h.
+            if (last && final_output != nullptr) h = *final_output;
             if (added) {
                 if (next) {
                     ops::rmsnorm(x, *next, eps, last ? c_.final_norm_unit_offset : offset, h, s);
