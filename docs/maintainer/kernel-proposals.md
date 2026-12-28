@@ -1053,6 +1053,45 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - sm_120a, with no spill: 3 % fewer instructions and 8 % less time at 0.38 waves, a dependent-chain reading not counted here.
   - No measured term explains the classic tiles' losses on sm_86 / sm_120a. The entry claims no law for them, which is why the proposal is removed and not narrowed into a variant.
 
+### CW150. Overlap Gated DeltaNet packet writes with the triangular solve
+
+Pack consecutive BF16 pairs into one aligned Q and K store per thread for the two matrix
+products. After the products, assign the first warp to the solve, the other seven to publishing
+the represented Q/K, and write the independent control fields without waiting for the solve.
+Each lane publishes its own solved column directly. This removes the last block barrier. Use a
+five-block register budget for native BF16 MMA and four for the larger conversion or FMA
+fallback.
+
+Before timing compare every byte of both output workspaces in separate buffers, including
+padding. Add an operator test with four value heads per query and raw Q/K. Extra untimed probes
+use three query heads and nine value heads at T=1,15,33,65, zero Q/K and extreme negative decay
+with both normalization modes. The unbounded direct-store prototype lost up to a quarter of
+throughput at some grid sizes. Retest the final launch bounds with new seeds and transfer cases.
+Some individual long calls remain near parity.
+
+Time only prepare_kernel against the register solve from #1940 on generated BF16 data at Qwen
+35B-A3B and 27B head counts plus two transfer geometries. Use two sweeps with different seeds,
+raw and normalized Q/K respectively, and reverse the main length order on sweep two. Each
+A/B/B/A leg uses a warmed CUDA graph, median of seven, 24 calls through T128, eight through
+T1024, three beyond. Report geometric means of paired ratios and individual minima. This
+measures neither recurrence nor generation. Invariant routes bypass this kernel.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 29.117 | 25.450 | 1.144× | 1.019× | 72/100 |
+| RTX 2080 Ti | 18.595 | 14.136 | 1.315× | 1.059× | 100/100 |
+| RTX 3090 | 8.859 | 7.594 | 1.167× | 1.021× | 94/100 |
+| RTX 4060 Ti | 9.039 | 7.392 | 1.223× | 0.989× | 92/100 |
+| RTX 4070 Ti | 6.996 | 5.775 | 1.211× | 0.988× | 96/100 |
+| RTX 4070 Ti SUPER | 6.703 | 5.592 | 1.199× | 0.999× | 96/100 |
+| RTX 4090 | 5.528 | 4.703 | 1.175× | 0.978× | 96/100 |
+| RTX 5070 Ti | 5.965 | 5.237 | 1.139× | 0.985× | 95/100 |
+| RTX 5090 | 4.537 | 3.958 | 1.146× | 0.996× | 95/100 |
+| All targets | 8.761 | 7.363 | 1.190× | 0.978× | 836/900 |
+| 16 QK / 32 V | 8.862 | 7.496 | 1.182× | 0.978× | 267/288 |
+| 16 QK / 48 V | 10.611 | 8.807 | 1.205× | 0.986× | 272/288 |
+| Transfer, 8 QK / 8, 24 or 32 V | 7.315 | 6.180 | 1.184× | 0.996× | 297/324 |
+
 ### S. The vector family's few-row int8 MMA tile, `ggml_vec.mma` (#1162): built before its entry
 - **Process breach, stated first.** The kernel (PR #1188) was built and timed before this entry
   existed (codex review of #1188, AGENTS.md). No time prediction was frozen before its grids, so
