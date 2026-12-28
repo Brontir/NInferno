@@ -2310,3 +2310,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 5.808 → 5.489 | 12.607 → 12.144 | 1.031× | 0.984× |
 
 - **Decision.** For T>32 select a 32-row or 64-row capacity when it covers 2H. Keep the 96-row implementation for larger projections. Widths up to 32 continue to use their existing unchained path.
+
+### W3F30. Fold a complete control line within one warp
+- **Regime and cost law.** The standalone GDN fold in W3F23 still launches four warps per line, communicates through shared memory and synchronizes a CTA. Map each output row to one lane. Read all sixteen chains at a constant 32-value stride and form the same pairs and quartets in registers.
+- **Frozen prediction.** 1.30× for the standalone fold for full passes, measurable benefit on producer plus fold. Compare against W3F27 and W3F23, retaining the stronger producer. Check short K and partial lines.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.180× geometric mean over 882 GPU and shape pairs. Minimum 1.019×. Both columns include the entire split-K operation, with W3F23 + W3F27 on the left. The standalone fold averaged 1.557× where independently launched, or 1.087× including its producer.
+- **Method.** CUDA Graph replays with 24 operations at T33, 12 at T64–128 and six at larger widths. Additional fold-only samples used 64 launches. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | D2048 T64 Q8 in μs | D4096 T1024 BF16 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 24.491 → 22.699 | 142.977 → 139.048 | 1.076× | 1.019× |
+| RTX 2080 Ti | 9.625 → 7.997 | 77.897 → 71.625 | 1.177× | 1.061× |
+| RTX 3090 | 7.165 → 5.811 | 48.035 → 44.752 | 1.209× | 1.064× |
+| RTX 4060 Ti | 5.412 → 4.358 | 41.707 → 39.624 | 1.183× | 1.037× |
+| RTX 4070 Ti | 5.339 → 4.224 | 25.231 → 23.876 | 1.205× | 1.054× |
+| RTX 4070 Ti SUPER | 5.260 → 4.198 | 23.552 → 22.649 | 1.197× | 1.040× |
+| RTX 4090 | 5.291 → 4.267 | 15.444 → 14.500 | 1.212× | 1.037× |
+| RTX 5070 Ti | 5.431 → 4.407 | 20.752 → 19.735 | 1.176× | 1.032× |
+| RTX 5090 | 5.506 → 4.485 | 12.083 → 11.311 | 1.191× | 1.053× |
+
+- **Decision.** Apply to every wide split-K pass (more than 32 tokens). The short split does additional strided sums and retains its prior reduction. The synthetic D512/H8 partial-line controls, with fewer than sixteen K chains, averaged 1.374× including the producer with a 1.146× minimum. They are excluded from the count.
