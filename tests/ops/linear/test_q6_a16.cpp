@@ -53,6 +53,13 @@ int q6_a16_conformance() {
     };
     failures += run_shape("Q6_A16", ActivationCompute::A16, make_q6_g64_fp16_weight,
                           {1152, 1536, 197U, Comparison::Sampled, false, kVisionLarge});
+    constexpr std::array kSlicedBanks{
+        graph(8),  graph(12), graph(20), graph(24),  graph(32),  graph(36),
+        graph(48), graph(52), graph(60), graph(68),  graph(72),  graph(64),
+        graph(80), graph(84), graph(96), graph(380), graph(384),
+    };
+    failures += run_shape("Q6_A16 sliced-K banks", ActivationCompute::A16, make_q6_g64_fp16_weight,
+                          {1152, 1536, 199U, Comparison::Sampled, false, kSlicedBanks});
     return failures;
 }
 } // namespace
