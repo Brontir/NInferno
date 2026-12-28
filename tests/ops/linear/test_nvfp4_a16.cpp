@@ -16,6 +16,9 @@ int run_nvfp4_a16() {
     for (int t : {63, 64, 65, 95, 96, 97, 127, 128, 129, 512, 1024}) invocations.push_back({t});
     for (int t : {3, 7, 11, 15, 19, 23, 27, 31, 33, 48, 65, 81, 97, 129, 193})
         invocations.push_back({t, CallForm::Policy, ops::LinearPolicy::A16Only, true});
+    // Include the transition from two 32-column slices to a 64-column tile.
+    for (int t : {40, 47, 49, 56, 61})
+        invocations.push_back({t, CallForm::Policy, ops::LinearPolicy::A16Only, true});
     invocations.push_back({1, CallForm::A16Convenience});
     invocations.push_back({33, CallForm::Policy, ops::LinearPolicy::AllowA8});
     int failures = 0;

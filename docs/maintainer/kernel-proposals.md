@@ -4964,6 +4964,56 @@ uses individual ABBA comparisons. No throughput claim for a whole model.
 | Keys only | 2.386 | 2.153 | 1.108× | 0.962× | 846/900 |
 | With queries | 3.327 | 3.029 | 1.098× | 0.969× | 816/1008 |
 | All | 2.844 | 2.578 | 1.103× | 0.962× | 1662/1908 |
+### W3L025. Flatten the NVFP4 sliced-K tile loader
+
+The 16-row, 64K-per-warp tile contains exactly one
+16-byte weight copy per CTA thread and one four-byte
+scale copy per two threads. Today each warp loops
+over rows and only the first 4–16 lanes issue the
+weight copies. Give each lane its own complete copy
+and half the lanes the scale task. Test row-major
+and scale-tile-first ownership against the original
+scatter schedule. No staging, order, cache or math
+changes. Predict 1.08–1.25×, particularly for tiles
+with few K partitions. Require ≥1.05× on a group,
+no repeated loss over 2%, and exact guarded outputs.
+
+Pilot decision: prefer scale-tile-first over row-major
+on the dual-plane NVFP4 tiles. Check public shapes,
+residual, paired and segmented outputs. Test the same
+flattening separately on FP8 before assuming the idea
+transfers. FP8 needs two full-width copies per lane
+and has no four-byte scale plane, so it may gain less.
+Do not change its staging barriers.
+
+A broader holdout exposed a repeatable regression
+on a long, two-stage dense tile and its residual add.
+The same tile has a one-stage sibling that preserves
+the K order. Compare it head to head, and test rolling
+the 68-group loop in bounded blocks to control code
+size. Reject the loader on affected schedules if a
+portable correction fails the original gate.
+
+On the 5090 a bounded unroll did not prevent losses.
+A single stage with the new loader did, even against
+the separate one-stage baseline. Use one stage for
+all four-warp, 32-column schedules, collapsing the
+split token ranges. Retain the other tilings. Compare
+again to the shipped dispatch and time both old
+stage counts on the modified two-stage ranges.
+
+Decision: retain the flattened two-plane loader and
+unify the four-warp 32-column schedules at one stage.
+On 5070 Ti and 5090, all 348 active GPU/shape/layout
+pairs matched exact bytes and guards. Two ABBA runs
+using the median of nine warmed graph samples per leg
+gave 1.095× over the shipped dispatch, minimum 0.999×.
+An extra 40 direct checks against the old one-stage
+loader averaged 1.061×. Taking the lower speedup at
+each of these widths leaves 1.086× over all 348.
+The public NVFP4 A16 linear test passed on 5070 Ti.
+Plain FP8 has a different layout and its independent
+loader transfer lost up to 20% on Ada. No FP8 change.
 
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
@@ -5085,6 +5135,22 @@ reference, partial commits and short score tiles. No inference speed claim.
 | Control | 6.869 | 6.868 | 1.000× | 0.933× | 0/4248 |
 | Active T1 | 3.977 | 2.858 | 1.391× | 1.085× | 432/432 |
 | Active T2 | 3.462 | 2.940 | 1.177× | 1.060× | 216/216 |
+### W3L026. Distribute paired K totals to output warps
+
+The NVFP4 A16 sliced-K epilogue reduces odd/even
+partners in a separate pass and then finishes all
+columns in warp zero. Publish K fragments once and
+let warps own independent eight-column strips,
+loading partners in original pairwise order. Keep
+the K order, accumulation and scale untouched.
+Predict ≥1.05× for 32–64 output tokens if the
+extra shared loads overlap arithmetic. Require no
+repeated loss over 2% and byte-level agreement.
+Try both this and the flattened loader separately.
+
+Decision: reject. The pilot on 5070 Ti and 5090 gave
+1.006× and 1.003× on 24 pairs each. One 16-column
+tile repeatedly lost more than 2%.
 
 ### AG. MoE expert offload: prefill prestaging beside the next layer's attention (#1578, PR #1580)
 - **Regime.** Generic MoE under `--expert-offload`, a prefill-width call (at least 8 assignments an
