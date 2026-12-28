@@ -455,14 +455,23 @@ void MtpPass::propose(DeviceArena& work, const Tensor& u, Tensor& logits, Tensor
     const cudaStream_t s = device_.stream;
     const std::int32_t b = u.ne[1];
     auto scope           = work.scope();
-    Tensor bias          = work.alloc(DType::BF16, {c_.hidden_size});
-    CUDA_CHECK(cudaMemsetAsync(bias.data, 0, bias.bytes(), s));
-    Tensor normed = work.alloc(DType::BF16, {c_.hidden_size, b});
+    // The shortcut head already produced the normalized hidden. All
+    // normal callers use separate scratch logits. Retain the old copy
+    // when an overlapping destination would invalidate the projection.
+    Tensor normed = u;
     if (mtp_.shortcut) {
-        // NemoChonk: forward() already normed u.
-        CUDA_CHECK(cudaMemcpyAsync(normed.data, u.data, u.bytes(), cudaMemcpyDeviceToDevice, s));
+        if (overlaps(u, logits)) {
+            normed = work.alloc(DType::BF16, {c_.hidden_size, b});
+            CUDA_CHECK(
+                cudaMemcpyAsync(normed.data, u.data, u.bytes(), cudaMemcpyDeviceToDevice, s));
+        }
     } else {
-        ops::layer_norm(u, mtp_.final_norm, bias, mtp_.layer_norm_eps, normed, s);
+        normed = work.alloc(DType::BF16, {c_.hidden_size, b});
+        if (!ops::try_layer_norm_unshifted(u, mtp_.final_norm, mtp_.layer_norm_eps, normed, s)) {
+            Tensor bias = work.alloc(DType::BF16, {c_.hidden_size});
+            CUDA_CHECK(cudaMemsetAsync(bias.data, 0, bias.bytes(), s));
+            ops::layer_norm(u, mtp_.final_norm, bias, mtp_.layer_norm_eps, normed, s);
+        }
     }
     {
         auto p          = work.scope();

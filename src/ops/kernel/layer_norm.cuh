@@ -49,6 +49,62 @@ __device__ __forceinline__ void layer_norm_update(LayerNormMoments& moments, flo
     moments.m2 += delta * (value - moments.mean);
 }
 
+// H multiple of 128. The first merge joins lanes exactly 128
+// apart. All later pairs have equal counts, even at H=2688.
+template <int Block, bool Ragged>
+__global__ void layer_norm_unshifted_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
+                                            __nv_bfloat16* out, int d, float eps) {
+    const std::int64_t base = std::int64_t(blockIdx.x) * d;
+    LayerNormMoments local{0.0F, 0.0F, 0};
+    for (int i = threadIdx.x; i < d; i += Block) {
+        layer_norm_update(local, __bfloat162float(x[base + i]));
+    }
+    __shared__ float means[Block];
+    __shared__ float sums[Block];
+    int lane    = threadIdx.x;
+    means[lane] = local.mean;
+    sums[lane]  = local.m2;
+    __syncthreads();
+#pragma unroll
+    for (int offset = Block / 2; offset >= 32; offset >>= 1) {
+        if (lane < offset) {
+            if (Ragged && offset == Block / 2) {
+                const LayerNormMoments other{means[lane + offset], sums[lane + offset], d / Block};
+                local = layer_norm_merge(local, other);
+            } else {
+                const float delta = means[lane + offset] - local.mean;
+                local.mean += delta * 0.5F;
+                local.m2 =
+                    local.m2 + sums[lane + offset] + delta * delta * (float(d) / float(4 * offset));
+            }
+            means[lane] = local.mean;
+            sums[lane]  = local.m2;
+        }
+        __syncthreads();
+    }
+    if (lane < 32) {
+#pragma unroll
+        for (int step = 16; step > 0; step >>= 1) {
+            const float delta = __shfl_down_sync(0xffffffffu, local.mean, step) - local.mean;
+            const float other = __shfl_down_sync(0xffffffffu, local.m2, step);
+            local.mean += delta * 0.5F;
+            local.m2 = local.m2 + other + delta * delta * (float(d) / float(4 * step));
+        }
+        if (lane == 0) {
+            means[0] = local.mean;
+            sums[0]  = rsqrtf(local.m2 / float(d) + eps);
+        }
+    }
+    __syncthreads();
+    const float mean = means[0], inv = sums[0];
+    for (int i = lane; i < d; i += Block) {
+        const float value = (__bfloat162float(x[base + i]) - mean) * inv;
+        // The previous affine transform had an exact positive-zero bias.
+        out[base + i] = __float2bfloat16_rn(__fmaf_rn(value, __bfloat162float(weight[i]), 0.0F));
+    }
+}
+
+
 template <int Block>
 __launch_bounds__(Block) __global__
     void layer_norm_d1152_warp_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,

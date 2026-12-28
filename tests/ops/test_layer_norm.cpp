@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -95,6 +96,53 @@ int run_case(const char* label, std::int32_t rows, std::uint32_t seed, bool near
     return failures;
 }
 
+int test_unshifted(int width, int rows) {
+    const auto n = std::size_t(width) * rows;
+    std::vector<float> x(n), weight(width), bias(width, 0.0F);
+    fill_uniform(x, 1011 + rows, -4.0F, 4.0F);
+    fill_uniform(weight, 1013 + width, -1.5F, 1.5F);
+    weight[0] = -0.0F;
+    weight[1] = 0.0F;
+    round_to_bf16(x);
+    round_to_bf16(weight);
+    const auto dx = norm::make_input(x, false), dw = norm::make_input(weight, false);
+    const auto db = norm::make_input(bias, false);
+    GuardedDeviceBuffer a(n * 2), b(n * 2);
+    Tensor tx(dx.data, DType::BF16, {width, rows}), tw(dw.data, DType::BF16, {width});
+    Tensor ta(a.data(), DType::BF16, {width, rows}), tb(b.data(), DType::BF16, {width, rows});
+    const Tensor shift(db.data, DType::BF16, {width});
+    if (ops::try_layer_norm_unshifted(tx, tw, kEps, tx, nullptr) ||
+        ops::try_layer_norm_unshifted(tx, tw, 0.0F, tb, nullptr)) {
+        return 1;
+    }
+    const bool ok = ops::try_layer_norm_unshifted(tx, tw, kEps, tb, nullptr);
+    if (width % 128 != 0 || rows > 16) { return ok ? 1 : 0; }
+    if (!ok) { return 1; }
+    ops::layer_norm(tx, tw, shift, kEps, ta, nullptr);
+    cuda_synchronize();
+    auto actual          = from_device_bf16(tb.data, n);
+    const auto reference = from_device_bf16(ta.data, n);
+    if (std::memcmp(actual.data(), reference.data(), n * sizeof(float)) != 0) { return 1; }
+    std::vector<double> oracle;
+    for (int row = 0; row < rows; row++) {
+        double sum = 0, squares = 0;
+        for (int i = 0; i < width; ++i) {
+            const double v = x[row * width + i];
+            sum += v;
+            squares += v * v;
+        }
+        const double mean = sum / width,
+                     inv  = 1.0 / std::sqrt(squares / width - mean * mean + kEps);
+        for (int i = 0; i < width; ++i) {
+            oracle.push_back((x[row * width + i] - mean) * inv * weight[i]);
+        }
+    }
+    return verify_reduction("unshifted layer norm", actual, oracle, layer_norm_bf16_criterion()) +
+           norm::verify_output_storage("unshifted output", b, false) +
+           norm::verify_preserved("unshifted input", dx) +
+           norm::verify_preserved("unshifted weight", dw);
+}
+
 } // namespace
 
 int main() {
@@ -104,6 +152,10 @@ int main() {
     }
 
     int failures = 0;
+    for (const int width : {2048, 2176, 2304, 2688, 4096, 4608, 5376, 8192, 8193}) {
+        for (const int rows : {1, 7, 17}) { failures += test_unshifted(width, rows); }
+    }
+
     failures += run_case("layer_norm vision [1152,1]", 1, 3101U);
     failures += run_case("layer_norm vision [1152,256]", 256, 3102U);
     failures += run_case("layer_norm vision [1152,4096]", 4096, 3103U);
