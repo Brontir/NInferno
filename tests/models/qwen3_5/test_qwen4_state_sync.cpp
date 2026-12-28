@@ -15,7 +15,7 @@ namespace ex = ninferno::models::qwen3_5::execution;
 
 // Store two live sequences into permuted slots, clear the working buffers,
 // then restore to different rows. Invalid mappings must remain untouched.
-bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp) {
+bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp, bool decode = false) {
     constexpr int channels = 8192, slots = 4, rows = 6, keys = 128 * 4;
     const int layers = trunk + 1;
     DeviceBuffer plane(std::size_t(channels) * 10 * slots * sizeof(float));
@@ -44,8 +44,18 @@ bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp) {
                                    cudaMemcpyHostToDevice, device.stream));
         device.synchronize(); // The host arrays are reused or released on the next iteration.
     }
-    ex::qwen4_state_store(state, ids, Tensor(src.p, DType::I32, {slots}), slots, axes,
-                          device.stream, mtp);
+    if (decode) {
+        auto ids_now = to_device_i32({29, 31, 37, 41});
+        ex::qwen4_decode_state_store(state, ids, Tensor(src.p, DType::I32, {slots}), slots, axes,
+                                     static_cast<const std::int32_t*>(ids_now.p), device.stream);
+        device.synchronize();
+        tokens = {31, 2, 5, 7, 29, 11, 41, 17};
+        if (from_device<std::int32_t>(state.token_history.data, tokens.size()) != tokens)
+            return false;
+    } else {
+        ex::qwen4_state_store(state, ids, Tensor(src.p, DType::I32, {slots}), slots, axes,
+                              device.stream, mtp);
+    }
     CUDA_CHECK(cudaMemsetAsync(state.tail_storage.p, 0, state.tail_storage.bytes, device.stream));
     CUDA_CHECK(cudaMemsetAsync(state.token_history.data, 0, tokens.size() * 4, device.stream));
     ex::qwen4_state_load(state, ids, Tensor(dst.p, DType::I32, {slots}), slots, device.stream, mtp);
@@ -82,7 +92,8 @@ int main() {
     for (int trunk : {0, 1, 10, 16})
         for (int axes : {1, 3})
             for (bool mtp : {false, true}) {
-                if (!check_roundtrip(device, trunk, axes, mtp)) {
+                if (!check_roundtrip(device, trunk, axes, mtp) ||
+                    (!mtp && !check_roundtrip(device, trunk, axes, false, true))) {
                     std::cerr << "Qwen4 state mismatch for layers=" << trunk << " axes=" << axes
                               << " mtp=" << mtp << '\n';
                     return 1;

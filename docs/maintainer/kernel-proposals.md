@@ -2309,3 +2309,36 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 3.835 → 1.284 | 2.987× | 4.420 → 1.248 | 3.541× | 0.996× |
 
 - **Decision.** Separate layers own disjoint key and position ranges. Allocate a block to each layer and sequence, keeping a single writer for token history. Use the original schedule when a call has no layer tails or just one. Trunk and MTP storage, inactive mappings and axis semantics stay unchanged. Checked an independent host reconstruction of every moved byte, token-only history, inactive slots and rows, permuted row mappings, MTP-only tails and one-axis position expansion.
+
+### WFX06. Advance Qwen4 decode history during state storage
+- **Regime.** A plain decode replaces each sequence's newest token
+  before synchronizing the trunk QSA tails into its state slot.
+- **Law.** One thread of the first store block owns both token IDs.
+  Read the prior newest once and publish the new pair to both
+  working memory and the persistent slot. Drop the standalone launch.
+- **Frozen prediction.** 1.25–1.65× over advance_tokens_kernel followed
+  by the split state store in bc4cfdc1a, for 1–8 rows and 0–16 layers.
+- **Acceptance.** Byte-exact slots, working history, both RoPE layouts
+  and untouched MTP layers. Require ≥1.05× on multiple generations,
+  no reliable losses above 3%.
+- **Observed.** Decode history and trunk store.
+  All active cells across both sweeps have a geometric mean of 1.564×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the advance kernel followed by #1855 state storage. Last column
+  is the minimum ratio across all 40 timed cells including controls for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | 10 layers B1 A1 (μs) | A/B | 16 layers B8 A3 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.472 → 2.232 | 1.556× | 3.424 → 2.184 | 1.568× | 1.551× |
+| RTX 2080 Ti | 2.670 → 1.639 | 1.629× | 2.745 → 1.699 | 1.616× | 1.605× |
+| RTX 3090 | 2.599 → 1.682 | 1.545× | 2.587 → 1.696 | 1.526× | 1.526× |
+| RTX 4060 Ti | 1.965 → 1.255 | 1.565× | 2.088 → 1.344 | 1.554× | 1.512× |
+| RTX 4070 Ti | 1.906 → 1.232 | 1.547× | 1.982 → 1.280 | 1.549× | 1.526× |
+| RTX 4070 Ti SUPER | 1.984 → 1.294 | 1.533× | 2.015 → 1.331 | 1.514× | 1.475× |
+| RTX 4090 | 2.192 → 1.395 | 1.571× | 2.155 → 1.360 | 1.585× | 1.535× |
+| RTX 5070 Ti | 2.040 → 1.402 | 1.456× | 2.041 → 1.433 | 1.424× | 1.424× |
+| RTX 5090 | 1.996 → 1.381 | 1.446× | 2.053 → 1.413 | 1.453× | 1.412× |
+
+- **Decision.** The only caller of advance_tokens_kernel has a single token per sequence. A single thread now publishes the new ID and its predecessor to both working history and the persistent slot. Other CTAs store their QSA tails as before. The verify, MTP and prefill paths retain the original store semantics. Checked the entire persistent plane and working token, key and position buffers against a CPU layout oracle, inactive rows, permuted slots and both RoPE layouts.

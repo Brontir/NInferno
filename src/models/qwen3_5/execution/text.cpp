@@ -909,10 +909,9 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
             const Tensor committed = q4_state().ones.slice(0, 0, batch);
             Tensor head = work_.alloc(DType::BF16, {dimension(config_.hidden_size), batch});
             qwen4_forward(x, Phase::Verify, tap, call, head, &hidden, &committed);
-            qwen4_ple_advance_tokens(q4_state(), static_cast<const std::int32_t*>(ids.data), 1,
-                                     batch, destination, stream);
-            qwen4_state_store(q4_state(), destination, kv_table_rows, batch,
-                              static_cast<std::int32_t>(rope_positions.numel() / batch), stream);
+            qwen4_decode_state_store(q4_state(), destination, kv_table_rows, batch,
+                                     static_cast<std::int32_t>(rope_positions.numel() / batch),
+                                     static_cast<const std::int32_t*>(ids.data), stream);
             project(head, *lm_head_, logits, work_, stream);
         } else {
             run_layers(x, Phase::Verify, tap);

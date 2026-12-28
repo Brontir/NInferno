@@ -109,11 +109,10 @@ void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
                           const std::int32_t* destination, std::int32_t sequences,
                           cudaStream_t stream);
 
-// After a plain call of `rows` rows a sequence: the token history of slot slots[b] (device I32
-// [B]) becomes its last two tokens, tokens[t + rows * b] (device I32), older entries shifting in
-// where rows < 2.
-void qwen4_ple_advance_tokens(Qwen4RuntimeState& state, const std::int32_t* tokens,
-                              std::int32_t rows, std::int32_t sequences, const std::int32_t* slots,
-                              cudaStream_t stream);
+// A plain decode advances the two-token history at each slot before storing the
+// trunk state. tokens: one device I32 per sequence.
+void qwen4_decode_state_store(Qwen4RuntimeState& state, const std::int32_t* slots,
+                              const Tensor& rows, std::int32_t sequences, std::int32_t axes,
+                              const std::int32_t* tokens, cudaStream_t stream);
 
 } // namespace ninferno::models::qwen3_5::execution
