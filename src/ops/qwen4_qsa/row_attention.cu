@@ -83,6 +83,14 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
                     issue(qsa_row_kernel<Group, false, kWarps, true>);
                 else
                     issue(kernel);
+            } else if constexpr (Group == 8) {
+                // On short prompts use four warps for a whole CTA's output.
+                // Larger selections favor fewer copies of QK and softmax.
+                if (words <= 2)
+                    qsa_row_kernel<Group, true, 4><<<grid, 128, kSharedBytes, stream>>>(
+                        q, view, rows, row_blocks, words, partials, scale_l2, gate, out);
+                else
+                    issue(kernel);
             } else
                 issue(kernel);
             CUDA_CHECK(cudaGetLastError());

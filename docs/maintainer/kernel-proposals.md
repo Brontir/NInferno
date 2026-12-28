@@ -2427,3 +2427,52 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Forced holes | 3388 | 18.514 | 16.489 | 1.123× | 0.964× | 3274 | 8 |
 | Compact | 4784 | 13.738 | 12.027 | 1.142× | 0.975× | 4730 | 7 |
 | Full | 6212 | 23.297 | 20.764 | 1.122× | 0.964× | 5985 | 9 |
+
+### NA14. Separate output dimension work between warps for long whole INT8 QSA rows
+
+- Gap-map regime and counted law. With two warps the whole CTA retains a split and an accumulated output per half D256, up to 128 float registers before QK and scales. Four warps halve these accumulators while repeating QK, trading issue for spill traffic and occupancy.
+- Prediction before timing. 1.08–1.4x speedup for whole INT8 QSA prompts of 24 heads and hundreds of selected pools. Compare with
+  NA11 on be4cf0f8b. Use Ampere through Blackwell where INT8 QSA row attention is supported. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+The predicted win on long H24 calls did not materialize. The first sweep
+went as low as 0.373x there. Four warps repeat more QK and probability work,
+but each carries half as many value dimensions. For a small number of key
+tiles this pays off with the single eight-head panel. Limit the change to
+that case, a whole-row CTA with one or two words of selection, or fewer
+than 256 addressable keys in a tight envelope. Two warps still handle
+larger prompts and 24 heads. The split path of the parent is unaffected.
+
+Compare to the identical whole-row path on NA11 at the actual SM-count
+boundary, with shuffled page tables, 1–224 prefix keys, partial final
+blocks, gates, inactive rows and intentionally sparse selections.
+Time the whole kernel without the KV append. B denotes words and D the
+baseline warp count. The operator test crosses both word boundaries with
+ragged rows. The route requires SM80+.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against NA11 on be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 3090 | 664 | 23.751 | 20.561 | 1.155× | 0.956× | 599 | 17 |
+| 4060ti | 992 | 22.464 | 19.408 | 1.157× | 0.924× | 898 | 24 |
+| 4070tis | 768 | 18.381 | 16.033 | 1.146× | 0.940× | 683 | 18 |
+| 4070ti | 768 | 19.184 | 16.705 | 1.148× | 0.948× | 671 | 31 |
+| 4090 | 464 | 16.409 | 14.082 | 1.165× | 0.956× | 443 | 5 |
+| 5070ti | 768 | 17.662 | 14.878 | 1.187× | 0.901× | 681 | 21 |
+| 5090 | 368 | 16.564 | 13.658 | 1.213× | 1.000× | 348 | 0 |
+| All | 4792 | 19.489 | 16.750 | 1.164× | 0.901× | 4323 | 116 |
+| One word | 1104 | 13.595 | 11.138 | 1.221× | 0.988× | 1058 | 7 |
+| Two words | 3312 | 21.168 | 18.396 | 1.151× | 0.901× | 2975 | 92 |

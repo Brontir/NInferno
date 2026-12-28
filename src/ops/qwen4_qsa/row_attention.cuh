@@ -216,7 +216,7 @@ __global__ void __launch_bounds__(Warps * 32, 4)
         for (int i = 0; i < 8; ++i) x[i] = w + i < w1 ? __ldg(bits + w + i) : 0U;
 #pragma unroll
         for (int i = 0; i < 8; ++i) own += __popc(x[i]);
-    }
+        }
     if (column >= live_end) own = 0;
     int count = 0, place = own;
 #pragma unroll

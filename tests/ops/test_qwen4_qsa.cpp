@@ -1282,6 +1282,17 @@ int main(int argc, char** argv) {
                 c.seed    = 7101 + seed++;
                 cases.push_back(c);
             }
+    for (int context : {127, 128, 255, 256}) {
+        Case c;
+        c.name     = "whole_short_" + std::to_string(context);
+        c.width    = 64;
+        c.contexts = {context, context - 7};
+        c.valid    = {64, 61};
+        c.storage  = KvCacheStorage::Int8Group64;
+        c.gate     = context % 2 != 0;
+        c.seed     = seed++;
+        cases.push_back(c);
+    }
     int failures = 0;
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
