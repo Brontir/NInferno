@@ -666,8 +666,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     if (!step_major) last.nb[2] *= nh;
     if (!ops::try_mamba2_gated_norm_grouped(last, z, m.output_norm, c.rms_norm_eps, gated, s)) {
         Tensor y = work.alloc(DType::BF16, {g.gate_rows(), t});
-        gdp_gather_kernel<<<t * H, 64, 0, s>>>(cbf(oe), H, nh, g.value_dim, t, step_major,
-                                               bf(y));
+        gdp_gather_kernel<<<t * H, 64, 0, s>>>(cbf(oe), H, nh, g.value_dim, t, step_major, bf(y));
         ops::mamba2_gated_norm(y, z, m.output_norm, g.value_dim, c.rms_norm_eps, gated, s);
     }
     auto os = work.scope();

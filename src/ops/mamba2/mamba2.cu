@@ -855,8 +855,8 @@ bool try_mamba2_gated_norm_grouped(const Tensor& y, const Tensor& z, const Tenso
     auto* op       = static_cast<__nv_bfloat16*>(out.data);
     const dim3 grid(groups, t);
     CUDA_CHECK(pdl::launch({grid, dim3(32), 0, stream}, device_class().features.pdl, false,
-                           gated_norm_warp_kernel<1, GroupedInput>, input, zp, z.nb[1] / 2,
-                           wp, rows, group, eps, op));
+                           gated_norm_warp_kernel<1, GroupedInput>, input, zp, z.nb[1] / 2, wp,
+                           rows, group, eps, op));
     return true;
 }
 
