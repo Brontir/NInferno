@@ -579,6 +579,15 @@ therefore time a launch behind
    there, which reads the memory to its last moment, and before a Store or SwiGLU projection
    the layer's norm, which lets the launch start under it.
 
+In the lab, `ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv --round 1`
+uses each measured weight's size for the preceding projection. Add `--round-before-bytes N`
+to try the same preceding read for every call in the plan. Give an unsigned decimal byte
+count. The projection reads whole turns up to half the timer's buffer. The eviction reads
+the rest. Zero keeps the producer and its activation writes but gives it no weight to read.
+Only runs with the option append `round_before_bytes` to the CSV, recording the requested
+count before rounding. Keep these diagnostic rows separate from ordinary fit races. The
+option has no effect on a model's startup duels.
+
 The row is timed once more without the launch, in the same turn, and the difference is the
 launch's time: what the launch hides under the kernel before it is not counted, what it
 waits for is. The second point matters where a launch may start under the one before it
@@ -731,6 +740,21 @@ writes the medians, protocol, sample and call counts, and identity to
 `fit-races.jsonl.gz` in its output directory. Each run covers one GPU. A fit takes any number of
 archives with distinct queries and a matching feature exporter for each architecture.
 
+To test sensitivity to the preceding projection, run the **same calls** a second time
+in a separate directory. For example, append `--round-before-bytes 8388608` to the
+`--fit-races --round` command for an 8 MiB request. The usual request is the size
+of the weight being timed. A smaller request moves part of the read from the
+projection to the earlier eviction. The projection uses at most half the timer
+buffer and reads whole turns of 32 KiB per SM (`filler_step`, `TuneTimer::filler`).
+Zero still launches the producer and keeps the eviction. An explicit size is
+recorded as `round_before_bytes` in the summary and each race. The collector
+checks the tuner's response on every pass.
+
+Use this as a sensitivity check. The fitter refuses these diagnostic rows in both
+`--races` and `--rounds`. The same geometry can follow a normalization or a much
+smaller projection in a captured graph. When the measured order flips, time the
+actual round before promoting either schedule.
+
 The [reproduction data](../../tools/bench/data/relative/README.md) hold the archives whose
 SHA-256 digests head `src/ops/generic/relative_model.inc`: the frozen `train.jsonl.gz` of
 10,176 groups from six development GPUs, which predates per-row identities and is known by
@@ -806,14 +830,28 @@ independent medians. The lab replay uses the first two for selection and the thi
 candidate of every held case, calls outside the serving scope of its day included. These figures do
 not measure service throughput.
 
-With `--host` the replay leaves out the calls a build serves by a kernel these sweeps never timed:
-the ring tile takes 2,675 of the 4,000. On the other 1,325 the stored fit serves a route that loses
-1.96% on average, Evidence 6.71%. It holds races of the RTX 5090 and the RTX 5070 Ti, two of the
-replay's five boards. On the three it never raced it loses 1.47% (RTX 3080, Evidence 8.51%), 2.78%
-(RTX 3070, 4.91%) and 1.03% (RTX 4060 Ti, 2.78%). The fit of DECISIONS 122 lost 1.32%, 2.60% and
-0.95% there. Its races were rows of one kernel's launches like the replay's, and the stored fit's
-are [launches as a round runs them](#a-launch-as-a-round-runs-it): the replay is a check, and
-nothing to tune a fit to.
+With `--host`, read `coverage` before the losses in `groups`. A served route without an old
+timing counts in `total` and `untimed` for its board, format and width, even on a board with
+zero scored calls. `untimed_routes` counts them by schedule. `--require-complete` makes any such
+gap a nonzero exit after the report. At be4cf0f8b, 2,488 of 4,000 calls use untimed ring
+schedules. On the remaining 1,512 the route served loses 1.85% on average, Evidence 6.91%.
+Two boards, RTX 5090 and RTX 5070 Ti, contributed races to the fit. On the others the scored
+counts out of 800 each and mean losses are 296 and 1.37% (3080), 283 and 2.66% (3070), 278 and
+1.04% (4060 Ti). A change in the scored subset can change these numbers on its own.
+
+Add `--missing-dir gaps` to the host replay to write a new directory of inputs by PCI device ID.
+For example, to check the plan on an RTX 4060 Ti build:
+
+```sh
+python3 tools/bench/route_race.py --fit-races --round --input gaps/2805.jsonl \
+    --analyzer build/tests/ninferno_route_analyzer_host --output plan-2805 --plan-only
+```
+
+A fit race takes the launch-admitted menu from the native analyzer, including new families.
+Frozen lists must still match that menu (a subset for a round). The tuner checks the actual
+launch and the collector checks the build identity. Keep any new [round timings](#a-launch-as-a-round-runs-it)
+separate from the original three passes. A fresh comparison needs all contenders under the same
+protocol. Keep these examination queries out of the fit.
 
 The stored order predates the cluster features. Preserve it as a control.
 The cluster-aware fit of #1610 used 217,466 candidates from the same training groups.

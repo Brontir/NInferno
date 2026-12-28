@@ -270,6 +270,17 @@ class RelativeFitRoundsTest(unittest.TestCase):
                     rows(bad)
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 rows(timed, timed)
+            # An explicit predecessor is diagnostic even at zero. Refuse it on either input
+            # before merging or deduplicating the same query.
+            for count in (0, 4096):
+                diagnostic = dict(timed, round_before_bytes=count)
+                for prefix in ((), (timed,)):
+                    with self.subTest(count=count, duplicate=bool(prefix)):
+                        with self.assertRaisesRegex(ValueError, "round_before_bytes"):
+                            rows(*prefix, diagnostic)
+                        source = archive("diagnostic.gz", *prefix, diagnostic)
+                        with self.assertRaisesRegex(ValueError, "round_before_bytes"):
+                            list(fitter.batches([source], {}))
 
 
 class RelativeFitCarryTest(unittest.TestCase):
