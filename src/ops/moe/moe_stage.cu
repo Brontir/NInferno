@@ -43,6 +43,26 @@ __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
                : a.tables[q / 3][(q % 3) * a.experts + e];
 }
 
+// Inclusive stable prefix of per-thread expert counts. The eight warp totals are
+// read only after the exchange and remain live until each plan has finished using them.
+__device__ __forceinline__ int stage_prefix(int count, int* totals) {
+    constexpr unsigned mask = 0xffffffffu;
+    const int lane          = threadIdx.x & 31;
+    const int warp          = threadIdx.x >> 5;
+#pragma unroll
+    for (int delta = 1; delta < 32; delta *= 2) {
+        const int earlier = __shfl_up_sync(mask, count, delta);
+        if (lane >= delta) { count += earlier; }
+    }
+    if (lane == 31) { totals[warp] = count; }
+    __syncthreads();
+#pragma unroll
+    for (int w = 0; w < kStageThreads / 32; ++w) {
+        if (w < warp) { count += totals[w]; }
+    }
+    return count;
+}
+
 // One CTA: which routed experts are held, copied (into the device cache's slot or a staging
 // slot) or the CPU's; the call's tables, the device cache's tables and state, the CPU's mailbox,
 // and the copy plan.
@@ -55,7 +75,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     __shared__ int order[kStageMaxExperts];   // the misses, most assignments first
     __shared__ int s_cnt[kStageMaxExperts];   // expert -> its assignments in this call
     __shared__ short s_pos[kStageMaxExperts]; // expert -> its index in s_expert, or -1
-    __shared__ int s_scan[kStageThreads];
+    __shared__ int s_scan[kStageThreads / 32];
     __shared__ int s_count, s_cpu_entries, s_missed, s_cpu, s_prestaged;
     // A programmatic dependent (launch_stage): the copy kernel may be scheduled now; this call's
     // routing (a.ids) is read only after the producer's grid has finished.
@@ -80,16 +100,9 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     const int first = tid * per, last = min(first + per, a.experts);
     int mine = 0;
     for (int e = first; e < last; ++e) mine += s_cnt[e] > 0 ? 1 : 0;
-    s_scan[tid] = mine;
-    __syncthreads();
-    for (int step = 1; step < kStageThreads; step <<= 1) {
-        const int add = tid >= step ? s_scan[tid - step] : 0;
-        __syncthreads();
-        s_scan[tid] += add;
-        __syncthreads();
-    }
+    const int prefix = stage_prefix(mine, s_scan);
     {
-        int j = s_scan[tid] - mine;
+        int j = prefix - mine;
         for (int e = first; e < last; ++e) {
             if (s_cnt[e] == 0) continue;
             s_expert[j] = e;
@@ -98,7 +111,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             ++j;
         }
     }
-    if (tid == kStageThreads - 1) s_count = s_scan[tid];
+    if (tid == kStageThreads - 1) s_count = prefix;
     __syncthreads();
     {
         const int n = s_count;
@@ -314,7 +327,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
 // slot of the bank (as many as it has) and a copy in the plan; slot_of maps each expert to its
 // slot or -1. Reads the tables only: the cache and its tables stay as they are.
 __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs a, int* slot_of) {
-    __shared__ int s_scan[kStageThreads];
+    __shared__ int s_scan[kStageThreads / 32];
     const int tid   = static_cast<int>(threadIdx.x);
     auto* plan      = static_cast<StagePlan*>(a.plan);
     const int per   = (a.experts + kStageThreads - 1) / kStageThreads;
@@ -325,15 +338,8 @@ __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs 
     };
     int mine = 0;
     for (int e = first; e < last; ++e) mine += missed(e) ? 1 : 0;
-    s_scan[tid] = mine;
-    __syncthreads();
-    for (int step = 1; step < kStageThreads; step <<= 1) {
-        const int add = tid >= step ? s_scan[tid - step] : 0;
-        __syncthreads();
-        s_scan[tid] += add;
-        __syncthreads();
-    }
-    int k = s_scan[tid] - mine;
+    const int prefix = stage_prefix(mine, s_scan);
+    int k            = prefix - mine;
     for (int e = first; e < last; ++e) {
         if (!missed(e) || k >= a.staging_slots) {
             slot_of[e] = -1;
@@ -345,7 +351,7 @@ __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs 
         plan->dst[k] = dst;
         slot_of[e]   = k++;
     }
-    if (tid == kStageThreads - 1) plan->count = min(s_scan[tid], a.staging_slots);
+    if (tid == kStageThreads - 1) plan->count = min(prefix, a.staging_slots);
 }
 
 // The plan's copies, 16 bytes a thread over the whole grid.
