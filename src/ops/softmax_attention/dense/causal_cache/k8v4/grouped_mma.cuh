@@ -57,7 +57,9 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
     __shared__ __align__(16) std::uint8_t static_arena[DynamicArena ? 16 : 7 * Bc * D / 2];
     extern __shared__ __align__(16) std::uint8_t dynamic_arena[];
     std::uint8_t* arena   = DynamicArena ? dynamic_arena : static_arena;
-    float* q_scale_tmp    = reinterpret_cast<float*>(arena);
+    // Temporary query scales live at the start of the widened V
+    // plane until all warps reach the initial copy completion barrier.
+    float* q_scale_tmp    = reinterpret_cast<float*>(arena + 3 * Bc * D / 2);
     std::uint8_t* k_fp8   = arena;
     std::uint8_t* v_nvfp4 = arena + Bc * D;
     __half* v_f16         = reinterpret_cast<__half*>(arena + 3 * Bc * D / 2);
@@ -141,7 +143,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
     if constexpr (CacheInput::writes_cache) {
         // One warp owns the complete D256 K row and then the complete V row. These are the
         // same FP8-K and group-16 NVFP4-V operations as standalone K8V4 append.
-        float* append_scratch = reinterpret_cast<float*>(arena);
+        float* append_scratch = reinterpret_cast<float*>(arena + 3 * Bc * D / 2);
         for (int token = warp; token < valid_tokens; token += Wc) {
             const int position = positions[token];
             if (position < split_start || position >= split_end) continue;
@@ -194,9 +196,63 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
         __syncthreads();
     }
 
-    for (int index = tid; index < Br * D; index += Threads) q_s[index] = 0;
-    for (int row = tid; row < RowCount; row += Threads) q_scale_tmp[row] = 0.0F;
-    __syncthreads();
+    // Each query warp fills its whole row, including a masked one.
+    // The row swizzle never crosses rows. Only the rounded suffix is
+    // disjoint from these stores and needs its own initialization.
+    for (int i = tid + RowCount * (D / 16); i < Br * (D / 16); i += Threads)
+        store_vec(q_s + 16 * i, make_int4(0, 0, 0, 0));
+
+    auto issue_kv_tile = [&](int tile_k0, int physical_page) {
+        for (int key_l = tid; key_l < Bc; key_l += Threads) {
+            const int key             = tile_k0 + key_l;
+            std::uint8_t* v_scale_dst = v_scale_s + key_l * kKVCacheNvfp4Groups;
+            if (key >= split_start && key < key_end) {
+                const std::int64_t k_scale_offset = kv_cache_fp8_scale_index<Geometry>(
+                    physical_page, kv_head, key & kPagedKVPageMask);
+                const std::int64_t v_scale_offset = kv_cache_nvfp4_scale_index<Geometry>(
+                    physical_page, kv_head, 0, key & kPagedKVPageMask);
+                k_scale_s[key_l] = cache_k_scale[k_scale_offset];
+                cp_async<16>(v_scale_dst, cache_v_scale + v_scale_offset);
+            } else {
+                k_scale_s[key_l] = __float2half_rn(0.0F);
+                store_vec(v_scale_dst, make_int4(0, 0, 0, 0));
+            }
+        }
+#pragma unroll 1
+        for (int chunk = tid; chunk < Bc * (D / 16); chunk += Threads) {
+            const int key_l     = chunk / (D / 16);
+            const int dc        = chunk - key_l * (D / 16);
+            const int d         = dc * 16;
+            const int key       = tile_k0 + key_l;
+            std::uint8_t* k_dst = &k_fp8[(key_l * DB16 + causal_swizzle(key_l, dc * 8)) * 2];
+            if (key >= split_start && key < key_end) {
+                const std::int64_t code_offset = kv_cache_fp8_code_index<Geometry>(
+                    physical_page, kv_head, d, key & kPagedKVPageMask);
+                cp_async<16, Cache::cg>(k_dst, &cache_k[code_offset]);
+            } else {
+                store_vec(k_dst, make_int4(0, 0, 0, 0));
+            }
+        }
+#pragma unroll 1
+        for (int chunk = tid; chunk < Bc * (D / 32); chunk += Threads) {
+            const int key_l     = chunk / (D / 32);
+            const int dc        = chunk - key_l * (D / 32);
+            const int d         = dc * 32;
+            const int key       = tile_k0 + key_l;
+            std::uint8_t* v_dst = &v_nvfp4[key_l * (D / 2) + d / 2];
+            if (key >= split_start && key < key_end) {
+                const std::int64_t code_offset = kv_cache_nvfp4_code_index<Geometry>(
+                    physical_page, kv_head, d, key & kPagedKVPageMask);
+                cp_async<16, Cache::cg>(v_dst, &cache_v[code_offset]);
+            } else {
+                store_vec(v_dst, make_int4(0, 0, 0, 0));
+            }
+        }
+        ninferno::ops::cp_commit();
+    };
+
+    int physical_page = block_table[first_tile >> kPagedKVPageShift];
+    issue_kv_tile(first_tile, physical_page);
 
     for (int row = warp; row < RowCount; row += Wc) {
         int q_head = 0;
@@ -245,7 +301,6 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
         q_scale_r0 = __shfl_sync(FullMask, qs0, gid * 4);
         q_scale_r1 = __shfl_sync(FullMask, qs1, gid * 4);
     }
-    __syncthreads();
 
     float acc[PVNtPerWarp][4];
 #pragma unroll
@@ -316,57 +371,6 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
         }
     };
 
-    auto issue_kv_tile = [&](int tile_k0, int physical_page) {
-        for (int key_l = tid; key_l < Bc; key_l += Threads) {
-            const int key             = tile_k0 + key_l;
-            std::uint8_t* v_scale_dst = v_scale_s + key_l * kKVCacheNvfp4Groups;
-            if (key >= split_start && key < key_end) {
-                const std::int64_t k_scale_offset = kv_cache_fp8_scale_index<Geometry>(
-                    physical_page, kv_head, key & kPagedKVPageMask);
-                const std::int64_t v_scale_offset = kv_cache_nvfp4_scale_index<Geometry>(
-                    physical_page, kv_head, 0, key & kPagedKVPageMask);
-                k_scale_s[key_l] = cache_k_scale[k_scale_offset];
-                cp_async<16>(v_scale_dst, cache_v_scale + v_scale_offset);
-            } else {
-                k_scale_s[key_l] = __float2half_rn(0.0F);
-                store_vec(v_scale_dst, make_int4(0, 0, 0, 0));
-            }
-        }
-#pragma unroll 1
-        for (int chunk = tid; chunk < Bc * (D / 16); chunk += Threads) {
-            const int key_l     = chunk / (D / 16);
-            const int dc        = chunk - key_l * (D / 16);
-            const int d         = dc * 16;
-            const int key       = tile_k0 + key_l;
-            std::uint8_t* k_dst = &k_fp8[(key_l * DB16 + causal_swizzle(key_l, dc * 8)) * 2];
-            if (key >= split_start && key < key_end) {
-                const std::int64_t code_offset = kv_cache_fp8_code_index<Geometry>(
-                    physical_page, kv_head, d, key & kPagedKVPageMask);
-                cp_async<16, Cache::cg>(k_dst, &cache_k[code_offset]);
-            } else {
-                store_vec(k_dst, make_int4(0, 0, 0, 0));
-            }
-        }
-#pragma unroll 1
-        for (int chunk = tid; chunk < Bc * (D / 32); chunk += Threads) {
-            const int key_l     = chunk / (D / 32);
-            const int dc        = chunk - key_l * (D / 32);
-            const int d         = dc * 32;
-            const int key       = tile_k0 + key_l;
-            std::uint8_t* v_dst = &v_nvfp4[key_l * (D / 2) + d / 2];
-            if (key >= split_start && key < key_end) {
-                const std::int64_t code_offset = kv_cache_nvfp4_code_index<Geometry>(
-                    physical_page, kv_head, d, key & kPagedKVPageMask);
-                cp_async<16, Cache::cg>(v_dst, &cache_v[code_offset]);
-            } else {
-                store_vec(v_dst, make_int4(0, 0, 0, 0));
-            }
-        }
-        ninferno::ops::cp_commit();
-    };
-
-    int physical_page = block_table[first_tile >> kPagedKVPageShift];
-    issue_kv_tile(first_tile, physical_page);
     ninferno::ops::cp_wait<0>();
     __syncthreads();
 

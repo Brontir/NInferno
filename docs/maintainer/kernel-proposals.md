@@ -2271,3 +2271,60 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### NA55. Pipeline the first represented page with query rotation
+
+- Gap-map regime and counted law. The first staged key and value tile follows an expensive Hadamard transform. Move the query scales into the not-yet-live half expansion buffer and start K and V together with that transform.
+- Prediction before timing. 1.05–1.25x speedup for grouped quantized attention, over NA54 if it wins. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Grouped FP8 and K8V4 attention. Stage the first page in the time
+previously spent clearing and rotating queries. Only clear the suffix
+of the rounded query tile. Its live rows, including masked rows, are
+fully written by their warps. Query scales use the idle first bytes of
+the expanded value plane. After the scale read the existing wait and
+CTA barrier precede any writes to that plane. Keep the barrier after
+a fused append. The arithmetic, split partition and plans are unchanged.
+
+Compare the grouped producer including normalization, staging and
+the partial writes. The sweep uses all four supported head geometries,
+read-only and append inputs, two-row masks, shuffled page tables,
+partial query tiles and contexts through 8167. Compare every partial,
+the maxima, sums and writable cache bytes. Older architectures serve
+as cross-generation controls. The isolated improvements for just
+skipping the redundant clear and just pipelining the first page were
+smaller than 5% each in the pilot. They form one scheduling change here.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 2000 | 135.182 | 134.220 | 1.007× | 0.963× | 0 | 287 |
+| 2080ti | 2000 | 31.486 | 30.481 | 1.033× | 0.936× | 429 | 93 |
+| 3090 | 2000 | 25.340 | 24.350 | 1.041× | 0.950× | 619 | 27 |
+| 4060ti | 2000 | 14.922 | 14.090 | 1.059× | 0.975× | 1305 | 36 |
+| 4070tis | 2000 | 12.720 | 12.004 | 1.060× | 0.948× | 1322 | 39 |
+| 4070ti | 2000 | 13.274 | 12.488 | 1.063× | 0.985× | 1399 | 29 |
+| 4090 | 2000 | 11.367 | 10.721 | 1.060× | 0.946× | 1353 | 28 |
+| 5070ti | 2000 | 10.028 | 9.442 | 1.062× | 0.966× | 1333 | 156 |
+| 5090 | 2000 | 9.094 | 8.588 | 1.059× | 0.927× | 1284 | 131 |
+| All | 18000 | 18.715 | 17.839 | 1.049× | 0.927× | 9044 | 826 |
+| FP8 | 9000 | 18.537 | 17.695 | 1.048× | 0.927× | 4435 | 462 |
+| K8V4 | 9000 | 18.895 | 17.984 | 1.051× | 0.934× | 4609 | 364 |
+| Hardware FP8 | 12000 | 11.735 | 11.066 | 1.060× | 0.927× | 7996 | 419 |
+| Software controls | 6000 | 47.600 | 46.357 | 1.027× | 0.936× | 1048 | 407 |
