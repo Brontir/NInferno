@@ -1550,6 +1550,42 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   by side, 514 and 503 us at 1024; one CTA over all sixteen slices, 268 and 350, but 87 and 131 at
   32.
 
+### CW67. Commit QSA tail keys with one warp per retained rank
+
+Move a final pool of up to four contiguous 128-element BF16 keys with four independent warps.
+Only the warp for the pool head can write its position. The host checks both pointers for every
+layer while assembling the argument list. Keep the scalar launch if any pointer lacks 8-byte
+alignment. No added allocation or synchronization.
+
+The first prototype checked alignment inside the kernel and slowed single commits. Checking the
+count early also penalized active calls. The final version rejects inactive ranks with a
+warp-uniform guard, including the empty prefix. Timings cover 1, 8 or 16 layers, batch sizes 1,
+8 or 32, 1 to 128 tokens and all four starting offsets. Check the full destination, including
+untouched bytes, reversed table rows and one or three position axes. Aligned active, zero commit
+and unaligned fallback cases are reported separately. Each replay uses 32 calls. No charge for
+constructing the host argument list.
+
+Synthetic CUDA graph ABBA against be4cf0f8b. Each letter is the median of seven replays after
+warmup. Two runs reverse the width sweep. Speedup is (A1+A2)/(B1+B2) for the isolated kernel,
+excluding host overhead. Per-board rows cover active calls. Geometric means include both sweeps
+and the minimum uses individual ABBA comparisons.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 2.156 | 1.828 | 1.179× | 1.018× | 465/576 |
+| RTX 2080 Ti | 1.629 | 1.336 | 1.219× | 1.027× | 499/576 |
+| RTX 3090 | 1.683 | 1.365 | 1.234× | 1.044× | 551/576 |
+| RTX 4060 Ti | 1.327 | 1.099 | 1.207× | 1.031× | 529/576 |
+| RTX 4070 Ti | 1.303 | 1.062 | 1.226× | 1.029× | 554/576 |
+| RTX 4070 Ti SUPER | 1.358 | 1.114 | 1.220× | 1.031× | 536/576 |
+| RTX 4090 | 1.416 | 1.178 | 1.202× | 1.021× | 533/576 |
+| RTX 5070 Ti | 1.327 | 1.047 | 1.268× | 0.999× | 566/576 |
+| RTX 5090 | 1.421 | 1.099 | 1.293× | 1.019× | 560/576 |
+| Active | 1.494 | 1.217 | 1.227× | 0.999× | 4793/5184 |
+| Fallback | 1.481 | 1.481 | 1.000× | 0.971× | 0/810 |
+| Zero | 0.898 | 0.866 | 1.037× | 0.980× | 149/810 |
+| Active T1 | 1.212 | 1.137 | 1.066× | 0.999× | 446/648 |
+
 ### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
   above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).

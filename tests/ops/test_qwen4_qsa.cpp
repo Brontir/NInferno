@@ -688,6 +688,62 @@ struct Fixture {
     }
 };
 
+// Several layers can commit together. One unaligned layer sends the whole call down
+// the scalar path. Both layouts must keep the previous members of a partial pool.
+int check_commit_layers(cudaStream_t stream) {
+    constexpr int width = 4, batch = 4;
+    Case c;
+    c.width    = width;
+    c.contexts = {4, 4, 4, 4};
+    c.axes     = 3;
+    Fixture a(c), b(c);
+    std::vector<int> pos(width * batch), rope(3 * width * batch);
+    for (int i = 0; i < width * batch; ++i) {
+        pos[i] = i / width + i % width;
+        for (int axis = 0; axis < 3; ++axis) rope[axis * width * batch + i] = 100 + 11 * axis + i;
+    }
+    const auto dp = to_device_i32(pos), dr = to_device_i32(rope);
+    const auto dc = to_device_i32(std::vector<int>{4, 2, 0, 3});
+    const ops::Qwen4QsaRows rows{Tensor(dp.p, DType::I32, {width, batch}),
+                                 Tensor(dr.p, DType::I32, {width, batch, 3}), Tensor{},
+                                 Tensor(a.d_table_rows.p, DType::I32, {batch})};
+    constexpr int size = 128 * width * batch;
+    std::vector<std::uint16_t> data(2 * size + 1);
+    std::iota(data.begin(), data.end(), std::uint16_t(1));
+    auto d  = to_device(data);
+    auto* p = static_cast<std::uint16_t*>(d.p);
+    const ops::Qwen4QsaIndexCache caches[]{a.index_cache(), b.index_cache()};
+    int errors = 0;
+    for (int offset : {0, 1}) {
+        const Tensor keys[]{Tensor(p, DType::BF16, {128, width, batch}),
+                            Tensor(p + size + offset, DType::BF16, {128, width, batch})};
+        for (auto* f : {&a, &b}) {
+            f->d_tail.fill(0);
+            f->d_tail_pos.fill(0);
+        }
+        ops::qwen4_qsa_commit(keys, caches, rows, Tensor(dc.p, DType::I32, {batch}), stream);
+        cuda_synchronize(stream);
+        for (auto* f : {&a, &b}) {
+            const auto tail      = from_device<std::uint16_t>(f->d_tail.p, size);
+            const auto positions = from_device<int>(f->d_tail_pos.p, batch * 3);
+            // Accepted source row, or -1 for an untouched cache row.
+            constexpr int src[] = {0, 1, 2, 3, -1, 4, 5, -1, -1, -1, -1, -1, 13, 14, -1, -1};
+            const int start     = f == &a ? 0 : size + offset;
+            for (int row = 0; row < 16; ++row)
+                for (int i = 0; i < 128; ++i)
+                    errors += tail[128 * row + i] !=
+                              (src[row] < 0 ? 0 : data[start + 128 * src[row] + i]);
+            for (int r = 0; r < batch; ++r)
+                for (int axis = 0; axis < 3; ++axis) {
+                    const int col = src[width * r];
+                    errors +=
+                        positions[r * 3 + axis] != (col < 0 ? 0 : rope[axis * width * batch + col]);
+                }
+        }
+    }
+    return errors;
+}
+
 int run_case(const Case& c, DeviceExecutionView execution) {
     const ops::ScopedInvariantRoutes routes(c.exact);
     const auto start = std::chrono::steady_clock::now();
@@ -1238,6 +1294,7 @@ int main(int argc, char** argv) {
             }
     }
     int failures = 0;
+    if (only.empty() || only == "commit_layers") failures += check_commit_layers(stream) != 0;
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
             failures += run_case(c, execution) ? 1 : 0;
