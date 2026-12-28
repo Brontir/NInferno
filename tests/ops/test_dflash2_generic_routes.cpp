@@ -621,6 +621,7 @@ int main() {
             failures += test_conv_add_w2048(2048, 8, 3, q8);
             failures += test_conv_add_w2048(6144, 16, 1, q8);
             failures += test_conv_add_w2048(2048, 2, 8, q8);
+            failures += test_conv_add_w2048(6144, 9, 3, q8);
         }
         std::cout << (failures == 0 ? "OK" : "FAIL") << " dflash / dflash2 generic routes\n";
         return failures == 0 ? 0 : 1;
