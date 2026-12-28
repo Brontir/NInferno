@@ -121,37 +121,50 @@ __global__ __launch_bounds__(kRouterSimtThreads, 4) void sparse_moe_prefill_rout
     }
 }
 
-__global__ __launch_bounds__(kRouterThreads, 2) void sparse_moe_prefill_router_mma_kernel(
+// Use the deeper stage when every block can run on a distinct SM. For a
+// single wave, trade column reuse for a deeper K stage and half the handoffs.
+constexpr int kRouterNarrow = 32;
+constexpr int kRouterBlocks = (kRouterRows + kRouterBM - 1) / kRouterBM;
+
+constexpr bool narrow_router(int tokens, int sms) {
+    const int columns = (tokens + kRouterNarrow - 1) / kRouterNarrow;
+    return kRouterBlocks * columns <= sms;
+}
+
+template <int BN, int BK>
+__global__ __launch_bounds__(BN * 4, 2) void sparse_moe_prefill_router_mma_kernel(
     const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ weight,
     float* __restrict__ scores, int tokens) {
-    __shared__ __align__(16) __nv_bfloat16 Ws[kRouterStages][kRouterBM * kRouterBK];
-    __shared__ __align__(16) __nv_bfloat16 Xs[kRouterStages][kRouterBN * kRouterBK];
+    static_assert(BN % 8 == 0 && BK % 64 == 0 && kHidden % BK == 0);
+    // Each warp produces eight tokens, preserving the original K16 MMA chain.
+    __shared__ __align__(16) __nv_bfloat16 Ws[kRouterStages][kRouterBM * BK];
+    __shared__ __align__(16) __nv_bfloat16 Xs[kRouterStages][BN * BK];
 
     const int tid    = static_cast<int>(threadIdx.x);
     const int warp   = tid >> 5;
     const int lane   = tid & 31;
     const int row0   = static_cast<int>(blockIdx.x) * kRouterBM;
-    const int token0 = static_cast<int>(blockIdx.y) * kRouterBN;
+    const int token0 = static_cast<int>(blockIdx.y) * BN;
 
     float acc[4] = {};
 
     auto stage_inputs = [&](int stage, int kt) {
-        const int k0 = kt * kRouterBK;
-        for (int item = tid; item < kRouterBM * (kRouterBK / 8); item += kRouterThreads) {
-            const int row   = item / (kRouterBK / 8);
-            const int k8    = item - row * (kRouterBK / 8);
+        const int k0 = kt * BK;
+        for (int item = tid; item < kRouterBM * (BK / 8); item += BN * 4) {
+            const int row   = item / (BK / 8);
+            const int k8    = item - row * (BK / 8);
             const int rr    = row0 + row;
-            auto* dst       = &Ws[stage][row * kRouterBK + gemm_swz64(row, k8 * 8)];
+            auto* dst       = &Ws[stage][row * BK + gemm_swz64(row, k8 * 8)];
             const auto* src = weight +
                               static_cast<std::int64_t>(rr < kRouterRows ? rr : 0) * kHidden + k0 +
                               k8 * 8;
             cp_async_zfill<16, Cache::cg>(dst, src, rr < kRouterRows ? 16 : 0);
         }
-        for (int item = tid; item < kRouterBN * (kRouterBK / 8); item += kRouterThreads) {
-            const int col = item / (kRouterBK / 8);
-            const int k8  = item - col * (kRouterBK / 8);
+        for (int item = tid; item < BN * (BK / 8); item += BN * 4) {
+            const int col = item / (BK / 8);
+            const int k8  = item - col * (BK / 8);
             const int tt  = token0 + col;
-            auto* dst     = &Xs[stage][col * kRouterBK + gemm_swz64(col, k8 * 8)];
+            auto* dst     = &Xs[stage][col * BK + gemm_swz64(col, k8 * 8)];
             const auto* src =
                 x + static_cast<std::int64_t>(tt < tokens ? tt : 0) * kHidden + k0 + k8 * 8;
             cp_async_zfill<16, Cache::cg>(dst, src, tt < tokens ? 16 : 0);
@@ -172,13 +185,13 @@ __global__ __launch_bounds__(kRouterThreads, 2) void sparse_moe_prefill_router_m
     const int b_koff   = ((lane >> 3) & 1) << 3;
 
 #pragma unroll 1
-    for (int kt = 0; kt < kHidden / kRouterBK; ++kt) {
+    for (int kt = 0; kt < kHidden / BK; ++kt) {
         const int stage = kt & 1;
         cp_wait<kRouterStages - 1>();
         __syncthreads();
 
 #pragma unroll
-        for (int ki = 0; ki < kRouterBK / 16; ++ki) {
+        for (int ki = 0; ki < BK / 16; ++ki) {
             unsigned af[4];
             unsigned bf[2];
             const int arow = a_rowoff;
@@ -186,15 +199,14 @@ __global__ __launch_bounds__(kRouterThreads, 2) void sparse_moe_prefill_router_m
             const int brow = warp * 8 + b_rin;
             const int bcol = ki * 16 + b_koff;
             ldmatrix_x4(af[0], af[1], af[2], af[3],
-                        smem_addr(&Ws[stage][arow * kRouterBK + gemm_swz64(arow, acol)]));
-            ldmatrix_x2(bf[0], bf[1],
-                        smem_addr(&Xs[stage][brow * kRouterBK + gemm_swz64(brow, bcol)]));
+                        smem_addr(&Ws[stage][arow * BK + gemm_swz64(arow, acol)]));
+            ldmatrix_x2(bf[0], bf[1], smem_addr(&Xs[stage][brow * BK + gemm_swz64(brow, bcol)]));
             mma_bf16(acc[0], acc[1], acc[2], acc[3], af[0], af[1], af[2], af[3], bf[0], bf[1]);
         }
 
         __syncthreads();
         const int next = kt + kRouterStages;
-        if (next < kHidden / kRouterBK) { stage_inputs(stage, next); }
+        if (next < kHidden / BK) { stage_inputs(stage, next); }
         cp_commit();
     }
     cp_wait<0>();
@@ -1929,10 +1941,15 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
                 static_cast<std::uint8_t*>(workspace.nvfp4_input_scales.data),
                 weights.routed_gate_up.input_scale_divisor);
         } else {
-            sparse_moe_prefill_router_mma_kernel<<<dim3((kRouterRows + kRouterBM - 1) / kRouterBM,
-                                                        (tokens + kRouterBN - 1) / kRouterBN),
-                                                   kRouterThreads, 0, stream>>>(input, router,
-                                                                                scores, tokens);
+            if (narrow_router(tokens, execution.multiprocessor_count)) {
+                const dim3 grid(kRouterBlocks, (tokens + kRouterNarrow - 1) / kRouterNarrow);
+                sparse_moe_prefill_router_mma_kernel<kRouterNarrow, 128>
+                    <<<grid, kRouterNarrow * 4, 0, stream>>>(input, router, scores, tokens);
+            } else {
+                const dim3 grid(kRouterBlocks, (tokens + kRouterBN - 1) / kRouterBN);
+                sparse_moe_prefill_router_mma_kernel<kRouterBN, kRouterBK>
+                    <<<grid, kRouterThreads, 0, stream>>>(input, router, scores, tokens);
+            }
         }
         CUDA_CHECK(cudaGetLastError());
 
