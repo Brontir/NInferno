@@ -235,18 +235,11 @@ __global__ void sparse_moe_prefill_select_count_kernel(const float* __restrict__
 
     const int token = static_cast<int>(blockIdx.x) * kSparseMoeRouteTileTokens + warp;
     if (token < tokens) {
-        sparse_moe_select_top8_warp(scores + static_cast<std::int64_t>(token) *
-                                                 kSparseMoeRouterScoreRows,
-                                    ids + token * kTopK, alpha + token * kTopK,
-                                    shared_scale + token, selected_logits[warp]);
-        __syncwarp();
-        if (lane == 0) {
-#pragma unroll
-            for (int rank = 0; rank < kTopK; ++rank) {
-                const int assignment   = token * kTopK + rank;
-                local_rank[assignment] = atomicAdd(&counts[ids[assignment]], 1);
-            }
-        }
+        const int selected = sparse_moe_select_top8_warp(
+            scores + static_cast<std::int64_t>(token) * kSparseMoeRouterScoreRows,
+            ids + token * kTopK, alpha + token * kTopK, shared_scale + token,
+            selected_logits[warp]);
+        if (lane < kTopK) { local_rank[token * kTopK + lane] = atomicAdd(&counts[selected], 1); }
     }
     __syncthreads();
     if (tid < kExperts) {
@@ -421,17 +414,10 @@ __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_small_ro
     if (tid < kExperts) { counts[tid] = 0; }
     __syncthreads();
     if (warp < tokens) {
-        sparse_moe_select_top8_warp(
+        const int selected = sparse_moe_select_top8_warp(
             scores + static_cast<std::int64_t>(warp) * kSparseMoeRouterScoreRows,
             ids + warp * kTopK, alpha + warp * kTopK, shared_scale + warp, selected_logits[warp]);
-        __syncwarp();
-        if (lane == 0) {
-#pragma unroll
-            for (int rank = 0; rank < kTopK; ++rank) {
-                const int assignment   = warp * kTopK + rank;
-                local_rank[assignment] = atomicAdd(&counts[ids[assignment]], 1);
-            }
-        }
+        if (lane < kTopK) { local_rank[warp * kTopK + lane] = atomicAdd(&counts[selected], 1); }
     }
     __syncthreads();
 

@@ -69,11 +69,12 @@ __global__ void qwen_select_kernel(const float* scores, int* ids, float* alpha, 
         row[i] = scores[static_cast<std::int64_t>(r) * (kQwenExperts + 1) + i];
     }
     __syncwarp();
-    d::sparse_moe_select_top8_warp(row, selected, weight, &shared_scale, selected_logit);
+    const int pick =
+        d::sparse_moe_select_top8_warp(row, selected, weight, &shared_scale, selected_logit);
     __syncwarp();
     const int lane = static_cast<int>(threadIdx.x);
     if (lane < kTopK) {
-        ids[r * kTopK + lane]    = selected[lane];
+        ids[r * kTopK + lane]    = selected[lane] == pick ? pick : -1;
         alpha[r * kTopK + lane]  = weight[lane];
         logits[r * kTopK + lane] = selected_logit[lane];
     }

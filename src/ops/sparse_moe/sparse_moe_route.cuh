@@ -98,9 +98,10 @@ __device__ __forceinline__ void sparse_moe_merge_ranked_runs(Rank (&run)[kSparse
     }
 }
 
-__device__ __forceinline__ void sparse_moe_select_top8_warp(const float* scores, int* ids,
-                                                            float* alpha, float* shared_scale,
-                                                            float* selected_logits) {
+// The first eight lanes return their selected ID for fused route histograms.
+__device__ __forceinline__ int sparse_moe_select_top8_warp(const float* scores, int* ids,
+                                                           float* alpha, float* shared_scale,
+                                                           float* selected_logits) {
     const int lane = static_cast<int>(threadIdx.x) & 31;
     float input[kSparseMoeTopK];
     std::uint64_t run[kSparseMoeTopK];
@@ -137,6 +138,7 @@ __device__ __forceinline__ void sparse_moe_select_top8_warp(const float* scores,
     denominator       = __shfl_sync(kFullWarpMask, denominator, 0);
     if (lane < kSparseMoeTopK) { alpha[lane] = exponential / denominator; }
     if (lane == 0) { *shared_scale = sigmoid(scores[kSparseMoeExperts]); }
+    return id;
 }
 
 } // namespace ninferno::ops::detail
