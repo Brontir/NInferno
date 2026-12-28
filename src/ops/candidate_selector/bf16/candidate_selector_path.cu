@@ -46,24 +46,35 @@ __device__ __forceinline__ SamplingConfig row_config(const DeviceArgs& a, int ro
 
 // The probabilities written here are the same FP32 values consumed by the draw; a greedy row,
 // which draws nothing, reports those of temperature 1.
+template <bool Prepared = false>
 __device__ int draw_rank(float edge, float temperature, unsigned long long seed, int position,
-                         float* q) {
+                         float* q, float draw = 0.0F) {
     const int lane      = threadIdx.x & 31;
-    const float maximum = warp_max(edge);
+    // Upper lanes are padding. For the prepared walk their only
+    // contribution would be -infinity to max and zero to the sum.
+    constexpr int width = Prepared ? kCandidates : kWarpSize;
+    const float maximum = warp_max<width>(edge);
     if (temperature <= 0.0F) {
         const unsigned winners =
             __ballot_sync(kFullWarpMask, lane < kCandidates && edge == maximum);
         const float weight = lane < kCandidates ? __expf(edge - maximum) : 0.0F;
-        const float sum    = warp_sum(weight);
+        const float sum    = warp_sum<width>(weight);
         if (lane < kCandidates) q[lane] = weight / sum;
         return winners == 0 ? 0 : __ffs(winners) - 1;
     }
     const float weight      = lane < kCandidates ? __expf((edge - maximum) / temperature) : 0.0F;
-    const float probability = weight / warp_sum(weight);
+    const float sum         = warp_sum<width>(weight);
+    const float probability = Prepared && lane >= kCandidates ? 0.0F : weight / sum;
     if (lane < kCandidates) q[lane] = probability;
-    float uniform =
-        lane == 0 ? sampling_uniform(seed, position, kSamplePurposeDFlash2Proposal, 0U) : 0.0F;
-    uniform          = __shfl_sync(kFullWarpMask, uniform, 0);
+    float uniform;
+    if constexpr (Prepared) {
+        // The prepared call passes a step-local lane index in position.
+        uniform = __shfl_sync(kFullWarpMask, draw, position);
+    } else {
+        uniform =
+            lane == 0 ? sampling_uniform(seed, position, kSamplePurposeDFlash2Proposal, 0U) : 0.0F;
+        uniform = __shfl_sync(kFullWarpMask, uniform, 0);
+    }
     float cumulative = probability;
 #pragma unroll
     for (int offset = 1; offset < kCandidates; offset *= 2) {
@@ -155,6 +166,70 @@ __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
             if (lane == 0) {
                 shared.predecessor = a.ids[column * kCandidates + selected];
                 a.drafts[column]   = shared.predecessor;
+            }
+        }
+    }
+}
+
+// Read the complete short suffix before following the path. Candidate
+// rows and hidden values are independent of previous draws. The chosen
+// predecessor is the only codebook row loaded inside the walk.
+template <int Steps>
+__global__ __launch_bounds__(512) void selector_prepared_walk_kernel(DeviceArgs a) {
+    __shared__ float product[kRank], edges[kCandidates];
+    __shared__ int predecessor;
+    const int tid = threadIdx.x, batch = blockIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int col0     = batch * Steps;
+    const int anchor   = a.anchors[batch];
+    const auto config  = warp == 0 ? row_config(a, batch) : SamplingConfig{};
+    const int position = warp == 0 ? a.positions[batch] : 0;
+    float successor[Steps][8], hidden[Steps], unary[Steps];
+    int ids[Steps];
+#pragma unroll
+    for (int step = 0; step < Steps; step++) {
+        const int column = col0 + step;
+        const int id     = a.ids[column * kCandidates + warp];
+        ids[step]        = warp == 0 && lane < kCandidates ? a.ids[column * kCandidates + lane] : 0;
+        unary[step]      = a.unary[column * kCandidates + warp];
+#pragma unroll
+        for (int r = lane; r < kRank; r += 32) {
+            const auto idx          = static_cast<std::int64_t>(id) * kRank + r;
+            successor[step][r / 32] = __bfloat162float(a.successor[idx]);
+        }
+        hidden[step] = tid < kRank ? __bfloat162float(a.hidden[column * kRank + tid]) : 0.0F;
+    }
+    // Four consecutive counters amortize a warp-parallel RNG setup.
+    constexpr bool prepare = Steps == 4;
+    const float draw =
+        prepare && warp == 0 && config.temperature > 0.0F && lane < Steps
+            ? sampling_uniform(config.seed, position + lane, kSamplePurposeDFlash2Proposal, 0U)
+            : 0.0F;
+#pragma unroll
+    for (int step = 0; step < Steps; step++) {
+        if (step > 0) __syncthreads();
+        if (tid < kRank) {
+            const int previous = step == 0 ? anchor : predecessor;
+            product[tid] =
+                __bfloat162float(a.predecessor[static_cast<std::int64_t>(previous) * kRank + tid]) *
+                hidden[step];
+        }
+        __syncthreads();
+        float sum = 0;
+#pragma unroll
+        for (int r = lane; r < kRank; r += 32) sum = fmaf(product[r], successor[step][r / 32], sum);
+        sum = warp_reduce_sum(sum);
+        if (lane == 0) edges[warp] = unary[step] + sum;
+        __syncthreads();
+        if (warp == 0) {
+            const int column = col0 + step;
+            const float edge = lane < kCandidates ? edges[lane] : -CUDART_INF_F;
+            int rank         = draw_rank<prepare>(edge, config.temperature, config.seed,
+                                          prepare ? step : position + step,
+                                                  a.q + column * kCandidates, draw);
+            const int chosen = __shfl_sync(kFullWarpMask, ids[step], rank);
+            if (lane == 0) {
+                predecessor      = chosen;
+                a.drafts[column] = chosen;
             }
         }
     }
@@ -261,7 +336,16 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
     // Only fix a codec if both books use it. A mixed pair retains the
     // independent runtime decoders and the original accumulation order.
     if (!predecessor_codebook.generic) {
-        launch.template operator()<false>();
+        // Each successor tile is 8 KiB. Bound outstanding reads to 64 KiB.
+        if (route == SelectorRoute::Direct && args.steps >= 2 && args.steps <= 4 &&
+            args.steps * batch <= 8) {
+            const auto kernel = args.steps == 2   ? selector_prepared_walk_kernel<2>
+                                : args.steps == 3 ? selector_prepared_walk_kernel<3>
+                                                  : selector_prepared_walk_kernel<4>;
+            kernel<<<batch, 512, 0, stream>>>(args);
+        } else {
+            launch.template operator()<false>();
+        }
     } else if (args.predecessor_codec == Codec::GgmlQ40 && args.successor_codec == Codec::GgmlQ40) {
         launch.template operator()<true, Codec::GgmlQ40>();
     } else if (args.predecessor_codec == Codec::Q8 && args.successor_codec == Codec::Q8) {

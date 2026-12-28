@@ -612,7 +612,7 @@ int run(bool ties = false, bool dependent = false) {
             std::cerr << label << " workspace scope/peak\n";
             ++failures;
         }
-        if (batch_size == 1 || batch_size == 8) {
+        if (batch_size == 1 || batch_size == 8 || (batch_size == 2 && kSteps == 4)) {
             cudaStream_t stream = nullptr;
             cuda_check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
                        "selector graph stream");
@@ -624,8 +624,11 @@ int run(bool ties = false, bool dependent = false) {
                 executable.launch(stream);
                 executable.launch(stream);
                 cuda_synchronize(stream);
-                if (!ties && !dependent && batch_size == 8 &&
-                    (kSteps == 1 || kSteps == 7 || kSteps == 15)) {
+                // Change positions and seeds after capture. In particular
+                // the K=4 direct suffix prepares all counters at once.
+                if (!ties && !dependent &&
+                    ((batch_size == 8 && (kSteps == 1 || kSteps == 7 || kSteps == 15)) ||
+                     (batch_size == 2 && kSteps == 4))) {
                     auto next_positions = base_positions;
                     for (auto& position : next_positions) position += 4096;
                     const auto next_configs =
@@ -644,12 +647,15 @@ int run(bool ties = false, bool dependent = false) {
                     cuda_synchronize(stream);
                     const auto next_drafts = from_device<int>(draft_device.data(), draft_count);
                     const auto next_q      = from_device<float>(q_device.data(), q_count);
-                    failures += verify_exact("selector graph updated RNG", next_drafts,
-                                             next_expected.drafts);
                     failures +=
-                        verify_pointwise("selector graph updated conditional q",
-                                         std::vector<double>(next_q.begin(), next_q.end()),
-                                         next_expected.probabilities, kProbabilityCriterion);
+                        verify_exact("selector graph updated RNG", next_drafts,
+                                     std::vector<int>(next_expected.drafts.begin(),
+                                                      next_expected.drafts.begin() + draft_count));
+                    failures += verify_pointwise(
+                        "selector graph updated conditional q",
+                        std::vector<double>(next_q.begin(), next_q.end()),
+                        std::span<const double>(next_expected.probabilities.data(), q_count),
+                        kProbabilityCriterion);
                     failures += verify_draws("selector graph updated q", batch_size, candidate_ids,
                                              next_configs, next_positions, next_drafts, next_q);
                     cuda_check(cudaMemcpyAsync(position_device.p, base_positions.data(),

@@ -12303,3 +12303,181 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 1920 | 9.79 | 6.65 | 1.170 | 1.447 | 1.919 | 0.987 |
 | 5070 Ti | 1920 | 14.32 | 8.57 | 1.138 | 1.785 | 2.292 | 0.995 |
 | 5090 | 1920 | 10.26 | 6.16 | 1.120 | 1.594 | 2.287 | 0.988 |
+
+### WS53. Resolve the next direct selector predecessor from staged IDs
+
+- **Regime and law.** Qwen and Muse Glimmer DFlash2 score sixteen candidates
+  for each position. The direct walk reloads the winning global ID after the
+  draw. Keep the candidate IDs in shared memory alongside their scores and
+  prefetch unary scores while the codebook rows are in flight. Publish the
+  chosen ID before the next row overwrites the ID tile.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.79–0.93 for
+  steps 2..4, B=1..8. Check all steps 1..4 and all batch sizes, greedy,
+  positive temperature, mixed and tie inputs. Require identical drafts and
+  FP32 probabilities, >=1.05x per target, no repeated >2% outside loss.
+
+- **Rejected.** None of 192 K=2..4 cells cleared 1.05x on the 4070 Ti.
+  Median 1.006–1.008x by step count. The dependent ID reload alone was
+  not a useful optimization target.
+
+### WS53a. Overlap direct BF16 successor reads with prior selection
+
+- **Regime and law.** Every direct selector warp needs exactly eight BF16
+  successor elements per lane. Read them coalesced into registers before
+  waiting for the predecessor instead of staging and reloading 8192 bytes
+  of shared memory. Preserve each lane's rank order and FP32 FMAs.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.79–0.93 for
+  steps 1..4. Same WS53 gates and distributions. Generic codebooks and
+  lattice launches retain their current kernels.
+
+- **Rejected alone.** Register successor reads reached the gate on
+  127/256 direct cells in the 4070 Ti first replay. The lowest ratio
+  was 1.033x. Keep the existing direct path as the reference.
+
+### WS53b. Prefetch possible predecessor products in each direct warp
+
+- **Regime and law.** Every warp already owns one candidate. While loading
+  its successor, compute the product of its predecessor codebook row and
+  the next hidden vector. The winning warp supplies that product for the
+  next step and writes its known token. This trades more read traffic for
+  shorter dependencies in the direct BF16 selector.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b 0.62–0.87 at
+  K=2..4 B=1..8, with K=1 and generic codebooks as controls. Same WS53
+  gates. Investigate colder codebook rows before retaining a prefetch
+  that reads additional bytes.
+
+- **Rejected.** All 192 K=2..4 cells lost even with repeated codebook
+  rows. Minimum 0.885x on local 4070 Ti and 0.886x on remote 4070 Ti.
+  Do not issue speculative reads of the unselected predecessors.
+
+### WS53c. Overlap the first anchor and successor loads
+
+- **Regime and law.** Every warp already knows the anchor at step zero.
+  Let it issue the predecessor row and hidden loads before any CTA-wide
+  synchronization. Later rows can read hidden and successor data before
+  waiting for the prior choice. One otherwise idle warp can prepare all
+  counter uniforms while the anchor is loaded.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b 0.65–0.90 at
+  K=1..4 B=1..8, with generic codebooks as controls. Same WS53 gates.
+
+### WS53d. Trade shared products for independent warp-local evaluation
+
+- **Regime and law.** WS53c reached the gate for all 64 K=4 cells on the
+  4070 Ti but missed 99/192 shorter calls. Read predecessor and hidden
+  values directly inside each scoring warp, dropping the product barrier.
+  Test one or two candidates per warp. For two candidates reuse the same
+  predecessor product in both accumulations.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b 0.63–0.89 at
+  K=1..4. Same exactness, target and control gates as WS53.
+
+### WS53e. Stage the complete direct suffix in registers
+
+- **Regime and law.** Independent product loads increased traffic and
+  missed the direct gate. K<=4 allows at most 32 BF16 successor elements
+  per thread over the whole walk. Prefetch every step into registers,
+  stage one product per feature in shared memory and let the first warp
+  own the metadata and draws. Compare bounded unroll and runtime K.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b 0.60–0.87 at
+  K=2..4. K=1 and generic codebooks remain unchanged. Same WS53 gates.
+
+### WS53f. Validate the register walk on changing codebook rows
+
+- **Regime and law.** Compiled K=2..4 register walks improved all 192
+  resident 4070 Ti cases by 1.106–1.195x. Check an independent set of
+  candidate and anchor IDs for every launch in the graph and displace
+  cache lines outside the CUDA event. Keep the same score and FMA order
+  and compare rotated outputs against their own baseline.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b 0.65–0.91 on
+  changing BF16 codebook rows at K=2..4. Require the previous WS53 gates
+  on both reused and rotated inputs. Include all batch sizes and both
+  registered vocabularies, respecting the Qwen producer's live ID limit.
+
+### WS53g. Coalesce suffix transfers into aligned 16-byte segments
+
+- **Regime and law.** Changing IDs exposed a bandwidth limit as B*K
+  increased. The first 4070 Ti pass ranged from 0.990x to 1.185x versus
+  1.106–1.190x when reusing the rows. Restore the aligned 16-byte load
+  shape of the current production kernel, staging up to 32 KiB of full
+  successor rows while keeping predecessor products and IDs unchanged.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b 0.75–0.91 at
+  K=2..4 on both changing and reused BF16 codebook rows. Same WS53f gates.
+
+- **Rejected.** Unaligned shared storage in the first prototype was fixed
+  before measurement. Even after explicit 16-byte alignment, the coalesced
+  shared suffix lost on every reused cell and 189/192 changing-input cells.
+
+### WS53h. Limit direct lookahead by outstanding codebook traffic
+
+- **Regime and law.** Every step for one batch row issues 8192 successor
+  bytes and at most 512 predecessor bytes. Limit the register walk to
+  eight total columns (64 KiB of successor reads). A broad launch issues
+  all steps before the first score, delaying that score as traffic grows.
+  The original direct loop remains the reference for more than eight
+  columns. Keep K=1 and generic books unchanged.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b 0.76–0.93 for
+  K=2..4 with K*B<=8. Same WS53f gates on resident and rotating cases.
+
+### WS53i. Prepare the direct suffix's counter samples alongside its operands
+
+- **Regime and law.** WS53h passed all 576 resident cells and 573 of 576
+  rotating cells across nine GPUs. Three rotating K=4 B=2 positive or
+  mixed rows on 4060 Ti were 1.048–1.049x. Let the first K lanes of one
+  warp prepare the draws with the operand loads. Use the same key and
+  exact cumulative walk at the owning step.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b 0.72–0.91 on
+  sampled calls, 0.80–0.93 greedy within the WS53h gate. Retain the
+  original displacement test and all controls.
+
+### WS53j. Separate independent direct draws from latency-sensitive steps
+
+- **Regime and law.** Eager draws shrank local cold K=2 margins to
+  1.0502x but increased K=4 to 1.098x or better. The four-step case can
+  amortize the counter setup. Issue it only for the full four-step direct
+  suffix, after loading its operands. Leave the existing shorter draw
+  order alone. All choices remain independent of model and GPU names.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b 0.76–0.92
+  for both input distributions, with the original WS53h gates.
+
+### WS53k. Reduce a prepared draw within the candidate half-warp
+
+- **Regime and law.** WS53j removed only one of the three misses on
+  4060 Ti, with two sampled K=4 B=2 cold cases at 1.046–1.049x.
+  Only sixteen candidate lanes have nonempty weights. Eliminate the
+  all-zero first butterfly from both maximum and sum on prepared draws.
+  Keep all 32 lanes participating and mask probability writes.
+- **Prediction (frozen 2026-12-28).** Against WS57's original direct
+  implementation 0.73–0.91 with all WS53h gates and byte checks.
+
+- **GPU A/B.** Against 72411303f, retaining WS57 and WS58 as the latest
+  reference. Two CUDA graph ABBA passes per board plus two additional
+  5070 Ti passes. Median of eleven event samples after warm-up. Divide
+  mean A by mean B per cell. Report minimum, median and maximum ratios
+  and median times in us. Controls are separate.
+- **Method.** In one graph the 32 calls use the same BF16 codebook IDs.
+  In the rotating graph all 32 use fresh candidate and anchor IDs, with a
+  128 MiB cache displacement before each timed interval. Check every
+  rotated call against the reference, with FP64 checks on the first.
+  Full-size synthetic tables cover both registered vocabularies and the
+  Qwen producer's live ID range. Include greedy, sampled, mixed and tie
+  rows, wide calls, K=1, Q4_0 and unchanged lattice controls. Lattice
+  graphs have eight calls. Timings cover just this Op.
+- **Observed.** 1152/1152 target cells reached 1.05x.
+  K=2..4, K*B<=8. Across all nine GPUs, 576 reused cells ran
+  1.063–1.280x and 576 rotating cells 1.051–1.299x. Some timings fell
+  below the forecast. One 5070 Ti sampled K=3 B=2 rotating cell averaged
+  1.04934x in the initial pair (1.05263x, 1.04605x). Two further full
+  passes each gave 1.05263x, or 1.05099x over all four. Keep all four
+  passes for every 5070 Ti cell, including controls. This cell lies at
+  the timing resolution boundary. The 3600 controls exceeded 0.984x.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 128 | 6.55 | 5.63 | 1.132 | 1.212 | 1.299 | 0.991 |
+| 2080 Ti | 128 | 5.51 | 4.56 | 1.123 | 1.215 | 1.296 | 0.993 |
+| 3090 | 128 | 4.66 | 4.08 | 1.099 | 1.155 | 1.208 | 0.996 |
+| 4060 Ti | 128 | 3.68 | 3.38 | 1.061 | 1.137 | 1.217 | 0.988 |
+| 4070 Ti | 128 | 3.65 | 3.28 | 1.085 | 1.136 | 1.210 | 0.988 |
+| 4070 Ti Super | 128 | 3.63 | 3.22 | 1.103 | 1.147 | 1.209 | 0.988 |
+| 4090 | 128 | 3.67 | 3.27 | 1.091 | 1.146 | 1.210 | 0.993 |
+| 5070 Ti | 128 | 3.78 | 3.52 | 1.051 | 1.108 | 1.166 | 0.994 |
+| 5090 | 128 | 3.86 | 3.52 | 1.052 | 1.116 | 1.182 | 0.985 |
