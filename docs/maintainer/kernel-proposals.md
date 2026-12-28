@@ -12262,3 +12262,44 @@ smoke prompts. This does not resolve the distribution shift.
   passes. One BF16 control moved from 0.893x on pass one to 1.000x on pass
   two and median 1.000x across those eight extra passes. The stress
   sweep's minimum control ratio including all repeats was 0.985x.
+
+### WS58. Specialize homogeneous DFlash codebook decoding
+
+- **Regime and law.** Every selector lane reads many elements from one
+  known predecessor and successor codec. Eliminate the large runtime
+  decode switch for matching Q4_0 and Q8 pairs with the same production
+  decoder called on a static codec. Leave mixed and other formats on
+  the general implementation, keeping exact FP32 products and reductions.
+- **Prediction (frozen 2026-12-28).** Against WS57 (a7e1ae532), 0.48–0.80
+  for direct and lattice selector calls across both registered vocabularies,
+  K=1..15 and B=1..8. Require exact FP32 probabilities and choices, >=1.05x
+  in each target and no repeated >2% outside loss. Verify packed contents
+  with independently generated representable FP64 references.
+
+- **GPU A/B.** Against a7e1ae532. Two CUDA graph ABBA passes per board.
+  Each graph has 32 direct calls or eight complete lattice and walk calls,
+  using the median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. Report minimum, median and maximum ratios and the
+  median times in us. Controls are separate. Synthetic full-size codebooks
+  with independently represented weight values. Check FP64 probabilities,
+  CPU greedy decisions, exact draft and q bytes and workspace guards
+  after replay. Timings cover just this Op.
+- **Observed.** 17280/17280 target cells reached 1.05x.
+  For each GPU, every K=1..15 and B=1..8 at V=202048 and 248320
+  with greedy, sampled, mixed and tied rows. The Qwen live range ends
+  at 248077 exclusive. Across the nine GPUs, 8640 Q4_0 cases ran at
+  1.220–2.292x and 8640 Q8 cases at 1.120–2.194x. The widest lattice
+  passes on the fastest GPUs gained less than forecast. Keep both
+  codecs. All 864 BF16 and Q4_0/Q8 mixed-pair controls exceeded 0.983x.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 1920 | 19.90 | 12.16 | 1.268 | 1.662 | 2.058 | 0.997 |
+| 2080 Ti | 1920 | 17.40 | 12.19 | 1.239 | 1.513 | 1.830 | 0.989 |
+| 3090 | 1920 | 14.94 | 9.73 | 1.225 | 1.523 | 1.925 | 0.995 |
+| 4060 Ti | 1920 | 18.64 | 12.35 | 1.277 | 1.586 | 1.897 | 0.990 |
+| 4070 Ti | 1920 | 12.56 | 8.57 | 1.268 | 1.547 | 1.906 | 0.992 |
+| 4070 Ti Super | 1920 | 12.43 | 8.28 | 1.195 | 1.516 | 1.946 | 0.984 |
+| 4090 | 1920 | 9.79 | 6.65 | 1.170 | 1.447 | 1.919 | 0.987 |
+| 5070 Ti | 1920 | 14.32 | 8.57 | 1.138 | 1.785 | 2.292 | 0.995 |
+| 5090 | 1920 | 10.26 | 6.16 | 1.120 | 1.594 | 2.287 | 0.988 |
