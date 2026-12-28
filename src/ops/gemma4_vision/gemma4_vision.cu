@@ -5,8 +5,10 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace ninferno::ops {
 namespace {
@@ -87,24 +89,35 @@ __global__ void __launch_bounds__(kQkvWarps * 32) vision_qkv_kernel(QkvParams p)
 
 constexpr int kPoolThreads = 256;
 
-// One CTA per soft token: the pooled, scaled, standardized row in shared memory, then its norm.
+// A full set of feature stripes can stay in registers through the reduction.
+// The general window stores the standardized row in dynamic shared memory.
+template <int Stripes = 0>
 __global__ void __launch_bounds__(kPoolThreads)
-    vision_pool_kernel(const __nv_bfloat16* __restrict__ x, int hidden, int width, int kernel,
-                       int out_width, const __nv_bfloat16* __restrict__ bias,
+    vision_pool_kernel(const __nv_bfloat16* __restrict__ x, int hidden, int width,
+                       int runtime_kernel, int out_width, const __nv_bfloat16* __restrict__ bias,
                        const __nv_bfloat16* __restrict__ scale, float root, float eps,
                        __nv_bfloat16* __restrict__ out) {
+    constexpr int steps = Stripes ? Stripes : 1;
+    const int kernel    = Stripes ? 3 : runtime_kernel;
+    using Index         = std::conditional_t<Stripes != 0, int, std::int64_t>;
+    float values[steps];
     extern __shared__ float row[];
     __shared__ float partial[kPoolThreads / 32];
-    const int n        = static_cast<int>(blockIdx.x);
-    const int ny       = n / out_width;
-    const int nx       = n - ny * out_width;
+    const int n =
+        static_cast<int>(blockIdx.x) + (Stripes ? static_cast<int>(blockIdx.y) * out_width : 0);
+    const int ny       = Stripes ? static_cast<int>(blockIdx.y) : n / out_width;
+    const int nx       = Stripes ? static_cast<int>(blockIdx.x) : n - ny * out_width;
     const float inv_k2 = 1.0F / static_cast<float>(kernel * kernel);
     float ss           = 0.0F;
-    for (int d = static_cast<int>(threadIdx.x); d < hidden; d += kPoolThreads) {
+#pragma unroll steps
+    for (int i = 0, d = static_cast<int>(threadIdx.x); Stripes ? i < Stripes : d < hidden;
+         ++i, d += kPoolThreads) {
+        if constexpr (Stripes) {
+            if (i + 1 == Stripes && d >= hidden) continue;
+        }
         float acc = 0.0F;
         for (int dy = 0; dy < kernel; ++dy) {
-            const std::int64_t base =
-                static_cast<std::int64_t>(kernel * ny + dy) * width + kernel * nx;
+            const Index base = static_cast<Index>(kernel * ny + dy) * width + kernel * nx;
             for (int dx = 0; dx < kernel; ++dx) {
                 acc += __bfloat162float(x[(base + dx) * hidden + d]);
             }
@@ -112,7 +125,10 @@ __global__ void __launch_bounds__(kPoolThreads)
         const float m = __bfloat162float(__float2bfloat16(acc * inv_k2));
         const float s = __bfloat162float(__float2bfloat16(
             (m * root - __bfloat162float(bias[d])) * __bfloat162float(scale[d])));
-        row[d] = s;
+        if constexpr (Stripes)
+            values[i] = s;
+        else
+            row[d] = s;
         ss += s * s;
     }
 #pragma unroll
@@ -123,8 +139,12 @@ __global__ void __launch_bounds__(kPoolThreads)
 #pragma unroll
     for (int i = 0; i < kPoolThreads / 32; ++i) { total += partial[i]; }
     const float inv = rsqrtf(total / static_cast<float>(hidden) + eps);
-    for (int d = static_cast<int>(threadIdx.x); d < hidden; d += kPoolThreads) {
-        out[static_cast<std::int64_t>(n) * hidden + d] = __float2bfloat16(row[d] * inv);
+#pragma unroll steps
+    for (int i = 0, d = static_cast<int>(threadIdx.x); Stripes ? i < Stripes : d < hidden;
+         ++i, d += kPoolThreads) {
+        if (!Stripes || i + 1 < Stripes || d < hidden)
+            out[static_cast<Index>(n) * hidden + d] =
+                __float2bfloat16((Stripes ? values[i] : row[d]) * inv);
     }
 }
 
@@ -208,12 +228,31 @@ void gemma4_vision_pool(const Tensor& x, std::int32_t width, std::int32_t kernel
             std::string(op) + ": std_bias and std_scale must be contiguous BF16 [H]");
     require(std::isfinite(root) && root > 0 && std::isfinite(eps) && eps > 0,
             std::string(op) + ": root and eps must be positive and finite");
-    const auto shared = static_cast<std::size_t>(hidden) * sizeof(float);
-    vision_pool_kernel<<<static_cast<unsigned>(tokens), kPoolThreads, shared, stream>>>(
-        static_cast<const __nv_bfloat16*>(x.data), hidden, width, kernel, out_width,
-        static_cast<const __nv_bfloat16*>(std_bias.data),
-        static_cast<const __nv_bfloat16*>(std_scale.data), root, eps,
-        static_cast<__nv_bfloat16*>(out.data));
+    const auto launch = [&]<int Stripes>() {
+        const auto shared = Stripes ? 0 : static_cast<std::size_t>(hidden) * sizeof(float);
+        const dim3 grid   = Stripes ? dim3(out_width, tokens / out_width) : dim3(tokens);
+        vision_pool_kernel<Stripes><<<grid, kPoolThreads, shared, stream>>>(
+            static_cast<const __nv_bfloat16*>(x.data), hidden, width, kernel, out_width,
+            static_cast<const __nv_bfloat16*>(std_bias.data),
+            static_cast<const __nv_bfloat16*>(std_scale.data), root, eps,
+            static_cast<__nv_bfloat16*>(out.data));
+    };
+    // Bound the 2-D grid and every linear offset of the register path.
+    const bool direct =
+        kernel == 3 && tokens / out_width <= 65535 && x.numel() <= std::numeric_limits<int>::max();
+    switch (direct ? (hidden + kPoolThreads - 1) / kPoolThreads : 0) {
+    case 4:
+        launch.template operator()<4>();
+        break;
+    case 5:
+        launch.template operator()<5>();
+        break;
+    case 6:
+        launch.template operator()<6>();
+        break;
+    default:
+        launch.template operator()<0>();
+    }
     check_launch(op);
 }
 
