@@ -2936,6 +2936,38 @@ synchronize, read back the mask and replay only masked attention (12 sets of
 selection and masked attention in one graph, six sets of 40 replays per
 process. Same checksums, 5394.20 → 3965.74 us (1.36x). The original difference
 depends on benchmark order. The specific hardware cause has not been isolated.
+### CW48. Publish split QSA weights and denominator terms together
+
+At most 32 live splits need only the maximum of the first warp. Above that bound publish eight
+independent maxima and let the warps finish the maximum locally. Stage each weight and its
+denominator term under the same barrier. Keep the original accumulation order for numerator and
+denominator. Applies only to the separate merge after split attention.
+
+Check the complete BF16 output. Generated partials for 16 and 24 heads, 2 to 256 split capacity,
+live and inactive rows, optional gates, widths 1 to 16 and batches up to 16. Include untimed
+empty unions, zero denominators and NaN partials. Use 32 calls per graph through 4096 allocated
+head splits, eight above. Splitting features into duplicate CTAs hurt many configurations and is
+excluded.
+
+Synthetic CUDA graph ABBA against be4cf0f8b. Each letter is the median of seven replays after
+warmup. Two runs reverse the width or capacity sweep. Speedup is (A1+A2)/(B1+B2) for the
+isolated kernel, excluding host overhead. Geometric means include both sweeps and the minimum
+uses individual ABBA comparisons. No throughput claim for a whole model.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 7.842 | 6.608 | 1.187× | 0.981× | 219/308 |
+| RTX 2080 Ti | 5.267 | 5.003 | 1.053× | 1.016× | 166/308 |
+| RTX 3090 | 4.637 | 4.354 | 1.065× | 1.016× | 199/308 |
+| RTX 4060 Ti | 4.149 | 3.867 | 1.073× | 1.017× | 223/308 |
+| RTX 4070 Ti | 3.477 | 3.245 | 1.072× | 1.007× | 207/308 |
+| RTX 4070 Ti SUPER | 3.447 | 3.239 | 1.064× | 1.018× | 202/308 |
+| RTX 4090 | 3.126 | 2.950 | 1.060× | 1.021× | 195/308 |
+| RTX 5070 Ti | 3.427 | 3.191 | 1.074× | 1.000× | 278/308 |
+| RTX 5090 | 3.189 | 2.992 | 1.066× | 0.999× | 267/308 |
+| Capacity over 32 | 5.685 | 5.169 | 1.100× | 0.999× | 780/900 |
+| Capacity up to 32 | 3.500 | 3.276 | 1.068× | 0.981× | 1176/1872 |
+| All | 4.097 | 3.799 | 1.079× | 0.981× | 1956/2772 |
 
 ### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
