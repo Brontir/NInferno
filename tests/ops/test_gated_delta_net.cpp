@@ -1083,6 +1083,7 @@ int main() {
         failures +=
             run_case({stress.name, 1, 3, stress.tokens, false}, stress.seed, stress.pattern, true);
     }
+    failures += run_case({"triangular solve", 3, 9, 47, true}, 99471U, InputPattern::NearCollinear);
     failures += run_case({"35b zero decay", 16, 32, 4097, true}, 16032U, InputPattern::ZeroDecay);
     failures +=
         run_case({"35b weak decay", 16, 32, 4097, true}, 16032U, InputPattern::WeakDecay, true);

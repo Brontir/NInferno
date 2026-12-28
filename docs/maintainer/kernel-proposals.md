@@ -1206,6 +1206,42 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept as a route that route_tune, coverage and the analyzer time and price. Not
   admitted by the selector until the A/B above (analyzer round 17, product change 2).
 
+### CW121. Keep Gated DeltaNet forward substitution in lane registers
+
+Give each of sixteen lanes one independent column of the inverse. Keep the unscaled entries in
+registers, preserving the original row order and each FP32 fmaf. Scale only the value published
+to shared memory. This removes sixteen warp barriers and the block-wide scaling pass. The final
+block barrier still protects the cooperative write.
+
+Compare both complete workspace tensors byte for byte before timing, including inactive rows and
+padding, with independent buffers. Extra untimed probes use three query heads and nine value
+heads at T=1,15,33,65, zero Q/K and extreme negative decay with both normalization modes. Add an
+end-to-end operator check with nearly collinear inputs and a partial final chunk. A
+column-update variant was slower and discarded.
+
+Time only prepare_kernel against master be4cf0f8b on generated BF16 data at Qwen 35B-A3B and 27B
+head counts plus two transfer geometries. Use two sweeps with different seeds, raw and
+normalized Q/K respectively, and reverse the main length order on sweep two. Each A/B/B/A leg
+uses a warmed CUDA graph, median of seven, 24 calls through T128, eight through T1024, three
+beyond. Report geometric means of paired ratios and individual minima. This measures neither
+recurrence nor generation. Invariant routes bypass this kernel.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 30.668 | 25.161 | 1.219× | 1.025× | 52/68 |
+| RTX 2080 Ti | 17.565 | 15.893 | 1.105× | 0.975× | 67/68 |
+| RTX 3090 | 8.487 | 7.719 | 1.099× | 1.061× | 68/68 |
+| RTX 4060 Ti | 8.917 | 8.099 | 1.101× | 0.997× | 64/68 |
+| RTX 4070 Ti | 6.582 | 5.981 | 1.101× | 1.063× | 68/68 |
+| RTX 4070 Ti SUPER | 6.371 | 5.778 | 1.103× | 1.057× | 68/68 |
+| RTX 4090 | 5.306 | 4.838 | 1.097× | 1.034× | 67/68 |
+| RTX 5070 Ti | 5.650 | 5.165 | 1.094× | 1.064× | 68/68 |
+| RTX 5090 | 4.443 | 4.061 | 1.094× | 1.006× | 66/68 |
+| All targets | 8.484 | 7.630 | 1.112× | 0.975× | 588/612 |
+| 16 QK / 32 V | 8.035 | 7.260 | 1.107× | 0.975× | 241/252 |
+| 16 QK / 48 V | 9.534 | 8.529 | 1.118× | 0.997× | 245/252 |
+| Transfer, 8 QK / 8 or 24 V | 7.334 | 6.609 | 1.110× | 1.006× | 102/108 |
+
 ### T. NVFP4 on Volta's HMMA kernel, the `HNV4` decoder (#1165, #1210): built before its entry
 - **Process breach, stated first.** The decoder was built before this entry existed (codex
   review of #1210, AGENTS.md). Its prediction was written before the grids ran, but after the
