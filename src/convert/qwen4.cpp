@@ -437,17 +437,20 @@ void gdn(Builder& b, const std::string& p, const std::string& s, const OJson& c)
     const auto l    = s + "linear_attn.";
     const bool hf   = b.names().hf;
     // [query | key | value | z] rows: the GGUF's merged in_proj_qkvz (value and z regrouped by
-    // value heads), or the checkpoint's in_proj_qkv and in_proj_z.
+    // value heads), or in_proj_qkv and in_proj_z, the checkpoint's and those of a GGUF that stores
+    // the two in two encodings (gguf_model.cpp map_qwen4exp).
+    const bool apart = b.has(l + "in_proj_z.weight");
     for (const auto& [role, start, rows] :
          {std::tuple{"query", std::uint64_t{0}, kg}, std::tuple{"key", kg, kg},
           std::tuple{"value", 2 * kg, vg}, std::tuple{"z", 2 * kg + vg, vg}}) {
-        if (hf && std::string_view(role) == "z") {
+        if (apart && std::string_view(role) == "z") {
             b.add(p + "gdn/z", l + "in_proj_z.weight", {vg, h}, {.inputs = {p + "mixer_input"}});
             continue;
         }
-        b.add(p + "gdn/" + role, l + (hf ? "in_proj_qkv.weight" : "in_proj_qkvz.weight"), {rows, h},
+        b.add(p + "gdn/" + role, l + (apart ? "in_proj_qkv.weight" : "in_proj_qkvz.weight"),
+              {rows, h},
               {.inputs       = {p + "mixer_input"},
-               .source_shape = Shape{hf ? ch : ch + vg, h},
+               .source_shape = Shape{apart ? ch : ch + vg, h},
                .rows         = Spans{{start, start + rows}}});
     }
     // [beta | alpha]: the GGUF's in_proj_ba rows, or in_proj_b and in_proj_a.
