@@ -3924,3 +3924,24 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | RTX 5090 | 5.808 → 5.489 | 12.607 → 12.144 | 1.031× | 0.984× |
 
 - **Decision.** For T>32 select a 32-row or 64-row capacity when it covers 2H. Keep the 96-row implementation for larger projections. Widths up to 32 continue to use their existing unchained path.
+
+### W3F33. Complete a depth mix within one token block
+- **Regime and cost law.** For wide single-query mixes, a token block can reduce the 256-channel warp chunks in the same order, sharing all partial scores on chip and reusing states after softmax. This avoids global partials and repeated softmax evaluations per chunk.
+- **Frozen prediction.** 1.3× on prefill with at least two token blocks per SM, H1024–3072 and up to six states. Compare to WFI04 plus WFI05. Test larger banks as controls.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.892× geometric mean over 896 GPU and shape pairs. Minimum 1.022×. Before includes both WFI04's smaller partial reductions (505de6869) and WFI05's warp softmax (c15ce5032). H2304 cases average 1.943×. The seven and eight-state extension averages 1.633×.
+- **Method.** CUDA Graph replays with 12 calls per sample at T64 and T128, four at T256 and higher. One operation includes scoring, normalization, mixing and writing the complete output. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H2304 T512 S3 in μs | H2304 T1024 S7 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 64.128 → 30.592 | 225.920 → 121.088 | 1.921× | 1.145× |
+| RTX 2080 Ti | 88.020 → 37.332 | 290.208 → 147.448 | 2.091× | 1.333× |
+| RTX 3090 | 63.228 → 28.844 | 211.186 → 111.408 | 1.896× | 1.113× |
+| RTX 4060 Ti | 95.744 → 43.838 | 402.578 → 182.780 | 1.949× | 1.262× |
+| RTX 4070 Ti | 55.594 → 25.678 | 180.478 → 106.984 | 1.748× | 1.022× |
+| RTX 4070 Ti SUPER | 51.388 → 23.296 | 165.690 → 96.254 | 1.931× | 1.286× |
+| RTX 4090 | 29.164 → 13.278 | 90.576 → 51.804 | 1.905× | 1.344× |
+| RTX 5070 Ti | 48.682 → 22.496 | 155.102 → 86.332 | 1.888× | 1.256× |
+| RTX 5090 | 22.082 → 12.308 | 66.720 → 41.018 | 1.683× | 1.104× |
+
+- **Decision.** Apply for one query, one to eight states, whole 256-channel chunks at H1024–3072 and at least two rows per SM. Earlier grids and larger banks remain on two kernels. These controls averaged 1.441× with a 0.579× minimum.
