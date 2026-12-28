@@ -19,6 +19,7 @@
 #include "core/paged_kv_cache.h"
 #include "core/startup.h"
 #include "core/sys.h"
+#include "core/tune_timer.h"
 #include "core/weight_walk.h"
 #include "models/qwen3_5/execution/parameters.h"
 #include "models/qwen3_5/load.h"
@@ -1526,6 +1527,11 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                         const auto begun = Clock::now();
                         try {
                             (void)probe_program(probe_context, [&](const auto& us) {
+                                // The board has had nothing since the warm-up's request: the
+                                // replays without the tile, the first, would run at the clocks it
+                                // idles at, and those with it at the clocks of its work.
+                                wake_board(device.stream);
+                                device.synchronize();
                                 ops::detail::generic::time_tiles(round_tiles, rounds,
                                                                  model_identity, us, kTileSeconds);
                             });

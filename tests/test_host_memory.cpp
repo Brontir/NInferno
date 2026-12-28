@@ -297,6 +297,22 @@ int main() {
         check(images.find("needs 20.00 GiB") != std::string::npos &&
                   images.find("fits now") == std::string::npos,
               "no Host KV fits beside StateImages past the limit: " + images);
+        // One image more beside a tier: within the same limit, over the two together.
+        const HostTierBytes tier{.state_slots = 8, .states = 4 * kGiB, .kv = 11 * kGiB};
+        check(fits_beside_host_tier(kGiB, tier, 0, host), "a spare image up to the limit");
+        check(!fits_beside_host_tier(kGiB + 1, tier, 0, host), "a byte more has no room");
+        // With the tier pinned the host has as much less, and the limit is what it was.
+        HostMemory after = host;
+        after.available_bytes -= 15 * kGiB;
+        check(fits_beside_host_tier(kGiB, tier, 15 * kGiB, after) &&
+                  !fits_beside_host_tier(kGiB + 1, tier, 15 * kGiB, after),
+              "a tier that is pinned already counts as before");
+        // 18 GiB of the 30 are the most one process pins, however much is left.
+        HostMemory idle      = host;
+        idle.available_bytes = 11 * kGiB;
+        const HostTierBytes most{.state_slots = 8, .states = 4 * kGiB, .kv = 14 * kGiB};
+        check(!fits_beside_host_tier(1, most, 18 * kGiB, idle),
+              "nothing is pinned beside a tier of the most a process may pin");
     }
     // Missing or malformed values are no answer, not zero.
     check(!parse_meminfo("MemTotal: 1024 kB\n"), "MemAvailable missing");

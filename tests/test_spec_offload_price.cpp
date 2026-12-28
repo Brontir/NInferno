@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <map>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -142,6 +143,30 @@ int main() {
                        std::abs(g2 - 1.011) < 0.01 && std::abs(g3 - 0.966) < 0.01,
                    "the misses of four requests price the joint verify as the mirror does: got " +
                        std::to_string(g1) + " " + std::to_string(g2) + " " + std::to_string(g3));
+            // Where rounds choose their columns a round's price is over what they add to its tokens
+            // (Profile::round_price_one), and its misses are too: the same rounds, the same scales.
+            Profile columns          = profile_of();
+            columns.draft_columns    = true;
+            columns.joint_scale      = before;
+            columns.plain_step_scale = joint.plain_step_scale;
+            std::map<std::string, double> yield;
+            for (const auto& [label, r] : {std::pair<std::string, double>{"mtp:1", 1.15},
+                                           {"mtp:2", 1.25},
+                                           {"mtp:3", 1.35}}) {
+                yield[label] = columns_served(columns, SpecConfig::parse(label), 1).yield;
+                columns.round_price_one[label] = r / yield[label];
+            }
+            (void)price_expert_offload(columns, facts, card, price);
+            bool same = yield.at("mtp:3") > 1.02;
+            for (const auto& [label, y] : yield) {
+                const auto over = [](double x, double of) { return std::abs(x / of - 1); };
+                same            = same &&
+                       over(columns.round_price_one.at(label) * y,
+                            joint.round_price_one.at(label)) < 1e-9 &&
+                       over(columns.joint_scale.at(label).at(4),
+                            joint.joint_scale.at(label).at(4)) < 1e-9;
+            }
+            expect(same, "a round's misses are over what its columns yield, as its price is");
         }
         // A depth weighed over the served requests (SelectOptions::load_mean, #1570): mtp:2 gains
         // 1.016 at one request, under the 3 % plain decode needs, and 1.2x that on average over

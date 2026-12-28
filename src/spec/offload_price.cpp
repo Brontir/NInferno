@@ -113,8 +113,11 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
             d.second += double(m.rounds);
         }
     }
+    // A round's price there is over what its columns add to the chain's tokens
+    // (Profile::round_price_one), and so are its misses.
     const auto miss = [&](const SpecConfig& config, std::int32_t streams, double drafted) {
-        return units * offload_round_seconds(facts, config, price, streams, drafted);
+        return units * offload_round_seconds(facts, config, price, streams, drafted) /
+               columns_served(p, config, streams).yield;
     };
     for (auto& [label, by_streams] : p.joint_scale) {
         const auto one = p.round_price_one.find(label);

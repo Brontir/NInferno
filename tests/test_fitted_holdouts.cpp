@@ -398,7 +398,7 @@ const std::vector<Spec>& specs() {
          Mode::Definitions,
          {"kMostPricedRows",  // counted: the widest token column the matrices' price covers
           "kPricedStreams"}}, // a bound, not a fit
-        {fit::kMoeSpread, Mode::Definitions, {}},
+        {fit::kMoeSpread, Mode::Definitions, {"kMoeTileRows"}}, // the kernels' tile, no fit
         {fit::kWave,
          Mode::Definitions,
          {"fp8_split_tail", "launch_amortized_tokens"}}, // rules over their parameters
@@ -421,7 +421,6 @@ const std::vector<Spec>& specs() {
         {fit::kGemma4Kernel, Mode::RecordedOnly, {}, 1},
         {fit::kBf16Vector, Mode::RecordedOnly, {}, 1},
         {fit::kQ8LinearAdd, Mode::RecordedOnly, {}, 2},
-        {fit::kCapturePlanner, Mode::RecordedOnly, {}, 1},
         {fit::kMoeInternal, Mode::RecordedOnly, {}, 11},
         {fit::kQwen4HcCut, Mode::Definitions, {}},
         {fit::kQ4LinearSwiglu, Mode::RecordedOnly, {}, 1},

@@ -761,6 +761,12 @@ struct ChainRounds {
     double weight, chain, breaks;
 };
 
+// The tokens a round of a measured chain yields: from the drafts accepted, not from the rounds
+// counted (priced_gain).
+double chain_tokens(const Measurement& m) {
+    return m.drafted > 0 ? 1.0 + double(m.config.k) * m.acceptance() : m.tokens_per_round();
+}
+
 // A chain of `config` from the rounds of one of its mode at a measured depth, the drafts accepted
 // as a geometric run.
 ChainRounds chain_rounds(double tokens, std::int32_t measured_depth, const SpecConfig& config,
@@ -792,9 +798,7 @@ std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& c
         for (const auto& [key, m] : aggregate(profile.measurements)) {
             const double weight = section_weight(key.second);
             if (key.first != nearest.label() || m.rounds <= 0 || weight <= 0) { continue; }
-            const double tokens =
-                m.drafted > 0 ? 1.0 + double(nearest.k) * m.acceptance() : m.tokens_per_round();
-            out.push_back(chain_rounds(tokens, nearest.k, config, weight));
+            out.push_back(chain_rounds(chain_tokens(m), nearest.k, config, weight));
         }
         return out;
     }
@@ -813,42 +817,80 @@ std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& c
     return out;
 }
 
+// The price of more columns for `config` at `streams` requests (Profile::side_price); null where it
+// has none. An artifact without a proposal head drafts with the full one at the depths its profile
+// measured and priced with it, or the other way round (a column more costs the target the same):
+// `config` is then the one it is priced as.
+const std::vector<double>* column_prices(const Profile& profile, SpecConfig& config,
+                                         std::int32_t streams) {
+    SpecConfig other    = config;
+    other.proposal_head = !config.proposal_head;
+    for (const SpecConfig& as : {config, other}) {
+        const auto priced = profile.side_price.find(as.label());
+        if (priced == profile.side_price.end()) { continue; }
+        config        = as;
+        const auto at = priced->second.find(streams);
+        return at == priced->second.end() ? nullptr : &at->second;
+    }
+    return nullptr;
+}
+
+// The rounds of the tokens of `mix` with `share` of the breaks mended.
+double rounds_mended(const std::vector<ChainRounds>& mix, double share) {
+    double sum = 0;
+    for (const ChainRounds& s : mix) { sum += s.weight / (s.chain + s.breaks * share); }
+    return sum;
+}
+
+// The count of columns past the chain's of `depth` drafts whose rounds take the least time over
+// `mix`, `prices` their price for 1, 2, ... of them (null: not priced, none), and what they cost.
+struct Columns {
+    std::int32_t sides = 0;
+    double over        = 1.0;
+};
+
+Columns best_columns(const std::vector<ChainRounds>& mix, const std::vector<double>* prices,
+                     std::int32_t depth) {
+    Columns best;
+    if (prices == nullptr) { return best; }
+    double least = rounds_mended(mix, mended_share(0, depth));
+    for (std::size_t i = 0; i < prices->size(); ++i) {
+        const auto sides  = static_cast<std::int32_t>(i) + 1;
+        const double over = (*prices)[i];
+        const double time = rounds_mended(mix, mended_share(sides, depth)) * over;
+        if (over > 0 && time < least) {
+            least = time;
+            best  = {.sides = sides, .over = over};
+        }
+    }
+    return best;
+}
+
 } // namespace
 
 std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& asked,
                                 std::int32_t streams) {
-    // An artifact without a proposal head drafts with the full one at the depths its profile
-    // measured and priced with it, or the other way round: a column more costs the target the same.
-    SpecConfig config = asked;
-    auto priced       = profile.side_price.find(config.label());
-    if (priced == profile.side_price.end()) {
-        config.proposal_head = !asked.proposal_head;
-        priced               = profile.side_price.find(config.label());
-        if (priced == profile.side_price.end()) { return 0; }
-    }
-    const auto prices = priced->second.find(streams);
-    if (prices == priced->second.end()) { return 0; }
+    SpecConfig config  = asked;
+    const auto* prices = column_prices(profile, config, streams);
+    return prices == nullptr ? 0
+                             : best_columns(sections_of(profile, config), prices, config.k).sides;
+}
+
+ColumnsServed columns_served(const Profile& profile, const SpecConfig& asked, std::int32_t streams,
+                             const Measurement* section) {
+    if (!profile.draft_columns || !drafts_beside_chains(asked.mode)) { return {}; }
+    SpecConfig config                  = asked;
+    const auto* prices                 = column_prices(profile, config, streams);
     const std::vector<ChainRounds> mix = sections_of(profile, config);
-    if (mix.empty()) { return 0; }
-    // The rounds of the mix's tokens with `sides` more columns than the chain's.
-    const auto rounds = [&](std::int32_t sides) {
-        const double share = mended_share(sides, config.k);
-        double sum         = 0;
-        for (const ChainRounds& s : mix) { sum += s.weight / (s.chain + s.breaks * share); }
-        return sum;
-    };
-    std::int32_t best = 0;
-    double least      = rounds(0);
-    for (std::size_t i = 0; i < prices->second.size(); ++i) {
-        const auto sides  = static_cast<std::int32_t>(i) + 1;
-        const double over = prices->second[i];
-        const double time = rounds(sides) * over;
-        if (over > 0 && time < least) {
-            least = time;
-            best  = sides;
-        }
-    }
-    return best;
+    const std::vector<ChainRounds> of =
+        section == nullptr ? mix
+                           : std::vector<ChainRounds>{chain_rounds(chain_tokens(*section),
+                                                                   section->config.k, config, 1.0)};
+    if (mix.empty()) { return {}; }
+    const Columns columns = best_columns(mix, prices, config.k);
+    return {.over = columns.over,
+            .yield =
+                rounds_mended(of, 0.0) / rounds_mended(of, mended_share(columns.sides, config.k))};
 }
 
 bool memory_in_range(std::string_view range, std::uint64_t memory_bytes) {

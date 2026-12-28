@@ -438,6 +438,13 @@ void require_host_tier_fits(const HostTierBytes& tier, const HostMemory& memory)
     require_pinned_host_fits(tier.states + tier.kv, memory, describe_host_tier(tier), remedy);
 }
 
+bool fits_beside_host_tier(std::uint64_t spare, const HostTierBytes& tier, std::uint64_t pinned,
+                           const HostMemory& memory) noexcept {
+    HostMemory before = memory;
+    before.available_bytes += pinned;
+    return tier.states + tier.kv + spare <= pinned_host_limit(before);
+}
+
 std::string pin_refusal_hint() {
 #ifdef _WIN32
     return {};

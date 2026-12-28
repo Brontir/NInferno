@@ -177,7 +177,8 @@ std::vector<QType> nearest_formats(QType format) {
 // A matrix's time over `rows` rows. A format whose kernels the analyzer holds no facts of (the
 // four-bit integers with a zero point every 32 or 64 values, the three-bit ones, the ternary ones,
 // ...) takes the time of the nearest it does, by the bytes they read: without a price of every
-// matrix no step has one, and a model decodes plainly from two requests on.
+// matrix no step has one, and a model decodes plainly from two requests on. A format without int8
+// kernels (the ternary ones) takes the 16-bit time of its neighbor.
 double call_ns(const CardRates& card, const LinearGroup& group, std::int32_t rows) {
     const auto q        = format_of_facts(group.format);
     constexpr auto most = std::int64_t(std::numeric_limits<std::int32_t>::max());
@@ -190,8 +191,10 @@ double call_ns(const CardRates& card, const LinearGroup& group, std::int32_t row
     if (group.expert && *q == QType::MXFP4) { return 0.0; }
     if (const double ns = kernel_ns(card, group, *q, rows); ns > 0) { return ns; }
     if (!format_facts(*q).codec) { return 0.0; }
+    LinearGroup as = group;
+    as.a16         = group.a16 || !format_facts(*q).int8_input;
     for (const QType near : nearest_formats(*q)) {
-        if (const double ns = kernel_ns(card, group, near, rows); ns > 0) {
+        if (const double ns = kernel_ns(card, as, near, rows); ns > 0) {
             return ns * bytes_a_value(*q) / bytes_a_value(near);
         }
     }

@@ -2377,9 +2377,9 @@ int main() {
             fixture.directory = root;
         }
         // The same hub layout, UD-IQ3_XXS with its MTP head and DFlash2 drafter built in and no
-        // manifest, at 8 streams (#1517): the lab's records of that very quantization answer.
-        // Without the repository the lookup skipped them all and fell to another class's profile,
-        // plain decode at 8 streams.
+        // manifest, at 8 streams (#1517): the lab's record of the model answers. Without the
+        // repository the lookup skipped it and fell to another class's profile, plain decode at 8
+        // streams.
         if (qwen != nullptr) {
             const std::string commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502";
             fx::Fixture fixture;
@@ -2400,11 +2400,10 @@ int main() {
             ti.streams   = 8;
             const auto r = sp::resolve_speculation(artifact, sp::artifact_id_hex(artifact), ti);
             failures += check(
-                r.found() &&
-                    r.source.starts_with("registry sibling unsloth/Qwen3.8-27B-GGUF UD-IQ3_XXS") &&
+                r.found() && r.source.starts_with("registry sibling unsloth/Qwen3.8-27B-GGUF ") &&
                     sp::drafting_modes(r.profile).contains(sp::Mode::DFlash2),
                 "a hub artifact without its manifest at 8 streams: its "
-                "quantization's records (" +
+                "model's record (" +
                     r.profile.overall.config.label() + " from " + r.source + ")");
             std::error_code ec;
             std::filesystem::remove_all(fixture.directory, ec);

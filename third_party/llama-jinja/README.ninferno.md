@@ -21,6 +21,9 @@ Adopted and local fixes, each pinned by `tests/text/test_jinja.cpp`:
   and a test), #30819 (`unique`; here strings fold case unless `case_sensitive`, as jinja2) and
   #30929 (`\xHH` escapes), ported by hand to this fork's layout. #30362 and #30483 (`tojson`
   floats, NaN and Infinity as Python writes them) were already this fork's behaviour.
+- llama.cpp #29244 (a sign before a name: `-n`, `x[:-n]`), read in the parser wherever an operand is
+  expected, so a number after `else` keeps its sign too (`a if b else -1`: the chat template of the
+  Mistral 5 Nano GGUF files, #1608).
 - Local: a test of one argument may drop its parentheses (`x is sameas false`, `x is eq 3`), as
   jinja2's `parse_test` reads it (upstream kept a FIXME), and the `sameas` test (Python's `is`:
   `0 is sameas false` is false). Muse Glimmer 1.5's chat template uses both (#1617).

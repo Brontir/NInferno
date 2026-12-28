@@ -16,6 +16,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -156,6 +157,10 @@ int main(int argc, char** argv) {
         g.gguf_nvfp4_matrices = 0;
         g.gguf_block_matrices = 400;
         expect(of(g).verdict == Verdict::Supported, "a K-quant GGUF");
+        // prism-ml/Ternary-Bonsai-2-2B-gguf: every matrix is W * D * H.
+        g.gguf_rotated = true;
+        expect(says(of(g), Verdict::Unsupported, "prism.hadamard"), "a GGUF of turned weights");
+        g.gguf_rotated        = false;
         g.gguf_block_matrices = 0;
         g.gguf_architecture = "clip";
         expect(of(g).verdict == Verdict::Unsupported && of(g).role == "projector", "a projector");
@@ -247,6 +252,20 @@ int main(int argc, char** argv) {
         write("f64.gguf", false, gg::F64, 64);
         const auto f64 = cv::local_support_facts(dir / "f64.gguf");
         expect(f64.gguf_block_matrices == 0, "an F64 matrix is plain, no block encoding");
+        expect(!f64.gguf_rotated, "an ordinary GGUF is not turned");
+        {
+            ninferno::convert::testing::GgufWriter w;
+            w.kv_str("general.architecture", "qwen35");
+            w.kv_u32("prism.hadamard.version", 2);
+            w.tensor("t.weight", {64, 2}, gg::Q8_0, blocks(gg::Q8_0, 128));
+            const auto bytes = w.finish();
+            std::ofstream(dir / "turned.gguf", std::ios::binary)
+                .write(reinterpret_cast<const char*>(bytes.data()),
+                       static_cast<std::streamsize>(bytes.size()));
+        }
+        const auto turned = cv::local_support_facts(dir / "turned.gguf");
+        expect(turned.gguf_rotated && says(of(turned), Verdict::Unsupported, "prism.hadamard"),
+               "a GGUF of turned weights is told by its header");
         // No template in the header: none, unless a chat_template.jinja lies beside the file (as
         // the converter reads it, and the hub facts count it, #587).
         expect(f64.chat_template == false, "a GGUF without a template ships none");
@@ -528,6 +547,202 @@ int main(int argc, char** argv) {
                                                              {"m-Q8_0.gguf", 20}};
         expect(cv::gguf_group_for_quant(files, "4bit", "r") == "m-UD-Q4_K_M.gguf",
                "a width over the fetch's whole-file groups");
+    }
+    // The model among a repository's files (convert::gguf_models), by the listings of repositories
+    // downloaded some million times a month (2026-12-25, sizes in MiB): each was refused, or
+    // planned from the shape of a file that is no model.
+    {
+        const auto offered = [](const std::string& repo,
+                                const std::vector<std::pair<std::string, std::uint64_t>>& listing) {
+            std::vector<cv::RemoteFile> files;
+            for (const auto& [path, mib] : listing) {
+                files.push_back({.path = path, .size = mib << 20});
+            }
+            std::string out;
+            for (const auto& model : cv::gguf_models(files, repo)) {
+                if (model.offered) { out += (out.empty() ? "" : " | ") + model.group; }
+            }
+            return out;
+        };
+        const auto expect_offered = [&](const std::string& got, const std::string& want,
+                                        const std::string& what) {
+            if (got != want) { std::cerr << what << ": " << got << "\n"; }
+            expect(got == want, what);
+        };
+        // A LoRA in F16 beside split quantizations in folders of their labels.
+        expect_offered(
+            offered("SC117/Qwen4-35B-A3B-abliterated-UD-GGUF",
+                    {{"Qwen4-35B-A3B-abliterated-P3-LoRA-r2-F16.gguf", 66},
+                     {"UD-IQ2_XS/Qwen4-35B-A3B-abliterated-UD-IQ2_XS-00001-of-00002.gguf", 12354},
+                     {"UD-IQ2_XS/Qwen4-35B-A3B-abliterated-UD-IQ2_XS-00002-of-00002.gguf", 10987},
+                     {"UD-Q4_K_M/Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00001-of-00002.gguf", 22568},
+                     {"UD-Q4_K_M/Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00002-of-00002.gguf", 10987},
+                     {"mmproj-BF16.gguf", 861}}),
+            "UD-IQ2_XS/Qwen4-35B-A3B-abliterated-UD-IQ2_XS | "
+            "UD-Q4_K_M/Qwen4-35B-A3B-abliterated-UD-Q4_K_M",
+            "a LoRA is no quantization of the model beside it");
+        // An older run of one quantization in a folder, LoRAs without a label.
+        expect_offered(offered("AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+                               {{"Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf", 18661},
+                                {"Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00002-of-00002.gguf", 10987},
+                                {"Qwen4-35B-A3B-Uncensored-AD-Q6_K-00001-of-00002.gguf", 30882},
+                                {"Qwen4-35B-A3B-Uncensored-AD-Q6_K-00002-of-00002.gguf", 20752},
+                                {"Qwen4-35B-A3B-Uncensored-LoRA.gguf", 102},
+                                {"Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf", 4},
+                                {"recompute-20261205/gguf/"
+                                 "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf",
+                                 18661},
+                                {"recompute-20261205/gguf/"
+                                 "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00002-of-00002.gguf",
+                                 10987}}),
+                       "Qwen4-35B-A3B-Uncensored-AD-IQ3_S | Qwen4-35B-A3B-Uncensored-AD-Q6_K",
+                       "the quantization at the top, not the older run's");
+        // One label four times: another author's file, with MTP layers and without, a variant.
+        expect_offered(offered("0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF",
+                               {{"Qwen3.8-27B-Heretic-Q4_K_M.gguf", 15781},
+                                {"RVN-BF16.gguf", 51316},
+                                {"RVN-IQ3_M-mtp.gguf", 12428},
+                                {"RVN-IQ3_M-multilingual-mtp.gguf", 12428},
+                                {"RVN-IQ3_M.gguf", 11998},
+                                {"RVN-Q4_K_M-mtp.gguf", 16211},
+                                {"RVN-Q4_K_M-vision.gguf", 17877},
+                                {"RVN-Q4_K_M.gguf", 15781},
+                                {"mtp-RVN.gguf", 1730}}),
+                       "RVN-BF16.gguf | RVN-IQ3_M-mtp.gguf | RVN-Q4_K_M-mtp.gguf",
+                       "of one label the file with MTP layers of its own");
+        // Patches for another repository's files; a second fine-tune's quantizations.
+        expect_offered(
+            offered("huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
+                    {{"Huihui-Qwen3.8-27B-abliterated-GSQ-RCO-IQ3_S-mtp.gguf", 11559},
+                     {"Huihui-Qwen3.8-27B-abliterated-GSQ-RCO-IQ3_S.gguf", 11226},
+                     {"Huihui-Qwen3.8-27B-abliterated-Q8_0.gguf", 27701},
+                     {"Huihui-Qwen3.8-27B-abliterated-Swift-1.5-GSQ-RCO-IQ3_S-mtp.gguf", 11559},
+                     {"patch-unsloth/patch-unsloth-all/"
+                      "Huihui-Qwen3.8-27B-abliterated-patch-all-0.gguf",
+                      11792},
+                     {"patch-unsloth/patch-unsloth-all/"
+                      "Huihui-Qwen3.8-27B-abliterated-patch-all-5.gguf",
+                      607}}),
+            "Huihui-Qwen3.8-27B-abliterated-GSQ-RCO-IQ3_S-mtp.gguf | "
+            "Huihui-Qwen3.8-27B-abliterated-Q8_0.gguf",
+            "a patch without a label is no choice, nor another fine-tune's file");
+        // The repository's name says which: "...-MAX-MTP", not its LOW or TBrill variants.
+        const std::vector<std::pair<std::string, std::uint64_t>> david = {
+            {"Qwen3.8-27B-TBrill-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-MTP-IQ4_XS.gguf",
+             14848},
+            {"Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-IQ4_XS.gguf", 15770},
+            {"Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-LOW-MTP-IQ4_XS.gguf",
+             14643},
+            {"Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-MTP-IQ4_XS.gguf", 16282}};
+        const std::string max_mtp =
+            "Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-MTP-IQ4_XS.gguf";
+        const std::string turbo = "DavidAU/Qwen3.8-27B-TURBO-Fable-Cold-Fusion-735-882-Heretic-"
+                                  "Uncensored-NEO-CODER-MAX-MTP-GGUF";
+        expect_offered(offered(turbo, david), max_mtp, "the variant the repository is named by");
+        // --quant takes the same one.
+        std::map<std::string, std::uint64_t> sizes;
+        for (const auto& [path, mib] : david) { sizes[path] = mib << 20; }
+        expect(cv::gguf_group_for_quant(sizes, "IQ4_XS", turbo) == max_mtp &&
+                   cv::gguf_group_for_quant(sizes, "MAX-LOW-MTP-IQ4_XS", turbo) == david[2].first,
+               "a label names the model a start is offered, a longer name its own");
+        // A split without a label at its name's end is one model of all its parts.
+        expect_offered(
+            offered("AtomicChat/Qwen3.8-Flash-Next-GGUF",
+                    {{"Qwen3.8-Flash-Next-AD-3.84bpw-IQ4_XS-M64-00001-of-00003.gguf", 42803},
+                     {"Qwen3.8-Flash-Next-AD-3.84bpw-IQ4_XS-M64-00002-of-00003.gguf", 1536},
+                     {"Qwen3.8-Flash-Next-AD-3.84bpw-IQ4_XS-M64-00003-of-00003.gguf", 36659},
+                     {"imatrix.gguf", 512}}),
+            "Qwen3.8-Flash-Next-AD-3.84bpw-IQ4_XS-M64", "an unlabelled split, whole");
+        // Its other half is in another repository: nothing to start.
+        expect_offered(
+            offered("SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF",
+                    {{"Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated-00001-of-00002.gguf", 12800}}),
+            "", "a split without its second part");
+        // One n-gram table for every build, which the card has the user link as each one's second
+        // part: the listing gives it to them, the Q8_0 one.
+        {
+            const std::string build           = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-0000";
+            const std::string whole           = "old/Qwen4-35B-A3B-Q4_K_S-0000";
+            const auto mib                    = [](std::uint64_t n) { return n << 20; };
+            std::vector<cv::RemoteFile> files = {
+                {.path = build + "1-of-00002.gguf", .size = mib(12769)},
+                {.path = whole + "1-of-00002.gguf", .size = mib(19957)},
+                {.path = whole + "2-of-00002.gguf", .size = mib(10987)},
+                {.path   = "ngram/Qwen4-35B-A3B-ngram-BF16.gguf",
+                 .size   = mib(39065),
+                 .sha256 = "bf16"},
+                {.path   = "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
+                 .size   = mib(20756),
+                 .sha256 = "q8"}};
+            cv::share_ngram_table(files);
+            cv::share_ngram_table(files); // of a listing read again
+            const auto models = cv::gguf_models(files, "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF");
+            expect(files.size() == 6 && models.size() == 2 && models[0].offered &&
+                       models[0].files.size() == 2 && models[0].bytes == mib(12769 + 20756) &&
+                       models[0].files[1].path == build + "2-of-00002.gguf" &&
+                       models[0].files[1].stored == "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf" &&
+                       models[0].files[1].sha256 == "q8",
+                   "a build without its second part takes the shared n-gram table");
+            expect(models[1].files.size() == 2 && models[1].files[1].stored.empty(),
+                   "a whole split keeps its own");
+        }
+        // --quant with a label takes the file a start without one is offered of that label,
+        // whatever else carries it; a file's whole name takes that file.
+        {
+            const auto takes =
+                [](const std::string& repo, const std::string& quant,
+                   const std::vector<std::pair<std::string, std::uint64_t>>& listing) {
+                    std::vector<cv::RemoteFile> files;
+                    for (const auto& [path, mib] : listing) {
+                        files.push_back({.path = path, .size = mib << 20});
+                    }
+                    std::map<std::string, std::uint64_t> sizes;
+                    std::set<std::string> offered;
+                    for (const auto& model : cv::gguf_models(files, repo)) {
+                        sizes[model.group] = model.bytes;
+                        if (model.offered) { offered.insert(model.group); }
+                    }
+                    return cv::gguf_group_for_quant(sizes, quant, repo, offered);
+                };
+            expect(takes("org/X-27B-GGUF", "Q8_0",
+                         {{"X-27B-Q8_0-00001-of-00002.gguf", 14000},
+                          {"v1/X-27B-Q8_0-00001-of-00002.gguf", 14000},
+                          {"v1/X-27B-Q8_0-00002-of-00002.gguf", 13900},
+                          {"X-27B-Q4_K_M.gguf", 16000}}) == "v1/X-27B-Q8_0",
+                   "a split cut short at the top is not taken for the whole one in a folder");
+            const std::vector<std::pair<std::string, std::uint64_t>> layers = {
+                {"X-MTP-Q8_0.gguf", 800}, {"X-Q8_0.gguf", 28000}, {"X-Q4_K_M.gguf", 16000}};
+            expect(takes("org/X-GGUF", "Q8_0", layers) == "X-Q8_0.gguf" &&
+                       takes("org/X-GGUF", "X-MTP-Q8_0", layers) == "X-MTP-Q8_0.gguf",
+                   "nor the MTP layers alone for the model, but by their whole name");
+            const std::vector<std::pair<std::string, std::uint64_t>> tunes = {
+                {"Huihui-X-27B-Q4_K_M.gguf", 16000},
+                {"X-27B-Q4_K_M.gguf", 16000},
+                {"old/X-27B-Q4_K_M.gguf", 16000}};
+            expect(takes("huihui/Huihui-X-27B-GGUF", "X-27B-Q4_K_M", tunes) ==
+                           "X-27B-Q4_K_M.gguf" &&
+                       takes("huihui/Huihui-X-27B-GGUF", "old/X-27B-Q4_K_M", tunes) ==
+                           "old/X-27B-Q4_K_M.gguf" &&
+                       takes("huihui/Huihui-X-27B-GGUF", "Q4_K_M", tunes) ==
+                           "Huihui-X-27B-Q4_K_M.gguf",
+                   "a whole name is its file's, though another ends the same");
+            expect(takes("org/X-GGUF", "Q4_K_M",
+                         {{"X-no-MTP-Q4_K_M.gguf", 16000}, {"X-Q4_K_M.gguf", 16300}}) ==
+                       "X-Q4_K_M.gguf",
+                   "a name that says no MTP has none");
+            expect(cv::gguf_model_name("Q8_0/m-Q8_0-00002-of-00002.gguf") == "Q8_0/m-Q8_0" &&
+                       cv::gguf_model_name("m-Q8_0.gguf") == "m-Q8_0",
+                   "a model's whole name, from any of its files");
+        }
+        // An ordinary repository: every quantization, in the listing's order.
+        expect_offered(offered("unsloth/Qwen3.5-9B-GGUF", {{"Qwen3.5-9B-BF16.gguf", 17100},
+                                                           {"Qwen3.5-9B-Q8_0.gguf", 9100},
+                                                           {"Qwen3.5-9B-UD-IQ1_S.gguf", 2500},
+                                                           {"Qwen3.5-9B-UD-Q4_K_XL.gguf", 5700},
+                                                           {"mmproj-F16.gguf", 880}}),
+                       "Qwen3.5-9B-BF16.gguf | Qwen3.5-9B-Q8_0.gguf | Qwen3.5-9B-UD-IQ1_S.gguf | "
+                       "Qwen3.5-9B-UD-Q4_K_XL.gguf",
+                       "every quantization of one model");
     }
     std::cout << (failures == 0 ? "model support: ok\n" : "model support: FAILED\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

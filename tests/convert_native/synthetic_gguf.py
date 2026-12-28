@@ -198,6 +198,17 @@ def compact(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def sampling_metadata(g: G, family: str) -> dict:
+    """The publisher's sampling (general.sampling.*), as unsloth's Mistral files carry it, and what
+    generation_config.json must say; only the tekken file has it here."""
+    if family != "tekken":
+        return {}
+    g.writer.add_int32("general.sampling.top_k", 40)
+    for key, value in (("top_p", 0.875), ("min_p", 0.03125), ("temp", 0.75)):  # exact in binary32
+        g.writer.add_float32(f"general.sampling.{key}", value)
+    return {"top_k": 40, "do_sample": True, "top_p": 0.875, "min_p": 0.03125, "temperature": 0.75}
+
+
 def tokenizer_metadata(g: G, family: str, qwen35: bool = False) -> dict:
     """Write tokenizer.ggml.* for VOCAB tokens; return the files the converter must rebuild.
     `qwen35`: a Qwen3.5 model (its tokenizer_config fix-ups whatever the pre-tokenizer)."""
@@ -296,7 +307,7 @@ def tokenizer_metadata(g: G, family: str, qwen35: bool = False) -> dict:
                                           **({"add_prefix_space": False} if gpt2 else {})}),
         "generation_config.json": compact({"bos_token_id": 2,
                                            "eos_token_id": [1, 3, 10, 11, 12] if family == "gemma4" else [1, 3],
-                                           "pad_token_id": 0}),
+                                           "pad_token_id": 0, **sampling_metadata(g, family)}),
         "chat_template.jinja": template,
     }
 

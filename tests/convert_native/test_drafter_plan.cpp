@@ -355,6 +355,59 @@ void nemotron_geometry() {
            "a 52-layer descendant matches through its base model");
 }
 
+// Gemma 4's QAT weights in the built-in registry: a fine-tune whose card names them as its base
+// model drafts with their assistant, one of the first weights with theirs, and a file nothing names
+// is taken for the first model. Where a header names the first model, "qat" in the repository's
+// name says which weights they are.
+void gemma_qat() {
+    const auto& builtin = spec::Registry::builtin();
+    const auto plan_of  = [&](std::vector<std::string> lineage,
+                             std::string repo = "someone/gemma-4-31B-finetune-GGUF") {
+        cv::DrafterTarget t;
+        t.engine       = "gemma4";
+        t.architecture = "Gemma4ForConditionalGeneration";
+        t.repo         = std::move(repo);
+        t.lineage      = std::move(lineage);
+        t.geometry =
+            spec::Geometry{.hidden_size = 5376, .num_hidden_layers = 60, .vocab_size = 262144};
+        if (const auto* model = builtin.by_repo("google/gemma-4-31B-it")) {
+            t.fingerprint = model->vocab_fingerprint;
+        }
+        return cv::plan_drafters(std::move(t), builtin);
+    };
+    const auto drafts = [](const cv::DrafterPlan& plan, std::string_view entry,
+                           std::string_view repo) {
+        return plan.entry == entry && plan.drafters.size() == 1 && plan.drafters[0].supported &&
+               plan.drafters[0].decl.repo == repo;
+    };
+    const auto of_qat = plan_of({"google/gemma-4-31B-it-qat-q4_0-unquantized"});
+    expect(of_qat.matched_by == "lineage" &&
+               drafts(of_qat, "gemma-4-31b-it-qat",
+                      "google/gemma-4-31B-it-qat-q4_0-unquantized-assistant"),
+           "a descendant of the QAT weights drafts with their assistant", of_qat.entry);
+    const auto of_first = plan_of({"google/gemma-4-31B-it"});
+    expect(drafts(of_first, "gemma-4-31b-it", "google/gemma-4-31B-it-assistant"),
+           "a descendant of the first weights drafts with theirs", of_first.entry);
+    const auto unnamed = plan_of({});
+    expect(unnamed.matched_by == "similar" &&
+               drafts(unnamed, "gemma-4-31b-it", "google/gemma-4-31B-it-assistant"),
+           "a file nothing names is taken for the first model", unnamed.entry);
+    for (const char* repo :
+         {"someone/Gemma-4-31B-it-QAT-abliterated-GGUF", "someone/gemma4_qat_31b"}) {
+        const auto named = plan_of({"google/gemma-4-31B-it"}, repo);
+        expect(drafts(named, "gemma-4-31b-it-qat",
+                      "google/gemma-4-31B-it-qat-q4_0-unquantized-assistant"),
+               std::string("the header names the first model, the repository the QAT weights: ") +
+                   repo,
+               named.entry);
+    }
+    const auto shape = plan_of({}, "someone/gemma-4-31b-qat");
+    expect(shape.matched_by == "similar" && shape.entry == "gemma-4-31b-it-qat", "by the shape too",
+           shape.entry);
+    const auto word = plan_of({"google/gemma-4-31B-it"}, "someone/gemma-4-31B-Qatar-GGUF");
+    expect(word.entry == "gemma-4-31b-it", "a word that begins with qat is another", word.entry);
+}
+
 // A Nemotron-H artifact converted from a GGUF before nemotron_h_moe/2 records no gguf_mapper. At a
 // depth a registry model has (52 layers at hidden size 2688) it is that model's trunk and runs its
 // drafters; at another (53: the MTP block counted as a layer) no drafter runs for it, with or
@@ -1744,6 +1797,7 @@ int main() {
     reused_gguf_source();
     dense_scope();
     nemotron_geometry();
+    gemma_qat();
     nemotron_mapper();
     similar();
     checkpoint_engine();

@@ -242,6 +242,12 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
     case SpeculativeBackend::DFlash2:
         static_assert(spec::engine_support("qwen3_5_text").dflash_depth == 15 &&
                       spec::engine_support("qwen3_5_moe_text").dflash_depth == 15);
+        static_assert(spec::engine_support("qwen3_5_text").draft_columns ==
+                          family_side_drafts(models::StateFamily::Qwen35) &&
+                      spec::engine_support("gemma4_text").draft_columns ==
+                          family_side_drafts(models::StateFamily::Gemma4) &&
+                      spec::engine_support("qwen4_moe_text").draft_columns ==
+                          family_side_drafts(models::StateFamily::Qwen4));
         if (!depths_within(15)) {
             throw std::invalid_argument("masked draft window must be in [1,15]");
         }

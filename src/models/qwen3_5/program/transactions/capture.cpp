@@ -1204,10 +1204,9 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
         context_source_ready_.wait(device.transfer_stream);
         bool copies_submitted = false;
         try {
-            copies_submitted =
-                begin_checkpoint_moves(movable_checkpoints(transaction.replacements),
-                                       transaction.planned_checkpoint_moves,
-                                       transaction.checkpoint_moves, pressure_transition) != 0;
+            copies_submitted = begin_checkpoint_moves(
+                movable_checkpoints(transaction.replacements), transaction.planned_checkpoint_moves,
+                transaction.checkpoint_moves, pressure_transition);
             for (const runtime::ContextResourceClass resource : resources) {
                 bool has_copy = false;
                 for_each_pending_pressure([&](const auto& work) {

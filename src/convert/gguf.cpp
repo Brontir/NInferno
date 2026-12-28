@@ -61,7 +61,7 @@ public:
     }
 
     [[noreturn]] void fail(const std::string& what) const {
-        throw std::runtime_error(label_ + ": " + what + " (at byte " + std::to_string(at_) + ")");
+        throw GgufUnreadable(label_ + ": " + what + " (at byte " + std::to_string(at_) + ")");
     }
 
 private:
@@ -157,7 +157,14 @@ bool gguf_auxiliary_file(const std::string& file_name) {
            stem.ends_with("imatrix") || name.find("mtp-only") != std::string::npos ||
            name.find("mtp_only") != std::string::npos || name.starts_with("mtp-") ||
            name.starts_with("mtp_") || name.starts_with("dflash") || name.starts_with("dspark") ||
-           name.starts_with("eagle");
+           name.starts_with("eagle") || gguf_ngram_table(name);
+}
+
+bool gguf_ngram_table(const std::string& file_name) {
+    const std::string name = ascii_lower(file_name.substr(file_name.find_last_of('/') + 1));
+    return name.ends_with(".gguf") &&
+           (name.starts_with("ngram-") || name.starts_with("ngram.") ||
+            name.find("-ngram-") != std::string::npos || name.ends_with("-ngram.gguf"));
 }
 
 namespace {
@@ -308,6 +315,13 @@ GgufFile parse(const std::byte* data, std::size_t size, std::uint64_t file_size,
 }
 
 } // namespace
+
+bool gguf_rotated(const GgufFile& file) {
+    for (const auto& [key, value] : file.metadata.items()) {
+        if (std::string_view(key).starts_with("prism.hadamard.")) { return true; }
+    }
+    return false;
+}
 
 std::optional<std::string> gguf_metadata_base_repository(const nlohmann::json& metadata) {
     // general.source.repo_url is the GGUF specification's source repository (docs/gguf.md, "Source

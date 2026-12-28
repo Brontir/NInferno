@@ -11,8 +11,8 @@ none of them changes what the engine computes.
 `ninferno` and `ninferno-serve` take all of these but the lab tuners (`--dense-tune`, `--moe-tune`,
 `--tune-cache`), which they refuse. `ninferno-perplexity` takes all but `--decode-steps`,
 `--decode-wait` and `--decode-route`, which it refuses: it scores and runs no decode rounds.
-`ninferno spec-tune` takes `--decode-wait`, `--cuda-sync`, `--route-table`, `--route-dir` and
-`--drafter-registry`, and records them in the profile's settings (and an `--out`'s, which
+`ninferno spec-tune` takes `--decode-wait`, `--cuda-sync`, `--weight-walk`, `--start-timing`,
+`--route-table`, `--route-dir` and `--drafter-registry`, and records them in the profile's settings (and an `--out`'s, which
 `--resume` compares) by content, never by a local path: a route table or a drafter registry as
 the SHA-256 of its bytes, a route directory as the SHA-256 over the files the engine reads from it
 (every `*.json` table in it and `tuner/dense_tune.json`, symlinks followed), sorted by relative

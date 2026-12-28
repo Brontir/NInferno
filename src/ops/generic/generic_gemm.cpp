@@ -1242,6 +1242,7 @@ void note_launch(const Problem& problem, std::int32_t tokens, const RouteAnswer&
 
 void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaStream_t stream,
          bool* released) {
+    const ScopedFollowed followed(WeightWalk::reads_ahead(stream));
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
     record_dense_call(problem, call, stream);
