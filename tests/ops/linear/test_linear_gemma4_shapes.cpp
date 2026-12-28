@@ -490,9 +490,10 @@ int run_format() {
 
     // The MTP drafters run one draft token per call and verify up to nine: every T through 16
     // crosses a capacity edge of the split-K GEMV or the K-split, and 17/33/100 take the MMA.
-    const auto drafter_calls = policy_calls(
-        ops::LinearPolicy::A16Only,
-        {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 33, 100}, {1, 2, 5, 9});
+    const auto drafter_calls =
+        policy_calls(ops::LinearPolicy::A16Only,
+                     {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 33, 100},
+                     {1, 2, 5, 7, 8, 9, 16});
     for (const Problem& problem : kDrafterProblems) {
         failures += run_shape(
             "Q8_A16", ActivationCompute::A16, make_q8_g32_fp16_weight,

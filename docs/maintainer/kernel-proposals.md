@@ -1892,6 +1892,63 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - an ABBA against the two-pass form, to price the step in the decode law;
   - a T 9-64 cell, for verify widths at C>1.
 
+### WL69–84. Direct Q8 scale pairs and warp-owned code stripes
+
+- Gap. Gemma 4 MTP verification uses a Q8G32 sliced-K contraction.
+  At 16 warps, each warp stages one whole output row of codes but
+  consumes a different 64-byte stripe across 16 rows. The block
+  stages FP16 scale pairs separately and shuffles them inside each
+  warp. The activations already belong to a single warp.
+- Frozen on be4cf0f8b. Each warp copies its own striped codes, retaining
+  the existing row XOR. Read aligned dword scales directly and use
+  warp barriers between stages. Keep the CTA fence before the FP32
+  reduction reuses the staging area. Preserve every dot and reduction
+  order. Require exact output bytes and >=1.05x aggregate with no
+  repeatable losses over 2% against both original pipeline depths.
+- WL69–72. A single stage with shuffled or directly broadcast scale
+  pairs averaged 1.073x or 1.085x locally. Four and eight warps and
+  single-group calls missed the regression gate. Even for longer
+  16-warp calls, K4096 cycling lost to the legal two-stage alternative
+  on 4070 Ti (0.942x). The registered launcher uses one stage.
+- WL73–83. Use two stages where they fit, one otherwise. This beat the
+  registered kernel across all the tested multi-group calls but six
+  cycling K4096 cases on 4060 Ti still lost to the alternative (0.978x).
+  Restoring shared scale broadcasts, varying activation caching, dropping
+  a warp fence and filling both slots up front did not resolve that loss.
+- WL84. Restrict to at least three visits per double-buffer slot. Long
+  16-warp registered RuntimeActive calls with complete weights take the
+  new code. Smaller schedules, fused consumers and the SM70 SIMT bypass
+  keep their existing paths. Predict 1.15–1.40x registered, 1.05–1.14x
+  against two stages. The current calls have N1024, K8192 T5–16 and
+  K16384 T7–8. This does not change policy selection.
+- Results. Synthetic weights, reused or cycling at least 128 MiB. Two
+  ABBA runs of warm CUDA graphs, ten replays per median. Geometric
+  mean of per-run ratios. All 224 registered cases gave 1.2707x,
+  minimum 1.0012x. Where two original stages fit, those 196 cases
+  gave 1.1126x, minimum 0.9858x. Taking the lower ratio per case
+  across both comparisons gives 1.1098x including 2080 Ti.
+
+  | GPU | Reused | Cycling | Lower ratio | K8192 T16 cycling, us |
+  | --- | ---: | ---: | ---: | ---: |
+  | 2080 Ti | 1.1018 | 1.1010 | 1.1014 | 79.83 to 71.93 |
+  | 3090 | 1.3343 | 1.3315 | 1.1494 | 21.87 to 15.85 |
+  | 4060 Ti | 1.4417 | 1.0129 | 1.1138 | 35.07 to 34.58 |
+  | 4070 Ti | 1.4097 | 1.1360 | 1.0785 | 29.12 to 24.97 |
+  | 4070 Ti Super | 1.3887 | 1.0378 | 1.0877 | 17.13 to 16.08 |
+  | 4090 | 1.5179 | 1.1644 | 1.1113 | 14.64 to 11.63 |
+  | 5070 Ti | 1.3964 | 1.1595 | 1.0709 | 15.74 to 12.87 |
+  | 5090 | 1.5430 | 1.4414 | 1.1694 | 14.01 to 8.58 |
+
+- The 128 K4096 controls averaged 1.0004x. The 256 transfer cases at
+  K6144, 7168, 10240 and 12288 averaged 1.2881x with minimum 1.0060x
+  against a single original stage. Every output and guard matched.
+  The public Gemma 4 Q8 shape suite passed on SM89 with FP64 checks,
+  graph replays and injected corruptions. The K8192 T5/T16 probe
+  passed synccheck and racecheck. At T16 reused, Nsight Compute
+  measured barrier stalls of 17.86% for stock, 14.45% at two stages,
+  and 1.53% for the new path. Dynamic shared memory rose from 50,176
+  to 100,352 bytes at T16 where available.
+
 ### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
   start capped the context at 2048). Per attention layer and query column, as Mistral 5 runs it:
