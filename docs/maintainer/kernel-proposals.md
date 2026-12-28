@@ -9856,3 +9856,68 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 57 | 10.75 | 5.88 | 1.227 | 1.919 | 3.700 | 1.037 |
 | 5070 Ti | 57 | 15.32 | 7.38 | 1.255 | 2.084 | 3.882 | 1.054 |
 | 5090 | 57 | 8.68 | 4.33 | 1.212 | 2.070 | 4.202 | 1.069 |
+
+### WS06. Omit the token-logprob histogram for sampled-only rows
+
+- **Regime.** Serving logprobs on BF16 rows with no requested alternatives, T=1 to 16,
+  sm70 to sm120a. No isolated weight in the gap map. Source in token_logprobs.cuh.
+- **Law.** A 1024-thread group clears 4096 bins and issues one match by bin per warp per
+  1024 rows even for an empty list. With 262144 tokens that is 8192 warp matches on -1.
+- **Variant.** Skip the unused histogram and match when K=0. Keep the online summation order.
+- **Prediction (frozen 2026-12-27).** 0.68–0.94 of be4cf0f8b time per board and width for K=0.
+  Exact outputs, >=1.05x per target cell, reject repeatable >2% outside loss. Graph ABBA on
+  4070 Ti then across architectures.
+
+### WS07. Restrict the last logprob digit to its known token interval
+
+- **Regime.** BF16 serving logprobs K=1 to 20, T=1 to 16 from 32768 to 1048576 tokens.
+  Same measurement gap and ABBA gates as WS06. No dispatch by board or model.
+- **Law.** The third 12-bit radix digit is entirely an inverted id. The preceding digit fixed
+  all but its low 12 bits. Only one aligned 4096-token interval can match the prefix. The old
+  pass tests the entire vocabulary, one to 256 times that interval.
+- **Prediction (frozen 2026-12-27).** 0.70–0.93 of baseline per positive-K cell by removing
+  almost one of four full passes. No workspace change.
+
+### WS08. Rank the final logprob alternatives in parallel
+
+- **Regime.** BF16 serving logprobs with K=20 across the WS07 shapes, sm70 to sm120a.
+- **Law.** One thread currently performs up to 190 dependent insertion shifts and reads up to
+  20 logits. Every key is unique because it contains the id. Up to 20 lanes can each compute
+  their final rank by independent comparisons and write their own id and logprob.
+- **Prediction (frozen 2026-12-27).** 0.55–0.94 of WS07 time at K=20, the largest margin at
+  32768 rows. Same ABBA and exact gates as WS06. K=0,1,5 controls.
+
+### WS09. Pipeline the logprob input pass
+
+- **Regime.** BF16 serving logprobs as WS06/07, T=1 to 16 and K=0,1,5,20.
+- **Law.** The first online pass makes one dependent sum update per 1024 values. One CTA
+  serves the whole column. Issue four independent BF16 loads ahead, keeping the online updates
+  and histogram in order. For 262144 rows, 64 batches replace 256 loop issues.
+- **Prediction (frozen 2026-12-27).** 0.65–0.93 of the best preceding measured version per
+  cell, same exact gates and ABBA as WS06. No workspace change.
+
+- **GPU A/B.** be4cf0f8b vs the changed kernel. Two CUDA graph ABBA runs per board, eight
+  identical launches per graph, median of seven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded synthetic logits, no claim
+  about end-to-end inference. Checked the full output including untouched
+  rows against the old kernel, plus ids by a CPU sort and values by an FP64 log-softmax.
+- **Observed.** 189/189 target cells reached 1.05x.
+  Keep the interval restriction alone. All 189 targets land within the predicted band.
+  Per GPU this covers K=1,5,20 at 32768, 131069, 131073, 151936, 202048, 262144 and
+  1048576 tokens, T=1 to 16. The same seven K=0 rows are controls.
+  Other 4070 Ti trials missed their gates. Skipping histogram work (WS06) gained at most 1.4%
+  when only the sampled token was requested. Parallel output ranks (WS08) gained at most 4.2%
+  at K=20. The compiler-only unroll (WS09) gained at most 4%. None ships in this change.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 21 | 297.41 | 247.01 | 1.140 | 1.214 | 1.308 | 1.023 |
+| 2080 Ti | 21 | 217.75 | 182.79 | 1.149 | 1.202 | 1.274 | 1.017 |
+| 3090 | 21 | 223.19 | 185.69 | 1.125 | 1.213 | 1.279 | 1.000 |
+| 4060 Ti | 21 | 160.96 | 133.23 | 1.125 | 1.216 | 1.283 | 0.999 |
+| 4070 Ti | 21 | 164.19 | 135.85 | 1.125 | 1.219 | 1.302 | 0.997 |
+| 4070 Ti Super | 21 | 167.90 | 138.56 | 1.121 | 1.222 | 1.287 | 1.000 |
+| 4090 | 21 | 164.12 | 135.29 | 1.124 | 1.221 | 1.286 | 1.000 |
+| 5070 Ti | 21 | 159.06 | 133.38 | 1.084 | 1.199 | 1.260 | 1.000 |
+| 5090 | 21 | 160.78 | 134.84 | 1.080 | 1.200 | 1.266 | 0.998 |

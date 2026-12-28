@@ -852,7 +852,7 @@ int increment_counts_contract() {
 // token_logprobs: an FP64 log_softmax over the BF16 logits and the top list by (logit descending,
 // id ascending), NaN as -inf. Row 1 asks for nothing and must stay untouched; row 2 has many
 // equal logits, so the id order decides the list.
-int token_logprobs_contract(int physical_rows, int token_domain) {
+int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_winners = false) {
     constexpr int batch = 3;
     const std::vector<int> wanted{5, -1, ops::kMaximumTopLogprobs};
     std::vector<float> logits(static_cast<std::size_t>(physical_rows) * batch, 0.0f);
@@ -867,6 +867,12 @@ int token_logprobs_contract(int physical_rows, int token_domain) {
             logits[base + v] = row == 2 ? static_cast<float>(static_cast<int>(next() * 6.0)) - 3.0f
                                         : static_cast<float>(next() * 16.0 - 8.0);
         }
+    }
+    if (boundary_winners) {
+        // Equal winners straddle 4096-id boundaries. The fifth rank must include the last
+        // valid id, even if it is the only token in the final interval.
+        for (int id : {0, 4095, 4096, 8191, token_domain - 1}) { logits[id] = 12.0f; }
+        if (physical_rows > token_domain) { logits[token_domain] = 99.0f; }
     }
     logits[static_cast<std::size_t>(physical_rows) * 2 + 7] =
         std::numeric_limits<float>::quiet_NaN();
@@ -1460,6 +1466,7 @@ int main() {
     failures += increment_counts_contract();
     failures += token_logprobs_contract(248320, 248077);
     failures += token_logprobs_contract(262144, 262144);
+    failures += token_logprobs_contract(8195, 8193, true);
     failures += token_logprobs_contract(260, 200);
     failures += token_logprobs_contract(8, 3); // fewer tokens than asked
     failures += masked_greedy_contract(248320, 248077);
