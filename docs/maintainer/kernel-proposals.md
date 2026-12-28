@@ -361,6 +361,72 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - Prototype: the forced-J grid on the 4090 and 2080 Ti.
 - Decision: open. These are data rows.
 
+### WL284. BF16 selector projection in one resident wave
+
+**Gap and forecast.** The N256 K5120 BF16 A16 projection at T161–640 runs
+8 ceil(T/32) blocks. The K256 ring uses 3 × 32 KiB and admits one CTA per
+100 KiB SM. WL240–251 tried copy unrolling, earlier refill and K128/64.
+WL252 predicted 1.03–1.10× for a single wave and 1.1–1.5× for multiple
+waves. The single-wave variant lost up to 3% on 4090/5090. The small
+ring lost at four waves on 4060 Ti. Both regions keep the wide ring.
+
+WL253 predicted 1.2–1.4× at two waves, 1.15–1.45× at three. A 48 KiB
+K128 ring fits two blocks, a 32 KiB K64 ring fits three, including 1 KiB
+driver reservation per block. One free slot allows refill immediately
+after the arrival barrier, which also protects the previous stage from
+overwrite. The final barrier guards shared storage reuse. K is accumulated
+in the same order. Only native BF16 tensor hardware with these shared
+memory capacities qualifies. Unknown SM counts and actual widths outside
+the measured range retain the selected launcher.
+
+**Revision.** WL253 gained 1.3052× over shipping but dropped to 0.9650×
+against the existing K128 three-stage alternative at a dense two-wave
+grid. WL268–283 tried different rasters, caching, warp shapes and deeper
+K64 rings without resolving this. WL284 uses the existing full ring if
+more than half of SMs would host the second block. The prediction for
+this subset was 1.06–1.30× over shipping. This trades some of WL253's
+gain on 5070 Ti for consistency. Other two- and three-wave calls retain
+the compact prefetch schedule. Required exact bytes, geometric mean
+≥1.05× and no repeatable losses over 2%.
+
+**Result.** Against be4cf0f8b, 3,712/3,712 changed cells reached 1.05×.
+One cell is a GPU, width and weight pattern. All affected integer widths
+were exercised twice. GM 1.2977×, minimum 1.0543×, reused 1.2967× and
+cycling 1.2986×. Sparse pairs, dense pairs and triples measured 1.4017×,
+1.1660× and 1.3190× respectively. Each measurement used CUDA Graph ABBA,
+median of ten warmed replays per leg, eight calls or a 130 MiB weight
+cycle, then geometric mean of the two A/B ratios. WL284 remeasured the
+whole revised subset. Unchanged variants retain WL253 measurements.
+
+| GPU | GM | Minimum | Cycling T | Before → after, µs |
+|---|---:|---:|---:|---:|
+| 3090 | 1.2627 | 1.0654 | 640 | 52.76 → 48.48 |
+| 4060 Ti 16 GB | 1.2742 | 1.1318 | 384 | 50.41 → 43.86 |
+| 4070 Ti | 1.3179 | 1.0808 | 640 | 48.84 → 39.91 |
+| 4070 Ti Super | 1.3144 | 1.1207 | 640 | 49.33 → 38.63 |
+| 4090 | 1.4142 | 1.3426 | 640 | 33.99 → 24.66 |
+| 5070 Ti | 1.2660 | 1.0543 | 640 | 44.16 → 34.03 |
+
+At the first and last width of each CTA interval, 232 cells gained
+1.1297× using the worse ratio against the K256 and existing K128 rings,
+or 1.0553× including exploratory K128×2, K256×2 and K64×4 baselines.
+The K128 self-comparison dipped to 0.9776× on two cards. K128 SASS
+matched byte for byte there. Across 24 retests, both launch orders
+combined gave 0.9993×, minimum 0.9931×. The two dips repeated at
+0.9965× and 0.9987×. The 188 wide controls averaged 0.9996×, minimum
+0.9839×. The 5090 fits this entire registered range in one wide wave,
+so contributes controls only. Another 184 unregistered N512/1024 K4096
+cells across all seven GPUs gained 1.2358×, minimum 0.9944×.
+
+The production BF16 A16 test passed on 4070 Ti with additional full and
+masked graph replay checks against the FP64 oracle. Output bytes and
+guards matched the original in every pair. Memcheck, racecheck and
+synccheck were clean for masked compact tiles. At T256/512, Nsight
+Compute saw shared allocation fall from 96 to 48/32 KiB and warp
+instructions from 3.76/7.52 to 2.68/5.99 million. Barrier stalls rose
+from 4.79/4.53% to 5.16/12.82%. Reduced grid waves explain the gain
+despite this. These are isolated projection timings.
+
 ### N. BF16 KV width-1 decode attention without register spills (#856)
 - Regime: `bf16_kv_grouped_mma_kernel`, the GroupedDecode instance (width 1, 16 packed query rows,
   32-key tiles, 2 KV warps), D = 256, every listed head geometry; decode with a BF16 KV cache.

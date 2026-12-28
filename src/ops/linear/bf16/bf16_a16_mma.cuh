@@ -40,12 +40,18 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void bf16_a16_m
 
     float accum[MT][NT][4] = {};
 
+    constexpr bool overlap     = requires { typename Schedule::EarlyRefill; };
+    constexpr int copy_unroll  = overlap ? BM * (BK / 8) / THREADS : 1;
+    constexpr int stage_unroll = overlap ? S : 1;
+    constexpr int depth        = overlap ? S - 1 : S;
+    static_assert(!overlap || (BM == BN && (BM * (BK / 8)) % THREADS == 0));
+
     auto stage_inputs = [&](int stage, int k_tile) {
         const int k0  = split_begin + k_tile * BK;
         auto* a_stage = As + stage * BM * BK;
         auto* b_stage = Bs + stage * BN * BK;
 
-#pragma unroll 1
+#pragma unroll copy_unroll
         for (int item = tid; item < BM * (BK / 8); item += THREADS) {
             const int row = item / (BK / 8);
             const int k8  = item - row * (BK / 8);
@@ -55,7 +61,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void bf16_a16_m
                 &weight[static_cast<std::int64_t>(m0 + row) * K + k0 + kk]);
         }
 
-#pragma unroll 1
+#pragma unroll copy_unroll
         for (int item = tid; item < BN * (BK / 8); item += THREADS) {
             const int col   = item / (BK / 8);
             const int k8    = item - col * (BK / 8);
@@ -76,36 +82,49 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void bf16_a16_m
 
     const int kTiles = split_k / BK;
 #pragma unroll
-    for (int stage = 0; stage < S; ++stage) {
+    for (int stage = 0; stage < depth; ++stage) {
         if (stage < kTiles) {
             stage_inputs(stage, stage);
             cp_commit();
         }
     }
 
-#pragma unroll 1
+#pragma unroll stage_unroll
     for (int k_tile = 0; k_tile < kTiles; ++k_tile) {
         const int stage = k_tile % S;
-        if (k_tile + S <= kTiles) {
-            cp_wait<S - 1>();
+        if (k_tile + depth <= kTiles) {
+            cp_wait<depth - 1>();
         } else {
-            // Once the producer stops refilling the ring, fewer than S groups remain. Drain them
-            // instead of applying the steady-state wait count to the final consumer stage.
+            // Once the producer stops refilling the ring, fewer than depth groups remain. Drain
+            // them instead of applying the steady-state wait count to the final consumer stage.
             cp_wait<0>();
         }
         __syncthreads();
 
+        // A spare stage lets the next transfer overlap compute. The arrival barrier also
+        // releases the previous tile's readers before this iteration reuses their slot.
+        const int next = k_tile + depth;
+        if constexpr (overlap) {
+            if (next < kTiles) {
+                stage_inputs(next % S, next);
+                cp_commit();
+            }
+        }
+
         bf16_mma_compute_stage<Schedule>(As + stage * BM * BK, Bs + stage * BN * BK, accum, warp,
                                          lane);
 
-        __syncthreads();
-        const int next = k_tile + S;
-        if (next < kTiles) {
-            stage_inputs(stage, next);
-            cp_commit();
+        if constexpr (!overlap) {
+            __syncthreads();
+            if (next < kTiles) {
+                stage_inputs(stage, next);
+                cp_commit();
+            }
         }
     }
 
+    // The epilogue may reuse the operand storage.
+    if constexpr (overlap) __syncthreads();
     bf16_finish_mma_tile<Schedule, FullTokens>(output, epilogue, shared_raw, accum, m0, n0, M,
                                                tokens, warp, lane);
 }

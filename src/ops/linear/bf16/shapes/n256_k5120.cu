@@ -1,8 +1,41 @@
 #include "ops/linear/bf16/bf16_instances.cuh"
 #include "ops/linear/bf16/bf16_shapes.h"
 #include "ops/linear/bf16/bf16_launch.cuh"
+#include "core/device_class.h"
 
 namespace ninferno::ops::detail {
+namespace {
+using Wide     = Bf16ScheduleInstance<Bf16A16MmaR32T32K256S3, 5120>;
+using Pair     = Bf16ScheduleInstance<Bf16CompactMma<128, 3, 2>, 5120>;
+using FullPair = Bf16ScheduleInstance<Bf16A16MmaR32T32K128S3, 5120>;
+using Triple   = Bf16ScheduleInstance<Bf16CompactMma<64, 4, 3>, 5120>;
+
+template <class Schedule>
+constexpr int shared_slots =
+    kSharedBytesPerSm /
+    (bf16_mma_shared_bytes<Schedule, LinearIdentityEpilogue> + kSharedBytesReservedPerBlock);
+
+void launch_selector_mma(const Tensor& x, const Weight& w, Tensor& out, cudaStream_t stream) {
+    // At one block per SM the wide tile leaves a second or third wave waiting.
+    // Use the deepest compact pipeline that can fit this grid in one wave.
+    if constexpr (shared_slots<Wide> == 1 && shared_slots<Pair> >= 2 && shared_slots<Triple> >= 3) {
+        const auto tokens = x.ne[1];
+        if (tokens > 160 && tokens <= 640) {
+            const auto& device = device_class();
+            const int sms      = device.sms;
+            const int blocks =
+                (w.n / Wide::kBlockRows) * div_up(static_cast<int>(tokens), Wide::kBlockTokens);
+            if (device.features.mma_bf16_native && sms > 0 && blocks > sms) {
+                // Keep all three K128 groups in flight once most SMs have a second CTA.
+                if (2 * blocks <= 3 * sms) return launch_bf16_mma<Pair>(x, w, out, stream);
+                if (blocks <= 2 * sms) return launch_bf16_mma<FullPair>(x, w, out, stream);
+                if (blocks <= 3 * sms) return launch_bf16_mma<Triple>(x, w, out, stream);
+            }
+        }
+    }
+    launch_bf16_mma<Wide>(x, w, out, stream);
+}
+} // namespace
 Bf16Launch select_bf16_n256_k5120(std::int32_t tokens) {
     if (tokens <= 76)
         return launch_bf16_sliced_k_mma<
@@ -10,8 +43,8 @@ Bf16Launch select_bf16_n256_k5120(std::int32_t tokens) {
     if (tokens <= 160)
         return launch_bf16_sliced_k_mma<
             Bf16ScheduleInstance<Bf16A16SlicedKMmaSchedule<16, 16, 8>, 5120>>;
-    if (tokens <= 640) return launch_bf16_mma<Bf16ScheduleInstance<Bf16A16MmaR32T32K256S3, 5120>>;
-    if (tokens <= 1024) return launch_bf16_mma<Bf16ScheduleInstance<Bf16A16MmaR32T32K128S3, 5120>>;
+    if (tokens <= 640) return launch_selector_mma;
+    if (tokens <= 1024) return launch_bf16_mma<FullPair>;
     if (tokens <= 1280)
         return launch_bf16_tma_mma<Bf16ScheduleInstance<Bf16A16TmaR64T32K64S3, 5120>>;
     return launch_bf16_tma_mma<Bf16ScheduleInstance<Bf16A16TmaR64T64K128S2, 5120>>;

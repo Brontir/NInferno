@@ -13,6 +13,15 @@ using Bf16A16MmaR32T32K192S2 =
 using Bf16A16MmaR32T32K128S3 =
     Bf16A16MmaSchedule<32, 32, 128, 16, 16, 3, 2, Cache::cg, Cache::cg,
                        Bf16MmaFragmentPipeline::PingPong, Bf16MmaRaster::TokenFast>;
+
+// Keep one ring slot free for prefetch when a narrower K stage admits the complete grid.
+template <int K, int Stages, int Blocks>
+struct Bf16CompactMma
+    : Bf16A16MmaSchedule<32, 32, K, 16, 16, Stages, Blocks, Cache::cg, Cache::cg,
+                         Bf16MmaFragmentPipeline::PingPong, Bf16MmaRaster::TokenFast> {
+    using EarlyRefill = void;
+};
+
 using Bf16A16MmaR64T32K64S3 =
     Bf16A16MmaSchedule<64, 32, 64, 32, 16, 3, 2, Cache::cg, Cache::cg,
                        Bf16MmaFragmentPipeline::PingPong, Bf16MmaRaster::TokenFast>;
