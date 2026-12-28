@@ -14046,3 +14046,34 @@ smoke prompts. This does not resolve the distribution shift.
   CTA and fell as low as 0.14x with a register cap on the screening boards.
   Unrolling the tile loops failed to improve the median. Exact tile/offset tables,
   jobs, adaptive sign and touched-expert count all passed.
+
+### W3S21 (2026-12-28) — fold short indexed map into sparse scan
+
+- **Regime.** Non-adaptive indexed sparse prefill, short and ragged calls.
+- **Counted law.** After a one-CTA scan, an additional launch reloads the just-published
+  tile bases to inverse-map every token. Hold the bases locally and hand the map off
+  inside the CTA while the index fits a CTA-scale work set.
+- **Frozen gate.** Expect 1.2x on scan + index for at most 32 tokens after W3S20.
+  Require >=1.05x group median and exact work and inverse token maps. Preserve adaptive
+  dispatch and dense gathering, compare against the improved standalone scan.
+- **Broadening before measurement.** The workspace aliases both maps with the
+  prefix of tile_counts. Add a CTA barrier after the last read and test real alias
+  layouts, including a workspace larger than the live slice. Extend through the
+  one-segment dispatch at 16 tiles if the original gates hold.
+- Directly passing both mutable map pointers to every launcher perturbed long
+  fallback timings. Restore the original restricted scan signature for wider
+  cases. Limit the fused planner to one assignment per lane and test two as
+  a broader alternative, with explicit barrier and independent alias validation.
+- The shared scan body still changed the generated one-segment code for long
+  controls. Keep the wide scanner untouched. Test a dedicated two-wave kernel,
+  loading at most eight tile rows once, with the existing short-route block scan.
+- The dedicated two-wave kernel was faster through 64 tokens on all screening
+  boards. Try four assignment waves with 16 shared tile rows to cover 128 tokens.
+  Keep every non-adaptive caller that remains faster than the separate scan.
+- **Measured.** Two ABBA passes on nine GPUs. Through 32 tokens all 540 cells
+  reached 1.05x, median 1.583x. Through 64 all 810 reached 1.05x, median
+  1.544x (1.275–1.809x). All maps, job tables, counts and offsets matched.
+  Unchanged larger controls had a 1.000x median, minimum 0.967x. One 0.967x
+  control on 4070 Ti SUPER triggered two extra passes there. No control stayed
+  below 0.98x on every pass. Four waves lost at 128 tokens in screening (0.958x)
+  and slowed smaller sizes. Kept two waves and the untouched long scanner.
