@@ -16,6 +16,12 @@ struct VoltaCutlassLayout {
 };
 
 std::int32_t volta_cutlass_round_up(std::int32_t v, std::int32_t m);
+// FP16 values from one decoded weight row to the next: K and 64 bytes. A CTA of the GEMM reads the
+// same 64 bytes of 128 rows at a time. Rows whole KiB apart put them in each other's way, and how
+// much went by where the workspace lay in the DRAM (Quadro GV100, Q4_K 4096 x 12288, 32 tokens, at
+// eight places: 826 to 1009 us; with the 64 bytes 799 to 810). Gaps of 32, 96, 128 and 192 bytes
+// are up to 5 % slower over nine shapes.
+std::int32_t volta_cutlass_row_stride(std::int32_t k);
 // The weight rows a call decodes in all: its rows padded to eight, both halves under SwiGLU.
 std::int32_t volta_cutlass_needed_rows(std::int32_t n, bool swiglu);
 VoltaCutlassLayout volta_cutlass_layout(std::int32_t k, std::int32_t tokens,
