@@ -409,6 +409,9 @@ std::optional<Route> ring_route(std::optional<int> schedule, const Problem& p, c
 // The int8 schedule of a prefill call of `tokens` tokens, where one pass holds it.
 std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) {
     if (!allows_a8(p.policy)) return std::nullopt;
+    // NVFP4's longer calls run on activations of four or sixteen bits, no tile of whose has the
+    // bytes of eight: a prompt's end would read by its chunk's size.
+    if (p.qtype == QType::NVFP4) return std::nullopt;
     const int schedule = heuristic_ring(p, prefill_route_tokens(tokens));
     return tokens <= ring_pass_tokens(schedule) ? std::optional(schedule) : std::nullopt;
 }
