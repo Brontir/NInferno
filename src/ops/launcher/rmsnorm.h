@@ -15,7 +15,7 @@ void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_
                     bool sigmoid_gate = false);
 
 
-enum class RmsTransform { Concat };
+enum class RmsTransform { Concat, Dual };
 
 void rmsnorm_transform_launch(RmsTransform mode, const Tensor& x, const Tensor& weight,
                               const Tensor* other, const Tensor* gain, Tensor& out, Tensor* second,

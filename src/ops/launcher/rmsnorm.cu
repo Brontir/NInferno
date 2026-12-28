@@ -216,20 +216,28 @@ void rmsnorm_transform_launch(RmsTransform mode, const Tensor& x, const Tensor& 
             static_cast<__nv_bfloat162*>(out.data),
             second == nullptr ? nullptr : static_cast<__nv_bfloat162*>(second->data), d, eps);
     };
-    const auto dispatch = [&]<RmsTransform Kind>() {
+    const auto dispatch = [&]<RmsTransform Kind, bool Prefetch = true>() {
         if (d == 2048) {
-            run(rmsnorm_transform_kernel<Kind, 512, 2, true>, 512);
+            run(rmsnorm_transform_kernel<Kind, 512, 2, true, Prefetch>, 512);
         } else if (d <= 3072) {
-            run(rmsnorm_transform_kernel<Kind, 256, 6>, 256);
+            run(rmsnorm_transform_kernel<Kind, 256, 6, false, Prefetch>, 256);
         } else if (d == 5120) {
-            run(rmsnorm_transform_kernel<Kind, 256, 10>, 256);
+            run(rmsnorm_transform_kernel<Kind, 256, 10, false, Prefetch>, 256);
         } else {
-            run(rmsnorm_transform_kernel<Kind, 512, 8>, 512);
+            run(rmsnorm_transform_kernel<Kind, 512, 8, false, Prefetch>, 512);
         }
     };
     switch (mode) {
     case RmsTransform::Concat:
         dispatch.template operator()<RmsTransform::Concat>();
+        break;
+    case RmsTransform::Dual: // On wider grids, defer the second gain instead of holding both across
+                             // the reduction.
+        if (x.ne[1] > kRmsPrefetchBlocks) {
+            dispatch.template operator()<RmsTransform::Dual, false>();
+        } else {
+            dispatch.template operator()<RmsTransform::Dual>();
+        }
         break;
     }
     CUDA_CHECK(cudaGetLastError());

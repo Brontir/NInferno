@@ -37,4 +37,9 @@ void rmsnorm(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
                                       const Tensor& wb, float eps, Tensor& out,
                                       cudaStream_t stream);
 
+/// Same domain as try_rmsnorm_concat. Normalize a single x [D,T] with two
+/// gains, writing separate disjoint BF16 outputs [D,T], both apart from inputs.
+[[nodiscard]] bool try_rmsnorm_dual(const Tensor& x, const Tensor& wa, const Tensor& wb, float eps,
+                                    Tensor& a, Tensor& b, cudaStream_t stream);
+
 } // namespace ninferno::ops
