@@ -2173,6 +2173,44 @@ cover active calls. No claim for projection, dependent recurrence, or complete i
   fixed CPU set per layer, never cached) to make CPU experts deterministic; overlap of prefill
   copies with compute; the miss price in the cost model.
 
+### CW313. Build GDN side-column masks from warp-resident parent positions
+
+A side tree revisits every extra column at each chain step. Keep up to two parent IDs per lane
+and ballot the matching children instead. Visit set bits in column order. Stage the four
+adjacent value packets of each token together to avoid strided loads. The existing arithmetic,
+grid counters, record layout and gate variants are retained. Apply this only to calls with side
+metadata and at least twelve columns.
+
+The harness compared every output and scratch plane, untouched bytes and counters after the
+call. It varied one, three, half and all-but-one side columns, including calls with side
+metadata but no children. Added public graph replays and cases straddling a warp. A failed trial
+with two launches lost up to a quarter of the speed on short calls. A prototype that combined
+reductions across siblings also regressed. Neither is included. The no-child row is a real
+overhead control within the selected path. No inference-level claim.
+
+Two warmed A/B/B/A CUDA Graph sweeps against be4cf0f8b. Each leg uses the median of seven
+replays on generated BF16 projections, with FP16, FP32 or BF16 state. Both gate types, one to
+eight sequences, Hqk=16 and Hv=32/48. Rows are per sweep. Tickets are synchronized and verified
+zero before either kernel. Earlier pilot runs with asynchronous ticket initialization are
+discarded. The short probe shows an unguarded candidate and is excluded from all target totals.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 68.853 | 53.332 | 1.291× | 1.043× | 508/520 |
+| RTX 2080 Ti | 63.731 | 49.850 | 1.278× | 0.982× | 433/520 |
+| RTX 3090 | 46.656 | 35.169 | 1.327× | 0.940× | 478/520 |
+| RTX 4060 Ti | 64.365 | 46.037 | 1.398× | 1.010× | 492/520 |
+| RTX 4070 Ti | 42.376 | 31.124 | 1.362× | 0.937× | 477/520 |
+| RTX 4070 Ti SUPER | 39.659 | 28.245 | 1.404× | 0.936× | 498/520 |
+| RTX 4090 | 26.168 | 19.382 | 1.350× | 0.955× | 493/520 |
+| RTX 5070 Ti | 38.876 | 29.779 | 1.305× | 0.988× | 421/520 |
+| RTX 5090 | 23.615 | 18.508 | 1.276× | 0.971× | 424/520 |
+| All targets | 43.273 | 32.497 | 1.332× | 0.936× | 4224/4680 |
+| No live children | 32.766 | 30.854 | 1.062× | 0.936× | 524/936 |
+| Side tree up to 32 | 36.518 | 27.377 | 1.334× | 0.996× | 2548/2592 |
+| Side tree over 32 | 79.469 | 49.856 | 1.594× | 1.055× | 1152/1152 |
+| Excluded 9 to 11 | 28.139 | 23.528 | 1.196× | 0.942× | 1914/2160 |
+
 ### AG. MoE expert offload: prefill prestaging beside the next layer's attention (#1578, PR #1580)
 - **Regime.** Generic MoE under `--expert-offload`, a prefill-width call (at least 8 assignments an
   expert: nearly every routed expert) whose layer misses a large share of its experts (cache well
