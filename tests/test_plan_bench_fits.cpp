@@ -25,6 +25,8 @@
 // A row that does not fit is a failure unless it is a known exception below (each names why);
 // an exception that fits now fails too, so the list only shrinks. CPU, no network, no GPU.
 
+#include "product/choice/choice.h"
+#include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
 #include "product/plan/plan_quants.h"
 #include "product/plan/plan_speculation.h"
@@ -306,6 +308,22 @@ int main() {
         check(plan.fits, s.label() + ": started by the lab, but the plan does not fit");
         if (plan.fits) { ++fit; }
     }
+    // Inkling 2 runs half of its layers three times a token (PlanTargetShape::revisit_share). Read
+    // once a layer, its step on an RTX 4090 was planned at 320.7 tokens a second; 115.1 were
+    // measured (forty ordinary requests, one at a time).
+    double looped_rate       = 0;
+    const std::string looped = "unsloth/Inkling-2-Mini-GGUF --quant UD-Q4_K_M";
+    const auto ada           = pr::plan_device_of_board("RTX 4090,linux,headless");
+    if (ada && models.contains(looped)) {
+        const pr::PlanSourceFacts facts = pr::plan_facts_of_json(models.at(looped));
+        looped_rate                     = ninferno::product::choice::speed_of(
+                          pr::choice_model_of(facts), pr::choice_card_of(pr::gpu_key_of(*ada)),
+                          pr::quant_option_of(facts), {}, 1, 1024, 512)
+                          .decode_per_stream;
+    }
+    check(looped_rate > 115.1 * 0.9 && looped_rate < 115.1 * 1.1,
+          "Inkling-2-Mini UD-Q4_K_M on an RTX 4090: planned at " + std::to_string(looped_rate) +
+              " tok/s, measured 115.1");
     for (const Exception& e : kKnownExceptions) {
         check(used.contains(&e), "the known exception " + e.gpu + " | " + e.recipe + " | " +
                                      e.flags + " | " + e.spec +

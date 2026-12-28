@@ -1968,7 +1968,7 @@ QuantPlan plan_quants_read(const PlanSourceFacts& shape, std::vector<QuantListin
         const auto table = read_table(quant);
         // A read that fails leaves the file size, and nothing larger is read.
         if (!table) { break; }
-        const bool above = chosen != nullptr && next != chosen;
+        const bool above  = chosen != nullptr && next != chosen;
         std::size_t index = 0; // of its row
         for (auto& q : listing) {
             if (q.drafter) { continue; }
