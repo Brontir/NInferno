@@ -14823,3 +14823,42 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 5.367 → 3.548 | 1.513× | 8.448 → 7.415 | 1.139× | 1.088× |
 
 - **Decision.** Produce the next LayerNorm after adding the rounded biased branch. Keep a warp per 1152-wide row, loading BF16 pairs. A CTA handles 768 and 1024 features. Both routes preserve the original Welford merge order, BF16 branch and BF16 residual rounding. The previous call chain handles unsupported shapes, 1152-wide rows below 64 patches and overlapping scratch intervals. The model still owns identical workspace regions. The benchmark includes disjoint layouts only. At 1152 channels on RTX 5070 Ti the slowest case regresses by 2.5% at 2304 patches. Checked byte equality of every updated BF16 residual and every normalized output across patch counts and aligned row widths.
+
+### WS51. Emit the full proposal extent with Dense DFlash embeddings
+
+- **Regime and law.** Dense DFlash always initializes each proposal row
+  to W live columns before building IDs, positions and embeddings. On
+  the WS47/WS48 layouts, give the unique anchor writer the extent store,
+  and compute positions directly from the column without reading the
+  output. Keep caller-provided variable extents on their own instantiation.
+- **Prediction (frozen 2026-12-28).** Against 0f11f388f plus fill_i32,
+  0.52–0.83 on full rows W=1..16 B=1..8 on BF16, Q6, Q8 and FP8.
+  Require >=1.05x per target and no consistent >2% outside loss,
+  exact CPU comparison of IDs, positions, outputs and extents including
+  poisoned output extents, partial quartets, shifts and fallback layouts.
+
+- **GPU A/B.** fill_i32 plus 0f11f388f vs the full-block specialization. Two CUDA
+  graph ABBA runs per board, 64
+  pairs or fused launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Compact synthetic
+  97-row tables exercise anchor and mask addressing, including repeated tokens.
+  Compare BF16 bytes, IDs, positions, guard zones and extents to the CPU
+  reference. These are isolated kernel timings.
+- **Observed.** 4887/4887 target cells reached 1.05x.
+  Each GPU covers 188 BF16, 159 Q6, 159 Q8 and 37 FP8 full blocks,
+  with all widths W=1..16 across batches 1..8. Hidden sizes span 1024–8192.
+  Treat all four codecs as one extent-write optimization. The 77 controls
+  per GPU include shifted and odd layouts plus variable caller-owned extents.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 543 | 3.04 | 1.89 | 1.199 | 1.610 | 1.735 | 0.996 |
+| 2080 Ti | 543 | 2.48 | 1.44 | 1.365 | 1.718 | 1.881 | 0.996 |
+| 3090 | 543 | 2.26 | 1.37 | 1.332 | 1.644 | 1.699 | 0.993 |
+| 4060 Ti | 543 | 1.74 | 1.05 | 1.223 | 1.655 | 1.755 | 0.995 |
+| 4070 Ti | 543 | 1.70 | 1.04 | 1.282 | 1.640 | 1.751 | 0.993 |
+| 4070 Ti Super | 543 | 1.74 | 1.07 | 1.260 | 1.623 | 1.703 | 0.995 |
+| 4090 | 543 | 1.87 | 1.13 | 1.351 | 1.649 | 1.711 | 0.994 |
+| 5070 Ti | 543 | 1.72 | 1.05 | 1.296 | 1.637 | 1.755 | 0.991 |
+| 5090 | 543 | 1.71 | 1.07 | 1.411 | 1.603 | 1.675 | 0.992 |

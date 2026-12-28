@@ -600,15 +600,14 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     work.reset();
     // The anchor, then block - 1 mask tokens, at the row's frontier and on; the round verifies the
     // first k drafts.
-    Tensor valid = work.alloc(DType::I32, {batch_size});
-    ops::fill_i32(valid, block, s);
+    Tensor valid     = work.alloc(DType::I32, {batch_size});
     Tensor ids       = work.alloc(DType::I32, {block, batch_size});
     Tensor positions = work.alloc(DType::I32, {block, batch_size});
     Tensor residual = work.alloc(DType::BF16, {h, columns});
     // The target's table as the drafter reads it: its own rows, before any embedding norm the
     // target applies after it (Target::draft_embedding).
-    ops::masked_embedding(anchors, frontiers, valid, dc.mask_token,
-                          model_.weights().token_embedding, ids, positions, residual, s);
+    ops::full_masked_embedding(anchors, frontiers, valid, dc.mask_token,
+                               model_.weights().token_embedding, ids, positions, residual, s);
     // The normed input of the next sublayer: each residual update writes it (residual_norm).
     Tensor hn = work.alloc(DType::BF16, {h, columns});
     ops::rmsnorm(residual, dw.layers.front().input_norm, eps, false, hn, s);

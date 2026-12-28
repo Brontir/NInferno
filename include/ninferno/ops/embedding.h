@@ -54,4 +54,14 @@ void masked_embedding(const Tensor& anchors, const Tensor& lengths, const Tensor
                       std::int32_t mask_id, const Weight& table, Tensor& ids, Tensor& positions,
                       Tensor& out, cudaStream_t stream);
 
+/**
+ * Op: full_masked_embedding
+ *
+ * As masked_embedding with every column live. valid_columns is a disjoint
+ * output I32 [B] filled with W. Its previous contents are ignored.
+ */
+void full_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor& valid_columns,
+                           std::int32_t mask_id, const Weight& table, Tensor& ids,
+                           Tensor& positions, Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops

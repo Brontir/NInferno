@@ -132,10 +132,11 @@ int run_batch_case(int width, int batch, bool dense) {
     return failures;
 }
 
-int masked_dense(int rows, int width) {
+int masked_dense(int rows, int width, bool full) {
     constexpr int batch = 3, vocab = 17, mask = 16;
     std::vector<std::int32_t> anchors = {3, 7, 3}, lengths = {31, 81, 123},
                               valid = {1, width, (width + 1) / 2};
+    if (full) std::fill(valid.begin(), valid.end(), width);
     std::vector<std::uint16_t> h(vocab * rows), want(batch * width * rows);
     for (std::size_t j = 0; j < h.size(); ++j) h[j] = static_cast<std::uint16_t>(j * 317 + 23);
     std::vector<std::int32_t> expected_ids(width * batch), expected_pos(width * batch);
@@ -158,10 +159,16 @@ int masked_dense(int rows, int width) {
     table.shape[1] = rows;
     table.ndim     = 2;
     table.qdata    = data.p;
-    ops::masked_embedding(Tensor(aa.p, DType::I32, {batch}), Tensor(ll.p, DType::I32, {batch}),
-                          Tensor(vv.p, DType::I32, {batch}), mask, table, ids, pos, out, nullptr);
+    Tensor a(aa.p, DType::I32, {batch}), l(ll.p, DType::I32, {batch}), v(vv.p, DType::I32, {batch});
+    if (full) {
+        vv.fill(0xFF);
+        ops::full_masked_embedding(a, l, v, mask, table, ids, pos, out, nullptr);
+    } else {
+        ops::masked_embedding(a, l, v, mask, table, ids, pos, out, nullptr);
+    }
     cuda_synchronize();
-    return verify_exact("masked rows", from_device<std::uint16_t>(yy.data(), want.size()), want) +
+    return verify_exact("valid columns", from_device<std::int32_t>(vv, batch), valid) +
+           verify_exact("masked rows", from_device<std::uint16_t>(yy.data(), want.size()), want) +
            verify_exact("masked ids", from_device<std::int32_t>(ii.data(), expected_ids.size()),
                         expected_ids) +
            verify_exact("masked positions",
@@ -188,7 +195,8 @@ int main() {
             for (bool dense : {false, true}) failures += run_batch_case(width, batch, dense);
     failures += run_batch_case(7, 3, false);
     for (int d : {2047, 2816, 5120})
-        for (int w : {1, 7, 16}) failures += masked_dense(d, w);
+        for (int w : {1, 7, 16})
+            for (bool full : {false, true}) failures += masked_dense(d, w, full);
 
     if (failures != 0) {
         std::cerr << "prepare_masked_block failures=" << failures << '\n';
