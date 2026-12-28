@@ -80,7 +80,7 @@ public:
     // object at an address that is never read (loading::Demands::describe), so what the start's
     // workspace planner reads (target_workspace_plan) is the start's. The RoPE frequencies and
     // the unit gains a load uploads stay empty. Throws where load would refuse the bindings, or
-    // where one reads the payload (a Use's activation divisor).
+    // where one reads the payload (a Use's activation divisor reads as 1).
     static std::unique_ptr<Model> describe(const artifact::Directory& directory,
                                            ActivationProfile profile);
     ~Model();

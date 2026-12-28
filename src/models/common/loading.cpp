@@ -21,7 +21,11 @@ const artifact::Json& open_text_component(const artifact::Reader& reader, const 
 Id Demands::matrix(const std::string& name, artifact::Shape shape, const std::string& input,
                    artifact::Residency residency) {
     Pending pending{binder_.parameter(name, std::move(shape), residency), {}};
-    pending.use = read_weight_use(binder_, name, input);
+    // Without the payload (describe) a positive divisor stands in: matrices joined here take the
+    // largest of theirs (Prepare::packed), so a form asks whether there is one, not its value.
+    // Qwen's binder does compare the values (SparseMoe, a segmented projection) and refuses.
+    pending.use = read_weight_use(binder_, name, input,
+                                  reader_.has_payload() ? std::nullopt : std::optional(1.0F));
     items_.push_back(std::move(pending));
     return items_.size() - 1;
 }

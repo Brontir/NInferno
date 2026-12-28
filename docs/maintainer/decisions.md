@@ -11820,7 +11820,7 @@ The texts stay the same: ten answers of Gemma 4 12B at temperature 0, one reques
 | RTX 4090 | Gemma 4 26B | 466 -> 469 | 254 -> 255 | 185 -> 187 |
 | RTX 4090 | Qwen3.8 27B (NVIDIA) | 166 -> 183 | 114 -> 134 | 76 -> 87 |
 | RTX 4070 Ti SUPER | Gemma 4 12B | 199 -> 231 | 144 -> 177 | 113 -> 136 |
-| RTX 3090 | Gemma 4 12B | 242 -> 242 | 143 -> 142 | 110 -> 113 |
+| RTX 3090 | Gemma 4 12B | 242 -> 242 | 143 -> 148 | 110 -> 113 |
 | RTX 3060 | Qwen3.5 9B | 117 -> 116 | 74 -> 74 | 53 -> 55 |
 
 The time to the first answer after a start is the same (RTX 5090 6.5 s and 6.5, on an idle machine). A prompt of one short call was 2.6 % of the whole faster on the tile (RTX 4090, Gemma 4 12B, four requests: 277 against 270): that is the price of one answer whatever the chunks.

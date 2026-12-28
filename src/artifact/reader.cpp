@@ -169,6 +169,8 @@ Reader::~Reader()                            = default;
 Reader::Reader(Reader&&) noexcept            = default;
 Reader& Reader::operator=(Reader&&) noexcept = default;
 
+bool Reader::has_payload() const noexcept { return !impl_->detached; }
+
 const Directory& Reader::directory() const noexcept { return *impl_->directory; }
 
 const ArtifactId& Reader::artifact_id() const noexcept { return impl_->id; }

@@ -762,7 +762,8 @@ void declines(const std::string& name, const rt::PlanModelFacts& facts,
     EngineOptions narrow   = options;
     narrow.recurrent_state = RecurrentStateStorage::BF16;
     refuses(basis_of(facts, narrow, device), "--state-dtype", "--state-dtype bf16");
-    // A Use that reads the payload: its activation divisor (an NVFP4 A4 route's calibration).
+    // A Use's activation divisor (an NVFP4 A4 route's calibration) lies in the payload; the plan
+    // needs only that there is one.
     art::Directory divided = directory;
     {
         const std::string head = "text/output_head";
@@ -785,8 +786,9 @@ void declines(const std::string& name, const rt::PlanModelFacts& facts,
     }
     rt::PlanModelFacts payload = facts;
     payload.artifact_directory = std::make_shared<const art::Directory>(divided);
-    refuses(basis_of(payload, options, device), "does not hold",
-            "a binding that reads the payload");
+    const std::string calibrated = basis_of(payload, options, device);
+    check(calibrated == answered,
+          name + ": an activation divisor leaves the start's planner (" + calibrated + ")");
     // A dense model whose every layer is windowed: the start's Program refuses it (#892 item 2).
     if (facts.model_type != "nemotron_h") {
         art::Directory windowed = directory;
