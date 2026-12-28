@@ -2309,3 +2309,45 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   initial passes but above that threshold on repeat. No altered cell lost over 2%.
   Exact IDs, weights and shared gate, histogram counts, rank bijections and single-tile
   work lists and inverse maps passed.
+
+### W3S24 (2026-12-28) — ordered sparse router partials
+
+- **Regime.** Qwen small-T route, four partial scores per expert and token. Separate
+  S2 at 9–46 tokens, or the same read on S1's final CTA for shorter calls.
+- **Counted law.** Every score currently issues four L2 loads of a contiguous aligned
+  packet. Read one float4 and add in the original order. Check that the actual workspace
+  exposes the required alignment. Keep cross-CTA visibility through L2.
+- **Frozen gate.** Expect 1.15x on S2, require >=1.05x median. Require exact scores,
+  routed IDs, softmax weights, shared gate, ticket wraparound and no repeated control
+  loss in the combined S1 branch. Compare against W3S19.
+- **Measured.** Two ABBA passes on nine boards. Isolated S2 reached 1.058x
+  (1.011–1.162x), below the 1.15x estimate. 79/108 reached 1.05x. S1 with
+  embedded selection reached 1.090x and 104/126 at 1.05x. The longer S1-only
+  control was unchanged at 1.000x. Paired producer plus consumer measured
+  1.011x, or 1.019x on the two boards with programmatic dependent launch.
+  Exact partials, IDs, weights, gate and ticket checks passed on all paths.
+
+### W3S25 (2026-12-28) — sparse score publication fence
+
+- **Regime.** Small-T router with S1 selection on the last block.
+- **Counted law.** All 128 threads issue a device fence, although just up to eight
+  lanes publish partial scores. Fence every actual writer, synchronize those lanes
+  before lane zero claims its ticket, then synchronize the CTA before reading it.
+- **Frozen gate.** Expect 1.1x median through eight tokens. Require >=1.05x and exact
+  partials, IDs, weights and ticket state over repeated graph launches and streams.
+  Preserve the launch dependency protocol. Discard if correctness cannot be proved.
+- **Rejected.** On 4060 Ti and 5090 the producer's median through eight tokens
+  was only 1.008x. Two repeated losses below 0.98x. Kept the original fences.
+
+### W3S26 (2026-12-28) — coalesce sparse S1 router partition writes
+
+- **Regime.** Qwen small-T router. Four producer CTAs per router row write a
+  strided score fragment and individually retire through a shared completion counter.
+- **Counted law.** A wider CTA can own all four partitions of one row, preserving
+  each FP32 reduction tree. This reduces retiring CTAs fourfold and allows adjacent
+  score stores. Test pressure on longer calls independently.
+- **Frozen gate.** Expect 1.15x on short calls after the previous router changes.
+  Require >=1.05x median and exact partition sums, score and ticket state. Keep the
+  old launch at widths where the larger CTA loses occupancy.
+- **Rejected.** On the same boards, coalescing CTAs dropped the short producer
+  median to 0.817x and the longer producer to 0.812x. Kept four independent CTAs.
