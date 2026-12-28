@@ -511,6 +511,30 @@ int check_gated_norm(int group, int groups, int T, int z_offset, std::uint32_t s
     cuda_synchronize();
     std::vector<std::uint16_t> bits(static_cast<std::size_t>(rows) * T);
     dout.copy_to_host(bits.data(), bits.size() * sizeof(std::uint16_t));
+    if (group <= 256) {
+        // A padded head and a three-step pitch. All unused features are poison.
+        const int stride = ((group + 7) / 8 + 2) * 8;
+        std::vector<float> padded(static_cast<std::size_t>(stride) * groups * 3 * T, 17.f);
+        for (int t = 0; t < T; ++t) {
+            for (int gi = 0; gi < groups; ++gi) {
+                std::copy_n(y.data() + (t * groups + gi) * group, group,
+                            padded.data() + (3 * t * groups + gi) * stride);
+            }
+        }
+        auto storage = to_device_bf16(padded);
+        Tensor view(storage.p, DType::BF16, {stride, groups, 3 * T});
+        view.ne[0] = group;
+        view.ne[2] = T;
+        view.nb[2] *= 3;
+        dout.fill(0xff);
+        const bool ran = ops::try_mamba2_gated_norm_grouped(view, tz, tw, eps, tout, nullptr);
+        cuda_synchronize();
+        if (ran != (group % 8 == 0 && z_offset % 8 == 0) ||
+            (ran && from_device<std::uint16_t>(dout, bits.size()) != bits)) {
+            std::cerr << "FAIL strided gated norm group " << group << " z+" << z_offset << '\n';
+            return 1;
+        }
+    }
     int bad = 0;
     for (int t = 0; t < T; ++t) {
         for (int gi = 0; gi < groups; ++gi) {
@@ -575,7 +599,7 @@ int main() {
         failures += check_bf16_state(geometries[1], 3, 256, true, seed += 10);
         failures += check_gated_norm(512, 8, 64, 8, seed += 10);
         failures += check_gated_norm(768, 8, 64, 8, seed += 10);
-        for (const int group : {36, 40, 256, 512, 1024}) {
+        for (const int group : {36, 40, 64, 128, 256, 512, 1024}) {
             for (const int T : {1, 5}) {
                 for (const int z_offset : {0, 8, 1}) {
                     failures += check_gated_norm(group, 3, T, z_offset, seed += 10);
