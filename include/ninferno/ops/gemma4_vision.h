@@ -21,6 +21,14 @@ namespace ninferno::ops {
 void gemma4_vision_add_position(const Tensor& table, std::int32_t width, Tensor& positions,
                                 Tensor& x, cudaStream_t stream);
 
+/// Also write RMSNorm(x, gain, eps) after the position update's BF16
+/// rounding. gain is BF16 [H], normalized BF16 [H,P], both contiguous
+/// and disjoint from the other outputs. Returns false without launching
+/// when the original two operations are preferable.
+bool try_gemma4_vision_position_norm(const Tensor& table, std::int32_t width, Tensor& positions,
+                                     Tensor& x, const Tensor& gain, float eps, Tensor& normalized,
+                                     cudaStream_t stream);
+
 /**
  * Q/K/V of one vision attention call. With D = head_dim and x_hat(x) = x / sqrt(mean_d(x^2) + eps):
  *
