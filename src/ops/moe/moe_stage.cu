@@ -387,6 +387,52 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     }
 }
 
+// Wide call consuming a previously prestaged bank. With no staging destination
+// or CLOCK admission left, an uncovered expert stays at its original address.
+__global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    __shared__ int active[kStageMaxExperts];
+
+    const int tid = threadIdx.x;
+    for (int e = tid; e < a.experts; e += kStageThreads) { active[e] = 0; }
+    __syncthreads();
+    for (int i = tid; i < a.assignments; i += kStageThreads) { atomicExch(&active[a.ids[i]], 1); }
+    __syncthreads();
+    int touched = 0, missed = 0;
+    for (int e = tid; e < a.experts; e += kStageThreads) {
+        if (!active[e]) continue;
+        ++touched;
+        const auto* p   = a.tables[0][e];
+        const bool held = p >= a.arena_begin && p < a.arena_end;
+        const int sl    = held ? -1 : a.prestage_slot_of[e];
+        if (held && a.cache.slots > 0) { a.cache.ref[a.cache.slot_of[e]] = 1; }
+        if (!held) ++missed;
+#pragma unroll
+        for (int q = 0; q < 6; ++q) {
+            const int row   = (q % 3) * a.experts + e;
+            const auto* ptr = a.tables[q / 3][row];
+            if (sl >= 0) {
+                ptr = bank_plane(a, q, e) != nullptr
+                          ? a.prestage + static_cast<std::size_t>(sl) * a.slot_bytes + a.at[q]
+                          : nullptr;
+            }
+            a.out[q / 3][row] = ptr;
+        }
+    }
+    if (tid == 0) { static_cast<StagePlan*>(a.plan)->count = 0; }
+    if (a.stats != nullptr) {
+        __shared__ int totals[kStageThreads / 32];
+        const int counts = stage_prefix((missed << 16) | touched, totals);
+        if (tid == kStageThreads - 1) {
+            auto* stats = a.stats + (a.assignments <= a.cache.admit_assignments ? 0 : 4);
+            ++stats[0];
+            stats[1] += counts & 0xffff;
+            stats[2] += counts >> 16;
+        }
+    }
+}
+
 // Prestaging (#1578), one CTA: every expert the layer's cache does not hold, in id order, gets a
 // slot of the bank (as many as it has) and a copy in the plan; slot_of maps each expert to its
 // slot or -1. Reads the tables only: the cache and its tables stay as they are.
@@ -512,6 +558,13 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     const bool independent =
         args.mailbox == nullptr &&
         (args.cache.slots == 0 || args.assignments > args.cache.admit_assignments);
+    if (independent && args.prestage != nullptr && args.prestage_slot_of != nullptr &&
+        args.staging_slots == 0 && args.fetch == nullptr && args.out[0] != nullptr &&
+        args.out[1] != nullptr) {
+        CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false,
+                               consume_prestaged_kernel, args));
+        return;
+    }
     const bool admit = args.cache.slots > 0 && args.assignments <= args.cache.admit_assignments;
     const auto plan  = independent ? stage_plan_kernel<true>
                        : admit     ? stage_plan_kernel<false, true>

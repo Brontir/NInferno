@@ -13572,3 +13572,23 @@ smoke prompts. This does not resolve the distribution shift.
   median, unrelated staging 1.000x. Eleven of those controls initially lost >2% twice,
   none across all four passes. All maps, slot references, table entries, copy lists and
   hand positions matched the host CLOCK simulation after each of eight successive calls.
+
+### W3S13 (2026-12-28) — consume a prestaged expert bank in place
+
+- **Regime.** Wide prefill after the previous layer has populated this layer's staging
+  area. At least eight assignments per expert normally enter this route. No CPU work,
+  file fetch, ordinary staging slot or cache admission.
+- **Counted law.** Every miss already has its final address, either in the prestaged
+  area or at its source. The full planner still computes stable slots and launches a
+  grid with zero copies. Mark live experts once, publish final table entries directly,
+  and skip the empty launch. Keep the existing stream dependency and counters.
+- **Frozen gate.** Against W3S09 expect >=1.4x on the launch pair, require >=1.05x
+  median in eager use with no repeated >2% losses in replay. Check routed pointers,
+  missing planes, cache references, count and counters against a serial host map.
+- **Measured.** Two ABBA passes on GV100, 2080 Ti, 3090, four Ada and two Blackwell cards.
+  Eager calls at 64–1024 experts, 8/16/32 assignments per expert and zero/half/full bank
+  coverage gave 2.235x median (1.188–9.214x). Even full coverage gave 1.888x median.
+  Removing a redundant barrier between a thread's own lookup and publication improved
+  the first version's eager median of 2.136x. Graph replay gave 2.255x median. All
+  2376 cells reached >=1.05x, including PDL on Blackwell. Exact host map, untouched
+  entries, reference flags and counters passed.
