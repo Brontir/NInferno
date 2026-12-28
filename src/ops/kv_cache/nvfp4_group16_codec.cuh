@@ -79,27 +79,13 @@ kv_cache_nvfp4_quantize_group16(const float* source) {
     return result;
 }
 
-// Consecutive lanes own the two halves of one contiguous G16 group.
-// XOR the row into its column so the 32 lanes reading element j of 32
-// successive eight-value spans address 32 different shared-memory banks.
-template <typename Geometry>
+// One lane holds a consecutive eight-element packet. Its neighbor owns the
+// other half of the same G16 scale group.
+template <typename Geometry, bool ByteStores>
 __device__ __forceinline__ void
-kv_cache_store_rotated_nvfp4(const float (&values)[8], float* scratch, std::uint8_t* codes,
-                             std::uint8_t* scales, int physical_page, int kv_head, int page_offset,
-                             int lane) {
-#pragma unroll
-    for (int r = 0; r < 8; ++r) scratch[32 * r + (lane ^ r)] = values[r];
-    __syncwarp();
-    float2 pairs[4];
-    float largest = 0.0F;
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        const int d   = 8 * lane + 2 * j;
-        const float x = scratch[d ^ (lane >> 2)];
-        const float y = scratch[(d + 1) ^ (lane >> 2)];
-        pairs[j]      = make_float2(x, y);
-        largest       = fmaxf(largest, fmaxf(fabsf(x), fabsf(y)));
-    }
+kv_cache_store_packet_nvfp4(float2 (&pairs)[4], float largest, std::uint8_t* codes,
+                            std::uint8_t* scales, int physical_page, int kv_head, int page_offset,
+                            int lane) {
     largest            = fmaxf(largest, __shfl_xor_sync(0xffffffffu, largest, 1));
     std::uint8_t scale = 0;
     std::uint32_t word = 0;
@@ -118,11 +104,41 @@ kv_cache_store_rotated_nvfp4(const float (&values)[8], float* scratch, std::uint
     }
     const auto offset =
         kv_cache_nvfp4_code_index<Geometry>(physical_page, kv_head, lane * 8, page_offset);
-    store_vec(codes + offset, word);
+    if constexpr (!ByteStores) {
+        store_vec(codes + offset, word);
+    } else {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) codes[offset + i] = static_cast<std::uint8_t>(word >> (8 * i));
+    }
     if ((lane & 1) == 0) {
         scales[kv_cache_nvfp4_scale_index<Geometry>(physical_page, kv_head, lane / 2,
                                                     page_offset)] = scale;
     }
+}
+
+// Consecutive lanes own the two halves of one contiguous G16 group.
+// XOR the row into its column so the 32 lanes reading element j of 32
+// successive eight-value spans address 32 different shared-memory banks.
+template <typename Geometry, bool ByteStores>
+__device__ __forceinline__ void
+kv_cache_store_rotated_nvfp4(const float (&values)[8], float* scratch, std::uint8_t* codes,
+                             std::uint8_t* scales, int physical_page, int kv_head, int page_offset,
+                             int lane) {
+#pragma unroll
+    for (int r = 0; r < 8; ++r) scratch[32 * r + (lane ^ r)] = values[r];
+    __syncwarp();
+    float2 pairs[4];
+    float largest = 0.0F;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int d   = 8 * lane + 2 * j;
+        const float x = scratch[d ^ (lane >> 2)];
+        const float y = scratch[(d + 1) ^ (lane >> 2)];
+        pairs[j]      = make_float2(x, y);
+        largest       = fmaxf(largest, fmaxf(fabsf(x), fabsf(y)));
+    }
+    kv_cache_store_packet_nvfp4<Geometry, ByteStores>(pairs, largest, codes, scales, physical_page,
+                                                      kv_head, page_offset, lane);
 }
 
 __device__ __forceinline__ int4 kv_cache_nvfp4_dequant_f16x8(const std::uint8_t* codes,
