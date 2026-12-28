@@ -14,7 +14,9 @@ namespace ninferno::ops {
  *   ideal[d,r] = x[d,r] * inv_r * gain[d].
  *
  * `x` and `out` are same-shaped contiguous BF16 tensors, weight is contiguous BF16 [D], and eps
- * is positive and finite. Input, weight, and output must not overlap. The oracle evaluates `ideal`
+ * is positive and finite. For unit_offset=false, a BF16 input [D, K, B] may also have a
+ * whole-element gap between its packed [D, K] planes. The output remains packed.
+ * Input, weight, and output must not overlap. The oracle evaluates `ideal`
  * naively in FP64 from the represented inputs. The BF16 output is promoted and compared directly
  * with that result; output storage rounding belongs to the Op's numerical criterion, not the
  * oracle. Kernel reduction, staging, and accumulator precision are implementation choices. There

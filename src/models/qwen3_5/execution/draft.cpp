@@ -642,25 +642,14 @@ void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& f
             }
         }
 
-        Tensor packed =
-            state.execution.work.alloc(DType::BF16, {dimension(target.hidden_size),
-                                                     static_cast<std::int32_t>(k) * batch_size});
-        const std::size_t element_bytes = dtype_size(DType::BF16);
-        const std::size_t row_bytes     = static_cast<std::size_t>(dimension(target.hidden_size)) *
-                                      static_cast<std::size_t>(k) * element_bytes;
-        const std::size_t source_pitch =
-            static_cast<std::size_t>(dimension(target.hidden_size)) * width * element_bytes;
-        const auto* source =
-            static_cast<const std::byte*>(residual.data) +
-            static_cast<std::size_t>(dimension(target.hidden_size)) * element_bytes;
-        CUDA_CHECK(cudaMemcpy2DAsync(packed.data, row_bytes, source, source_pitch, row_bytes,
-                                     static_cast<std::size_t>(batch_size), cudaMemcpyDeviceToDevice,
-                                     state.execution.device.stream));
+        const auto hidden = dimension(target.hidden_size);
+        const auto steps  = static_cast<std::int32_t>(k);
+        const Tensor tail = residual.view({hidden, width, batch_size}).slice(1, 1, steps);
         Tensor proposal_hidden =
-            state.execution.work.alloc(DType::BF16, {dimension(target.hidden_size),
-                                                     static_cast<std::int32_t>(k) * batch_size});
-        ops::rmsnorm(packed, qwen3_5::detail::qwen_parameters(state.execution).draft->final_norm,
+            state.execution.work.alloc(DType::BF16, {hidden, steps, batch_size});
+        ops::rmsnorm(tail, qwen3_5::detail::qwen_parameters(state.execution).draft->final_norm,
                      config.rms_norm_eps, false, proposal_hidden, state.execution.device.stream);
+        proposal_hidden    = proposal_hidden.view({hidden, steps * batch_size});
         Tensor flat_drafts = drafts.view({static_cast<std::int32_t>(k) * batch_size});
         if (state.execution.proposal_head == ProposalHead::Full) {
             Tensor logits = state.execution.work.alloc(

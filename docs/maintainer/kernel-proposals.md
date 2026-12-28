@@ -2271,3 +2271,76 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WS61. Read a pitched proposal tail in the RMSNorm grid
+
+- **Regime and law.** A Dense DFlash or DFlash2 block has an anchor,
+  K proposed rows, and possibly unused trailing rows. The final norm
+  needs only the K proposals. Read the selected columns directly with
+  a batch stride and keep output packed. Remove the intermediate BF16
+  allocation, one grid launch and 4 * hidden * K * batch bytes. With a
+  single sequence the source slice is already contiguous.
+- **Prediction (frozen 2026-12-28).** Relative time 0.44–0.80 against
+  copy_bf16_rows then optimized plain RMSNorm. Require bitwise output
+  agreement, guard checks and >=1.05x in each targeted wide-row case.
+  Include partial and full blocks, K=1..15, one to eight sequences,
+  ragged width 6656, and the 2048 and 5120 specializations. Ordinary
+  contiguous calls are controls with no repeated regression over 2%.
+
+### WS61a. Check the same pitched input in ordinary Qwen DFlash
+
+- **Regime and law.** Qwen's ordinary DFlash inserts a device-to-device
+  2D copy before plain RMSNorm. Its working set and saved bytes match
+  WS61. Qwen DFlash2 already has a specialized packed tail for two
+  widths, full windows and fixed epsilon. Leave that route alone.
+- **Prediction (frozen 2026-12-28).** Relative time 0.35–0.80 against
+  the existing 2D copy and norm. Expect little win against the existing
+  specialized packer where its narrower contract happens to apply.
+  Require the exact output bytes of the ordinary route and >=1.05x per
+  target. Measure the specialized kernel separately, checking if it
+  preserves the same bits.
+
+- **GPU A/B.** Compare against cc4403641 for plain RMSNorm and the
+  prior copy for each caller. Two graph ABBA passes per board and
+  two extra on 2080 Ti for Dense and controls. Median of nine event
+  samples after warm-up, 12 calls from 64 columns, 24 otherwise,
+  96 on controls. Divide mean A by mean B per cell. Report minimum,
+  median and maximum ratios and median times in us. Synthetic data,
+  FP64 oracle, exact BF16 baseline, input and guard checks on replay.
+- **Observed.** 12348/12348 target cells reached 1.05x.
+  Against copy_bf16_rows then RMSNorm (6948 cells), 1.388–3.707x.
+  Widths 512, 1536, 2048, 2560, 2688, 2816, 2880, 3072, 4096,
+  5120, 5376, 6656 and 8192. K=1,3,7,15 and B=1,2,5,8, plus
+  every K=1..15 and B=1..8 at 2048 and 6656. Both K+1 and full
+  16-column source blocks. Against the 2D copy then RMSNorm
+  (5400 cells), 1.355–2.368x for every K=1..15 and B=1..8 over
+  2048, 2560, 4096, 5120 and 6656. Several large blocks beat
+  the forecast. These sweeps include compatible extra geometries.
+- **Controls.** 936 contiguous calls. On 2080 Ti two D=2048 cases
+  missed 0.98x in both initial passes. At K=3 B=8 the four-pass
+  ratio was 0.979x. Reversing the order on this case also gave
+  0.979x for the outer over inner arms. Timing A against itself
+  gave 0.980x and B against itself 0.982x. All 28 original CTA
+  and D2048 kernel text sections match byte for byte on sm75,
+  sm89 and sm120a, both before and after integrating cc4403641.
+- **Alternate contract.** Qwen DFlash2 already uses a fixed-epsilon
+  full-block kernel for two widths. Pitched RMSNorm measured
+  0.854–1.255x against it across 2160 calls. It is not a drop-in
+  replacement for ordinary RMSNorm. On the local 4070 Ti the fixed
+  packer differs from the ordinary result in at least one BF16 value
+  in 1/120 cases at 2048 and 33/120 at 5120. Keep Qwen DFlash2 unchanged.
+- **Harness.** An early local run read the baseline buffer before its
+  host initialization had completed. Synchronize before both captures
+  and check the packed input explicitly. Only these runs are included.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 1372 | 5.46 | 2.94 | 1.355 | 1.828 | 2.568 | 0.995 |
+| 2080 Ti | 1372 | 4.18 | 2.22 | 1.388 | 1.838 | 2.732 | 0.979 |
+| 3090 | 1372 | 3.84 | 1.92 | 1.448 | 1.824 | 2.647 | 0.997 |
+| 4060 Ti | 1372 | 2.95 | 1.43 | 1.511 | 1.890 | 2.653 | 0.997 |
+| 4070 Ti | 1372 | 2.86 | 1.37 | 1.539 | 1.869 | 2.724 | 0.997 |
+| 4070 Ti Super | 1372 | 2.98 | 1.44 | 1.530 | 1.865 | 2.687 | 0.995 |
+| 4090 | 1372 | 3.07 | 1.46 | 1.599 | 1.958 | 2.636 | 0.995 |
+| 5070 Ti | 1372 | 3.05 | 1.35 | 1.530 | 1.942 | 3.707 | 0.985 |
+| 5090 | 1372 | 2.99 | 1.40 | 1.522 | 2.011 | 3.525 | 0.990 |

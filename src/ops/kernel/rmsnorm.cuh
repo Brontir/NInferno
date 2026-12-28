@@ -165,11 +165,11 @@ __launch_bounds__(Block) __global__
 // 2880, Nemotron's 2688) and the last pass is bounds-checked per lane; it is a separate
 // instantiation because the check costs registers that the even widths' occupancy needs.
 template <RmsEpilogue Epilogue, int Block, int MaxPairsPerThread, bool Prefetch, int FixedD = 0,
-          bool Ragged = false>
+          bool Ragged = false, bool Pitched = false>
 __launch_bounds__(Block) __global__
     void rmsnorm_cta_bf16x2_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
                                    const __nv_bfloat162* z, __nv_bfloat162* out,
-                                   std::int32_t input_d, std::int64_t rows, float eps) {
+                                   std::int32_t input_d, std::int64_t rows_or_pitch, float eps) {
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
     if (threadIdx.x == 0) pdl::trigger_dependents();
@@ -180,7 +180,14 @@ __launch_bounds__(Block) __global__
     const int d = FixedD ? FixedD : input_d;
     static_assert(Block % kWarpSize == 0);
     const std::int64_t row = static_cast<std::int64_t>(blockIdx.x);
-    if (row >= rows) { return; }
+    if constexpr (Pitched) {
+        static_assert(Epilogue == RmsEpilogue::Plain);
+        // One independent plane per grid row. Only the input has gaps.
+        x += blockIdx.y * rows_or_pitch;
+        out += static_cast<std::int64_t>(blockIdx.y) * gridDim.x * (d / 2);
+    } else if (row >= rows_or_pitch) {
+        return;
+    }
 
     const int pairs             = d / 2;
     const int pairs_per_thread  = pairs / Block;
@@ -240,17 +247,24 @@ __launch_bounds__(Block) __global__
 }
 
 // Implements: include/ninferno/ops/rmsnorm.h
-// Match: aligned contiguous BF16, plain epilogue, D=2048, sm_120a.
+// Match: aligned BF16 planes, plain epilogue, D=2048.
 // Algorithm assumptions: exactly two BF16x2 values per thread; one 512-thread CTA owns one row.
-template <RmsEpilogue Epilogue>
+template <RmsEpilogue Epilogue, bool Pitched = false>
 __launch_bounds__(512) __global__
     void rmsnorm_d2048_bf16x2_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
                                      const __nv_bfloat162* z, __nv_bfloat162* out,
-                                     std::int64_t rows, float eps) {
+                                     std::int64_t rows_or_pitch, float eps) {
     constexpr int kBlock       = 512;
     constexpr int kPairsPerRow = 1024;
     const std::int64_t row     = static_cast<std::int64_t>(blockIdx.x);
-    if (row >= rows) { return; }
+    if constexpr (Pitched) {
+        static_assert(Epilogue == RmsEpilogue::Plain);
+        // One independent plane per grid row. Only the input has gaps.
+        x += blockIdx.y * rows_or_pitch;
+        out += static_cast<std::int64_t>(blockIdx.y) * gridDim.x * kPairsPerRow;
+    } else if (row >= rows_or_pitch) {
+        return;
+    }
 
     const std::int64_t row_base = row * kPairsPerRow;
     const int pair0             = static_cast<int>(threadIdx.x);
