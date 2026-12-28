@@ -265,7 +265,7 @@ std::size_t linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
 void linear_dynamic_grouped_conv_add(const Tensor& x, const Weight& projection_weight,
                                      const Tensor& base_kernel, const Tensor& finish_delta,
                                      Tensor& residual, WorkspaceArena& workspace,
-                                     cudaStream_t stream) {
+                                     cudaStream_t stream, const DynamicConvPackedTail* tail) {
     const std::int32_t input_rows = x.ne[0];
     const std::int32_t batch_size = x.ne[2];
     const std::int32_t width      = x.ne[1];
@@ -292,6 +292,24 @@ void linear_dynamic_grouped_conv_add(const Tensor& x, const Weight& projection_w
     require_tensor(finish_delta, DType::BF16, groups, kTaps, width, batch_size, kAddOp,
                    "finish_delta");
     require_tensor(residual, DType::BF16, hidden, width, batch_size, 1, kAddOp, "residual");
+    if (tail) {
+        if ((hidden != 2048 && hidden != 5120) || fused_add(projection_weight.qtype, hidden))
+            throw std::invalid_argument(
+                "dynamic convolution tail requires a supported decomposed projection");
+        require_tensor(tail->weight, DType::BF16, hidden, 1, 1, 1, kAddOp, "tail weight");
+        require_tensor(tail->output, DType::BF16, hidden, (width - 1) * batch_size, 1, 1, kAddOp,
+                       "tail output");
+        const std::array<OperandRange, 8> ranges{
+            {{x.data, x.bytes(), "x"},
+             {projection_weight.payload, projection_weight.payload_bytes, "projection"},
+             {base_kernel.data, base_kernel.bytes(), "base_kernel"},
+             {finish_delta.data, finish_delta.bytes(), "finish_delta"},
+             {residual.data, residual.bytes(), "residual"},
+             {workspace.base(), workspace.capacity(), "workspace"},
+             {tail->weight.data, tail->weight.bytes(), "tail gain"},
+             {tail->output.data, tail->output.bytes(), "tail output"}}};
+        require_disjoint(ranges, kAddOp);
+    }
     if (!fused_add(projection_weight.qtype, hidden)) {
         require_projection(projection_weight, hidden, input_rows, kAddOp);
         const std::int32_t columns = width * batch_size;
@@ -299,6 +317,11 @@ void linear_dynamic_grouped_conv_add(const Tensor& x, const Weight& projection_w
         Tensor z                   = workspace.alloc(DType::BF16, {hidden, columns}, 256);
         linear(x.view({input_rows, columns}), projection_weight, z, LinearPolicy::A16Only,
                workspace, stream);
+        if (tail) {
+            detail::dynamic_grouped_conv_tail_launch(z, base_kernel, finish_delta, residual,
+                                                     tail->weight, tail->output, stream);
+            return;
+        }
         detail::generic_linear_dynamic_grouped_conv_add_launch(z, base_kernel, finish_delta,
                                                                residual, width, columns, stream);
         return;

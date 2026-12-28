@@ -7,6 +7,7 @@
 //    a published GGUF's Q4_0): segmented_projection over its bank, against the fused Q8
 //    attn_input_proj given the same represented weights (draft.cpp, fused_q8).
 #include "ninferno/ops/attn_input_proj.h"
+#include "ninferno/ops/rmsnorm_pack_tail.h"
 #include "ninferno/ops/dynamic_grouped_conv.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/linear_topk.h"
@@ -257,6 +258,51 @@ int test_conv_prepare(std::int32_t width, std::int32_t batch) {
     return check(gp < 2e-2 && gd < 2e-2, "conv prepare generic W=" + std::to_string(width));
 }
 
+int test_packed_tail(const Tensor& x, const Weight& w, const Tensor& base, const Tensor& delta,
+                     const Tensor& updated, const std::vector<std::uint16_t>& start,
+                     WorkspaceArena& workspace) {
+    const int h = updated.ne[0], width = updated.ne[1], batch = updated.ne[2],
+              columns    = (width - 1) * batch;
+    auto gains           = random_bf16(h, 421U, -2.0f, 2.0f);
+    DeviceBuffer weights = to_device(gains), original = to_device(start);
+    DeviceBuffer ref(h * columns * 2), result(h * columns * 2);
+    Tensor input(original.p, DType::BF16, {h, width, batch});
+    Tensor norm(weights.p, DType::BF16, {h});
+    Tensor expected(ref.p, DType::BF16, {h, columns}), out(result.p, DType::BF16, {h, columns});
+    ops::rmsnorm_pack_tail(updated, norm, expected, nullptr);
+    const ops::DynamicConvPackedTail tail{norm, out};
+    ops::linear_dynamic_grouped_conv_add(x, w, base, delta, input, workspace, nullptr, &tail);
+    cuda_synchronize();
+    int bad = verify_exact("fused tail", from_device<std::uint16_t>(result.p, h * columns),
+                           from_device<std::uint16_t>(ref.p, h * columns));
+    bad += verify_exact("preserve input residual",
+                        from_device<std::uint16_t>(original.p, start.size()), start);
+    const auto prior = from_device<std::uint16_t>(updated.data, updated.numel());
+    const auto got   = from_device_bf16(result, h * columns);
+    std::vector<double> oracle(h * columns);
+    for (int col = 0; col < columns; ++col) {
+        const int row = (col + 1 + col / (width - 1)) * h;
+        double sum    = 0;
+        for (int i = 0; i < h; ++i) {
+            const double v = bf16_to_f32(prior[row + i]);
+            sum += v * v;
+        }
+        const double inv = 1.0 / std::sqrt(sum / h + 1.e-6);
+        for (int i = 0; i < h; ++i)
+            oracle[col * h + i] = bf16_to_f32(prior[row + i]) * inv * bf16_to_f32(gains[i]);
+    }
+    bad += verify_reduction("normalized BF16 non-anchor residual", got, oracle,
+                            ReductionCriterion{1. / 256., 1.e-5, 1. / 128.});
+    Tensor aliased(input.data, DType::BF16, {h, columns});
+    const ops::DynamicConvPackedTail overlap{norm, aliased};
+    try {
+        ops::linear_dynamic_grouped_conv_add(x, w, base, delta, input, workspace, nullptr,
+                                             &overlap);
+        ++bad;
+    } catch (const std::invalid_argument&) {}
+    return bad;
+}
+
 int test_conv_add(std::int32_t input_rows, std::int32_t width, std::int32_t batch) {
     constexpr std::int32_t kH = 5120, kGroups = 320;
     const std::int32_t columns = width * batch;
@@ -282,6 +328,7 @@ int test_conv_add(std::int32_t input_rows, std::int32_t width, std::int32_t batc
         WorkspaceArena workspace(DeviceSpan{scratch.p, scratch.bytes});
         ops::linear_dynamic_grouped_conv_add(tx, w, bk, tf, tr, workspace, nullptr);
         cuda_synchronize();
+        if (route == 1 && test_packed_tail(tx, w, bk, tf, tr, start, workspace)) return 1;
         result[route] = from_device_bf16(residual, static_cast<std::size_t>(kH) * columns);
     }
     const double gap = relative_gap(result[1], result[0]);
@@ -396,6 +443,7 @@ int test_conv_add_w2048(std::int32_t input_rows, std::int32_t width, std::int32_
     ops::linear_dynamic_grouped_conv_add(tx, w, tb, tf, tr, workspace, nullptr);
     cuda_synchronize();
 
+    if (test_packed_tail(tx, w, tb, tf, tr, s_bits, workspace)) return 1;
     // residual += (base[h,0,1] + fd[g,0]) z[i] + I(i>0) (base[h,1,1] + fd[g,1]) z[i-1], z = W x.
     const auto xs = bits_to_double(x_bits), b = bits_to_double(b_bits);
     const auto f = bits_to_double(f_bits), start = bits_to_double(s_bits);

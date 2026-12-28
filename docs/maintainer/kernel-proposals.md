@@ -2271,3 +2271,25 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3F09. Consume the last DFlash2 residual taps during tail normalization
+- **Regime and cost law.** Final generic DFlash2 MLP epilogue for H=2048/5120. The projected row and its predecessor determine a rounded two-tap residual. Ownership ends immediately before packing normalized, anchor-free tails. Evaluate only non-anchor rows and feed the same BF16 rounding point into the 512-lane RMS tree. Eliminate a kernel boundary, all residual stores and 2H(W−1)B bytes of subsequent reads. Leave the fused linear producer unchanged.
+- **Frozen prediction.** 1.15–1.7× for B=1–8 against WFD02 plus the stronger of in-tree tail normalization and any validated W3F08. Compare finite random values, large inputs and independent arithmetic.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Follow-up prediction.** On emulated BF16 devices the 512-lane H=5120 kernel can run out of registers. Test an occupancy floor of two CTAs and a paired-lane version preserving the 512-way sum tree. Expect 1.05× against the previous 512-thread kernel on the wider rows. If neither improves the full group, restrict wide fusion to native BF16 and keep H=2048 universal.
+- **Observed.** 1.375× geometric mean over 320 GPU and shape pairs. Minimum 1.067×. A is the fastest of WFD02 (6883e25ff) plus the existing rmsnorm_pack_tail or one of four tested independent tail variants. The producer's unchanged linear projection is excluded. Compare only the live packed outputs. The baseline writes all residual columns in place, the new kernel leaves that input alone.
+- **Method.** Fixed-buffer CUDA Graphs, 64 epilogue sequences per sample. Reset the staged path's residual outside each timed graph, with repeated in-place updates inside it. The benchmark checks a fresh residual before timing. One counted cell per H, W, B and GPU, paired with the fastest control. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H2048 W8 B2 in μs | H2048 W16 B4 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.744 → 2.720 | 4.704 → 3.488 | 1.350× | 1.252× |
+| RTX 2080 Ti | 3.197 → 2.131 | 4.284 → 2.782 | 1.486× | 1.401× |
+| RTX 3090 | 2.560 → 1.712 | 3.635 → 2.224 | 1.401× | 1.137× |
+| RTX 4060 Ti | 2.032 → 1.290 | 2.780 → 1.911 | 1.425× | 1.220× |
+| RTX 4070 Ti | 1.931 → 1.248 | 2.382 → 1.519 | 1.409× | 1.194× |
+| RTX 4070 Ti SUPER | 2.000 → 1.296 | 2.527 → 1.588 | 1.421× | 1.218× |
+| RTX 4090 | 2.080 → 1.344 | 2.416 → 1.536 | 1.424× | 1.159× |
+| RTX 5070 Ti | 1.824 → 1.311 | 2.144 → 1.503 | 1.260× | 1.067× |
+| RTX 5090 | 1.845 → 1.342 | 2.142 → 1.437 | 1.256× | 1.067× |
+
+- **Decision.** Use the final packed consumer on H=2048 and, when BF16 conversion is native, H=5120 decomposed projections with a compatible verification frame. On emulated BF16, H=5120 had a repeatable 0.955× minimum on GV100 relative to the strongest experimental standalone alternative. Testing two-CTA occupancy and a paired-lane grid reached 0.93× and 0.87× respectively on that board. Keep the staged path for this class, including Turing even though its measured minimum was 1.003×. The standalone W3F08 variants averaged 1.022× and reached 0.762× at worst. Do not ship or count those separately. A first local harness did not order its pageable initialization before the non-blocking stream. Synchronizing initialization eliminated the intermittent reference mismatches before the measured sweeps.

@@ -341,14 +341,16 @@ void prepare_dynamic_branch(ExecutionCore& execution, const Tensor& residual, co
 
 void finish_dynamic_branch(ExecutionCore& execution, const Tensor& input,
                            const LinearParameters& projection, const DynamicConvParameters& weights,
-                           const Tensor& finish_delta, Tensor& residual) {
+                           const Tensor& finish_delta, Tensor& residual,
+                           const ops::DynamicConvPackedTail* tail = nullptr) {
     auto scope      = execution.work.scope();
     const int width = input.ne[1], batch = input.ne[2];
     WorkspaceArena scratch(
         execution.work.alloc_bytes(ops::linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
             projection.weight.qtype, input.ne[0], width, width, batch, batch, residual.ne[0])));
     ops::linear_dynamic_grouped_conv_add(input, projection.weight, weights.base_kernel,
-                                         finish_delta, residual, scratch, execution.device.stream);
+                                         finish_delta, residual, scratch, execution.device.stream,
+                                         tail);
 }
 
 void propose_dflash2_batch(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& frame, int batch,
@@ -382,6 +384,7 @@ void propose_dflash2_batch(DFlashBatchContext& state, qwen3_5::DFlashDecodeState
         ops::embedding(ids.view({columns}),
                        qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding,
                        flat_residual, stream);
+        Tensor hidden;
         for (std::size_t layer_index = 0; layer_index < weights.layers.size(); ++layer_index) {
             const auto& layer = weights.layers[layer_index];
             nvtx::ScopedRange layer_range(nvtx::Name::DFlashLayer, nvtx::Category::DFlash,
@@ -447,12 +450,32 @@ void propose_dflash2_batch(DFlashBatchContext& state, qwen3_5::DFlashDecodeState
                     intermediate.view({dimension(config.intermediate_size), columns});
                 project_swiglu(branch.prepared.view({dimension(target.hidden_size), columns}),
                                layer.mlp.gate_up, intermediate_flat, work, stream);
-                finish_dynamic_branch(state.execution, intermediate, layer.mlp.down,
-                                      *layer.mlp_conv, branch.finish_delta, residual);
+                const int h      = residual.ne[0];
+                const bool final = layer_index + 1 == weights.layers.size();
+                if (final && frame.target_hidden.data && frame.target_hidden.ne[0] == h &&
+                    frame.target_hidden.is_contiguous() &&
+                    frame.target_hidden.numel() >= std::int64_t(h) * mask_columns &&
+                    (h == 2048 || (h == 5120 && state.execution.device.props.major >= 8 &&
+                                   layer.mlp.down.weight.qtype != QType::Q8_G32_FP16))) {
+                    // Verification starts only after proposal selection consumes
+                    // this output, on the same stream. The target frame owns at
+                    // least as many complete columns as the shorter draft chain.
+                    hidden = frame.target_hidden
+                                 .view({h, static_cast<int>(frame.target_hidden.numel() / h)})
+                                 .slice(1, 0, mask_columns);
+                    const ops::DynamicConvPackedTail tail{weights.final_norm, hidden};
+                    finish_dynamic_branch(state.execution, intermediate, layer.mlp.down,
+                                          *layer.mlp_conv, branch.finish_delta, residual, &tail);
+                } else {
+                    finish_dynamic_branch(state.execution, intermediate, layer.mlp.down,
+                                          *layer.mlp_conv, branch.finish_delta, residual);
+                }
             }
         }
-        Tensor hidden = work.alloc(DType::BF16, {dimension(target.hidden_size), mask_columns});
-        ops::rmsnorm_pack_tail(residual, weights.final_norm, hidden, stream);
+        if (!hidden.data) {
+            hidden = work.alloc(DType::BF16, {dimension(target.hidden_size), mask_columns});
+            ops::rmsnorm_pack_tail(residual, weights.final_norm, hidden, stream);
+        }
         Tensor candidates = frame.candidate_ids.slice(2, 0, batch);
         Tensor ids_flat =
             candidates.view({dimension(config.dflash2->selector_top_k), mask_columns});

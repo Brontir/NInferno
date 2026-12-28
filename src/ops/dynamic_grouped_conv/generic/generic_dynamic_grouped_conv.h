@@ -18,4 +18,8 @@ void generic_linear_dynamic_grouped_conv_add_launch(const Tensor& z, const Tenso
                                                     const Tensor& finish_delta, Tensor& residual,
                                                     int width, int columns, cudaStream_t stream);
 
+void dynamic_grouped_conv_tail_launch(const Tensor& z, const Tensor& base, const Tensor& delta,
+                                      const Tensor& residual, const Tensor& weight, Tensor& output,
+                                      cudaStream_t stream);
+
 } // namespace ninferno::ops::detail

@@ -3,6 +3,7 @@
 // element-wise kernels apply the convolution exactly as the Op contracts state it.
 #include "ops/dynamic_grouped_conv/generic/generic_dynamic_grouped_conv.h"
 
+#include "ops/common/warp.cuh"
 #include "core/device.h"
 
 #include <cuda_bf16.h>
@@ -91,6 +92,69 @@ void generic_linear_dynamic_grouped_conv_add_launch(const Tensor& z, const Tenso
                                            static_cast<const __nv_bfloat16*>(finish_delta.data),
                                            static_cast<__nv_bfloat16*>(residual.data), width,
                                            columns, hidden);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+// Column zero supplies a tap for the first output but never produces
+// an output itself. Original 512-lane pair order, preserving the
+// rounded BF16 residual before the normalized tail.
+template <int Rows>
+__global__ __launch_bounds__(512) void conv_tail_kernel(
+    const __nv_bfloat162* __restrict__ projected, const __nv_bfloat162* __restrict__ base,
+    const __nv_bfloat16* __restrict__ delta, const __nv_bfloat162* __restrict__ residual,
+    const __nv_bfloat162* __restrict__ weight, __nv_bfloat162* __restrict__ output, int width) {
+    constexpr int pairs = Rows / 2, groups = Rows / 16, stripes = pairs / 512;
+    const int column = blockIdx.y * width + blockIdx.x + 1;
+    const int first  = column * pairs;
+    const auto* fd   = delta + column * groups * 2;
+    __nv_bfloat162 vals[stripes], gains[stripes];
+    float total = 0.f;
+#pragma unroll
+    for (int i = 0; i < stripes; i++) {
+        const int c   = threadIdx.x + i * 512;
+        const auto a  = __bfloat1622float2(projected[first + c]);
+        const auto b  = __bfloat1622float2(projected[first + c - pairs]);
+        const auto p  = __bfloat1622float2(base[2 * pairs + c]);
+        const auto q  = __bfloat1622float2(base[3 * pairs + c]);
+        const auto r  = __bfloat1622float2(residual[first + c]);
+        const float d = __bfloat162float(fd[c / 8]), e = __bfloat162float(fd[groups + c / 8]);
+        gains[i]      = weight[c];
+        const float x = __fmaf_rn(q.x + e, b.x, __fmul_rn(p.x + d, a.x));
+        const float y = __fmaf_rn(q.y + e, b.y, __fmul_rn(p.y + d, a.y));
+        vals[i]       = __floats2bfloat162_rn(r.x + x, r.y + y);
+        const auto v  = __bfloat1622float2(vals[i]);
+        total += v.x * v.x + v.y * v.y;
+    }
+    const int lane = threadIdx.x & 31;
+    __shared__ float sums[16];
+    total = warp_reduce_sum(total);
+    if (lane == 0) sums[threadIdx.x / 32] = total;
+    __syncthreads();
+    float sum       = lane < 16 ? sums[lane] : 0.f;
+    sum             = warp_reduce_sum<16>(sum);
+    const float inv = rsqrtf(__shfl_sync(0xffffffff, sum, 0) * (1.0F / Rows) + 1.0e-6F);
+    const int out   = (column - blockIdx.y - 1) * pairs;
+#pragma unroll
+    for (int i = 0; i < stripes; i++) {
+        const auto v = __bfloat1622float2(vals[i]);
+        const auto w = __bfloat1622float2(gains[i]);
+        output[out + threadIdx.x + i * 512] =
+            __floats2bfloat162_rn(v.x * inv * w.x, v.y * inv * w.y);
+    }
+}
+
+void dynamic_grouped_conv_tail_launch(const Tensor& z, const Tensor& base, const Tensor& delta,
+                                      const Tensor& residual, const Tensor& weight, Tensor& output,
+                                      cudaStream_t stream) {
+    const int width = residual.ne[1];
+    const dim3 grid(width - 1, residual.ne[2]);
+    const auto kernel = residual.ne[0] == 2048 ? conv_tail_kernel<2048> : conv_tail_kernel<5120>;
+    kernel<<<grid, 512, 0, stream>>>(static_cast<const __nv_bfloat162*>(z.data),
+                                     static_cast<const __nv_bfloat162*>(base.data),
+                                     static_cast<const __nv_bfloat16*>(delta.data),
+                                     static_cast<const __nv_bfloat162*>(residual.data),
+                                     static_cast<const __nv_bfloat162*>(weight.data),
+                                     static_cast<__nv_bfloat162*>(output.data), width);
     CUDA_CHECK(cudaGetLastError());
 }
 

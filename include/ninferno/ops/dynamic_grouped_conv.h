@@ -136,9 +136,20 @@ void rmsnorm_dynamic_grouped_conv_prepare(const Tensor& residual, const Tensor& 
     QType projection, std::int32_t input_rows, std::int32_t min_width, std::int32_t max_width,
     std::int32_t min_batch_size, std::int32_t max_batch_size, std::int32_t hidden = 5120);
 
+// Optional last-branch consumer for a decomposed 2048- or 5120-wide
+// projection. Read each non-anchor residual after BF16 rounding and
+// apply rmsnorm_pack_tail's 1e-6 RMS normalization. The residual stays
+// unchanged. Weight [H] and output [H,(W-1)B] are disjoint contiguous
+// BF16 tensors and do not overlap any other operand or workspace.
+struct DynamicConvPackedTail {
+    const Tensor& weight;
+    Tensor& output;
+};
+
 void linear_dynamic_grouped_conv_add(const Tensor& x, const Weight& projection_weight,
                                      const Tensor& base_kernel, const Tensor& finish_delta,
                                      Tensor& residual, WorkspaceArena& workspace,
-                                     cudaStream_t stream);
+                                     cudaStream_t stream,
+                                     const DynamicConvPackedTail* tail = nullptr);
 
 } // namespace ninferno::ops
