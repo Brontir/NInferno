@@ -11507,7 +11507,7 @@ smoke prompts. This does not resolve the distribution shift.
   against a CPU implementation on noncontiguous step pitches.
 
 - **GPU A/B.** Original MTP vs per-lane MTP. Two CUDA graph ABBA runs per board, 128
-  identical launches per graph, median of eleven event samples after warm-up. Divide mean A
+  pairs or fused launches per graph, median of eleven event samples after warm-up. Divide mean A
   by mean B per cell. The table gives minimum, median and maximum ratios across the target
   cells and the median times in us. Each trial also ran every
   legal (K, depth) pair on a batch of five including clipped acceptance and
@@ -11531,3 +11531,45 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 128 | 1.33 | 0.96 | 1.105 | 1.355 | 3.572 |
 | 5070 Ti | 128 | 1.28 | 0.98 | 1.070 | 1.302 | 3.710 |
 | 5090 | 128 | 1.30 | 1.00 | 1.072 | 1.293 | 3.760 |
+
+### WS44. Fuse MTP continuation and next-round setup
+
+- **Regime and law.** Gemma 4 and Nemotron-H execute the continuation write and
+  next-round preparation back to back through mtp_verify_accept. Neither output
+  feeds the other. Assign the first block of each request to the WS43 metadata
+  calculation and the rest to WS41's vector or scalar hidden copies. Remove one
+  launch with no new scratch and preserve the distinct accepted and side selectors.
+- **Prediction (frozen 2026-12-28).** Against both optimized launches WS41 and WS43,
+  0.40–0.80 on widths 1024–16384, request counts 1–16 and K=1–63. Require >=1.05x
+  per target. Misaligned, odd and larger workloads as controls with no consistent
+  >2% outside loss. Exact hidden bytes, destination slots, pitched AR metadata,
+  alignment ids, guards and read-only input arrays.
+
+- **GPU A/B.** WS41 and WS43 vs one launch. Two CUDA graph ABBA runs per board, 64
+  pairs or fused launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. CPU oracle for both
+  output groups, including distinct side selectors, guarded BF16 slots and pitched
+  step metadata. Each trial also checks every K with a short copy round. Timings
+  isolate a synthetic pair of operators.
+- **Observed.** 675/675 target cells reached 1.05x.
+  Each GPU has 75 targets over D=1024–16384, B=1–16 and K=1–63 plus 38 controls
+  with independently misaligned pointers, invalid selectors, odd or narrow inputs
+  and larger batches. Include both full and reduced-depth MTP.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 75 | 3.01 | 1.52 | 1.643 | 1.939 | 2.043 | 1.215 |
+| 2080 Ti | 75 | 2.47 | 1.27 | 1.789 | 2.089 | 2.145 | 1.186 |
+| 3090 | 75 | 2.25 | 1.17 | 1.717 | 1.907 | 2.003 | 1.242 |
+| 4060 Ti | 75 | 1.74 | 0.90 | 1.478 | 1.909 | 2.009 | 1.169 |
+| 4070 Ti | 75 | 1.72 | 0.88 | 1.576 | 1.923 | 2.021 | 1.259 |
+| 4070 Ti Super | 75 | 1.81 | 0.93 | 1.530 | 1.899 | 2.035 | 1.231 |
+| 4090 | 75 | 1.89 | 0.98 | 1.575 | 1.920 | 1.990 | 1.371 |
+| 5070 Ti | 75 | 1.80 | 0.95 | 1.631 | 1.873 | 2.076 | 1.276 |
+| 5090 | 75 | 1.83 | 1.00 | 1.704 | 1.856 | 2.069 | 1.465 |
+
+- **Decision.** Keep the fused transition for callers with independent continuation
+  tensors. On sm89, the compiled CUDA text for the standalone metadata path (1280
+  bytes) and both standalone hidden kernels (896 bytes each) is byte-identical to
+  the WS43 parent. No measured cell falls outside the predicted time band.

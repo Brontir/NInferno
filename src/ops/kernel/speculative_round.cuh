@@ -6,6 +6,7 @@
 // registered full-vocabulary stochastic route uses the sampling partial/group
 // pipeline and caller-owned workspace. Sparse acceptance and emission use one warp per request.
 
+#include "ops/common/speculative_hidden.cuh"
 #include "ops/common/warp.cuh"
 #include "ops/kernel/sampling_device.cuh"
 
@@ -1152,21 +1153,9 @@ __global__ void
 speculative_select_scatter_hidden_kernel(const Element* hidden, const std::int32_t* selectors,
                                          const std::int32_t* destinations, Element* selected,
                                          Element* store, int rows, int cols) {
-    const int batch = blockIdx.y;
-    const int row   = blockDim.x * blockIdx.x + threadIdx.x;
-    if (row >= rows) return;
-    const int col           = selectors[batch];
-    const int dest          = destinations[batch];
-    const std::int64_t slot = static_cast<std::int64_t>(batch) * rows + row;
-    Element value;
-    if (col >= 0 && col < cols) {
-        value          = hidden[(static_cast<std::int64_t>(batch) * cols + col) * rows + row];
-        selected[slot] = value;
-    } else {
-        // Match a skipped selection followed by scatter of the old output.
-        value = selected[slot];
-    }
-    store[static_cast<std::int64_t>(dest) * rows + row] = value;
+    const SpeculativeHiddenColumns<Element> columns{hidden, selectors, destinations, selected,
+                                                    store,  rows,      cols};
+    columns.copy(blockIdx.y, blockDim.x * blockIdx.x + threadIdx.x);
 }
 
 } // namespace ninferno::ops
