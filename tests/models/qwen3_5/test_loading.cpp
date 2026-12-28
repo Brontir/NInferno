@@ -5,6 +5,7 @@
 #include "models/qwen3_5/load.h"
 #include "ops/common/native_nvfp4.h"
 #include "product/plan/plan_facts.h"
+#include "product/plan/plan_quants.h"
 #include "runtime/engine/plan_dry_run.h"
 #include "runtime/engine/plan_workspace.h"
 
@@ -351,6 +352,29 @@ void logical_data_and_instances() {
             "cross-layer sharing duplicated parent storage");
 }
 
+// A drafter in a file of its own is uploaded beside the artifact, and what a start chooses counts
+// it (planning_of): the bytes of the file the model's speculation names, nothing for a component
+// of the artifact.
+void separate_drafter_counted() {
+    ModelFixture drafter;
+    drafter.file.write();
+    const artifact::Reader reader(drafter.file.entry);
+    std::uint64_t bytes = 0;
+    for (const auto& object : reader.directory().objects) {
+        if (const auto* tensor = std::get_if<artifact::TensorObject>(&object)) {
+            bytes += tensor->bytes;
+        }
+    }
+    product::SpeculationSubject subject;
+    const auto counted = [&] { return product::resolved_drafter_memory(subject, 128).bytes; };
+    require(counted() == 0, "a model without speculation has a drafter to count");
+    subject.resolved.emplace();
+    subject.resolved->drafters["mtp"] = "component:mtp";
+    require(counted() == 0, "a component of the artifact was counted beside it");
+    subject.resolved->drafters["dflash"] = drafter.file.entry.string();
+    require(bytes != 0 && counted() == bytes, "a drafter in a file of its own was not counted");
+}
+
 void native_uses() {
     const std::array<std::uint64_t, 2> shape{128, 64};
     const auto geometry = weight_geometry(QType::NVFP4, QuantLayout::BlockScaleK16M128x4, shape);
@@ -658,6 +682,7 @@ int main() {
         text_only_artifact();
         draft_positions();
         logical_data_and_instances();
+        separate_drafter_counted();
         native_uses();
         u4_expert_bank();
         invalid_model_data();

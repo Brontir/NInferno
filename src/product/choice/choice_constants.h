@@ -1050,10 +1050,15 @@ struct VerifiedChunkCurve {
 inline constexpr VerifiedChunkCurve kMoeChunkVerified[] = {{"gb20x", 2}};
 inline constexpr std::uint32_t kDefaultChunk = 1024;
 inline constexpr std::uint32_t kMoeChunks[] = {1024, 2048, 4096};
-// Narrower than the default: a drafter takes one for the room its working memory gives back, where
-// it has none at the default (DECISIONS 188). Down to the narrowest the engine prefills in
-// (runtime::kNarrowestAutomaticPrefillChunk).
+// Narrower than the default, for the room the smaller working memory gives back: to a drafter that
+// has none at the default (DECISIONS 197), to a request's context (216). Down to the narrowest the
+// engine prefills in (runtime::kNarrowestAutomaticPrefillChunk).
 inline constexpr std::uint32_t kNarrowChunks[] = {512, 256, 128};
+// An MoE's narrowest for a longer context: its prompts lose the most, an expert's tokens being
+// fewer (Gemma 4 26B on an RTX 3060: 2,600 tok/s at 1024, 1,742 at 256, 1,125 at 128). Below it
+// only a drafter without room otherwise takes one, where it still answers the usual request sooner
+// than plain decode.
+inline constexpr std::uint32_t kMoeNarrowestChunk = 256;
 
 // ---- Accuracy.
 

@@ -169,6 +169,30 @@ def main() -> int:
     for repo in ("org/ggufmodels", "org/ggufmodelsnorange"):
         hub.add_repo(repo, {"config.json": b'{"model_type": "qwen3_5"}',
                             **{f"m-{label}.gguf": m["data"] for label, m in ggufmodels.items()}})
+    # Models without the MTP block and the sidecar that holds it (unsloth's MTP/mtp-*.gguf), beside
+    # one that keeps its own block and one of an architecture whose block is a drafter's file.
+    def gguf_blocks(arch, blocks, mtp, tensors):
+        def string(text):
+            return struct.pack("<Q", len(text)) + text.encode()
+        def number(key, value):
+            return string(f"{arch}.{key}") + struct.pack("<II", 4, value)
+        pairs = [string("general.architecture") + struct.pack("<I", 8) + string(arch),
+                 number("block_count", blocks), number("embedding_length", 64),
+                 number("nextn_predict_layers", mtp)]
+        header = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(pairs)) + b"".join(pairs)
+        for i, name in enumerate(tensors):  # F32 [64]: 256 bytes each
+            header += (struct.pack("<Q", len(name)) + name.encode() +
+                       struct.pack("<IQIQ", 1, 64, 0, 256 * i))
+        return header + bytes(-len(header) % 32) + bytes(256 * len(tensors))
+    trunk = ["token_embd.weight", "blk.0.attn_norm.weight"]
+    mtp_block = ["token_embd.weight", "blk.1.attn_norm.weight", "blk.1.nextn.enorm.weight"]
+    hub.add_repo("org/sidecar", {
+        "m-Q2_K.gguf": gguf_blocks("qwen35", 1, 0, trunk),
+        "m-Q8_0.gguf": gguf_blocks("qwen35", 2, 1, trunk + mtp_block[1:]),
+        "MTP/mtp-m-Q8_0.gguf": gguf_blocks("qwen35", 2, 1, mtp_block)})
+    hub.add_repo("org/sidecar-drafter", {
+        "m-Q2_K.gguf": gguf_blocks("nemotron_h_moe", 1, 0, trunk),
+        "mtp-m-Q8_0.gguf": gguf_blocks("nemotron_h_moe", 2, 1, mtp_block)})
     # A small vision projector without a quantization in its name, beside a model.
     hub.add_repo("org/smallproj", {"m-Q4_0.gguf": blob(MIB, 52), "mmproj-model.gguf": blob(MIB, 53)})
     # File roles by name: a model named iMatrix in the middle and one named DFlash2 are models; an
@@ -622,6 +646,24 @@ def main() -> int:
             case("gguf headers from a server without ranges", right(unranged) and right(kept) and later == [])
             for m in ggufmodels.values():
                 hub.behavior.pop(hub.sha(m["data"]))
+            # A model without its MTP block and the sidecar a fetch takes beside it: the header a plan
+            # reads is the one file's that holds both, from the hub and from the cached snapshot.
+            def model_header(repo, quant, cache="cache-sidecar", env=None):
+                environment = {k: v for k, v in os.environ.items() if k not in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")}
+                environment.update({"HF_ENDPOINT": base, **kept_env, **(env or {})})
+                result = subprocess.run([str(probe), repo, "--model-header", quant, str(work / cache)],
+                                        capture_output=True, text=True, env=environment)
+                return json.loads(result.stdout) if result.returncode == 0 else {"error": result.stderr}
+            both = {"tensors": trunk + mtp_block[1:], "blocks": 2, "mtp_layers": 1}
+            joined = model_header("org/sidecar", "Q2_K")
+            fetch("org/sidecar", "--quant", "Q2_K", cache="cache-sidecar-here")
+            offline = model_header("org/sidecar", "Q2_K", "cache-sidecar-here", {"HF_HUB_OFFLINE": "1"})
+            case("a model's header with its MTP sidecar's block",
+                 joined == {**both, "joined_bytes": 512} and offline == joined
+                 and model_header("org/sidecar", "Q8_0") == {**both, "joined_bytes": 0}
+                 and model_header("org/sidecar-drafter", "Q2_K")
+                 == {"tensors": trunk, "joined_bytes": 0, "blocks": 1, "mtp_layers": 0})
+
             # A small file of a commit (a drafter's config.json) is kept too; a branch's is asked for.
             pinned = "org/ggufmodels@c0ffee0123456789abcdef0123456789abcdef01"
             configs = [models(spec, "cache-models", "--config") for spec in (pinned, pinned, "org/ggufmodels")]

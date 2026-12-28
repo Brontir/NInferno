@@ -24,6 +24,7 @@ add_library(ninferno_convert STATIC
   gguf_headers.cpp
   gguf_model.cpp
   gguf_resources.cpp
+  mtp_sidecar.cpp
   fetch.cpp
   drafters.cpp
   support.cpp

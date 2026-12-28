@@ -72,31 +72,52 @@ priced, never a refusal by its name (DECISIONS 116): a survival rung admits the 
 stream's plan (no automatic pool) admits it at the context as its own, and the candidate's speed
 and seconds are priced at the prefill chunk that rung runs where it is narrower (`served_chunk`).
 
-Where no candidate the rule weighs holds the asked context at the asked streams, the choice does not
-leave the start on the family's defaults, which may hold nothing (#1599: RTX 3090, gemma-4-31B
-UD-Q4_K_XL at `--max-concurrency 8`, bf16 window rings with no rung; FP8 rings serve it). It takes
-the candidate serving the most context per stream up to the asked one, the larger worth among equals,
-in this order:
+A request's context and the drafter come before the means (DECISIONS 216). Where the candidates the
+rule weighs leave a request short, every KV codec, every drafter and every prompt chunk up to the
+default one is a candidate (the one exception to the gates listed below; the activations stay). Short
+is: none holds the asked context at the asked streams (#1599: RTX 3090, gemma-4-31B UD-Q4_K_XL at
+`--max-concurrency 8`, bf16 window rings with no rung; FP8 rings serve it), each stream gets a
+shorter step than Auto's first, or no drafter has room. The steps of the quantization rule order
+them (`runtime/engine/quant_rule.h`):
 
-1. the eligible candidates;
-2. any storages beside any drafter, past the gates listed below (the one exception to them);
-3. any candidate, only for a model without drafters.
+1. the longest asked step each stream holds of its own;
+2. the longest step one request holds of the pool they share, past the asked ones by halves;
+3. the storages, then the drafter, the rule weighs;
+4. the worth, which prices the rougher codec's error against the narrower chunk's prompts (512, 256
+   or 128 tokens, DECISIONS 197); without a reference card on the board's own estimate.
 
-Plain decode is never picked this way for a model with drafters: a drafting model whose drafters hold
-nothing keeps its defaults, and the start fits its drafter as before (RTX 5070 Ti, Qwen3.8-27B
-UD-IQ4_XS: plain decode picked here ran at half mtp:5's speed). A candidate's context is its own,
-else the context of the survival rung its plan serves (`OwnContext::survival`, which `holds()` never
+The best of them replaces the rule's own pick for a longer step of each stream, or for the drafter.
+An MoE's prompts lose the most at a narrow chunk, an expert's tokens being fewer (Gemma 4 26B on an
+RTX 3060: 2,600 tokens a second at 1024, 1,742 at 256, 1,125 at 128): below 256 only a drafter
+without room otherwise takes one, where it still answers the usual request sooner than plain decode.
+
+A drafter counts as on Auto's steps (DECISIONS 188): while it leaves the longest request 65,536
+tokens or half of what the best plain decode has at the default chunk. Where none does, plain decode
+is served (`Choice::drafterless`), and the quantization rule takes a smaller file that keeps its
+drafter with half of that request in its place, at most one bit down by the label and never from 3
+bits per weight to less. So it does where the larger file keeps its drafter only beside a shorter
+step, or over a rougher KV cache. A file that holds its step only over a rougher KV cache gives way to
+a smaller one there over a finer one that is as exact in all. More tokens within a step are no reason
+to give up speed: Qwen3.8 27B UD-IQ2_XS for four requests on an RTX 3060 ran in the exact mode, 8.7
+tokens a second for 31.4, when the most tokens decided. A
+candidate's context is its own, else the context of the survival rung its plan serves (`OwnContext::survival`, which `holds()` never
 reads), priced at that rung's narrower prefill chunk. The choice settles on the largest asked step the
-pick holds, else on its served context, and scores the candidates again at it before the worth breaks
-ties. The why says which case it was ("the candidates the rule weighs hold no ...: the best that does
-beyond them", or "no candidate holds ...: the one holding the most"); below the asked context the
-plan's survival rung warns as before.
+pick holds, else on its served context, and scores the candidates again at the step before the worth
+breaks ties. The why says which case it was ("the candidates the rule weighs hold no ...: the best that
+does beyond them", or "no candidate holds ...: the best of those with the longest request"), and calls
+a pool the streams share "one request holds up to ..."; below the asked context the plan's survival
+rung warns as before.
 
 Among the candidates that fit, the largest worth `-ln(T) - lambda * KLD` wins (`T` the seconds of the
 request mix, the geometric mean of the short and the long request weighted 20 : 6, DECISIONS 73;
 `lambda` 25: 0.001 KLD is worth 2.5 % of a request's time). Where two candidates cost about the same, the more accurate
-one wins; where one is much faster, it wins. Ties: the longer own context, then the drafter faster at the lighter loads (the gains below the
-asked streams compared from the most streams down, #1344), then the listing's order.
+one wins; where one is much faster, it wins. Ties: the longer own context, then the listing's order.
+
+A server of several streams runs every load up to them, so `T` with a drafter is plain decode's over the mean of what the drafter saves at
+one, two, four ... and the asked streams, each load weighing the same in ln (`server_loads`, the loads `load_price` ranks the drafters over).
+A drafter that its load table turns plain at the asked streams is worth what it saves below them. One that answers the mix sooner than plain
+decode's best is served over whatever KV codec it has room for: each request's own context comes first, then speculation, then the codec's
+error. Within the speed estimate's resolution (below) the more accurate one still wins, plain decode's too.
 
 `choose` decides at one quantization: a listing row's weights. Which row a listing serves is the
 quant rule's (`runtime/engine/quant_rule.h`), weighed by worth where the quantization curve decides
@@ -322,7 +343,6 @@ own context, decode and prefill speed, KLD, worth, and why it lost:
 | `outside_resolution` | under a pick moved by the resolution rule: its worth is above the chosen, but it is slower than the best worth by more than the resolution, the width of its own comparison with the best worth (#618: a band that does not decide at its Own floor), so the rule does not weigh it (it may even be more accurate) |
 | `within_resolution` | it fits and loses by no more than the estimate's uncertainty about the two: the smaller of the worth's resolution (`Choice::resolution`, typed by `Choice::resolution_basis`, #618, the band of the best worth's estimate: the board generation's own decode error, `kDecodePredictionError`, basis `own`, where it is Own; else the measured error of carrying Ada's rows onto it, `kTransferredDecodeError`, basis `transferred`; else the largest of those carries, `kUnmeasuredCarryDecodeError`, assumed; see `resolution_of`. A comparison with a Transferred or lent estimate on either side does not decide and is resolved at its Own floor; `explain` labels an alternative by its own comparison's band. `choose()` applies it only where a reference card exists, so today `own` on Ada, `unmeasured` on a compute capability with no generation row, and 0 with basis `none` on every other board; see the gates table) and their speed difference (configurations running nearly the same kernels err alike). Indistinguishable within the estimate, the point estimate decides (#301); a gap of accuracy beyond their speeds' difference stays `lower_worth`. The one exception is the best worth itself: when a strictly more accurate candidate lies inside the resolution of it, that one is chosen (DECISIONS 75), and the best worth and any other candidate inside its band are `within_resolution` with a positive `worth_delta`. The best worth is always listed: where it differs from the chosen on several axes, once, under the first, its `value` naming each differing value joined by ` + ` |
 | `tie_context` | the same worth; the chosen keeps more context per stream |
-| `tie_lighter_load` | the same worth at the asked streams; the chosen's drafter decodes faster at the most streams below them where the two differ (#1344) |
 | `tie_order` | the same in every respect; the listing's order |
 | `default` | a gate is closed: the family's default (or the default chunk, the profile's drafter) stands |
 | `unmeasured` | a drafter's gain is not measured on this card: the speculation profile's choice stands |

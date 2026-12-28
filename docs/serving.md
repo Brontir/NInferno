@@ -82,9 +82,8 @@ For a hub id:
   (`"RTX 4090,display,wddm"` plans a Windows desktop's card with its
   [desktop reserve](#memory-context-and-concurrency)); omitted, they follow this host (Windows and
   WSL 2: a display). An unknown name stops with `no board named '...'` and lists close names.
-  A named board's free memory is conservative: 0.3-0.9 GiB below what a real headless Linux start
-  finds on the lab's cards ([#1435](https://github.com/Brontir/NInferno/issues/1435)), so a real start often
-  holds a longer context than the plan says.
+  A named board's free memory is 40 to 180 MiB below what a headless Linux start finds on the lab's
+  ten cards (370 on a Quadro GV100), so a real start holds what the plan says or a little more.
 - `--recipe NAME` picks another conversion recipe. `--quant LABEL` picks a GGUF quantization.
   Without `--quant`, a GGUF repository is fetched at the largest quantization that fits the asked
   context and streams on this GPU's card type, and the log says which (`quant | ...`):
@@ -95,7 +94,10 @@ For a hub id:
   - with several streams and no `--max-context`, a start that gives each 32K or more keeps that
     promise with a ceiling on every request (`--max-context-cap`); with less for each, one request
     may take the whole pool;
-  - below 3.5 bits per weight only when nothing larger fits at all;
+  - below 3.5 bits per weight only when nothing larger fits, or fits only with a rougher KV cache or
+    slower prompts;
+  - a file that fits only without the model's drafter gives way to a smaller one that keeps it, at
+    most one bit down;
   - a quantization already downloaded that fits is kept, so other flags do not download another
     file;
   - when none fits, nothing is downloaded and the refusal says what fits instead;

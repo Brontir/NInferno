@@ -355,7 +355,9 @@ Host tier, none with one. From the top:
    lane, min(C, default) (an agent's turn closure goes before any KV);
 3. **pool:** the pool steps down by g from C contexts to one;
 4. **states,** with a Host tier only: the cached Device states step down to none (the Host tier
-   keeps the StateImages, so a Device state is worth less than a step of context);
+   keeps the StateImages, so a Device state is worth less than a step of context). Before the pool
+   where N is asked for each lane, by `--max-context` or an automatic context's cap, not the model's
+   own: the pool so holds every lane's context the longest (DECISIONS 216);
 5. **context:** the context steps down by g from N to F, the pool one context;
 6. **chunk:** a configured chunk wider than 1024 halves down to it, at F;
 7. **survival,** below the floor quality and admitted without the class reserve: with a class

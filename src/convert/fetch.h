@@ -208,9 +208,9 @@ struct GgufHead {
     // The model's parts (a split GGUF's -0000N-of-0000M files, in their order): this is `part`
     // of them. Offline, the cached first part only (1).
     std::size_t parts = 1;
-    // The repository publishes an MTP sidecar (MTP/mtp-*.gguf, #1588): a file without the MTP
-    // block takes it from there.
-    bool mtp_sidecar = false;
+    // The MTP sidecar a fetch takes beside a file without the MTP block, by its repository path
+    // (MTP/mtp-*.gguf, #1588); "" where the repository publishes none.
+    std::string mtp_sidecar;
 };
 
 // `begin`: the bytes from there instead of the file's first (a window of its header).
@@ -230,7 +230,8 @@ struct GgufHeader {
     std::uint64_t file_bytes = 0;
     std::string path; // in the repository
     std::string commit;
-    std::size_t parts = 1; // of the split model
+    std::size_t parts = 1;   // of the split model
+    std::string mtp_sidecar; // GgufHead's
 };
 
 [[nodiscard]] GgufHeader fetch_gguf_header(const std::string& spec, const FetchOptions& options,
@@ -242,6 +243,12 @@ struct GgufHeader {
 [[nodiscard]] GgufHeader fetch_gguf_model_header(const std::string& spec,
                                                  const FetchOptions& options,
                                                  GgufArrays arrays = GgufArrays::All);
+
+// The header of the model as its conversion reads it: fetch_gguf_model_header, with the MTP block
+// of the sidecar a fetch takes beside a file that holds none (join_mtp_sidecar), where the
+// conversion makes the block a component (converts_mtp_block).
+[[nodiscard]] GgufHeader fetch_model_header(const std::string& spec, const FetchOptions& options,
+                                            GgufArrays arrays = GgufArrays::All);
 
 // Reads the headers of `quants`' files (FetchOptions::quant each) ahead, several at a time, for
 // the reads of them that follow. One that cannot be read is skipped. Worth it where all are asked

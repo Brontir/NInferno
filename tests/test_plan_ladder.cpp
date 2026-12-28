@@ -253,6 +253,27 @@ int ladder_shape() {
         check(pinned_ok && pinned_ladder.back().prefill_chunk == 128 &&
                   pinned_ladder.back().cached_states == 1 && pinned_ladder.back().kv_pages == 512,
               "a pinned context keeps the floor quality with the reserve, then survives");
+    // A context asked for each lane, pinned or an automatic one's cap: the states a Host tier keeps
+    // go before the pool, which so holds every lane's own the longest; the model's own context
+    // after it.
+    for (const auto& [is_pinned, is_capped] :
+         {std::pair{true, false}, std::pair{false, true}, std::pair{false, false}}) {
+        PlanLadderInputs each             = automatic(8192, 4);
+        each.states_minimum               = 0;
+        each.context_pinned               = is_pinned;
+        each.context_capped               = is_capped;
+        const std::vector<PlanRung> rungs = rt::plan_ladder(each);
+        const auto shorter = std::find_if(rungs.begin(), rungs.end(), [&](const PlanRung& r) {
+            return r.kv_pages < rungs.front().kv_pages;
+        });
+        failures += check(shorter != rungs.end() && shorter->step == PlanStep::Pool &&
+                              shorter->cached_states == (is_pinned || is_capped ? 0U : 4U) &&
+                              std::is_sorted(rungs.rbegin(), rungs.rend(),
+                                             [](const PlanRung& b, const PlanRung& a) {
+                                                 return b.kv_pages < a.kv_pages;
+                                             }),
+                          "the pool of a context asked for each lane outlasts the Device states");
+    }
     pinned.class_reserve                    = true;
     const std::vector<PlanRung> pinned_wddm = rt::plan_ladder(pinned);
     failures += check(pinned_wddm.size() == pinned_ladder.size() + 1,

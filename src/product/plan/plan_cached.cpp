@@ -4,6 +4,7 @@
 #include "convert/cache.h"
 #include "convert/fetch.h"
 #include "convert/gguf_headers.h"
+#include "convert/mtp_sidecar.h"
 #include "core/hub_revision.h"
 #include "core/quant_label.h"
 #include "product/plan/plan_facts.h"
@@ -179,9 +180,9 @@ namespace {
 std::optional<GgufTensorTable> read_tensor_table(const fs::path& path) {
     try {
         if (ascii_lower(path.extension().string()) == ".gguf") {
-            return gguf_tensor_table(plan_facts_of_gguf(
-                convert::read_gguf_model_header(path, convert::GgufArrays::Short),
-                local_gguf_bytes(path)));
+            return gguf_tensor_table(
+                plan_facts_of_gguf(convert::read_model_header(path, convert::GgufArrays::Short),
+                                   local_gguf_bytes(path)));
         }
         return tensor_table_of_artifact(plan_facts_of_artifact(path));
     } catch (const std::exception&) { return std::nullopt; }

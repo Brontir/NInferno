@@ -548,7 +548,8 @@ struct EngineOptions {
     // one; it may still narrow as above.
     bool prefill_chunk_widens = true;
     // Where the configuration choice narrowed an automatic prefill_chunk for a drafter without
-    // room at the usual one: that usual one (0: it did not). The choice reads an estimate of an
+    // room at the usual one, or for a longer request on a tight card: that usual one (0: it did
+    // not). The choice reads an estimate of an
     // idle card. The memory plan, on the memory measured beside the weights, goes back as far as
     // this one where it costs no context and no KV pool.
     std::uint32_t prefill_chunk_narrowed_from = 0;

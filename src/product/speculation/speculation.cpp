@@ -1116,12 +1116,7 @@ std::uint32_t pool_slots(const PoolSize& pool) noexcept {
 }
 
 std::vector<std::uint32_t> pool_loads(std::uint32_t concurrency) {
-    std::vector<std::uint32_t> out;
-    for (std::uint64_t load = 1; load < concurrency; load *= 2) {
-        out.push_back(static_cast<std::uint32_t>(load));
-    }
-    if (concurrency > 0) { out.push_back(concurrency); }
-    return out;
+    return choice::server_loads(concurrency);
 }
 
 std::vector<MixPart> mix_parts(std::uint32_t concurrency, const PoolSize& head,

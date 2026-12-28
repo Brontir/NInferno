@@ -13,7 +13,9 @@
 // current_commit(SPEC): the kept answer of a branch, or (fresh) the hub's own. With QUANT
 // --headers=Q,Q (BYTES ignored), reads their headers as a plan does (read_gguf_headers, then
 // fetch_gguf_header of each) and prints {quant: {"path", "file_bytes", "tensors", "tokens",
-// "keys"}}; with --config, fetch_config(SPEC).
+// "keys"}}; with QUANT --model-header (BYTES the quantization), its header as the conversion reads
+// it (fetch_model_header): {"tensors", "joined_bytes", "blocks", "mtp_layers"}; with --config,
+// fetch_config(SPEC).
 #include "convert/fetch.h"
 
 #include <nlohmann/json.hpp>
@@ -95,6 +97,20 @@ int main(int argc, char** argv) {
                                              : nlohmann::json(nullptr)},
                               {"keys", header.file.metadata.size()}};
             }
+            std::printf("%s\n", out.dump().c_str());
+            return 0;
+        }
+        if (std::string(argv[2]) == "--model-header") {
+            options.quant        = argv[3];
+            const auto file      = ninferno::convert::fetch_model_header(argv[1], options).file;
+            const auto arch      = file.metadata.value("general.architecture", std::string());
+            nlohmann::json names = nlohmann::json::array();
+            for (const auto& t : file.tensors) { names.push_back(t.name); }
+            const nlohmann::json out{
+                {"tensors", names},
+                {"joined_bytes", file.joined_bytes},
+                {"blocks", file.metadata.value(arch + ".block_count", 0)},
+                {"mtp_layers", file.metadata.value(arch + ".nextn_predict_layers", 0)}};
             std::printf("%s\n", out.dump().c_str());
             return 0;
         }

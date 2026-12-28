@@ -209,16 +209,6 @@ std::vector<PlanRung> chunk_ladder(const PlanLadderInputs& in) {
         rung.step = PlanStep::ExtraStates;
         push(rung);
     }
-    // The pool: from C whole contexts down by g to one.
-    if (!pinned_pages) {
-        const std::uint32_t most  = maximum_pages(ceiling);
-        const std::uint32_t least = minimum_pages(ceiling);
-        for (std::uint32_t step = 1; rung.kv_pages > least; ++step) {
-            rung.kv_pages = std::max(least, plan_scaled(most, step));
-            rung.step     = PlanStep::Pool;
-            push(rung);
-        }
-    }
     // The cached states down to the floor quality's: with a Host tier to none, before the
     // context (the Host tier keeps the StateImages, so a Device state is worth less than a step
     // of context); without one a lane's state stays (master fitted the context with one per lane).
@@ -230,6 +220,18 @@ std::vector<PlanRung> chunk_ladder(const PlanLadderInputs& in) {
             push(rung);
         }
     };
+    // Less than a request's asked context too: the pool then keeps C of them the longest.
+    if (in.context_pinned || in.context_capped) { step_states(states_floor, false); }
+    // The pool: from C whole contexts down by g to one.
+    if (!pinned_pages) {
+        const std::uint32_t most  = maximum_pages(ceiling);
+        const std::uint32_t least = minimum_pages(ceiling);
+        for (std::uint32_t step = 1; rung.kv_pages > least; ++step) {
+            rung.kv_pages = std::max(least, plan_scaled(most, step));
+            rung.step     = PlanStep::Pool;
+            push(rung);
+        }
+    }
     step_states(states_floor, false);
     // The context, by g down to the floor (the floor itself the last). The grid is N's: the
     // context of step s is N * g^s in whole pages.
@@ -467,14 +469,32 @@ PlanCheck plan_warm_up_check(const std::vector<PlanRung>& ladder, const PlanRung
     return check;
 }
 
+namespace {
+
+std::string grouped(std::uint64_t value) {
+    std::string digits = std::to_string(value);
+    for (int at = static_cast<int>(digits.size()) - 3; at > 0; at -= 3) {
+        digits.insert(static_cast<std::size_t>(at), ",");
+    }
+    return digits;
+}
+
+} // namespace
+
+std::string describe_pool_share(std::uint64_t kv_tokens, std::uint32_t concurrency,
+                                std::uint32_t useful) {
+    const std::uint64_t requests = std::max(1U, concurrency);
+    const std::uint64_t at_once  = useful == 0 ? 0 : std::min(requests, kv_tokens / useful);
+    std::string out =
+        grouped(kv_tokens) + " tokens for " + std::to_string(requests) + " requests: ";
+    if (at_once == requests) { return out + grouped(useful) + " each at once"; }
+    if (at_once != 0) {
+        out += grouped(useful) + " each for up to " + std::to_string(at_once) + " at once, ";
+    }
+    return out + grouped(kv_tokens / requests) + " each for all";
+}
+
 std::string describe_plan_rung(const PlanRung& rung, std::uint32_t concurrency) {
-    const auto grouped = [](std::uint64_t value) {
-        std::string digits = std::to_string(value);
-        for (int at = static_cast<int>(digits.size()) - 3; at > 0; at -= 3) {
-            digits.insert(static_cast<std::size_t>(at), ",");
-        }
-        return digits;
-    };
     const std::uint64_t kv_tokens =
         static_cast<std::uint64_t>(rung.kv_pages) * kAutomaticContextGrain;
     const std::uint64_t context_pages = plan_context_pages(rung.max_context);
