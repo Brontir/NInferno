@@ -1602,6 +1602,17 @@ int main(int argc, char** argv) {
                     run_width_case(L, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
                         ? 1
                         : 0;
+    // The first one-row call sees 4,092 keys in 32 bitmap words. The next six
+    // need 33 words. The reference runs every row in one whole-row launch. Cover
+    // both one and two eight-head query tiles and the unused columns of the second.
+    if (ops::prefill_attention_ignores_width(KvCacheStorage::Int8Group64, NINFERNO_BUILD_ARCH) &&
+        (only.empty() || only == "row_qk"))
+        for (const int heads : {16, 24})
+            failures +=
+                run_width_case(4091, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
+                    ? 1
+                    : 0;
+
     cuda_check(cudaStreamDestroy(stream), "stream destroy");
     std::cout << (failures ? "FAILED " : "PASSED ") << failures << " case(s) failed\n";
     return failures ? 1 : 0;
