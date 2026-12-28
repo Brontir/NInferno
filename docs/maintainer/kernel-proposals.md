@@ -9631,6 +9631,23 @@ smoke prompts. This does not resolve the distribution shift.
   Graph ABBA on 4070 Ti then across architectures.
 
 - **GPU A/B.** be4cf0f8b vs the changed kernel. Two CUDA graph ABBA runs per board, eight
+
+### WS02. Merge the sorted sampling groups
+
+- **Regime.** The BF16 sampling and speculative group kernels, T = 1 to 64, sm70 to sm120a.
+  DECISIONS records 0.75 ms of sampling per 64-column pass with no group breakdown.
+- **Law.** Both stages feed 32 already sorted sublists through a full 2048-key sort, unpacking
+  each position with a runtime division. Only 64 keys survive. A tree of 31 pairwise truncated
+  merges needs five levels, moving 1984 surviving keys in all, without a division. The 1024
+  threads already cap residency at one or two groups per SM (gpu_facts).
+- **Variant.** Take mirrored pairs, keep their higher halves and order those by shuffle. Preserve
+  the ticket protocol across groups, filters, RNG and columns. No new workspace.
+- **Prediction (frozen 2026-12-27).** 0.25 to 0.90 of be4cf0f8b time per board and width for
+  K=1,20,40,64, positive temperature. Exact picks and distributions, >=1.05x per target cell,
+  reject repeatable >2% outside loss. Graph ABBA on 4070 Ti then across architectures.
+
+- **GPU A/B.** be4cf0f8b vs the changed kernel. Two graph ABBA runs per GPU, four on the
+  2080 Ti to recheck a variable greedy control, eight
   identical launches per graph, median of seven event samples after warm-up. Divide mean A
   by mean B per cell. The table gives minimum, median and maximum ratios across the target
   cells and the median times in us. Controls are separate. Seeded synthetic logits, no claim
@@ -9655,3 +9672,21 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 14 | 2.54 | 1.77 | 1.216 | 1.472 | 1.773 | 1.000 |
 | 5070 Ti | 14 | 2.51 | 1.61 | 1.435 | 1.695 | 2.301 | 1.000 |
 | 5090 | 14 | 2.57 | 1.56 | 1.410 | 1.646 | 1.889 | 0.999 |
+- **Observed.** 558/558 target cells reached 1.05x.
+  27 ordinary, 31 speculative and four sparse speculative groups per board over 32768 to
+  524288 tokens, 1 to 64 columns, K=1,8,20,40,64, including adjusted greedy verification.
+  All target cells fall within the forecast. The 2080 Ti greedy control at 262144 tokens
+  measured 0.976x and 0.979x, then 0.988x and 1.012x. Retain all runs. The four-run ratio is
+  0.988x. Keep the bounded tree at both group levels.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 62 | 43.58 | 18.59 | 1.680 | 2.397 | 3.255 | 0.992 |
+| 2080 Ti | 62 | 38.19 | 17.32 | 1.567 | 2.393 | 3.682 | 0.988 |
+| 3090 | 62 | 24.90 | 11.21 | 1.592 | 2.196 | 2.599 | 1.000 |
+| 4060 Ti | 62 | 21.03 | 10.27 | 1.612 | 2.278 | 2.644 | 1.005 |
+| 4070 Ti | 62 | 20.34 | 9.89 | 1.606 | 2.187 | 2.621 | 1.004 |
+| 4070 Ti Super | 62 | 19.67 | 9.07 | 1.595 | 2.146 | 2.589 | 1.005 |
+| 4090 | 62 | 19.50 | 9.05 | 1.570 | 2.142 | 2.543 | 0.998 |
+| 5070 Ti | 62 | 19.60 | 8.28 | 1.551 | 2.417 | 3.428 | 1.002 |
+| 5090 | 62 | 17.34 | 7.29 | 1.523 | 2.367 | 3.344 | 1.003 |

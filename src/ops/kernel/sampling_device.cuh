@@ -7,6 +7,7 @@
 // the caller.
 
 #include "ops/common/math.h"
+#include "ops/kernel/sampling_merge.cuh"
 #include "ops/common/sampling_workspace.h"
 #include "ops/common/score_id_order.cuh"
 #include "ninferno/ops/sampling.h"
@@ -23,8 +24,6 @@ namespace ninferno::ops {
 
 using SamplingPartialSort =
     cub::BlockMergeSort<unsigned long long, kSamplerBlock, kSamplerItemsPerThread>;
-using SamplingGroupSort =
-    cub::BlockMergeSort<unsigned long long, kSamplerGroupBlock, kSamplerGroupItemsPerThread>;
 inline constexpr int kSamplingTileWarps              = kSamplerBlock / 32;
 
 // The maximum over the lanes of a mask of the low power-of-two lanes. NINFERNO-SPECIAL(arch:sm75):
@@ -255,16 +254,43 @@ __device__ inline void sampling_store_bf16_tile_topk(unsigned int (&keys)[kSampl
     }
 }
 
-// A group block's top-cap keys into the workspace slot `slot`: the whole block sorts its keys (the
-// tile helper above is one partial block's eight warps; a group block is kSamplerGroupBlock
-// threads). All threads of the block must call.
-__device__ inline void sampling_store_group_topk(
-    unsigned long long (&keys)[kSamplerGroupItemsPerThread], int cap, SamplingWorkspace workspace,
-    int col, int slot, typename SamplingGroupSort::TempStorage& storage) {
-    SamplingGroupSort(storage).Sort(keys, SamplingKeyGreater{});
+struct SamplingMergeScratch {
+    unsigned long long keys[(kSamplerPartialsPerGroup - 2) * kSamplerCandidateCap];
+};
+
+// Fold up to 32 already sorted sublists into a sorted shortlist on warp zero. Only cap
+// entries per list are initialized. Missing lists and tail ranks must not issue a load.
+__device__ __forceinline__ void
+sampling_merge_group(SamplingWorkspace workspace, int col, int begin, int count, int cap,
+                     SamplingMergeScratch& storage,
+                     unsigned long long (&keys)[kSamplerGroupItemsPerThread]) {
+    static_assert(kSamplerPartialsPerGroup == 32 && kSamplerGroupItemsPerThread == 2);
+    const int lane       = threadIdx.x & 31;
+    const int warp       = threadIdx.x >> 5;
+    unsigned long long a = 0, b = 0;
+    if (warp < kSamplerPartialsPerGroup / 2) {
+        const auto read = [&](int p, int j) {
+            return p < count && j < cap
+                       ? workspace
+                             .partial_keys[sampling_partial_offset(workspace, col, begin + p, j)]
+                       : 0ull;
+        };
+        a = max(read(2 * warp, lane), read(2 * warp + 1, 63 - lane));
+        b = max(read(2 * warp, 32 + lane), read(2 * warp + 1, 31 - lane));
+        sampling_order_run(a, b);
+    }
+    sampling_merge_lists<kSamplerPartialsPerGroup / 2>(storage.keys, a, b);
+    keys[0] = a;
+    keys[1] = b;
+}
+
+__device__ inline void
+sampling_store_group_topk(unsigned long long (&keys)[kSamplerGroupItemsPerThread], int cap,
+                          SamplingWorkspace workspace, int col, int slot) {
+    if (threadIdx.x >= 32) return;
 #pragma unroll
     for (int item = 0; item < kSamplerGroupItemsPerThread; ++item) {
-        const int rank = static_cast<int>(threadIdx.x) * kSamplerGroupItemsPerThread + item;
+        const int rank = static_cast<int>(threadIdx.x) + 32 * item;
         if (rank < cap) {
             workspace.partial_keys[sampling_partial_offset(workspace, col, slot, rank)] = keys[item];
         }
