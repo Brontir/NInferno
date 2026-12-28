@@ -2271,3 +2271,40 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFX15. Gather the final MTP prefill state and positions in one pass
+- **Regime.** Qwen3.5-family last MTP prefill chunk. The caller retains
+  one BF16 column of the residual and one of the normalized hidden
+  before releasing its bulk arena. Three-axis positions require three
+  extra device copies. One-axis positions can remain a view.
+- **Law.** Use a single aligned transfer for both state columns, with
+  three optional pitched I32 reads. Keep 8 D payload bytes, remove
+  one or four graph nodes. Also consider retaining both full matrices
+  as views against their arena lifetime cost.
+- **Frozen prediction.** 1.25–1.65× at D=2048–5120 for the two-copy
+  route, 2.5–3.5× for the five-copy route. Compare with the production
+  cudaMemcpyAsync graph and a single pitched coordinate copy.
+- **Acceptance.** Exact arbitrary data bits, both outputs and positions,
+  no reading preceding columns. Require ≥1.05× on multiple generations,
+  exclude repeatable losses over 3% and preserve workspace planning.
+- **Observed.** 2.679× geometric mean over
+  720 active cells, 2.684× at T≤17 and
+  2.675× over 144 T=256 cells.
+  A uses the faster of production D2D copies and a pitched position copy control. Two ABBA sweeps per cell per baseline. Each leg is the
+  median of nine CUDA Graph replays. The table shows medians of
+  leg-pair means across sweeps, with geometric mean and minimum
+  over each GPU's active cells.
+
+| GPU | D2048 T17 1D (μs) | A/B | D5120 T256 3D (μs) | A/B | Mean | Min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 2.354 → 1.226 | 1.920× | 4.328 → 1.418 | 3.052× | 2.400× | 1.812× |
+| RTX 2080 Ti | 2.404 → 1.149 | 2.092× | 3.625 → 1.266 | 2.864× | 2.487× | 2.085× |
+| RTX 3090 | 2.224 → 0.960 | 2.317× | 3.401 → 1.107 | 3.073× | 2.688× | 2.303× |
+| RTX 4060 Ti | 1.747 → 0.728 | 2.399× | 2.680 → 0.847 | 3.165× | 2.741× | 2.301× |
+| RTX 4070 Ti | 1.690 → 0.725 | 2.330× | 2.559 → 0.832 | 3.076× | 2.679× | 2.281× |
+| RTX 4070 Ti SUPER | 1.776 → 0.752 | 2.362× | 2.688 → 0.848 | 3.170× | 2.729× | 2.265× |
+| RTX 4090 | 1.896 → 0.808 | 2.348× | 2.899 → 0.920 | 3.151× | 2.723× | 2.294× |
+| RTX 5070 Ti | 1.722 → 0.669 | 2.575× | 2.578 → 0.813 | 3.173× | 2.846× | 2.481× |
+| RTX 5090 | 1.729 → 0.706 | 2.448× | 2.657 → 0.818 | 3.246× | 2.848× | 2.417× |
+
+- **Decision.** Use 64-bit transfers on aligned widths divisible by four. Keep a scalar path for other layouts. The planner reserves the same 12-byte position triplet before the bulk scope rather than after it, possibly increasing peak usage by one aligned allocation. Holding both full residual and hidden matrices as views instead would keep 4 D T bytes live through the tail, so the existing bulk release is retained.

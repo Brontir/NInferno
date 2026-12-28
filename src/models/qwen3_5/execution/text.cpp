@@ -602,9 +602,12 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
     }
     Tensor x_last;
     Tensor ah_last;
+    Tensor last_rope_position;
     if (final_chunk) {
         x_last  = work_.alloc(DType::BF16, {dimension(config_.hidden_size), 1});
         ah_last = work_.alloc(DType::BF16, {dimension(config_.hidden_size), 1});
+        last_rope_position = rope_positions.ne[1] == 1 ? rope_positions.slice(0, T - 1, 1)
+                                                       : work_.alloc(DType::I32, {1, 3});
     }
 
     {
@@ -628,16 +631,8 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
         ops::kv_cache_append(kn, v, positions, mtp_kv_.layer_view(0), s);
 
         if (final_chunk) {
-            const std::size_t column_bytes =
-                static_cast<std::size_t>(dimension(config_.hidden_size)) * dtype_size(DType::BF16);
-            const auto* x_src = static_cast<const unsigned char*>(x.data) +
-                                static_cast<std::size_t>(T - 1) * column_bytes;
-            const auto* ah_src = static_cast<const unsigned char*>(ah.data) +
-                                 static_cast<std::size_t>(T - 1) * column_bytes;
-            CUDA_CHECK(
-                cudaMemcpyAsync(x_last.data, x_src, column_bytes, cudaMemcpyDeviceToDevice, s));
-            CUDA_CHECK(
-                cudaMemcpyAsync(ah_last.data, ah_src, column_bytes, cudaMemcpyDeviceToDevice, s));
+            ops::mtp_collect_tail(x, ah, rope_positions, x_last, ah_last,
+                                  rope_positions.ne[1] == 3 ? &last_rope_position : nullptr, s);
         }
     }
 
@@ -656,19 +651,6 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
                                       dimension(config_.attention->num_attention_heads), 1});
         ops::rmsnorm(q, mtp_->query_norm, config_.rms_norm_eps, true, qn, s);
         Tensor last_position = positions.slice(0, T - 1, 1);
-        Tensor last_rope_position;
-        if (rope_positions.ne[1] == 1) {
-            last_rope_position = rope_positions.slice(0, T - 1, 1);
-        } else {
-            last_rope_position = work_.alloc(DType::I32, {1, 3});
-            for (int axis = 0; axis < 3; ++axis) {
-                const auto* src = static_cast<const std::int32_t*>(rope_positions.data) +
-                                  static_cast<std::size_t>(axis) * T + (T - 1);
-                auto* dst = static_cast<std::int32_t*>(last_rope_position.data) + axis;
-                CUDA_CHECK(
-                    cudaMemcpyAsync(dst, src, sizeof(std::int32_t), cudaMemcpyDeviceToDevice, s));
-            }
-        }
         text_rope(last_rope_position, *config_.rope_parameters, qn, ctx_.execution_view());
 
         Tensor a = work_.alloc(DType::BF16, {dimension(config_.attention->head_dim),

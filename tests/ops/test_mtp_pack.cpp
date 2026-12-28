@@ -137,6 +137,33 @@ int split_case(std::int32_t tokens) {
     return failures;
 }
 
+int tail_case(int d, int tokens, int axes) {
+    const auto x = bit_pattern(std::size_t(d) * tokens, 33);
+    const auto a = bit_pattern(std::size_t(d) * tokens, 77);
+    std::vector<std::int32_t> pos(axes * tokens), expected(axes);
+    for (int i = 0; i < axes * tokens; ++i) pos[i] = i * 233 + 101;
+    for (int i = 0; i < axes; ++i) expected[i] = pos[(i + 1) * tokens - 1];
+    auto dx = to_device(x), da = to_device(a), dp = to_device(pos);
+    GuardedDeviceBuffer last_x(2 * d), last_a(2 * d), last_p(4 * axes);
+    Tensor xr(dx.p, DType::BF16, {d, tokens}), ah(da.p, DType::BF16, {d, tokens}),
+        positions(dp.p, DType::I32, {tokens, axes});
+    Tensor xout(last_x.data(), DType::BF16, {d, 1}), aout(last_a.data(), DType::BF16, {d, 1}),
+        pout(last_p.data(), DType::I32, {1, axes});
+    ops::mtp_collect_tail(xr, ah, positions, xout, aout, axes == 3 ? &pout : nullptr, nullptr);
+    cuda_synchronize();
+    int errors = verify_exact("MTP tail residual", from_device<std::uint16_t>(xout.data, d),
+                              std::vector<std::uint16_t>(x.end() - d, x.end()));
+    errors += verify_exact("MTP tail hidden", from_device<std::uint16_t>(aout.data, d),
+                           std::vector<std::uint16_t>(a.end() - d, a.end()));
+    if (axes == 3)
+        errors += verify_exact("MTP tail positions", from_device<std::int32_t>(pout.data, axes),
+                               expected);
+    errors += last_x.verify_guards("MTP tail residual");
+    errors += last_a.verify_guards("MTP tail hidden");
+    errors += last_p.verify_guards("MTP tail positions");
+    return errors;
+}
+
 } // namespace
 
 int main() {
@@ -155,6 +182,11 @@ int main() {
     failures += split_case(1);
     failures += split_case(6);
     failures += split_case(48);
+    for (int h : {257, 2048, 5120}) {
+        failures += tail_case(h, 1, 1);
+        failures += tail_case(h, 17, 1);
+        failures += tail_case(h, 17, 3);
+    }
     std::cout << (failures ? "FAIL" : "OK") << " mtp_pack\n";
     return failures ? 1 : 0;
 }

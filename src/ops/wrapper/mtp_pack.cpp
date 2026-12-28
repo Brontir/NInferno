@@ -75,4 +75,39 @@ void mtp_split_attn_in(const Tensor& attn_in, Tensor& q, Tensor& k, Tensor& gate
     detail::mtp_split_attn_in_launch(attn_in, q, k, gate, v, stream);
 }
 
+void mtp_collect_tail(const Tensor& residual, const Tensor& hidden, const Tensor& positions,
+                      Tensor& last_residual, Tensor& last_hidden, Tensor* last_positions,
+                      cudaStream_t stream) {
+    constexpr const char* op = "mtp_collect_tail";
+    const int d = residual.ne[0], t = residual.ne[1], axes = positions.ne[1];
+    if (d < 1 || t < 1 || (axes != 1 && axes != 3) || (last_positions != nullptr) != (axes == 3))
+        throw std::invalid_argument("mtp_collect_tail: invalid dimensions or positions");
+    require_bf16_contiguous_nonnull(residual, op, "residual");
+    require_bf16_contiguous_nonnull(hidden, op, "hidden");
+    require_bf16_contiguous_nonnull(last_residual, op, "last residual");
+    require_bf16_contiguous_nonnull(last_hidden, op, "last hidden");
+    require_shape(residual, d, t, op, "residual");
+    require_shape(hidden, d, t, op, "hidden");
+    require_shape(last_residual, d, 1, op, "last residual");
+    require_shape(last_hidden, d, 1, op, "last hidden");
+    const auto check_positions = [&](const Tensor& x, int rows) {
+        if (x.dtype != DType::I32 || !x.is_contiguous() || !aligned_to(x.data, 4))
+            throw std::invalid_argument("mtp_collect_tail: invalid positions tensor");
+        require_shape(x, rows, axes, op, "positions");
+    };
+    check_positions(positions, t);
+    if (last_positions) check_positions(*last_positions, 1);
+    const Tensor* destinations[] = {&last_residual, &last_hidden, last_positions};
+    for (int i = 0; i < (last_positions ? 3 : 2); ++i) {
+        for (const Tensor* x : {&residual, &hidden, &positions})
+            if (overlaps(*destinations[i], *x))
+                throw std::invalid_argument("mtp_collect_tail: output overlaps input");
+        for (int j = 0; j < i; ++j)
+            if (overlaps(*destinations[i], *destinations[j]))
+                throw std::invalid_argument("mtp_collect_tail: outputs overlap");
+    }
+    detail::mtp_tail_launch(residual, hidden, positions, last_residual, last_hidden, last_positions,
+                            stream);
+}
+
 } // namespace ninferno::ops

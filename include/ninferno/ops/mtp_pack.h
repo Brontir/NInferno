@@ -52,4 +52,12 @@ void mtp_pack_fc_input(const Tensor& embedding_norm, const Tensor& hidden_norm, 
 void mtp_split_attn_in(const Tensor& attn_in, Tensor& q, Tensor& k, Tensor& gate, Tensor& v,
                        cudaStream_t stream);
 
+// Retain the last columns of two contiguous BF16 [D,T] states into
+// fresh BF16 [D] buffers before releasing the prompt arena. Copy I32
+// positions [T,3] to [1,3] in the same grid. For [T] positions the
+// caller uses a view and passes nullptr for last_positions.
+void mtp_collect_tail(const Tensor& residual, const Tensor& hidden, const Tensor& positions,
+                      Tensor& last_residual, Tensor& last_hidden, Tensor* last_positions,
+                      cudaStream_t stream);
+
 } // namespace ninferno::ops

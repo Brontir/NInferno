@@ -54,4 +54,21 @@ __global__ void mtp_split_attn_in_kernel(const __nv_bfloat16* attn_in, __nv_bflo
     v[static_cast<std::int64_t>(token) * kMtpKvRows + local] = value;
 }
 
+template <class Pack>
+__global__ void mtp_tail_kernel(const Pack* __restrict__ residual, const Pack* __restrict__ hidden,
+                                Pack* __restrict__ last_residual, Pack* __restrict__ last_hidden,
+                                int count, const std::int32_t* __restrict__ positions, int tokens,
+                                std::int32_t* __restrict__ last_positions) {
+    const int c       = blockIdx.x * blockDim.x + threadIdx.x;
+    const bool second = blockIdx.y != 0;
+    if (c < count) {
+        auto* dst       = second ? last_hidden : last_residual;
+        const auto* src = second ? hidden : residual;
+        dst[c]          = src[c];
+    }
+    if (last_positions && !second && c < 3)
+        last_positions[c] = positions[std::int64_t(c + 1) * tokens - 1];
+}
+
+
 } // namespace ninferno::ops

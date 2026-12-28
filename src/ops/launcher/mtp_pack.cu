@@ -41,4 +41,35 @@ void mtp_split_attn_in_launch(const Tensor& attn_in, Tensor& q, Tensor& k, Tenso
     CUDA_CHECK(cudaGetLastError());
 }
 
+template <class Pack>
+void launch_tail(const Tensor& residual, const Tensor& hidden, const Tensor& positions,
+                 Tensor& last_residual, Tensor& last_hidden, Tensor* last_positions,
+                 cudaStream_t stream) {
+    constexpr int block = 128;
+    const int t         = residual.ne[1];
+    const int count     = residual.ne[0] / int(sizeof(Pack) / 2);
+    const auto offset   = std::int64_t(t - 1) * count;
+    const dim3 grid(1 + (count - 1) / block, 2);
+    mtp_tail_kernel<Pack><<<grid, block, 0, stream>>>(
+        static_cast<const Pack*>(residual.data) + offset,
+        static_cast<const Pack*>(hidden.data) + offset, static_cast<Pack*>(last_residual.data),
+        static_cast<Pack*>(last_hidden.data), count,
+        static_cast<const std::int32_t*>(positions.data), t,
+        last_positions ? static_cast<std::int32_t*>(last_positions->data) : nullptr);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void mtp_tail_launch(const Tensor& residual, const Tensor& hidden, const Tensor& positions,
+                     Tensor& last_residual, Tensor& last_hidden, Tensor* last_positions,
+                     cudaStream_t stream) {
+    if (residual.ne[0] % 4 == 0 && aligned_to(residual.data, 8) && aligned_to(hidden.data, 8) &&
+        aligned_to(last_residual.data, 8) && aligned_to(last_hidden.data, 8)) {
+        launch_tail<uint2>(residual, hidden, positions, last_residual, last_hidden, last_positions,
+                           stream);
+    } else {
+        launch_tail<__nv_bfloat16>(residual, hidden, positions, last_residual, last_hidden,
+                                   last_positions, stream);
+    }
+}
+
 } // namespace ninferno::ops::detail
