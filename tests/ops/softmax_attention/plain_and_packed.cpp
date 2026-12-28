@@ -271,6 +271,10 @@ int run_softmax_attention_plain_and_packed_tests() {
         std::cerr << "packed_softmax_attention accepted an envelope without a legal segment pair\n";
         ++failures;
     } catch (const std::invalid_argument&) {}
+    // Two full groups of segment descriptors and a final singleton.
+    std::vector<int> cuts{0};
+    for (int i = 0; i < 65; ++i) cuts.push_back(cuts.back() + (i % 13 == 0 ? 65 : 1 + i % 3));
+    failures += run_case(cuts, 323u, StorageProfile::InterleavedQkv, PublicEntry::CuSeqlensArena);
     failures += run_case({0, 4}, 11u, StorageProfile::Contiguous, PublicEntry::Plain);
     failures += run_case({0, 4}, 1u, StorageProfile::Contiguous, PublicEntry::CuSeqlensArena);
     failures += run_case({0, 4, 11}, 7u, StorageProfile::InterleavedQkv,

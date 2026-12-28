@@ -3629,6 +3629,38 @@ claim.
 | T47 | 2.335 | 1.037 | 2.252× | 1.213× | 216/216 |
 | T128 | 4.248 | 1.070 | 3.968× | 1.279× | 180/180 |
 | T512 | 13.467 | 1.294 | 10.405× | 2.616× | 108/108 |
+### CW323. Build packed vision attention descriptors with a warp scan
+
+Replace the single-thread segment walk with one inclusive scan per 32 segments. Each lane holds
+the bounds of one segment. Four warps stripe its descriptors, preserve the original order and
+clear only the unused suffix. Invalid and empty segments produce no descriptors. The ordinary
+and uniform attention routes still omit this launch.
+
+All descriptor bytes were checked against the previous kernel, including inactive trailing
+entries. An additional diagnostic included repeated, negative and out-of-range boundaries. Added
+a public packed-attention test with 65 segments crossing two scan boundaries and an independent
+FP64 oracle. The measured gain is for metadata preparation alone. It does not measure work in
+the attention kernel.
+
+Two warmed CUDA Graph A/B/B/A sweeps versus be4cf0f8b. Each leg uses the median of seven replays
+of 32 calls. Generated contiguous and uneven segments span 16 to 2304 nominal tokens each,
+capped at 65536 tokens per call. Times exclude host code.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 5.749 | 1.879 | 3.059× | 1.017× | 365/368 |
+| RTX 2080 Ti | 4.423 | 1.419 | 3.116× | 1.026× | 364/368 |
+| RTX 3090 | 4.213 | 1.372 | 3.070× | 1.026× | 364/368 |
+| RTX 4060 Ti | 3.147 | 1.055 | 2.983× | 1.034× | 363/368 |
+| RTX 4070 Ti | 3.141 | 1.043 | 3.011× | 1.007× | 361/368 |
+| RTX 4070 Ti SUPER | 3.149 | 1.047 | 3.007× | 1.000× | 363/368 |
+| RTX 4090 | 3.280 | 1.132 | 2.898× | 1.028× | 362/368 |
+| RTX 5070 Ti | 3.340 | 1.049 | 3.183× | 1.000× | 366/368 |
+| RTX 5090 | 3.310 | 1.029 | 3.216× | 1.028× | 367/368 |
+| All targets | 3.670 | 1.200 | 3.059× | 1.000× | 3275/3312 |
+| 2 to 4 segments | 1.460 | 1.057 | 1.380× | 1.000× | 719/756 |
+| 5 to 32 segments | 3.031 | 1.049 | 2.890× | 1.185× | 1440/1440 |
+| Over 32 segments | 8.778 | 1.556 | 5.643× | 2.735× | 1116/1116 |
 
 ### AI. The Qwen4 kernels at Qwen3.8-Flash-Next's geometry (#1590, PR #1592): built before its entry
 - **Regime.** Qwen3.8-Flash-Next (`qwen4exp`) on every card. It has hidden 2560, 24 query heads
