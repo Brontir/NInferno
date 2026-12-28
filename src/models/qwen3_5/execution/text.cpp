@@ -1718,12 +1718,18 @@ void TextContext::qwen4_mtp_append(const Tensor& ids, const Tensor& hidden,
     const float eps       = config_.rms_norm_eps;
     auto call             = work_.scope();
     Tensor mixed          = work_.alloc(DType::BF16, {dimension(config_.hidden_size), T});
-    {
-        auto stem = work_.scope();
+    // The attention's input alone is kept of the stem, and a column of it is that column's.
+    for (int first = 0; first < T; first += workspace::kQwen4StemTokens) {
+        const int count = std::min(T - first, workspace::kQwen4StemTokens);
+        auto stem       = work_.scope();
+        Tensor columns  = mixed.slice(1, first, count);
         ops::Qwen4HcMixOutputs out{
-            work_.alloc(DType::FP32, {carried_hidden(), T}), mixed,
-            work_.alloc(DType::FP32, {dimension(config_.qwen4->hc.count), T})};
-        qwen4_mtp_stem(ids, hidden, input_embeddings, out);
+            work_.alloc(DType::FP32, {carried_hidden(), count}), columns,
+            work_.alloc(DType::FP32, {dimension(config_.qwen4->hc.count), count})};
+        Tensor embeddings;
+        if (input_embeddings != nullptr) { embeddings = input_embeddings->slice(1, first, count); }
+        qwen4_mtp_stem(ids.slice(0, first, count), hidden.slice(1, first, count),
+                       input_embeddings != nullptr ? &embeddings : nullptr, out);
     }
     {
         auto append         = work_.scope();

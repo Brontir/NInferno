@@ -145,17 +145,16 @@ bool same_bytes(Route asked, Route ran) {
 }
 
 // A call the asked route could not take ran another route, with other bytes and speed than a
-// route table or the heuristic chose: said once per pair of routes, with the call's facts, and
-// counted (route_demotion_count). No product run demoted in the lab (perplexity, generation and
-// serving at 1 and 4 streams on Ada, Blackwell and Turing); one names a caller that sized or
-// aligned its call short of its route.
+// route table or the heuristic chose: said once per pair of routes and matrix (one matrix's line
+// would hide another's, #1764), with the call's facts, and counted (route_demotion_count). It
+// names a caller that sized or aligned its call short of its route.
 void note_demotion(Route asked, Route ran, int rows, int tokens, int k, bool x16, std::int64_t ldx,
                    std::size_t workspace) {
     route_demotions.fetch_add(1, std::memory_order_relaxed);
     static std::mutex mutex;
-    static std::set<std::pair<std::string, std::string>> said;
+    static std::set<std::tuple<std::string, std::string, int, int>> said;
     const std::lock_guard lock(mutex);
-    if (!said.emplace(route_name(asked), route_name(ran)).second) { return; }
+    if (!said.emplace(route_name(asked), route_name(ran), rows, k).second) { return; }
     std::fprintf(stderr,
                  "ninferno: warning: route %s cannot take a call of %d rows x %d tokens (k %d, x "
                  "%s16-byte aligned, ldx %lld, workspace %zu bytes): it ran %s, with other bytes "
