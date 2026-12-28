@@ -11236,3 +11236,63 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 66 | 7.87 | 6.78 | 1.117 | 1.194 | 1.811 | 1.014 |
 | 5070 Ti | 66 | 9.67 | 8.30 | 1.092 | 1.194 | 1.630 | 1.009 |
 | 5090 | 66 | 9.81 | 8.40 | 1.089 | 1.193 | 1.636 | 1.009 |
+
+### WS36. Assign one verification entry to each launched lane
+
+- **Regime and law.** Verification input and ID launchers both create ceil((K+1)/32)
+  blocks of one warp per row. The grid-stride loop can never execute twice. Use one
+  bounded index, combine anchor and padded cases, and keep the draft load conditional
+  on the live prefix. Verify with and without positions.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.80–0.94 for K=1–31 and
+  B=1–64. Require >=1.05x per target. Include longer rows with several CTAs, negative
+  and excessive extents, untouched padding and absent positions. Exact CPU and GPU
+  results. No consistent >2% outside loss in those controls.
+
+### WS36a. Specialize verification ID loads and position writes
+
+- **Regime and law.** WS36 lost up to 5.6% on 4070 Ti. The caller knows whether
+  positions are requested. Use two template instantiations and a compile-time
+  warp width on the direct launch. Load anchors and bases independently of extent.
+- **Prediction (frozen 2026-12-28).** Same WS36 gates, including the original small
+  draft targets and larger grid controls.
+
+### WS36b. Specialize the positions path only
+
+- **Regime and law.** WS36a improved positions by 1.065–1.098x but slowed ID-only
+  calls to 0.943–0.979x on the 4070 Ti. Keep the existing ID route. For positions
+  load anchor and base concurrently, then use one lane per live entry.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.80–0.95 when positions
+  are requested at K=1–127 and B=1–64. Require >=1.05x per target. Include extra
+  rows at B=512 plus unchanged ID launches as controls, no consistent >2% outside loss.
+
+### WS36c. Give a whole verification row one CTA
+
+- **Regime and law.** WS36b reached 1.063–1.096x on the 4070 Ti but three Turing
+  calls at K=33 B=64 gave 1.040–1.046x. Let up to four warps share the same CTA
+  for a request. Each entry then needs no x-block index. Retain the grid-stride
+  kernel for longer rows and for IDs only, where direct sizing lost throughput.
+- **Prediction (frozen 2026-12-28).** Same WS36b gates, add K=128–1024 controls.
+
+- **GPU A/B.** be4cf0f8b vs the changed kernel. Two CUDA graph ABBA runs per board, 128
+  identical launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Each trial also ran 274 mixed
+  cases covering every K from 1 to 137. Exact GPU and CPU reference checks of
+  guarded ID and position outputs, including under- and over-range extents and null
+  position buffers. These timings isolate preparation of synthetic rows.
+- **Observed.** 648/648 target cells reached 1.05x.
+  Each board has 72 positions targets. K=1,4,7,15,31,32,33,127. B=1,8,64.
+  Full, empty and half extents. Also 82 controls per board covering ID-only calls,
+  B=512 and K=128,255,1024.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 72 | 1.54 | 1.42 | 1.070 | 1.090 | 1.292 | 0.991 |
+| 2080 Ti | 72 | 1.23 | 1.13 | 1.073 | 1.086 | 1.182 | 0.997 |
+| 3090 | 72 | 1.16 | 1.06 | 1.072 | 1.090 | 1.253 | 0.997 |
+| 4060 Ti | 72 | 0.90 | 0.82 | 1.077 | 1.094 | 1.267 | 0.997 |
+| 4070 Ti | 72 | 0.90 | 0.82 | 1.084 | 1.097 | 1.238 | 0.994 |
+| 4070 Ti Super | 72 | 0.95 | 0.86 | 1.084 | 1.102 | 1.285 | 0.995 |
+| 4090 | 72 | 1.01 | 0.92 | 1.081 | 1.092 | 1.348 | 0.993 |
+| 5070 Ti | 72 | 0.94 | 0.81 | 1.132 | 1.160 | 1.469 | 0.998 |
+| 5090 | 72 | 0.98 | 0.80 | 1.118 | 1.153 | 1.466 | 0.994 |

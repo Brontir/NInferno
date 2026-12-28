@@ -61,8 +61,10 @@ int prepare_verify_case(int k, int batch) {
     DecodeGraphExecutable graph;
     if (k == 15 && batch == 8) { definition.capture(context.stream, launch); graph.instantiate(definition); }
     int failures = 0;
-    for (int phase = 0; phase <= k; ++phase) {
-        for (int b = 0; b < batch; ++b) extents[b] = (phase + 3 * b) % width;
+    for (int phase = -1; phase <= k + 1; ++phase) {
+        for (int b = 0; b < batch; ++b) {
+            extents[b] = phase < 0 || phase > k ? phase : (phase + 3 * b) % width;
+        }
         CUDA_CHECK(cudaMemcpyAsync(d_extents.p, extents.data(), d_extents.bytes, cudaMemcpyHostToDevice, context.stream));
         if (graph.ready()) graph.launch(context.stream); else launch();
         context.synchronize();
@@ -70,7 +72,7 @@ int prepare_verify_case(int k, int batch) {
         for (int b = 0; b < batch; ++b)
             for (int j = 0; j < width; ++j) {
                 expected_ids[b * width + j] = j > 0 && j <= extents[b] ? drafts[b * k + j - 1] : anchors[b];
-                expected_positions[b * width + j] = lengths[b] + std::min(j, extents[b]);
+                expected_positions[b * width + j] = lengths[b] + std::clamp(extents[b], 0, j);
             }
         failures += verify_exact("verify ids", read<std::int32_t>(d_ids, expected_ids.size()), expected_ids);
         failures += verify_exact("verify full ids", read<std::int32_t>(d_full, expected_ids.size()), expected_ids);
@@ -1334,6 +1336,7 @@ int transforms_conformance() {
     int failures = 0;
     for (int k = 1; k <= 15; ++k)
         for (int batch : {1, 8}) failures += prepare_verify_case(k, batch);
+    for (int k : {31, 32, 33, 127, 128}) failures += prepare_verify_case(k, 8);
     for (int width = 2; width <= 16; ++width)
         for (int batch : {1, 8}) failures += batched_select_hidden_case(width, batch);
     failures += select_hidden_case(5120, 6, 0);

@@ -44,12 +44,18 @@ void speculative_prepare_verify_inputs_launch(const Tensor& anchors, const Tenso
     const int batch      = drafts.ne[1];
     const dim3 grid(static_cast<unsigned int>(div_up(k + 1, kBlock)),
                     static_cast<unsigned int>(batch));
-    speculative_prepare_verify_inputs_kernel<<<grid, kBlock, 0, stream>>>(
-        static_cast<const std::int32_t*>(anchors.data),
-        static_cast<const std::int32_t*>(drafts.data),
-        static_cast<const std::int32_t*>(base_positions.data),
-        static_cast<const std::int32_t*>(current_extents.data),
-        static_cast<std::int32_t*>(verify_ids.data), static_cast<std::int32_t*>(positions.data), k);
+    const auto input = [](const Tensor& t) { return static_cast<const std::int32_t*>(t.data); };
+    auto* ids        = static_cast<std::int32_t*>(verify_ids.data);
+    auto* pos        = static_cast<std::int32_t*>(positions.data);
+    if (grid.x <= 4) {
+        speculative_prepare_verify_positions_kernel<<<dim3(1, batch), grid.x * kBlock, 0, stream>>>(
+            input(anchors), input(drafts), input(base_positions), input(current_extents), ids, pos,
+            k);
+    } else {
+        speculative_prepare_verify_inputs_kernel<<<grid, kBlock, 0, stream>>>(
+            input(anchors), input(drafts), input(base_positions), input(current_extents), ids, pos,
+            k);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
