@@ -66,6 +66,7 @@ __device__ __forceinline__ int stage_prefix(int count, int* totals) {
 // One CTA: which routed experts are held, copied (into the device cache's slot or a staging
 // slot) or the CPU's; the call's tables, the device cache's tables and state, the CPU's mailbox,
 // and the copy plan.
+template <bool Independent = false>
 __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) {
     __shared__ int s_expert[kStageMaxExperts]; // distinct routed experts, by expert id
     __shared__ int s_miss[kStageMaxExperts];   // copy index; -1 held; -2 the CPU's; -3 in place;
@@ -121,6 +122,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             const bool held = p >= a.arena_begin && p < a.arena_end; // a slot is whole
             const int pre   = held || a.prestage_slot_of == nullptr ? -1 : a.prestage_slot_of[e];
             s_miss[j]       = held ? -1 : pre >= 0 ? -5 : -4; // -4: missed, not yet placed
+            if constexpr (Independent) { order[j] = held || pre >= 0 ? 0 : rows[j]; }
             if (pre >= 0) {
                 s_dst[j] = a.prestage + static_cast<std::size_t>(pre) * a.slot_bytes;
                 atomicAdd(&s_prestaged, 1);
@@ -131,85 +133,117 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         }
     }
     __syncthreads();
+    if constexpr (Independent) {
+        // No CLOCK admission or CPU split. A miss can publish its own destination:
+        // higher assignment count first, breaking ties by the increasing expert id of
+        // the compact list. Non-misses have zero priority and consume no slot.
+        for (int j = tid; j < s_count; j += kStageThreads) {
+            const int count = order[j];
+            if (!count) continue;
+            int rank = 0;
+#pragma unroll 8
+            for (int i = 0; i < s_count; ++i) {
+                const int other = order[i];
+                rank += other > count || (other == count && i < j);
+            }
+            if (rank < a.staging_slots) {
+                s_miss[j] = rank;
+                s_dst[j]  = a.staging + static_cast<std::size_t>(rank) * a.slot_bytes;
+            } else {
+                s_miss[j] = -3;
+            }
+        }
+    }
     if (tid == 0) {
         const int n = s_count, missed = s_missed;
-        // The PCIe share of the misses, those with the most tokens first (Basalt's bus_by_rows);
-        // the rest the CPU's when there is a pool, as many assignments as its mailbox takes.
-        int k = 0;
-        for (int j = 0; j < n; ++j) {
-            if (s_miss[j] != -4) continue;
-            int at = k++;
-            while (at > 0 && rows[order[at - 1]] < rows[j]) {
-                order[at] = order[at - 1];
-                --at;
+        int cpu = 0, m = 0;
+        if constexpr (Independent) {
+            if (a.fetch != nullptr && missed > a.staging_slots) {
+                printf("moe: a file-resident call misses more experts than %d slots\n",
+                       a.staging_slots);
+                __trap();
             }
-            order[at] = j;
-        }
-        const int bus = a.mailbox == nullptr || a.fetch != nullptr || missed < a.cpu_min_misses
-                            ? missed
-                            : (missed * a.pcie_share256) / 256;
-        int cpu = 0, cpu_rows = 0;
-        for (int r = bus; r < missed; ++r) {
-            const int j = order[r];
-            if (cpu_rows + rows[j] > host_moe::kMaxEntries) continue;
-            s_miss[j] = -2;
-            cpu_rows += rows[j];
-            ++cpu;
-        }
-        // Where each copy goes: (device cache) the slot of the first expert the clock hand finds
-        // unreferenced and not routed by this call, whose entries go back to the bank and the
-        // newcomer's to the slot; else a staging slot; else nowhere (read in place).
-        int m = 0, staged = 0;
-        for (int r = 0; r < missed; ++r) {
-            const int j = order[r];
-            if (s_miss[j] != -4) continue;
-            const int e = s_expert[j];
-            int victim  = -1;
-            if (c.slots > 0 && a.assignments <= c.admit_assignments) {
-                int hand = *c.hand;
-                for (int tries = 0; tries < 2 * c.slots + 1; ++tries) {
-                    const int sl = hand;
-                    hand         = hand + 1 == c.slots ? 0 : hand + 1;
-                    if (c.ref[sl] == 2) continue;
-                    if (c.ref[sl] == 1) {
-                        c.ref[sl] = 0;
+            m = min(missed, a.staging_slots);
+        } else {
+            // The PCIe share of the misses, those with the most tokens first (Basalt's
+            // bus_by_rows); the rest the CPU's when there is a pool, as many assignments as its
+            // mailbox takes.
+            int k = 0;
+            for (int j = 0; j < n; ++j) {
+                if (s_miss[j] != -4) continue;
+                int at = k++;
+                while (at > 0 && rows[order[at - 1]] < rows[j]) {
+                    order[at] = order[at - 1];
+                    --at;
+                }
+                order[at] = j;
+            }
+            const int bus = a.mailbox == nullptr || a.fetch != nullptr || missed < a.cpu_min_misses
+                                ? missed
+                                : (missed * a.pcie_share256) / 256;
+            int cpu_rows  = 0;
+            for (int r = bus; r < missed; ++r) {
+                const int j = order[r];
+                if (cpu_rows + rows[j] > host_moe::kMaxEntries) continue;
+                s_miss[j] = -2;
+                cpu_rows += rows[j];
+                ++cpu;
+            }
+            // Where each copy goes: (device cache) the slot of the first expert the clock hand
+            // finds unreferenced and not routed by this call, whose entries go back to the bank and
+            // the newcomer's to the slot; else a staging slot; else nowhere (read in place).
+            int staged = 0;
+            for (int r = 0; r < missed; ++r) {
+                const int j = order[r];
+                if (s_miss[j] != -4) continue;
+                const int e = s_expert[j];
+                int victim  = -1;
+                if (c.slots > 0 && a.assignments <= c.admit_assignments) {
+                    int hand = *c.hand;
+                    for (int tries = 0; tries < 2 * c.slots + 1; ++tries) {
+                        const int sl = hand;
+                        hand         = hand + 1 == c.slots ? 0 : hand + 1;
+                        if (c.ref[sl] == 2) continue;
+                        if (c.ref[sl] == 1) {
+                            c.ref[sl] = 0;
+                            continue;
+                        }
+                        victim = sl;
+                        break;
+                    }
+                    *c.hand = hand;
+                }
+                if (victim < 0) {
+                    if (staged >= a.staging_slots) {
+                        if (a.fetch != nullptr) {
+                            printf("moe: a file-resident call misses more experts than %d slots\n",
+                                   a.staging_slots);
+                            __trap();
+                        }
+                        s_miss[j] = -3;
                         continue;
                     }
-                    victim = sl;
-                    break;
-                }
-                *c.hand = hand;
-            }
-            if (victim < 0) {
-                if (staged >= a.staging_slots) {
-                    if (a.fetch != nullptr) {
-                        printf("moe: a file-resident call misses more experts than %d slots\n",
-                               a.staging_slots);
-                        __trap();
-                    }
-                    s_miss[j] = -3;
+                    s_dst[j]  = a.staging + static_cast<std::size_t>(staged++) * a.slot_bytes;
+                    s_miss[j] = m++;
                     continue;
                 }
-                s_dst[j]  = a.staging + static_cast<std::size_t>(staged++) * a.slot_bytes;
-                s_miss[j] = m++;
-                continue;
+                const int old      = c.expert_of[victim];
+                std::uint8_t* slot = c.slot_base + static_cast<std::size_t>(victim) * c.slot_bytes;
+                auto** gate_up     = const_cast<const std::uint8_t**>(a.tables[0]);
+                auto** down        = const_cast<const std::uint8_t**>(a.tables[1]);
+                for (int q = 0; q < 6; ++q) {
+                    auto** t         = q < 3 ? gate_up : down;
+                    const int at_old = (q % 3) * a.experts + old, at_new = (q % 3) * a.experts + e;
+                    if (old >= 0) t[at_old] = bank_plane(a, q, old);
+                    t[at_new] = c.plane[q] != 0 ? slot + a.at[q] : nullptr;
+                }
+                if (old >= 0) c.slot_of[old] = -1;
+                c.slot_of[e]        = victim;
+                c.expert_of[victim] = e;
+                c.ref[victim]       = 2;
+                s_dst[j]            = slot;
+                s_miss[j]           = m++;
             }
-            const int old      = c.expert_of[victim];
-            std::uint8_t* slot = c.slot_base + static_cast<std::size_t>(victim) * c.slot_bytes;
-            auto** gate_up     = const_cast<const std::uint8_t**>(a.tables[0]);
-            auto** down        = const_cast<const std::uint8_t**>(a.tables[1]);
-            for (int q = 0; q < 6; ++q) {
-                auto** t         = q < 3 ? gate_up : down;
-                const int at_old = (q % 3) * a.experts + old, at_new = (q % 3) * a.experts + e;
-                if (old >= 0) t[at_old] = bank_plane(a, q, old);
-                t[at_new] = c.plane[q] != 0 ? slot + a.at[q] : nullptr;
-            }
-            if (old >= 0) c.slot_of[old] = -1;
-            c.slot_of[e]        = victim;
-            c.expert_of[victim] = e;
-            c.ref[victim]       = 2;
-            s_dst[j]            = slot;
-            s_miss[j]           = m++;
         }
         if (a.stats != nullptr) {
             // A call the cache admits from (decode, verify) apart from a wider one (prefill), whose
@@ -445,8 +479,11 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     // Programmatic dependents where the device has them (sm_90+): each kernel lets its consumer
     // be scheduled at its start, so the plan, the copy and the expert GEMM after them do not each
     // wait out a launch (#1572).
-    CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false, stage_plan_kernel,
-                           args));
+    const bool independent =
+        args.mailbox == nullptr &&
+        (args.cache.slots == 0 || args.assignments > args.cache.admit_assignments);
+    const auto plan = independent ? stage_plan_kernel<true> : stage_plan_kernel<false>;
+    CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false, plan, args));
     CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
                            stage_copy_kernel, args));
 }
@@ -457,7 +494,7 @@ void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream) {
         args.cache.slots <= 0) {
         throw std::invalid_argument("moe: a prefetch admits into the device cache only");
     }
-    stage_plan_kernel<<<1, kStageThreads, 0, stream>>>(args);
+    stage_plan_kernel<false><<<1, kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
     stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
