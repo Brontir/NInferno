@@ -1999,10 +1999,9 @@ void set_fused_combine(bool enabled) { g_fused_combine.store(enabled, std::memor
 
 void set_w4a8_ctas(int ctas) { g_w4a8_ctas.store(ctas, std::memory_order_relaxed); }
 
-void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
-                   MoeEpilogue epilogue, Tensor& out, WorkspaceArena& workspace,
-                   cudaStream_t stream, const MoePlan& p, const Tensor* router_input,
-                   const MoeBeside* beside) {
+void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
+                   Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const MoePlan& p,
+                   const Tensor* router_input, const MoeBeside* beside) {
     if ((w.gate_up_experts != nullptr) != (w.down_experts != nullptr)) {
         throw std::invalid_argument(
             "moe: expert relocation needs both the gate/up and down tables");
@@ -2100,8 +2099,8 @@ std::uint64_t moe_expected_bytes(const MoeWeights& w, const MoeConfig& c, std::i
 }
 
 void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
-         Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,
-         const Tensor* router_input, const MoeBeside* beside) {
+         Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const Tensor* router_input,
+         const MoeBeside* beside) {
     const std::int32_t t = x.ne[1];
     const auto plan = detail::moe::select_plan(w, c, t, prefill_routes_active());
     detail::moe::record_plan(w, c, t, prefill_routes_active());

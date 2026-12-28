@@ -25,8 +25,17 @@
 
 namespace ninferno::models::gemma4 {
 // LAB
-static int lab_dense_wait() { static const int v = std::getenv("LAB_DENSE_WAIT") ? std::atoi(std::getenv("LAB_DENSE_WAIT")) : 1; return v; }
-static int lab_dense_first() { static const int v = std::getenv("LAB_DENSE_FIRST") ? std::atoi(std::getenv("LAB_DENSE_FIRST")) : 0; return v; }
+static int lab_dense_wait() {
+    static const int v =
+        std::getenv("LAB_DENSE_WAIT") ? std::atoi(std::getenv("LAB_DENSE_WAIT")) : 1;
+    return v;
+}
+
+static int lab_dense_first() {
+    static const int v =
+        std::getenv("LAB_DENSE_FIRST") ? std::atoi(std::getenv("LAB_DENSE_FIRST")) : 0;
+    return v;
+}
 
 namespace {
 
@@ -162,8 +171,8 @@ bool project_side_by_side(const Tensor& x, std::span<const Projection* const> pr
 } // namespace
 
 TargetPass::TargetPass(const Model& model, DeviceContext& device)
-    : model_(model), c_(model.config()), device_(device), side_(device), fork_(device), dense_(device),
-      join_(device) {}
+    : model_(model), c_(model.config()), device_(device), side_(device), fork_(device),
+      dense_(device), join_(device) {}
 
 Target::Target(const Model& model, DeviceContext& device, DeviceArena& work,
                std::int32_t max_context, std::int32_t prefill_chunk, bool kv_fp8, bool kv_fp8_full)
@@ -471,24 +480,25 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             std::optional<WorkspaceArena> moe_scratch;
             bool dense_done      = false;
             const auto run_dense = [&] {
-            Tensor product = work_.alloc(DType::BF16, {c_.intermediate[i], t});
-            if (ops::linear_geglu_supports(layer.gate_up.weight)) {
-                // GeGLU in the projection's epilogue: no BF16 gate/up plane, no second kernel.
-                auto geglu_scope  = work_.scope();
-                const auto policy = activations == Activations::Verify ? ops::verify_linear_policy(layer.gate_up.policy)
-                                                                        : layer.gate_up.policy;
-                WorkspaceArena scratch(work_.alloc_bytes(
-                    std::max<std::size_t>(ops::linear_geglu_workspace_capacity_bytes(
-                                              layer.gate_up.weight.qtype, layer.gate_up.weight.n,
-                                              layer.gate_up.weight.k, policy, t, t),
-                                          256)));
-                ops::linear_geglu(ffn_input, layer.gate_up.weight, product, policy, scratch, s);
-            } else {
-                Tensor gate_up = work_.alloc(DType::BF16, {layer.gate_up.weight.n, t});
-                project(ffn_input, layer.gate_up, gate_up, work_, s, activations);
-                ops::gelu_tanh_mul(gate_up, product, s);
-            }
-            project(product, layer.down, branch, work_, s, activations);
+                Tensor product = work_.alloc(DType::BF16, {c_.intermediate[i], t});
+                if (ops::linear_geglu_supports(layer.gate_up.weight)) {
+                    // GeGLU in the projection's epilogue: no BF16 gate/up plane, no second kernel.
+                    auto geglu_scope  = work_.scope();
+                    const auto policy = activations == Activations::Verify
+                                            ? ops::verify_linear_policy(layer.gate_up.policy)
+                                            : layer.gate_up.policy;
+                    WorkspaceArena scratch(work_.alloc_bytes(std::max<std::size_t>(
+                        ops::linear_geglu_workspace_capacity_bytes(
+                            layer.gate_up.weight.qtype, layer.gate_up.weight.n,
+                            layer.gate_up.weight.k, policy, t, t),
+                        256)));
+                    ops::linear_geglu(ffn_input, layer.gate_up.weight, product, policy, scratch, s);
+                } else {
+                    Tensor gate_up = work_.alloc(DType::BF16, {layer.gate_up.weight.n, t});
+                    project(ffn_input, layer.gate_up, gate_up, work_, s, activations);
+                    ops::gelu_tanh_mul(gate_up, product, s);
+                }
+                project(product, layer.down, branch, work_, s, activations);
             };
             if (layer.generic_moe) {
                 // The generic MoE Op (experts not in NVFP4): its router reads router_input (the
@@ -505,7 +515,9 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                                                     run_dense();
                                                     dense_.record(s);
                                                 },
-                                                [&] { if (lab_dense_wait()) dense_.wait(side_.get()); }};
+                                                [&] {
+                                                    if (lab_dense_wait()) dense_.wait(side_.get());
+                                                }};
                     ops::moe(expert_input, gm, layer.generic_moe_config, ops::MoeEpilogue::Store,
                              experts, *moe_scratch, side_.get(), &router_input, &beside);
                     dense_done = true;
