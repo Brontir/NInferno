@@ -1184,7 +1184,7 @@ int main() {
     // These are public-behavior cases, not route assertions. They exercise decode (T=1), the
     // Small-T supported-domain edges, each profile's first prefill T, the wide-prefill boundary,
     // and one call crossing the 4096-token internal slice without observing any private plan.
-    constexpr std::array<std::int32_t, 6> kQ4Q5Tokens{{1, 2, 46, 47, 768, 4097}};
+    constexpr std::array<std::int32_t, 8> kQ4Q5Tokens{{1, 2, 8, 9, 46, 47, 768, 4097}};
     constexpr std::array<std::int32_t, 7> kQ4Q6Tokens{{1, 2, 46, 47, 127, 257, 768}};
     // 4097 ends on a one-token slice, which is the only way a profile whose prefill starts at
     // twenty reaches the route's small-token branch.
