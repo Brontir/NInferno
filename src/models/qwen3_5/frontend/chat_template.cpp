@@ -332,23 +332,11 @@ RenderedChat CompiledChatTemplate::render_retrying(const std::vector<ChatMessage
             if (!described) described = options;
             described->tool_jsons[i] = tool.dump();
         }
-        const std::vector<ChatMessage>& retried = demoted.empty() ? given : demoted;
-        if (!demoted.empty()) {
-            try {
-                return render_once(demoted, options, control);
-            } catch (const std::invalid_argument&) {}
-        }
-        if (described) {
-            try {
-                return render_once(retried, *described, control);
-            } catch (const std::invalid_argument&) {}
-        }
         // A protocol reasoning effort the template does not take (Qwen 3.8 takes low, medium and
         // xhigh; OpenAI clients also send minimal and high) renders at the next stronger level the
         // template takes, or at its strongest where none is stronger (max). "none" is the thinking
         // switch where the template has one (Qwen4 says off for it), else the weakest level it
-        // takes (Mistral 5 Nano: low). An effort given in chat_template_kwargs is the client's own
-        // template input and stays as given.
+        // takes (Mistral 5 Nano: low).
         static_assert(static_cast<int>(ReasoningEffort::Minimal) == 1 &&
                           static_cast<int>(ReasoningEffort::Low) == 2 &&
                           static_cast<int>(ReasoningEffort::Medium) == 3 &&
@@ -356,10 +344,11 @@ RenderedChat CompiledChatTemplate::render_retrying(const std::vector<ChatMessage
                           static_cast<int>(ReasoningEffort::XHigh) == 5 &&
                           static_cast<int>(ReasoningEffort::Max) == 6,
                       "the effort levels are walked weakest to strongest");
-        if (options.reasoning_effort) {
+        const auto at_taken_effort = [&](const std::vector<ChatMessage>& turns,
+                                         ChatRenderOptions taken) -> std::optional<RenderedChat> {
+            if (!options.reasoning_effort) { return std::nullopt; }
             const auto asked = static_cast<int>(*options.reasoning_effort);
             std::vector<std::optional<ReasoningEffort>> levels;
-            ChatRenderOptions taken = described.value_or(options);
             if (*options.reasoning_effort == ReasoningEffort::None && thinking_switch_) {
                 taken.enable_thinking = false;
                 levels.push_back(std::nullopt);
@@ -379,11 +368,28 @@ RenderedChat CompiledChatTemplate::render_retrying(const std::vector<ChatMessage
             for (const auto& level : levels) {
                 taken.reasoning_effort = level;
                 try {
-                    RenderedChat rendered = render_once(retried, taken, control);
+                    RenderedChat rendered = render_once(turns, taken, control);
                     rendered.effort_taken = level;
                     return rendered;
                 } catch (const std::invalid_argument&) {}
             }
+            return std::nullopt;
+        };
+        const std::vector<ChatMessage>& retried = demoted.empty() ? given : demoted;
+        if (!demoted.empty()) {
+            // The effort alone may be what the template refused: its instructions then stay such.
+            if (auto rendered = at_taken_effort(given, options)) { return *std::move(rendered); }
+            try {
+                return render_once(demoted, options, control);
+            } catch (const std::invalid_argument&) {}
+        }
+        if (described) {
+            try {
+                return render_once(retried, *described, control);
+            } catch (const std::invalid_argument&) {}
+        }
+        if (auto rendered = at_taken_effort(retried, described.value_or(options))) {
+            return *std::move(rendered);
         }
         throw;
     }

@@ -265,7 +265,7 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
         out.gguf    = true;
         out.quant   = header->quant;
         out.weights = weights_of(*header);
-        fetch.quant = header->quant;
+        fetch.quant     = header->quant;
         const auto file = convert::fetch_gguf_header(spec, fetch).file;
         out.facts       = product::with_host_table(product::plan_facts_of_gguf(file, header->bytes),
                                                    last_part_bytes(*header));

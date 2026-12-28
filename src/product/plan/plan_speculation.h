@@ -120,7 +120,8 @@ public:
 
     // The subject of quantization `quant` ("" for the model read without one) whose files are
     // `weights` (spec::weights_identity of the listing's digests).
-    [[nodiscard]] const SpeculationSubject& of(const std::string& quant, const std::string& weights);
+    [[nodiscard]] const SpeculationSubject& of(const std::string& quant,
+                                               const std::string& weights);
     // The same quantization's subject as a start without the separate drafters resolves it (no
     // manifest: the registry entry of its shape over its own components, the server's third
     // source); nullptr where a start has no other: a model planned without drafters (a local

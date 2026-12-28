@@ -507,7 +507,7 @@ struct FakeCaptureAssessment {
     bool publishes_private   = false;
     bool publishes_shared    = false;
     bool needs_transfer      = false;
-    bool physically_feasible = true;
+    bool physically_feasible          = true;
 };
 
 struct FakeTimings {
@@ -4795,7 +4795,7 @@ void test_full_cache_private_capture_evicts_lower_value_owner() {
     const ActiveRequest active              = start_active(manager, program, 53, make_base(53), 3);
     program.required_pressure_actions       = 1;
     program.pressure_action_immediate_ns    = 0;
-    program.pressure_checkpoint_recovery_ns = 1600;
+    program.pressure_checkpoint_recovery_ns       = 1600;
     program.require_evictions               = true;
     program.pressure_target_immediate_ns_override = 0;
     program.capture_assessment           = FakeCaptureAssessment{

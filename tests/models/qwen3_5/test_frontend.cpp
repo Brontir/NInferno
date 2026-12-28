@@ -1726,6 +1726,31 @@ int test_reasoning_effort_levels() {
                   taken(mistral, ReasoningEffort::None) == ReasoningEffort::Low &&
                   !taken(qwen4, ReasoningEffort::None) && !taken(qwen4, ReasoningEffort::High),
               "the level taken for a refused effort is not reported");
+    // An instruction amid the turns stays one where the effort alone was refused, and is the user's
+    // where the template refuses it there.
+    const std::vector<fi::ChatMessage> instructed{
+        chat_message(ninferno::ChatRole::User, "question"),
+        chat_message(ninferno::ChatRole::Assistant, "answer"),
+        chat_message(ninferno::ChatRole::System, "be brief"),
+        chat_message(ninferno::ChatRole::User, "again")};
+    const std::string head = "{%- set effort = reasoning_effort | default('high', true) -%}"
+                             "{%- if effort not in ['low', 'high'] -%}"
+                             "{{- raise_exception('effort') -}}{%- endif -%}{{- effort -}}"
+                             "{%- for m in messages -%}";
+    const std::string tail = "{{- '<' + m.role + '>' + m.content -}}{%- endfor -%}";
+    const auto roles       = [&](const std::string& source) {
+        fi::ChatRenderOptions options{.reasoning_effort = ReasoningEffort::Max};
+        options.enable_thinking = true;
+        return fi::CompiledChatTemplate::resolve(source).render(instructed, options).text;
+    };
+    failures += check(roles(head + tail) ==
+                          "high<user>question<assistant>answer<system>be brief<user>again",
+                      "a refused effort made an instruction the user's");
+    failures += check(roles(head +
+                            "{%- if m.role == 'system' and not loop.first -%}"
+                            "{{- raise_exception('system first') -}}{%- endif -%}" +
+                            tail) == "high<user>question<assistant>answer<user>be brief<user>again",
+                      "a refused effort beside a refused instruction did not render");
     return failures;
 }
 
