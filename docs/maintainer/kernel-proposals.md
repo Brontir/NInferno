@@ -2341,6 +2341,66 @@ measures neither recurrence nor generation. Invariant routes bypass this kernel.
 | 16 QK / 32 V | 8.862 | 7.496 | 1.182× | 0.978× | 267/288 |
 | 16 QK / 48 V | 10.611 | 8.807 | 1.205× | 0.986× | 272/288 |
 | Transfer, 8 QK / 8, 24 or 32 V | 7.315 | 6.180 | 1.184× | 0.996× | 297/324 |
+### W3L005. Sparse MoE Q8 contiguous scale-group decode
+
+MoE prefill, Q8 shared experts on every non-NVFP4 route,
+plus Q8 MTP experts. Each 64×64 weight stage assigns
+half-warps to two short columns of each scale group.
+One thread broadcasts two scales through a shuffle.
+Four such row visits issue eight 32-bit shared weight
+stores per lane for sixteen outputs. Read eight contiguous
+codes per lane instead. One warp then visits four rows
+and writes one 128-bit vector per visit. Broadcast the
+scale through shared memory. Compare scalar conversion
+with offset-half pairs, including negative values. Try
+four- and sixteen-code variants. Predict 1.10–1.30×
+when the shared path is underfilled and less for streaming
+routed weights. Compare both projections and all current
+alternatives, including adaptive skips. Require byte
+equality, 1.05× geometric mean against shipped and no
+repeated losses beyond 2%. Check occupancy and register
+growth before adopting.
+
+The first integrated Q8 version improved shared paths
+by 17–22% on the six post-Ampere pilots. Routed down
+improved too, but routed gate/up lost 8% when streaming
+many experts on the largest Ada board. Test the packed
+half conversion or a smaller per-lane unit there before
+keeping this regime. Measure CTA occupancy, registers,
+and local stack against stock. If none transfers, leave
+routed gate/up alone on all devices. Same gates.
+
+All six conversion and vector-size alternatives lost
+on the same streaming routed gate/up cases, at two CTAs
+per SM. For example, on 4090 the eight-code scalar path
+uses 104 registers versus 103, with no stack or occupancy
+change. Leave this specific projection on its original
+schedule everywhere. Apply the new unpack to both shared
+projections and routed down. Remeasure the routed gate/up
+control alongside the three new paths.
+
+With routed gate/up restored, the 392 active SM86+
+pilot cases gained 1.168×, worst 1.005×. Inactive
+adaptive launches still fluctuate by up to 10% under
+short timing, so repeat all skips at 256 nodes per
+replay, as in the separate down-reduction experiment.
+Keep the same 2% gate on resolved skip timings.
+
+Final decision: retain shared gate/up and shared and
+routed down. The production version over seven SM86+
+GPUs (3090 through 5090, including four Ada boards)
+gave 1.168× geometric mean against stock, worst 1.005×
+over 392 active cases and two paired ABBA runs of nine
+warmed CUDA graph samples per leg. All 602 active and
+control pairs matched the stock bytes and guard.
+Controls averaged 0.997×. Three routed gate/up checks
+on 3090 and one on 4070 Ti Super repeated a slowdown
+above 2% despite matching all 2968 SASS instructions
+on both cards. Their worst ratio was 0.939×. Resolved
+timings of 84 inactive cases averaged 1.003×, minimum
+0.997×. The sparse MoE public oracle passed on 3090
+with the replacement object, including Q8 widths
+63, 65 and 257. These are isolated projection timings.
 
 ### S. The vector family's few-row int8 MMA tile, `ggml_vec.mma` (#1162): built before its entry
 - **Process breach, stated first.** The kernel (PR #1188) was built and timed before this entry
