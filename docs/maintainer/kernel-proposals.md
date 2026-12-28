@@ -14275,3 +14275,24 @@ smoke prompts. This does not resolve the distribution shift.
   measured 1.633x on changed cells and 0.974x in the 4097-token control.
   Both wide variants produced identical sm75 SASS on CUDA 13.2. Direct
   register fragments slowed long calls to 0.34x on the initial screen.
+
+### W3F28. Map segmented GDN gates to explicit head and token axes
+- **Regime and cost law.** Composed segmented GDN projections produce interleaved BF16 a/b rows. The runtime gate uses a variable 64-bit divide to reconstruct a row and head per output. Launch a two-dimensional block whose own x-axis addresses a head, reusing the head weights across its token group.
+- **Frozen prediction.** 1.20× on wide composed GDN controls for 16–48 heads. Verify non-power-of-two and odd head counts with independent a/b planes and nonzero biases.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.093× geometric mean over 576 GPU and shape pairs. Minimum 0.996×. Before is gdn_gating_runtime_kernel, after is the interleaved two-dimensional launch. Both time the complete pair of output planes, excluding projection.
+- **Method.** CUDA Graph replays with 64 calls per sample. The H40 and H56 extension uses the exact same candidate as the initial H8–64 sweep. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H32 T1024 in μs | H48 T33 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 2.464 → 2.264 | 1.704 → 1.552 | 1.092× | 1.006× |
+| RTX 2080 Ti | 1.779 → 1.646 | 1.431 → 1.304 | 1.085× | 0.996× |
+| RTX 3090 | 1.643 → 1.510 | 1.275 → 1.170 | 1.088× | 1.001× |
+| RTX 4060 Ti | 1.286 → 1.164 | 0.972 → 0.894 | 1.108× | 1.063× |
+| RTX 4070 Ti | 1.141 → 1.049 | 0.951 → 0.872 | 1.102× | 1.053× |
+| RTX 4070 Ti SUPER | 1.220 → 1.120 | 1.011 → 0.943 | 1.090× | 1.044× |
+| RTX 4090 | 1.343 → 1.261 | 1.080 → 1.003 | 1.070× | 1.032× |
+| RTX 5070 Ti | 1.080 → 0.956 | 0.922 → 0.857 | 1.116× | 1.039× |
+| RTX 5090 | 1.125 → 1.029 | 0.955 → 0.890 | 1.086× | 1.040× |
+
+- **Decision.** Apply to whole groups of eight heads up to 64, keeping at least four tokens per full CTA. The launch bounds the last token explicitly. Do not select for H33, 96 or 128. Their controls averaged 1.082× with a minimum of 0.890×, including the heavy misalignment at 33 heads.
