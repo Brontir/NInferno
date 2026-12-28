@@ -57,4 +57,9 @@ void append_projected_prefix_launch(const KVCachePrefixProjection& source, const
                                     cudaStream_t stream, const Tensor* key_scales = nullptr,
                                     const Tensor* value_scales = nullptr);
 
+void append_projected_layers_launch(std::span<const KVCachePrefixLayer> layers,
+                                    const Tensor& positions, const Tensor& counts,
+                                    const Tensor& lanes, const Tensor& table_rows,
+                                    const KVCacheAppendPrefixPlan& plan, cudaStream_t stream);
+
 } // namespace ninferno::ops::detail

@@ -369,6 +369,39 @@ void kv_cache_append_prefix_launch(const Tensor& k, const Tensor& v, const Tenso
     launch_cyclic(k, v, positions, counts, lanes, cache, plan, stream);
 }
 
+namespace {
+
+ProjectedPrefix projected_prefix(const KVCachePrefixProjection& source, const Tensor& positions,
+                                 const Tensor& counts, const Tensor& selectors, const Tensor& keys,
+                                 const Tensor& values, const Tensor* tables, int capacity,
+                                 int pitch, const KVCacheAppendPrefixPlan& plan) {
+    const auto bf16 = [](const Tensor& t) { return static_cast<const __nv_bfloat16*>(t.data); };
+    const auto i32  = [](const Tensor& t) { return static_cast<const std::int32_t*>(t.data); };
+    return ProjectedPrefix{bf16(source.k),
+                           bf16(source.v),
+                           bf16(source.k_bias),
+                           bf16(source.v_bias),
+                           bf16(source.k_norm),
+                           static_cast<const float*>(source.inv_freq.data),
+                           i32(positions),
+                           i32(counts),
+                           i32(selectors),
+                           tables ? i32(*tables) : nullptr,
+                           static_cast<__nv_bfloat16*>(keys.data),
+                           static_cast<__half*>(values.data),
+                           source.k.nb[1] / 2,
+                           source.v.nb[1] / 2,
+                           plan.tokens,
+                           plan.min_count,
+                           plan.max_count,
+                           capacity,
+                           pitch,
+                           source.eps,
+                           source.rotary_scale};
+}
+
+} // namespace
+
 void append_projected_prefix_launch(const KVCachePrefixProjection& source, const Tensor& positions,
                                     const Tensor& counts, const Tensor& selectors,
                                     const Tensor& keys, const Tensor& values, const Tensor* tables,
@@ -376,29 +409,8 @@ void append_projected_prefix_launch(const KVCachePrefixProjection& source, const
                                     cudaStream_t stream, const Tensor* key_scales,
                                     const Tensor* value_scales) {
     if (plan.max_count == 0) return;
-    const auto bf16 = [](const Tensor& t) { return static_cast<const __nv_bfloat16*>(t.data); };
-    const auto i32  = [](const Tensor& t) { return static_cast<const std::int32_t*>(t.data); };
-    const ProjectedPrefix p{bf16(source.k),
-                            bf16(source.v),
-                            bf16(source.k_bias),
-                            bf16(source.v_bias),
-                            bf16(source.k_norm),
-                            static_cast<const float*>(source.inv_freq.data),
-                            i32(positions),
-                            i32(counts),
-                            i32(selectors),
-                            tables ? i32(*tables) : nullptr,
-                            static_cast<__nv_bfloat16*>(keys.data),
-                            static_cast<__half*>(values.data),
-                            source.k.nb[1] / 2,
-                            source.v.nb[1] / 2,
-                            plan.tokens,
-                            plan.min_count,
-                            plan.max_count,
-                            capacity,
-                            pitch,
-                            source.eps,
-                            source.rotary_scale};
+    const auto p = projected_prefix(source, positions, counts, selectors, keys, values, tables,
+                                    capacity, pitch, plan);
     const dim3 grid(plan.max_count, positions.ne[1]);
     const auto launch = [&]<int D, bool Rotate = true, class Params>(const Params& params) {
         if (tables) {
@@ -422,6 +434,34 @@ void append_projected_prefix_launch(const KVCachePrefixProjection& source, const
         launch.template operator()<128>(p);
     } else {
         launch.template operator()<64>(p);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void append_projected_layers_launch(std::span<const KVCachePrefixLayer> layers,
+                                    const Tensor& positions, const Tensor& counts,
+                                    const Tensor& lanes, const Tensor& table_rows,
+                                    const KVCacheAppendPrefixPlan& plan, cudaStream_t stream) {
+    if (plan.max_count == 0) return;
+    PrefixGroup group{};
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        const auto& layer = layers[i];
+        if (const auto* ring = std::get_if<CyclicKVCacheLayerView>(&layer.cache)) {
+            group.layers[i] = projected_prefix(layer.source, positions, counts, lanes, ring->k,
+                                               ring->v, nullptr, static_cast<int>(ring->capacity),
+                                               static_cast<int>(ring->padded_capacity), plan);
+        } else {
+            const auto& paged = std::get<PagedKVBatchLayerView>(layer.cache);
+            group.layers[i]   = projected_prefix(layer.source, positions, counts, table_rows,
+                                                 paged.k_pages, paged.v_pages, &paged.block_tables,
+                                                 paged.block_tables.ne[0], paged.k_pages.ne[2], plan);
+        }
+    }
+    const dim3 grid(plan.max_count, positions.ne[1], static_cast<unsigned>(layers.size()));
+    if (layers.front().source.k_norm.ne[0] == 128) {
+        append_projected_layers_kernel<128><<<grid, 256, 0, stream>>>(group);
+    } else {
+        append_projected_layers_kernel<64><<<grid, 256, 0, stream>>>(group);
     }
     CUDA_CHECK(cudaGetLastError());
 }

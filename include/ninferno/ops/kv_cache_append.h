@@ -7,6 +7,8 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <span>
+#include <variant>
 
 namespace ninferno::ops {
 
@@ -139,5 +141,23 @@ void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor&
                             const Tensor& counts, const Tensor& lanes,
                             KVCacheAppendPrefixExecutionEnvelope envelope,
                             CyclicKVCacheLayerView cache, cudaStream_t stream);
+
+/**
+ * Submit 2..8 disjoint BF16 layer destinations sharing head width,
+ * positions and commit counts. Ring layers read lanes and paged layers read table_rows.
+ * Only selectors used by the group are required. The host descriptors are consumed
+ * during the call, including during graph capture. Cross-layer reads may be shared,
+ * but no layer may write a region used by another layer.
+ */
+inline constexpr int kMaxProjectedPrefixLayers = 8;
+
+struct KVCachePrefixLayer {
+    KVCachePrefixProjection source;
+    std::variant<CyclicKVCacheLayerView, PagedKVBatchLayerView> cache;
+};
+
+void kv_cache_append_prefix(std::span<const KVCachePrefixLayer> layers, const Tensor& positions,
+                            const Tensor& counts, const Tensor& lanes, const Tensor& table_rows,
+                            KVCacheAppendPrefixExecutionEnvelope envelope, cudaStream_t stream);
 
 } // namespace ninferno::ops

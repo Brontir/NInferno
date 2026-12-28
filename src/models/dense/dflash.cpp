@@ -31,6 +31,7 @@
 #include "ninferno/ops/speculative_round.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -467,6 +468,40 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
     if (dw.context_kv) {
         packed = work.alloc(DType::BF16, {2 * kv_rows * dc.layers, columns});
         project(work, context, *dw.context_kv, packed, s);
+        // A packed projection makes every layer available at once. Oversized
+        // appends do not share positions or counts between local and full layers.
+        if (!oversized && columns <= 128 && dc.layers >= 2 &&
+            dc.layers <= ops::kMaxProjectedPrefixLayers) {
+            std::array<ops::KVCachePrefixLayer, ops::kMaxProjectedPrefixLayers> layers;
+            bool bf16 = true;
+            for (int i = 0; i < dc.layers; ++i) {
+                const auto& w    = dw.layers[i];
+                auto& layer      = layers[i];
+                layer.source     = {packed.slice(0, 2 * i * kv_rows, kv_rows),
+                                    packed.slice(0, (2 * i + 1) * kv_rows, kv_rows),
+                                    w.key_bias,
+                                    w.value_bias,
+                                    w.key_norm,
+                                    dw.rope_inv_freq,
+                                    dc.rms_norm_eps,
+                                    dc.rope_attention_scaling};
+                const auto index = drafter_index_[i];
+                if (dc.windows[i] != 0) {
+                    const auto ring = dflash.local_layer(index);
+                    bf16 &= !ring.int8;
+                    layer.cache = ring;
+                } else {
+                    const auto paged = dflash.full_batch_layer(index);
+                    bf16 &= paged.storage == KvCacheStorage::BFloat16;
+                    layer.cache = paged;
+                }
+            }
+            if (bf16) {
+                ops::kv_cache_append_prefix(std::span(layers).first(dc.layers), positions,
+                                            commit_counts, lanes, table_rows, envelope, s);
+                return;
+            }
+        }
     }
     for (std::int32_t layer = 0; layer < dc.layers; ++layer) {
         auto scope          = work.scope();

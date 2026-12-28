@@ -810,6 +810,71 @@ CyclicKVCacheLayerView cyclic_view(GuardedDeviceBuffer& k, GuardedDeviceBuffer& 
 }
 
 // A pitched pair from a packed projection. The rows cross both page and ring boundaries.
+int run_projected_layers(int d) {
+    constexpr int width = 4, padded = kDFlash2Window + 8;
+    const int h      = kKVHeads * d;
+    const int stride = 4 * h;
+    std::vector<std::uint16_t> packed(width * stride);
+    for (int i = 0; i < width * stride; ++i) {
+        packed[i] = f32_to_bf16(float((i * 13) % 109 - 54) / 32.f);
+    }
+    auto data = to_device(packed);
+    auto gain = to_device(std::vector<std::uint16_t>(d, f32_to_bf16(1.f)));
+    auto freq = to_device(std::vector<float>(d / 2, 0.125f));
+    auto p = to_device<std::int32_t>({62, 63, 64, 65}), count = to_device<std::int32_t>({3});
+    auto lane = to_device<std::int32_t>({0}), row = to_device<std::int32_t>({1});
+    auto table = to_device<std::int32_t>({0, 1, 2, 4, 3, 5});
+    const Tensor x(data.p, DType::BF16, {stride, width});
+    const Tensor positions(p.p, DType::I32, {width}), n(count.p, DType::I32, {1});
+    const Tensor slots(lane.p, DType::I32, {1}), rows(row.p, DType::I32, {1});
+    const auto source = [&](int i) {
+        return ops::KVCachePrefixProjection{x.slice(0, 2 * i * h, h),
+                                            x.slice(0, (2 * i + 1) * h, h),
+                                            {},
+                                            {},
+                                            Tensor(gain.p, DType::BF16, {d}),
+                                            Tensor(freq.p, DType::FP32, {d / 2}),
+                                            1.e-6f,
+                                            i == 0 ? 1.f : 0.75f};
+    };
+    const int ring = h * padded, pages = h * kPage * kPhysicalPages;
+    GuardedDeviceBuffer cache(4 * (ring + pages));
+    auto* a = static_cast<std::uint16_t*>(cache.data());
+    CyclicKVCacheLayerView local{.k = Tensor(a, DType::BF16, {d, padded, kKVHeads, 1}),
+                                 .v = Tensor(a + ring, DType::FP16, {d, padded, kKVHeads, 1}),
+                                 .capacity        = kDFlash2Window,
+                                 .padded_capacity = padded,
+                                 .num_kv_heads    = kKVHeads,
+                                 .head_dim        = d,
+                                 .lane_capacity   = 1};
+    PagedKVBatchLayerView full{
+        .k_pages = Tensor(a + 2 * ring, DType::BF16, {d, kPage, kPhysicalPages, kKVHeads}),
+        .v_pages = Tensor(a + 2 * ring + pages, DType::FP16, {d, kPage, kPhysicalPages, kKVHeads}),
+        .block_tables = Tensor(table.p, DType::I32, {kLogicalPages, 2}),
+        .head_dim     = d,
+        .num_kv_heads = kKVHeads,
+        .storage      = KvCacheStorage::BFloat16};
+    ops::kv_cache_append_prefix(source(0), positions, n, slots, {0, width}, local, nullptr);
+    ops::kv_cache_append_prefix(source(1), positions, n, rows, {0, width}, full, nullptr);
+    cuda_synchronize();
+    const auto read     = [&] { return from_device<std::uint16_t>(a, 2 * (ring + pages)); };
+    const auto expected = read();
+    cache.fill(0xa5);
+    std::array<ops::KVCachePrefixLayer, 2> group{{{source(0), local}, {source(1), full}}};
+    const auto append = [&] {
+        ops::kv_cache_append_prefix(group, positions, n, slots, rows, {0, width}, nullptr);
+    };
+    append();
+    cuda_synchronize();
+    int failures           = verify_exact("mixed projected layers", read(), expected);
+    group[1].source.k_norm = {};
+    try {
+        append();
+        ++failures;
+    } catch (const std::invalid_argument&) {}
+    return failures + cache.verify_guards("mixed projected layers");
+}
+
 int run_projected_prefix(int d, bool cyclic) {
     constexpr int width = 5, batch = 2, padded = kDFlash2Window + 8;
     const int h            = kKVHeads * d;
@@ -1875,6 +1940,7 @@ int main(int argc, char** argv) {
     failures += run_case(16, 7, 60, false, {5, 1, 4}, 5);
     failures += run_case(16, 16, 120, false, {2, 5, 0});
     for (int d : {64, 128}) {
+        failures += run_projected_layers(d);
         failures += run_projected_prefix(d, true);
         failures += run_projected_prefix(d, false);
     }

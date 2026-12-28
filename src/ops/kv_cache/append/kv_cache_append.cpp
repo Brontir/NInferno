@@ -343,4 +343,33 @@ void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor&
                                            static_cast<int>(cache.padded_capacity), plan, stream);
 }
 
+void kv_cache_append_prefix(std::span<const KVCachePrefixLayer> layers, const Tensor& positions,
+                            const Tensor& counts, const Tensor& lanes, const Tensor& table_rows,
+                            KVCacheAppendPrefixExecutionEnvelope envelope, cudaStream_t stream) {
+    if (layers.size() < 2 || layers.size() > kMaxProjectedPrefixLayers) {
+        throw std::invalid_argument("kv_cache_append_prefix: invalid layer count");
+    }
+    const auto d = layers.front().source.k_norm.ne[0];
+    detail::KVCacheAppendPrefixPlan plan{};
+    for (const auto& layer : layers) {
+        const auto* ring = std::get_if<CyclicKVCacheLayerView>(&layer.cache);
+        if (ring) {
+            validate_cyclic_cache(*ring, envelope);
+            if (ring->int8 || ring->num_kv_heads != kKVHeads || ring->head_dim != d) {
+                throw std::invalid_argument("kv_cache_append_prefix: inconsistent ring layer");
+            }
+        } else {
+            const auto& paged = std::get<PagedKVBatchLayerView>(layer.cache);
+            validate_paged_cache(paged, envelope);
+            if (paged.storage != KvCacheStorage::BFloat16 || paged.head_dim != d) {
+                throw std::invalid_argument("kv_cache_append_prefix: inconsistent paged layer");
+            }
+        }
+        plan = validate_projected(layer.source, positions, counts, ring ? lanes : table_rows,
+                                  envelope, d, false);
+    }
+    detail::append_projected_layers_launch(layers, positions, counts, lanes, table_rows, plan,
+                                           stream);
+}
+
 } // namespace ninferno::ops
