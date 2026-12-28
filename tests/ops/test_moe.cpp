@@ -1707,7 +1707,10 @@ int check_short_plan() {
         for (const int top_k : {1, 2, 4, 6, 8}) {
             if (top_k > experts) continue;
             for (int tokens = 1; tokens <= kMaxT && tokens * top_k <= kMaxA; ++tokens) {
-                for (const int columns : {mo::kJobColumns, 2, 1}) {
+                for (const int columns : {mo::kJobColumns, 8, 2, 1}) {
+                    // T=8, k=4 is exactly one warp and one job per expert. T=9
+                    // crosses the job boundary, even when k=2 fits in a warp.
+                    if (columns == 8 && tokens != 8 && tokens != 9) continue;
                     for (const int scoring : {0, 1, 2})
                         for (const char* kind : {"plain", "ties", "special"}) {
                             std::vector<float> host(static_cast<std::size_t>(tokens) * experts);
