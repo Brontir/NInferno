@@ -3615,3 +3615,39 @@ cover active calls. No claim for projection, dependent recurrence, or complete i
 | RTX 5090 | 1.213 → 1.054 | 1.151× | 1.292 → 1.117 | 1.158× | 1.000× |
 
 - **Decision.** The final three columns of the old history concatenated with the accepted inputs determine the state. Read each of the three sources before overwriting any of this channel's state. This preserves in-place commits and has no cost growing with the accepted prefix. The recurrent-state scan is unchanged. Checked the full BF16 pool against a CPU oracle and the original kernel, including spare destinations, in-place commits, mixed lengths and zero acceptance.
+
+### WFM10. Hide short-row Mamba2 convolution latency within a channel
+- **Regime.** Nemotron decode and speculative verification, 1–15
+  projected columns per row. WFM01 already interleaves longer rows.
+- **Law.** Fetch the four contiguous BF16 filter taps together and
+  expose independent time loads for a small strip of positions per
+  thread. The four ordered FP32 FMAs depend on four raw samples
+  rather than on the previous output. No extra CTAs or input halos
+  are needed and the final three raw samples remain in registers.
+- **Frozen prediction.** 1.10–1.5× for verification widths 4–12.
+  Compare against the WFM01 production kernel. Include 1–3-column,
+  bias-free, ragged-width and recording controls to bound dispatch.
+- **Acceptance.** Byte-exact outputs, raw verification records and
+  history including spare destinations. At least 1.05× on multiple
+  generations with no reliable active-cell losses beyond 3%.
+- **Observed.** Nemotron four-tap convolution. Active rows are T=4–15, or T≥16 with a full number of eight-position tiles and no extra record writes. Inputs and outputs are disjoint.
+  All active cells across both sweeps have a geometric mean of 1.267×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is WFM01 (42a95e0d4), including its temporal CTA split for longer rows. Last column
+  is the minimum ratio across all 120 active cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H64 B1 T8 verify (μs) | A/B | H32 B4 T12 store (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.584 → 2.712 | 1.322× | 4.880 → 3.648 | 1.338× | 1.069× |
+| RTX 2080 Ti | 2.856 → 2.161 | 1.321× | 3.856 → 2.876 | 1.341× | 1.091× |
+| RTX 3090 | 2.752 → 2.068 | 1.331× | 3.640 → 2.562 | 1.420× | 1.042× |
+| RTX 4060 Ti | 2.139 → 1.597 | 1.339× | 2.814 → 2.016 | 1.396× | 1.033× |
+| RTX 4070 Ti | 2.100 → 1.544 | 1.360× | 2.768 → 1.920 | 1.442× | 1.053× |
+| RTX 4070 Ti SUPER | 2.201 → 1.600 | 1.376× | 2.912 → 1.984 | 1.468× | 1.032× |
+| RTX 4090 | 2.256 → 1.670 | 1.351× | 2.912 → 2.016 | 1.444× | 1.050× |
+| RTX 5070 Ti | 2.432 → 1.600 | 1.520× | 3.167 → 2.016 | 1.571× | 1.120× |
+| RTX 5090 | 2.540 → 1.692 | 1.502× | 3.292 → 2.043 | 1.611× | 1.046× |
+
+- **Decision.** WFM01 schedules independent eight-column prefill CTAs with input halos. This change overlaps reads within one channel. Stage four raw projected columns in registers before computing their outputs, then run the original four ordered FP32 FMAs and shift history in time order. Reuse the projection overlap guard for both tiling and read-ahead. Fewer than four positions or a partial final strip use scalar steps. Merely unrolling with packed filter loads had at best 1.011× locally. Explicit read-ahead worked without packing or an alignment dispatch. A test routing rows shorter than four through that loop dropped to 0.935×, so they keep the scalar kernel. A first expansion to all tiles lost 3.5% with long verify records on RTX 2080 Ti and 5.2% on ragged T22 on RTX 4070 Ti. Reading eight columns at once did not reliably fix this. Retain the WFM01 kernel for partial prefill tiles and for long rows that also record every raw input. Checked the full output, state, raw records, permutation of slots, spare states, strided input, ragged channel counts and bias-free controls. The harness also compared against FP64 convolution and exact BF16 history.

@@ -36,7 +36,7 @@ __device__ __forceinline__ float silu(float v) { return v / (1.0F + __expf(-v));
 // from the immutable projection. Only tile zero touches the persistent window,
 // so no CTA has to wait on another CTA.
 
-template <int Tile>
+template <int Tile, bool Strip = false>
 __global__ void
 conv_kernel(const __nv_bfloat16* x, std::int64_t ldx, const __nv_bfloat16* __restrict__ w,
             const __nv_bfloat16* __restrict__ bias, __nv_bfloat16* __restrict__ states,
@@ -69,9 +69,8 @@ conv_kernel(const __nv_bfloat16* x, std::int64_t ldx, const __nv_bfloat16* __res
         u2 = bf(x[(start + first - 1) * ldx + c]);
     }
     const int end = Tile ? min(first + Tile, row_tokens) : row_tokens;
-    for (int j = first; j < end; ++j) {
+    const auto step = [&](int j, __nv_bfloat16 raw) {
         const std::int64_t col = static_cast<std::int64_t>(b) * row_tokens + j;
-        const __nv_bfloat16 raw = x[col * ldx + c];
         if (record != nullptr) record[col * channels + c] = raw;
         const float u3 = bf(raw);
         float acc = b0;
@@ -83,7 +82,20 @@ conv_kernel(const __nv_bfloat16* x, std::int64_t ldx, const __nv_bfloat16* __res
         u0 = u1;
         u1 = u2;
         u2 = u3;
+    };
+    int j = first;
+    if constexpr (Strip) {
+        // Fetch a strip of raw columns in parallel, then use the same ordered
+        // four FMAs and shift register as the scalar tail.
+        for (; j + 4 <= end; j += 4) {
+            __nv_bfloat16 raw[4];
+#pragma unroll
+            for (int i = 0; i < 4; i++) raw[i] = x[(start + j + i) * ldx + c];
+#pragma unroll
+            for (int i = 0; i < 4; i++) step(j + i, raw[i]);
+        }
     }
+    for (; j < end; ++j) step(j, x[(start + j) * ldx + c]);
     if (record != nullptr) return; // verify: the window stays the source's
     if constexpr (Tile != 0) {
         if (first != 0) return;
@@ -496,10 +508,10 @@ void mamba2_conv(const Tensor& x, const Tensor& weight, const Tensor& bias, Tens
     // inputs, accounting for the projection's full stride between columns.
     const std::size_t span =
         static_cast<std::size_t>(t - 1) * x.nb[1] + static_cast<std::size_t>(c) * 2;
-    const bool tiled =
-        length >= 2 * kTile && length <= 65535 * kTile &&
-        !overlaps(x.data, span, out.data, out.bytes()) &&
+    const bool strip =
+        length >= 4 && length <= 65535 * kTile && !overlaps(x.data, span, out.data, out.bytes()) &&
         (!input_record || !overlaps(x.data, span, input_record->data, input_record->bytes()));
+    const bool tiled = strip && length >= 2 * kTile;
     const dim3 grid((c + 127) / 128, static_cast<unsigned>(batch),
                     tiled ? (length + kTile - 1) / kTile : 1);
     const auto* xp  = static_cast<const __nv_bfloat16*>(x.data);
@@ -509,12 +521,16 @@ void mamba2_conv(const Tensor& x, const Tensor& weight, const Tensor& bias, Tens
     const auto* slp = static_cast<const std::int32_t*>(slots.data);
     auto* op        = static_cast<__nv_bfloat16*>(out.data);
     auto* rp = input_record != nullptr ? static_cast<__nv_bfloat16*>(input_record->data) : nullptr;
+    // A partial tile cannot amortize the extra strip loop. Recording also
+    // issues a raw store per position and competes for bandwidth at scale.
+    const bool full   = tiled && length % kTile == 0 && !input_record;
+    const auto kernel = tiled ? (full ? conv_kernel<kTile, true> : conv_kernel<kTile>)
+                              : (strip ? conv_kernel<0, true> : conv_kernel<0>);
     // join_previous: the kernel before is a projection that released this one (ops::
     // linear_release_next); the conv waits for it before it reads x.
     CUDA_CHECK(pdl::launch({grid, dim3(128), 0, stream},
-                           join_previous && device_class().features.pdl, false,
-                           tiled ? conv_kernel<kTile> : conv_kernel<0>, xp, ldx, wp, bp, sp, slp, c,
-                           t / batch, op, rp));
+                           join_previous && device_class().features.pdl, false, kernel, xp, ldx, wp,
+                           bp, sp, slp, c, t / batch, op, rp));
 }
 
 namespace {
