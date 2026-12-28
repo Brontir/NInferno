@@ -244,6 +244,50 @@ struct PrepareParams {
     bool full;
 };
 
+// Four full warp stripes in each Q, K and V row. R uses the same
+// 32-lane reduction tree with zeroes in the high half.
+__global__ void prepare_stripes_kernel(PrepareParams p) {
+    const int row = blockIdx.x * 4 + (threadIdx.x >> 5);
+    const int t = blockIdx.y, lane = threadIdx.x & 31;
+    const int hq = p.q_heads, hkv = p.kv_heads;
+    if (row >= 2 * hq + 2 * hkv) { return; }
+    const auto tau = [&] {
+        if (!p.full) { return 1.0F; }
+        const float pos = static_cast<float>(p.positions[t]) + 1.0F;
+        return 1.0F + p.alpha * logf(fmaxf(1.0F, pos / p.floor));
+    };
+    if (row >= hq + 2 * hkv) {
+        const int h    = row - hq - 2 * hkv;
+        auto* x        = p.r + (static_cast<std::int64_t>(t) * hq + h) * 16;
+        const float z  = lane < 16 ? __bfloat162float(x[lane]) *
+                                        p.rel_clip[static_cast<std::int64_t>(h) * 16 + lane]
+                                   : 0.0F;
+        const float sq = warp_sum(z * z);
+        const float f  = p.rel_clip_value / fmaxf(sqrtf(sq), p.rel_clip_value) * tau();
+        if (lane < 16) { x[lane] = __float2bfloat16(z * f); }
+        return;
+    }
+    const bool q   = row < hq;
+    const bool v   = row >= hq + hkv;
+    const int head = q ? row : row - hq - (v ? hkv : 0);
+    const auto at  = static_cast<std::int64_t>(t) * (q ? hq : hkv) + head;
+    auto* x        = (q ? p.q : v ? p.v : p.k) + at * 128;
+    float values[4], sq = 0;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int i       = lane + 32 * j;
+        const float value = __bfloat162float(x[i]) *
+                            (q ? p.q_clip[static_cast<std::int64_t>(head) * 128 + i] : 1.0F);
+        values[j] = value;
+        sq += value * value;
+    }
+    sq = warp_sum(sq);
+    const float f =
+        v ? rsqrtf(sq / 128 + p.eps) : p.qk_clip / fmaxf(sqrtf(sq), p.qk_clip) * (q ? tau() : 1.0F);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) { x[lane + 32 * j] = __float2bfloat16(values[j] * f); }
+}
+
 __global__ void prepare_kernel(PrepareParams p) {
     const int t = blockIdx.y, row = blockIdx.x, lane = threadIdx.x;
     const int rows_q = p.q_heads, rows_k = p.kv_heads;
@@ -614,7 +658,11 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
     p.q_heads = hq, p.kv_heads = hkv, p.d = d, p.dr = dr;
     p.qk_clip = params.qk_clip, p.rel_clip_value = params.rel_clip, p.eps = params.eps;
     p.alpha = params.alpha, p.floor = params.floor, p.full = params.full;
-    prepare_kernel<<<dim3(2 * hq + 2 * hkv, tokens), 32, 0, stream>>>(p);
+    if (d == 128 && dr == 16) {
+        prepare_stripes_kernel<<<dim3((2 * (hq + hkv) + 3) / 4, tokens), 128, 0, stream>>>(p);
+    } else {
+        prepare_kernel<<<dim3(2 * hq + 2 * hkv, tokens), 32, 0, stream>>>(p);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

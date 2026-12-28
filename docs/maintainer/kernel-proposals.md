@@ -2271,3 +2271,52 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### NA02. Strip-mine the Q/K/V and relative-bias preparation at their exact widths
+
+- Gap-map regime and counted law. Inkling 2 QKV prepare, 24 query heads, eight KV heads and 16 relative channels. All 64 warps per column execute a generic eight-step predicated loop twice despite 40 rows having four live stripes and the remaining 24 only half a stripe. Resolve the two widths and input gain paths before the reduction, preserving each lane's summation order. Test one or several warps per CTA.
+- Prediction before timing. 1.15–1.80x speedup for T=1–512, both relative position schedules, D128 and Dr16. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+Specialize the live stripes for D128, Dr16. Each warp still reduces a
+single head. Only Q and R require the position scaling. Keep the dynamic
+kernel for every other width. A one-warp CTA alone fell short of 1.05× on
+Ada. The shared cost of issuing a CTA matters here. Eight warps regressed on
+the smaller shapes, so use four and reject the unused warps before any loads.
+
+The input includes 12, 15, 24 and 32 heads, including the deployed 24/8
+geometry, 1 to 512 columns, both full and local scaling, and positions on
+both sides of the log threshold. Reset the buffers before each leg. Replays
+then operate in place. The prediction holds in aggregate, not at every short
+width. Added FP64 checks for an incomplete block and a generic-width control.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 336 | 5.402 | 3.175 | 1.702× | 1.063× | 336 | 0 |
+| 2080ti | 336 | 3.881 | 2.912 | 1.333× | 0.961× | 333 | 1 |
+| 3090 | 336 | 3.058 | 2.233 | 1.369× | 1.004× | 283 | 0 |
+| 4060ti | 336 | 3.331 | 2.165 | 1.538× | 1.017× | 325 | 0 |
+| 4070tis | 336 | 2.481 | 1.792 | 1.384× | 1.014× | 325 | 0 |
+| 4070ti | 336 | 2.389 | 1.745 | 1.369× | 1.013× | 322 | 0 |
+| 4090 | 336 | 2.604 | 1.722 | 1.512× | 1.027× | 329 | 0 |
+| 5070ti | 336 | 2.732 | 1.615 | 1.691× | 1.288× | 336 | 0 |
+| 5090 | 336 | 2.580 | 1.445 | 1.786× | 1.282× | 336 | 0 |
+| All | 3024 | 3.056 | 2.021 | 1.512× | 0.961× | 2925 | 1 |
+| 24 heads | 756 | 3.332 | 2.134 | 1.562× | 1.022× | 744 | 0 |
+| T ≤ 8 | 1008 | 1.522 | 1.279 | 1.190× | 1.004× | 921 | 0 |
+| T ≥ 128 | 720 | 10.846 | 4.908 | 2.210× | 1.433× | 720 | 0 |
