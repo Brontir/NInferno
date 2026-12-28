@@ -20,6 +20,10 @@ ninferno_add_op_test(ninferno_linear_q8_a16_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q8_a16.cpp"
   LIBRARIES ninferno_linear_test_support)
 
+ninferno_add_op_test(ninferno_linear_q8_decode_scales_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q8_decode_scales.cpp"
+  LIBRARIES ninferno_linear_test_support)
+
 # NVFP4 kernels ship only in the 120a build.
 if(NINFERNO_WITH_NVFP4)
   ninferno_add_op_test(ninferno_linear_nvfp4_a16_test
