@@ -2291,3 +2291,21 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and gathering them from live lanes were close on the two screening GPUs. The latter
   keeps the original bits without a second trip to the input. Exact scores, order,
   weights, shared gate, local rank coverage and single-tile plans passed.
+
+### W3S19 (2026-12-28) — prefill histogram from live sparse picks
+
+- **Regime.** Qwen sparse MoE select/count and the single-tile route.
+- **Counted law.** The warp publishes eight IDs, synchronizes, then lane zero reads
+  back all eight IDs from global memory and increments the shared histogram serially.
+  Keep the live pick per lane through the histogram and publish all ranks directly.
+- **Frozen gate.** Expect 1.15x on select/count after the key change. Require >=1.05x
+  group median and no repeated control loss on the full single-tile route. The rank
+  order among concurrent warps is unspecified. Check that the local ranks form an
+  exact bijection per expert and tile, and that logits, IDs and gates match.
+- **Measured.** Six ABBA passes on nine GPUs from GV100 through Blackwell. Select/count
+  gave 1.081x (0.999–1.155x), 463/540 at 1.05x, below the 1.15x estimate. The small
+  fused route gave 1.077x, 167/180 at 1.05x. The unchanged standalone warp control
+  gave 1.000x. Its worst cell on one Ada board was 0.969x, below 0.98x on four
+  initial passes but above that threshold on repeat. No altered cell lost over 2%.
+  Exact IDs, weights and shared gate, histogram counts, rank bijections and single-tile
+  work lists and inverse maps passed.
