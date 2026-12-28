@@ -1246,7 +1246,7 @@ int main() {
     failures += check_route_boundaries();
     // The public entry over the required token counts; decode and small-T also
     // through a graph.
-    for (const int tokens : {1, 2, 7, 16, 33, 128, 512, 2048}) {
+    for (const int tokens : {1, 2, 3, 4, 5, 7, 16, 33, 128, 512, 2048}) {
         failures += run_case(fixture, tokens, false, g4::Route::Decode, g4::A4Input::PerExpert,
                              tokens == 1 || tokens == 7 || tokens == 33);
     }

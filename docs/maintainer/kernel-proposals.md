@@ -1867,6 +1867,32 @@ times. No model-level timing is inferred.
   qualified against llama.cpp mainline (`docs/maintainer/inkling2-model.md`). The packed
   projection waits for the A/B above.
 
+### CW93. Compute the Gemma 4 router norm only in its owning CTA
+
+Every expert computes a different dot product against the same input. Only expert zero publishes
+the sum of squares. Skip its duplicate reduction in the other 127 CTAs and fit the shared tile
+to the four tokens that a block actually owns. Preserve the FP32 reduction order and the early
+PDL trigger.
+
+Compare all 128 logits and every squared norm by bytes. Add widths immediately below, at and
+above four to the public MoE test. The complete NVFP4 route is supported on the two Blackwell
+boards in this fleet. The forced wider SmallT calls are not public dispatch results.
+
+D=2816, 128 experts. All widths 1 through 32 and 44, 64, 95 and 128 on the two SM120 devices.
+Each leg is the median of seven CUDA Graph replays after warmup. Two paired ABBA sweeps with
+different seeds and reverse width order. Use 32 calls per graph through 16 columns and eight
+above. A/B is (A1+A2)/(B1+B2) for the isolated kernel, excluding downstream overlap, with reused
+buffers. Generated inputs. Reference be4cf0f8b.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| RTX 5070 Ti | 3.892 | 3.428 | 1.135× | 1.061× | 32/32 |
+| RTX 5090 | 3.739 | 3.560 | 1.050× | 1.024× | 15/32 |
+| All targets | 3.815 | 3.493 | 1.092× | 1.024× | 47/64 |
+| Decode | 1.964 | 1.763 | 1.114× | 1.086× | 4/4 |
+| SmallT | 3.988 | 3.656 | 1.091× | 1.024× | 43/60 |
+| Forced wider control | 8.711 | 7.782 | 1.119× | 1.002× | 64/80 |
+
 ### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
 - **Process breach, stated first.** The tile was built and timed before this entry existed (codex
   review of #1263). One prediction was written in the session notes before the first A/B (below);
