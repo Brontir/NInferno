@@ -14917,3 +14917,112 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 720 | 4.04 | 1.00 | 1.887 | 4.050 | 5.469 |
 | 5070 Ti | 720 | 3.86 | 0.89 | 1.892 | 4.221 | 6.100 |
 | 5090 | 720 | 3.97 | 0.95 | 1.780 | 4.178 | 6.106 |
+
+### WS66. Send Dense DFlash features to their pending lanes as layers finish
+
+- **Regime and law.** Verification scatters all tapped layers together
+  after first copying each layer to a pitched staging tensor. Release
+  a layer's scratch and use its tap callback to scatter just that
+  layer directly. Save the last launch, 4 * h * tokens * taps bytes
+  of traffic and the staging allocation. Each tap now reads the lane
+  map, which can outweigh the launch saved when many layers are tapped.
+- **Prediction (frozen 2026-12-28).** Against WS65c copies and the
+  existing scatter on 2–8 layers, 0.63–0.91x elapsed for 2–5 layers,
+  0.85–1.08x at eight layers. Compare full, partial and empty rows
+  in both compact and sliced verification frames, 2..16 columns per
+  request and 1..8 requests. Require every live BF16 word to match,
+  padded slots untouched, >=1.05x in the affected regime. Include
+  independently rotated layer inputs to avoid relying on L2 residency.
+- **Local screen.** The direct call to ordinary scatter reached
+  1.202–2.434x with two layers, 1.060–2.541x with three, but
+  0.861–2.492x with 5–8. The extra metadata read is serialized
+  before reading a full row, once per layer, most visible at
+  batch one. Keeping the general scatter unchanged protects
+  callers whose invalid columns may be uninitialized.
+- **WS66b prediction (frozen 2026-12-28).** Dense verification
+  computes every residual column, including repeats. Issue data
+  reads alongside the lane map and predicate only the store. A
+  single 16-byte packet per lane removes the grid-stride loop in
+  the common shape. Expect 0.67–0.91x elapsed at 2–5 layers and
+  0.81–0.97x at 6–8, versus WS65c plus the original scatter.
+  Check the same oracle and gates. Compare ordinary C++ loads
+  and a forced early 16-byte load, retaining C++ when adequate.
+- **Observed.** A nine-GPU WS66b screen showed strong two- and
+  three-layer results but five layers missed at medium widths on
+  5090. With eight layers some full rows reached just 0.936x.
+  Forcing an early assembly load did not improve the 4070 Ti result.
+- **WS66c prediction (frozen 2026-12-28).** Compare against WS65c
+  copies plus WS68b scatter for its eligible staging tensors, as
+  well as ordinary scatter outside that range. Try 64, 128 and
+  256 lanes and feature-major CTA issue order with 32-bit indices
+  in this bounded frame. Expect 0.71–0.91x elapsed for 2–5 layers
+  if each scatter is issued in one wave, but near parity above.
+  The straightforward WS68b implementation remains a candidate.
+- **Observed.** The 5090 WS66c screen missed even with five
+  taps. A transposed 128-lane layout got to 1.047x in its worst
+  case; the generic scatter lost against staging at 0.909x.
+  Reject separate direct placement as a general solution. A
+  4070 Ti forcing PTX loads made no material improvement either.
+- **WS66d prediction (frozen 2026-12-28).** Muse Glimmer's actual
+  Dense layer uses sandwich normalization, unit-offset gain and
+  a distinct final gain. Have each residual update scatter its
+  rounded packet directly into the proper lane and layer. The
+  grid identifies request and column without division. Compare
+  against c7c5f216f + WS65c + WS68b, and separately the rejected
+  direct-per-layer variant. This removes every per-layer copy and
+  the final scatter with no extra reads of the residual. Expect
+  0.48–0.80x elapsed for 1..32 verification columns and
+  0.70–0.95x near 128. Check BF16 stream, normalized outputs
+  and all pitched destination words, including inactive lanes.
+  Preserve the FP32 reduction and require >=1.05x per target in
+  a reused and a cache-displaced run.
+- **Observed locally.** On Ada the fused tap reached 1.226x or
+  better against WS65c + WS68b in steady state and 1.098x or
+  better after displacement. The rejected direct-per-layer
+  scatter was competitive on larger grids after displacement,
+  with two comparisons near 0.97x. Its map reads overlap its
+  residual reads, unlike the fused kernel's conditional address.
+- **WS66e prediction (frozen 2026-12-28).** Issue lane and length
+  loads independently of the output predicate. Form the combined
+  index after branch reads are in flight, and test either an
+  interleaved store or a store after the final reduction. Expect
+  0.88–1.00x of WS66d on large grids, 0.99–1.03x on short rows.
+  Retain d if no consistent benefit. Same arithmetic and gates.
+
+- **GPU A/B.** The reference runs c7c5f216f once per tapped layer,
+  WS65c pitched copies and one WS68b scatter where eligible. The
+  candidate emits the residual directly for the active physical
+  lanes. Same layer count and independent input planes. Two CUDA
+  graph ABBA runs per GPU, nine events per arm after warm-up,
+  median per arm, divide mean A by mean B per cell. Graphs repeat
+  eight times through 16 columns and four beyond, with a separate
+  single-call comparison after displacing 128 MiB. H=2048..6656,
+  layers=3/5/8, W=2/8/16, B=1/4/8, ordinary and Blackwell dependent
+  launches. Synthetic layers. Compare all x, normalized and pending
+  bytes after eager calls and replay, including guards and holes,
+  plus an FP64 sample from each layer. Minimum, median and maximum
+  ratios below and median times in us.
+- **Observed.** 4752/4752 target cells reached 1.05x.
+  Reused inputs reached 1.088–3.462x for 3267 cases. Displacement
+  gave 1485/1485 1.109–1.739x. All-zero masks, outside
+  the verifier contract, gave 297/297 1.174–2.861x.
+  WS66d missed one cold case against staging on 5090 (1.000x).
+  WS66e postpones the extra store until after the final reduction.
+  The discarded per-layer direct scatter still competes on larger
+  grids. Against that prototype, WS66e scored
+  4698/4752 0.965–1.669x including the displaced rows.
+  The ten original residual norm kernels had byte-identical text
+  on sm75/86/89/120a. Standalone arithmetic and output checks
+  succeeded on every board.
+
+| GPU | Cells | A us | B us | Min | Median | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| GV100 | 432 | 37.76 | 28.30 | 1.226 | 1.401 | 1.606 |
+| 2080 Ti | 432 | 31.62 | 22.32 | 1.251 | 1.422 | 1.694 |
+| 3090 | 432 | 24.13 | 16.90 | 1.250 | 1.441 | 1.667 |
+| 4060 Ti | 432 | 21.11 | 15.04 | 1.122 | 1.439 | 3.462 |
+| 4070 Ti | 432 | 18.60 | 12.80 | 1.109 | 1.428 | 2.720 |
+| 4070 Ti Super | 432 | 18.69 | 12.93 | 1.149 | 1.442 | 2.299 |
+| 4090 | 432 | 18.94 | 12.54 | 1.195 | 1.466 | 1.792 |
+| 5070 Ti | 864 | 18.68 | 13.29 | 1.088 | 1.450 | 1.960 |
+| 5090 | 864 | 17.97 | 12.45 | 1.149 | 1.478 | 1.861 |
