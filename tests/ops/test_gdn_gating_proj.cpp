@@ -1209,9 +1209,9 @@ int main() {
     // every geometry; their BF16 a/b take the registered kernels).
     std::uint32_t segmented_seed = 0xa000u;
     for (const QType format : {QType::BF16, QType::Q8_G32_FP16}) {
-        std::vector<Geometry> geometries{Geometry{"qwen3_5_9b", 4096, 32, false},
-                                         Geometry{"qwen3_5_4b", 2560, 32, false},
-                                         Geometry{"qwen3_5_0_8b", 1024, 16, false}};
+        std::vector<Geometry> geometries{
+            Geometry{"qwen3_5_9b", 4096, 32, false}, Geometry{"qwen3_5_4b", 2560, 32, false},
+            Geometry{"control-24", 2048, 24, false}, Geometry{"qwen3_5_0_8b", 1024, 16, false}};
         if (format == QType::Q8_G32_FP16) {
             geometries.push_back(kQwen27Published);
             geometries.push_back(kQwen35Published);
