@@ -1916,6 +1916,64 @@ times. No model-level timing is inferred.
 | RTX 4070 Ti SUPER | K8V4 | 3.543 | 3.277 | 1.081× | 1.047× | 50/52 |
 | RTX 4090 | NVFP4 | 4.420 | 3.937 | 1.123× | 1.077× | 52/52 |
 | RTX 4090 | K8V4 | 3.444 | 3.213 | 1.072× | 1.038× | 44/52 |
+### WL24 through WL26. Warp-local Q8 projections of several token tiles
+
+- **Gap.** The registered R8T4 SIMT path, including Gemma 4 N2816 K2112.
+  Each warp owns one row. Every lane alone consumes its eight codes.
+  The original path stages them through shared memory in groups of
+  1,024 K, committing copies and synchronizing the warp twice per
+  stage. Read eight bytes into registers directly. Four adjacent
+  lanes request the same G32 scale. Keep the eight products, K walk
+  and warp sum in order. When T has a remainder, branch once per
+  warp to a separately compiled last column count.
+- **Discovery, frozen 27 Dec 2026.** WL24 predicted 0.60–0.90 of
+  current time on all seven registered shapes and WL25 0.65–0.95
+  for a compiled tail. The combined four-phase unroll gave 1.306×
+  across nine boards. Rejected the unrestricted replacement. Eight
+  repeatable losses above 2% were all in the first four columns.
+  On RTX 5090 N1024 K2048 T4 it reached only 0.769×. A separate
+  comparison with the single-tile GEMV also lost on some of these
+  small calls.
+- **WL26, frozen before two fresh runs.** Use the register loop
+  only where a call occupies several four-column tiles, filling
+  more of the device. R8T4 remains an eight-row CTA. Other
+  schedules, partial rows and incomplete scale pairs keep their
+  existing implementation. Predict 1.25–1.40×. Require byte
+  equality, 1.05× aggregate and no repeatable loss over 2%.
+- **Measured.** Every T reaching that regime in the five registered
+  shapes, 61 calls on each of nine GPUs. Against `be4cf0f8b`,
+  **1.3224×** on 549 repeated-matrix cases and **1.3140×** on
+  549 cycling at least 128 MiB of codes. Minimum 0.9998×, maximum
+  2.4111×. The 504 one-tile controls gave 1.0003×. For Gemma 4
+  N2816 K2112 T8, rotating weights on RTX 3090 went from 25.57
+  to 19.12 us and on RTX 5090 from 12.62 to 9.78 us.
+- **Transfer limit.** The unseen shapes N4096 K5056, N2048 K2816
+  and N6144 K1792 at eight widths gave 1.2688× over 432 cases.
+  One missed the no-regression target twice. On RTX 4090, N4096
+  K5056 T8 repeating the matrix took 25.38 to 26.88 us (0.944×).
+  Cycling weights took 39.15 to 35.93 us. This experiment does
+  not justify extending the launcher to arbitrary shapes. None
+  of these three shapes currently uses the registered R8T4 path.
+- **Protocol.** Isolated CUDA graph ABBA, same compiler per board,
+  ten timed samples per arm after an untimed replay for each.
+  Average the two medians for each implementation and take the
+  geometric mean of paired speedups over runs and cases. Repeating
+  a matrix does not imply L2 residency. All BF16 bytes and guards
+  matched. `ninferno_linear_q8_multi_tile_test` checks the shipped
+  regimes against a full FP64 oracle and replays all four kinds
+  of final tile through a graph.
+
+| GPU | Repeated | Rotating |
+| --- | ---: | ---: |
+| GV100 | 1.280× | 1.311× |
+| RTX 2080 Ti | 1.370× | 1.390× |
+| RTX 3090 | 1.412× | 1.463× |
+| RTX 4060 Ti | 1.286× | 1.230× |
+| RTX 4070 Ti | 1.299× | 1.246× |
+| RTX 4070 Ti SUPER | 1.322× | 1.313× |
+| RTX 4090 | 1.347× | 1.364× |
+| RTX 5070 Ti | 1.312× | 1.256× |
+| RTX 5090 | 1.281× | 1.233× |
 
 ### U. The Inkling 2 family's own kernels (`src/ops/inkling2/inkling2.cu`, PR #1226): built before its entry
 - **Process breach, stated first.** The family's kernels were built and timed before this entry
