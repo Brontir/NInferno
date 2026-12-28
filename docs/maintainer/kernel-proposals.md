@@ -2309,3 +2309,66 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 2.913 → 2.829 | 1.030× | 20.364 → 14.908 | 1.366× | 0.998× |
 
 - **Decision.** The role-specialization hypothesis missed the target. An immutable-parameter baseline performed similarly to production, fixing the Q-only and BF16 roles gave only about 1.04× locally, and early source loading fell to 0.952×. None of those changes are included. Instead each D512 lane can fetch its sixteen contiguous learned gains with two existing 16-byte feature loads before the original ordered reduction. Norm, rotation, PDL, cache binding, turning and codec semantics stay unchanged. Sliced gains with BF16-only alignment, D128 and D256 retain the original loads. The initial wider trial lost 8% at D128 and mostly broke even at D256. The D512 average is below the initial 1.15× prediction. Checked all Q, K, V, coded row and scale buffers including unused rows and surrounding guards, long positions distinct from placement indices, tied and separate K/V inputs, unrotated values, turned rows, and query-only calls.
+
+### NA87. Read cosine and sine as a full bank pair per rotation
+
+- Gap-map regime and counted law. Use paired floats in the half-warp's matrix of angles and address each pair by the feature's major row. Two values per lane cover all 32 banks without conflicts or extra pitch.
+- Prediction before timing. 1.05–1.2x speedup for Gemma 4 text QKV vs #1975. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Stacked on #1975. Keep its gain loads. This change addresses a different
+cost inside the text QKV kernel. A half warp reads column j of sixteen
+rows of angles. At D512 each array has a 16-float stride so those reads
+hit just two banks. Pair cosine and sine and permute the column by its
+row on write and read. All 16 distinct float2 addresses now use disjoint
+banks. Neither the angle calculation nor the rotation arithmetic changes.
+
+Use only the D512 layout. The 5070 Ti lost 4% at D256 with paired angles
+in the screen, and a swizzle with separate arrays lost up to 20% on some
+D512 calls. The final implementation leaves D128 and D256 on the original
+source. Across 360 control comparisons those paths measured 1.000×.
+Keep the same grid, PDL wait, KV mapping, cache encoders and synchronization.
+
+## Verification
+
+Exercise one to 512 tokens, 16 and 32 query heads, one to four KV heads,
+Q-only and KV-only calls, padded outputs, shifted gain, tied and separate
+K/V input, BF16 and FP8 cache writes, turn and unturned layouts, and long
+positions distinct from placement. Compare complete Q, K, V, code and
+scale buffers bit for bit including the guards. The public FP64 reference
+test adds seven rotary widths on and around row boundaries. Timings below
+are the D512 group including both aligned and shifted gains.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against #1975 (f9b9e9b40).
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 270 | 12.600 | 11.222 | 1.123× | 0.996× | 244 | 1 |
+| 2080ti | 270 | 12.421 | 9.209 | 1.349× | 1.087× | 270 | 0 |
+| 3090 | 270 | 8.006 | 6.727 | 1.190× | 1.033× | 265 | 0 |
+| 4060ti | 270 | 8.183 | 6.318 | 1.295× | 0.999× | 251 | 1 |
+| 4070tis | 270 | 5.923 | 4.847 | 1.222× | 1.023× | 253 | 0 |
+| 4070ti | 270 | 6.474 | 5.085 | 1.273× | 1.029× | 253 | 0 |
+| 4090 | 270 | 4.798 | 4.152 | 1.155× | 1.021× | 243 | 0 |
+| 5070ti | 270 | 4.992 | 4.506 | 1.108× | 0.980× | 197 | 7 |
+| 5090 | 270 | 4.169 | 3.883 | 1.074× | 0.985× | 160 | 10 |
+| All | 2430 | 6.979 | 5.837 | 1.196× | 0.980× | 2136 | 19 |
+| Q-only | 324 | 6.037 | 4.964 | 1.216× | 1.020× | 302 | 0 |
+| FP8 store | 324 | 6.956 | 5.998 | 1.160× | 0.985× | 218 | 13 |
+| Shifted | 324 | 7.752 | 6.281 | 1.234× | 1.005× | 307 | 0 |
+| T=1 | 270 | 3.541 | 3.217 | 1.101× | 0.985× | 210 | 7 |

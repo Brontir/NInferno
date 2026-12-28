@@ -925,6 +925,12 @@ int main() {
     }
     int failures = 0;
     // The four shipped geometries: 26B sliding/full, 31B sliding/full.
+    // Cover both edges of an angle-table row as well as a completely
+    // populated final row. Long positions keep angle and identity slots distinct.
+    for (int pairs : {15, 16, 17, 63, 65, 255, 256}) {
+        failures += run_qkv(
+            {"D512 RoPE bank boundaries", 512, 16, 2, 7, 229351, 1.0e6, pairs, false}, false);
+    }
     failures += run_qkv({"26B sliding D256 16/8", 256, 16, 8, 5, 0, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B full D512 16/2 k=v", 512, 16, 2, 5, 3000, 1.0e6, 64, true}, true);
     failures +=
