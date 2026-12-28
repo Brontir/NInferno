@@ -28,6 +28,9 @@ int q8_a16_conformance() {
     };
     failures += ninferno::test::linear_pair::run_q8_a16_shape(
         "Q8_A16 LinearPair", ShapeCase{2048, 433U, kK2048RouteStarts, kK2048RouteInteriors});
+    // A second independent K/V payload for the single-token pair.
+    failures += ninferno::test::linear_pair::run_q8_a16_shape("Q8_A16 LinearPair decode",
+                                                              ShapeCase{2048, 1709U, {}, {}});
     return failures;
 }
 
