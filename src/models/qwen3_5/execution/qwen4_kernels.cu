@@ -38,7 +38,7 @@ struct SyncArgs {
     bool tokens_too;
 };
 
-template <bool Store>
+template <bool Store, bool Split>
 __global__ void state_sync_kernel(SyncArgs a) {
     const int b    = blockIdx.x;
     const int slot = a.slots[b];
@@ -47,7 +47,7 @@ __global__ void state_sync_kernel(SyncArgs a) {
     auto* aux =
         reinterpret_cast<std::byte*>(a.plane + std::int64_t(slot) * a.slot_stride + a.aux_offset);
     auto* aux_tokens = reinterpret_cast<std::int32_t*>(aux);
-    if (a.tokens_too && threadIdx.x < 2) {
+    if (a.tokens_too && (!Split || blockIdx.y == 0) && threadIdx.x < 2) {
         if constexpr (Store) {
             aux_tokens[threadIdx.x] = a.tokens[2 * slot + threadIdx.x];
         } else {
@@ -55,7 +55,8 @@ __global__ void state_sync_kernel(SyncArgs a) {
         }
     }
     auto* aux_pos = reinterpret_cast<std::int32_t*>(aux + kAuxKeys + kTailKeyB * a.bound_layers);
-    for (int l = a.layer_begin; l < a.layer_end; ++l) {
+    for (int l = a.layer_begin + (Split ? blockIdx.y : 0); l < a.layer_end;
+         l += Split ? gridDim.y : 1) {
         std::byte* layer = a.tails + std::size_t(l) * a.layer_bytes;
         auto* keys       = reinterpret_cast<std::uint32_t*>(layer + std::size_t(row) * kTailKeyB);
         auto* aux_keys   = reinterpret_cast<std::uint32_t*>(aux + kAuxKeys + kTailKeyB * l);
@@ -368,7 +369,14 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
     a.layer_end    = a.tails == nullptr ? a.layer_begin : mtp ? a.bound_layers : state.trunk_layers;
     a.tokens_too   = !mtp;
     a.axes         = axes;
-    state_sync_kernel<Store><<<sequences, 256, 0, stream>>>(a);
+    // Distinct layers occupy disjoint key and position ranges. Block
+    // zero also handles the token history, even without any tails.
+    const int layers = std::clamp(a.layer_end - a.layer_begin, 1, 65535);
+    if (layers > 1) {
+        state_sync_kernel<Store, true><<<dim3(sequences, layers), 256, 0, stream>>>(a);
+    } else {
+        state_sync_kernel<Store, false><<<sequences, 256, 0, stream>>>(a);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
