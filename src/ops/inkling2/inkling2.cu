@@ -74,6 +74,59 @@ struct MixParams {
 constexpr int kMixThreads = 256;
 constexpr int kMixSums    = kInkling2MaxMixStates * (kInkling2MaxMixQueries + 1);
 
+// A warp reduces one 256-channel partial at a time. Use the same XOR
+// trees and the same order within and between chunks as the two-stage mix.
+template <int S, int Block>
+__global__ void depth_mix_token_kernel(MixParams p, int chunks) {
+    __shared__ float2 parts[S * 12];
+    __shared__ float weight[S];
+    const int lane  = threadIdx.x % 32;
+    const auto base = static_cast<std::int64_t>(blockIdx.x) * p.hidden;
+    for (int i = threadIdx.x / 32; i < p.count * chunks; i += Block / 32) {
+        const int st = i / chunks, c = i % chunks;
+        const int start = c * kMixThreads + lane;
+        const auto* x   = p.states[st] + base;
+        float square = 0, dot = 0;
+#pragma unroll
+        for (int w = 0; w < kMixThreads / 32; ++w) {
+            const int h   = start + w * 32;
+            const float a = bf(x, h), q = p.query[h];
+            square += warp_sum(a * a);
+            dot += warp_sum(a * q);
+        }
+        if (lane == 0) parts[i] = {square, dot};
+    }
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        float square = 0, dot = 0;
+        if (lane < p.count) {
+            for (int i = 0; i < chunks; ++i) {
+                const auto v = parts[lane * chunks + i];
+                square += v.x;
+                dot += v.y;
+            }
+        }
+        const float inv = rsqrtf(square / p.hidden + 1e-6F);
+        const float score =
+            lane < p.count ? dot * inv * rsqrtf(static_cast<float>(p.hidden)) : -INFINITY;
+        const float maximum = warp_max(score);
+        const float e       = lane < p.count ? expf(score - maximum) : 0.0F;
+        float z             = 0;
+#pragma unroll
+        for (int st = 0; st < S; ++st) z += __shfl_sync(0xffffffffU, e, st);
+        if (lane < p.count) weight[lane] = e / z * inv;
+    }
+    __syncthreads();
+    for (int h = threadIdx.x; h < p.hidden; h += Block) {
+        float sum = 0;
+#pragma unroll
+        for (int st = 0; st < S; ++st)
+            if (st < p.count) sum += weight[st] * bf(p.states[st], base + h);
+        p.out[0][base + h] = __float2bfloat16(sum);
+    }
+}
+
+
 // Two kernels, a block a chunk of kMixThreads channels a token (9 blocks a token at H 2304, where
 // one block a token took 9.8 us a call on the RTX 4090: its loop over H waited on the loads one
 // after another). The first gathers every sum the weights need over its chunk (each state's sum of
@@ -533,6 +586,20 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
     const dim3 grid((hidden + kMixThreads - 1) / kMixThreads, tokens);
     float* part = static_cast<float*>(scratch.data);
     constexpr int S = kInkling2MaxMixStates, Q = kInkling2MaxMixQueries;
+    // A wide grid can replace cross-block partials with a shared score
+    // table. Narrow batches still use the parallelism of multiple chunks.
+    if (p.queries == 1 && p.count <= 8 && hidden >= 1024 && hidden <= 3072 &&
+        hidden % kMixThreads == 0 && tokens >= 2 * device_sms()) {
+        constexpr int block = 512;
+        const int chunks    = hidden / kMixThreads;
+        if (p.count <= S / 2) {
+            depth_mix_token_kernel<S / 2, block><<<tokens, block, 0, stream>>>(p, chunks);
+        } else {
+            depth_mix_token_kernel<S, block><<<tokens, block, 0, stream>>>(p, chunks);
+        }
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     if (p.count <= S / 2) {
         if (p.queries == 1) {
             depth_mix_sums_kernel<S / 2, 1><<<grid, kMixThreads, 0, stream>>>(p, part);

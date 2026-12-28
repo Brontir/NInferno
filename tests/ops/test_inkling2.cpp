@@ -453,6 +453,8 @@ int main() {
         return 77;
     }
     int failures = 0;
+    failures += depth_mix_case(2304, 385, 3, 1, 92u);
+    failures += depth_mix_case(3072, 385, 8, 1, 93u);
     failures += depth_mix_case(2304, 1, 1, 1, 11u);
     failures += depth_mix_case(2312, 4, 6, 1, 12u);
     failures += depth_mix_case(2304, 6, 7, 1, 13u);
