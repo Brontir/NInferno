@@ -118,6 +118,10 @@ The Frontend owns the model family's input and output semantics:
 - prefix-execution boundaries in model output that the history renderer can reconstruct exactly;
 - the per-request exclusive `OutputSession`.
 
+Every turn of a conversation brings all that was said before once more. The Frontend keeps what its tokenizer made of each run of text between two
+added tokens (`text::EncodedRuns`: the 32 MiB of texts and ids used last), and encodes only what is new. The chat template is rendered whole each time,
+because it reads later messages while it writes earlier ones.
+
 The Frontend may preview the semantic effect that a model output will produce, but may publish that effect only after the Engine has completed the commit.
 The Frontend does not own the waiting queue, the cache catalog, or physical model state.
 
