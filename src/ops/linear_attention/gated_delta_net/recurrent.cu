@@ -214,4 +214,56 @@ void launch_replay_fold(const GdnReplayRecords& records, LinearAttentionStateAll
     });
 }
 
+namespace {
+// Each plane is [128,H,B] and the same B slots are selected for all
+// planes. Intermediate readouts do not feed a transition.
+__global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
+    gdp_decode_kernel(BatchUpdateAccess<float> access, int steps) {
+    const auto coord = access.coordinates();
+    __align__(16) float state[kDvPerWarp][kQkPerLane];
+    load_state_tile(state, access.state_read_base(coord), coord);
+    pdl::wait_for_dependencies();
+    const auto stride = std::int64_t(gridDim.y) * access.heads.H_v;
+    for (int t = 0; t < steps; ++t) {
+        const auto gate  = access.load_gate(coord, 0);
+        const auto key   = load_raw_qk_lane(access.key_ptr(coord, 0), coord.dqk_base);
+        const auto value = load_value_lane(access.value_ptr(coord, 0), coord.lane, coord.dv_base);
+        apply_gdn_transition<true>(state, key.value, value.value, gate.g, gate.beta);
+        access.g += stride;
+        access.beta += stride;
+        access.k += stride * kStateDim;
+        access.v += stride * kStateDim;
+    }
+    store_state_tile(state, access.state_write_base(coord), coord);
+    access.q += (steps - 1) * stride * kStateDim;
+    access.out += (steps - 1) * stride * kStateDim;
+    OutputEffects::publish_output<true>(state, access, coord, 0);
+}
+
+
+} // namespace
+
+void launch_gdp_decode(const GdpPlanes& in, Tensor& states, const Tensor& slots, Tensor& out,
+                       cudaStream_t stream) {
+    const int batch = slots.ne[0], h = in.q.ne[1];
+    const auto* indices = static_cast<const int*>(slots.data);
+    auto* pool          = static_cast<float*>(states.data);
+    const BatchUpdateAccess<float> access{static_cast<const __nv_bfloat16*>(in.q.data),
+                                          static_cast<const __nv_bfloat16*>(in.k.data),
+                                          static_cast<const __nv_bfloat16*>(in.v.data),
+                                          static_cast<const float*>(in.g.data),
+                                          static_cast<const float*>(in.beta.data),
+                                          pool,
+                                          pool,
+                                          indices,
+                                          indices,
+                                          static_cast<__nv_bfloat16*>(out.data),
+                                          head_map::of(h, h),
+                                          std::int64_t(kStateDim) * kStateDim * h,
+                                          in.scale};
+    const dim3 grid(h, batch, kStateDim / kBlockDv), block(kWarpSize, kNumWarps);
+    gdp_decode_kernel<<<grid, block, 0, stream>>>(access, in.q.ne[2] / batch);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail::gated_delta_net

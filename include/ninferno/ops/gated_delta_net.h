@@ -153,4 +153,23 @@ struct GdnMixRecord {
 void gated_delta_net_mix_record(const GdnMixRecord& call, WorkspaceArena& workspace,
                                 cudaStream_t stream);
 
+// Expanded GDP rows. Q/K/V are BF16 [128,H,T], g and beta are FP32
+// [H,T]. Q and K are normalized as for gated_delta_net(...,true,...).
+struct GdpPlanes {
+    const Tensor& q;
+    const Tensor& k;
+    const Tensor& v;
+    const Tensor& g;
+    const Tensor& beta;
+    float scale;
+};
+
+// T=B*steps, with all B sequences of one step adjacent. Advance the
+// selected distinct FP32 slots [128,128,H,S] in place. Publish only
+// the last B columns of out [128,H,T]. Earlier columns are untouched.
+// slots is I32 [B] with valid indices. All tensors are contiguous and
+// disjoint. Unsupported calls return false without launching.
+[[nodiscard]] bool try_gdp_decode(const GdpPlanes& in, Tensor& states, const Tensor& slots,
+                                  Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops

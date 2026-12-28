@@ -1005,6 +1005,64 @@ int bf16_state_contract_cases() {
     return failures;
 }
 
+int gdp_decode_case(int steps) {
+    constexpr int batch = 3, h = 4, d = 128, size = d * d * h;
+    const float scale = 1.0F / std::sqrt(float(d));
+    const std::vector<std::int32_t> slots{3, 1, 2};
+    std::vector<float> pool(size * (batch + 1), 0.25F);
+    auto aggregate = make_inputs({"GDP interleaved", h, h, steps * batch, true}, 21879U);
+    std::vector<gdn_ref::Result> expected;
+    for (int row = 0; row < batch; ++row) {
+        const auto input = make_inputs({"GDP row", h, h, steps, true}, 117U + row);
+        std::copy(input.state.begin(), input.state.end(), pool.begin() + size * slots[row]);
+        expected.push_back(gdn_ref::evaluate(input, scale, true));
+        for (int i = 0; i < steps; ++i) {
+            auto place = [&](auto& to, const auto& from, int width) {
+                std::copy_n(from.data() + i * width, width, to.data() + (i * batch + row) * width);
+            };
+            place(aggregate.q, input.q, h * d);
+            place(aggregate.k, input.k, h * d);
+            place(aggregate.v, input.v, h * d);
+            place(aggregate.g, input.g, h);
+            place(aggregate.beta, input.beta, h);
+        }
+    }
+    DeviceInputs x(aggregate);
+    auto state = to_device(pool), indices = to_device(slots);
+    const int t = steps * batch;
+    GuardedDeviceBuffer result(2 * h * d * t);
+    result.fill(0);
+    Tensor q(x.q.p, DType::BF16, {d, h, t}), k(x.k.p, DType::BF16, {d, h, t}),
+        v(x.v.p, DType::BF16, {d, h, t});
+    Tensor g(x.g.p, DType::FP32, {h, t}), beta(x.beta.p, DType::FP32, {h, t});
+    Tensor states(state.p, DType::FP32, {d, d, h, batch + 1}),
+        selector(indices.p, DType::I32, {batch});
+    Tensor out(result.data(), DType::BF16, {d, h, t});
+    const ops::GdpPlanes planes{q, k, v, g, beta, scale};
+    if (ops::try_gdp_decode(planes, states, selector, q, nullptr)) return 1;
+    const bool ok = ops::try_gdp_decode(planes, states, selector, out, nullptr);
+    if (steps < 2 || steps > 8) return ok ? 1 : 0;
+    if (!ok) return 1;
+    cuda_synchronize();
+    auto got          = from_device_bf16(out.data, h * d * t);
+    const auto final  = doubles(from_device<float>(state, pool.size()));
+    const auto before = (steps - 1) * batch * h * d;
+    if (!std::all_of(got.begin(), got.begin() + before, [](double a) { return a == 0.0; }) ||
+        !std::equal(pool.begin(), pool.begin() + size, final.begin()))
+        return 1;
+    int failures = 0;
+    for (int r = 0; r < batch; r++) {
+        failures += verify_heads("GDP decode out",
+                                 std::span<const double>(got).subspan(before + r * h * d, h * d),
+                                 std::span<const double>(expected[r].out).last(h * d), h, 1,
+                                 PrecisionProfile::Recurrent, false);
+        failures += verify_heads("GDP decode state",
+                                 std::span<const double>(final).subspan(slots[r] * size, size),
+                                 expected[r].final_state, h, 1, PrecisionProfile::Recurrent, true);
+    }
+    return failures;
+}
+
 } // namespace
 
 int main() {
@@ -1014,6 +1072,8 @@ int main() {
     }
 
     int failures = 0;
+
+    for (int n : {1, 2, 3, 4, 8, 9}) failures += gdp_decode_case(n);
 
     const std::size_t interval = ops::gated_delta_net_workspace_capacity_bytes(16, 48, 15, 17);
     const std::size_t witness  = ops::gated_delta_net_workspace_capacity_bytes(16, 48, 17, 17);

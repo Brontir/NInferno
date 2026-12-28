@@ -2271,3 +2271,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3F14. Keep a pooled GDP decode chain resident through all Householder steps
+- **Regime and cost law.** The decode mixer launches one GDN batch update per Householder step, reading and writing the same FP32 state every step. Only the last q is nonzero and only the last readout feeds the gate. Load state once per tile, apply all steps in order, and publish state and one output. This is a multi-step, per-sequence device-selected slot operation distinct from a single GDN batch update or contiguous prefill.
+- **Frozen prediction.** 1.4–3× for 2–8 Householder steps and B≤8 against repeated native GDN batch launches. Verify all state elements, untouched slots and the final readout exactly.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 2.645× geometric mean over 846 GPU and shape pairs. Minimum 1.433×. Before is one GDN batch update per step in sequence, with the same normalized transition and state precision (320b16acf). After is one final-readout update. Expansion and the final gathering or gate are unchanged and excluded.
+- **Method.** CUDA Graph replays of 12 calls per sample when B<4 and four otherwise. State reset outside the timed interval. Test fresh state before timing, including all untouched slots and any output padding. The sweeps use normal stream ordering. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H16 B1 S2 in μs | H32 B8 S4 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 7.147 → 4.309 | 235.970 → 63.424 | 2.803× | 1.463× |
+| RTX 2080 Ti | 6.579 → 3.893 | 268.586 → 69.932 | 3.028× | 1.495× |
+| RTX 3090 | 5.291 → 3.243 | 166.656 → 45.632 | 2.777× | 1.433× |
+| RTX 4060 Ti | 5.440 → 3.426 | 82.560 → 36.928 | 2.382× | 1.488× |
+| RTX 4070 Ti | 4.395 → 2.662 | 55.680 → 22.208 | 2.416× | 1.544× |
+| RTX 4070 Ti SUPER | 4.345 → 2.645 | 57.344 → 20.736 | 2.588× | 1.458× |
+| RTX 4090 | 3.407 → 2.261 | 41.184 → 12.920 | 2.694× | 1.481× |
+| RTX 5070 Ti | 4.095 → 2.553 | 50.176 → 17.920 | 2.562× | 1.515× |
+| RTX 5090 | 3.243 → 2.048 | 29.654 → 10.160 | 2.616× | 1.453× |
+
+- **Decision.** Use the new update for two through eight steps of a one-token GDP batch. Both the initial 16/32-head sweep and the subsequent 8/24/48/64-head sweep are included. Keep the existing update for a single step and larger counts.
