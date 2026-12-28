@@ -31,7 +31,8 @@ std::unique_ptr<Drafter> Drafter::load(const std::filesystem::path& path, Device
     drafter->config_ = parse_drafter_config(text);
     const auto& c    = drafter->config_;
     // The drafter reads the target's caches with the target's own head geometry: every check
-    // below is a pairing the attention call would otherwise get wrong in silence.
+    // below is a pairing the attention call would otherwise get wrong in silence. Its query heads
+    // are its own (E4B's has 4 over the 2 KV heads its target reads with 8).
     const auto pairing = [](const char* field, auto mine, auto theirs) {
         if (mine != theirs) {
             throw artifact::ArtifactError(std::string("gemma4 drafter: its ") + field + " " +
@@ -42,7 +43,6 @@ std::unique_ptr<Drafter> Drafter::load(const std::filesystem::path& path, Device
     pairing("backbone width", c.backbone_size, target.hidden_size);
     pairing("vocabulary", c.vocab_size, target.vocab_size);
     pairing("sliding window", c.sliding_window, target.sliding_window);
-    pairing("query heads", c.query_heads, target.query_heads);
     for (const LayerKind kind : {LayerKind::Sliding, LayerKind::Full}) {
         const auto& mine   = c.geometry(kind);
         const auto& theirs = target.geometry(kind);
