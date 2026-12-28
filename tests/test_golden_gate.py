@@ -187,6 +187,8 @@ NOT_DECIDING = {
     # selector reads none of its constants
     "src/ops/generic/generic_staged.cuh", "src/ops/generic/generic_tiled.cuh",
     "src/ops/generic/generic_volta_hmma.cuh",  # kernel templates of the listed generic_*.cu files
+    # its decoders of the block formats (codec_traits<C>), and the int8 tiles they were written for
+    "src/ops/generic/generic_w4a8.cuh", "src/ops/generic/generic_w4a8.cu",
     "src/ops/common/e2m1.cuh", "src/ops/common/fp8_e4m3.cuh", "src/ops/common/memory.cuh",
     "src/ops/common/mma.cuh", "src/ops/generic/generic_gemm.cuh", "src/ops/generic/ggml_iq_tables.cuh",
     "src/ops/linear/fp8/fp8_a16_codec.cuh",
