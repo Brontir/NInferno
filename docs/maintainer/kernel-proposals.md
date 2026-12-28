@@ -1214,6 +1214,62 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept, as an intercept in `generic::run`; its route on the selector side (describe,
   goldens, manifests) is #1265.
 
+### W3L012. Flatten the grouped W4A8 and MX8 pack pass
+
+The standalone MoE prefill packer computes a dynamic
+64-bit row division even when input and output are
+contiguous and every 32-value block maps to itself.
+Use a flat vector address for that case. Shorten the
+32-element maximum chain via four independent pairs
+and obtain the signed sum from packed bytes via DP4A
+on integer calls. Preserve the FP32 maximum and scale
+rules, including MX8's exact scale exponent. Test
+256-, 128- and 64-thread launches with no new buffers.
+Predict 1.10–1.40× over the standalone packer at
+prefill widths, with no change to padded calls. Check
+the codes, scales, sums, zero blocks, overflow and
+non-finite handling separately, paired geometric
+gain ≥1.05× and no repeated loss over 2%.
+
+The 128-thread flat pass reached 1.17–1.24× with the
+existing INT8 arithmetic on short requests in a five-GPU
+pilot. DP4A did not consistently improve this. Beyond
+the short grid it occasionally lost over 10%. Retain
+the existing common codec and check a compact 128-thread
+grid up to 256 CTAs (at most 2 MiB BF16 input). Treat
+each G32 block as a one-block row to fold the address
+calculation. Recheck both integer and E4M3 paths around
+the boundary and on untouched pitched calls, with a
+separate test of all BF16 bit patterns.
+
+A four-warp CTA degraded the repeated E4M3 near-wave
+boundaries by up to 9.1% on both Blackwell boards. The
+integer pass also showed repeated losses on a smaller
+Ada GPU. Hold the original eight-warp wave size fixed
+and test the flat address calculation independently.
+Use a 32-bit task index only on short grids.
+
+Keeping eight warps reduced the gains and retained
+losses over 5% on larger Ada calls. Four warps won
+consistently up to 64 CTAs (at most one CTA per SM
+on a 64-SM device). Commit to that narrower grid,
+regardless of architecture. Include down K256 and the
+last active and first inactive rows for each width.
+Exclude the unsupported Volta route from gain claims.
+
+The 64-CTA limit yielded 1.211× over 1020 finite
+short-pack pairs on eight GPUs from RTX 2080 Ti to
+RTX 5090, with a slowest pair of 1.030×. The ten
+board/codec combinations also passed every BF16 bit
+pattern, signed zero, NaN and infinity blocks. All
+outputs and guards matched in two CUDA Graph ABBA runs.
+Each leg took the median of nine event samples (64
+calls per short sample). The inactive controls showed
+noise down to 0.920× at four calls per sample. Their
+machine code matched stock in local SM75/86/89/120a
+builds. The 3090 layer and 5070 Ti MX8 tests passed
+across the new K256, top-4, T256/257 boundary.
+
 ### W. W4A4 128 x 128 tile: two K tiles a stage, token-fast grid (#1262, PR #1269): built before its entry
 - **Process breach, stated first.** The variant was built and timed before this entry existed
   (codex review of #1269). Its predictions were written in the session notes before each

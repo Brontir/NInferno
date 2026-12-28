@@ -2822,7 +2822,7 @@ int main(int argc, char** argv) {
         g_mx8        = true;
         int failures = 0;
         try {
-            failures += check_w4a8(oss_like(), 111U, {17, 70, 130});
+            failures += check_w4a8(oss_like(), 111U, {17, 70, 130, 256, 257});
             failures += check_w4a8(oss_like(), 118U, {33, 200, 300});
         } catch (const std::exception& e) {
             std::cerr << "mx8: " << e.what() << '\n';
@@ -3166,7 +3166,7 @@ int main(int argc, char** argv) {
             //     relu^2 Q5_0 with F 224 (the Up stage and a padded down K), IQ4_NL interleaved
             //     with biases.
             {
-                failures += check_w4a8(oss_like(), 111U, {17, 70, 130});
+                failures += check_w4a8(oss_like(), 111U, {17, 70, 130, 256, 257});
                 // Block scales of 2^-2 .. 2^5 (and 2^7; gpt-oss-20b has blocks up to 2^9, 3.7 % of
                 // them at 4 or more), where the default draws stay at 2^-9 .. 2^-2: a decode that
                 // folds a factor into the f16 group scale (Volta HMMA MXFP4, moe_volta_hmma.cu:
