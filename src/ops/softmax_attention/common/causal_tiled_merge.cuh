@@ -103,15 +103,15 @@ __launch_bounds__(256) __global__
             const float w     = __shfl_sync(0xffffffffU, weight, split);
             const auto offset = causal_partial_index<G>(head, lane, token, split, width);
 #pragma unroll
-        for (int i = 0; i < 8; ++i) values[i] += partial.acc[offset + i * 32] * w;
-    }
-    const float inverse = denominator > 0.0F ? __frcp_rn(denominator) : 0.0F;
+            for (int i = 0; i < 8; ++i) values[i] += partial.acc[offset + i * 32] * w;
+        }
+        const float inverse = denominator > 0.0F ? __frcp_rn(denominator) : 0.0F;
 #pragma unroll
-    for (float& value : values) value *= inverse;
-    if constexpr (InverseRotation) normalized_hadamard_d256_inplace(values, lane);
+        for (float& value : values) value *= inverse;
+        if constexpr (InverseRotation) normalized_hadamard_d256_inplace(values, lane);
 #pragma unroll
-    for (int i = 0; i < 8; ++i)
-        causal_store_output(out + causal_q_index<G>(head, lane + i * 32, token), values[i]);
+        for (int i = 0; i < 8; ++i)
+            causal_store_output(out + causal_q_index<G>(head, lane + i * 32, token), values[i]);
     }
 }
 
