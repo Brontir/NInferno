@@ -624,7 +624,7 @@ int main() {
         const Pair q8b = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr + S);
         failures += graph_chain_case(q8, q8b, 4, 5000);
         // A prompt's calls: the int8 form's tiles of 8, 16 and 32 columns, and each entry.
-        for (int t : {1, 8, 13, 17, 70}) {
+        for (int t : {1, 5, 8, 13, 17, 36, 70}) {
             failures += mix_case(q8, Qwen4HcEntry::Combine, t, 1300 + t, true, Form::Prompt);
         }
         failures += mix_case(q8, Qwen4HcEntry::Init, 9, 1400, true, Form::Prompt);

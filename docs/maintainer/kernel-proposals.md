@@ -3275,3 +3275,40 @@ cover active calls. No claim for projection, dependent recurrence, or complete i
 | RTX 5090 | 1.477 → 1.381 | 1.070× | 1.349 → 1.222 | 1.104× | 1.022× |
 
 - **Decision.** The last warp writes the four optional inject means and returns. Compute weighted code sums only for affine Q4_K and Q5_K weights. Q8 and Q6_K do not read this field. Native warp reduction handles nonnegative FP32 magnitudes as unsigned values and sums signed integer codes where available. Turing keeps the same shuffle order. This measures the quantizer alone, before specializing the split count. The first experiment in the opposite order is retained in the proposal log. Checked all consumed intermediate bytes for symmetric and affine layouts including both code planes, inverse RMS, scales, injected values and affine group sums. Unused symmetric sums remain at their initialization pattern.
+
+### WFR01. Resolve Qwen4 HC partial-sum geometry at launch
+- **Regime.** Standalone middle reduction of the int8 HC mix.
+  Width 2048 has one or four partial dots per stream. Wider shapes
+  remain valid through the existing dynamic reduction.
+- **Law.** Specialize the slice count of both RSTD and weighted
+  means to remove repeated integer divisions, guarded loops and
+  out-of-range predicates. Preserve each stream's accumulation order.
+- **Frozen prediction.** 1.15–1.6× over the merged #1732 reduce_kernel.
+  Compare both split counts with/without merged inject rows at T=5–4096.
+- **Acceptance.** Byte-exact intermediate scales, codes, sums,
+  inverse RMS and merged inject values. Require ≥1.05× on multiple
+  generations without repeatable losses above 3%.
+- **Revision.** WFR01 first lost 4.1% with four splits at T=128
+  on RTX 5070 Ti. The WFR02 code reduction more than recovered the
+  loss. Measure both in reverse order and compare their combination
+  directly to the original before deciding whether either stands alone.
+- **Observed.** Standalone middle reduction, four merged inject rows, symmetric up projection.
+  All active cells across both sweeps have a geometric mean of 1.431×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the WFR02 format-aware reduce_kernel. Last column
+  is the minimum ratio across all 56 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T36 · 4 splits (μs) | A/B | T512 · 1 split (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RTX 2080 Ti | 2.110 → 1.725 | 1.223× | 6.027 → 3.723 | 1.619× | 1.003× |
+| RTX 3090 | 2.104 → 1.496 | 1.406× | 5.376 → 2.816 | 1.909× | 1.006× |
+| RTX 4060 Ti | 1.774 → 1.434 | 1.238× | 7.323 → 3.200 | 2.288× | 0.999× |
+| RTX 4070 Ti | 1.568 → 1.155 | 1.358× | 4.940 → 2.557 | 1.932× | 0.998× |
+| RTX 4070 Ti SUPER | 1.619 → 1.198 | 1.352× | 4.444 → 2.389 | 1.860× | 1.001× |
+| RTX 4090 | 1.760 → 1.294 | 1.360× | 3.070 → 1.856 | 1.654× | 1.065× |
+| RTX 5070 Ti | 1.493 → 1.026 | 1.456× | 4.044 → 2.028 | 1.994× | 1.000× |
+| RTX 5090 | 1.379 → 0.869 | 1.588× | 2.586 → 1.538 | 1.681× | 1.173× |
+
+- **Decision.** Stack on WFR02. Resolve one or four partial dots per stream on the host for both RMS and weighted means. Keep the existing loop for other split counts. The reduction order and workspace layout stay unchanged. This measures the geometry change on top of the format-aware quantizer. The combined direct control against be4cf0f8b measured 1.504× geometric mean over 56 cells on eight GPUs. Checked both code planes, scales, any consumed group sums, inverse RMS values and optional inject rows bitwise for one and four splits, including untimed wider controls.

@@ -466,8 +466,7 @@ __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
 // had its own.
 template <int Rows, int N>
 __device__ __forceinline__ void add_slices(const Params& a, const float* from, long long stride,
-                                           float (&sums)[N][Rows]) {
-    const int splits = a.splits();
+                                           float (&sums)[N][Rows], int splits) {
     for (int j = 0; j < splits; j += 4) {
         float v[N][4][Rows] = {};
 #pragma unroll
@@ -493,9 +492,10 @@ __device__ __forceinline__ void add_slices(const Params& a, const float* from, l
 }
 
 // 1 / rms of a stream of a column.
-__device__ __forceinline__ float column_rstd(const Params& a, int column, int stream) {
+__device__ __forceinline__ float column_rstd(const Params& a, int column, int stream, int splits) {
     float sum[1][1] = {};
-    add_slices(a, a.squares + (static_cast<long long>(column) * S + stream) * a.splits(), 1, sum);
+    add_slices(a, a.squares + (static_cast<long long>(column) * S + stream) * splits, 1, sum,
+               splits);
     return rsqrtf(sum[0][0] * a.per_value + a.mix.eps);
 }
 
@@ -506,10 +506,10 @@ struct Mean {
     float dots[S][Rows] = {};
     float y[Rows]       = {};
 
-    __device__ __forceinline__ void load(const Params& a, int column, int row) {
+    __device__ __forceinline__ void load(const Params& a, int column, int row, int splits) {
         const long long rows = a.mix.rows;
-        add_slices(a, a.part + static_cast<long long>(column) * S * a.splits() * rows + row, rows,
-                   dots);
+        add_slices(a, a.part + static_cast<long long>(column) * S * splits * rows + row, rows, dots,
+                   splits);
     }
 
     __device__ __forceinline__ void add(const float* rstd) {
@@ -573,8 +573,11 @@ struct LoCodes {
 };
 
 // A warp a group of 32 of lo, and one for the inject rows.
-template <bool Sum>
+// The normal 2048-wide stream has one four-slice turn or four
+// independent dots. Retain the dynamic reduction for larger streams.
+template <int Splits, bool Sum>
 __global__ void __launch_bounds__(kReducers) reduce_kernel(Params a) {
+    const int splits = Splits ? Splits : a.splits();
     const Int8Mix& m = a.mix;
     __shared__ float rstd[S];
     pdl::trigger_dependents();
@@ -583,10 +586,10 @@ __global__ void __launch_bounds__(kReducers) reduce_kernel(Params a) {
     Column& out = a.columns[t];
     Mean<1> row;
     if (tid < S) {
-        rstd[tid]     = column_rstd(a, t, tid);
+        rstd[tid]     = column_rstd(a, t, tid, splits);
         out.rstd[tid] = rstd[tid];
     }
-    if (tid < m.rows) { row.load(a, t, tid); }
+    if (tid < m.rows) { row.load(a, t, tid, splits); }
     __syncthreads();
     row.add(rstd);
 
@@ -660,9 +663,11 @@ __device__ __forceinline__ void reduce_columns(const Params& a, Stage& stage) {
     const bool live    = column < m.tokens;
     const bool injects = tid < S / 2 * m.tokens && blockIdx.x == 0 && m.rows > L;
     Mean<2> two, apart;
-    if (live) { two.load(a, column, row); }
-    if (injects) { apart.load(a, tid / (S / 2), L + 2 * (tid % (S / 2))); }
-    if (tid < S * m.tokens) { stage.rstd[tid / S][tid % S] = column_rstd(a, tid / S, tid % S); }
+    if (live) { two.load(a, column, row, a.splits()); }
+    if (injects) { apart.load(a, tid / (S / 2), L + 2 * (tid % (S / 2)), a.splits()); }
+    if (tid < S * m.tokens) {
+        stage.rstd[tid / S][tid % S] = column_rstd(a, tid / S, tid % S, a.splits());
+    }
     __syncthreads();
     two.add(stage.rstd[column]);
     if (injects) {
@@ -865,8 +870,10 @@ void launch(Params a, int bands, cudaStream_t stream) {
     if constexpr (NT == 1 && kReducedColumns > 0) {
         if (tokens <= kReducedColumns) { return up(std::true_type{}); }
     }
-    CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kReducers), 0, stream},
-                                     reduce_kernel<kHasMin<F>>, a));
+    const auto reduce = a.splits() == 1   ? reduce_kernel<1, kHasMin<F>>
+                        : a.splits() == 4 ? reduce_kernel<4, kHasMin<F>>
+                                          : reduce_kernel<0, kHasMin<F>>;
+    CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kReducers), 0, stream}, reduce, a));
     up(std::false_type{});
 }
 
