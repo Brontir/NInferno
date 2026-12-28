@@ -16,7 +16,8 @@ int q5_a16_conformance() {
                                                   97, 129, 161, 193, 257, 513};
     constexpr std::array<std::int32_t, 13> interiors{1,  2,   3,   7,   13,  20,  40,
                                                      80, 112, 144, 224, 768, 1024};
-    constexpr std::array<std::int32_t, 9> graphs{13, 40, 80, 112, 192, 513, 545, 609, 705};
+    constexpr std::array<std::int32_t, 18> graphs{13,  40,  80,  95,  96,  112, 191, 192, 513,
+                                                  545, 577, 607, 608, 609, 673, 703, 704, 705};
     constexpr std::array<std::int32_t, 0> no_starts{};
     constexpr std::array<std::int32_t, 7> full{8, 13, 32, 40, 80, 112, 192};
     int failures = 0;

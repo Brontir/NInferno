@@ -128,6 +128,174 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - Decision: open. The study (step 7) writes a counted-instruction prediction before the kernel
   (step 8).
 
+### WL509–516. Decode contiguous Q5 MMA stripes per lane
+
+The Q5 BF16 MMA tiles currently give each warp one row of 64
+weights and decode one signed pair per lane. Four adjacent lanes
+load the same scale and high byte and issue four independent
+shared writes. Give one lane an adjacent eight-code stripe using
+the existing Q5MmaDecodeAtom and a single 16-byte vector store.
+Try four-code and eight-code stripes, aligned pair32 scale reads
+and exact integer-to-float decoding with high-bit sign separation.
+Preserve the complete FP32 dot order and original scale precision.
+For the 64×128 tile the per-step loop falls from sixteen row
+passes per warp to four. Predict 1.10–1.40× over the registered
+schedules if decode dominates, smaller for bandwidth-limited grids.
+Require exact bytes, all legal registered siblings in the same
+non-sliced reduction order, 1.05× aggregate and no persistent
+loss >2%. Check other Q5 users including LinearAdd before shipping.
+
+### WL517–526. Rebalance Q5 row ownership and materialization
+
+WL510 improved 32-row tiles by 15–29%, but R64 T128 retained
+only four warps and regressed by 7–8% at T384–512. At 160
+registers per thread this 46 KiB CTA is limited to four active
+warps for each of two resident CTAs. Try eight warps, reducing
+the 128 FP32 accumulators per lane to 64 and doubling parallelism
+for the same staged input. Compare 32- and 16-row warp heights,
+each with paired vs striped decode. Probe independent transfer
+to R32 T128 and R64 T96. Forecast 1.15–1.40× over the original
+if lane parallelism outweighs the increased ldmatrix traffic.
+Keep the same byte and performance gates.
+
+### WL527–532. Q5 32-row full-width MMA transfer
+
+The 8-warp 16×32 variant (WL518) gained 1.23–1.35× for
+32-row tiles, while 64×128 still lost up to 3%. Leave 64×128
+alone. Compare this nominee across each registered R32 T128
+projection and its pointwise residual epilogue, with R64 T128
+and R64 T96 K128 as physical sibling tiles. Compare the R32
+T32 K128 residual projection as a transfer check. Require
+same bytes and gates, warm and cycling matrices, use only
+feature or geometry constraints supported by independent reruns.
+
+### WL554–571. Q5 scale slabs and deep row-panel staging
+
+WL527 beat registered R32 T128 by 1.13–1.34×, but the wider
+siblings were faster on several intervals. A K64 tile re-reads
+the same two scales for two rows of K steps, and K128 reloads
+the same aligned pair twice in one step. Instead stage eight
+scales per aligned 16-byte copy every eight groups. Alternate
+slots at slab boundaries to protect in-flight reads. Probe K128
+with one activation stage, one or two weight stages, several
+warp layouts and preloaded high bytes. Preserve legal fallback
+for incomplete rows, unaligned scales or short K. Predict up to
+1.25× over the stripe-only pilot on masked widths, require the
+same byte and performance gates against registered siblings.
+
+### WL582–588. Transfer slab decode across both Q5 consumers
+
+The one-stage R64 T96 K128 tile with 32×16 warps improved
+over its paired-load sibling by 15–33% at N5120 K6144 and 28%
+for the residual update at K17408. At T161–192 the R64 T64
+K128 variant also beat the physical R64 T96 sibling by up to
+55%. Freeze a transfer probe of both sizes on Linear and
+LinearAdd including against the registered R32 T128 launch and
+alternate R64. Include T97–128 and larger existing 96- and
+128-column schedules for transfer, accept only complete rows
+and scales with suitable pointer and group alignment.
+Expect 1.10–1.40× over the best. Same gates apply.
+
+### WL593–599. Q5 scale-panel occupancy across both epilogues
+
+WL582's 64×96 tile lost on SM120. Its 384-thread CTA used 88
+registers per thread on SM120 and 64 on SM89. The two CTAs
+allowed by shared memory need 67,584 registers on SM120, over
+the 65,536 limit. Require two blocks in launch bounds there as
+well. Both 64×64 K128 and 64×96 K128 staging fit this occupancy.
+Choose 96 columns only when that removes a CTA wave at two
+blocks per SM. Check a 96-column schedule with six warps and
+the wide 128-column route as alternatives. Also exercise the
+32×32 K128 pointwise residual winner, including alternative
+schedules and masked tails. Forecast >=1.10× over the strongest
+matched alternative in T161–192 and >1.05× for T193–256 where
+the old width is nearly full. Same numerical and transfer gates.
+
+### WL604. Check integrated Q5 slab decode
+
+A production specialization uses a 16-byte scale row for eight
+groups, protected by the same weight-stage slots. Restrict its
+admission to fully aligned K/rows on native BF16 tensor hardware.
+Compare using the existing contiguous Q5 decoder with the pilot's
+nibble-minus-sign result and require no lost gains after code
+integration, including the pointwise residual epilogue.
+
+### WL617. Transfer a shared Q5 scale panel to projection and residual
+
+At T193–256 and in the wide R64 route the earlier proposal
+loses to at least one matched schedule (as low as 0.923×).
+Keep those dispatches intact. Check only the three-tile T65–96
+R32 T32 residual and the two-tile T161–192 R32 T128 projection
+and residual. The latter can remove one quarter of scheduled
+columns with two 96-column or three 64-column tiles. Use the
+96-column tile only if it saves a two-block wave. Require
+1.05× over the best equal-arithmetic alternative, exact bytes
+on every width, no repeatable losses over 2%, and transfer
+to cycling weights. Also time adjacent sliced-K launches for
+context. They apply scales after the partial dot products and
+cannot serve as a byte oracle. Forecast 1.10–1.35×.
+
+### WL647. Real-weight holdout for WL617
+
+Replay the Qwen3.8 27B DFlash2 layer 0 down projection,
+materialized as Q5 G64 with the repository converter. Use
+seeded BF16 activations and both the identity and pointwise
+residual epilogues at all 32 admitted widths. Forecast at
+least 1.10× on the local native BF16 device. Require the
+same exact-byte gate and relative L2 under 1/256 against
+sampled FP64 dots on the rounded BF16 weights.
+
+**Outcome (WL617 and WL647).** One shared specialization,
+limited to native BF16 tensor hardware, complete K512 weight
+panels, complete 64-row groups and 16-byte aligned scales.
+Stock `be4cf0f8b` stays in place outside the two admitted
+bands, including the separately rounded residual collective.
+
+Two CUDA Graph A/B/B/A runs per case with ten warmed event
+samples per leg, medians within each leg, mean A / mean B per
+run and geometric mean across runs and cases. All ratios below
+are kernel times only. The seven boards were 3090, 4060 Ti,
+4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090. Tested all
+161–192 widths for both 5120×6144 and 5120×17408 projections
+and pointwise additions, plus all 65–96 widths for the 6144-K
+pointwise addition. Every output byte and trailing guard agreed.
+
+| Comparison | Cases | Geomean | Minimum |
+| --- | ---: | ---: | ---: |
+| Registered schedule, same weights | 1120 | 1.6609× | 1.0911× |
+| Fastest matched non-sliced schedule | 1120 | 1.3039× | 1.0344× |
+| Registered, cycling ≥128 MiB of codes | 140 | 1.6143× | 1.0299× |
+| Unchanged dispatch controls | 84 | 1.0005× | 0.9821× |
+| DFlash2 layer 0 down projection | 64 | 1.4041× | 1.2931× |
+
+The matched comparison takes the smallest paired ratio for
+each case among the R32 T128, R64 T96 and R64 T128 kernels.
+R32 T32 is included throughout T65–96 and at T161,176,191,192.
+The epilogue and reduction order are identical within each
+comparison. 1111/1120 reached 1.05× even against this set.
+The 4090 identity projection at K6144 T191 took 301.31 → 107.86
+µs. On the 4070 Ti the corresponding instruction count fell
+from 71.4M to 55.3M and global-load sectors from 14.68M to
+8.26M. The measured matched gain met the 1.10–1.35× forecast.
+
+This establishes a gain for the existing scaled-weight BF16
+contraction. A separate timing of nearby sliced-K schedules
+used a different numerical algorithm, scaling partial dots
+in FP32. That alternative was faster at 71 of 140 sampled
+points, by more than 2% at 63. Its best time divided by the
+panel time averaged 0.9879× (minimum 0.6776×). There is no
+claim to be fastest across the two numerical algorithms.
+
+The real-weight holdout used Qwen3.8 27B DFlash2 BF16 weights
+converted by `quantize_grouped_rows(kQ5)`, seeded synthetic
+activations and both epilogues on the 4070 Ti. All 64 widths
+and epilogues were byte-identical to stock. The largest
+relative L2 against sampled FP64 dots on the rounded weights
+was 0.001779. The projection and addition conformance tests
+passed, including graph tails. Compute Sanitizer memcheck,
+racecheck and synccheck passed on a reduced three-panel case
+for all three layouts.
+
 ### D. Gemma 4 int8 KV plane for sm_75/80/86 (#619 steps 9-10)
 - Regime: Gemma 4 attention below sm_89 (`kGemma4Fp8Hardware = arch >= 89`). The KV stays BF16
   there, which means twice the bytes and half the context.
