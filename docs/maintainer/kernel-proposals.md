@@ -2394,3 +2394,52 @@ times. No model-level timing is inferred.
   1.356x. All four planes matched including padding. 450 unchanged controls
   measured 1.000x, minimum 0.982x. Using the split for all sizes instead
   regressed to 0.913x with two warps on the 4060 Ti screening run.
+
+### W3S36 (2026-12-28) — move three Hadamard axes into registers
+
+- **Regime.** Rotated KV append D256. Each warp has eight scalar FP32 streams.
+- **Counted law.** Each field reads eight strided BF16 values and uses 40
+  shuffles. Read contiguous eight-value packets, work the first three radix-2
+  axes locally and leave the remaining five to shuffles. The resulting packets
+  can feed G16 pairs directly without shared transposition. Preserve the original
+  FP32 order, including signed zeros and subnormals. Evaluate the K8V4 key leg
+  separately because it emits byte stripes, and include prior plane splitting.
+- **Frozen gate.** Expect >=1.1x for native 4-bit values in prefill and >=1.05x
+  group median. Require exact bytes and no repeated control loss beyond 2%.
+- Contiguous packets for both 4-bit planes won on larger calls. Changing
+  K8V4's FP8 store too showed a repeated loss on a screening board. Leave that
+  leg alone. The public full append accepts unaligned BF16 sources, so guard
+  vector reads and exercise scalar tails explicitly before accepting.
+- Guarded aligned loads passed the unaligned controls and the symmetric path.
+  K8V4 lost on batched Blackwell controls when K and V used different lane layouts.
+  Keep the original K8V4 codec and test packet rotation only on symmetric NVFP4.
+
+### W3S37 (2026-12-28) — encode K8V4 keys as warp packets
+
+- **Regime.** Asymmetric K8V4 append on W3S35, including the two-warp decode
+  route and the tiled prefill path. Separate K encoding was absent from W3S36.
+- **Counted law.** Every K lane owns eight floats but currently emits eight
+  scatter stores. Use a contiguous H8 packet, convert four FP8 pairs then issue
+  one uint2. Compare to the original strided K and V and to packet V alone.
+- **Frozen gate.** Expect 1.15x on wider native FP8 prefill. Require >=1.05x
+  group median, exact cache bytes and no repeated control loss beyond 2%.
+  Scalar fallback must accept unaligned source and output pointers.
+- **Rejected.** Paired FP8 key compression regressed to 0.932x on the masked
+  screening controls. Retain the previous K8V4 path.
+
+#### W3S36 continued
+
+- The full API checks contiguity only, so exercise shifted code pointers as
+  well. Compare old aligned output to the same bytes from an offset destination. The initial
+  unchanged K8V4 control had one 0.971x pair, so recheck the complete code.
+- A per-lane unaligned destination check produced repeated losses on
+  otherwise unchanged K8V4, minimum 0.959x. Move this check to the launcher,
+  using the standard eight-warp fallback geometry with scalar code writes
+  only when necessary. Recheck all aligned controls and offset pointers.
+- **Measured.** Across nine boards the wider NVFP4 calls measured 1.078x
+  (1.024–1.261x), 202/225 at >=1.05x. The 128+ token slice
+  gave 1.079x, 126/162 at >=1.05x. On the two native FP4 boards the wider
+  geometry reached 1.116x, 40/40 at >=1.05x, meeting the native forecast.
+  Short NVFP4 measured 1.022x (minimum 0.981x). The unchanged asymmetric
+  schedule measured 1.000x across 522 controls, minimum 0.975x. No cell
+  repeated below 0.98x. Exact code and scale bytes on all nine devices.

@@ -371,7 +371,8 @@ void encode_full_group(const std::vector<float>& source, std::size_t source_base
         scale_bits;
 }
 
-int full_append_case(int kv_heads, KvCacheStorage storage, int tokens = 3) {
+int full_append_case(int kv_heads, KvCacheStorage storage, int tokens = 3,
+                     bool offset_source = false, bool offset_codes = false) {
     const TestCacheLayout layout = test_cache_layout(storage);
     const int first_position     = tokens >= 128 ? 61 : 63;
     const int logical_pages      = (first_position + tokens + kPage - 1) / kPage;
@@ -454,16 +455,24 @@ int full_append_case(int kv_heads, KvCacheStorage storage, int tokens = 3) {
         input_v[i] = f32_to_bf16(host_v[i]);
     }
 
+    if (offset_source) {
+        input_k.insert(input_k.begin(), 0);
+        input_v.insert(input_v.begin(), 0);
+    }
     DeviceBuffer d_k         = to_device(input_k);
     DeviceBuffer d_v         = to_device(input_v);
     DeviceBuffer d_positions = to_device(positions);
     DeviceBuffer d_mapping   = to_device(mapping);
-    Tensor k(d_k.p, DType::BF16, {kFullHeadDim, kv_heads, tokens});
-    Tensor v(d_v.p, DType::BF16, {kFullHeadDim, kv_heads, tokens});
+    Tensor k(static_cast<std::uint16_t*>(d_k.p) + int(offset_source), DType::BF16,
+             {kFullHeadDim, kv_heads, tokens});
+    Tensor v(static_cast<std::uint16_t*>(d_v.p) + int(offset_source), DType::BF16,
+             {kFullHeadDim, kv_heads, tokens});
     Tensor position_tensor(d_positions.p, DType::I32, {tokens});
 
-    GuardedDeviceBuffer cache_k(k_code_count * dtype_size(layout.key.code_dtype));
-    GuardedDeviceBuffer cache_v(v_code_count * dtype_size(layout.value.code_dtype));
+    GuardedDeviceBuffer cache_k(k_code_count * dtype_size(layout.key.code_dtype),
+                                offset_codes ? 257 : 256);
+    GuardedDeviceBuffer cache_v(v_code_count * dtype_size(layout.value.code_dtype),
+                                offset_codes ? 257 : 256);
     GuardedDeviceBuffer scale_k(
         layout.key.scale_extent == 0 ? 1 : k_scale_count * dtype_size(layout.key.scale_dtype));
     GuardedDeviceBuffer scale_v(
@@ -708,9 +717,9 @@ int full_append_case(int kv_heads, KvCacheStorage storage, int tokens = 3) {
                               " T=" + std::to_string(tokens) +
                               " P=" + std::to_string(first_position);
     failures += verify_exact((label + " input k unchanged").c_str(),
-                             from_device<std::uint16_t>(d_k, input_count), input_k);
+                             from_device<std::uint16_t>(d_k, input_k.size()), input_k);
     failures += verify_exact((label + " input v unchanged").c_str(),
-                             from_device<std::uint16_t>(d_v, input_count), input_v);
+                             from_device<std::uint16_t>(d_v, input_v.size()), input_v);
     failures += verify_exact((label + " positions unchanged").c_str(),
                              from_device<std::int32_t>(d_positions, positions.size()), positions);
     failures += verify_exact((label + " block table unchanged").c_str(),
@@ -1648,6 +1657,10 @@ int main(int argc, char** argv) {
     failures += full_append_case(2, KvCacheStorage::Int8Group64, 129);
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 129);
     failures += full_append_case(2, KvCacheStorage::Nvfp4Group16, 129);
+    failures += full_append_case(2, KvCacheStorage::Nvfp4Group16, 129, true);
+    failures += full_append_case(4, KvCacheStorage::Nvfp4Group16, 3, true);
+    failures += full_append_case(2, KvCacheStorage::Nvfp4Group16, 129, false, true);
+    failures += full_append_case(4, KvCacheStorage::Fp8KeyNvfp4Value, 3, true, true);
     failures += full_append_case(2, KvCacheStorage::Fp8KeyNvfp4Value, 127);
     failures += full_append_case(2, KvCacheStorage::Fp8KeyNvfp4Value, 128);
     failures += full_append_case(2, KvCacheStorage::Fp8KeyNvfp4Value, 129);

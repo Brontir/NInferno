@@ -19,7 +19,7 @@
 
 namespace ninferno::ops {
 
-template <typename Geometry, bool Split = false>
+template <typename Geometry, bool Split = false, bool ByteStores = false>
 __device__ __forceinline__ void kv_cache_append_full_k8v4_row(
     const __nv_bfloat16* __restrict__ k, const __nv_bfloat16* __restrict__ v,
     std::uint8_t* __restrict__ cache_k, std::uint8_t* __restrict__ cache_v,
@@ -58,12 +58,13 @@ __device__ __forceinline__ void kv_cache_append_full_k8v4_row(
             values[r] = __bfloat162float(v[kv_cache_nvfp4_src_index<Geometry>(kv_head, d, token)]);
         }
         normalized_hadamard_d256_inplace(values, lane);
-        kv_cache_store_rotated_nvfp4<Geometry>(values, scratch, cache_v, scale_v, physical_page,
-                                               kv_head, page_offset, lane);
+        kv_cache_store_rotated_nvfp4<Geometry, ByteStores>(
+            values, scratch, cache_v, scale_v, physical_page, kv_head, page_offset, lane);
     }
 }
 
-template <typename Geometry, typename Metadata, bool MultiBatch = false, bool Split = false>
+template <typename Geometry, typename Metadata, bool MultiBatch = false, bool Split = false,
+          bool ByteStores = false>
 __launch_bounds__(256) __global__
     void kv_cache_append_full_k8v4_kernel(const __nv_bfloat16* __restrict__ k,
                                           const __nv_bfloat16* __restrict__ v,
@@ -97,7 +98,7 @@ __launch_bounds__(256) __global__
     const std::int32_t* block_table = metadata.block_table();
     int physical_page               = lane == 0 ? paged_kv_physical_page(block_table, position) : 0;
     physical_page                   = __shfl_sync(FullMask, physical_page, 0);
-    kv_cache_append_full_k8v4_row<Geometry, Split>(
+    kv_cache_append_full_k8v4_row<Geometry, Split, ByteStores>(
         k, v, cache_k, cache_v, scale_k, scale_v, token, kv_head, physical_page,
         position & kPagedKVPageMask, lane, scratch[warp]);
 }
