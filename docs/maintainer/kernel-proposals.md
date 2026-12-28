@@ -3903,3 +3903,24 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | RTX 5090 | 10.348 → 9.269 | 12.731 → 12.644 | 1.078× | 1.007× |
 
 - **Decision.** Apply on full 1,024-token passes when the working set fits in L2. Shorter and nonresident trials on the same nine GPUs averaged 1.060× with a 0.913× minimum. Keep the existing single grid there, including on GV100, 2080 Ti and 3090 for these shapes.
+
+### W3F27. Transpose GDN chain cooperation to keep only live rows
+- **Regime and cost law.** After separating the expensive fold stage, wide control CTAs still reserve six MMA outputs and load 96 weight rows even when the prompt has 16 or 32 heads. Compile the exact number of 16-row tiles for the common head groups, including the dominant 32-head case, and avoid inactive staged operands.
+- **Frozen prediction.** 1.15× on short and medium prompt controls with at most 32 heads. Compare both prior single-grid and W3F23 producer/fold, using the faster for acceptance.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.087× geometric mean over 756 GPU and shape pairs. Minimum 0.978×. Before is the W3F23 choice of a single grid or separate fold, inclusive of the fold in both cases. After changes only the projection work per wide control CTA, with no change to dispatch between fold schedules.
+- **Method.** CUDA Graph replays with 24 control operations at T33, 12 at T64–128 and six at larger widths. Each cell uses the same schedule as its baseline. The single-grid and separate-fold trials are alternatives for the same change. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | D2048 T64 Q8 in μs | D4096 T1024 BF16 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 27.349 → 24.448 | 154.880 → 143.531 | 1.112× | 1.045× |
+| RTX 2080 Ti | 9.843 → 8.561 | 84.905 → 77.673 | 1.154× | 1.065× |
+| RTX 3090 | 7.973 → 7.307 | 51.992 → 47.613 | 1.105× | 1.000× |
+| RTX 4060 Ti | 5.717 → 5.217 | 44.612 → 41.649 | 1.087× | 1.003× |
+| RTX 4070 Ti | 5.818 → 5.337 | 27.461 → 25.121 | 1.087× | 1.008× |
+| RTX 4070 Ti SUPER | 5.924 → 5.419 | 26.227 → 23.635 | 1.092× | 0.996× |
+| RTX 4090 | 5.797 → 5.291 | 16.880 → 15.511 | 1.086× | 0.983× |
+| RTX 5070 Ti | 5.641 → 5.429 | 22.127 → 20.755 | 1.032× | 0.978× |
+| RTX 5090 | 5.808 → 5.489 | 12.607 → 12.144 | 1.031× | 0.984× |
+
+- **Decision.** For T>32 select a 32-row or 64-row capacity when it covers 2H. Keep the 96-row implementation for larger projections. Widths up to 32 continue to use their existing unchained path.
