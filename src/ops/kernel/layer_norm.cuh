@@ -98,9 +98,9 @@ __launch_bounds__(Block) __global__
 }
 
 template <int Block>
-__global__ void layer_norm_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
-                                  const __nv_bfloat16* bias, __nv_bfloat16* out, std::int32_t d,
-                                  std::int64_t rows, float eps) {
+__device__ __forceinline__ void layer_norm_row(const __nv_bfloat16* x, const __nv_bfloat16* weight,
+                                               const __nv_bfloat16* bias, __nv_bfloat16* out,
+                                               std::int32_t d, std::int64_t rows, float eps) {
     const std::int64_t row = static_cast<std::int64_t>(blockIdx.x);
     if (row >= rows) { return; }
     const std::int64_t base = row * d;
@@ -165,6 +165,13 @@ __global__ void layer_norm_kernel(const __nv_bfloat16* x, const __nv_bfloat16* w
         out[base + i] =
             __float2bfloat16_rn(value * __bfloat162float(weight[i]) + __bfloat162float(bias[i]));
     }
+}
+
+template <int Block>
+__global__ void layer_norm_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
+                                  const __nv_bfloat16* bias, __nv_bfloat16* out, std::int32_t d,
+                                  std::int64_t rows, float eps) {
+    layer_norm_row<Block>(x, weight, bias, out, d, rows, eps);
 }
 
 } // namespace ninferno::ops

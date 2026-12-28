@@ -5,6 +5,7 @@
 #include "core/device.h"
 #include "ops/common/mma.cuh"
 #include "ops/common/warp.cuh"
+#include "ops/kernel/layer_norm.cuh"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -52,26 +54,46 @@ row_at(const __nv_bfloat16* base, const Gemma4KvAddress& a, int binding, int p, 
 
 // ---- keys -------------------------------------------------------------------------------------
 
-__global__ __launch_bounds__(kDim) void index_keys_kernel(const __nv_bfloat16* k_raw,
-                                                          const __nv_bfloat16* weight,
-                                                          const __nv_bfloat16* bias, float eps,
-                                                          const std::int32_t* positions, int width,
-                                                          Gemma4KvAddress a, __nv_bfloat16* keys) {
+struct QueryNorm {
+    const __nv_bfloat16* input;
+    const __nv_bfloat16* weight;
+    const __nv_bfloat16* bias;
+    __nv_bfloat16* out;
+    int dimension;
+};
+
+template <bool Joint = false>
+__global__ __launch_bounds__(Joint ? 256 : kDim) void index_keys_kernel(
+    const __nv_bfloat16* k_raw, const __nv_bfloat16* weight, const __nv_bfloat16* bias, float eps,
+    const std::int32_t* positions, int width, Gemma4KvAddress a, __nv_bfloat16* keys,
+    QueryNorm query = {}) {
+    if constexpr (Joint) {
+        if (blockIdx.y != 0) {
+            layer_norm_row<256>(query.input, query.weight, query.bias, query.out, query.dimension,
+                                gridDim.x, eps);
+            return;
+        }
+    }
     __shared__ float scratch[kDim / 32];
     const int t = blockIdx.x, d = threadIdx.x;
     const int b = t / width, j = t % width;
     if (!gemma4_kv_stores(a, b, j)) return;
-    const float x    = __bfloat162float(k_raw[static_cast<std::int64_t>(t) * kDim + d]);
+    // A joint grid uses 256 threads per block. The upper half still
+    // participates in every barrier, but owns no key channel.
+    const bool active = d < kDim;
+    const float x =
+        active ? __bfloat162float(k_raw[static_cast<std::int64_t>(t) * kDim + d]) : 0.0F;
     const auto total = [&](float v) {
         v = warp_sum(v);
         __syncthreads();
-        if ((d & 31) == 0) scratch[d >> 5] = v;
+        if (active && (d & 31) == 0) scratch[d >> 5] = v;
         __syncthreads();
         return scratch[0] + scratch[1] + scratch[2] + scratch[3];
     };
     const float mean = total(x) / kDim;
     const float diff = x - mean;
     const float var  = total(diff * diff) / kDim;
+    if (!active) return;
     const float y =
         diff * rsqrtf(var + eps) * __bfloat162float(weight[d]) + __bfloat162float(bias[d]);
     const int binding  = gemma4_kv_binding(a, b);
@@ -609,6 +631,47 @@ void require_bf16(const Tensor& x, const char* op, const char* name) {
 
 } // namespace
 } // namespace detail::dsa
+
+bool try_dsa_prepare_index(const Tensor& k_raw, const Tensor& norm_weight, const Tensor& norm_bias,
+                           float eps, const Tensor& positions, int batch,
+                           const DsaIndexCache& cache, const DsaQueryNorm& query,
+                           cudaStream_t stream) {
+    using namespace detail::dsa;
+    const int h = query.input.ne[0], t = k_raw.ne[1];
+    if (h < 2048 || h > 8192 || h % 128 != 0 || t < 1 || t > 64 || batch < 1 || t % batch != 0 ||
+        !(eps > 0) || !std::isfinite(eps))
+        return false;
+    const auto valid = [](const Tensor& x, int width, int rows = 1) {
+        return x.data && x.dtype == DType::BF16 && x.ne[0] == width && x.ne[1] == rows &&
+               x.ne[2] == 1 && x.ne[3] == 1 && x.is_contiguous();
+    };
+    if (!valid(k_raw, kDim, t) || !valid(norm_weight, kDim) || !valid(norm_bias, kDim) ||
+        !valid(query.input, h, t) || !valid(query.weight, h) || !valid(query.bias, h) ||
+        !valid(query.output, h, t) || positions.dtype != DType::I32 || !positions.data ||
+        !positions.is_contiguous() || positions.numel() != t || !cache.keys.data ||
+        overlaps(query.output, cache.keys))
+        return false;
+    for (const Tensor* x :
+         {&k_raw, &norm_weight, &norm_bias, &positions, &cache.rows, &cache.stored,
+          &cache.block_tables, &query.input, &query.weight, &query.bias}) {
+        if (x->data && (overlaps(query.output, *x) || overlaps(cache.keys, *x))) return false;
+    }
+    const auto binding =
+        detail::gemma4_kv_binding(as_layer(cache), kDim, 1, "try_dsa_prepare_index");
+    if (binding.fp8) return false;
+    const QueryNorm q{static_cast<const __nv_bfloat16*>(query.input.data),
+                      static_cast<const __nv_bfloat16*>(query.weight.data),
+                      static_cast<const __nv_bfloat16*>(query.bias.data),
+                      static_cast<__nv_bfloat16*>(query.output.data), h};
+    index_keys_kernel<true><<<dim3(t, 2), 256, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(k_raw.data),
+        static_cast<const __nv_bfloat16*>(norm_weight.data),
+        static_cast<const __nv_bfloat16*>(norm_bias.data), eps,
+        static_cast<const std::int32_t*>(positions.data), t / batch, binding.address,
+        static_cast<__nv_bfloat16*>(cache.keys.data), q);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
 
 void dsa_index_keys(const Tensor& k_raw, const Tensor& norm_weight, const Tensor& norm_bias,
                     float eps, const Tensor& positions, std::int32_t batch,

@@ -191,21 +191,29 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
     Tensor selected, selected_count;
     if (indexer != nullptr && index != nullptr) {
         const std::int32_t ih = c.indexer_heads, id = c.indexer_dim, top_k = c.indexer_top_k;
-        {
+        const auto prepare = [&](Tensor* normed) {
             auto key_scope = work.scope();
             Tensor raw     = work.alloc(DType::BF16, {id, t});
             project(input, indexer->key, raw);
+            if (normed &&
+                ops::try_dsa_prepare_index(
+                    raw, indexer->key_norm, indexer->key_norm_bias, c.indexer_eps, pos, batch,
+                    *index,
+                    {input, indexer->query_input_norm, indexer->query_input_norm_bias, *normed}, s))
+                return;
             ops::dsa_index_keys(raw, indexer->key_norm, indexer->key_norm_bias, c.indexer_eps, pos,
                                 batch, *index, s);
-        }
+            if (normed)
+                ops::layer_norm(input, indexer->query_input_norm, indexer->query_input_norm_bias,
+                                c.indexer_eps, *normed, s);
+        };
         const auto max_keys = static_cast<std::int32_t>(envelope.max_visible_keys);
         if (max_keys > top_k) {
             selected          = work.alloc(DType::I32, {top_k, t});
             selected_count    = work.alloc(DType::I32, {t});
             auto select_scope = work.scope();
             Tensor normed     = work.alloc(DType::BF16, {input.ne[0], t});
-            ops::layer_norm(input, indexer->query_input_norm, indexer->query_input_norm_bias,
-                            c.indexer_eps, normed, s);
+            prepare(&normed);
             Tensor query   = work.alloc(DType::BF16, {id * ih, t});
             Tensor weights = work.alloc(DType::BF16, {ih, t});
             project(normed, indexer->query, query);
@@ -214,6 +222,8 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
             const float scale = 1.0F / std::sqrt(static_cast<float>(id) * static_cast<float>(ih));
             ops::dsa_select(query.view({id, ih, t}), weights, scale, pos, batch, *index, top_k,
                             max_keys, scratch, selected, selected_count, s);
+        } else {
+            prepare(nullptr);
         }
     }
     // NoPE, no q/k norm: the prepare only lays the queries out and appends the keys and values.
