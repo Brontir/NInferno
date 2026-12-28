@@ -683,9 +683,9 @@ It checks the source tree and archive again before writing. These comparisons de
 recorded measurement provenance. Collect fresh timings when the measured kernels change.
 
 The projections a fit is raced on are the [census](../../tools/bench/data/relative/census.jsonl):
-weight format, activation policy, epilogue, N and K, one line a shape. A shape recorded from
-a served model is raced at every width a decode or verify round takes, a shape that only
-spreads the geometry at fewer. A served shape names its models, each with its layers: the
+weight format, activation policy, epilogue, N and K, one line a shape. A served shape gets
+the common grid of widths even before any rounds are recorded. Shapes added for geometry
+alone get a smaller grid. A served shape names its models, each with its layers: the
 weights of that shape in the model, which is how many calls of it one round makes. The
 record alone cannot say that, since it names a shape once a graph capture. To bring a model
 in, run it once with `NINFERNO_PROJECTION_RECORD` and merge its generic decode shapes with
@@ -707,8 +707,8 @@ python3 tools/bench/relative_board.py --pci-id 0x2684 --run fit-run-01 \
 It asks the host for the menu of every census call on that board, races them 250 at a time
 and ends with `tools/bench/data/relative/races/<arch>-<chip>-<pci>.jsonl.gz` and its SHA-256.
 That file is the contribution: it names the chip and its SM count, never the GPU's UUID. An
-archive of the board that is already there is not written over. A full census is 67 chunks,
-many hours on one GPU, and a chunk's races are written when it ends: after an interruption
+archive of the board that is already there is not written over. A full census can take
+many hours on one GPU. Each chunk's races are written when it ends. After an interruption
 the same command keeps the finished chunks and goes on with the next one. Calls the
 frozen `train.jsonl.gz` holds of the board are left out, since a fit takes a query once.
 
@@ -813,6 +813,18 @@ The widths come from the served model itself: one server run a load, each with
 python3 tools/bench/relative_census.py widths --model unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_S \
   projections-c1.txt graphs-c1.txt projections-c8.txt graphs-c8.txt
 ```
+
+Both `relative_census.py calls` and `relative_board.py` append the recorded widths missing
+from the grid. A positive share in any model of the shape adds one query for that shape and
+width. The fit accepts 1 through 128 tokens. Widths outside that range are reported on stderr
+and skipped. The original grid stays first so the collector can reuse complete chunks of an
+earlier run. The host still checks admission and the collector skips frozen queries. New
+queries only contribute to a fit once their timings are collected.
+
+To time just the recorded widths missing from the base grid, generate the input for
+`route_race.py --fit-races` with
+`python3 tools/bench/relative_census.py calls --pci-id 0x2684 --extra-widths > extra.jsonl`.
+This filters by width alone. Check for duplicate queries before combining timing archives.
 
 Every load counts alike. The shares are the speculation profile's and the load's, not the
 board's: at one, two, four and eight sequences an RTX 5090 and an RTX 4090 agreed to 3 % of
