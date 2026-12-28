@@ -23,7 +23,6 @@
 #include "ninferno/ops/linear_pair.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/linear_swiglu.h"
-#include "ninferno/ops/prepare_masked_block.h"
 #include "ninferno/ops/prepare_ragged_prefix.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/rope.h"
@@ -375,13 +374,12 @@ void propose_dflash2_batch(DFlashBatchContext& state, qwen3_5::DFlashDecodeState
         Tensor ids                     = frame.proposal_ids.slice(1, 0, batch);
         Tensor positions               = frame.proposal_positions.slice(1, 0, batch);
         work.reset();
-        ops::prepare_masked_block(anchors, frontiers, valid_columns,
-                                  dimension(config.mask_token_id), ids, positions, stream);
         Tensor residual = work.alloc(DType::BF16, {dimension(target.hidden_size), width, batch});
         Tensor flat_residual = residual.view({dimension(target.hidden_size), columns});
-        ops::embedding(ids.view({columns}),
-                       qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding,
-                       flat_residual, stream);
+        ops::masked_embedding(
+            anchors, frontiers, valid_columns, dimension(config.mask_token_id),
+            qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding, ids, positions,
+            flat_residual, stream);
         for (std::size_t layer_index = 0; layer_index < weights.layers.size(); ++layer_index) {
             const auto& layer = weights.layers[layer_index];
             nvtx::ScopedRange layer_range(nvtx::Name::DFlashLayer, nvtx::Category::DFlash,
@@ -516,14 +514,12 @@ void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& f
         Tensor drafts             = frame.draft_tokens.slice(1, 0, batch_size);
 
         state.execution.work.reset();
-        ops::prepare_masked_block(anchors, frontiers, valid_columns,
-                                  dimension(config.mask_token_id), ids, positions,
-                                  state.execution.device.stream);
         Tensor residual =
             state.execution.work.alloc(DType::BF16, {dimension(target.hidden_size), columns});
-        ops::embedding(ids.view({columns}),
-                       qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding,
-                       residual, state.execution.device.stream);
+        ops::masked_embedding(
+            anchors, frontiers, valid_columns, dimension(config.mask_token_id),
+            qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding, ids, positions,
+            residual, state.execution.device.stream);
 
         for (int layer = 0; layer < dimension(config.num_hidden_layers); ++layer) {
             nvtx::ScopedRange layer_range(nvtx::Name::DFlashLayer, nvtx::Category::DFlash,

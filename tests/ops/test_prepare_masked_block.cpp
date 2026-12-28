@@ -1,6 +1,7 @@
 #include "core/device.h"
 #include <algorithm>
 #include "ninferno/ops/prepare_masked_block.h"
+#include "ninferno/ops/embedding.h"
 #include "ops/op_tester.h"
 
 #include <array>
@@ -131,6 +132,43 @@ int run_batch_case(int width, int batch, bool dense) {
     return failures;
 }
 
+int masked_dense(int rows, int width) {
+    constexpr int batch = 3, vocab = 17, mask = 16;
+    std::vector<std::int32_t> anchors = {3, 7, 3}, lengths = {31, 81, 123},
+                              valid = {1, width, (width + 1) / 2};
+    std::vector<std::uint16_t> h(vocab * rows), want(batch * width * rows);
+    for (std::size_t j = 0; j < h.size(); ++j) h[j] = static_cast<std::uint16_t>(j * 317 + 23);
+    std::vector<std::int32_t> expected_ids(width * batch), expected_pos(width * batch);
+    for (int b = 0; b < batch; ++b)
+        for (int c = 0; c < width; ++c) {
+            const int offset = b * width + c, id = c == 0 ? anchors[b] : mask;
+            expected_ids[offset] = id;
+            expected_pos[offset] = lengths[b] + std::min(c, valid[b] - 1);
+            std::copy_n(h.begin() + id * rows, rows, want.begin() + offset * rows);
+        }
+    auto aa = to_device(anchors), ll = to_device(lengths), vv = to_device(valid),
+         data = to_device(h);
+    GuardedDeviceBuffer ii(width * batch * 4), pp(width * batch * 4), yy(want.size() * 2);
+    Tensor ids(ii.data(), DType::I32, {width, batch}), pos(pp.data(), DType::I32, {width, batch});
+    Tensor out(yy.data(), DType::BF16, {rows, width * batch});
+    Weight table{};
+    table.qtype    = QType::BF16;
+    table.layout   = QuantLayout::Contiguous;
+    table.shape[0] = vocab;
+    table.shape[1] = rows;
+    table.ndim     = 2;
+    table.qdata    = data.p;
+    ops::masked_embedding(Tensor(aa.p, DType::I32, {batch}), Tensor(ll.p, DType::I32, {batch}),
+                          Tensor(vv.p, DType::I32, {batch}), mask, table, ids, pos, out, nullptr);
+    cuda_synchronize();
+    return verify_exact("masked rows", from_device<std::uint16_t>(yy.data(), want.size()), want) +
+           verify_exact("masked ids", from_device<std::int32_t>(ii.data(), expected_ids.size()),
+                        expected_ids) +
+           verify_exact("masked positions",
+                        from_device<std::int32_t>(pp.data(), expected_pos.size()), expected_pos) +
+           yy.verify_guards("rows") + ii.verify_guards("ids") + pp.verify_guards("positions");
+}
+
 } // namespace
 
 int main() {
@@ -149,6 +187,8 @@ int main() {
         for (int batch : {1, 8})
             for (bool dense : {false, true}) failures += run_batch_case(width, batch, dense);
     failures += run_batch_case(7, 3, false);
+    for (int d : {2047, 2816, 5120})
+        for (int w : {1, 7, 16}) failures += masked_dense(d, w);
 
     if (failures != 0) {
         std::cerr << "prepare_masked_block failures=" << failures << '\n';

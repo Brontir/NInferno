@@ -2271,3 +2271,49 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WS47. Gather masked proposal embeddings during block preparation
+
+- **Regime and law.** Qwen DFlash and DFlash2 and Dense DFlash generate an ID
+  and position for each masked proposal column, then immediately gather the target
+  table. The first ID is the row anchor. All others equal the scalar mask. Assign
+  each BF16 feature tile to one (request, column), derive the row index directly
+  and publish the ID and pinned-tail position from lane zero of tile zero.
+- **Prediction (frozen 2026-12-28).** Against prepare_masked_block plus the best
+  packed BF16 gather (68d44842a), 0.45–0.85 for D=1024–8192, W=2–16, B=1–8.
+  Exact BF16 copies, IDs, positions and guards. Require >=1.05x per target. Include
+  W=1, odd widths, misaligned views, clipped valid extents and repeated anchors with
+  no consistent >2% outside loss. Keep existing unsupported-format paths unchanged.
+
+### WS47a. Exercise intermediate proposal widths and wider embeddings
+
+- **Regime and law.** WS47 gained 1.411–1.860x on 109 local targets. Add widths
+  2816 and 5376 and intermediate proposal lengths to cover registered embedding
+  rows and tile tails.
+- **Prediction (frozen 2026-12-28).** Same WS47 gates. Include W=1 as a primary
+  target because the local dense launch also improved this degenerate width.
+
+- **GPU A/B.** Masked preparation plus 68d44842a gather vs fused. Two CUDA graph
+  ABBA runs per board, 64
+  pairs or fused launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Compact synthetic
+  97-row tables exercise anchor and mask addressing, including repeated tokens.
+  Check BF16 bytes, IDs, positions, guard zones and input vectors against the CPU
+  reference. These are isolated kernel timings, not full-model measurements.
+- **Observed.** 1692/1692 target cells reached 1.05x.
+  Each board has 188 targets and five odd-width or misaligned controls. Every
+  W=1–16 is present at D=5120. Also D=1024,1536,2048,2560,2816,3072,4096,5120,
+  5376,6144,8192 at W=1,2,4,8,16 and B=1,3,8. Keep the aligned BF16 path.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 188 | 2.91 | 1.71 | 1.446 | 1.687 | 1.831 | 0.997 |
+| 2080 Ti | 188 | 2.40 | 1.29 | 1.526 | 1.825 | 2.009 | 0.999 |
+| 3090 | 188 | 2.24 | 1.34 | 1.461 | 1.654 | 1.839 | 1.000 |
+| 4060 Ti | 188 | 1.72 | 1.04 | 1.299 | 1.657 | 1.778 | 0.999 |
+| 4070 Ti | 188 | 1.68 | 1.01 | 1.411 | 1.665 | 1.860 | 1.000 |
+| 4070 Ti Super | 188 | 1.76 | 1.05 | 1.368 | 1.677 | 1.847 | 1.000 |
+| 4090 | 188 | 1.88 | 1.11 | 1.509 | 1.678 | 1.764 | 1.000 |
+| 5070 Ti | 188 | 1.67 | 1.03 | 1.417 | 1.625 | 1.933 | 0.999 |
+| 5090 | 188 | 1.73 | 1.06 | 1.542 | 1.664 | 1.905 | 0.987 |

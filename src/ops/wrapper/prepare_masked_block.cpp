@@ -30,9 +30,9 @@ void require_i32_matrix(const Tensor& tensor, std::int32_t width, std::int32_t b
 
 } // namespace
 
-void prepare_masked_block(const Tensor& anchors, const Tensor& lengths, const Tensor& valid_columns,
-                          std::int32_t mask_id, Tensor& ids, Tensor& positions,
-                          cudaStream_t stream) {
+void detail::validate_masked_block(const Tensor& anchors, const Tensor& lengths,
+                                   const Tensor& valid_columns, std::int32_t mask_id,
+                                   const Tensor& ids, const Tensor& positions) {
     const std::int32_t block_size = ids.ne[0];
     const std::int32_t batch_size = ids.ne[1];
     if (block_size < 1 || block_size > 16) {
@@ -54,8 +54,14 @@ void prepare_masked_block(const Tensor& anchors, const Tensor& lengths, const Te
         overlaps(valid_columns, positions)) {
         throw std::invalid_argument("prepare_masked_block: inputs and outputs must not overlap");
     }
+}
+
+void prepare_masked_block(const Tensor& anchors, const Tensor& lengths, const Tensor& valid_columns,
+                          std::int32_t mask_id, Tensor& ids, Tensor& positions,
+                          cudaStream_t stream) {
+    detail::validate_masked_block(anchors, lengths, valid_columns, mask_id, ids, positions);
     detail::prepare_masked_block_launch(anchors, lengths, valid_columns, mask_id, ids, positions,
-                                        block_size, stream);
+                                        ids.ne[0], stream);
 }
 
 } // namespace ninferno::ops

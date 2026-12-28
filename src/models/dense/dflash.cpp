@@ -20,7 +20,6 @@
 #include "ninferno/ops/linear_add.h"
 #include "ninferno/ops/logits_top16.h"
 #include "ninferno/ops/prefill_routes.h"
-#include "ninferno/ops/prepare_masked_block.h"
 #include "ninferno/ops/prepare_ragged_prefix.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/scalar.h"
@@ -542,11 +541,11 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     ops::fill_i32(valid, block, s);
     Tensor ids       = work.alloc(DType::I32, {block, batch_size});
     Tensor positions = work.alloc(DType::I32, {block, batch_size});
-    ops::prepare_masked_block(anchors, frontiers, valid, dc.mask_token, ids, positions, s);
     Tensor residual = work.alloc(DType::BF16, {h, columns});
     // The target's table as the drafter reads it: its own rows, before any embedding norm the
     // target applies after it (Target::draft_embedding).
-    ops::embedding(ids.view({columns}), model_.weights().token_embedding, residual, s);
+    ops::masked_embedding(anchors, frontiers, valid, dc.mask_token,
+                          model_.weights().token_embedding, ids, positions, residual, s);
     // The normed input of the next sublayer: each residual update writes it (residual_norm).
     Tensor hn = work.alloc(DType::BF16, {h, columns});
     ops::rmsnorm(residual, dw.layers.front().input_norm, eps, false, hn, s);

@@ -6,6 +6,7 @@
 #include "ops/generic/route_table.h" // qtype_name
 #include "ops/linear/fp8/fp8_format.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/launcher/prepare_masked_block.h"
 #include "ops/launcher/embed_gather.h" // detail::embed_gather_*_launch
 #include "core/weight_view.h"
 
@@ -260,6 +261,32 @@ void embedding(const Tensor& ids, const Weight& table, Tensor& out, cudaStream_t
         require_non_empty_tensors(ids, out);
         detail::embed_gather_generic_launch(ids, table, out, stream);
     }
+}
+
+void masked_embedding(const Tensor& anchors, const Tensor& lengths, const Tensor& valid_columns,
+                      std::int32_t mask_id, const Weight& table, Tensor& ids, Tensor& positions,
+                      Tensor& out, cudaStream_t stream) {
+    detail::validate_masked_block(anchors, lengths, valid_columns, mask_id, ids, positions);
+    const Tensor flat_ids = ids.view({ids.ne[0] * ids.ne[1]});
+    require_out_shape(flat_ids, out);
+    require_non_empty_tensors(flat_ids, out);
+    if (out.dtype != DType::BF16 || out.ne[0] <= 0 || overlaps(out, ids) ||
+        overlaps(out, positions) || overlaps(out, anchors) || overlaps(out, lengths) ||
+        overlaps(out, valid_columns)) {
+        throw std::invalid_argument("masked_embedding: invalid or overlapping output");
+    }
+    const auto bases =
+        reinterpret_cast<std::uintptr_t>(out.data) | reinterpret_cast<std::uintptr_t>(table.qdata);
+    if (table.qtype == QType::BF16 && out.ne[0] % 8 == 0 && bases % 16 == 0) {
+        require_dense_metadata(table, out);
+        if (!table.qdata) throw std::invalid_argument("masked_embedding: null table");
+        detail::masked_embedding_dense_launch(anchors, lengths, valid_columns, mask_id, table, ids,
+                                              positions, out, stream);
+        return;
+    }
+    detail::prepare_masked_block_launch(anchors, lengths, valid_columns, mask_id, ids, positions,
+                                        ids.ne[0], stream);
+    embedding(flat_ids, table, out, stream);
 }
 
 } // namespace ninferno::ops
