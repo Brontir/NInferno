@@ -62,6 +62,10 @@ ninferno_add_op_test(ninferno_expert_fetch_test
   LIBRARIES ninferno_model_common ninferno_ops)
 target_include_directories(ninferno_expert_fetch_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 
+ninferno_add_op_test(ninferno_moe_route_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_route.cpp"
+  LIBRARIES ninferno_ops)
+
 # Four runs of one executable (test_moe.cpp --part): the random formats in three shares and the
 # shipped layers, plans and refusals took 125 s in one process on the RTX 5090; the runs are
 # independent, so ctest -j spreads them. ninferno_moe_test keeps its name for the layers.
