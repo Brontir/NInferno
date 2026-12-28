@@ -1039,10 +1039,22 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
                 for (int offset = 16; offset > 0; offset /= 2)
                     at = min(at, __shfl_xor_sync(0xffffffffU, at, offset));
 #endif
+            // At most 32 places with up to 17 slots each. Shifting the
+            // integer index by half a slot keeps the quotient at least 1/34
+            // from either integer boundary, far beyond fast division error.
+#if __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 1000
+                const int place = int(__fdividef(float(at) + 0.5f, float(slots)));
+                const bool own  = at == place * slots;
+#else
                 const bool own = at % slots == 0;
+#endif
                 if (lane == 0) {
                     if (!own) {
+#if __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 1000
+                        side_place[tree][sides] = place;
+#else
                         side_place[tree][sides] = at / slots;
+#endif
                         side_token[tree][sides] = token_of[at];
                     }
                     if constexpr (Items == 0) { chance[at] = 0.0f; }

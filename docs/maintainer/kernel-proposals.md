@@ -2462,3 +2462,64 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 42 | 6.97 | 6.11 | 1.057 | 1.213 | 1.548 | 0.995 |
 | 5070 Ti | 42 | 8.03 | 6.47 | 1.106 | 1.323 | 1.704 | 1.028 |
 | 5090 | 42 | 8.03 | 6.56 | 1.103 | 1.317 | 1.697 | 1.024 |
+
+### WS27. Decode the winning place without a variable division
+
+- **Regime and law.** Every selected chance uses a variable division and remainder to
+  recover its place and side. The flattened index is below 32*17 and slots <= 17.
+  Multiply by ceil(65536 / slots) once per winner and shift by 16. The upward error is
+  less than 544/65536 < 1/17, so this gives the exact quotient for the operator's domain.
+- **Prediction (frozen 2026-12-27).** Against WS26, 0.82–0.95 of baseline for non-empty
+  trees with >=7 columns available. Keep WS26 gates, test all valid slot/index pairs.
+
+### WS27a. Use a midpoint for the flattened index
+
+- **Regime and law.** WS27 reached 1.030–1.242x on 4070 Ti but the integer reciprocal
+  cost whole and empty rows 3.6%. At most 544 chances, 2–17 slots and an integral index
+  give (index + 0.5) / slots a margin of at least 1/34 from the next integral boundary.
+  The margin exceeds two FP32 ulps by over three orders of magnitude. Truncating this
+  quotient from fast division therefore recovers the exact place.
+- **Prediction (frozen 2026-12-27).** Same WS27 gates over >=7-column conflicts and
+  draft-only trees. Keep identical-copy cases as controls after three WS27 misses.
+
+### WS27c. Limit the midpoint quotient to Ampere and Ada
+
+- **Regime and law.** WS27b reached 1.053–1.203x across five Ampere and Ada boards. Both
+  Blackwell midpoint medians were below 1.04x and all-zero controls fell to 0.973x.
+  GV100 controls lost up to 2.5% and Turing missed a late fork at 1.045x. Retain the
+  original division on those generations. Avoid changing the candidate arithmetic.
+- **Prediction (frozen 2026-12-27).** Same WS27b gates on Ampere/Ada. Verify identical
+  outputs and unchanged controls for the other four boards, including all-zero rows.
+
+### WS27d. Preserve fallback arithmetic in its original branch
+
+- **Regime and law.** Hoisting integer place recovery before the side test in WS27c
+  slowed GV100 all-zero controls to 0.977x. Keep the exact integer operations at their
+  original use sites on fallback generations.
+- **Prediction (frozen 2026-12-27).** Same WS27c gates over WS26b. Verify all 4864
+  slot/index pairs and unchanged fallback code.
+
+- **GPU A/B.** WS26 vs the changed kernel. Two CUDA graph ABBA runs per board, 64
+  identical launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Synthetic choices and copies. All
+  nine outputs compared byte-for-byte against the original kernel. Whole chains and empty
+  rows also checked on the CPU. Another 180 untimed mixed-row cases per trial covered every
+  draft count from 1 to 15 and ranks 2,5,8,16. These are isolated kernel timings.
+- **Observed.** 185/185 target cells reached 1.05x.
+  On Ampere and Ada test 37 targets per GPU covering 8–16 ranks, room for at least 7
+  columns, ties and both early and late conflicts. Other cells including all 93 per GPU
+  on the older and newer architectures are controls. Each trial also compares 4864 slot
+  and index pairs using device arithmetic against the integer quotient and remainder.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 0 | – | – | – | – | – | 0.996 |
+| 2080 Ti | 0 | – | – | – | – | – | 0.991 |
+| 3090 | 37 | 8.86 | 8.14 | 1.056 | 1.121 | 1.201 | 0.995 |
+| 4060 Ti | 37 | 6.40 | 5.84 | 1.055 | 1.119 | 1.200 | 0.983 |
+| 4070 Ti | 37 | 6.48 | 5.93 | 1.054 | 1.120 | 1.201 | 0.993 |
+| 4070 Ti Super | 37 | 6.67 | 6.05 | 1.054 | 1.120 | 1.198 | 0.993 |
+| 4090 | 37 | 6.59 | 6.06 | 1.054 | 1.117 | 1.198 | 0.994 |
+| 5070 Ti | 0 | – | – | – | – | – | 0.993 |
+| 5090 | 0 | – | – | – | – | – | 0.994 |
