@@ -1550,6 +1550,77 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   by side, 514 and 503 us at 1024; one CTA over all sixteen slices, 268 and 350, but 87 and 131 at
   32.
 
+### WL86–112, 121, 126. Q8 prefetch for an underfilled R32 T64 grid
+
+- Gap. One block per SM or less leaves no second block to hide an
+  operand-copy stall. The Q8 R32 T64 K64 MMA reads codes through one
+  shared plane, synchronizes, converts them and synchronizes again.
+  Its 128 threads have exactly two independent eight-code chunks each.
+- Frozen on be4cf0f8b. Require bit agreement, >=1.05x aggregate with
+  no repeatable losses over 2% on eligible calls. Preserve the FP16
+  scale and BF16 multiplication operands. Only the standalone R32 T64
+  registered launcher is in scope. Measure selected launcher calls,
+  without assuming they win policy selection.
+- WL86–88. A byte XOR 128 in byte one of 0x47000000 adds that integer
+  to FP32 32768. Subtract 32896 exactly before the scale multiply.
+  This, a fused bias and a half2 alternative each stayed below 1.02x
+  locally. Do not fold the scale into the subtraction, which would
+  change signed zeros.
+- WL89–98. Prefetch raw codes directly into registers and let two
+  decoded weight tiles share the activation pipeline's single CTA
+  barrier. Predicated loads lost on short grids, while whole compact
+  tiles gained up to 1.3x. A single 16-byte load per lane reduced
+  independence. Two 8-byte loads and a 4-scale cache per row gave
+  1.142x locally but fell to 0.828x on large streaming projections.
+  Reject an exploratory eight-tile shuffle whose final read assumed
+  512-aligned K. The retained load requires two whole K64 steps.
+- WL99–102. Require full output rows and unpadded K divisible by 256.
+  Keep activation tail predication. The first one-CTA-per-SM screen
+  averaged 1.187x. Extending to the launch-bound minimum of three
+  CTAs per SM fell to 0.859x on Blackwell. Keep the smaller grid.
+- WL103–112. Factoring out the register code cut the local win to
+  1.092x. The compiler scheduled conversion ahead of current fragment
+  loads. Changing address arithmetic, load order and warp fences did
+  little. A single-step loop restored overlap (1.266x).
+- WL121/126. The final screen lost repeatedly at six Volta cells
+  (minimum 0.971x). Keep its FP32 emulation unchanged. The Turing
+  results favor the new single-step loop despite having no BF16 MMA,
+  so gate on tensor MMA. Predict 1.13–1.37x for native BF16.
+- Results. Synthetic weights repeated or cycling at least 128 MiB.
+  Two runs of ABBA CUDA graphs, each letter the median of ten warmed
+  replays. Geometric mean of per-run ratios. The eight tensor-core
+  boards gave 1.2816x over 802 cases (1.2586x reused, 1.3050x
+  cycling). 801 reached 1.05x, minimum 1.0464x. Coverage varies with
+  SM count. N1024, K4096–16384, T17–320, plus wider projections
+  through N5376 where the grid and registered schedule allow it.
+
+  | GPU | Cases | Reused | Cycling | K8192 N1024 T64 cycling, us |
+  | --- | ---: | ---: | ---: | ---: |
+  | 2080 Ti | 90 | 1.5928 | 1.5949 | 574.23 to 338.94 |
+  | 3090 | 90 | 1.3623 | 1.3878 | 111.09 to 79.26 |
+  | 4060 Ti | 50 | 1.2618 | 1.2694 | 88.66 to 67.13 |
+  | 4070 Ti | 50 | 1.2376 | 1.2935 | 88.41 to 67.20 |
+  | 4070 Ti Super | 90 | 1.2741 | 1.3423 | 86.31 to 62.71 |
+  | 4090 | 152 | 1.2546 | 1.3775 | 86.54 to 62.53 |
+  | 5070 Ti | 90 | 1.1315 | 1.1750 | 74.90 to 63.23 |
+  | 5090 | 190 | 1.1411 | 1.1558 | 81.53 to 69.94 |
+
+- The 94 transfer cases at K6144 averaged 1.2787x, minimum 1.1167x.
+  72 larger-grid controls averaged 0.9997x. K4096 T192 reused on
+  2080 Ti gave 0.9763x in two passes. A second compilation with orders reversed
+  as well still gave 0.980x on this control despite identical
+  cuobjdump instruction streams for both kernels. Across its 48
+  controls the retest averaged 0.9968x. The 32 active retests averaged
+  1.5858x with minimum 1.3564x. Treat small control differences as
+  unresolved. Do not infer a production speedup for those calls.
+- Per-case output bytes and guard matched. The public Gemma 4 Q8
+  suite passed on SM89 including full FP64 comparisons and graph
+  replay around T64. A T17/64 probe passed memcheck, racecheck and
+  synccheck. At T64 K4096 reused, Nsight Compute reported 23,040
+  to 24,576 bytes static shared memory, 7.92% to 5.40% barrier
+  stalls and 53.50 to 39.94 us. It issued slightly more instructions
+  (2.49M to 2.53M).
+
 ### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
   above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).
