@@ -2304,7 +2304,7 @@ two-D-warp production schedule independently.
 
 #### Measurements
 
-Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA82 parent.
 Two ABBA passes with different seeds. Each leg uses the median of seven
 warm CUDA event times with reused buffers. Compute the ratio of the two leg
 means per comparison, then geometric means across comparisons. The minimum
@@ -2325,3 +2325,57 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Append | 1232 | 6.208 | 5.784 | 1.073× | 0.857× | 918 | 37 |
 | Read-only | 1232 | 5.911 | 5.397 | 1.095× | 0.909× | 1061 | 26 |
 | Ragged | 616 | 6.519 | 5.983 | 1.090× | 0.923× | 489 | 20 |
+
+### NA76. Split homogeneous cached pages away from the append frontier
+
+- Gap-map regime and counted law. Only the last tile of the context can contain a mix of old and new K/V. Issue full tiles with no per-row branch, reusing a simple address for both operands.
+- Prediction before timing. 1.05–1.25x speedup for Grouped BF16 short attention. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Grouped32 verification keeps a rolling warp window of physical pages
+and starts its first lookup with the independent query staging. A tile
+entirely in the represented cache issues paired contiguous copy packets.
+A mixed tile or a partial last tile retains per-row validity and source
+selection. Keep all writes, saturation, scale, dot and reduction arithmetic
+the same. Key masks, aligned partitions, side columns and Grouped64 do
+not opt in. NA82 targets the disjoint GroupedDecode specialization.
+
+Time the production two-wave target for widths 2–8, both narrow and
+extended envelopes and all four supported head shapes. Include two-row
+masked batches, cached and fused append cases, shuffled tables and page
+tails. Compare all partials and cache bytes. Gains on Volta and
+Blackwell are below 5%. The grouped verification kernel is otherwise
+unchanged for both the standalone and batch wrappers.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA82 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 528 | 153.651 | 149.864 | 1.025× | 0.972× | 38 | 56 |
+| 2080ti | 528 | 25.398 | 22.184 | 1.145× | 0.996× | 432 | 4 |
+| 3090 | 528 | 13.150 | 12.404 | 1.060× | 1.000× | 328 | 0 |
+| 4060ti | 528 | 9.958 | 9.405 | 1.059× | 0.971× | 315 | 3 |
+| 4070tis | 528 | 9.127 | 8.595 | 1.062× | 0.970× | 349 | 5 |
+| 4070ti | 528 | 9.045 | 8.554 | 1.057× | 0.974× | 333 | 7 |
+| 4090 | 528 | 8.402 | 7.899 | 1.064× | 0.973× | 377 | 3 |
+| 5070ti | 528 | 8.265 | 8.072 | 1.024× | 0.961× | 55 | 87 |
+| 5090 | 528 | 7.746 | 7.554 | 1.025× | 0.932× | 68 | 102 |
+| All | 4752 | 14.146 | 13.379 | 1.057× | 0.932× | 2295 | 267 |
+| Append | 1188 | 14.487 | 13.686 | 1.059× | 0.940× | 664 | 137 |
+| Read-only | 3168 | 13.638 | 12.912 | 1.056× | 0.932× | 1415 | 116 |
+| Ragged | 396 | 17.653 | 16.603 | 1.063× | 0.986× | 216 | 14 |

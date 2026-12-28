@@ -9,13 +9,26 @@
 
 namespace ninferno::ops::detail {
 
-template <class G, class S, class Input>
+template <class G, class S, bool CachedTiles, class Input>
 __device__ __forceinline__ void
 bf16_kv_load_grouped_tile(__nv_bfloat16* key_tile, __half* value_tile, const __nv_bfloat16* keys,
                           const __half* values, Input input, int page, int head, int begin, int end,
                           int first_position, int tid) {
     constexpr int D       = G::kHeadDim;
     const auto cache_base = bf16_kv_cache_index<G>(page, head, 0, begin & kPagedKVPageMask);
+    // A tile wholly before the append frontier is homogeneous. Issue
+    // adjacent packets with one address and no per-row source branch.
+    if (CachedTiles && begin + S::kKeyRows <= end &&
+        (!Input::writes_cache || begin + S::kKeyRows <= first_position)) {
+#pragma unroll 2
+        for (int i = tid; i < S::kKeyRows * (D / 8); i += S::kThreads) {
+            const int row = i / (D / 8), d = i % (D / 8) * 8;
+            const auto off = row * D + causal_swizzle(row, d);
+            cp_async<16>(key_tile + off, keys + cache_base + i * 8);
+            cp_async<16>(value_tile + off, values + cache_base + i * 8);
+        }
+        return;
+    }
     // Small query tiles need enough outstanding loads to hide memory latency.
 #pragma unroll 1
     for (int i = tid; i < S::kKeyRows * (D / 8); i += S::kThreads) {
@@ -76,6 +89,11 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
     // registers per lane on native BF16. Turing's conversion and
     // emulated BF16 paths keep the shared staging above.
     constexpr bool RegisterDecode = kLowRowsOnly && S::kWarpsKV == 2 && NINFERNO_HAS_CP_ASYNC;
+    // Ordinary 32-row verification CTAs use the page register during
+    // query setup. Leave aligned, masked-key and side-column walks as
+    // before, along with the wide prefill schedule.
+    constexpr bool CachedTiles   = M == 32 && !Aligned && !KeyMask && !Sides;
+    constexpr bool RegisterPages = RegisterDecode || CachedTiles;
     constexpr int kRowHalves    = kLowRowsOnly ? 1 : 2;
     // Aligned: one KV warp, and a row's split closes on a key tile boundary.
     static_assert(!Aligned || S::kWarpsKV == 1);
@@ -178,7 +196,7 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
     }
     int page_window                = -Storage::kPageWindow;
     [[maybe_unused]] int page_slot = 0;
-    if constexpr (RegisterDecode) {
+    if constexpr (RegisterPages) {
         page_window = start >> kPagedKVPageShift;
         page_slot =
             lane < div_up(end, kPagedKVPageSize) - page_window ? table[page_window + lane] : 0;
@@ -286,7 +304,7 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
             page_window = logical_page;
             const int page_count =
                 min(Storage::kPageWindow, div_up(end, kPagedKVPageSize) - page_window);
-            if constexpr (RegisterDecode) {
+            if constexpr (RegisterPages) {
                 page_slot = lane < page_count ? table[page_window + lane] : 0;
             } else {
                 for (int i = tid; i < page_count; i += S::kThreads)
@@ -294,10 +312,10 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
                 __syncthreads();
             }
         }
-        bf16_kv_load_grouped_tile<G, S>(
+        bf16_kv_load_grouped_tile<G, S, CachedTiles>(
             k_s, v_s, cache_k, cache_v, input,
-            RegisterDecode ? __shfl_sync(0xffffffffu, page_slot, logical_page - page_window)
-                           : storage->pages[logical_page - page_window],
+            RegisterPages ? __shfl_sync(0xffffffffu, page_slot, logical_page - page_window)
+                          : storage->pages[logical_page - page_window],
             head, k0, end, first, tid);
         cp_commit();
         cp_wait<0>();
