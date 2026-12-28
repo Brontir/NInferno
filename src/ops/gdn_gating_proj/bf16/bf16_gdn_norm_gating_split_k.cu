@@ -38,10 +38,13 @@ namespace {
 template <bool SeparateFold>
 auto control_kernel(const GdnSplitCall& call) {
     auto pick = [&]<int Rows>() {
-        if constexpr (SeparateFold)
+        if constexpr (SeparateFold) {
+            if (call.D <= 8 * gdn_split::kThreads)
+                return call.a_scales ? gdn_control_parts_kernel<true, Rows, true>
+                                     : gdn_control_parts_kernel<false, Rows, true>;
             return call.a_scales ? gdn_control_parts_kernel<true, Rows>
                                  : gdn_control_parts_kernel<false, Rows>;
-        else
+        } else
             return call.a_scales ? gdn_norm_gating_split_k_kernel<true, true, Rows>
                                  : gdn_norm_gating_split_k_kernel<false, true, Rows>;
     };

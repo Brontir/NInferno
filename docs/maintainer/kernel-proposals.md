@@ -2331,3 +2331,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 5.506 → 4.485 | 12.083 → 11.311 | 1.191× | 1.053× |
 
 - **Decision.** Apply to every wide split-K pass (more than 32 tokens). The short split does additional strided sums and retains its prior reduction. The synthetic D512/H8 partial-line controls, with fewer than sixteen K chains, averaged 1.374× including the producer with a 1.146× minimum. They are excluded from the count.
+
+### W3F39. Compute GDN control scales from live BF16 packets
+- **Regime and cost law.** The norm CTAs in the split-K projection load three packets per lane and per column even when most of those addresses clamp to the final packet. Avoid masked reads, retain the two independent partial-sum chains and remove empty warp reductions. Measure the complete projection, norms and gates after W3F23, W3F27 and W3F30.
+- **Frozen prediction.** 1.08× for hidden widths through 2048 in prefill and verify. Check longer widths and both BF16 and Q8, including widths straddling a packet interval.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.138× geometric mean over 624 GPU and shape pairs. Minimum 0.979×. Complete split operation, T1024, compared to W3F30. The earlier D > 2048 variant was rejected after a minimum of 0.965×. D2048/H32 Q8 averaged 1.055×.
+- **Method.** CUDA Graph replays with six complete calls, T1024. The board examples use small valid synthetic geometries to show all nine cards. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | D512 H8 Q8 in μs | D768 H8 BF16 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 17.579 → 13.524 | 17.920 → 15.061 | 1.150× | 1.018× |
+| RTX 2080 Ti | 12.272 → 8.117 | 12.868 → 9.288 | 1.323× | 1.225× |
+| RTX 3090 | 8.957 → 6.991 | 8.956 → 6.485 | 1.238× | 1.074× |
+| RTX 4060 Ti | 11.085 → 8.295 | 11.597 → 7.848 | 1.165× | 1.049× |
+| RTX 4070 Ti | 8.415 → 6.411 | 8.277 → 5.803 | 1.156× | 1.033× |
+| RTX 4070 Ti SUPER | 7.111 → 5.576 | 7.455 → 5.632 | 1.128× | 1.028× |
+| RTX 4090 | 5.827 → 4.861 | 5.640 → 4.853 | 1.089× | 0.979× |
+| RTX 5070 Ti | 6.888 → 5.385 | 7.439 → 6.080 | 1.147× | 1.060× |
+| RTX 5090 | 5.120 → 4.160 | 5.351 → 4.600 | 1.101× | 1.000× |
+
+- **Decision.** Apply only to full passes at D ≤ 2048 already using separate folding. Wider and shorter schedules keep the original specialization. The existing L2 footprint gate determines reachability. Ineligible schedules retain the old combined grid. The 240 forced separate passes outside this gate averaged 1.075× and are excluded. The detail table labels these as staged. Include both short-chain controls and all measured active tails.

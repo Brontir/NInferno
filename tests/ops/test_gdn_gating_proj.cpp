@@ -1213,6 +1213,8 @@ int main() {
         std::vector<Geometry> geometries{
             Geometry{"qwen3_5_9b", 4096, 32, false}, Geometry{"qwen3_5_4b", 2560, 32, false},
             Geometry{"control-24", 2048, 24, false}, Geometry{"qwen3_5_0_8b", 1024, 16, false}};
+        // The last packet of a shorter row leaves some norm lanes empty.
+        geometries.push_back(Geometry{"control-tail", 1920, 24, false});
         if (format == QType::Q8_G32_FP16) {
             geometries.push_back(kQwen27Published);
             geometries.push_back(kQwen35Published);

@@ -286,27 +286,33 @@ __device__ __forceinline__ void gdn_split_chain(const GdnSplitCall& c, unsigned 
 
 // Norm CTA: the RMS scales and rows of h of kTokens tokens. The squares add up in the order of the
 // SIMT form, whose 512 threads are two sums of each of these.
-template <bool kWide, bool SeparateFold = false>
+// On a separate producer pass, only load the packets that reach the
+// output. A single packet has no second chain of partial sums.
+template <bool kWide, bool SeparateFold = false, bool OnePacket = false>
 __device__ __forceinline__ void gdn_split_norms(const GdnSplitCall& c, unsigned char* smem,
                                                 int first) {
     using namespace gdn_split;
     constexpr int kTokens = kWide ? kWideNormTokens : kNormTokens,
-                  kLoads  = (kMostD / 8 + kThreads - 1) / kThreads;
+                  kLoads  = OnePacket ? 1 : (kMostD / 8 + kThreads - 1) / kThreads,
+                  kHalves = OnePacket ? 1 : 2;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const auto token = [&](int j) { return std::int64_t(min(first + j, c.tokens - 1)); };
     const auto at    = [&](int i) { return 8 * min(tid + i * kThreads, c.D / 8 - 1); };
     int4 nv[kLoads], xv[kTokens][kLoads];
 #pragma unroll
     for (int i = 0; i < kLoads; ++i) {
+        if constexpr (OnePacket) {
+            if (tid + i * kThreads >= c.D / 8) continue;
+        }
         nv[i] = load_vec<int4>(c.norm + at(i));
 #pragma unroll
         for (int j = 0; j < kTokens; ++j) xv[j][i] = load_vec<int4>(c.x + token(j) * c.D + at(i));
     }
-    auto* sums     = reinterpret_cast<float*>(smem); // [kTokens][2][kWarps]
-    float* inverse = sums + kTokens * 2 * kWarps;
+    auto* sums     = reinterpret_cast<float*>(smem); // [kTokens][kHalves][kWarps]
+    float* inverse = sums + kTokens * kHalves * kWarps;
 #pragma unroll
     for (int j = 0; j < kTokens; ++j) {
-        float square[2] = {};
+        float square[kHalves] = {};
 #pragma unroll
         for (int i = 0; i < kLoads; ++i) {
             if (tid + i * kThreads >= c.D / 8) continue;
@@ -317,16 +323,16 @@ __device__ __forceinline__ void gdn_split_norms(const GdnSplitCall& c, unsigned 
             }
         }
 #pragma unroll
-        for (int half = 0; half < 2; ++half) {
+        for (int half = 0; half < kHalves; ++half) {
             const float sum = warp_reduce_sum(square[half]);
-            if (lane == 0) sums[(2 * j + half) * kWarps + warp] = sum;
+            if (lane == 0) sums[(kHalves * j + half) * kWarps + warp] = sum;
         }
     }
     __syncthreads();
     if (tid < kTokens) {
         float sum = 0.0f;
 #pragma unroll
-        for (int w = 0; w < 2 * kWarps; ++w) sum += sums[tid * 2 * kWarps + w];
+        for (int w = 0; w < kHalves * kWarps; ++w) sum += sums[tid * kHalves * kWarps + w];
         inverse[tid] = rsqrtf(sum / c.D + c.eps);
         if (first + tid < c.tokens) c.scales<kWide>()[first + tid] = inverse[tid];
     }
@@ -452,7 +458,7 @@ __device__ __forceinline__ void gdn_split_folds(const GdnSplitCall& c, unsigned 
     }
 }
 
-template <bool kQ8, int RowLimit = gdn_split::kMostRows>
+template <bool kQ8, int RowLimit = gdn_split::kMostRows, bool OnePacket = false>
 __global__ __launch_bounds__(gdn_split::kThreads,
                              2) void gdn_control_parts_kernel(const GdnSplitCall c) {
     using namespace gdn_split;
@@ -461,7 +467,7 @@ __global__ __launch_bounds__(gdn_split::kThreads,
     if (index < c.grid.splits)
         gdn_split_chain<kQ8, true, RowLimit>(c, smem, index);
     else
-        gdn_split_norms<true, true>(c, smem, (index - c.grid.splits) * kWideNormTokens);
+        gdn_split_norms<true, true, OnePacket>(c, smem, (index - c.grid.splits) * kWideNormTokens);
 }
 
 __global__
