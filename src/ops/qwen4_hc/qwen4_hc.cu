@@ -1644,6 +1644,22 @@ __global__ void combine_kernel(const float* res, const __nv_bfloat16* block, con
     out[idx]      = fmaf(2.0F * sigmoidf_(inject[t * S + s]), b, res[idx]);
 }
 
+// Only the carried BF16 channels survive this combine.
+__global__ void combine_bf16_kernel(const float* res, const __nv_bfloat16* block,
+                                    const float* inject, int hidden, int tokens,
+                                    __nv_bfloat16* out) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= hidden) return;
+    for (long long t = blockIdx.y; t < tokens; t += gridDim.y) {
+        const float b = __bfloat162float(block[t * hidden + c]);
+#pragma unroll
+        for (int s = 0; s < S; ++s) {
+            const auto i = t * S + s, at = i * hidden + c;
+            out[at] = __float2bfloat16_rn(fmaf(2.0F * sigmoidf_(inject[i]), b, res[at]));
+        }
+    }
+}
+
 __global__ void stream_mean_kernel(const float* res, int hidden, long long count,
                                    __nv_bfloat16* out) {
     const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -2427,6 +2443,26 @@ void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Ten
     combine_kernel<<<static_cast<unsigned>((count + 255) / 256), 256, 0, stream>>>(
         static_cast<const float*>(residual.data), static_cast<const __nv_bfloat16*>(block_out.data),
         static_cast<const float*>(inject.data), hidden, count, static_cast<float*>(out.data));
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void qwen4_hc_combine_bf16(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
+                           Tensor& out, cudaStream_t stream) {
+    const char* op = "qwen4_hc_combine_bf16";
+    need(is_bf16(block_out) && block_out.ne[2] == 1 && block_out.ne[3] == 1, op,
+         "block_out must be BF16 [H, T]");
+    const int hidden = block_out.ne[0], tokens = block_out.ne[1];
+    const long long count = static_cast<long long>(S) * hidden * tokens;
+    need(is_f32(residual) && residual.numel() == count, op, "residual must be FP32 [4H, T]");
+    need(is_f32(inject) && inject.numel() == static_cast<long long>(S) * tokens, op,
+         "inject must be FP32 [4, T]");
+    need(is_bf16(out) && out.numel() == count, op, "out must be BF16 [4H, T]");
+    need(!overlaps(out, residual) && !overlaps(out, block_out) && !overlaps(out, inject), op,
+         "out must be disjoint from all inputs");
+    combine_bf16_kernel<<<dim3((hidden + 255u) / 256, std::min(tokens, 65535)), 256, 0, stream>>>(
+        static_cast<const float*>(residual.data), static_cast<const __nv_bfloat16*>(block_out.data),
+        static_cast<const float*>(inject.data), hidden, tokens,
+        static_cast<__nv_bfloat16*>(out.data));
     CUDA_CHECK(cudaGetLastError());
 }
 

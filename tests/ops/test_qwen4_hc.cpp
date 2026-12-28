@@ -498,6 +498,13 @@ int standalone_cases(int tokens, std::uint32_t seed) {
         }
     }
     Tensor res(d_res.p, DType::FP32, {K, tokens});
+    DeviceBuffer carried(std::size_t(K) * tokens * 2);
+    Tensor out(carried.p, DType::BF16, {K, tokens});
+    ops::qwen4_hc_combine_bf16(res, Tensor(d_block.p, DType::BF16, {H, tokens}),
+                               Tensor(d_inj.p, DType::FP32, {S, tokens}), out, nullptr);
+    cuda_synchronize();
+    failures += verify_reduction("qwen4_hc_combine_bf16" + t,
+                                 from_device_bf16(carried, combined.size()), combined, kBf16Out);
     ops::qwen4_hc_combine(res, Tensor(d_block.p, DType::BF16, {H, tokens}),
                           Tensor(d_inj.p, DType::FP32, {S, tokens}), res, nullptr);
     cuda_synchronize();

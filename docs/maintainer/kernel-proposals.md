@@ -2684,6 +2684,16 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   Model shapes from include/ninferno/ops/qwen4_hc.h and
   src/models/qwen3_5/execution/text.cpp. Brackets from the launch sizes and
   traffic in src/ops/qwen4_hc/qwen4_hc.cu and the 34–128 SM Ada range in
+
+## WFX01 — Qwen4 MTP carried combine
+
+- **Frozen regime and law.** An MTP step materializes an FP32 residual then converts it
+  to BF16. Compute the same fmaf and round in registers. This removes
+  one launch and 8 bytes per carried channel. Expect 1.4–2.4× at
+  H=2048,2560, T=1,8,64,256 (0.8–30 μs on Ada) against the better
+  of be4cf0f8b and a stream-sharing combine plus a separate cast.
+  Model shapes and traffic from src/models/qwen3_5/execution/qwen4_kernels.cu
+  and text.cpp. Brackets from the 34–128 SM Ada range in
   src/core/data/gpu_facts.json. No isolated gap-map price.
 - **Acceptance.** Byte-exact against be4cf0f8b, 1.05× or better on multiple
   boards and no repeatable losses over 3% elsewhere. A/B/B/A CUDA graphs,
@@ -2709,6 +2719,11 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   Each leg uses the median of nine CUDA graph replays. A and B in μs are
   medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
   is the minimum ratio across all 48 timed cells for that GPU.
+- **Observed.** T=8 against the WFH01 stream-sharing combine and a separate cast. The minimum includes this and the original two-launch baseline.
+  Two A/B/B/A sweeps per GPU, six on RTX 4070 Ti after single-leg spikes.
+  Each leg uses the median of nine CUDA graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the indicated two-launch baseline. Last column
+  is the minimum ratio across all 20 timed cells for that GPU.
   Repeated buffers, isolated kernels and generated inputs.
 
 | GPU | H=2048 (μs) | A/B | H=2560 (μs) | A/B | Lowest A/B |
@@ -2773,3 +2788,14 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 0.616 → 0.519 | 1.186× | 0.584 → 0.519 | 1.123× | 1.063× |
 
 - **Decision.** Rows without merged inject data already map directly to the low-rank output. Merged rows of at most 512 values use one CTA per column on grids of up to two blocks per SM, with lanes at the end writing inject values. The previous kernel handles wider merged rows and longer joined grids. Checked BF16 SiLU, FP32 inject rows, FP64 values, guard words, separate and joined rows, and additional ranks 1,127,255,257,511,769.
+| Quadro GV100 | 4.476 → 2.448 | 1.828× | 4.208 → 2.256 | 1.865× | 1.504× |
+| RTX 2080 Ti | 3.843 → 1.990 | 1.931× | 4.297 → 1.999 | 2.150× | 1.631× |
+| RTX 3090 | 2.770 → 1.624 | 1.705× | 2.851 → 1.644 | 1.734× | 1.453× |
+| RTX 4060 Ti | 2.528 → 1.277 | 1.980× | 2.342 → 1.296 | 1.807× | 1.491× |
+| RTX 4070 Ti | 2.064 → 1.184 | 1.743× | 2.173 → 1.215 | 1.788× | 1.446× |
+| RTX 4070 Ti SUPER | 2.179 → 1.295 | 1.682× | 2.279 → 1.287 | 1.771× | 1.434× |
+| RTX 4090 | 2.234 → 1.351 | 1.654× | 2.328 → 1.395 | 1.669× | 1.460× |
+| RTX 5070 Ti | 1.967 → 1.267 | 1.552× | 2.126 → 1.301 | 1.634× | 1.365× |
+| RTX 5090 | 1.894 → 1.333 | 1.421× | 1.957 → 1.333 | 1.468× | 1.365× |
+
+- **Decision.** The last MTP update consumes the residual only as BF16. Perform the same FP32 fused multiply-add, then convert in registers. This eliminates the intermediate FP32 write/read and a second launch. The head mix and trunk transfers stay unchanged. Checked independent FP64 updates, guard words, bitwise BF16 comparison with both the original and the WFH01 two-launch chains, and partial channel blocks.
