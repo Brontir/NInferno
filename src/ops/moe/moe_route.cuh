@@ -102,7 +102,7 @@ __device__ __forceinline__ unsigned long long warp_max64(unsigned long long v) {
 // the warp's sum, the picked scores summed in pick order. Every load (logits, selection bias,
 // expert scale) is issued up front: beside a streaming GEMV each dependent L2 round trip waits
 // behind its loads.
-template <int PerLane>
+template <int PerLane, bool Standalone = false>
 __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int token, int lane) {
     const float* logits = a.logits + static_cast<std::int64_t>(token) * a.experts;
     const float NegInf  = -CUDART_INF_F;
@@ -162,25 +162,115 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
                                 : (static_cast<unsigned long long>(key[i]) << 32) |
                                       static_cast<unsigned>(~(lane + 32 * i));
         }
+        // Standalone only. The fused top-2 call at these widths takes route_short.
+        if (Standalone && a.top_k == 2) {
+            unsigned long long first = 0, second = 0;
 #pragma unroll
-        for (int i = 0; i < PerLane; ++i) {
+            for (int i = 0; i < PerLane; ++i) first = c[i] > first ? c[i] : first;
+            first = warp_max64(first);
 #pragma unroll
-            for (int j = PerLane - 1; j > i; --j) {
-                const unsigned long long hi = c[j - 1] > c[j] ? c[j - 1] : c[j];
-                const unsigned long long lo = c[j - 1] > c[j] ? c[j] : c[j - 1];
-                c[j - 1]                    = hi;
+            for (int i = 0; i < PerLane; ++i)
+                second = c[i] != first && c[i] > second ? c[i] : second;
+            second = warp_max64(second);
+            my_id  = static_cast<int>(~static_cast<unsigned>(lane ? second : first));
+        } else {
+            // Sorting networks for two, four or eight packed ranks.
+            const auto order = [&](int i, int j) {
+                const unsigned long long hi = c[i] > c[j] ? c[i] : c[j];
+                const unsigned long long lo = c[i] > c[j] ? c[j] : c[i];
+                c[i]                        = hi;
                 c[j]                        = lo;
+            };
+            if constexpr (PerLane == 2) {
+                order(0, 1);
+            } else if constexpr (PerLane == 4) {
+                order(0, 2);
+                order(1, 3);
+                order(0, 1);
+                order(2, 3);
+                order(1, 2);
+            } else {
+                order(0, 2);
+                order(1, 3);
+                order(4, 6);
+                order(5, 7);
+                order(0, 4);
+                order(1, 5);
+                order(2, 6);
+                order(3, 7);
+                order(0, 1);
+                order(2, 3);
+                order(4, 5);
+                order(6, 7);
+                order(2, 4);
+                order(3, 5);
+                order(1, 4);
+                order(3, 6);
+                order(1, 2);
+                order(3, 4);
+                order(5, 6);
             }
-        }
-        for (int k = 0; k < a.top_k; ++k) {
-            const unsigned long long top = warp_max64(c[0]);
-            if (c[0] == top) {
+            for (int k = 0; k < a.top_k; ++k) {
+                const unsigned long long top = warp_max64(c[0]);
+                if (c[0] == top) {
 #pragma unroll
-                for (int i = 0; i + 1 < PerLane; ++i) c[i] = c[i + 1];
-                c[PerLane - 1] = 0ULL;
+                    for (int i = 0; i + 1 < PerLane; ++i) c[i] = c[i + 1];
+                    c[PerLane - 1] = 0ULL;
+                }
+                if (lane == k) my_id = static_cast<int>(~static_cast<unsigned>(top));
             }
-            if (lane == k) my_id = static_cast<int>(~static_cast<unsigned>(top));
         }
+    } else {
+        for (int k = 0; k < a.top_k; ++k) {
+            // Zero is below every real rank. Reduce independent chains first,
+            // then resolve ties with the smallest index from each matching lane.
+            unsigned maxima[4] = {};
+#pragma unroll
+            for (int i = 0; i < PerLane; ++i) { maxima[i & 3] = max(maxima[i & 3], key[i]); }
+            const unsigned top =
+                warp_max(max(max(maxima[0], maxima[1]), max(maxima[2], maxima[3])));
+            unsigned masks[4] = {};
+#pragma unroll
+            for (int i = 0; i < PerLane; ++i) {
+                if (key[i] == top) { masks[i & 3] |= 1u << i; }
+            }
+            const unsigned mask = (masks[0] | masks[1]) | (masks[2] | masks[3]);
+            const unsigned id   = mask ? lane + 32 * (__ffs(mask) - 1) : 0xffffffffu;
+            const int best_id   = static_cast<int>(~warp_max(~id));
+            // Defer the score lookup when the gather fits sixteen pairs of shuffles.
+            if constexpr (PerLane <= 16) {
+#pragma unroll
+                for (int i = 0; i < PerLane; ++i) {
+                    if (lane + 32 * i == best_id) key[i] = 0;
+                }
+                if (lane == k) my_id = best_id;
+            } else {
+                // The winner's own score (not its selection rank) and expert scale.
+                float s = 0.0F, sc = 1.0F;
+                if ((best_id & 31) == lane) {
+                    const int i = best_id >> 5;
+#pragma unroll
+                    for (int j = 0; j < PerLane; ++j) {
+                        if (j == i) {
+                            key[j] = 0;
+                            s      = score[j];
+                            sc     = escale[j];
+                        }
+                    }
+                }
+                s  = __shfl_sync(0xffffffffU, s, best_id & 31);
+                sc = __shfl_sync(0xffffffffU, sc, best_id & 31);
+                if (!a.sigmoid) s /= z;
+                if (lane == k) {
+                    my_score = s;
+                    my_scale = sc;
+                    my_id    = best_id;
+                }
+                picked_sum += s;
+            }
+        }
+    }
+    if constexpr (PerLane <= 16) {
         // Lane k's pick's score and expert scale from the lane that holds it, then the sum in
         // pick order (lane 0's first), as the scan added them.
         const int owner = my_id & 31, at = my_id >> 5;
@@ -198,46 +288,6 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
         my_score = s;
         my_scale = sc;
         for (int k = 0; k < a.top_k; ++k) picked_sum += __shfl_sync(0xffffffffU, my_score, k);
-    } else {
-        unsigned taken = 0;
-        for (int k = 0; k < a.top_k; ++k) {
-            // The lane's best untaken expert: the highest key, the lowest id among equal ones.
-            unsigned best = 0U;
-            int best_i    = -1;
-#pragma unroll
-            for (int i = 0; i < PerLane; ++i) {
-                if (!((taken >> i) & 1U) && key[i] != 0U && (best_i < 0 || key[i] > best)) {
-                    best   = key[i];
-                    best_i = i;
-                }
-            }
-            const unsigned id =
-                best_i < 0 ? 0xffffffffU : static_cast<unsigned>(lane + 32 * best_i);
-            const unsigned top = warp_max(best);
-            const int best_id  = static_cast<int>(~warp_max(best == top && best_i >= 0 ? ~id : 0U));
-            // The winner's own score (not its selection rank) and expert scale.
-            float s = 0.0F, sc = 1.0F;
-            if ((best_id & 31) == lane) {
-                const int i = best_id >> 5;
-                taken |= 1U << i;
-#pragma unroll
-                for (int j = 0; j < PerLane; ++j) {
-                    if (j == i) {
-                        s  = score[j];
-                        sc = escale[j];
-                    }
-                }
-            }
-            s  = __shfl_sync(0xffffffffU, s, best_id & 31);
-            sc = __shfl_sync(0xffffffffU, sc, best_id & 31);
-            if (!a.sigmoid) s /= z;
-            if (lane == k) {
-                my_score = s;
-                my_scale = sc;
-                my_id    = best_id;
-            }
-            picked_sum += s;
-        }
     }
     if (lane < a.top_k) {
         float w = a.renormalize ? my_score / picked_sum : my_score;
@@ -251,10 +301,14 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
 // The lanes' arrays sized to the call's experts (a bound of 32 a lane kept them in registers but
 // cost twice the time at 256 experts).
 __device__ __forceinline__ void select_token(const SelectArgs& a, int token, int lane) {
-    if (a.experts <= 128) {
+    if (a.experts <= 64) {
+        select_token_lanes<2>(a, token, lane);
+    } else if (a.experts <= 128) {
         select_token_lanes<4>(a, token, lane);
     } else if (a.experts <= 256) {
         select_token_lanes<8>(a, token, lane);
+    } else if (a.experts <= 512) {
+        select_token_lanes<16>(a, token, lane);
     } else {
         select_token_lanes<kPerLane>(a, token, lane);
     }

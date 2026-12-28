@@ -31,11 +31,12 @@ constexpr int kCombineThreads = 64;
 // Experts whose runs a thread has in flight before it sums them.
 constexpr int kCombineBatch = 8;
 
+template <int PerLane>
 __global__ __launch_bounds__(kSelectWarps * 32) void select_kernel(SelectArgs a) {
     const int lane  = static_cast<int>(threadIdx.x) & 31;
     const int token = static_cast<int>(blockIdx.x) * kSelectWarps + (static_cast<int>(threadIdx.x) >> 5);
     if (token >= a.tokens) return;
-    select_token(a, token, lane);
+    select_token_lanes<PerLane, true>(a, token, lane);
 }
 
 __global__ __launch_bounds__(kPlanWarps * 32) void plan_kernel(PlanArgs a) {
@@ -180,7 +181,12 @@ void launch_combine_k(const CombineArgs& args, cudaStream_t stream) {
 
 void launch_select(const SelectArgs& args, cudaStream_t stream) {
     const unsigned blocks = static_cast<unsigned>((args.tokens + kSelectWarps - 1) / kSelectWarps);
-    select_kernel<<<blocks, kSelectWarps * 32, 0, stream>>>(args);
+    const auto kernel     = args.experts <= 64    ? select_kernel<2>
+                            : args.experts <= 128 ? select_kernel<4>
+                            : args.experts <= 256 ? select_kernel<8>
+                            : args.experts <= 512 ? select_kernel<16>
+                                                  : select_kernel<kPerLane>;
+    kernel<<<blocks, kSelectWarps * 32, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }
 

@@ -13755,3 +13755,44 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 5.087 → 4.225 | 7.650 → 6.595 | 1.154× | 1.086× |
 
 - **Decision.** Apply for 1–16 rows and all tested 128-aligned widths. Uniform-count rows averaged 1.207× and rows with one unequal merge averaged 1.173×. The follow-up sweep extends the original 256-aligned idea to include the 2688-wide production head.
+
+### W3S14 (2026-12-28) — wide expert selection by rank trees
+
+- **Regime.** Generic router selection, 257–1024 experts. Both separate prefill and
+  short fused selection+plan routes use this lane routine.
+- **Counted law.** Every pick currently walks 32 entries in order, carrying a best value
+  and index through each candidate and testing a taken mask. A max tree can reduce live
+  keys in five levels. Remove the selected key and resolve equal maxima by the lowest ID.
+  Keep all score operations and the ordered selected sum unchanged.
+- **Frozen gate.** Expect >=1.5x for eight experts selected from 384 or more. Require a
+  median >=1.05x in separate and fused kernels without repeatable >2% losses in smaller
+  controls. Exact IDs, weights and stable slot/job maps against reference. Compare finite
+  scores with a host oracle, and include tied, biased, scaled and sigmoid routes.
+
+- **Follow-up before retest.** The wide change retained the old narrow source yet a
+  handful of control timings regressed by >2% twice (including a separate narrow
+  kernel). Test a shared max tree or a fixed compare/exchange network for four and
+  eight rank slots. A 4-way network takes five comparisons, an 8-way one 19 vs 28.
+  Keep the original thresholds and tie rules, require parity on narrow controls.
+- Also size a 2-way head for <=64 experts to avoid two empty sorting positions.
+- Remaining control loss on GV100 was concentrated in unbiased softmax with top-2.
+  Before retesting, shorten the local maximum dependency chain and avoid shuffling
+  missing scales. Keep softmax and ordered sums bit-identical, including masked lanes.
+- A two-pick reduction needs just the two leading candidates per lane. Test two
+  explicit packed warp maxima for top-2, skipping a full sort for this case. Retain
+  the sort for larger K and the wide tree. Require the same control and correctness gate.
+- With the two-pick path one top-16 Turing control remained 2.9% slower. Test
+  batching the sorted-head loop by two or four to reduce back-edge overhead.
+- Unrolling increased losses. Try host dispatch of the standalone select by the
+  storage bound it actually needs to isolate register allocation and branch cost.
+- Standalone sizing cleared its controls. In fused selection the <=256 expert top-2
+  route always uses the short kernel. Remove its unreachable pair branch and retest.
+- **Measured.** Four ABBA runs on nine GPUs from GV100 through Blackwell. With over
+  256 experts, 1687/1728 reached 1.05x, median 1.512x (0.989–2.627x). Standalone
+  selection gave 1.564x, fused selection and plan 1.485x. The narrower top-8 target
+  at 384+ experts gave 1.308x, below the 1.5x estimate, with 394/396 at 1.05x.
+  Small controls gave 1.060x median, 0.981x minimum. No repeatable >2% loss.
+  The first tree alone had a roughly 1.09x median on the two screening GPUs.
+  A tree at every width fell to 0.71x on narrow controls. Deferred score gathering
+  hurt top-2 beyond 512 experts, so only 16 or fewer slots defer it. All finite,
+  tied, non-finite, bias, scale, job, ticket and stable-order checks passed.
