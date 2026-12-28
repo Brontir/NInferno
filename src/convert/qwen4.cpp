@@ -860,10 +860,10 @@ void apply_qwen4_recipe(std::string_view name, Model& model, Recipe& recipe,
     }
 }
 
-std::string default_qwen4_recipe(const OJson& config) {
+std::string default_qwen4_recipe(const OJson& config, bool nvfp4) {
     // The Hugging Face checkpoint (BF16 and FP8, ~60 GB) as NInferno's consumer quantization;
-    // a GGUF as published.
-    return names_of(config).hf ? "qwen4_q4" : "qwen4_published";
+    // a GGUF, and a checkpoint its publisher has brought to four bits, as published.
+    return names_of(config).hf && !nvfp4 ? "qwen4_q4" : "qwen4_published";
 }
 
 } // namespace ninferno::convert
