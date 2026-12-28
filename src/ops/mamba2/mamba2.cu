@@ -324,12 +324,13 @@ struct GroupedInput {
     std::int64_t token_stride;
 };
 
-__device__ const __nv_bfloat16* norm_group(const __nv_bfloat16* y, int rows, int r0) {
-    return y + static_cast<std::int64_t>(blockIdx.y) * rows + r0;
+__device__ const __nv_bfloat16* norm_group(const __nv_bfloat16* y, int rows, int r0,
+                                           std::int64_t token) {
+    return y + token * rows + r0;
 }
 
-__device__ const __nv_bfloat16* norm_group(GroupedInput y, int, int) {
-    return y.ptr + blockIdx.y * y.token_stride + blockIdx.x * y.group_stride;
+__device__ const __nv_bfloat16* norm_group(GroupedInput y, int, int, std::int64_t token) {
+    return y.ptr + token * y.token_stride + blockIdx.x * y.group_stride;
 }
 
 // The same norm by one warp per (group, column), for a group of at most 32 * 8 * Runs features in
@@ -339,16 +340,23 @@ __device__ const __nv_bfloat16* norm_group(GroupedInput y, int, int) {
 // wait; y and z after it - z is the input projection's, and the projection, the conv and the scan
 // each release their dependent early, so only the scan's completion orders it. y and z are not
 // const __restrict__: nvcc hoisted their read-only loads above griddepcontrol.wait (Runs = 4).
-template <int Runs, bool Complete = false, class Input = const __nv_bfloat16*>
-__global__ void __launch_bounds__(32)
+template <int Runs, bool Complete = false, class Input = const __nv_bfloat16*, int Columns = 1>
+__global__ void __launch_bounds__(Columns == 1 ? 32 : 16 * Columns)
     gated_norm_warp_kernel(Input y, const __nv_bfloat16* z, std::int64_t ldz,
                            const __nv_bfloat16* __restrict__ w, int rows, int features, float eps,
-                           __nv_bfloat16* __restrict__ out) {
+                           __nv_bfloat16* __restrict__ out, int tokens) {
     if (threadIdx.x == 0) pdl::trigger_dependents();
     const int group        = Complete ? Runs * 256 : features;
-    const int lane         = static_cast<int>(threadIdx.x);
+    // Short groups use half a warp per column. All terms in the omitted
+    // high half were zero in the full-warp reduction.
+    constexpr int lanes = Columns == 1 ? 32 : 16;
+    static_assert(Columns == 1 || (Runs == 1 && !Complete && Columns % 2 == 0));
+    const int lane         = static_cast<int>(threadIdx.x) % lanes;
     const int r0           = static_cast<int>(blockIdx.x) * group;
-    const std::int64_t col = blockIdx.y;
+    const std::int64_t col = static_cast<std::int64_t>(blockIdx.y) * Columns + threadIdx.x / lanes;
+    if constexpr (Columns > 1) {
+        if (col >= tokens) return;
+    }
     uint4 zr[Runs], wr[Runs], yr[Runs];
 #pragma unroll
     for (int i = 0; i < Runs; ++i) {
@@ -360,7 +368,7 @@ __global__ void __launch_bounds__(32)
     for (int i = 0; i < Runs; ++i) {
         const int f = (lane + 32 * i) * 8;
         if (Complete || f < group) {
-            yr[i] = *reinterpret_cast<const uint4*>(norm_group(y, rows, r0) + f);
+            yr[i] = *reinterpret_cast<const uint4*>(norm_group(y, rows, r0, col) + f);
             zr[i] = *reinterpret_cast<const uint4*>(z + col * ldz + r0 + f);
         }
     }
@@ -377,7 +385,8 @@ __global__ void __launch_bounds__(32)
             sum     = fmaf(v[i][j], v[i][j], sum);
         }
     }
-    for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffU, sum, off);
+    const unsigned mask = Columns == 1 ? 0xffffffffU : 0xffffU << (threadIdx.x & 16);
+    for (int off = lanes / 2; off > 0; off >>= 1) sum += __shfl_xor_sync(mask, sum, off, lanes);
     const float inv = rsqrtf(sum / static_cast<float>(group) + eps);
 #pragma unroll
     for (int i = 0; i < Runs; ++i) {
@@ -397,6 +406,22 @@ __global__ void __launch_bounds__(32)
         }
         *reinterpret_cast<uint4*>(out + col * rows + r0 + f) = packed;
     }
+}
+
+// Require enough columns to schedule four packed CTAs per SM.
+// Both storage layouts share this choice.
+template <class Input>
+bool packed_norm(Input y, const __nv_bfloat16* z, std::int64_t ldz, const __nv_bfloat16* w,
+                 int rows, int group, int t, float eps, __nv_bfloat16* out, cudaStream_t stream) {
+    constexpr int columns = 4;
+    if (group > 128 || t < 16 ||
+        std::int64_t(rows / group) * t < 4LL * columns * device_class().sms)
+        return false;
+    const dim3 grid(rows / group, 1 + (t - 1) / columns);
+    CUDA_CHECK(pdl::launch({grid, dim3(16 * columns), 0, stream}, device_class().features.pdl,
+                           false, gated_norm_warp_kernel<1, false, Input, columns>, y, z, ldz, w,
+                           rows, group, eps, out, t));
+    return true;
 }
 
 bool aligned16(const void* p) { return reinterpret_cast<std::uintptr_t>(p) % 16 == 0; }
@@ -658,9 +683,10 @@ void mamba2_gated_norm(const Tensor& y, const Tensor& z, const Tensor& weight, s
     const int runs = (group + 255) / 256;
     if (group % 8 == 0 && rows % 8 == 0 && ldz % 8 == 0 && runs <= 4 && aligned16(yp) &&
         aligned16(zp) && aligned16(wp) && aligned16(op)) {
+        if (packed_norm(yp, zp, ldz, wp, rows, group, t, eps, op, stream)) return;
         const auto launch = [&](auto kernel) {
             CUDA_CHECK(pdl::launch({grid, dim3(32), 0, stream}, device_class().features.pdl, false,
-                                   kernel, yp, zp, ldz, wp, rows, group, eps, op));
+                                   kernel, yp, zp, ldz, wp, rows, group, eps, op, t));
         };
         if (group == 256) {
             launch(gated_norm_warp_kernel<1, true>);
@@ -700,10 +726,11 @@ bool try_mamba2_gated_norm_grouped(const Tensor& y, const Tensor& z, const Tenso
     const auto* zp = static_cast<const __nv_bfloat16*>(z.data);
     const auto* wp = static_cast<const __nv_bfloat16*>(weight.data);
     auto* op       = static_cast<__nv_bfloat16*>(out.data);
+    if (packed_norm(input, zp, z.nb[1] / 2, wp, rows, group, t, eps, op, stream)) return true;
     const dim3 grid(groups, t);
     CUDA_CHECK(pdl::launch({grid, dim3(32), 0, stream}, device_class().features.pdl, false,
                            gated_norm_warp_kernel<1, false, GroupedInput>, input, zp, z.nb[1] / 2,
-                           wp, rows, group, eps, op));
+                           wp, rows, group, eps, op, t));
     return true;
 }
 

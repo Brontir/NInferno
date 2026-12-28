@@ -2374,3 +2374,25 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 2.052 → 0.966 | 2.124× | 4.110 → 2.860 | 1.437× | 1.182× |
 
 - **Decision.** Use the last step of each token directly as a BF16 [group, groups, T] view. Preserve group order, the intermediate BF16 rounding and the dependency wait from the existing gated RMSNorm. Unsupported pitches or alignment keep the gather and ordinary norm. This change builds on WFN05 and WFM02 and affects the last-plane extraction after the recurrent step. Checked step-major and token-major output against the previous gated norm, an FP64 reference, strided projection inputs, widths 8, 64, 72 and 128, and misaligned fallback.
+
+### W3F40. Pack several independent Mamba2 gated norm columns into one CTA
+- **Regime and cost law.** The existing warp CTA hits the resident block count limit before the device can fill its warp slots. Assign each warp of a wider block an independent token at the same group offset, sharing the gain cache line while preserving the gate, reduction and rounded product order. Keep the existing dependency on the scan.
+- **Frozen prediction.** 1.2× on prefill-sized grids at group sizes 256–1024. Compare with complete WFM02 kernels. Test nonmultiples of the chosen temporal grouping and pitched gate inputs.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Second frozen prediction.** The wide-input pilot did not meet the minimum on older hardware. At group sizes up to 128, the full warp leaves at least 16 lane packets unused. Assign independent columns to half warps, expecting 1.4× for aligned prefill on the original schedule. Compare 4 and 8 columns and sweep pitched inputs with 4 through 64 groups.
+- **Observed.** 1.772× geometric mean over 1024 GPU and shape pairs. Minimum 1.077×. Comparing the same gate, normalization and final gain with WFN13, ordinary inputs averaged 1.783× and direct grouped inputs 1.762×.
+- **Method.** CUDA Graph replays use 32 operations below T64, 12 below T256 and four otherwise. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | D64 G32 T257 dense in μs | D128 G64 T255 grouped in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 15.424 → 9.024 | 28.331 → 25.920 | 1.516× | 1.093× |
+| RTX 2080 Ti | 13.898 → 7.016 | 29.119 → 26.285 | 1.656× | 1.102× |
+| RTX 3090 | 8.950 → 4.406 | 18.635 → 16.178 | 1.636× | 1.136× |
+| RTX 4060 Ti | 10.624 → 5.502 | 18.513 → 9.075 | 1.697× | 1.263× |
+| RTX 4070 Ti | 6.822 → 3.888 | 11.229 → 5.717 | 1.518× | 1.077× |
+| RTX 4070 Ti SUPER | 6.656 → 3.840 | 11.179 → 5.794 | 1.619× | 1.200× |
+| RTX 4090 | 6.134 → 3.312 | 9.683 → 4.053 | 1.850× | 1.255× |
+| RTX 5070 Ti | 8.094 → 3.470 | 15.663 → 5.093 | 2.238× | 1.461× |
+| RTX 5090 | 7.768 → 2.658 | 15.376 → 3.785 | 3.017× | 1.928× |
+
+- **Decision.** Use the packed schedule on already-aligned groups through 128, at least 16 tokens, and at least 16 group-column pairs per SM. The 704 forced smaller grids averaged 1.128× (minimum 0.938×) and retain one column per CTA. They are marked staged in the detail table.
