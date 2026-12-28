@@ -240,6 +240,20 @@ __global__ void __launch_bounds__(P* RS)
     }
 }
 
+// At most 512 complete pools plus a partial one. The final partial pool
+// participates even though it has no index score. A warp writes all words.
+__global__ void qsa_all_pools_kernel(RowsView rows, SelectionView sel) {
+    const int b    = blockIdx.y;
+    const int i    = blockIdx.x * 4 + threadIdx.x / 32;
+    const int word = threadIdx.x & 31;
+    if (i >= rows.width || word >= sel.words) return;
+    const int blocks =
+        i < live_rows(rows, b) ? (rows.positions[b * rows.width] + i) / kPool + 1 : 0;
+    const int n            = min(32, max(0, blocks - 32 * word));
+    const auto offset      = (static_cast<std::int64_t>(b) * rows.width + i) * sel.words + word;
+    sel.row_blocks[offset] = n == 32 ? 0xffffffffU : (1U << n) - 1U;
+}
+
 constexpr int kSelectThreads = 1024;
 constexpr int kSelectWarps   = kSelectThreads / 32;
 constexpr int kRadixBins     = 4096;
@@ -566,6 +580,11 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     const auto c  = cache_view(cache, r.axes, op);
     auto s                   = selection_view(selection, width, batch, op);
     const auto* q            = static_cast<const float*>(query.data);
+    if (s.pools <= kTopPools) {
+        qsa_all_pools_kernel<<<dim3((width - 1) / 4 + 1, batch), 128, 0, stream>>>(r, s);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const std::size_t shared = (kRadixBins + std::size_t(s.words)) * 4;
     static_assert(kRadixBins * 4 <= 48 * 1024);
     if (shared > 48 * 1024) {
