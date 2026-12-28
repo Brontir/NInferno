@@ -260,6 +260,17 @@ class RelativeSelector(unittest.TestCase):
                     if answer["fit_tokens"] >= tokens and answer["relative_abstain"] == "none":
                         self.assertEqual(answer["authority"], "relative", call)
 
+    def test_no_round_takes_four_bit_activations(self):
+        # Under AllowA4 a prompt's chunk may run the W4A4 tile. A round never does, at any width: the
+        # tile was up to 2.2 times slower there, and rounds of 16 columns and less never took it.
+        base = projection(self.pci, format="nvfp4", policy="a4", n=3840, k=15360, relative=True)
+        for n, k, epilogue in ((3840, 15360, "store"), (512, 3840, "store"), (15360, 3840, "swiglu")):
+            for tokens in (16, 24, 32, 64):
+                call = dict(base, n=n, k=k, epilogue=epilogue, tokens=tokens)
+                for answer in self.query([dict(call, lanes=1), dict(call, lanes=8)]):
+                    self.assertFalse(answer["executed"].startswith("w4a4"), call)
+                    self.assertNotEqual(answer["authority"], "w4a4-rule", call)
+
     def test_opt_in_and_row_isolation(self):
         base = projection(self.pci)
         trial = dict(base, relative=True)

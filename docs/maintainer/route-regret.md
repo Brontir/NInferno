@@ -81,7 +81,7 @@ at every width, so that a prompt's bytes do not follow the size of its chunks; a
 `lanes` are set, is ranked at these widths too; where the half-L2 rule gives it a register MMA, its menu is the schedules of that
 K split alone, which write the same bytes), `call` (a
 shape or layout the ranker does not describe, or a call a kernel of 4-bit activations can take:
-NVFP4 under AllowA4 on SM120 from 17 tokens; every other call under AllowA4 is ranked as under
+NVFP4 under AllowA4 on SM120 from 17 tokens outside a round; every other call under AllowA4 is ranked as under
 AllowA8), `pin` (a maintainer's probe; a route pin answers ahead
 of the ranking where its family can take the call and leaves every other call ranked),
 `device`, `facts`, `architecture` (no races for the build's architecture), `stale`,
