@@ -10583,3 +10583,108 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 110 | 19.62 | 14.60 | 1.113 | 1.416 | 1.750 | 0.982 |
 | 5070 Ti | 110 | 22.73 | 15.09 | 1.205 | 1.550 | 1.857 | 0.992 |
 | 5090 | 110 | 14.26 | 10.77 | 1.052 | 1.322 | 1.712 | 0.997 |
+
+### WS24. Drop empty levels from the final sampling merge
+
+- **Regime and law.** After all group tickets arrive one CTA combines up to 32 lists.
+  For 131069 tokens there are eight lists, for 202048 there are thirteen. The original
+  full 32-list tree performs five levels regardless. Round active lists up to a power of
+  two. Skip levels that would only merge with zero padding.
+- **Prediction (frozen 2026-12-27).** 0.55–0.94 of the strongest WS23 time on positive
+  supports with <=16 groups, subject to diminishing returns at large column counts. Same
+  exact and ABBA gates. Cover odd tails, one group, greedy and the full 32-group limit.
+
+### WS24a. Specialize only the final merge levels
+
+- **Regime and law.** WS24's dynamic list count lost up to 7.3% on large controls and
+  barely changed 13- or 16-group targets. Keep the first stage unchanged. At the final
+  merge only, select a compile-time bound of 2, 8, 16 or 32 lists to avoid dynamic checks
+  inside the tree. Retain the same sorted-list and scratch ABI for the other operators.
+- **Prediction (frozen 2026-12-27).** Same WS24 gates. 0.60–0.94 for <=16 groups, no
+  consistent >2% outside loss.
+
+### WS25. Merge only the required half-warp lists
+
+- **Regime and law.** WS23 group kernels, positive K=1 to 32. The 64-key merge loads at
+  most 32 useful entries per list but still shuffles two registers per lane, storing and
+  rereading 32 padded values at every level. Compare one 32-key list with the reverse
+  of its sibling, then use a single descending 32-entry shuffle network. Keep the full
+  64-key merge above K=32, and preserve the existing partial-tile and workspace layout.
+- **Prediction (frozen 2026-12-27).** Same exact gates. 0.45–0.92 of the strongest WS23/24
+  time at K=1 to 32 across ordinary, speculative and sparse groups, including large grids.
+  No consistent >2% outside loss.
+
+### WS25a. Recheck narrow lists across both launch geometries
+
+- **Regime and law.** WS24a missed 1.05x in twelve of sixty 4070 Ti positive cells and is
+  deferred. The WS25 half-list network reached 1.20–1.70x over 72 cells in the original
+  WS23 geometry. Compare it to WS23a including the restored large CTAs on short grids.
+- **Prediction (frozen 2026-12-27).** Same WS25 gates. 0.45–0.92 at K=1,8,20,32, including
+  ordinary, speculative and sparse sampling. Keep the 64-key network as a control.
+
+### WS25b. Preserve the full-width shuffle order
+
+- **Regime and law.** WS25 in the initial geometry missed 21 narrow-list cells on the two
+  Blackwell cards and wide controls slowed to 0.961x. Keep the original relative ordering of
+  both shuffles in the full-width path, which also serves partial tiles. Recheck against the
+  WS23d geometry on group finalizers. If the narrow layout still costs time on sm120, retain
+  the original network for that generation and verify unchanged code there.
+- **Prediction (frozen 2026-12-27).** Same WS25 gates. 0.45–0.93 for positive K=1,8,20,32
+  on the enabled path. Exact distribution, picks and support, no consistent >2% outside loss.
+
+### WS25c. Keep the 64-key path on Blackwell
+
+- **Regime and law.** WS25b reduced two-key work on sm89. On sm120 it reached only
+  1.012–1.047x in several speculative cells and wide-list controls fell to 0.938x. The
+  architecture gate below sm120 removes the extra branch on both tested Blackwell boards.
+  The original full list also remains the default for the separate partial tile sorter.
+- **Prediction (frozen 2026-12-27).** Same WS25 gates. 0.45–0.93 of baseline at K=1,8,20,32
+  on sm70 to sm89. Verify the unchanged sm120 route and all wide-list controls.
+
+### WS25d. Enter the full-width path first
+
+- **Regime and law.** WS25c reached 1.123–1.640x in all 616 narrow tests. Seven wide
+  ordinary controls on Turing fell to 0.975–0.979x. The keyed order is a CTA-uniform
+  runtime choice. Put the existing full-width path first to reduce potential overhead
+  on the wider lists while retaining the same shared-memory and register contract.
+- **Prediction (frozen 2026-12-27).** Same WS25 gates. 0.45–0.93 on active narrow lists,
+  no consistent >2% loss at K=40 or K=64. Start by rechecking both Turing and Blackwell.
+
+### WS25e. Keep the wide ordinary network before Ampere
+
+- **Regime and law.** Changing branch order in WS25d reduced Turing's minimum to 0.968x.
+  Keep the original ordinary layout below sm80. Speculative narrow lists still reached
+  1.123x or better on both older architectures. Exclude all Blackwell builds pending a
+  separate measurement for that generation.
+- **Prediction (frozen 2026-12-27).** Same WS25 gates against WS23d with WS03. 0.45–0.93
+  of baseline for ordinary narrow lists on Ampere/Ada and speculative narrow lists before
+  Blackwell. Verify the unchanged layouts and the wider supports as controls.
+
+- **GPU A/B.** WS23d with WS03 vs the changed kernel. CUDA graph ABBA twice per board, eight
+  identical launches per graph, median of seven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded synthetic logits, no claim
+  about end-to-end inference. Checked partial keys against a CPU sort, exact picks, counts,
+  distributions where exposed, and counter reset against the old kernels.
+- **Observed.** 512/512 target cells reached 1.05x.
+  Each active board covers 28 ordinary speculative and eight sparse speculative cells,
+  K=1,8,20,32. Five Ampere/Ada boards also cover 52 ordinary sampling cells each.
+  Vocabularies span 32768–524288 including odd sizes, 1–64 columns, with raw and adjusted
+  inputs. The 838 controls include every Blackwell call, all ordinary pre-Ampere fast
+  paths, wider supports and greedy modes. The first pair of runs gave 0.972–0.979x on
+  three greedy controls under 1.9 us. Include all four runs for 4070 Ti Super and 5090.
+  One unchanged 5090 greedy call at 262144 tokens still averaged 1.502 to 1.535 us
+  (0.979x, individual ratios 0.949–0.996). A separate CUDA 13.2 sm120a build gave
+  byte-identical ordinary finalizer text sections (44288 bytes) for both variants.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 36 | 25.10 | 19.57 | 1.120 | 1.304 | 1.494 | 0.992 |
+| 2080 Ti | 36 | 22.61 | 17.71 | 1.163 | 1.274 | 1.437 | 0.992 |
+| 3090 | 88 | 13.60 | 10.29 | 1.196 | 1.407 | 1.640 | 0.986 |
+| 4060 Ti | 88 | 16.04 | 10.75 | 1.189 | 1.412 | 1.637 | 0.990 |
+| 4070 Ti | 88 | 11.69 | 8.61 | 1.196 | 1.402 | 1.626 | 0.991 |
+| 4070 Ti Super | 88 | 11.02 | 8.05 | 1.182 | 1.390 | 1.634 | 0.989 |
+| 4090 | 88 | 8.76 | 6.71 | 1.180 | 1.374 | 1.593 | 0.986 |
+| 5070 Ti | 0 | – | – | – | – | – | 0.987 |
+| 5090 | 0 | – | – | – | – | – | 0.979 |

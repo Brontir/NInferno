@@ -274,10 +274,11 @@ struct SamplingMergeScratch {
 
 // Fold up to 32 already sorted sublists into a sorted shortlist on warp zero. Only cap
 // entries per list are initialized. Missing lists and tail ranks must not issue a load.
+template <int Width>
 __device__ __forceinline__ void
-sampling_merge_group(SamplingWorkspace workspace, int col, int begin, int count, int cap,
-                     SamplingMergeScratch& storage,
-                     unsigned long long (&keys)[kSamplerGroupItemsPerThread]) {
+sampling_merge_group_width(SamplingWorkspace workspace, int col, int begin, int count, int cap,
+                           SamplingMergeScratch& storage,
+                           unsigned long long (&keys)[kSamplerGroupItemsPerThread]) {
     static_assert(kSamplerPartialsPerGroup == 32 && kSamplerGroupItemsPerThread == 2);
     const int lane       = threadIdx.x & 31;
     const int warp       = threadIdx.x >> 5;
@@ -289,13 +290,32 @@ sampling_merge_group(SamplingWorkspace workspace, int col, int begin, int count,
                              .partial_keys[sampling_partial_offset(workspace, col, begin + p, j)]
                        : 0ull;
         };
-        a = max(read(2 * warp, lane), read(2 * warp + 1, 63 - lane));
-        b = max(read(2 * warp, 32 + lane), read(2 * warp + 1, 31 - lane));
-        sampling_order_run(a, b);
+        a = max(read(2 * warp, lane), read(2 * warp + 1, Width - 1 - lane));
+        if constexpr (Width == 64)
+            b = max(read(2 * warp, 32 + lane), read(2 * warp + 1, 31 - lane));
+        sampling_order_run<Width>(a, b);
     }
-    sampling_merge_lists<kSamplerPartialsPerGroup / 2>(storage.keys, a, b);
+    sampling_merge_lists<kSamplerPartialsPerGroup / 2, Width>(storage.keys, a, b);
     keys[0] = a;
     keys[1] = b;
+}
+
+template <bool Speculative = false>
+__device__ __forceinline__ void
+sampling_merge_group(SamplingWorkspace workspace, int col, int begin, int count, int cap,
+                     SamplingMergeScratch& storage,
+                     unsigned long long (&keys)[kSamplerGroupItemsPerThread]) {
+// Keep the 64-key network on Blackwell and in ordinary pre-Ampere
+// sampling. Both lost time on wider supports with a runtime branch.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
+    if constexpr (Speculative || __CUDA_ARCH__ >= 800) {
+        if (cap <= 32) {
+            sampling_merge_group_width<32>(workspace, col, begin, count, cap, storage, keys);
+            return;
+        }
+    }
+#endif
+    sampling_merge_group_width<64>(workspace, col, begin, count, cap, storage, keys);
 }
 
 __device__ inline void
