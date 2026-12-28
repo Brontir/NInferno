@@ -434,11 +434,9 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
 #pragma unroll
                 for (int nt = 0; nt < QKNt; ++nt) {
                     const int keya = nt * 8 + 2 * lid;
-                    const int keyb = keya + 1;
-                    float ks0      = gid == 0 ? __half2float(k_scale_s[keya]) : 0.0F;
-                    float ks1      = gid == 0 ? __half2float(k_scale_s[keyb]) : 0.0F;
-                    ks0            = __shfl_sync(FullMask, ks0, lid);
-                    ks1            = __shfl_sync(FullMask, ks1, lid);
+                    const auto ks =
+                        __half22float2(*reinterpret_cast<const __half2*>(k_scale_s + keya));
+                    const float ks0 = ks.x, ks1 = ks.y;
                     score[nt][0] *= q_scale_r0 * ks0;
                     score[nt][1] *= q_scale_r0 * ks1;
                     score[nt][2] *= q_scale_r1 * ks0;
@@ -454,6 +452,10 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
                 const int qabs1 = row1 < RowCount && token1 < valid_tokens ? positions[token1] : -1;
                 const CausalRowKeys<Sides> sees0(qabs0, places, token0),
                     sees1(qabs1, places, token1);
+                // Every score tile starts inside this split. The ordinary
+                // row (own = -1 for padding) needs just one upper limit.
+                // Keep both visibility conditions for side columns.
+                const int last0 = min(key_end - 1, qabs0), last1 = min(key_end - 1, qabs1);
                 float bm0       = -CUDART_INF_F;
                 float bm1       = -CUDART_INF_F;
 #pragma unroll
@@ -461,22 +463,18 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
                     const int col0 = nt * 8 + 2 * lid;
                     const int key0 = k0 + col0;
                     const int key1 = key0 + 1;
-                    score[nt][0] =
-                        row0 < RowCount && key0 >= split_start && key0 < key_end && sees0(key0)
-                            ? score[nt][0] * attention_scale
-                            : -CUDART_INF_F;
-                    score[nt][1] =
-                        row0 < RowCount && key1 >= split_start && key1 < key_end && sees0(key1)
-                            ? score[nt][1] * attention_scale
-                            : -CUDART_INF_F;
-                    score[nt][2] =
-                        row1 < RowCount && key0 >= split_start && key0 < key_end && sees1(key0)
-                            ? score[nt][2] * attention_scale
-                            : -CUDART_INF_F;
-                    score[nt][3] =
-                        row1 < RowCount && key1 >= split_start && key1 < key_end && sees1(key1)
-                            ? score[nt][3] * attention_scale
-                            : -CUDART_INF_F;
+                    score[nt][0]   = (Sides ? (key0 < key_end && sees0(key0)) : key0 <= last0)
+                                         ? score[nt][0] * attention_scale
+                                         : -CUDART_INF_F;
+                    score[nt][1]   = (Sides ? (key1 < key_end && sees0(key1)) : key1 <= last0)
+                                         ? score[nt][1] * attention_scale
+                                         : -CUDART_INF_F;
+                    score[nt][2]   = (Sides ? (key0 < key_end && sees1(key0)) : key0 <= last1)
+                                         ? score[nt][2] * attention_scale
+                                         : -CUDART_INF_F;
+                    score[nt][3]   = (Sides ? (key1 < key_end && sees1(key1)) : key1 <= last1)
+                                         ? score[nt][3] * attention_scale
+                                         : -CUDART_INF_F;
                     bm0 = fmaxf(bm0, fmaxf(score[nt][0], score[nt][1]));
                     bm1 = fmaxf(bm1, fmaxf(score[nt][2], score[nt][3]));
                 }
@@ -488,23 +486,24 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
                     m0 == -CUDART_INF_F ? 0.0F : causal_exp_difference(m0, nm0, kLog2E);
                 const float alpha1 =
                     m1 == -CUDART_INF_F ? 0.0F : causal_exp_difference(m1, nm1, kLog2E);
+                // Empty rows subtract zero, so a masked -infinity becomes
+                // an exact zero probability. fmaxf(score, -infinity) also
+                // sends NaN to zero probability, as the old comparison did.
+                const float safe0 = nm0 == -CUDART_INF_F ? 0.0f : nm0;
+                const float safe1 = nm1 == -CUDART_INF_F ? 0.0f : nm1;
                 float bl0 = 0.0F;
                 float bl1 = 0.0F;
 #pragma unroll
                 for (int nt = 0; nt < QKNt; ++nt) {
                     const int col0  = nt * 8 + 2 * lid;
-                    const float p00 = nm0 > -CUDART_INF_F && score[nt][0] > -CUDART_INF_F
-                                          ? causal_exp_difference(score[nt][0], nm0, kLog2E)
-                                          : 0.0F;
-                    const float p01 = nm0 > -CUDART_INF_F && score[nt][1] > -CUDART_INF_F
-                                          ? causal_exp_difference(score[nt][1], nm0, kLog2E)
-                                          : 0.0F;
-                    const float p10 = nm1 > -CUDART_INF_F && score[nt][2] > -CUDART_INF_F
-                                          ? causal_exp_difference(score[nt][2], nm1, kLog2E)
-                                          : 0.0F;
-                    const float p11 = nm1 > -CUDART_INF_F && score[nt][3] > -CUDART_INF_F
-                                          ? causal_exp_difference(score[nt][3], nm1, kLog2E)
-                                          : 0.0F;
+                    const float p00 =
+                        causal_exp_difference(fmaxf(score[nt][0], -CUDART_INF_F), safe0, kLog2E);
+                    const float p01 =
+                        causal_exp_difference(fmaxf(score[nt][1], -CUDART_INF_F), safe0, kLog2E);
+                    const float p10 =
+                        causal_exp_difference(fmaxf(score[nt][2], -CUDART_INF_F), safe1, kLog2E);
+                    const float p11 =
+                        causal_exp_difference(fmaxf(score[nt][3], -CUDART_INF_F), safe1, kLog2E);
                     bl0 += p00 + p01;
                     bl1 += p10 + p11;
                     *reinterpret_cast<__half2*>(&p_sw[gid * PStride + causal_swizzle(gid, col0)]) =
