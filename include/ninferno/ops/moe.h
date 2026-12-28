@@ -72,8 +72,9 @@ enum class MoeEpilogue : std::uint8_t {
  * - down: [E * H, F], expert e's rows at [e * H, (e + 1) * H). down_bias: optional [E * H].
  * - shared_gate_up [2Fs, H] (concatenated), shared_down [H, Fs]: an optional always-selected
  *   shared expert with the SwiGlu activation and unit route weight; shared_gate: optional [1, H],
- *   whose sigmoid(shared_gate . x) multiplies the shared expert's output. Empty Weights (qdata
- *   null) are absent.
+ *   whose sigmoid(shared_gate . x) multiplies the shared expert's output. shared_up [Fs, H]: the
+ *   up rows where the file stores gate and up in two formats; shared_gate_up then holds the gate
+ *   rows [Fs, H] alone. Empty Weights (qdata null) are absent.
  */
 /// The expert offload's device-side cache of one MoE layer (CLOCK with fetch admission): a
 /// staged call copies each missed expert it sends over PCIe straight into a slot, the slot of the
@@ -128,6 +129,7 @@ struct MoeWeights {
     Weight shared_gate_up;
     Weight shared_down;
     Weight shared_gate;
+    Weight shared_up;
     /// The shared expert's projections run on the generic projection path under this policy (the
     /// artifact's, where both of them allow it; moe_policy). Under AllowA8 an NVFP4 projection
     /// takes the generic int8 W4A8 from 17 tokens on every build, except that a speed-profile call

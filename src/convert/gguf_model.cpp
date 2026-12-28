@@ -1081,9 +1081,10 @@ void map_qwen35(Mapper& m) {
 // qwen4exp: Qwen4-35B-A3B (llama.cpp src/models/qwen4exp.cpp, conversion/qwen4exp.py). The Qwen
 // 3.6 MoE trunk with hyper-connections, the QSA indexer and PLE (docs/maintainer/qwen4-model.md).
 // Every tensor keeps its stored encoding: the merged projections (attn_qkv_gate, ssm_beta_alpha,
-// hc_*_down_inject) stay merged, their value-head rows regrouped as map_qwen35 regroups them (a
-// row permutation, lossless in any format); every norm weight is the multiplier llama.cpp applies
-// (the gammas are folded to 1 + w in the file), kept as stored. The engram table
+// hc_*_down_inject) stay merged, and halves of two encodings stay apart (kept_apart), their
+// value-head rows regrouped as map_qwen35 regroups them (a row permutation, lossless in any
+// format); every norm weight is the multiplier llama.cpp applies (the gammas are folded to 1 + w
+// in the file), kept as stored. The engram table
 // (per_layer_token_embd, the second split) keeps its IQ4_NL / Q5_1 / Q8_0 / BF16 rows and its F32
 // scale when the file has one. The MTP block is the main file's block `trunk`; unsloth's separate
 // MTP GGUF carries the same block alone and is not needed.
@@ -1105,6 +1106,23 @@ Spec merged_or_pair(Mapper& m, const std::string& s, const std::string& merged,
     }
     m.note("separate " + first + " / " + second + " read as one merged projection");
     return spec;
+}
+
+// The halves of a merged projection where the file stores them in two encodings (every
+// Qwen3.8-Flash-Next below 51 GB of experts: a Q5_K attn_qkv beside a Q6_K attn_gate): one matrix
+// has one, so each half stays a matrix of its own, as stored. Null halves: merge them.
+std::pair<const TensorInfo*, const TensorInfo*> kept_apart(Mapper& m, const std::string& s,
+                                                           const std::string& merged,
+                                                           const std::string& first,
+                                                           const std::string& second) {
+    const auto* a = m.find(s + first);
+    const auto* b = m.find(s + second);
+    if (m.find(s + merged) != nullptr || a == nullptr || b == nullptr ||
+        a->ggml_type == b->ggml_type) {
+        return {};
+    }
+    m.note("separate " + first + " / " + second + " in two encodings, each kept as stored");
+    return {a, b};
 }
 
 void map_qwen4exp(Mapper& m) {
@@ -1318,14 +1336,12 @@ void map_qwen4exp(Mapper& m) {
         for (const char* site : {"attn", "ffn"}) {
             const std::string h = std::string("hc_") + site;
             kept(s + h + "_norm.weight", p + h + ".norm.weight", {hc});
-            const auto* down   = m.find(s + h + "_down.weight");
-            const auto* inject = m.find(s + h + "_inject.weight");
-            if (m.find(s + h + "_down_inject.weight") == nullptr && down != nullptr &&
-                inject != nullptr && down->ggml_type != inject->ggml_type) {
-                // Halves of two encodings (Qwen3.8-Flash-Next: a Q8_0 down, F32 inject rows):
-                // kept apart, each as stored; the mix reads the inject rows on their own.
-                kept(s + h + "_down.weight", p + h + ".down.weight", {low_rank, hc});
-                kept(s + h + "_inject.weight", p + h + ".inject.weight", {streams, hc});
+            const auto [down, inject] = kept_apart(m, s, h + "_down_inject.weight",
+                                                   h + "_down.weight", h + "_inject.weight");
+            if (down != nullptr) {
+                // The mix reads the inject rows on their own.
+                m.add(p + h + ".down.weight", {low_rank, hc}, m.whole(*down));
+                m.add(p + h + ".inject.weight", {streams, hc}, m.whole(*inject));
             } else {
                 m.add(p + h + ".down_inject.weight", {low_rank + streams, hc},
                       merged_or_pair(m, s, h + "_down_inject.weight", h + "_down.weight",
@@ -1351,11 +1367,21 @@ void map_qwen4exp(Mapper& m) {
         } else {
             const auto l = p + "linear_attn.";
             // [q | k | v | z]: v and z regrouped by value heads.
-            auto qkvz =
-                merged_or_pair(m, s, "attn_qkv_gate.weight", "attn_qkv.weight", "attn_gate.weight");
-            reorder_rows(qkvz, 2 * kg, nk, per, dv);
-            reorder_rows(qkvz, 2 * kg + vg, nk, per, dv);
-            m.add(l + "in_proj_qkvz.weight", {2 * kg + 2 * vg, hidden}, std::move(qkvz));
+            if (const auto [first, second] =
+                    kept_apart(m, s, "attn_qkv_gate.weight", "attn_qkv.weight", "attn_gate.weight");
+                first != nullptr) {
+                auto qkv = m.whole(*first), z = m.whole(*second);
+                reorder_rows(qkv, 2 * kg, nk, per, dv);
+                reorder_rows(z, 0, nk, per, dv);
+                m.add(l + "in_proj_qkv.weight", {2 * kg + vg, hidden}, std::move(qkv));
+                m.add(l + "in_proj_z.weight", {vg, hidden}, std::move(z));
+            } else {
+                auto qkvz = merged_or_pair(m, s, "attn_qkv_gate.weight", "attn_qkv.weight",
+                                           "attn_gate.weight");
+                reorder_rows(qkvz, 2 * kg, nk, per, dv);
+                reorder_rows(qkvz, 2 * kg + vg, nk, per, dv);
+                m.add(l + "in_proj_qkvz.weight", {2 * kg + 2 * vg, hidden}, std::move(qkvz));
+            }
             // [beta | alpha]: each regrouped by value heads.
             auto ba = merged_or_pair(m, s, "ssm_beta_alpha.weight", "ssm_beta.weight",
                                      "ssm_alpha.weight");
