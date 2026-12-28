@@ -2271,3 +2271,57 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### NA08. Fold narrow natural-score partitions within one warp
+
+- Gap-map regime and counted law. The causal merge spends the majority of its threads on a handful of statistics. Replace block exchange with a warp for up to 32 partials, retaining the score reduction order.
+- Prediction before timing. 1.2–2.0x speedup for nonaligned short contexts with a small partition target. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Replace the 256-thread shared-memory stage by four independent warp CTAs
+for a D256 row when at most eight splits fit. Each owns two adjacent
+dimensions per lane and preloads its four or eight float2 values alongside
+the statistics. Preserve the order of the denominator tree (only the first
+warp can have a nonzero total), the zero-weight skip and the gate rounding.
+Keep rotated outputs, BF16 log-domain attention and larger capacities on
+their prior paths. No change to the original SASS-counted kernel.
+
+The first warp experiment regressed with serial loads. A sixteen-entry
+register panel also had pronounced losses. Test the final four and eight
+entries at matching capacity on all four geometries, widths 1 to 32,
+single and multiple batches, aligned and evenly distributed keys, masked
+outputs and gates. D denotes the baseline chunk, id the register slots.
+The legacy bitwise test additionally covers stale NaNs, partially live
+panels and the return to the block path.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 3840 | 5.470 | 4.077 | 1.342× | 1.027× | 3829 | 0 |
+| 2080ti | 3840 | 4.342 | 2.917 | 1.488× | 0.901× | 3767 | 45 |
+| 3090 | 3840 | 3.853 | 2.789 | 1.381× | 0.956× | 3797 | 3 |
+| 4060ti | 3840 | 3.995 | 2.490 | 1.604× | 1.002× | 3822 | 0 |
+| 4070tis | 3840 | 3.067 | 2.166 | 1.416× | 1.000× | 3785 | 0 |
+| 4070ti | 3840 | 3.121 | 2.093 | 1.491× | 1.002× | 3819 | 0 |
+| 4090 | 3840 | 2.615 | 2.147 | 1.218× | 0.957× | 3562 | 33 |
+| 5070ti | 3840 | 2.668 | 2.046 | 1.304× | 0.891× | 3610 | 46 |
+| 5090 | 3840 | 2.283 | 1.965 | 1.162× | 0.908× | 3240 | 165 |
+| All | 34560 | 3.368 | 2.454 | 1.372× | 0.891× | 33231 | 292 |
+| 4-slot | 17280 | 3.298 | 2.319 | 1.422× | 0.958× | 16924 | 53 |
+| 8-slot | 17280 | 3.439 | 2.598 | 1.324× | 0.891× | 16307 | 239 |
