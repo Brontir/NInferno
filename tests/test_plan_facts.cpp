@@ -1151,8 +1151,8 @@ int model_types() {
         md["general.architecture"] = arch;
         return pr::plan_model_type_of_gguf(md);
     };
-    for (const char* dense : {"llama", "qwen2", "qwen3", "granite", "olmo2", "smollm3", "mistral3",
-                              "phi3", "muse-glimmer"}) {
+    for (const char* dense : {"llama", "qwen2", "qwen3", "qwen3vl", "granite", "olmo2", "smollm3",
+                              "mistral3", "phi3", "muse-glimmer"}) {
         failures += same(gguf(dense), std::string("dense_decoder"), std::string("gguf ") + dense);
     }
     failures += same(gguf("qwen3moe"), std::string("moe_decoder"), "gguf qwen3moe");
