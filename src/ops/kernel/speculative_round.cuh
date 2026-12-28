@@ -930,7 +930,7 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
 #pragma unroll 1
     while (fork < both && copy[fork] == a.drafts[first + fork]) { ++fork; }
     const bool forks = fork < both;
-    const int slots  = ranks + 1;
+    const int slots  = copied > 0 ? ranks + 1 : ranks;
     int chains[2] = {0, 0}, beside[2] = {0, 0};
     float brings[2] = {0.0f, 0.0f};
 #pragma unroll 1
@@ -938,54 +938,72 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
         const bool copies = tree != 0;
         const int places  = copies ? copied : forks ? extent : max(extent, copied);
         float held        = 1.0f; // the chance the chain holds up to the place
+        // Without a copy the extra fork slot is always zero. Keep the own slot first
+        // and all other choices in rank order, so a tie still picks the same place.
+        if (copied == 0) {
 #pragma unroll 1
-        for (int i = 0; i < places; ++i) {
-            const float miss = i < copied ? miss_of[i] : 1.0f;
-            if (i >= extent || (copies && i > fork)) { // the copy's alone
-                held *= 1.0f - miss;
+            for (int i = 0; i < extent; ++i) {
+                const int rank      = own_rank[i];
+                const float share   = lane < ranks ? part[i][lane] : 0.0f;
+                const float reached = held;
+                held *= __shfl_sync(0xffffffffU, share, rank);
+                if (lane < ranks) {
+                    const int slot           = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
+                    chance[i * ranks + slot] = lane == rank ? held : fminf(reached * share, held);
+                    token_of[i * ranks + slot] =
+                        lane == rank ? a.drafts[first + i] : choice[i][lane];
+                }
+            }
+        } else {
+#pragma unroll 1
+            for (int i = 0; i < places; ++i) {
+                const float miss = i < copied ? miss_of[i] : 1.0f;
+                if (i >= extent || (copies && i > fork)) { // the copy's alone
+                    held *= 1.0f - miss;
+                    if (lane < slots) {
+                        chance[i * slots + lane]   = lane == 0 ? held : 0.0f;
+                        token_of[i * slots + lane] = copy[i];
+                    }
+                    continue;
+                }
+                const int token   = lane < ranks ? choice[i][lane] : 0;
+                const int rank    = own_rank[i];
+                const float share = lane < ranks ? part[i][lane] : 0.0f;
+                const float draft = __shfl_sync(0xffffffffU, share, rank);
+                // What the copy leaves (`rest`) of the chances the drafter gives its choices. All
+                // of them come out of one expression, so that equal ones stay equal.
+                const float reached = held;
+                const bool here     = forks && i == fork;
+                float rest = 1.0f, copys = 0.0f; // the chance of the copy's token at the fork
+                if (i < fork) {
+                    rest = miss;
+                } else if (here) {
+                    const float left = fmaxf(1.0f - draft, 1e-6f);
+                    const float odds = a.copy_odds * (1.0f - miss) / miss;
+                    const float all  = 1.0f + odds + draft / left;
+                    copys            = reached * (odds / all);
+                    rest             = 1.0f / (all * left);
+                }
+                const float drafts = reached * draft * rest;
+                held               = i < fork         ? reached * (1.0f - (1.0f - draft) * miss)
+                                     : here && copies ? copys
+                                                      : drafts;
                 if (lane < slots) {
-                    chance[i * slots + lane]   = lane == 0 ? held : 0.0f;
-                    token_of[i * slots + lane] = copy[i];
+                    const int slot = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
+                    float value    = fminf(reached * share * rest, here ? 1.0f : held);
+                    int taken      = token;
+                    if (lane == rank) {
+                        value = held;
+                        taken = copies && here ? copy[i] : a.drafts[first + i];
+                    } else if (lane == ranks) { // the other chain's token at the fork
+                        value = !here ? 0.0f : copies ? drafts : copys;
+                        taken = copies ? a.drafts[first + i] : copied > i ? copy[i] : 0;
+                    } else if (here && token == copy[i]) {
+                        value = 0.0f;
+                    }
+                    chance[i * slots + slot]   = value;
+                    token_of[i * slots + slot] = taken;
                 }
-                continue;
-            }
-            const int token   = lane < ranks ? choice[i][lane] : 0;
-            const int rank    = own_rank[i];
-            const float share = lane < ranks ? part[i][lane] : 0.0f;
-            const float draft = __shfl_sync(0xffffffffU, share, rank);
-            // What the copy leaves (`rest`) of the chances the drafter gives its choices. All of
-            // them come out of one expression, so that equal ones stay equal.
-            const float reached = held;
-            const bool here     = forks && i == fork;
-            float rest = 1.0f, copys = 0.0f; // the chance of the copy's token at the fork
-            if (i < fork) {
-                rest = miss;
-            } else if (here) {
-                const float left = fmaxf(1.0f - draft, 1e-6f);
-                const float odds = a.copy_odds * (1.0f - miss) / miss;
-                const float all  = 1.0f + odds + draft / left;
-                copys            = reached * (odds / all);
-                rest             = 1.0f / (all * left);
-            }
-            const float drafts = reached * draft * rest;
-            held               = i < fork         ? reached * (1.0f - (1.0f - draft) * miss)
-                                 : here && copies ? copys
-                                                  : drafts;
-            if (lane < slots) {
-                const int slot = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
-                float value    = fminf(reached * share * rest, here ? 1.0f : held);
-                int taken      = token;
-                if (lane == rank) {
-                    value = held;
-                    taken = copies && here ? copy[i] : a.drafts[first + i];
-                } else if (lane == ranks) { // the other chain's token at the fork
-                    value = !here ? 0.0f : copies ? drafts : copys;
-                    taken = copies ? a.drafts[first + i] : copied > i ? copy[i] : 0;
-                } else if (here && token == copy[i]) {
-                    value = 0.0f;
-                }
-                chance[i * slots + slot]   = value;
-                token_of[i * slots + slot] = taken;
             }
         }
         __syncwarp();
