@@ -1249,6 +1249,9 @@ int main() {
                 failures += run_padded_tail(g, 5, 2, invariant, seed++);
                 failures += run_padded_tail(g, 2, 1, invariant, seed++);
             }
+            // The final page is occupied exactly through its last row.
+            failures += run_padded_tail(g, 4, 3, false, seed++);
+            failures += run_padded_tail(g, 4, 3, false, seed++, 0, true);
             if (g.D < 256) { continue; }
             failures += run_padded_tail(g, 8, 5, false, seed++, 2);
             failures += run_padded_tail(g, 5, 2, false, seed++, 0, true);
