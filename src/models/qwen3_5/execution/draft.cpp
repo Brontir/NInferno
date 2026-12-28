@@ -530,8 +530,11 @@ void propose_dflash2_batch(DFlashBatchContext& state, qwen3_5::DFlashDecodeState
     }
 }
 
-void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& frame,
-                        std::int32_t batch_size, std::uint32_t k, DFlashEnvelopes envelopes) {
+// A nonempty result is the local-to-global map still owed by a single-choice
+// proposal. The caller consumes it before exposing any draft to the host.
+Tensor propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& frame,
+                          std::int32_t batch_size, std::uint32_t k, DFlashEnvelopes envelopes) {
+    Tensor pending_map;
     if (qwen3_5::detail::qwen_parameters(state.execution).model.config().draft->dflash2) {
         nvtx::ScopedRange proposal_range(nvtx::Name::DFlashProposal, nvtx::Category::DFlash,
                                          static_cast<std::uint64_t>(k + 1U) * batch_size);
@@ -717,13 +720,14 @@ void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& f
                                             .model.resources()
                                             .public_token_count),
                         state.execution.device.stream);
-            if (proposal.token_ids)
-                ops::proposal_remap_token_ids(
-                    flat_drafts, static_cast<const std::int32_t*>(proposal.token_ids->data),
-                    dimension(proposal.rows), state.execution.device.stream);
+            if (proposal.token_ids) {
+                // A drafter may use only a prefix of a shared proposal head.
+                pending_map = proposal.token_ids->slice(0, 0, dimension(proposal.rows));
+            }
         }
         state.execution.work.reset();
     }
+    return pending_map;
 }
 
 auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size, std::uint32_t k,
@@ -790,7 +794,8 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         // than drawn drafts do (Qwen3.8 27B, 7 drafts at temperature 0.7: 3.23 tokens a round
         // against 3.02). Its accept needs no proposal distribution then. A copy alone needs none
         // either: its drafts are the host's.
-        if (!state.alone) { propose_batch_impl(state, frame, batch_size, k, envelopes); }
+        const Tensor pending_map =
+            state.alone ? Tensor{} : propose_batch_impl(state, frame, batch_size, k, envelopes);
         const ops::SpeculativeSideDrafts sides{
             .valid_columns = frame.verified_columns.slice(0, 0, batch_size),
             .places        = frame.verify_places.slice(1, 0, batch_size),
@@ -801,6 +806,12 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         const Tensor chain_extents = frame.chain_extents.slice(0, 0, batch_size);
         const Tensor chain_columns = frame.chain_columns.slice(0, 0, batch_size);
         if (side_drafts) {
+            if (pending_map.data) {
+                auto flat = drafts.view({static_cast<std::int32_t>(k) * batch_size});
+                ops::proposal_remap_token_ids(flat,
+                                              static_cast<const std::int32_t*>(pending_map.data),
+                                              pending_map.ne[0], state.execution.device.stream);
+            }
             ops::SpeculativeDraftColumns columns{.verify_ids     = verify_ids,
                                                  .verify_drafts  = verify_drafts,
                                                  .positions      = target_positions,
@@ -823,6 +834,10 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                                                    {.sharpness = qwen3_5::detail::kChoiceSharpness,
                                                     .cover     = qwen3_5::detail::kChoiceCover},
                                                    columns, state.execution.device.stream, &copies);
+        } else if (pending_map.data) {
+            ops::speculative_prepare_mapped_verify_inputs(anchors, drafts, pending_map, frontiers,
+                                                          extents, verify_ids, target_positions,
+                                                          state.execution.device.stream);
         } else {
             ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
                                                    target_positions, state.execution.device.stream);

@@ -14499,3 +14499,24 @@ smoke prompts. This does not resolve the distribution shift.
   Unmapped controls were 0.982–1.020x, median 1.000x. All ID, score,
   replay and map checks passed. This measures the merge and ID conversion
   only and does not include matrix multiplication or the producer.
+### W3S42 (2026-12-28) — resolve draft rows while forming verify columns
+
+- **Regime.** Qwen DFlash (single-choice, indexed head) between argmax
+  and target verification. Compare proposal remapping plus the strongest
+  short verify kernel (b4cafe5d1), and the original long-column route.
+  DFlash2, full or unindexed heads and host copies already own global IDs.
+- **Counted law.** Every local token currently runs through a remap node
+  before the next kernel reads that same result. Have one lane publish
+  the mapped draft in place and the corresponding verify column together,
+  including remaps beyond each request's active extent for host readback.
+  The first lane also writes the anchor.
+- **Frozen gate.** Expect 1.5x for the two operations at K=1–31. Require
+  >=1.05x median across several GPUs, no repeated >2% control loss and
+  identical drafts, IDs and positions, even at empty extents, padded tails,
+  shorter head prefixes and invalid draft IDs.
+- **Measured.** Nine GPUs, 1944/1944 short calls above 1.05x,
+  median 1.865x and range 1.663–2.125x. K through 15 also reached 1.865x.
+  Larger controls reached 1.941x (1134/1134). The entire sweep ranged
+  from 1.653x to 2.230x. All IDs, draft tails, positions and map checks
+  matched on repeated graph calls. These figures exclude argmax and
+  target verification itself.
