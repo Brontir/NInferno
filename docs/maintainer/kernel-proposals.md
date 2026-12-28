@@ -1325,6 +1325,41 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   163.8 / 166.9 -> 360.9 / 365.4 tok/s (+120 %). Accepted under the frozen gate.
 - **Decision.** Kept (PR #1274, merged).
 
+### W3L017. Batch the FP8 TMA final-wave accumulator loads
+
+The FP8 TMA split tail closes each output pair with a
+dynamic loop over two to four FP32 partials. The runtime
+division, the dependent part loop and its repeated
+address updates cost more than four independent reads.
+Issue the partials at fixed offsets before closing the
+pair in exactly the same order. Check shared activation
+and weight-scale reuse across gate and up outputs.
+Predict 1.15–1.5× for small tails, with less speedup
+for bandwidth-bound tiles. Compare the exact sm_rules
+plans for the registered shapes including residual and
+paired calls, tail tokens, odd split counts, shifted
+tokens and guards. Require exact bytes, geometric mean
+≥1.05× and no repeated loss over 2% against production.
+
+The bounded read batch improved the six device/path
+aggregates by 18–36%, with all active outputs equal.
+Keep the caller's row and token policies and test
+every registered split projection shape, including
+the legal nonpaired N14336, N16384 and N34816 layouts,
+the two different N16384 tile choices, and odd tails.
+Do not add alternate launch heuristics.
+
+Across the 5070 Ti and 5090 the final-wave reduction
+gained 1.250× on 204 active pairs, with a slowest pair
+of 1.053×. Plain, residual and paired SwiGLU paths
+measured 1.221×, 1.291× and 1.273× respectively. All
+outputs and guards matched in two CUDA Graph ABBA runs
+with the median of nine samples of 16 calls per leg.
+The test uses the device SM count and the real split
+planner. It excludes unsplit and invariant-profile
+calls. The FP8 A8 test passed on 5070 Ti, including
+an extra 897-token residual case.
+
 ### Z. Volta BF16 KV prefill attention on mma.m8n8k4 (#1255)
 - **Regime.** Prefill attention over a BF16 cache on Volta (GV100), head dim 256, causal, the full
   layers of the Qwen 3.5 / 3.6 / 3.8 hybrids. C1 comparison: prefill 2.1-2.8x behind llama.cpp
