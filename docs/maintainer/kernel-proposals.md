@@ -1057,6 +1057,158 @@ times. No model-level timing is inferred.
 | RTX 5070 Ti | K8V4 | 2.608 | 2.402 | 1.086× | 1.001× | 43/52 |
 | RTX 5090 | NVFP4 | 2.756 | 2.505 | 1.100× | 0.978× | 49/52 |
 | RTX 5090 | K8V4 | 2.449 | 2.253 | 1.087× | 1.016× | 45/52 |
+### WL758–765. Fuse Q4 dequantization into the warp MMA load
+
+An R64 K64 Q4 tile stages 2 KiB of packed codes and then
+materializes 8 KiB of BF16 weights in shared memory. The
+staged weights require another CTA barrier and an ldmatrix
+per fragment. Try a warp owning complete 16-row strips
+across the token dimension, with each lane expanding its
+four A words in registers just before MMA. This avoids
+cross-warp replication of the decode while preserving dot
+order. Contrast direct integer and mantissa conversion,
+with and without row swizzling. Forecast 1.10–1.30× for
+compact K or activation widths if the accumulator file
+fits. Require byte identity, 1.05× against the fastest
+same-order unsliced route, and no repeated loss over 2%.
+
+### WL766–775. Q4 register decode for the narrow MMA launcher
+
+K64 direct fragments on the R32 T32 vision case reached
+1.43–1.5×, while larger T and long K lost up to 39%. Sweep
+32, 48, 64 rows with the full 32-column warp and two to
+four stages. Check all R32 T32 routes at both image and text
+geometries. Compare the three-stage K64 tile and adjacent
+48/64-column schedules. Predict ≥1.10× over the best
+unsliced route on shorter K. Reject the generalization if
+not competitive.
+
+### WL776. Q4 full-strip transfer and competing wider schedules
+
+The four-warp R64 T32 direct decode reached 1.54–1.73×
+on the narrow routes. Screen all four registered matrices,
+including the partial 4304-row case and both mask states.
+Compare against all unsliced schedules at 32 through 128
+columns, including both 112/120 layouts. Check R64 T64
+and R64 T96 register strips as transfer controls. Expect
+1.10–1.35× against the fastest alternative where the
+logical width needs narrow tiles. Same transfer gates.
+
+### WL802–809. Masked Q4 staging and conflict-free four-word copies
+
+The broad R64 T32 transfer held a geometric lead over every
+schedule, but single device-widths dropped to 0.96× against
+the fastest sibling, and the 5090 ran near parity. Each
+packed row is 32 bytes. Row r and r+4 alias the same banks.
+Exchange only those rows' 16-byte halves in shared memory
+and retain the original arithmetic. Also compare unrolling
+the two small per-thread copy loops, filling masked codes,
+scales and activations through cp.async zfill and requiring
+complete 128-element K pairs. Retest two and three stages.
+Expect a further 3–10% for masked tiles and full columns,
+where the two-way bank conflict remains. Reject if the
+wider geometry no longer transfers across devices.
+
+### WL817–824. Rejoin adjacent Q4 groups at the producer
+
+Eliminating the remaining shared code conflicts did not
+improve the T32 pilot on SM89. The original K64 tile
+loads both scales separately on each K step and waits
+twice for two consecutive groups. Stage the two groups
+together, using one aligned scale-pair transaction and
+two adjacent 32-byte code records for eight ordered
+MMAs. Test R32 and R64 plus both conflict-free and
+plain shared copies. Compare activation and weight cache
+hints. Forecast 5–12% on top of K64 if the larger
+scratch footprint does not remove a scheduling wave.
+
+### WL825. Direct-register MMA for Q4 narrow strips
+
+Unrolling the short copies and issuing zero-fill loads
+helped masked tiles on SM120 (the unmodified 5090 pilot
+had stayed near parity). Swizzling did not transfer to
+SM89. The two-group K128 producer lost 5–10%, and a
+seven- or eight-strip projection can still lose against
+wider token siblings. Restrict the direct-register
+experiment to at most four 32-token tiles. Each packed
+row can then be read across token tiles no more often
+than the four warps in a CTA. Preserve K64 copies and
+the existing FP32 scale and BF16 rounding atom. Compare
+all 16 unsliced schedules over every routed width,
+including incomplete rows, both long-K text projections
+and the 1152-wide vision calls. Predict 1.10–1.25× over
+the matched fastest alternative, with the original
+regression and byte gates. Measure a cycling-weight
+holdout before adopting.
+
+### WL844. Limit Q4 register strips by complete rows and grid coverage
+
+The transfer screen exposed two limitations. With only 16
+live rows in the last CTA the 64-row path trailed the T80
+sibling at 68–80 tokens on a 4060 Ti. Also, a grid with
+too few blocks to give most SMs a second CTA after doubling
+the row tile barely improved throughput and lost 10% cycling
+weights at 192 CTAs on 128 SMs. Require full 64-row tiles
+and enough work for a second block on a majority of SMs.
+Retain existing schedules otherwise. Confirm the whole
+width range again including the unchanged controls, with
+no board names or model dimensions in the predicate.
+Forecast 1.15–1.25× over the best matched alternative.
+Same original byte and transfer gates.
+
+### WL845. Keep Q4 register strips out of two-strip calls
+
+The 4060 Ti passed every warm width with a worst matched
+ratio of 0.993×. However N6144 K5120 T49 and T64 cycling
+100 MiB of codes reproduced 0.876× and 0.856× over two
+screening rounds. Leave all two-strip calls on the original
+schedule across devices, including devices that benefited
+warm. Keep three- and four-strip calls with the complete-row
+and grid guards. Use all prior measurements for the unchanged
+three- and four-strip kernels and rerun production dispatch
+and graph checks. Do not count discarded observations as
+unchanged controls.
+
+**WL845 result.** Land the register decode only for full
+64-row, unpadded-K, native BF16 calls through the current
+R32 T32 K128 entry. Apply both strip-count and grid limits.
+This preserves the existing ordered BF16 weight rounding
+and FP32 accumulation. The fallback handles N4304, the
+two-strip text route, the seven- and eight-strip calls,
+smaller grids and all other schedule entries.
+
+Two Graph ABBA runs on 3090, 4060 Ti, 4070 Ti,
+4070 Ti Super, 4090, 5070 Ti and 5090. Each leg uses the
+median of ten warm event samples. Form ratios of paired-leg
+means and geometric means over runs and cells. All 16
+unsliced schedules compared on every changed width,
+including both T112 and T120 layouts. Full byte and 16-byte
+guard checks. Kernel timings only. The reported WL844
+runs cover the retained paths. After removing two-strip
+calls we reran production conformance separately.
+
+- N3456 K1152 T100–128 by four and N5120 K6144 T65–96.
+  Across 240 changed cases, 1.569× vs registered (min
+  1.430×) and 1.254× vs fastest matched (min 0.993×,
+  226/240 at least 1.05×). Comparing absolute times
+  across separate pair runs instead of matched ratios
+  gave 1.257× with one 0.977× minimum on the 4060 Ti at
+  T104 (its matched ratio was 1.001×).
+- Cycling 100 MiB of codes gave 1.451× vs registered
+  on 30 cases (min 1.072×). The 124 unchanged warm
+  checks gave 1.001×. All 5090 controls retained the
+  original path. These figures exclude all two-strip
+  calls, including previously unchanged ones.
+- On a 4070 Ti, N5120 K6144 T80 dropped from 178.47
+  to 106.58 µs. A separate Nsight Compute sample showed
+  55.83→35.62M instructions and 22.60→31.71% active
+  warps despite shared-load bank conflicts rising from
+  2,229 to 1.47M. Compiled shared storage fell from
+  29,184 to 12,800 bytes. No shared BF16 weight tile
+  remained in the generated code.
+- SM89 Q4 Linear tests passed with graph checks. Reduced
+  K1024 memcheck, racecheck and synccheck passed on
+  complete and masked columns.
 
 ### M. MMQ column widths per arch and format (#619 step 13, DECISIONS 74)
 - Regime: MMQ on short prompts. Ada and Turing are done (#597, #717). Q2_K and the IQ formats still

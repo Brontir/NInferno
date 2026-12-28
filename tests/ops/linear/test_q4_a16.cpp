@@ -178,6 +178,15 @@ int q4_a16_conformance() {
     failures += run_shape("Q4_A16", ActivationCompute::A16, make_q4_g64_fp16_weight,
                           {4304, 1152, 139U, Comparison::Full, true, kVisionFull});
 
+    constexpr std::array kDirectText{graph(65), graph(80), graph(95), graph(96)};
+    constexpr std::array kDirectVision{graph(100), graph(124), graph(128), graph(196)};
+    constexpr std::array kDirectPartial{graph(68), graph(84), graph(96)};
+    failures += run_shape("Q4_A16 direct", ActivationCompute::A16, make_q4_g64_fp16_weight,
+                          {5120, 6144, 461U, Comparison::Sampled, false, kDirectText});
+    failures += run_shape("Q4_A16 direct", ActivationCompute::A16, make_q4_g64_fp16_weight,
+                          {3456, 1152, 463U, Comparison::Sampled, false, kDirectVision});
+    failures += run_shape("Q4_A16 partial control", ActivationCompute::A16, make_q4_g64_fp16_weight,
+                          {4304, 1152, 467U, Comparison::Sampled, false, kDirectPartial});
     return failures;
 }
 
