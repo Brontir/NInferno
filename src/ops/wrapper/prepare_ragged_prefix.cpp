@@ -1,8 +1,10 @@
 #include "ninferno/ops/prepare_ragged_prefix.h"
 
+#include "ops/common/arch_limits.h"
 #include "ops/launcher/prepare_ragged_prefix.h"
 
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 
 namespace ninferno::ops {
@@ -19,11 +21,14 @@ void prepare_ragged_prefix(const Tensor& source, const Tensor& lanes, const Tens
     };
     if (source.dtype != DType::BF16 || destination.dtype != DType::BF16 || source.ne[0] <= 0 ||
         (source.ne[0] % 8) != 0 || width <= 0 || source.ne[2] <= 0 || source.ne[3] != 1 ||
-        destination.ne[0] != source.ne[0] || destination.ne[1] != width || batch <= 0 ||
-        destination.ne[3] != 1 || positions.dtype != DType::I32 || positions.ne[0] != width ||
-        positions.ne[1] != batch || positions.ne[2] != 1 || positions.ne[3] != 1 ||
-        !vector_shape(lanes) || !vector_shape(starts) || !vector_shape(ends) ||
-        !vector_shape(counts)) {
+        destination.ne[0] <= 0 || destination.ne[0] % 8 != 0 || destination.ne[3] <= 0 ||
+        destination.ne[3] > kMaxGridYZ ||
+        static_cast<std::int64_t>(destination.ne[0]) * destination.ne[3] != source.ne[0] ||
+        destination.ne[1] != width || batch <= 0 || batch > kMaxGridYZ ||
+        width > std::numeric_limits<std::int32_t>::max() / batch || positions.dtype != DType::I32 ||
+        positions.ne[0] != width || positions.ne[1] != batch || positions.ne[2] != 1 ||
+        positions.ne[3] != 1 || !vector_shape(lanes) || !vector_shape(starts) ||
+        !vector_shape(ends) || !vector_shape(counts)) {
         throw std::invalid_argument("prepare_ragged_prefix: invalid tensor geometry");
     }
     if (source.data == nullptr || destination.data == nullptr || !destination.is_contiguous() ||
