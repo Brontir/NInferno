@@ -383,6 +383,20 @@ std::optional<OperationalRecord> render_kv_shortfall(const ninferno::MemorySumma
             product::format_pretty_bytes(memory.available_after_weights_bytes))};
 }
 
+std::optional<OperationalRecord> render_host_memory(const ninferno::MemorySummary& memory) {
+    if (memory.pinned_host_bytes < std::size_t{64} << 20) { return std::nullopt; }
+    const std::size_t small = memory.pinned_host_bytes - memory.pinned_host_large_bytes;
+    return OperationalRecord{
+        .severity = OperationalSeverity::Info,
+        .message =
+            fmt::format("host memory | {} page-locked for the GPU, {} of it in pages of 2 MiB{}",
+                        product::format_pretty_bytes(memory.pinned_host_bytes),
+                        product::format_pretty_bytes(memory.pinned_host_large_bytes),
+                        small > memory.pinned_host_bytes / 10
+                            ? "; the GPU may read the rest, in pages of 4 KiB, more slowly"
+                            : "")};
+}
+
 std::optional<OperationalRecord> render_companions_gave_up(const ThroughputReport& report) {
     const std::uint64_t graphs = report.current.weight_walk_gave_up_graphs;
     if (graphs <= report.previous.weight_walk_gave_up_graphs) { return std::nullopt; }
@@ -651,6 +665,7 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
                       product::format_pretty_bytes(memory.available_after_startup_bytes),
                       product::format_pretty_bytes(memory.kernel_memory_allowance_bytes));
     }
+    if (const auto host = render_host_memory(memory)) { write(*host); }
 
     {
         const ninferno::ModelSamplingDefaults sampling = service.sampling_defaults();

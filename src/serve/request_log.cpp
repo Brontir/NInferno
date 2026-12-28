@@ -613,6 +613,8 @@ std::string format_server_start_json(
                   {"host_state_occupied_slots", memory.host_state_occupied_slots},
                   {"host_kv_capacity_bytes", memory.host_kv_capacity_bytes},
                   {"host_kv_occupied_bytes", memory.host_kv_occupied_bytes},
+                  {"pinned_host_bytes", memory.pinned_host_bytes},
+                  {"pinned_host_large_bytes", memory.pinned_host_large_bytes},
                   {"kernel_warm_up", Json{{"ran", memory.kernel_warm_up},
                                           {"prefill_widths", memory.kernel_warm_up_prefill_widths},
                                           {"widths_run", memory.kernel_warm_up_widths_run},

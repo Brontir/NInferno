@@ -72,9 +72,9 @@ Qwen4EngramStage::Qwen4EngramStage(artifact::TableRowsLayout layout, const Weigh
     row_index_ = Tensor(static_cast<unsigned char*>(device_.p) + index_offset, DType::I32,
                         {static_cast<std::int32_t>(index_count)});
     for (std::size_t b = 0; b < pinned_.size(); ++b) {
-        CUDA_CHECK(cudaHostAlloc(&pinned_[b], geometry_.bytes, cudaHostAllocDefault));
+        pinned_[b].emplace(geometry_.bytes);
         // Zeros until staged: a warm-up call before any request (graphs.cpp) gathers finite rows.
-        std::memset(pinned_[b], 0, geometry_.bytes);
+        std::memset(pinned_[b]->data(), 0, geometry_.bytes);
         CUDA_CHECK(cudaEventCreateWithFlags(&copied_[b], cudaEventDisableTiming));
     }
     parent_ = WeightParent{geometry_, static_cast<const std::byte*>(device_.p), 0.0F};
@@ -98,7 +98,6 @@ Qwen4EngramStage::~Qwen4EngramStage() {
     if (worker_.joinable()) { worker_.join(); }
     for (std::size_t b = 0; b < pinned_.size(); ++b) {
         if (copied_[b] != nullptr) { (void)cudaEventDestroy(copied_[b]); }
-        if (pinned_[b] != nullptr) { (void)cudaFreeHost(pinned_[b]); }
     }
 }
 
@@ -251,7 +250,7 @@ void Qwen4EngramStage::gather_into(const std::int32_t* contexts, std::int32_t co
     std::vector<std::byte*> planes;
     planes.reserve(planes_.size());
     for (const Plane& plane : planes_) {
-        planes.push_back(static_cast<std::byte*>(pinned_[table]) + plane.offset);
+        planes.push_back(static_cast<std::byte*>(pinned_[table]->data()) + plane.offset);
     }
     reader_.gather(
         std::span<const std::int32_t>(rows.data(), std::size_t(heads_) * std::size_t(columns)),
@@ -282,9 +281,10 @@ void Qwen4EngramStage::copy(std::int32_t columns, cudaStream_t stream, int table
     CUDA_CHECK(cudaLaunchHostFunc(stream, &wait_for_rows, &waits_[t]));
     const std::uint64_t rows = std::uint64_t(heads_) * std::uint64_t(columns);
     for (const Plane& plane : planes_) {
-        CUDA_CHECK(cudaMemcpyAsync(static_cast<unsigned char*>(device_.p) + plane.offset,
-                                   static_cast<const unsigned char*>(pinned_[t]) + plane.offset,
-                                   rows * plane.row_bytes, cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(
+            cudaMemcpyAsync(static_cast<unsigned char*>(device_.p) + plane.offset,
+                            static_cast<const unsigned char*>(pinned_[t]->data()) + plane.offset,
+                            rows * plane.row_bytes, cudaMemcpyHostToDevice, stream));
     }
     // Inside a capture an external record node: each replay records the event, and the host can
     // wait for it (a plain record would leave it a captured event the host cannot wait for).

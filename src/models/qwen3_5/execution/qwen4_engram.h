@@ -40,6 +40,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <thread>
 #include <vector>
@@ -138,7 +139,7 @@ private:
     static void CUDART_CB wait_for_rows(void* wait);
     void rethrow_failure();
 
-    std::array<void*, 3> pinned_{};
+    std::array<std::optional<PinnedHostBuffer>, 3> pinned_;
     std::array<cudaEvent_t, 3> copied_{};
     std::array<bool, 3> pending_{};
     int prefill_table_ = 2; // the prefill table last staged (1 or 2)

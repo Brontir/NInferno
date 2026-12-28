@@ -111,6 +111,7 @@ private:
     DeviceBuffer stage_plan_;                  // ops::MoeWeights::stage_plan
     DeviceBuffer prefetch_plan_;               // ops::MoeWeights::prefetch_plan
     DeviceBuffer stats_;                       // ops::MoeWeights::stage_stats
+    std::optional<PinnedHostBuffer> stats_memory_;
     unsigned long long* stats_host_ = nullptr; // its pinned copy, sent with each snapshot
     DeviceBuffer staging_, call_tables_;       // the misses' staging (ops::MoeWeights::staging)
     // Prestaging (ops::MoePrestage, #1578): the slot map and plan, the copy stream and its events.

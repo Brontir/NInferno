@@ -107,6 +107,49 @@ void InputFile::read_exact(std::uint64_t offset, std::span<std::byte> destinatio
     }
 }
 
+void InputFile::read_blocks(std::uint64_t offset, std::span<std::byte> destination) const {
+    const auto lead = static_cast<std::size_t>(-offset % kPayloadAlignment);
+    if (destination.size() >= lead + kPayloadAlignment &&
+        (reinterpret_cast<std::uintptr_t>(destination.data()) + lead) % kPayloadAlignment == 0) {
+        const std::size_t end =
+            destination.size() - (destination.size() - lead) % kPayloadAlignment;
+        read_exact(offset, destination.first(lead));
+        if (read_direct(offset + lead, destination.subspan(lead, end - lead)) != end - lead) {
+            throw ArtifactError(path_.string() + ": unexpected EOF");
+        }
+        offset += end;
+        destination = destination.subspan(end);
+    }
+    read_exact(offset, destination);
+}
+
+void InputFile::open_direct() const {
+    const ArtifactIo choice = g_artifact_io.load(std::memory_order_relaxed);
+    const bool direct =
+        choice == ArtifactIo::Direct || (choice == ArtifactIo::Auto && !remote_file_system(fd_));
+    if (direct) {
+        direct_fd_   = sys::open(path_, O_RDONLY | O_CLOEXEC | O_DIRECT);
+        direct_mode_ = direct_fd_ >= 0;
+        // A file system without O_DIRECT support refuses the flag: read it buffered unless
+        // direct reads were asked for.
+        if (direct_fd_ < 0 && (errno != EINVAL || choice == ArtifactIo::Direct)) {
+            fail(path_, "open direct");
+        }
+    }
+    if (direct_fd_ < 0) {
+        direct_fd_ = sys::open(path_, O_RDONLY | O_CLOEXEC);
+        if (direct_fd_ < 0) { fail(path_, "open"); }
+    }
+}
+
+void InputFile::drop_cached(std::uint64_t offset, std::uint64_t bytes) const {
+    std::call_once(direct_open_, [this] { open_direct(); });
+    if (direct_mode_ && bytes != 0) {
+        sys::advise_file(direct_fd_, file_offset(offset), file_offset(bytes),
+                         sys::Advice::DontNeed);
+    }
+}
+
 std::size_t InputFile::read_direct(std::uint64_t offset, std::span<std::byte> destination) const {
     if (offset % kPayloadAlignment || destination.size() % kPayloadAlignment ||
         reinterpret_cast<std::uintptr_t>(destination.data()) % kPayloadAlignment ||
@@ -114,24 +157,7 @@ std::size_t InputFile::read_direct(std::uint64_t offset, std::span<std::byte> de
         throw ArtifactError(path_.string() + ": unaligned or oversized direct read");
     }
     if (destination.empty()) { return 0; }
-    if (direct_fd_ < 0) {
-        const ArtifactIo choice = g_artifact_io.load(std::memory_order_relaxed);
-        const bool direct       = choice == ArtifactIo::Direct ||
-                            (choice == ArtifactIo::Auto && !remote_file_system(fd_));
-        if (direct) {
-            direct_fd_   = sys::open(path_, O_RDONLY | O_CLOEXEC | O_DIRECT);
-            direct_mode_ = direct_fd_ >= 0;
-            // A file system without O_DIRECT support refuses the flag: read it buffered unless
-            // direct reads were asked for.
-            if (direct_fd_ < 0 && (errno != EINVAL || choice == ArtifactIo::Direct)) {
-                fail(path_, "open direct");
-            }
-        }
-        if (direct_fd_ < 0) {
-            direct_fd_ = sys::open(path_, O_RDONLY | O_CLOEXEC);
-            if (direct_fd_ < 0) { fail(path_, "open"); }
-        }
-    }
+    std::call_once(direct_open_, [this] { open_direct(); });
     // One pread may return less than asked without an error (network and FUSE file systems cut a
     // read at their own maximum), so read until the block is full or the file ends.
     std::size_t total = 0;
