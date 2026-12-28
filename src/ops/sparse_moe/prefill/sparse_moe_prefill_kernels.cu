@@ -728,6 +728,37 @@ __global__ __launch_bounds__(ExpertWarps * 32, 3) void sparse_moe_prefill_q4_gat
     }
 }
 
+// A warp covers four rows of eight lanes. Each group of four lanes reads
+// one scale at the same shared address. Eight consecutive codes stay inside
+// the group and inside a single aligned vector after the swizzle.
+__device__ __forceinline__ void expand_q8_expert_tile(__nv_bfloat16* dest,
+                                                      const std::uint8_t* codes,
+                                                      const std::uint8_t* scales, int kt) {
+    constexpr int groups_per_tile   = kExpertBK / 32;
+    constexpr int scale_cache_tiles = 8 / groups_per_tile;
+    const int scale_offset          = (kt % scale_cache_tiles) * groups_per_tile * 2;
+#pragma unroll
+    for (int item = static_cast<int>(threadIdx.x); item < kExpertBM * (kExpertBK / 8);
+         item += kExpertThreads) {
+        const int row = item / (kExpertBK / 8);
+        const int col = (item % (kExpertBK / 8)) * 8;
+        const auto scale =
+            __half2float(load_vec<__half>(&scales[row * 16 + scale_offset + 2 * (col / 32)]));
+        const auto bytes = load_vec<uint2>(&codes[row * kExpertBK + col]);
+        unsigned weights[4];
+#pragma unroll
+        for (int pair = 0; pair < 4; ++pair) {
+            const unsigned code = (pair < 2 ? bytes.x : bytes.y) >> (16 * (pair & 1));
+            const int q0        = static_cast<int>(static_cast<std::int8_t>(code));
+            const int q1        = static_cast<int>(static_cast<std::int8_t>(code >> 8));
+            weights[pair] =
+                pack_bf16x2(static_cast<float>(q0) * scale, static_cast<float>(q1) * scale);
+        }
+        store_vec(&dest[row * kExpertBK + gemm_swz64(row, col)],
+                  make_uint4(weights[0], weights[1], weights[2], weights[3]));
+    }
+}
+
 template <bool Routed, bool Adaptive = false>
 __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_q8_gate_up_kernel(
     const __nv_bfloat16* __restrict__ input, const int* __restrict__ expert_offsets,
@@ -846,7 +877,14 @@ __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_q8_gate_
             const int stage = kt & 1;
             cp_wait<0>();
             __syncthreads();
-            decode_weight(kt);
+            // Keep the routed stream on its pair schedule. With many
+            // different experts the larger transactions lost on the long
+            // K2048 weight stream, even at the same occupancy.
+            if constexpr (Routed) {
+                decode_weight(kt);
+            } else {
+                expand_q8_expert_tile(As, Cr, Sr, kt);
+            }
             __syncthreads();
 
             const int next = kt + 1;
@@ -1196,34 +1234,6 @@ __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_q8_down_
             }
         };
 
-        auto decode_weight = [&](int kt) {
-            constexpr int groups_per_tile   = kExpertBK / 32;
-            constexpr int scale_cache_tiles = 8 / groups_per_tile;
-            const int scale_offset          = (kt % scale_cache_tiles) * groups_per_tile * 2;
-            const int half                  = lane >> 4;
-            const int half_lane             = lane & 15;
-            for (int row_pair = warp * 2; row_pair < kExpertBM; row_pair += kExpertWarps * 2) {
-                const int row = row_pair + half;
-                unsigned scale_pair =
-                    half_lane == 0
-                        ? *reinterpret_cast<const std::uint32_t*>(&Sr[row * 16 + scale_offset])
-                        : 0;
-                scale_pair = __shfl_sync(0xffffffffu, scale_pair, half * 16);
-#pragma unroll
-                for (int group = 0; group < groups_per_tile; ++group) {
-                    const float scale = __half2float(__ushort_as_half(
-                        static_cast<std::uint16_t>((scale_pair >> (group * 16)) & 0xffffu)));
-                    const int col     = group * 32 + half_lane * 2;
-                    const std::uint16_t packed =
-                        *reinterpret_cast<const std::uint16_t*>(&Cr[row * kExpertBK + col]);
-                    const int q0 = static_cast<int>(static_cast<std::int8_t>(packed & 0xffu));
-                    const int q1 = static_cast<int>(static_cast<std::int8_t>(packed >> 8));
-                    const __nv_bfloat162 value = __floats2bfloat162_rn(
-                        static_cast<float>(q0) * scale, static_cast<float>(q1) * scale);
-                    store_vec(&As[row * kExpertBK + gemm_swz64(row, col)], value);
-                }
-            }
-        };
 
         stage_x(0, 0);
         stage_weight(0);
@@ -1234,7 +1244,7 @@ __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_q8_down_
             const int stage = kt & 1;
             cp_wait<0>();
             __syncthreads();
-            decode_weight(kt);
+            expand_q8_expert_tile(As, Cr, Sr, kt);
             __syncthreads();
 
             const int next = kt + 1;
