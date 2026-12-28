@@ -1,6 +1,6 @@
 #pragma once
 
-// Row/tokens tiled Q4 x BF16 MMA. Scaled weights are materialized as BF16;
+// Row/tokens tiled Q4 x BF16 MMA. Scaled weights go to BF16 registers or shared memory;
 // accumulation is FP32. N/K/T stay runtime values and the launcher owns bounds.
 #include "ops/common/mma.cuh"
 #include "ops/linear/q4/q4_schedule.cuh"
@@ -28,6 +28,7 @@ void q4_a16_mma_kernel(
     std::int32_t padded_k, std::int32_t token_begin) {
     // clang-format on
     constexpr bool kFull = Full;
+    constexpr bool kDirect = Schedule::kRegisterWeights;
     constexpr int BM     = Schedule::kBlockRows;
     constexpr int BN     = Schedule::kBlockTokens;
     constexpr int BK     = Schedule::kBlockK;
@@ -41,6 +42,7 @@ void q4_a16_mma_kernel(
     constexpr int GPB    = Schedule::kGroupsPerK;
     constexpr int SB     = Schedule::kScaleBytes;
 
+    // The register path has no references to As after constant folding.
     __shared__ __align__(16) __nv_bfloat16 As[BM * BK];
     __shared__ __align__(16) __nv_bfloat16 Bs[BS][BN * BK];
     __shared__ __align__(16) std::uint8_t Cr[S][BM * GPB * Q4RowSplitStorage::kCodeBytesPerGroup];
@@ -194,8 +196,43 @@ void q4_a16_mma_kernel(
     };
 
     auto stage_inputs = [&](int stage, int k_tile) {
-        stage_activation(stage, k_tile);
-        stage_quant(stage, k_tile);
+        if constexpr (kDirect) {
+            // Complete K64 groups, paired scales (K and padded K are
+            // multiples of 128). Each thread issues two activation
+            // copies, one code copy and at most one scale copy.
+#pragma unroll
+            for (int item = tid; item < BN * (BK / 8); item += Schedule::kThreads) {
+                const int local  = item / (BK / 8);
+                const int inner  = (item % (BK / 8)) * 8;
+                const int col    = col0 + local;
+                const bool valid = kFull || (col < cols && k_tile * BK + inner < k);
+                const auto index = valid ? std::int64_t(col) * k + k_tile * BK + inner : 0;
+                cp_async_zfill<16, Schedule::kActivationCache>(
+                    &Bs[stage][local * BK + q4_mma_swizzle_k64(local, inner)], x + index,
+                    valid ? 16 : 0);
+            }
+#pragma unroll
+            for (int item = tid; item < BM * 2; item += Schedule::kThreads) {
+                const int row    = row0 + item / 2;
+                const bool valid = kFull || row < rows;
+                const auto index =
+                    valid ? (std::int64_t(row) * groups_per_row + k_tile) * 32 + (item & 1) * 16
+                          : 0;
+                cp_async_zfill<16, Schedule::kWeightCache>(&Cr[stage][item * 16], codes + index,
+                                                           valid ? 16 : 0);
+            }
+#pragma unroll
+            for (int local = tid; local < BM; local += Schedule::kThreads) {
+                const int row    = row0 + local;
+                const bool valid = kFull || row < rows;
+                const auto index =
+                    valid ? (std::int64_t(row) * groups_per_row + (k_tile & ~1)) * 2 : 0;
+                cp_async_zfill<4>(&Sr[stage][local * 4], scales + index, valid ? 4 : 0);
+            }
+        } else {
+            stage_activation(stage, k_tile);
+            stage_quant(stage, k_tile);
+        }
     };
 
     auto decode_weight = [&](int stage, int k_tile) {
@@ -244,8 +281,10 @@ void q4_a16_mma_kernel(
         }
         __syncthreads();
 
-        decode_weight(stage, k_tile);
-        __syncthreads();
+        if constexpr (!kDirect) {
+            decode_weight(stage, k_tile);
+            __syncthreads();
+        }
 
         if constexpr (BS == 1 && BS != S) {
             const int prefetch_quant_tile = k_tile + S;
@@ -256,10 +295,25 @@ void q4_a16_mma_kernel(
         auto load_fragments = [&](int k_step, unsigned(&a_frag)[MT][4], unsigned(&b_frag)[NT][2]) {
 #pragma unroll
             for (int mi = 0; mi < MT; ++mi) {
-                const int row = warp_row * WM + mi * 16 + a_row_offset;
-                const int col = k_step + a_col_offset;
-                ldmatrix_x4(a_frag[mi][0], a_frag[mi][1], a_frag[mi][2], a_frag[mi][3],
-                            smem_addr(&As[row * BK + q4_mma_swizzle_k64(row, col)]));
+                if constexpr (kDirect) {
+                    // MMA A registers alternate the lower and upper eight rows.
+                    const int r0      = warp_row * WM + mi * 16 + mma_row;
+                    const int byte    = k_step / 2 + mma_col;
+                    const auto decode = [&](int row, int i) {
+                        const auto* scale = &Sr[stage][row * SB + (k_tile & 1) * 2];
+                        const auto pair   = Q4MmaDecodeAtom::decode_pair(Cr[stage], scale, row, i);
+                        return load_vec<unsigned>(&pair);
+                    };
+                    a_frag[mi][0] = decode(r0, byte);
+                    a_frag[mi][1] = decode(r0 + 8, byte);
+                    a_frag[mi][2] = decode(r0, byte + 4);
+                    a_frag[mi][3] = decode(r0 + 8, byte + 4);
+                } else {
+                    const int row = warp_row * WM + mi * 16 + a_row_offset;
+                    const int col = k_step + a_col_offset;
+                    ldmatrix_x4(a_frag[mi][0], a_frag[mi][1], a_frag[mi][2], a_frag[mi][3],
+                                smem_addr(&As[row * BK + q4_mma_swizzle_k64(row, col)]));
+                }
             }
 #pragma unroll
             for (int ni = 0; ni < NT; ++ni) {
