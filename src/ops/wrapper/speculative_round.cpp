@@ -370,6 +370,22 @@ void proposal_remap_token_ids(Tensor& proposal_tokens, const std::int32_t* id_ma
     detail::proposal_remap_token_ids_launch(proposal_tokens, id_map, n, stream);
 }
 
+void speculative_place_scatter_hidden(Tensor& verify_ids, Tensor& hidden, const Tensor& accepted,
+                                      const Tensor& last_columns, const Tensor& destinations,
+                                      Tensor& selected, Tensor& store, cudaStream_t stream) {
+    constexpr const char* op = "speculative_place_scatter_hidden";
+    const auto rows = hidden.ne[0], cols = hidden.ne[1], batch = hidden.ne[2];
+    require_matrix(verify_ids, DType::I32, cols, batch, op, "verify_ids");
+    require_tensor3(hidden, DType::BF16, rows, cols, batch, op, "hidden");
+    require_vector(accepted, DType::I32, batch, op, "accepted");
+    require_vector(last_columns, DType::I32, batch, op, "last_columns");
+    require_vector(destinations, DType::I32, batch, op, "destinations");
+    require_matrix(selected, DType::BF16, rows, batch, op, "selected");
+    require_matrix(store, DType::BF16, rows, store.ne[1], op, "store");
+    detail::speculative_place_scatter_hidden_launch(verify_ids, hidden, accepted, last_columns,
+                                                    destinations, selected, store, stream);
+}
+
 void speculative_select_scatter_hidden(const Tensor& hidden, const Tensor& selectors,
                                        const Tensor& destinations, Tensor& selected, Tensor& store,
                                        cudaStream_t stream) {

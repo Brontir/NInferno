@@ -2308,3 +2308,43 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 63 | 1.85 | 1.01 | 1.561 | 1.838 | 1.977 | 1.304 |
 | 5070 Ti | 63 | 1.63 | 0.95 | 1.491 | 1.729 | 1.909 | 1.202 |
 | 5090 | 63 | 1.70 | 0.99 | 1.612 | 1.735 | 1.903 | 1.269 |
+
+### WS45. Place accepted Qwen side drafts and emit both continuations together
+
+- **Regime and law.** Qwen target verification with side drafts places an ID and
+  hidden column before selecting the accepted hidden and storing it twice. The
+  final selection is always the last column's value after placement. Perform the
+  optional move and both required outputs from the same load. Move publication
+  before the unrelated feature, key and Qwen4 bookkeeping ops. They use IDs and
+  slot indices, not the selected or continuation tensors.
+- **Prediction (frozen 2026-12-28).** Against WS18 side placement plus WS41 fused
+  selection and scatter, 0.40–0.80 for D=1024–16384, B=1–16 and T=4–32. Require
+  >=1.05x per target. Include side and unchanged rows, mixed lists, narrow,
+  misaligned and large calls with no consistent >2% outside loss. Exact hidden
+  columns, IDs, selected and stored slots with guards and CPU reference.
+
+- **GPU A/B.** WS18 placement plus WS41 vs fused. Two CUDA graph ABBA runs per board, 64
+  pairs or fused launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded, synthetic BF16 bit
+  patterns. The CPU oracle checks IDs, source and destination columns, selected
+  and stored buffers, all indices and surrounding guards. These timings isolate
+  the two operations and do not measure end-to-end inference.
+- **Observed.** 1404/1404 target cells reached 1.05x.
+  Each board has 156 targets over 1024–16384 features, one to sixteen rows and
+  4–32 verify columns. Each width includes one all-side B=1 replay with a new seed
+  in place of a mixed single-request call. The 41 controls cover uneven widths,
+  each misaligned base, invalid selectors and larger batches around WS18's threshold.
+  Keep the combined launch on the side path. Non-side calls remain unchanged.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 156 | 3.10 | 1.79 | 1.468 | 1.736 | 2.007 | 1.071 |
+| 2080 Ti | 156 | 2.51 | 1.31 | 1.568 | 1.916 | 2.138 | 1.070 |
+| 3090 | 156 | 2.41 | 1.36 | 1.485 | 1.777 | 1.865 | 1.169 |
+| 4060 Ti | 156 | 1.87 | 1.05 | 1.338 | 1.778 | 1.900 | 1.172 |
+| 4070 Ti | 156 | 1.85 | 1.04 | 1.413 | 1.776 | 1.851 | 1.218 |
+| 4070 Ti Super | 156 | 1.90 | 1.09 | 1.417 | 1.750 | 1.852 | 1.222 |
+| 4090 | 156 | 2.05 | 1.15 | 1.543 | 1.792 | 1.938 | 1.321 |
+| 5070 Ti | 156 | 1.85 | 1.11 | 1.361 | 1.661 | 1.753 | 1.203 |
+| 5090 | 156 | 1.89 | 1.16 | 1.371 | 1.636 | 1.738 | 1.263 |

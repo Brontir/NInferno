@@ -354,6 +354,21 @@ void proposal_remap_token_ids(Tensor& proposal_tokens, const std::int32_t* id_ma
                               std::int32_t count, cudaStream_t stream);
 
 /**
+ * Op: speculative_place_scatter_hidden
+ *
+ * Place the accepted side draft's ID and hidden column as in
+ * speculative_place_side_drafts. Select the resulting column at accepted[b]
+ * into selected[:,b] and store[:,destinations[b]]. Contiguous I32 verify_ids
+ * [T,B] and accepted, last_columns, destinations [B]. Both column indices are
+ * in [0,T), destination slots in [0,C) are distinct. Disjoint contiguous BF16
+ * hidden [D,T,B], selected [D,B] and store [D,C]. Other columns, IDs and slots
+ * remain unchanged. No workspace.
+ */
+void speculative_place_scatter_hidden(Tensor& verify_ids, Tensor& hidden, const Tensor& accepted,
+                                      const Tensor& last_columns, const Tensor& destinations,
+                                      Tensor& selected, Tensor& store, cudaStream_t stream);
+
+/**
  * Op: speculative_select_scatter_hidden
  *
  * selected[:,b] = hidden[:,selectors[b],b]

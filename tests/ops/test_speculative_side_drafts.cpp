@@ -345,7 +345,7 @@ int run_case(int domain, int k, int batch, std::uint32_t seed) {
 
 // speculative_place_side_drafts: a row that went on from a side column has that column's id and
 // hidden at its accepted place; the other rows, and every other column, keep theirs.
-int run_place(int rows, int columns, std::uint32_t seed) {
+int run_place(int rows, int columns, std::uint32_t seed, bool fused = false) {
     constexpr int kBatch = 4;
     std::mt19937 rng(seed);
     std::vector<std::int32_t> ids(static_cast<std::size_t>(columns) * kBatch);
@@ -361,9 +361,23 @@ int run_place(int rows, int columns, std::uint32_t seed) {
     Tensor id_view(d_ids.data(), DType::I32, {columns, kBatch});
     Tensor hidden_view(d_hidden.data(), DType::BF16, {rows, columns, kBatch});
     DeviceContext context;
-    ops::speculative_place_side_drafts(id_view, hidden_view,
-                                       Tensor(d_accepted.p, DType::I32, {kBatch}),
-                                       Tensor(d_last.p, DType::I32, {kBatch}), context.stream);
+    constexpr int kSlots                  = 2 * kBatch + 1;
+    const std::vector<std::int32_t> slots = {7, 1, 5, 3};
+    DeviceBuffer d_slots                  = to_device(slots);
+    GuardedDeviceBuffer d_selected(rows * kBatch * 2), d_store(rows * kSlots * 2);
+    d_store.fill(0x35);
+    Tensor selected(d_selected.data(), DType::BF16, {rows, kBatch});
+    Tensor store(d_store.data(), DType::BF16, {rows, kSlots});
+    if (fused) {
+        ops::speculative_place_scatter_hidden(
+            id_view, hidden_view, Tensor(d_accepted.p, DType::I32, {kBatch}),
+            Tensor(d_last.p, DType::I32, {kBatch}), Tensor(d_slots.p, DType::I32, {kBatch}),
+            selected, store, context.stream);
+    } else {
+        ops::speculative_place_side_drafts(id_view, hidden_view,
+                                           Tensor(d_accepted.p, DType::I32, {kBatch}),
+                                           Tensor(d_last.p, DType::I32, {kBatch}), context.stream);
+    }
     context.synchronize();
     for (int b = 0; b < kBatch; ++b) {
         const std::size_t from = static_cast<std::size_t>(b) * columns + last[b],
@@ -372,7 +386,22 @@ int run_place(int rows, int columns, std::uint32_t seed) {
         std::copy_n(hidden.begin() + from * rows, rows, hidden.begin() + to * rows);
     }
     const std::string label = "place rows " + std::to_string(rows);
-    return verify_exact((label + " ids").c_str(),
+    int failures            = 0;
+    if (fused) {
+        std::vector<std::uint16_t> expected(rows * kBatch), state(rows * kSlots, 0x3535);
+        for (int b = 0; b < kBatch; ++b) {
+            const auto from = hidden.begin() + (b * columns + accepted[b]) * rows;
+            std::copy_n(from, rows, expected.begin() + b * rows);
+            std::copy_n(from, rows, state.begin() + slots[b] * rows);
+        }
+        failures += verify_exact(
+            "selected", from_device<std::uint16_t>(d_selected.data(), expected.size()), expected);
+        failures +=
+            verify_exact("stored", from_device<std::uint16_t>(d_store.data(), state.size()), state);
+        failures += d_selected.verify_guards(label) + d_store.verify_guards(label);
+    }
+    return failures +
+           verify_exact((label + " ids").c_str(),
                         from_device<std::int32_t>(d_ids.data(), ids.size()), ids) +
            verify_exact((label + " hidden").c_str(),
                         from_device<std::uint16_t>(d_hidden.data(), hidden.size()), hidden) +
@@ -396,6 +425,7 @@ int main() {
     }
     failures += run_case(262144, 15, 4, seed++);
     for (const int rows : {2560, 100}) { failures += run_place(rows, 6, seed++); }
+    for (int rows : {1023, 4096}) { failures += run_place(rows, 16, seed++, true); }
     std::cout << "side drafts taken: " << g_mended << '\n';
     if (g_mended < 40) {
         std::cerr << "too few rows went on from a side draft to prove anything\n";

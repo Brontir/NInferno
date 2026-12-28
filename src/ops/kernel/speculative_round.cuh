@@ -1026,6 +1026,34 @@ __global__ void proposal_remap_token_ids_kernel(std::int32_t* proposal_tokens,
 }
 
 template <class Element>
+__global__ void speculative_place_scatter_hidden_kernel(std::int32_t* ids, Element* hidden,
+                                                        const std::int32_t* accepted,
+                                                        const std::int32_t* last_columns,
+                                                        const std::int32_t* destinations,
+                                                        Element* selected, Element* store, int rows,
+                                                        int cols) {
+    const int batch = blockIdx.y;
+    const int row   = blockDim.x * blockIdx.x + threadIdx.x;
+    if (row >= rows) return;
+    const int to = accepted[batch], from = last_columns[batch], dest = destinations[batch];
+    const std::int64_t first = static_cast<std::int64_t>(batch) * cols;
+    const std::int64_t slot  = static_cast<std::int64_t>(batch) * rows + row;
+    Element value;
+    if (to >= 0 && to < cols) {
+        const int col = from >= 0 && from < cols ? from : to;
+        value         = hidden[(first + col) * rows + row];
+        if (col != to) {
+            if (row == 0) ids[first + to] = ids[first + col];
+            hidden[(first + to) * rows + row] = value;
+        }
+        selected[slot] = value;
+    } else {
+        value = selected[slot];
+    }
+    store[static_cast<std::int64_t>(dest) * rows + row] = value;
+}
+
+template <class Element>
 __global__ void
 speculative_select_scatter_hidden_kernel(const Element* hidden, const std::int32_t* selectors,
                                          const std::int32_t* destinations, Element* selected,
