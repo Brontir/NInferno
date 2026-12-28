@@ -383,6 +383,32 @@ int check_fold(const ops::Mamba2Geometry& g, int batch, int width, std::uint32_t
         std::printf("FAIL %s: the verify pair wrote a state\n", label.c_str());
         ++failures;
     }
+    // A one-column call never reads ahead. Compare every pre-scan value and
+    // raw verification record, even on a partial final strip.
+    if (width >= 4) {
+        const auto count  = static_cast<std::size_t>(c.channels) * T;
+        DeviceBuffer pool = to_device(start.conv), dref(count * sizeof(std::uint16_t));
+        Tensor independent(pool.p, DType::BF16, {c.channels, 3, c.pool});
+        Tensor reference(dref.p, DType::BF16, {c.channels, T});
+        for (int col = 0; col < T; ++col) {
+            Tensor one = reference.slice(1, col, 1);
+            ops::mamba2_conv(tx.slice(1, col, 1), tw, tb, independent,
+                             tslots.slice(0, col / width, 1), 1, one, nullptr);
+        }
+        cuda_synchronize();
+        std::vector<std::uint16_t> expected(count), actual(count);
+        dref.copy_to_host(expected.data(), count * sizeof(std::uint16_t));
+        dxbc_rec.copy_to_host(actual.data(), count * sizeof(std::uint16_t));
+        if (actual != expected) {
+            std::printf("FAIL %s: convolution differs from single-column calls\n", label.c_str());
+            ++failures;
+        }
+        din_rec.copy_to_host(actual.data(), count * sizeof(std::uint16_t));
+        if (actual != to_bits(c.x)) {
+            std::printf("FAIL %s: raw convolution record differs from input\n", label.c_str());
+            ++failures;
+        }
+    }
     std::vector<std::uint16_t> verify_y(static_cast<std::size_t>(inner) * T);
     dy.copy_to_host(verify_y.data(), verify_y.size() * sizeof(std::uint16_t));
     for (int b = 0; b < batch; ++b) {
