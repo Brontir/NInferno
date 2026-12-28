@@ -2290,3 +2290,19 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   rejection without carry at depth 4 on RTX 5070 Ti (0.955x and 1.002x). None repeatedly
   below 0.98x. Exact host comparison passed, including every rejection point across warp
   boundaries, repeated replay and misaligned carry. Isolated kernel times only.
+- **Second freeze.** Compare against an independently developed one-warp-per-output-slice
+  implementation (W3F07) which avoids the shared prefix by repeating the ballot in each
+  warp. For <=32 drafts and aligned vectors predict a further 1.10x from removing the
+  block barrier. Require exact oracle state and no repeated >2% losses against the
+  initial version before replacing any regime. Count both experiments as one operation.
+- **Third freeze.** The 128-thread replicated ballot gained 1.088x at width 2816, but
+  5376/8192 medians fell to 0.920/0.871x against the first proposal. Keep a 256-thread
+  copy CTA for aligned and scalar carries and replicate the prefix test in each warp.
+  Use only one warp without carry. Expect a further 1.05x at nonzero width and depth
+  <=32. Preserve the earlier controls and avoid duplicating long prefix walks.
+- **Final measurement.** The 256-thread replicated ballot and one-warp no-carry launch
+  added 1.095x median over the initial version with carry at depths <=32. One no-carry
+  control at depth 64 on RTX 5070 Ti initially lost 3.0% against that version. Two more
+  ABBA passes reduced the four-pass loss to 1.4%. Against be4cf0f8b, 1080/1080 target
+  cells now reached >=1.05x, median 3.083x. All 1890 cells were faster (1.009–5.454x,
+  median 2.513x, 1884 at >=1.05x). The same exact oracle passed throughout.
