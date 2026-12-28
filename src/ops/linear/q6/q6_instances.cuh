@@ -34,6 +34,8 @@ using MmaR64T64K128     = Q6A16MmaSchedule<64, 64, 128, 16, 16, 2, 2, Q6MmaFragm
                                            Cache::cg, Cache::cg, Q6ScaleLoad::Pair32, 1>;
 using MmaR64T72K128     = Q6A16MmaSchedule<64, 72, 128, 32, 24, 2, 2, Q6MmaFragmentPipeline::Serial,
                                            Cache::cg, Cache::cg, Q6ScaleLoad::Pair32, 1>;
+using PairedR64T72      = Q6A16MmaSchedule<64, 72, 128, 32, 24, 2, 2, Q6MmaFragmentPipeline::Serial,
+                                           Cache::cg, Cache::cg, Q6ScaleLoad::SharedPair32, 1>;
 using MmaR64T80         = Q6A16MmaSchedule<64, 80, 128, 16, 40, 1, 2, Q6MmaFragmentPipeline::Serial,
                                            Cache::cg, Cache::cg, Q6ScaleLoad::Pair32, 1>;
 using MmaR64T96         = Q6A16MmaSchedule<64, 96, 128, 16, 48, 1, 2, Q6MmaFragmentPipeline::Serial,

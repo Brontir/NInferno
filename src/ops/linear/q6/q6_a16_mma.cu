@@ -1,4 +1,5 @@
 #include "ops/linear/q6/q6_launch.h"
+#include "core/device_class.h"
 #include "ops/linear/q6/q6_mma_launch.cuh"
 #include "ops/linear/q6/q6_instances.cuh"
 
@@ -38,10 +39,18 @@ void launch_q6_a16_mma_r64_t64_k128(const Tensor& x, const Weight& weight, Tenso
 
 void launch_q6_a16_mma_r64_t72_k128(const Tensor& x, const Weight& weight, Tensor& out,
                                     cudaStream_t stream) {
-    launch_q6_a16_mma<q6_instances::MmaR64T72K128>(
-        q6_linear_operands(x, weight),
-        LinearBf16Output{static_cast<__nv_bfloat16*>(out.data), weight.n}, LinearIdentityEpilogue{},
-        stream);
+    const auto p = q6_linear_operands(x, weight);
+    const LinearBf16Output y{static_cast<__nv_bfloat16*>(out.data), weight.n};
+    // Keep the 64-row scale working set at most 8 KiB. Full weight tiles
+    // allow two groups to share a scale load even when the last tokens are masked.
+    const int scale_bytes =
+        (p.k / Q6RowSplitStorage::kGroupK) * Q6RowSplitStorage::kScaleBytesPerGroup;
+    if (p.rows % 64 == 0 && p.k == p.padded_k && scale_bytes <= 128 &&
+        device_class().features.mma_bf16_native) {
+        return launch_q6_a16_mma<q6_instances::PairedR64T72>(p, y, LinearIdentityEpilogue{},
+                                                             stream);
+    }
+    launch_q6_a16_mma<q6_instances::MmaR64T72K128>(p, y, LinearIdentityEpilogue{}, stream);
 }
 
 void launch_q6_a16_mma_r64_t80(const Tensor& x, const Weight& weight, Tensor& out,

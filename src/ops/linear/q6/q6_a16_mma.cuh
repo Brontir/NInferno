@@ -28,6 +28,7 @@ void q6_a16_mma_kernel(
     std::int32_t cols,
     std::int32_t padded_k, std::int32_t token_begin) {
     // clang-format on
+    constexpr bool kPaired = Schedule::kScaleLoadMode == Q6ScaleLoad::SharedPair32;
     constexpr bool kFull = Full;
     constexpr int BM     = Schedule::kBlockRows;
     constexpr int BN     = Schedule::kBlockTokens;
@@ -93,6 +94,10 @@ void q6_a16_mma_kernel(
             if constexpr (kFull) {
                 cp_async<16, Schedule::kActivationCache>(
                     dst, &x[static_cast<std::int64_t>(col) * k + kk]);
+            } else if constexpr (kPaired) {
+                const bool valid = col < cols;
+                cp_async_zfill<16, Schedule::kActivationCache>(
+                    dst, &x[static_cast<std::int64_t>(valid ? col : 0) * k + kk], valid ? 16 : 0);
             } else {
                 if (col < cols && kk + 8 <= k) {
                     cp_async<16, Schedule::kActivationCache>(
@@ -114,7 +119,7 @@ void q6_a16_mma_kernel(
             const int group     = row_group - local_row * GPB;
             const int row       = row0 + local_row;
             auto* dst = &Cr[stage][row_group * Q6RowSplitStorage::kCodeBytesPerGroup + half * 16];
-            if constexpr (kFull) {
+            if constexpr (kFull || kPaired) {
                 const std::int64_t group_index =
                     static_cast<std::int64_t>(row) * groups_per_row + group0 + group;
                 cp_async<16, Schedule::kWeightCache>(
@@ -138,7 +143,7 @@ void q6_a16_mma_kernel(
             const int group     = row_group - local_row * GPB;
             const int row       = row0 + local_row;
             auto* dst           = &Hr[stage][row_group * Q6RowSplitStorage::kHighBytesPerGroup];
-            if constexpr (kFull) {
+            if constexpr (kFull || kPaired) {
                 const std::int64_t group_index =
                     static_cast<std::int64_t>(row) * groups_per_row + group0 + group;
                 cp_async<16, Schedule::kWeightCache>(
@@ -155,36 +160,23 @@ void q6_a16_mma_kernel(
             }
         }
 
+        if constexpr (kPaired) {
+            // A complete K128 step needs two adjacent FP16 scales per row.
+            // One lane copies both and both groups use the same staged pair.
+            if (tid < BM) {
+                const auto group_index =
+                    static_cast<std::int64_t>(row0 + tid) * groups_per_row + group0;
+                cp_async<4>(&Sr[stage][tid * 4], scales + group_index * 2);
+            }
+        } else {
 #pragma unroll 1
-        for (int row_group = tid; row_group < BM * GPB; row_group += Schedule::kThreads) {
-            const int local_row   = row_group / GPB;
-            const int group       = row_group - local_row * GPB;
-            const int row         = row0 + local_row;
-            const int scale_group = group0 + group;
-            auto* dst             = &Sr[stage][row_group * SB];
-            if constexpr (kFull) {
-                const std::int64_t group_index =
-                    static_cast<std::int64_t>(row) * groups_per_row + scale_group;
-                if constexpr (Schedule::kScaleLoadMode == Q6ScaleLoad::Pair32) {
-                    const int aligned_group = scale_group & ~1;
-                    const std::int64_t aligned_index =
-                        static_cast<std::int64_t>(row) * groups_per_row + aligned_group;
-                    if (aligned_group + 1 < groups_per_row) {
-                        cp_async<4>(
-                            dst, &scales[aligned_index * Q6RowSplitStorage::kScaleBytesPerGroup]);
-                    } else {
-                        *reinterpret_cast<std::uint16_t*>(dst) =
-                            *reinterpret_cast<const std::uint16_t*>(
-                                &scales[group_index * Q6RowSplitStorage::kScaleBytesPerGroup]);
-                        *reinterpret_cast<std::uint16_t*>(dst + 2) = 0;
-                    }
-                } else {
-                    *reinterpret_cast<std::uint16_t*>(dst) =
-                        *reinterpret_cast<const std::uint16_t*>(
-                            &scales[group_index * Q6RowSplitStorage::kScaleBytesPerGroup]);
-                }
-            } else {
-                if (row < rows) {
+            for (int row_group = tid; row_group < BM * GPB; row_group += Schedule::kThreads) {
+                const int local_row   = row_group / GPB;
+                const int group       = row_group - local_row * GPB;
+                const int row         = row0 + local_row;
+                const int scale_group = group0 + group;
+                auto* dst             = &Sr[stage][row_group * SB];
+                if constexpr (kFull) {
                     const std::int64_t group_index =
                         static_cast<std::int64_t>(row) * groups_per_row + scale_group;
                     if constexpr (Schedule::kScaleLoadMode == Q6ScaleLoad::Pair32) {
@@ -207,11 +199,35 @@ void q6_a16_mma_kernel(
                                 &scales[group_index * Q6RowSplitStorage::kScaleBytesPerGroup]);
                     }
                 } else {
-                    dst[0] = 0;
-                    dst[1] = 0;
-                    if constexpr (Schedule::kScaleLoadMode == Q6ScaleLoad::Pair32) {
-                        dst[2] = 0;
-                        dst[3] = 0;
+                    if (row < rows) {
+                        const std::int64_t group_index =
+                            static_cast<std::int64_t>(row) * groups_per_row + scale_group;
+                        if constexpr (Schedule::kScaleLoadMode == Q6ScaleLoad::Pair32) {
+                            const int aligned_group = scale_group & ~1;
+                            const std::int64_t aligned_index =
+                                static_cast<std::int64_t>(row) * groups_per_row + aligned_group;
+                            if (aligned_group + 1 < groups_per_row) {
+                                cp_async<4>(dst, &scales[aligned_index *
+                                                         Q6RowSplitStorage::kScaleBytesPerGroup]);
+                            } else {
+                                *reinterpret_cast<std::uint16_t*>(dst) =
+                                    *reinterpret_cast<const std::uint16_t*>(
+                                        &scales[group_index *
+                                                Q6RowSplitStorage::kScaleBytesPerGroup]);
+                                *reinterpret_cast<std::uint16_t*>(dst + 2) = 0;
+                            }
+                        } else {
+                            *reinterpret_cast<std::uint16_t*>(dst) =
+                                *reinterpret_cast<const std::uint16_t*>(
+                                    &scales[group_index * Q6RowSplitStorage::kScaleBytesPerGroup]);
+                        }
+                    } else {
+                        dst[0] = 0;
+                        dst[1] = 0;
+                        if constexpr (Schedule::kScaleLoadMode == Q6ScaleLoad::Pair32) {
+                            dst[2] = 0;
+                            dst[3] = 0;
+                        }
                     }
                 }
             }
@@ -224,22 +240,47 @@ void q6_a16_mma_kernel(
     };
 
     auto decode_weight = [&](int stage, int k_tile) {
-        const int scale_group = (k_tile * BK) / Q6RowSplitStorage::kGroupK;
-        for (int local_row = warp; local_row < BM; local_row += Schedule::kWarps) {
-            auto* dst = &As[local_row * BK];
+        if constexpr (kPaired) {
+            // Keep the SIMT decoder's exact FP16 mantissa expansion. Each lane
+            // converts its eight adjacent values to BF16 in shared-tile order.
 #pragma unroll
-            for (int group = 0; group < GPB; ++group) {
-                const int staged_group = local_row * GPB + group;
-                const std::uint8_t* scale_ptr =
-                    &Sr[stage][staged_group * SB + (Schedule::kScaleLoadMode == Q6ScaleLoad::Pair32
-                                                        ? ((scale_group + group) & 1) *
-                                                              Q6RowSplitStorage::kScaleBytesPerGroup
-                                                        : 0)];
-                const __nv_bfloat162 weights = Q6MmaDecodeAtom::decode_pair(
-                    Cr[stage], Hr[stage], scale_ptr, staged_group, lane);
-                const int shared_col =
-                    q6_mma_swizzle_k64(local_row, group * Q6RowSplitStorage::kGroupK + 2 * lane);
-                store_vec(&dst[shared_col], weights);
+            for (int chunk = tid; chunk < BM * GPB * 8; chunk += Schedule::kThreads) {
+                const int row     = chunk / 16;
+                const auto packed = *reinterpret_cast<const unsigned*>(&Cr[stage][chunk * 4]);
+                const auto top    = *reinterpret_cast<const std::uint16_t*>(&Hr[stage][chunk * 2]);
+                const auto scale =
+                    *reinterpret_cast<const std::uint16_t*>(&Sr[stage][(chunk / 8) * 2]);
+                float values[8];
+                Q6SimtDecodeAtom::decode_eight(packed, top, scale, values);
+                unsigned pairs[4];
+#pragma unroll
+                for (int pair = 0; pair < 4; ++pair) {
+                    const auto v = __floats2bfloat162_rn(values[2 * pair], values[2 * pair + 1]);
+                    pairs[pair]  = *reinterpret_cast<const unsigned*>(&v);
+                }
+                const int col = q6_mma_swizzle_k64(row, (chunk % 16) * 8);
+                *reinterpret_cast<uint4*>(&As[row * BK + col]) =
+                    make_uint4(pairs[0], pairs[1], pairs[2], pairs[3]);
+            }
+        } else {
+            const int scale_group = (k_tile * BK) / Q6RowSplitStorage::kGroupK;
+            for (int local_row = warp; local_row < BM; local_row += Schedule::kWarps) {
+                auto* dst = &As[local_row * BK];
+#pragma unroll
+                for (int group = 0; group < GPB; ++group) {
+                    const int staged_group = local_row * GPB + group;
+                    const std::uint8_t* scale_ptr =
+                        &Sr[stage]
+                           [staged_group * SB + (Schedule::kScaleLoadMode == Q6ScaleLoad::Pair32
+                                                     ? ((scale_group + group) & 1) *
+                                                           Q6RowSplitStorage::kScaleBytesPerGroup
+                                                     : 0)];
+                    const __nv_bfloat162 weights = Q6MmaDecodeAtom::decode_pair(
+                        Cr[stage], Hr[stage], scale_ptr, staged_group, lane);
+                    const int shared_col = q6_mma_swizzle_k64(
+                        local_row, group * Q6RowSplitStorage::kGroupK + 2 * lane);
+                    store_vec(&dst[shared_col], weights);
+                }
             }
         }
     };

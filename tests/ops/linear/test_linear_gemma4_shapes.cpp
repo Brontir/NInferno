@@ -547,7 +547,7 @@ int run_format() {
                                         {1,  2,  3,  4,  5,  6,   7,   8,   9,   16,  17,   24,
                                          25, 32, 33, 40, 41, 48,  49,  56,  57,  64,  65,   72,
                                          73, 80, 81, 96, 97, 112, 113, 127, 128, 129, 1000, 2048},
-                                        {1, 7, 33});
+                                        {1, 7, 33, 65, 71, 72, 73});
         failures +=
             run_shape("Q6_A16", ActivationCompute::A16, make_q6_g64_fp16_weight,
                       {problem.n, problem.k, problem.seed, Comparison::Sampled, false, calls});

@@ -138,6 +138,176 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - Prototype: `gemma4_attention_bench` on the 3060 at 24K, then `mdecl.sh`.
 - Decision: open. It is a B1 byte class, so the choice must be a fact of the arch.
 
+### WL605–610. Packed sign expansion for Q6 BF16 prefill
+
+In Q6 output-head MMA each high byte serves four adjacent codes.
+Two lanes currently load it separately, extract a nibble each,
+sign-extend two integers and convert both to FP32 before applying
+the group scale. Probe four- and eight-code lanes. Sign-adjust
+the two-bit high fields first, then pack FP16 mantissas in
+[1024,1087] and subtract exactly 1056 to recover signed codes
+[-32,31]. Contrast direct integer expansion and a BF16 mantissa
+variant. Keep group scales and the full FP32 accumulation order.
+Forecast 1.06–1.2× when integer issue limits the kernel, less
+on bandwidth-limited heads. Screen a smaller row count before
+real head sizes. Require byte identity and the original gates.
+
+### WL611. Large-head transfer of Q6 packed sign expansion
+
+WL606's FP16 integer expansion gained 3–12% on the smaller
+row screen except the R64 T128 route (0.90×). Check minimum
+and maximum active widths at each of the R64 T16…T112
+schedules in full 248320- and 262144-row heads. Predict
+1.01–1.08× when memory traffic dominates. Do not retain
+a shape-specific optimization based only on the short screen.
+
+### WL612. Q6 72-column warp balance
+
+WL611 rejected the family-wide approach at full output-head
+sizes (0.90–1.08×) except the sole 6-warp 72-column schedule,
+where 192 lanes cover 64 rows unevenly. Its final decode pass
+uses only 4 of 6 warps for a 32-lane row. The 8-value stripe
+mapping instead distributes 1024 chunks in 6 iterations.
+Check all three registered head sizes, masked and full, against
+the adjacent 80-, 96-, 112- and 128-column kernels. Require
+same gates, 1.05× aggregate against the fastest alternative
+and no >2% repeatable loss.
+
+### WL634–640. Q6 two-group scale handoff
+
+The packed eight-value decoder alone can lose most of its
+advantage against a wider 80-column schedule (1.02–1.09× on
+the first adjacent-tile screen). For a complete K128 step
+both scale pairs loaded for adjacent groups are identical.
+Assign one lane to the pair, mask activation tails with
+zero-fill copies and test 6, 12 and 18 warps and both one-
+and two-stage weight rings. Test the original 80-column
+geometry with this decoder as a control. Require byte
+identity on full-size heads, 1.05× over the best matched
+schedule in aggregate and no repeatable losses over 2%.
+
+### WL641. Q6 scale-pair transfer across output heads
+
+On the first full-head test twelve warps with a 16×24
+warp tile and two K128 stages beat the adjacent 80-column
+kernel by 1.09–1.13×. Check every width 65–72 on all
+registered heads, including the fourth head that skips
+this tile. Compare to 6-, 8-, 7- and 4-warp schedules at
+widths 72, 80, 96, 112 and 128 on native BF16 tensor cores.
+Predict 1.05–1.15× against the fastest alternative,
+requiring the original numerical and transfer gates.
+
+### WL648–654. Bound Q6 in-flight weight rows
+
+Twelve warps gained >1.08× on most heads but regressed by
+8–15% at the longest K on two devices. A 64-row block
+consumes 0.78×64×K bytes of weights while reaching across
+all 64 rows in each step. Test trading activation reuse for
+a smaller live weight working set at 32 and 16 rows. Also
+compare six warps and an 8-byte scale copy for four adjacent
+groups, retained across two K steps. Less duplicate scale
+traffic should improve the longer, traffic-limited heads.
+Require >1.05× over the best time for the same arithmetic
+with no repeatable losses over 2%. Check all four heads.
+
+### WL655–660. Transfer existing Q6 decoder atoms to MMA
+
+The direct packed-mantissa prototype pairs contiguous codes in
+FP16. The SIMT decoder already expands eight values but pairs
+the two halves of its code word. Try that shared helper and
+compare the integer eight-value MMA decoder. A vector write
+still preserves weight order. Use 6 and 12 warps on complete
+K128 tiles, expecting 1.05–1.12× on heads whose scale row is
+at most a single 128-byte cache line and closer to bandwidth
+parity on wider K. Same controls and byte tests.
+
+### WL661. Reuse SIMT decode in the Q6 output-head MMA
+
+The existing SIMD helper achieved 1.14–1.19× over 80 columns
+on shorter K, but a twelve-warp CTA lost up to 10% at K5120.
+Test a complete K128 specialization with exactly one scale pair
+staged per row (4 B), a 16-byte vector store, and the original
+SIMT decoder operating on neighbouring chunks. Use the twelve-
+warp tile when one row of FP16 scales takes at most 128 B and
+six warps on longer rows. Test both geometries on every head
+at T65–72, against the registered and adjacent unsliced tiles.
+Forecast 1.06–1.15× on compact rows and near parity on long
+rows. Leave the long-row path alone if it fails the gates.
+
+### WL684. Q6 six-warp compact-scale trial
+
+Twelve warps lost at least 4% at K2816 on one device, and
+both geometries lost on the longer rows. Keep the existing
+six-warp CTA and use the shared scale pairs only when the
+whole row of scales fits within a 128-byte span. At 64 rows
+this bounds the entire CTA scale working set at 8 KiB. No
+K padding or tail rows. Predict 1.05–1.14× against the best
+unsliced schedule. Re-run every width on the two admitted
+heads, both adjacent tiles and the unchanged wide heads.
+Require exact bytes and no repeated losses over 2%.
+
+### WL685. Q6 scale-footprint holdout
+
+Test additional synthetic heads with K3072 and K4096 at
+both the masked and full tile endpoints. They are outside
+the production dispatch table and excluded from measured
+production gains. Expect 1.01–1.10× within the proposed
+scale bound. Report holdout failures as limits on transfer.
+
+### WL711. Check graph timing drift on Q6
+
+The 3090's unchanged K2048 T73 control measured 1560 µs
+first and 1757–1759 µs in all three subsequent legs. This
+repeats even though both legs run the same schedule. Re-run
+with four preconditioner graphs per side and reverse B/A/A/B
+ordering. Keep the original data and check registered kernels
+and unchanged controls separately. Require worst controls
+within 2% where SASS is unchanged, and report any exception.
+
+**Outcome (WL684).** Retain the six-warp variant for the
+registered 248320×2048 and 262144×2816 output heads at T65–72.
+The larger 248320×5120 and 262144×5376 projections retain
+their old schedules. The candidate uses one 32-bit copy for
+two adjacent FP16 scales in a complete K128 step. The SIMT
+decoder returns the eight weights in order for one 16-byte
+shared write. Every output byte and trailing guard agreed.
+
+Two warmed CUDA Graph A/B/B/A runs per case, ten event samples
+per leg, median per leg, mean A / mean B per run and geometric
+mean across runs and cases. All numbers are isolated kernel
+times. The seven boards were 3090, 4060 Ti, 4070 Ti, 4070 Ti
+SUPER, 4090, 5070 Ti and 5090. The comparison used
+`be4cf0f8b`. The matched result takes the smallest ratio per
+case among all tested 64-row unsliced siblings at 72, 80,
+96, 112 (both layouts) and 128 columns.
+
+| Comparison | Cases | Geomean | Minimum |
+| --- | ---: | ---: | ---: |
+| Registered, A/B/B/A | 112 | 1.1352× | 1.0486× |
+| Fastest matched, A/B/B/A | 112 | 1.1242× | 1.0486× |
+| Registered, B/A/A/B with extra warmup | 112 | 1.1574× | 1.0549× |
+| Registered, both orders | 112 | 1.1463× | 1.0592× |
+| Unchanged controls, both orders | 63 | 0.9977× | 0.9729× |
+| Unregistered synthetic shapes, both orders | 28 | 1.1474× | 0.9540× |
+
+111/112 cases reached 1.05× against all matched alternatives
+on the initial pass. The measured 1.1242× met the 1.05–1.14×
+forecast. K2816 T72 on the 5090 measured 746.89 → 664.53 µs.
+At K2816 T65 the 4070 Ti issued 562.34M → 465.44M warp
+instructions with similar active warp counts. Both Q6
+production conformance targets passed including graph tails,
+as did reduced-row memcheck, synccheck and racecheck.
+
+The timing-control target was missed. One unchanged control
+on the 3090 at K2816 T73 measured 0.9457× in the first
+order and 1.0009× in reverse, or 0.9729× combined. The
+six unchanged full/tail kernel pairs per architecture had
+identical instruction encodings in a local CUDA 13.2 rebuild
+for SM86, SM89 and SM120a. Also, a synthetic K4096 T65
+case on the 4090 remained slower in both orders. That
+shape has no production route. The scale bound alone does
+not establish performance for adding such a route.
+
 ### E. Narrow-T (17-64) register-MMA load chain: a deeper ring or split loads (#619 step 12)
 - Regime: the register MMA at T 17-64. On four cards the winner is latency-bound at 2-4 warps per
   SMSP, with DRAM at 28-50 % and tensor at 25-63 %.
