@@ -1277,6 +1277,71 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept on its A/B (+7.6-8.4 % ABBA on both chips, no regressed cell); the latency
   term is counted and its variant is #1273's.
 
+### W3L016. Reduce the dense FP8 A8 row in BF16 storage
+
+Each registered row spans 5120, 6144 or 17408 BF16
+elements. The quantizer expands the whole tile into
+FP32 registers before computing a maximum, then uses
+two CTA barriers to elect and broadcast the scale.
+Keep the BF16 pairs live. Remove their sign bits and
+exclude NaNs before taking an unsigned maximum, which
+orders positive finite BF16 values and infinity exactly.
+All warps can reduce the short list of warp maxima after
+one barrier. Widen values only during E4M3 conversion.
+Check scalar, paired and four-pair input transactions,
+with fallback on unaligned caller rows if necessary.
+Predict 1.15–1.5× on narrow packs, less on long batches.
+Require exact codes, FP32 scales and guard bytes across
+normal, nonfinite, zero and subnormal inputs. Retain
+only regimes with group speedup ≥1.05× and no repeated
+loss exceeding 2% against the current row quantizer.
+
+The unsigned pair comparison and explicit NaN masks
+cost more than widening on Ada. A single-barrier pass
+with four BF16 values per load and conventional FP32
+pair maxima gained 1.13× at K5120/6144 through T128,
+but approached parity in longer batches. Try the
+hardware numeric BF16 pair maximum before the integer
+warp reduction. Preserve the E4M3 conversion path and
+the original mask and scale semantics for extremes.
+Check all three registered widths starting at T17.
+
+A BF16 pair maximum gave 1.125× through 256 tokens
+on a five-device pilot and a repeated 0.950× at T512
+on one Ada device. Use the existing compact prefill
+range through T256 on aligned input and leave larger
+calls unchanged. Include T257, larger bulk calls and a
+two-BF16 pitch offset as controls. Compare all codes
+and FP32 scales on all 65536 BF16 bit patterns.
+
+An asynchronous input copy in the lab raced a new
+nonblocking test stream when replacing a full matrix
+with exceptional values. Rejected that run. Replaying
+after stream-ordered initialization matched all 65536
+codes on six devices, but a long row lost 2.8% three
+times near a wave boundary on one Ada device. Split
+the 34 dependent BF16 maxima of a long per-thread
+chunk into two chains and recheck all short widths.
+If a long row still loses, use a per-call 4 MiB input
+ceiling on top of the original 256-CTA limit.
+
+Two independent chains did not help. Keep one chain
+and guard both grid size and the 4 MiB input budget.
+This is the same decision for every architecture.
+Test immediately before and after the long-row cap
+and use the original kernel for all fallback timings.
+
+Across 612 active pairs the measured isolated gain
+was 1.127×, below the 1.15–1.5× prediction but above
+the acceptance threshold. The lowest pair was 1.004×.
+Six GPUs (Ada and Blackwell), K5120/6144/17408, two
+ABBA runs with nine CUDA event samples per leg, 64
+calls per short sample. All codes, FP32 scales and
+end guards matched, including every BF16 bit pattern.
+The 270 controls included the edge inputs and offset
+and bulk calls of the original kernel. The FP8 A8
+linear test passed on 5070 Ti at the new boundaries.
+
 ### Y. Volta HMMA kernel at 32 columns (#1260)
 - **Regime.** Volta (GV100) speculative verify at T 17-32 of the formats the HMMA kernel reads
   (Q4_K / Q5_K / Q6_K, Q8 G32, NVFP4): MTP3 at C = 8 and DFlash7 at C = 4 verify 32 columns. C1
