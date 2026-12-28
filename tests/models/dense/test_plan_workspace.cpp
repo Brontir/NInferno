@@ -998,11 +998,21 @@ void inkling2_step_is_the_census(const art::Directory& directory) {
             Tensor logits(buffer, DType::BF16, {c.vocab_rows, 1});
             pass.head(work, hidden, logits, stream);
         });
+        // The head alone: its projection and the softcap, a kernel each in the census. Volta reads
+        // the head's weights with two kernels.
+        DecodeGraphDefinition head;
+        head.capture(stream, [&] {
+            Tensor logits(buffer, DType::BF16, {c.vocab_rows, 1});
+            pass.head(work, Tensor(buffer, DType::BF16, {c.hidden_size, 1}), logits, stream);
+        });
+        const double split  = static_cast<double>(head.kernel_nodes()) - 2;
         const double census = row->gemv + row->small[0];
         std::cout << "Inkling-2-Mini: a step's pass launches " << step.kernel_nodes()
                   << " kernels, the census " << census << " with the round's " << kRoundKernels
                   << "\n";
-        check(step.kernel_nodes() + kRoundKernels == census,
+        check(split == 0 || (split == 1 && !build_features().mma_tensor),
+              "Inkling 2's head is a projection and a softcap");
+        check(step.kernel_nodes() - split + kRoundKernels == census,
               "Inkling 2's census row is the kernels its step launches (choice_constants.h "
               "kDecodeLaunches: the plan prices them)");
     }
