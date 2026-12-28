@@ -69,7 +69,7 @@ inline constexpr std::string_view kBf16Vector   = "src/ops/common/bf16_vector.cu
 inline constexpr std::string_view kQ8LinearAdd  = "src/ops/linear_add/q8/q8_linear_add_plan.cpp";
 inline constexpr std::string_view kMoeInternal = "src/ops/moe/moe_internal.h";
 inline constexpr std::string_view kQwen4HcCut  = "src/ops/qwen4_hc/int8_cut.h";
-inline constexpr std::string_view kVoltaForm   = "src/ops/generic/volta_hmma_form.cpp";
+inline constexpr std::string_view kVoltaForm    = "src/ops/generic/volta_hmma_form.cpp";
 inline constexpr std::string_view kQ4LinearSwiglu =
     "src/ops/linear_swiglu/q4/q4_linear_swiglu_gemm_mma.cu";
 inline constexpr std::string_view kRope    = "src/ops/launcher/rope.cu";

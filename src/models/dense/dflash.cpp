@@ -903,7 +903,7 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
                 tap.lanes         = &active_lanes;
                 tap.valid_columns = &valid_columns;
             }
-            const Tensor output   = target_hidden.view({c_.hidden_size, columns});
+            const Tensor output = target_hidden.view({c_.hidden_size, columns});
             pass_.forward(
                 work, verify_ids.view({columns}), verify_positions.view({columns}),
                 {.layers = layers, .batch = b}, session_context(core),

@@ -221,12 +221,7 @@ __global__ void scan_one_kernel(ScanArgs a) {
     for (int e = 0; e < kItems; ++e) store_state(s + e * kLanes, r[e]);
 }
 
-enum class ScanPath {
-    General,
-    Replay,
-    SingleTile,
-    FullTiles
-};
+enum class ScanPath { General, Replay, SingleTile, FullTiles };
 
 template <int EPT, class StateT, ScanPath Path = ScanPath::General>
 __global__ void scan_kernel(ScanArgs a) {
