@@ -10861,3 +10861,31 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 1.824 → 1.120 | 1.629× | 1.920 → 1.293 | 1.485× | 1.083× |
 
 - **Decision.** The shortcut MTP attention and routed inputs share the same source and epsilon, but have different RMS gains. Load the source once and use a single reduction, then write both disjoint output rows. On grids with more than 170 rows the second gain is loaded after the reduction to reduce register pressure. Keep independent norms as the fallback. This change builds on WFN07 and affects a separate normalization site. Checked both independent gains on the shared normalized row, disjoint outputs and FP64 formulas.
+
+### WFN09. NemoChonk MTP residual output normalization
+- **Regime.** Shortcut MTP adds the routed and shared output to the attention residual before final RMSNorm.
+- **Law.** The original sum, normalization and D2D copy move sixteen bytes per feature. Keeping a BF16-rounded sum in registers and emitting only the normalized output in place takes eight. One block owns the entire row across the reduction.
+- **Frozen prediction.** 1.7–2.5× on short calls, 1.3–1.8× at prefill size.
+- **Acceptance.** Compare against `be4cf0f8b` in identical CUDA Graphs, ABBA medians.
+  Require byte-identical outputs, ≥1.05× on multiple GPU generations for the MTP final norm, and no
+  repeatable loss over 3% elsewhere. Report misses and any fallback cases.
+- **Observed.** D=3072, one or eight tokens.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 30 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T=1 (μs) | A/B | T=8 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.880 → 3.672 | 1.329× | 5.088 → 3.724 | 1.366× | 0.987× |
+| RTX 2080 Ti | 4.257 → 3.038 | 1.401× | 4.448 → 3.089 | 1.440× | 1.068× |
+| RTX 3090 | 3.536 → 1.632 | 2.167× | 3.680 → 1.680 | 2.190× | 1.792× |
+| RTX 4060 Ti | 2.684 → 1.229 | 2.183× | 2.832 → 1.228 | 2.306× | 1.843× |
+| RTX 4070 Ti | 2.696 → 1.252 | 2.153× | 2.816 → 1.280 | 2.200× | 1.796× |
+| RTX 4070 Ti SUPER | 2.871 → 1.287 | 2.231× | 3.059 → 1.376 | 2.223× | 1.873× |
+| RTX 4090 | 2.944 → 1.328 | 2.217× | 3.126 → 1.360 | 2.299× | 1.925× |
+| RTX 5070 Ti | 2.720 → 1.504 | 1.809× | 2.784 → 1.536 | 1.812× | 1.589× |
+| RTX 5090 | 2.752 → 1.471 | 1.871× | 2.880 → 1.598 | 1.803× | 1.602× |
+
+- **Decision.** Keep the shortcut MTP residual sum in registers, round it to BF16, reduce exactly that value and overwrite the source only after the row reduction. The original additive kernel, separate normalization and D2D copy remain available as a fallback. This change depends on WFN08 but measures a separate normalization site. Checked a BF16-rounded FP32 addition before the FP64 reference norm, input preservation for rejected aliasing and byte comparison with the unfused chain.

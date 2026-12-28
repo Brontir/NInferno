@@ -42,4 +42,10 @@ void rmsnorm(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
 [[nodiscard]] bool try_rmsnorm_dual(const Tensor& x, const Tensor& wa, const Tensor& wb, float eps,
                                     Tensor& a, Tensor& b, cudaStream_t stream);
 
+/// Normalize BF16(x + branch) into x. The rounded residual is part of the formula.
+/// Both input rows [D,T] and the gain [D] follow the domain above. The mutable
+/// x may not overlap the branch or gain. No other output is written.
+[[nodiscard]] bool try_rmsnorm_add_inplace(Tensor& x, const Tensor& branch, const Tensor& weight,
+                                           float eps, cudaStream_t stream);
+
 } // namespace ninferno::ops

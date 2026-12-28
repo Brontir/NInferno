@@ -410,6 +410,11 @@ __global__ void rmsnorm_transform_kernel(const __nv_bfloat162* x, const __nv_bfl
             values[j]  = x[base + i];
             weights[j] = weight[i];
             if constexpr (Mode == decltype(Mode)::Dual && Prefetch) { extra[j] = gain[i]; }
+            if constexpr (Mode == decltype(Mode)::Add) {
+                const float2 a = __bfloat1622float2(values[j]);
+                const float2 b = __bfloat1622float2(other[base + i]);
+                values[j]      = __floats2bfloat162_rn(a.x + b.x, a.y + b.y);
+            }
             const float2 v = __bfloat1622float2(values[j]);
             if constexpr (FourTerms) {
                 sum = sum + v.x * v.x + v.y * v.y;

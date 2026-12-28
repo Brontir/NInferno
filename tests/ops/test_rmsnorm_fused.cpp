@@ -70,6 +70,15 @@ int check(int d, int t) {
     failures += verify_reduction("dual left", from_device_bf16(l.data, n), ref_a, limit);
     failures +=
         verify_reduction("dual right", from_device_bf16(r.data, n), oracle(x, v, d, t), limit);
+    // Sum in FP32, round to BF16, then run the independent reference norm.
+    if (ops::try_rmsnorm_add_inplace(a, a, wa, eps, nullptr)) return 1;
+    if (!ops::try_rmsnorm_add_inplace(a, b, wa, eps, nullptr)) return 1;
+    cuda_synchronize();
+    std::vector<float> z(n);
+    for (int i = 0; i < n; ++i) z[i] = x[i] + y[i];
+    round_to_bf16(z);
+    failures += verify_reduction("rounded residual", from_device_bf16(a.data, n),
+                                 oracle(z, w, d, t), limit);
     return failures;
 }
 } // namespace
