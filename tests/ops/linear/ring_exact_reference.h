@@ -11,7 +11,7 @@
 //   MH, ML its sums of min * h and of min * l
 //   c      fma(64 d, fma(H, 256, L), -64 dmin * fma(MH, 256, ML)); where a block has a d of its
 //          own, fma(d_b, 256 h_b + l_b, c) from block to block, h_b and l_b the block's sums, and
-//          64 times the last
+//          64 times the last; and so from group to group of 16 values where a group has
 //   value  the int64 sum of rint(c) * S over the superblocks, 2^32 u + v with v an int32, as
 //          fma(u, 4, 2^-30 v); of 2^51 and more a NaN
 //
@@ -50,6 +50,9 @@ struct Superblock {
     std::array<float, 8> d{};
     float dmin   = 0.0F;
     bool block_d = false;
+    // NVFP4: a scale of its own for each 16 values, and d is not used.
+    std::array<float, 16> group_d{};
+    bool grouped = false;
 };
 
 // The integers of a superblock. Its codes come from the fixture's logical weight, which every
@@ -158,6 +161,18 @@ inline Superblock superblock(const qw::PackedWeight& w, std::int32_t row, std::i
             b.d[j] = (q == QType::GGML_Q4_0 ? 0.0625F : 1.0F) * half(scale_at + (at * 8 + j) * 2);
         }
         break;
+    case QType::NVFP4: { // twice the E2M1 codes, of half the E4M3 scale over the row's divisor
+        b.grouped             = true;
+        const float half_unit = 0.5F * (1.0F / w.weight.weight_scale_divisor);
+        for (int g = 0; g < 16; ++g) {
+            const std::size_t tile =
+                static_cast<std::size_t>(row / 128) * (w.weight.k / 64) + s * 4 + g / 4;
+            const std::uint8_t e4m3 =
+                raw[scale_at + tile * 512 + row % 32 * 16 + row % 128 / 32 * 4 + g % 4];
+            b.group_d[g] = static_cast<float>(qw::detail::decode_e4m3fn(e4m3)) * half_unit;
+        }
+        break;
+    }
     default:
         throw std::invalid_argument("exact ring reference: a format without a ring codec");
     }
@@ -166,7 +181,8 @@ inline Superblock superblock(const qw::PackedWeight& w, std::int32_t row, std::i
             b.codes[i] = static_cast<std::int8_t>(raw[at * kStage + i]);
             continue;
         }
-        const double unit  = static_cast<double>(b.d[i / 32]) * b.scales[i / 16];
+        const double unit  = b.grouped ? static_cast<double>(b.group_d[i / 16])
+                                       : static_cast<double>(b.d[i / 32]) * b.scales[i / 16];
         const double value = qw::logical_weight_fp64(w, row, s * kStage + i) +
                              static_cast<double>(b.dmin) * b.mins[i / 16];
         b.codes[i] = static_cast<std::int8_t>(unit == 0.0 ? 0L : std::lrint(value / unit));
@@ -262,15 +278,19 @@ inline Values values(const qw::PackedWeight& w, const Activation& x) {
                     min_l += b.mins[g] * sum_l;
                     block_h += dot_h;
                     block_l += dot_l;
+                    if (b.grouped) {
+                        c = std::fma(b.group_d[g], static_cast<float>(256 * dot_h + dot_l), c);
+                        continue;
+                    }
                     if (g % 2 == 0) continue;
                     if (b.block_d) {
                         c = std::fma(b.d[g / 2], static_cast<float>(256 * block_h + block_l), c);
                     }
                     block_h = block_l = 0;
                 }
-                c           = b.block_d ? 64.0F * c
-                                        : std::fma(64.0F * b.d[0], joined(h, l),
-                                                   -64.0F * b.dmin * joined(min_h, min_l));
+                c           = b.block_d || b.grouped ? 64.0F * c
+                                                     : std::fma(64.0F * b.d[0], joined(h, l),
+                                                                -64.0F * b.dmin * joined(min_h, min_l));
                 most_dot[t] = std::max(most_dot[t], std::fabs(c));
                 if (most_dot[t] >= 0x1p31F) continue; // a NaN already
                 const std::int64_t part = static_cast<std::int64_t>(std::nearbyint(c)) *
