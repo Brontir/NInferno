@@ -15249,3 +15249,50 @@ smoke prompts. This does not resolve the distribution shift.
   controls gave 1.076x, 232/270 at >=1.05x. Bitwise checks all passed.
   The two-row alternative dropped as low as 0.907x and ticket ordering
   alone gave only 1.003–1.008x. Retain the single-row atomic protocol.
+
+### W3S40 (2026-12-28) — forward D3 hidden vectors directly to the dot
+
+- **Regime.** Qwen sparse small-T gate/up projection, all public codec
+  schedules and the adaptive Q4 branch.
+- **Counted law.** Every path CTA first moves the 2048 BF16 hidden values
+  through shared memory. For single-path blocks the same thread that wrote
+  each packet reads it exactly once. Remove scratch and barriers and read
+  the cached packet in place. Test three- and nine-path reuse as controls.
+- **Frozen gate.** Expect 1.15x at one path, require >=1.05x on a group,
+  no repeated loss beyond 2% in controls and bit-exact activations across
+  repeated, random and disjoint expert sets including larger-than-L2 banks.
+  Keep all PDL waits at the same producer-consumer boundaries.
+- Direct inputs helped one path but the nine-warp FP4 control lost 15.5%.
+  Restore shared staging where each packet has nine readers. Test whether
+  three-path blocks can use direct reads, including the adaptive route.
+- Three-path forwarding regressed on one SM86 control. One-path direct
+  forwarding remained stable but saved little on several GPUs. It no
+  longer consumes shared space and has no barrier, so test two, four or
+  eight independent output rows per block to remove one-warp CTA limits.
+  Restore the original multi-path code.
+- Four row warps helped on recent boards with a warm expert set, but the
+  small-L2 boards remained bandwidth limited. Try computing two rows inside
+  one warp to amortize each input load over twice as many outputs. Keep the
+  K accumulation order and the three-path and nine-path controls unchanged.
+- Test the four-output direct CTA over all nonadaptive profiles. It contains
+  only one expert and one readiness condition. The adaptive route reuses
+  its CTA across many work items, so it remains on shared staging.
+- Two rows inside a warp lost 25% on one screen. Four one-row warps per CTA
+  helped the single-path and native FP4 cases. Keep Q4's existing three-path
+  schedule, including its adaptive loop, and MTP's nine-path schedule.
+  Test the shared direct geometry on every supported one-path call and on
+  NVFP4 where the engine enables that format. Distinguish isolated FP4
+  controls from public operation coverage.
+- NVFP4 and one-path Q8 both passed the recent-board screen. Route NVFP4
+  explicitly to Paths1 and test the exact production kernel again against
+  the former native Paths9, Q8 Paths1 and unchanged schedules. Include the
+  adaptive job guard and the public schedule boundaries.
+- **Measured.** Across both active schedules 100/174 cells reached 1.05x,
+  median 1.078x, range 0.998–1.365x. Q8 alone reached 1.033x, 1.155x on
+  Ada and Blackwell, 1.156x for repeated experts across all devices and
+  only 1.021x on random experts. NVFP4 reached 1.106x, 51/66 over 1.05x.
+  One active cell fell below parity. Unchanged paths had median 1.000x.
+  Four unsupported software NVFP4 diagnostics missed the control floor on
+  4060 Ti (0.974–0.979x), with no such losses on public paths. Exact FP32
+  comparisons passed across all 702 cells. Keep multi-path Q4 and wider
+  Q8 unchanged. The earlier attempt to forward three paths lost up to 4.4%.

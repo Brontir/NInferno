@@ -407,6 +407,12 @@ __global__ void sparse_moe_d3_nine_warp_kernel(const __nv_bfloat16* __restrict__
     }
 }
 
+// A single-path warp would read back exactly the packets it staged.
+// Give four such warps adjacent output rows of one expert and let each
+// read its input directly. Multi-path CTAs still share the input tile.
+constexpr int kDirectRows = 4;
+static_assert(kIntermediate % kDirectRows == 0);
+
 template <class RoutedCodec, class SharedCodec, int PathsPerBlock, bool Adaptive>
 __global__ void sparse_moe_d3_path_tiled_kernel(const __nv_bfloat16* __restrict__ x,
                                                 const int* __restrict__ token_ids,
@@ -417,8 +423,9 @@ __global__ void sparse_moe_d3_path_tiled_kernel(const __nv_bfloat16* __restrict_
     // completed routed warps resident. The grid (kIntermediate x 3 per token, 1536 CTAs at T = 1)
     // covers every board's SMs several times over, so the choice reads no SM count.
     static_assert(PathsPerBlock > 0 && (kTopK + 1) % PathsPerBlock == 0);
+    constexpr bool kDirect    = !Adaptive && PathsPerBlock == 1;
     constexpr int kPathBlocks = (kTopK + 1) / PathsPerBlock;
-    __shared__ __align__(16) __nv_bfloat16 x_shared[kHidden];
+    __shared__ __align__(16) __nv_bfloat16 x_shared[kDirect ? 1 : kHidden];
     const int tid  = static_cast<int>(threadIdx.x);
     const int warp = tid >> 5;
     const int lane = tid & 31;
@@ -426,21 +433,26 @@ __global__ void sparse_moe_d3_path_tiled_kernel(const __nv_bfloat16* __restrict_
         if (*adaptive_route_jobs >= 0) { return; }
     }
     const int total_work = tokens * kPathBlocks * kIntermediate;
-    const int first_work =
-        Adaptive ? static_cast<int>(blockIdx.x)
-                 : static_cast<int>(blockIdx.y) * kIntermediate + static_cast<int>(blockIdx.x);
+    const int row =
+        kDirect ? static_cast<int>(blockIdx.x) * kDirectRows + warp : static_cast<int>(blockIdx.x);
+    const int first_work  = Adaptive ? static_cast<int>(blockIdx.x)
+                                     : static_cast<int>(blockIdx.y) * kIntermediate + row;
     const int work_stride = Adaptive ? static_cast<int>(gridDim.x) : total_work;
     for (int work = first_work; work < total_work; work += work_stride) {
         const int token_path = work / kIntermediate;
         const int j          = work - token_path * kIntermediate;
         const int token      = token_path / kPathBlocks;
         const int path_block = token_path - token * kPathBlocks;
-        const int path       = path_block * PathsPerBlock + warp;
+        const int path          = kDirect ? path_block : path_block * PathsPerBlock + warp;
         const auto* input    = x + static_cast<std::int64_t>(token) * kHidden;
-        for (int vector = tid; vector < kHidden / 8; vector += static_cast<int>(blockDim.x)) {
-            store_vec(x_shared + vector * 8, load_vec<uint4>(input + vector * 8));
+        const auto* activations = input;
+        if constexpr (!kDirect) {
+            for (int vector = tid; vector < kHidden / 8; vector += static_cast<int>(blockDim.x)) {
+                store_vec(x_shared + vector * 8, load_vec<uint4>(input + vector * 8));
+            }
+            __syncthreads();
+            activations = x_shared;
         }
-        __syncthreads();
 
         constexpr int kRouterPartitions = 4;
         const int activation_begin      = (token * (kTopK + 1) + path) * kIntermediate;
@@ -456,7 +468,7 @@ __global__ void sparse_moe_d3_path_tiled_kernel(const __nv_bfloat16* __restrict_
             const int expert   = token_ids[token * kTopK + path];
             const int row_base = expert * (2 * kIntermediate);
             dot_two_rows<RoutedCodec, kHidden, 2>(routed, row_base + j,
-                                                  row_base + kIntermediate + j, x_shared, 0,
+                                                  row_base + kIntermediate + j, activations, 0,
                                                   kHidden, gate, up);
         } else {
             if constexpr (!Adaptive) {
@@ -464,7 +476,7 @@ __global__ void sparse_moe_d3_path_tiled_kernel(const __nv_bfloat16* __restrict_
                     pdl::wait_for_dependencies();
                 }
             }
-            dot_two_rows<SharedCodec, kHidden, 2>(shared, j, kIntermediate + j, x_shared, 0,
+            dot_two_rows<SharedCodec, kHidden, 2>(shared, j, kIntermediate + j, activations, 0,
                                                   kHidden, gate, up);
         }
         if (lane == 0) {
@@ -865,8 +877,10 @@ void launch_d3_small_t_paths(const Tensor& x, const SparseMoeWeights& weights, c
                 input, token_ids, routed, shared, token_activations, tokens, adaptive_route_jobs);
         CUDA_CHECK(cudaGetLastError());
     } else {
+        constexpr int kRows = PathsPerBlock == 1 ? kDirectRows : 1;
         CUDA_CHECK(pdl::launch_dependent(
-            {dim3(kIntermediate, tokens * kPathBlocks), dim3(PathsPerBlock * 32), 0, stream},
+            {dim3(kIntermediate / kRows, tokens * kPathBlocks), dim3(kRows * PathsPerBlock * 32), 0,
+             stream},
             sparse_moe_d3_path_tiled_kernel<RoutedCodec, SharedCodec, PathsPerBlock, false>, input,
             token_ids, routed, shared, token_activations, tokens, nullptr));
     }
