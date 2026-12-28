@@ -13856,3 +13856,23 @@ smoke prompts. This does not resolve the distribution shift.
   (median 1.114x). At 9–16 tokens, outside the SIMT path, 1400/1440 reached 1.05x
   (median 1.106x) for top-1 or top-2 and widths 16–64. The 990 unchanged controls
   had a 1.000x median and no repeated loss above 2%. No speedup is claimed inside SIMT.
+
+### W3S18 (2026-12-28) — exact sparse router merge keys
+
+- **Regime.** Qwen sparse MoE fixed 256-to-8 selection across decode, small-T and
+  prefill. Keep the Gemma 4 merge and projection kernels untouched.
+- **Counted law.** Every token sorts eight candidates per lane, then merges five
+  bitonic runs. The current network reclassifies NaNs on every comparison. Canonical
+  64-bit score/ID keys need only eight classifications per lane. Recover the exact
+  original logit via its winning ID, including signed zeros and NaN payloads.
+- **Frozen gate.** Expect 1.4x on the prefill count kernel and >=1.05x on the
+  fixed selector in isolation. Require exact original IDs, logits, shared gate
+  and selected weights, host order and valid tile-local ranks. Include ties, NaN,
+  signed zero and infinities. Check short and ragged tails separately.
+- **Measured.** Two ABBA passes on nine GPUs from GV100 through Blackwell. Select/count
+  reached 1.05x in 540/540 cells, median 1.194x (1.108–1.355x), below the 1.4x estimate.
+  The isolated device selector gave 1.150x, 540/540 at 1.05x. The single-tile route
+  gave 1.107x, 169/180 at 1.05x, minimum 1.028x. Directly reloading selected logits
+  and gathering them from live lanes were close on the two screening GPUs. The latter
+  keeps the original bits without a second trip to the input. Exact scores, order,
+  weights, shared gate, local rank coverage and single-tile plans passed.
