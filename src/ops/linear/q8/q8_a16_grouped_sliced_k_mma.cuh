@@ -10,6 +10,7 @@
 #include <cuda_fp16.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail {
 
@@ -43,11 +44,20 @@ __global__ __launch_bounds__(
     static_assert(TileCols % NGroups == 0 && kWarpCols % 8 == 0);
     static_assert(kKernelWarps <= 32);
 
+    constexpr bool kExpanded = requires { typename Schedule::ExpandedCodes; };
+    constexpr bool kDecode   = kExpanded && FullWeights;
+    static_assert(!kExpanded || (KSplits == 2 && NGroups == 4 && Stages == 2 && kWarpCols == 32));
+
+    struct Stage {
+        alignas(16) std::uint8_t codes[kMmaRows][kGroupK * (kExpanded ? 2 : 1)];
+        alignas(16) __nv_bfloat16 activations[kKernelWarps][kWarpCols * kTileK];
+    };
+
+    struct ExpandedStage : Stage {
+        alignas(16) unsigned scales[kMmaRows][2];
+    };
     struct Shared {
-        struct {
-            alignas(16) std::uint8_t codes[kMmaRows][kGroupK];
-            alignas(16) __nv_bfloat16 activations[kKernelWarps][kWarpCols * kTileK];
-        } stage[Stages];
+        std::conditional_t<kExpanded, ExpandedStage, Stage> stage[Stages];
     };
 
     static_assert(sizeof(Shared) == Schedule::kSharedBytes);
@@ -75,22 +85,43 @@ __global__ __launch_bounds__(
 
     const auto stage_x = [&](int slot, int k0) {
         auto& b_shared = shared.stage[slot].activations;
-        for (int item = lane; item < local_cols * (kTileK / 8); item += 32) {
-            const int col = item / (kTileK / 8);
-            const int k8  = item - col * (kTileK / 8);
-            auto* dst     = &b_shared[warp][col * kTileK + q8_sliced_k_swizzle_64(col, k8 * 8)];
-            if (FullWeights || k0 + k8 * 8 < Hidden)
-                cp_async<16, Schedule::kActivationCache>(
-                    dst, &x[static_cast<std::int64_t>(token_begin + column_offset + n_base + col) *
-                                Hidden +
-                            k0 + k8 * 8]);
-            else
-                store_vec(dst, make_uint4(0, 0, 0, 0));
+        if constexpr (kDecode) {
+            // Fixed copy count even when only the last token group has a tail.
+#pragma unroll
+            for (int item = lane; item < kWarpCols * 8; item += 32) {
+                const int col = item / 8;
+                const int k8  = item % 8;
+                auto* dst     = &b_shared[warp][col * kTileK + q8_sliced_k_swizzle_64(col, k8 * 8)];
+                const int token = col < local_cols ? token_begin + column_offset + n_base + col : 0;
+                cp_async_zfill<16, Schedule::kActivationCache>(
+                    dst, &x[static_cast<std::int64_t>(token) * Hidden + k0 + k8 * 8],
+                    col < local_cols ? 16 : 0);
+            }
+            // The first half warp gets four FP16 scales from each row.
+            if (tid < 16)
+                cp_async<8, Cache::ca>(
+                    &shared.stage[slot].scales[tid][0],
+                    scales + static_cast<std::int64_t>(cta_row0 + tid) * (padded_k / 16) +
+                        (k0 - k_split * kTileK) / 16);
+        } else {
+            for (int item = lane; item < local_cols * (kTileK / 8); item += 32) {
+                const int col = item / (kTileK / 8);
+                const int k8  = item - col * (kTileK / 8);
+                auto* dst     = &b_shared[warp][col * kTileK + q8_sliced_k_swizzle_64(col, k8 * 8)];
+                if (FullWeights || k0 + k8 * 8 < Hidden)
+                    cp_async<16, Schedule::kActivationCache>(
+                        dst,
+                        &x[static_cast<std::int64_t>(token_begin + column_offset + n_base + col) *
+                               Hidden +
+                           k0 + k8 * 8]);
+                else
+                    store_vec(dst, make_uint4(0, 0, 0, 0));
+            }
         }
         cp_commit();
     };
 
-    const auto stage_codes = [&](int slot, int group_k0) {
+    const auto stage_raw = [&](int slot, int group_k0) {
         auto& code_shared     = shared.stage[slot].codes;
         constexpr int kChunks = kGroupK / 16;
         for (int item = tid; item < kMmaRows * kChunks; item += kKernelWarps * 32) {
@@ -108,6 +139,17 @@ __global__ __launch_bounds__(
         cp_commit();
     };
 
+    uint2 packed;
+    const auto stage_codes = [&](int slot, int group_k0) {
+        if constexpr (kDecode) {
+            const int row = tid / 16;
+            const int col = tid % 16 * 8;
+            packed = load_ldg<uint2>(codes + static_cast<std::int64_t>(cta_row0 + row) * padded_k +
+                                     group_k0 + col);
+        } else
+            stage_raw(slot, group_k0);
+    };
+
     const int b_rin     = lane & 7;
     const int b_koff    = ((lane >> 3) & 1) << 3;
     const int warp_koff = k_split * kTileK;
@@ -122,12 +164,20 @@ __global__ __launch_bounds__(
 
     stage_codes(0, 0);
     stage_x(0, warp_koff);
-    cp_wait<0>();
-    __syncthreads();
+    if constexpr (!kDecode) {
+        cp_wait<0>();
+        __syncthreads();
+    }
 
     // Bulk tiles keep the K loop compact; the small fixed callers retain their unrolling.
-    constexpr int kGroupUnroll =
+    constexpr int kOriginalUnroll =
         TiledColumns || Schedule::kStaticK == 0 ? 1 : Schedule::kStaticK / kGroupK;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ / 100 == 12
+    // Static stage parity repays the larger loop on SM12.x.
+    constexpr int kGroupUnroll = kDecode ? 2 : kOriginalUnroll;
+#else
+    constexpr int kGroupUnroll = kOriginalUnroll;
+#endif
 #pragma unroll kGroupUnroll
     for (int group_index = 0; group_index < kGroups; ++group_index) {
         const int group_k0 = group_index * kGroupK;
@@ -135,6 +185,18 @@ __global__ __launch_bounds__(
         const int slot     = group_index % Stages;
         auto& code_shared  = shared.stage[slot].codes;
         auto& b_shared     = shared.stage[slot].activations;
+        if constexpr (kDecode) {
+            // One eight-code vector per thread. Each unscaled BF16
+            // fragment is shared by all four token groups.
+            const int row = tid / 16;
+            const int col = tid % 16 * 8;
+            const auto v =
+                make_uint4(q8_bf16_pair_from_s8(packed.x), q8_bf16_pair_from_s8(packed.x >> 16),
+                           q8_bf16_pair_from_s8(packed.y), q8_bf16_pair_from_s8(packed.y >> 16));
+            store_vec(&code_shared[row][2 * q8_sliced_k_swizzle_64(row, col)], v);
+            cp_wait<0>();
+            __syncthreads();
+        }
         if constexpr (Stages == 2) {
             if (group_index + 1 < kGroups) {
                 stage_codes(slot ^ 1, group_k0 + kGroupK);
@@ -142,21 +204,27 @@ __global__ __launch_bounds__(
             }
         }
 
-        unsigned lane_scale_pair = 0;
-        if (lid < 2) {
-            const int scale_row = cta_row0 + gid + lid * 8;
-            if (FullWeights || (scale_row < operands.rows && k0 < padded_k)) {
-                const auto* address =
-                    scales + (static_cast<std::int64_t>(scale_row) * (padded_k / 32) + k0 / 32) * 2;
-                if constexpr (Schedule::kReadOnlyScales)
-                    lane_scale_pair = load_ldg<unsigned>(address);
-                else
-                    lane_scale_pair = load_vec<unsigned>(address);
+        unsigned top_scale_pair, bot_scale_pair;
+        if constexpr (kDecode) {
+            top_scale_pair = shared.stage[slot].scales[gid][k_split];
+            bot_scale_pair = shared.stage[slot].scales[gid + 8][k_split];
+        } else {
+            unsigned lane_scale_pair = 0;
+            if (lid < 2) {
+                const int scale_row = cta_row0 + gid + lid * 8;
+                if (FullWeights || (scale_row < operands.rows && k0 < padded_k)) {
+                    const auto* address =
+                        scales +
+                        (static_cast<std::int64_t>(scale_row) * (padded_k / 32) + k0 / 32) * 2;
+                    if constexpr (Schedule::kReadOnlyScales)
+                        lane_scale_pair = load_ldg<unsigned>(address);
+                    else
+                        lane_scale_pair = load_vec<unsigned>(address);
+                }
             }
+            top_scale_pair = __shfl_sync(kMask, lane_scale_pair, lane & ~3);
+            bot_scale_pair = __shfl_sync(kMask, lane_scale_pair, (lane & ~3) + 1);
         }
-        const unsigned top_scale_pair = __shfl_sync(kMask, lane_scale_pair, lane & ~3);
-        const unsigned bot_scale_pair = __shfl_sync(kMask, lane_scale_pair, (lane & ~3) + 1);
-
 #pragma unroll
         for (int group = 0; group < 2; ++group) {
             float group_acc[kNt][4];
@@ -170,17 +238,25 @@ __global__ __launch_bounds__(
 #pragma unroll
             for (int ki = 0; ki < 2; ++ki) {
                 const int ks              = group * 2 + ki;
-                const int code_col        = ks * 16 + lid * 2;
-                const auto load_code_pair = [&](int code_row, int col) {
-                    const int chunk  = (warp_koff + col) >> 4;
-                    const int offset = (chunk ^ (code_row & 7)) * 16 + (col & 15);
-                    return static_cast<unsigned>(
-                        *reinterpret_cast<const unsigned short*>(&code_shared[code_row][offset]));
-                };
-                const unsigned af0 = q8_bf16_pair_from_s8(load_code_pair(gid, code_col));
-                const unsigned af1 = q8_bf16_pair_from_s8(load_code_pair(gid + 8, code_col));
-                const unsigned af2 = q8_bf16_pair_from_s8(load_code_pair(gid, code_col + 8));
-                const unsigned af3 = q8_bf16_pair_from_s8(load_code_pair(gid + 8, code_col + 8));
+                unsigned af0, af1, af2, af3;
+                if constexpr (kDecode) {
+                    const int row = (lane & 7) + ((lane >> 3) & 1) * 8;
+                    const int col = warp_koff + ks * 16 + (lane >> 4) * 8;
+                    ldmatrix_x4(af0, af1, af2, af3,
+                                smem_addr(&code_shared[row][2 * q8_sliced_k_swizzle_64(row, col)]));
+                } else {
+                    const int code_col        = ks * 16 + lid * 2;
+                    const auto load_code_pair = [&](int code_row, int col) {
+                        const int chunk  = (warp_koff + col) >> 4;
+                        const int offset = (chunk ^ (code_row & 7)) * 16 + (col & 15);
+                        return static_cast<unsigned>(*reinterpret_cast<const unsigned short*>(
+                            &code_shared[code_row][offset]));
+                    };
+                    af0 = q8_bf16_pair_from_s8(load_code_pair(gid, code_col));
+                    af1 = q8_bf16_pair_from_s8(load_code_pair(gid + 8, code_col));
+                    af2 = q8_bf16_pair_from_s8(load_code_pair(gid, code_col + 8));
+                    af3 = q8_bf16_pair_from_s8(load_code_pair(gid + 8, code_col + 8));
+                }
 #pragma unroll
                 for (int ni = 0; ni < kNt; ++ni) {
                     unsigned bf0, bf1;
@@ -210,7 +286,7 @@ __global__ __launch_bounds__(
             }
         }
 
-        if (group_index + 1 < kGroups) {
+        if (!kDecode && group_index + 1 < kGroups) {
             __syncthreads();
             if constexpr (Stages == 1) {
                 stage_codes(0, group_k0 + kGroupK);

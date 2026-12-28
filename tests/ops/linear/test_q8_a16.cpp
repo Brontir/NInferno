@@ -52,6 +52,8 @@ int q8_a16_conformance() {
         }
         if (shape.n == 248320) calls.push_back({34});
         if (shape.n == 2048 && shape.k == 16384) {
+            for (int t : {81, 96, 97, 112, 127})
+                calls.push_back({t, CallForm::Policy, ninferno::ops::LinearPolicy::A16Only, true});
             for (int t : {383,  384,  385,  479,  480,  481,  639,  640,  641,  703,
                           704,  705,  959,  960,  961,  1343, 1344, 1345, 1679, 1680,
                           1681, 2015, 2016, 2017, 2111, 2112, 2113, 4096}) {

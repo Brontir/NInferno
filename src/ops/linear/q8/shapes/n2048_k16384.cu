@@ -21,9 +21,25 @@ using C40 = Q8A16SlicedKMmaSchedule<40, 16, 1, 1, Access::Shared, Cache::cg, Cac
 using C48 =
     Q8A16SlicedKMmaSchedule<48, 8, 1, 2, Access::Shared, Cache::cg, Cache::cg, Stage::ActiveOnly>;
 
+template <class S>
+struct ExpandedSchedule : S {
+    using ExpandedCodes = void;
+    static constexpr int kSharedBytes =
+        S::kSharedBytes + S::kStages * S::kBlockRows * (S::kBlockK + 8);
+    static constexpr bool kFitsSharedLimit = kSharedBytes <= kMaxSharedBytesPerBlock;
+};
+
 void launch_grouped(const Tensor& x, const Weight& weight, Tensor& out, cudaStream_t stream) {
     using Schedule =
         Q8A16GroupedSlicedKMmaSchedule<128, 2, 4, 2, 1, 0, Cache::cg, Cache::cg, true, false>;
+    using Expanded = ExpandedSchedule<Schedule>;
+    if constexpr (Expanded::kFitsSharedLimit) {
+        if (device_class().features.mma_tensor)
+            return launch_q8_a16_grouped_sliced_k_mma<Expanded>(
+                q8_linear_operands(x, weight),
+                LinearBf16Output{static_cast<__nv_bfloat16*>(out.data), Geometry::kOutputRows},
+                LinearIdentityEpilogue{}, stream);
+    }
     launch_q8_a16_grouped_sliced_k_mma<Schedule>(
         q8_linear_operands(x, weight),
         LinearBf16Output{static_cast<__nv_bfloat16*>(out.data), Geometry::kOutputRows},

@@ -1573,6 +1573,62 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
   32K (cold L2), QSA ~1.5x slower (select latency).
 
+### WL117–135, WL139–145. Share grouped Q8 decode across token groups
+
+- Gap. The N2048 K16384 Q8G32 A16 call at T81–128 has two K
+  slices and four token groups. All four groups convert the same
+  16 x 128 signed bytes. Each lane can prefetch eight codes,
+  convert them once and publish unscaled BF16 to all four groups
+  via the same XOR swizzle and ldmatrix.x4. Stage one 8-byte scale
+  copy per row with the activations instead of 8 dword requests
+  across those warps. The CTA barrier per step publishes both
+  operands and protects the other stage before its next reuse.
+  Scaling, MMA order and reduction stay unchanged.
+- Frozen on be4cf0f8b before the pilots. Forecast 1.05–1.28x.
+  Require output byte equality, >=1.05x aggregate against the
+  registered two stages and the original one-stage alternative,
+  no repeatable losses over 2%. Keep all other grouped users,
+  partial weights, the SIMT path and builds without 72.25 KiB
+  per CTA on the original code.
+- WL117–127. Direct scale reads improved the local average but
+  reached only 0.806x and 0.816x on the two Blackwell cards.
+  WL129–135. Cooperative scales and fixed zero-fill copies raised
+  that to 1.1181x overall. The full sweep still lost at T108
+  cycling on 5090, 100.22 to 102.78 us twice. WL139–143. Caching
+  activations in L1 lost on all boards. Unrolling a pair of K
+  steps to fix stage parity reached 1.1168x and 1.0765x on the
+  two SM12.x boards. Other generations preferred the compact
+  loop. Freeze the pair unroll on SM12.x only, no SKU or width
+  exceptions. Predict 1.10–1.20x overall for WL144.
+- Final. Two ABBA runs with warm CUDA graphs and medians of ten
+  replays per leg. All T81–128, synthetic operands reused and
+  cycling through at least 128 MiB of codes. Geometric mean across
+  672 paired cases 1.1405x (1.1406x reused, 1.1403x cycling),
+  minimum 0.9861x. 556 reached 1.05x. The same 672 against one
+  stage gave 1.3149x, minimum 1.0509x. The subset of 84 against
+  WL130 with staged scales and raw codes gave 1.0906x, minimum 1.0023x.
+  The 140 extra cases at N1024 K8192 and N4096 K4096 gave 1.1592x,
+  minimum 1.0171x. Those shapes are probes only.
+
+  | GPU | Geometric mean | Minimum |
+  | --- | ---: | ---: |
+  | 3090 | 1.1137 | 1.0079 |
+  | 4060 Ti | 1.2474 | 1.1764 |
+  | 4070 Ti | 1.2482 | 1.1827 |
+  | 4070 Ti Super | 1.1641 | 1.0449 |
+  | 4090 | 1.0239 | 0.9861 |
+  | 5070 Ti | 1.1287 | 1.0579 |
+  | 5090 | 1.0757 | 1.0265 |
+
+- T108 cycling took 326.53 to 292.32 us on 3090 and 100.03 to
+  93.95 us on 5090. Every output byte and trailing guard matched.
+  The SM89 public Q8 A16 suite passed including FP64 checks and
+  graphs. The N128 K512 T81/128 staging probe passed memcheck,
+  racecheck and synccheck. At T81 reused, Nsight Compute measured
+  51.50 to 27.08 million warp instructions and barrier stalls of
+  18.72% to 8.08%. Dynamic shared memory rose from 69,632 to
+  73,984 bytes.
+
 ### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather
