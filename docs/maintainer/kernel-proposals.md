@@ -2658,6 +2658,26 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   Each leg uses the median of nine CUDA graph replays. A and B in μs are
   medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
   is the minimum ratio across all 24 timed cells for that GPU.
+
+## WFH02 — Qwen4 HC combined stream average
+
+- **Frozen regime and law.** A layer tap only needs the four streams' mean, yet two kernels
+  materialize the full intermediate (32 bytes of extra traffic per output).
+  Fuse in FP32, retaining ordered additions and fmaf. Predict 1.3–2.5×
+  against even a direct-coordinate combine followed by mean at H=2048,2560,
+  T=1,8,64,256 (0.8–25 μs on Ada).
+  Model shapes from include/ninferno/ops/qwen4_hc.h and
+  src/models/qwen3_5/execution/text.cpp. Brackets from the launch sizes and
+  traffic in src/ops/qwen4_hc/qwen4_hc.cu and the 34–128 SM Ada range in
+  src/core/data/gpu_facts.json. No isolated gap-map price.
+- **Acceptance.** Byte-exact against be4cf0f8b, 1.05× or better on multiple
+  boards and no repeatable losses over 3% elsewhere. A/B/B/A CUDA graphs,
+  initial screen on RTX 4070 Ti then Volta through Blackwell.
+- **Observed.** T=64 against the separate WFH01 combine followed by the baseline stream mean. The minimum includes this and the original two-launch baseline.
+  Two A/B/B/A sweeps per GPU, six on RTX 4070 Ti after single-leg spikes.
+  Each leg uses the median of nine CUDA graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the indicated two-launch baseline. Last column
+  is the minimum ratio across all 16 timed cells for that GPU.
   Repeated buffers, isolated kernels and generated inputs.
 
 | GPU | H=2048 (μs) | A/B | H=2560 (μs) | A/B | Lowest A/B |
@@ -2673,3 +2693,14 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 51.840 → 45.568 | 1.138× | 68.800 → 55.296 | 1.244× | 0.999× |
 
 - **Decision.** One lane per stream computes the ordered gate reduction and records both factors in consumed scratch. Other streams only read the fourth component, which stays immutable. A grid barrier publishes the factors for convolution and history writes. Dispatch retains the original schedule below 4096 channel chunks. Scratch size is unchanged. The cooperative launch checks residency of the selected specialization. Checked byte-exact FP32 residuals and state, permuted slots, aliased and distinct outputs, tree parents, normalized values and unchanged verify histories.
+| Quadro GV100 | 6.378 → 3.180 | 2.006× | 7.168 → 3.521 | 2.036× | 1.877× |
+| RTX 2080 Ti | 6.619 → 3.291 | 2.011× | 10.329 → 3.715 | 2.780× | 2.011× |
+| RTX 3090 | 4.968 → 2.543 | 1.953× | 5.691 → 2.731 | 2.084× | 1.904× |
+| RTX 4060 Ti | 6.133 → 2.847 | 2.154× | 7.337 → 3.285 | 2.233× | 1.933× |
+| RTX 4070 Ti | 4.755 → 2.283 | 2.083× | 5.516 → 2.489 | 2.216× | 1.875× |
+| RTX 4070 Ti SUPER | 4.667 → 2.046 | 2.281× | 5.222 → 2.302 | 2.268× | 1.913× |
+| RTX 4090 | 3.925 → 1.792 | 2.190× | 4.381 → 1.949 | 2.248× | 1.925× |
+| RTX 5070 Ti | 4.147 → 2.101 | 1.974× | 4.792 → 2.405 | 1.993× | 1.520× |
+| RTX 5090 | 3.029 → 1.569 | 1.931× | 3.418 → 1.715 | 1.993× | 1.508× |
+
+- **Decision.** Each tap consumer needs only the stream mean. Compute the four FP32 updates and sum in the existing order inside one kernel. This eliminates the write and read of four FP32 intermediates per output. The general combine and standalone mean remain available. No change to model weights or other layers. Checked FP64 results, guard words and exact comparison with both two-launch baselines including partial blocks.

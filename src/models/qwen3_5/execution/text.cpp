@@ -2079,9 +2079,7 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
                 if (std::find(tap.layers.begin(), tap.layers.end(),
                               static_cast<std::uint32_t>(layer)) != tap.layers.end()) {
                     // A DFlash drafter reads the streams' mean of the layer's output.
-                    Tensor combined = res[1 - cur];
-                    ops::qwen4_hc_combine(res[cur], block, inject[inj], combined, s);
-                    ops::qwen4_hc_stream_mean(combined, mean, s);
+                    ops::qwen4_hc_combine_mean(res[cur], block, inject[inj], mean, s);
                     tap.capture_layer(static_cast<int>(layer), mean, s);
                 }
             }
