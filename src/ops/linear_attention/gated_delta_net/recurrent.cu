@@ -43,6 +43,98 @@ void with_state_type(DType dtype, Fn&& fn) {
     }
 }
 
+template <bool NormalizeInputs, class StateT = float>
+__global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
+    recurrent_bf16_lanes_kernel(const __nv_bfloat16* __restrict__ q,
+                                const __nv_bfloat16* __restrict__ k,
+                                const __nv_bfloat16* __restrict__ v, const float* __restrict__ g,
+                                const float* __restrict__ beta,
+                                const StateT* __restrict__ state_read,
+                                StateT* __restrict__ state_write, __nv_bfloat16* __restrict__ out,
+                                std::int32_t width, head_map heads, float scale) {
+    const DirectAccess<StateT> access{q,           k,   v,     g,     beta, state_read,
+                                      state_write, out, heads, width, scale};
+    const RecurrentCoordinates coord = access.coordinates();
+    const int lane = coord.lane, warp = coord.warp;
+    // Lanes 0 and 4 of each half warp publish the two output rows.
+    const int own = warp * kDvPerWarp + (lane >> 4) * 2 + ((lane >> 2) & 1);
+    const int row = coord.state_tile * kBlockDv + own;
+    LaneState state;
+    load_lanes(state, access.state_read_base(coord), coord.dv_base, lane);
+    pdl::wait_for_dependencies();
+    constexpr int Tokens = kDirectStageTokens;
+    __shared__ __align__(16) __nv_bfloat16 qbuf[Tokens][kStateDim], kbuf[Tokens][kStateDim];
+    __shared__ __align__(16) __nv_bfloat16 vbuf[Tokens][kBlockDv];
+    __shared__ __align__(16) float factor[Tokens][4];
+    static_assert(Tokens <= kWarpSize * kNumWarps / 2);
+    for (int first = 0; first < width;) {
+
+        const int count = min(Tokens, width - first);
+        const int tid   = warp * kWarpSize + lane;
+        if (tid < count) {
+            const auto gate = access.load_gate(coord, first + tid);
+            factor[tid][0]  = expf(gate.g);
+            factor[tid][1]  = gate.beta;
+        }
+        if (tid < 2 * count) {
+            const int pos = tid / 2, shift = (tid & 1) * 8;
+            store_vec(vbuf[pos] + shift, load_vec<uint4>(access.value_ptr(coord, first + pos) +
+                                                         coord.state_tile * kBlockDv + shift));
+        }
+        // Place both halves of each vector together. Normalize once per
+        // column and block, in the same XOR order as the direct recurrence.
+        for (int pos = warp; pos < count; pos += kNumWarps) {
+            const auto key = load_raw_qk_lane(access.key_ptr(coord, first + pos), coord.dqk_base);
+            const auto query =
+                load_raw_qk_lane(access.query_ptr(coord, first + pos), coord.dqk_base);
+            store_vec(kbuf[pos] + lane_place(lane), key.bits);
+            store_vec(qbuf[pos] + lane_place(lane), query.bits);
+            float nk = 1.0f, nq = scale;
+            if constexpr (NormalizeInputs) {
+                float sums[2] = {};
+#pragma unroll
+                for (int c = 0; c < kQkPerLane; c++) {
+                    sums[0] += key.value[c] * key.value[c];
+                    sums[1] += query.value[c] * query.value[c];
+                }
+                warp_sum_all(sums);
+                nk = rsqrtf(sums[0] + kQkL2NormEps);
+                nq = rsqrtf(sums[1] + kQkL2NormEps) * scale;
+            }
+            if (lane == 0) {
+                factor[pos][2] = nk;
+                factor[pos][3] = nq;
+            }
+        }
+        __syncthreads();
+        LaneVector key, query;
+        float sums[4]{};
+        load_lane_vector(key, kbuf[0], lane);
+        lane_products(state, key, sums + 2);
+        float mine = mix_sum(sums, lane);
+        // The current readout and the next key product share this state.
+        // Leave the sums for the next update in the upper two quarters of each half warp.
+#pragma unroll 4
+        for (int pos = 0; pos < count; pos++) {
+            const auto gate = load_vec<float4>(factor[pos]);
+            lane_transition(state, state, key, gate, mine, __bfloat162float(vbuf[pos][own]), lane,
+                            8, 4);
+            load_lane_vector(query, qbuf[pos], lane);
+            lane_products(state, query, sums);
+            if (pos + 1 < count) {
+                load_lane_vector(key, kbuf[pos + 1], lane);
+                lane_products(state, key, sums + 2);
+            }
+            mine = mix_sum(sums, lane);
+            if ((lane & 11) == 0)
+                access.output_ptr(coord, first + pos)[row] = __float2bfloat16(mine * gate.w);
+        }
+        __syncthreads();
+        first += count;
+    }
+    store_lanes(state, access.state_write_base(coord), coord.dv_base, lane);
+}
+
 template <bool NormalizeQK, class StateT>
 void launch_recurrent_direct_fixed(const Tensor& q, const Tensor& k, const Tensor& v,
                                    const Tensor& g, const Tensor& beta, float scale,
@@ -84,6 +176,11 @@ void launch_recurrent_direct_fixed(const Tensor& q, const Tensor& k, const Tenso
         default:
             break;
         }
+    }
+    // A single wave cannot hide the staging and normalization work. The
+    // short column kernels keep their existing register windows.
+    if (q.ne[2] > 6 && static_cast<std::int64_t>(grid.x) * grid.z > device_class().sms) {
+        kernel = recurrent_bf16_lanes_kernel<NormalizeQK, StateT>;
     }
     CUDA_CHECK(pdl::launch({grid, block, 0, stream},
                            device_class().features.pdl && state_loads_early, false, kernel, qp, kp,
