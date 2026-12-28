@@ -73,9 +73,18 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
             // Retain the full workspace stride for graph and row compatibility.
             static_assert(kRowSplitTiles * kRowTileBlocks == 32);
             const bool trim = !Whole && words <= 8 && count >= 4;
-            kernel<<<dim3(kRowKvHeads, Whole ? 1 : (trim ? words : kRowSplits), count), kWarps * 32,
-                     kSharedBytes, stream>>>(q, view, rows, row_blocks, words, partials, scale_l2,
-                                             gate, out);
+            const dim3 grid(kRowKvHeads, Whole ? 1 : (trim ? words : kRowSplits), count);
+            const auto issue = [&](auto selected) {
+                selected<<<grid, kWarps * 32, kSharedBytes, stream>>>(
+                    q, view, rows, row_blocks, words, partials, scale_l2, gate, out);
+            };
+            if constexpr (!Whole) {
+                if (words > 1 && words <= 32)
+                    issue(qsa_row_kernel<Group, false, kWarps, true>);
+                else
+                    issue(kernel);
+            } else
+                issue(kernel);
             CUDA_CHECK(cudaGetLastError());
             if constexpr (!Whole) {
                 // Each word selects at most one split of 32 pools.

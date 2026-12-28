@@ -128,7 +128,7 @@ __device__ __forceinline__ float row_over_keys(float x) {
 
 // Grid (KV heads, splits, rows); Whole: (KV heads, 1, rows), a CTA a row's every split. Each warp
 // takes 256 / Warps dimensions, and the probabilities of all of them.
-template <int Group, bool Whole, int Warps>
+template <int Group, bool Whole, int Warps, bool WarpMap = false>
 __global__ void __launch_bounds__(Warps * 32, 4)
     qsa_row_kernel(const __nv_bfloat16* __restrict__ q, RowCache cache, RowsView rows,
                    const std::uint32_t* __restrict__ row_blocks, int words, RowPartials partials,
@@ -158,11 +158,60 @@ __global__ void __launch_bounds__(Warps * 32, 4)
     const int live_end        = live_rows(rows, b);
     const int table_row       = rows.table_rows[b];
     const std::uint32_t* bits = row_blocks + static_cast<std::int64_t>(row) * words;
-    const int per_thread      = (words + kThreads - 1) / kThreads;
-    const int w0 = min(words, tid * per_thread), w1 = min(words, w0 + per_thread);
-    int own = 0;
-    for (int w = w0; w < w1; w += 8) {
-        std::uint32_t x[8];
+    int first, last, n_keys;
+    if constexpr (WarpMap) {
+        // Every warp can independently locate its assigned split. The short
+        // envelope fits in a warp, with exactly 32 pool slots per split.
+        static_assert(!Whole && Shared::kBlocks == 32);
+        const unsigned x = lane < words ? __ldg(bits + lane) : 0U;
+        int ends         = __popc(x);
+#pragma unroll
+        for (int step = 1; step <= 16; step *= 2) {
+            const int before = __shfl_up_sync(0xffffffffU, ends, step);
+            if (lane >= step) ends += before;
+        }
+        const int count = __shfl_sync(0xffffffffU, ends, 31);
+        const int lo    = 32 * split;
+        if (column >= live_end || lo >= count) {
+            if (tid < Group) partials.maximum[partial + tid] = -CUDART_INF_F;
+            return;
+        }
+        const int held    = min(32, count - lo);
+        first             = kRowSplitTiles * split;
+        last              = first + (held + 7) / 8;
+        const int ordinal = lo + (lane < held ? lane : 0);
+        int pool;
+        {
+            // Locate the word containing ordinal, then select the remaining set bit.
+            int w = 0, before = 0;
+#pragma unroll
+            for (int step = 16; step; step /= 2) {
+                const int end = __shfl_sync(0xffffffffU, ends, w + step - 1);
+                if (end <= ordinal) {
+                    w += step;
+                    before = end;
+                }
+            }
+            const unsigned word = __shfl_sync(0xffffffffU, x, w);
+            pool                = w * 32 + __fns(word, 0, ordinal - before + 1);
+        }
+        const int last_pool = __shfl_sync(0xffffffffU, pool, held - 1);
+        n_keys = held * kPool - (last_pool == rank / kPool ? kPool - 1 - rank % kPool : 0);
+        if (warp == 0) {
+            const int* table =
+                cache.tables + static_cast<std::int64_t>(table_row) * cache.table_stride;
+            const int page = __ldg(table + pool / kPagePools);
+            s.block[lane] =
+                static_cast<int>(page_offset(1, page, kvh, pool % kPagePools * kPool, 0));
+        }
+        __syncthreads();
+
+    } else {
+        const int per_thread = (words + kThreads - 1) / kThreads;
+        const int w0 = min(words, tid * per_thread), w1 = min(words, w0 + per_thread);
+        int own = 0;
+        for (int w = w0; w < w1; w += 8) {
+            std::uint32_t x[8];
 #pragma unroll
         for (int i = 0; i < 8; ++i) x[i] = w + i < w1 ? __ldg(bits + w + i) : 0U;
 #pragma unroll
@@ -185,8 +234,8 @@ __global__ void __launch_bounds__(Warps * 32, 4)
     place -= own;
 
     const int tiles = (count + kRowTileBlocks - 1) / kRowTileBlocks;
-    const int first = Whole ? 0 : min(tiles, split * kRowSplitTiles);
-    const int last  = Whole ? tiles : min(tiles, first + kRowSplitTiles);
+    first           = Whole ? 0 : min(tiles, split * kRowSplitTiles);
+    last            = Whole ? tiles : min(tiles, first + kRowSplitTiles);
     if (first >= last) {
         if constexpr (Whole) {
             for (int e = tid; e < Group * kRowDim / 2; e += kThreads)
@@ -210,8 +259,7 @@ __global__ void __launch_bounds__(Warps * 32, 4)
     }
     __syncthreads();
     // The row's own block, its last one, misses the keys after it.
-    const int n_keys =
-        held * kPool - (s.block[held - 1] == rank / kPool ? kPool - 1 - rank % kPool : 0);
+    n_keys = held * kPool - (s.block[held - 1] == rank / kPool ? kPool - 1 - rank % kPool : 0);
     {
         constexpr int kOwn = (Shared::kBlocks + kThreads - 1) / kThreads;
         const std::int32_t* table =
@@ -231,7 +279,7 @@ __global__ void __launch_bounds__(Warps * 32, 4)
                     page_offset(1, page[i], kvh, block[i] % kPagePools * kPool, 0));
     }
     __syncthreads();
-
+    }
     const auto issue = [&]<bool Keys>(int tile) {
         std::int8_t* codes        = Keys ? s.keys : s.values;
         const std::int8_t* source = Keys ? cache.keys : cache.values;
