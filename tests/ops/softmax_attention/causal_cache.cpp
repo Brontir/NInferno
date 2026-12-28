@@ -2679,6 +2679,14 @@ int run_graph_envelope_cases(DeviceExecutionView execution, KvCacheStorage stora
 int run_quantized_causal_cases(DeviceExecutionView execution, KvCacheStorage storage) {
     int failures = 0;
     for (const Geometry& geometry : kGeometries) {
+        // An early row in the second key tile can see none of its keys.
+        if (storage == KvCacheStorage::Fp8E4M3Row256 ||
+            storage == KvCacheStorage::Fp8KeyNvfp4Value) {
+            failures += run_a1_case(execution, geometry, storage, {7, 124, 192, 2717u},
+                                    MappingPattern::Offset);
+            failures += run_a3_case(execution, geometry, storage, {4, 126, 192, 2718u},
+                                    MappingPattern::Fragmented);
+        }
         // Odd query tiles with a rounded final row group across a page.
         if (storage == KvCacheStorage::Fp8E4M3Row256 ||
             storage == KvCacheStorage::Fp8KeyNvfp4Value) {

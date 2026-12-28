@@ -2304,7 +2304,7 @@ smaller than 5% each in the pilot. They form one scheduling change here.
 
 #### Measurements
 
-Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA55 parent.
 Two ABBA passes with different seeds. Each leg uses the median of seven
 warm CUDA event times with reused buffers. Compute the ratio of the two leg
 means per comparison, then geometric means across comparisons. The minimum
@@ -2328,3 +2328,58 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | K8V4 | 9000 | 18.895 | 17.984 | 1.051× | 0.934× | 4609 | 364 |
 | Hardware FP8 | 12000 | 11.735 | 11.066 | 1.060× | 0.927× | 7996 | 419 |
 | Software controls | 6000 | 47.600 | 46.357 | 1.027× | 0.936× | 1048 | 407 |
+
+### NA64. Move grouped probability invalid tests out of the exponential dependency
+
+- Gap-map regime and counted law. A row with all negative infinities can subtract a pinned zero instead. Keep the score greater-than predicate to reject NaNs. Simplify the dependency for the valid case.
+- Prediction before timing. 1.05–1.15x speedup for Causal score stripes. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Grouped D256 FP8 and K8V4 score epilogue after NA55. Read two aligned
+FP16 key scales as a word. Form the causal upper limit once per row
+and keep the exact visibility predicate for beside-chain columns.
+The tile origin is never below the split start. The weight calculation
+maps a NaN score to minus infinity and subtracts a finite zero on
+empty rows only. A masked score consequently produces zero. The
+maximum stored in the split stays minus infinity on that row.
+
+Measured on both codecs, all four query geometries, widths 1–9,
+partial and masked batches, append and cache-only modes. Check
+the split outputs and statistics bytewise, including unwritten slots
+and the entire mutable cache. The strongest improvement is on Ada.
+Turing, Ampere and Volta are below 5% on average. No change to public
+formats, launch plan, arithmetic order or accumulator precision.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA55 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 2720 | 146.396 | 141.231 | 1.037× | 0.929× | 1281 | 509 |
+| 2080ti | 2720 | 31.869 | 30.603 | 1.041× | 0.900× | 881 | 59 |
+| 3090 | 2720 | 25.442 | 24.469 | 1.040× | 0.939× | 926 | 92 |
+| 4060ti | 2720 | 14.368 | 13.433 | 1.070× | 0.975× | 1881 | 36 |
+| 4070tis | 2720 | 12.485 | 11.680 | 1.069× | 0.937× | 1908 | 33 |
+| 4070ti | 2720 | 12.886 | 12.039 | 1.070× | 0.952× | 1929 | 39 |
+| 4090 | 2720 | 11.267 | 10.538 | 1.069× | 0.905× | 1923 | 33 |
+| 5070ti | 2720 | 9.943 | 9.496 | 1.047× | 0.927× | 1126 | 272 |
+| 5090 | 2720 | 9.112 | 8.689 | 1.049× | 0.892× | 1159 | 219 |
+| All | 24480 | 18.704 | 17.736 | 1.055× | 0.892× | 13014 | 1292 |
+| FP8 | 12240 | 18.524 | 17.571 | 1.054× | 0.892× | 6564 | 753 |
+| K8V4 | 12240 | 18.885 | 17.904 | 1.055× | 0.900× | 6450 | 539 |
+| Single tile of queries | 21600 | 17.621 | 16.660 | 1.058× | 0.892× | 12499 | 967 |
+| Two query tiles | 2880 | 29.255 | 28.364 | 1.031× | 0.927× | 515 | 325 |
