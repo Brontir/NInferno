@@ -588,6 +588,15 @@ void checkpoint_mtp() {
     expect(!index({"model.embed_tokens.weight", "lm_head.weight"}),
            "declared MTP layers absent from the index: none");
     expect(index({"model.embed_tokens.weight", "mtp.fc.weight"}), "MTP layers in the index");
+    // NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4: 270 mtp.* tensors, which its conversion leaves
+    // to a drafter of its own. As a component of the target they refused the start.
+    std::ofstream(dir / "config.json") << Json{{"architectures", {"NemotronHForCausalLM"}},
+                                               {"hidden_size", 256},
+                                               {"num_hidden_layers", 4},
+                                               {"vocab_size", 1000}}
+                                              .dump();
+    expect(!index({"backbone.embeddings.weight", "mtp.layers.1.mixer.gate.weight"}),
+           "Nemotron-H's MTP blocks are no component of the target");
     // NextN layers (DeepSeek, GLM) are numbered past the decoder's: their declaration stands.
     const Json nextn  = {{"num_nextn_predict_layers", 1}};
     const Json listed = {{"weight_map", {{"model.layers.4.eh_proj.weight", "model-2.safetensors"}}}};

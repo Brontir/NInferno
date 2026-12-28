@@ -19,6 +19,8 @@
 #include "convert/gguf.h"
 #include "convert/gguf_model.h"
 #include "convert/gguf_resources.h"
+#include "convert/qwen3_5.h"
+#include "convert/qwen4.h"
 #include "convert/safetensors.h"
 #include "spec/dspine.h"
 #include "spec/fingerprint.h"
@@ -545,7 +547,12 @@ DrafterTarget describe_checkpoint(const fs::path& dir, std::string repo) {
     t.geometry.num_hidden_layers = spec::json_unsigned(text, "num_hidden_layers");
     t.geometry.vocab_size        = spec::json_unsigned(text, "vocab_size");
     t.sliding_window             = spec::json_unsigned(text, "sliding_window");
-    t.builtin_mtp = checkpoint_mtp(dir, config);
+    // Only where the conversion makes them a component of the target (Qwen 3.5, Qwen4).
+    // Nemotron-H's blocks are a separate drafter's: asked for as a component, they refused the
+    // whole start.
+    t.builtin_mtp =
+        (is_qwen3_5_architecture(t.architecture) || is_qwen4_architecture(t.architecture)) &&
+        checkpoint_mtp(dir, config);
     if (fs::exists(dir / "tokenizer.json")) {
         t.fingerprint = spec::vocab_fingerprint_file(dir / "tokenizer.json").value;
     }
