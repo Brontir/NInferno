@@ -651,6 +651,17 @@ int main() {
             bf16_case<false, false, false>(c, b);
         }
     }
+    // Short capacities right at the register panels and across their boundaries.
+    for (int capacity : {1, 3, 4, 5, 7, 8, 9}) {
+        for (int splits : {1, capacity}) {
+            const Case c{
+                "narrow gate", splits, capacity, 3, 2, true, false, window_positions(splits, 3, 2),
+                {0, 3}};
+            Buffers b;
+            if (!fill(c, ++seed, b)) return 1;
+            causal_case<true, true, false, false>(c, b);
+        }
+    }
     // Aligned partitions: at most kAlignedSplits (64) a column.
     const int aligned_counts[] = {1, 2, 3, 7, 16, 17, 33, 43, 63, 64};
     for (const int splits : aligned_counts) {

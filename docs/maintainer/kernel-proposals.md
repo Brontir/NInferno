@@ -5634,6 +5634,11 @@ path is identical to the parent for the other attention policies.
 
 - Gap-map regime and counted law. The ring merge loops over all splits two or four times with a shared weight round trip. One lane already owns each statistic at the plan limit of 32. Broadcast directly, issue adjacent values in one load and keep all sums live.
 - Prediction before timing. 1.3–2.8x speedup for split sliding-window attention at 8 to 32 live splits. Compare with
+
+### NA08. Fold narrow natural-score partitions within one warp
+
+- Gap-map regime and counted law. The causal merge spends the majority of its threads on a handful of statistics. Replace block exchange with a warp for up to 32 partials, retaining the score reduction order.
+- Prediction before timing. 1.2–2.0x speedup for nonaligned short contexts with a small partition target. Compare with
   be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
   where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
   initial checks. The bounds estimate issue and latency savings on the full kernel.
@@ -5744,6 +5749,23 @@ Only aligned stores are timed. Grids with more than 512 rows suffered up to
 21 percent losses in the pilot. D64 was near parity at long split counts.
 Keep both on the existing path. Even small grids have individual losses.
 The operator test adds split-panel tails across the grid boundary.
+## Scope
+
+Replace the 256-thread shared-memory stage by four independent warp CTAs
+for a D256 row when at most eight splits fit. Each owns two adjacent
+dimensions per lane and preloads its four or eight float2 values alongside
+the statistics. Preserve the order of the denominator tree (only the first
+warp can have a nonzero total), the zero-weight skip and the gate rounding.
+Keep rotated outputs, BF16 log-domain attention and larger capacities on
+their prior paths. No change to the original SASS-counted kernel.
+
+The first warp experiment regressed with serial loads. A sixteen-entry
+register panel also had pronounced losses. Test the final four and eight
+entries at matching capacity on all four geometries, widths 1 to 32,
+single and multiple batches, aligned and evenly distributed keys, masked
+outputs and gates. D denotes the baseline chunk, id the register slots.
+The legacy bitwise test additionally covers stale NaNs, partially live
+panels and the return to the block path.
 
 #### Measurements
 
@@ -6961,3 +6983,15 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | All | 20160 | 3.292 | 2.433 | 1.353× | 0.931× | 19104 | 632 |
 | 8 through 32 splits | 11808 | 3.613 | 2.700 | 1.338× | 0.931× | 11040 | 407 |
 | Full valid | 10080 | 3.514 | 2.593 | 1.355× | 0.977× | 9849 | 17 |
+| gv100 | 3840 | 5.470 | 4.077 | 1.342× | 1.027× | 3829 | 0 |
+| 2080ti | 3840 | 4.342 | 2.917 | 1.488× | 0.901× | 3767 | 45 |
+| 3090 | 3840 | 3.853 | 2.789 | 1.381× | 0.956× | 3797 | 3 |
+| 4060ti | 3840 | 3.995 | 2.490 | 1.604× | 1.002× | 3822 | 0 |
+| 4070tis | 3840 | 3.067 | 2.166 | 1.416× | 1.000× | 3785 | 0 |
+| 4070ti | 3840 | 3.121 | 2.093 | 1.491× | 1.002× | 3819 | 0 |
+| 4090 | 3840 | 2.615 | 2.147 | 1.218× | 0.957× | 3562 | 33 |
+| 5070ti | 3840 | 2.668 | 2.046 | 1.304× | 0.891× | 3610 | 46 |
+| 5090 | 3840 | 2.283 | 1.965 | 1.162× | 0.908× | 3240 | 165 |
+| All | 34560 | 3.368 | 2.454 | 1.372× | 0.891× | 33231 | 292 |
+| 4-slot | 17280 | 3.298 | 2.319 | 1.422× | 0.958× | 16924 | 53 |
+| 8-slot | 17280 | 3.439 | 2.598 | 1.324× | 0.891× | 16307 | 239 |
