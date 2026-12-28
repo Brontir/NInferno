@@ -634,7 +634,7 @@ int masked_quantized_case(Table& table, int d, int anchor, int mask) {
         // A full block ignores poisoned old extents and supplies the
         // live-column counts for the following attention operators.
         Tensor extent(vv.p, DType::I32, {batch});
-        CUDA_CHECK(cudaMemset(vv.p, 0xFF, vv.bytes));
+        vv.fill(0xFF);
         ops::full_masked_embedding(Tensor(aa.p, DType::I32, {batch}),
                                    Tensor(ll.p, DType::I32, {batch}), extent, mask, table.weight(),
                                    ids, pos, out, nullptr);
