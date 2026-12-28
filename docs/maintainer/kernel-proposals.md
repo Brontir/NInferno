@@ -10173,3 +10173,38 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 43 | 7.20 | 5.12 | 1.130 | 1.335 | 7.159 | 1.015 |
 | 5070 Ti | 43 | 7.64 | 5.63 | 1.125 | 1.279 | 7.676 | 0.981 |
 | 5090 | 43 | 7.74 | 5.75 | 1.118 | 1.279 | 7.585 | 0.982 |
+
+### WS17. Reduce a positive chance and the winning rank in hardware
+
+- **Regime and law.** Draft column selection on sm80+. A positive finite FP32 has the same
+  order as its unsigned bits. Replace the two five-shuffle reductions per winning choice
+  with native integer warp maximum and minimum. Retain the same sequential accumulation,
+  tie order and the original shuffle paths on sm70/75.
+- **Prediction (frozen 2026-12-27).** 0.65–0.95 of WS16b time for positive rows selecting
+  >=4 columns. Same exact and ABBA gates against the strongest draft baseline.
+
+- **GPU A/B.** WS16d vs the changed kernel. Two CUDA graph ABBA runs per board, 64
+  identical launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Synthetic choices and copies. All
+  nine outputs compared byte-for-byte against the original kernel. Whole chains and empty
+  rows also checked on the CPU. Another 180 untimed mixed-row cases per trial covered every
+  draft count from 1 to 15 and ranks 2,5,8,16. These are isolated kernel timings.
+- **Observed.** 175/175 target cells reached 1.05x.
+  Only sm80+ selects the native reductions. On each of seven such GPUs, the 25 targets are
+  positive-choice rows with 4 to 15 drafts and T=5 to 32. The other 20 cases per GPU,
+  including zero shares, short rows and bypasses, are controls. On the two older boards
+  all 45 cells per GPU retained the original shuffles. List them as fallback controls only.
+  All target ratios stayed within the forecast.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 0 | – | – | – | – | – | 0.998 |
+| 2080 Ti | 0 | – | – | – | – | – | 0.996 |
+| 3090 | 25 | 9.34 | 7.39 | 1.174 | 1.243 | 1.283 | 1.069 |
+| 4060 Ti | 25 | 6.80 | 5.38 | 1.176 | 1.238 | 1.281 | 1.066 |
+| 4070 Ti | 25 | 6.97 | 5.44 | 1.176 | 1.240 | 1.285 | 1.064 |
+| 4070 Ti Super | 25 | 6.88 | 5.44 | 1.175 | 1.239 | 1.277 | 1.061 |
+| 4090 | 25 | 6.99 | 5.55 | 1.174 | 1.236 | 1.275 | 1.058 |
+| 5070 Ti | 25 | 7.91 | 6.39 | 1.149 | 1.207 | 1.252 | 1.041 |
+| 5090 | 25 | 7.91 | 6.40 | 1.151 | 1.206 | 1.252 | 1.044 |
