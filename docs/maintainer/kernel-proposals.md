@@ -1669,6 +1669,43 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Superseded (24.12).** `select_warps` is gone: a short call routes by counting, in code an SM
   holds when the kernel starts (`moe_route_short.cuh`, DECISIONS 148).
 
+### CW45. Overlap QSA phase reduction with query and pooled key normalization
+
+Use the first warp to calculate the FP64 phase while the other warps normalize the head or
+pooled key. Publish just the upper 32 rotated values in shared memory and write the final 64
+values directly. Four independent scratch slots per head eliminate the barrier before reuse. No
+change to weight precision, order of the four sums or cache layout. Count this as one combined
+change for both paths.
+
+The one-warp-per-head prototype lost throughput on long calls. In a second attempt the compiler
+contracted the other term of the upper rotation. That attempt failed the byte comparison. The
+explicit FP32 FMA fixes its order to match the original compiled path. The earlier attempts are
+excluded. Both the entire FP32 query buffer and the entire paged BF16 cache, including padding,
+must match. Generated data includes zeros and arbitrary BF16 patterns as untimed checks. Timing
+covers one and three position planes near one million, reversed page mappings, partial tails,
+offset starts, key-only calls, ragged batches and widths 1 to 4096. Use 48 calls per graph for
+up to 512 rows and 12 above.
+
+Synthetic CUDA graph ABBA against be4cf0f8b. Each letter is the median of seven replays after
+warmup. Two runs reverse the width or capacity sweep. Speedup is (A1+A2)/(B1+B2) for the
+isolated kernel, excluding host overhead. Geometric means include both sweeps and the minimum
+uses individual ABBA comparisons. No throughput claim for a whole model.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 4.081 | 3.831 | 1.065× | 0.971× | 156/212 |
+| RTX 2080 Ti | 3.762 | 3.512 | 1.071× | 0.969× | 182/212 |
+| RTX 3090 | 3.308 | 3.005 | 1.101× | 1.000× | 180/212 |
+| RTX 4060 Ti | 2.868 | 2.592 | 1.106× | 0.999× | 192/212 |
+| RTX 4070 Ti | 2.536 | 2.294 | 1.105× | 1.000× | 192/212 |
+| RTX 4070 Ti SUPER | 2.568 | 2.319 | 1.107× | 1.000× | 192/212 |
+| RTX 4090 | 2.411 | 2.197 | 1.097× | 1.000× | 191/212 |
+| RTX 5070 Ti | 2.397 | 2.102 | 1.140× | 0.962× | 191/212 |
+| RTX 5090 | 2.219 | 1.956 | 1.135× | 0.986× | 186/212 |
+| Keys only | 2.386 | 2.153 | 1.108× | 0.962× | 846/900 |
+| With queries | 3.327 | 3.029 | 1.098× | 0.969× | 816/1008 |
+| All | 2.844 | 2.578 | 1.103× | 0.962× | 1662/1908 |
+
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
   (Qwen4-35B-A3B UD-Q4_K_M, 19.7 GiB of experts, on 12 GB cards; UD-IQ3_XXS, 13.6 GiB, on 24-32

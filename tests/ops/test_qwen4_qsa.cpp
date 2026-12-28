@@ -1096,6 +1096,19 @@ int main(int argc, char** argv) {
         c.gate     = true;
         c.seed     = seed++;
         cases.push_back(c);
+        {
+            Case probe;
+            probe.name     = "partial_pool_mrope";
+            probe.width    = 4;
+            probe.contexts = {17, 18, 19, 20};
+            probe.valid    = {4, 3, 2, 0};
+            probe.axes     = 3;
+            probe.heads    = 16;
+            probe.storage  = KvCacheStorage::BFloat16;
+            probe.gate     = true;
+            probe.seed     = 4445;
+            cases.push_back(probe);
+        }
         // Eight sequences of 16 random rows: splits of more than 32 tiles (the metadata ring).
         c.name     = "ring_ctx20000_T16_B8";
         c.width    = 16;

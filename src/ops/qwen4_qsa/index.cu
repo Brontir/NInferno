@@ -45,33 +45,18 @@ struct RopeFrequencies {
     double inverse[kQwen4QsaRotaryDim / 2]; // theta^(-2i/64), formed on the host in FP64
 };
 
-// Turns the NeoX pairs (i, i + 32), i < 32, of `heads` rows of x (128 values each, shared memory)
-// by pos[axis(i)] * theta^(-2i/64). The angle is formed and reduced to [-pi, pi] in FP64 (a
-// position near 10^6 keeps its phase to ~1e-10), its sine and cosine taken in FP32.
-__device__ __forceinline__ void rope_shared(float (*x)[kDim], int heads, const int* pos, int axes,
-                                            const RopeFrequencies& freq, int tid) {
-    __syncthreads();
-    if (tid < kQwen4QsaRotaryDim / 2) {
-        constexpr double kTwoPi = 6.283185307179586476925286766559;
-        const int axis          = axes == 3 ? tid % 3 : 0;
-        const double angle      = static_cast<double>(pos[axis]) * freq.inverse[tid];
-        const double reduced    = fma(-rint(angle * (1.0 / kTwoPi)), kTwoPi, angle);
-        float s, c;
-        sincosf(static_cast<float>(reduced), &s, &c);
-        for (int h = 0; h < heads; ++h) {
-            const float lo = x[h][tid], hi = x[h][tid + kQwen4QsaRotaryDim / 2];
-            x[h][tid]                          = lo * c - hi * s;
-            x[h][tid + kQwen4QsaRotaryDim / 2] = hi * c + lo * s;
-        }
-    }
-    __syncthreads();
+// Lane i holds the NeoX pair (i, i+32). Reduce the phase before converting to FP32.
+__device__ __forceinline__ void qsa_phase(int position, const RopeFrequencies& freq, int lane,
+                                          float& s, float& c) {
+    constexpr double kTwoPi = 6.283185307179586476925286766559;
+    const double angle      = static_cast<double>(position) * freq.inverse[lane];
+    const double reduced    = fma(-rint(angle * (1.0 / kTwoPi)), kTwoPi, angle);
+    sincosf(static_cast<float>(reduced), &s, &c);
 }
-
 // Sum of one value per thread over a 128-thread block; every thread gets the total.
 __device__ __forceinline__ float block128_sum(float x, float* scratch) {
     x              = warp_sum(x);
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-    __syncthreads();
     if (lane == 0) scratch[warp] = x;
     __syncthreads();
     return scratch[0] + scratch[1] + scratch[2] + scratch[3];
@@ -86,9 +71,9 @@ __global__ void __launch_bounds__(128)
                        RowsView rows, CacheView cache, float* __restrict__ query) {
     // Without queries the grid is the pools'.
     const int skipped = query == nullptr ? rows.width : 0;
-    __shared__ float x[kHeads][kDim];
+    __shared__ float sums[kHeads][4], high[kHeads][32];
+    __shared__ float upper[32];
     __shared__ float scratch[4];
-    __shared__ int pos[3];
     const int tid = threadIdx.x, item = blockIdx.x + skipped, b = blockIdx.y;
     const int width = rows.width, live = live_rows(rows, b);
     const int first = rows.positions[b * width]; // L_b
@@ -100,7 +85,11 @@ __global__ void __launch_bounds__(128)
         }
         const __nv_bfloat16* in =
             index_q + (static_cast<std::int64_t>(b) * width + item) * kHeads * kDim;
-        if (tid < rows.axes) pos[tid] = rope_position(rows, item, b, tid);
+        float s, c;
+        if (tid < 32) {
+            const int axis = rows.axes == 3 ? tid % 3 : 0;
+            qsa_phase(rope_position(rows, item, b, axis), freq, tid, s, c);
+        }
         const float w = q_norm[tid];
         float v[kHeads];
         for (int h = 0; h < kHeads; ++h) v[h] = __bfloat162float(in[h * kDim + tid]);
@@ -108,15 +97,26 @@ __global__ void __launch_bounds__(128)
         float sq[kHeads];
         for (int h = 0; h < kHeads; ++h) sq[h] = warp_sum(v[h] * v[h]);
         if ((tid & 31) == 0)
-            for (int h = 0; h < kHeads; ++h) x[h][tid >> 5] = sq[h];
+            for (int h = 0; h < kHeads; ++h) sums[h][tid >> 5] = sq[h];
         __syncthreads();
         float total[kHeads];
-        for (int h = 0; h < kHeads; ++h) total[h] = x[h][0] + x[h][1] + x[h][2] + x[h][3];
-        __syncthreads();
         for (int h = 0; h < kHeads; ++h)
-            x[h][tid] = v[h] * (1.0F / sqrtf(total[h] / kDim + eps)) * w;
-        rope_shared(x, kHeads, pos, rows.axes, freq, tid);
-        for (int h = 0; h < kHeads; ++h) out[h * kDim + tid] = x[h][tid];
+            total[h] = sums[h][0] + sums[h][1] + sums[h][2] + sums[h][3];
+        // Separate scratch keeps the totals intact. Exchange only the upper rotary
+        // half and issue the untouched columns directly from registers.
+        for (int h = 0; h < kHeads; ++h) {
+            v[h] = v[h] * (1.0F / sqrtf(total[h] / kDim + eps)) * w;
+            if (tid >= 64) out[h * kDim + tid] = v[h];
+            if (tid >= 32 && tid < 64) high[h][tid - 32] = v[h];
+        }
+        __syncthreads();
+        if (tid < 32) {
+            for (int h = 0; h < kHeads; ++h) {
+                const float hi           = high[h][tid];
+                out[h * kDim + tid]      = v[h] * c - hi * s;
+                out[h * kDim + tid + 32] = fmaf(v[h], s, hi * c);
+            }
+        }
         return;
     }
     // Pool j = floor(L / 4) + (item - W) completes in this call when 4j + 3 < L + live.
@@ -134,15 +134,25 @@ __global__ void __launch_bounds__(128)
         sum += __bfloat162float(key[tid]);
     }
     const float mean    = sum * (1.0F / kPool);
-    const float total   = block128_sum(mean * mean, scratch);
-    x[0][tid]           = mean * (1.0F / sqrtf(total / kDim + eps)) * k_norm[tid];
     const int head_rank = pool * kPool;
-    if (tid < rows.axes)
-        pos[tid] = head_rank < first ? cache.tail_positions[table_row * rows.axes + tid]
-                                     : rope_position(rows, head_rank - first, b, tid);
-    rope_shared(x, 1, pos, rows.axes, freq, tid);
-    const std::int32_t* table                   = table_of(cache, table_row);
-    cache.pooled[pooled_row(table, pool) + tid] = __float2bfloat16_rn(x[0][tid]);
+    float s, c;
+    if (tid < 32) {
+        const int axis     = rows.axes == 3 ? tid % 3 : 0;
+        const int position = head_rank < first ? cache.tail_positions[table_row * rows.axes + axis]
+                                               : rope_position(rows, head_rank - first, b, axis);
+        qsa_phase(position, freq, tid, s, c);
+    }
+    const float total = block128_sum(mean * mean, scratch);
+    const float value = mean * (1.0F / sqrtf(total / kDim + eps)) * k_norm[tid];
+    auto* out         = cache.pooled + pooled_row(table_of(cache, table_row), pool);
+    if (tid >= 64) out[tid] = __float2bfloat16_rn(value);
+    if (tid >= 32 && tid < 64) upper[tid - 32] = value;
+    __syncthreads();
+    if (tid < 32) {
+        const float hi = upper[tid];
+        out[tid]       = __float2bfloat16_rn(value * c - hi * s);
+        out[tid + 32]  = __float2bfloat16_rn(hi * c + value * s);
+    }
 }
 
 // Grid (ceil(blocks / P), ceil(W / R), B), P threads: thread t scores pool P x + t for the R rows
