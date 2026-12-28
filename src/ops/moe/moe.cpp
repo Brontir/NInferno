@@ -1464,11 +1464,16 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         out.ne[1] != t || out.ne[2] != 1 || out.ne[3] != 1) {
         fail("out must be contiguous BF16 [H, T]");
     }
+    if (c.router_input_logits && (router_input == nullptr || w.router_bias.data != nullptr)) {
+        fail("precomputed logits require router_input and no router bias");
+    }
+    const int router_rows = c.router_input_logits ? g.experts : g.hidden;
     if (router_input != nullptr &&
-        (router_input->dtype != DType::BF16 || !router_input->is_contiguous() ||
-         router_input->ne[0] != g.hidden || router_input->ne[1] != t || router_input->ne[2] != 1 ||
-         router_input->ne[3] != 1)) {
-        fail("router_input must be contiguous BF16 [H, T] like x");
+        (router_input->data == nullptr || router_input->dtype != DType::BF16 ||
+         !router_input->is_contiguous() || router_input->ne[0] != router_rows ||
+         router_input->ne[1] != t || router_input->ne[2] != 1 || router_input->ne[3] != 1)) {
+        fail(c.router_input_logits ? "precomputed logits must be contiguous BF16 [E, T]"
+                                   : "router_input must be contiguous BF16 [H, T] like x");
     }
     auto scope       = workspace.scope();
     const Workspace ws = allocate(workspace, g, c, t, p);
@@ -1593,8 +1598,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // dependents (moe_router_simt.cu): an early trigger let the routed experts' CTAs sit resident
     // through the router and the shared expert's branch stream waited behind them (RTX 5090,
     // Qwen3.6-35B C=4 -6.1 %); triggering at exit it is +1.1 % (#617 K).
-    const bool route_in_router =
-        router_simt && t <= kRouterSimtWarps && short_route(g.experts, c.top_k);
+    const bool route_in_router = !c.router_input_logits && router_simt && t <= kRouterSimtWarps &&
+                                 short_route(g.experts, c.top_k);
     // 1. Router logits.
     {
         GemmArgs args;
@@ -1620,7 +1625,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.xq_group  = r8_x_group(w.gate_up);
         }
         const bool router_hmma = router == MoeRouterKernel::VoltaHmma;
-        if (router_simt) {
+        if (c.router_input_logits) {
+            launch_projected_router(args, stream);
+        } else if (router_simt) {
             // The route ticket is zero in stream order when the router starts: the workspace's
             // bytes are another op's in between (#882).
             if (route_in_router && page == nullptr) {

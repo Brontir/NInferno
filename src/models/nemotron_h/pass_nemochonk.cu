@@ -650,18 +650,12 @@ void shortcut_routed(DeviceArena& work, const Config& c, const ShortcutMoe& m,
     const std::int32_t lat = c.moe.latent;
     const std::int32_t e   = c.moe.experts;
     auto scope             = work.scope();
-    // The router logits in the first E rows of a latent-wide column (the identity router reads
-    // them).
-    Tensor router_in = work.alloc(DType::BF16, {lat, t});
-    cudaMemsetAsync(router_in.data, 0, static_cast<std::size_t>(lat) * t * 2, s);
+    // The gate already produces the exact BF16 scores selected by the MoE.
     Tensor logits = work.alloc(DType::BF16, {e, t});
     {
         auto ls = work.scope();
         ops::linear(routed_in, m.gate.weight, logits, m.gate.policy, work, s);
     }
-    cudaMemcpy2DAsync(router_in.data, static_cast<std::size_t>(lat) * 2, logits.data,
-                      static_cast<std::size_t>(e) * 2, static_cast<std::size_t>(e) * 2, t,
-                      cudaMemcpyDeviceToDevice, s);
     Tensor latent = work.alloc(DType::BF16, {lat, t});
     {
         auto ls = work.scope();
@@ -674,7 +668,8 @@ void shortcut_routed(DeviceArena& work, const Config& c, const ShortcutMoe& m,
             std::max<std::size_t>(ops::moe_workspace_bytes(m.moe, c.moe.op, t, t), 256)));
         ops::MoeConfig op = c.moe.op;
         op.pdl            = pdl;
-        ops::moe(latent, m.moe, op, ops::MoeEpilogue::Store, routed, scratch, s, &router_in);
+        op.router_input_logits = true;
+        ops::moe(latent, m.moe, op, ops::MoeEpilogue::Store, routed, scratch, s, &logits);
     }
     Tensor routed_n = work.alloc(DType::BF16, {lat, t});
     ops::rmsnorm(routed, m.latent_norm, c.rms_norm_eps, false, routed_n, s);

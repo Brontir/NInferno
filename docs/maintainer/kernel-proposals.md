@@ -2271,3 +2271,39 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFN10. Pass precomputed expert scores to the MoE router
+- **Regime.** NemoChonk shortcut expert routing in the trunk and MTP head.
+  The gate has already computed contiguous BF16 [experts,tokens] logits.
+- **Law.** An extra memset, pitched copy and dense BF16 projection through [I|0]
+  currently regenerate those logits in FP32. With E=256 and H=1536 this reads
+  768 KiB of identity weights and issues 393,216 multiply-adds per token.
+  Promoting the E represented inputs needs 1.5 KiB per token and no dot product.
+  The R8 plan still needs activation quantization and zero-padded groups.
+- **Frozen prediction.** At T=1–8 expect a 2–5× shorter logit preparation
+  chain, including any R8 activation quantization, excluding expert selection.
+- **Acceptance.** Compare against the actual BF16 SIMT router with [I|0] at
+  be4cf0f8b, including the two staging calls, on at least two GPU generations.
+  Require byte agreement on finite normal inputs for FP32 scores, codes, sums
+  and scales, and ≥1.05× in the decode regime with no repeatable losses over
+  3%. Check a public MoE call with stable ties. No claim for whole-layer time.
+- **Observed.** H=1536, E=256, T=1. The table compares the SIMT identity projection and direct promotion with the old inputs already staged. No selection, host dispatch or expert compute is timed. Including both removed copies or fills, A/B ranged from 2.537× to 14.976× across the sweep.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 96 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | Plain (μs) | A/B | R8 packed (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.688 → 1.344 | 2.744× | 4.596 → 2.384 | 1.928× | 1.703× |
+| RTX 2080 Ti | 2.939 → 1.110 | 2.647× | 3.407 → 1.951 | 1.746× | 1.505× |
+| RTX 3090 | 2.622 → 1.015 | 2.583× | 2.942 → 1.792 | 1.642× | 1.413× |
+| RTX 4060 Ti | 1.984 → 0.752 | 2.638× | 2.222 → 1.349 | 1.648× | 1.361× |
+| RTX 4070 Ti | 1.844 → 0.782 | 2.358× | 1.939 → 1.343 | 1.444× | 1.334× |
+| RTX 4070 Ti SUPER | 1.840 → 0.791 | 2.326× | 2.159 → 1.348 | 1.602× | 1.369× |
+| RTX 4090 | 1.824 → 0.823 | 2.216× | 2.254 → 1.439 | 1.567× | 1.371× |
+| RTX 5070 Ti | 1.565 → 0.665 | 2.353× | 1.784 → 1.401 | 1.274× | 1.064× |
+| RTX 5090 | 1.477 → 0.645 | 2.289× | 1.844 → 1.381 | 1.335× | 1.095× |
+
+- **Decision.** Use the gate's contiguous BF16 scores directly for NemoChonk. The new MoE option is off by default and rejects a missing, malformed or biased score input. R8 plans still quantize the expert activations in the same launch. The identity weight is retained as a plan descriptor. Its matrix elements are no longer read at this site. Small top-k with a short expert list can take a separate selection launch when the old path fused selection. Checked FP32 scores against the identity projection and independent CPU promotion, and R8 codes, sums and scales on nonidentical latent features with a zero-padded tail.

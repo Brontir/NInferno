@@ -198,7 +198,38 @@ void launch_t(const GemmArgs& args, const SelectArgs* select, const PlanArgs* pl
     launch.template operator()<0>();
 }
 
+// The caller already supplied every logit after its rounding boundary.
+// Only the expert activation (a.xq, not a.x) needs R8 packing.
+template <bool Quantize>
+__global__ void projected_router_kernel(GemmArgs a) {
+    pdl::wait_for_dependencies();
+    const auto* logits        = static_cast<const __nv_bfloat16*>(a.x);
+    const std::int64_t start  = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    const std::int64_t n      = static_cast<std::int64_t>(a.tokens) * a.rows;
+    for (std::int64_t i = start; i < n; i += stride) { a.out_f32[i] = __bfloat162float(logits[i]); }
+    if constexpr (Quantize) {
+        const std::int64_t tasks = static_cast<std::int64_t>(a.tokens) * (a.xq_ld / 32);
+        for (std::int64_t i = start; i < tasks; i += stride) {
+            quantize_x_task(static_cast<const __nv_bfloat16*>(a.xq), a.xq_ldx, a.xq_k, a.xq_ld, i,
+                            a.xq_codes, a.xq_scales, a.xq_sums, a.xq_lanes, a.xq_group);
+        }
+    }
+}
+
 } // namespace
+
+void launch_projected_router(const GemmArgs& args, cudaStream_t stream) {
+    constexpr int threads = 128;
+    const auto rows       = std::max(args.rows, args.xq_ld / 32);
+    const auto work       = static_cast<std::int64_t>(args.tokens) * rows;
+    const auto blocks =
+        static_cast<unsigned>(std::min<std::int64_t>((work + threads - 1) / threads, 4096));
+    const auto kernel =
+        args.xq != nullptr ? projected_router_kernel<true> : projected_router_kernel<false>;
+    CUDA_CHECK(
+        pdl::launch({dim3(blocks), dim3(threads), 0, stream}, args.pdl != 0, true, kernel, args));
+}
 
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream, const SelectArgs* select,
                         const PlanArgs* plan, int* route_ticket) {

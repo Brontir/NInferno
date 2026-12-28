@@ -3,6 +3,7 @@ set(ninferno_op_tests
   gelu
   logit_softcap
   dense_fused
+  moe_projected
   gemma4_fused
   inkling2
   qwen4_hc

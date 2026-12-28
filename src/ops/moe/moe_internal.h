@@ -893,6 +893,10 @@ void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
                         const SelectArgs* select = nullptr, const PlanArgs* plan = nullptr,
                         int* route_ticket = nullptr);
 
+// Promote the already projected BF16 E-by-T logits and perform the same R8
+// activation packing as the ordinary router, when the chosen gate/up needs it.
+void launch_projected_router(const GemmArgs& args, cudaStream_t stream);
+
 
 // Route choices the test compares with their alternatives, process-wide: the MXFP4 banks'
 // block-scaled MMA against MXFP8 activations (sm_120a family builds; the int8 W4A8 otherwise) and
