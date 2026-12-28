@@ -1129,6 +1129,14 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
     SparseMoeFixture fixture(profile);
     int failures        = 0;
     std::size_t witness = 0;
+    if (profile.routed_gate_up == QType::Q8_G32_FP16) {
+        // Both sides of the short router grid limit on this device.
+        const int boundary = execution.multiprocessor_count / 17 * 32;
+        if (boundary >= 32 && boundary <= 4096) {
+            failures += fixture.run(execution, boundary, 0, true);
+            failures += fixture.run(execution, boundary + 1, 0, true);
+        }
+    }
     for (std::size_t index = 0; index < profile.token_cases.size(); ++index) {
         const std::int32_t tokens = profile.token_cases[index];
         witness =

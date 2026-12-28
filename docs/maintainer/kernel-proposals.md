@@ -14207,3 +14207,35 @@ smoke prompts. This does not resolve the distribution shift.
 - **Rejected.** On the two Blackwell cards one to seven encoding warps per CTA
   measured about 1.00x. Moving the quantizer into the dot-product loop measured
   0.85–0.86x at 13–16 tokens. Moving it before the dot loop hurt that group too.
+
+### W3S29 (2026-12-28) — shorten the sparse MMA router pipeline
+
+- **Regime.** Qwen sparse prefill, including the invariant router used for exact
+  activations, 257 by 2048 projection, short and wide token counts.
+- **Counted law.** Every 64 hidden lanes the CTA pays two pipeline barriers and
+  stages activation tiles in shared memory. Reduce barrier frequency by growing
+  the K stage and distributing fewer N columns across more independent CTAs.
+  Also test one-warp direct register fragments for short sequences.
+- **Frozen gate.** Expect 1.3x at 17–64 tokens. Require median >=1.05x with
+  bit-identical scores, unchanged tails and no repeated control loss above 2%
+  after broadening. Preserve BF16 MMA order and fallback arithmetic.
+- Screening favored K256×16-token CTAs up to the point where they spill into
+  multiple waves. Also test a K128×32 variant and K128×64 controls. Fit short
+  dispatch to a wave of router blocks per SM, retain wide dispatch beyond.
+- K256×16 reached 2x on one native board but missed the short-tail guard on
+  Turing. A K128×32 path covers the full range of builds. Use a single-CTA-per-SM
+  bound on the narrow grid from the cached multiprocessor count. Beyond this,
+  or without the count, keep the 64-column router. Sweep both sides and workspace
+  reuse with the final templated kernel.
+- In four ABBA repeats the very first 4097-token arm on 2080 Ti was always
+  faster. The two last arms agreed and the two wide sm75 kernels had identical
+  SASS locally. Recheck all boards with ABBA then BAAB, alternating which
+  implementation runs first. Report the first sweep alongside this control.
+- **Measured.** On nine GPUs the balanced ABBA/BAAB run measured 1.661x on
+  17–64 tokens (198/198 at 1.05x), 1.635x across all 330 narrow cells
+  (1.169–1.700x). Exact scores and padding, also on the fallback arithmetic.
+  Wide controls had median 1.000x, minimum 0.966x, no repeated loss below
+  0.98x. Six passes on 2080 Ti and two elsewhere. The original ABBA sweep
+  measured 1.633x on changed cells and 0.974x in the 4097-token control.
+  Both wide variants produced identical sm75 SASS on CUDA 13.2. Direct
+  register fragments slowed long calls to 0.34x on the initial screen.
