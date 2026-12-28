@@ -172,4 +172,12 @@ struct GdpPlanes {
 [[nodiscard]] bool try_gdp_decode(const GdpPlanes& in, Tensor& states, const Tensor& slots,
                                   Tensor& out, cudaStream_t stream);
 
+// Read-only GDP verification. In this layout every sequence owns
+// consecutive expanded columns. Publish the first value_dim rows of
+// each head on the last step of each token only. No state is committed.
+// Earlier output columns and padding are untouched. The selectors can
+// repeat. Return false for unsupported calls or the chunked route.
+[[nodiscard]] bool try_gdp_verify(const GdpPlanes& in, const Tensor& states, const Tensor& slots,
+                                  int steps, int value_dim, Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops

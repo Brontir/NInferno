@@ -2292,3 +2292,25 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 3.243 → 2.048 | 29.654 → 10.160 | 2.616× | 1.453× |
 
 - **Decision.** Use the new update for two through eight steps of a one-token GDP batch. Both the initial 16/32-head sweep and the subsequent 8/24/48/64-head sweep are included. Keep the existing update for a single step and larger counts.
+
+### W3F15. Evaluate speculative GDP rows directly from their selected state tiles
+- **Regime and cost law.** NemoChonk verification invokes a per-row state copy and then a direct GDN over each row. Neither the state after verification nor padded output lanes are observed. Read from multiple state slots in parallel without committing any state. Traverse only real value rows and read out at token boundaries.
+- **Frozen prediction.** 1.3–4× for short recurrent-route verifies B=1–8, W=2–8, value widths up to 128, relative to paired state copy + strongest current direct GDN. Check all active readouts and input-state immutability. Keep chunked routes unchanged.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Follow-up prediction.** Single-row verification and longer commits exposed the cost of the dynamic recurrence loop on a few newer GPUs. Issue the next key, value and gates before the current transition. Also try a statically bounded transition-only window for 2–6 steps, where the direct control uses register staging. Expect another 1.05× on latency-limited rows. Exclude any persistently slower group.
+- **Observed.** 2.668× geometric mean over 2268 GPU and shape pairs. Minimum 1.050×. Before is a vectorized state copy (9e881c715) plus the published GDN recurrence per row (320b16acf), including register windows through six columns and the original lane or staged dispatch above six. After is one verification grid. Activation expansion and the subsequent gate are unchanged.
+- **Method.** CUDA Graph replays of 12 calls per sample when B<4 and four otherwise. State reset outside the timed interval. Test fresh state before timing, including all untouched slots and any output padding. The sweeps use normal stream ordering. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H16 B1 S2 W2 D128 in μs | H32 B4 S4 W3 D64 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 7.787 → 5.121 | 80.896 → 24.576 | 2.976× | 1.381× |
+| RTX 2080 Ti | 7.069 → 4.471 | 68.672 → 25.222 | 2.866× | 1.385× |
+| RTX 3090 | 5.760 → 4.139 | 53.248 → 19.968 | 2.637× | 1.271× |
+| RTX 4060 Ti | 6.336 → 4.267 | 58.008 → 26.198 | 2.324× | 1.307× |
+| RTX 4070 Ti | 5.118 → 3.285 | 40.448 → 17.408 | 2.470× | 1.254× |
+| RTX 4070 Ti SUPER | 4.736 → 3.328 | 39.272 → 16.128 | 2.549× | 1.262× |
+| RTX 4090 | 3.875 → 2.791 | 31.156 → 9.622 | 2.917× | 1.235× |
+| RTX 5070 Ti | 4.267 → 3.072 | 35.840 → 14.564 | 2.524× | 1.050× |
+| RTX 5090 | 3.477 → 2.711 | 28.140 → 8.428 | 2.831× | 1.050× |
+
+- **Decision.** Use the existing recurrent route only, on 2–4 steps and 2 or more tokens. Up to six expanded columns all batches and value widths are eligible. Beyond six columns and below 16 use at least two sequences and at most half the padded depth. This retains the staged path for a single long row or dense value states. The ungated pilot reached 0.804× on those rows. Trying a rolling prefetch lowered the pilot minimum to 0.790×. A fresh sweep exercises all measured active regimes on 8 through 64 heads.
