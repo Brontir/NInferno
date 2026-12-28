@@ -157,13 +157,19 @@ __global__ void bf16_gdn_gating_proj_gemv_kernel(const __nv_bfloat16* x,
     const auto* weight   = is_b ? b_weight : a_weight;
     __shared__ float warp_sums[kThreads / kWarpSize];
 
+    // Queue the independent gate constants before the serial FMA chain.
+    const float scale           = is_b ? 0.0f : -expf(A_log[row]);
+    const float offset          = is_b ? 0.0f : dt_bias[row];
     float acc                   = 0.0f;
     constexpr int kPairs        = kK / 2;
     const std::int64_t row_base = static_cast<std::int64_t>(row) * kK;
     const auto* x2              = reinterpret_cast<const __nv_bfloat162*>(x);
     const auto* w2 =
         reinterpret_cast<const __nv_bfloat162*>(weight + static_cast<std::int64_t>(row_base));
-    for (int p = static_cast<int>(threadIdx.x); p < kPairs; p += static_cast<int>(blockDim.x)) {
+    // Fix the stride without changing the order of the pairs in each lane.
+    static_assert(kPairs % kThreads == 0);
+#pragma unroll
+    for (int p = static_cast<int>(threadIdx.x); p < kPairs; p += kThreads) {
         const float2 wf = bf16x2_to_float2(w2[p]);
         const float2 xf = bf16x2_to_float2(x2[p]);
         acc             = fmaf(wf.x, xf.x, acc);
@@ -175,8 +181,8 @@ __global__ void bf16_gdn_gating_proj_gemv_kernel(const __nv_bfloat16* x,
         if (is_b) {
             beta[row] = sigmoid(acc);
         } else {
-            const float sp = softplus(acc + dt_bias[row]);
-            g[row]         = -expf(A_log[row]) * sp;
+            const float sp = softplus(acc + offset);
+            g[row]         = scale * sp;
         }
     }
 }

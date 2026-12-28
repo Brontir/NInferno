@@ -1370,6 +1370,41 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (top-1 99.135 %, PPL ratio 1.0001). Within the bound: Z's f16 operands add no measurable error.
 - **Decision.** Kept (PR #1277).
 
+### CW201. Unroll the single-column BF16 GDN dot product at its fixed launch stride
+
+The 256-thread GEMV always processes ten pairs per thread. Expose that fixed stride to the
+compiler, with gate constants independent of the dot product. Keep the pair layout, sequential
+FMA chain, block reduction and final activation.
+
+Both FP32 outputs are compared byte for byte with be4cf0f8b before timing each real case. The
+standalone projection in the speed profile is the only timed route. Separate normalized and
+canonical MMA dispatches do not pick this kernel. An extra independent seeded reference case
+exercises the decode shape.
+
+Resident BF16 pairs of 48×5120 matrices and per-row parameters from Qwen3.8 27B layers 0, 1, 16,
+32, 48 and 62. The two sweeps use prefixes and suffixes of eight embedding rows (760, 1727,
+1324, 369, 220, 19, 17, 13) normalized with the first input RMSNorm in double precision and
+rounded to BF16. These first-layer inputs are reused on the five later weight pairs as
+controlled probes. No later hidden states or model latency are inferred. Each A/B/B/A leg uses
+the median of seven warmed CUDA Graph replays with 192 calls. A separate generated-input control
+measured 1.209× (minimum 1.140× across 16) with one matrix pair and 1.295× (minimum 1.055×
+across 16) with 192 pairs on a 180 MiB rotating buffer.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 4.578 | 3.835 | 1.194× | 1.190× | 12/12 |
+| RTX 2080 Ti | 4.464 | 3.489 | 1.280× | 1.268× | 12/12 |
+| RTX 3090 | 3.966 | 3.252 | 1.219× | 1.153× | 12/12 |
+| RTX 4060 Ti | 2.553 | 2.238 | 1.141× | 1.140× | 12/12 |
+| RTX 4070 Ti | 2.544 | 1.953 | 1.302× | 1.300× | 12/12 |
+| RTX 4070 Ti SUPER | 2.603 | 2.087 | 1.247× | 1.235× | 12/12 |
+| RTX 4090 | 2.708 | 2.110 | 1.283× | 1.268× | 12/12 |
+| RTX 5070 Ti | 2.212 | 1.867 | 1.184× | 1.176× | 12/12 |
+| RTX 5090 | 2.158 | 1.788 | 1.207× | 1.192× | 12/12 |
+| All targets | 2.965 | 2.415 | 1.228× | 1.140× | 108/108 |
+| Layer zero | 2.980 | 2.438 | 1.222× | 1.140× | 18/18 |
+| Five later matrix pairs | 2.962 | 2.411 | 1.229× | 1.140× | 90/90 |
+
 ### AA. R8's pre-quantized activation laid group-major (#1248, PR #1348): built before its entry
 - **Regime.** R8 (the W4A8 / k-quant dp4a decode kernel) at verify widths T 2-8, where it reads
   the quantizer's pre-quantized codes and scales from global memory. Profile of q6k add 4096 x
