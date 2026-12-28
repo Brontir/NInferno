@@ -2374,3 +2374,52 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Through 16 keys | 3360 | 3.486 | 3.416 | 1.020× | 0.871× | 865 | 690 |
 | BF16 | 8400 | 5.886 | 5.436 | 1.083× | 0.837× | 5016 | 1206 |
 | Byte cache | 8400 | 6.124 | 5.762 | 1.063× | 0.895× | 4494 | 265 |
+
+### NA39. Promote packed K and V operands to register-side decode
+
+- Gap-map regime and counted law. The FP8 producer widens shared codes in place, reads the 16-bit tile back and synchronizes for each conversion. Feed registers directly at narrower dimensions where one warp consumes the fragment.
+- Prediction before timing. 1.05–1.3x speedup for one warp row, D128 and D256 byte-coded partials. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+When exactly one warp row consumes a D128 or D256 hardware FP8
+decode tile, use the existing value-fragment expansion in registers.
+The tile keeps its existing footprint, offset and residency contract.
+A codes-only allocation still requires both direct readers. A larger
+allocation may now use both as well. Wider prefill and multi-warp-row
+calls retain the old shared widening.
+
+The exploratory direct-D128 key reader changed low bits on Ada, and is
+excluded. This PR only changes V. Test repeated endpoints and normal positions, both windows
+and shuffled pages, runtime and fixed groups across 2–64 splits.
+Check every output and statistic byte. D128 gains on Ada are smaller
+than 5% on average. D256 and Blackwell both improve more. These are
+isolated producer timings, with no change in grid selection.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA36 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 4060ti | 3360 | 6.742 | 6.422 | 1.050× | 0.924× | 1459 | 26 |
+| 4070tis | 3360 | 6.294 | 5.994 | 1.050× | 0.928× | 1456 | 9 |
+| 4070ti | 3360 | 6.262 | 5.960 | 1.051× | 0.906× | 1511 | 34 |
+| 4090 | 3360 | 6.145 | 5.856 | 1.049× | 0.898× | 1405 | 24 |
+| 5070ti | 3360 | 5.660 | 5.215 | 1.085× | 0.853× | 2415 | 152 |
+| 5090 | 3360 | 5.482 | 5.068 | 1.082× | 0.800× | 2458 | 97 |
+| All | 20160 | 6.083 | 5.733 | 1.061× | 0.800× | 10704 | 342 |
+| D128 | 8640 | 5.999 | 5.679 | 1.056× | 0.853× | 4094 | 154 |
+| D256 | 11520 | 6.147 | 5.774 | 1.065× | 0.800× | 6610 | 188 |

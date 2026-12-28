@@ -399,11 +399,15 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // 21.2 -> 19.5 ms, 31B full 39.9 -> 37.2, sliding 272 -> 262 us), while D = 64 (gpt-oss)
     // lost 6 % and keeps the shared-memory widening.
     constexpr bool KDirect = Fp8 && kGemma4Fp8Hardware && D >= 256;
+    // A single warp row reuses no V expansion across rows of warps.
+    // Decode its D128 and D256 operands in registers as well. Keep the
+    // old shared allocation and offset so launch plans remain identical.
     // V likewise (value_tile) at D = 512: each pair of output n-tiles takes the even and the odd
     // head dims of a 16-dim chunk, so the epilogue writes four adjacent dims per lane (26B full
     // 19.7 -> 19.0 ms, 31B full 37.2 -> 36.2); the D = 256 sliding layers lost 6 % and keep it.
-    constexpr bool VDirect = Fp8 && kGemma4Fp8Hardware && D >= 512;
-    static_assert(Tile::CodesOnly == (KDirect && VDirect),
+    constexpr bool VDirect =
+        Fp8 && kGemma4Fp8Hardware && (D >= 512 || (Partial && WR == 1 && D >= 128));
+    static_assert(!Tile::CodesOnly || (KDirect && VDirect),
                   "a codes-only tile is read only directly");
     constexpr bool Volta = Tile::Volta;
     static_assert(!Volta || (!KDirect && !VDirect));
