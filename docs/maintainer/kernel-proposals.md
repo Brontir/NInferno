@@ -1227,6 +1227,78 @@ times. No model-level timing is inferred.
   - Merged: the gains hold on six boards where they read and nothing measured slower; the
     256-column cells are a law finding, not a regression.
 
+### WL307. Folded Q4 gate/up tiles with adjacent token consumers
+
+**Gap and forecast.** One fused N17408 K5120 Q4 LinearSwiGLU output
+requires both halves of a 90.3125 MiB matrix. The existing BM64×BN128
+grid walks all 544 row blocks before touching a second token tile. The
+80 K stages perform 240 CTA barriers and convert each scale 32 times.
+WL260–267 explored fixed extents, unrolling, wider warp tiles and
+vector decoding. WL285–293 put each warp's B fragments into registers
+before the dequantization barrier so Cr, Sr and B can all be reused
+after that barrier. Four code bytes per lane cut scale conversions
+to eight per group. With only 160 barriers, the gain at partial widths
+still varied across builds. WL295–306 tested zero-fill, clamping,
+pipeline unrolling and tile order. The token-first pilot lost about 2%
+on the 4090 at a single tile.
+
+WL307 applies only to multi-tile calls. Pair two token tiles before
+advancing the row block. This caps activation reuse distance at two
+tiles even on long prompts and halves the number of row traversals.
+Keep the existing single-tile and narrow tails. Predict 1.05–1.2× on
+tensor MMA, including Turing. Require exact output bytes and no
+reproducible losses over 2%. Check actual dispatch intervals and a
+longer holdout. This is one shared schedule.
+
+**Result.** At be4cf0f8b the affected registered A16 calls are
+T225–256, T385–512 and T≥641. The A8 prefill family can take a
+different route. Neither A8 nor materialized gate/up calls are
+part of the timing. The 25, 39, 40 and 128 column launches cover
+the original narrow and single-tile controls.
+
+Two CUDA Graph ABBA runs compared isolated kernels at T225, 240,
+255, 256, 385, 447, 511, 512, 641, 767, 768, 769, 896, 1024, 1281
+and 1536. Each leg took the median of ten warmed replays with two
+calls using one weight or three cycling distinct addresses. Every
+changed cell matched output bytes and guard and exceeded 1.05×.
+The 256 paired speedups had GM 1.1131×, minimum 1.0670×, reused
+1.1122×, cycling 1.1140×. Full tiles averaged 1.1376× and masked
+tiles 1.0986×. The 32 T1281/1536 holdouts averaged 1.1135×. The
+64 unmodified schedule controls averaged 1.0019×, minimum 0.9867×.
+
+| GPU | GM | Minimum | Cycling T512 before → after, µs |
+|---|---:|---:|---:|
+| 2080 Ti | 1.0829 | 1.0727 | 16772.31 → 15584.95 |
+| 3090 | 1.1122 | 1.0811 | 3323.48 → 2883.50 |
+| 4060 Ti 16 GB | 1.1181 | 1.0789 | 5529.22 → 4728.96 |
+| 4070 Ti | 1.1250 | 1.0918 | 3060.82 → 2619.78 |
+| 4070 Ti Super | 1.1180 | 1.0677 | 2842.62 → 2418.43 |
+| 4090 | 1.1240 | 1.0671 | 1522.65 → 1287.38 |
+| 5070 Ti | 1.1213 | 1.1075 | 2411.11 → 2173.09 |
+| 5090 | 1.1038 | 1.0670 | 1067.84 → 979.03 |
+
+The RTX 4070 Ti also ran layer 0 gate and up from Qwen3.8 27B.
+The original FP8 E4M3 blocks with BF16 scales were decoded in FP32
+then quantized to Q4 G64 with the repository's grouped quantizer.
+Activations were synthetic BF16. Across the same 16 widths with that
+one weight, all outputs matched the baseline byte for byte. An
+independent double-precision dot and SiLU check sampled 64 evenly
+spaced rows at the first, middle and last token of each width after
+BF16 weight rounding. Maximum relative L2 was 0.002195. Speedup GM
+was 1.1198×, with 15/16 above 1.05×. At T767 the first two runs
+gave 1.0322× combined. A reverse-order repeat at that width gave
+1.0989×, with the ten neighboring checks spanning 1.0828× or more.
+The original result remains in the aggregate.
+
+The public Q4 LinearSwiGLU test passed the numerical oracle and
+additional graph cases on 4070 Ti. Compute Sanitizer memcheck,
+racecheck and synccheck passed on reduced complete and odd
+multi-tile grids. Nsight Compute saw DRAM reads fall from 207 to
+97 MB at T256 and 695 to 428 MB at T769, with warp instructions
+down from 311 to 245 million and 1103 to 877 million. Barrier
+stalls rose from 11.0% to 20.5% and 9.9% to 19.3%, respectively.
+The smaller traffic and instruction counts outweighed the stalls.
+
 ### P. R8 decode schedule of the wide-K Q6_K down projection (#850 candidate (a))
 - Regime: the R8 decode kernel (`r8_kernel`, A8) at T = 1, store and add epilogues: Qwen3.5-9B's
   down projection, Q6_K 4096x12288. On the boards with native BF16 MMA (sm_80 and up) `rules_r8`'s
