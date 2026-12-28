@@ -8289,3 +8289,57 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | BF16 | 3456 | 3.927 | 3.642 | 1.078× | 0.927× | 2550 | 126 |
 | Natural scales | 2376 | 3.620 | 3.295 | 1.099× | 0.958× | 1958 | 52 |
 | 9–16 splits | 2592 | 3.968 | 3.715 | 1.068× | 0.927× | 1633 | 159 |
+
+### NA72. Move a complete short column panel directly to its owner registers
+
+- Gap-map regime and counted law. On full-width CTAs each output thread can issue one contiguous read per split and merge directly. Bypass shared transpose and its two handoffs on rows that fit in a register panel.
+- Prediction before timing. 1.05–1.35x speedup for full-width 9–16 split BF16 and natural merges. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Follow NA68's statistics warp with a different data path for the
+numerator. On 256-column CTAs at capacities 8–16 each owner issues
+one scalar load per live split and keeps the column panel locally.
+The numerator no longer visits the 16 KiB transpose and requires no
+inter-warp exchange. Keep the sum serial and skip zero-weight splits
+before using partials. Do not speculatively consume NaNs.
+
+The earlier NA08 is a separate single-warp kernel. Its nonrotated
+quantized calls at capacities through eight retain precedence.
+The changed cases are full CTAs with one owner per output element,
+including BF16 and rotated outputs. The pilot on 1–7 splits had
+individual regressions and those calls retain NA68's shared staging.
+The 64-column schedule is also unchanged. Compare the output against
+the parent in each timing, and against the independent pre-staging
+reference in the production merge-order test.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA68 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 330 | 6.491 | 5.371 | 1.209× | 0.983× | 322 | 2 |
+| 2080ti | 330 | 5.337 | 4.539 | 1.176× | 0.971× | 265 | 9 |
+| 3090 | 330 | 4.580 | 3.870 | 1.184× | 0.977× | 311 | 2 |
+| 4060ti | 352 | 4.225 | 3.481 | 1.214× | 1.028× | 351 | 0 |
+| 4070tis | 330 | 3.444 | 2.867 | 1.201× | 1.030× | 324 | 0 |
+| 4070ti | 352 | 3.383 | 2.803 | 1.207× | 1.028× | 346 | 0 |
+| 4090 | 302 | 3.015 | 2.543 | 1.186× | 1.000× | 295 | 0 |
+| 5070ti | 330 | 3.072 | 2.589 | 1.187× | 1.005× | 325 | 0 |
+| 5090 | 302 | 2.658 | 2.298 | 1.156× | 0.998× | 280 | 4 |
+| All | 2958 | 3.886 | 3.262 | 1.192× | 0.971× | 2819 | 17 |
+| BF16 | 1512 | 4.217 | 3.512 | 1.201× | 0.971× | 1458 | 7 |
+| Natural scales | 1446 | 3.568 | 3.019 | 1.182× | 0.977× | 1361 | 10 |

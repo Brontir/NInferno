@@ -52,7 +52,7 @@ __device__ __forceinline__ float causal_merge_one_warp_stats(float stored_m, flo
 // are read the same way, every split below the capacity before the live count is known. Both
 // reads past the live splits are discarded, so compute-sanitizer --tool initcheck flags them where
 // the attention kernel left those splits unwritten.
-template <class Geometry, int DChunk, int Threads>
+template <class Geometry, int DChunk, int Threads, bool Direct = false>
 class CausalMergeColumns {
 public:
     static_assert(DChunk % 4 == 0 && Geometry::kHeadDim % DChunk == 0 && DChunk <= Threads);
@@ -68,8 +68,21 @@ public:
                                                   int token, int tokens, int splits)
         : acc_(acc), q_head_(q_head), d_start_(d_start), token_(token), tokens_(tokens),
           splits_(splits) {
-        fetch(first_, 0);
-        fetch(second_, kStageSplits);
+        // Each split reads one contiguous scalar per owner. The 16
+        // independent reads go out before the separate statistics warp.
+        if constexpr (Direct) {
+            static_assert(DChunk == Threads && DChunk == 256);
+#pragma unroll
+            for (int s = 0; s < 16; ++s) {
+                direct_[s] = s < splits_
+                                 ? acc_[causal_partial_index<Geometry>(
+                                       q_head_, d_start_ + int(threadIdx.x), token_, s, tokens_)]
+                                 : 0.f;
+            }
+        } else {
+            fetch(first_, 0);
+            fetch(second_, kStageSplits);
+        }
     }
 
     // Column d_start + threadIdx.x's weighted sum (meaningful for threadIdx.x < DChunk). Every
@@ -77,10 +90,17 @@ public:
     // kStageFloats floats of shared memory.
     __device__ __forceinline__ float numerator(const float* weights, float* stage) {
         float sum = 0.0f;
-        for (int base = 0; base < splits_; base += 2 * kStageSplits) {
-            sum = consume(first_, base, weights, stage, sum);
-            if (base + kStageSplits >= splits_) break;
-            sum = consume(second_, base + kStageSplits, weights, stage, sum);
+        if constexpr (Direct) {
+#pragma unroll
+            for (int s = 0; s < 16; ++s) {
+                if (s < splits_ && weights[s] != 0.f) sum += direct_[s] * weights[s];
+            }
+        } else {
+            for (int base = 0; base < splits_; base += 2 * kStageSplits) {
+                sum = consume(first_, base, weights, stage, sum);
+                if (base + kStageSplits >= splits_) break;
+                sum = consume(second_, base + kStageSplits, weights, stage, sum);
+            }
         }
         return sum;
     }
@@ -124,6 +144,7 @@ private:
 
     const float* acc_;
     int q_head_, d_start_, token_, tokens_, splits_;
+    float direct_[Direct ? 16 : 1];
     float4 first_[kLoads], second_[kLoads];
 };
 

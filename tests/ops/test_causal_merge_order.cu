@@ -662,7 +662,7 @@ int main() {
             causal_case<true, true, false, false>(c, b);
         }
     }
-    for (int capacity : {9, 15, 16, 17}) {
+    for (int capacity : {7, 8, 9, 10, 12, 14, 15, 16, 17}) {
         for (int splits : {1, capacity}) {
             const Case c{"one statistics warp",          splits, capacity, 3, 2, true, false,
                          window_positions(splits, 3, 2), {0, 3}};
