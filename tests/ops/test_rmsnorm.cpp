@@ -136,6 +136,52 @@ int run_case(const char* label, const Shape& shape, bool unit_offset, std::uint3
     return failures;
 }
 
+int run_sum(int d, int batch) {
+    constexpr int block = 16, depth = 5;
+    const Shape shape{d, depth, batch};
+    std::vector<float> x(d * block * batch), z(x.size()), w(d), sum;
+    fill_uniform(x, 3091U, -2.f, 2.f);
+    fill_uniform(z, 3092U, -2.f, 2.f);
+    fill_uniform(w, 3093U, -1.5f, 1.5f);
+    round_to_bf16(x);
+    round_to_bf16(z);
+    round_to_bf16(w);
+    for (int b = 0; b < batch; ++b) {
+        const int offset = (b * block + 1) * d;
+        for (int i = 0; i < d * depth; ++i) sum.push_back(x[offset + i] + z[offset + i]);
+    }
+    round_to_bf16(sum);
+    auto a = make_input(x, false), b = make_input(z, false), weight = make_input(w, false);
+    const auto view = [&](void* data) {
+        return Tensor(data, DType::BF16, {d, block, batch}).slice(1, 1, depth);
+    };
+    GuardedDeviceBuffer result(2 * shape.elements());
+    auto out = tensor_for(result.data(), shape);
+    Tensor gain(weight.data, DType::BF16, {d});
+    DeviceContext device;
+    const auto launch = [&](const Tensor& branch) {
+        ops::rmsnorm_sum(view(a.data), branch, gain, kEps, out, device.stream);
+    };
+    auto bad = view(b.data);
+    bad.nb[2] += 4;
+    int failures = 0;
+    try {
+        launch(bad);
+        ++failures;
+    } catch (const std::invalid_argument&) {}
+    cuda_synchronize();
+    DecodeGraphDefinition definition;
+    DecodeGraphExecutable graph;
+    definition.capture(device.stream, [&] { launch(view(b.data)); });
+    graph.instantiate(definition);
+    graph.launch(device.stream);
+    cuda_synchronize(device.stream);
+    failures += verify_reduction("rmsnorm_sum", from_device_bf16(result.data(), shape.elements()),
+                                 rmsnorm_oracle(sum, w, shape, false), rmsnorm_bf16_criterion());
+    return failures + result.verify_guards("rmsnorm_sum") + verify_preserved("residual", a) +
+           verify_preserved("branch", b) + verify_preserved("gain", weight);
+}
+
 } // namespace
 
 int main() {
@@ -145,6 +191,10 @@ int main() {
     }
 
     int failures = 0;
+    for (int d : {512, 2048, 2880, 4096, 5120, 6656, 8192}) {
+        failures += run_sum(d, 1);
+        failures += run_sum(d, 5);
+    }
     for (int d : {319, 514, 2048, 2816, 4096, 5120, 6656, 8192}) {
         const auto label = "rmsnorm pitched proposal D=" + std::to_string(d);
         failures += run_case(label.c_str(), {d, 3, 5}, false, 2112U + d, 4.f, false, true, 0, 16);

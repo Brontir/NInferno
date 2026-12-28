@@ -2344,3 +2344,18 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 1372 | 3.07 | 1.46 | 1.599 | 1.958 | 2.636 | 0.995 |
 | 5070 Ti | 1372 | 3.05 | 1.35 | 1.530 | 1.942 | 3.707 | 0.985 |
 | 5090 | 1372 | 2.99 | 1.40 | 1.522 | 2.011 | 3.525 | 0.990 |
+
+### WS73. Normalize the live sum of the two final draft planes
+
+- **Regime and law.** Ordinary Dense DFlash writes the entire final
+  residual including the anchor and padding. Only columns 1..K of
+  each block reach its final norm. Add and round their two inputs
+  in the pitched RMSNorm, bypassing one grid and the intermediate
+  full-block writes and reads. Reuse the now-dead input norm buffer.
+  Leave convolutional DFlash2 and linear-add epilogues unchanged.
+- **Prediction (frozen 2026-12-28).** Against c7c5f216f residual-add
+  plus c25c19387 norm, expect 0.43–0.78x elapsed at <=32 draft
+  columns and 0.58–0.91x at 64..120 columns. Compare also to
+  residual_norm with output gain then packed gather, which changes
+  the reduction tree. Require >=1.05x per target, exact BF16 vs
+  production, FP64 checks, untouched inputs and guard words.

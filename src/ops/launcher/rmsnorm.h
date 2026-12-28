@@ -15,4 +15,7 @@ void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_
                     bool sigmoid_gate = false);
 
 
+void rmsnorm_sum_launch(const Tensor& x, const Tensor& branch, const Tensor& weight, float eps,
+                        Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops::detail
