@@ -2271,3 +2271,37 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFX12. Split packed MTP projection rows by aligned plane tiles
+- **Regime.** Qwen3.5-family packed MTP fallback. The fused parent
+  projection does not cover every format, including GGUF K/I quants.
+  The generic projection produces [Q|K|Gate|V] rows for this split.
+- **Law.** The current transfer divides a 64-bit index by the row span
+  in every thread. Assign one aligned tile to a single destination and
+  move eight BF16 values per lane. Eliminate per-element division and
+  lane selection while transferring the same 8 (Q+KV) T bytes.
+- **Frozen prediction.** 1.15–1.5× at T=1–16 and 1.3–1.8× at T=256.
+- **Acceptance.** Byte agreement for all planes with arbitrary BF16
+  bits. Require ≥1.05× on multiple generations. Preserve the existing
+  scalar kernel on unsupported shapes or repeatable losses over 3%.
+- **Observed.** 1.643× geometric mean over
+  1026 active cells, 1.239× at T≤16 and
+  1.969× over 135 T=256 cells.
+  A uses the original scalar mtp_split_attn_in. Two ABBA sweeps per cell. Each leg is the
+  median of nine CUDA Graph replays. The table shows medians of
+  leg-pair means across sweeps, with geometric mean and minimum
+  over each GPU's active cells.
+
+| GPU | Q4096 KV512 T1 (μs) | A/B | Q6144 KV1024 T128 (μs) | A/B | Mean | Min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 1.392 → 1.292 | 1.078× | 16.090 → 11.110 | 1.448× | 1.295× | 1.062× |
+| RTX 2080 Ti | 1.078 → 0.990 | 1.088× | 18.685 → 12.763 | 1.464× | 1.537× | 1.065× |
+| RTX 3090 | 1.071 → 0.984 | 1.088× | 11.853 → 7.680 | 1.543× | 1.403× | 1.072× |
+| RTX 4060 Ti | 0.835 → 0.754 | 1.106× | 13.363 → 4.506 | 2.966× | 2.009× | 1.053× |
+| RTX 4070 Ti | 0.834 → 0.762 | 1.095× | 8.268 → 3.222 | 2.566× | 1.905× | 1.087× |
+| RTX 4070 Ti SUPER | 0.912 → 0.832 | 1.096× | 8.235 → 3.533 | 2.331× | 1.795× | 1.061× |
+| RTX 4090 | 0.992 → 0.896 | 1.107× | 5.554 → 2.918 | 1.903× | 1.567× | 1.062× |
+| RTX 5070 Ti | 0.732 → 0.668 | 1.097× | 7.465 → 3.054 | 2.444× | 1.892× | 1.092× |
+| RTX 5090 | 0.791 → 0.719 | 1.101× | 4.200 → 2.232 | 1.882× | 1.536× | 1.083× |
+
+- **Decision.** Use 512-element tiles for Q and KV widths divisible by 512 with 8-byte-aligned buffers, up to 1024 tokens and 12 Mi BF16 elements in the input. Above this bound, 4060 Ti and 4070 Ti saw repeatable slowdowns of up to 5%. An earlier 128-bit trial fell below 0.9× on long Volta grids. A 64-bit transfer doubled the threads per tile and removed the architecture-specific loss.

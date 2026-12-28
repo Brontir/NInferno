@@ -68,10 +68,10 @@ int pack_case(std::int32_t hidden, std::int32_t tokens) {
     return failures;
 }
 
-int split_case(std::int32_t tokens) {
-    constexpr std::int32_t kInputRows = 14336;
-    constexpr std::int32_t kQueryRows = 6144;
-    constexpr std::int32_t kKvRows    = 1024;
+int split_case(std::int32_t tokens, int query_heads = 24, int key_heads = 4) {
+    const std::int32_t kQueryRows = 256 * query_heads;
+    const std::int32_t kKvRows    = 256 * key_heads;
+    const std::int32_t kInputRows = 2 * (kQueryRows + kKvRows);
     const auto input = bit_pattern(static_cast<std::size_t>(kInputRows) * tokens, 0x2468'ace0u);
     std::vector<std::uint16_t> expected_query(static_cast<std::size_t>(kQueryRows) * tokens);
     std::vector<std::uint16_t> expected_key(static_cast<std::size_t>(kKvRows) * tokens);
@@ -105,15 +105,16 @@ int split_case(std::int32_t tokens) {
     device_value.fill(0xcd);
 
     Tensor input_tensor(device_input.data(), DType::BF16, {kInputRows, tokens});
-    Tensor query_tensor(device_query.data(), DType::BF16, {256, 24, tokens});
-    Tensor key_tensor(device_key.data(), DType::BF16, {256, 4, tokens});
-    Tensor gate_tensor(device_gate.data(), DType::BF16, {256, 24, tokens});
-    Tensor value_tensor(device_value.data(), DType::BF16, {256, 4, tokens});
+    Tensor query_tensor(device_query.data(), DType::BF16, {256, query_heads, tokens});
+    Tensor key_tensor(device_key.data(), DType::BF16, {256, key_heads, tokens});
+    Tensor gate_tensor(device_gate.data(), DType::BF16, {256, query_heads, tokens});
+    Tensor value_tensor(device_value.data(), DType::BF16, {256, key_heads, tokens});
     ops::mtp_split_attn_in(input_tensor, query_tensor, key_tensor, gate_tensor, value_tensor,
                            nullptr);
     cuda_synchronize();
 
-    const std::string label = "mtp_split_attn_in T=" + std::to_string(tokens);
+    const std::string label = "mtp_split_attn_in Q=" + std::to_string(query_heads) +
+                              " K=" + std::to_string(key_heads) + " T=" + std::to_string(tokens);
     int failures            = 0;
     failures += verify_exact((label + " query").c_str(),
                              from_device<std::uint16_t>(device_query.data(), expected_query.size()),
@@ -152,6 +153,10 @@ int main() {
     failures += pack_case(2048, 1);
     failures += pack_case(2048, 6);
     failures += pack_case(2048, 48);
+    failures += split_case(1, 16, 2);
+    failures += split_case(37, 16, 2);
+    failures += split_case(73, 32, 8);
+    failures += split_case(3, 7, 3); // scalar fallback
     failures += split_case(1);
     failures += split_case(6);
     failures += split_case(48);

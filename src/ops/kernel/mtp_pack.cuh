@@ -19,6 +19,23 @@ __global__ void mtp_pack_fc_input_kernel(const __nv_bfloat16* embedding_norm,
     out[out_base + rows + row]  = hidden_norm[in_idx];
 }
 
+// Every 128-thread CTA transfers one 512-element tile. The tile
+// lies entirely in one plane. Grid y selects Q/K versus gate/V.
+template <int Block>
+__global__ void mtp_split_tile_kernel(const uint2* __restrict__ input, uint2* __restrict__ q,
+                                      uint2* __restrict__ k, uint2* __restrict__ gate,
+                                      uint2* __restrict__ v, int q_packs, int kv_packs) {
+    const int token            = blockIdx.z;
+    const bool second          = blockIdx.y != 0;
+    const int c                = blockIdx.x * Block + threadIdx.x;
+    const bool kv              = c >= q_packs;
+    auto* out                  = kv ? (second ? v : k) : (second ? gate : q);
+    const int span             = kv ? kv_packs : q_packs;
+    const int offset           = kv ? c - q_packs : c;
+    out[token * span + offset] = input[(2 * token + int(second)) * (q_packs + kv_packs) + c];
+}
+
+
 // q_rows = D*Hq, kv_rows = D*Hkv; a token's packed rows are [Q | K | Gate | V].
 __global__ void mtp_split_attn_in_kernel(const __nv_bfloat16* attn_in, __nv_bfloat16* q,
                                          __nv_bfloat16* k, __nv_bfloat16* gate, __nv_bfloat16* v,
