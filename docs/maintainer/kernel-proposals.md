@@ -3983,6 +3983,39 @@ KV, FP64 key normalization, selection and attention. No inference speed claim.
 | RTX 5090 | 3.926 | 2.678 | 1.466× | 1.159× | 40/40 |
 | Active | 7.918 | 4.946 | 1.601× | 1.159× | 360/360 |
 | Control | 1.990 | 1.990 | 1.000× | 0.982× | 0/252 |
+### CW359. Reuse each far-query FOLD phase over eight heads
+
+The far-query transform in DFlash uses the same FP64 angle for all 32 heads of a row. A two-warp
+CTA now computes each of the 64 phases once and applies it to eight heads. Four CTAs cover the
+row. The launch, input and output buffers remain separate from the window and far attention
+branches.
+
+Compared every BF16 output byte against the production kernel for all 16 token counts, mixed
+live widths, windows of 64, 512 and 4096 and positions up to 262140. Added a public mixed-length
+seven-token FOLD case. An unqualified multiply-add contraction changed BF16 bits on SM120.
+Forcing that order everywhere changed bits on earlier devices. The explicit second-coordinate
+rounding follows the original code generation on the tested toolchains. Other compilers and
+untested device generations need verification. Generated queries, no throughput extrapolation.
+
+Two CUDA Graph A/B/B/A sweeps on nine GPUs against be4cf0f8b. Each leg is the median of seven
+replays with 32 invocations per replay. Batches 1, 2, 4, 8, 16. Times cover the entire query
+rotation, excluding the two attention branches and their merge.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 7.729 | 2.873 | 2.690× | 2.299× | 480/480 |
+| RTX 2080 Ti | 7.463 | 2.328 | 3.206× | 2.594× | 480/480 |
+| RTX 3090 | 6.981 | 2.055 | 3.397× | 2.844× | 480/480 |
+| RTX 4060 Ti | 6.188 | 1.851 | 3.342× | 2.794× | 480/480 |
+| RTX 4070 Ti | 5.395 | 1.639 | 3.291× | 2.758× | 480/480 |
+| RTX 4070 Ti SUPER | 5.423 | 1.694 | 3.202× | 2.592× | 480/480 |
+| RTX 4090 | 5.054 | 1.611 | 3.137× | 2.295× | 480/480 |
+| RTX 5070 Ti | 5.338 | 1.637 | 3.261× | 2.743× | 480/480 |
+| RTX 5090 | 5.076 | 1.529 | 3.319× | 2.709× | 480/480 |
+| All targets | 5.994 | 1.874 | 3.198× | 2.295× | 4320/4320 |
+| T1–4 | 5.415 | 1.637 | 3.308× | 2.409× | 1080/1080 |
+| T5–8 | 5.724 | 1.797 | 3.186× | 2.299× | 1080/1080 |
+| T9–16 | 6.453 | 2.048 | 3.151× | 2.295× | 2160/2160 |
 
 ### AL. Top 16 of a logit column for DFlash2's candidate selector (#1617, PR #1625): built before its entry
 - **Regime.** The DFlash2 round of a dense-family target (Muse Glimmer 1.5).
