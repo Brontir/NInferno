@@ -1251,6 +1251,10 @@ int main() {
                 failures += run_padded_tail(g, 5, 2, invariant, seed++);
                 failures += run_padded_tail(g, 2, 1, invariant, seed++);
             }
+            if (g.D == 128) {
+                failures += run_padded_tail(g, 3, 2, false, seed++, 0, true);
+                failures += run_padded_tail(g, 5, 4, false, seed++, 0, true);
+            }
             if (g.D == 128 || g.D == 256) {
                 failures += run_padded_tail(g, 1, 1, false, seed++, 0, true);
                 failures += run_padded_tail(g, 2, 2, false, seed++, 0, true);

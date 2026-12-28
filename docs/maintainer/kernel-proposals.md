@@ -7492,3 +7492,50 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | All | 20160 | 6.083 | 5.733 | 1.061× | 0.800× | 10704 | 342 |
 | D128 | 8640 | 5.999 | 5.679 | 1.056× | 0.853× | 4094 | 154 |
 | D256 | 11520 | 6.147 | 5.774 | 1.065× | 0.800× | 6610 | 188 |
+
+### NA48. Preserve K product order in direct byte contractions
+
+- Gap-map regime and counted law. Repack each four-lane group with two shuffles and byte permute, so score MMA consumes the original dimension pairs while avoiding the full shared expansion.
+- Prediction before timing. 1.05–1.2x speedup for D128 FP8 WR1. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Read direct FP8 key fragments on single-warp-row D128 decode tiles.
+Two quad shuffles select words containing the original even and odd
+dimension pairs. A byte permutation reconstructs the former MMA operand.
+The obvious contiguous-word conversion changed low bits on Ada. This
+version retains the original Q layout, dot product order and score bits.
+The plane allocation and resident CTA calculation are unchanged.
+
+Exercise fixed and runtime groups, shuffled pages and slots, repeated
+endpoints, causal and sliding ranges, two through 64 splits. Compare
+every partial and both statistics to the previous implementation.
+No speed claim for other widths, prefill, or larger warp groups.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA39 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 4060ti | 1152 | 6.714 | 6.209 | 1.081× | 0.959× | 962 | 8 |
+| 4070tis | 1152 | 6.354 | 5.861 | 1.084× | 0.919× | 1039 | 8 |
+| 4070ti | 1152 | 6.278 | 5.781 | 1.086× | 0.990× | 1066 | 1 |
+| 4090 | 1152 | 6.343 | 5.841 | 1.086× | 0.909× | 1075 | 1 |
+| 5070ti | 1152 | 5.417 | 4.891 | 1.108× | 0.979× | 998 | 50 |
+| 5090 | 1152 | 5.308 | 4.794 | 1.107× | 0.921× | 1039 | 39 |
+| All | 6912 | 6.046 | 5.537 | 1.092× | 0.909× | 6179 | 107 |
+| Page table | 3456 | 6.139 | 5.628 | 1.091× | 0.909× | 3097 | 50 |
+| Slot | 3456 | 5.955 | 5.448 | 1.093× | 0.921× | 3082 | 57 |
