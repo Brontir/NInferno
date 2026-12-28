@@ -371,18 +371,24 @@ void append_projected_prefix_launch(const KVCachePrefixProjection& source, const
                             source.eps,
                             source.rotary_scale};
     const dim3 grid(plan.max_count, positions.ne[1]);
-    const auto launch = [&]<int D, class Params>(const Params& params) {
+    const auto launch = [&]<int D, bool Rotate = true, class Params>(const Params& params) {
         if (tables) {
-            append_projected_prefix_kernel<D, true, Params><<<grid, 256, 0, stream>>>(params);
+            append_projected_prefix_kernel<D, true, Params, Rotate>
+                <<<grid, 256, 0, stream>>>(params);
         } else {
-            append_projected_prefix_kernel<D, false, Params><<<grid, 256, 0, stream>>>(params);
+            append_projected_prefix_kernel<D, false, Params, Rotate>
+                <<<grid, 256, 0, stream>>>(params);
         }
     };
     if (keys.dtype == DType::I8) {
         // Ring scales follow each lane's codes. Only paged caches pass separate planes.
         const QuantizedPrefix q{p, key_scales ? static_cast<__half*>(key_scales->data) : nullptr,
                                 value_scales ? static_cast<__half*>(value_scales->data) : nullptr};
-        launch.template operator()<128>(q);
+        if (source.transform == KVCachePrefixProjection::Transform::DraftFold) {
+            launch.template operator()<128, false>(q);
+        } else {
+            launch.template operator()<128>(q);
+        }
     } else if (source.k_norm.ne[0] == 128) {
         launch.template operator()<128>(p);
     } else {

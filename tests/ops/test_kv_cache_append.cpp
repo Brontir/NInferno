@@ -911,9 +911,9 @@ int run_projected_prefix(int d, bool cyclic) {
     return failures;
 }
 
-// Unit-magnitude keys, identity angles and exact gain leave the represented key bits
-// unchanged. Exercise both group scales, including zero and underflow, in both layouts.
-int run_projected_int8(bool cyclic) {
+// Unit-magnitude keys and exact gain leave the normalized BF16 bits unchanged.
+// Check FOLD and rotating keys plus zero and underflow scales in both layouts.
+int run_projected_int8(bool cyclic, bool rotate) {
     constexpr int d = 128, h = 8 * d, width = 3, padded = kDFlash2Window + 8;
     constexpr int row_bytes = cyclic_kv_int8_row_bytes(d);
     const int pitch         = cyclic ? padded : kPhysicalPages;
@@ -932,15 +932,16 @@ int run_projected_int8(bool cyclic) {
     }
     auto key = to_device(x), value = to_device(v);
     auto gain = to_device(std::vector<std::uint16_t>(d, f32_to_bf16(1.f)));
-    auto freq = to_device(std::vector<float>(d / 2, 0.f));
+    using Transform = ops::KVCachePrefixProjection::Transform;
     const ops::KVCachePrefixProjection src{Tensor(key.p, DType::BF16, {h, width}),
                                            Tensor(value.p, DType::BF16, {h, width}),
                                            {},
                                            {},
                                            Tensor(gain.p, DType::BF16, {d}),
-                                           Tensor(freq.p, DType::FP32, {d / 2}),
+                                           {},
                                            1.e-6f,
-                                           1.f};
+                                           1.f,
+                                           rotate ? Transform::DraftRope : Transform::DraftFold};
     const Tensor positions(pos.p, DType::I32, {width}), counts(n.p, DType::I32, {1}),
         selectors(lane.p, DType::I32, {1});
     GuardedDeviceBuffer kc(bytes), vc(bytes);
@@ -972,6 +973,20 @@ int run_projected_int8(bool cyclic) {
         ops::kv_cache_append_prefix(src, positions, counts, selectors, {0, width}, cache, nullptr);
     }
     cuda_synchronize();
+    // RMSNorm of +/-1 with unit gain rounds back to +/-1 before RoPE.
+    if (rotate) {
+        for (int t = 0; t < 2; ++t) {
+            for (int head = 0; head < kKVHeads; ++head) {
+                for (int j = 0; j < 64; ++j) {
+                    const int i    = t * h + head * d + j;
+                    const double a = bf16_to_f32(x[i]), b = bf16_to_f32(x[i + 64]);
+                    const double angle = (start + t) * std::pow(1.e7, -double(j) / 64.);
+                    x[i]      = f32_to_bf16(float(a * std::cos(angle) - b * std::sin(angle)));
+                    x[i + 64] = f32_to_bf16(float(b * std::cos(angle) + a * std::sin(angle)));
+                }
+            }
+        }
+    }
     const auto check = [&](const std::vector<std::uint16_t>& data, GuardedDeviceBuffer& device,
                            const char* label) {
         std::vector<std::uint8_t> expected(bytes, 0xa5);
@@ -1850,8 +1865,9 @@ int main(int argc, char** argv) {
         failures += run_projected_prefix(d, true);
         failures += run_projected_prefix(d, false);
     }
-    failures += run_projected_int8(false);
-    failures += run_projected_int8(true);
+    failures += run_projected_int8(false, false);
+    failures += run_projected_int8(false, true);
+    failures += run_projected_int8(true, true);
     failures += run_case(1, 0, kDFlashWindow - 1, true);
     failures += run_case(1, 1, 2 * kDFlashWindow - 1, true);
     failures += run_case(16, 7, 2 * kDFlashWindow - 2, true);

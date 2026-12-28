@@ -2324,9 +2324,9 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 5070 Ti | 832 | 2.97 | 1.94 | 1.344 | 1.541 | 3.395 |
 | 5090 | 832 | 3.00 | 1.97 | 1.325 | 1.542 | 3.247 |
 
-### WS71. Encode paired K/V G64 groups from the D128 producer's warp
+### WS71. Initial G64 producer experiment (superseded by WS71b–c)
 
-- **Regime and law.** Dense DFlash (without the second-generation
+- **Initial assumption (incorrect).** Dense DFlash (without the second-generation
   selector) requests INT8 G64 rings and paged caches at D128.
   The short CW04 writer forms eight-lane groups from materialized
   BF16 columns. Each key-transform warp already owns 128 K and V
@@ -2378,3 +2378,60 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 792 | 3.44 | 1.94 | 1.618 | 1.770 | 3.218 |
 | 5070 Ti | 792 | 3.48 | 2.20 | 1.438 | 1.636 | 3.645 |
 | 5090 | 792 | 3.51 | 2.23 | 1.479 | 1.629 | 3.316 |
+
+### WS71b. Correct the INT8 consumer audit and preserve Qwen's key rounding
+
+- **Regime and law.** The previous experiment used Dense projections,
+  but the Dense planner allocates BF16 caches. The actual D128 INT8
+  path is ordinary Qwen DFlash. Its key is normalized and rounded to
+  BF16 *before* the fixed D128 rotation, again rounded, then encoded.
+  A FOLD full layer omits the rotation. Match the pairs and warp tree
+  of the existing D128 RMSNorm, use one warp per head to encode the
+  two 64-wide groups of K and V from the same register pairs. Avoid
+  a full normalized scratch plane, the in-place rotation and the
+  suffix work. Replace the unneeded Dense INT8 path.
+- **Prediction (frozen 2026-12-28).** Against cc4403641 RMSNorm, the
+  applicable single-tensor RoPE and 204042aee G64 append, expect
+  0.32–0.72x elapsed at 1..16 columns and 0.52–0.90x at 128.
+  Also time single-K rmsnorm_rope plus append, which skips the
+  intermediate rounding. Require >=1.05x per target and identical
+  K/V codes and scales to the production sequence including FOLD.
+- **WS71c (frozen before build).** A first local screen reached
+  1.002x on a FOLD case. Compile out all rotations and their
+  shared table for that route. Also measure packing halves back to
+  four-code stores with two half-warp maxima per head, trading
+  four shuffles for shorter reduction chains. Expect 5–15% less
+  time on unrotated prefixes and 0–10% on rotating ones.
+- **Local screen.** A compile-time switch for rotation kept the
+  no-RoPE layer free of phase work. Four-code stores with a
+  half-warp maximum beat two-code stores in every group median
+  on the 4070 Ti. Public guarded tests passed with FP64 rotation,
+  64-wide groups, scale underflow and zero groups in both layouts.
+- **A/B.** Two ABBA passes on each board. Warmed CUDA graphs
+  of 24 calls through 16 columns or eight calls above, median of
+  nine events per arm. Ratio of mean A to mean B, median times
+  in us. B=1/4/8 and W=1/2/5/8/12/16/32/128 up to 128 total
+  columns. Full, partial, one-token and empty commits, page
+  crossings, rings of 2048/4096, selector changes on replay.
+  Compare complete code and scale planes to the ordinary
+  three-stage route, plus independent host encoding checks.
+- **Observed.** 2376/2376 reached 1.05x, range 1.229–4.650x.
+  Full commits alone 756/756 1.229–1.838x. Unrotated paged
+  FOLD commits 594/594 1.229–2.763x. Separately, 1782/1782
+  rotating cells were 1.195–3.398x versus in-place single-K
+  rmsnorm_rope and 204042aee. That comparison omits the
+  intermediate rounding and is a timing reference only.
+  Original BF16 binary text stayed identical on sm75/86/89/120a.
+  Exclude the earlier incompatible Dense G64 experiment.
+
+| GPU | Cells | A us | B us | Min | Median | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| GV100 | 264 | 6.55 | 4.15 | 1.229 | 1.612 | 4.253 |
+| 2080 Ti | 264 | 5.16 | 3.11 | 1.279 | 1.679 | 4.650 |
+| 3090 | 264 | 4.76 | 2.88 | 1.376 | 1.695 | 4.000 |
+| 4060 Ti | 264 | 3.54 | 2.13 | 1.291 | 1.677 | 4.009 |
+| 4070 Ti | 264 | 3.50 | 2.13 | 1.437 | 1.664 | 3.998 |
+| 4070 Ti Super | 264 | 3.67 | 2.18 | 1.419 | 1.681 | 3.944 |
+| 4090 | 264 | 3.84 | 2.28 | 1.537 | 1.728 | 3.895 |
+| 5070 Ti | 264 | 3.99 | 2.46 | 1.504 | 1.641 | 3.970 |
+| 5090 | 264 | 4.02 | 2.43 | 1.488 | 1.666 | 4.076 |

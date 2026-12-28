@@ -44,37 +44,91 @@ struct QuantizedPrefix : ProjectedPrefix {
     __half* value_scales;
 };
 
-__device__ __forceinline__ void quantize_prefix_pair(const float (&k)[4], const float (&v)[4],
-                                                     std::int8_t* k_dst, std::int8_t* v_dst,
-                                                     __half* k_scale, __half* v_scale, int lane) {
-    float a = 0, b = 0;
-    // Each half-warp owns one contiguous 64-channel group of this head.
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        a = fmaxf(a, fabsf(k[j]));
-        b = fmaxf(b, fabsf(v[j]));
+// The RMSNorm warp owns pairs (2*i, 2*i+1) and (64+2*i, 65+2*i).
+// Transpose once into four consecutive codes per lane. Each half-warp
+// can then compute its G64 scale without a whole-warp exchange.
+__device__ __forceinline__ void encode_group(float2 lo, float2 hi, std::int8_t* dst, __half* scale,
+                                             int lane) {
+    const auto u     = __floats2bfloat162_rn(lo.x, lo.y);
+    const auto a     = load_vec<unsigned>(&u);
+    const auto v     = __floats2bfloat162_rn(hi.x, hi.y);
+    const auto b     = load_vec<unsigned>(&v);
+    const auto a0    = __shfl_sync(kFullWarpMask, a, (lane & 15) * 2);
+    const auto b0    = __shfl_sync(kFullWarpMask, b, (lane & 15) * 2);
+    const auto a1    = __shfl_sync(kFullWarpMask, a, (lane & 15) * 2 + 1);
+    const auto b1    = __shfl_sync(kFullWarpMask, b, (lane & 15) * 2 + 1);
+    const auto first = lane < 16 ? a0 : b0, second = lane < 16 ? a1 : b1;
+    const auto x = __bfloat1622float2(load_vec<__nv_bfloat162>(&first));
+    const auto y = __bfloat1622float2(load_vec<__nv_bfloat162>(&second));
+    const auto q = kv_cache_int8_quant_params(
+        warp_max<16>(fmaxf(fmaxf(fabsf(x.x), fabsf(x.y)), fmaxf(fabsf(y.x), fabsf(y.y)))));
+    alignas(4) std::int8_t codes[4] = {kv_cache_int8_quant_code(x.x, q.inverse_scale),
+                                       kv_cache_int8_quant_code(x.y, q.inverse_scale),
+                                       kv_cache_int8_quant_code(y.x, q.inverse_scale),
+                                       kv_cache_int8_quant_code(y.y, q.inverse_scale)};
+    store_vec(dst + lane * 4, load_vec<std::uint32_t>(codes));
+    if ((lane & 15) == 0) scale[lane >> 4] = q.scale;
+}
+
+template <bool Paged, bool Rotate>
+__device__ __forceinline__ void append_quantized_head(const QuantizedPrefix& p, std::int64_t t,
+                                                      std::int64_t row, int selector, int head,
+                                                      int lane) {
+    constexpr int D   = 128;
+    const auto offset = head * D + lane * 2;
+    const auto* key   = p.key + t * p.k_stride + offset;
+    const auto* value = p.value + t * p.v_stride + offset;
+    const auto pair   = [](const __nv_bfloat16* x) {
+        return __bfloat1622float2(load_vec<__nv_bfloat162>(x));
+    };
+    __shared__ float cosines[64], sines[64];
+    if (Rotate && threadIdx.x < 64) {
+        dflash_rope_sincos(p.positions, static_cast<int>(t), threadIdx.x, &sines[threadIdx.x],
+                           &cosines[threadIdx.x]);
     }
-    a                = warp_max<16>(a);
-    b                = warp_max<16>(b);
-    const auto key   = kv_cache_int8_quant_params(a);
-    const auto value = kv_cache_int8_quant_params(b);
-    alignas(4) std::int8_t kc[4], vc[4];
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        kc[j] = kv_cache_int8_quant_code(k[j], key.inverse_scale);
-        vc[j] = kv_cache_int8_quant_code(v[j], value.inverse_scale);
+    const auto a  = pair(key);
+    const auto b  = pair(key + 64);
+    const auto wa = pair(p.k_norm + lane * 2);
+    const auto wb = pair(p.k_norm + lane * 2 + 64);
+    // Keep the D128 reduction order and the BF16 boundary before rotation.
+    const float sum    = warp_reduce_sum(a.x * a.x + a.y * a.y + b.x * b.x + b.y * b.y);
+    float inv          = lane == 0 ? rsqrtf(sum * (1.f / D) + p.eps) : 0.f;
+    inv                = __shfl_sync(kFullWarpMask, inv, 0);
+    const auto rounded = [](float x, float y) {
+        return __bfloat1622float2(__floats2bfloat162_rn(x, y));
+    };
+    auto lo = rounded(a.x * inv * wa.x, a.y * inv * wa.y);
+    auto hi = rounded(b.x * inv * wb.x, b.y * inv * wb.y);
+    if constexpr (Rotate) {
+        __syncthreads();
+        const int i      = lane * 2;
+        const auto first = lo;
+        lo               = rounded(first.x * cosines[i] - hi.x * sines[i],
+                                   first.y * cosines[i + 1] - hi.y * sines[i + 1]);
+        hi               = rounded(hi.x * cosines[i] + first.x * sines[i],
+                                   hi.y * cosines[i + 1] + first.y * sines[i + 1]);
     }
-    store_vec(k_dst, load_vec<unsigned>(kc));
-    store_vec(v_dst, load_vec<unsigned>(vc));
-    if ((lane & 15) == 0) {
-        *k_scale = key.scale;
-        *v_scale = value.scale;
+
+    auto* keys   = reinterpret_cast<std::int8_t*>(p.cache_k);
+    auto* values = reinterpret_cast<std::int8_t*>(p.cache_v);
+    auto* sk     = p.key_scales;
+    auto* sv     = p.value_scales;
+    if constexpr (!Paged) {
+        // A ring lane stores all its codes, then the two scales of every head row.
+        const auto rows = static_cast<std::int64_t>(p.pitch) * 8;
+        keys += selector * rows * (D + 4);
+        values += selector * rows * (D + 4);
+        sk = reinterpret_cast<__half*>(keys + rows * D);
+        sv = reinterpret_cast<__half*>(values + rows * D);
+        row -= selector * rows;
     }
+    encode_group(lo, hi, keys + row * D, sk + row * 2, lane);
+    encode_group(pair(value), pair(value + 64), values + row * D, sv + row * 2, lane);
 }
 
 // The eight warps share the angle table for a live token. Each warp normalizes
 // and rotates one key, then writes both rows to the same resolved cache address.
-template <int D, bool Paged, class Params = ProjectedPrefix>
+template <int D, bool Paged, class Params = ProjectedPrefix, bool Rotate = true>
 __global__ void __launch_bounds__(256) append_projected_prefix_kernel(Params p) {
     constexpr int E  = D / 32;
     const int batch  = blockIdx.y;
@@ -93,6 +147,11 @@ __global__ void __launch_bounds__(256) append_projected_prefix_kernel(Params p) 
         row             = (static_cast<std::int64_t>(head) * p.pitch + page) * 64 + (pos & 63);
     } else {
         row = (static_cast<std::int64_t>(selector) * 8 + head) * p.pitch + (pos & (p.capacity - 1));
+    }
+    if constexpr (std::is_same_v<Params, QuantizedPrefix>) {
+        static_assert(D == 128);
+        append_quantized_head<Paged, Rotate>(p, t, row, selector, head, lane);
+        return;
     }
     const auto dst = row * D + lane * E;
 
@@ -122,34 +181,6 @@ __global__ void __launch_bounds__(256) append_projected_prefix_kernel(Params p) 
         const float other = __shfl_xor_sync(kFullWarpMask, x[j], 16);
         x[j]              = fmaf(x[j], cosines[i], (lane < 16 ? -other : other) * sines[i]);
     }
-    if constexpr (std::is_same_v<Params, QuantizedPrefix>) {
-        static_assert(D == 128);
-        float k[4], v[4];
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            k[j]        = __bfloat162float(__float2bfloat16_rn(x[j]));
-            float value = __bfloat162float(p.value[t * p.v_stride + f + j]);
-            if (p.v_bias) value += __bfloat162float(p.v_bias[f + j]);
-            v[j] = __bfloat162float(__float2bfloat16_rn(value));
-        }
-        auto* keys   = reinterpret_cast<std::int8_t*>(p.cache_k);
-        auto* values = reinterpret_cast<std::int8_t*>(p.cache_v);
-        auto* sk     = p.key_scales;
-        auto* sv     = p.value_scales;
-        if constexpr (!Paged) {
-            // A ring lane stores all its codes, then the two scales of every head row.
-            const auto rows   = static_cast<std::int64_t>(p.pitch) * 8;
-            const auto offset = selector * rows * (D + 4);
-            keys += offset;
-            values += offset;
-            sk = reinterpret_cast<__half*>(keys + rows * D);
-            sv = reinterpret_cast<__half*>(values + rows * D);
-            row -= selector * rows;
-        }
-        const auto scale = 2 * row + (lane >> 4);
-        const auto off   = D * row + 4 * lane;
-        quantize_prefix_pair(k, v, keys + off, values + off, sk + scale, sv + scale, lane);
-    } else {
 #pragma unroll
         for (int j = 0; j < E; j += 2) {
             *reinterpret_cast<__nv_bfloat162*>(p.cache_k + dst + j) =
@@ -164,7 +195,6 @@ __global__ void __launch_bounds__(256) append_projected_prefix_kernel(Params p) 
             *reinterpret_cast<std::uint32_t*>(p.cache_v + dst + j) =
                 bf16x2_bits_to_f16x2_bits(load_vec<std::uint32_t>(&v));
         }
-    }
 }
 
 } // namespace ninferno::ops::detail

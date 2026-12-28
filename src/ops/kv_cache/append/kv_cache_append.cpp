@@ -125,7 +125,7 @@ detail::KVCacheAppendPrefixPlan validate_projected(const KVCachePrefixProjection
                                                    const Tensor& positions, const Tensor& counts,
                                                    const Tensor& selectors,
                                                    KVCacheAppendPrefixExecutionEnvelope envelope,
-                                                   int d) {
+                                                   int d, bool quantized) {
     const auto plan =
         validate_metadata(positions, counts, selectors, envelope, positions.ne[0], positions.ne[1]);
     const auto columns = static_cast<std::int64_t>(positions.ne[0]) * positions.ne[1];
@@ -137,7 +137,7 @@ detail::KVCacheAppendPrefixPlan validate_projected(const KVCachePrefixProjection
     for (const Tensor* x : {&src.k, &src.v}) {
         require_shape(*x, kKVHeads * d, static_cast<int>(columns), 1, 1, kPrefixAppendOp,
                       "projection");
-        if (x->dtype != DType::BF16 || !aligned_to(x->data, 16) || x->nb[0] != 2 ||
+        if (x->dtype != DType::BF16 || !x->data || !aligned_to(x->data, 16) || x->nb[0] != 2 ||
             x->nb[1] < 2 * kKVHeads * d || x->nb[1] % 16 != 0 ||
             x->nb[1] > std::numeric_limits<std::int64_t>::max() / columns) {
             throw std::invalid_argument("kv_cache_append_prefix: invalid projected K/V columns");
@@ -150,9 +150,21 @@ detail::KVCacheAppendPrefixPlan validate_projected(const KVCachePrefixProjection
             throw std::invalid_argument("kv_cache_append_prefix: invalid projection weight");
         }
     };
+    using Transform = KVCachePrefixProjection::Transform;
+    vector(src.k_norm, d, DType::BF16);
+    if (quantized) {
+        if ((src.transform != Transform::DraftRope && src.transform != Transform::DraftFold) ||
+            src.k_bias.data || src.v_bias.data || src.inv_freq.data || src.rotary_scale != 1.f ||
+            !aligned_to(src.k_norm.data, 4)) {
+            throw std::invalid_argument("kv_cache_append_prefix: invalid G64 draft transform");
+        }
+        return plan;
+    }
+    if (src.transform != Transform::Dense) {
+        throw std::invalid_argument("kv_cache_append_prefix: expected dense transform");
+    }
     if (src.k_bias.data) vector(src.k_bias, kKVHeads * d, DType::BF16);
     if (src.v_bias.data) vector(src.v_bias, kKVHeads * d, DType::BF16);
-    vector(src.k_norm, d, DType::BF16);
     vector(src.inv_freq, d / 2, DType::FP32);
     return plan;
 }
@@ -308,7 +320,8 @@ void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor&
         }
     }
     const auto plan =
-        validate_projected(source, positions, counts, table_rows, envelope, cache.head_dim);
+        validate_projected(source, positions, counts, table_rows, envelope, cache.head_dim,
+                           cache.storage == KvCacheStorage::Int8Group64);
     detail::append_projected_prefix_launch(source, positions, counts, table_rows, cache.k_pages,
                                            cache.v_pages, &cache.block_tables,
                                            cache.block_tables.ne[0], cache.k_pages.ne[2], plan,
@@ -324,7 +337,7 @@ void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor&
         throw std::invalid_argument("kv_cache_append_prefix: expected eight KV heads");
     }
     const auto plan =
-        validate_projected(source, positions, counts, lanes, envelope, cache.head_dim);
+        validate_projected(source, positions, counts, lanes, envelope, cache.head_dim, cache.int8);
     detail::append_projected_prefix_launch(source, positions, counts, lanes, cache.k, cache.v,
                                            nullptr, static_cast<int>(cache.capacity),
                                            static_cast<int>(cache.padded_capacity), plan, stream);

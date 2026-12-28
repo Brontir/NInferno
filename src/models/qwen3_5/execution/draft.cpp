@@ -292,6 +292,44 @@ void append_context_impl(Context& state, const Tensor& features, const Tensor& p
                 ops::linear_pair(layer_context, weight.context_key.weight,
                                  weight.context_value.weight, key_flat, value_flat,
                                  state.execution.device.stream);
+                // For short G64 prefixes the producer normalizes and rounds K, optionally
+                // rotates it, then encodes K and V in the cache layout. FOLD full layers
+                // keep unrotated keys. DFlash2 has its own materialization above.
+                if (layer_columns <= 128 && config.attention.head_dim == 128 &&
+                    config.attention.num_key_value_heads == 8 && config.rope_theta == 1.e7F) {
+                    const auto index = config.compact_layer_index(layer);
+                    const bool quantized =
+                        local_layer ? dflash_state(state).local_layer(index).int8
+                                    : dflash_state(state).full_batch_layer(index).storage ==
+                                          KvCacheStorage::Int8Group64;
+                    if (quantized) {
+                        using Transform = ops::KVCachePrefixProjection::Transform;
+                        const ops::KVCachePrefixProjection source{
+                            key_flat,
+                            value_flat,
+                            {},
+                            {},
+                            weight.key_norm,
+                            {},
+                            config.rms_norm_eps,
+                            1.f,
+                            local_layer || config.fold_window == 0 ? Transform::DraftRope
+                                                                   : Transform::DraftFold};
+                        const Tensor p = layer_positions.view({layer_width, batch});
+                        if (local_layer) {
+                            ops::kv_cache_append_prefix(source, p, local_counts, lanes,
+                                                        local_envelope,
+                                                        dflash_state(state).local_layer(index),
+                                                        state.execution.device.stream);
+                        } else {
+                            ops::kv_cache_append_prefix(source, p, commit_counts, table_rows,
+                                                        envelope,
+                                                        dflash_state(state).full_batch_layer(index),
+                                                        state.execution.device.stream);
+                        }
+                        continue;
+                    }
+                }
                 Tensor key = layer_roots.key.view({dimension(config.attention.head_dim),
                                                    dimension(config.attention.num_key_value_heads),
                                                    layer_columns});
