@@ -4514,6 +4514,117 @@ smaller than the envelope. Timing includes count resolution and output stores.
 | All targets | 6.583 | 4.385 | 1.501× | 0.954× | 14637/14688 |
 | D64 Q64 | 7.272 | 4.669 | 1.558× | 0.978× | 7335/7344 |
 | D128 Q32 | 5.959 | 4.119 | 1.447× | 0.954× | 7302/7344 |
+### AV. Reduce an exact BF16 vocabulary winner as one word
+
+- **Regime.** Tiled `ops::argmax` after the draft or greedy verification head (Gemma 4 MTP,
+  Qwen4 and Qwen3.8). Full 248077/248320 rows and shortlist 131072, 1 to 16 columns.
+  An Op after the head, outside the linear gap map. One use per proposed token on the
+  Gemma 4 draft path (`src/models/gemma4/mtp_round.cu`), no assumed share of serving time.
+- **Law.** A first warp reduction takes ten shuffles in five dependent rounds, each comparing
+  floats and ids. The first warp repeats it over the warp winners. In the baseline
+  `be4cf0f8b` tiled kernel (CUDA 13.2, -O3, cuobjdump), the first CTA barrier is at 0x590
+  on sm_86 and sm_89 and 0x680 on sm_120a, 89 and 104 instruction slots from entry.
+  `isa_facts.json` puts a dependent shuffle at 26, 27 and 31 clocks. At 485 CTAs of 16
+  warps per full column, four schedulers per SM and the boost clocks in `gpu_facts.json`,
+  the issue estimate to the barrier alone is 1.24 us on 3090, 2.00 on 4060 Ti, 1.18 on
+  5070 Ti and 0.49 on 5090. The 496154 logit bytes at peak cost 0.53, 1.72, 0.55 and
+  0.28 us when cold. No change to those bytes, launch cost, the barrier or the inter-CTA
+  competition. A short call can be limited by the launch and the incumbent load.
+- **Variant.** BF16 occupies the high 16 bits of the ordered score. Put the inverted tile
+  offset below it. A single unsigned warp maximum replaces each reduction on sm_80 and up,
+  five shuffle/max pairs on older devices. Keep the existing tiles and compare full ids at
+  the atomic update. No extra storage or launch.
+- **Prediction, frozen 2026-12-27.** Budget 25-40 slots to the barrier. Allow most of the
+  saved issue to overlap memory and fixed costs. Ratios of new to old median Op time, both
+  heads, with the shortest calls most exposed to launch cost:
+  | Board | C=1,2 | C=4,8 | C=9,16 |
+  |---|---|---|---|
+  | 3090, 5070 Ti | 0.80-1.00 | 0.65-0.90 | 0.65-0.93 |
+  | 4060 Ti | 0.85-1.00 | 0.80-0.95 | 0.80-0.95 |
+  | 5090 | 0.88-1.00 | 0.75-0.95 | 0.72-0.95 |
+- **A/B and gates, frozen.** ABBA, same compiler and flags, `ninferno_argmax_bench --shape
+  full --cols 4`, both shapes and all columns above. Check aggregate 128/120 as controls.
+  Require 1.05x or more on the geometric mean of full C=4,8,9,16 per board, at least half the
+  minimum predicted saving per band with a positive lower bound, no repeatable regression
+  over 2% elsewhere. Check misses against memory traffic, launch cost and the atomic tail.
+  Require exact ids from `ninferno_argmax_test`, including NaN, signed zeros, infinities,
+  ties across tiles, padded rows, stale cells and CUDA Graph replay. No serving speed claim.
+- **Method.** RTX cards, Release, CUDA 13.4, ABBA vs `be4cf0f8b`. Each time is the mean
+  of two runs per build. Each run reports its median. AY repeats this protocol.
+- **A/B.** Op medians, us as in AY.
+
+| GPU | Shape | 1 | 2 | 4 | 8 | 9 | 16 | max |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 3090 | full | 4.97 → 4.26 | 7.49 → 5.92 | 12.72 → 9.81 | 23.35 → 17.77 | 25.68 → 20.32 | 43.73 → 33.68 | 334.29 → 250.37 |
+| 3090 | shortlist | 4.65 → 4.02 | 5.70 → 4.93 | 8.63 → 7.05 | 14.69 → 11.52 | 15.38 → 11.87 | 25.57 → 19.07 | 178.12 → 124.60 |
+| 4060 Ti | full | 6.38 → 4.79 | 10.96 → 7.91 | 20.10 → 14.13 | 38.48 → 26.68 | 39.69 → 28.94 | 69.19 → 49.88 | 543.25 → 388.74 |
+| 4060 Ti | shortlist | 4.35 → 3.52 | 6.82 → 5.33 | 11.82 → 8.98 | 21.77 → 16.23 | 22.49 → 17.44 | 38.51 → 29.58 | 276.42 → 210.40 |
+| 5070 Ti | full | 4.41 → 3.85 | 6.96 → 5.59 | 12.22 → 9.79 | 22.79 → 18.28 | 24.13 → 19.80 | 41.52 → 33.76 | 320.11 → 258.68 |
+| 5070 Ti | shortlist | 3.82 → 3.58 | 4.82 → 4.22 | 7.86 → 6.65 | 13.97 → 11.54 | 14.96 → 12.23 | 25.10 → 20.33 | 176.69 → 140.12 |
+| 5090 | full | 3.67 → 3.33 | 4.13 → 3.81 | 6.62 → 5.58 | 11.93 → 9.72 | 15.57 → 15.50 | 25.48 → 26.61 | 187.26 → 207.52 |
+| 5090 | shortlist | 3.45 → 2.81 | 3.51 → 3.22 | 4.70 → 4.22 | 7.03 → 6.08 | 8.15 → 7.73 | 12.12 → 11.70 | 73.55 → 75.53 |
+
+- **Decision.** Keep the packed reduction only, supersede the grid by AY.
+  Full C=4,8,9,16 geometric mean speedups were 1.293, 1.406, 1.236 and 1.088.
+  Even so the 5090 lost at full C=16 (25.48 → 26.61 us) and C=128
+  (187.25 → 207.52 us). The switch to 128 threads exposed too many competing tiles.
+
+### AY. One 512-row tile for every multi-CTA argmax
+
+- **Regime.** AV's BF16 reduction at every column count. Keep the same direct kernel at
+  512 valid rows or fewer. Compare to `be4cf0f8b` and report AV separately.
+- **Evidence.** AV failed its controls. In `ninferno_argmax_bench` ABBA on RTX 5090 the
+  full head at C=8 took 11.93 to 9.72 us, but C=16 took 25.48 to 26.61, C=128 took
+  187.26 to 207.52, and shortlist C=120 took 73.55 to 75.53. The corresponding wide
+  calls gained on 3090 and 4060 Ti. The static counts to AV's barrier were 32 slots on
+  sm_86 and sm_89, 42 on sm_120a (two above the estimate).
+- **Law.** At C=9 the inherited rule quadruples the full head's CTA count per column
+  from 485 to 1939 and doubles the shortlist's from 256 to 512. The warp reductions
+  over logits cost the same. The second reductions, the contenders and their dependent
+  reads of the incumbent multiply. On 5090 the time per extra full column in AV rose
+  from 1.04 us (C=4 to 8) to 1.61 us (C=9 to 128). Check this explanation by changing
+  only the tile count in that band.
+- **Variant.** Remove both vocabulary exceptions. Keep the measured 512 threads, one BF16
+  each. Four items per thread with 256 threads leaves 128 CTAs on the 170-SM 5090 for a
+  single shortlist column. Four with 128 threads preserves the CTA count but leaves
+  only six warps per SM on average there. No additional buffer or launch.
+- **Prediction, frozen 2026-12-27.** At C<=8 expect AV's times within 3%. Extend its C=4
+  to 8 slope at fixed tile size, allowing 15% for the grid tail, clock and cache. Median
+  us, centers for C=9/16/128 full and C=9/16/120 shortlist:
+  | Board | Full | Shortlist |
+  |---|---|---|
+  | RTX 3090 | 19.8 / 33.7 / 257 | 12.6 / 20.5 / 137 |
+  | RTX 4060 Ti | 29.8 / 51.8 / 403 | 18.0 / 30.7 / 219 |
+  | RTX 5090 | 10.8 / 18.0 / 134 | 6.5 / 9.8 / 58 |
+  - For transfer to RTX 5070 Ti, allow the 5090's 2x bandwidth and 2.4x SM issue
+    advantage (`gpu_facts.json`), 1.5-2.4x its times once launch is included.
+- **Acceptance and refutation, frozen.** Same ABBA, columns, exact-id tests and
+  per-board speed gates as AV against the original baseline. Require at least half the
+  predicted saving at full C=16 and 128 on 5090. A repeatable regression over 2% in
+  either head against baseline rejects the rule. Report any loss against AV too.
+- **A/B.** Mean of Op medians, us. The last column is 128 for full, 120 for shortlist.
+
+| GPU | Shape | 1 | 2 | 4 | 8 | 9 | 16 | max |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 3090 | full | 5.08 → 4.26 | 7.51 → 5.89 | 12.73 → 9.75 | 23.36 → 17.66 | 25.60 → 19.50 | 43.82 → 33.15 | 333.83 → 248.49 |
+| 3090 | shortlist | 4.65 → 4.01 | 5.70 → 4.91 | 8.63 → 7.02 | 14.69 → 11.45 | 15.38 → 12.56 | 25.58 → 20.52 | 178.20 → 138.76 |
+| 4060 Ti | full | 6.57 → 4.75 | 10.98 → 7.86 | 20.18 → 14.03 | 38.56 → 26.48 | 39.78 → 29.52 | 69.56 → 51.20 | 544.77 → 399.45 |
+| 4060 Ti | shortlist | 4.35 → 3.50 | 6.83 → 5.30 | 11.83 → 8.93 | 21.81 → 16.15 | 22.53 → 17.98 | 38.55 → 30.64 | 276.75 → 218.79 |
+| 5070 Ti | full | 4.41 → 3.87 | 6.96 → 5.56 | 12.22 → 9.76 | 22.77 → 18.22 | 24.18 → 20.39 | 41.53 → 35.05 | 320.17 → 269.98 |
+| 5070 Ti | shortlist | 3.81 → 3.53 | 4.82 → 4.22 | 7.86 → 6.64 | 13.98 → 11.52 | 14.96 → 12.83 | 25.11 → 21.38 | 176.89 → 150.86 |
+| 5090 | full | 3.67 → 3.28 | 4.15 → 3.81 | 6.63 → 5.59 | 11.96 → 9.72 | 15.60 → 10.80 | 25.52 → 17.82 | 187.76 → 129.80 |
+| 5090 | shortlist | 3.45 → 2.81 | 3.52 → 3.21 | 4.71 → 4.22 | 7.05 → 6.09 | 8.16 → 6.67 | 12.17 → 9.80 | 73.86 → 57.05 |
+
+- **Decision.** Keep vs the shipping baseline. Full C=4,8,9,16 geometric mean
+  speedups were 1.316, 1.399, 1.218 and 1.319. Versus the rejected AV, the
+  fixed tile gives back some aggregate speed on smaller boards, e.g. 3090 shortlist
+  C=120 goes from 124.6 to 138.8 us, still below the original 178.2. No board or
+  vocabulary lookup. NaN, signed-zero and cross-tile tie tests passed. Nsight
+  Systems counted 71 tiled argmax launches on a Qwen3.8 27B MTP trace on 3090.
+
+One sample on the 3090 during AY flagged software thermal slowdown at 55 C.
+No sample flagged hardware thermal slowdown. The shuffle fallback below sm_80
+has not been timed.
 
 ### AM. The ring tile: a verify's weight read once, by every SM, to the end (PR B): built before its entry
 - **Regime.** A dense projection of a speculative round: 5 to 64 tokens (streams × (drafts + 1)), GGUF
