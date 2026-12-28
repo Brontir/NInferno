@@ -597,11 +597,10 @@ struct DownOutput {
 // an e4m3 scale has at most five significant bits and stays inside the BF16
 // exponent range, so the decoded tile is the stored weight exactly; the divisor
 // is applied to the FP32 accumulator.
-constexpr int kA16BM      = 64;  // packed columns
 constexpr int kA16BN      = 128; // weight rows
 constexpr int kA16BK      = 64;
 constexpr int kA16Stages  = 2;
-constexpr int kA16Threads = 256; // 2 (M) x 4 (N) warps, 32 x 32 each
+constexpr int kA16Threads = 256; // eight warps across M and N
 
 enum class A16Mode { GateUp, Down };
 
@@ -622,32 +621,40 @@ struct A16Traits<A16Mode::Down> {
     static constexpr int kRowBlocks  = kHidden / kA16BN;
 };
 
+template <int Columns>
 struct A16Shared {
-    __nv_bfloat16 activation[kA16Stages][kA16BM * kA16BK];
+    __nv_bfloat16 activation[kA16Stages][Columns * kA16BK];
     std::uint8_t codes[kA16Stages][kA16BN * kA16BK / 2];
     std::uint8_t scales[kA16Stages][kA16BN * 4];
     __nv_bfloat16 weight[kA16BN * kA16BK];
 };
 
-template <A16Mode Mode>
+template <A16Mode Mode, int Columns>
 __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
     const __nv_bfloat16* __restrict__ activation, const int* __restrict__ packed_token,
     const int* __restrict__ offsets, Jobs jobs, const std::uint8_t* __restrict__ codes,
     const std::uint8_t* __restrict__ scales, const float* __restrict__ divisors,
     __nv_bfloat16* __restrict__ output) {
-    using Traits          = A16Traits<Mode>;
+    static_assert(Columns == 16 || Columns == 32 || Columns == 64);
+    // Keep eight warps and the same K16 accumulation order. Each warp
+    // computes 16x16, 16x32 or 32x32 according to the live column bound.
+    constexpr int kMmaM     = Columns == 64 ? 2 : 1;
+    constexpr int kMmaN     = Columns == 16 ? 2 : 4;
+    constexpr int kRowWarps = kA16BN / (kMmaN * 8);
+    constexpr int kLoads    = Columns == 64 ? 2 : 1;
+    using Traits            = A16Traits<Mode>;
     constexpr int kKTiles = Traits::kK / kA16BK;
-    __shared__ __align__(16) A16Shared shared;
+    __shared__ __align__(16) A16Shared<Columns> shared;
     if (!jobs.live()) { return; }
     const int tid         = static_cast<int>(threadIdx.x);
     const int warp        = tid >> 5;
     const int lane        = tid & 31;
-    const int warp_m      = warp >> 2;
-    const int warp_n      = warp & 3;
+    const int warp_m      = warp >> (kRowWarps == 4 ? 2 : 3);
+    const int warp_n      = warp & (kRowWarps - 1);
     const int expert      = jobs.expert();
     const int column_base = jobs.column_base();
     const int begin       = offsets[expert];
-    const int active      = min(kA16BM, offsets[expert + 1] - begin - column_base);
+    const int active      = min(Columns, offsets[expert + 1] - begin - column_base);
     const int block_row   = static_cast<int>(blockIdx.x);
 
     // Weight row of a local row of the tile, in the stacked plane.
@@ -661,12 +668,12 @@ __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
         }
     };
 
-    // Activation rows: two sixteen-byte chunks a thread, resolved once for the
+    // Activation rows: up to two sixteen-byte chunks a thread, resolved once for the
     // whole job.
-    const __nv_bfloat16* source_row[2];
-    int source_bytes[2];
+    const __nv_bfloat16* source_row[kLoads];
+    int source_bytes[kLoads];
 #pragma unroll
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kLoads; ++i) {
         const int item   = tid + i * kA16Threads;
         const int column = item >> 3;
         const bool live  = column < active;
@@ -681,13 +688,14 @@ __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
 
     auto stage = [&](int slot, int k_tile) {
 #pragma unroll
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < kLoads; ++i) {
             const int item   = tid + i * kA16Threads;
             const int column = item >> 3;
             const int chunk  = item & 7;
-            cp_async_zfill<16, Cache::cg>(
-                &shared.activation[slot][column * kA16BK + gemm_swz64(column, chunk * 8)],
-                source_row[i] + k_tile * kA16BK + chunk * 8, source_bytes[i]);
+            if (Columns >= 32 || item < Columns * 8)
+                cp_async_zfill<16, Cache::cg>(
+                    &shared.activation[slot][column * kA16BK + gemm_swz64(column, chunk * 8)],
+                    source_row[i] + k_tile * kA16BK + chunk * 8, source_bytes[i]);
         }
         // Codes: 128 rows x 32 bytes, two 16-byte chunks a row.
         {
@@ -732,7 +740,7 @@ __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
         cp_commit();
     }
 
-    float acc[2][4][4] = {};
+    float acc[kMmaM][kMmaN][4] = {};
     const int a_row    = (lane & 7) + (((lane >> 3) & 1) << 3);
     const int a_col    = (lane >> 4) << 3;
     const int b_row    = lane & 7;
@@ -747,23 +755,23 @@ __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
         __syncthreads();
 #pragma unroll
         for (int k16 = 0; k16 < kA16BK / 16; ++k16) {
-            unsigned a[2][4];
+            unsigned a[kMmaM][4];
 #pragma unroll
-            for (int m = 0; m < 2; ++m) {
-                const int row = warp_m * 32 + m * 16 + a_row;
+            for (int m = 0; m < kMmaM; ++m) {
+                const int row = warp_m * (kMmaM * 16) + m * 16 + a_row;
                 ldmatrix_x4(a[m][0], a[m][1], a[m][2], a[m][3],
                             smem_addr(&shared.activation[slot][row * kA16BK +
                                                                gemm_swz64(row, k16 * 16 + a_col)]));
             }
 #pragma unroll
-            for (int n = 0; n < 4; ++n) {
-                const int row = warp_n * 32 + n * 8 + b_row;
+            for (int n = 0; n < kMmaN; ++n) {
+                const int row = warp_n * (kMmaN * 8) + n * 8 + b_row;
                 unsigned b[2];
                 ldmatrix_x2(
                     b[0], b[1],
                     smem_addr(&shared.weight[row * kA16BK + gemm_swz64(row, k16 * 16 + b_col)]));
 #pragma unroll
-                for (int m = 0; m < 2; ++m) {
+                for (int m = 0; m < kMmaM; ++m) {
                     mma_bf16(acc[m][n][0], acc[m][n][1], acc[m][n][2], acc[m][n][3], a[m][0],
                              a[m][1], a[m][2], a[m][3], b[0], b[1]);
                 }
@@ -776,20 +784,20 @@ __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
     cp_wait<0>();
     __syncthreads();
 
-    // Epilogue through shared memory: [64 columns][128 rows] FP32 after the
+    // Epilogue through shared memory: [Columns][128 rows] FP32 after the
     // divisor.
-    static_assert(sizeof(A16Shared) >= kA16BM * (kA16BN + 4) * sizeof(float));
+    static_assert(sizeof(A16Shared<Columns>) >= Columns * (kA16BN + 4) * sizeof(float));
     auto* tile          = reinterpret_cast<float*>(&shared);
     constexpr int kPad  = kA16BN + 4;
     const float inverse = 1.0F / divisors[expert];
     const int gid       = lane >> 2;
     const int lid       = lane & 3;
 #pragma unroll
-    for (int m = 0; m < 2; ++m) {
+    for (int m = 0; m < kMmaM; ++m) {
 #pragma unroll
-        for (int n = 0; n < 4; ++n) {
-            const int column                    = warp_m * 32 + m * 16 + gid;
-            const int row                       = warp_n * 32 + n * 8 + 2 * lid;
+        for (int n = 0; n < kMmaN; ++n) {
+            const int column                    = warp_m * (kMmaM * 16) + m * 16 + gid;
+            const int row                       = warp_n * (kMmaN * 8) + n * 8 + 2 * lid;
             tile[column * kPad + row]           = acc[m][n][0] * inverse;
             tile[column * kPad + row + 1]       = acc[m][n][1] * inverse;
             tile[(column + 8) * kPad + row]     = acc[m][n][2] * inverse;
@@ -798,8 +806,8 @@ __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
     }
     __syncthreads();
     if constexpr (Mode == A16Mode::GateUp) {
-        // 64 columns x 64 products, eight a thread-task.
-        for (int task = tid; task < kA16BM * (kA16BN / 2) / 8; task += kA16Threads) {
+        // Columns x 64 products, eight a thread-task.
+        for (int task = tid; task < Columns * (kA16BN / 2) / 8; task += kA16Threads) {
             const int column = task >> 3;
             const int j8     = (task & 7) * 8;
             if (column < active) {
@@ -817,7 +825,7 @@ __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
             }
         }
     } else {
-        for (int task = tid; task < kA16BM * kA16BN / 8; task += kA16Threads) {
+        for (int task = tid; task < Columns * kA16BN / 8; task += kA16Threads) {
             const int column = task >> 4;
             const int r8     = (task & 15) * 8;
             if (column < active) {
@@ -918,16 +926,28 @@ void launch_slice(const __nv_bfloat16* router_input, const __nv_bfloat16* expert
     const Jobs jobs{job_experts, job_columns, job_count};
     if (options.route == Route::PrefillA16) {
         auto* middle = static_cast<__nv_bfloat16*>(ws.middle.data);
-        a16_grouped_kernel<A16Mode::GateUp>
-            <<<dim3(A16Traits<A16Mode::GateUp>::kRowBlocks, jobs_bound), kA16Threads, 0, stream>>>(
-                expert_input, packed_token, offsets, jobs, codes_of(weights.gate_up),
-                scales_of(weights.gate_up), divisors_of(weights.gate_up), middle);
-        CUDA_CHECK(cudaGetLastError());
-        a16_grouped_kernel<A16Mode::Down>
-            <<<dim3(A16Traits<A16Mode::Down>::kRowBlocks, jobs_bound), kA16Threads, 0, stream>>>(
-                middle, packed_token, offsets, jobs, codes_of(weights.down),
-                scales_of(weights.down), divisors_of(weights.down), expert_out);
-        CUDA_CHECK(cudaGetLastError());
+        // A token's top-eight experts are distinct. Hence a job has at
+        // most min(tokens, kJobColumns) columns even under full overlap.
+        const auto launch = [&]<int Columns>() {
+            // At least one full CTA of input copies for the longer K walk.
+            constexpr int gate_columns = Columns < 32 ? 32 : Columns;
+            a16_grouped_kernel<A16Mode::GateUp, gate_columns>
+                <<<dim3(A16Traits<A16Mode::GateUp>::kRowBlocks, jobs_bound), kA16Threads, 0,
+                   stream>>>(expert_input, packed_token, offsets, jobs, codes_of(weights.gate_up),
+                             scales_of(weights.gate_up), divisors_of(weights.gate_up), middle);
+            CUDA_CHECK(cudaGetLastError());
+            a16_grouped_kernel<A16Mode::Down, Columns>
+                <<<dim3(A16Traits<A16Mode::Down>::kRowBlocks, jobs_bound), kA16Threads, 0,
+                   stream>>>(middle, packed_token, offsets, jobs, codes_of(weights.down),
+                             scales_of(weights.down), divisors_of(weights.down), expert_out);
+            CUDA_CHECK(cudaGetLastError());
+        };
+        if (tokens <= 16)
+            launch.template operator()<16>();
+        else if (tokens <= 32)
+            launch.template operator()<32>();
+        else
+            launch.template operator()<kJobColumns>();
     }
 #ifdef NINFERNO_WITHOUT_NVFP4
     else {

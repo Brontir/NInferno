@@ -1536,6 +1536,98 @@ times. No model-level timing is inferred.
 | RTX 5070 Ti | cyclic INT8 | 1.838 | 1.524 | 1.206× | 1.135× | 20/20 |
 | RTX 5090 | paged INT8 | 1.906 | 1.807 | 1.055× | 1.028× | 12/20 |
 | RTX 5090 | cyclic INT8 | 1.865 | 1.546 | 1.206× | 1.138× | 20/20 |
+### W3L003. Packed E2M1 weight expansion in Gemma grouped A16
+
+For the Gemma 4 exact-activation prefill projection, each
+128×64 tile expands 8192 weights with four nibble-pair
+conversions per lane load followed by eight scalar
+multiplies and four BF16 pair packs. The gap map has no
+per-gate MoE law. Here the measured unit is the existing
+grouped projection itself, including inactive jobs.
+Try four-way byte permutations over the two magnitude-byte
+tables, merging the signs separately and multiplying four
+BF16 pairs by one exact scale. Compare the existing native
+pair codec on supporting devices and an interleaved-nibble
+FP16 path. Gate and down are one mechanism. Forecast
+1.15–1.40× where instruction count dominates (Ampere / Ada),
+1.02–1.15× with native widening. Require all output bytes,
+≥1.05× geometric mean against the fastest equivalent and
+no repeatable loss over 2%. Check finite scale bytes, signed
+zero, token tails, skewed jobs and full tiles on both sides.
+
+### W3L004. Gemma A16 live-column compression
+
+The W3L003 register lookup alone reached 4–5% on the
+3090 and parity on the 5070 Ti, below acceptance. The
+grouped projection always builds 64 columns, including
+one- and two-column gate jobs. For T≤32 each expert can
+receive at most T assignments because selection emits
+distinct experts per token. Packing the tile to 32 live
+columns halves activation storage and MMA count. To cover
+T≤16 try an eight-warp layout with one 16×16 accumulator
+per warp, reducing scratch from 42 to 29 KiB per CTA.
+Try a generic multiple-strip loop over each job too.
+Predict 1.15–1.40× on the sparse window, with much less
+gain on broad jobs. Keep only regimes with 1.05× against
+the best same-order comparator, no repeated loss >2%,
+byte identity on partial and full rows, and no new jobs.
+
+The 32-column launch gained 1.15–1.62× on both projections
+at short widths. A wider call still has many narrow jobs,
+especially at 512 tokens or fewer (mean at most 32 columns
+per expert across 128). Test complementary 16/64, 32/64
+and 16/32/64 grids over the same read-only jobs, each
+CTA exiting unless its job fits its exclusive band.
+Compare the entire launch sequence, including empty
+blocks, with the original 64-column grid, and test
+clustered and uniform assignments separately. Expect
+1.10–1.45× on balanced sparse calls. Reject a broad
+second launch if its overhead is visible on packed jobs.
+
+A second grid did not transfer to clustered jobs on
+the 5070 Ti (0.91× at T128 down). Keep a single launch
+per projection. Use the smallest of 16/32/64 that can
+hold every distinct token of a job. Keep the 64-column
+grid above 32 tokens, even if some jobs are narrow.
+Retest every small width, cluster and scatter IDs, and
+measure unchanged controls. Predict 1.15–1.6× geometric
+mean for the two projections together.
+
+On Ada the 16-column gate projection lost as much as 10%
+with spread tokens. The down projection retained its full
+gain. A 16-column producer only needs 128 activation
+copies, leaving half of the 256 threads idle for the
+copy, while 32 columns require exactly one per thread.
+Try that minimum for gate/up with K2816, retaining the
+16-column case for the K704 down projection. Make the
+bounds check compile away when all threads copy to keep
+the full-column control stable. Same acceptance gates.
+
+Final decision: retain live-column compression at the
+single-launch bounds above. For both projections on
+3090, 4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti
+and 5090, all 616 active board/layout/width pairs and
+70 stock-width controls matched every output byte and
+the guard. Two paired ABBA runs of nine warmed graph
+event samples per leg gave 1.481× geometric mean against
+the shipped 64-column kernel, worst 0.986×. Board means
+were 1.362–1.724×. Controls averaged 1.000×. Timing
+covers deterministic finite operands, T1–32 random
+distinct experts plus six clustered and spread widths.
+The A16 public graph/oracle test passed on 5070 Ti with
+the replacement object. These are isolated projection
+measurements. Gains depend on use of the A16 route.
+
+Public reachability correction: only the two SM120a
+builds in this fleet admit the native Gemma4 expert
+banks. The other timings above are isolated portability
+checks. The public wrapper rejects non-native builds
+before dispatch. On 5070 Ti and 5090 the same runs give
+1.518× geometric mean over 176 active pairs, minimum
+1.013×. The 20 stock-width controls averaged 1.001×.
+T1–16 exercises A16 through the invariant route (1.691×).
+At T17–32 the A16Only profile also reaches this kernel
+(1.363×). A4 and SIMT calls see no speedup.
 
 ### R. Q6_K W4A8 halves weighed in the integer domain (#1116, #1126): removed
 - Regime: generic W4A8 prefill, Q6_K, T 32-512, every dense W4A8 tile (classic `w4a8_kernel` and producer-warp
