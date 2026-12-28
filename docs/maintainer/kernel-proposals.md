@@ -2534,6 +2534,15 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   reads the last three projected inputs of the entire row when committing. At L=64,256 expect
   1.5–5x (2–8 μs and 5–25 μs on Ada), limited by 11 input loads per eight outputs and repeated
   weights. L<16 retains the previous code.
+
+## WFM03 — Mamba2 recurrent scan, static subdivision
+
+- **Frozen regime and law.** For a supported power-of-two state above eight, the existing launch
+  rule chooses exactly eight lanes per output row. Every lane still derives its group via runtime
+  division, computes dynamic stage strides, and takes a variable-trip shuffle loop. Deduce those
+  constants directly from EPT, preserving the lane assignment and floating-point reduction order.
+  At H=64, P=64, N=128, G=8 expect 1.08–1.5x for T=1,64,256 (3–18, 30–150, 100–560 μs on Ada).
+  Retain the runtime subdivision at EPT=1.
   Inputs follow the NemotronH geometry in tests/ops/test_mamba2.cpp and
   src/models/nemotron_h/pass.cu. No isolated gap-map price yet. Brackets from
   src/ops/mamba2/mamba2.cu and the 34–128 SM Ada range in src/core/data/gpu_facts.json.
@@ -2561,3 +2570,30 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 12.679 → 2.812 | 4.508× | 47.725 → 3.663 | 13.031× | 0.976× |
 
 - **Decision.** The first tile alone touches persistent history. Other tiles use the preceding three immutable projection columns. The owner commits the last three projected inputs of the full row. Rows shorter than 16 or too long for the CUDA grid keep a sequential loop. The convolution still waits for the producer before reading its inputs. A conservative overlap guard includes the entire projection stride. All timed buffers are separate. The guard was added after timing and exercised by the standalone test suite. Exact A/B checks passed. The harness also checked FP64 convolution outputs and state, permuted slots, strided input, no bias, partial tiles and raw input recording without committing state.
+- **Revision.** Static subdivision alone gave 0.823x and 0.805x on RTX 4070 Ti at
+  L=1 and 128 states, FP32 and BF16 respectively. Reject the general change.
+  A decode step has no next tile. For one-token rows of 128-state cells, eliminate
+  both shared-memory barriers and the staged loops. Keep eight lanes per output,
+  three reduction shuffles and 16 FP32 FMAs in order. The cost is repeated reads
+  of B, C and dt. Expect 1.1–1.5x for the 64-head, 64-value example, FP32 and BF16,
+  with other sequence lengths and folded passes unaffected.
+- **Observed.** L=1, H=64, P=64, N=128, G=8, B=1. Mode 0 denotes FP32 state and 1 BF16. The minimum includes unchanged longer calls and different state sizes.
+  Two independent A/B/B/A sweeps on each board. A and B are the means of each side's
+  four leg medians in microseconds (nine CUDA graph replays per leg). A is be4cf0f8b.
+  The last column is the minimum ratio of means across all 16 timed cells
+  for that GPU, including the other shapes. Repeated buffers, isolated kernels,
+  deterministic generated inputs, no model-level throughput claim.
+
+| GPU | FP32 (μs) | A/B | BF16 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 7.957 → 5.952 | 1.337× | 9.515 → 7.829 | 1.215× | 0.996× |
+| RTX 2080 Ti | 7.632 → 6.043 | 1.263× | 9.385 → 7.272 | 1.291× | 0.991× |
+| RTX 3090 | 4.427 → 3.477 | 1.273× | 5.291 → 4.416 | 1.198× | 0.994× |
+| RTX 4060 Ti | 6.528 → 5.013 | 1.302× | 7.969 → 6.299 | 1.265× | 0.999× |
+| RTX 4070 Ti | 4.395 → 3.968 | 1.108× | 5.333 → 4.789 | 1.114× | 0.950× |
+| RTX 4070 Ti SUPER | 4.136 → 3.584 | 1.154× | 5.163 → 4.733 | 1.091× | 0.992× |
+| RTX 4090 | 3.371 → 2.816 | 1.197× | 4.267 → 3.637 | 1.173× | 0.997× |
+| RTX 5070 Ti | 4.690 → 3.260 | 1.438× | 4.775 → 3.338 | 1.430× | 0.997× |
+| RTX 5090 | 2.557 → 2.379 | 1.075× | 2.724 → 2.301 | 1.184× | 0.997× |
+
+- **Decision.** For 128-state cells, a one-column update consumes B and C directly, preserving the original eight lanes per output and accumulation order. Multi-token, record-only and folded calls retain the tiled path. RTX 4070 Ti N=16 controls initially gave 0.950× and 0.968× at L=1 and 65. Four additional ABBA sweeps brought the six-run ratios to 0.983× and 0.986×. The table keeps the first two sweeps. Exact A/B checks passed. The harness also checked byte-exact FP32 and BF16 updates and output against the original scan, including permuted slots and unchanged tiled controls.
