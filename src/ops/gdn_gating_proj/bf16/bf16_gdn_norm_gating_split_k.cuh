@@ -352,27 +352,14 @@ __device__ __forceinline__ void gdn_split_norms(const GdnSplitCall& c, unsigned 
     }
 }
 
-// Fold CTA: a line of outputs for each half of its warps (kLines), once every part is there; kPairs
-// such pairs of lines at once. A load takes four rows of a split, a warp's load four splits; those
-// kChains after them follow in kLoads (a wide call's chains have added them already).
+// A wide fold takes one line per warp. A narrow fold still takes a line per four warps,
+// which also sum the splits every kChains apart before the pairwise reduction.
 template <bool kWide, bool SeparateFold = false>
 __device__ __forceinline__ void gdn_split_folds(const GdnSplitCall& c, unsigned char* smem,
                                                 int fold) {
     using namespace gdn_split;
-    constexpr int kHalf = kWarps / kLines, kPairs = kWide ? kWideLines / kLines : 1,
-                  kLoads = kWide ? 1 : kMostD / kColumns / kChains;
-    static_assert(4 * kHalf == kChains);
-    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, lines = lines_of(c.H),
-              rows = 2 * c.H;
-    int line[kPairs];
-#pragma unroll
-    for (int p = 0; p < kPairs; ++p) line[p] = kLines * (kPairs * fold + p) + warp / kHalf;
-    const int part = 4 * (warp % kHalf) + (lane >> 3);
-    bool on[kPairs];
-#pragma unroll
-    for (int p = 0; p < kPairs; ++p) on[p] = line[p] < lines * c.tokens;
     if constexpr (!SeparateFold) {
-        if (tid == 0) {
+        if (threadIdx.x == 0) {
             while (c.counted() < c.grid.parts()) {}
         }
         __syncthreads();
@@ -384,8 +371,41 @@ __device__ __forceinline__ void gdn_split_folds(const GdnSplitCall& c, unsigned 
         else
             return __ldcg(ptr);
     };
-    float4 v[kPairs][kLoads];
-    float scale[kPairs];
+    if constexpr (kWide) {
+        // A wide pass has one line per warp. Keep the two shuffle pairs
+        // and the four group sums below in the same order within each lane.
+        static_assert(kWideLines == kWarps && kChains == 16);
+        const int lane = threadIdx.x & 31, line = fold * kWarps + threadIdx.x / 32;
+        const int lines = lines_of(c.H), t = line / lines, row = (line % lines) * 32 + lane;
+        if (t >= c.tokens || row >= 2 * c.H) return;
+        const int kept  = c.kept<true>();
+        const float* at = c.partial + static_cast<std::int64_t>(line) * kept * 32 + lane;
+        float dot       = 0.0F;
+#pragma unroll
+        for (int q = 0; q < kChains; q += 4) {
+            const auto term = [&](int i) { return i < kept ? read(at + i * 32) : 0.0F; };
+            dot += (term(q) + term(q + 2)) + (term(q + 1) + term(q + 3));
+        }
+        dot *= read(c.scales<true>() + t);
+        const auto out = static_cast<std::int64_t>(t) * c.H;
+        if (row < c.H)
+            c.g[out + row] = -expf(c.a_log[row]) * softplus(dot + c.bias[row]);
+        else
+            c.beta[out + row - c.H] = sigmoid(dot);
+    } else {
+        constexpr int kHalf = kWarps / kLines, kPairs = 1, kLoads = kMostD / kColumns / kChains;
+        static_assert(4 * kHalf == kChains);
+        const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, lines = lines_of(c.H),
+                  rows = 2 * c.H;
+        int line[kPairs];
+#pragma unroll
+        for (int p = 0; p < kPairs; ++p) line[p] = kLines * (kPairs * fold + p) + warp / kHalf;
+        const int part = 4 * (warp % kHalf) + (lane >> 3);
+        bool on[kPairs];
+#pragma unroll
+        for (int p = 0; p < kPairs; ++p) on[p] = line[p] < lines * c.tokens;
+        float4 v[kPairs][kLoads];
+        float scale[kPairs];
 #pragma unroll
     for (int p = 0; p < kPairs; ++p) {
         const auto* parts = reinterpret_cast<const float4*>(
@@ -429,6 +449,7 @@ __device__ __forceinline__ void gdn_split_folds(const GdnSplitCall& c, unsigned 
             c.beta[out + row - c.H] = sigmoid(dot);
         }
     }
+    }
 }
 
 template <bool kQ8, int RowLimit = gdn_split::kMostRows>
@@ -446,8 +467,7 @@ __global__ __launch_bounds__(gdn_split::kThreads,
 __global__
 __launch_bounds__(gdn_split::kThreads) void gdn_control_fold_kernel(const GdnSplitCall c) {
     if (threadIdx.x == 0) pdl::trigger_dependents();
-    extern __shared__ __align__(16) unsigned char smem[];
-    gdn_split_folds<true, true>(c, smem, blockIdx.x);
+    gdn_split_folds<true, true>(c, nullptr, blockIdx.x);
 }
 
 // Four CTAs an SM, so that a board of 32 SMs holds a call of the 27B at once; two of a wide call's,

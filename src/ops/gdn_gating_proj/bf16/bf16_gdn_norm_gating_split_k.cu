@@ -67,8 +67,7 @@ void launch_pass(GdnSplitCall call, WorkspaceArena& workspace, cudaStream_t stre
             const auto parts = control_kernel<true>(call);
             parts<<<call.grid.parts(), kThreads, shared_bytes(call.H, call.tokens), stream>>>(call);
             CUDA_CHECK(cudaGetLastError());
-            constexpr int scratch = kWideLines / kLines * kWarps * 32 * sizeof(float);
-            gdn_control_fold_kernel<<<call.grid.folds, kThreads, scratch, stream>>>(call);
+            gdn_control_fold_kernel<<<call.grid.folds, kThreads, 0, stream>>>(call);
             CUDA_CHECK(cudaGetLastError());
             return;
         }
