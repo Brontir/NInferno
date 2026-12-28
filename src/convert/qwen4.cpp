@@ -439,7 +439,7 @@ void gdn(Builder& b, const std::string& p, const std::string& s, const OJson& c)
     // [query | key | value | z] rows: the GGUF's merged in_proj_qkvz (value and z regrouped by
     // value heads), or in_proj_qkv and in_proj_z, the checkpoint's and those of a GGUF that stores
     // the two in two encodings (gguf_model.cpp map_qwen4exp).
-    const bool apart = b.has(l + "in_proj_z.weight");
+    const bool apart = b.has(l + "in_proj_z.weight") || b.has(l + "in_proj_z.weight_packed");
     for (const auto& [role, start, rows] :
          {std::tuple{"query", std::uint64_t{0}, kg}, std::tuple{"key", kg, kg},
           std::tuple{"value", 2 * kg, vg}, std::tuple{"z", 2 * kg + vg, vg}}) {
@@ -515,14 +515,34 @@ void moe(Builder& b, Model& model, const std::string& p, const std::string& s, c
           {.inputs = {p + "ffn_input"}});
     b.group({m + "router", m + "shared_score"});
     std::vector<std::string> gate_up, downs;
+    // An expert's matrices by themselves, or all of them stacked in one tensor a role, gate rows
+    // above up rows, as an MTP block kept in BF16 beside NVFP4 layers has them.
+    const bool fused = b.has(sp + "experts.gate_up_proj");
     for (std::uint64_t expert = 0; expert < e; ++expert) {
         const auto ep = m + "experts/" + std::to_string(expert) + "/";
         const auto sx = sp + "experts." + std::to_string(expert) + ".";
-        for (const char* role : {"gate", "up"}) {
-            b.add(ep + role, sx + role + "_proj.weight", {ir, h}, {.inputs = {p + "ffn_input"}});
+        for (const std::uint64_t up : {0, 1}) {
+            const char* role = up == 0 ? "gate" : "up";
+            const auto first = (2 * expert + up) * ir;
+            if (fused) {
+                b.add(ep + role, sp + "experts.gate_up_proj", {ir, h},
+                      {.inputs       = {p + "ffn_input"},
+                       .source_shape = Shape{e * 2 * ir, h},
+                       .rows         = Spans{{first, first + ir}}});
+            } else {
+                b.add(ep + role, sx + role + "_proj.weight", {ir, h},
+                      {.inputs = {p + "ffn_input"}});
+            }
             gate_up.push_back(ep + role);
         }
-        b.add(ep + "down", sx + "down_proj.weight", {h, ir}, {.inputs = {ep + "product"}});
+        if (fused) {
+            b.add(ep + "down", sp + "experts.down_proj", {h, ir},
+                  {.inputs       = {ep + "product"},
+                   .source_shape = Shape{e * h, ir},
+                   .rows         = Spans{{expert * h, (expert + 1) * h}}});
+        } else {
+            b.add(ep + "down", sx + "down_proj.weight", {h, ir}, {.inputs = {ep + "product"}});
+        }
         downs.push_back(ep + "down");
     }
     model.expert_banks.push_back(b.group(gate_up));
@@ -826,6 +846,17 @@ void apply_qwen4_recipe(std::string_view name, Model& model, Recipe& recipe,
                       parameter.encoded_source(base, encoded_matrix_format(site.format)));
         recipe.set_policy(index, kept_policy(site));
     }
+    // The MoE op reads a bank, and the shared expert's gate over its up, as one stacked plane with
+    // a divisor a matrix, which the automatic packing would keep apart.
+    for (const auto& names : model.packing_groups) {
+        if (std::all_of(names.begin(), names.end(), [&](std::size_t i) {
+                const auto it = encoded.find(i);
+                return it != encoded.end() && it->second.format == QType::NVFP4 &&
+                       model.parameters[i].name.find("/moe/") != std::string::npos;
+            })) {
+            recipe.explicit_groups.push_back(names);
+        }
+    }
     qwen_drafter_recipe(model, recipe);
     for (std::size_t i = 0; i < model.parameters.size(); ++i) {
         const auto& n = model.parameters[i].name;
@@ -840,10 +871,10 @@ void apply_qwen4_recipe(std::string_view name, Model& model, Recipe& recipe,
     }
 }
 
-std::string default_qwen4_recipe(const OJson& config) {
+std::string default_qwen4_recipe(const OJson& config, bool nvfp4) {
     // The Hugging Face checkpoint (BF16 and FP8, ~60 GB) as NInferno's consumer quantization;
-    // a GGUF as published.
-    return names_of(config).hf ? "qwen4_q4" : "qwen4_published";
+    // a GGUF, and a checkpoint its publisher has brought to four bits, as published.
+    return names_of(config).hf && !nvfp4 ? "qwen4_q4" : "qwen4_published";
 }
 
 } // namespace ninferno::convert

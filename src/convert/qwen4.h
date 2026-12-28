@@ -41,6 +41,7 @@ namespace ninferno::convert {
 void apply_qwen4_recipe(std::string_view name, Model& model, Recipe& recipe,
                         const Checkpoint& base);
 
-[[nodiscard]] std::string default_qwen4_recipe(const OJson& config);
+// `nvfp4`: the checkpoint holds NVFP4 matrices, which run as published.
+[[nodiscard]] std::string default_qwen4_recipe(const OJson& config, bool nvfp4);
 
 } // namespace ninferno::convert
