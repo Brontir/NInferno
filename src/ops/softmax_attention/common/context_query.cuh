@@ -68,17 +68,23 @@ __device__ __forceinline__ int4 context_query_i8x8_bf16(const std::int8_t* codes
 }
 
 __device__ __forceinline__ int4 context_query_i8x8_f16(const std::int8_t* codes, float s) {
-    const int2 raw       = load_vec<int2>(codes);
-    const std::int8_t* c = reinterpret_cast<const std::int8_t*>(&raw);
-    unsigned packed[4];
+    // A biased byte under 0x6400 represents 1152 + c. Subtraction is
+    // exact for all signed bytes. With an FP16 input scale, the original
+    // float product fits in 19 significant bits. A half2 multiply rounds
+    // that same product directly to the destination precision.
+    const uint2 w    = load_vec<uint2>(codes);
+    const auto scale = __float2half2_rn(s);
+    const auto bias  = __float2half2_rn(1152.f);
+    unsigned p[4];
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        const __half2 h = __floats2half2_rn(static_cast<float>(c[2 * i]) * s,
-                                            static_cast<float>(c[2 * i + 1]) * s);
-        packed[i]       = *reinterpret_cast<const unsigned*>(&h);
+    for (int i = 0; i < 4; i++) {
+        unsigned bits =
+            __byte_perm((i < 2 ? w.x : w.y) ^ 0x80808080u, 0x64646464u, (i & 1) ? 0x4342 : 0x4140);
+        const auto x = __hsub2(*reinterpret_cast<const __half2*>(&bits), bias);
+        const auto y = __hmul2(x, scale);
+        p[i]         = *reinterpret_cast<const unsigned*>(&y);
     }
-    return make_int4(static_cast<int>(packed[0]), static_cast<int>(packed[1]),
-                     static_cast<int>(packed[2]), static_cast<int>(packed[3]));
+    return make_int4(p[0], p[1], p[2], p[3]);
 }
 
 __device__ __forceinline__ int context_query_swz(int row, int col) {
@@ -156,17 +162,16 @@ context_query_stage_i8_raw(std::int8_t* raw, __half* raw_scale, const std::int8_
                           context +
                               policy.context_index(context_tile, d, key0 + safe_row, safe_row),
                           live ? 8 : 0);
-        if (d == 0) {
-            const __half* scale =
-                scales + policy.scale_index(kv_head, key0, physical_page, safe_row, 0);
-            if constexpr (Geo::D == 128) {
-                cp_async_zfill<4>(raw_scale + 2 * row, scale, live ? 4 : 0);
-            } else {
-                // One G64 scale a row (D = 64) is 2 bytes, below cp.async's 4: a plain copy,
-                // published by the same barrier.
-                raw_scale[2 * row] = live ? *scale : __float2half(0.0f);
-            }
-        }
+    }
+    // Issue adjacent G64 scale pairs together. This does not depend on
+    // the code vector assigned to the thread in the loop above.
+    for (int row = tid; row < KeyBlock; row += Threads) {
+        const int use     = row < valid_keys ? row : 0;
+        const auto* scale = scales + policy.scale_index(kv_head, key0, physical_page, use, 0);
+        if constexpr (Geo::D == 128) {
+            cp_async_zfill<4>(raw_scale + 2 * row, scale, row < valid_keys ? 4 : 0);
+        } else
+            raw_scale[2 * row] = row < valid_keys ? *scale : __float2half(0.f);
     }
 }
 
