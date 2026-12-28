@@ -6,6 +6,7 @@
 #include "ops/kv_cache/append/k8v4_kernel.cuh"
 
 #include <cstdint>
+#include <stdexcept>
 
 namespace ninferno::ops::detail {
 namespace {
@@ -22,17 +23,10 @@ void launch_k8v4_for(const Tensor& k, const Tensor& v, const Tensor& positions, 
     auto* scale_v     = static_cast<std::uint8_t*>(cache.v_scale_pages.data);
     const int batch   = MultiBatch ? k.ne[3] : 1;
     const auto rows   = static_cast<std::int64_t>(tokens) * Geometry::KVHeads;
-    // Full append accepts contiguous byte views, including shifted code buffers.
     if ((reinterpret_cast<std::uintptr_t>(cache_v) & 3u) != 0) {
-        constexpr int FillWarps = kBlock / 32;
-        const dim3 grid(static_cast<unsigned>(div_up(rows, static_cast<std::int64_t>(FillWarps))),
-                        1, batch);
-        kv_cache_append_full_k8v4_kernel<Geometry, Metadata, MultiBatch, false, true>
-            <<<grid, kBlock, 0, stream>>>(static_cast<const __nv_bfloat16*>(k.data),
-                                          static_cast<const __nv_bfloat16*>(v.data),
-                                          static_cast<const std::int32_t*>(positions.data),
-                                          metadata, cache_k, cache_v, scale_k, scale_v, tokens);
-    } else if (kv_split_rotated_planes(rows * batch, device_class().sms)) {
+        throw std::invalid_argument("kv_cache_append_k8v4: a code plane off a 4-byte address");
+    }
+    if (kv_split_rotated_planes(rows * batch, device_class().sms)) {
         const dim3 grid(static_cast<unsigned>(rows / kKVRotatedSplitWarps), 2, batch);
         kv_cache_append_full_k8v4_kernel<Geometry, Metadata, MultiBatch, true>
             <<<grid, kKVRotatedSplitWarps * 32, 0, stream>>>(

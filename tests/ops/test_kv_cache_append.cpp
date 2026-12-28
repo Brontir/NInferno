@@ -372,7 +372,7 @@ void encode_full_group(const std::vector<float>& source, std::size_t source_base
 }
 
 int full_append_case(int kv_heads, KvCacheStorage storage, int tokens = 3,
-                     bool offset_source = false, bool offset_codes = false) {
+                     bool offset_source = false) {
     const TestCacheLayout layout = test_cache_layout(storage);
     const int first_position     = tokens >= 128 ? 61 : 63;
     const int logical_pages      = (first_position + tokens + kPage - 1) / kPage;
@@ -469,10 +469,8 @@ int full_append_case(int kv_heads, KvCacheStorage storage, int tokens = 3,
              {kFullHeadDim, kv_heads, tokens});
     Tensor position_tensor(d_positions.p, DType::I32, {tokens});
 
-    GuardedDeviceBuffer cache_k(k_code_count * dtype_size(layout.key.code_dtype),
-                                offset_codes ? 257 : 256);
-    GuardedDeviceBuffer cache_v(v_code_count * dtype_size(layout.value.code_dtype),
-                                offset_codes ? 257 : 256);
+    GuardedDeviceBuffer cache_k(k_code_count * dtype_size(layout.key.code_dtype));
+    GuardedDeviceBuffer cache_v(v_code_count * dtype_size(layout.value.code_dtype));
     GuardedDeviceBuffer scale_k(
         layout.key.scale_extent == 0 ? 1 : k_scale_count * dtype_size(layout.key.scale_dtype));
     GuardedDeviceBuffer scale_v(
@@ -1947,8 +1945,7 @@ int main(int argc, char** argv) {
     failures += full_append_case(2, KvCacheStorage::Nvfp4Group16, 129);
     failures += full_append_case(2, KvCacheStorage::Nvfp4Group16, 129, true);
     failures += full_append_case(4, KvCacheStorage::Nvfp4Group16, 3, true);
-    failures += full_append_case(2, KvCacheStorage::Nvfp4Group16, 129, false, true);
-    failures += full_append_case(4, KvCacheStorage::Fp8KeyNvfp4Value, 3, true, true);
+    failures += full_append_case(4, KvCacheStorage::Fp8KeyNvfp4Value, 3, true);
     failures += full_append_case(2, KvCacheStorage::Fp8KeyNvfp4Value, 127);
     failures += full_append_case(2, KvCacheStorage::Fp8KeyNvfp4Value, 128);
     failures += full_append_case(2, KvCacheStorage::Fp8KeyNvfp4Value, 129);

@@ -47,7 +47,7 @@ __device__ __forceinline__ void load_rotated_packet(const __nv_bfloat16* source,
     for (auto& v : values) v = __fmul_rn(v, 0x1p-4f);
 }
 
-template <typename Geometry, bool ByteStores>
+template <typename Geometry>
 __device__ __forceinline__ void store_rotated_packet(const float (&values)[8], std::uint8_t* codes,
                                                      std::uint8_t* scales, int physical_page,
                                                      int kv_head, int page_offset, int lane) {
@@ -59,11 +59,11 @@ __device__ __forceinline__ void store_rotated_packet(const float (&values)[8], s
         pairs[j] = make_float2(x, y);
         largest  = fmaxf(largest, fmaxf(fabsf(x), fabsf(y)));
     }
-    kv_cache_store_packet_nvfp4<Geometry, ByteStores>(pairs, largest, codes, scales, physical_page,
+    kv_cache_store_packet_nvfp4<Geometry>(pairs, largest, codes, scales, physical_page,
                                                       kv_head, page_offset, lane);
 }
 
-template <typename Geometry, bool Split = false, bool ByteStores = false>
+template <typename Geometry, bool Split = false>
 __device__ __forceinline__ void kv_cache_append_full_nvfp4_row(
     const __nv_bfloat16* __restrict__ k, const __nv_bfloat16* __restrict__ v,
     std::uint8_t* __restrict__ cache_k, std::uint8_t* __restrict__ cache_v,
@@ -73,20 +73,19 @@ __device__ __forceinline__ void kv_cache_append_full_nvfp4_row(
         float values[8];
         load_rotated_packet(k + kv_cache_nvfp4_src_index<Geometry>(kv_head, 0, token), lane,
                             values);
-        store_rotated_packet<Geometry, ByteStores>(values, cache_k, scale_k, physical_page, kv_head,
+        store_rotated_packet<Geometry>(values, cache_k, scale_k, physical_page, kv_head,
                                                    page_offset, lane);
     }
     if (!Split || blockIdx.y == 1) {
         float values[8];
         load_rotated_packet(v + kv_cache_nvfp4_src_index<Geometry>(kv_head, 0, token), lane,
                             values);
-        store_rotated_packet<Geometry, ByteStores>(values, cache_v, scale_v, physical_page, kv_head,
+        store_rotated_packet<Geometry>(values, cache_v, scale_v, physical_page, kv_head,
                                                    page_offset, lane);
     }
 }
 
-template <typename Geometry, typename Metadata, bool MultiBatch = false, bool Split = false,
-          bool ByteStores = false>
+template <typename Geometry, typename Metadata, bool MultiBatch = false, bool Split = false>
 __launch_bounds__(256) __global__
     void kv_cache_append_full_nvfp4_kernel(const __nv_bfloat16* __restrict__ k,
                                            const __nv_bfloat16* __restrict__ v,
@@ -119,7 +118,7 @@ __launch_bounds__(256) __global__
     const std::int32_t* block_table = metadata.block_table();
     int physical_page               = lane == 0 ? paged_kv_physical_page(block_table, position) : 0;
     physical_page                   = __shfl_sync(FullMask, physical_page, 0);
-    kv_cache_append_full_nvfp4_row<Geometry, Split, ByteStores>(
+    kv_cache_append_full_nvfp4_row<Geometry, Split>(
         k, v, cache_k, cache_v, scale_k, scale_v, token, kv_head, physical_page,
         position & kPagedKVPageMask, lane);
 }
