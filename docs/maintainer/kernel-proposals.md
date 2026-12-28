@@ -8059,3 +8059,21 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | RTX 5090 | 2.605 → 2.284 | 1.140× | 3.611 → 3.364 | 1.073× | 0.992× |
 
 - **Decision.** GV02 in 53b0e2023 already unrolls the spatial reduction and interleaves four feature stripes. Its speedup is excluded from these gains. The new path carries four to six standardized feature values per thread in registers through the RMS reduction, with a 2-D CTA grid, bounded 32-bit addresses and only a final stripe predicate. All other shapes use the shared-row path. The first register-only version dropped to 0.702× on Quadro GV100. 2-D indexing helped Blackwell but six stripes still dropped to 0.821× on Volta. Bounding addresses and leaving prior stripes unconditional recovered the long register schedule. There are small losses in individual cells, including H=1408 T=256, despite the overall win. Checked all output and guard bytes against both prior implementations, including partial stripes with just one extra channel. Additional correctness controls exercise H=1 through 8192 and windows 1, 2 and 3.
+
+### W3S03 (2026-12-28) — parallel Gemma 4 prefill route publication
+
+- **Regime.** Gemma 4 MoE prefill, 17–4096 tokens, selection and local counts.
+- **Counted law.** Eight ranks already reside in every lane. One lane issues all eight
+  scale reads, local atomic reservations and 24 output stores. Distribute these across
+  eight lanes and keep each route's existing normalization and expert tie order.
+- **Frozen gate.** Expect 1.08x median from fewer transactions. Require median >=1.05x
+  across GPU families and no repeatable >2% losses on concentrated, tied or spread routes.
+  Require exact IDs, same floating weights, bijective local ranks and exact tile counts.
+- **Measured.** CUDA graph ABBA, two repetitions, nine GPUs from GV100 to RTX 5090,
+  18 slice sizes from 1 to 4096 including short final slices, spread/tied/clustered routes.
+  Bounding partial loads by the actual prefill split count plus rank-parallel publication
+  gave 1.209x median (1.097–1.493x), all 486 cells >=1.05x. On RTX 4060 Ti and 5090
+  respectively the split bound alone gave 1.074x and 1.050x median, parallel stores alone
+  1.081x and 1.155x in exploratory 17–4096 sweeps. Host IDs, normalization, counts and
+  rank bijection passed. IDs and FP32 weights also matched the old kernel bit for bit.
+  Pre-Ampere runs exercise this kernel in isolation only. No grouped GEMMs timed.
