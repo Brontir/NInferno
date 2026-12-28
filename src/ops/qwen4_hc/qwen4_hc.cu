@@ -1474,6 +1474,9 @@ __device__ __forceinline__ float entry_value(const EntryNormParams& p, int t, in
 
 // R' (written unless Plain), the 1/rms of each stream, BF16 gamma * R' / rms: a CTA a stream a
 // column.
+// Cache the residual where a lane's complete tile fits in eight registers.
+// Keep the original streaming loop for wider inputs.
+template <int Rounds, int Entry>
 __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParams p) {
     // A CTA a (stream, column), four consecutive channels a thread a pass.
     __shared__ float part[kNormThreads / 32];
@@ -1482,11 +1485,21 @@ __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParam
     pdl::wait_for_dependencies();
     const int s = blockIdx.x, t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const long long base = static_cast<long long>(t) * S * p.hidden + s * p.hidden;
-    float ss             = 0.0F;
-    for (int c = 4 * tid; c < p.hidden; c += 4 * kNormThreads) {
+    if constexpr (Entry >= 0) p.entry = Entry;
+    float ss = 0.0F;
+    float4 retained[Rounds ? Rounds : 1], weights[Rounds ? Rounds : 1];
+
+    for (int c = 4 * tid, i = 0; Rounds ? i < Rounds : c < p.hidden; c += 4 * kNormThreads, ++i) {
+        if constexpr (Rounds > 0) {
+            if (c >= p.hidden) continue;
+        }
         float r[4];
 #pragma unroll
         for (int j = 0; j < 4; ++j) { r[j] = entry_value(p, t, s, c + j); }
+        if constexpr (Rounds > 0) {
+            weights[i]  = *reinterpret_cast<const float4*>(p.gamma + s * p.hidden + c);
+            retained[i] = make_float4(r[0], r[1], r[2], r[3]);
+        }
         if (p.res_out != nullptr) {
             *reinterpret_cast<float4*>(p.res_out + base + c) = make_float4(r[0], r[1], r[2], r[3]);
         }
@@ -1505,13 +1518,41 @@ __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParam
     __syncthreads();
     const float* res = p.res_out != nullptr ? p.res_out : p.res_in;
     const float rs   = rstd_s;
-    for (int c = 4 * tid; c < p.hidden; c += 4 * kNormThreads) {
-        const float4 r    = *reinterpret_cast<const float4*>(res + base + c);
-        const float4 g    = *reinterpret_cast<const float4*>(p.gamma + s * p.hidden + c);
+    for (int c = 4 * tid, i = 0; Rounds ? i < Rounds : c < p.hidden; c += 4 * kNormThreads, ++i) {
+        if constexpr (Rounds > 0) {
+            if (c >= p.hidden) continue;
+        }
+        const float4 r = Rounds ? retained[i] : *reinterpret_cast<const float4*>(res + base + c);
+        const float4 g =
+            Rounds ? weights[i] : *reinterpret_cast<const float4*>(p.gamma + s * p.hidden + c);
         const unsigned w0 = bf16_pair(r.x * rs * g.x, r.y * rs * g.y);
         const unsigned w1 = bf16_pair(r.z * rs * g.z, r.w * rs * g.w);
         *reinterpret_cast<uint2*>(p.xn + base + c) = make_uint2(w0, w1);
     }
+}
+
+template <int Rounds>
+auto fixed_entry(int entry) {
+    switch (static_cast<Qwen4HcEntry>(entry)) {
+    case Qwen4HcEntry::Combine:
+        return entry_norm_kernel<Rounds, static_cast<int>(Qwen4HcEntry::Combine)>;
+    case Qwen4HcEntry::Init:
+        return entry_norm_kernel<Rounds, static_cast<int>(Qwen4HcEntry::Init)>;
+    case Qwen4HcEntry::Widen:
+        return entry_norm_kernel<Rounds, static_cast<int>(Qwen4HcEntry::Widen)>;
+    default:
+        return entry_norm_kernel<Rounds, static_cast<int>(Qwen4HcEntry::Plain)>;
+    }
+}
+
+void launch_entry(EntryNormParams p, int tokens, cudaStream_t stream) {
+    // Cache across the reduction only on small grids, where the extra
+    // registers do not constrain the number of resident blocks.
+    const auto kernel = tokens > 16 || tokens * S > device_class().sms ? entry_norm_kernel<0, -1>
+                        : p.hidden <= 4 * kNormThreads                 ? fixed_entry<1>(p.entry)
+                        : p.hidden <= 8 * kNormThreads                 ? fixed_entry<2>(p.entry)
+                                                                       : entry_norm_kernel<0, -1>;
+    CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream}, kernel, p));
 }
 
 // lo = silu(y / 4) (BF16), inject = y / 4 (FP32) from the down projection's BF16 [N, T]: its
@@ -2251,8 +2292,7 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     e.gamma   = gamma;
     e.xn      = static_cast<__nv_bfloat16*>(xn.data);
     e.rstd    = rstd;
-    CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
-                                     entry_norm_kernel, e));
+    launch_entry(e, tokens, stream);
     linear(xn, weights.down, y, policy, workspace, stream);
     const long long ny = static_cast<long long>(weights.down.n) * tokens;
     CUDA_CHECK(
@@ -2418,8 +2458,7 @@ void qwen4_hc_group_rmsnorm(const Tensor& residual, const Tensor& weight, float 
     e.res_in = static_cast<const float*>(residual.data);
     e.gamma  = static_cast<const float*>(weight.data);
     e.xn     = static_cast<__nv_bfloat16*>(out.data);
-    CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
-                                     entry_norm_kernel, e));
+    launch_entry(e, tokens, stream);
 }
 
 } // namespace ninferno::ops
