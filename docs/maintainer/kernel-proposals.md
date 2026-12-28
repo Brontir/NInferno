@@ -1550,6 +1550,63 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   by side, 514 and 503 us at 1024; one CTA over all sixteen slices, 268 and 350, but 87 and 131 at
   32.
 
+### WL160–174, WL179–183. Wide Q4 proposal head, two resident producers
+
+- Gap. The optimized 131072 x 5120 Q4 LinearTopK projection at
+  T97–128 takes 80 steps of K64. Each step waits for both inputs,
+  publishes decoded weights and fences the CTA before overwriting
+  activations. K128 halves these counts but can lose a resident CTA.
+- Frozen on be4cf0f8b. Require exact score and ID bytes and at least
+  1.05x aggregate against the shipping producer, no repeatable losses
+  over 2%. Check the other active top-16 branch too. WL160–163 gained
+  only about 1.004x on the full Q8 and FP8 narrow heads. WL164–167
+  tried direct register prefetch and scaled mantissas in Q4, losing
+  up to 47%. WL168–174 overlapped the activation load with decode
+  and MMA. An extra X buffer reduced residency at T64–96. Even
+  preserving two CTAs lost up to 10.36% at narrow T where three
+  could fit. At T97–112 the legal K128 tile beat the pipelined K64
+  tile on every tested board in the pilot.
+- WL179. Predict 1.08–1.18x. Keep T through 96 at K128. On async
+  copy builds take a single K128 stage when two full shared
+  footprints including driver reserves fit per SM. Otherwise take
+  two K64 activation buffers and keep cooperative weight staging
+  where two such blocks fit. The decode barrier protects reuse
+  of the previous activation buffer. Preserve dot and sort order.
+- Results. Warm CUDA graphs, two ABBA runs, ten replays per leg,
+  medians then geometric means of the paired ratios. Full synthetic
+  Q4 head, permuted ID map, every T97–128. All 224 against stock
+  gave 1.0982x, minimum 1.0043x, 184 reached 1.05x. T97–112 gave
+  1.0838x, T113–120 1.1106x and T121–128 1.1147x.
+
+  | GPU | Geometric mean | Minimum |
+  | --- | ---: | ---: |
+  | 3090 | 1.0963 | 1.0591 |
+  | 4060 Ti | 1.0922 | 1.0728 |
+  | 4070 Ti | 1.1221 | 1.0915 |
+  | 4070 Ti Super | 1.0998 | 1.0706 |
+  | 4090 | 1.1241 | 1.0440 |
+  | 5070 Ti | 1.0774 | 1.0043 |
+  | 5090 | 1.0763 | 1.0184 |
+
+- The top-16 epilogue in d08ba1675 (same producer as 23c161c9)
+  prunes on the 128-column tile. WL179 alone gave 1.0263x over
+  that producer across these 56 cases, minimum 1.0054x. Combining
+  the two changes gave 1.0770x over that producer, minimum 1.0626x.
+  Taking the faster of the two shipping or proposed baselines per
+  case gives 1.0757x across all 224. Also including the unpublished
+  alternate staging depths gives 1.0509x, minimum 0.9796x with no
+  repeatable loss over 2%. The 35 earlier-width controls retained
+  their schedules but code generation changed, 1.0415x, minimum
+  0.9907x. These are excluded from the result.
+- T128 on 3090 took 3750.53 to 3216.26 us, on 5090 1220.02 to
+  1124.61 us. All partial keys and guards matched. On SM89 the
+  all-zero ties matched too, and the public linear_topk suite
+  passed with FP64 checks and graphs. A two-CTA T112/T128 probe
+  passed memcheck, synccheck and racecheck. Nsight Compute showed
+  T112 barrier stalls falling from 18.37% to 7.05%, occupancy
+  32.91% to 32.89%. At T128 the barrier fraction rose from 10.79%
+  to 13.23% even as the measured producer got faster.
+
 ### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
   above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).
