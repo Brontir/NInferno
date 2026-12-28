@@ -13543,3 +13543,32 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 2.358 → 1.476 | 2.618 → 1.508 | 1.643× | 1.598× |
 
 - **Decision.** Use the mapped reader through depth 32. Keep explicit transfer for larger requests or unavailable host mapping.
+### W3S12 (2026-12-28) — CLOCK expert admission
+
+- **Regime.** Offloaded MoE with a device expert cache, admitting calls up to 256
+  assignments. Repeated graph replay rotates eight request lists or repeats held IDs.
+- **Counted law.** Every miss reloads and writes the CLOCK hand, then walks as many as
+  2S+1 global reference bytes for S slots. Stage reference bytes in shared memory and
+  write back together. If a walk found every slot routed, the remaining failed walks
+  advance the hand once modulo S each. Preserve exact second chances and eviction order.
+- **Frozen gate.** Against W3S09 predict >=1.5x for rotating calls with sustained misses.
+  Require group median >=1.05x there, exact cache mappings, hand, refs and copy lists after
+  successive launches. No repeated >2% slowdown on steady hits or non-admitting controls.
+- **Second freeze.** Shared metadata alone lost up to 15% on hits and helped mainly
+  when a call exhausted every slot. Slot victims are unique within a call. Keep the
+  ordered CLOCK walk, defer each victim's six table replacements and two slot mappings
+  to parallel threads, and skip the serial missed-list walk when there are no misses.
+  Expect >=1.5x with sustained misses under the same correctness and control gates.
+- **Third freeze.** Deferred publication worked on cache calls, but the first version's
+  extra victim bookkeeping slowed CPU-only controls by up to 7.4%. Compile it out for
+  non-admitting mailbox calls. Keep >=1.05x on the primary route, requiring no repeated
+  >2% loss on the unchanged independent and CPU controls as well.
+- **Measured.** Two ABBA passes on nine GPUs from GV100 through RTX 5090. Keeping the
+  reference bits in place and deferring only writes gave 2.084x median (1.127–15.403x)
+  on 297 rotating working sets larger than the cache. With admission, 1727/1728 cells
+  reached >=1.05x, median 1.424x, including 1.298x on steady hits. Non-admitting controls
+  gave 0.986–1.008x. An earlier cleanup lost up to 3.8% there, removed by keeping the
+  original reference restoration. Separately, four-pass mailbox controls gave 1.033x
+  median, unrelated staging 1.000x. Eleven of those controls initially lost >2% twice,
+  none across all four passes. All maps, slot references, table entries, copy lists and
+  hand positions matched the host CLOCK simulation after each of eight successive calls.

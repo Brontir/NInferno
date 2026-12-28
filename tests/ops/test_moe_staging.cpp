@@ -198,12 +198,73 @@ void check_mailbox(DeviceContext& device, int tokens, int top_k) {
     }
 }
 
+// Three slots, one routed hit, and two more misses than can fit. Each unsuccessful
+// search still advances the hand once around the CLOCK plus one slot modulo its size.
+void check_clock(DeviceContext& device) {
+    constexpr int experts = 8, slots = 3;
+    std::vector<Byte> planes(experts * 16);
+    for (int e = 0; e < experts; ++e)
+        std::fill_n(planes.begin() + 16 * e, 16, static_cast<Byte>(e));
+    DeviceBuffer bank  = to_device(planes);
+    DeviceBuffer cache = to_device(std::vector<Byte>(planes.begin(), planes.begin() + 16 * slots));
+    auto* cached       = static_cast<Byte*>(cache.p);
+    std::vector<Entry> tables(6 * experts);
+    for (int e = 0; e < experts; ++e)
+        tables[e] = (e < slots ? cached : static_cast<Entry>(bank.p)) + 16 * e;
+    DeviceBuffer table     = to_device(tables), scratch(moe::kStagePlanBytes);
+    DeviceBuffer slot_of   = to_device_i32({0, 1, 2, -1, -1, -1, -1, -1}),
+                 expert_of = to_device_i32({0, 1, 2});
+    DeviceBuffer ref = to_device(std::vector<Byte>{1, 0, 1}), hand = to_device_i32({0});
+    moe::StageArgs a;
+    a.experts     = experts;
+    a.arena_begin = cached;
+    a.arena_end   = cached + cache.bytes;
+    a.plan        = scratch.p;
+    a.chunks[0] = a.chunks_per_expert = 1;
+    a.tables[0]                       = static_cast<const Entry*>(table.p);
+    a.tables[1]                       = a.tables[0] + 3 * experts;
+    a.cache.slots                     = slots;
+    a.cache.bank[0]                   = static_cast<Entry>(bank.p);
+    a.cache.plane[0] = a.cache.slot_bytes = 16;
+    a.cache.slot_base                     = cached;
+    a.cache.slot_of                       = static_cast<int*>(slot_of.p);
+    a.cache.expert_of                     = static_cast<int*>(expert_of.p);
+    a.cache.ref                           = static_cast<Byte*>(ref.p);
+    a.cache.hand                          = static_cast<int*>(hand.p);
+    const auto step = [&](std::vector<int> ids, std::vector<int> owners, int cursor,
+                          std::vector<Byte> refs) {
+        DeviceBuffer input = to_device_i32(ids);
+        a.ids              = static_cast<int*>(input.p);
+        a.assignments      = static_cast<int>(ids.size());
+        moe::launch_prefetch(a, 4, device.stream);
+        device.synchronize();
+        std::vector<int> location(experts, -1);
+        for (int e = 0; e < experts; ++e) tables[e] = static_cast<Entry>(bank.p) + 16 * e;
+        std::vector<Byte> contents(slots * 16);
+        for (int s = 0; s < slots; ++s) {
+            location[owners[s]] = s;
+            tables[owners[s]]   = cached + 16 * s;
+            std::fill_n(contents.begin() + 16 * s, 16, static_cast<Byte>(owners[s]));
+        }
+        if (from_device_i32(hand, 1)[0] != cursor ||
+            from_device_i32(slot_of, experts) != location ||
+            from_device_i32(expert_of, slots) != owners || from_device<Byte>(ref, slots) != refs ||
+            from_device<Byte>(cache, contents.size()) != contents ||
+            from_device<Entry>(table, tables.size()) != tables) {
+            throw std::runtime_error("incorrect CLOCK state or planes");
+        }
+    };
+    step({0, 3, 4, 5, 6}, {0, 3, 4}, 2, {1, 1, 1});
+    step({1, 7}, {7, 3, 1}, 1, {1, 0, 1});
+}
+
 } // namespace
 
 int main() {
     try {
         if (cuda_unavailable()) { return 77; }
         DeviceContext device;
+        check_clock(device);
         check_mailbox(device, 1, 8);
         check_mailbox(device, 5, 8);
         check_mailbox(device, 16, 8);
