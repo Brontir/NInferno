@@ -8,7 +8,6 @@
 #include "core/isa_facts.h"
 #include "core/launch_facts.h"
 #include "ops/generic/route_cost_constants.h"
-#include "spec/round_cost.h"
 
 #include <cmath>
 #include <cstdio>
@@ -30,7 +29,6 @@ void expect(bool ok, const std::string& what) {
 } // namespace
 
 int main() {
-    namespace sp = ninferno::spec;
     namespace rc = ninferno::ops::detail::generic::route_cost;
 
     // The one constant: Ada only, every other generation unknown (0).
@@ -43,16 +41,7 @@ int main() {
                rc::kLaunchNodeAda.value() == ninferno::launch_node_seconds("ada"),
            "provenance is in the route cost registry; no Holdout record until #635");
 
-    // Use site 1: the speculation round cost reads it.
-    expect(sp::kLaunchTime[0].generation == "ada" && sp::kLaunchTime[0].eta_dram == 0.946,
-           "kLaunchTime keeps Ada's DRAM share only");
-    const auto ada = sp::card_rates_of_board(0x2782);
-    expect(ada.launch_seconds == 1.5e-6 && ada.eta_dram == 0.946, "an Ada card reads 1.5e-6 s");
-    expect(sp::card_rates_of_board(0x2503).launch_seconds == 0.0 &&
-               sp::card_rates_of_board(0x2C05).launch_seconds == 0.0,
-           "Ampere and gb20x have no node");
-
-    // Use site 2: the route model's quantizer kernel is its own fact, not the node.
+    // The route model's quantizer kernel is its own fact, not the node.
     expect(rc::kQuantLaunchSeconds.value() == 1.7e-6, "quantizer launch stays 1.7e-6");
     expect(rc::kQuantLaunchSeconds.value() != ninferno::launch_node_seconds("ada"),
            "quantizer launch and graph node are different facts");

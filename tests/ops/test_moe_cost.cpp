@@ -87,6 +87,38 @@ void check(bool ok, const std::string& what) {
     }
 }
 
+// The W4A8 tiles' counts (moe_w4a8_ctas), at the clocks a sum and the DRAM banks an SM of the
+// boards they were measured on, and what their CTAs ask for: so many fit in 64 KiB, and no more. A
+// CTA takes 1 KiB beside what it asks for, in steps of 256 bytes.
+constexpr bool so_many_fit(int bytes, int ctas) {
+    const int taken = (moe::moe_w4a8_asked_bytes(bytes, ctas) + 1024 + 255) / 256 * 256;
+    return taken * ctas <= moe::kMoeHalfSharedBytes &&
+           taken * (ctas + 1) > moe::kMoeHalfSharedBytes;
+}
+
+static_assert(so_many_fit(15'360, 3) && so_many_fit(15'360, 4) && so_many_fit(30'720, 2));
+static_assert(moe::moe_w4a8_ctas(16, 0.18, 3.0) == 3);      // Q4_0, RTX 4090
+static_assert(moe::moe_w4a8_ctas(16, 0.165, 3.2) == 3);     // MXFP4, RTX 4070 Ti
+static_assert(moe::moe_w4a8_ctas(16, 0.168, 3.8) == 4);     // Q4_0, RTX 4060 Ti
+static_assert(moe::moe_w4a8_ctas(16, 0.151, 0.0) == 4);     // banks unknown
+static_assert(moe::moe_w4a8_ctas(16, 0.108, 7.3) == 4);     // Q4_K, RTX 5070 Ti
+static_assert(moe::moe_w4a8_ctas(16, 0.049, 7.3) == 0);     // IQ2_XXS, RTX 5070 Ti
+static_assert(moe::moe_w4a8_ctas(16, 0.128 / 2, 6.0) == 0); // NVFP4, RTX 5090
+static_assert(moe::moe_w4a8_ctas(16, 0.18 / 2, 3.0) == 4);  // NVFP4, RTX 4090
+static_assert(moe::moe_w4a8_ctas(16, 0.0, 0.0) == 0);       // rates unknown
+static_assert(moe::moe_w4a8_ctas(32, 0.18, 3.0) == 2 && moe::moe_w4a8_ctas(32, 0.05, 7.3) == 0 &&
+              moe::moe_w4a8_ctas(64, 0.18, 3.0) == 0);
+static_assert(moe::moe_w4a8_sums(QType::NVFP4) == 2 && moe::moe_w4a8_sums(QType::GGML_Q2_K) == 4 &&
+              moe::moe_w4a8_sums(QType::GGML_IQ2_XS) == 2 &&
+              moe::moe_w4a8_sums(QType::GGML_Q3_K) == 1 &&
+              moe::moe_w4a8_sums(QType::GGML_Q6_K) == 1);
+// An SM holds two CTAs of the 64-slot tile in 100 KiB of shared memory and in Volta's 96, one in
+// Turing's 64: there the 32-slot tile serves every wider call.
+static_assert(moe::moe_w4a8_tile_bytes(16) == 15'360 && moe::moe_w4a8_tile_bytes(32) == 30'720 &&
+              moe::moe_w4a8_tile_bytes(64) == 40'960);
+static_assert(moe::moe_w4a8_wide_pays(100 * 1024, 1024) && moe::moe_w4a8_wide_pays(96 * 1024, 0) &&
+              !moe::moe_w4a8_wide_pays(64 * 1024, 0));
+
 const generic::FactsBoard& board_named(const std::string& name) {
     for (const generic::FactsBoard& b : generic::kFactsBoards) {
         if (name == b.name) return b;

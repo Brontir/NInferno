@@ -71,8 +71,6 @@ void start_writeback(int fd);
 std::size_t page_size();
 long long pid();
 std::filesystem::path self_exe();
-// The file (executable or shared library) whose code holds `address`; empty when unknown.
-std::filesystem::path module_of(const void* address);
 bool gmtime(std::time_t t, std::tm& out);
 bool localtime(std::time_t t, std::tm& out);
 bool stderr_is_terminal();
@@ -140,13 +138,6 @@ inline std::filesystem::path self_exe() {
     auto path = std::filesystem::read_symlink("/proc/self/exe", ec);
     return ec ? std::filesystem::path() : path;
 }
-inline std::filesystem::path module_of(const void* address) {
-    Dl_info info{};
-    if (::dladdr(address, &info) == 0 || info.dli_fname == nullptr) { return {}; }
-    std::error_code ec;
-    auto path = std::filesystem::canonical(info.dli_fname, ec);
-    return ec ? std::filesystem::path(info.dli_fname) : path;
-}
 inline bool gmtime(std::time_t t, std::tm& out) { return ::gmtime_r(&t, &out) != nullptr; }
 inline bool localtime(std::time_t t, std::tm& out) { return ::localtime_r(&t, &out) != nullptr; }
 inline bool stderr_is_terminal() { return ::isatty(STDERR_FILENO) == 1; }
@@ -192,5 +183,11 @@ std::string env(const char* name);
 // Makes the directory's entries durable (a rename into it, a new file): fsync of the directory on
 // POSIX; nothing on Windows, where NTFS journals the metadata itself.
 void sync_directory(const std::filesystem::path& dir);
+
+// Ends the process with `code`: flushes stdio (std::cout writes through it), and nothing else runs,
+// neither static destructors nor exit handlers. The last call of a program that may still have a
+// thread at work: under exit() the thread goes on while the libraries it is in are torn down
+// (#1715). Under nsys it is exit(), which its own handler needs.
+[[noreturn]] void leave(int code) noexcept;
 
 } // namespace ninferno::sys

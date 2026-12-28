@@ -12,6 +12,8 @@
 
 namespace ninferno::text {
 
+class EncodedRuns;
+
 struct EncodeOptions {
     bool parse_added_tokens = true;
     std::size_t max_tokens  = std::numeric_limits<std::size_t>::max();
@@ -20,6 +22,9 @@ struct EncodeOptions {
     // the max_tokens ids it then returns are not the text's prefix. A 96 MiB single word took
     // 70 s and 5.7 GB to be found too long; with this it is found before its merges run.
     bool overflow_check_only = false;
+    // The runs this tokenizer encoded last (text/encoded_runs.h): what is kept there is not
+    // encoded again, what is new is kept. Null: every run is encoded.
+    EncodedRuns* kept = nullptr;
 };
 
 struct DecodeOptions {

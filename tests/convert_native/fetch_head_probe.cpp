@@ -10,11 +10,15 @@
 // "bytes", "mtp_bytes", "drafter", "files"}]. With QUANT --holds or --holds-vision (BYTES the
 // quantization, CACHE a snapshot directory), prints whether snapshot_holds_model() finds the model
 // there (with its Vision projector). With QUANT --commit or --commit-fresh (BYTES ignored), prints
-// current_commit(SPEC): the kept answer of a branch, or (fresh) the hub's own.
+// current_commit(SPEC): the kept answer of a branch, or (fresh) the hub's own. With QUANT
+// --headers=Q,Q (BYTES ignored), reads their headers as a plan does (read_gguf_headers, then
+// fetch_gguf_header of each) and prints {quant: {"path", "file_bytes", "tensors", "tokens",
+// "keys"}}; with --config, fetch_config(SPEC).
 #include "convert/fetch.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -62,6 +66,40 @@ int main(int argc, char** argv) {
                 argv[1], options, quants, std::stoull(argv[3]), hidden, vocab, tied, &ties);
             for (const auto& q : ties) { out[q + "#tied"] = true; }
             std::printf("%s\n", out.dump().c_str());
+            return 0;
+        }
+        const auto listed = [](const std::string& text) {
+            std::vector<std::string> out;
+            for (std::size_t at = 0; at <= text.size();) {
+                const std::size_t end = std::min(text.find(',', at), text.size());
+                out.push_back(text.substr(at, end - at));
+                at = end + 1;
+            }
+            return out;
+        };
+        if (const std::string headers = argv[2]; headers.rfind("--headers=", 0) == 0) {
+            const std::vector<std::string> quants = listed(headers.substr(10));
+            ninferno::convert::read_gguf_headers(argv[1], options, quants);
+            nlohmann::json out = nlohmann::json::object();
+            for (const auto& quant : quants) {
+                options.quant          = quant;
+                const auto header      = ninferno::convert::fetch_gguf_header(argv[1], options);
+                const auto tokens      = header.file.metadata.find("tokenizer.ggml.tokens");
+                nlohmann::json tensors = nlohmann::json::array();
+                for (const auto& t : header.file.tensors) { tensors.push_back({t.name, t.offset}); }
+                out[quant] = {{"path", header.path},
+                              {"file_bytes", header.file_bytes},
+                              {"tensors", tensors},
+                              {"tokens", tokens != header.file.metadata.end()
+                                             ? *tokens
+                                             : nlohmann::json(nullptr)},
+                              {"keys", header.file.metadata.size()}};
+            }
+            std::printf("%s\n", out.dump().c_str());
+            return 0;
+        }
+        if (std::string(argv[2]) == "--config") {
+            std::printf("%s\n", ninferno::convert::fetch_config(argv[1], options).dump().c_str());
             return 0;
         }
         if (std::string(argv[2]) == "--commit" || std::string(argv[2]) == "--commit-fresh") {

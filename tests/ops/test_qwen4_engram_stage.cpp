@@ -1,5 +1,5 @@
 // Qwen4EngramStage (--host-table disk): the engram rows the host stages from the table's file,
-// copied to the Device and gathered by index, equal the fused embed over the whole table in Device
+// copied to the Device and decoded in order, equal the fused embed over the whole table in Device
 // memory, bit for bit, for prefill chunks (alternating tables), decode calls and repeats (the RAM
 // row cache), in two encodings with the planes at unaligned file offsets.
 
@@ -118,7 +118,7 @@ int stage_case(QType qtype, std::uint32_t seed) {
             Tensor tfused(fused.p, DType::BF16, {2048, columns});
             if (prefill) {
                 stage.copy(columns, nullptr, which);
-                ops::qwen4_ple_gather(stage.rows(columns), stage.table(), scale, tstaged, nullptr);
+                ops::qwen4_ple_gather_staged(stage.table(), stage.heads(), scale, tstaged, nullptr);
             } else {
                 // As a decode graph runs it: the copy (its host node and its event's external
                 // record node) and the gather captured, then replayed; the next decode staging
@@ -129,7 +129,7 @@ int stage_case(QType qtype, std::uint32_t seed) {
                 CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
                 CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
                 stage.copy(columns, stream, which);
-                ops::qwen4_ple_gather(stage.rows(columns), stage.table(), scale, tstaged, stream);
+                ops::qwen4_ple_gather_staged(stage.table(), stage.heads(), scale, tstaged, stream);
                 CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
                 CUDA_CHECK(cudaGraphInstantiate(&exec, graph, 0));
                 CUDA_CHECK(cudaGraphLaunch(exec, stream));

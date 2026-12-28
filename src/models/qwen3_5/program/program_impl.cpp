@@ -73,8 +73,9 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
       speculative_batch_limit(plan.speculative_batch_limit), vision_enabled(plan.features.vision),
       use_cuda_graph(plan.use_cuda_graph), causal_scoring(plan.causal_scoring),
       kv_payload_bytes(plan.persistent.kv_payload_bytes),
-      graph_allowance_bytes(plan.graph_allowance_bytes), workspace_plan(plan.workspace),
-      weight_walk_mode(plan.weight_walk), persistent(plan.persistent.bytes),
+      graph_allowance_bytes(plan.graph_allowance_bytes), graph_rules(detail::graph_rules(plan)),
+      workspace_plan(plan.workspace), weight_walk_mode(plan.weight_walk),
+      persistent(plan.persistent.bytes),
       workspace_storage(plan.workspace.capacity, plan.workspace.signals),
       work(DeviceSpan{workspace_storage.base(), plan.workspace.general_capacity,
                       workspace_storage.page()}),
@@ -99,6 +100,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                                                              sizeof(qwen3_5::DFlashDecodeEgress))
                       : std::nullopt),
       context_source_ready_(device_in), context_completion_(device_in),
+      copy_ahead_completion_(device_in), copy_ahead_timer_(device_in, device_in.transfer_stream),
       speculative_tail_ready_(device_in),
       context_transfer_timers_{CudaEventTimer(device_in, device_in.transfer_stream),
                                CudaEventTimer(device_in, device_in.transfer_stream),
@@ -215,21 +217,21 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
             std::to_string(host_pins.kv ? host_pins.kv->size() : 0) + " B, planned " +
             std::to_string(host_kv_total) + " B");
     }
-    const std::uint64_t to_pin =
-        (host_pins.states ? 0 : host_state_total) + (host_pins.kv ? 0 : host_kv_total);
-    if (to_pin != 0) {
-        if (const std::optional<HostMemory> memory = read_host_memory()) {
-            require_pinned_host_fits(
-                to_pin, *memory,
-                "the context cache's Host tier (" +
-                    std::to_string(plan.context_cache.host_state_slots) + " Host StateImages x " +
-                    format_gib(host_image_bytes) + " + Host KV " +
-                    format_gib(plan.context_cache.host_kv_capacity_bytes) + ")",
-                "Ask for fewer Host StateImages or less Host KV (ContextCacheOptions "
-                "host_state_slots / host_kv_capacity_bytes; ninferno-serve --host-state-slots, "
-                "--host-kv-mib), or disable the context cache.");
-        }
+    const HostTierBytes to_pin{.state_slots =
+                                   host_pins.states ? 0 : plan.context_cache.host_state_slots,
+                               .states = host_pins.states ? 0 : host_state_total,
+                               .kv     = host_pins.kv ? 0 : host_kv_total};
+    const std::optional<HostMemory> host_memory = read_host_memory();
+    if (host_memory && to_pin.states + to_pin.kv != 0) {
+        require_host_tier_fits(to_pin, *host_memory);
     }
+    // The room for a copy ahead of need, one image beyond the tier: where the host can spare it
+    // too.
+    const HostTierBytes tier{.states = host_state_total, .kv = host_kv_total};
+    const bool spare_state =
+        !host_memory ||
+        fits_beside_host_tier(host_image_bytes, tier,
+                              tier.states + tier.kv - to_pin.states - to_pin.kv, *host_memory);
     if (plan.context_cache.host_state_slots != 0) {
         const std::uint64_t host_state_bytes =
             static_cast<std::uint64_t>(state_images->host_layout().image_bytes) *
@@ -238,7 +240,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                                            StartupProgressUnit::Bytes, host_state_bytes);
         host_state_images = std::make_unique<qwen3_5::HostStatePool>(
             state_images->host_layout(), plan.context_cache.host_state_slots,
-            std::move(host_pins.states));
+            std::move(host_pins.states), spare_state);
         host_state_phase.complete(host_state_bytes, host_state_bytes);
     }
     const std::uint64_t logical_state_capacity =
@@ -362,7 +364,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         LaunchWindow& window = launch_windows.emplace_back();
         window.drafts        = drafts;
         window.sides         = shape.sides;
-        window.depth         = window_chain(shape);
+        window.depth         = launch_window_depth(plan.launch_window_shapes, w);
         window.append        = window.depth + 1U;
         if (shape.copies) {
             if (w == 0 || drafts > copy_window_drafts) {
@@ -370,7 +372,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
             }
             window.copy   = true;
             window.alone  = shape.alone;
-            window.depth  = shape.alone ? 1U : window_chain(plan.launch_window_shapes[w - 1]);
+            if (shape.alone) { window.depth = 1U; }
             window.append = drafts + 1U;
         }
         window.min_batch = shape.min_batch;
@@ -431,6 +433,9 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     set_device_i32(io.text_kv_table_row, 0);
     if (!causal_scoring) { set_device_i32(io.backend_kv_table_row, 0); }
 
+    // A prompt whose kernels are only recorded (the start's) reads its token before any was
+    // written.
+    if (round_host) { std::memset(round_host->data(), 0, round_host->size()); }
     host_tokens = round_host ? static_cast<TokenId*>(round_host->data()) : nullptr;
     host_token_logprobs =
         round_host ? reinterpret_cast<ops::TokenLogprobs*>(static_cast<unsigned char*>(
@@ -848,6 +853,8 @@ MemorySummary ProgramImpl::memory_summary() const noexcept {
     }
     out.workspace_logical_peak_bytes = workspace_logical_peak_bytes;
     out.cuda_graph_allowance_bytes   = graph_allowance_bytes;
+    out.cuda_graphs                  = graph_shapes;
+    out.cuda_graphs_planned          = graph_shapes_planned;
     for (const LaunchWindow& window : launch_windows) {
         // The first and last batch its graphs cover (0 and 0: none).
         std::uint32_t first = 0;

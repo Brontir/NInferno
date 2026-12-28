@@ -16,6 +16,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -127,23 +128,6 @@ std::vector<std::int32_t> physical_rows(std::span<const std::int32_t> logical_ro
     return result;
 }
 
-std::vector<std::uint16_t> make_activation(std::int32_t k, std::int32_t t, std::uint32_t seed) {
-    std::vector<std::uint16_t> result(checked_elements(k, t, "activation"));
-    for (std::int32_t token = 0; token < t; ++token) {
-        for (std::int32_t column = 0; column < k; ++column) {
-            const std::uint64_t token_block = static_cast<std::uint64_t>(token / 256);
-            const std::uint64_t coordinate =
-                static_cast<std::uint64_t>(column) * 17U + static_cast<std::uint64_t>(token) * 31U +
-                static_cast<std::uint64_t>(seed) * 13U +
-                token_block * (static_cast<std::uint64_t>(column / 256) * 13U + 47U);
-            const int raw = static_cast<int>(coordinate & 0xffU);
-            result[static_cast<std::size_t>(token) * k + column] =
-                test::f32_to_bf16(static_cast<float>(raw - 128) * (1.0F / 256.0F));
-        }
-    }
-    return result;
-}
-
 std::vector<double> linear_pair_oracle(std::span<const float> weight, std::int32_t k,
                                        std::int32_t oracle_n,
                                        const std::vector<std::uint16_t>& activation,
@@ -240,7 +224,10 @@ int run_q8_a16_shape(std::string_view label, const ShapeCase& shape) {
     if (tokens.empty()) { throw std::invalid_argument("linear_pair test: no token cases"); }
     const std::int32_t maximum_t = tokens.back();
 
-    const std::vector<std::int32_t> oracle_rows = sampled_indices(kOutputRows);
+    // Every row: of seven, 49 values a call, the measured error is anything from 0.7 to 1.1 of the
+    // limit where over all of them it is 0.8.
+    std::vector<std::int32_t> oracle_rows(kOutputRows);
+    std::iota(oracle_rows.begin(), oracle_rows.end(), 0);
     PairFixture fixture                         = make_pair_fixture(shape.k, shape.seed);
     const quantized_weight::PackedWeight& second_storage =
         fixture.shared_payload ? fixture.first_storage : fixture.second_storage;
@@ -252,8 +239,9 @@ int run_q8_a16_shape(std::string_view label, const ShapeCase& shape) {
         quantized_weight::materialize_rows_fp32(fixture.first_storage, first_physical_rows);
     const std::vector<float> second_oracle =
         quantized_weight::materialize_rows_fp32(second_storage, second_physical_rows);
-    const std::vector<std::uint16_t> activation =
-        make_activation(shape.k, maximum_t, shape.seed + 2U);
+    const std::vector<std::uint16_t> activation = quantized_weight::patterned_input(
+        shape.k, maximum_t, shape.seed + 2U, quantized_weight::detail::PatternPlane::Activation,
+        1.0F / 256.0F);
 
     test::GuardedDeviceBuffer device_activation(activation.size() * sizeof(std::uint16_t));
     device_activation.copy_from_host(activation.data(), device_activation.bytes());

@@ -30,8 +30,8 @@ std::vector<std::uint16_t> as_bf16_bits(const std::vector<float>& values) {
     return bits;
 }
 
-int run_case(std::int32_t patches, std::uint32_t seed) {
-    constexpr std::int32_t kDimensions = 1152;
+int run_case(std::int32_t patches, std::uint32_t seed, std::int32_t kDimensions = 1152,
+             bool with_bias = false) {
     constexpr std::int32_t kTableRows  = 2304;
 
     std::vector<float> table_values(static_cast<std::size_t>(kDimensions) * kTableRows);
@@ -58,6 +58,9 @@ int run_case(std::int32_t patches, std::uint32_t seed) {
         }
     }
 
+    std::vector<float> bias(kDimensions);
+    fill_uniform(bias, seed + 3u, -2.0f, 2.0f);
+    round_to_bf16(bias);
     std::vector<double> reference(x_values.size());
     for (std::int32_t patch = 0; patch < patches; ++patch) {
         for (std::int32_t dimension = 0; dimension < kDimensions; ++dimension) {
@@ -71,7 +74,10 @@ int run_case(std::int32_t patches, std::uint32_t seed) {
                     static_cast<double>(weights[control]);
             }
             const std::size_t output = static_cast<std::size_t>(patch) * kDimensions + dimension;
-            reference[output]        = static_cast<double>(x_values[output]) + position;
+            const double patch_value =
+                with_bias ? bf16_to_f32(f32_to_bf16(x_values[output] + bias[dimension]))
+                          : x_values[output];
+            reference[output] = patch_value + position;
         }
     }
 
@@ -90,10 +96,21 @@ int run_case(std::int32_t patches, std::uint32_t seed) {
     Tensor indices_tensor(device_indices.data(), DType::I32, {4, patches});
     Tensor weights_tensor(device_weights.data(), DType::FP32, {4, patches});
     Tensor x_tensor(device_x.data(), DType::BF16, {kDimensions, patches});
-    ops::vision_pos_embed_add(table_tensor, indices_tensor, weights_tensor, x_tensor, nullptr);
+    const auto bias_bits = as_bf16_bits(bias);
+    GuardedDeviceBuffer device_bias(bias_bits.size() * sizeof(std::uint16_t));
+    device_bias.copy_from_host(bias_bits.data(), device_bias.bytes());
+    if (with_bias) {
+        Tensor bias_tensor(device_bias.data(), DType::BF16, {kDimensions});
+        ops::vision_pos_embed_add_bias(table_tensor, indices_tensor, weights_tensor, bias_tensor,
+                                       x_tensor, nullptr);
+    } else {
+        ops::vision_pos_embed_add(table_tensor, indices_tensor, weights_tensor, x_tensor, nullptr);
+    }
     cuda_synchronize();
 
-    const std::string label = "vision_pos_embed D=1152 R=2304 P=" + std::to_string(patches);
+    const std::string label = "vision_pos_embed D=" + std::to_string(kDimensions) +
+                              " R=2304 P=" + std::to_string(patches) +
+                              (with_bias ? " plus bias" : "");
     int failures = verify_pointwise(label.c_str(), from_device_bf16(device_x.data(), x_bits.size()),
                                     reference, kVisionPositionEmbeddingTolerance);
     failures += verify_exact((label + " preserves table").c_str(),
@@ -104,6 +121,10 @@ int run_case(std::int32_t patches, std::uint32_t seed) {
                      from_device<std::int32_t>(device_indices.data(), indices.size()), indices);
     failures += verify_exact((label + " preserves weights").c_str(),
                              from_device<float>(device_weights.data(), weights.size()), weights);
+    failures +=
+        verify_exact((label + " preserves bias").c_str(),
+                     from_device<std::uint16_t>(device_bias.data(), bias_bits.size()), bias_bits);
+    failures += device_bias.verify_guards((label + " bias").c_str());
     failures += device_table.verify_guards((label + " table").c_str());
     failures += device_indices.verify_guards((label + " indices").c_str());
     failures += device_weights.verify_guards((label + " weights").c_str());
@@ -122,6 +143,10 @@ int main() {
     int failures = 0;
     failures += run_case(17, 1u);
     failures += run_case(1024, 11u);
+    failures += run_case(17, 21u, 1152, true);
+    failures += run_case(1024, 22u, 1536, true);
+    failures += run_case(11, 23u, 1025, true);
+    failures += run_case(65536, 24u, 8, true);
     std::cout << (failures ? "FAIL" : "OK") << " vision_pos_embed\n";
     return failures ? 1 : 0;
 }

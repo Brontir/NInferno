@@ -14,10 +14,12 @@
 #include "serve/translate.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <iterator>
 #include <mutex>
 #include <stdexcept>
@@ -463,6 +465,7 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
                                                  : options.prefill_chunk;
     engine_options.prefill_chunk_automatic = !options.prefill_chunk_explicit;
     engine_options.prefill_chunk_widens    = !options.prefill_chunk_by_choice;
+    engine_options.prefill_chunk_narrowed_from = options.prefill_chunk_narrowed_from;
     engine_options.kv_lease_window         = options.kv_lease_window;
     engine_options.kv_cache                = options.kv_cache.value_or(KvCacheStorage::BFloat16);
     engine_options.kv_cache_automatic      = !options.kv_cache.has_value();
@@ -741,7 +744,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         ninferno::EngineOptions options = engine_options;
         if (gate == Gate::None) { return std::make_unique<ninferno::Engine>(std::move(options)); }
         gated->reset();
-        const auto declining            = std::make_shared<bool>(false);
+        // Read by the thread that uploads the weights too.
+        const auto declining            = std::make_shared<std::atomic<bool>>(false);
         const std::uint32_t concurrency = options_.max_concurrency;
         options.plan_gate               = [gated, declining, gate, concurrency,
                              planned = engine_options](const ninferno::PlanSummary& plan) {
@@ -1297,6 +1301,7 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
             check_preparation_control(prepared.lifetime->deadline, is_cancelled);
         }
         prepared.enable_thinking = prompt.summary().thinking();
+        prepared.effort_taken    = prompt.summary().effort_taken;
         // A token the prompt bans (the tool-call opener under tool_choice none) is a -100 bias
         // that wins over the request's own entry for it.
         for (const ninferno::TokenId banned : prompt.summary().banned_tokens) {
@@ -1653,10 +1658,16 @@ void GenerationService::warmup() {
     PreparedRequest prepared =
         prepare_impl(request, GenerationConsumerMode::Aggregate, {}, {}, {},
                      CacheParticipation::Disabled, DeadlinePolicy::UnboundedStartup);
+    // The grammar vocabulary, a tenth of a second of the host's work, is built meanwhile.
+    auto vocabulary = std::async(std::launch::async, [this] {
+        return engine_->compile_output_constraint(
+            {.kind = ninferno::OutputConstraintKind::JsonObject});
+    });
     run(prepared, nullptr);
+    (void)vocabulary.get();
 
-    // Build the grammar vocabulary and exercise the device mask path once, so a platform that
-    // cannot map host memory fails at startup rather than on the first structured request.
+    // Exercise the device mask path once, so a platform that cannot map host memory fails at
+    // startup rather than on the first structured request.
     request.output_constraint = OutputConstraintRequest{
         .kind = ninferno::OutputConstraintKind::JsonObject, .param = "warmup"};
     request.enable_thinking   = false;

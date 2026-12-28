@@ -112,6 +112,12 @@ RequestBasePlan::shared_candidate_rebuild_work(std::uint32_t frontier) const noe
                : std::optional<runtime::PrefillWork>(found->identity->rebuild_work);
 }
 
+std::uint32_t RequestBasePlan::question_end() const noexcept {
+    if (impl_ == nullptr) { return 0; }
+    return impl_->rewrite_checkpoint ? impl_->rewrite_checkpoint->frontier
+                                     : impl_->summary.prompt_tokens;
+}
+
 PressurePlanningSession::PressurePlanningSession(
     std::unique_ptr<detail::PressurePlanningSessionImpl> impl) noexcept
     : impl_(std::move(impl)) {}
@@ -122,14 +128,6 @@ PressurePlanningSession&
 PressurePlanningSession::operator=(PressurePlanningSession&&) noexcept = default;
 
 PressurePlanningSession::~PressurePlanningSession() = default;
-
-CapturePressurePlanningSession::CapturePressurePlanningSession(
-    CapturePressurePlanningSession&&) noexcept = default;
-
-CapturePressurePlanningSession&
-CapturePressurePlanningSession::operator=(CapturePressurePlanningSession&&) noexcept = default;
-
-CapturePressurePlanningSession::~CapturePressurePlanningSession() = default;
 
 PressureTargetHandle
 PressurePlanningSession::identity_target(runtime::PlanningCandidateId candidate) const {
@@ -219,40 +217,6 @@ PressurePlanningSession::seal_capture(AssessedPressureTarget&& assessed) {
     std::optional<CapturePressureCandidate> sealed = impl_->seal_capture(std::move(assessed));
     if (!sealed) { return std::nullopt; }
     return CapturePressurePlan(std::move(*sealed), impl_->resource_revision);
-}
-
-PressureTargetHandle CapturePressurePlanningSession::identity_target() const {
-    if (!candidate_.impl_) { throw std::logic_error("capture pressure candidate is empty"); }
-    return session_.identity_target(candidate_id());
-}
-
-runtime::PressureTargetGuidance
-CapturePressurePlanningSession::guidance(PressureTargetHandle target) {
-    return session_.guidance(target);
-}
-
-AssessedPressureTarget CapturePressurePlanningSession::assess(PressureTargetHandle target) {
-    return session_.assess(target);
-}
-
-PreparedPressureExpansion
-CapturePressurePlanningSession::prepare_expansion(PressureTargetHandle parent) {
-    return session_.prepare_expansion(parent);
-}
-
-PressureExpansionView
-CapturePressurePlanningSession::commit_expansion(PreparedPressureExpansion&& prepared) {
-    return session_.commit_expansion(std::move(prepared));
-}
-
-void CapturePressurePlanningSession::discard_expansion(
-    PreparedPressureExpansion&& prepared) noexcept {
-    session_.discard_expansion(std::move(prepared));
-}
-
-std::optional<CapturePressurePlan>
-CapturePressurePlanningSession::seal(AssessedPressureTarget&& assessed) {
-    return session_.seal_capture(std::move(assessed));
 }
 
 Program::Program(std::unique_ptr<detail::ProgramImpl> impl) noexcept : impl_(std::move(impl)) {}
@@ -403,22 +367,22 @@ Program::checkpoint_recovery_work(const ContinuationHandle& owner,
     return impl_->checkpoint_recovery_work(owner, checkpoint);
 }
 
-CapturePressurePlanningSession Program::begin_capture_pressure_planning(
+PressurePlanningSession Program::begin_capture_pressure_planning(
     const CaptureAssessment& assessment, std::span<const ContinuationHandle* const> private_owners,
     std::span<const runtime::PlanningOwnerId> private_owner_ids,
     std::span<const SharedPrefixHandle* const> shared_owners,
     std::span<const runtime::PlanningOwnerId> shared_owner_ids) {
-    CapturePressureCandidate candidate(impl_->make_capture_physical_candidate(assessment));
+    std::unique_ptr<const detail::CapturePressureCandidateImpl> capture =
+        impl_->make_capture_physical_candidate(assessment);
     using SessionImpl = detail::PressurePlanningSessionImpl;
-    const std::array physical_candidates{SessionImpl::PhysicalCandidateBinding{
-        .state   = candidate.impl_.get(),
-        .capture = candidate.impl_.get(),
-    }};
-    const std::array candidate_ids{CapturePressurePlanningSession::candidate_id()};
-    PressurePlanningSession session(std::make_unique<detail::PressurePlanningSessionImpl>(
-        *impl_, physical_candidates, candidate_ids, private_owners, private_owner_ids,
-        shared_owners, shared_owner_ids));
-    return CapturePressurePlanningSession(std::move(candidate), std::move(session));
+    const std::array physical_candidates{
+        SessionImpl::PhysicalCandidateBinding{.state = capture.get(), .capture = capture.get()}};
+    constexpr std::array candidate_ids{runtime::PlanningCandidateId{.value = 0}};
+    auto session =
+        std::make_unique<SessionImpl>(*impl_, physical_candidates, candidate_ids, private_owners,
+                                      private_owner_ids, shared_owners, shared_owner_ids);
+    session->own_capture = std::move(capture);
+    return PressurePlanningSession(std::move(session));
 }
 
 std::vector<runtime::CheckpointRecoveryAlternativeWork>
@@ -431,6 +395,8 @@ bool Program::shared_capture_matches(const CaptureOffer& offer,
                                      const SharedPrefixHandle& shared) const {
     return impl_->shared_capture_matches(offer, shared);
 }
+
+void Program::release_sources(const CaptureOffer& offer) { impl_->release_sources(offer); }
 
 void Program::skip_capture(CaptureOffer&& offer) { impl_->skip_capture(std::move(offer)); }
 
@@ -528,6 +494,12 @@ ReleaseResult Program::release_shared_prefix(SharedPrefixHandle&& shared) noexce
 
 void Program::fail_all_cleanup() noexcept { impl_->fail_all_cleanup(); }
 
+void Program::copy_checkpoint_ahead() { impl_->copy_checkpoint_ahead(); }
+
+void Program::report_copies_ahead(RuntimeStats& out) const noexcept {
+    impl_->report_copies_ahead(out);
+}
+
 bool Program::isolated_request_feasible(const RequestBasePlan& base) const noexcept {
     return impl_->isolated_request_feasible(base);
 }
@@ -540,6 +512,13 @@ PhysicalUsageSnapshot Program::physical_usage() const noexcept { return impl_->p
 
 void Program::report_expert_cache(RuntimeStats& out) const noexcept {
     impl_->model.report_expert_cache(out);
+}
+
+void Program::report_weight_walk(RuntimeStats& out) const noexcept {
+    if (impl_->weight_walk == nullptr) { return; }
+    const WeightWalk::GaveUp gave_up = impl_->weight_walk->gave_up();
+    out.weight_walk_gave_up          = gave_up.replays;
+    out.weight_walk_gave_up_graphs   = gave_up.graphs;
 }
 
 MemorySummary Program::memory_summary() const noexcept { return impl_->memory_summary(); }

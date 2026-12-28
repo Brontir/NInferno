@@ -8,6 +8,7 @@ add_library(ninferno_runtime_support STATIC
   engine/kv_capacity.cpp
   engine/plan_ladder.cpp
   engine/plan_dry_run.cpp
+  engine/plan_memo_check.cpp
   engine/quant_rule.cpp
   engine/public_types.cpp
 )
@@ -51,7 +52,6 @@ add_library(ninferno_engine STATIC
   engine/plan_moe_routes.cpp
   engine/plan_prefill_routes.cpp
   engine/model_instance.cpp
-  engine/warmup_cache.cpp
   engine/warmup_widths.cpp
   contract/sampling.cpp
   engine/decision_routes.cpp

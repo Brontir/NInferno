@@ -198,21 +198,10 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
             served_load(p, served->menu.primary.config, per_request, ask.thinking);
         const std::vector<spec::LoadBound>& load = table.load;
         // A bounded depth's gain, measured or priced from a deeper one's as the load table prices
-        // it (spec::priced_gain: a published profile lists its choices' depths alone): the choice's
-        // sections' (per choice), or, where the table judges one configuration on every group of
-        // sections its requests decode, the worst group's, as that table weighs it
-        // (spec::facts_load_one).
-        const auto gain_at = [&](const spec::SpecConfig& at) -> std::optional<double> {
-            if (!table.one_configuration) { return spec::priced_gain(p, at, thinking); }
-            std::optional<double> worst;
-            for (const bool group : {true, false}) {
-                if (group && !ask.thinking) { continue; }
-                if (const auto g = spec::priced_gain(p, at, group)) {
-                    worst = worst ? std::min(*worst, *g) : *g;
-                }
-            }
-            return worst;
-        };
+        // it (spec::priced_gain: a published profile lists its choices' depths alone), on the
+        // sections the one-request gain is of. Where the table judges one configuration on every
+        // group of sections its requests decode (spec::facts_load_one), the worst group bounds the
+        // depth; the speed counted here stays the same requests' at every load.
         for (const spec::LoadBound& bound : load) {
             if (bound.depth == 0) {
                 option.plain_from_streams = static_cast<std::uint32_t>(bound.lanes);
@@ -223,9 +212,8 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
             const std::int32_t depth = std::min(bound.depth, c.config.k);
             spec::SpecConfig at      = c.config;
             at.k                     = depth;
-            const auto gain          = depth == c.config.k && !table.one_configuration
-                                           ? std::optional<double>(option.speedup)
-                                           : gain_at(at);
+            const auto gain          = depth == c.config.k ? std::optional<double>(option.speedup)
+                                                           : spec::priced_gain(p, at, thinking);
             // A DFlash bound's draft width is not a configuration of its own: the depth's gain at
             // one request's width stands for it (a ceiling, as the load's verify is).
             option.load.push_back({.streams  = static_cast<std::uint32_t>(bound.lanes),
@@ -239,10 +227,10 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         // costs more than one request's, R_1 / R_C of it, where the round cost prices it. A
         // DFlash bound's draft width (LoadBound::width) is not read: the facts price the drafter
         // at the engine's default width (DECISIONS 107: its block for one stream, k + 1
-        // columns a stream from two; refused only without mma.sync tiles).
-        // The joint verify is priced at C = 2..kPricedStreams streams (Profile::joint_scale:
-        // a round of C x (k + 1) rows up to kVerifyColumnRows, at its tiles' rows). A gain
-        // nobody measured (option.measured false) is not priced: the estimate does not count it.
+        // columns a stream from two).
+        // The joint verify is priced at C = 2..kPricedStreams streams (Profile::joint_scale: a
+        // round of C x (k + 1) rows up to kMostPricedRows). A gain nobody measured
+        // (option.measured false) is not priced: the estimate does not count it.
         for (std::int32_t streams = 2; option.measured && streams <= spec::kPricedStreams;
              ++streams) {
             if (option.plain_from_streams != 0 &&
@@ -324,6 +312,8 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     // artifact holds a Q8 input table beside its Q6 head); 0 where one object serves both.
     out.input_table_bytes = static_cast<double>(s.input_table_bytes);
     out.layers            = static_cast<std::uint32_t>(s.num_hidden_layers);
+    out.revisit_share     = s.revisit_share;
+    out.head_params       = static_cast<double>(s.vocab_size) * static_cast<double>(s.hidden_size);
     out.decode_graph         = s.decode_graph;
     out.added_weight_kernels = s.added_weight_kernels;
     out.added_small_kernels  = s.added_small_kernels;
@@ -497,6 +487,7 @@ DryRunInputs inputs_with(const DryRunInputs& inputs, const choice::Candidate& c)
     out.options.recurrent_state_automatic   = false;
     out.options.activations                 = c.activations;
     out.options.prefill_chunk               = c.chunk; // the widest: the ladder may narrow it
+    out.options.prefill_chunk_narrowed_from = 0;
     return out;
 }
 
@@ -524,6 +515,16 @@ choice::WeightClass weight_class_of(const std::vector<std::string>& formats,
 bool a8_input(QType q) noexcept {
     return format_facts(q).int8_input ||
            convert::encoded_matrix_format(q) != convert::MatrixFormat::Auto;
+}
+
+// Why a start refuses --expert-offload for the model: "" when its loader keeps the experts in host
+// memory, or the option is off.
+std::string offload_refusal(const PlanSourceFacts& facts, const EngineOptions& options) {
+    const std::string& type = facts.model.model_type;
+    if (options.expert_offload == ExpertOffload::Off || type.empty()) { return ""; }
+    if (!runtime::expert_offload_family(type)) { return runtime::expert_offload_refusal(type); }
+    const bool dense = facts.model.known() && facts.model.experts == 0 && facts.shape.experts == 0;
+    return std::string(dense ? runtime::kNoRoutedExperts : "");
 }
 
 } // namespace
@@ -555,7 +556,8 @@ choice::Candidate candidate_storages_of(const PlanSourceFacts& facts,
     choice::Candidate c;
     c.activations     = options.activations;
     c.ring            = options.sliding_kv_cache;
-    const auto family = runtime::plan_family_storage(facts.model.model_type, compute_capability);
+    const auto family = runtime::plan_family_storage(facts.model.model_type, compute_capability,
+                                                     options.activations);
     c.kv              = options.kv_cache_automatic && family ? family->kv : options.kv_cache;
     c.state           = !options.recurrent_state_automatic ? options.recurrent_state
                         : options.activations == ActivationMode::Exact || !family
@@ -574,11 +576,14 @@ choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::str
     // The target's weights: the model's own DFlash drafter (an artifact's dflash component) is
     // the drafter's, priced by its round, and the proposal head (proposal/*) the drafters' (read in
     // their place of the full head, never by a decode step); the bits over the elements the same
-    // bytes hold (a GGUF's tensor table, an artifact's tensors: one measure on both paths).
+    // bytes hold (a GGUF's tensor table, an artifact's tensors: one measure on both paths), a host
+    // table in neither.
     const std::uint64_t aside = facts.model.own_drafter_bytes + facts.model.proposal_bytes;
     const std::uint64_t target =
         facts.model.weight_bytes > aside ? facts.model.weight_bytes - aside : facts.model.weight_bytes;
-    quant.bits_per_weight = facts.model.bits_per_weight(static_cast<double>(target));
+    const std::uint64_t table = facts.model.host_table_bytes;
+    quant.bits_per_weight =
+        facts.model.bits_per_weight(static_cast<double>(target > table ? target - table : target));
     // What one token's decode step reads: the trunk, not the MTP layers (read by an MTP round
     // only, which the drafter's gain prices), nor a host table (Qwen4's engram, 11.5 GB and up:
     // a token gathers 16 rows of it, ~1 KB, wherever the plan places it; PlanModelFacts::
@@ -625,6 +630,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     if (!facts.model.known()) { return std::nullopt; }
     // Its candidates' dry runs lay out many rungs alike: one memo of their arenas (#1505).
     const runtime::ScopedPlanWorkspaceMemo memo;
+    const runtime::ScopedPlanProbe probe; // its plans say what a candidate holds
     // The KV codec, activations and state change the output bytes: the choice reads an idle card of
     // the device's class, never the free memory now (another process's share); the start's ladder
     // still takes the rung the free memory allows (docs/maintainer/deterministic-decisions.md).
@@ -787,7 +793,8 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     // The family's automatic KV codec on this card (the default where the generation's constants
     // do not decide).
     const auto storage =
-        runtime::plan_family_storage(facts.model.model_type, inputs.device.compute_capability);
+        runtime::plan_family_storage(facts.model.model_type, inputs.device.compute_capability,
+                                     p.activations.value_or(ActivationMode::Fast));
     const choice::Allowed allowed =
         choice::allowed_axes(model, storage ? storage->kv : KvCacheStorage::BFloat16);
     out.task.contexts       = steps;
@@ -816,6 +823,12 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
             out.choice.why_code = "kv_not_run";
             return out;
         }
+    }
+    // --expert-offload for a model that stays on the GPU: the start refuses it, likewise.
+    if (std::string why = offload_refusal(facts, inputs.options); !why.empty()) {
+        out.choice.why      = std::move(why);
+        out.choice.why_code = "expert_offload_not_run";
+        return out;
     }
     out.choice          = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
     out.drafters       = std::move(axis.served);
@@ -870,12 +883,12 @@ std::vector<KvOption> kv_options(const PlanSourceFacts& facts, int compute_capab
         o.codec        = kv;
         // The Gemma 4 / dense one-byte rows hold int8 codes on the cards whose release engine
         // writes them so (ops/softmax_attention/gemma4/row_codec.h gemma4_rows_int8_on, #619
-        // steps 9-10): widened natively, not slow. They trade prefill for half the KV bytes
-        // (RTX 3090: gpt-oss-20b decode +6.5 / +12.6 / +16.1 % at 32K / 65K / 88K, prefill -1..-2
-        // %; Gemma 4 12B decode +0..+1.6 %, prefill -2.5..-4.6 %; RTX 2080 Ti Gemma 4 decode
-        // -1.7..-4.5 %, prefill -3.5..-6.8 %), so they are an option, not the automatic KV
-        // (kv_storage_on keeps BF16 below sm_89). The Qwen paged pool's E4M3 rows are another
-        // kernel (causal_softmax_attention) and stay software E4M3 below sm_89.
+        // steps 9-10): widened natively, not slow. From sm_80 on Gemma 4 takes them by default
+        // (kv_storage_on). Elsewhere they trade prefill for half the KV bytes (RTX 3090:
+        // gpt-oss-20b decode +6.5 / +12.6 / +16.1 % at 32K / 65K / 88K, prefill -1..-2 %; RTX 2080
+        // Ti Gemma 4 decode -1.7..-4.5 %, prefill -3.5..-6.8 %), an option, not the automatic KV.
+        // The Qwen paged pool's E4M3 rows are another kernel (causal_softmax_attention) and stay
+        // software E4M3 below sm_89.
         const bool int8_rows = !paged && ops::gemma4_rows_int8_on(compute_capability);
         o.slow_on_card       = !e4m3 && ((kv == KvCacheStorage::Fp8E4M3Row256 && !int8_rows) ||
                                    kv == KvCacheStorage::Fp8KeyNvfp4Value);
@@ -1012,6 +1025,9 @@ PinRefusal pin_refusal(const PlanSourceFacts& facts, const DryRunInputs& inputs)
             return {"kv_not_run", std::move(why)};
         }
     }
+    if (std::string why = offload_refusal(facts, inputs.options); !why.empty()) {
+        return {"expert_offload_not_run", std::move(why)};
+    }
     return {};
 }
 
@@ -1092,12 +1108,13 @@ DryRunInputs inputs_at_choice(const DryRunInputs& inputs, const ServedChoice& se
                               const ChoicePins& pins) {
     const StartAxes axes = start_axes(served, pins);
     DryRunInputs out     = inputs;
-    apply_start_axes(out.options, StartAxes{.kv             = axes.kv,
-                                            .ring           = axes.ring,
-                                            .state          = axes.state,
-                                            .activations    = axes.activations,
-                                            .chunk          = axes.chunk,
-                                            .chunk_by_speed = axes.chunk_by_speed});
+    apply_start_axes(out.options, StartAxes{.kv                  = axes.kv,
+                                            .ring                = axes.ring,
+                                            .state               = axes.state,
+                                            .activations         = axes.activations,
+                                            .chunk               = axes.chunk,
+                                            .chunk_by_speed      = axes.chunk_by_speed,
+                                            .chunk_narrowed_from = axes.chunk_narrowed_from});
     return out;
 }
 
@@ -1111,8 +1128,17 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
     // The storages a start runs (apply_start_axes: the KV codec, the state, the rings and the
     // activations the choice took for the axes left automatic): the plan shown is of them, its
     // memory and its context, not of the family's automatic codec the choice did not take.
-    const DryRunInputs inputs = inputs_at_choice(asked, served, pins);
-    const EngineOptions& was  = asked.options;
+    DryRunInputs inputs      = inputs_at_choice(asked, served, pins);
+    const EngineOptions& was = asked.options;
+    // The start resolves its drafter in the activation mode the choice took.
+    std::optional<SpeculationSubject> at_mode;
+    if (axes.activations && *axes.activations != was.activations) {
+        inputs.gpu.activations = *axes.activations;
+        if (inputs.subject != nullptr) {
+            at_mode        = subject_at(*inputs.subject, *axes.activations);
+            inputs.subject = &*at_mode;
+        }
+    }
     const bool storages_differ =
         (axes.kv && *axes.kv != planned.plan.kv_cache) ||
         (axes.state && *axes.state != planned.plan.recurrent) ||
@@ -1177,6 +1203,9 @@ StartAxes start_axes(const ServedChoice& served, const ChoicePins& pins) {
     if (!pins.chunk) {
         out.chunk          = s.candidate.chunk;
         out.chunk_by_speed = served.choice.chunk_by_speed;
+        if (s.candidate.chunk < choice::kDefaultChunk) {
+            out.chunk_narrowed_from = choice::kDefaultChunk;
+        }
     }
     if (!served.drafters.empty()) {
         out.drafter = s.candidate.drafter == 0 ? spec::Mode::None
@@ -1202,6 +1231,7 @@ void apply_start_axes(EngineOptions& options, const StartAxes& axes) {
     if (axes.chunk) {
         options.prefill_chunk        = *axes.chunk;
         options.prefill_chunk_widens = !axes.chunk_by_speed;
+        options.prefill_chunk_narrowed_from = axes.chunk_narrowed_from;
     }
 }
 

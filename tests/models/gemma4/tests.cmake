@@ -45,6 +45,13 @@ ninferno_add_test(ninferno_gemma4_engine_exact_real_test LABELS real gpu
   LIBRARIES ninferno_engine ninferno_gemma4)
 set_tests_properties(ninferno_gemma4_engine_exact_real_test PROPERTIES SKIP_RETURN_CODE 77)
 
+# Expert offload with some of the layers' experts in the artifact's file: the same answers, less
+# host memory pinned. GPU + artifact.
+ninferno_add_test(ninferno_gemma4_file_experts_real_test LABELS real gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_file_experts_real.cpp"
+  LIBRARIES ninferno_engine ninferno_core)
+set_tests_properties(ninferno_gemma4_file_experts_real_test PROPERTIES SKIP_RETURN_CODE 77)
+
 # A separate-drafter family whose automatic prefill chunk the fit narrows starts and speculates:
 # Gemma 4 with its MTP assistant, the free memory it sees made to fit only a narrower chunk
 # (cudaMemGetInfo wrapped). GPU + artifacts. --wrap is an ELF linker option (GNU ld, gold, lld,

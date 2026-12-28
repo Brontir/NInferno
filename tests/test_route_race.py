@@ -37,7 +37,7 @@ class RaceTest(unittest.TestCase):
         self.queries.write_text(''.join(json.dumps(r)+'\n' for r in rows), encoding='utf-8')
         args = dict(input=self.queries, output=self.out, tuner='lab', launch='graph', samples=7,
                     k=6, analyzer=None, relative=False, serve=False, plan_only=False, stable=False,
-                    explore=False, fit_races=False, round=False)
+                    explore=False, fit_races=False, round=False, round_before_bytes=None)
         return race.argparse.Namespace(**dict(args, **kw))
 
     def test_bad_queries(self):
@@ -114,6 +114,34 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(race.decide([A, B], {A:10, B:8}, {A:10, B:20}), (A, [B]))
         self.assertEqual(race.decide([A, B], {A:10, B:9.99}, {A:10, B:9.99}), (A, []))
 
+    def test_ring_policy_and_width_in_a_standalone_plan(self):
+        for name in ('ring', 'ring.rows'):
+            self.assertTrue(race.eligible((*KEY[:-1], 64), name))
+            self.assertFalse(race.eligible((*KEY[:-1], 65), name))
+            self.assertFalse(race.eligible(('q4k', 'a16', *KEY[2:]), name))
+        self.assertTrue(race.eligible(('q4k', 'a16', 'store', 4096, 4096, 128), 'ring.exact'))
+        self.assertFalse(race.eligible(KEY, 'ring.unknown'))
+
+    def test_fit_races_take_new_families_only_from_native_admission(self):
+        menu = [A, 'future.tile']
+        args = self.args([dict(QUERY, shortlist=menu)], fit_races=True, analyzer='host', plan_only=True)
+        with patch.object(race.subprocess, 'run') as run:
+            def answer(names):
+                run.return_value.stdout = json.dumps(dict(
+                    launch='graph', fit_arch=89, fit_kernel_sha256=DIGEST, fit_candidates=names))
+            answer([A, B])
+            with self.assertRaisesRegex(ValueError, 'differs from'):
+                race.run(args)
+            answer([A, 'bad name'])
+            with self.assertRaisesRegex(ValueError, 'distinct route names'):
+                race.run(args)
+            answer([A, A])
+            with self.assertRaisesRegex(ValueError, 'distinct route names'):
+                race.run(args)
+            answer(menu)
+            self.assertEqual(race.run(args)['cases'], 1)
+        self.assertEqual(json.loads((self.out / 'shortlist.jsonl').read_text())['shortlist'], menu)
+
     def test_scoring_pass_is_blind(self):
         case = dict(query=QUERY, stock=A, times_us={A: [12, 12, 4], B: [8, 8, 9], C: [9, 9, 6]})
         first = replay.evaluate(case, [A, B, C])
@@ -144,6 +172,39 @@ class RaceTest(unittest.TestCase):
             order(executed=B)
         with self.assertRaisesRegex(ValueError, 'no active fit'):
             order(relative_fit='stale')
+
+    def test_untimed_calls_keep_their_denominator_and_can_be_raced(self):
+        path = self.root / 'sweep.gz'
+        first = dict(board='4070ti', arch=89, group='body', query=QUERY, stock=A,
+                     order=[A, B], times_us={A: [3, 3, 3], B: [4, 4, 4]})
+        second = dict(first, board='4060ti', query=dict(QUERY, pci_id=0x2805, tokens=16))
+        with gzip.open(path, 'wt') as file:
+            for case in (first, second):
+                print(json.dumps(case), file=file)
+        with patch.object(replay, 'native', return_value=[[A, B], [D, B]]):
+            report = replay.replay(path, {89: 'host'}, self.out)
+        self.assertEqual((report['total'], report['scored'], report['untimed']), (2, 1, 1))
+        self.assertEqual(report['groups']['all']['relative']['cases'], 1)
+        self.assertEqual(report['untimed_routes'], {D: 1})
+        self.assertEqual(report['coverage']['board']['4060ti'], dict(total=1, scored=0, untimed=1))
+        self.assertEqual(report['coverage']['tokens'][16], dict(total=1, scored=0, untimed=1))
+        self.assertEqual(report['coverage']['format']['q4k'], dict(total=2, scored=1, untimed=1))
+        self.assertEqual(list(self.out.iterdir()), [self.out / '2805.jsonl'])
+        pci, queries = race.read_queries(self.out / '2805.jsonl')
+        self.assertEqual((pci, list(queries)), (0x2805, [(*KEY[:-1], 16)]))
+        with patch.object(replay, 'native', return_value=[[D], [D]]):
+            empty = replay.replay(path, {89: 'host'})
+        self.assertEqual((empty['scored'], empty['groups'], empty['untimed']), (0, {}, 2))
+
+    def test_untimed_winner_cannot_hide_a_broken_sweep(self):
+        path = self.root / 'sweep.gz'
+        with gzip.open(path, 'wt') as file:
+            print(json.dumps(dict(board='4070ti', arch=89, group='body', query=QUERY, stock=A,
+                                  order=[A], times_us={A: [1, 2]})), file=file)
+        with patch.object(replay, 'native', return_value=[[D]]):
+            with self.assertRaisesRegex(ValueError, 'three positive'):
+                replay.replay(path, {89: 'host'}, self.out)
+        self.assertFalse(self.out.exists())
 
     def test_reverse_and_independent_retry(self):
         class FakeLab:
@@ -321,6 +382,13 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertFalse(self.out.exists())
 
+    def test_predecessor_requires_a_round_and_a_size(self):
+        for size in (-1, 2**64, 3.5, True):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, 'unsigned'):
+                race.run(self.args([QUERY], round=True, fit_races=True, round_before_bytes=size))
+        with self.assertRaisesRegex(ValueError, 'requires --fit-races --round'):
+            race.run(self.args([QUERY], fit_races=True, round_before_bytes=0))
+
     def test_fit_races_as_in_a_round(self):
         # The front an earlier race left, and every family of the menu it does not name.
         args = self.args([dict(QUERY, shortlist=[B])], fit_races=True, round=True, analyzer='host',
@@ -333,13 +401,22 @@ class RaceTest(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('--round') + 1], '1')
             plan = Path(cmd[cmd.index('--measure-only') + 1])
             header = HEADER + ['fit_arch', 'fit_kernel_sha256', 'spread']
+            extra = []
+            if args.round_before_bytes is None:
+                self.assertNotIn('--round-before-bytes', cmd)
+            else:
+                size = cmd[cmd.index('--round-before-bytes') + 1]
+                self.assertEqual(size, str(args.round_before_bytes))
+                if report != 'missing':
+                    header.append('round_before_bytes')
+                    extra = [0 if report == 'mismatch' and plan.stem == 'round-again' else size]
             with Path(cmd[cmd.index('--routes-out') + 1]).open('w', newline='') as file:
                 writer = csv.writer(file)
                 writer.writerow(header)
                 for line in plan.read_text().splitlines():
                     us, spread = times[plan.stem][line.split()[-1]]
                     writer.writerow(line.split() + [us, plan.stem, 'fixture', 'round', 8, 3,
-                                                    '0x2782', 89, DIGEST, spread])
+                                                    '0x2782', 89, DIGEST, spread] + extra)
 
         with patch.object(race.subprocess, 'run', side_effect=runner) as run:
             summary = race.run(args)
@@ -349,6 +426,23 @@ class RaceTest(unittest.TestCase):
             row = json.loads(file.readline())
         self.assertEqual((row['protocol'], row['calls'], row['samples']), ('round', 8, 3))
         self.assertEqual((row['times_us'], row['unstable']), ({B: 8., C: 11.}, [C]))
+
+        self.assertNotIn('round_before_bytes', row)
+        self.assertNotIn('round_before_bytes', summary)
+        report = 'ok'
+        for size in (0, 1048576):
+            args.output = self.root / str(size)
+            args.round_before_bytes = size
+            with patch.object(race.subprocess, 'run', side_effect=runner):
+                self.assertEqual(race.run(args)['round_before_bytes'], size)
+            with gzip.open(args.output / 'fit-races.jsonl.gz', 'rt', encoding='utf-8') as file:
+                self.assertEqual(json.loads(file.readline())['round_before_bytes'], size)
+        for report in ('missing', 'mismatch'):
+            args.output = self.root / report
+            with patch.object(race.subprocess, 'run', side_effect=runner):
+                with self.assertRaisesRegex(ValueError, 'wrong predecessor size'):
+                    race.run(args)
+        args.round_before_bytes = None
 
         # Other work lengthened the rows without the call: the second run's time stands, unstable.
         times = {'round': {B: (8., .01), C: (-1., -2.)}, 'round-again': {C: (12., .01)}}
@@ -402,7 +496,8 @@ class RaceTest(unittest.TestCase):
         args = self.args([wide, QUERY], fit_races=True, analyzer='host', plan_only=True)
         with patch.object(race.subprocess, 'run', side_effect=analyzer('profile')):
             self.assertEqual(race.run(args), dict(cases=1, plan_only=True, without_menu=1))
-        frozen = [json.loads(line) for line in (self.out/'shortlist.jsonl').open()]
+        with (self.out/'shortlist.jsonl').open(encoding='utf-8') as file:
+            frozen = [json.loads(line) for line in file]
         self.assertEqual([row['format'] for row in frozen], ['q4k'])
         # An empty menu for any other reason is a host that cannot plan the call.
         for rows, reason, error in (([wide, QUERY], 'format', 'nonempty list'),

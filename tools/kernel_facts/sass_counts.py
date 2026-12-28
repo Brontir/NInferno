@@ -82,7 +82,10 @@ counter is in its operand, not in the mask, and is not counted as a wait.
 import re
 from collections import Counter
 
-INSTRUCTION = re.compile(r"/\*([0-9a-f]{4,})\*/\s+(@!?U?P\w+\s+)?([A-Z][A-Z0-9_.]*)\s*([^;]*);")
+# An instruction's text to its semicolon, without the notes on its schedule that the cuobjdump of
+# CUDA 12.8 prints with sm_120's (`BRA 0x420  &req={2,0}  ?trans5;`).
+INSTRUCTION = re.compile(
+    r"/\*([0-9a-f]{4,})\*/\s+(@!?U?P\w+\s+)?([A-Z][A-Z0-9_.]*)\s*([^;&?]*)(?:[&?][^;]*)?;")
 FUNCTION = re.compile(r"Function : (\S+)")
 # sm_70 builds the int8 MMA from dp4a in a __noinline__ function (src/ops/common/mma.cuh,
 # mma_s8_dp4a_call<kChunks>: <8> stands for one m16n8k32, <4> for one m16n8k16), so the kernel's

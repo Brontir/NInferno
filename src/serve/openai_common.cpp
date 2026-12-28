@@ -364,6 +364,9 @@ std::string make_prometheus_metrics(const ninferno::RuntimeStats& stats,
                "Routed experts the CPU computed (--expert-cpu on).", stats.expert_cache_cpu_experts,
                stats.expert_cache_prefill_cpu_experts);
     }
+    metric("ninferno_weight_walk_gave_up_total", "counter",
+           "Decode graph replays that took 70 ms or waited for their companion kernel.",
+           static_cast<double>(stats.weight_walk_gave_up));
     // An info gauge: the value is 1, the labels carry the fingerprint (hex and dashes only, no
     // label escaping needed).
     if (!metadata.decision_fingerprint.empty()) {

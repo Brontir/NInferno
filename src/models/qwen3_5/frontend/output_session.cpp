@@ -109,13 +109,19 @@ constexpr bool is_quote_byte(char byte) noexcept {
 // line break is text: models quote the marker while thinking about code that contains it
 // (7 times in 4 of 6 agent runs), and the end of the thinking is followed by a line
 // break. Such a close at the end of `text` is `undecided` until its next byte arrives.
+// `control`: `text` ends with the close as a control token (Mistral's [/THINK], harmony's <|end|>),
+// which the model writes only to end its reasoning, with the answer or its header right behind it:
+// a quotation of the marker is spelled in ordinary tokens.
 struct ReasoningClose {
     std::size_t position = std::string_view::npos;
     bool undecided       = false;
 };
 
 ReasoningClose find_reasoning_close(std::string_view text, char before, std::string_view close,
-                                    bool quoted_is_text) noexcept {
+                                    bool quoted_is_text, bool control) noexcept {
+    if (quoted_is_text && control && text.ends_with(close)) {
+        return {.position = text.size() - close.size()};
+    }
     for (std::size_t at = text.find(close); at != std::string_view::npos;
          at             = text.find(close, at + 1)) {
         const char prior = at == 0 ? before : text[at - 1];
@@ -229,11 +235,11 @@ struct SemanticThinkingState {
 };
 
 void feed_semantic_thinking(SemanticThinkingState& state, std::string_view bytes,
-                            std::string_view close) {
+                            std::string_view close, bool control_close) {
     if (!state.in_reasoning || bytes.empty()) { return; }
     state.close_pending.append(bytes);
-    const ReasoningClose found =
-        find_reasoning_close(state.close_pending, state.last, close, state.quoted_close_is_text);
+    const ReasoningClose found = find_reasoning_close(state.close_pending, state.last, close,
+                                                      state.quoted_close_is_text, control_close);
     if (found.position != std::string_view::npos && !found.undecided) {
         state.close_pending.clear();
         state.in_reasoning    = false;
@@ -400,7 +406,8 @@ void feed_content(DecoderState& state, std::string text, const StopPolicy& polic
 
 void feed_decoded_text(DecoderState& state, std::string_view text, const StopPolicy& policy,
                        const OutputConventions& conventions, PublishedOutput& emitted,
-                       std::uint32_t committed_tokens, StopMatch* best_match) {
+                       std::uint32_t committed_tokens, StopMatch* best_match,
+                       bool control_close = false) {
     std::string opened;
     if (state.awaiting_open) {
         const std::string_view open = conventions.reasoning_open;
@@ -440,8 +447,9 @@ void feed_decoded_text(DecoderState& state, std::string_view text, const StopPol
 
     const std::string_view think_close = conventions.reasoning_close;
     state.think_marker_pending.append(text);
-    const ReasoningClose found = find_reasoning_close(
-        state.think_marker_pending, state.reasoning_last, think_close, state.quoted_close_is_text);
+    const ReasoningClose found =
+        find_reasoning_close(state.think_marker_pending, state.reasoning_last, think_close,
+                             state.quoted_close_is_text, control_close);
     const std::size_t marker = found.undecided ? std::string::npos : found.position;
     if (marker != std::string::npos) {
         feed_channel(state, OutputChannel::Reasoning,
@@ -472,10 +480,11 @@ void feed_decoded_text(DecoderState& state, std::string_view text, const StopPol
 
 void feed_token_bytes(DecoderState& state, std::string_view bytes, const StopPolicy& policy,
                       const OutputConventions& conventions, PublishedOutput& emitted,
-                      std::uint32_t committed_tokens, StopMatch* best_match) {
+                      std::uint32_t committed_tokens, StopMatch* best_match, bool control_close) {
     state.utf8_pending.append(bytes);
     const std::string text = consume_generated_utf8(state.utf8_pending);
-    feed_decoded_text(state, text, policy, conventions, emitted, committed_tokens, best_match);
+    feed_decoded_text(state, text, policy, conventions, emitted, committed_tokens, best_match,
+                      control_close);
 }
 
 void terminalize(DecoderState& state, const StopPolicy& policy,
@@ -733,7 +742,8 @@ runtime::OutputDecision OutputSession::preview_model(std::span<const TokenId> to
             if (semantic.budget && semantic.model_thinking_tokens > *semantic.budget) {
                 throw std::logic_error("model output exceeded the licensed thinking budget");
             }
-            feed_semantic_thinking(semantic, thinking_bytes, conventions.reasoning_close);
+            feed_semantic_thinking(semantic, thinking_bytes, conventions.reasoning_close,
+                                   conventions.control_close_token == token);
         }
 
         const bool stop_token =
@@ -778,7 +788,8 @@ runtime::OutputDecision OutputSession::preview_model(std::span<const TokenId> to
         const std::string_view bytes = hidden ? std::string_view{} : decoded.bytes;
         const ReasoningSpanProbe span(impl_->preview_state);
         feed_token_bytes(impl_->preview_state, bytes, impl_->policy, conventions,
-                         impl_->preview_output, count, &match);
+                         impl_->preview_output, count, &match,
+                         conventions.control_close_token == token);
         span.after(impl_->preview_state);
 
         if (match.found) {
@@ -949,13 +960,15 @@ runtime::OutputDecision OutputSession::preview_control(std::span<const TokenId> 
             impl_->preview_execution_split_after = static_cast<std::uint32_t>(index + 1U);
         }
         if (impl_->preview_state.in_reasoning) { ++impl_->preview_state.reasoning_tokens; }
-        feed_semantic_thinking(impl_->preview_semantic, decoded.bytes, conventions.reasoning_close);
+        feed_semantic_thinking(impl_->preview_semantic, decoded.bytes, conventions.reasoning_close,
+                               false);
         const bool hidden = !impl_->preserve_special && decoded.special &&
                             !conventions.structural(token);
         const std::string_view presentation_bytes = hidden ? std::string_view{} : decoded.bytes;
         const ReasoningSpanProbe span(impl_->preview_state);
         feed_token_bytes(impl_->preview_state, presentation_bytes, impl_->policy, conventions,
-                         impl_->preview_output, static_cast<std::uint32_t>(index + 1), nullptr);
+                         impl_->preview_output, static_cast<std::uint32_t>(index + 1), nullptr,
+                         false);
         span.after(impl_->preview_state);
     }
     impl_->preview_state.quoted_close_is_text    = quoted_close_is_text;

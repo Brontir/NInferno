@@ -12,6 +12,18 @@ namespace {
 
 bool is_power_of_two(std::size_t value) { return value != 0 && (value & (value - 1)) == 0; }
 
+// Tensor::bytes of a contiguous tensor of `shape`, without the tensor: a persistent layout has
+// hundreds of regions, and a plan lays out hundreds of thousands of them. A shape the tensor
+// refuses is refused by it.
+std::size_t contiguous_bytes(DType dtype, std::initializer_list<std::int32_t> shape) {
+    std::int64_t bytes = static_cast<std::int64_t>(dtype_size(dtype));
+    bool fits          = shape.size() != 0 && shape.size() <= 4;
+    for (const std::int32_t extent : shape) {
+        fits = fits && extent > 0 && !mul_overflow(bytes, extent, &bytes);
+    }
+    return fits ? static_cast<std::size_t>(bytes) : Tensor(nullptr, dtype, shape).bytes();
+}
+
 } // namespace
 
 DeviceSpan LayoutRegion::bind(DeviceSpan backing) const {
@@ -59,9 +71,8 @@ LayoutRegion LayoutBuilder::add(std::size_t bytes, std::size_t alignment, std::s
 
 TensorRegion LayoutBuilder::add_tensor(DType dtype, std::initializer_list<std::int32_t> shape,
                                        std::size_t alignment, std::string_view label) {
-    Tensor tensor(nullptr, dtype, shape);
     TensorRegion out;
-    out.region = add(tensor.bytes(), alignment, label);
+    out.region = add(contiguous_bytes(dtype, shape), alignment, label);
     out.dtype  = dtype;
     std::copy(shape.begin(), shape.end(), out.shape.begin());
     return out;

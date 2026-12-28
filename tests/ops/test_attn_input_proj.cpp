@@ -230,8 +230,9 @@ int verify_direct_output_sampled(std::string_view label, const GuardedBf16Tensor
                                  std::int32_t hidden, std::int32_t tokens) {
     int failures = output.verify_guards(label);
     failures += output.verify_fully_written(label);
-    const std::vector<std::int32_t> rows          = sampled_rows(output_rows);
     const std::vector<std::int32_t> token_samples = sampled_tokens(tokens);
+    const std::vector<std::int32_t> rows =
+        sampled_rows(output_rows, enough_rows(token_samples.size()));
     const std::vector<double> values              = output.values();
     std::vector<double> actual;
     std::vector<double> expected;
@@ -544,7 +545,7 @@ int run_q8_target() {
 }
 
 int run_q8_qkv_case(DevicePackedWeight& parent, std::int32_t hidden, const char* profile,
-                    std::int32_t tokens, bool graph_replay = false, int sample_rows = 7) {
+                    std::int32_t tokens, bool graph_replay = false) {
     constexpr int kQRows = 4096, kKvRows = 1024;
     std::vector<float> activation  = make_bf16_activation(hidden, tokens, 301U + tokens);
     auto activation_bits           = bf16_bits(activation);
@@ -592,12 +593,11 @@ int run_q8_qkv_case(DevicePackedWeight& parent, std::int32_t hidden, const char*
                                    " A16 T=" + std::to_string(tokens) +
                                    (graph_replay ? " graph phase=" + std::to_string(phase) : "");
         failures += verify_output("attn q" + suffix, query, parent.host, 0, kQRows, activation,
-                                  hidden, tokens, kAttnInputProjA16Tolerance, sample_rows);
+                                  hidden, tokens, kAttnInputProjA16Tolerance);
         failures += verify_output("attn k" + suffix, key, parent.host, kQRows, kKvRows, activation,
-                                  hidden, tokens, kAttnInputProjA16Tolerance, sample_rows);
-        failures +=
-            verify_output("attn value" + suffix, value, parent.host, kQRows + kKvRows, kKvRows,
-                          activation, hidden, tokens, kAttnInputProjA16Tolerance, sample_rows);
+                                  hidden, tokens, kAttnInputProjA16Tolerance);
+        failures += verify_output("attn value" + suffix, value, parent.host, kQRows + kKvRows,
+                                  kKvRows, activation, hidden, tokens, kAttnInputProjA16Tolerance);
         failures += verify_preserved("attn x" + suffix, device_activation, activation_bits);
     }
     failures += parent.verify_preserved("attn parent weight");
@@ -626,7 +626,7 @@ int run_q8_dflash2() {
     for (int tokens : {129, 192, 193, 1024})
         failures += run_q8_qkv_case(parent, kHidden, "DFlash2", tokens);
     for (int tokens : {1, 8, 16, 48, 49, 53, 54, 63, 64, 65, 96, 97, 112, 127, 128, 129})
-        failures += run_q8_qkv_case(parent, kHidden, "DFlash2", tokens, true, 31);
+        failures += run_q8_qkv_case(parent, kHidden, "DFlash2", tokens, true);
     return failures;
 }
 

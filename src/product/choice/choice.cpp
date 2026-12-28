@@ -11,6 +11,7 @@
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/mmq_unit.h"
 #include "ops/softmax_attention/gemma4/prompt_cut.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
 #include <cctype>
@@ -22,6 +23,7 @@
 #include <span>
 #include <sstream>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -248,10 +250,14 @@ struct StepKernels {
     double gemv  = 0;
     double small = 0;
 };
+
 // A row's kernels at the model's layers: the layers' share scales; the once-a-step kernels do not.
+// A looped schedule launches a layer's kernels at every visit (ModelFacts::revisit_share: its
+// census row counts the visits of its model).
 StepKernels kernels_of(const ModelFacts& model, const DecodeLaunches& row, double rows, bool& transferred) noexcept {
     if (model.layers == 0) { transferred = true; } // unknown layers: the census model's
-    const double scale = model.layers > 0 ? model.layers / row.layers : 1.0;
+    const double scale =
+        model.layers > 0 ? model.layers * (1 + model.revisit_share) / row.layers : 1.0;
     const int at       = rows <= 1 ? 0 : rows <= 4 ? 1 : 2;
     return {row.fixed_gemv + (row.gemv - row.fixed_gemv) * scale,
             row.fixed_small + (row.small[at] - row.fixed_small) * scale};
@@ -677,9 +683,58 @@ OwnContext held_of(const Scored& s) noexcept {
     return out;
 }
 
+} // namespace
+
+// What linear_prefill and prefill_attention_tiled_seconds answered, by what a candidate changes of
+// what they read; the model, the card and the quantization stay.
+class PrefillRates {
+public:
+    // The class and the banks' GEMM of a candidate's view of the quantization (prefill_quant), its
+    // route and activations, the chunk's tokens, and whether the tiles price it.
+    using Linears =
+        std::tuple<WeightClass, ExpertBanks, Route, ActivationMode, std::uint32_t, bool>;
+    using Attention = std::tuple<KvCacheStorage, double, std::uint32_t>; // the prompt, the chunk
+
+    template <typename Work>
+    double of(const Linears& asked, bool& transferred, const Work& work) {
+        return kept(linears_, asked, transferred, work);
+    }
+
+    template <typename Work>
+    double of(const Attention& asked, bool& transferred, const Work& work) {
+        return kept(attention_, asked, transferred, work);
+    }
+
+private:
+    struct Answer {
+        double value     = 0;
+        bool transferred = false;
+    };
+
+    template <typename Key, typename Work>
+    static double kept(std::map<Key, Answer>& answers, const Key& asked, bool& transferred,
+                       const Work& work) {
+        auto it = answers.find(asked);
+        if (it == answers.end()) {
+            Answer answer;
+            answer.value = work(answer.transferred);
+            it           = answers.emplace(asked, answer).first;
+        }
+        transferred = transferred || it->second.transferred;
+        return it->second.value;
+    }
+
+    std::map<Linears, Answer> linears_;
+    std::map<Attention, Answer> attention_;
+};
+
+namespace {
+
+// `rates`: of the model on its card; `reference_rates`: of the reference model on its own.
 Scored score(const ModelFacts& model, const ModelFacts& reference_model, const CardFacts& card,
              const std::optional<Reference>& ref, const QuantOption& quant, const Candidate& c,
-             const Task& task, const OwnContextFn& own_context) {
+             const Task& task, const OwnContextFn& own_context, PrefillRates& rates,
+             PrefillRates& reference_rates) {
     Scored s;
     s.candidate   = c;
     if (c.drafter > 0 && c.drafter <= model.drafters.size()) { s.drafter = model.drafters[c.drafter - 1].label; }
@@ -703,13 +758,13 @@ Scored score(const ModelFacts& model, const ModelFacts& reference_model, const C
         }
     }
     s.speed        = speed_of(model, card, quant, priced, task.concurrency,
-                              task.prompt + task.answer / 2.0, task.prompt);
+                              task.prompt + task.answer / 2.0, task.prompt, &rates);
     s.accuracy    = accuracy_of(model, quant, c, card);
     s.prefill_band = prefill_band_of(model, card, quant, priced, s.speed.basis, task.prompt);
-    s.seconds      = request_seconds(model, card, quant, priced, task);
+    s.seconds      = request_seconds(model, card, quant, priced, task, nullptr, &rates);
     if (ref) {
-        s.decision_seconds =
-            request_seconds(reference_model, ref->card, quant, priced, task, &s.decision_basis);
+        s.decision_seconds = request_seconds(reference_model, ref->card, quant, priced, task,
+                                             &s.decision_basis, &reference_rates);
         s.worth = -std::log(s.decision_seconds) - task.accuracy_weight * s.accuracy.kld;
     }
     return s;
@@ -870,9 +925,16 @@ double tiled_chunk_seconds(const ModelFacts& model, const CardFacts& card, const
 // of the peak, an MoE's chunk filling its experts only as far as its tokens reach (its share of the
 // saturated rate). On the share, the linears the selector runs on a 16-bit kernel (#613 PR-9,
 // a16_weight_share) take the BF16 share of their weights' flops, Transferred.
-double linear_prefill(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
-                      Route route, std::uint32_t filled, bool& transferred,
-                      ActivationMode activations, bool tiles = true) {
+// The parameters a token computes over: the layers it runs and the output head; a looped schedule
+// (ModelFacts::revisit_share) its layers once more a revisit.
+double token_params(const ModelFacts& model) noexcept {
+    const double once = model.active_params > 0 ? model.active_params : model.params;
+    return once + model.revisit_share * std::max(0.0, once - model.head_params);
+}
+
+double linear_prefill_now(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
+                          Route route, std::uint32_t filled, bool& transferred,
+                          ActivationMode activations, bool tiles) {
     // A prefill of banks on a kept format the file does not tell (Gemma 4's GGUF MXFP4 experts,
     // QuantOption::expert_banks_assumed) is Transferred on every path: the tiles, and the share
     // below where the tiles have no row or the linears beside the banks are not Q8. (`tiles` off:
@@ -883,7 +945,7 @@ double linear_prefill(const ModelFacts& model, const CardFacts& card, const Quan
             tiled_chunk_seconds(model, card, quant, route, filled, transferred, activations);
         if (seconds > 0) { return filled / seconds; }
     }
-    const double params = model.active_params > 0 ? model.active_params : model.params;
+    const double params = token_params(model);
     if (params <= 0) { return 0; }
     const std::string_view gen = generation_of(card);
     const double eta           = route == Route::Int8 && quant.weights == WeightClass::Q8 && !model.moe()
@@ -902,6 +964,29 @@ double linear_prefill(const ModelFacts& model, const CardFacts& card, const Quan
         rate *= chunk_share(model, filled);
     }
     return rate;
+}
+
+// The same, asked of `rates` where given.
+double linear_prefill(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
+                      Route route, std::uint32_t filled, bool& transferred,
+                      ActivationMode activations, PrefillRates* rates, bool tiles = true) {
+    const auto work = [&](bool& moved) {
+        return linear_prefill_now(model, card, quant, route, filled, moved, activations, tiles);
+    };
+    if (rates == nullptr) { return work(transferred); }
+    return rates->of(
+        PrefillRates::Linears{quant.weights, quant.expert_banks, route, activations, filled, tiles},
+        transferred, work);
+}
+
+// prefill_attention_tiled_seconds likewise.
+double tiled_attention(const ModelFacts& model, const CardFacts& card, KvCacheStorage kv,
+                       double prompt, std::uint32_t chunk, bool& transferred, PrefillRates* rates) {
+    const auto work = [&](bool& moved) {
+        return prefill_attention_tiled_seconds(model, card, kv, prompt, chunk, &moved);
+    };
+    if (rates == nullptr) { return work(transferred); }
+    return rates->of(PrefillRates::Attention{kv, prompt, chunk}, transferred, work);
 }
 
 // A dense model's Q8_0 / K-quant linears on Volta's CUTLASS route (kVoltaPrefillCost); 0 for another
@@ -1425,7 +1510,8 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
     const int keys = prefix + n; // of the call's last row
     const bool cut = gemma4_prompt_cuts(layer.head_dim, layer.window, keys);
     const Gemma4PromptSchedule plan =
-        gemma4_prompt_schedule(layer.head_dim, n, layer.group, layer.kv_heads, keys, card.sms);
+        gemma4_prompt_schedule(layer.head_dim, n, layer.group, layer.kv_heads, keys, card.sms,
+                               gemma4_rows_turned_on(card.major * 10 + card.minor));
     const bool narrow    = plan.rows == kGemma4PromptNarrowRows;
     const double share   = !narrow ? 1.0 : layer.sliding ? cost.sliding_narrow : cost.full_narrow;
     const double start   = share * (layer.sliding ? cost.sliding_start : cost.full_start);
@@ -1679,11 +1765,12 @@ namespace {
 // on the RTX 4070 Ti / 4090 / 5070 Ti, the profiled tail 20.0 / 10.4 / 12.6). `transferred`: the
 // one-row decode estimate it rests on is not Own.
 double tail_calls_seconds(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
-                          const Candidate& candidate, double prompt, bool& transferred) {
+                          const Candidate& candidate, double prompt, bool& transferred,
+                          PrefillRates* rates) {
     if (model.prompt_tail_calls == 0) { return 0; }
     Candidate plain   = candidate;
     plain.drafter     = 0;
-    const Speed speed = speed_of(model, card, quant, plain, 1, prompt, 0);
+    const Speed speed = speed_of(model, card, quant, plain, 1, prompt, 0, rates);
     transferred       = transferred || speed.basis != SpeedBasis::Own;
     return speed.decode_per_stream > 0 ? model.prompt_tail_calls / speed.decode_per_stream : 0;
 }
@@ -1692,12 +1779,12 @@ double tail_calls_seconds(const ModelFacts& model, const CardFacts& card, const 
 
 Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
                const Candidate& candidate, std::uint32_t concurrency, double context,
-               std::uint32_t prompt) {
+               std::uint32_t prompt, PrefillRates* rates) {
     Speed out;
     const std::string_view gen = generation_of(card);
     const Route route          = route_of(quant, candidate.activations, card);
     const double rows          = std::max<std::uint32_t>(concurrency, 1);
-    const double params        = model.active_params > 0 ? model.active_params : model.params;
+    const double params        = token_params(model);
 
     bool transferred = false;
     const double kv    = model.kv_bytes_per_token ? model.kv_bytes_per_token(candidate.kv) : 0;
@@ -1712,8 +1799,11 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     double kv_factor        = 0;
     const KvSmRate* sm_rate = kv_sm_rate(model, gen, candidate.kv);
     if (sm_rate != nullptr && card.sms > 0 && card.clock_hz > 0) {
-        kv_factor = std::max(1.0, dram_eta(gen) * card.dram_bytes_per_s /
-                                      (card.sms * card.clock_hz * sm_rate->bytes_per_sm_clock));
+        const double rate = candidate.activations == ActivationMode::Exact && sm_rate->exact > 0
+                                ? sm_rate->exact
+                                : sm_rate->bytes_per_sm_clock;
+        kv_factor         = std::max(1.0, dram_eta(gen) * card.dram_bytes_per_s /
+                                              (card.sms * card.clock_hz * rate));
         if (sm_rate->cards < 2) { transferred = true; }
     } else {
         kv_factor = kv_read_factor(gen, candidate.kv, transferred);
@@ -1735,8 +1825,9 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     double weights     = std::max(0.0, quant.weight_bytes - table);
     // An MoE's routed banks: the experts any of the rows routes to, each read once, at their own
     // share of the DRAM rate (kMoeRoutedEta). Concurrent rows are separate requests and route
-    // independently (1 - (1 - k/E)^C of the banks; the speculation round's correlated rows keep
-    // kMoeRoutedShare, spec/round_cost.cpp).
+    // independently (1 - (1 - k/E)^C of the banks, which kMoeRoutedEta was fitted with; the
+    // speculation round's rows, consecutive tokens of one text, read moe_call_spread's,
+    // spec/moe_spread.h).
     double routed_read = 0;
     if (model.moe() && model.params > 0) {
         const double routed = quant.routed_expert_bytes > 0
@@ -1746,6 +1837,19 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
         const double apart  = 1 - std::pow(1 - pick, rows);
         weights -= routed;
         routed_read = routed * apart;
+    }
+    if (model.revisit_share > 0) {
+        // A looped schedule reads its layers' weights once more a revisit, and at every visit the
+        // banks that visit's rows route to; the output head once (an untied head as its table is
+        // stored, else its parameters at the file's bits).
+        const double head =
+            std::min(weights, table > 0 ? table : model.head_params * quant.bits_per_weight / 8);
+        weights += model.revisit_share * (weights - head);
+        routed_read *= 1 + model.revisit_share;
+        // The banks' share of the DRAM rate and the kernels' costs were fitted on schedules that
+        // run a layer once, and no exam holds a looped one's error: planned over measured ran
+        // 0.99 to 1.13 on eight boards (Inkling-2-Mini, 2026-12), 1.34 and 2.32 on two more.
+        transferred = true;
     }
     // A generation's own row (one card's marks the estimate transferred), else Ada's (transferred).
     const KernelCost* cost = measured_row_of(kKernelCost, gen, transferred);
@@ -1832,9 +1936,10 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     // Decode never takes the int8 tiles (q8_prefill_a8 is a prefill route): MMQ's rate.
     QuantOption decode_quant = quant;
     decode_quant.weights     = WeightClass::KQuant;
-    const double flops_rate  = linear_prefill(model, card, decode_quant, route, kDefaultChunk,
-                                              flops_transferred, candidate.activations, false) *
-                              2 * params;
+    const double flops_rate =
+        linear_prefill(model, card, decode_quant, route, kDefaultChunk, flops_transferred,
+                       candidate.activations, rates, false) *
+        2 * params;
     const double flops       = flops_rate > 0 ? rows * 2 * params / flops_rate : 0;
     const double step        = std::max(reads + launches + exact, flops);
     // The step rests on the flops' rate where it binds: its basis then counts.
@@ -1856,17 +1961,18 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     bool prefill_transferred = false;
     const std::uint32_t filled = prompt > 0 ? std::min(candidate.chunk, prompt) : candidate.chunk;
     out.prefill = linear_prefill(model, card, prefill_quant(quant, candidate.activations), route,
-                                 filled, prefill_transferred, candidate.activations);
+                                 filled, prefill_transferred, candidate.activations, rates);
     if (prompt > 0 && out.prefill > 0) {
         // Exact activations run every route invariant (ScopedInvariantRoutes): attention on the grouped
         // kernels at every width, never the prompt kernel.
         const bool exact       = candidate.activations == ActivationMode::Exact;
-        const double tiled     = exact ? 0 : prefill_attention_tiled_seconds(model, card, candidate.kv, prompt, candidate.chunk,
-                                                                   &prefill_transferred);
+        const double tiled     = exact ? 0
+                                       : tiled_attention(model, card, candidate.kv, prompt,
+                                                         candidate.chunk, prefill_transferred, rates);
         const double attention = tiled > 0 ? tiled : attention_seconds(model, card, prompt, prefill_transferred);
         out.prefill = prompt / (prompt / out.prefill + attention +
                                 tail_calls_seconds(model, card, quant, candidate, prompt,
-                                                   prefill_transferred));
+                                                   prefill_transferred, rates));
     }
     out.basis       = !generation_known(card.major, card.minor) ? SpeedBasis::LentGeneration
                       : transferred || prefill_transferred        ? SpeedBasis::Transferred
@@ -2061,9 +2167,11 @@ Resolution resolution_of(const CardFacts& board, SpeedBasis estimates) noexcept 
 
 double single_request_seconds(const ModelFacts& model, const CardFacts& card,
                               const QuantOption& quant, const Candidate& candidate,
-                              const Task& task, std::uint32_t prompt, SpeedBasis* basis) {
+                              const Task& task, std::uint32_t prompt, SpeedBasis* basis,
+                              PrefillRates* rates) {
     const double middle = prompt + task.answer / 2.0;
-    const Speed speed   = speed_of(model, card, quant, candidate, task.concurrency, middle, prompt);
+    const Speed speed =
+        speed_of(model, card, quant, candidate, task.concurrency, middle, prompt, rates);
     if (basis != nullptr) { *basis = widest(*basis, speed.basis); }
     if (speed.prefill <= 0 || speed.decode_per_stream <= 0) { return INFINITY; }
     // The prompt's linears run as whole chunks and a final partial one, each at its own rate (an
@@ -2073,35 +2181,37 @@ double single_request_seconds(const ModelFacts& model, const CardFacts& card,
     const std::uint32_t whole = prompt / chunk * chunk;
     const std::uint32_t rest  = prompt - whole;
     bool transferred          = false;
-    const double tiled        = candidate.activations == ActivationMode::Exact
-                                    ? 0
-                                    : prefill_attention_tiled_seconds(model, card, candidate.kv, prompt,
-                                                                      chunk, &transferred);
+    const double tiled =
+        candidate.activations == ActivationMode::Exact
+            ? 0
+            : tiled_attention(model, card, candidate.kv, prompt, chunk, transferred, rates);
     double prefill_seconds =
         tiled > 0 ? tiled : attention_seconds(model, card, prompt, transferred);
-    prefill_seconds += tail_calls_seconds(model, card, quant, candidate, prompt, transferred);
+    prefill_seconds +=
+        tail_calls_seconds(model, card, quant, candidate, prompt, transferred, rates);
     const QuantOption banks = prefill_quant(quant, candidate.activations);
     if (whole > 0) {
         prefill_seconds += whole / linear_prefill(model, card, banks, route, chunk, transferred,
-                                                  candidate.activations);
+                                                  candidate.activations, rates);
     }
     if (rest > 0) {
         prefill_seconds += rest / linear_prefill(model, card, banks, route, rest, transferred,
-                                                 candidate.activations);
+                                                 candidate.activations, rates);
     }
     if (basis != nullptr && transferred) { *basis = widest(*basis, SpeedBasis::Transferred); }
     return prefill_seconds + task.answer / speed.decode_per_stream;
 }
 
 double request_seconds(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
-                       const Candidate& candidate, const Task& task, SpeedBasis* basis) {
+                       const Candidate& candidate, const Task& task, SpeedBasis* basis,
+                       PrefillRates* rates) {
     if (basis != nullptr) { *basis = SpeedBasis::Own; }
     const double shorter =
-        single_request_seconds(model, card, quant, candidate, task, task.prompt, basis);
+        single_request_seconds(model, card, quant, candidate, task, task.prompt, basis, rates);
     const std::uint32_t long_prompt = task.long_prompt();
     if (long_prompt == 0) { return shorter; }
     const double longer =
-        single_request_seconds(model, card, quant, candidate, task, long_prompt, basis);
+        single_request_seconds(model, card, quant, candidate, task, long_prompt, basis, rates);
     const double weight = kMixLongRequests / (kMixShortRequests + kMixLongRequests);
     return std::exp((1 - weight) * std::log(shorter) + weight * std::log(longer));
 }
@@ -2577,6 +2687,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     reference_model.prefill_routes      = {};
     reference_model.moe_routes          = {};
     reference_model.moe_route_unqueried = false;
+    PrefillRates rates, reference_rates;
     out.gates_closed                   = closed_gates(model, card, gates);
     out.board_resolutions              = {resolution_of(card, SpeedBasis::Own),
                                           resolution_of(card, SpeedBasis::Transferred),
@@ -2661,7 +2772,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
                     out.scored.push_back(
                         score(model, reference_model, card, ref, quant,
                               {kv, coupled.ring, coupled.state, mode, chunk, drafter}, task,
-                              own_context));
+                              own_context, rates, reference_rates));
                 }
             }
         }
@@ -2754,7 +2865,8 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         at.contexts = {context};
         if (at.long_prompt() != priced.long_prompt()) {
             for (Scored& s : out.scored) {
-                s = score(model, reference_model, card, ref, quant, s.candidate, at, own_context);
+                s = score(model, reference_model, card, ref, quant, s.candidate, at, own_context,
+                          rates, reference_rates);
             }
             priced = at;
         }
@@ -2859,8 +2971,8 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
             for (const std::uint32_t chunk : kNarrowChunks) {
                 Candidate c = wide;
                 c.chunk     = chunk;
-                out.scored.push_back(
-                    score(model, reference_model, card, ref, quant, c, priced, own_context));
+                out.scored.push_back(score(model, reference_model, card, ref, quant, c, priced,
+                                           own_context, rates, reference_rates));
             }
         }
         narrowed = true;
@@ -2925,7 +3037,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
             if (at.long_prompt() != priced.long_prompt()) {
                 for (Scored& s : out.scored) {
                     s = score(model, reference_model, card, ref, quant, s.candidate, at,
-                              own_context);
+                              own_context, rates, reference_rates);
                 }
                 priced = at;
             }
@@ -2988,7 +3100,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     // rates; a wider chunk must be faster by more than the tie to displace the narrower.
     if (out.chunk_basis == ChunkBasis::CarriedCurve && !pins.chunk &&
         c.candidate.chunk >= default_chunk) {
-        double best        = request_seconds(model, card, quant, c.candidate, priced);
+        double best = request_seconds(model, card, quant, c.candidate, priced, nullptr, &rates);
         out.chunk_estimate = c.candidate.chunk;
         for (const std::uint32_t chunk : kMoeChunks) {
             Candidate v = c.candidate;
@@ -2996,7 +3108,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
             if (chunk == c.candidate.chunk || (own_context && !own_context(v).holds(settled))) {
                 continue;
             }
-            const double seconds = request_seconds(model, card, quant, v, priced);
+            const double seconds = request_seconds(model, card, quant, v, priced, nullptr, &rates);
             if ((chunk < out.chunk_estimate && seconds <= best * (1 + kWorthTie)) ||
                 seconds < best * (1 - kWorthTie)) {
                 best               = seconds;
@@ -3074,7 +3186,8 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         }
     }
     for (const Candidate& v : variants) {
-        Scored s  = score(model, reference_model, card, ref, quant, v, priced, own_context);
+        Scored s  = score(model, reference_model, card, ref, quant, v, priced, own_context, rates,
+                          reference_rates);
         s.variant = true;
         s.fits    = held_of(s).holds(settled);
         out.scored.push_back(std::move(s));

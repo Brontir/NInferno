@@ -1005,6 +1005,136 @@ int bf16_state_contract_cases() {
     return failures;
 }
 
+int gdp_decode_case(int steps) {
+    constexpr int batch = 3, h = 4, d = 128, size = d * d * h;
+    const float scale = 1.0F / std::sqrt(float(d));
+    const std::vector<std::int32_t> slots{3, 1, 2};
+    std::vector<float> pool(size * (batch + 1), 0.25F);
+    auto aggregate = make_inputs({"GDP interleaved", h, h, steps * batch, true}, 21879U);
+    std::vector<gdn_ref::Result> expected;
+    for (int row = 0; row < batch; ++row) {
+        const auto input = make_inputs({"GDP row", h, h, steps, true}, 117U + row);
+        std::copy(input.state.begin(), input.state.end(), pool.begin() + size * slots[row]);
+        expected.push_back(gdn_ref::evaluate(input, scale, true));
+        for (int i = 0; i < steps; ++i) {
+            auto place = [&](auto& to, const auto& from, int width) {
+                std::copy_n(from.data() + i * width, width, to.data() + (i * batch + row) * width);
+            };
+            place(aggregate.q, input.q, h * d);
+            place(aggregate.k, input.k, h * d);
+            place(aggregate.v, input.v, h * d);
+            place(aggregate.g, input.g, h);
+            place(aggregate.beta, input.beta, h);
+        }
+    }
+    DeviceInputs x(aggregate);
+    auto state = to_device(pool), indices = to_device(slots);
+    const int t = steps * batch;
+    GuardedDeviceBuffer result(2 * h * d * t);
+    result.fill(0);
+    Tensor q(x.q.p, DType::BF16, {d, h, t}), k(x.k.p, DType::BF16, {d, h, t}),
+        v(x.v.p, DType::BF16, {d, h, t});
+    Tensor g(x.g.p, DType::FP32, {h, t}), beta(x.beta.p, DType::FP32, {h, t});
+    Tensor states(state.p, DType::FP32, {d, d, h, batch + 1}),
+        selector(indices.p, DType::I32, {batch});
+    Tensor out(result.data(), DType::BF16, {d, h, t});
+    const ops::GdpPlanes planes{q, k, v, g, beta, scale};
+    if (ops::try_gdp_decode(planes, states, selector, q, nullptr)) return 1;
+    const bool ok = ops::try_gdp_decode(planes, states, selector, out, nullptr);
+    if (steps < 2 || steps > 8) return ok ? 1 : 0;
+    if (!ok) return 1;
+    cuda_synchronize();
+    auto got          = from_device_bf16(out.data, h * d * t);
+    const auto final  = doubles(from_device<float>(state, pool.size()));
+    const auto before = (steps - 1) * batch * h * d;
+    if (!std::all_of(got.begin(), got.begin() + before, [](double a) { return a == 0.0; }) ||
+        !std::equal(pool.begin(), pool.begin() + size, final.begin()))
+        return 1;
+    int failures = 0;
+    for (int r = 0; r < batch; r++) {
+        failures += verify_heads("GDP decode out",
+                                 std::span<const double>(got).subspan(before + r * h * d, h * d),
+                                 std::span<const double>(expected[r].out).last(h * d), h, 1,
+                                 PrecisionProfile::Recurrent, false);
+        failures += verify_heads("GDP decode state",
+                                 std::span<const double>(final).subspan(slots[r] * size, size),
+                                 expected[r].final_state, h, 1, PrecisionProfile::Recurrent, true);
+    }
+    return failures;
+}
+
+int gdp_verify_case(int batch, int tokens, int steps, int value_dim, bool active) {
+    constexpr int h = 3, d = 128, size = d * d * h;
+    const int n = tokens * steps, t = n * batch;
+    const float scale = 1.0F / std::sqrt(float(d));
+    std::vector<std::int32_t> slots(batch, 1);
+    auto aggregate = make_inputs({"GDP verification", h, h, t, true}, 62884U);
+    std::vector<float> pool(3 * size, 0.25F);
+    std::copy(aggregate.state.begin(), aggregate.state.end(), pool.begin() + size);
+    DeviceInputs x(aggregate);
+    auto state = to_device(pool), indices = to_device(slots);
+    GuardedDeviceBuffer result(2 * h * d * t);
+    result.fill(0);
+    Tensor q(x.q.p, DType::BF16, {d, h, t}), k(x.k.p, DType::BF16, {d, h, t}),
+        v(x.v.p, DType::BF16, {d, h, t});
+    Tensor g(x.g.p, DType::FP32, {h, t}), beta(x.beta.p, DType::FP32, {h, t});
+    Tensor states(state.p, DType::FP32, {d, d, h, 3}), selector(indices.p, DType::I32, {batch});
+    Tensor out(result.data(), DType::BF16, {d, h, t});
+    const ops::GdpPlanes planes{q, k, v, g, beta, scale};
+    const bool ok = ops::try_gdp_verify(planes, states, selector, steps, value_dim, out, nullptr);
+    if (!active) return ok ? 1 : 0;
+    if (!ok) return 1;
+    cuda_synchronize();
+    auto got = from_device_bf16(out.data, h * d * t);
+    if (from_device<float>(state, pool.size()) != pool) return 1;
+    std::vector<double> expected(h * d * t);
+    for (int row = 0; row < batch; ++row) {
+        auto input   = aggregate;
+        input.tokens = n;
+        auto cut     = [&](auto& to, const auto& from, int width) {
+            to.assign(from.begin() + row * n * width, from.begin() + (row + 1) * n * width);
+        };
+        cut(input.q, aggregate.q, h * d);
+        cut(input.k, aggregate.k, h * d);
+        cut(input.v, aggregate.v, h * d);
+        cut(input.g, aggregate.g, h);
+        cut(input.beta, aggregate.beta, h);
+        const auto ref = gdn_ref::evaluate(input, scale, true);
+        for (int i = steps - 1; i < n; i += steps) {
+            for (int j = 0; j < h; ++j) {
+                std::copy_n(ref.out.data() + (i * h + j) * d, value_dim,
+                            expected.data() + ((row * n + i) * h + j) * d);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        if (expected[i] == 0.0 && got[i] != 0.0) return 1;
+    }
+    return verify_heads("GDP verification", got, expected, h, t, PrecisionProfile::Recurrent,
+                        false);
+}
+
+int gdp_commit_case(int t, bool in_place) {
+    constexpr int h = 3, d = 128;
+    const auto input    = make_inputs({"GDP commit", h, h, t, true}, 62884U + t);
+    const auto expected = gdn_ref::evaluate(input, 1.0 / std::sqrt(double(d)), true);
+    DeviceInputs x(input);
+    auto state = to_device(input.state);
+    GuardedDeviceBuffer result(input.state.size() * sizeof(float));
+    Tensor k(x.k.p, DType::BF16, {d, h, t}), v(x.v.p, DType::BF16, {d, h, t});
+    Tensor g(x.g.p, DType::FP32, {h, t}), beta(x.beta.p, DType::FP32, {h, t});
+    Tensor source(state.p, DType::FP32, {d, d, h});
+    Tensor destination(in_place ? state.p : result.data(), DType::FP32, {d, d, h});
+    const bool ok = ops::try_gdp_commit(k, v, g, beta, source, destination, nullptr);
+    if (t < 2 || t > 6) return ok ? 1 : 0;
+    if (!ok) return 1;
+    cuda_synchronize();
+    if (!in_place && from_device<float>(state, input.state.size()) != input.state) return 1;
+    return verify_heads("GDP committed state",
+                        doubles(from_device<float>(destination.data, input.state.size())),
+                        expected.final_state, h, 1, PrecisionProfile::Recurrent, true);
+}
+
 } // namespace
 
 int main() {
@@ -1014,6 +1144,18 @@ int main() {
     }
 
     int failures = 0;
+
+    for (int n : {1, 2, 3, 4, 8, 9}) failures += gdp_decode_case(n);
+
+    failures += gdp_verify_case(1, 2, 2, 128, true);
+    failures += gdp_verify_case(3, 3, 4, 64, true);
+    failures += gdp_verify_case(2, 2, 3, 56, true);
+    failures += gdp_verify_case(1, 4, 4, 64, false);
+
+    for (int t = 1; t <= 7; ++t) {
+        failures += gdp_commit_case(t, true);
+        failures += gdp_commit_case(t, false);
+    }
 
     const std::size_t interval = ops::gated_delta_net_workspace_capacity_bytes(16, 48, 15, 17);
     const std::size_t witness  = ops::gated_delta_net_workspace_capacity_bytes(16, 48, 17, 17);
@@ -1083,11 +1225,17 @@ int main() {
         failures +=
             run_case({stress.name, 1, 3, stress.tokens, false}, stress.seed, stress.pattern, true);
     }
+    failures += run_case({"triangular solve", 3, 9, 47, true}, 99471U, InputPattern::NearCollinear);
     failures += run_case({"35b zero decay", 16, 32, 4097, true}, 16032U, InputPattern::ZeroDecay);
     failures +=
         run_case({"35b weak decay", 16, 32, 4097, true}, 16032U, InputPattern::WeakDecay, true);
+    failures +=
+        run_case({"packet write tail", 8, 32, 137, false}, 22139U, InputPattern::StrongDecay);
     failures += run_case({"27b strong tail", 16, 48, 65, true}, 12065U, InputPattern::StrongDecay);
     // The first checkpoint is the aligned T=64 prefix of the identical T=65 stress input.
+    failures += run_case({"two bundles per QK", 8, 32, 513, true}, 37233U, InputPattern::WeakDecay);
+    failures +=
+        run_case({"six values per QK", 8, 48, 1025, false}, 32933U, InputPattern::StrongDecay);
     failures += run_case({"27b strong continuation", 16, 48, 65, true}, 12065U,
                          InputPattern::StrongDecay, true, {64, 1});
 
@@ -1124,6 +1272,8 @@ int main() {
     for (const DType dtype : {DType::FP16, DType::BF16}) {
         failures +=
             rounded_state_oracle_case({"27b", 16, 48, 0, true}, 17101U, {1024, 1024, 17}, dtype);
+        failures += rounded_state_oracle_case({"warp transpose", 8, 40, 0, true}, 17713U,
+                                              {32, 137, 17}, dtype);
         failures += rounded_state_oracle_case({"35b-a3b", 16, 32, 0, true}, 17102U, {2048}, dtype);
         failures += rounded_state_oracle_case({"35b-a3b raw", 16, 32, 0, false}, 17103U,
                                               {15, 17, 7, 100, 33}, dtype);

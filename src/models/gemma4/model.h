@@ -45,6 +45,9 @@ struct ExpertOffloadLoad {
     bool mapped             = false;
     std::uint32_t cache_mib = 0;
     bool cpu                = false;
+    // The last file_layers layers' experts stay in the artifact's file: the host could not pin
+    // them (LoadOptions::expert_file_layers, #1574).
+    std::uint32_t file_layers = 0;
 };
 
 class Model {

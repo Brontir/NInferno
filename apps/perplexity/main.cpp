@@ -86,8 +86,8 @@ struct Options {
     // MIB (0: every call's experts copied), for a model whose experts do not fit the GPU.
     std::optional<std::uint32_t> expert_cache_mib;
     ninferno::DecodePacingOptions pacing;   // --cuda-sync (the decode flags do not apply: scoring)
-    // --route-table ... --debug-poison-skip. No duel unless asked: two runs score on one set of
-    // routes.
+    // --route-table ... --debug-poison-skip. No duel and no timed round unless asked: two runs
+    // score on one set of routes.
     ninferno::MaintainerOptions maintainer{.start_timing = ninferno::TuneMode::Off};
 };
 
@@ -235,6 +235,7 @@ Options parse_options(int argc, char** argv) {
         ninferno::MaintainerOptions pins = out.maintainer;
         pins.artifact_io                 = ninferno::MaintainerOptions{}.artifact_io;
         pins.start_timing                = ninferno::MaintainerOptions{}.start_timing;
+        pins.round_tiles                 = ninferno::MaintainerOptions{}.round_tiles;
         if (!out.corpus || !out.quick || out.context != choice::kQuantKldContext ||
             out.stride != choice::kQuantKldStride || out.kld ||
             out.kv != ninferno::KvCacheStorage::BFloat16 ||

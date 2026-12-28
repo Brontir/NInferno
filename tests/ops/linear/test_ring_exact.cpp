@@ -525,7 +525,7 @@ constexpr QType kFormats[] = {
 // The bytes themselves, held from one release to the next: every format's values of a fixed weight
 // and activation, as one number. Another number is another arithmetic, and other answers of
 // --activations exact: a change to be made knowingly.
-constexpr std::uint64_t kPromised = 0x0CF9402E0805A72EU;
+constexpr std::uint64_t kPromised = 0xD09FEDCAB21C7A4DU;
 
 void check_promise() {
     constexpr int kTokens = 4, kRows = 48, kWidth = 5 * kStage;

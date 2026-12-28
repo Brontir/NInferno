@@ -9,3 +9,11 @@
 # A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
 # that the races are scheduled. Race the changed kernels, refit, and empty this list before a
 # release tag.
+75 3c35e93f7ae81688cfc4283b318628b9dffa3a0654c2dbec0e0df85327fb23f1  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
+86 a9e2d3338fc84a9b9808229aa7fa212800e00e41ef5a93041b3fbded7013656a  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
+89 edec4ca82f7fef1277eea9b2e8fca3b1bbbcc846e564b9a89cfe0a461a12c52f  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
+120 ba009b655171ce2d841b1333e67c19890a7d6ff36b5564a1d1e1c799208f13ce  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
+75 1774bf0455a90c87d37759796e79df1d71414032019dc51e49bbe17b4d0c6cf7  The December drafts: a scalar fallback outside the menu (#1807), segmented stores no fitted query has (#1815), E2M1 encoding (#1817)
+86 98157bfad6d296e83db201ff1e1f3e593ac48f039823f38aff20a6338a435c92  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing
+89 a60d163f4e305ead559f344878c41f4b9de145bc45dd292c36013e118590b565  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing
+120 91cb42c5021523dc43a5cdefbf237de5f6fb1e88e492e0122362651c889440fa  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing

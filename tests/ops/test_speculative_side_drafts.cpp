@@ -345,7 +345,8 @@ int run_case(int domain, int k, int batch, std::uint32_t seed) {
 
 // speculative_place_side_drafts: a row that went on from a side column has that column's id and
 // hidden at its accepted place; the other rows, and every other column, keep theirs.
-int run_place(int rows, int columns, std::uint32_t seed) {
+int run_place(int rows, int columns, std::uint32_t seed, bool fused = false,
+              bool features = false) {
     constexpr int kBatch = 4;
     std::mt19937 rng(seed);
     std::vector<std::int32_t> ids(static_cast<std::size_t>(columns) * kBatch);
@@ -361,9 +362,47 @@ int run_place(int rows, int columns, std::uint32_t seed) {
     Tensor id_view(d_ids.data(), DType::I32, {columns, kBatch});
     Tensor hidden_view(d_hidden.data(), DType::BF16, {rows, columns, kBatch});
     DeviceContext context;
-    ops::speculative_place_side_drafts(id_view, hidden_view,
-                                       Tensor(d_accepted.p, DType::I32, {kBatch}),
-                                       Tensor(d_last.p, DType::I32, {kBatch}), context.stream);
+    constexpr int kSlots                  = 2 * kBatch + 1;
+    const std::vector<std::int32_t> slots = {7, 1, 5, 3};
+    DeviceBuffer d_slots                  = to_device(slots);
+    GuardedDeviceBuffer d_selected(rows * kBatch * 2), d_store(rows * kSlots * 2);
+    d_store.fill(0x35);
+    Tensor selected(d_selected.data(), DType::BF16, {rows, kBatch});
+    Tensor store(d_store.data(), DType::BF16, {rows, kSlots});
+    int feature_failures = 0;
+    if (features) {
+        const int width                       = 3 * rows;
+        const int pitch                       = columns + 3;
+        const std::vector<std::int32_t> lanes = {6, 2, 7, 0};
+        std::vector<std::uint16_t> h(static_cast<std::size_t>(width) * pitch * kSlots);
+        for (auto& x : h) x = static_cast<std::uint16_t>(rng());
+        GuardedDeviceBuffer f(h.size() * 2);
+        f.copy_from_host(h.data(), f.bytes());
+        DeviceBuffer indices = to_device(lanes);
+        Tensor view = Tensor(f.data(), DType::BF16, {width, pitch, kSlots}).slice(1, 0, columns);
+        ops::speculative_place_scatter_features(
+            id_view, hidden_view, Tensor(d_accepted.p, DType::I32, {kBatch}),
+            Tensor(d_last.p, DType::I32, {kBatch}), Tensor(d_slots.p, DType::I32, {kBatch}),
+            selected, store, view, Tensor(indices.p, DType::I32, {kBatch}), context.stream);
+        context.synchronize();
+        for (int b = 0; b < kBatch; ++b) {
+            if (last[b] == accepted[b]) continue;
+            const auto base = h.begin() + lanes[b] * pitch * width;
+            std::copy_n(base + last[b] * width, width, base + accepted[b] * width);
+        }
+        feature_failures +=
+            verify_exact("features", from_device<std::uint16_t>(f.data(), h.size()), h);
+        feature_failures += f.verify_guards("features");
+    } else if (fused) {
+        ops::speculative_place_scatter_hidden(
+            id_view, hidden_view, Tensor(d_accepted.p, DType::I32, {kBatch}),
+            Tensor(d_last.p, DType::I32, {kBatch}), Tensor(d_slots.p, DType::I32, {kBatch}),
+            selected, store, context.stream);
+    } else {
+        ops::speculative_place_side_drafts(id_view, hidden_view,
+                                           Tensor(d_accepted.p, DType::I32, {kBatch}),
+                                           Tensor(d_last.p, DType::I32, {kBatch}), context.stream);
+    }
     context.synchronize();
     for (int b = 0; b < kBatch; ++b) {
         const std::size_t from = static_cast<std::size_t>(b) * columns + last[b],
@@ -372,7 +411,22 @@ int run_place(int rows, int columns, std::uint32_t seed) {
         std::copy_n(hidden.begin() + from * rows, rows, hidden.begin() + to * rows);
     }
     const std::string label = "place rows " + std::to_string(rows);
-    return verify_exact((label + " ids").c_str(),
+    int failures            = feature_failures;
+    if (fused) {
+        std::vector<std::uint16_t> expected(rows * kBatch), state(rows * kSlots, 0x3535);
+        for (int b = 0; b < kBatch; ++b) {
+            const auto from = hidden.begin() + (b * columns + accepted[b]) * rows;
+            std::copy_n(from, rows, expected.begin() + b * rows);
+            std::copy_n(from, rows, state.begin() + slots[b] * rows);
+        }
+        failures += verify_exact(
+            "selected", from_device<std::uint16_t>(d_selected.data(), expected.size()), expected);
+        failures +=
+            verify_exact("stored", from_device<std::uint16_t>(d_store.data(), state.size()), state);
+        failures += d_selected.verify_guards(label) + d_store.verify_guards(label);
+    }
+    return failures +
+           verify_exact((label + " ids").c_str(),
                         from_device<std::int32_t>(d_ids.data(), ids.size()), ids) +
            verify_exact((label + " hidden").c_str(),
                         from_device<std::uint16_t>(d_hidden.data(), hidden.size()), hidden) +
@@ -388,14 +442,22 @@ int main() {
     }
     int failures       = 0;
     std::uint32_t seed = 1;
-    // One block a row (a small vocabulary, or more than sixteen columns), then the multi-block
+    // One block a row for small vocabularies, then the multi-block
     // route.
     for (const auto& [domain, k] :
          {std::pair{64, 7}, {64, 15}, {2000, 18}, {4099, 7}, {4099, 15}}) {
         for (const int batch : {1, 4, 8, 8, 8}) { failures += run_case(domain, k, batch, seed++); }
     }
+    // Chain plus terminal fills a warp at k=31. The next size needs the wide path.
+    for (int k : {30, 31, 32}) { failures += run_case(4099, k, 4, seed++); }
     failures += run_case(262144, 15, 4, seed++);
+    // Four requests and eight columns. One extra token introduces group eight and
+    // reaches the 256-block launch boundary, including the side-column replays.
+    failures += run_case(114688, 7, 4, seed++);
+    failures += run_case(114689, 7, 4, seed++);
     for (const int rows : {2560, 100}) { failures += run_place(rows, 6, seed++); }
+    for (int rows : {1023, 4096}) { failures += run_place(rows, 16, seed++, true); }
+    for (int rows : {1023, 4096}) { failures += run_place(rows, 16, seed++, true, true); }
     std::cout << "side drafts taken: " << g_mended << '\n';
     if (g_mended < 40) {
         std::cerr << "too few rows went on from a side draft to prove anything\n";

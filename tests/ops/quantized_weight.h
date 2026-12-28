@@ -34,6 +34,27 @@ inline std::uint64_t mix64(std::uint64_t value) {
     return value ^ (value >> 31);
 }
 
+// A patterned weight draws the bits of every plane from a hash of its own per row, so no row and no
+// column repeats another. A pattern of 16 rows gives a call 16 different sums, and a test over it
+// passes where a kernel reads the wrong tile or adds in another order.
+enum class PatternPlane : std::uint32_t { Codes, High, Scales, Activation, Residual };
+
+inline std::uint64_t pattern_row(std::uint32_t seed, PatternPlane plane, std::uint64_t row) {
+    return mix64(mix64((static_cast<std::uint64_t>(plane) << 32) | seed) + row);
+}
+
+// One byte of a plane whose elements are drawn one by one: an activation's column, for one.
+inline std::uint32_t pattern_byte(std::uint64_t row_key, std::uint64_t column) {
+    return static_cast<std::uint32_t>(mix64(row_key + column) >> 56);
+}
+
+inline void fill_pattern(std::uint8_t* out, std::size_t bytes, std::uint64_t row_key) {
+    for (std::size_t at = 0; at < bytes; at += sizeof(std::uint64_t)) {
+        const std::uint64_t word = mix64(row_key + at);
+        std::memcpy(out + at, &word, std::min(sizeof(word), bytes - at));
+    }
+}
+
 inline std::uint32_t float_bits(float f) {
     std::uint32_t u = 0;
     std::memcpy(&u, &f, sizeof(u));
@@ -260,6 +281,23 @@ inline int unpack_lowbit_code(const std::uint8_t* nibble, const std::uint8_t* hi
 
 } // namespace detail
 
+// A [rows, tokens] BF16 input of the same kind: hashed multiples of `unit`, a power of two, from
+// -128 to 127 of them, all exact.
+inline std::vector<std::uint16_t> patterned_input(std::int32_t rows, std::int32_t tokens,
+                                                  std::uint32_t seed, detail::PatternPlane plane,
+                                                  float unit) {
+    std::vector<std::uint16_t> out(static_cast<std::size_t>(rows) * tokens);
+    for (std::int32_t token = 0; token < tokens; ++token) {
+        const std::uint64_t key = detail::pattern_row(seed, plane, token);
+        for (std::int32_t row = 0; row < rows; ++row) {
+            const int code = static_cast<int>(detail::pattern_byte(key, row)) - 128;
+            out[static_cast<std::size_t>(token) * rows + row] = static_cast<std::uint16_t>(
+                detail::float_bits(static_cast<float>(code) * unit) >> 16);
+        }
+    }
+    return out;
+}
+
 struct PackedWeight {
     std::vector<std::uint8_t> payload;
     std::vector<float> dequant;
@@ -345,26 +383,17 @@ struct PackedWeight {
     }
 };
 
+// The range a row-split weight's binary16 group scales are drawn from, every word of it.
 enum class RowSplitScalePattern : std::uint8_t {
-    Unit,
-    Small,
-    Tiny,
-};
-
-enum class RowSplitCodePattern : std::uint8_t {
-    Coordinate,
-    Hashed,
+    Unit,  // 0.5 .. 1.25
+    Small, // 0.0083 .. 0.066
+    Tiny,  // 0.0021 .. 0.017
 };
 
 struct PatternedWeightOptions {
     RowSplitScalePattern row_split_scale = RowSplitScalePattern::Unit;
-    RowSplitCodePattern row_split_codes  = RowSplitCodePattern::Coordinate;
     float weight_scale_divisor           = 0.0F;
     float input_scale_divisor            = 0.0F;
-    // NVFP4 only: added to the seed of the rows in the upper half. The NVFP4 pattern repeats every
-    // 16 rows, so without it a [gate; up] plane whose half is a multiple of 16 rows has identical
-    // halves and cannot tell silu(gate)*up from silu(up)*gate.
-    std::uint32_t upper_half_seed = 0;
     // MXFP4 only: added to every E8M0 word but the zero word (large block scales: shift 7 puts the
     // drawn 2^-9 .. 2^-2 at 2^-2 .. 2^5, the rare 2^0 at 2^7; a published gpt-oss checkpoint
     // reaches 2^9). 0..127, so no word reaches 255 (NaN) or wraps.
@@ -402,25 +431,20 @@ inline PackedWeight make_patterned_weight(QType qtype, std::int32_t n, std::int3
             options.descriptor_only);
 
         if (!options.descriptor_only) {
-            constexpr std::uint8_t kCodes[]{
-                0x00U, 0x80U, 0x01U, 0x81U, 0x07U, 0x87U, 0x08U, 0x88U,
-                0x18U, 0x98U, 0x38U, 0xb8U, 0x44U, 0xc4U, 0x7eU, 0xfeU,
-            };
+            // Every finite E4M3 word: zeros, subnormals and +-448 among them.
             for (std::int32_t row = 0; row < n; ++row) {
-                const std::uint32_t row_mix =
-                    static_cast<std::uint32_t>(row) ^ (static_cast<std::uint32_t>(row) >> 7);
+                std::uint8_t* codes = packed.payload.data() + static_cast<std::size_t>(row) * k;
+                detail::fill_pattern(codes, static_cast<std::size_t>(k),
+                                     detail::pattern_row(seed, detail::PatternPlane::Codes, row));
                 for (std::int32_t column = 0; column < k; ++column) {
-                    const std::uint32_t pattern =
-                        row_mix * 13U + static_cast<std::uint32_t>(column) * 7U + seed;
-                    packed.payload[static_cast<std::size_t>(row) * k + column] =
-                        kCodes[pattern & 15U];
+                    if ((codes[column] & 0x7fU) == 0x7fU) { codes[column] ^= 1U; }
                 }
-            }
-            constexpr std::uint16_t kScales[]{0x3b00U, 0x3b40U, 0x3b80U, 0x3bc0U};
-            for (std::int32_t row = 0; row < n; ++row) {
+                // BF16 multipliers from 2^-9 up to 2^-7.
+                const std::uint64_t scale =
+                    detail::pattern_row(seed, detail::PatternPlane::Scales, row);
                 detail::store_u16_le(packed.payload,
                                      packed.scale_plane_offset + static_cast<std::size_t>(row) * 2,
-                                     kScales[(static_cast<std::uint32_t>(row) + seed) & 3U]);
+                                     static_cast<std::uint16_t>(0x3b00U | (scale & 0xffU)));
             }
         }
 
@@ -729,8 +753,7 @@ inline PackedWeight make_patterned_weight(QType qtype, std::int32_t n, std::int3
             throw std::invalid_argument(
                 "quantized-weight fixture: NVFP4 K must be divisible by 64");
         }
-        if (options.row_split_scale != RowSplitScalePattern::Unit ||
-            options.row_split_codes != RowSplitCodePattern::Coordinate) {
+        if (options.row_split_scale != RowSplitScalePattern::Unit) {
             throw std::invalid_argument(
                 "quantized-weight fixture: row-split patterns do not apply to NVFP4");
         }
@@ -752,36 +775,16 @@ inline PackedWeight make_patterned_weight(QType qtype, std::int32_t n, std::int3
                               options.descriptor_only);
 
         if (!options.descriptor_only) {
-            const auto row_seed = [&](std::int32_t row) {
-                return seed + (row >= n / 2 ? options.upper_half_seed : 0U);
-            };
-            for (std::int32_t row = 0; row < n; ++row) {
-                for (std::int32_t column = 0; column < k; column += 2) {
-                    const auto code = [&](std::int32_t logical_column) {
-                        return static_cast<std::uint8_t>(
-                            (static_cast<std::uint32_t>(row) * 13U +
-                             static_cast<std::uint32_t>(logical_column) * 7U + row_seed(row)) &
-                            0x0fU);
-                    };
-                    packed.payload[static_cast<std::size_t>(row) * k / 2 +
-                                   static_cast<std::size_t>(column / 2)] =
-                        static_cast<std::uint8_t>(code(column) | (code(column + 1) << 4));
-                }
-            }
-
-            constexpr std::uint8_t kScaleWords[]{
-                0x00U, // +0
-                0x04U, // 0.0078125
-                0x08U, // 0.015625
-                0x0bU, // 0.021484375
-                0x10U, // 0.03125
-                0x13U, // 0.04296875
-                0x18U, // 0.0625
-                0x1dU, // 0.1015625
-            };
+            // Any E2M1 code; one block scale of eight zero, the others every E4M3 word from
+            // 0x04 (0.0078125) to 0x1d (0.1015625).
             const std::int32_t groups_per_row = k / 16;
             const std::int32_t k_tiles        = k / 64;
             for (std::int32_t row = 0; row < n; ++row) {
+                const std::size_t row_bytes = static_cast<std::size_t>(k) / 2;
+                detail::fill_pattern(packed.payload.data() + row * row_bytes, row_bytes,
+                                     detail::pattern_row(seed, detail::PatternPlane::Codes, row));
+                const std::uint64_t scales =
+                    detail::pattern_row(seed, detail::PatternPlane::Scales, row);
                 const std::int32_t row_tile  = row / 128;
                 const std::int32_t row_inner = row % 128;
                 for (std::int32_t group = 0; group < groups_per_row; ++group) {
@@ -793,11 +796,10 @@ inline PackedWeight make_patterned_weight(QType qtype, std::int32_t n, std::int3
                         static_cast<std::size_t>(row_inner % 32) * 16U +
                         static_cast<std::size_t>(row_inner / 32) * 4U +
                         static_cast<std::size_t>(scale_lane);
-                    const std::size_t pattern =
-                        (static_cast<std::uint32_t>(row) * 5U +
-                         static_cast<std::uint32_t>(group) * 3U + row_seed(row)) &
-                        7U;
-                    packed.payload[stored_offset] = kScaleWords[pattern];
+                    const std::uint64_t word =
+                        detail::mix64(scales + static_cast<std::uint64_t>(group));
+                    packed.payload[stored_offset] =
+                        static_cast<std::uint8_t>((word & 7U) == 0 ? 0U : 4U + (word >> 3) % 26U);
                 }
             }
             detail::store_u32_le(packed.payload, packed.weight_divisor_offset,
@@ -860,58 +862,19 @@ inline PackedWeight make_patterned_weight(QType qtype, std::int32_t n, std::int3
     if (!options.descriptor_only) {
         const std::uint64_t code_bytes_per_group = detail::nibble_bytes_per_group(spec);
         const std::uint64_t high_bytes_per_group = detail::high_bytes_per_group(spec);
-        if (options.row_split_codes == RowSplitCodePattern::Coordinate) {
-            for (std::uint64_t group_index = 0; group_index < groups; ++group_index) {
-                const std::uint64_t row   = group_index / static_cast<std::uint64_t>(kg);
-                const std::uint64_t group = group_index % static_cast<std::uint64_t>(kg);
-                if (group >= static_cast<std::uint64_t>(logical_groups)) { continue; }
-                const std::uint32_t row_mix =
-                    static_cast<std::uint32_t>(row ^ (row >> 8) ^ (row >> 16));
-                for (std::uint64_t byte = 0; byte < code_bytes_per_group; ++byte) {
-                    std::uint8_t code = static_cast<std::uint8_t>(
-                        (row_mix * 37u + group * 29u + byte * 17u + seed) & 0xffu);
-                    if (qtype == QType::Q8_G32_FP16 && code == 0x80u) { code = 0x81u; }
-                    packed.payload[static_cast<std::size_t>(group_index * code_bytes_per_group +
-                                                            byte)] = code;
-                }
-                for (std::uint64_t byte = 0; byte < high_bytes_per_group; ++byte) {
-                    packed.payload[static_cast<std::size_t>(
-                        packed.high_plane_offset + group_index * high_bytes_per_group + byte)] =
-                        static_cast<std::uint8_t>(
-                            (row_mix * 43u + group * 31u + byte * 13u + seed * 3u) & 0xffu);
-                }
+        const std::size_t code_row = static_cast<std::size_t>(kg) * code_bytes_per_group;
+        const std::size_t high_row = static_cast<std::size_t>(kg) * high_bytes_per_group;
+        for (std::int32_t row = 0; row < n; ++row) {
+            std::uint8_t* codes         = packed.payload.data() + row * code_row;
+            const std::size_t code_used = logical_groups * code_bytes_per_group;
+            detail::fill_pattern(codes, code_used,
+                                 detail::pattern_row(seed, detail::PatternPlane::Codes, row));
+            if (qtype == QType::Q8_G32_FP16) { // -128 is no code of the format
+                std::replace(codes, codes + code_used, std::uint8_t{0x80U}, std::uint8_t{0x81U});
             }
-        } else {
-            std::uint8_t code_patterns[256][48]{};
-            std::uint8_t high_patterns[256][16]{};
-            for (std::size_t pattern = 0; pattern < 256; ++pattern) {
-                std::uint64_t state =
-                    detail::mix64(static_cast<std::uint64_t>(seed) << 32 | pattern);
-                for (std::size_t byte = 0; byte < code_bytes_per_group; ++byte) {
-                    state              = detail::mix64(state + byte);
-                    std::uint8_t value = static_cast<std::uint8_t>(state >> 56);
-                    if (qtype == QType::Q8_G32_FP16 && value == 0x80U) { value = 0x81U; }
-                    code_patterns[pattern][byte] = value;
-                }
-                for (std::size_t byte = 0; byte < high_bytes_per_group; ++byte) {
-                    state                        = detail::mix64(state + 0x100U + byte);
-                    high_patterns[pattern][byte] = static_cast<std::uint8_t>(state >> 56);
-                }
-            }
-            for (std::uint64_t group_index = 0; group_index < groups; ++group_index) {
-                const std::uint64_t group = group_index % static_cast<std::uint64_t>(kg);
-                if (group >= static_cast<std::uint64_t>(logical_groups)) { continue; }
-                const std::uint64_t mixed =
-                    detail::mix64(group_index ^ (static_cast<std::uint64_t>(seed) << 17));
-                const std::size_t pattern = static_cast<std::size_t>(mixed & 0xffU);
-                std::memcpy(packed.payload.data() + group_index * code_bytes_per_group,
-                            code_patterns[pattern], code_bytes_per_group);
-                if (high_bytes_per_group != 0) {
-                    std::memcpy(packed.payload.data() + packed.high_plane_offset +
-                                    group_index * high_bytes_per_group,
-                                high_patterns[pattern], high_bytes_per_group);
-                }
-            }
+            detail::fill_pattern(packed.payload.data() + packed.high_plane_offset + row * high_row,
+                                 logical_groups * high_bytes_per_group,
+                                 detail::pattern_row(seed, detail::PatternPlane::High, row));
         }
         const std::int32_t partial_group_lanes = k % spec.group_size;
         if (partial_group_lanes != 0) {
@@ -933,32 +896,23 @@ inline PackedWeight make_patterned_weight(QType qtype, std::int32_t n, std::int3
                 detail::pack_lowbit_group(codes, spec, nibble, high);
             }
         }
-        constexpr std::uint16_t kUnitScales[]  = {0x3800u, 0x3a00u, 0x3c00u, 0x3d00u};
-        constexpr std::uint16_t kSmallScales[] = {0x2040u, 0x2440u, 0x2840u, 0x2c40u};
-        constexpr std::uint16_t kTinyScales[]  = {0x1840u, 0x1c40u, 0x2040u, 0x2440u};
-        const std::uint16_t* scales            = nullptr;
-        switch (options.row_split_scale) {
-        case RowSplitScalePattern::Unit:
-            scales = kUnitScales;
-            break;
-        case RowSplitScalePattern::Small:
-            scales = kSmallScales;
-            break;
-        case RowSplitScalePattern::Tiny:
-            scales = kTinyScales;
-            break;
-        }
-        for (std::uint64_t i = 0; i < groups; ++i) {
-            const std::uint64_t row   = i / static_cast<std::uint64_t>(kg);
-            const std::uint64_t group = i % static_cast<std::uint64_t>(kg);
-            if (group >= static_cast<std::uint64_t>(logical_groups)) { continue; }
-            const std::uint64_t scale_index =
-                options.row_split_codes == RowSplitCodePattern::Hashed
-                    ? (detail::mix64(i ^ (static_cast<std::uint64_t>(seed) << 17)) >> 8) & 3U
-                    : (row ^ (row >> 8) ^ group ^ seed) & 3U;
-            detail::store_u16_le(packed.payload,
-                                 static_cast<std::size_t>(packed.scale_plane_offset + i * 2),
-                                 scales[scale_index]);
+        // The first and the last binary16 word of each RowSplitScalePattern.
+        constexpr std::uint32_t kScaleWords[][2]{
+            {0x3800U, 0x3d00U}, {0x2040U, 0x2c40U}, {0x1840U, 0x2440U}};
+        const auto [first_scale, last_scale] =
+            kScaleWords[static_cast<std::size_t>(options.row_split_scale)];
+        for (std::int32_t row = 0; row < n; ++row) {
+            const std::uint64_t scales =
+                detail::pattern_row(seed, detail::PatternPlane::Scales, row);
+            for (std::int32_t group = 0; group < logical_groups; ++group) {
+                const std::uint64_t word =
+                    detail::mix64(scales + static_cast<std::uint64_t>(group));
+                detail::store_u16_le(
+                    packed.payload,
+                    packed.scale_plane_offset + (static_cast<std::size_t>(row) * kg + group) * 2,
+                    static_cast<std::uint16_t>(first_scale +
+                                               word % (last_scale - first_scale + 1U)));
+            }
         }
     }
 

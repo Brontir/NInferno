@@ -32,8 +32,8 @@ namespace ninferno::product {
 // The lab tuners' flags (--dense-tune, --moe-tune and their cache, --tune-cache): they time
 // kernels on the machine and store choices per machine, so only the maintainer tools take them
 // (kTunerHosts); ninferno and ninferno-serve refuse them
-// (docs/maintainer/deterministic-decisions.md: no timing at startup but the route duel's, whose
-// option they take).
+// (docs/maintainer/deterministic-decisions.md: no timing at startup but a start's own, the route
+// duel and the rounds' word on the companion's tile, whose options they take).
 [[nodiscard]] inline bool is_tuner_flag(std::string_view arg) noexcept {
     return arg == "--dense-tune" || arg == "--moe-tune" || arg == "--tune-cache";
 }
@@ -85,6 +85,8 @@ bool parse_engine_flag(std::string_view arg, Value&& value, DecodePacingOptions&
         maintainer.artifact_io = parse_artifact_io(value());
     } else if (arg == "--weight-walk") {
         maintainer.weight_walk = parse_weight_walk(value());
+    } else if (arg == "--round-tiles") {
+        maintainer.round_tiles = parse_round_tiles(value());
     } else if (arg == "--debug-poison-skip") {
         maintainer.debug_poison_skip = comma_items(value());
     } else if (arg == "--prefill-route") {
@@ -115,7 +117,7 @@ inline constexpr const char* kEngineFlagsUsage =
     "       [--prefill-route auto|a16|w4a8|i8|mmq|w4a4] [--decode-route auto|a16|r8|vec|mmq]\n"
     "       [--moe-path auto|fused|generic] [--route-policy relative|evidence|legacy|shortlist]\n"
     "       [--expert-file-layers N] [--start-timing off|on|retune]\n"
-    "       [--weight-walk auto|on|off]\n";
+    "       [--weight-walk auto|on|off] [--round-tiles auto|on|off]\n";
 
 // Without the decode pacing and the decode route pin, and with the tuners, for a program that
 // only scores (ninferno-perplexity, a tuner host).

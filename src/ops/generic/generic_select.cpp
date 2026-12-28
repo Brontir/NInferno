@@ -15,6 +15,7 @@
 #include "core/measured_boards.h"
 #include "core/per_device.h"
 #include "core/tensor.h"
+#include "core/weight_walk_shape.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/arch_limits.h"
 #include "ops/common/native_nvfp4.h"
@@ -233,8 +234,8 @@ measured::GateAnswer mmq_prefill_device_gate() {
 // Without tensor mma.sync (Volta) ggml's matrix kernel is out (device_supported: sm_75 on) and the
 // register-MMA tiles run on FP32 FMAs, so a call of 9..16 tokens (a deep speculative verify) runs
 // the vector kernel eight columns at a time (V100, Gemma 4 31B Q4_K_XL MTP, draft window 10: the
-// emulated tiles 1.0..2.6 ms a call, 67 % of the run); Q4_K / Q5_K / Q6_K / Q8 take Volta's HMMA
-// route from five tokens instead (volta_hmma_route).
+// emulated tiles 1.0..2.6 ms a call, 67 % of the run); the formats of Volta's HMMA route take it
+// from five tokens instead (volta_hmma_route).
 std::int32_t vec_max_tokens() {
     try {
         const auto& f = device_class().features;
@@ -254,8 +255,8 @@ namespace {
 // T = 8 on all of them, the most where a card has the least compute per byte of bandwidth
 // (A100: x1.5..1.6, RTX 3090 x1.4..1.5, RTX 5090 x1.1, RTX 4090 x1.03).
 // Without tensor mma.sync (Volta) the register MMA runs on FP32 FMAs, so the vector kernel takes
-// every width it reads (vec_max_tokens) but where Volta's HMMA route takes the call (Q4_K / Q5_K /
-// Q6_K / Q8 from five tokens, volta_hmma_route): V100, Qwen3.8 27B UD-Q4_K_XL, the register MMA at
+// every width it reads (vec_max_tokens) but where Volta's HMMA route takes the call (its formats
+// from five tokens, volta_hmma_route): V100, Qwen3.8 27B UD-Q4_K_XL, the register MMA at
 // T = 5..16 about 0.5 ms a call against 0.08 for the vector kernel at T = 4; C8 aggregate 37.3
 // tok/s against C4 86.3, DFlash2 (verify 6) C1 15.7 against plain 30.1.
 constexpr std::int32_t kVecRuleMaxTokens = 4;
@@ -350,11 +351,22 @@ int ring_call_schedule(const Problem& p, std::int32_t tokens) {
     return allows_a8(p.policy) ? heuristic_ring(p, tokens) : kRingExact;
 }
 
-std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
+std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
     const int schedule = ring_call_schedule(p, tokens);
     const auto from    = ring_verify_min_tokens(device_class(), p.qtype);
     if (!from || tokens < *from || tokens > ring_pass_tokens(schedule)) return std::nullopt;
-    if (!ring_supports(p.qtype)) return std::nullopt;
+    return ring_supports(p.qtype) ? std::optional(schedule) : std::nullopt;
+}
+
+std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens, bool followed) {
+    const auto schedule = ring_verify_band(p, tokens);
+    if (!schedule) return std::nullopt;
+    // Beside a companion the tile's call finds a part of its weight in the L2 and leaves the marks
+    // the next one's is read by; no other kernel's does either. So there it has every call, those
+    // of too little work for it alone as well (DECISIONS 186): the 32 matrices of 1024x5120 that
+    // Qwen3.8 27B UD-Q4_K_S has take 0.9 and 1.0 % off its rounds of 12 and 16 tokens on an RTX
+    // 4090 on the tile, and up to 1.0 % off those of 16 and 20 on an RTX 5090.
+    if (followed && *schedule != kRingExact && tokens > kRingContestedTokens) return schedule;
     // A call of too little work for the tile's CTAs is ranked, past the widths at which a start's
     // duel has the word (kRingContestedTokens). To them the tile keeps the call as before. The
     // law is fitted past them, on calls timed alone. From five tokens it took Gemma 4 12B's
@@ -365,20 +377,20 @@ std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
     // band came with the law (ring_verify_by_work) ask it at every width.
     if ((tokens > kRingContestedTokens ||
          format_rules::holds(format_rules::Rule::RingVerifyByWork, p.qtype)) &&
-        !ring_verify_takes(schedule, *format_facts(p.qtype).codec, p.k, p.n, p.epilogue, tokens)) {
+        !ring_verify_takes(*schedule, *format_facts(p.qtype).codec, p.k, p.n, p.epilogue, tokens)) {
         return std::nullopt;
     }
     return schedule;
 }
 
-std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens) {
-    const auto schedule = ring_verify_schedule(p, tokens);
+namespace {
+
+// The tile's route on the schedule a rule gives it, where it reads the weight.
+std::optional<Route> ring_route(std::optional<int> schedule, const Problem& p, const Weight& w) {
     if (!schedule) return std::nullopt;
     const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
     return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
 }
-
-namespace {
 
 // The int8 schedule of a prefill call of `tokens` tokens, where one pass holds it.
 std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) {
@@ -389,40 +401,41 @@ std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) 
 
 } // namespace
 
+bool ring_verify_reads(const Problem& p, const Weight& w, std::int32_t tokens) {
+    return ring_route(ring_verify_band(p, tokens), p, w).has_value();
+}
+
+std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens,
+                                       bool followed) {
+    return ring_route(ring_verify_schedule(p, tokens, followed), p, w);
+}
+
 std::optional<Route> ring_prefill_route(const Problem& p, const Weight& w, std::int32_t tokens) {
-    const auto schedule = ring_prefill_schedule(p, tokens);
-    if (!schedule) return std::nullopt;
-    const Route ring{Family::RingMma, static_cast<std::uint8_t>(*schedule)};
-    return route_admits(ring, w, p.policy) ? std::optional(ring) : std::nullopt;
+    return ring_route(ring_prefill_schedule(p, tokens), p, w);
 }
 
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
+    if (!ring_on_device()) return false;
     if (invariant_routes_active()) return schedule == kRingExact;
     if (prefill_routes_active()) return schedule == ring_prefill_schedule(p, tokens);
-    if (const auto whole = ring_verify_schedule(p, tokens)) return schedule == *whole;
+    const bool followed = weight_walk_rule(device_class()).has_value();
+    if (const auto whole = ring_verify_schedule(p, tokens, followed)) return schedule == *whole;
     return tokens <= kRingContestedTokens && schedule == ring_call_schedule(p, tokens);
 }
 
-// Split rows copy half the activation into the tile's shared memory and read a weight row 256
-// values at a time, not 512. The copies grow with the columns past the 16 at which both read alike,
-// and a tile of 128 rows cut over several CTAs adds its sums up through memory: split rows want
-// tiles enough for every SM. Medians of split rows against pairs, Q4_K, IQ4_XS, IQ3_S and IQ3_XXS
-// on five matrices at 20 to 40 tokens, by (columns / 8 - 2) x tiles / SMs: RTX 3090 and 3060 below
-// 1 +8 to +18 %, 1 to 2 +1 to +3 %, 2 to 3 -5 %, past 3 -8 to -10 % (IQ3_XXS level). And a weight
-// row short enough: at two tiles an SM and more, to the 144 bytes of Q4_K -4 to -12 % on either
-// card (IQ3_XXS -4 and level), Q5_K's 176 -8 % on the RTX 3060 and +7 on the 3090, Q6_K's 212 +5
-// and +6: what a longer row takes is the DRAM's time, which a pair of superblocks reads in longer
-// runs.
+// Of the int8 schedules, split rows where they pay (ring_splits_rows), and pairs of superblocks.
 int heuristic_ring(const Problem& p, std::int32_t tokens) {
     const auto& d = device_class();
     if (!ga10x_cc(d.major, d.minor) ||
-        !ring_schedule_runs(kRingSplit, p.qtype, tokens, d.compute_capability()) ||
-        ring_codec(*format_facts(p.qtype).codec).row_bytes > kRingSplitMostRowBytes) {
+        !ring_schedule_runs(kRingSplit, p.qtype, tokens, d.compute_capability())) {
         return kRingA8;
     }
-    const std::int64_t tiles = (call_weight_rows(p) + kRingSplitRows - 1) / kRingSplitRows;
-    const std::int64_t past  = ring_columns(kRingSplit, tokens) / 8 - 2;
-    return past * tiles >= std::int64_t{2} * d.sms ? kRingSplit : kRingA8;
+    const WeightCodec codec = *format_facts(p.qtype).codec;
+    return ring_splits_rows(ring_codec(codec), ring_work(codec),
+                            static_cast<int>(call_weight_rows(p)), p.k,
+                            ring_columns(kRingSplit, tokens), ring_board(d))
+               ? kRingSplit
+               : kRingA8;
 }
 
 namespace {
@@ -2324,7 +2337,8 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     // dp4a over warp shuffles (ops/common/mma.cuh), while the tiled kernel issues the tensor cores'
     // own mma.m8n8k4 (generic_tiled.cuh): a call of 17 tokens or more whose format has a tiled
     // codec takes it whatever the policy allows (f16 activations, not int8 ones). Decode and verify
-    // (T <= 16) keep their routes, so the switch is at T = 17; the HMMA kernel's formats at 33.
+    // (T <= 16) keep their routes, so the switch is at T = 17; the HMMA kernel's formats past
+    // kVoltaHmmaMaxTokens.
     if (tokens < kPrefillBandMinTokens || current_features().mma_tensor || !supports(weight))
         return std::nullopt;
     // Through kVoltaHmmaMaxTokens a format the HMMA kernel reads keeps it (volta_hmma_route): it
@@ -2354,20 +2368,22 @@ bool volta_generic_owns(const Weight& weight, LinearPolicy policy, std::int32_t 
            volta_hmma_band(weight, tokens, speed);
 }
 
-// Without tensor mma.sync (Volta) a call of 1..32 tokens of Q4_K / Q5_K / Q6_K, Q8 G32 or NVFP4
-// takes the HMMA kernel (generic_volta_hmma.cu): it runs as a register-MMA route (run_route
-// launches it in place of the emulated tiles, volta_hmma_takes), f16 activations as the tiled
-// route's from 17 tokens. Its alternatives grow with T on Volta's CUDA cores: the register MMA's
-// emulated fragments (FP32 FMAs and shuffles), ggml's vector kernel (dp4a, the activation re-read
-// for every column) and R8 (dp4a); the tensor cores multiply eight or sixteen columns for the price
-// of one, so the call costs reading its weight once, whatever its width up to eight (sixteen: two
-// column groups). An A16 call takes it from one token. A call with an int8 route keeps that route
+// Without tensor mma.sync (Volta) a call of up to volta_hmma_max_tokens() tokens of a format the
+// HMMA kernel reads (volta_hmma_codec) takes it (generic_volta_hmma.cu): it runs as a register-MMA
+// route (run_route launches it in place of the emulated tiles, volta_hmma_takes), f16 activations
+// as the tiled route's from 17 tokens. Its alternatives grow with T on Volta's CUDA cores: the
+// register MMA's emulated fragments (FP32 FMAs and shuffles), ggml's vector kernel (dp4a, the
+// activation re-read for every column) and R8 (dp4a); the tensor cores multiply eight columns for
+// the price of one. An A16 call takes it from one token. A call with an int8 route keeps that route
 // through the widths it holds where tensor mma.sync exists (kVecRuleMaxTokens): there an HMMA
 // leaves at least half of its eight columns empty while the int8 kernels' per-column work is still
-// small, and from five tokens the HMMA kernel takes over, where those cards move to their MMA.
-// One card (GV100) checked the band, Qwen3.5-9B shapes: at T = 5..8 the HMMA kernel took 0.52..0.91
-// of the vector kernel's time, except Q4_K gate/up at T = 5 (140 against 128 us); at T = 2..4 the
-// vector kernel was up to 1.4x faster.
+// small, and from five tokens the HMMA kernel takes over, where those cards move to their MMA. On a
+// GV100 (us, vector kernel or R8, the faster, against the HMMA kernel):
+//                                         T = 1          4            8
+//   IQ2_XXS  gate/up 14336 x 5120      69 / 104   108 / 105    173 / 105
+//            5120 x 14336              41 /  59    55 /  60     99 /  60
+//   Q4_K     gate/up 24576 x 4096     176 / 198   188 / 202    294 / 204
+//            4096 x 12288              54 /  63    57 /  64    102 /  64
 std::optional<Route> volta_hmma_route(const Problem& problem, const Weight& weight,
                                       std::int32_t tokens, bool speed) {
     if (tokens < kVoltaHmmaMinTokens || tokens > volta_hmma_max_tokens(speed) ||

@@ -107,11 +107,12 @@ plan_linear_attention_state_pool(LayoutBuilder& builder, const LinearAttentionSt
     layout.spec = spec;
     layout.conv.reserve(spec.layers);
     layout.recurrent.reserve(spec.layers);
+    const std::size_t conv_bytes      = conv_shape.bytes();
+    const std::size_t recurrent_bytes = recurrent_shape.bytes();
     for (std::uint32_t layer = 0; layer < spec.layers; ++layer) {
-        const std::string prefix = "Linear Attention layer " + std::to_string(layer);
-        layout.conv.push_back(builder.add(conv_shape.bytes(), kArenaAlign, prefix + " conv"));
+        layout.conv.push_back(builder.add(conv_bytes, kArenaAlign, "Linear Attention conv"));
         layout.recurrent.push_back(
-            builder.add(recurrent_shape.bytes(), kArenaAlign, prefix + " recurrent"));
+            builder.add(recurrent_bytes, kArenaAlign, "Linear Attention recurrent"));
     }
     return layout;
 }
@@ -148,7 +149,9 @@ LinearAttentionStatePool::LinearAttentionStatePool(DeviceSpan backing,
     }
 
     // Validate the transfer geometry once while binding the immutable inventory.
-    (void)all_layers_view();
+    const auto view   = all_layers_view();
+    conv_stride_      = static_cast<std::size_t>(view.conv_layer_stride_bytes);
+    recurrent_stride_ = static_cast<std::size_t>(view.recurrent_layer_stride_bytes);
 }
 
 std::uint32_t LinearAttentionStatePool::layer_count() const noexcept {
@@ -197,6 +200,61 @@ Tensor LinearAttentionStatePool::recurrent_slot(std::uint32_t layer, std::int32_
         .view({spec_.key_head_dim, spec_.value_head_dim, spec_.value_heads});
 }
 
+namespace {
+
+// A single layer has no pitch. Preserve ordinary transfers when an
+// exceptionally large slot inventory exceeds the portable CUDA pitch.
+bool pitched(std::size_t first, std::size_t second, std::uint32_t layers) {
+    constexpr auto limit = std::numeric_limits<std::int32_t>::max();
+    return layers > 1 && first <= limit && second <= limit;
+}
+
+void transfer(void* dst, std::size_t dst_pitch, const void* src, std::size_t src_pitch,
+              std::size_t width, std::uint32_t layers, cudaMemcpyKind kind, cudaStream_t stream) {
+    if (pitched(dst_pitch, src_pitch, layers)) {
+        CUDA_CHECK(cudaMemcpy2DAsync(dst, dst_pitch, src, src_pitch, width, layers, kind, stream));
+        return;
+    }
+    for (std::uint32_t i = 0; i < layers; ++i) {
+        CUDA_CHECK(cudaMemcpyAsync(static_cast<std::byte*>(dst) + i * dst_pitch,
+                                   static_cast<const std::byte*>(src) + i * src_pitch, width, kind,
+                                   stream));
+    }
+}
+
+} // namespace
+
+void LinearAttentionSlotRows::copy_to(void* destination, std::size_t stride, cudaMemcpyKind kind,
+                                      cudaStream_t stream) const {
+    transfer(destination, stride, data, pitch, width, layers, kind, stream);
+}
+
+void LinearAttentionSlotRows::copy_from(const void* source, std::size_t stride, cudaMemcpyKind kind,
+                                        cudaStream_t stream) const {
+    transfer(data, pitch, source, stride, width, layers, kind, stream);
+}
+
+void LinearAttentionSlotRows::fill(unsigned char value, cudaStream_t stream) const {
+    if (pitched(pitch, pitch, layers)) {
+        CUDA_CHECK(cudaMemset2DAsync(data, pitch, value, width, layers, stream));
+        return;
+    }
+    for (std::uint32_t i = 0; i < layers; ++i) {
+        CUDA_CHECK(
+            cudaMemsetAsync(static_cast<std::byte*>(data) + i * pitch, value, width, stream));
+    }
+}
+
+LinearAttentionSlotRows LinearAttentionStatePool::conv_rows(std::int32_t slot) const {
+    const auto first = conv_slot(0, slot);
+    return {first.data, first.bytes(), conv_stride_, layer_count()};
+}
+
+LinearAttentionSlotRows LinearAttentionStatePool::recurrent_rows(std::int32_t slot) const {
+    const auto first = recurrent_slot(0, slot);
+    return {first.data, first.bytes(), recurrent_stride_, layer_count()};
+}
+
 void LinearAttentionStatePool::copy_slot(std::int32_t src, std::int32_t dst, cudaStream_t stream) {
     validate_layer_slot(*this, 0, src, "LinearAttentionStatePool copy_slot source");
     validate_layer_slot(*this, 0, dst, "LinearAttentionStatePool copy_slot destination");
@@ -212,19 +270,17 @@ void LinearAttentionStatePool::copy_slot_from(const LinearAttentionStatePool& so
         source.spec_.recurrent_dtype != spec_.recurrent_dtype) {
         throw std::invalid_argument("LinearAttentionStatePool copy between unlike pools");
     }
-    const auto copy = [&](const Tensor& from, const Tensor& to) {
-        if (from.bytes() != to.bytes()) {
-            throw std::invalid_argument("LinearAttentionStatePool copy between unlike pools");
-        }
-        CUDA_CHECK(
-            cudaMemcpyAsync(to.data, from.data, from.bytes(), cudaMemcpyDeviceToDevice, stream));
-    };
-    for (std::uint32_t layer = 0; layer < layer_count(); ++layer) {
-        copy(source.conv_slot(layer, src), conv_slot(layer, dst));
+    if (&source == this && src == dst) { return; }
+    const auto source_conv      = source.conv_rows(src);
+    const auto source_recurrent = source.recurrent_rows(src);
+    const auto dest_conv        = conv_rows(dst);
+    const auto dest_recurrent   = recurrent_rows(dst);
+    if (source_conv.width != dest_conv.width || source_recurrent.width != dest_recurrent.width) {
+        throw std::invalid_argument("LinearAttentionStatePool copy between unlike pools");
     }
-    for (std::uint32_t layer = 0; layer < layer_count(); ++layer) {
-        copy(source.recurrent_slot(layer, src), recurrent_slot(layer, dst));
-    }
+    source_conv.copy_to(dest_conv.data, dest_conv.pitch, cudaMemcpyDeviceToDevice, stream);
+    source_recurrent.copy_to(dest_recurrent.data, dest_recurrent.pitch, cudaMemcpyDeviceToDevice,
+                             stream);
 }
 
 void LinearAttentionStatePool::zero_slot(std::int32_t slot, cudaStream_t stream) {
@@ -234,14 +290,8 @@ void LinearAttentionStatePool::zero_slot(std::int32_t slot, cudaStream_t stream)
 void LinearAttentionStatePool::fill_slot(std::int32_t slot, unsigned char value,
                                          cudaStream_t stream) {
     validate_layer_slot(*this, 0, slot, "LinearAttentionStatePool fill_slot");
-    for (std::uint32_t layer = 0; layer < layer_count(); ++layer) {
-        const Tensor state = conv_slot(layer, slot);
-        CUDA_CHECK(cudaMemsetAsync(state.data, value, state.bytes(), stream));
-    }
-    for (std::uint32_t layer = 0; layer < layer_count(); ++layer) {
-        const Tensor state = recurrent_slot(layer, slot);
-        CUDA_CHECK(cudaMemsetAsync(state.data, value, state.bytes(), stream));
-    }
+    conv_rows(slot).fill(value, stream);
+    recurrent_rows(slot).fill(value, stream);
 }
 
 void LinearAttentionStatePool::zero_all(cudaStream_t stream) {

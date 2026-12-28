@@ -101,9 +101,12 @@ route pins below ([maintainer options](maintainer/environment.md)). No environme
 them. The lab tuners (`--dense-tune`, `--moe-tune`, `--tune-cache`) time kernels on the machine,
 so `ninferno` refuses them; they run in `ninferno-perplexity` (and the dense tuner in
 `ninferno-dense` and `ninferno-gemma4`). The first start of a model on a GPU times some kernels
-too, for four seconds at most, and keeps the faster ones for later starts ([the
-duel](maintainer/route-regret.md#the-duel)): `--start-timing off` leaves it out, `retune` times them
-again. These options and `--cuda-sync` are
+too, for four seconds at most, and keeps the faster ones for later starts: the few kernels of a
+call that the ranking cannot tell apart ([the duel](maintainer/route-regret.md#the-duel)), and
+whole rounds with the ring tile and without it where a kernel reads the weights ahead ([the
+companion's tile](maintainer/route-regret.md#the-companions-tile-is-for-whole-rounds),
+`--round-tiles auto|on|off`). `--start-timing off` leaves both out, `retune` times them again.
+These options and `--cuda-sync` are
 process-wide: an Engine built while another of the process is alive must ask for the same values, or
 it is refused.
 
@@ -363,7 +366,8 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   - `int8` for Qwen 3.5/3.6/3.8;
   - `fp8` for the dense decoders (gpt-oss, Llama, Mistral, Granite, Muse Glimmer, ...) on GPUs that
     convert FP8 in hardware (`sm_89` and up: Ada, Hopper, Blackwell); `bf16` below that;
-  - `fp8` for Gemma 4's full-attention layers on `sm_89` and up, `bf16` below that;
+  - `fp8` for Gemma 4 on `sm_80` and up (on RTX 30 under `fast` only; `exact` keeps `bf16` there), `bf16`
+    below that;
   - `bf16` for Nemotron-H.
 - The configuration choice weighs a mix of 20 short requests (2,048-token prompts) and 6 long ones
   (a prompt of the context asked less the 512-token answer, at most 24K tokens); at a
@@ -376,8 +380,8 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   two builds alternated A B B A, mean of each side's two runs)
   ([#1296](https://github.com/Brontir/NInferno/issues/1296)). For mostly long-context work pass the
   narrower codec yourself: `--kv-dtype int8` for Qwen 3.5/3.6/3.8, `--kv-dtype fp8` for the dense
-  decoders and, on `sm_89` and up, Gemma 4 (on `sm_75` to `sm_88` Gemma 4's `fp8` is int8 codes that
-  save memory but can run slower, below). The `choice |` line names what `auto` took and why.
+  decoders and, on `sm_80` and up, Gemma 4 (on `sm_75` Gemma 4's `fp8` is int8 codes that save memory
+  but can run slower, below). The `choice |` line names what `auto` took and why.
 - Gemma 4 takes `bf16` or `fp8`. With `fp8`, the full-attention layers' page pool holds one-byte codes
   (E4M3; int8 on `sm_75` to `sm_88`, below)
   with an FP32 scale per position and KV head (any head size). The sliding-window rings follow the
@@ -385,10 +389,12 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
 - On `sm_75` to `sm_88` (Turing, Ampere), which have no FP8 conversion in hardware, `fp8` stores the
   Gemma 4 and dense decoders' rows as int8 codes in the same layout (one byte per value and an FP32
   scale per row; reports name it `int8-row256`). It halves their KV bytes, so a longer context or
-  more slots fit, and its speed depends on the card: on an RTX 3090, gpt-oss-20b decodes 6-16 %
-  faster at 32K-88K and prefills 1-2 % slower, Gemma 4 12B decodes 0-2 % faster and prefills
-  2.5-4.6 % slower; on an RTX 2080 Ti, Gemma 4 12B decodes 1.7-4.5 % and prefills 3.5-6.8 % slower.
-  So `auto` keeps `bf16` there: choose `fp8` for the memory. The Qwen models' `fp8` pool keeps E4M3
+  more slots fit. Gemma 4 takes them by default on RTX 30 under `fast`: the attention multiplies the
+  codes as they lie, about three times as fast as over `bf16` for a prompt and up to 2.6 times for an
+  answer. Elsewhere the speed
+  depends on the card: on an RTX 3090, gpt-oss-20b decodes 6-16 % faster at 32K-88K and prefills 1-2 %
+  slower; on an RTX 2080 Ti, Gemma 4 12B decodes 1.7-4.5 % and prefills 3.5-6.8 % slower. So `auto`
+  keeps `bf16` for those: choose `fp8` for the memory. The Qwen models' `fp8` pool keeps E4M3
   codes on every GPU (converted in software below `sm_89`).
 - Accuracy of `fp8` on the full layers alone against BF16 keys and values, on chat answers: top-1
   agreement 0.98-0.99, ΔNLL within 0.004 (Gemma 4 12B QAT, and 26B-A4B with BF16 activations). With
@@ -409,8 +415,9 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   warning (the one-request CLI keeps no cached states); the rungs come
   from the model, the options and the planner's bytes for the whole enabled runtime layout:
   selected speculative backend, fixed sequence state, unified workspace and CUDA Graph allowance).
-  Beside a rung it keeps 32 MiB for the CUDA driver's own allocations (streams, events, kernel code
-  loaded on first launch) and 64 MiB for the kernel warm-up; under WDDM (native Windows and WSL 2),
+  Beside a rung it keeps 32 MiB for the CUDA driver's own allocations (streams, events) and what the
+  kernels take: 64 MiB for their code and the card's stack (21 MiB on an RTX 3060, 128 on an RTX
+  5090); under WDDM (native Windows and WSL 2),
   where Windows shares the card and pages it out to Host memory when full, a class reserve of a
   32nd of it, at most 1 GiB (an eighth, at most 4 GiB, on a card that also drives the display). On
   GPUs that share memory with the host (GB10, Jetson) the reserve is an eighth, at least 4 GiB, and
@@ -536,6 +543,22 @@ cells measured with the same wait).
 this GPU over the built-in corpus and writes a profile; `ninferno spec-reselect <profile.json>`
 selects again over a saved tune's measurements with this build's rules, without measuring. Both
 take `--key value` pairs and refuse unknown keys. The full rules are in `apps/cli/spec_tune.cpp`.
+The corpus is 32 requests of the kinds people send (code, mathematics, prose, thinking), 256 tokens
+an answer. Half of each kind is asked greedily, half with the model's own sampling. Plain decode
+writes 64 tokens of an answer: it yields a token a step whatever the text is.
+
+When the driver reports a thermal slowdown, `spec-tune` retries the affected request after a rest
+and a warm-up. This includes `ninferno-gemma4`. With `--load` it retries the affected pass, warming
+up with two prompts per lane. Each measurement gets up to four attempts. All measurements share
+five minutes of rest, excluded from `--budget-seconds`. If either limit prevents another retry,
+the command exits with an error before choosing or publishing a profile. Any previous profile and
+`--publish` file stay in place. With `--load --out FILE`, completed cells are checkpointed as usual.
+Use `--resume FILE` with the same settings after the board cools. Drivers without thermal reporting
+continue to run the tune without retries.
+
+Older tune files whose settings record a positive count of requests slowed by heat are
+refused when loading, reselecting or importing a measured pair. Rerun the tune to replace them.
+Published entries that have already lost those settings cannot be checked this way.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -543,9 +566,10 @@ take `--key value` pairs and refuse unknown keys. The full rules are in `apps/cl
 | `--budget-seconds S` | `900` | Stop starting new configurations after `S` seconds. |
 | `--repeat R` | `1` | Corpus passes per configuration. |
 | `--kv-dtype`, `--max-context N`, `--prefill-chunk N` | `bf16`, `4096`, `1024` | The engine settings measured with. |
-| `--corpus FILE` | built in | Prompt corpus. |
+| `--corpus FILE` | built in | Prompt corpus (`src/spec/data/spec_corpus.json` shows its form; `"greedy": false` asks a prompt with the model's own sampling). |
 | `--decode-wait auto\|spin\|block` | `spin` | How the tune's engines wait for their rounds ([decode round pacing](#decode-round-pacing)). |
 | `--cuda-sync MODE`, `--route-table FILE`, `--route-dir DIR`, `--drafter-registry FILE` | `spin`, the shipped tables, the compiled-in registry | The CUDA synchronization schedule, the route tables the tune's engines run (a lab tunes against tables under test) and the drafter registry; recorded in the settings when given, the files by content (one that cannot be read is refused). |
+| `--weight-walk auto\|on\|off`, `--start-timing on\|off\|retune` | `auto`, `on` | As a server takes them ([route selection](maintainer/environment.md#route-tables-and-lab-tuners)): the tune's engines start as a server does, with the companion of the rounds and the first start's timing. Recorded in the settings when given. |
 | `--device N\|pci:BUSID\|GPU-UUID` | `0` | The GPU, as `ninferno` takes it: N counts GPUs in PCI bus order. |
 | `--out PROFILE` | `<model>.ninferno.spec_profile.json` | Where the profile goes. Serving reads it only when named: `ninferno-serve ... --spec-profile PROFILE` (likewise `ninferno` and the Gemma 4 app); a named tune that does not serve (unreadable, or another artifact, GPU class or drafters) refuses start-up. |
 | `--profile PROFILE` | `<model>.ninferno.spec_profile.json` | With `--load`: the tune whose choices the load bounds are measured for. |

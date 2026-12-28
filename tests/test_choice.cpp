@@ -2559,7 +2559,7 @@ void prices_gemma_prompt_kernel() {
     }
     std::cout << "Gemma prompt kernel, " << calls << " calls: rms " << std::sqrt(squares / calls)
               << ", worst " << worst << "\n";
-    check(calls == 190 && worst < 0.16 && std::sqrt(squares / calls) < 0.06,
+    check(calls == 266 && worst < 0.16 && std::sqrt(squares / calls) < 0.06,
           "Gemma 4's prompt kernel by its CTAs: 6 % in the root mean square, no call off by 16 %");
 }
 
@@ -5228,8 +5228,125 @@ void inkling2_keeps_bf16_kv() {
           "inkling2_text: BF16 KV alone");
 }
 
+// A looped schedule (Inkling 2's core runs three times): a token that visits each of 16 layers
+// twice costs what a token of the same layers laid out 32 deep costs, in a decode step (the
+// layers' bytes and kernels twice, the output head once) and in a prefill (their arithmetic
+// twice). Priced by its layers once, the step came out 2.8 times too short for Inkling-2-Mini on
+// an RTX 4090 (320.7 tok/s planned, 115.1 measured).
+void a_looped_schedule_is_priced_by_its_visits() {
+    const ch::CardFacts card = board_card(0x2684);
+    constexpr double kHead = 151936.0 * 4096, kLayer = 250e6, kBits = 5.3;
+    const auto model = [&](std::uint32_t layers, double revisit_share) {
+        ch::ModelFacts m;
+        m.family             = "qwen3_5_text";
+        m.layers             = layers;
+        m.revisit_share      = revisit_share;
+        m.hidden             = 4096;
+        m.head_params        = kHead;
+        m.input_table_params = kHead;
+        m.active_params      = kHead + layers * kLayer;
+        m.params             = m.active_params + m.input_table_params;
+        return m;
+    };
+    const auto quant = [&](const ch::ModelFacts& m) {
+        ch::QuantOption q;
+        q.label           = "Q4_K_M";
+        q.bits_per_weight = kBits;
+        q.weight_bytes    = m.params * kBits / 8;
+        return q;
+    };
+    const ch::ModelFacts looped = model(16, 1), deep = model(32, 0), once = model(16, 0);
+    ch::Candidate c;
+    for (const std::uint32_t rows : {1U, 8U}) {
+        const std::string at = " (" + std::to_string(rows) + " rows)";
+        const ch::Speed a    = ch::speed_of(looped, card, quant(looped), c, rows, 4096, 2048);
+        const ch::Speed b    = ch::speed_of(deep, card, quant(deep), c, rows, 4096, 2048);
+        const ch::Speed one  = ch::speed_of(once, card, quant(once), c, rows, 4096, 2048);
+        check(a.decode_per_stream > 0 &&
+                  std::abs(a.decode_per_stream / b.decode_per_stream - 1) < 1e-9,
+              "a looped schedule's step: that of its visits as layers" + at);
+        check(a.prefill > 0 && std::abs(a.prefill / b.prefill - 1) < 1e-9,
+              "a looped schedule's prefill: that of its visits as layers" + at);
+        check(a.decode_per_stream < 0.6 * one.decode_per_stream && a.prefill < 0.6 * one.prefill,
+              "and not that of its layers once" + at);
+        // No exam holds a looped schedule's error: its estimate is a transferred one, whatever
+        // the rows of its board say of the layers once.
+        check(a.basis == ch::SpeedBasis::Transferred && a.transferred &&
+                  b.basis == ch::SpeedBasis::Own && one.basis == ch::SpeedBasis::Own,
+              "a looped schedule's estimate is transferred, one of its layers once is not" + at);
+    }
+    // A tied head has no table to tell its bytes: its parameters at the file's bits.
+    ch::ModelFacts tied = looped, tied_deep = deep;
+    for (ch::ModelFacts* m : {&tied, &tied_deep}) {
+        m->params -= m->input_table_params;
+        m->input_table_params = 0;
+    }
+    check(std::abs(ch::speed_of(tied, card, quant(tied), c, 1, 4096, 2048).decode_per_stream /
+                       ch::speed_of(tied_deep, card, quant(tied_deep), c, 1, 4096, 2048)
+                           .decode_per_stream -
+                   1) < 1e-9,
+          "a looped schedule with a tied head: the head's bytes once");
+    // Routed experts: every visit reads the banks its rows route to, so the looped layers' banks
+    // cost what the banks of twice the layers cost.
+    constexpr double kBank = 3e9, kPick = 8.0 / 128;
+    const auto routed = [&](std::uint32_t layers, double revisit_share) {
+        ch::ModelFacts m       = model(layers, revisit_share);
+        m.family               = "qwen3_5_moe_text";
+        m.experts              = 128;
+        m.experts_per_token    = 8;
+        m.routed_expert_params = layers * kBank;
+        m.params += m.routed_expert_params;
+        m.active_params += layers * kBank * kPick;
+        return m;
+    };
+    const auto banks = [&](const ch::ModelFacts& m) {
+        ch::QuantOption q     = quant(m);
+        q.routed_expert_bytes = m.routed_expert_params * kBits / 8;
+        return q;
+    };
+    const ch::ModelFacts moe = routed(16, 1), moe_deep = routed(32, 0), moe_once = routed(16, 0);
+    for (const std::uint32_t rows : {1U, 8U}) {
+        const std::string at = " (" + std::to_string(rows) + " rows)";
+        const auto decode    = [&](const ch::ModelFacts& m) {
+            return ch::speed_of(m, card, banks(m), c, rows, 4096, 2048).decode_per_stream;
+        };
+        check(decode(moe) > 0 && std::abs(decode(moe) / decode(moe_deep) - 1) < 1e-9,
+              "a looped schedule's routed banks: read at every visit" + at);
+        check(decode(moe) < 0.7 * decode(moe_once), "and not once a layer" + at);
+    }
+}
+
+// The looped schedule goes through the replay record: written as text and read back, the choice
+// replays to the same; a record without it replays the schedule of its layers once, another
+// choice.
+void a_looped_schedule_replays(const json& fixture) {
+    Bench b                   = nine_b(fixture, "RTX 4090");
+    b.model.revisit_share     = 1;
+    b.model.head_params       = b.model.hidden * 151936;
+    const ch::Allowed allowed = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    const ch::ChoiceRecord record =
+        ch::record_choice(b.model, b.card, b.quants[0], allowed, {}, {}, oracle(b, 40e9));
+    const std::string text = record.inputs.dump();
+    check(text.find("\"revisit_share\"") != std::string::npos &&
+              text.find("\"head_params\"") != std::string::npos,
+          "the record holds the schedule's revisits and the head's parameters");
+    const ch::Choice again = ch::replay_choice(nlohmann::ordered_json::parse(text));
+    check(ch::choice_summary(again) == ch::choice_summary(record.choice),
+          "a choice of a looped schedule replays to the same");
+    nlohmann::ordered_json once = nlohmann::ordered_json::parse(text);
+    once["model"].erase("revisit_share");
+    // The layers once make another choice, or one that weighs candidates the looped one never
+    // asked the room of.
+    bool other = false;
+    try {
+        other = ch::choice_summary(ch::replay_choice(once)) != ch::choice_summary(record.choice);
+    } catch (const ch::ReplayIncomplete&) { other = true; }
+    check(other, "and a record without the revisits is another choice: the layers once");
+}
+
 int main() {
     inkling2_keeps_bf16_kv();
+    a_looped_schedule_is_priced_by_its_visits();
     kernel_cost_rows_name_their_architecture();
     kernel_cost_rebases_the_launch_share();
     launch_rows_are_their_generations_census();
@@ -5290,6 +5407,7 @@ int main() {
     joint_price_scales_the_gain(fixture);
     joint_price_keeps_the_gain_monotone();
     joint_price_replays(fixture);
+    a_looped_schedule_replays(fixture);
     axis_order_does_not_decide(fixture);
     board_facts_do_not_decide(fixture);
     board_route_answers_do_not_decide(fixture);

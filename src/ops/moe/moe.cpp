@@ -6,17 +6,22 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "core/ggml_frag.h"
+#include "core/kernel_recording.h"
 #include "core/layout.h"
 #include "core/moe_w4a8_blocks.h"
+#include "core/weight_walk.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
+#include "ninferno/ops/segmented_projection.h"
 #include "ops/common/math.h"
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/route_table.h"
 #include "ops/host_moe/host_moe.h"
+#include "ops/moe/moe_cost.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/common/arch_limits.h"
 
@@ -124,6 +129,7 @@ namespace {
 // The two route choices tests compare against their alternatives (set_mx8, set_fused_combine).
 std::atomic<bool> g_mx8{true};
 std::atomic<bool> g_fused_combine{true};
+std::atomic<int> g_w4a8_ctas{-1}; // a sweep's (set_w4a8_ctas)
 
 } // namespace
 
@@ -320,11 +326,18 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
     }
     g.shared = present(w.shared_gate_up);
     if (g.shared != present(w.shared_down)) { fail("shared_gate_up and shared_down go together"); }
+    const bool apart = present(w.shared_up); // gate and up in two formats
+    if (apart && !(g.shared && gated)) { fail("shared_up goes with a gated shared expert"); }
     if (g.shared) {
-        if (w.shared_gate_up.k != g.hidden || w.shared_gate_up.n % sets != 0 ||
-            w.shared_down.n != g.hidden || w.shared_down.k != w.shared_gate_up.n / sets) {
+        const int stacked = apart ? 1 : sets;
+        if (w.shared_gate_up.k != g.hidden || w.shared_gate_up.n % stacked != 0 ||
+            w.shared_down.n != g.hidden || w.shared_down.k != w.shared_gate_up.n / stacked) {
             fail(gated ? "shared expert must be gate_up [2Fs, H] and down [H, Fs]"
                        : "a non-gated shared expert must be up [Fs, H] and down [H, Fs]");
+        }
+        if (apart && (w.shared_up.n != w.shared_gate_up.n || w.shared_up.k != g.hidden ||
+                      !generic::supports(w.shared_up) || w.shared_up.k_order != nullptr)) {
+            fail("shared_up must be [Fs, H] as the gate rows, in a format the generic path reads");
         }
         if (c.activation != MoeActivation::SwiGlu && c.activation != MoeActivation::Relu2) {
             fail("a shared expert needs SwiGlu or Relu2");
@@ -333,7 +346,7 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
             w.shared_gate_up.k_order != nullptr || w.shared_down.k_order != nullptr) {
             fail("shared expert format the generic path cannot read");
         }
-        g.shared_inter = w.shared_gate_up.n / sets;
+        g.shared_inter = w.shared_gate_up.n / stacked;
         g.shared_gate  = present(w.shared_gate);
         if (g.shared_gate &&
             (w.shared_gate.n != 1 || w.shared_gate.k != g.hidden || !generic::supports(w.shared_gate) ||
@@ -451,9 +464,9 @@ struct Workspace {
     Tensor x_h;
     // MoePlan::w4a8: the quantized x ([T] rows) and intermediate ([T * top_k] slot rows).
     Tensor x_codes, x_scales, x_sums, mid_codes, mid_scales, mid_sums;
-    // The call's last-block tickets (#882): [0] the SIMT router's route ticket, then the fused
-    // combine's run tickets (combine_ticket_count). They were device globals, shared by every
-    // engine's MoE on the GPU: two grids in flight on one counter could elect a last CTA early.
+    // The call's last-block tickets (#882), the fused combine's run tickets (combine_ticket_count;
+    // empty: none). They were device globals, shared by every engine's MoE on the GPU: two grids in
+    // flight on one counter could elect a last CTA early.
     Tensor tickets;
 };
 
@@ -539,7 +552,9 @@ Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int
         if (g.shared_gate) { w.shared_gate = arena.alloc(DType::BF16, {1, tokens}); }
     }
     // Last, so the buffers above keep their offsets.
-    w.tickets = arena.alloc(DType::I32, {1 + combine_ticket_count(g)});
+    if (const std::int32_t n = combine_ticket_count(g); n > 0) {
+        w.tickets = arena.alloc(DType::I32, {n});
+    }
     return w;
 }
 
@@ -703,6 +718,51 @@ bool mx8_banks(const MoeWeights& w) {
            generic::codec_of(w.down) == generic::WeightCodec::Mxfp4;
 }
 
+} // namespace
+
+bool w4a8_tile_admitted(const MoeWeights& w, int columns) {
+    const bool whole = mx8_banks(w) || w.gate_up_experts != nullptr || w.down_experts != nullptr;
+    return moe_w4a8_tile(columns) && (columns == kJobColumns || !whole);
+}
+
+namespace {
+
+double bank_values(const Weight& bank) { return static_cast<double>(bank.n) * bank.k; }
+
+// A bank of some rows of a larger weight has the whole weight's payload (Weight::priced_bytes).
+double bank_bytes(const Weight& bank) {
+    return static_cast<double>(bank.priced_bytes ? bank.priced_bytes : bank.payload_bytes);
+}
+
+// The W4A8 tile of a wide call by the slots an expert has on average.
+int w4a8_columns(const MoeWeights& w, double slots) {
+    constexpr bool kWidePays = moe_w4a8_wide_pays(kSharedBytesPerSm, kSharedBytesReservedPerBlock);
+    const int columns        = slots <= kMoeNarrowTileSlots                 ? 16
+                               : slots <= kMoeMiddleTileSlots || !kWidePays ? 32
+                                                                            : kJobColumns;
+    return w4a8_tile_admitted(w, columns) ? columns : kJobColumns;
+}
+
+// What moe_w4a8_ctas asks of the board for a stage of `bank`.
+void set_sm_memory(GemmArgs& args, const Weight& bank) {
+    const generic::RingBoard board = generic::ring_board(device_class());
+    if (board.sms < 1 || board.bytes_a_clock <= 0) { return; }
+    args.w4a8_sum_clocks = static_cast<float>(bank_bytes(bank) / bank_values(bank) /
+                                              board.bytes_a_clock / moe_w4a8_sums(bank.qtype));
+    args.w4a8_banks      = static_cast<float>(board.banks) / static_cast<float>(board.sms);
+}
+
+// `plan`, a wide one, with its tiles by the slots an expert has on average. A stage of it on the
+// register MMA takes as many columns as the other stage's jobs have slots, or eight.
+MoePlan with_wide_tiles(MoePlan plan, const MoeWeights& w, double slots) {
+    if (!plan.w4a8()) { return plan; }
+    plan.job_columns   = w4a8_columns(w, slots);
+    const int schedule = plan.job_columns == 16 ? 3 : plan.job_columns == 32 ? 4 : kPrefillSchedule;
+    if (!plan.w4a8_gate_up) { plan.gate_up_schedule = schedule; }
+    if (!plan.w4a8_down) { plan.down_schedule = schedule; }
+    return plan;
+}
+
 MoeW4a8Buffers w4a8_buffers(const Tensor& codes, const Tensor& scales, const Tensor& sums) {
     return {static_cast<std::int8_t*>(codes.data), static_cast<float*>(scales.data),
             static_cast<float*>(sums.data), static_cast<int>(codes.ne[0])};
@@ -733,6 +793,15 @@ LinearPolicy shared_projection_policy(const MoeWeights& w, const Weight& m) {
                                                                          : LinearPolicy::AllowA8;
 }
 
+// The shared expert's gate and up rows of two formats (shared_up) as the two slices of one
+// projection, as a dense FFN's (prepare_dense_gate_up_weights).
+SegmentedProjectionWeights shared_halves(const MoeWeights& w) {
+    const auto slice = [&](const Weight& m) {
+        return ProjectionSlice{m, 0, m.n, shared_projection_policy(w, m)};
+    };
+    return {{slice(w.shared_gate_up), slice(w.shared_up)}};
+}
+
 // The workspace the shared expert's projections take on the generic path (where they run, whatever
 // the Linear tables own: a Q8 shape with its own kernels has no A8 there), under whatever policy
 // they run: an A8 one's activation planes, and under any policy what its A16 route reads too (on
@@ -747,9 +816,11 @@ std::size_t shared_planes_bytes(const MoeWeights& w, std::int32_t min_tokens,
         return generic::workspace_capacity_bytes(
             {m.qtype, policy, m.n, m.k, generic::Epilogue::Store}, &m, min_tokens, max_tokens);
     };
-    std::size_t out =
-        std::max(bytes(w.shared_gate_up, shared_projection_policy(w, w.shared_gate_up)),
-                 bytes(w.shared_down, shared_projection_policy(w, w.shared_down)));
+    std::size_t out = std::max(
+        present(w.shared_up)
+            ? segmented_swiglu_workspace_capacity_bytes(shared_halves(w), min_tokens, max_tokens)
+            : bytes(w.shared_gate_up, shared_projection_policy(w, w.shared_gate_up)),
+        bytes(w.shared_down, shared_projection_policy(w, w.shared_down)));
     // The shared gate (one row, A16) on the same arena (run's run_shared).
     if (present(w.shared_gate)) {
         out = std::max(out, bytes(w.shared_gate, LinearPolicy::A16Only));
@@ -908,12 +979,8 @@ bool gate_up_r8_rule(const MoeWeights& w, const MoeConfig& c, std::int32_t token
 }
 
 double expert_bytes_per_weight(const MoeWeights& w) {
-    const auto values = [](const Weight& bank) { return static_cast<double>(bank.n) * bank.k; };
-    // A bank of some rows of a larger weight has the whole weight's payload (Weight::priced_bytes).
-    const auto bytes = [](const Weight& bank) {
-        return static_cast<double>(bank.priced_bytes ? bank.priced_bytes : bank.payload_bytes);
-    };
-    return (bytes(w.gate_up) + bytes(w.down)) / (values(w.gate_up) + values(w.down));
+    return (bank_bytes(w.gate_up) + bank_bytes(w.down)) /
+           (bank_values(w.gate_up) + bank_values(w.down));
 }
 
 bool down_r8_rule(const MoeWeights& w, std::int32_t tokens) {
@@ -1059,12 +1126,17 @@ struct MoeCall {
 
     [[nodiscard]] bool prefill_band() const { return prefill && tokens >= kMoeBandEdgeTokens; }
 
+    // The slots an expert has on average over the layer's.
+    [[nodiscard]] double slots() const {
+        return static_cast<double>(tokens) * config.top_k / g.experts;
+    }
+
     // A prefill call of 17 tokens or more that admits the grouped W4A8 takes it, as a dense W4A8
     // call does (generic_select.cpp select_route): the tables' prefill plans are A16 schedules,
     // measured before the grouped W4A8 was the default, and one would hide it (RTX 5080, gpt-oss
     // MXFP4 experts: the gb203 entry 2950 us at T=1024, the W4A8 2110 us).
     [[nodiscard]] bool w4a8_prefill() const {
-        return prefill_band() && w4a8_bank_admitted(weights) && p.job_columns % kMoeW4a8BlockM == 0;
+        return prefill_band() && w4a8_bank_admitted(weights) && p.job_columns == kJobColumns;
     }
 
     // A wide call outside the prefill profile takes the grouped W4A8 on the plan's own
@@ -1079,7 +1151,7 @@ struct MoeCall {
             (weights.gate_up.qtype == QType::NVFP4 || weights.down.qtype == QType::NVFP4);
         return with_w4a8(plan, weights,
                          !prefill && !nvfp4_native && wide && !plan.a16 && plan.gate_up_r8 < 0 &&
-                             plan.down_r8 < 0 && plan.job_columns % kMoeW4a8BlockM == 0);
+                             plan.down_r8 < 0 && plan.job_columns == kJobColumns);
     }
 };
 
@@ -1157,7 +1229,7 @@ std::optional<MoeAnswer> table_authority(const MoeCall& c) {
                          c.want_evidence ? table_evidence(key) : Evidence{}};
     };
     if (const MoePlan wide = c.speed_w4a8(*tuned); wide.w4a8()) {
-        return answer(wide, MoeAuthority::TableW4a8);
+        return answer(with_wide_tiles(wide, c.weights, c.slots()), MoeAuthority::TableW4a8);
     }
     // A table's R8 stages run only where this layer admits them (the streaming register MMA
     // otherwise). A band of register-MMA stages takes an R8 gate/up on top unless it is marked A16;
@@ -1185,8 +1257,8 @@ std::optional<MoeAnswer> volta_authority(const MoeCall& c) {
 
 std::optional<MoeAnswer> prefill_w4a8_authority(const MoeCall& c) {
     if (!c.w4a8_prefill()) { return std::nullopt; }
-    return MoeAnswer{with_w4a8(c.p, c.weights, true), MoeAuthority::PrefillW4a8,
-                     by_rule("prefill-w4a8")};
+    return MoeAnswer{with_wide_tiles(with_w4a8(c.p, c.weights, true), c.weights, c.slots()),
+                     MoeAuthority::PrefillW4a8, by_rule("prefill-w4a8")};
 }
 
 // One register-MMA schedule for every board (kPrefillSchedule): a literal, no board in it.
@@ -1199,7 +1271,8 @@ std::optional<MoeAnswer> prefill_schedule_authority(const MoeCall& c) {
 std::optional<MoeAnswer> speed_w4a8_authority(const MoeCall& c) {
     const MoePlan wide = c.speed_w4a8(c.p);
     if (!wide.w4a8()) { return std::nullopt; }
-    return MoeAnswer{wide, MoeAuthority::SpeedW4a8, by_rule("speed-w4a8")};
+    return MoeAnswer{with_wide_tiles(wide, c.weights, c.slots()), MoeAuthority::SpeedW4a8,
+                     by_rule("speed-w4a8")};
 }
 
 // Decode widths: the streaming schedules by K, and R8 on top where the layer admits it.
@@ -1381,11 +1454,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         fail("the job width must be at most 64 columns, a multiple of both grouped schedules' "
              "columns or within one tile of them, and at most kR8JobColumns beside an R8 stage");
     }
-    if (p.w4a8() &&
-        (p.job_columns % kMoeW4a8BlockM != 0 || !w4a8_stages_admitted(p, w) ||
-         p.gate_up_r8 >= 0 || p.down_r8 >= 0)) {
+    if (p.w4a8() && (!w4a8_tile_admitted(w, p.job_columns) || !w4a8_stages_admitted(p, w) ||
+                     p.gate_up_r8 >= 0 || p.down_r8 >= 0)) {
         fail("a W4A8 stage needs its bank admitted (and no A4 NVFP4 partner), no R8 stage and a "
-             "job width of whole W4A8 tiles");
+             "job width of 16, 32 or 64 slots (64 for the block-scaled MMA and relocated experts)");
     }
     if (p.volta_hmma && (!volta_hmma_admitted(w, g) || p.job_columns % kVoltaHmmaSlots != 0 ||
                          p.w4a8() || p.gate_up_r8 >= 0 || p.down_r8 >= 0)) {
@@ -1435,7 +1507,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         Tensor mid  = ws.shared_mid;
         Tensor sout = ws.shared_out;
         const LinearPolicy gate_up_policy = shared_projection_policy(w, w.shared_gate_up);
-        if (c.activation == MoeActivation::Relu2) {
+        if (present(w.shared_up)) {
+            segmented_swiglu(x, shared_halves(w), /*gelu=*/false, mid, *arena, s);
+        } else if (c.activation == MoeActivation::Relu2) {
             generic::linear_relu2(x, w.shared_gate_up, mid, gate_up_policy, arena, s);
         } else {
             generic::linear_swiglu(x, w.shared_gate_up, mid, gate_up_policy, arena, s);
@@ -1476,33 +1550,46 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     };
 
     // Whether the R8 down stage combines (step 5, GemmArgs::combine_tickets), on how many runs of
-    // rows: each run counts on a ticket of the call's own (ws.tickets past the route ticket), which
-    // the plan zeroes in stream order before the down stage.
+    // rows: each run counts on a ticket of the call's own (ws.tickets), which the plan zeroes in
+    // stream order before the down stage.
     std::int32_t combine_runs = 0;
     if (branch == nullptr && !p.volta_hmma && !p.w4a8_down && p.down_r8 >= 0 &&
         fused_combine_enabled() && r8_down_fuses_combine(w, g, p.down_r8)) {
         const int rows = r8_schedule_info(p.down_r8).rows_per_cta() * (32 / r8_lanes(w.down));
         combine_runs   = static_cast<std::int32_t>(blocks(g.hidden, rows));
-        if (combine_runs > ws.tickets.ne[0] - 1) {
+        if (combine_runs > ws.tickets.ne[0]) {
             fail("the fused combine's tickets exceed the workspace's");
         }
     }
     const bool fused_combine = combine_runs > 0;
     // The tickets: the arena's ticket page where it has one (#889: zero since its construction,
-    // each grid leaves its ticket at zero, no launch), else the call's workspace (#882), whose
-    // route ticket is zeroed in stream order below. The combine tickets are the plan's to zero
-    // either way, at no cost.
+    // each grid leaves it at zero, no launch), else the call's workspace (#882). The combine
+    // tickets are the plan's to zero either way, at no cost.
     int* const page = workspace.ticket_page();
-    int* const route_ticket =
-        page != nullptr ? page + arena_tickets::kMoeRoute : static_cast<int*>(ws.tickets.data);
-    int* const run_tickets = page != nullptr ? page + arena_tickets::kMoeCombine
-                                             : static_cast<int*>(ws.tickets.data) + 1;
+    int* const run_tickets =
+        page != nullptr ? page + arena_tickets::kMoeCombine : static_cast<int*>(ws.tickets.data);
+
+    // The router's kernel (router_kernel, the rule the layer price reads too).
+    const MoeRouterKernel router = router_kernel(w, g, p, t);
+    const bool router_simt       = router == MoeRouterKernel::Simt;
+    // The SIMT router selects and plans too (a launch fewer), a layer of at most 256 experts and
+    // top-k 8 (moe_route_short.cuh). Without PDL each launch is a gap (RTX 3090: Gemma 4 26B C=1
+    // +1.3 %, C=4 +2.1 %, Qwen3.6-35B and Nemotron C=1 +1.2 / +1.4 %; RTX 4090 +2.0 %, GV100
+    // +3.0 %). Under PDL it wins too now that the routing router triggers no dependents
+    // (moe_router_simt.cu): an early trigger let the routed experts' CTAs sit resident through the
+    // router and the shared expert's branch stream waited behind them (RTX 5090, Qwen3.6-35B C=4
+    // -6.1 %); triggering at exit it is +1.1 % (#617 K). Its CTAs leave the logits for the one that
+    // routes on the ticket page, and in the call's workspace, cleared first, where there is none.
+    const bool route_in_router = router_simt && short_route(g.experts, c.top_k);
+    float* const logits        = route_in_router && page != nullptr
+                                     ? reinterpret_cast<float*>(page + arena_tickets::kMoeLogits)
+                                     : static_cast<float*>(ws.logits.data);
 
     // 2. Selection and 3. plan: one launch for a call of at most kPlanWarps tokens.
     SelectArgs select;
     {
         SelectArgs& args    = select;
-        args.logits         = static_cast<const float*>(ws.logits.data);
+        args.logits         = logits;
         args.selection_bias = static_cast<const float*>(w.selection_bias.data);
         args.expert_scale   = static_cast<const float*>(w.expert_scale.data);
         args.experts        = g.experts;
@@ -1530,22 +1617,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         plan.zero_tickets = run_tickets;
         plan.zero_count   = combine_runs;
     }
-    // The router's kernel (router_kernel, the rule the layer price reads too).
-    const MoeRouterKernel router = router_kernel(w, g, p, t);
-    const bool router_simt       = router == MoeRouterKernel::Simt;
     // Programmatic dependent launches (decode chain): each kernel below waits for the previous one
     // before its first load; a copy or a quantizer between two stages keeps the plain launch.
     const bool pdl = device_class().features.pdl && c.pdl;
-    // The SIMT router's last CTA selects and plans (one launch fewer) while its four warps take a
-    // token each, a layer of at most 256 experts and top-k 8 (moe_route_short.cuh); past them the
-    // same work has a launch of its own, a warp a token. Without PDL each launch is a gap (RTX
-    // 3090: Gemma 4 26B C=1 +1.3 %, C=4 +2.1 %, Qwen3.6-35B and Nemotron C=1 +1.2 / +1.4 %; RTX
-    // 4090 +2.0 %, GV100 +3.0 %). Under PDL it wins too now that the routing router triggers no
-    // dependents (moe_router_simt.cu): an early trigger let the routed experts' CTAs sit resident
-    // through the router and the shared expert's branch stream waited behind them (RTX 5090,
-    // Qwen3.6-35B C=4 -6.1 %); triggering at exit it is +1.1 % (#617 K).
-    const bool route_in_router =
-        router_simt && t <= kRouterSimtWarps && short_route(g.experts, c.top_k);
     // 1. Router logits.
     {
         GemmArgs args;
@@ -1558,7 +1632,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         args.expert_rows = 0;
         args.bias        = w.router_bias.data;
         args.bias_bf16   = w.router_bias.dtype == DType::BF16;
-        args.out_f32     = static_cast<float*>(ws.logits.data);
+        args.out_f32     = logits;
         if (router_quantizes_x(p)) {
             args.xq        = x.data;
             args.xq_ldx    = g.hidden;
@@ -1572,13 +1646,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         }
         const bool router_hmma = router == MoeRouterKernel::VoltaHmma;
         if (router_simt) {
-            // The route ticket is zero in stream order when the router starts: the workspace's
-            // bytes are another op's in between (#882).
             if (route_in_router && page == nullptr) {
-                CUDA_CHECK(cudaMemsetAsync(route_ticket, 0, sizeof(int), stream));
+                CUDA_CHECK(cudaMemsetAsync(
+                    logits, 0, sizeof(float) * static_cast<std::size_t>(t) * g.experts, stream));
             }
-            launch_router_simt(args, stream, route_in_router ? &select : nullptr, &plan,
-                               route_ticket);
+            launch_router_simt(args, stream, route_in_router ? &select : nullptr, &plan);
         } else if (router_hmma) {
             launch_moe_volta_hmma(generic::WeightCodec::Bf16, false, Stage::Router, args,
                                   dim3(blocks(g.experts, kVoltaHmmaRows), blocks(t, kVoltaHmmaSlots)),
@@ -1592,7 +1664,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     // 3. Plan (with 2. selection in the same launch when it is short enough).
     if (route_in_router) {
-        // Done by the router's last CTA.
+        // Done by a CTA of the router's.
     } else if (t <= kPlanWarps) {
         launch_select_plan(select, plan, stream, pdl && router_simt);
     } else {
@@ -1625,13 +1697,15 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             if (MoePrestage* pre = w.prestage; pre != nullptr) {
                 cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
                 CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
-                const bool wide = capture == cudaStreamCaptureStatusNone &&
+                // The kernel warm-up records an eager call: its kernels are that call's.
+                const bool recording = KernelRecording::on(stream);
+                const bool wide      = (capture == cudaStreamCaptureStatusNone || recording) &&
                                   a >= pre->min_assignments_per_expert * g.experts;
                 if (pre->pending != nullptr) {
                     // Copies into the bank (this call's or, never taken, another layer's): no
                     // staging writes it before they have landed.
-                    CUDA_CHECK(cudaStreamWaitEvent(stream, pre->join, 0));
-                    if (wide && pre->pending == &w) {
+                    if (!pre->recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre->join, 0)); }
+                    if (wide && pre->pending == &w && pre->recorded == recording) {
                         s.prestage         = pre->bank;
                         s.prestage_slot_of = pre->slot_of;
                     }
@@ -1651,7 +1725,6 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.arena_begin   = w.held_begin;
             s.arena_end     = w.held_end;
             s.staging       = w.staging;
-            s.zero          = w.zero_expert;
             s.stats         = w.stage_stats;
             s.plan          = w.stage_plan;
             // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be
@@ -1685,6 +1758,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         }
     }
     run_shared_late();
+    // Reserve NT=1 for a one-token call. Its gate/up uses token zero
+    // and its down projection has one slot per selected expert. Even a
+    // custom one-column plan on multiple tokens needs the general route.
+    const int r8_slots = std::min(t, std::max(2, p.job_columns));
     GemmArgs grouped;
     grouped.job_expert   = static_cast<const int*>(ws.job_expert.data);
     grouped.job_begin    = static_cast<const int*>(ws.job_begin.data);
@@ -1741,9 +1818,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         } else if (p.w4a8_gate_up) {
             const auto xq  = w4a8_buffers(ws.x_codes, ws.x_scales, ws.x_sums);
             const bool mx  = mx8_banks(w);
-            args.sub_tiles = p.job_columns / kMoeW4a8BlockM;
-            const dim3 grid(blocks(g.inter, gated ? kMoeW4a8BlockN / 2 : kMoeW4a8BlockN),
-                            static_cast<unsigned>(jobs * args.sub_tiles));
+            const int rows = moe_w4a8_tile_rows(p.job_columns);
+            const dim3 grid(blocks(g.inter, gated ? rows / 2 : rows), static_cast<unsigned>(jobs));
+            args.w4a8_columns = p.job_columns;
+            args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
+            set_sm_memory(args, w.gate_up);
             if (mx) {
                 launch_moe_mx8_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
                 if (!launch_moe_w4a8_mx(generic::codec_of(w.gate_up), first, args, xq.view(), grid,
@@ -1764,8 +1843,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.r8_lanes  = r8_lanes(w.gate_up);
             const int rows = r8_schedule_info(p.gate_up_r8).rows_per_cta() * (32 / args.r8_lanes);
             launch_r8_gemm(generic::codec_of(w.gate_up), is_frag(w.gate_up), first, p.gate_up_r8,
-                           std::min(t, p.job_columns), args,
-                           dim3(blocks(g.inter, rows), static_cast<unsigned>(jobs)), stream);
+                           r8_slots, args, dim3(blocks(g.inter, rows), static_cast<unsigned>(jobs)),
+                           stream);
         } else {
             const auto s   = schedule_info(p.gate_up_schedule);
             args.sub_tiles = sub_tiles(p.gate_up_schedule);
@@ -1801,9 +1880,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                                   stream);
         } else if (p.w4a8_down) {
             const auto mq  = w4a8_buffers(ws.mid_codes, ws.mid_scales, ws.mid_sums);
-            args.sub_tiles = p.job_columns / kMoeW4a8BlockM;
-            const dim3 grid(blocks(g.hidden, kMoeW4a8BlockN),
-                            static_cast<unsigned>(jobs * args.sub_tiles));
+            const dim3 grid(blocks(g.hidden, moe_w4a8_tile_rows(p.job_columns)),
+                            static_cast<unsigned>(jobs));
+            args.w4a8_columns = p.job_columns;
+            args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
+            set_sm_memory(args, w.down);
             if (mx8_banks(w)) {
                 launch_moe_mx8_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
                 if (!launch_moe_w4a8_mx(generic::codec_of(w.down), Stage::Down, args, mq.view(),
@@ -1823,7 +1904,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                 args.combine         = combine_args(ws, g, c, epilogue, out, t, false);
             }
             launch_r8_gemm(generic::codec_of(w.down), is_frag(w.down), Stage::Down, p.down_r8,
-                           std::min(t, p.job_columns), args,
+                           r8_slots, args,
                            dim3(blocks(g.hidden, rows), static_cast<unsigned>(jobs)), stream);
         } else {
             const auto s   = schedule_info(p.down_schedule);
@@ -1839,6 +1920,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     if (branch != nullptr) {
         CUDA_CHECK(cudaEventRecord(branch->join, branch->stream));
         CUDA_CHECK(cudaStreamWaitEvent(stream, branch->join, 0));
+        // Launched on the branch, its calls told the companion of a captured graph nothing.
+        WeightWalk::passes(stream, static_cast<std::uint64_t>(
+                                       bank_bytes(w.shared_gate_up) + bank_bytes(w.shared_down) +
+                                       (present(w.shared_up) ? bank_bytes(w.shared_up) : 0.0)));
     } else {
         run_shared(stream, &workspace);
     }
@@ -1873,7 +1958,6 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         p.arena_begin   = n.held_begin;
         p.arena_end     = n.held_end;
         p.staging       = pre.bank;
-        p.zero          = n.zero_expert; // the kernel warm-up prestages nothing (#1618)
         p.plan          = pre.plan;
         p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
         if (n.device_cache != nullptr) p.cache = *n.device_cache;
@@ -1881,7 +1965,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         CUDA_CHECK(cudaStreamWaitEvent(pre.stream, pre.fork, 0));
         launch_prestage(p, pre.slot_of, std::max(4, device_class().sms / 8), pre.stream);
         CUDA_CHECK(cudaEventRecord(pre.join, pre.stream));
-        pre.pending = &n;
+        pre.pending  = &n;
+        pre.recorded = KernelRecording::on(stream);
+        // A recording ends only with the copy stream joined, and a prompt's chunk may end before
+        // the next layer's call.
+        if (pre.recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre.join, 0)); }
     }
 }
 
@@ -1899,6 +1987,8 @@ MoeRouterKernel moe_router_kernel(const MoeWeights& weights, const MoeConfig& co
 void set_mx8(bool enabled) { g_mx8.store(enabled, std::memory_order_relaxed); }
 
 void set_fused_combine(bool enabled) { g_fused_combine.store(enabled, std::memory_order_relaxed); }
+
+void set_w4a8_ctas(int ctas) { g_w4a8_ctas.store(ctas, std::memory_order_relaxed); }
 
 void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
                    MoeEpilogue epilogue, Tensor& out, WorkspaceArena& workspace,
@@ -1991,6 +2081,14 @@ void record_plan(const MoeWeights& w, const MoeConfig& c, std::int32_t t, bool p
 
 } // namespace detail::moe
 
+std::uint64_t moe_expected_bytes(const MoeWeights& w, const MoeConfig& c, std::int32_t tokens) {
+    const std::int32_t experts = w.router.n;
+    if (experts <= 0) return 0;
+    return static_cast<std::uint64_t>(
+        detail::moe::expected_experts_touched(experts, c.top_k, tokens) / experts *
+        (detail::moe::bank_bytes(w.gate_up) + detail::moe::bank_bytes(w.down)));
+}
+
 void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,
          const Tensor* router_input) {
@@ -1998,6 +2096,7 @@ void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     const auto plan = detail::moe::select_plan(w, c, t, prefill_routes_active());
     detail::moe::record_plan(w, c, t, prefill_routes_active());
     detail::moe::moe_with_plan(x, w, c, epilogue, out, workspace, stream, plan, router_input);
+    WeightWalk::passes(stream, moe_expected_bytes(w, c, t));
 }
 
 std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32_t experts) {
@@ -2091,7 +2190,6 @@ bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, 
     s.ids         = ids;
     s.assignments = assignments;
     s.experts     = g.experts;
-    s.zero        = w.zero_expert; // the kernel warm-up prefetches nothing (#1618)
     s.tables[0]   = w.gate_up_experts;
     s.tables[1]   = w.down_experts;
     s.arena_begin = w.held_begin;

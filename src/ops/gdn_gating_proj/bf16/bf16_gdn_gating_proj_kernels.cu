@@ -1,5 +1,6 @@
 #include "ops/gdn_gating_proj/bf16/bf16_gdn_gating_proj_kernels.h"
 
+#include "core/cooperative_launch.cuh"
 #include "core/per_device.h"
 #include "core/weight.h"
 
@@ -260,21 +261,21 @@ void require_shape35(const Weight& w, const char* name) {
     }
 }
 
-// Resident CTAs per SM of the cooperative instance, read from the compiled kernel: registers and
-// shared memory are properties of the object the toolkit produced, so a table written for one
+// The CTAs of the cooperative instance that stand at once, read from the compiled kernel: registers
+// and shared memory are properties of the object the toolkit produced, so a table written for one
 // build misstates another (the 35B BN64 split-2/4 instances compile to 67 registers under CUDA
 // 13.1, three CTAs per SM, where a table said four). Both token variants share one grid plan, so
-// the plan takes the smaller residency of the two.
+// the plan takes the fewer of the two. A token tile's CTAs, `least`, have to stand together.
 template <class Geometry, int SplitK, int Warps, bool NormalizeInput, int NormTokenCapacity>
-std::int32_t cooperative_resident_ctas_per_sm() {
+std::int32_t cooperative_instance_ctas(int least, cudaStream_t stream) {
     static_assert(SplitK > 1);
     constexpr int kSmemBytes = kBf16GdnSmemBytes<Geometry::kBlockN>;
-    const auto resident      = [](const void* kernel) {
+    const auto resident      = [least, stream](const void* kernel) {
         if constexpr (kSmemBytes > kStaticSharedBytesPerBlock) {
             CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                             kSmemBytes));
         }
-        return kernel_resident_ctas_per_sm(kernel, Warps * 32, kSmemBytes);
+        return cooperative_ctas(kernel, Warps * 32, kSmemBytes, stream, least);
     };
     return std::min(
         resident(reinterpret_cast<const void*>(
@@ -291,7 +292,7 @@ bool launch_bf16_prefill_mma(Bf16GdnGatingTokenVariant variant, const Tensor& x,
                              const Tensor* norm_weight, float norm_eps, Tensor* normalized_x,
                              const Weight& a_weight, const Weight& b_weight, const Tensor& A_log,
                              const Tensor& dt_bias, void* workspace, Tensor& g, Tensor& beta,
-                             cudaStream_t stream, std::int32_t multiprocessor_count = 0) {
+                             cudaStream_t stream) {
     constexpr int kBlockN    = Geometry::kBlockN;
     constexpr int kSmemBytes = kBf16GdnSmemBytes<kBlockN>;
     const dim3 block(Warps * 32);
@@ -306,20 +307,10 @@ bool launch_bf16_prefill_mma(Bf16GdnGatingTokenVariant variant, const Tensor& x,
             static ::ninferno::PerDevice<bool> attr;
             ::ninferno::allow_dynamic_smem(attr, bf16_gdn_gating_proj_gemm_mma_kernel<Geometry, SplitK, FullTokens, Warps, NormalizeInput, NormTokenCapacity>, kSmemBytes);
             if constexpr (SplitK > 1) {
-                cudaLaunchConfig_t config{};
-                config.gridDim          = grid;
-                config.blockDim         = block;
-                config.dynamicSmemBytes = kSmemBytes;
-                config.stream           = stream;
-                cudaLaunchAttribute cooperative{};
-                cooperative.id              = cudaLaunchAttributeCooperative;
-                cooperative.val.cooperative = 1;
-                config.attrs                = &cooperative;
-                config.numAttrs             = 1;
-                CUDA_CHECK(cudaLaunchKernelEx(
-                    &config,
+                launch_cooperative(
                     bf16_gdn_gating_proj_gemm_mma_kernel<Geometry, SplitK, FullTokens, Warps,
                                                          NormalizeInput, NormTokenCapacity>,
+                    grid, Warps * 32, kSmemBytes, stream,
                     static_cast<const __nv_bfloat16*>(launch_x.data),
                     norm_weight != nullptr ? static_cast<const __nv_bfloat16*>(norm_weight->data)
                                            : static_cast<const __nv_bfloat16*>(nullptr),
@@ -330,7 +321,7 @@ bool launch_bf16_prefill_mma(Bf16GdnGatingTokenVariant variant, const Tensor& x,
                     static_cast<const __nv_bfloat16*>(b_weight.qdata),
                     static_cast<const float*>(A_log.data), static_cast<const float*>(dt_bias.data),
                     static_cast<float*>(workspace), static_cast<float*>(launch_g.data),
-                    static_cast<float*>(launch_beta.data), launch_t));
+                    static_cast<float*>(launch_beta.data), launch_t);
             } else {
                 bf16_gdn_gating_proj_gemm_mma_kernel<Geometry, SplitK, FullTokens, Warps,
                                                      NormalizeInput, NormTokenCapacity>
@@ -363,14 +354,11 @@ bool launch_bf16_prefill_mma(Bf16GdnGatingTokenVariant variant, const Tensor& x,
     if constexpr (SplitK == 1) {
         launch_problem(variant, x, normalized_x, g, beta);
     } else {
-        constexpr std::int64_t kCtasPerTokenTile =
-            static_cast<std::int64_t>(Geometry::kHeads / kBf16GdnBlockM) * SplitK;
-        const std::int32_t resident_ctas_per_sm =
-            cooperative_resident_ctas_per_sm<Geometry, SplitK, Warps, NormalizeInput,
-                                             NormTokenCapacity>();
-        const std::int64_t resident_ctas =
-            static_cast<std::int64_t>(multiprocessor_count) * resident_ctas_per_sm;
-        const std::int64_t max_token_tiles = resident_ctas / kCtasPerTokenTile;
+        constexpr int kCtasPerTokenTile = Geometry::kHeads / kBf16GdnBlockM * SplitK;
+        const std::int64_t max_token_tiles =
+            cooperative_instance_ctas<Geometry, SplitK, Warps, NormalizeInput, NormTokenCapacity>(
+                kCtasPerTokenTile, stream) /
+            kCtasPerTokenTile;
         if (max_token_tiles < 1) { return false; }
 
         const std::int32_t t = x.ne[1];
@@ -463,33 +451,30 @@ bool bf16_gdn_gating_proj_mma_split8_launch(Bf16GdnGatingTokenVariant variant, c
                                             const Weight& a_weight, const Weight& b_weight,
                                             const Tensor& A_log, const Tensor& dt_bias,
                                             void* workspace, Tensor& g, Tensor& beta,
-                                            std::int32_t multiprocessor_count,
                                             cudaStream_t stream) {
-    return launch_bf16_prefill_mma<Bf16Gdn27Geometry, 8, 8>(
-        variant, x, nullptr, 0.0F, nullptr, a_weight, b_weight, A_log, dt_bias, workspace, g, beta,
-        stream, multiprocessor_count);
+    return launch_bf16_prefill_mma<Bf16Gdn27Geometry, 8, 8>(variant, x, nullptr, 0.0F, nullptr,
+                                                            a_weight, b_weight, A_log, dt_bias,
+                                                            workspace, g, beta, stream);
 }
 
 bool bf16_gdn_gating_proj_mma_split4_launch(Bf16GdnGatingTokenVariant variant, const Tensor& x,
                                             const Weight& a_weight, const Weight& b_weight,
                                             const Tensor& A_log, const Tensor& dt_bias,
                                             void* workspace, Tensor& g, Tensor& beta,
-                                            std::int32_t multiprocessor_count,
                                             cudaStream_t stream) {
-    return launch_bf16_prefill_mma<Bf16Gdn27Geometry, 4>(
-        variant, x, nullptr, 0.0F, nullptr, a_weight, b_weight, A_log, dt_bias, workspace, g, beta,
-        stream, multiprocessor_count);
+    return launch_bf16_prefill_mma<Bf16Gdn27Geometry, 4>(variant, x, nullptr, 0.0F, nullptr,
+                                                         a_weight, b_weight, A_log, dt_bias,
+                                                         workspace, g, beta, stream);
 }
 
 bool bf16_gdn_gating_proj_mma_split2_launch(Bf16GdnGatingTokenVariant variant, const Tensor& x,
                                             const Weight& a_weight, const Weight& b_weight,
                                             const Tensor& A_log, const Tensor& dt_bias,
                                             void* workspace, Tensor& g, Tensor& beta,
-                                            std::int32_t multiprocessor_count,
                                             cudaStream_t stream) {
-    return launch_bf16_prefill_mma<Bf16Gdn27Geometry, 2>(
-        variant, x, nullptr, 0.0F, nullptr, a_weight, b_weight, A_log, dt_bias, workspace, g, beta,
-        stream, multiprocessor_count);
+    return launch_bf16_prefill_mma<Bf16Gdn27Geometry, 2>(variant, x, nullptr, 0.0F, nullptr,
+                                                         a_weight, b_weight, A_log, dt_bias,
+                                                         workspace, g, beta, stream);
 }
 
 void bf16_gdn_gating_proj_mma_unsplit_launch(Bf16GdnGatingTokenVariant variant, const Tensor& x,
@@ -536,27 +521,27 @@ bool bf16_gdn_gating_proj_35_mma_split32_launch(Bf16GdnGatingTokenVariant varian
                                                 const Weight& a_weight, const Weight& b_weight,
                                                 const Tensor& A_log, const Tensor& dt_bias,
                                                 void* workspace, Tensor& g, Tensor& beta,
-                                                std::int32_t multiprocessor_count,
                                                 cudaStream_t stream) {
     require_shape35(a_weight, "a_weight");
     require_shape35(b_weight, "b_weight");
-    return launch_bf16_prefill_mma<Bf16Gdn35Geometry, 32, 8>(
-        variant, x, nullptr, 0.0F, nullptr, a_weight, b_weight, A_log, dt_bias, workspace, g, beta,
-        stream, multiprocessor_count);
+    return launch_bf16_prefill_mma<Bf16Gdn35Geometry, 32, 8>(variant, x, nullptr, 0.0F, nullptr,
+                                                             a_weight, b_weight, A_log, dt_bias,
+                                                             workspace, g, beta, stream);
 }
 
-bool bf16_gdn_norm_gating_proj_35_mma_split32_launch(
-    Bf16GdnGatingTokenVariant variant, const Tensor& x, const Tensor& norm_weight, float eps,
-    Tensor& h, const Weight& a_weight, const Weight& b_weight, const Tensor& A_log,
-    const Tensor& dt_bias, void* workspace, Tensor& g, Tensor& beta,
-    std::int32_t multiprocessor_count, cudaStream_t stream) {
+bool bf16_gdn_norm_gating_proj_35_mma_split32_launch(Bf16GdnGatingTokenVariant variant,
+                                                     const Tensor& x, const Tensor& norm_weight,
+                                                     float eps, Tensor& h, const Weight& a_weight,
+                                                     const Weight& b_weight, const Tensor& A_log,
+                                                     const Tensor& dt_bias, void* workspace,
+                                                     Tensor& g, Tensor& beta, cudaStream_t stream) {
     require_shape35(a_weight, "a_weight");
     require_shape35(b_weight, "b_weight");
     const auto launch = [&](auto token_capacity) -> bool {
         constexpr int TokenCapacity = decltype(token_capacity)::value;
         return launch_bf16_prefill_mma<Bf16Gdn35Geometry, 32, 8, true, TokenCapacity>(
             variant, x, &norm_weight, eps, &h, a_weight, b_weight, A_log, dt_bias, workspace, g,
-            beta, stream, multiprocessor_count);
+            beta, stream);
     };
     if (x.ne[1] <= 6) {
         return launch(std::integral_constant<int, 6>{});
@@ -575,52 +560,48 @@ bool bf16_gdn_gating_proj_35_mma_split16_launch(Bf16GdnGatingTokenVariant varian
                                                 const Weight& a_weight, const Weight& b_weight,
                                                 const Tensor& A_log, const Tensor& dt_bias,
                                                 void* workspace, Tensor& g, Tensor& beta,
-                                                std::int32_t multiprocessor_count,
                                                 cudaStream_t stream) {
     require_shape35(a_weight, "a_weight");
     require_shape35(b_weight, "b_weight");
-    return launch_bf16_prefill_mma<Bf16Gdn35Geometry, 16, 8>(
-        variant, x, nullptr, 0.0F, nullptr, a_weight, b_weight, A_log, dt_bias, workspace, g, beta,
-        stream, multiprocessor_count);
+    return launch_bf16_prefill_mma<Bf16Gdn35Geometry, 16, 8>(variant, x, nullptr, 0.0F, nullptr,
+                                                             a_weight, b_weight, A_log, dt_bias,
+                                                             workspace, g, beta, stream);
 }
 
 bool bf16_gdn_gating_proj_35_mma_split8_launch(Bf16GdnGatingTokenVariant variant, const Tensor& x,
                                                const Weight& a_weight, const Weight& b_weight,
                                                const Tensor& A_log, const Tensor& dt_bias,
                                                void* workspace, Tensor& g, Tensor& beta,
-                                               std::int32_t multiprocessor_count,
                                                cudaStream_t stream) {
     require_shape35(a_weight, "a_weight");
     require_shape35(b_weight, "b_weight");
-    return launch_bf16_prefill_mma<Bf16Gdn35Geometry, 8, 8>(
-        variant, x, nullptr, 0.0F, nullptr, a_weight, b_weight, A_log, dt_bias, workspace, g, beta,
-        stream, multiprocessor_count);
+    return launch_bf16_prefill_mma<Bf16Gdn35Geometry, 8, 8>(variant, x, nullptr, 0.0F, nullptr,
+                                                            a_weight, b_weight, A_log, dt_bias,
+                                                            workspace, g, beta, stream);
 }
 
 bool bf16_gdn_gating_proj_35_mma_split4_launch(Bf16GdnGatingTokenVariant variant, const Tensor& x,
                                                const Weight& a_weight, const Weight& b_weight,
                                                const Tensor& A_log, const Tensor& dt_bias,
                                                void* workspace, Tensor& g, Tensor& beta,
-                                               std::int32_t multiprocessor_count,
                                                cudaStream_t stream) {
     require_shape35(a_weight, "a_weight");
     require_shape35(b_weight, "b_weight");
-    return launch_bf16_prefill_mma<Bf16Gdn35Geometry, 4, 8>(
-        variant, x, nullptr, 0.0F, nullptr, a_weight, b_weight, A_log, dt_bias, workspace, g, beta,
-        stream, multiprocessor_count);
+    return launch_bf16_prefill_mma<Bf16Gdn35Geometry, 4, 8>(variant, x, nullptr, 0.0F, nullptr,
+                                                            a_weight, b_weight, A_log, dt_bias,
+                                                            workspace, g, beta, stream);
 }
 
 bool bf16_gdn_gating_proj_35_mma_split2_launch(Bf16GdnGatingTokenVariant variant, const Tensor& x,
                                                const Weight& a_weight, const Weight& b_weight,
                                                const Tensor& A_log, const Tensor& dt_bias,
                                                void* workspace, Tensor& g, Tensor& beta,
-                                               std::int32_t multiprocessor_count,
                                                cudaStream_t stream) {
     require_shape35(a_weight, "a_weight");
     require_shape35(b_weight, "b_weight");
-    return launch_bf16_prefill_mma<Bf16Gdn35Geometry, 2, 8>(
-        variant, x, nullptr, 0.0F, nullptr, a_weight, b_weight, A_log, dt_bias, workspace, g, beta,
-        stream, multiprocessor_count);
+    return launch_bf16_prefill_mma<Bf16Gdn35Geometry, 2, 8>(variant, x, nullptr, 0.0F, nullptr,
+                                                            a_weight, b_weight, A_log, dt_bias,
+                                                            workspace, g, beta, stream);
 }
 
 void bf16_gdn_gating_proj_35_mma_unsplit_launch(Bf16GdnGatingTokenVariant variant, const Tensor& x,

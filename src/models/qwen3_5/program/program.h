@@ -71,6 +71,8 @@ struct GraphExecutionProfile {
     std::uint32_t min            = 0;
     std::uint32_t max            = 0;
     std::uint32_t topology_class = 0;
+    std::uint32_t nodes          = 0; // the most its graph has
+    std::uint32_t drafts         = 0; // of those, in a graph of their own before the verify's
 };
 
 // Program-minted shortlist metadata. It only narrows catalog inspection; Program still performs
@@ -148,7 +150,6 @@ class Program;
 
 class PressurePlanningSession;
 
-class CapturePressurePlanningSession;
 
 class CapturePressurePlan;
 
@@ -224,6 +225,9 @@ public:
     prefix_shortlist_key(std::uint32_t frontier) const noexcept;
     [[nodiscard]] std::optional<runtime::PrefillWork>
     shared_candidate_rebuild_work(std::uint32_t frontier) const noexcept;
+    // Where the next turn of the conversation goes on: behind its last question, or behind the
+    // whole prompt when that is no conversation.
+    [[nodiscard]] std::uint32_t question_end() const noexcept;
 
 public:
     explicit RequestBasePlan(std::unique_ptr<detail::RequestBasePlanImpl> impl) noexcept;
@@ -627,41 +631,6 @@ private:
     friend class Program;
 };
 
-// Typed pressure domain for one active capture. The capture candidate remains Program-owned and
-// cannot be inspected, sealed, or executed as a request admission candidate.
-
-class CapturePressurePlanningSession {
-public:
-    CapturePressurePlanningSession(CapturePressurePlanningSession&&) noexcept;
-    CapturePressurePlanningSession& operator=(CapturePressurePlanningSession&&) noexcept;
-    ~CapturePressurePlanningSession();
-
-    CapturePressurePlanningSession(const CapturePressurePlanningSession&)            = delete;
-    CapturePressurePlanningSession& operator=(const CapturePressurePlanningSession&) = delete;
-
-    [[nodiscard]] PressureTargetHandle identity_target() const;
-    [[nodiscard]] runtime::PressureTargetGuidance guidance(PressureTargetHandle target);
-    [[nodiscard]] AssessedPressureTarget assess(PressureTargetHandle target);
-    [[nodiscard]] PreparedPressureExpansion prepare_expansion(PressureTargetHandle parent);
-    [[nodiscard]] PressureExpansionView commit_expansion(PreparedPressureExpansion&& prepared);
-    void discard_expansion(PreparedPressureExpansion&& prepared) noexcept;
-    [[nodiscard]] std::optional<CapturePressurePlan> seal(AssessedPressureTarget&& assessed);
-
-    [[nodiscard]] static constexpr runtime::PlanningCandidateId candidate_id() noexcept {
-        return runtime::PlanningCandidateId{.value = 0};
-    }
-
-private:
-    CapturePressurePlanningSession(CapturePressureCandidate&& candidate,
-                                   PressurePlanningSession&& session) noexcept
-        : candidate_(std::move(candidate)), session_(std::move(session)) {}
-
-    CapturePressureCandidate candidate_;
-    PressurePlanningSession session_;
-
-    friend class Program;
-};
-
 class CaptureOffer {
 public:
     CaptureOffer() noexcept = default;
@@ -772,6 +741,12 @@ enum class CaptureStatePlacement : std::uint8_t {
     HostSnapshot,
 };
 
+// An anchor of the sequence that a private capture may take the place of.
+struct CaptureOwnAnchor {
+    runtime::CheckpointRef ref;
+    runtime::PrefillWork rebuild_work;
+};
+
 struct CaptureAssessment {
     CaptureAssessment();
 
@@ -782,13 +757,17 @@ struct CaptureAssessment {
     runtime::PrefillWork protected_rebuild_work;
     std::vector<runtime::ContextTransferRequirement> transfer_requirements;
     std::vector<runtime::CheckpointRecoveryAlternativeWork> projected_recovery_work;
-    std::vector<runtime::CheckpointRef> private_replacement_candidates;
+    // The sequence's anchors, the oldest first. One must go when the capture is an anchor itself
+    // and the sequence has as many as it may.
+    std::vector<CaptureOwnAnchor> own_anchors;
+    bool private_replacement_required = false;
+    // Whether the next turn goes on from here: a capture further on in the prompt is not to come.
+    bool last_of_prompt                   = true;
     std::uint32_t frontier                = 0;
     bool publishes_private                = false;
     bool publishes_shared                 = false;
     bool needs_transfer                   = false;
     bool physically_feasible              = false;
-    bool recycles_private_state           = false;
     CaptureStatePlacement state_placement = CaptureStatePlacement::DeviceFork;
 };
 
@@ -976,7 +955,8 @@ public:
     [[nodiscard]] std::vector<runtime::CheckpointRecoveryAlternativeWork>
     checkpoint_recovery_work(const SharedPrefixHandle& owner,
                              runtime::CheckpointRef checkpoint) const;
-    [[nodiscard]] CapturePressurePlanningSession
+    // The same over one capture (seal_capture), which is its candidate 0 and stays the session's.
+    [[nodiscard]] PressurePlanningSession
     begin_capture_pressure_planning(const CaptureAssessment& assessment,
                                     std::span<const ContinuationHandle* const> private_owners,
                                     std::span<const runtime::PlanningOwnerId> private_owner_ids,
@@ -984,6 +964,8 @@ public:
                                     std::span<const runtime::PlanningOwnerId> shared_owner_ids);
     [[nodiscard]] bool shared_capture_matches(const CaptureOffer& offer,
                                               const SharedPrefixHandle& shared) const;
+    // The request of the offer no longer needs the checkpoint it was forked from.
+    void release_sources(const CaptureOffer& offer);
     void skip_capture(CaptureOffer&& offer);
     [[nodiscard]] runtime::ContextTransactionReserveStatus
     reserve_active_capture(CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
@@ -1017,9 +999,9 @@ public:
            runtime::ExecutionTiming* failed_timing = nullptr);
     [[nodiscard]] DiscardResult abort_pending(PendingBatch&& pending) noexcept;
     [[nodiscard]] FinishResult finish(SequenceHandle sequence) noexcept;
-    // A cancelled request at a decode boundary, catalogued at its committed frontier like a
-    // finished one so the conversation it consumed stays reusable. Not Consumed when the sequence
-    // cannot publish there (mid-prefill, a plain request, frontiers out of step): abort it then.
+    // A cancelled request between two calls, catalogued at its committed frontier like a finished
+    // one so the conversation it consumed stays reusable. Not Consumed when the sequence cannot
+    // publish there (nothing read yet, a borrowed image, inside an image's tokens): abort it then.
     [[nodiscard]] FinishResult finish_cancelled(SequenceHandle sequence) noexcept;
     [[nodiscard]] AbortResult abort(SequenceHandle sequence) noexcept;
     // KV lease (EngineOptions::kv_lease_window). An active sequence extends its entitlement at a
@@ -1044,11 +1026,20 @@ public:
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
 
+    // Copies the checkpoint that moves to Host next before a request waits for it
+    // (storage/state_store.h, CopyAhead). To be called at every worker boundary, also when there is
+    // nothing else to do: a call starts a copy, and a later one finds its end.
+    void copy_checkpoint_ahead();
+    // Adds those copies to `out`'s StateImage transfers.
+    void report_copies_ahead(RuntimeStats& out) const noexcept;
+
     [[nodiscard]] bool isolated_request_feasible(const RequestBasePlan& base) const noexcept;
     [[nodiscard]] runtime::ProgramResourceRevision resource_revision() const noexcept;
     [[nodiscard]] PhysicalUsageSnapshot physical_usage() const noexcept;
     // The model's expert offload cache counters into `out` (RuntimeStats::expert_cache_*).
     void report_expert_cache(RuntimeStats& out) const noexcept;
+    // The companions that gave up into `out` (RuntimeStats::weight_walk_*).
+    void report_weight_walk(RuntimeStats& out) const noexcept;
     [[nodiscard]] MemorySummary memory_summary() const noexcept;
     void reset_memory_peaks() noexcept;
 
@@ -1056,6 +1047,7 @@ private:
     explicit Program(std::unique_ptr<detail::ProgramImpl> impl) noexcept;
     std::unique_ptr<detail::ProgramImpl> impl_;
 
+    friend class ProgramTestAccess;
     friend std::unique_ptr<Program> create_program(const detail::ModelExecution&, SequencePlan&&,
                                                    DeviceContext&, const StartupObserver&,
                                                    HostTierPins, const RoundTrial&);
@@ -1227,7 +1219,8 @@ struct RuntimeContractAccess {
                                                     bool graph_memory_held);
 
 // With a `trial` the Program times rounds for it instead of preparing their graphs, and is good for
-// nothing else.
+// nothing else. Without one it reads no weight here: they may still be on their way to the device
+// (artifact::Upload::Beside).
 [[nodiscard]] std::unique_ptr<Program> create_program(const detail::ModelExecution& model,
                                                       SequencePlan&& plan, DeviceContext& device,
                                                       const StartupObserver& startup_observer,

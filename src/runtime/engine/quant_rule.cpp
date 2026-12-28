@@ -123,6 +123,19 @@ std::optional<QuantPick> largest_fitting_quant(const std::vector<QuantCandidate>
                          .low_quality    = bits != 0 && bits < kPlanLowQualityBits};
     };
     const std::vector<std::uint32_t> targets = quant_own_targets(ask);
+    // The largest `admits` takes at the longest step its longest request holds, and the step.
+    const auto best_at_steps =
+        [&](auto&& admits) -> std::optional<std::pair<std::size_t, std::uint32_t>> {
+        std::vector<std::uint32_t> steps = targets;
+        while (steps.back() > 1) { steps.push_back(steps.back() / 2); }
+        for (const std::uint32_t step : steps) {
+            const auto best = best_of([&](std::size_t i) {
+                return admits(i) && std::max(fits[i].context, fits[i].own_context) >= step;
+            });
+            if (best) { return std::pair{*best, step}; }
+        }
+        return std::nullopt;
+    };
     for (const bool floor : {true, false}) {
         for (std::size_t t = 0; t < targets.size(); ++t) {
             const std::uint32_t target = targets[t];
@@ -137,19 +150,19 @@ std::optional<QuantPick> largest_fitting_quant(const std::vector<QuantCandidate>
             }
         }
         if (const auto best =
-                best_of([&](std::size_t i) { return above_floor(i) == floor && runs(i); })) {
+                best_at_steps([&](std::size_t i) { return above_floor(i) == floor && runs(i); })) {
+            const auto [i, step] = *best;
             // A plan whose streams each hold a context of their own, shorter than the targets.
-            if (fits[*best].state == QuantFitState::Own) {
-                return pick(*best, floor ? QuantPickTier::OwnStepped : QuantPickTier::OwnBelowFloor,
-                            fits[*best].own_context != 0 ? fits[*best].own_context
-                                                         : fits[*best].context);
+            if (fits[i].state == QuantFitState::Own) {
+                return pick(i, floor ? QuantPickTier::OwnStepped : QuantPickTier::OwnBelowFloor,
+                            fits[i].own_context != 0 ? fits[i].own_context : fits[i].context);
             }
-            return pick(*best, floor ? QuantPickTier::Shared : QuantPickTier::SharedBelowFloor, 0);
+            return pick(i, floor ? QuantPickTier::Shared : QuantPickTier::SharedBelowFloor, step);
         }
     }
     if (const auto best =
-            best_of([&](std::size_t i) { return fits[i].state == QuantFitState::Desktop; })) {
-        return pick(*best, QuantPickTier::Desktop, 0);
+            best_at_steps([&](std::size_t i) { return fits[i].state == QuantFitState::Desktop; })) {
+        return pick(best->first, QuantPickTier::Desktop, best->second);
     }
     return std::nullopt;
 }

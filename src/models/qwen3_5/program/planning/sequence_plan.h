@@ -10,6 +10,7 @@
 #include "core/layout.h"
 #include "core/tensor.h"
 #include "models/load_options.h"
+#include "models/qwen3_5/program/planning/state_shape.h"
 #include "models/qwen3_5/program/planning/speculation_load.h"
 #include "models/qwen3_5/program/round_buffers.h"
 #include "models/qwen3_5/state/decoder_state.h"
@@ -81,6 +82,7 @@ struct PrefillAheadLayout {
 };
 
 struct PersistentLayout {
+    StateShape model; // what it lays out
     qwen3_5::DecoderStateLayout decoder;
     qwen3_5::StateImageDeviceLayout state_images;
     std::optional<GdnReplayRecordLayout> replay_records;
@@ -123,6 +125,10 @@ struct WorkspacePlan {
     // The text prefill arena's regions in the order the chunk takes them (#615 W5): every
     // activation and scratch region with the op that takes it ("L03.gdn.output", "output_head").
     std::vector<WorkspaceRegion> text_prefill_regions;
+    // The regions of Qwen4's MTP block over a prompt chunk, within the MTP prefill arena, named the
+    // same way ("mtp.stem", "mtp.indexer"; "mtp.chunk": held to the chunk's end); empty for every
+    // other model.
+    std::vector<WorkspaceRegion> mtp_chunk_regions;
 };
 
 struct SequencePlanningInputs {
@@ -221,6 +227,8 @@ struct SequencePlanImpl {
     WeightWalkMode weight_walk        = WeightWalkMode::Auto;
     bool causal_scoring               = false;
     int device                        = 0;
+    // The card it is for, major * 10 + minor (0: this thread's, core/device_class.h).
+    int compute_capability            = 0;
     std::int32_t multiprocessor_count = 0;
     ContextCacheOptions context_cache;
     PersistentLayout persistent;

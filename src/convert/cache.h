@@ -51,7 +51,11 @@ namespace ninferno::convert {
 // 11: the proposal head of a GGUF target is stored Q4 where its blocks are Q5_K or wider, and a
 //    DFlash2 companion drafts over it too: only Qwen artifacts with such blocks in that head, or
 //    with such a companion it does not serve, are converted again.
-inline constexpr int kCacheRevision = 11;
+// 12: a conversion that finds no token ranking says so and is stamped so (stamp_revision). Before,
+//    it left a Qwen artifact its full head, and every later start served that as current: only Qwen
+//    artifacts that draft without a proposal head are converted again, where the ranking is found,
+//    once.
+inline constexpr int kCacheRevision = 12;
 
 // The epoch of the cached conversions: the newest revision whose artifacts an older release would
 // misread. An older release serves an artifact stamped at or above its own revision as it is, so
@@ -109,29 +113,30 @@ local_conversion_dirs(const std::filesystem::path& cache);
 // Whether an artifact carries the defect revisions 4 and 5 fixed: its report binds a DFlash /
 // DFlash2 companion drafter's attention query unquantized (bf16, fp16, fp32).
 [[nodiscard]] bool unquantized_drafter_attention(const std::filesystem::path& artifact);
-// Whether an artifact at `revision` lacks the default proposal head revisions 6 to 8 and 11 give:
-// its report is a Qwen target's (qwen3_5_text, qwen3_5_moe_text; qwen4_moe_text for revision 11)
-// with MTP layers or a DFlash companion and no proposal head, or (revision 6) MTP layers and the
-// head revision 6 made for DFlash alone, or (revisions 6 and 7) a head serving MTP and DFlash
-// without MTP's own rows (proposal.drafter_rows), or (to revision 10) a head or a DFlash or DFlash2
-// companion in a format that is stored Q4 now (proposal_requantized) or a DFlash2 companion the
-// head does not serve; and the default ranking is found (without it the conversion adds none).
-[[nodiscard]] bool default_head_outdated(const std::filesystem::path& artifact, int revision);
-
 // Whether a cached artifact is served as it is: revision kCacheRevision, or an older one from 3 on
 // that nothing a later revision changed is in (a text-only artifact, a drafter already in Q4 that
 // its proposal head serves): a conversion of many minutes is not repeated for a change that did not
 // touch it. Such an older artifact is stamped kCacheRevision (stamp_revision), so its report is
-// read once.
+// read once. One whose drafters read the full output head for want of the token ranking, of any
+// revision, is converted again where the ranking is found (its stamp says so) and served elsewhere.
 [[nodiscard]] bool cache_current(const std::filesystem::path& artifact);
 // cache_current's answer, read only: it never stamps (a plan's, which only reads the cache).
 [[nodiscard]] bool cache_serves(const std::filesystem::path& artifact);
+// Why a start converts an artifact cache_current refuses again, for its log: "its cached artifact
+// is conversion revision 8, this NInferno makes revision 12", or what its drafters lack.
+[[nodiscard]] std::string outdated_text(const std::filesystem::path& artifact);
+// The warning of a start that serves an artifact stamped as converted without the token ranking:
+// what that costs, and what mends it. Empty for any other artifact.
+[[nodiscard]] std::string full_head_warning(const std::filesystem::path& artifact);
 
 // The revision recorded beside `artifact` (<artifact>.revision); 1 where none is: converted before
 // revisions were kept.
 [[nodiscard]] int cached_revision(const std::filesystem::path& artifact);
-// Records kCacheRevision beside a conversion just made.
-void stamp_revision(const std::filesystem::path& artifact);
+// Records kCacheRevision beside a conversion just made; `ranking_missing`
+// (ConvertResult::ranking_missing): and behind it that its drafters read the full output head
+// because the token ranking was not found. In this small file and not in the report, which every
+// start would then read (8 MB for a mixture of experts); an older release reads the number alone.
+void stamp_revision(const std::filesystem::path& artifact, bool ranking_missing = false);
 // What a conversion read from its source, cheaply: each file's name (from `root`, the model's
 // directory; a file outside it by its full path), size and modification time, one line each in
 // name order (a file that is not there has none). A checkpoint replaced at the same path (a newer

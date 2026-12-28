@@ -9,6 +9,7 @@
 #include "core/sha256.h"
 
 #include "convert/gguf.h"
+#include "convert/gguf_headers.h"
 
 #include "core/sys.h"
 #include "core/units.h"
@@ -133,9 +134,17 @@ struct Easy {
     CURL* handle        = nullptr;
     curl_slist* headers = nullptr;
 
-    Easy() {
+    // `kept`: the handle of this thread's last such request, with its connections: a plan asks one
+    // hub some hundred small things, each of which took a new handshake. (Not for a transfer: it
+    // hands its handles to other threads' code.)
+    explicit Easy(bool kept = false) : kept_(kept) {
         curl_init();
-        handle = curl_easy_init();
+        if (kept_) { std::swap(handle, spare().handle); }
+        if (handle) {
+            curl_easy_reset(handle);
+        } else {
+            handle = curl_easy_init();
+        }
         if (!handle) { throw std::runtime_error("curl_easy_init failed"); }
         curl_easy_setopt(handle, CURLOPT_USERAGENT, "ninferno-convert/1");
         curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
@@ -144,6 +153,10 @@ struct Easy {
     }
 
     ~Easy() {
+        if (kept_ && spare().handle == nullptr) {
+            curl_easy_reset(handle); // (it points at this request's headers and sinks)
+            std::swap(handle, spare().handle);
+        }
         if (headers) { curl_slist_free_all(headers); }
         if (handle) { curl_easy_cleanup(handle); }
     }
@@ -152,6 +165,22 @@ struct Easy {
     Easy& operator=(const Easy&) = delete;
 
     void header(const std::string& line) { headers = curl_slist_append(headers, line.c_str()); }
+
+private:
+    struct Spare {
+        CURL* handle = nullptr;
+
+        ~Spare() {
+            if (handle) { curl_easy_cleanup(handle); }
+        }
+    };
+
+    static Spare& spare() {
+        thread_local Spare own;
+        return own;
+    }
+
+    bool kept_ = false;
 };
 
 struct Response {
@@ -199,7 +228,7 @@ struct QuickWait {
 // `quick`'s limits.
 Response request_once(const std::string& url, const std::vector<std::string>& headers, bool head,
                       bool follow, long timeout_seconds = 120, QuickWait quick = {}) {
-    Easy easy;
+    Easy easy(true);
     Response response;
     for (const auto& line : headers) { easy.header(line); }
     curl_easy_setopt(easy.handle, CURLOPT_URL, url.c_str());
@@ -714,6 +743,10 @@ struct Listing {
     std::vector<RemoteFile> files;
 };
 
+const std::string& stored_path(const RemoteFile& file) {
+    return file.stored.empty() ? file.path : file.stored;
+}
+
 // Where to download one file from, and what to check it against.
 struct Resolved {
     std::string url;
@@ -742,6 +775,13 @@ public:
                              (hint.empty() ? "" : " (" + hint + ")");
     if (transport_failure(response.code, response.status)) { throw HubTransportError(text); }
     throw std::runtime_error(text);
+}
+
+// Whether a revision is a commit's name: what it holds never changes.
+bool names_commit(std::string_view revision) {
+    return revision.size() == 40 && std::all_of(revision.begin(), revision.end(), [](char c) {
+               return std::isxdigit(static_cast<unsigned char>(c)) != 0;
+           });
 }
 
 // How long a branch or tag's answer (its commit and files) is reused without asking the hub:
@@ -786,10 +826,7 @@ public:
         // asked the same commit's 28 times) and kept on disk for good (an immutable answer). A
         // branch or tag may move: its answer is kept for revision_ttl_seconds() (list_ref).
         // The token is part of the key: another one may not see a private commit.
-        const bool commit =
-            revision.size() == 40 && std::all_of(revision.begin(), revision.end(), [](char c) {
-                return std::isxdigit(static_cast<unsigned char>(c));
-            });
+        const bool commit     = names_commit(revision);
         const std::string key = endpoint_ + "\n" + repo + "\n" + revision + "\n" +
                                 (token_.empty() ? std::string() : sha256_hex(token_));
         static std::mutex listed_mutex;
@@ -849,6 +886,7 @@ public:
                                .sha256   = f.value("sha256", std::string()),
                                .git_sha1 = f.value("git_sha1", std::string())});
             }
+            share_ngram_table(kept.listing.files);
             kept.fetched_at = document.value("fetched_at", std::int64_t{0});
             kept.retry_at   = document.value("retry_at", std::int64_t{0});
             return kept;
@@ -861,6 +899,7 @@ public:
         try {
             Json files = Json::array();
             for (const auto& f : listing.files) {
+                if (!f.stored.empty()) { continue; } // read_kept gives it again
                 files.push_back({{"path", f.path},
                                  {"size", f.size},
                                  {"sha256", f.sha256},
@@ -947,13 +986,14 @@ public:
             }
             if (!file.path.empty()) { out.files.push_back(std::move(file)); }
         }
+        share_ngram_table(out.files);
         return out;
     }
 
     Resolved resolve(const std::string& repo, const std::string& commit,
                      const RemoteFile& file) override {
         Resolved out;
-        out.url      = endpoint_ + "/" + repo + "/resolve/" + commit + "/" + url_path(file.path);
+        out.url = endpoint_ + "/" + repo + "/resolve/" + commit + "/" + url_path(stored_path(file));
         out.size     = file.size;
         out.sha256   = file.sha256;
         out.git_sha1 = file.git_sha1;
@@ -1068,14 +1108,15 @@ public:
             }
             if (!file.path.empty()) { out.files.push_back(std::move(file)); }
         }
+        share_ngram_table(out.files);
         return out;
     }
 
     Resolved resolve(const std::string& repo, const std::string& commit,
                      const RemoteFile& file) override {
         Resolved out;
-        out.url        = endpoint_ + "/models/" + repo + "/resolve/" + url_path(commit) + "/" +
-                         url_path(file.path);
+        out.url = endpoint_ + "/models/" + repo + "/resolve/" + url_path(commit) + "/" +
+                  url_path(stored_path(file));
         out.size       = file.size;
         out.sha256     = file.sha256;
         out.authorized = true;
@@ -1251,6 +1292,70 @@ std::string gguf_group(const std::string& path) {
     return std::regex_match(path, match, split) ? match[1].str() : path;
 }
 
+// How many parts a split's file name announces ("x-00001-of-00003.gguf": 3); 1 for a whole file.
+std::size_t gguf_parts(const std::string& path) {
+    static const std::regex split(R"(.*-\d{5}-of-(\d{5})\.gguf)", std::regex::icase);
+    std::smatch match;
+    return std::regex_match(path, match, split) ? std::stoul(match[1].str()) : 1;
+}
+
+// A model's name without its folders, ".gguf" and quantization label, lowercase.
+std::string gguf_plain_name(const std::string& group) {
+    auto name = ascii_lower(fs::path(group).filename().string());
+    if (name.ends_with(".gguf")) { name.resize(name.size() - 5); }
+    const auto label = ascii_lower(gguf_quant_label(group));
+    if (const auto at = label.empty() ? std::string::npos : name.rfind(label);
+        at != std::string::npos) {
+        name.erase(at, label.size());
+    }
+    return name;
+}
+
+// The words of a name: "qwen3.8-27b_heretic" -> qwen3.8, 27b, heretic. "no-mtp" is one word.
+std::set<std::string> name_words(const std::string& name) {
+    std::set<std::string> out;
+    std::string word, last;
+    for (const char c : name + "-") {
+        if (c != '-' && c != '_' && c != ' ') {
+            word += c;
+        } else if (!word.empty()) {
+            if (word == "mtp" && (last == "no" || last == "non" || last == "without")) {
+                word = last + word;
+            }
+            last = word;
+            out.insert(std::move(word));
+            word.clear();
+        }
+    }
+    return out;
+}
+
+// Of the models one label names, the one it means (gguf_group_for_quant in fetch.h).
+std::string nearest_model(const std::vector<std::string>& groups, const std::string& repo) {
+    const auto words_of_repo = name_words(ascii_lower(repo.substr(repo.find('/') + 1)));
+    const auto rank          = [&](const std::string& group) {
+        // A folder named by the label holds that quantization, not another version.
+        const auto label      = ascii_lower(gguf_quant_label(group));
+        std::size_t depth     = 0;
+        const fs::path folder = fs::path(group).parent_path();
+        for (const auto& part : folder) {
+            depth += label.empty() || ascii_lower(part.string()).find(label) == std::string::npos;
+        }
+        const auto name  = gguf_plain_name(group);
+        const auto words = name_words(name);
+        const auto added = std::count_if(words.begin(), words.end(), [&](const std::string& word) {
+            return word != "mtp" && !words_of_repo.contains(word);
+        });
+        const auto lacks =
+            std::count_if(words_of_repo.begin(), words_of_repo.end(), [&](const std::string& word) {
+                return word != "gguf" && !words.contains(word);
+            });
+        return std::make_tuple(depth, !words.contains("mtp"), added, lacks, name.size(), group);
+    };
+    return *std::min_element(groups.begin(), groups.end(),
+                             [&](const auto& x, const auto& y) { return rank(x) < rank(y); });
+}
+
 // Quantization preference when the user names none and no GPU picks one (ninferno-serve takes
 // the largest that fits its GPU before it fetches: serve/plan_offline.h; --prepare-only and
 // ninferno-convert come here): lossless into the engine first (NVFP4, MXFP4), then the
@@ -1283,6 +1388,16 @@ bool transformers_weight_file(const std::string& path) {
             path.ends_with(".safetensors"));
 }
 
+// Why a repository with GGUF files offers none (gguf_models): splits whose parts are elsewhere.
+std::string no_whole_model(const std::vector<GgufModel>& models, const std::string& repo) {
+    std::string out = repo + " holds no whole GGUF model:";
+    for (const auto& model : models) {
+        out += "\n  " + model.group + " has " + std::to_string(model.files.size()) + " of its " +
+               std::to_string(gguf_parts(model.files.front().path)) + " parts";
+    }
+    return out;
+}
+
 std::vector<RemoteFile> choose_files(const Listing& listing, const FetchOptions& options,
                                      const std::string& repo) {
     std::vector<RemoteFile> out;
@@ -1305,11 +1420,14 @@ std::vector<RemoteFile> choose_files(const Listing& listing, const FetchOptions&
         }
         return out;
     }
-    std::vector<const RemoteFile*> safetensors, ggufs;
+    std::vector<const RemoteFile*> safetensors;
     for (const auto& file : listing.files) {
-        const auto name = ascii_lower(file.path);
-        if (name.ends_with(".safetensors")) { safetensors.push_back(&file); }
-        if (name.ends_with(".gguf") && !gguf_auxiliary_file(name)) { ggufs.push_back(&file); }
+        // Top-level weights alone make a repository a checkpoint (list_quants): a GGUF repository
+        // may keep other formats' in folders.
+        if (ascii_lower(file.path).ends_with(".safetensors") &&
+            file.path.find('/') == std::string::npos) {
+            safetensors.push_back(&file);
+        }
     }
     // The front-end files, and the tokenizers-library ones a checkpoint keeps beside its own
     // tokenizer in tokenizer-compat/ (Qwen/Qwen4-35B-A3B-FP8: convert/qwen4.cpp reads them).
@@ -1335,10 +1453,7 @@ std::vector<RemoteFile> choose_files(const Listing& listing, const FetchOptions&
             return transformers_weight_file(f->path);
         });
         for (const auto* file : safetensors) {
-            if (file->path.find('/') == std::string::npos &&
-                (!named || transformers_weight_file(file->path))) {
-                out.push_back(*file);
-            }
+            if (!named || transformers_weight_file(file->path)) { out.push_back(*file); }
         }
         return out;
     }
@@ -1349,8 +1464,9 @@ std::vector<RemoteFile> choose_files(const Listing& listing, const FetchOptions&
         std::vector<const RemoteFile*> named;
         for (const auto& file : listing.files) {
             const auto name = ascii_lower(std::filesystem::path(file.path).filename().string());
-            if (name == want && gguf_auxiliary_file(name) && name.find("mmproj") == std::string::npos &&
-                name.find("imatrix") == std::string::npos) {
+            if (name == want && gguf_auxiliary_file(name) &&
+                name.find("mmproj") == std::string::npos &&
+                name.find("imatrix") == std::string::npos && !gguf_ngram_table(name)) {
                 named.push_back(&file);
             }
         }
@@ -1365,52 +1481,158 @@ std::vector<RemoteFile> choose_files(const Listing& listing, const FetchOptions&
             return out;
         }
     }
-    if (ggufs.empty()) {
+    const auto models = gguf_models(listing.files, repo);
+    if (models.empty()) {
         throw std::runtime_error(repo + " holds neither safetensors weights nor a GGUF model" +
                                  (options.quant.empty() ? "" : " (for --quant " + options.quant + ")"));
     }
-    std::map<std::string, std::vector<const RemoteFile*>> groups;
-    for (const auto* file : ggufs) { groups[gguf_group(file->path)].push_back(file); }
-    std::string chosen;
+    const GgufModel* chosen = nullptr;
     if (!options.quant.empty()) {
         std::map<std::string, std::uint64_t> sizes;
-        for (const auto& [group, files] : groups) {
-            for (const auto* file : files) { sizes[group] += file->size; }
+        std::set<std::string> offered;
+        for (const auto& model : models) {
+            sizes[model.group] = model.bytes;
+            if (model.offered) { offered.insert(model.group); }
         }
-        chosen = gguf_group_for_quant(sizes, options.quant, repo);
+        const auto group = gguf_group_for_quant(sizes, options.quant, repo, offered);
+        for (const auto& model : models) {
+            if (model.group == group) { chosen = &model; }
+        }
     } else {
         int best = 1 << 30;
-        for (const auto& [group, files] : groups) {
-            if (const auto rank = gguf_rank(group); rank < best) {
+        for (const auto& model : models) {
+            if (!model.offered) { continue; }
+            const auto rank = gguf_rank(model.label.empty() ? model.group : model.label);
+            if (rank < best) {
                 best   = rank;
-                chosen = group;
+                chosen = &model;
             }
         }
+        if (chosen == nullptr) { throw std::runtime_error(no_whole_model(models, repo)); }
     }
     add_frontend();
-    for (const auto* file : groups[chosen]) { out.push_back(*file); }
+    out.insert(out.end(), chosen->files.begin(), chosen->files.end());
     return out;
 }
 
 } // namespace
 
+void share_ngram_table(std::vector<RemoteFile>& files) {
+    std::optional<RemoteFile> table;
+    std::map<std::string, std::vector<std::string>> splits; // group -> its parts
+    for (const auto& file : files) {
+        const auto name = ascii_lower(file.path);
+        if (!name.ends_with(".gguf")) { continue; }
+        if (gguf_ngram_table(name)) {
+            if (!table || file.size < table->size) { table = file; }
+        } else if (gguf_parts(name) > 1) {
+            splits[gguf_group(file.path)].push_back(name);
+        }
+    }
+    if (!table) { return; }
+    for (const auto& [group, parts] : splits) {
+        const auto count = gguf_parts(parts.front());
+        char last[32];
+        std::snprintf(last, sizeof last, "-%05zu-of-%05zu.gguf", count, count);
+        if (parts.size() + 1 != count ||
+            std::any_of(parts.begin(), parts.end(),
+                        [&](const std::string& part) { return part.ends_with(last); })) {
+            continue;
+        }
+        RemoteFile part = *table;
+        part.stored     = table->path;
+        part.path       = group + last;
+        files.push_back(std::move(part));
+    }
+}
+
+std::vector<GgufModel> gguf_models(const std::vector<RemoteFile>& files, const std::string& repo) {
+    std::vector<GgufModel> out;
+    std::map<std::string, std::size_t> index; // group -> its place in out
+    for (const auto& file : files) {
+        const auto name = ascii_lower(file.path);
+        if (!name.ends_with(".gguf") || gguf_auxiliary_file(name)) { continue; }
+        const auto [it, fresh] = index.emplace(gguf_group(file.path), out.size());
+        if (fresh) { out.push_back({.group = it->first, .label = gguf_quant_label(file.path)}); }
+        out[it->second].bytes += file.size;
+        out[it->second].files.push_back(file);
+    }
+    std::vector<GgufModel*> offered;
+    for (auto& model : out) {
+        if (model.files.size() >= gguf_parts(model.files.front().path)) {
+            offered.push_back(&model);
+        }
+    }
+    if (std::any_of(offered.begin(), offered.end(),
+                    [](const GgufModel* m) { return !m->label.empty(); })) {
+        std::erase_if(offered, [](const GgufModel* m) { return m->label.empty(); });
+        // The parameters a model's bytes are at its label's width: the same for every quantization
+        // of one model within a few times (a low width's tables and heads weigh more), some
+        // hundredths of it for a LoRA. (A listing without sizes says nothing.)
+        const auto parameters = [](const GgufModel& m) {
+            return double(m.bytes) / std::max(quant_label_bits(m.label).value_or(8), 1);
+        };
+        std::vector<double> all;
+        for (const auto* m : offered) { all.push_back(parameters(*m)); }
+        std::sort(all.begin(), all.end());
+        std::erase_if(offered,
+                      [&](const GgufModel* m) { return parameters(*m) < all[all.size() / 2] / 8; });
+        std::map<std::string, std::vector<std::string>> labels;
+        for (const auto* m : offered) { labels[ascii_lower(m->label)].push_back(m->group); }
+        std::erase_if(offered, [&](const GgufModel* m) {
+            const auto& same = labels.at(ascii_lower(m->label));
+            return same.size() > 1 && nearest_model(same, repo) != m->group;
+        });
+    }
+    for (auto* model : offered) { model->offered = true; }
+    return out;
+}
+
+std::string gguf_model_name(const std::string& path) {
+    auto name = gguf_group(path);
+    if (ascii_lower(name).ends_with(".gguf")) { name.resize(name.size() - 5); }
+    return name;
+}
+
 std::string gguf_group_for_quant(const std::map<std::string, std::uint64_t>& groups,
-                                 const std::string& quant, const std::string& repo) {
+                                 const std::string& quant, const std::string& repo,
+                                 const std::set<std::string>& offered) {
     const auto available = [&] {
         std::string names;
         for (const auto& [group, _] : groups) { names += "\n  " + group; }
         return names;
     };
+    // Those a start chooses among, where one of `names` is (an older version, a file cut short, the
+    // MTP layers alone carry the label too); else all of them.
+    const auto offered_of = [&](const std::vector<std::string>& names) {
+        std::vector<std::string> out;
+        std::copy_if(names.begin(), names.end(), std::back_inserter(out),
+                     [&](const std::string& name) { return offered.contains(name); });
+        return out.empty() ? names : out;
+    };
+    const auto want = ascii_lower(quant);
+    // The whole name of a file, with its folder or without, is that file's alone: another's may end
+    // the same.
+    std::vector<std::string> named;
+    for (const auto& [group, _] : groups) {
+        const auto name = ascii_lower(gguf_model_name(group));
+        if (name == want) { return group; }
+        if (name.substr(name.find_last_of('/') + 1) == want) { named.push_back(group); }
+    }
+    if (!named.empty()) { return nearest_model(offered_of(named), repo); }
     if (const int width = quant_width_tag(quant); width > 0) {
         // A width ("4bit"): the largest GGUF model of that width, the most faithful of them.
-        std::string chosen;
-        std::uint64_t largest = 0;
-        for (const auto& [group, bytes] : groups) {
+        std::vector<std::string> wide;
+        for (const auto& [group, _] : groups) {
             // A split model's stem names no file; a whole one's is its file name.
             const auto file = ascii_lower(group).ends_with(".gguf") ? group : group + ".gguf";
-            if (quant_label_bits(gguf_quant_label(file)) != width) { continue; }
-            if (bytes > largest) {
-                largest = bytes;
+            if (quant_label_bits(gguf_quant_label(file)) == width) { wide.push_back(group); }
+        }
+        std::string chosen;
+        std::uint64_t largest = 0;
+        for (const auto& group : offered_of(wide)) {
+            if (groups.at(group) > largest) {
+                largest = groups.at(group);
                 chosen  = group;
             }
         }
@@ -1422,22 +1644,26 @@ std::string gguf_group_for_quant(const std::map<std::string, std::uint64_t>& gro
         return chosen;
     }
     std::vector<std::string> matches;
-    const auto want = ascii_lower(quant);
     for (const auto& [group, _] : groups) {
         if (ascii_lower(group).find(want) != std::string::npos) { matches.push_back(group); }
     }
-    // "Q4_K" also matches "Q4_K_M" and "UD-Q4_K_XL"; an exact label wins. The label ends the
-    // file's own name (its last match): a split model's group starts with its folder, which may
-    // name the label too ("UD-Q6_K/m-UD-Q6_K" beside "UD-Q6_K_XL/m-UD-Q6_K_XL").
+    // "Q4_K" also matches "Q4_K_M" and "UD-Q4_K_XL"; an exact label wins, then a name that ends
+    // with it. The label ends the file's own name (its last match): a split model's group starts
+    // with its folder, which may name the label too ("UD-Q6_K/m-UD-Q6_K" beside
+    // "UD-Q6_K_XL/m-UD-Q6_K_XL").
     if (matches.size() > 1) {
         std::vector<std::string> exact;
         for (const auto& group : matches) {
+            if (ascii_lower(gguf_quant_label(group)) == want) { exact.push_back(group); }
+        }
+        for (const auto& group : exact.empty() ? matches : std::vector<std::string>{}) {
             const auto text = ascii_lower(group);
             const auto at   = text.rfind(want);
             const auto next = at + want.size();
             if (next == text.size() || text.compare(next, 5, ".gguf") == 0) { exact.push_back(group); }
         }
-        if (exact.size() == 1) { matches = exact; }
+        matches = exact.empty() ? offered_of(matches)
+                                : std::vector<std::string>{nearest_model(offered_of(exact), repo)};
     }
     if (matches.size() != 1) {
         throw std::runtime_error(repo + ": --quant " + quant + " matches " +
@@ -1469,16 +1695,18 @@ RepoQuant listed_quant_for(const std::vector<RepoQuant>& quants, const std::stri
         const RemoteFile* file;
     };
     std::map<std::string, std::uint64_t> groups;
+    std::set<std::string> offered;
     std::map<std::string, std::vector<Member>> members;
     for (const auto& q : quants) {
         if (q.drafter || q.format != "gguf") { continue; }
         for (const auto& file : q.files) {
             const auto group = gguf_group(file.path);
             groups[group] += file.size;
+            if (!q.by_name) { offered.insert(group); }
             members[group].push_back({&q, &file});
         }
     }
-    const auto chosen   = gguf_group_for_quant(groups, quant, repo);
+    const auto chosen    = gguf_group_for_quant(groups, quant, repo, offered);
     const auto& of      = members.at(chosen);
     const RepoQuant* one = of.front().entry;
     const bool whole     = std::all_of(of.begin(), of.end(), [&](const Member& m) {
@@ -1488,8 +1716,7 @@ RepoQuant listed_quant_for(const std::vector<RepoQuant>& quants, const std::stri
     // The group's files alone, named by the group, its folder with it (what the fetch matches
     // --quant against again when it reads the header: one name in two folders stays apart).
     RepoQuant out;
-    out.quant = chosen; // a whole file's ends .gguf
-    if (ascii_lower(out.quant).ends_with(".gguf")) { out.quant.resize(out.quant.size() - 5); }
+    out.quant  = gguf_model_name(chosen);
     out.format = "gguf";
     out.bits   = quant_label_bits(gguf_quant_label(out.quant + ".gguf")).value_or(0);
     out.bytes  = groups.at(chosen);
@@ -1630,8 +1857,13 @@ std::optional<bool> gguf_carries_mtp(const std::string& spec, const FetchOptions
             const auto prefix = parse_gguf_metadata_prefix(
                 reinterpret_cast<const std::byte*>(head.bytes.data()), head.bytes.size(), head.path);
             if (const auto carries = gguf_metadata_carries_mtp(prefix)) {
+                // Mistral 5 Nano's MTP block is not read from a GGUF yet: its sidecar (3.5 GB)
+                // completes nothing. Drop this with the mapping of that block (#1608).
+                const bool completes =
+                    prefix.metadata.value("general.architecture", std::string()) != "nemochonk";
+                if (!*carries && !completes && !with_sidecar) { return std::nullopt; }
                 // A file without the block that the repository's MTP sidecar completes (#1588).
-                return *carries || (with_sidecar && head.mtp_sidecar);
+                return *carries || (with_sidecar && completes && head.mtp_sidecar);
             }
             if (head.bytes.size() >= head.size) { return std::nullopt; } // the whole file read
         } catch (const std::exception&) { return std::nullopt; }
@@ -1773,10 +2005,12 @@ fs::path cached_model(const fs::path& snapshot, const FetchOptions& options,
                       const std::string& repo, const std::exception* cause = nullptr) {
     Listing listing;
     for (const auto& entry : fs::recursive_directory_iterator(snapshot)) {
-        // By the link's own name (fs::relative would resolve it into blobs/).
+        // By the link's own name (fs::relative would resolve it into blobs/), with its size, which
+        // tells a model from what lies beside it (gguf_models).
         if (entry.is_regular_file()) { // a link to a blob not yet downloaded is not
             listing.files.push_back(
-                RemoteFile{.path = entry.path().lexically_relative(snapshot).generic_string()});
+                RemoteFile{.path = entry.path().lexically_relative(snapshot).generic_string(),
+                           .size = entry.file_size()});
         }
     }
     try {
@@ -1800,10 +2034,7 @@ fs::path cached_model(const fs::path& snapshot, const FetchOptions& options,
 void check_pinned(const FetchOptions& options, const std::string& repo,
                   const std::string& revision, const Listing& listing) {
     if (!is_hugging_face_hub(options.hub)) { return; }
-    const bool commit = revision.size() == 40 &&
-                        std::all_of(revision.begin(), revision.end(),
-                                    [](unsigned char c) { return std::isxdigit(c) != 0; });
-    if (commit && ascii_lower(listing.commit) != ascii_lower(revision)) {
+    if (names_commit(revision) && ascii_lower(listing.commit) != ascii_lower(revision)) {
         throw std::runtime_error(repo + "@" + revision +
                                  ": the hub resolved the pinned commit to " + listing.commit);
     }
@@ -1815,8 +2046,12 @@ void check_pinned(const FetchOptions& options, const std::string& repo,
 // does not start at `begin` is refused.
 // `total`: the whole file's bytes as the answer gives them (Content-Range, or the Content-Length
 // of a 200), 0 when it does not; a file shorter than `bytes` is returned whole.
+// `enough`: asked of the bytes so far as they arrive; the read ends where it says so.
+// A read that the transport ended is asked again, on a connection of its own: a hub's CDN closes
+// one on which many reads were stopped early, and with it the next that was sent there.
 std::string range_prefix(const std::string& url, const std::vector<std::string>& headers,
-                         std::uint64_t bytes, std::uint64_t& total, std::uint64_t begin = 0) {
+                         std::uint64_t bytes, std::uint64_t& total, std::uint64_t begin = 0,
+                         const std::function<bool(const std::string&)>& enough = {}) {
     struct Sink {
         std::string data;
         std::uint64_t limit = 0;
@@ -1824,11 +2059,15 @@ std::string range_prefix(const std::string& url, const std::vector<std::string>&
         bool started        = false;
         std::uint64_t skip  = 0; // a 200's leading bytes before `begin`
         std::uint64_t begin = 0;
+        const std::function<bool(const std::string&)>* enough = nullptr;
+        bool stopped                                          = false; // by `enough`
     };
+
+    int attempt    = 0;
     const auto get = [&](const std::string& from, const std::vector<std::string>& lines,
                          bool follow, Response& response) {
-        Easy easy;
-        Sink sink{.limit = bytes, .handle = easy.handle, .begin = begin};
+        Easy easy(attempt == 0);
+        Sink sink{.limit = bytes, .handle = easy.handle, .begin = begin, .enough = &enough};
         for (const auto& line : lines) { easy.header(line); }
         easy.header("Range: bytes=" + std::to_string(begin) + "-" +
                     std::to_string(begin + bytes - 1));
@@ -1852,7 +2091,10 @@ std::string range_prefix(const std::string& url, const std::vector<std::string>&
             offered -= dropped;
             const auto taken = std::min<std::uint64_t>(into.limit - into.data.size(), offered);
             into.data.append(data, taken);
-            return into.data.size() < into.limit ? size * count : 0; // full: stop the transfer
+            into.stopped = taken != 0 && *into.enough && (*into.enough)(into.data);
+            // Enough, or more than was asked for: stop the transfer. (One that ends by itself
+            // leaves its connection for the next.)
+            return taken == offered && !into.stopped ? size * count : 0;
         };
         curl_easy_setopt(easy.handle, CURLOPT_WRITEFUNCTION, write);
         curl_easy_setopt(easy.handle, CURLOPT_WRITEDATA, &sink);
@@ -1866,11 +2108,27 @@ std::string range_prefix(const std::string& url, const std::vector<std::string>&
         return sink;
     };
     Response response;
-    auto sink = get(url, headers, false, response);
-    if (response.status / 100 == 3 && !response.redirect.empty()) {
-        const auto location = response.redirect;
-        response            = Response{};
-        sink                = get(location, {}, true, response);
+    const auto ask = [&] {
+        response  = Response{};
+        auto sink = get(url, headers, false, response);
+        if (response.status / 100 == 3 && !response.redirect.empty()) {
+            const auto location = response.redirect;
+            response            = Response{};
+            sink                = get(location, {}, true, response);
+        }
+        return sink;
+    };
+    auto sink = ask();
+    while (!sink.stopped && attempt < 4 && transient(response)) {
+        const auto reset =
+            response.status == 429 ? rate_limit_reset_seconds(response.headers) : std::nullopt;
+        // A rate limit that lasts is the caller's to say: a plan reads many headers, and does
+        // without one.
+        if (reset && *reset > 5) { break; }
+        std::this_thread::sleep_for(reset ? std::chrono::milliseconds(1000 * (*reset + 1))
+                                          : std::chrono::milliseconds(200 << attempt));
+        ++attempt;
+        sink = ask();
     }
     total = 0;
     const auto header = [&](const char* name) {
@@ -1895,8 +2153,8 @@ std::string range_prefix(const std::string& url, const std::vector<std::string>&
         total = number(header("content-length"));
     }
     // Enough bytes, or the whole of a shorter file.
-    const bool full =
-        sink.data.size() >= bytes || (total != 0 && sink.data.size() + begin == total);
+    const bool full = sink.stopped || sink.data.size() >= bytes ||
+                      (total != 0 && sink.data.size() + begin == total);
     if ((response.code != CURLE_OK && !(full && response.code == CURLE_WRITE_ERROR)) ||
         (response.status != 200 && response.status != 206) || !full) {
         throw_hub_error("reading the first " + std::to_string(bytes) + " bytes of " + url, response,
@@ -2125,10 +2383,14 @@ FetchResult fetch_model(const std::string& spec, const FetchOptions& options) {
                           human(static_cast<double>(total)));
     if (options.before_download) {
         FetchPlan plan{.repo = repo, .commit = listing.commit, .root = root, .total_bytes = total};
+        const auto there = [&](const fs::path& path, const RemoteFile& file) {
+            return fs::exists(path) && (!file.size || fs::file_size(path) == file.size);
+        };
         for (const auto& file : files) {
             plan.files.push_back(file.path);
-            const auto link = out.snapshot / file.path;
-            if (!(fs::exists(link) && (!file.size || fs::file_size(link) == file.size))) {
+            // Its content may be there under another name (a table several builds share).
+            if (!there(out.snapshot / file.path, file) &&
+                (file.sha256.empty() || !there(repo_dir / "blobs" / file.sha256, file))) {
                 plan.missing_bytes += file.size;
             }
         }
@@ -2189,8 +2451,128 @@ FetchResult fetch_model(const std::string& spec, const FetchOptions& options) {
     return out;
 }
 
-GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
-                         std::uint64_t bytes, std::size_t part, std::uint64_t begin) {
+namespace {
+
+// The headers kept of a listing's commit; null where it names none (a hub that gives branches
+// only): nothing is kept of files that may change.
+std::shared_ptr<GgufHeaders> kept_headers(const Hub& hub, const fs::path& root,
+                                          const std::string& repo, const std::string& commit) {
+    return names_commit(commit) ? GgufHeaders::of(hub.cache_dir(root, repo) / "ninferno" / commit)
+                                : nullptr;
+}
+
+// The GGUF model `options` choose from a listing, as conversion opens it: `part` of its split, and
+// how many it has. Throws `none()` where they choose none.
+struct ChosenGguf {
+    RemoteFile file;
+    std::size_t parts = 1;
+};
+
+ChosenGguf chosen_gguf(const Listing& listing, const FetchOptions& options, const std::string& repo,
+                       std::size_t part, const std::function<std::runtime_error()>& none) {
+    auto files = choose_files(listing, options, repo);
+    std::erase_if(files,
+                  [](const RemoteFile& f) { return !ascii_lower(f.path).ends_with(".gguf"); });
+    if (files.empty()) { throw none(); }
+    std::sort(files.begin(), files.end(),
+              [](const auto& a, const auto& b) { return a.path < b.path; });
+    // The model conversion opens: the first file's, with the other parts of its split. Other
+    // GGUFs the --include globs matched (another quantization, a drafter) are not its parts.
+    const std::string model = gguf_group(files.front().path);
+    std::erase_if(files, [&](const RemoteFile& f) { return gguf_group(f.path) != model; });
+    if (part >= files.size()) {
+        throw std::out_of_range(repo + ": GGUF part " + std::to_string(part + 1) + " of " +
+                                std::to_string(files.size()));
+    }
+    return {files[part], files.size()};
+}
+
+// The first `bytes` of the hub's file `file`, or its header where that ends before them, and the
+// file's size into `size`. What the commit's headers keep is not read again: a header read before,
+// a read that ended inside one (it goes on from there) and, beside another file's, the arrays the
+// two share (header_by_ends). `header_alone`: a file that has no header is not read on.
+std::string read_gguf_start(Hub& hub, const std::string& repo, const std::string& commit,
+                            const RemoteFile& file, std::uint64_t bytes, bool header_alone,
+                            GgufHeaders* kept, std::uint64_t& size) {
+    size             = file.size;
+    const auto first = [&](const std::string& of) {
+        return of.substr(0, static_cast<std::size_t>(bytes));
+    };
+    std::string out;
+    const auto known = [&]() -> std::optional<std::string> {
+        if (auto start = kept->find(file.path, file.size, 0, bytes)) { return start; }
+        out = kept->start_of(file.path);
+        if (size != 0 && out.size() >= bytes) { return first(out); }
+        return std::nullopt;
+    };
+    if (kept != nullptr) {
+        if (auto start = known()) { return std::move(*start); }
+    }
+    std::unique_lock<std::mutex> alone;
+    if (kept != nullptr && header_alone && !kept->reference().whole) {
+        alone = kept->alone();
+        // The reader it waited for may have read this very file.
+        if (auto start = known()) { return std::move(*start); }
+        if (kept->reference().whole) { alone.unlock(); }
+    }
+    const Resolved resolved = hub.resolve(repo, commit, file);
+    const auto credentials  = resolved.authorized ? hub.credentials() : std::vector<std::string>{};
+    if (resolved.size != 0) { size = resolved.size; }
+    GgufHeaderScan scan;
+    bool refused    = false; // no header: the parser says why
+    const auto walk = [&](const std::string& here, std::size_t offset) {
+        try {
+            // (A read asked again starts from its first byte.)
+            return !refused && offset + here.size() >= scan.next() && scan.reach(here, offset);
+        } catch (const std::runtime_error&) {
+            refused = true;
+            return header_alone;
+        }
+    };
+    const auto read = [&](std::uint64_t begin, std::uint64_t asked) {
+        const auto want = size == 0 ? asked : std::min(asked, size - std::min(size, begin));
+        if (want == 0) { return std::string(); }
+        std::uint64_t total = 0;
+        auto got            = range_prefix(
+            resolved.url, credentials, want, total, begin,
+            [&](const std::string& here) { return begin == out.size() && walk(here, begin); });
+        // A listing without sizes: the answer says how large the file is.
+        if (size == 0) { size = total; }
+        return got;
+    };
+    // The read goes on from the first byte not walked.
+    const auto trim = [&] {
+        if (!refused && !scan.whole()) { out.resize(scan.next()); }
+    };
+    if (!out.empty()) {
+        walk(out, 0);
+    } else if (const auto other = kept != nullptr ? kept->reference() : GgufHeaders::Reference{};
+               other.whole && bytes >= other.whole->size()) {
+        // As far as the arrays; some of it is names, which differ in length.
+        out = read(0, other.front + (std::size_t{8} << 10));
+        if (const auto ends = scan.whole() || refused || size == 0
+                                  ? std::nullopt
+                                  : header_by_ends(*other.whole, out, size, read)) {
+            kept->keep(file.path, size, *ends);
+            if (auto start = kept->find(file.path, size, 0, bytes)) { return std::move(*start); }
+        }
+    }
+    if (!scan.whole() && !(refused && header_alone)) {
+        trim();
+        if (out.size() < bytes) { out += read(out.size(), bytes - out.size()); }
+    }
+    if (scan.whole()) {
+        out.resize(std::min(out.size(), scan.end()));
+        if (kept != nullptr && size != 0) { kept->keep(file.path, size, out); }
+    } else if (!refused && kept != nullptr) {
+        kept->keep_start(file.path, out);
+    }
+    return first(out);
+}
+
+// fetch_gguf_head; `header_alone`: read_gguf_start's.
+GgufHead gguf_head(const std::string& spec, const FetchOptions& options, std::uint64_t bytes,
+                   std::size_t part, std::uint64_t begin, bool header_alone) {
     if (bytes == 0) { throw std::invalid_argument("fetch_gguf_head: no bytes asked for"); }
     const auto root       = options.cache.empty() ? default_hub_cache() : options.cache;
     auto [repo, revision] = split_spec(spec, options);
@@ -2199,7 +2581,12 @@ GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
     GgufHead out;
     out.repo              = repo;
     const auto read_local = [&](const fs::path& file) {
-        out.size = fs::file_size(file);
+        out.size   = fs::file_size(file);
+        out.cached = true;
+        if (begin == 0) {
+            out.bytes = read_header_bytes(file, bytes);
+            return;
+        }
         out.bytes.resize(
             static_cast<std::size_t>(begin >= out.size ? 0 : std::min(bytes, out.size - begin)));
         std::ifstream stream(file, std::ios::binary);
@@ -2208,7 +2595,6 @@ GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
         if (stream.gcount() != static_cast<std::streamsize>(out.bytes.size())) {
             throw std::runtime_error("cannot read " + file.string());
         }
-        out.cached = true;
     };
     const auto no_gguf = [&](const std::string& where) {
         return std::runtime_error(repo + "@" + revision + ": no GGUF model" +
@@ -2232,29 +2618,42 @@ GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
         return out;
     }
     check_pinned(options, repo, revision, listing);
-    auto files = choose_files(listing, options, repo);
-    std::erase_if(files,
-                  [](const RemoteFile& f) { return !ascii_lower(f.path).ends_with(".gguf"); });
-    if (files.empty()) { throw no_gguf(""); }
-    std::sort(files.begin(), files.end(),
-              [](const auto& a, const auto& b) { return a.path < b.path; });
-    // The model conversion opens: the first file's, with the other parts of its split. Other
-    // GGUFs the --include globs matched (another quantization, a drafter) are not its parts.
-    const std::string model = gguf_group(files.front().path);
-    std::erase_if(files, [&](const RemoteFile& f) { return gguf_group(f.path) != model; });
-    out.parts = files.size();
-    if (part >= files.size()) {
-        throw std::out_of_range(repo + ": GGUF part " + std::to_string(part + 1) + " of " +
-                                std::to_string(files.size()));
-    }
-    const auto first = files.begin() + static_cast<std::ptrdiff_t>(part);
-    out.mtp_sidecar  = !mtp_sidecars(listing).empty();
-    out.commit      = listing.commit;
-    out.path        = first->path;
-    const auto link = repo_dir / "snapshots" / listing.commit / first->path;
+    const ChosenGguf chosen =
+        chosen_gguf(listing, options, repo, part, [&] { return no_gguf(""); });
+    const RemoteFile* first = &chosen.file;
+    out.parts               = chosen.parts;
+    out.mtp_sidecar         = !mtp_sidecars(listing).empty();
+    out.commit              = listing.commit;
+    out.path                = first->path;
+    const auto kept         = kept_headers(*hub, root, repo, listing.commit);
+    const auto link         = repo_dir / "snapshots" / listing.commit / first->path;
     if (fs::exists(link) && (!first->size || fs::file_size(link) == first->size)) {
         read_local(link);
+        // The others are read beside it.
+        if (header_alone && kept != nullptr && !kept->reference().whole) {
+            kept->keep(first->path, out.size, out.bytes);
+        }
         return out;
+    }
+    if (begin == 0) {
+        out.bytes = read_gguf_start(*hub, repo, listing.commit, *first, bytes, header_alone,
+                                    kept.get(), out.size);
+        if (out.size == 0 || out.bytes.size() > out.size) {
+            throw std::runtime_error(repo + "/" + out.path +
+                                     ": the hub does not say how large it is");
+        }
+        log_line(options, "read " + human(static_cast<double>(out.bytes.size())) + " of " + repo +
+                              "/" + out.path + " (" + human(static_cast<double>(out.size)) + ")");
+        return out;
+    }
+    // A window of a header read before (one past its end is the tensors').
+    if (kept != nullptr && first->size != 0) {
+        if (auto window = kept->find(first->path, first->size, begin, bytes);
+            window && !window->empty()) {
+            out.size  = first->size;
+            out.bytes = std::move(*window);
+            return out;
+        }
     }
     const auto resolved = hub->resolve(repo, listing.commit, *first);
     out.size            = resolved.size ? resolved.size : first->size;
@@ -2273,6 +2672,41 @@ GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
     }
     log_line(options, "read " + human(static_cast<double>(out.bytes.size())) + " of " + repo + "/" +
                           out.path + " (" + human(static_cast<double>(out.size)) + ")");
+    return out;
+}
+
+} // namespace
+
+GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options, std::uint64_t bytes,
+                         std::size_t part, std::uint64_t begin) {
+    return gguf_head(spec, options, bytes, part, begin, false);
+}
+
+GgufHeader fetch_gguf_header(const std::string& spec, const FetchOptions& options, std::size_t part,
+                             GgufArrays arrays) {
+    const auto head = gguf_head(spec, options, kMostHeaderBytes, part, 0, true);
+    if (head.bytes.size() == kMostHeaderBytes) {
+        throw GgufTruncated(spec + ": the GGUF metadata of " + head.path + " runs past 128 MiB");
+    }
+    return {.file       = parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
+                                          head.bytes.size(), head.size, head.path, arrays),
+            .file_bytes = head.size,
+            .path       = head.path,
+            .commit     = head.commit,
+            .parts      = head.parts};
+}
+
+GgufHeader fetch_gguf_model_header(const std::string& spec, const FetchOptions& options,
+                                   GgufArrays arrays) {
+    GgufHeader out = fetch_gguf_header(spec, options, 0, arrays);
+    std::vector<GgufFile> parts;
+    parts.push_back(std::move(out.file));
+    for (std::size_t part = 1; part < out.parts; ++part) {
+        GgufHeader next = fetch_gguf_header(spec, options, part, arrays);
+        out.file_bytes += next.file_bytes;
+        parts.push_back(std::move(next.file));
+    }
+    out.file = join_gguf_parts(std::move(parts));
     return out;
 }
 
@@ -2349,6 +2783,25 @@ safetensors_dtype_bytes(const FetchPlan& plan, const FetchOptions& options,
     return out;
 }
 
+void read_gguf_headers(const std::string& spec, const FetchOptions& options,
+                       const std::vector<std::string>& quants) {
+    constexpr std::size_t kAtOnce = 8;
+    std::atomic<std::size_t> next{0};
+    std::vector<std::thread> threads;
+    for (std::size_t t = 0; t < std::min(kAtOnce, quants.size()); ++t) {
+        threads.emplace_back([&] {
+            for (std::size_t i = next++; i < quants.size(); i = next++) {
+                FetchOptions one = options;
+                one.quant        = quants[i];
+                try {
+                    (void)gguf_head(spec, one, kMostHeaderBytes, 0, 0, true);
+                } catch (const std::exception&) {} // who asks for it says why
+            }
+        });
+    }
+    for (auto& thread : threads) { thread.join(); }
+}
+
 std::map<std::string, std::uint64_t>
 gguf_quants_head_bytes(const std::string& spec, const FetchOptions& options,
                        const std::vector<std::string>& quants, std::uint64_t table_end,
@@ -2359,9 +2812,7 @@ gguf_quants_head_bytes(const std::string& spec, const FetchOptions& options,
     // Kept beside the commit's conversions: a commit's files do not change.
     auto [repo, revision] = split_spec(spec, options);
     const auto root       = options.cache.empty() ? default_hub_cache() : options.cache;
-    const bool commit     = revision.size() == 40 &&
-                        std::all_of(revision.begin(), revision.end(),
-                                    [](char c) { return std::isxdigit(static_cast<unsigned char>(c)); });
+    const bool commit         = names_commit(revision);
     std::string hub_revision  = revision;
     const fs::path cache_file = make_hub(options, hub_revision)->cache_dir(root, repo) /
                                 "ninferno" / revision / "gguf_heads.v4.json";
@@ -2698,10 +3149,7 @@ std::optional<Json> fetch_model_card(const std::string& spec, const FetchOptions
     const HuggingFace hub(endpoint);
     // A branch or tag's card is kept as its listing is (HuggingFace::list_ref): a day without
     // asking, then the quick wait before the kept card stands.
-    const bool commit =
-        revision.size() == 40 && std::all_of(revision.begin(), revision.end(), [](char c) {
-            return std::isxdigit(static_cast<unsigned char>(c));
-        });
+    const bool commit = names_commit(revision);
     // A commit's card never changes: kept for good once read.
     const std::int64_t ttl = revision_ttl_seconds() <= 0 ? 0
                              : commit                    ? std::numeric_limits<std::int64_t>::max()
@@ -2778,6 +3226,21 @@ Json fetch_repo_json(const std::string& spec, const FetchOptions& options,
     auto endpoint = options.endpoint.empty() ? sys::env("HF_ENDPOINT") : options.endpoint;
     if (endpoint.empty()) { endpoint = "https://huggingface.co"; }
     const HuggingFace hub(endpoint);
+    // A commit's file never changes: the snapshot's, or the one kept from the last time.
+    const fs::path repo_dir =
+        hub.cache_dir(options.cache.empty() ? default_hub_cache() : options.cache, repo);
+    std::string flat = file;
+    std::replace(flat.begin(), flat.end(), '/', '#');
+    const fs::path keep = repo_dir / "ninferno" / revision / "files.v1" / flat;
+    const bool keeps    = names_commit(revision) && revision_ttl_seconds() > 0;
+    if (keeps) {
+        for (const fs::path& here : {repo_dir / "snapshots" / revision / file, keep}) {
+            std::ifstream in(here);
+            if (!in) { continue; }
+            auto kept = Json::parse(in, nullptr, false);
+            if (kept.is_object()) { return kept; }
+        }
+    }
     const auto response = request(endpoint + "/" + repo + "/resolve/" + revision + "/" + file,
                                   hub.credentials(), false, true);
     if (response.code != CURLE_OK || response.status != 200) {
@@ -2786,6 +3249,12 @@ Json fetch_repo_json(const std::string& spec, const FetchOptions& options,
     auto parsed = Json::parse(response.body, nullptr, false);
     if (!parsed.is_object()) {
         throw std::runtime_error(repo + "'s " + file + " is not a JSON object");
+    }
+    if (keeps) {
+        try {
+            fs::create_directories(keep.parent_path());
+            write_file_atomic(keep, response.body);
+        } catch (const std::exception&) {} // not kept: the next start asks again
     }
     return parsed;
 }
@@ -2803,45 +3272,73 @@ RepoListing list_quants(const std::string& spec, const FetchOptions& options) {
     const auto hub        = make_hub(options, revision);
     const auto listing    = hub->list(repo, revision);
     std::vector<RepoQuant> out;
-    std::map<std::string, std::size_t> index; // group key -> out position
+    // The GGUF models by their first file, and what --quant matches a name against.
+    const auto models = gguf_models(listing.files, repo);
+    std::map<std::string, const GgufModel*> by_file;
+    std::map<std::string, std::uint64_t> groups;
+    std::set<std::string> offered;
+    for (const auto& model : models) {
+        by_file[model.files.front().path] = &model;
+        groups[model.group]               = model.bytes;
+        if (model.offered) { offered.insert(model.group); }
+    }
+    // A model's name as --quant takes it: its label where that names it, else its file's own name,
+    // with the folder where another folder has the same.
+    const auto name_of = [&](const GgufModel& model) {
+        if (model.offered && !model.label.empty() &&
+            gguf_group_for_quant(groups, model.label, repo, offered) == model.group) {
+            return model.label;
+        }
+        const auto file = [](const std::string& group) {
+            return group.substr(group.find_last_of('/') + 1);
+        };
+        const auto same = std::count_if(models.begin(), models.end(), [&](const GgufModel& other) {
+            return file(other.group) == file(model.group);
+        });
+        return gguf_model_name(same > 1 ? model.group : file(model.group));
+    };
     RepoQuant weights;
     weights.format = "safetensors";
     std::vector<const RemoteFile*> top_level; // the top-level safetensors weights
     for (const auto& file : listing.files) {
         const auto name = ascii_lower(fs::path(file.path).filename().string());
         // An importance matrix (imatrix*.gguf, *-imatrix.gguf: gguf_auxiliary_file's rule, not a
-        // model named iMatrix in the middle) or another file too small to be a model.
+        // model named iMatrix in the middle), a shared n-gram table (a part of the models already:
+        // share_ngram_table) or another file too small to be a model.
         if (name.ends_with(".gguf") && gguf_auxiliary_file(name) &&
-            (name.starts_with("imatrix") || name.ends_with("imatrix.gguf"))) {
+            (name.starts_with("imatrix") || name.ends_with("imatrix.gguf") ||
+             gguf_ngram_table(name))) {
             continue;
         }
-        // A vision projector is listed whatever its size (best_projector chooses among them).
-        if (name.ends_with(".gguf") && gguf_quant_label(file.path).empty() &&
-            file.size < (256ULL << 20) && !name.starts_with("mmproj")) {
-            continue;
-        }
-        if (name.ends_with(".gguf")) {
-            // Beside the model, not a model (gguf_auxiliary_file, the fetch's own rule): a model
-            // whose name holds DFlash2 or Assistant (a merge, a fine-tune) is a quantization.
-            const bool sidecar = gguf_auxiliary_file(name);
-            auto label       = gguf_quant_label(file.path);
-            const auto group = gguf_group(fs::path(file.path).filename().string());
-            const auto key =
-                sidecar || label.empty() ? "file:" + file.path : "quant:" + ascii_lower(label);
-            if (label.empty() || sidecar) {
-                label = sidecar ? group : fs::path(file.path).stem().string();
+        // Beside the model, not a model (gguf_auxiliary_file, the fetch's own rule): a model whose
+        // name holds DFlash2 or Assistant (a merge, a fine-tune) is a quantization.
+        if (name.ends_with(".gguf") && gguf_auxiliary_file(name)) {
+            // A vision projector is listed whatever its size (best_projector chooses among them).
+            if (gguf_quant_label(file.path).empty() && file.size < (256ULL << 20) &&
+                !name.starts_with("mmproj")) {
+                continue;
             }
-            auto [it, fresh] = index.emplace(key, out.size());
-            if (fresh) {
-                RepoQuant quant;
-                quant.quant   = label;
-                quant.format  = "gguf";
-                quant.bits    = quant_label_bits(label).value_or(0);
-                quant.drafter = sidecar;
-                out.push_back(std::move(quant));
-            }
-            out[it->second].bytes += file.size;
-            out[it->second].files.push_back(file);
+            RepoQuant quant;
+            quant.quant   = gguf_group(fs::path(file.path).filename().string());
+            quant.format  = "gguf";
+            quant.bits    = quant_label_bits(quant.quant).value_or(0);
+            quant.bytes   = file.size;
+            quant.drafter = true;
+            quant.files.push_back(file);
+            out.push_back(std::move(quant));
+        } else if (name.ends_with(".gguf")) {
+            const auto it = by_file.find(file.path);
+            if (it == by_file.end()) { continue; } // a later part of its model
+            const GgufModel& model = *it->second;
+            if (model.label.empty() && model.bytes < (256ULL << 20)) { continue; }
+            RepoQuant quant;
+            quant.quant   = name_of(model);
+            quant.format  = "gguf";
+            quant.bits    = quant_label_bits(quant.quant).value_or(0);
+            quant.bytes   = model.bytes;
+            quant.by_name = !model.offered;
+            quant.files   = model.files;
+            out.push_back(std::move(quant));
         } else if (name.ends_with(".ninferno") && file.path.find('/') == std::string::npos) {
             RepoQuant quant;
             quant.quant  = native_quant_label(file.path);

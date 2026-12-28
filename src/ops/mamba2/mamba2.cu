@@ -32,31 +32,45 @@ __device__ __forceinline__ float bf(const __nv_bfloat16 v) { return __bfloat162f
 __device__ __forceinline__ float silu(float v) { return v / (1.0F + __expf(-v)); }
 
 // ---------------------------------------------------------------------------------------------
-// Convolution: one thread per (channel, row), sequential over the row's tokens.
+// Short rows stay sequential. In prefill, a tile reads its own three-column halo
+// from the immutable projection. Only tile zero touches the persistent window,
+// so no CTA has to wait on another CTA.
 
-__global__ void conv_kernel(const __nv_bfloat16* __restrict__ x, std::int64_t ldx,
-                            const __nv_bfloat16* __restrict__ w,
-                            const __nv_bfloat16* __restrict__ bias,
-                            __nv_bfloat16* __restrict__ states,
-                            const std::int32_t* __restrict__ slots, int channels, int row_tokens,
-                            __nv_bfloat16* __restrict__ out, __nv_bfloat16* __restrict__ record) {
+template <int Tile, bool Strip = false>
+__global__ void
+conv_kernel(const __nv_bfloat16* x, std::int64_t ldx, const __nv_bfloat16* __restrict__ w,
+            const __nv_bfloat16* __restrict__ bias, __nv_bfloat16* __restrict__ states,
+            const std::int32_t* __restrict__ slots, int channels, int row_tokens,
+            __nv_bfloat16* __restrict__ out, __nv_bfloat16* __restrict__ record) {
     // The scan that follows joins this kernel by PDL and waits for it before it reads anything this
     // kernel writes; letting it launch now puts its state loads under this kernel.
     if (threadIdx.x == 0) pdl::trigger_dependents();
     const int c = static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x;
     const int b = static_cast<int>(blockIdx.y);
     if (c >= channels) return;
+    const int first       = Tile * blockIdx.z;
     __nv_bfloat16* window = states + static_cast<std::int64_t>(slots[b]) * 3 * channels + c;
-    float u0 = bf(window[0]), u1 = bf(window[channels]), u2 = bf(window[2 * channels]);
+    float u0, u1, u2;
+    if (first == 0) {
+        u0 = bf(window[0]);
+        u1 = bf(window[channels]);
+        u2 = bf(window[2 * channels]);
+    }
     const float w0 = bf(w[4 * c]), w1 = bf(w[4 * c + 1]), w2 = bf(w[4 * c + 2]), w3 = bf(w[4 * c + 3]);
     const float b0 = bias != nullptr ? bf(bias[c]) : 0.0F;
     // Launched as a programmatic dependent of the input projection (mamba2_conv's join_previous),
     // which writes x: the window (the previous token's) and the weights are read before the wait.
     // In a plain launch the wait returns at once.
     pdl::wait_for_dependencies();
-    for (int j = 0; j < row_tokens; ++j) {
+    const std::int64_t start = static_cast<std::int64_t>(b) * row_tokens;
+    if (first != 0) {
+        u0 = bf(x[(start + first - 3) * ldx + c]);
+        u1 = bf(x[(start + first - 2) * ldx + c]);
+        u2 = bf(x[(start + first - 1) * ldx + c]);
+    }
+    const int end   = Tile ? min(first + Tile, row_tokens) : row_tokens;
+    const auto step = [&](int j, __nv_bfloat16 raw) {
         const std::int64_t col = static_cast<std::int64_t>(b) * row_tokens + j;
-        const __nv_bfloat16 raw = x[col * ldx + c];
         if (record != nullptr) record[col * channels + c] = raw;
         const float u3 = bf(raw);
         float acc = b0;
@@ -68,8 +82,28 @@ __global__ void conv_kernel(const __nv_bfloat16* __restrict__ x, std::int64_t ld
         u0 = u1;
         u1 = u2;
         u2 = u3;
+    };
+    int j = first;
+    if constexpr (Strip) {
+        // Fetch a strip of raw columns in parallel, then use the same ordered
+        // four FMAs and shift register as the scalar tail.
+        for (; j + 4 <= end; j += 4) {
+            __nv_bfloat16 raw[4];
+#pragma unroll
+            for (int i = 0; i < 4; i++) raw[i] = x[(start + j + i) * ldx + c];
+#pragma unroll
+            for (int i = 0; i < 4; i++) step(j + i, raw[i]);
+        }
     }
+    for (; j < end; ++j) step(j, x[(start + j) * ldx + c]);
     if (record != nullptr) return; // verify: the window stays the source's
+    if constexpr (Tile != 0) {
+        if (first != 0) return;
+        // The entire row has at least three tokens. Its new window is raw input.
+        u0 = bf(x[(start + row_tokens - 3) * ldx + c]);
+        u1 = bf(x[(start + row_tokens - 2) * ldx + c]);
+        u2 = bf(x[(start + row_tokens - 1) * ldx + c]);
+    }
     window[0]            = __float2bfloat16_rn(u0);
     window[channels]     = __float2bfloat16_rn(u1);
     window[2 * channels] = __float2bfloat16_rn(u2);
@@ -82,6 +116,25 @@ __global__ void conv_kernel(const __nv_bfloat16* __restrict__ x, std::int64_t ld
 // of C one thread carries from a tile's loads to shared memory.
 inline constexpr int kScanTile   = 8;
 inline constexpr int kScanStaged = 4;
+
+__device__ __forceinline__ void commit_window(const __nv_bfloat16* record, __nv_bfloat16* states,
+                                              int channels, int width, Mamba2FoldRow row, int b,
+                                              int c) {
+    if (c >= channels) return;
+    const __nv_bfloat16* src =
+        states + static_cast<std::int64_t>(row.source_slot) * 3 * channels + c;
+    const auto* rec = record + static_cast<std::int64_t>(b) * width * channels + c;
+    // The last three columns of (old ++ committed). Read before storing even in place.
+    const auto tap = [&](int i) {
+        const auto j = std::int64_t(row.commit) + i;
+        return j < 3 ? src[j * channels] : rec[(j - 3) * channels];
+    };
+    const __nv_bfloat16 u0 = tap(0), u1 = tap(1), u2 = tap(2);
+    __nv_bfloat16* dst = states + static_cast<std::int64_t>(row.dest_slot) * 3 * channels + c;
+    dst[0]             = u0;
+    dst[channels]      = u1;
+    dst[2 * channels]  = u2;
+}
 
 struct ScanArgs {
     const __nv_bfloat16* xbc;
@@ -106,6 +159,8 @@ struct ScanArgs {
     // tail, and the wait comes before the first read of xbc or dt.
     int pdl;
     Mamba2FoldRow rows[kMamba2FoldMaxRows];
+    const __nv_bfloat16* conv_record;
+    __nv_bfloat16* conv_states;
 };
 
 // One CTA per (head, run of `rows` p values, row of the batch): a group of tpp = N / EPT lanes owns
@@ -124,38 +179,100 @@ __device__ __forceinline__ void store_state(__half* p, float v) {
     *p = __float2half_rn(v != v ? v : fminf(fmaxf(v, -65504.0f), 65504.0f));
 }
 
-template <int EPT, class StateT>
+// A single-token scan has no next tile. Every eight lanes own one output.
+// Read the shared B/C column directly and keep the original per-lane and
+// butterfly orders, including the state's rounding after the output.
+template <class StateT>
+__global__ void scan_one_kernel(ScanArgs a) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    constexpr int kLanes = 8, kState = 128, kItems = kState / kLanes;
+    const int h = blockIdx.x, b = blockIdx.z, lane = threadIdx.x % kLanes;
+    const int p     = (blockIdx.y * blockDim.x + threadIdx.x) / kLanes;
+    const int inner = a.heads * a.head_dim;
+    const int g     = h / (a.heads / a.groups);
+    const int row   = h * a.head_dim + p;
+    auto* s         = static_cast<StateT*>(a.states) +
+              (static_cast<std::int64_t>(a.slots[b]) * inner + row) * kState + lane;
+    float r[kItems];
+#pragma unroll
+    for (int e = 0; e < kItems; ++e) r[e] = load_state(s + e * kLanes);
+    const float A = -__expf(a.a_log[h]), D = a.d[h], dtb = a.dt_bias[h];
+    pdl::wait_for_dependencies();
+    const auto* column = a.xbc + b * a.ldxbc;
+    const auto* bv     = column + inner + g * kState + lane;
+    const auto* cv     = bv + a.groups * kState;
+    const float v      = bf(a.dt[b * a.lddt + h]) + dtb;
+    float dt           = v > 20.0F ? v : log1pf(__expf(v));
+    dt                 = fmaxf(dt, a.dt_min);
+    if (a.dt_max > 0.0F) dt = fminf(dt, a.dt_max);
+    const float decay = __expf(dt * A);
+    const float x = bf(column[row]), dx = dt * x;
+    float acc = 0.0F;
+#pragma unroll
+    for (int e = 0; e < kItems; ++e) {
+        r[e] = fmaf(r[e], decay, dx * bf(bv[e * kLanes]));
+        acc  = fmaf(r[e], bf(cv[e * kLanes]), acc);
+    }
+#pragma unroll
+    for (int off = kLanes / 2; off; off >>= 1) acc += __shfl_xor_sync(0xffffffffU, acc, off);
+    if (lane == 0)
+        a.y[static_cast<std::int64_t>(b) * inner + row] = __float2bfloat16_rn(fmaf(D, x, acc));
+#pragma unroll
+    for (int e = 0; e < kItems; ++e) store_state(s + e * kLanes, r[e]);
+}
+
+enum class ScanPath { General, Replay, SingleTile, FullTiles };
+
+template <int EPT, class StateT, ScanPath Path = ScanPath::General>
 __global__ void scan_kernel(ScanArgs a) {
+    constexpr bool FoldOnly = Path == ScanPath::Replay;
+    constexpr bool Single   = Path == ScanPath::SingleTile;
+    constexpr bool Full     = Single || Path == ScanPath::FullTiles;
     // The gated norm after it may launch now (a programmatic dependent): it loads its gain under
     // this grid's tail and waits before it reads y or z.
     if (threadIdx.x == 0) pdl::trigger_dependents();
     StateT* const states = static_cast<StateT*>(a.states);
     extern __shared__ float shared[];
-    const int threads = static_cast<int>(blockDim.x);
-    const int tpp     = a.state / EPT;
-    const int rows    = threads / tpp;
-    float* bs    = shared;                // [tile][N]
-    float* cs    = bs + a.tile * a.state; // [tile][N]
-    float* xs    = cs + a.tile * a.state; // [tile][rows]
-    float* steps = xs + a.tile * rows;    // [tile][2]: dt, exp(dt * A)
-    const int h     = static_cast<int>(blockIdx.x);
-    const int b     = static_cast<int>(blockIdx.z);
-    const int t     = static_cast<int>(threadIdx.x);
-    const int q     = t % tpp;
-    const int p0    = static_cast<int>(blockIdx.y) * rows;
-    const int pr    = t / tpp;
-    const int p     = p0 + pr;
-    const int g     = h / (a.heads / a.groups);
-    const int inner = a.heads * a.head_dim;
-    const std::int64_t head_state = static_cast<std::int64_t>(a.state) * a.head_dim;
-    const int source = a.fold ? a.rows[b].source_slot : a.slots[b];
-    const int dest   = a.fold ? a.rows[b].dest_slot : source;
-    const int tokens = a.fold ? a.rows[b].commit : a.row_tokens;
-    const std::int64_t offset = static_cast<std::int64_t>(p) * a.state + q;
-    const StateT* s = states + (static_cast<std::int64_t>(source) * a.heads + h) * head_state + offset;
+    const int state               = (FoldOnly || Full) ? 128 : a.state;
+    const int tile                = Full ? kScanTile : a.tile;
+    const int threads             = Full ? 256 : static_cast<int>(blockDim.x);
+    const int tpp                 = state / EPT;
+    const int rows                = threads / tpp;
+    float* bs                     = shared;                            // [tile][N]
+    float* cs                     = bs + tile * state;                 // [tile][N]
+    float* xs                     = FoldOnly ? cs : cs + tile * state; // [tile][rows]
+    float* steps                  = xs + tile * rows;                  // [tile][2]: dt, exp(dt * A)
+    const int h                   = static_cast<int>(blockIdx.x);
+    const int b                   = static_cast<int>(blockIdx.z);
+    const int t                   = static_cast<int>(threadIdx.x);
+    const int q                   = t % tpp;
+    const int p0                  = static_cast<int>(blockIdx.y) * rows;
+    const int pr                  = t / tpp;
+    const int p                   = p0 + pr;
+    const int g                   = h / (a.heads / a.groups);
+    const int inner               = a.heads * a.head_dim;
+    const std::int64_t head_state = static_cast<std::int64_t>(state) * a.head_dim;
+    const int source = !Single && (FoldOnly || a.fold) ? a.rows[b].source_slot : a.slots[b];
+    const int dest   = !Single && (FoldOnly || a.fold) ? a.rows[b].dest_slot : source;
+    const int tokens = !Single && (FoldOnly || a.fold) ? a.rows[b].commit
+                       : Single                        ? kScanTile
+                                                       : a.row_tokens;
+    const std::int64_t offset = static_cast<std::int64_t>(p) * state + q;
+    const StateT* s =
+        states + (static_cast<std::int64_t>(source) * a.heads + h) * head_state + offset;
     float r[EPT];
 #pragma unroll
     for (int e = 0; e < EPT; ++e) r[e] = load_state(s + e * tpp);
+    // The convolution window uses a separate pool. Reuse the same grid
+    // while the recurrent state is loading instead of adding another wave.
+    if constexpr (FoldOnly) {
+        const auto tile   = blockIdx.x + blockIdx.y * gridDim.x;
+        const auto stride = static_cast<std::int64_t>(gridDim.x) * gridDim.y * blockDim.x;
+        for (std::int64_t c = static_cast<std::int64_t>(tile) * blockDim.x + threadIdx.x;
+             c < a.ldxbc; c += stride)
+            commit_window(a.conv_record, a.conv_states, static_cast<int>(a.ldxbc), a.row_stride,
+                          a.rows[b], b, static_cast<int>(c));
+    }
     const float A   = -__expf(a.a_log[h]);
     const float D   = a.d[h];
     const float dtb = a.dt_bias[h];
@@ -172,12 +289,12 @@ __global__ void scan_kernel(ScanArgs a) {
 #pragma unroll
         for (int u = 0; u < kScanStaged; ++u) {
             const int i = t + u * threads;
-            if (i < n * a.state) {
-                const int j = i / a.state;
-                const int k = i - j * a.state;
+            if (i < n * state) {
+                const int j                 = i / state;
+                const int k                 = i - j * state;
                 const __nv_bfloat16* column = a.xbc + (first + j0 + j) * a.ldxbc;
-                staged_b[u] = column[inner + g * a.state + k];
-                staged_c[u] = column[inner + (a.groups + g) * a.state + k];
+                staged_b[u]                 = column[inner + g * state + k];
+                if constexpr (!FoldOnly) staged_c[u] = column[inner + (a.groups + g) * state + k];
             }
         }
         if (t < n * rows) {
@@ -186,20 +303,21 @@ __global__ void scan_kernel(ScanArgs a) {
         }
         if (t < n) staged_dt = a.dt[(first + j0 + t) * a.lddt + h];
     };
-    if (tokens > 0) fetch(0, min(a.tile, tokens));
-    for (int j0 = 0; j0 < tokens; j0 += a.tile) {
-        const int n = min(a.tile, tokens - j0);
+    if (tokens > 0) fetch(0, Full ? kScanTile : min(tile, tokens));
+    for (int j0 = 0; j0 < tokens; j0 += tile) {
+        const int n = Full ? kScanTile : min(tile, tokens - j0);
 #pragma unroll
         for (int u = 0; u < kScanStaged; ++u) {
             const int i = t + u * threads;
-            if (i < n * a.state) {
+            if (i < n * state) {
                 bs[i] = bf(staged_b[u]);
-                cs[i] = bf(staged_c[u]);
+                if constexpr (!FoldOnly) cs[i] = bf(staged_c[u]);
             }
         }
         if (t < n * rows) xs[t] = bf(staged_x);
         if (t < n) {
-            if (a.dt_record != nullptr) a.dt_record[(first + j0 + t) * a.heads + h] = staged_dt;
+            if (!FoldOnly && a.dt_record != nullptr && blockIdx.y == 0)
+                a.dt_record[(first + j0 + t) * a.heads + h] = staged_dt;
             const float v = bf(staged_dt) + dtb;
             float dt      = v > 20.0F ? v : log1pf(__expf(v));
             dt            = fmaxf(dt, a.dt_min);
@@ -208,35 +326,35 @@ __global__ void scan_kernel(ScanArgs a) {
             steps[2 * t + 1] = __expf(dt * A);
         }
         __syncthreads();
-        if (j0 + a.tile < tokens) fetch(j0 + a.tile, min(a.tile, tokens - j0 - a.tile));
+        if (j0 + tile < tokens) fetch(j0 + tile, Full ? kScanTile : min(tile, tokens - j0 - tile));
         // Only r carries from token to token: every token's share of y waits in a register, and
         // the tile's shuffle trees run after the recurrence, the tokens' shuffles side by side.
         // Each tree is the butterfly a token alone would take, so the bytes do not depend on the
         // tile or on the call's length.
         float acc[kScanTile];
-#pragma unroll
-        for (int j = 0; j < kScanTile; ++j) {
+#pragma unroll(FoldOnly ? 1 : kScanTile)
+        for (int j = 0; j < (FoldOnly ? n : kScanTile); ++j) {
             acc[j] = 0.0F;
             if (j < n) {
                 const float dt = steps[2 * j], decay = steps[2 * j + 1];
                 const float dx = dt * xs[j * rows + pr];
-                const float* bj = bs + j * a.state;
-                const float* cj = cs + j * a.state;
+                const float* bj = bs + j * state;
+                const float* cj = FoldOnly ? nullptr : cs + j * state;
 #pragma unroll
                 for (int e = 0; e < EPT; ++e) {
                     r[e]   = fmaf(r[e], decay, dx * bj[q + e * tpp]);
-                    acc[j] = fmaf(r[e], cj[q + e * tpp], acc[j]);
+                    if constexpr (!FoldOnly) acc[j] = fmaf(r[e], cj[q + e * tpp], acc[j]);
                 }
             }
         }
         // Only the tile's tokens: a decode step's tile of one runs one butterfly, not kScanTile.
-        for (int off = tpp >> 1; off > 0; off >>= 1) {
+        for (int off = tpp >> 1; !FoldOnly && off > 0; off >>= 1) {
 #pragma unroll
             for (int j = 0; j < kScanTile; ++j) {
                 if (j < n) acc[j] += __shfl_xor_sync(0xffffffffU, acc[j], off);
             }
         }
-        if (q == 0 && a.y != nullptr) {
+        if (!FoldOnly && q == 0 && a.y != nullptr) {
 #pragma unroll
             for (int j = 0; j < kScanTile; ++j) {
                 if (j < n) {
@@ -266,21 +384,7 @@ struct ConvFoldArgs {
 __global__ void conv_fold_kernel(ConvFoldArgs a) {
     const int c = static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x;
     const int b = static_cast<int>(blockIdx.y);
-    if (c >= a.channels) return;
-    const Mamba2FoldRow row = a.rows[b];
-    const __nv_bfloat16* src =
-        a.states + static_cast<std::int64_t>(row.source_slot) * 3 * a.channels + c;
-    __nv_bfloat16 u0 = src[0], u1 = src[a.channels], u2 = src[2 * a.channels];
-    const __nv_bfloat16* rec = a.record + static_cast<std::int64_t>(b) * a.width * a.channels + c;
-    for (int j = 0; j < row.commit; ++j) {
-        u0 = u1;
-        u1 = u2;
-        u2 = rec[static_cast<std::int64_t>(j) * a.channels];
-    }
-    __nv_bfloat16* dst = a.states + static_cast<std::int64_t>(row.dest_slot) * 3 * a.channels + c;
-    dst[0]              = u0;
-    dst[a.channels]     = u1;
-    dst[2 * a.channels] = u2;
+    commit_window(a.record, a.states, a.channels, a.width, a.rows[b], b, c);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -426,7 +530,18 @@ void mamba2_conv(const Tensor& x, const Tensor& weight, const Tensor& bias, Tens
     if (input_record != nullptr && !contiguous_bf16(*input_record, c, t)) {
         fail("input_record must be contiguous BF16 [C, T]");
     }
-    const dim3 grid((c + 127) / 128, static_cast<unsigned>(batch));
+    constexpr int kTile = 8;
+    const int length    = t / batch;
+    // A tile reads the previous three projected columns. Only split immutable
+    // inputs, accounting for the projection's full stride between columns.
+    const std::size_t span =
+        static_cast<std::size_t>(t - 1) * x.nb[1] + static_cast<std::size_t>(c) * 2;
+    const bool strip =
+        length >= 4 && length <= 65535 * kTile && !overlaps(x.data, span, out.data, out.bytes()) &&
+        (!input_record || !overlaps(x.data, span, input_record->data, input_record->bytes()));
+    const bool tiled = strip && length >= 2 * kTile;
+    const dim3 grid((c + 127) / 128, static_cast<unsigned>(batch),
+                    tiled ? (length + kTile - 1) / kTile : 1);
     const auto* xp  = static_cast<const __nv_bfloat16*>(x.data);
     const auto* wp  = static_cast<const __nv_bfloat16*>(weight.data);
     const auto* bp  = static_cast<const __nv_bfloat16*>(bias.data);
@@ -434,11 +549,16 @@ void mamba2_conv(const Tensor& x, const Tensor& weight, const Tensor& bias, Tens
     const auto* slp = static_cast<const std::int32_t*>(slots.data);
     auto* op        = static_cast<__nv_bfloat16*>(out.data);
     auto* rp = input_record != nullptr ? static_cast<__nv_bfloat16*>(input_record->data) : nullptr;
+    // A partial tile cannot amortize the extra strip loop. Recording also
+    // issues a raw store per position and competes for bandwidth at scale.
+    const bool full   = tiled && length % kTile == 0 && !input_record;
+    const auto kernel = tiled ? (full ? conv_kernel<kTile, true> : conv_kernel<kTile>)
+                              : (strip ? conv_kernel<0, true> : conv_kernel<0>);
     // join_previous: the kernel before is a projection that released this one (ops::
     // linear_release_next); the conv waits for it before it reads x.
     CUDA_CHECK(pdl::launch({grid, dim3(128), 0, stream},
-                           join_previous && device_class().features.pdl, false, conv_kernel, xp,
-                           ldx, wp, bp, sp, slp, c, t / batch, op, rp));
+                           join_previous && device_class().features.pdl, false, kernel, xp, ldx, wp,
+                           bp, sp, slp, c, t / batch, op, rp));
 }
 
 namespace {
@@ -462,6 +582,13 @@ void check_scan_operands(const Mamba2Geometry& g, const Tensor& dt_bias, const T
 void launch_scan_kernel(void (*kernel)(ScanArgs), const ScanArgs& a, dim3 grid, int threads,
                         std::size_t smem, cudaStream_t stream) {
     CUDA_CHECK(pdl::launch({grid, dim3(threads), smem, stream}, a.pdl != 0, false, kernel, a));
+}
+
+template <ScanPath Path>
+auto scan_128_kernel(DType dtype) {
+    return dtype == DType::BF16   ? scan_kernel<16, __nv_bfloat16, Path>
+           : dtype == DType::FP16 ? scan_kernel<16, __half, Path>
+                                  : scan_kernel<16, float, Path>;
 }
 
 // Fills the operands every scan shares and launches B rows.
@@ -501,6 +628,37 @@ void launch_scan(ScanArgs& a, const Mamba2Geometry& g, const Tensor& dt_bias, co
         fail("state size " + std::to_string(g.state) + " exceeds a CTA's staged tile");
     }
     const std::size_t smem = sizeof(float) * a.tile * (2 * g.state + rows + 2);
+    if (!a.fold && a.row_tokens == 1 && a.store && a.dt_record == nullptr && g.state == 128) {
+        const auto kernel = states.dtype == DType::BF16   ? scan_one_kernel<__nv_bfloat16>
+                            : states.dtype == DType::FP16 ? scan_one_kernel<__half>
+                                                          : scan_one_kernel<float>;
+        launch_scan_kernel(kernel, a, grid, threads, 0, stream);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    // Replaying the accepted prefix updates only the recurrent state. No C tile,
+    // dot products, tree reduction or dt recording are needed.
+    if (a.fold && g.state == 128) {
+        // A plain launch: the grid reads the round's records before its wait.
+        a.pdl                = 0;
+        const auto kernel    = scan_128_kernel<ScanPath::Replay>(states.dtype);
+        const auto fold_smem = sizeof(float) * a.tile * (g.state + rows + 2);
+        launch_scan_kernel(kernel, a, grid, threads, fold_smem, stream);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    if (!a.fold && g.state == 128 && threads == 256 && a.row_tokens % kScanTile == 0) {
+        // The fixed-tile consumer competes with the producer for resident
+        // CTAs. Keep the stream dependency on the convolution. The following
+        // gated norm can still join the scan through its early release.
+        a.pdl             = 0;
+        const auto kernel = a.row_tokens == kScanTile
+                                ? scan_128_kernel<ScanPath::SingleTile>(states.dtype)
+                                : scan_128_kernel<ScanPath::FullTiles>(states.dtype);
+        launch_scan_kernel(kernel, a, grid, threads, smem, stream);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     switch (ept) {
 #define NINFERNO_MAMBA2_SCAN(E)                                                                    \
     case E:                                                                                        \
@@ -603,8 +761,14 @@ void mamba2_verify_fold(const Tensor& input_record, const Tensor& xbc_record,
     cf.states   = static_cast<__nv_bfloat16*>(conv_states.data);
     cf.channels = channels;
     cf.width    = width;
-    conv_fold_kernel<<<dim3((channels + 127) / 128, static_cast<unsigned>(batch)), 128, 0, stream>>>(cf);
-    CUDA_CHECK(cudaGetLastError());
+    if (g.state == 128) {
+        a.conv_record = cf.record;
+        a.conv_states = cf.states;
+    } else {
+        conv_fold_kernel<<<dim3((channels + 127) / 128, static_cast<unsigned>(batch)), 128, 0,
+                           stream>>>(cf);
+        CUDA_CHECK(cudaGetLastError());
+    }
     a.xbc        = static_cast<const __nv_bfloat16*>(xbc_record.data);
     a.ldxbc      = channels;
     a.dt         = static_cast<const __nv_bfloat16*>(dt_record.data);

@@ -4,6 +4,7 @@
 #include "ops/generic/format_requires.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/common/native_nvfp4.h"
+#include "ops/launcher/gather_k.h"
 
 #include "core/decode_graph.h"
 #include "core/device_class.h"
@@ -145,17 +146,16 @@ bool same_bytes(Route asked, Route ran) {
 }
 
 // A call the asked route could not take ran another route, with other bytes and speed than a
-// route table or the heuristic chose: said once per pair of routes, with the call's facts, and
-// counted (route_demotion_count). No product run demoted in the lab (perplexity, generation and
-// serving at 1 and 4 streams on Ada, Blackwell and Turing); one names a caller that sized or
-// aligned its call short of its route.
+// route table or the heuristic chose: said once per pair of routes and matrix (one matrix's line
+// would hide another's, #1764), with the call's facts, and counted (route_demotion_count). It
+// names a caller that sized or aligned its call short of its route.
 void note_demotion(Route asked, Route ran, int rows, int tokens, int k, bool x16, std::int64_t ldx,
                    std::size_t workspace) {
     route_demotions.fetch_add(1, std::memory_order_relaxed);
     static std::mutex mutex;
-    static std::set<std::pair<std::string, std::string>> said;
+    static std::set<std::tuple<std::string, std::string, int, int>> said;
     const std::lock_guard lock(mutex);
-    if (!said.emplace(route_name(asked), route_name(ran)).second) { return; }
+    if (!said.emplace(route_name(asked), route_name(ran), rows, k).second) { return; }
     std::fprintf(stderr,
                  "ninferno: warning: route %s cannot take a call of %d rows x %d tokens (k %d, x "
                  "%s16-byte aligned, ldx %lld, workspace %zu bytes): it ran %s, with other bytes "
@@ -909,8 +909,19 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         scope.emplace(workspace->scope());
         const int tokens = call.x->ne[1];
         gathered         = workspace->alloc(DType::BF16, {w.k, tokens});
-        launch_gather_k(call.x->data, call.x->ne[0], w.k_order, w.k, tokens, gathered.data,
-                        stream);
+        // One block per row needs enough independent tokens. Only stage complete,
+        // aligned packets. The existing scalar gather handles every other layout.
+        const auto& board = device_class();
+        // Very large permutations can move both planes to DRAM, where the
+        // scalar gather is cheaper for an already ordered or local map.
+        const auto planes = 2 * sizeof(std::uint16_t) * w.k * static_cast<std::size_t>(tokens);
+        if (w.k >= 1024 && w.k <= kGatherMaxColumns && w.k % 4 == 0 && tokens >= 4 * board.sms &&
+            planes <= class_l2_bytes(board) && aligned_to(call.x->data, 8) &&
+            aligned_to(gathered.data, 8) && aligned_to(w.k_order, 16))
+            gather_k_rows_launch(call.x->data, w.k_order, w.k, tokens, gathered.data, stream);
+        else
+            launch_gather_k(call.x->data, call.x->ne[0], w.k_order, w.k, tokens, gathered.data,
+                            stream);
         call.x = &gathered;
     }
     GemmArgs args                = make_args(call);
@@ -1051,7 +1062,15 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         args.lane_local = invariant_routes_active() ? 0 : 1;
         args.add_sums   = rmma_add_sums() ? 1 : 0;
         if (!current_features().mma_tensor && volta_hmma_takes(codec, args)) {
-            launch_volta_hmma(codec, call.epilogue, args, stream);
+            // The activation as the kernel stages it, where the workspace has room for it.
+            const std::size_t bytes = volta_hmma_room_bytes(w.k, args.tokens);
+            std::optional<WorkspaceArena::Scope> room_scope;
+            void* room = nullptr;
+            if (workspace_free(workspace).value_or(0) >= bytes) {
+                room_scope.emplace(workspace->scope());
+                room = workspace->alloc_bytes(bytes, 256).data;
+            }
+            launch_volta_hmma(codec, call.epilogue, args, room, stream);
             return;
         }
         if (!current_features().mma_tensor && volta_gemv_takes(codec, args)) {
@@ -1212,8 +1231,37 @@ void passes_companion(const Problem& p, cudaStream_t stream) {
     WeightWalk::passes(stream, described_weight_bytes(p.qtype, p.epilogue, p.n, p.k));
 }
 
+namespace {
+
+// A launched call, for the shortlist's coverage and the projection record.
+void note_launch(const Problem& problem, std::int32_t tokens, const RouteAnswer& answer,
+                 Route executed, std::string_view form) {
+    if (answer.evidence.policy == RoutePolicy::Shortlist)
+        ShortlistCoverage::record(problem, tokens, answer, executed);
+    if (const char* path = projection_record_path(); path && *path) {
+        const auto act       = problem.policy == LinearPolicy::AllowA8   ? "a8"
+                               : problem.policy == LinearPolicy::A16Only ? "a16"
+                                                                         : "a4";
+        const std::string op = std::string("generic.") + qtype_name(problem.qtype) + "." + act +
+                               "." + epilogue_name(problem.epilogue) + "." +
+                               (prefill_routes_active() ? "prefill" : "decode") + ".l" +
+                               std::to_string(ops::round_lanes());
+        const auto id = recording_graph_id();
+        auto tag      = id ? "capture." + std::to_string(id) + "." + op : op;
+        tag += form;
+        // A fallback to Evidence can keep an R8 name but change activation preparation.
+        // Only the launch-checked answer can attest that the measured table applied.
+        if (answer.evidence.source == "shortlist" && executed == answer.route) tag += ".table";
+        record_projection_route(tag.c_str(), route_name(executed).c_str(), tokens, problem.n,
+                                problem.k);
+    }
+}
+
+} // namespace
+
 void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaStream_t stream,
          bool* released) {
+    const ScopedFollowed followed(WeightWalk::reads_ahead(stream));
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
     record_dense_call(problem, call, stream);
@@ -1228,24 +1276,16 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     Route executed = route;
     run_resolved(route, call, workspace, stream, released, &executed);
     if (executed.family != Family::RingMma) passes_companion(problem, stream);
-    if (answer.evidence.policy == RoutePolicy::Shortlist)
-        ShortlistCoverage::record(problem, layout.tokens, answer, executed);
-    if (const char* path = projection_record_path(); path && *path) {
-        const auto act       = policy == LinearPolicy::AllowA8   ? "a8"
-                               : policy == LinearPolicy::A16Only ? "a16"
-                                                                 : "a4";
-        const std::string op = std::string("generic.") + qtype_name(problem.qtype) + "." + act +
-                               "." + epilogue_name(problem.epilogue) + "." +
-                               (prefill_routes_active() ? "prefill" : "decode") + ".l" +
-                               std::to_string(ops::round_lanes());
-        const auto id = recording_graph_id();
-        auto tag      = id ? "capture." + std::to_string(id) + "." + op : op;
-        // A fallback to Evidence can keep an R8 name but change activation preparation.
-        // Only the launch-checked answer can attest that the measured table applied.
-        if (answer.evidence.source == "shortlist" && executed == answer.route) tag += ".table";
-        record_projection_route(tag.c_str(), route_name(executed).c_str(), call.x->ne[1], problem.n,
-                                problem.k);
-    }
+    note_launch(problem, layout.tokens, answer, executed, {});
+}
+
+void stands_for(const Call& call, LinearPolicy policy, const Launch& launch, std::string_view form,
+                cudaStream_t stream) {
+    const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
+    record_problem(problem, *call.weight);
+    record_paired_call(problem, call, stream);
+    passes_companion(problem, stream);
+    note_launch(problem, call.x->ne[1], launch.answer, launch.executed, form);
 }
 
 Call store_call(const Tensor& x, const Weight& w, Tensor& out) {

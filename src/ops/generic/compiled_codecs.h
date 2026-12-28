@@ -187,7 +187,22 @@
     X(GgmlQ5K, HK45<5>)                                                                            \
     X(GgmlQ6K, HK6)                                                                                \
     X(Q8, HQ8)                                                                                     \
-    X(Nvfp4, HNV4)
+    X(Nvfp4, HNV4)                                                                                 \
+    X(GgmlIq2Xxs, HBook<BookIq2Xxs>)                                                               \
+    X(GgmlIq2Xs, HBook<BookIq2Xs>)                                                                 \
+    X(GgmlIq2S, HBook<BookIq2S>)                                                                   \
+    X(GgmlIq3Xxs, HBook<BookIq3Xxs>)                                                               \
+    X(GgmlIq3S, HBook<BookIq3S>)                                                                   \
+    X(GgmlIq1S, HIq1S)                                                                             \
+    X(GgmlIq1M, HIq1M)                                                                             \
+    X(GgmlIq4Xs, HInt8<W4a8Iq4Xs>)                                                                 \
+    X(GgmlIq4Nl, HIQ4NL)                                                                           \
+    X(GgmlQ2K, HInt8<W4a8Q2K>)                                                                     \
+    X(GgmlQ3K, HInt8<W4a8Q3K>)                                                                     \
+    X(GgmlQ40, HQ40)                                                                               \
+    X(GgmlQ41, HQ41)                                                                               \
+    X(GgmlQ50, HQ50)                                                                               \
+    X(GgmlQ51, HQ51)
 
 // generic_volta_gemv.cu: Volta's warp-per-row GEMV (volta_gemv_takes).
 #define NINFERNO_VOLTA_GEMV_CODECS(X)                                                              \

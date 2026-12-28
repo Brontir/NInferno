@@ -128,7 +128,7 @@ __device__ __forceinline__ float row_over_keys(float x) {
 
 // Grid (KV heads, splits, rows); Whole: (KV heads, 1, rows), a CTA a row's every split. Each warp
 // takes 256 / Warps dimensions, and the probabilities of all of them.
-template <int Group, bool Whole, int Warps>
+template <int Group, bool Whole, int Warps, bool WarpMap = false>
 __global__ void __launch_bounds__(Warps * 32, 4)
     qsa_row_kernel(const __nv_bfloat16* __restrict__ q, RowCache cache, RowsView rows,
                    const std::uint32_t* __restrict__ row_blocks, int words, RowPartials partials,
@@ -158,65 +158,113 @@ __global__ void __launch_bounds__(Warps * 32, 4)
     const int live_end        = live_rows(rows, b);
     const int table_row       = rows.table_rows[b];
     const std::uint32_t* bits = row_blocks + static_cast<std::int64_t>(row) * words;
-    const int per_thread      = (words + kThreads - 1) / kThreads;
-    const int w0 = min(words, tid * per_thread), w1 = min(words, w0 + per_thread);
-    int own = 0;
-    for (int w = w0; w < w1; w += 8) {
-        std::uint32_t x[8];
+    int first, last, n_keys;
+    if constexpr (WarpMap) {
+        // Every warp can independently locate its assigned split. The short
+        // envelope fits in a warp, with exactly 32 pool slots per split.
+        static_assert(!Whole && Shared::kBlocks == 32);
+        const unsigned x = lane < words ? __ldg(bits + lane) : 0U;
+        int ends         = __popc(x);
 #pragma unroll
-        for (int i = 0; i < 8; ++i) x[i] = w + i < w1 ? __ldg(bits + w + i) : 0U;
+        for (int step = 1; step <= 16; step *= 2) {
+            const int before = __shfl_up_sync(0xffffffffU, ends, step);
+            if (lane >= step) ends += before;
+        }
+        const int count = __shfl_sync(0xffffffffU, ends, 31);
+        const int lo    = 32 * split;
+        if (column >= live_end || lo >= count) {
+            if (tid < Group) partials.maximum[partial + tid] = -CUDART_INF_F;
+            return;
+        }
+        const int held    = min(32, count - lo);
+        first             = kRowSplitTiles * split;
+        last              = first + (held + 7) / 8;
+        const int ordinal = lo + (lane < held ? lane : 0);
+        int pool;
+        {
+            // Locate the word containing ordinal, then select the remaining set bit.
+            int w = 0, before = 0;
 #pragma unroll
-        for (int i = 0; i < 8; ++i) own += __popc(x[i]);
-    }
-    if (column >= live_end) own = 0;
-    int count = 0, place = own;
-#pragma unroll
-    for (int o = 1; o < 32; o <<= 1) {
-        const int y = __shfl_up_sync(0xffffffffU, place, o);
-        if (lane >= o) place += y;
-    }
-    if (lane == 31) s.warp_total[warp] = place;
-    __syncthreads();
-#pragma unroll
-    for (int i = 0; i < Warps; ++i) {
-        if (i < warp) place += s.warp_total[i];
-        count += s.warp_total[i];
-    }
-    place -= own;
+            for (int step = 16; step; step /= 2) {
+                const int end = __shfl_sync(0xffffffffU, ends, w + step - 1);
+                if (end <= ordinal) {
+                    w += step;
+                    before = end;
+                }
+            }
+            const unsigned word = __shfl_sync(0xffffffffU, x, w);
+            pool                = w * 32 + __fns(word, 0, ordinal - before + 1);
+        }
+        const int last_pool = __shfl_sync(0xffffffffU, pool, held - 1);
+        n_keys = held * kPool - (last_pool == rank / kPool ? kPool - 1 - rank % kPool : 0);
+        if (warp == 0) {
+            const int* table =
+                cache.tables + static_cast<std::int64_t>(table_row) * cache.table_stride;
+            const int page = __ldg(table + pool / kPagePools);
+            s.block[lane] =
+                static_cast<int>(page_offset(1, page, kvh, pool % kPagePools * kPool, 0));
+        }
+        __syncthreads();
 
-    const int tiles = (count + kRowTileBlocks - 1) / kRowTileBlocks;
-    const int first = Whole ? 0 : min(tiles, split * kRowSplitTiles);
-    const int last  = Whole ? tiles : min(tiles, first + kRowSplitTiles);
-    if (first >= last) {
-        if constexpr (Whole) {
-            for (int e = tid; e < Group * kRowDim / 2; e += kThreads)
-                reinterpret_cast<unsigned*>(out + output)[e] = 0U;
-        } else if (tid < Group) {
-            partials.maximum[partial + tid] = -CUDART_INF_F;
+    } else {
+        const int per_thread = (words + kThreads - 1) / kThreads;
+        const int w0 = min(words, tid * per_thread), w1 = min(words, w0 + per_thread);
+        int own = 0;
+        for (int w = w0; w < w1; w += 8) {
+            std::uint32_t x[8];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) x[i] = w + i < w1 ? __ldg(bits + w + i) : 0U;
+#pragma unroll
+            for (int i = 0; i < 8; ++i) own += __popc(x[i]);
         }
-        return;
-    }
-    // The numbers of the range's blocks, then their places in the cache. The last tile is filled up
-    // with the first block, whose keys the softmax leaves out again.
-    const int lo = first * kRowTileBlocks, held = min(count, last * kRowTileBlocks) - lo;
-    for (int w = w0; w < w1; ++w) {
-        std::uint32_t x = __ldg(bits + w);
-        while (x && place < lo + held) {
-            const int bit = __ffs(x) - 1;
-            x &= x - 1;
-            if (place >= lo) s.block[place - lo] = w * 32 + bit;
-            ++place;
+        if (column >= live_end) own = 0;
+        int count = 0, place = own;
+#pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const int y = __shfl_up_sync(0xffffffffU, place, o);
+            if (lane >= o) place += y;
         }
-    }
-    __syncthreads();
-    // The row's own block, its last one, misses the keys after it.
-    const int n_keys =
-        held * kPool - (s.block[held - 1] == rank / kPool ? kPool - 1 - rank % kPool : 0);
-    {
-        constexpr int kOwn = (Shared::kBlocks + kThreads - 1) / kThreads;
-        const std::int32_t* table =
-            cache.tables + static_cast<std::int64_t>(table_row) * cache.table_stride;
-        int page[kOwn], block[kOwn];
+        if (lane == 31) s.warp_total[warp] = place;
+        __syncthreads();
+#pragma unroll
+        for (int i = 0; i < Warps; ++i) {
+            if (i < warp) place += s.warp_total[i];
+            count += s.warp_total[i];
+        }
+        place -= own;
+
+        const int tiles = (count + kRowTileBlocks - 1) / kRowTileBlocks;
+        first           = Whole ? 0 : min(tiles, split * kRowSplitTiles);
+        last            = Whole ? tiles : min(tiles, first + kRowSplitTiles);
+        if (first >= last) {
+            if constexpr (Whole) {
+                for (int e = tid; e < Group * kRowDim / 2; e += kThreads)
+                    reinterpret_cast<unsigned*>(out + output)[e] = 0U;
+            } else if (tid < Group) {
+                partials.maximum[partial + tid] = -CUDART_INF_F;
+            }
+            return;
+        }
+        // The numbers of the range's blocks, then their places in the cache. The last tile is
+        // filled up with the first block, whose keys the softmax leaves out again.
+        const int lo = first * kRowTileBlocks, held = min(count, last * kRowTileBlocks) - lo;
+        for (int w = w0; w < w1; ++w) {
+            std::uint32_t x = __ldg(bits + w);
+            while (x && place < lo + held) {
+                const int bit = __ffs(x) - 1;
+                x &= x - 1;
+                if (place >= lo) s.block[place - lo] = w * 32 + bit;
+                ++place;
+            }
+        }
+        __syncthreads();
+        // The row's own block, its last one, misses the keys after it.
+        n_keys = held * kPool - (s.block[held - 1] == rank / kPool ? kPool - 1 - rank % kPool : 0);
+        {
+            constexpr int kOwn = (Shared::kBlocks + kThreads - 1) / kThreads;
+            const std::int32_t* table =
+                cache.tables + static_cast<std::int64_t>(table_row) * cache.table_stride;
+            int page[kOwn], block[kOwn];
 #pragma unroll
         for (int i = 0; i < kOwn; ++i) {
             const int e = tid + i * kThreads;
@@ -229,9 +277,9 @@ __global__ void __launch_bounds__(Warps * 32, 4)
             if (const int e = tid + i * kThreads; e < Shared::kBlocks)
                 s.block[e] = static_cast<int>(
                     page_offset(1, page[i], kvh, block[i] % kPagePools * kPool, 0));
-    }
+        }
     __syncthreads();
-
+    }
     const auto issue = [&]<bool Keys>(int tile) {
         std::int8_t* codes        = Keys ? s.keys : s.values;
         const std::int8_t* source = Keys ? cache.keys : cache.values;
@@ -571,6 +619,82 @@ __global__ void __launch_bounds__(128)
         float y = values[k] * inverse;
         if (gate) y *= 1.0F / (1.0F + expf(-__bfloat162float(gate[o + 32 * k])));
         out[o + 32 * k] = __float2bfloat16_rn(y);
+    }
+}
+
+// Only the maximum plane is defined for empty splits. Read gate groups
+// while the live map resolves, then consume the selected partials in order.
+template <int Group, bool Trim = false>
+__global__ void __launch_bounds__(128)
+    qsa_live_row_merge_kernel(RowPartials partials, RowsView rows, int count, float scale_l2,
+                              const __nv_bfloat16* __restrict__ gate,
+                              __nv_bfloat16* __restrict__ out, int limit = kRowSplits) {
+    const int active          = Trim ? limit : kRowSplits;
+    constexpr int kQueryHeads = Group * kRowKvHeads, kAhead = 4;
+    const int lane = threadIdx.x & 31, index = blockIdx.x * 4 + (threadIdx.x >> 5);
+    const int row = index / kQueryHeads, head = index % kQueryHeads;
+    if (row >= count) return;
+    const auto at = [&](int split) {
+        return (static_cast<std::int64_t>(row) * kRowSplits + split) * kQueryHeads + head;
+    };
+    const float maxima = lane < active ? partials.maximum[at(lane)] : -CUDART_INF_F;
+    static_assert(kRowSplits <= 32);
+    // Only maximum is defined for empty splits. Avoid loading their sums and
+    // value planes. The producer emits an occupied prefix for every live row.
+    const unsigned live = __ballot_sync(0xffffffffU, maxima != -CUDART_INF_F);
+
+    const float sums = maxima != -CUDART_INF_F ? partials.sum[at(lane)] : 0.0F;
+    float values[8]{};
+    const auto base =
+        (static_cast<std::int64_t>(rows.first_group + row) * kQueryHeads + head) * kRowDim +
+        4 * lane;
+    __align__(8) __nv_bfloat16 gates[8];
+    if (gate) {
+#pragma unroll
+        for (int i = 0; i < 8; i += 4) {
+            const auto idx = base + (i / 4) * 128;
+            if ((reinterpret_cast<std::uintptr_t>(gate) & 7u) == 0) {
+                store_vec(gates + i, load_vec<uint2>(gate + idx));
+            } else {
+#pragma unroll
+                for (int j = 0; j < 4; j++) gates[i + j] = gate[idx + j];
+            }
+        }
+    }
+    RowFold fold;
+#pragma unroll
+    for (int from = 0; from < kRowSplits; from += kAhead) {
+        float4 parts[kAhead][2];
+#pragma unroll
+        for (int j = 0; j < kAhead; j++) {
+            if (from + j >= kRowSplits || !(live & (1u << (from + j)))) continue;
+            const auto* src = partials.acc + at(from + j) * kRowDim + 4 * lane;
+            parts[j][0]     = load_vec<float4>(src);
+            parts[j][1]     = load_vec<float4>(src + 128);
+        }
+#pragma unroll
+        for (int j = 0; j < kAhead; j++) {
+            if (from + j >= kRowSplits || !(live & (1u << (from + j)))) continue;
+            const float m = __shfl_sync(0xffffffffU, maxima, from + j);
+            const float l = __shfl_sync(0xffffffffU, sums, from + j);
+            const auto w  = fold.take(m, l, scale_l2);
+#pragma unroll
+            for (int i = 0; i < 2; i++) {
+                const auto v      = parts[j][i];
+                values[i * 4]     = w(values[i * 4], v.x);
+                values[i * 4 + 1] = w(values[i * 4 + 1], v.y);
+                values[i * 4 + 2] = w(values[i * 4 + 2], v.z);
+                values[i * 4 + 3] = w(values[i * 4 + 3], v.w);
+            }
+        }
+    }
+    const float inverse = fold.sum > 0.0F ? 1.0F / fold.sum : 0.0F;
+
+#pragma unroll
+    for (int i = 0; i < 8; i += 2) {
+        const auto o = base + (i / 4) * 128 + (i % 4);
+        const auto y = row_output(values[i], values[i + 1], inverse, gate ? gates + i : nullptr);
+        store_vec(out + o, load_vec<unsigned>(&y));
     }
 }
 

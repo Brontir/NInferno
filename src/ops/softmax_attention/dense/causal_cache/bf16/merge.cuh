@@ -41,7 +41,8 @@ __device__ __forceinline__ float bf16_kv_merge_statistics(float stored_m, float 
 
 // One CTA merges DChunk output columns of one query head and token; the independent loads go out
 // together, as causal_natural_merge_kernel's do (common/causal_merge.cuh).
-template <typename Geometry, class Schedule, bool MultiBatch, bool Masked, bool Aligned = false>
+template <typename Geometry, class Schedule, bool MultiBatch, bool Masked, bool Aligned = false,
+          bool ShortStats = false, bool DirectColumns = false>
 __launch_bounds__(Schedule::kThreads) __global__
     void bf16_kv_merge_kernel(const float* partial_acc, const float* partial_m,
                               const float* partial_l, const std::int32_t* positions,
@@ -51,7 +52,7 @@ __launch_bounds__(Schedule::kThreads) __global__
     const int split_count = partition.capacity;
     constexpr int DChunk  = Schedule::kDChunk;
     static_assert(DChunk <= Geometry::kHeadDim);
-    using Columns = CausalMergeColumns<Geometry, DChunk, Schedule::kThreads>;
+    using Columns = CausalMergeColumns<Geometry, DChunk, Schedule::kThreads, DirectColumns>;
     static_assert(Columns::kStageFloats == kCausalMergeStageFloats); // the chunk law's stage
 
     const int q_head      = static_cast<int>(blockIdx.x);
@@ -110,8 +111,11 @@ __launch_bounds__(Schedule::kThreads) __global__
 
     __shared__ float weights[Schedule::kThreads], warp_sums[Schedule::kWarps], scalars[2];
     __shared__ __align__(16) float stage[Columns::kStageFloats];
-    const float head_l = bf16_kv_merge_statistics<Schedule>(stored_m, stored_l, active_split_count,
-                                                            weights, warp_sums, scalars);
+    const float head_l =
+        ShortStats ? causal_merge_one_warp_stats<false>(stored_m, stored_l, active_split_count,
+                                                        weights, scalars)
+                   : bf16_kv_merge_statistics<Schedule>(stored_m, stored_l, active_split_count,
+                                                        weights, warp_sums, scalars);
     const float numerator = columns.numerator(weights, stage);
     if (!owner) return;
 

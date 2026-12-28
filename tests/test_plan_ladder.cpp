@@ -7,6 +7,7 @@
 // the same byte model, and against master's continuous fit. CPU.
 
 #include "runtime/engine/kv_capacity.h"
+#include "core/device_class.h"
 #include "runtime/engine/plan_ladder.h"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <iostream>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -31,6 +33,8 @@ using rt::PlanStep;
 
 constexpr std::uint64_t kMiB = std::uint64_t{1} << 20;
 constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;
+// The warm-up's allowance of the scenarios.
+constexpr std::uint64_t kWarmUp = 64 * kMiB;
 
 int check(bool condition, const std::string& message) {
     if (condition) { return 0; }
@@ -338,32 +342,6 @@ int selection() {
         failures += check(at == rt::select_plan_rung(ladder, cost, need, margins),
                           "the selection is deterministic");
     }
-    // A rung whose record names a cold loop's residency above the allowance needs that instead of
-    // the allowance (#1484); below it, the allowance; with no allowance (nothing automatic),
-    // neither; the warm-up's own tier needs neither.
-    {
-        rt::PlanRungCost recorded = *cost(5);
-        const std::uint64_t base  = rt::plan_needed_bytes(recorded, margins, PlanReserve::Kept);
-        recorded.warm_up_bytes    = 128 * kMiB;
-        failures +=
-            check(rt::plan_needed_bytes(recorded, margins, PlanReserve::Kept) == base + 64 * kMiB,
-                  "a recorded cold loop of 128 MiB replaces the 64 MiB allowance");
-        failures +=
-            check(rt::plan_needed_bytes(recorded, margins, PlanReserve::Soft) ==
-                      rt::plan_needed_bytes(*cost(5), margins, PlanReserve::Soft) + 64 * kMiB,
-                  "the same on a Soft admission");
-        failures += check(rt::plan_needed_bytes(recorded, margins, PlanReserve::WarmUp) ==
-                              rt::plan_needed_bytes(*cost(5), margins, PlanReserve::WarmUp),
-                          "the WarmUp tier reserves no allowance");
-        rt::PlanMargins none = margins;
-        none.allowance       = 0;
-        failures += check(rt::plan_needed_bytes(recorded, none, PlanReserve::Kept) ==
-                              rt::plan_needed_bytes(*cost(5), none, PlanReserve::Kept),
-                          "no allowance, no recorded residency either");
-        recorded.warm_up_bytes = 20 * kMiB;
-        failures += check(rt::plan_needed_bytes(recorded, margins, PlanReserve::Kept) == base,
-                          "a recorded loop under the allowance keeps the allowance");
-    }
     // Monotone in the free memory: more never picks a lower rung.
     std::size_t previous = ladder.size();
     for (std::uint64_t free = 256 * kMiB; free <= 20 * kGiB; free += 37 * kMiB) {
@@ -425,10 +403,25 @@ int selection() {
                   rt::plan_class_reserve(128 * kGiB, false, false, true) == 16 * kGiB &&
                   rt::plan_class_reserve(16 * kGiB + 100 * kMiB, true, true, false) == 2 * kGiB,
               "the class reserve: WDDM an 8th/32nd, unified an 8th, by the 256 MiB class");
+    // The stack: 512 bytes a thread, 127.5 MiB on an RTX 5090, 80 on a GV100; on an RTX 2080 Ti
+    // 8.5, with routed experts 22.3.
+    const auto stack = [](int major, int minor, int sms, int threads, bool experts) {
+        ninferno::DeviceClass card;
+        card.major              = major;
+        card.minor              = minor;
+        card.sms                = sms;
+        card.max_threads_per_sm = threads;
+        return rt::plan_warm_up_allowance(card, experts) - rt::kPlanKernelCodeBytes;
+    };
+    failures += check(stack(12, 0, 170, 1536, true) == 127 * kMiB + kMiB / 2 &&
+                          stack(7, 0, 80, 2048, false) == 80 * kMiB &&
+                          stack(7, 5, 68, 1024, false) == 8 * kMiB + kMiB / 2 &&
+                          stack(7, 5, 68, 1024, true) == 68 * 1024 * 336,
+                      "the warm-up's allowance: the kernels' code and every thread's stack");
     return failures;
 }
 
-int warm_up_only_moves_down() {
+int check_moves_down_from_its_rung() {
     int failures = 0;
     ByteModel model;
     const std::vector<PlanRung> ladder = pruned(rt::plan_ladder(automatic(262144, 1)), model);
@@ -436,14 +429,14 @@ int warm_up_only_moves_down() {
     const std::uint64_t free = 5 * kGiB;
     const auto chosen        = rt::select_plan_rung(ladder, model.cost_fn(ladder), free, margins);
     failures += check(chosen.has_value(), "a rung fits 5 GiB");
-    // The warm-up took less than its allowance: the rung stays, though a higher one now fits.
+    // A check from the chosen rung: it stays while it fits, though a higher one would too.
     const auto kept = rt::verify_plan_rung(ladder, model.cost_fn(ladder, true), free - 30 * kMiB,
                                            margins, *chosen);
     failures += check(kept && kept->rung == chosen->rung, "a rung that still fits stays");
     const auto roomy =
         rt::verify_plan_rung(ladder, model.cost_fn(ladder, true), 40 * kGiB, margins, *chosen);
     failures += check(roomy && roomy->rung == chosen->rung,
-                      "re-measuring more free memory never moves the plan up");
+                      "a check moves the plan above no rung it starts from");
     // It took 300 MiB more: the first lower rung that fits.
     const auto moved = rt::verify_plan_rung(ladder, model.cost_fn(ladder, true),
                                             free - 300 * kMiB - 64 * kMiB, margins, *chosen);
@@ -477,8 +470,7 @@ int select_then_check_pass_zero() {
         asked.context_pinned   = true;
         asked.class_reserve                = true;
         const std::vector<PlanRung> ladder = pruned(rt::plan_ladder(asked), model);
-        const rt::PlanMargins wddm{
-            .base = 32 * kMiB, .reserve = 2 * kGiB, .allowance = rt::kPlanWarmUpAllowanceBytes};
+        const rt::PlanMargins wddm{.base = 32 * kMiB, .reserve = 2 * kGiB, .allowance = kWarmUp};
         const std::size_t last = ladder.size() - 1;
         const std::uint64_t held_need =
             rt::plan_needed_bytes(*model.cost_fn(ladder)(last), wddm, PlanReserve::WarmUp);
@@ -492,8 +484,8 @@ int select_then_check_pass_zero() {
         // Pass 0: the prefill-width probe took 20 MiB for good (kernel code, stack).
         const auto pass0 =
             rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 20 * kMiB, 0, wddm, *selected);
-        failures += check(pass0 && *pass0 == *selected,
+                                   free - 20 * kMiB, 20 * kMiB, 0, wddm, *selected, true, last);
+        failures += check(pass0.kept == selected,
                           "pass 0 keeps the WarmUp rung on its held bytes (no allowance, no "
                           "class reserve added back)");
         // The old check: the graph allowance and the reserve added back refuse it before any
@@ -505,11 +497,12 @@ int select_then_check_pass_zero() {
             "the Kept tier on pass 0 would refuse the asked plan");
         // More than the slack taken (a probe's shortfall): the last rung is refused.
         failures += check(!rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, true),
-                                                  free, 128 * kMiB, wddm, *selected),
+                                                  free, 0, 128 * kMiB, wddm, *selected, true, last)
+                               .kept,
                           "a WarmUp rung the probe outgrew is refused");
     }
-    // An automatic plan (Linux): pass 0 keeps the rung (the probe took less than the allowance),
-    // a probe shortfall moves it down, never up.
+    // An automatic plan (Linux): pass 0 keeps the rung (the probe took less than the allowance), a
+    // probe shortfall moves it down, and the first check with the graphs measured may move it up.
     {
         ByteModel model;
         const std::vector<PlanRung> ladder = pruned(rt::plan_ladder(automatic(262144, 1)), model);
@@ -519,20 +512,33 @@ int select_then_check_pass_zero() {
         failures += check(selected && selected->reserve == PlanReserve::Kept &&
                               !rt::plan_graphs_held(*selected, false),
                           "a Kept admission keeps the graph allowance until a probe");
-        const auto pass0 =
-            rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 40 * kMiB, 0, headless, *selected);
-        failures += check(pass0 && pass0->rung == selected->rung,
-                          "pass 0 keeps a rung the prefill probe took 40 MiB of");
-        const auto shortfall =
-            rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 40 * kMiB, 512 * kMiB, headless, *selected);
-        failures += check(shortfall && shortfall->rung > selected->rung,
+        const auto pass0 = rt::plan_warm_up_check(
+            ladder, pass_cost(model, ladder, *selected, false), free - 40 * kMiB, 40 * kMiB, 0,
+            headless, *selected, false, selected->rung);
+        failures += check(pass0.kept == selected && pass0.measured == free - 64 * kMiB,
+                          "pass 0 keeps a rung the prefill probe took 40 MiB of, and the other 24");
+        const auto shortfall = rt::plan_warm_up_check(
+            ladder, pass_cost(model, ladder, *selected, false), free - 40 * kMiB, 40 * kMiB,
+            512 * kMiB, headless, *selected, false, selected->rung);
+        failures += check(shortfall.kept && shortfall.kept->rung > selected->rung,
                           "a probe's shortfall moves the plan down");
-        const auto after = rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, true),
-                                                  40 * kGiB, 0, headless, *selected);
-        failures += check(after && after->rung == selected->rung,
+        const auto after =
+            rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, true), 40 * kGiB,
+                                   40 * kMiB, 0, headless, *selected, true, selected->rung);
+        failures += check(after.kept && after.kept->rung == selected->rung,
                           "a later pass with more free memory never moves the plan up");
+        // The first check that finds the graphs measured too takes the highest rung that fits: what
+        // the allowances kept too much is the context's. Not past a wider chunk, whose widths the
+        // warm-up has not covered.
+        const std::size_t top = rt::plan_highest_measured_rung(ladder, selected->rung);
+        const auto raised =
+            rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, true), 40 * kGiB,
+                                   40 * kMiB, 0, headless, *selected, true, top);
+        failures +=
+            check(raised.kept && raised.kept->rung == top && top < selected->rung &&
+                      ladder[top].prefill_chunk == ladder[selected->rung].prefill_chunk &&
+                      (top == 0 || ladder[top - 1].prefill_chunk != ladder[top].prefill_chunk),
+                  "the first measured check moves the plan up, within its chunk");
     }
     // A desktop on a small card, automatic context: the floor without the reserve before 7,808.
     {
@@ -552,10 +558,10 @@ int select_then_check_pass_zero() {
                               selected->reserve == PlanReserve::Soft &&
                               ladder[selected->rung].max_context == 8192,
                           "the floor admitted Soft comes first in the survival range");
-        const auto pass0 =
-            rt::plan_warm_up_check(ladder, pass_cost(model, ladder, *selected, false),
-                                   free - 40 * kMiB, 0, wddm, *selected);
-        failures += check(pass0 && *pass0 == *selected, "pass 0 keeps the Soft floor");
+        const auto pass0 = rt::plan_warm_up_check(
+            ladder, pass_cost(model, ladder, *selected, false), free - 40 * kMiB, 40 * kMiB, 0,
+            wddm, *selected, false, selected->rung);
+        failures += check(pass0.kept == selected, "pass 0 keeps the Soft floor");
     }
     return failures;
 }
@@ -688,6 +694,89 @@ int widest_chunk() {
     failures += check(rt::plan_widest_chunk(128, 8) == 2048, "Gemma 4 26B-A4B: 2048");
     failures += check(rt::plan_widest_chunk(256, 8) == 4096, "Qwen3.6-35B-A3B: 4096");
     failures += check(rt::plan_widest_chunk(512, 10) == 4096, "Qwen3.5-397B: capped at 4096");
+    return failures;
+}
+
+// DECISIONS 197: a chunk the choice narrowed for a drafter. Whatever the free memory, the start has
+// the context and the pool of the narrowed chunk's own ladder; where they are the top's, at the
+// widest chunk that fits beside them, to which only cached states give way.
+int narrowed_chunk() {
+    int failures = 0;
+    const rt::PlanMargins margins{.base = 32 * kMiB, .reserve = 0, .allowance = 64 * kMiB};
+    for (int kind = 0; kind < 16; ++kind) {
+        const std::uint32_t lanes = (kind & 1) != 0 ? 4 : 1;
+        const bool pool_pinned = (kind & 2) != 0, host = (kind & 4) != 0, moe = (kind & 8) != 0;
+        const std::string what = std::to_string(lanes) + " lanes" +
+                                 (pool_pinned ? ", a pinned pool" : "") +
+                                 (host ? ", a Host tier" : "") + (moe ? ", an MoE: " : ": ");
+        PlanLadderInputs own = automatic(pool_pinned ? 24576 : 262144, lanes);
+        own.prefill_chunk    = 128;
+        own.states_minimum   = host ? 0 : 1;
+        if (pool_pinned) { own.kv_tokens_pinned = 24576; }
+        PlanLadderInputs in = own;
+        in.narrowed_from    = 1024;
+        in.widest_chunk     = moe ? 4096 : 0;
+        ByteModel model;
+        model.concurrency = lanes;
+        const auto priced = [&](const std::vector<PlanRung>& rungs) {
+            return rt::prune_plan_ladder(rungs, [&](std::size_t i) {
+                return std::optional<std::uint64_t>(model.cost(rungs[i]).bytes);
+            });
+        };
+        const std::vector<PlanRung> steps = rt::plan_ladder(own);
+        const std::vector<PlanRung> alone = priced(steps), wide = priced(rt::plan_ladder(in));
+        const auto cost_alone = model.cost_fn(alone), cost_wide = model.cost_fn(wide);
+        failures += check(wide.front().prefill_chunk == (moe ? 4096U : 1024U) &&
+                              wide.front().step == PlanStep::Top,
+                          what + "the widest chunk leads");
+        std::set<std::uint32_t> chunks;
+        for (std::uint64_t free = kGiB; free < 24 * kGiB; free += 16 * kMiB) {
+            const auto a = rt::select_plan_rung(alone, cost_alone, free, margins);
+            const auto b = rt::select_plan_rung(wide, cost_wide, free, margins);
+            failures += check(a.has_value() == b.has_value(), what + "the same starts are refused");
+            if (!a || !b) { continue; }
+            const PlanRung& x = alone[a->rung];
+            const PlanRung& y = wide[b->rung];
+            const auto same   = [&](const PlanRung& r) {
+                return r.max_context == x.max_context && r.kv_pages == x.kv_pages &&
+                       r.survival == x.survival;
+            };
+            failures += check(same(y), what + "the context and the pool stay");
+            PlanRung least = x;
+            for (const PlanRung& r : steps) {
+                if (same(r)) {
+                    least.cached_states = std::min(least.cached_states, r.cached_states);
+                }
+            }
+            const auto fits = [&](std::uint32_t chunk) {
+                least.prefill_chunk = chunk;
+                return rt::plan_needed_bytes(model.cost(least), margins, PlanReserve::Kept) <= free;
+            };
+            // An automatic pool below its top keeps the narrowed chunk.
+            const bool top = !x.survival && x.max_context == steps.front().max_context &&
+                             x.kv_pages == steps.front().kv_pages;
+            std::uint32_t widest = 128;
+            for (const std::uint32_t chunk : {256U, 512U, 1024U}) {
+                if (top && fits(chunk)) { widest = chunk; }
+            }
+            failures += check(std::min(y.prefill_chunk, 1024U) == widest,
+                              what + "chunk " + std::to_string(y.prefill_chunk) + " for " +
+                                  std::to_string(widest));
+            failures += check(y.cached_states <= x.cached_states &&
+                                  (y.prefill_chunk > 128 || y.cached_states == x.cached_states),
+                              what + "the cached states give way to a wider chunk alone");
+            chunks.insert(y.prefill_chunk);
+        }
+        // 24 GiB do not hold four whole contexts.
+        failures +=
+            check(chunks.contains(128) && chunks.contains(1024) == (pool_pinned || lanes == 1),
+                  what + "both ends of the chunk are served");
+        PlanLadderInputs pinned = in;
+        pinned.chunk_pinned     = true;
+        own.chunk_pinned        = true;
+        failures += check(rt::plan_ladder(pinned) == rt::plan_ladder(own),
+                          what + "an explicit chunk is not widened");
+    }
     return failures;
 }
 
@@ -827,7 +916,7 @@ Fit ladder_fit(const Scenario& s) {
     const std::vector<PlanRung> ladder = pruned(rt::plan_ladder(in), m);
     const rt::PlanMargins margins{.base      = 32 * kMiB,
                                   .reserve   = static_cast<std::uint64_t>(s.reserve_gib * kGiB),
-                                  .allowance = rt::kPlanWarmUpAllowanceBytes};
+                                  .allowance = kWarmUp};
     const auto free = static_cast<std::uint64_t>(s.free_gib * kGiB);
     Fit out;
     out.rungs = static_cast<std::uint32_t>(ladder.size());
@@ -859,8 +948,7 @@ Fit ladder_fit(const Scenario& s) {
 // bound, the class reserve kept down to the floor): the best the grid could do.
 Fit continuous_fit(const Scenario& s) {
     Scenario with_allowance = s;
-    with_allowance.lasting_mib =
-        rt::kPlanWarmUpAllowanceBytes / static_cast<double>(kMiB) + (12.0 - 6.0) * s.lanes;
+    with_allowance.lasting_mib = kWarmUp / static_cast<double>(kMiB) + (12.0 - 6.0) * s.lanes;
     return master_fit(with_allowance, false, true);
 }
 
@@ -895,10 +983,10 @@ int sweep_free_memory(const ByteModel& m, const PlanLadderInputs& in,
         selected_before = rung;
         // The first check: the probe kept 70 MiB, more than the 64 MiB allowance, before any graph
         // was measured (the graphs held only for a WarmUp admission).
-        const auto first =
-            rt::plan_warm_up_check(ladder, m.cost_fn(ladder, rt::plan_graphs_held(*pick, false)),
-                                   free, 70 * kMiB, margins, *pick);
-        if (first) {
+        const auto first = rt::plan_warm_up_check(
+            ladder, m.cost_fn(ladder, rt::plan_graphs_held(*pick, false)), free - 70 * kMiB,
+            70 * kMiB, 0, margins, *pick, rt::plan_graphs_held(*pick, false), pick->rung);
+        if (first.kept) {
             served_first = true;
         } else {
             failures += check(!served_first, at + ": the first check refuses after a smaller free "
@@ -907,7 +995,11 @@ int sweep_free_memory(const ByteModel& m, const PlanLadderInputs& in,
         // A later check on the held graphs (30 MiB kept for good).
         const auto kept =
             rt::plan_warm_up_check(ladder, m.cost_fn(ladder, rt::plan_graphs_held(*pick, true)),
-                                   free, 30 * kMiB, margins, *pick);
+                                   free - 30 * kMiB, 30 * kMiB, 0, margins, *pick, true,
+                                   pick->reserve == PlanReserve::WarmUp
+                                       ? pick->rung
+                                       : rt::plan_highest_measured_rung(ladder, pick->rung))
+                .kept;
         if (!kept) {
             failures +=
                 check(!served_held, at + ": the check refuses after a smaller free size served");
@@ -952,7 +1044,7 @@ int content_monotone_in_free_memory() {
                 const rt::PlanMargins margins{.base = 32 * kMiB,
                                               .reserve =
                                                   static_cast<std::uint64_t>(reserve_gib * kGiB),
-                                              .allowance = rt::kPlanWarmUpAllowanceBytes};
+                                              .allowance = kWarmUp};
                 failures += sweep_free_memory(
                     m, in, margins,
                     std::string(c.model->name) + " C" + std::to_string(c.lanes) + " ctx " +
@@ -973,11 +1065,10 @@ int content_monotone_in_free_memory() {
     PlanLadderInputs pinned = automatic(4096, 4);
     pinned.context_pinned   = true;
     pinned.class_reserve    = true;
-    failures += sweep_free_memory(cliff, pinned,
-                                  rt::PlanMargins{.base      = 32 * kMiB,
-                                                  .reserve   = 2 * kGiB,
-                                                  .allowance = rt::kPlanWarmUpAllowanceBytes},
-                                  "the round-4 cliff (4x4096, WDDM)");
+    failures += sweep_free_memory(
+        cliff, pinned,
+        rt::PlanMargins{.base = 32 * kMiB, .reserve = 2 * kGiB, .allowance = kWarmUp},
+        "the round-4 cliff (4x4096, WDDM)");
     return failures;
 }
 
@@ -1094,8 +1185,9 @@ int scenarios() {
 
 int main() {
     int failures = scaled_grid() + ladder_shape() + bytes_never_grow() + selection() +
-                   warm_up_only_moves_down() + select_then_check_pass_zero() + pins() +
-                   widest_chunk() + content_monotone_in_free_memory() + scenarios();
+                   check_moves_down_from_its_rung() + select_then_check_pass_zero() + pins() +
+                   widest_chunk() + narrowed_chunk() + content_monotone_in_free_memory() +
+                   scenarios();
     if (failures == 0) { std::cout << "plan ladder OK\n"; }
     return failures == 0 ? 0 : 1;
 }

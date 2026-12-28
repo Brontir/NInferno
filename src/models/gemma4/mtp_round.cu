@@ -8,6 +8,7 @@
 #include "ninferno/ops/gemma4_fused.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/rmsnorm.h"
+#include "ninferno/ops/scatter.h"
 #include "ninferno/ops/speculative_round.h"
 
 #include <cuda_bf16.h>
@@ -50,7 +51,7 @@ DrafterPass::DrafterPass(const Drafter& drafter, const Model& target, DeviceCont
 }
 
 std::size_t DrafterPass::workspace_bytes(const Drafter& drafter, std::int32_t max_context,
-                                         std::int32_t batch, bool choices) {
+                                         std::int32_t batch, bool choices, CodedRows coded) {
     const auto& dw = drafter.weights();
     // Every projection the pass runs, as the plan without the weights lists them too
     // (models/gemma4/workspace.h): one function sizes both.
@@ -69,7 +70,7 @@ std::size_t DrafterPass::workspace_bytes(const Drafter& drafter, std::int32_t ma
     const Projection& head = dw.head;
     return drafter_pass_bytes(drafter.config(), projections,
                               {head.weight.qtype, head.weight.n, head.weight.k, head.policy},
-                              max_context, batch, choices);
+                              max_context, batch, choices, coded);
 }
 
 MtpRound::MtpRound(const Drafter& drafter, const Target& target, DeviceContext& device,
@@ -128,22 +129,16 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
     const std::int32_t batch = tokens.ne[0];
     auto scope               = work_.scope();
     // Each column's input is [target embedding of its token; its hidden state].
-    Tensor input          = work_.alloc(DType::BF16, {2 * b, batch});
-    const std::size_t row = bf16_bytes(b);
-    if (batch == 1) {
-        // One column: its embedding is the input's first half, so it is written where it is
-        // read. The copy was a node of the step's graph with nothing running around it (two
-        // copies: 2.4 us of a step).
-        Tensor embedded(input.data, DType::BF16, {b, 1});
+    Tensor input = work_.alloc(DType::BF16, {2 * b, batch});
+    const Tensor carry = hidden_in.view({b, batch});
+    if (!ops::try_embedding_with_hidden(tokens, target_.weights().token_embedding, carry,
+                                        target_.config().embedding_scale, input, s)) {
+        Tensor embedded = batch == 1 ? Tensor(input.data, DType::BF16, {b, 1})
+                                     : work_.alloc(DType::BF16, {b, batch});
         target_.embed(tokens, embedded, s);
-    } else {
-        Tensor embedded = work_.alloc(DType::BF16, {b, batch});
-        target_.embed(tokens, embedded, s);
-        CUDA_CHECK(cudaMemcpy2DAsync(input.data, 2 * row, embedded.data, row, row, batch,
-                                     cudaMemcpyDeviceToDevice, s));
+        if (batch > 1) ops::copy_bf16_rows(embedded, input.slice(0, 0, b), s);
+        ops::copy_bf16_rows(carry, input.slice(0, b, b), s);
     }
-    CUDA_CHECK(cudaMemcpy2DAsync(static_cast<char*>(input.data) + row, 2 * row, hidden_in.data, row,
-                                 row, batch, cudaMemcpyDeviceToDevice, s));
     Tensor x  = work_.alloc(DType::BF16, {h, batch});
     Tensor hn = work_.alloc(DType::BF16, {h, batch});
     project(input, dw.pre_projection, x, work_, s);
@@ -157,23 +152,25 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
         auto layer_scope        = work_.scope();
         Tensor q_raw            = work_.alloc(DType::BF16, {dc.query_heads * d, batch});
         project(hn, layer.query, q_raw, work_, s);
-        Tensor q = work_.alloc(DType::BF16, {d, dc.query_heads, batch});
-        ops::gemma4_q_prepare(q_raw, d, layer.query_norm, eps, qpos, g.rope_theta, g.rotary_pairs,
-                              q, s);
+        Tensor q                             = work_.alloc(DType::BF16, {d, dc.query_heads, batch});
         const ops::Gemma4KvLayer& source = layer.kind == LayerKind::Sliding ? sliding : full;
+        ops::Gemma4AttentionEnvelope promise = envelope;
+        promise.coded_rows                   = source.k_scale.data != nullptr;
+        ops::gemma4_q_prepare(q_raw, d, layer.query_norm, eps, qpos, g.rope_theta, g.rotary_pairs,
+                              q, s, source.turned);
         Tensor context                   = work_.alloc(DType::BF16, {d, dc.query_heads, batch});
         {
             auto attention_scope = work_.scope();
             WorkspaceArena scratch(work_.alloc_bytes(std::max<std::size_t>(
                 ops::gemma4_attention_batch_workspace_bytes(work_, batch, d, dc.query_heads,
-                                                            g.kv_heads, envelope, source.window),
+                                                            g.kv_heads, promise, source.window),
                 256)));
             if (batch == 1) {
-                ops::gemma4_attention(q, kpos, source, 1.0F, envelope, scratch, context, s);
+                ops::gemma4_attention(q, kpos, source, 1.0F, promise, scratch, context, s);
             } else {
                 const Tensor q_rows = q.view({d, dc.query_heads, 1, batch});
                 Tensor context_rows = context.view({d, dc.query_heads, 1, batch});
-                ops::gemma4_attention(q_rows, attention_kpos, source, 1.0F, envelope, scratch,
+                ops::gemma4_attention(q_rows, attention_kpos, source, 1.0F, promise, scratch,
                                       context_rows, s);
             }
         }

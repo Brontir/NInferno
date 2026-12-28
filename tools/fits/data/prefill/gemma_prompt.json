@@ -1,7 +1,7 @@
 {
     "schema": 1,
     "note":
-        "us: the median time of one attention call of Gemma 4's prompt kernel over FP8 rows (ninferno_gemma4_attention_bench --kv fp8 --mode prefill, 24.12.2026), a column per [layer, tokens of the call, tokens before it]; tools/fits/prefill/fit_gemma_prompt.py. The 12B's sliding layers are the 26B's.",
+        "us: the median time of one attention call of Gemma 4's prompt kernel over one-byte rows, int8 codes on ga10x and E4M3 on the others (ninferno_gemma4_attention_bench --kv fp8 --mode prefill, 24.12.2026), a column per [layer, tokens of the call, tokens before it]; tools/fits/prefill/fit_gemma_prompt.py. The 12B's sliding layers are the 26B's.",
     "layers": {
         "26B-sliding": {
             "head_dim": 256,
@@ -43,6 +43,10 @@
         "gb20x": [
             "0x2C05",
             "0x2B85"
+        ],
+        "ga10x": [
+            "0x2504",
+            "0x2204"
         ]
     },
     "calls": [
@@ -437,6 +441,86 @@
             33.5,
             16.6,
             55.7
+        ],
+        "0x2504": [
+            203.2,
+            379.1,
+            379.3,
+            1387.1,
+            130.0,
+            25.0,
+            24.9,
+            54.9,
+            382.4,
+            715.5,
+            75.7,
+            389.7,
+            986.6,
+            1681.1,
+            2241.6,
+            3408.7,
+            4579.1,
+            7515.6,
+            17509.7,
+            24160.5,
+            3370.1,
+            14583.9,
+            757.7,
+            6682.4,
+            15071.0,
+            1887.5,
+            63.2,
+            264.5,
+            255.5,
+            956.7,
+            657.2,
+            3519.0,
+            540.9,
+            541.4,
+            1845.2,
+            82.3,
+            30.5,
+            243.7
+        ],
+        "0x2204": [
+            97.5,
+            162.4,
+            161.8,
+            544.0,
+            58.6,
+            23.4,
+            23.2,
+            23.9,
+            167.3,
+            296.7,
+            24.9,
+            146.9,
+            390.9,
+            671.8,
+            877.1,
+            1307.4,
+            1738.8,
+            2820.4,
+            6576.3,
+            8949.7,
+            1286.6,
+            5402.0,
+            284.2,
+            2517.1,
+            5635.1,
+            733.2,
+            60.3,
+            127.2,
+            122.2,
+            418.6,
+            280.7,
+            1448.2,
+            266.2,
+            250.2,
+            787.7,
+            56.9,
+            23.5,
+            90.5
         ]
     }
 }

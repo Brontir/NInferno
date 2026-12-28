@@ -40,28 +40,6 @@ bool one_cta_per_sm(int row_tiles, int batch, int independent_tiles, int keys,
            15 * causal_wave_sms(independent_tiles, multiprocessor_count) >= 14 * sms;
 }
 
-// The narrow split's kernel against the other tile of the invariant route profile. A CTA of that
-// tile has the rows of eight tokens over a split, 50 to 60 us at 512 keys however few they are; the
-// narrow split's has sixteen rows, for a fifth to a third of it. The other tile is the faster one
-// only where its CTAs are full of rows and the call needs more turns of the card than this many, in
-// halves, for each of the other tile's: 4.5 on GDDR6, 3 on GDDR7. On 1792 calls of eight boards (3
-// to 16 tokens, 1 to 28 thousand keys, four geometries) three are 2 to 3 % slower than with the
-// other tile, none more, and all together take 0.3 % more than with the better one of each.
-constexpr int kNarrowSplitHalfTurns = NINFERNO_BUILD_ARCH >= 120 ? 6 : 9;
-
-bool narrow_split_takes(int width, int group, int kv_heads, int batch, int splits,
-                        int multiprocessor_count) {
-    constexpr int tokens  = Int8KvCausalPlan::kTokenTile;
-    const int tiles       = causal_narrow_split_tiles(width, group);
-    const int token_tiles = (width + tokens - 1) / tokens;
-    if (tiles == 0) return false;
-    if (16 * tiles < tokens * group * token_tiles) return true;
-    const std::int64_t share = std::int64_t{batch} * kv_heads * splits;
-    const std::int64_t held =
-        std::int64_t{int8_kv_token_tile_ctas_per_sm(group)} * multiprocessor_count;
-    const std::int64_t turns = (share * token_tiles + held - 1) / held; // the other tile's
-    return 2 * share * tiles <= kNarrowSplitHalfTurns * turns * multiprocessor_count;
-}
 } // namespace
 
 Int8KvCausalPlan make_int8_kv_causal_plan(int heads, int kv_heads, int width, int batch,
@@ -77,8 +55,8 @@ Int8KvCausalPlan make_int8_kv_causal_plan(int heads, int kv_heads, int width, in
     // arithmetic does not follow the call's width or the rows beside it; splits aligned to keys.
     if (invariant) {
         const auto partition = CausalKvPartition::aligned_to_positions(envelope.max_visible_keys);
-        const bool narrow    = narrow_split_takes(width, heads / kv_heads, kv_heads, batch,
-                                                  partition.capacity, multiprocessor_count);
+        const bool narrow    = int8_kv_narrow_split_takes(width, heads / kv_heads, kv_heads, batch,
+                                                          partition.capacity, multiprocessor_count);
         return {.family         = Int8KvFamily::ParallelGrouped,
                 .query_heads    = heads,
                 .kv_heads       = kv_heads,

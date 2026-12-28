@@ -15,6 +15,10 @@
 #include <string>
 #include <vector>
 
+namespace ninferno {
+struct DeviceClass;
+}
+
 namespace ninferno::runtime {
 
 class Backend;
@@ -29,6 +33,11 @@ void validate_engine_options(const EngineOptions& options);
 // ops/generic/route_duel.h). They order the speed routes of the relative ranking: an exact engine
 // has none, and neither has one under another route policy.
 [[nodiscard]] bool takes_route_duels(const EngineOptions& options);
+// How the rounds of `board` give the companion's tile under these options (--round-tiles): Off
+// where no companion runs beside the decode graphs (--weight-walk, its rule, the graphs), in an
+// exact engine and under another route policy; and where the rounds would be timed (Auto) by a
+// start that times nothing (--start-timing off).
+[[nodiscard]] RoundTiles round_tiles_of(const EngineOptions& options, const DeviceClass& board);
 
 // The Engine's own entry, CPU-only and before the device: the route options checked
 // (ops::check_route_options: one that cannot be read is refused), then normalize_engine_options.
@@ -55,6 +64,9 @@ struct FamilyLoad {
     // decode-round price (interleave_cost.h).
     std::uint32_t routed_experts    = 0;
     std::uint32_t experts_per_token = 0;
+    // Waits for the weights the load has left on their way to the device, and tells the summary
+    // what they took. Nothing runs the model before. Empty: they are there.
+    std::function<void(LoadSummary&)> finish_weights;
 };
 
 // Loads and materializes one artifact of a family (the phases ArtifactInspect through
@@ -91,20 +103,22 @@ struct ContextResolution {
 // every width is its own class, above that the classes come from the route layer's own choice
 // points - the compiled C++ band edges, the loaded route table's breakpoints and the tile variants,
 // warmup_widths.h), the probe Programs that captured every decode graph class at the fitted
-// context, its time, the free Device memory it took for good (kernel code and the stack's local
-// memory, from a zero stack limit), and the CUDA stack limit before it (the driver's default) and
-// after it (S, the largest frame the plan launched) with the warm-up step that last raised it.
+// context, its time, the free Device memory it took for good (kernel code, the stack's local
+// memory, from a zero stack limit, and the graphs a driver keeps), and the CUDA stack limit before
+// it (the driver's default) and after it (S, the largest frame the plan launched) with the warm-up
+// step that last raised it.
 struct KernelWarmUpResolution {
     bool ran                             = false;
     std::uint32_t prefill_widths         = 0; // the covered range's upper edge (1..N)
-    std::vector<std::uint32_t> widths_run;    // the widths actually run, ascending (none when
-                                              // the loop was kept from an earlier start: then
-                                              // one decode request ran, #1299)
+    std::vector<std::uint32_t> widths_run;    // one width of every class of 1..N, ascending
     std::uint32_t graph_passes           = 0;
     double seconds                       = 0.0;
     std::size_t lasting_bytes            = 0;
+    std::size_t planned_bytes             = 0; // the selected rung's allowances for them
+    std::size_t allowance_bytes           = 0; // for the code and the stack, run or not
     std::size_t stack_limit_before_bytes = 0;
-    std::size_t stack_limit_bytes        = 0;
+    std::size_t stack_limit_bytes         = 0;
+    std::size_t stack_limit_planned_bytes = 0; // plan_frame_bytes
     std::string stack_limit_source;
     // Device memory the Host tier's pinning takes (page tables for the pinned bytes), measured and
     // reserved in the fit.
@@ -114,16 +128,6 @@ struct KernelWarmUpResolution {
     std::size_t graph_returned_bytes = 0;
     // Reserve added after a probe's graphs did not fit under the allowance (0 when they did).
     std::size_t graph_shortfall_bytes = 0;
-    // The width loop kept from an earlier start (warmup_cache.h). The warm-up is priced at what
-    // the plan reserved for it (reserve_bytes): this is that less what the loop left (or, kept,
-    // what the probe left).
-    bool from_cache                  = false;
-    std::size_t allowance_reserve_bytes = 0;
-    // What the plan reserved for the warm-up (the allowance, or the larger cold loop's bytes a kept
-    // record names), and whether its process had launched no kernel before (warmup_cache.h).
-    std::size_t reserve_bytes = 0;
-    bool cold                 = false;
-    std::string key_text; // its record's key (warmup_cache.h; empty: none kept)
 };
 
 // One served model: whatever its family, one execution under the one Program.

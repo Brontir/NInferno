@@ -36,11 +36,19 @@ render_tool_call_fallback(const RequestLogContext& context, const GenerationOutc
 [[nodiscard]] OperationalRecord render_response_failure(std::uint64_t request_id,
                                                         const RequestFailure& failure);
 [[nodiscard]] OperationalRecord render_throughput(const ThroughputReport& report);
+// The line of an interval that shows a decode graph, or several, whose companion gave up for the
+// first time (RuntimeStats::weight_walk_gave_up_graphs); none otherwise.
+[[nodiscard]] std::optional<OperationalRecord>
+render_companions_gave_up(const ThroughputReport& report);
 // The line an automatic KV pool short of every slot's full context logs at start (an explicit
 // --max-context, several slots, no --kv-capacity): its tokens of the whole pool it aimed for.
 // None when the pool holds every slot's context or the capacity is not that default.
 [[nodiscard]] std::optional<OperationalRecord>
 render_kv_shortfall(const ninferno::MemorySummary& memory, std::uint32_t max_concurrency);
+// The start's line of the host memory that the GPU reads: how much of it lies in pages of 2 MiB.
+// None where there is too little to tell of.
+[[nodiscard]] std::optional<OperationalRecord>
+render_host_memory(const ninferno::MemorySummary& memory);
 
 class OperationalLog {
 public:

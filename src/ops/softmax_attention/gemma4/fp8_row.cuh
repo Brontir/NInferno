@@ -76,6 +76,40 @@ __device__ __forceinline__ void gemma4_fp8_store(std::uint8_t* dst, const float 
     }
 }
 
+// One head row held by a full warp (E contiguous values a lane) in the Walsh-Hadamard basis, over
+// sqrt(D): the transform is orthogonal, so every q . k stays as it is. Q's and K's rows hold a few
+// values of 5 to 19 times their root mean square (Gemma 4 12B), and one scale a row rounds all the
+// others by those; in this basis the largest is some 3 times it, and int8 codes are 2 to 3 times
+// closer to the row (DECISIONS 144).
+template <int E>
+__device__ __forceinline__ void gemma4_turn_row(float (&x)[E], int lane) {
+#pragma unroll
+    for (int h = 1; h < E; h *= 2) {
+#pragma unroll
+        for (int j = 0; j < E; ++j) {
+            if ((j & h) == 0) {
+                const float a = x[j], b = x[j + h];
+                x[j]     = a + b;
+                x[j + h] = a - b;
+            }
+        }
+    }
+#pragma unroll
+    for (int h = 1; h < 32; h *= 2) {
+        const float sign = (lane & h) != 0 ? -1.0f : 1.0f;
+#pragma unroll
+        for (int j = 0; j < E; ++j) {
+            x[j] = __fmaf_rn(x[j], sign, __shfl_xor_sync(0xffffffffu, x[j], h));
+        }
+    }
+    constexpr float kNorm = E == 16  ? 0.044194173824159216f // 1 / sqrt(512)
+                            : E == 8 ? 0.0625f               // 1 / sqrt(256)
+                            : E == 4 ? 0.08838834764831843f  // 1 / sqrt(128)
+                                     : 0.125f;               // 1 / sqrt(64)
+#pragma unroll
+    for (int j = 0; j < E; ++j) { x[j] = __fmul_rn(x[j], kNorm); }
+}
+
 // Quantize one row held by a full warp (E values per lane) into codes at row_codes and its scale
 // at *row_scale (written by lane 0).
 template <int E>

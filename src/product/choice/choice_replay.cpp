@@ -304,6 +304,8 @@ json model_json(const ModelFacts& m) {
         {"input_table_params", m.input_table_params},
         {"input_table_bytes", m.input_table_bytes},
         {"layers", m.layers},
+        {"revisit_share", m.revisit_share},
+        {"head_params", m.head_params},
         {"hidden", m.hidden},
         {"prompt_tail_calls", m.prompt_tail_calls},
         {"kv_bytes_per_token", storage_table(m.kv_bytes_per_token, kKvStorages)},
@@ -342,6 +344,9 @@ ModelFacts model_of(const json& j) {
     read(m.input_table_params, j.at("input_table_params"));
     read(m.input_table_bytes, j.at("input_table_bytes"));
     read(m.layers, j.at("layers"));
+    // A record written before a looped schedule was priced has neither: every layer once.
+    if (j.contains("revisit_share")) { read(m.revisit_share, j.at("revisit_share")); }
+    if (j.contains("head_params")) { read(m.head_params, j.at("head_params")); }
     read(m.hidden, j.at("hidden"));
     read(m.prompt_tail_calls, j.at("prompt_tail_calls"));
     m.kv_bytes_per_token       = table_fn(j.at("kv_bytes_per_token"), "KV bytes", kKvStorages);

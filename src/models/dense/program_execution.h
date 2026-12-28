@@ -152,8 +152,9 @@ private:
     // The workspace a prefill chunk's split projection adds to its forward (a slice's linear or
     // linear_add); 0 when the projection is not split.
     [[nodiscard]] std::size_t prefill_tap_bytes(std::int32_t chunk) const;
-    // feature_projection(features) for features BF16 [taps*H, C] from the split projection:
-    // each tap's rows through its slice, summed in layer order into `out` BF16 [H, C].
+    // The split projection accepts interleaved BF16 [taps*H, C] or contiguous planes
+    // [H, W, B, taps] with C = W * B. Each tap's rows pass through its slice, summed in
+    // layer order into `out` BF16 [H, C].
     void project_features(WorkspaceArena& work, const Tensor& features, Tensor& out,
                           cudaStream_t stream) const;
 

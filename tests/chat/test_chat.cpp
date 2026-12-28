@@ -234,6 +234,20 @@ int test_conventions() {
     const auto mistral = resolve_conventions("[INST]x[/INST][TOOL_CALLS]");
     failures += check(!mistral.turns && mistral.tools.format == ToolCallFormat::MistralJson,
                       "mistral tools without turn markup");
+    // Mistral's reasoning models (Ministral 3 Reasoning, Mistral 5 Nano): the reasoning between
+    // [THINK] and [/THINK], both special tokens, and the answer right behind.
+    const auto thinker =
+        resolve_conventions("[INST]x[/INST][THINK]{{ r }}[/THINK]{{ c }}[TOOL_CALLS]f[ARGS]{}");
+    failures += check(thinker.reasoning && thinker.reasoning->name == "mistral_think" &&
+                          thinker.tools.format == ToolCallFormat::MistralJson,
+                      "mistral reasoning");
+    if (thinker.reasoning) {
+        const auto split = ninferno::chat::split_reasoning(
+            "[THINK]Two sentences.[/THINK]Air scatters blue light.", *thinker.reasoning);
+        failures += check(split.opened && split.closed && split.reasoning == "Two sentences." &&
+                              split.content == "Air scatters blue light.",
+                          "mistral reasoning split");
+    }
 
     // A start/message template whose assistant reasons in a message to itself (Muse Glimmer:
     // generation prompt "<|start|>assistant"; the model writes " to=self<|message|>", reasons,

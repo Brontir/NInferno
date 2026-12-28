@@ -106,10 +106,43 @@ read_host_memory(const std::filesystem::path& meminfo      = "/proc/meminfo",
 void require_pinned_host_fits(std::uint64_t pinned_bytes, const HostMemory& memory,
                               std::string_view what, std::string_view remedy);
 
+// A Host tier of the context cache by the bytes it pins.
+struct HostTierBytes {
+    std::uint32_t state_slots = 0;
+    std::uint64_t states      = 0; // of all its StateImages
+    std::uint64_t kv          = 0;
+};
+
+// "the context cache's Host tier (8 Host StateImages, 5.00 GiB; Host KV 20.00 GiB)", for messages.
+[[nodiscard]] std::string describe_host_tier(const HostTierBytes& tier);
+
+// Before an explicit Host tier is pinned: throws where it exceeds pinned_host_limit, with every
+// number and the most Host KV that fits beside its StateImages. The driver is no judge of it: it
+// takes the memory until the host has none and stops answering (#1745).
+void require_host_tier_fits(const HostTierBytes& tier, const HostMemory& memory);
+
+// Whether `spare` bytes more may be pinned beside a Host tier of which `pinned` bytes are pinned
+// already, and so are out of what `memory` has available: the same limit, over all of them.
+[[nodiscard]] bool fits_beside_host_tier(std::uint64_t spare, const HostTierBytes& tier,
+                                         std::uint64_t pinned, const HostMemory& memory) noexcept;
+
 // What to tell the user when the driver refused a pin: MemFree, Cached and the free pages above the
 // watermarks as they are now, why a full page cache refuses a pin MemAvailable allows (#480), and
 // what to do. Empty where the host memory cannot be read.
 [[nodiscard]] std::string pin_refusal_hint();
+
+// Whether a process's pages may lie where a device's pin may not hold them, by the texts of
+// /proc/zoneinfo and /proc/meminfo: in a block of the contiguous memory allocator (CMA) or in the
+// Movable zone (memory plugged in later, a virtual machine's). Linux gives such pages out like any
+// others and moves them when it is asked to pin them. The zones tell of CMA's blocks where
+// CmaTotal may not: Ubuntu's kernel 7.0.0-44 names 0 and has 17 GiB of them.
+[[nodiscard]] bool pages_may_need_moving(std::string_view zoneinfo, std::string_view meminfo);
+// This host's; false where neither can be read.
+[[nodiscard]] bool host_pages_may_need_moving();
+
+// What a pin that does not end says of itself: its bytes, how long it has taken, the kernel and the
+// pages it may have to move.
+[[nodiscard]] std::string slow_pin_text(std::uint64_t bytes, std::uint64_t seconds);
 
 // A Host tier of the context cache within a pinning budget: `state_slots` StateImages of
 // `image_bytes` each and `kv_bytes` of Host KV, both scaled down by the same factor (StateImages

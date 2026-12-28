@@ -974,8 +974,8 @@ struct BuildManifest {
 [[nodiscard]] bool volta_tiled_format(QType qtype);
 
 // Whether a call runs under the speed profile (decode, verify): neither inside a prefill
-// (prefill_routes_active) nor the invariant profile. Volta's HMMA kernel takes 17..32 tokens only
-// there (volta_hmma_max_tokens); the selector passes its ask's profile instead.
+// (prefill_routes_active) nor the invariant profile. Volta's HMMA kernel takes 17 tokens and more
+// only there (volta_hmma_max_tokens); the selector passes its ask's profile instead.
 [[nodiscard]] bool volta_speed_profile() noexcept;
 
 // The tiled route a call takes on a GPU without tensor mma.sync (Volta), from 17 tokens on, for a
@@ -1177,25 +1177,19 @@ struct PreparedActivation {
                                    std::int32_t ldx, std::int32_t k, std::int32_t tokens) noexcept;
 // ggml's q8_1 of x into `out` (ggml_vec_activation_bytes of it), described.
 PreparedActivation ggml_vec_quantize(const Tensor& x, void* out, cudaStream_t stream);
-
-// The SwiGLU (GeGLU: gelu) of a gate and an up weight on one x: out[r] = act(gate row r . x) *
-// (up row r . x) for `rows` rows from each half's `row`, out BF16 [>= rows, T]. Where both halves
-// take ggml's vector kernel at this T (the dense tuner's or the heuristic's route, as a call of
-// that half alone would), x is quantized once (or `prepared` carries it where it serves): a pair of
-// one format runs as one gated launch over both weights, a pair of two formats as the gate's
-// product into an FP32 plane and the up product multiplying it in its epilogue (no separate
-// activation kernel, the gate never rounded to BF16). False, with nothing launched, otherwise.
 // Whether the slice's launch can reuse the shared activation after the tuner has seen the
 // problem and the activation has been reserved in the workspace.
 [[nodiscard]] bool ggml_vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
                                         std::int32_t row, std::int32_t rows,
                                         std::size_t workspace_free, cudaStream_t stream);
 
-// The ggml matrix kernel's route for a call of `rows` rows of `weight` from `row` on x after the
-// dense tuner has timed it (ggml_vec_takes_tuned's matrix-kernel counterpart).
-[[nodiscard]] bool ggml_mmq_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
-                                        std::int32_t row, std::int32_t rows, cudaStream_t stream);
-
+// The SwiGLU (GeGLU: gelu) of a gate and an up weight on one x: out[r] = act(gate row r . x) *
+// (up row r . x) for `rows` rows from each half's `row`, out BF16 [>= rows, T]. Where the two run
+// as a pair on ggml's vector kernel (gated_pair_launches, route_authorities.h), x is quantized once
+// (or `prepared` carries it where it serves): a pair of one format runs as one gated launch over
+// both weights, a pair of two formats as the gate's product into an FP32 plane and the up product
+// multiplying it in its epilogue (no separate activation kernel, the gate never rounded to BF16).
+// False, with nothing launched, otherwise.
 struct PairHalf {
     const Weight* weight = nullptr;
     LinearPolicy policy  = LinearPolicy::A16Only;
@@ -1213,8 +1207,8 @@ struct PairHalf {
 // The gated pair on ggml's matrix kernel (its token band, or a prefill where both halves take it,
 // ggml_mmq_slice_tokens at a time; rows whole 128-row tiles): both halves' products into one FP32
 // [gate; up] plane from one quantization of x (two where the formats read different q8_1 layouts)
-// and the gated product in the epilogue. False, out untouched, where a half takes another route or
-// the workspace is short.
+// and the gated product in the epilogue. False, out untouched, where the halves run apart
+// (gated_pair_launches) or the workspace is short.
 bool ggml_mmq_gated_pair(const Tensor& x, const PairHalf& gate, const PairHalf& up,
                          std::int32_t rows, bool gelu, Tensor& out, WorkspaceArena& workspace,
                          cudaStream_t stream);
@@ -1328,9 +1322,6 @@ void clear_dense_tune();
 // is read only while --dense-tune times ("absent" when it does not exist yet). Each value
 // is "<file name> sha256:<hex of its bytes>". Empty while the tuner is off.
 [[nodiscard]] std::map<std::string, std::string> dense_tune_sources();
-// The same files whether or not the tuner is enabled yet: what a started engine's tuner reads
-// (the kernel warm-up record's key, which the dry run, whose tuner stays off, names the same).
-[[nodiscard]] std::map<std::string, std::string> dense_tune_file_sources();
 
 // What a call guarantees the route it runs on, beside its weight (#298): its activation's
 // alignment and stride, its tokens, rows, output segments and epilogue, and the workspace free to

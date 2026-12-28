@@ -20,7 +20,7 @@ bool launch_moe_w4a8_superblock(generic::WeightCodec codec, Stage stage, const G
         moe_w4a8_launch_codec<generic::W4a8Q6K>(stage, args, act, grid, stream);
         return true;
     case generic::WeightCodec::GgmlQ3K:
-        moe_w4a8_launch_codec<generic::W4a8Q3K>(stage, args, act, grid, stream);
+        moe_w4a8_launch_codec<W4a8Q3KHalf>(stage, args, act, grid, stream);
         return true;
     case generic::WeightCodec::GgmlQ2K:
         moe_w4a8_launch_codec<generic::W4a8Q2K>(stage, args, act, grid, stream);

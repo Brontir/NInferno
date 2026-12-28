@@ -279,6 +279,10 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
                      spec::shape_distance(entry->geometry, geometry) != 0.0)) {
                     entry = nullptr;
                 }
+                if (entry != nullptr) {
+                    const auto* trained = spec::Registry::builtin().qat_entry(*entry, target.repo);
+                    if (trained != nullptr) { entry = trained; }
+                }
             }
         }
         out.resolved = spec::resolve_planned_speculation(
@@ -286,12 +290,18 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
             target.repo.empty() || target.commit.empty()
                 ? std::string()
                 : HubRevision{target.repo, target.commit}.id(),
-            planned_rows(facts, out));
+            planned_rows(facts, out), facts.round_facts);
     } catch (const std::exception& error) {
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());
     }
     apply_builtin_default(out, gpu);
+    out.at_activations = [target = std::make_shared<const PlannedTarget>(target),
+                          gpu](ActivationMode mode) {
+        spec::GpuKey other = gpu;
+        other.activations  = mode;
+        return planned_subject(*target, other);
+    };
     return out;
 }
 
@@ -306,42 +316,49 @@ SpeculationSubject hub_quant_subject(const PlannedTarget& target, const spec::Gp
         present.drafter_downloads = true;
         out.attached_drafters     = declared_drafters(present).attached;
     } catch (const std::exception&) {} // the drafters not planned: none counted
+    out.at_activations = [target = std::make_shared<const PlannedTarget>(target), gpu, cached,
+                          spec_profile](ActivationMode mode) {
+        spec::GpuKey other = gpu;
+        other.activations  = mode;
+        return hub_quant_subject(*target, other, cached, spec_profile);
+    };
     return out;
 }
 
 PlannedSubjects::PlannedSubjects(PlannedTarget model, spec::GpuKey gpu, ConversionOf conversion_of,
                                  std::filesystem::path spec_profile, MtpOf mtp_of)
-    : model_(std::move(model)),
-      gpu_(std::move(gpu)),
-      conversion_of_(std::move(conversion_of)),
-      spec_profile_(std::move(spec_profile)),
-      mtp_of_(std::move(mtp_of)) {
+    : model_(std::move(model)), gpu_(std::move(gpu)), conversion_of_(std::move(conversion_of)),
+      spec_profile_(std::move(spec_profile)), mtp_of_(std::move(mtp_of)) {
     // A hub model's start attaches them, a local one's not, nor one that downloads none (a
     // drafter named with --drafter is downloaded all the same: declared_drafters keeps it alone).
     model_.with_drafters =
         !model_.repo.empty() && (model_.drafter_downloads || model_.named_drafter.has_value());
 }
 
-PlannedTarget PlannedSubjects::target_of(const std::string& quant,
-                                         const std::string& weights) const {
-    PlannedTarget target = model_;
-    target.weights       = weights;
-    target.quant         = quant;
+PlannedTarget PlannedSubjects::target_of(const std::string& quant, const std::string& weights,
+                                         const FileFacts& read) const {
+    PlannedTarget target     = model_;
+    target.weights           = weights;
+    target.quant             = quant;
+    target.facts.round_facts = read;
     if (mtp_of_ && !quant.empty()) {
         if (const auto mtp = mtp_of_(quant)) { target.facts.shape.builtin_mtp = *mtp; }
     }
     return target;
 }
 
-const SpeculationSubject& PlannedSubjects::of(const std::string& quant,
-                                              const std::string& weights) {
-    if (const auto it = made_.find(quant); it != made_.end()) { return it->second; }
+const SpeculationSubject& PlannedSubjects::of(const std::string& quant, const std::string& weights,
+                                              const FileFacts& read) {
+    const auto it = made_.find(quant);
+    if (it != made_.end() && (read == nullptr || it->second.read != nullptr)) {
+        return it->second.subject;
+    }
     const std::optional<std::filesystem::path> converted =
         conversion_of_ && !quant.empty() ? conversion_of_(quant) : std::nullopt;
-    return made_
-        .emplace(quant,
-                 hub_quant_subject(target_of(quant, weights), gpu_, converted, spec_profile_))
-        .first->second;
+    Kept made{read,
+              hub_quant_subject(target_of(quant, weights, read), gpu_, converted, spec_profile_)};
+    // In its place: a plan's inputs point at the subject.
+    return (made_[quant] = std::move(made)).subject;
 }
 
 const SpeculationSubject* PlannedSubjects::alone(const std::string& quant,
@@ -350,15 +367,20 @@ const SpeculationSubject* PlannedSubjects::alone(const std::string& quant,
         return nullptr;
     }
     if (conversion_of_ && !quant.empty() && conversion_of_(quant)) { return nullptr; }
-    if (const auto it = alone_.find(quant); it != alone_.end()) { return &it->second; }
-    PlannedTarget target = target_of(quant, weights);
+    const FileFacts& read = made_.at(quant).read; // `of` above made it
+    if (const auto it = alone_.find(quant); it != alone_.end() && it->second.read == read) {
+        return &it->second.subject;
+    }
+    PlannedTarget target = target_of(quant, weights, read);
     target.with_drafters = false;
-    return &alone_.emplace(quant, planned_subject(target, gpu_)).first->second;
+    Kept made{read, planned_subject(target, gpu_)};
+    return &(alone_[quant] = std::move(made)).subject;
 }
 
 std::function<const SpeculationSubject*(const QuantListing&)> PlannedSubjects::lookup() {
     return [this](const QuantListing& q) -> const SpeculationSubject* {
-        return q.drafter ? nullptr : &of(q.quant, q.weights);
+        return q.drafter ? nullptr
+                         : &of(q.quant, q.weights, q.table ? q.table->round_facts : nullptr);
     };
 }
 
@@ -367,16 +389,18 @@ spec::GpuKey gpu_key_of(const runtime::PlanDeviceFacts& device) {
     // The rates the configuration choice prices (choice::card_facts_of, which a host test of every
     // gpu_facts.json board calls on the same class; choice_card_of reads them back from the key).
     const choice::CardFacts card = choice::card_facts_of(d);
-    return spec::GpuKey{d.similarity_chain(),
-                        d.global_bytes,
-                        card.fp4,
-                        d.class_chain().size() - 1,
-                        card.sms,
-                        d.compute_capability(),
-                        d.facts.reference_clock_khz,
-                        card.dram_bytes_per_s / 1e9,
-                        card.l2_bytes,
-                        d.features.mma_slow};
+    spec::GpuKey key{d.similarity_chain(),
+                     d.global_bytes,
+                     card.fp4,
+                     d.class_chain().size() - 1,
+                     card.sms,
+                     d.compute_capability(),
+                     d.facts.reference_clock_khz,
+                     card.dram_bytes_per_s / 1e9,
+                     card.l2_bytes,
+                     d.features.mma_slow};
+    key.pci_device_id = d.pci_device_id;
+    return key;
 }
 
 bool per_request_of(const SpeculationAsk& ask, const SpeculationSubject* subject) {

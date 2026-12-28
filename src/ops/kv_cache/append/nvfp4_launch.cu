@@ -5,13 +5,14 @@
 #include "ops/kv_cache/append/nvfp4_kernel.cuh"
 
 #include <cstdint>
+#include <stdexcept>
 
 namespace ninferno::ops::detail {
 namespace {
 
 constexpr int kBlock = 256;
 
-template <typename Geometry, typename CacheView, typename Metadata>
+template <typename Geometry, bool MultiBatch, typename CacheView, typename Metadata>
 void launch_nvfp4_for(const Tensor& k, const Tensor& v, const Tensor& positions, CacheView cache,
                       Metadata metadata, cudaStream_t stream) {
     const auto tokens = static_cast<std::int32_t>(k.ne[2]);
@@ -19,7 +20,21 @@ void launch_nvfp4_for(const Tensor& k, const Tensor& v, const Tensor& positions,
     auto* cache_v     = static_cast<std::uint8_t*>(cache.v_pages.data);
     auto* scale_k     = static_cast<std::uint8_t*>(cache.k_scale_pages.data);
     auto* scale_v     = static_cast<std::uint8_t*>(cache.v_scale_pages.data);
-    if (tokens >= kKVCacheAppendPageTileMinTokens && Geometry::KVHeads == 2) {
+    const int batch   = MultiBatch ? k.ne[3] : 1;
+    const auto rows   = static_cast<std::int64_t>(tokens) * Geometry::KVHeads;
+    if (((reinterpret_cast<std::uintptr_t>(cache_v) | reinterpret_cast<std::uintptr_t>(cache_k)) &
+         3u) != 0) {
+        throw std::invalid_argument("kv_cache_append_nvfp4: a code plane off a 4-byte address");
+    }
+    if (kv_split_rotated_planes(rows * batch, device_class().sms)) {
+        const dim3 grid(static_cast<unsigned>(rows / kKVRotatedSplitWarps), 2, batch);
+        kv_cache_append_full_nvfp4_kernel<Geometry, Metadata, MultiBatch, true>
+            <<<grid, kKVRotatedSplitWarps * 32, 0, stream>>>(
+                static_cast<const __nv_bfloat16*>(k.data),
+                static_cast<const __nv_bfloat16*>(v.data),
+                static_cast<const std::int32_t*>(positions.data), metadata, cache_k, cache_v,
+                scale_k, scale_v, tokens);
+    } else if (!MultiBatch && tokens >= kKVCacheAppendPageTileMinTokens && Geometry::KVHeads == 2) {
         constexpr int TokensPerTile = 8;
         const int max_tiles         = div_up(tokens + TokensPerTile - 1, TokensPerTile);
         const dim3 grid(static_cast<unsigned>(max_tiles), static_cast<unsigned>(Geometry::KVHeads));
@@ -28,25 +43,27 @@ void launch_nvfp4_for(const Tensor& k, const Tensor& v, const Tensor& positions,
             static_cast<const std::int32_t*>(positions.data), metadata, cache_k, cache_v, scale_k,
             scale_v, tokens);
     } else {
-        constexpr int FillWarps       = kBlock / 32;
-        const std::int64_t fill_units = static_cast<std::int64_t>(tokens) * Geometry::KVHeads;
-        const int grid = static_cast<int>(div_up(fill_units, static_cast<std::int64_t>(FillWarps)));
-        kv_cache_append_full_nvfp4_kernel<Geometry, Metadata><<<grid, kBlock, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(k.data), static_cast<const __nv_bfloat16*>(v.data),
-            static_cast<const std::int32_t*>(positions.data), metadata, cache_k, cache_v, scale_k,
-            scale_v, tokens);
+        constexpr int FillWarps = kBlock / 32;
+        const dim3 grid(static_cast<unsigned>(div_up(rows, static_cast<std::int64_t>(FillWarps))),
+                        1, batch);
+        kv_cache_append_full_nvfp4_kernel<Geometry, Metadata, MultiBatch>
+            <<<grid, kBlock, 0, stream>>>(static_cast<const __nv_bfloat16*>(k.data),
+                                          static_cast<const __nv_bfloat16*>(v.data),
+                                          static_cast<const std::int32_t*>(positions.data),
+                                          metadata, cache_k, cache_v, scale_k, scale_v, tokens);
     }
     CUDA_CHECK(cudaGetLastError());
 }
 
-template <typename CacheView, typename Metadata>
+template <bool MultiBatch = false, typename CacheView, typename Metadata>
 void dispatch_nvfp4(const Tensor& k, const Tensor& v, const Tensor& positions, CacheView cache,
                     Metadata metadata, cudaStream_t stream) {
     if (k.ne[1] == KVCacheAppendD256Kv4::KVHeads) {
-        launch_nvfp4_for<KVCacheAppendD256Kv4>(k, v, positions, cache, metadata, stream);
+        launch_nvfp4_for<KVCacheAppendD256Kv4, MultiBatch>(k, v, positions, cache, metadata,
+                                                           stream);
         return;
     }
-    launch_nvfp4_for<KVCacheAppendD256Kv2>(k, v, positions, cache, metadata, stream);
+    launch_nvfp4_for<KVCacheAppendD256Kv2, MultiBatch>(k, v, positions, cache, metadata, stream);
 }
 
 } // namespace
@@ -69,23 +86,7 @@ void kv_cache_append_nvfp4_batch_launch(const Tensor& k, const Tensor& v, const 
             .table_stride = cache.block_tables.ne[0],
         };
         if (k.ne[3] > 1) {
-            const auto append = [&]<class G>() {
-                const dim3 grid(div_up(k.ne[2] * G::KVHeads, 8), 1, k.ne[3]);
-                kv_cache_append_full_nvfp4_kernel<G, PagedKVBatchMetadata<Masked>, true>
-                    <<<grid, kBlock, 0, stream>>>(
-                        static_cast<const __nv_bfloat16*>(k.data),
-                        static_cast<const __nv_bfloat16*>(v.data),
-                        static_cast<const std::int32_t*>(positions.data), metadata,
-                        static_cast<std::uint8_t*>(cache.k_pages.data),
-                        static_cast<std::uint8_t*>(cache.v_pages.data),
-                        static_cast<std::uint8_t*>(cache.k_scale_pages.data),
-                        static_cast<std::uint8_t*>(cache.v_scale_pages.data), k.ne[2]);
-            };
-            if (k.ne[1] == 4)
-                append.template operator()<KVCacheAppendD256Kv4>();
-            else
-                append.template operator()<KVCacheAppendD256Kv2>();
-            CUDA_CHECK(cudaGetLastError());
+            dispatch_nvfp4<true>(k, v, positions, cache, metadata, stream);
             return;
         }
         dispatch_nvfp4(k, v, positions, cache, metadata, stream);

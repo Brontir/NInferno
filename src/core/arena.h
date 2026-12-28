@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <stdexcept>
@@ -17,21 +18,22 @@ namespace ninferno {
 // on the arena, outside its scoped region and its capacity(). Each ticket returns to zero when its
 // grid ends, so a page zeroed once at construction stays valid across calls, layers and graph
 // replays in the arena's stream order. Two layers share a slot: each leaves it at zero.
-inline constexpr std::size_t kArenaTicketInts = 1056;
+inline constexpr std::size_t kArenaTicketInts = 3104;
 
-// The slots of the page: the generic MoE route ticket, the sparse MoE's D1 and S1 tickets, the GDN
+// The slots of the page (0 is free): the sparse MoE's D1 and S1 tickets, the GDN
 // control's (its kernel split in K), the units of Gemma 4's narrow attention
 // (ops/softmax_attention/gemma4/narrow.cuh), from kQwen4Hc the Qwen4 hyper-connection mix's
-// row-group tickets (16 of them, ops/qwen4_hc), and from kMoeCombine the fused combine's run
-// tickets (ops/moe kCombineTickets of them).
+// row-group tickets (16 of them, ops/qwen4_hc), from kMoeCombine the fused combine's run tickets
+// (ops/moe kCombineTickets of them), and from kMoeLogits the logits that the CTAs of a MoE's router
+// leave for the one that routes (ops/moe, eight tokens of 256 experts).
 namespace arena_tickets {
-inline constexpr int kMoeRoute    = 0;
 inline constexpr int kSparseD1    = 1;
 inline constexpr int kSparseS1    = 2;
 inline constexpr int kGdnControl  = 3;
 inline constexpr int kGemma4Weigh = 4;
 inline constexpr int kQwen4Hc     = 8;
 inline constexpr int kMoeCombine  = 32;
+inline constexpr int kMoeLogits   = 1056;
 } // namespace arena_tickets
 
 // What an owning DeviceArena keeps beside its scoped region, for the ops that run on it in its
@@ -172,10 +174,27 @@ private:
     std::size_t bytes_ = 0;
 };
 
+class HostPages;
+
+// Page-locked memory of the host. Whatever of it copies or kernels read in bulk comes from here:
+// the context cache's Host tier, a MoE model's experts under the offload, the buffers a file is
+// read into.
+//
+// From 2 MiB on, threads make its pages and the driver then pins them (core/host_pages.h): pages of
+// 2 MiB while the host has such pieces free, which the board reads up to twice as fast as the
+// driver's own of 4 KiB. A smaller buffer is the driver's, and so is any where the driver pins no
+// memory but its own (it may refuse under WSL 2), the system has no such pages (Windows), or the
+// host has too little memory left: then the driver decides, and says so.
 class PinnedHostBuffer {
 public:
-    // Throws PinnedHostError when the driver refuses the pin.
+    // Throws PinnedHostError when the driver refuses the pin, or the host has less memory left.
     explicit PinnedHostBuffer(std::size_t size_bytes);
+
+    // The same over the pages that `begin` started to make for it, if any.
+    PinnedHostBuffer(std::size_t size_bytes, std::unique_ptr<HostPages> begun);
+    // Starts making the pages of a buffer of so many bytes, for a caller with something to do
+    // meanwhile. Null where the driver will make them. The calling thread's device is the board's.
+    [[nodiscard]] static std::unique_ptr<HostPages> begin(std::size_t size_bytes);
     ~PinnedHostBuffer();
 
     PinnedHostBuffer(const PinnedHostBuffer&)            = delete;
@@ -183,16 +202,23 @@ public:
     PinnedHostBuffer(PinnedHostBuffer&& other) noexcept;
     PinnedHostBuffer& operator=(PinnedHostBuffer&& other) noexcept;
 
-    void* data() const noexcept;
+    void* data() const noexcept; // the host's address, and a copy's
+    // The board's own address of it, for a kernel. Throws where the driver maps none.
+    [[nodiscard]] void* device() const;
     std::size_t size() const noexcept;
 
 private:
+    void release() noexcept;
+
     void* data_       = nullptr;
     std::size_t size_ = 0;
+    std::unique_ptr<HostPages> pages_; // the memory, where the driver did not make it
 };
 
-// Pinned bytes this process holds in PinnedHostBuffers (the live ones).
+// Pinned bytes this process holds in PinnedHostBuffers (the live ones), and those of them that lie
+// in pages of 2 MiB.
 [[nodiscard]] std::size_t pinned_host_bytes() noexcept;
+[[nodiscard]] std::size_t pinned_host_large_bytes() noexcept;
 
 // The pins of the context cache's Host tier, owned by whoever measured them: the engine pins the
 // tier once while it plans (under the host's pin lock) and hands the pins on to the Program, which

@@ -1,5 +1,5 @@
 // Implements: include/ninferno/ops/gemma4_attention.h (gemma4_kv_copy)
-// Grid (blocks of rows, KV heads, k and v). A thread copies kCopyWords words in one round trip.
+// Grid (blocks of rows, KV heads, k and v). A thread copies 16 bytes.
 #include "ops/softmax_attention/gemma4/launch.h"
 
 #include "core/device.h" // CUDA_CHECK
@@ -10,7 +10,6 @@ namespace ninferno::ops::detail {
 namespace {
 
 constexpr int kCopyBlock = 256;
-constexpr int kCopyWords = 4; // of a thread, 16 bytes each
 
 struct CopySide {
     char* planes[2];  // k, v
@@ -28,45 +27,30 @@ struct CopyArgs {
     std::int32_t heads;
 };
 
-__global__ __launch_bounds__(kCopyBlock) void gemma4_kv_copy_kernel(const CopyArgs args) {
-    const int chunks = args.row_bytes / static_cast<int>(sizeof(uint4)); // of a row
-    const int head = static_cast<int>(blockIdx.y), plane = static_cast<int>(blockIdx.z);
-    const int first  = static_cast<int>(blockIdx.x) * kCopyBlock * kCopyWords;
+__global__
+__launch_bounds__(kCopyBlock) void gemma4_kv_copy_kernel(const __grid_constant__ CopyArgs args) {
+    // All supported row widths are powers of two in 16-byte chunks.
+    const int chunks = args.row_bytes / static_cast<int>(sizeof(uint4));
+    const int shift  = __ffs(chunks) - 1;
+    const int head = blockIdx.y, plane = blockIdx.z;
+    const int row = static_cast<int>(blockIdx.x) * (kCopyBlock >> shift) + (threadIdx.x >> shift);
+    if (row >= args.rows) return;
+    const int chunk  = threadIdx.x & (chunks - 1);
     const int newest = args.positions[args.tokens - 1];
-    const int from_head =
-        (args.from.bindings != nullptr ? args.from.bindings[0] : 0) * args.heads + head;
-    const int to_head = (args.to.bindings != nullptr ? args.to.bindings[0] : 0) * args.heads + head;
-    // The place of a position's row in a plane, as the scale planes count rows.
-    const auto row_of = [](const CopySide& side, int plane_head, int position) {
-        return static_cast<std::int64_t>(plane_head) * side.capacity + position % side.capacity;
+    // Both rings hold the copied suffix. Walking backwards from the last
+    // slot wraps at most once, even when the capacities are different.
+    const auto offset = [&](const CopySide& side) {
+        const int binding = side.bindings ? side.bindings[0] : 0;
+        const int start   = static_cast<unsigned>(newest) % static_cast<unsigned>(side.capacity);
+        const int at      = start - row;
+        const auto first = (static_cast<std::int64_t>(binding) * args.heads + head) * side.capacity;
+        return first + (at < 0 ? at + side.capacity : at);
     };
-
-    uint4 words[kCopyWords];
-#pragma unroll
-    for (int i = 0; i < kCopyWords; ++i) {
-        const int word = first + i * kCopyBlock + static_cast<int>(threadIdx.x),
-                  row  = word / chunks;
-        if (row < args.rows) {
-            words[i] = reinterpret_cast<const uint4*>(args.from.planes[plane] +
-                                                      row_of(args.from, from_head, newest - row) *
-                                                          args.row_bytes)[word % chunks];
-        }
-    }
-#pragma unroll
-    for (int i = 0; i < kCopyWords; ++i) {
-        const int word = first + i * kCopyBlock + static_cast<int>(threadIdx.x),
-                  row  = word / chunks;
-        if (row < args.rows) {
-            reinterpret_cast<uint4*>(args.to.planes[plane] +
-                                     row_of(args.to, to_head, newest - row) *
-                                         args.row_bytes)[word % chunks] = words[i];
-        }
-    }
-    const int row = first / chunks + static_cast<int>(threadIdx.x);
-    if (args.from.scales[plane] != nullptr &&
-        static_cast<int>(threadIdx.x) < kCopyBlock * kCopyWords / chunks && row < args.rows) {
-        args.to.scales[plane][row_of(args.to, to_head, newest - row)] =
-            args.from.scales[plane][row_of(args.from, from_head, newest - row)];
+    const auto from = offset(args.from), to = offset(args.to);
+    reinterpret_cast<uint4*>(args.to.planes[plane])[to * chunks + chunk] =
+        reinterpret_cast<const uint4*>(args.from.planes[plane])[from * chunks + chunk];
+    if (chunk == 0 && args.from.scales[plane]) {
+        args.to.scales[plane][to] = args.from.scales[plane][from];
     }
 }
 
@@ -95,8 +79,8 @@ void gemma4_kv_copy_launch(const Gemma4KvMove& from, const Gemma4KvMove& to,
     args.heads     = from.kv_heads;
     // A row is a power of two of words, at most 64 of them: a block's words are whole rows.
     const std::int32_t block_rows =
-        kCopyBlock * kCopyWords * static_cast<std::int32_t>(sizeof(uint4)) / args.row_bytes;
-    const dim3 grid((rows + block_rows - 1) / block_rows, args.heads, 2);
+        kCopyBlock * static_cast<std::int32_t>(sizeof(uint4)) / args.row_bytes;
+    const dim3 grid(1 + (rows - 1) / block_rows, args.heads, 2);
     gemma4_kv_copy_kernel<<<grid, kCopyBlock, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }

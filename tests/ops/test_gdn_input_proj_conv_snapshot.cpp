@@ -4,6 +4,7 @@
 #include "ninferno/ops/gdn_input_proj.h"
 #include "ninferno/ops/prefill_routes.h"
 
+#include "ops/gdn_input_proj/gdn_projected_conv.h"
 #include "ops/generic/registered_claim.h"
 #include "ops/input_projection_test_common.h"
 #include "ops/workspace_query.h"
@@ -48,7 +49,7 @@ inline constexpr std::int32_t kFullReferenceSamples = 1 << 20;
 
 std::int32_t snapshot_sample_count(std::int32_t tokens, bool full_reference = false) {
     if (full_reference) { return kFullReferenceSamples; }
-    return tokens <= 4 ? 32 : 7;
+    return enough_rows(static_cast<std::size_t>(tokens));
 }
 
 double silu_fp64(double value) {
@@ -725,6 +726,23 @@ int run_q4_q5() {
     for (const std::int32_t tokens : {32, 33, 64}) {
         failures += run_q4_q5_case(query_key, value_z_weight, tokens, tokens + 1);
     }
+    // A materialized projection through all three output planes.
+    {
+        const ops::ScopedInvariantRoutes invariant(true);
+        failures += run_q4_q5_case(query_key, value_z_weight, 5, 1, true);
+    }
+    // The source is in a later tile's output range, including the final
+    // partial tile. The first three state columns must still be the originals.
+    {
+        const ops::ScopedInvariantRoutes invariant(true);
+        for (int slot : {5, 9})
+            failures += run_q4_q5_case(query_key, value_z_weight, 9, slot, true);
+    }
+    // Prefetched tiles of two and three live columns at the end.
+    {
+        const ops::ScopedInvariantRoutes invariant(true);
+        for (int n : {10, 11}) failures += run_q4_q5_case(query_key, value_z_weight, n, n, true);
+    }
     // Every PDL-chained width, 10^4 NaN-filled replays each.
     for (const std::int32_t tokens : {1, 2, 3, 4, 5, 6}) {
         failures += run_q4_q5_pdl_replays(query_key, value_z_weight, tokens, 10000);
@@ -832,6 +850,27 @@ int run_q4_q5() {
                                               workspace, nullptr);
         },
         QType::Q4_G64_FP16);
+    // Give the convolution the already rounded projection. This separates
+    // tail and slot handling from the two upstream quantized dot products.
+    for (const int width : {8, 9, 10, 11}) {
+        constexpr int channels = kQueryRows + kKeyRows + kValueRows;
+        failures += run_batched_case(
+            "materialized BF16 B=3 masked", channels, kValueRows, kZRows, width, 3,
+            {width, width - 2, 1}, conv_weight, 0, kGdnInputProjConvSnapshotA16Tolerance,
+            [](int row, int column, const std::vector<float>& projected) {
+                return projected[static_cast<std::size_t>(column) * channels + row];
+            },
+            [](int, int, const std::vector<float>&) { return 0.0; },
+            [](const Tensor& x, const Tensor& conv, Tensor& state, const Tensor& valid,
+               const Tensor& initial, const Tensor& snapshot_base, Tensor& q, Tensor& k, Tensor& v,
+               Tensor& z, WorkspaceArena&) {
+                ops::detail::gdn_projected_conv_snapshot_launch(x, conv, state, valid, initial,
+                                                                snapshot_base, q, k, v, nullptr);
+                // Z bypasses this operation. Supply the harness with its zero control.
+                CUDA_CHECK(cudaMemsetAsync(z.data, 0, z.bytes(), nullptr));
+            },
+            QType::BF16);
+    }
     // One batched case with mixed valid prefixes whose aggregate column count is 48 (16 x 3). The
     // projection is routed once for the whole call from that aggregate column count - so this case
     // exercises the mixed valid prefixes and the exact-zero invalid tails, not three different

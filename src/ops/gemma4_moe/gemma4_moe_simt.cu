@@ -89,7 +89,6 @@ __device__ __forceinline__ float sum_over_row_lanes(float value) {
 // small-T call reproduces the decode route's logits.
 constexpr int kRouterThreads     = kHidden / 8;
 constexpr int kRouterWarps       = kRouterThreads / 32;
-constexpr int kRouterTokenChunk  = 16;
 constexpr int kRouterBlockTokens = 4;
 static_assert(kRouterThreads % 32 == 0);
 
@@ -97,7 +96,7 @@ __global__ __launch_bounds__(kRouterThreads) void router_simt_kernel(
     const __nv_bfloat16* __restrict__ x, int tokens, const __nv_bfloat16* __restrict__ router,
     const float* __restrict__ router_scale, float* __restrict__ dot_out,
     float* __restrict__ square_out) {
-    __shared__ float partial[kRouterWarps][kRouterTokenChunk][2];
+    __shared__ float partial[kRouterWarps][kRouterBlockTokens][2];
     if (threadIdx.x == 0) { pdl::trigger_dependents(); }
     const int expert = static_cast<int>(blockIdx.x);
     const int tid    = static_cast<int>(threadIdx.x);
@@ -121,36 +120,33 @@ __global__ __launch_bounds__(kRouterThreads) void router_simt_kernel(
     weight[6] *= s1.z;
     weight[7] *= s1.w;
 
-    for (int token0 = first; token0 < last; token0 += kRouterTokenChunk) {
-        const int count = min(kRouterTokenChunk, last - token0);
+    const int count = last - first;
 #pragma unroll
-        for (int item = 0; item < kRouterTokenChunk; ++item) {
-            if (item < count) {
-                float value[8];
-                bf16x8_to_float(
-                    load_vec<uint4>(x + static_cast<std::int64_t>(token0 + item) * kHidden + h),
-                    value);
-                const float dot    = warp_sum(dot8(weight, value));
-                const float square = warp_sum(dot8(value, value));
-                if (lane == 0) {
-                    partial[warp][item][0] = dot;
-                    partial[warp][item][1] = square;
-                }
+    for (int item = 0; item < kRouterBlockTokens; ++item) {
+        if (item < count) {
+            float value[8];
+            bf16x8_to_float(
+                load_vec<uint4>(x + static_cast<std::int64_t>(first + item) * kHidden + h), value);
+            const float dot = warp_sum(dot8(weight, value));
+            // Every expert reads the same token. Only one needs its norm.
+            const float square = expert == 0 ? warp_sum(dot8(value, value)) : 0.0F;
+            if (lane == 0) {
+                partial[warp][item][0] = dot;
+                partial[warp][item][1] = square;
             }
         }
-        __syncthreads();
-        if (tid < count) {
-            float dot    = 0.0F;
-            float square = 0.0F;
+    }
+    __syncthreads();
+    if (tid < count) {
+        float dot    = 0.0F;
+        float square = 0.0F;
 #pragma unroll
-            for (int source = 0; source < kRouterWarps; ++source) {
-                dot += partial[source][tid][0];
-                square += partial[source][tid][1];
-            }
-            dot_out[static_cast<std::int64_t>(token0 + tid) * kExperts + expert] = dot;
-            if (expert == 0) { square_out[token0 + tid] = square; }
+        for (int source = 0; source < kRouterWarps; ++source) {
+            dot += partial[source][tid][0];
+            if (expert == 0) square += partial[source][tid][1];
         }
-        __syncthreads();
+        dot_out[static_cast<std::int64_t>(first + tid) * kExperts + expert] = dot;
+        if (expert == 0) { square_out[first + tid] = square; }
     }
 }
 
@@ -463,18 +459,11 @@ __global__ __launch_bounds__(kGroupThreads) void small_t_group_kernel(
     pdl::wait_for_dependencies();
     __syncthreads();
     for (int token = warp; token < tokens; token += kGroupThreads / 32) {
-        float logit[4];
-        load_token_logits<1>(router, token, eps, logit);
-        const Top8 top = select_top8(logit);
-        if (lane == 0) {
-#pragma unroll
-            for (int k = 0; k < kTopK; ++k) {
-                const int assignment       = token * kTopK + k;
-                ids[assignment]            = top.id[k];
-                route_weights[assignment]  = top8_weight(top, k, expert_scale);
-                selected[assignment]       = top.id[k];
-                rank_in_expert[assignment] = atomicAdd(&count[top.id[k]], 1);
-            }
+        const int id = publish_group_rank<1>(router, token, eps, expert_scale, ids, route_weights);
+        if (lane < kTopK) {
+            const int assignment       = token * kTopK + lane;
+            selected[assignment]       = id;
+            rank_in_expert[assignment] = atomicAdd(&count[id], 1);
         }
     }
     __syncthreads();
@@ -746,14 +735,15 @@ __global__ __launch_bounds__(kDownSetsPerBlock * 32,
 }
 
 // S5: every token sums its eight expert results in rank order.
-__global__ __launch_bounds__(kHidden /
-                             8) void small_t_reduce_kernel(const float* expert_out,
-                                                           const int* packed_index,
-                                                           const float* route_weights,
-                                                           __nv_bfloat16* __restrict__ out) {
+template <int Threads>
+__global__ __launch_bounds__(Threads) void small_t_reduce_kernel(const float* expert_out,
+                                                                 const int* packed_index,
+                                                                 const float* route_weights,
+                                                                 __nv_bfloat16* __restrict__ out) {
     pdl::wait_for_dependencies();
     const int token = static_cast<int>(blockIdx.x);
-    const int h     = static_cast<int>(threadIdx.x) * 8;
+    const int h     = (static_cast<int>(blockIdx.y) * Threads + threadIdx.x) * 8;
+    static_assert(kHidden % (8 * Threads) == 0);
     float value[8]  = {};
 #pragma unroll
     for (int k = 0; k < kTopK; ++k) {
@@ -866,8 +856,14 @@ void launch_small_t(const Tensor& router_input, const Tensor& expert_input,
          dim3(kDownSetsPerBlock * 32), 0, stream},
         small_t_down_kernel, static_cast<const float*>(activation), static_cast<const int*>(meta),
         codes_of(weights.down), scales_of(weights.down), divisors_of(weights.down), expert_out));
+    // A CTA per token leaves only a handful of SMs busy during verification.
+    // The rank-order sums of different hidden channels are independent.
+    constexpr int stripe = 32;
+    const bool split     = tokens <= kSmallTMax;
+    const int threads    = split ? stripe : kHidden / 8;
+    const auto reduce = split ? small_t_reduce_kernel<stripe> : small_t_reduce_kernel<kHidden / 8>;
     CUDA_CHECK(pdl::launch_dependent(
-        {dim3(tokens), dim3(kHidden / 8), 0, stream}, small_t_reduce_kernel,
+        {dim3(tokens, kHidden / (8 * threads)), dim3(threads), 0, stream}, reduce,
         static_cast<const float*>(expert_out), static_cast<const int*>(packed_index),
         static_cast<const float*>(route_weights), static_cast<__nv_bfloat16*>(out.data)));
 }

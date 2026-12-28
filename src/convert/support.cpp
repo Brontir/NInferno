@@ -5,6 +5,7 @@
 #include "convert/dense.h"
 #include "convert/ggml_quants.h"
 #include "convert/gguf.h"
+#include "convert/gguf_headers.h"
 #include "convert/gguf_model.h"
 #include "convert/pyjson.h"
 #include "convert/qwen3_5.h"
@@ -17,7 +18,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
-#include <regex>
 #include <set>
 #include <stdexcept>
 
@@ -182,7 +182,7 @@ Support model_support(const SupportFacts& facts) {
     std::string unchecked;
     if (facts.gguf) {
         if (!facts.gguf_error.empty()) {
-            return refuse("model", "its GGUF header does not parse: " + facts.gguf_error);
+            return refuse("model", "its GGUF header cannot be read: " + facts.gguf_error);
         }
         const auto& arch = facts.gguf_architecture;
         if (arch.empty()) {
@@ -192,6 +192,11 @@ Support model_support(const SupportFacts& facts) {
         const auto& known = supported_gguf_architectures();
         if (std::find(known.begin(), known.end(), arch) == known.end()) {
             return refuse("model", "GGUF architecture '" + arch + "' is not one the engine runs");
+        }
+        if (facts.gguf_rotated) {
+            return refuse("model", "its weights are stored turned by a Walsh-Hadamard transform "
+                                   "(prism.hadamard.*): the engine does not turn a layer's input "
+                                   "yet, and without that the answers are noise");
         }
         // A Qwen3.5 GGUF that mixes NVFP4 matrices with other quantized GGML blocks (imatrix
         // NVFP4 releases: cdiamond/Qwen3.8-27B-iMatrix-NVFP4-MTP-GGUF): the NVFP4 recipes keep
@@ -311,6 +316,7 @@ namespace {
 
 // The header's matrices by encoding (SupportFacts::gguf_nvfp4_matrices, gguf_block_matrices).
 void count_gguf_matrices(const GgufFile& file, SupportFacts& out) {
+    out.gguf_rotated = out.gguf_rotated || gguf_rotated(file);
     for (const auto& tensor : file.tensors) {
         if (tensor.name == "dspine_codebook.weight") { out.dspine = true; }
         if (tensor.ne.size() < 2) { continue; }
@@ -322,71 +328,25 @@ void count_gguf_matrices(const GgufFile& file, SupportFacts& out) {
     }
 }
 
-// A GGUF file's facts from its header (the first bytes, read longer until the metadata fits).
+// A GGUF file's facts from its header.
 void read_gguf_facts(const fs::path& path, SupportFacts& out) {
     out.gguf = true;
     try {
-        const std::uint64_t size = fs::file_size(path);
-        for (const std::uint64_t want : {8ULL << 20, 64ULL << 20, 512ULL << 20}) {
-            const std::uint64_t n = std::min(want, size);
-            std::string bytes(static_cast<std::size_t>(n), '\0');
-            std::ifstream in(path, std::ios::binary);
-            in.read(bytes.data(), static_cast<std::streamsize>(n));
-            try {
-                const auto file = parse_gguf_head(reinterpret_cast<const std::byte*>(bytes.data()),
-                                                  bytes.size(), size, path.string());
-                const auto* arch = file.find("general.architecture");
-                out.gguf_architecture =
-                    arch && arch->is_string() ? arch->get<std::string>() : std::string();
-                count_gguf_matrices(file, out);
-                // A chat_template.jinja beside it is its template, as the converter reads it
-                // (and the hub facts count it).
-                std::error_code beside;
-                out.chat_template = file.has("tokenizer.chat_template") ||
-                                    fs::exists(path.parent_path() / "chat_template.jinja", beside);
-                // A base repository named (base_tokenizer's): its template, not known yet.
-                if (!*out.chat_template && gguf_metadata_base_repository(file.metadata)) {
-                    out.chat_template.reset();
-                }
-                return;
-            } catch (const GgufTruncated&) {
-                if (n == size) { throw; }
-            }
+        const GgufFile file = read_gguf_model_header(path, GgufArrays::Short);
+        const auto* arch    = file.find("general.architecture");
+        out.gguf_architecture =
+            arch && arch->is_string() ? arch->get<std::string>() : std::string();
+        count_gguf_matrices(file, out);
+        // A chat_template.jinja beside it is its template, as the converter reads it (and the hub
+        // facts count it).
+        std::error_code beside;
+        out.chat_template = file.has("tokenizer.chat_template") ||
+                            fs::exists(path.parent_path() / "chat_template.jinja", beside);
+        // A base repository named (base_tokenizer's): its template, not known yet.
+        if (!*out.chat_template && gguf_metadata_base_repository(file.metadata)) {
+            out.chat_template.reset();
         }
     } catch (const std::exception& error) { out.gguf_error = error.what(); }
-}
-
-// The other parts of a split GGUF model beside `first` (<stem>-00001-of-0000M.gguf): their headers'
-// matrices count too. A part that cannot be read leaves the counts as they are.
-void count_split_parts(const fs::path& first, SupportFacts& out) {
-    static const std::regex split(R"(^(.*)-00001-of-(\d{5})\.gguf$)", std::regex::icase);
-    std::smatch match;
-    const std::string name = first.filename().string();
-    if (!std::regex_match(name, match, split)) { return; }
-    const int parts = std::stoi(match[2].str());
-    for (int i = 2; i <= parts; ++i) {
-        char suffix[32];
-        std::snprintf(suffix, sizeof suffix, "-%05d-of-%05d.gguf", i, parts);
-        const fs::path part = first.parent_path() / (match[1].str() + suffix);
-        try {
-            const std::uint64_t size = fs::file_size(part);
-            for (const std::uint64_t want : {8ULL << 20, 64ULL << 20, 512ULL << 20}) {
-                const std::uint64_t n = std::min(want, size);
-                std::string bytes(static_cast<std::size_t>(n), '\0');
-                std::ifstream in(part, std::ios::binary);
-                in.read(bytes.data(), static_cast<std::streamsize>(n));
-                try {
-                    count_gguf_matrices(parse_gguf_head(reinterpret_cast<const std::byte*>(
-                                                            bytes.data()),
-                                                        bytes.size(), size, part.string()),
-                                        out);
-                    break;
-                } catch (const GgufTruncated&) {
-                    if (n == size) { throw; }
-                }
-            }
-        } catch (const std::exception&) {}
-    }
 }
 
 } // namespace
@@ -395,10 +355,7 @@ SupportFacts local_support_facts(const fs::path& path) {
     SupportFacts out;
     std::error_code ec;
     if (!fs::is_directory(path, ec)) {
-        if (ascii_lower(path.extension().string()) == ".gguf") {
-            read_gguf_facts(path, out);
-            if (out.gguf_error.empty()) { count_split_parts(path, out); }
-        }
+        if (ascii_lower(path.extension().string()) == ".gguf") { read_gguf_facts(path, out); }
         return out;
     }
     if (std::ifstream in(path / "config.json"); in) {
@@ -461,40 +418,37 @@ std::optional<SupportFacts> hub_support_facts(const std::string& spec,
         out.config = Json();
         out.library.clear();
         out.weight_dtypes.clear();
+        // The start's own model.
+        const auto model = [&] {
+            try {
+                return fetch_gguf_model_header(spec, options, GgufArrays::Short);
+            } catch (const GgufUnreadable&) {
+                // One file of a format this build does not read says nothing of the others.
+                if (!options.quant.empty() || !options.include.empty()) { throw; }
+                int tries        = 0;
+                FetchOptions one = options;
+                for (const RepoQuant& q : list_quants(spec, options).quants) {
+                    if (q.format != "gguf" || q.drafter || q.by_name || ++tries > 4) { continue; }
+                    one.quant = q.quant;
+                    try {
+                        return fetch_gguf_model_header(spec, one, GgufArrays::Short);
+                    } catch (const GgufUnreadable&) {}
+                }
+                throw;
+            }
+        };
         try {
-            for (const std::uint64_t bytes : {8ULL << 20, 32ULL << 20, 128ULL << 20}) {
-                const auto head = fetch_gguf_head(spec, options, bytes);
-                try {
-                    const auto file = parse_gguf_head(
-                        reinterpret_cast<const std::byte*>(head.bytes.data()), head.bytes.size(),
-                        head.size, head.path);
-                    const auto* arch = file.find("general.architecture");
-                    out.gguf_architecture =
-                        arch && arch->is_string() ? arch->get<std::string>() : std::string();
-                    count_gguf_matrices(file, out);
-                    // Without a template of its own, one its base model ships comes with the
-                    // tokenizer files (acquire.cpp, base_tokenizer): not known before.
-                    // The fetch takes a chat_template.jinja beside it as the template.
-                    out.chat_template = file.has("tokenizer.chat_template") || has_template;
-                    if (!*out.chat_template && gguf_metadata_base_repository(file.metadata)) {
-                        out.chat_template.reset();
-                    }
-                    // A split model's other parts: their matrices count too.
-                    for (std::size_t part = 1; part < head.parts; ++part) {
-                        for (const std::uint64_t more : {8ULL << 20, 32ULL << 20, 128ULL << 20}) {
-                            const auto next = fetch_gguf_head(spec, options, more, part);
-                            try {
-                                count_gguf_matrices(
-                                    parse_gguf_head(
-                                        reinterpret_cast<const std::byte*>(next.bytes.data()),
-                                        next.bytes.size(), next.size, next.path),
-                                    out);
-                                break;
-                            } catch (const GgufTruncated&) { continue; }
-                        }
-                    }
-                    break;
-                } catch (const GgufTruncated&) { continue; }
+            const GgufHeader header = model();
+            const auto* arch        = header.file.find("general.architecture");
+            out.gguf_architecture =
+                arch && arch->is_string() ? arch->get<std::string>() : std::string();
+            count_gguf_matrices(header.file, out);
+            // Without a template of its own, one its base model ships comes with the tokenizer
+            // files (acquire.cpp, base_tokenizer): not known before. The fetch takes a
+            // chat_template.jinja beside it as the template.
+            out.chat_template = header.file.has("tokenizer.chat_template") || has_template;
+            if (!*out.chat_template && gguf_metadata_base_repository(header.file.metadata)) {
+                out.chat_template.reset();
             }
         } catch (const std::exception& error) {
             if (is_gated) {

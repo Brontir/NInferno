@@ -26,6 +26,10 @@ ninferno_add_test(ninferno_convert_gguf_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gguf.cpp"
   LIBRARIES ninferno_convert)
 
+ninferno_add_test(ninferno_convert_gguf_headers_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gguf_headers.cpp"
+  LIBRARIES ninferno_convert)
+
 # The parity test runs the Python converter, which needs torch; point this at an interpreter
 # that has it (e.g. -DNINFERNO_CONVERT_PYTHON=<venv>/bin/python). Without torch it is skipped.
 set(NINFERNO_CONVERT_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH
@@ -74,9 +78,15 @@ ninferno_add_test(ninferno_convert_consume_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_consume.cpp"
   LIBRARIES ninferno_convert)
 
-# Which cached artifacts conversion revisions 4 to 7 convert again (convert/cache.h cache_current).
+# Which cached artifacts later conversion revisions convert again (convert/cache.h cache_current).
 ninferno_add_test(ninferno_convert_cache_revision_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_cache_revision.cpp"
+  LIBRARIES ninferno_convert)
+
+# A model converted where the token ranking is not found (DECISIONS 230): said, and mended by the
+# first start that finds it. A small checkpoint in a hub cache on disk. CPU, no hub.
+ninferno_add_test(ninferno_convert_lost_ranking_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_lost_ranking.cpp"
   LIBRARIES ninferno_convert)
 
 # Gemma 4 model properties (attention scale, GELU-tanh, plain-w RMSNorm, k_eq_v, KV sharing,
@@ -234,6 +244,14 @@ add_test(NAME ninferno_convert_nemotron_trunk_test
     $<TARGET_FILE:ninferno-convert> "${PROJECT_SOURCE_DIR}")
 ninferno_label_tests(ninferno_convert_nemotron_trunk_test LABELS host)
 set_tests_properties(ninferno_convert_nemotron_trunk_test PROPERTIES SKIP_RETURN_CODE 77)
+
+# A Mistral 5 Nano GGUF (llama.cpp's nemochonk) against the checkpoint it is written from: names,
+# row orders and gains undone, and every matrix of a mixed quantization kept in its own format.
+add_test(NAME ninferno_convert_nemochonk_test
+  COMMAND ${NINFERNO_CONVERT_PYTHON} -B "${CMAKE_CURRENT_LIST_DIR}/synthetic_nemochonk.py"
+    $<TARGET_FILE:ninferno-convert> "${PROJECT_SOURCE_DIR}")
+ninferno_label_tests(ninferno_convert_nemochonk_test LABELS host)
+set_tests_properties(ninferno_convert_nemochonk_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # A published NVFP4 output head (ModelOpt's lm_head of nvidia/Muse-Glimmer-30B-NVFP4) whose rows
 # end inside a 128-row scale tile: kept word for word by the dense recipes under every --vocab.

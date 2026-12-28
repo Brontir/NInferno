@@ -6,7 +6,9 @@
 //   - score_tokens: targets that see more keys than a row selects, in a prompt's chunks and 1, 6,
 //     17, 64 and 128 tokens a call, and in chunks of 128: the same log-probabilities;
 //   - generate: eight prompts alone, four and eight at once, plain and with MTP: the same tokens
-//     and log-probabilities.
+//     and log-probabilities;
+//   - a prompt closed while it is read and sent again, plain and with MTP: it goes on from what was
+//     read, with the tokens and log-probabilities of a cold run.
 // And the default mode's over INT8 keys (DECISIONS 163): a prompt that passes the context whose
 // keys a row selects all of, in calls of any width above 64 tokens, the same log-probabilities.
 
@@ -24,6 +26,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -382,29 +385,41 @@ struct Answer {
     bool operator==(const Answer&) const = default;
 };
 
-std::vector<Answer> answers(ninferno::Engine& engine,
-                            const std::vector<std::vector<TokenId>>& prompts, std::size_t streams) {
+Answer answer_of(const ninferno::GenerationResult& result) {
+    Answer answer;
+    answer.tokens.assign(result.generated_token_ids.begin(), result.generated_token_ids.end());
+    for (const auto& entry : result.logprobs) {
+        answer.logprobs.push_back(std::bit_cast<std::uint32_t>(entry.logprob));
+    }
+    return answer;
+}
+
+ninferno::RequestOptions greedy(bool reuse) {
     ninferno::RequestOptions request;
     request.execution.requested_output_tokens = 24;
-    request.execution.allow_prefix_reuse      = false;
+    request.execution.allow_prefix_reuse      = reuse;
     request.execution.sampling.temperature    = 0.0F;
     request.execution.sampling.logprobs       = 0;
+    return request;
+}
+
+void with_mtp(ninferno::EngineOptions& options, std::uint32_t draft) {
+    if (draft == 0) { return; }
+    options.speculative.backend       = ninferno::SpeculativeBackend::Mtp;
+    options.speculative.draft_tokens  = draft;
+    options.speculative.proposal_head = ninferno::ProposalHead::Full;
+}
+
+std::vector<Answer> answers(ninferno::Engine& engine,
+                            const std::vector<std::vector<TokenId>>& prompts, std::size_t streams) {
+    const ninferno::RequestOptions request = greedy(/*reuse=*/false);
     std::vector<Answer> out;
     for (std::size_t first = 0; first < prompts.size(); first += streams) {
         std::vector<ninferno::GenerationHandle> handles;
         for (std::size_t i = first; i < first + streams && i < prompts.size(); ++i) {
             handles.push_back(engine.submit(engine.prepare_tokens(prompts[i]), request));
         }
-        for (auto& handle : handles) {
-            const ninferno::GenerationResult result = handle.wait();
-            Answer answer;
-            answer.tokens.assign(result.generated_token_ids.begin(),
-                                 result.generated_token_ids.end());
-            for (const auto& entry : result.logprobs) {
-                answer.logprobs.push_back(std::bit_cast<std::uint32_t>(entry.logprob));
-            }
-            out.push_back(std::move(answer));
-        }
+        for (auto& handle : handles) { out.push_back(answer_of(handle.wait())); }
     }
     return out;
 }
@@ -416,11 +431,7 @@ void conversations(const fs::path& artifact) {
     std::vector<Answer> reference;
     for (const std::uint32_t draft : {0U, 3U}) {
         auto options = exact(artifact, 8, ninferno::KvCacheStorage::Int8Group64);
-        if (draft > 0) {
-            options.speculative.backend       = ninferno::SpeculativeBackend::Mtp;
-            options.speculative.draft_tokens  = draft;
-            options.speculative.proposal_head = ninferno::ProposalHead::Full;
-        }
+        with_mtp(options, draft);
         ninferno::Engine engine(options);
         for (const std::size_t streams : {1U, 4U, 8U}) {
             const auto got = answers(engine, prompts, streams);
@@ -436,6 +447,49 @@ void conversations(const fs::path& artifact) {
                   std::to_string(streams) + " at once" + (draft > 0 ? " with mtp:3" : "") + ": " +
                       std::to_string(same) + " of 8 answers as alone, log-probabilities included");
         }
+    }
+}
+
+// A client closes the connection when the engine has read four of a prompt's two dozen calls, and
+// sends the prompt again. With MTP every other client asks for log-probabilities, and those
+// requests do not draft.
+void closed_prompts(const fs::path& artifact) {
+    constexpr std::uint32_t kPrompts = 8, kRead = 512;
+    Model random;
+    for (const std::uint32_t draft : {0U, 3U}) {
+        auto options          = exact(artifact, 1, ninferno::KvCacheStorage::Int8Group64);
+        options.prefill_chunk = 128;
+        with_mtp(options, draft);
+        ninferno::Engine engine(options);
+        std::uint32_t kept = 0, same = 0, drafted = 0;
+        for (std::uint32_t i = 0; i < kPrompts; ++i) {
+            const auto tokens   = random_tokens(random, 3000 + 61 * static_cast<int>(i));
+            const auto computed = [&] { return engine.runtime_stats().computed_prefill_tokens; };
+            const auto read     = computed() + kRead;
+            ninferno::RequestOptions request = greedy(/*reuse=*/true);
+            if (i % 2 == 0) { request.execution.sampling.logprobs.reset(); }
+            {
+                const ninferno::GenerationHandle closed =
+                    engine.submit(engine.prepare_tokens(tokens), request);
+                while (computed() < read) { std::this_thread::yield(); }
+            }
+            const ninferno::GenerationResult again =
+                engine.generate(engine.prepare_tokens(tokens), request);
+            request.execution.allow_prefix_reuse = false;
+            const ninferno::GenerationResult cold =
+                engine.generate(engine.prepare_tokens(tokens), request);
+            kept += again.reused_prompt_tokens >= kRead;
+            same += answer_of(again) == answer_of(cold);
+            drafted += again.speculative.drafted_tokens != 0;
+        }
+        const std::string what = draft > 0 ? " with mtp:3" : "";
+        // The connection may close a call later than its client meant to, but not two dozen.
+        check(kept == kPrompts, std::to_string(kept) + " of 8 closed prompts sent again" + what +
+                                    " go on from what was read");
+        check(same == kPrompts, std::to_string(same) + " of 8 answers" + what +
+                                    " as a cold run's, log-probabilities included");
+        check(drafted == (draft > 0 ? kPrompts / 2 : 0),
+              std::to_string(drafted) + " of them drafted");
     }
 }
 
@@ -458,6 +512,7 @@ int main() {
         scores(options.out, ninferno::KvCacheStorage::Int8Group64, "INT8");
         scores(options.out, ninferno::KvCacheStorage::Fp8E4M3Row256, "FP8");
         conversations(options.out);
+        closed_prompts(options.out);
         default_scores(options.out);
         result = failures == 0 ? 0 : 1;
     } catch (const std::exception& error) { std::cerr << "error: " << error.what() << '\n'; }

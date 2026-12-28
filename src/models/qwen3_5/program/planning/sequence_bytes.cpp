@@ -43,30 +43,6 @@ TensorLayout add_tensor(LayoutBuilder& builder, DType dtype,
     return builder.add_tensor(dtype, shape, kArenaAlign, label);
 }
 
-template <class ProfileAllowance>
-std::size_t graph_topology_allowance(const std::vector<GraphExecutionProfile>& profiles,
-                                     ProfileAllowance&& profile_allowance, const char* label) {
-    std::vector<std::pair<std::uint32_t, std::size_t>> classes;
-    for (const GraphExecutionProfile profile : profiles) {
-        const std::size_t allowance = profile_allowance(profile);
-        const auto existing = std::find_if(classes.begin(), classes.end(), [&](const auto& entry) {
-            return entry.first == profile.topology_class;
-        });
-        if (existing == classes.end()) {
-            classes.emplace_back(profile.topology_class, allowance);
-        } else {
-            existing->second = std::max(existing->second, allowance);
-        }
-    }
-
-    std::size_t total = 0;
-    for (const auto& [topology_class, allowance] : classes) {
-        (void)topology_class;
-        total = checked_add(total, allowance, label);
-    }
-    return total;
-}
-
 ProgramBufferShape program_buffers_of(const StateShape& shape) {
     return {.hidden        = shape.hidden,
             .output_rows   = shape.output_rows,
@@ -588,7 +564,9 @@ PersistentLayout inkling2_layout(const StateShape& shape, const SequencePlanImpl
     return out;
 }
 
-PersistentLayout plan_persistent_layout(const StateShape& shape, const SequencePlanImpl& plan) {
+namespace {
+
+PersistentLayout family_layout(const StateShape& shape, const SequencePlanImpl& plan) {
     switch (shape.family) {
     case StateFamily::Qwen35:
     case StateFamily::Qwen4:
@@ -603,6 +581,14 @@ PersistentLayout plan_persistent_layout(const StateShape& shape, const SequenceP
         return inkling2_layout(shape, plan);
     }
     throw std::logic_error("unknown state family");
+}
+
+} // namespace
+
+PersistentLayout plan_persistent_layout(const StateShape& shape, const SequencePlanImpl& plan) {
+    PersistentLayout out = family_layout(shape, plan);
+    out.model            = shape;
+    return out;
 }
 
 void validate_ring_decoder_storage(const EngineOptions& options, std::string_view family) {
@@ -831,55 +817,33 @@ void plan_graph_allowance(SequencePlanImpl& plan, bool graph_memory_held) {
     plan.graph_allowance_bytes = 0;
     plan.launch_window_graph_bytes.clear();
     if (!plan.use_cuda_graph || graph_memory_held) { return; }
-    // Definitions remain per execution profile, but only one executable is instantiated for each
-    // reachable node-topology class: the allowance is a bound per instantiated class. Measured
-    // (ninferno-serve's startup ledger: allowance - (free after startup - planned slack); every
-    // graph is captured at startup, memory does not grow while serving): an ordinary class takes
-    // 2-9 MiB, an MTP or DFlash class 3-7 MiB, whatever the visible length (Qwen 3.6 35B MTP C=8 at
-    // 262,144 tokens: 34 MiB in all; Gemma 4 26B MTP C=8: 103 MiB). The bounds keep about twice the
-    // largest. The driver and module state every engine materializes besides (7-31 MiB) is the
-    // automatic KV headroom's (kDefaultKvCapacityHeadroomBytes). Every generation engine captures
-    // the plain decode graphs (a speculative engine runs a request whose acceptance watchdog
-    // tripped through them).
-    constexpr std::uint64_t kOrdinaryClassBytes    = 12ULL * kMiB;
-    constexpr std::uint64_t kSpeculativeClassBytes = 16ULL * kMiB;
-    plan.graph_allowance_bytes =
-        checked_mul(kOrdinaryClassBytes, plan.max_concurrency, "ordinary exact-b graph allowance");
+    // An executable for each batch and shape of a round, of the bytes the driver keeps for its
+    // nodes (graph_profiles.h), and a step of the driver's pools, which grow by 2 MiB: every graph
+    // is captured at the start, and memory does not grow while serving. A generation engine
+    // captures the plain steps too: a speculative one runs a request whose acceptance watchdog
+    // tripped through them.
+    constexpr std::size_t kDriverPoolSteps = 4 * kMiB;
+    const GraphRules rules                 = graph_rules(plan);
+    const auto round_bytes                 = [&](const CapturedRound& round) {
+        return graph_bytes(rules, graph_profiles(rules, round));
+    };
+    plan.graph_allowance_bytes = kDriverPoolSteps;
+    for (std::uint32_t batch = 1; batch <= plan.max_concurrency; ++batch) {
+        plan.graph_allowance_bytes =
+            checked_add(plan.graph_allowance_bytes, round_bytes({.batch = batch}), "plain graphs");
+    }
     // One set of speculative graphs per launch window, for the speculative batches it runs
     // under the load bounds (launch_window_batches: at most the widest speculative launch,
     // below a bound of 0; a depth only a bound asks from that bound's lanes; a window deeper
     // than every bound from a step's rows on, not at that many rows).
     plan.launch_window_graph_bytes.assign(plan.launch_windows.size(), 0);
     for (std::size_t w = 0; w < plan.launch_windows.size(); ++w) {
-        const std::uint32_t window = plan.launch_windows[w];
-        const std::uint32_t mask   = plan.launch_window_batches.at(w);
-        const std::uint32_t last   = plan.speculative_batch_limit;
-        std::size_t& window_bytes  = plan.launch_window_graph_bytes[w];
-        if (plan.speculative_backend == SpeculativeBackend::Mtp) {
-            const auto profiles                   = mtp_graph_profiles(plan.capacity, window);
-            const std::size_t per_batch_allowance = graph_topology_allowance(
-                profiles, [](GraphExecutionProfile) { return kSpeculativeClassBytes; },
-                "MTP graph allowance");
-            std::uint32_t batches = 0;
-            for (std::uint32_t batch_size = 1; batch_size <= last; ++batch_size) {
-                batches += window_runs_batch(mask, batch_size) ? 1U : 0U;
-            }
-            window_bytes = checked_mul(per_batch_allowance, batches, "MTP exact-b graph allowance");
-        } else {
-            for (std::uint32_t batch_size = 1; batch_size <= last; ++batch_size) {
-                if (!window_runs_batch(mask, batch_size)) { continue; }
-                const auto profiles =
-                    plan.launch_window_shapes.at(w).alone // graphs.cpp window_profiles
-                        ? mtp_graph_profiles(plan.capacity, window)
-                        : dflash_graph_profiles(plan.speculative_backend, plan.capacity, window,
-                                                batch_size);
-                window_bytes        = checked_add(
-                    window_bytes,
-                    graph_topology_allowance(
-                        profiles, [](GraphExecutionProfile) { return kSpeculativeClassBytes; },
-                        "DFlash graph allowance"),
-                    "DFlash exact-b graph allowance");
-            }
+        std::size_t& window_bytes = plan.launch_window_graph_bytes[w];
+        for (std::uint32_t batch = 1; batch <= plan.speculative_batch_limit; ++batch) {
+            if (!window_runs_batch(plan.launch_window_batches.at(w), batch)) { continue; }
+            window_bytes = checked_add(
+                window_bytes, round_bytes(captured_round(plan.launch_window_shapes, w, batch)),
+                "speculative graphs");
         }
         plan.graph_allowance_bytes =
             checked_add(plan.graph_allowance_bytes, window_bytes, "speculative graphs");

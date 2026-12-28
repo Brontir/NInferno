@@ -1,3 +1,4 @@
+#include "ops/softmax_attention/common/causal_geometry.h"
 #include "core/device_traits.h"
 #include "product/plan/plan_facts.h"
 
@@ -19,6 +20,7 @@
 #include "core/machine_facts.h"
 #include "core/moe_w4a8_blocks.h"
 #include "core/weight_view.h"
+#include "spec/artifact_round_facts.h"
 #include "spec/pairs.h"
 
 #include <cuda_runtime.h>
@@ -32,6 +34,7 @@
 #include <limits>
 #include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <functional>
@@ -140,6 +143,9 @@ struct Geometry {
     // Inkling 2: its convolution history's channels a visit slot (keys, values, the attention and
     // the expert outputs). Its full_layers / sliding_layers count visit slots, not layers.
     std::int32_t conv_channels = 0;
+    // The layer visits a token makes beyond one a layer (Inkling 2's looped core: PlanTargetShape::
+    // revisit_share over the layers).
+    double revisits = 0;
     // Qwen4 (qwen4_extras): the hyper-connection streams and their mixers' rank, the QSA indexer's
     // query heads and key width, and the PLE convolution's history rows (0: no PLE layer).
     std::uint32_t hc_streams = 0, hc_low_rank = 0, indexer_heads = 0, indexer_key = 0;
@@ -271,6 +277,10 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
     s.hidden        = static_cast<std::int32_t>(g.hidden);
     s.output_rows   = static_cast<std::int32_t>(g.vocab);
     s.public_tokens = static_cast<std::int32_t>(g.vocab);
+    s.layers        = g.layers;
+    s.query_heads   = static_cast<std::int32_t>(g.query_heads);
+    s.experts       = g.experts > 1 && g.experts_used > 0;
+    s.layer_inputs  = g.ple_width > 0 && s.family == models::StateFamily::Gemma4;
     s.full_layers   = g.full_layers;
     s.kv_heads      = per_layer(g.full_kv_total, g.full_layers);
     s.head_dim      = static_cast<std::int32_t>(g.full_key);
@@ -315,6 +325,7 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
             return "an Inkling 2 model without sliding visits or convolution channels";
         }
         s.recurrent_layers = s.full_layers + s.sliding_layers;
+        s.layers           = s.recurrent_layers;
         s.conv_channels    = g.conv_channels;
         return {};
     }
@@ -330,6 +341,10 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
             return "the hyper-connection or QSA indexer geometry is unknown";
         }
         s.indexer_width = static_cast<std::int32_t>(g.indexer_key / g.indexer_ratio);
+        if (s.head_dim == ops::detail::kCausalHeadDim &&
+            ops::detail::causal_geometry_supported(s.query_heads, s.kv_heads)) {
+            s.indexer_dense_keys = g.indexer_top_k + g.indexer_ratio - 1;
+        }
         s.hc_streams    = static_cast<std::int32_t>(g.hc_streams);
         // The program's hidden is the whole residual (streams x hidden: the prefill and round
         // hidden buffers and the continuation hidden, which the MTP head reads), as the start's
@@ -347,6 +362,8 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
             return "the recurrent mixers' geometry is unknown";
         }
         s.recurrent_layers = g.recurrent_layers;
+        s.layers           = s.full_layers + s.recurrent_layers;
+        if (g.nemochonk_index_key != 0) { s.indexer_dense_keys = g.indexer_top_k; }
         s.value_heads      = static_cast<std::int32_t>(heads);
         s.value_dim = static_cast<std::int32_t>(static_cast<std::uint64_t>(g.ssm_inner) / heads);
         s.key_heads = static_cast<std::int32_t>(g.ssm_groups);
@@ -520,6 +537,10 @@ PlanSourceFacts finish(const Geometry& g, std::uint64_t weight_bytes, runtime::W
         m.params += qwen4;
         s.active_params        = a + r * mixer + f * (dense + shared + taken) + table + qwen4;
         s.routed_expert_params = f * routed;
+        // A looped schedule: a token runs each of its layers' linears once more a revisit (the
+        // parameter counts above stay the weights', each once).
+        s.revisit_share = g.revisits / g.layers;
+        for (runtime::PlanLinear& l : m.linears) { l.per_token *= 1 + s.revisit_share; }
     }
     return out;
 }
@@ -527,8 +548,9 @@ PlanSourceFacts finish(const Geometry& g, std::uint64_t weight_bytes, runtime::W
 // ---- GGUF.
 
 // The dense architectures of gguf_model.cpp's kDenseArchs (their GGUF names).
-constexpr std::string_view kDenseGgufArchs[] = {
-    "llama", "qwen2", "qwen3", "granite", "olmo2", "smollm3", "mistral3", "phi3", "muse-glimmer"};
+constexpr std::string_view kDenseGgufArchs[] = {"llama",   "qwen2",       "qwen3",   "qwen3vl",
+                                                "granite", "olmo2",       "smollm3", "mistral3",
+                                                "phi3",    "muse-glimmer"};
 
 // Which layers slide, as llama.cpp's load_swa_pattern and gguf_model.cpp read it: one flag per
 // layer, or a period n (every n-th layer full; 0: all sliding), else the period llama.cpp sets for
@@ -562,13 +584,16 @@ std::vector<bool> gguf_sliding(const json& metadata, const std::string& arch, st
 // Inkling 2's state is a slot a visit of its looped schedule (models/inkling2/config.cpp
 // visit_schedule): layers [0, core_start) once, the core `passes` times, the rest once. The state
 // counts those visits by kind (8 full and 40 sliding for Inkling-2-Mini's 24 layers); the
-// parameter counts keep the physical layers. `full[i]`: layer i attends over the whole context.
+// parameter counts keep the physical layers, and `revisits` says how many visits a token makes
+// beyond one a layer (what a step runs, reads and computes more than the layers once: finish).
+// `full[i]`: layer i attends over the whole context.
 void inkling2_visits(const std::vector<bool>& full, std::uint32_t start, std::uint32_t end,
                      std::uint32_t passes, double heads, double kv, double dim, Geometry& g) {
     std::uint32_t full_visits = 0, sliding_visits = 0;
     for (std::size_t i = 0; i < full.size(); ++i) {
         const std::uint32_t times = i >= start && i < end ? std::max<std::uint32_t>(1, passes) : 1;
         (full[i] ? full_visits : sliding_visits) += times;
+        g.revisits += times - 1;
     }
     g.full_layers             = full_visits;
     g.sliding_layers          = sliding_visits;
@@ -582,8 +607,11 @@ void inkling2_visits(const std::vector<bool>& full, std::uint32_t start, std::ui
 }
 
 // `has_tensor` (the file's tensor table, when read): a layer without its own value projection keeps
-// its keys as its values (Gemma 4's full layers, attention_k_eq_v: gguf_model.cpp).
-Geometry geometry_of_gguf(const json& md, const std::function<bool(const std::string&)>& has_tensor = nullptr) {
+// its keys as its values (Gemma 4's full layers, attention_k_eq_v: gguf_model.cpp). `tokens`: how
+// many the tokenizer has, where `md` leaves their list out.
+Geometry geometry_of_gguf(const json& md,
+                          const std::function<bool(const std::string&)>& has_tensor = nullptr,
+                          std::uint64_t tokens                                      = 0) {
     Geometry g;
     g.architecture = md.value("general.architecture", std::string());
     if (g.architecture.empty()) { return g; }
@@ -601,6 +629,8 @@ Geometry geometry_of_gguf(const json& md, const std::function<bool(const std::st
     if (const auto it = md.find("tokenizer.ggml.tokens");
         g.vocab == 0 && it != md.end() && it->is_array()) {
         g.vocab = static_cast<std::uint32_t>(it->size());
+    } else if (g.vocab == 0) {
+        g.vocab = static_cast<std::uint32_t>(tokens);
     }
     const std::size_t layers = g.layers;
     const bool has_kv        = md.contains(p + "attention.head_count_kv");
@@ -1544,12 +1574,69 @@ ArtifactFormats artifact_formats(const artifact::Directory& dir) {
 
 namespace {
 std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& head);
+
+// A tensor's weights in the pass that reads them (spec::PassFacts), its matrix among the linears of
+// its shape and format; a bank of routed experts ([k, n, experts]) apart.
+void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool expert, bool head) {
+    const auto values = static_cast<double>(t.elements());
+    (expert ? pass.expert_bytes : pass.bytes) += static_cast<double>(t.bytes);
+    (expert ? pass.expert_params : pass.params) += values;
+    if (t.name.ends_with(".ssm_out.weight") && !t.ne.empty()) {
+        pass.recurrent += static_cast<double>(t.ne[0]);
+    }
+    if (t.ne.size() < 2 || t.ne[0] < 32 || !t.name.ends_with(".weight")) { return; }
+    const spec::LinearGroup one{.format = spec::facts_format(format_of_ggml(t.type)),
+                                .n      = static_cast<std::int64_t>(t.ne[1]),
+                                .k      = static_cast<std::int64_t>(t.ne[0]),
+                                .count  = static_cast<std::int32_t>(t.ne.size() > 2 ? t.ne[2] : 1),
+                                .head   = head,
+                                .expert = expert,
+                                .a16    = head};
+    const auto same = std::find_if(pass.linears.begin(), pass.linears.end(), [&](const auto& g) {
+        return g.format == one.format && g.n == one.n && g.k == one.k && g.head == one.head &&
+               g.expert == one.expert;
+    });
+    if (same != pass.linears.end()) {
+        same->count += one.count;
+    } else {
+        pass.linears.push_back(one);
+    }
+}
+
+// PlanSourceFacts::round_facts from the passes add_weights filled: the layers, the output head (the
+// token table where the two are tied) and the NextN layers. Null without layers or a head.
+std::shared_ptr<const spec::RoundFacts> round_facts_of(spec::PassFacts layers, spec::PassFacts head,
+                                                       spec::PassFacts mtp, const Geometry& g) {
+    if (layers.bytes <= 0 || head.bytes <= 0) { return nullptr; }
+    const auto routed = [&](spec::PassFacts& p) {
+        if (p.expert_bytes <= 0) { return true; }
+        p.experts      = static_cast<std::int32_t>(g.experts);
+        p.experts_used = static_cast<std::int32_t>(g.experts_used);
+        return p.experts > 0 && p.experts_used > 0 && p.experts_used <= p.experts;
+    };
+    if (!routed(layers) || !routed(mtp)) { return nullptr; }
+    auto out    = std::make_shared<spec::RoundFacts>();
+    out->target = std::move(layers);
+    out->target.bytes += head.bytes;
+    out->target.params += head.params;
+    out->target.linears.insert(out->target.linears.end(), head.linears.begin(), head.linears.end());
+    if (mtp.bytes > 0) {
+        out->drafters.emplace(
+            "mtp",
+            spec::DraftFacts{.pass = std::move(mtp), .rows = 1, .per_draft = true, .head = head});
+    }
+    out->head = std::move(head);
+    return out;
+}
 } // namespace
 
 PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t file_bytes) {
     std::set<std::string> names;
     for (const auto& t : head.tensors) { names.insert(t.name); }
-    Geometry g      = geometry_of_gguf(head.metadata, [&names](const std::string& n) { return names.count(n) > 0; });
+    const auto left = head.left_out.find("tokenizer.ggml.tokens");
+    Geometry g      = geometry_of_gguf(
+        head.metadata, [&names](const std::string& n) { return names.count(n) > 0; },
+        left != head.left_out.end() ? left->second.count : 0);
     bool has_output = false;
     std::set<std::string> formats, layer_formats, rest_formats;
     std::uint64_t tensor_bytes = 0;
@@ -1582,12 +1669,12 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     std::set<std::string> expert_up, expert_down; // the routed banks' formats
     std::string head_format;
     std::uint64_t head_rows = 0;
+    spec::PassFacts layers_read, head_read, table_read, mtp_read; // what a round's passes read
     for (const auto& t : head.tensors) {
         tensor_bytes += t.bytes;
         if (starts_with(t.name, "per_layer_token_embd.") && g.model_type == "qwen4_moe_text") {
             host_table_bytes += t.bytes;
-            elements += static_cast<double>(t.elements());
-            continue; // a table, not a layer's weights
+            continue; // a table, not a layer's weights (PlanModelFacts::weight_elements)
         }
         if (t.name == "output.weight") { output_bytes = t.bytes; }
         if (t.name == "token_embd.weight") { embedding_bytes = t.bytes; }
@@ -1596,6 +1683,14 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
         const auto block = block_of(t.name);
         const bool mtp   = g.mtp && block && *block >= g.layers;
         if (mtp) { mtp_bytes += t.bytes; }
+        if (t.name == "output.weight") {
+            add_weights(head_read, t, false, true);
+        } else if (t.name == "token_embd.weight") {
+            add_weights(table_read, t, false, true);
+        } else if (!starts_with(t.name, "per_layer_token_embd.")) {
+            add_weights(mtp ? mtp_read : layers_read, t, t.name.find("_exps.") != std::string::npos,
+                        false);
+        }
         // Routed expert banks (ffn_{gate,up,down}_exps; the shared expert is *_shexp).
         if (block && t.name.find("_exps.") != std::string::npos) {
             (mtp ? mtp_routed : routed) += t.bytes;
@@ -1656,6 +1751,12 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     g.tied                   = whole && !has_output;
     auto out                 = finish(g, whole ? tensor_bytes : file_bytes,
                       whole ? runtime::WeightBasis::GgufTensors : runtime::WeightBasis::FileSize);
+    // A file without a layer is no model, whatever its header names: Qwen4's engram by itself has
+    // the geometry of the model it was cut from.
+    if (whole && std::none_of(head.tensors.begin(), head.tensors.end(),
+                              [&](const auto& t) { return block_of(t.name).has_value(); })) {
+        out.model.full_layers = out.model.sliding_layers = 0;
+    }
     out.shape.weight_formats = std::vector<std::string>(formats.begin(), formats.end());
     out.shape.layer_formats  = std::vector<std::string>(layer_formats.begin(), layer_formats.end());
     out.shape.rest_layer_formats = std::vector<std::string>(rest_formats.begin(), rest_formats.end());
@@ -1699,6 +1800,11 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     // A split part's table lists its own tensors only: the elements of the whole are not known.
     out.model.weight_elements = whole ? elements : 0;
     if (!whole && !has_output) { out.model.params = 0; }
+    if (whole) {
+        out.round_facts =
+            round_facts_of(std::move(layers_read), std::move(has_output ? head_read : table_read),
+                           std::move(mtp_read), g);
+    }
     // The prefill's tail calls from the GGUF's own frontend, as plan_facts_of_artifact reads its
     // conversion's (a part without the vocabulary: none counted).
     if (!models::family_joins_prefill(out.model.state.family)) {
@@ -2121,9 +2227,9 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
     }
     std::uint64_t bytes = 0, vision_bytes = 0, mtp_bytes = 0, drafter_bytes = 0, proposal_bytes = 0,
                   routed_bytes = 0, mtp_routed_bytes = 0, host_table_bytes = 0;
-    // The weights' elements the bytes cover, the own drafter and the proposal head left out: as a
-    // GGUF's tensor table counts the model it converts from (bits_per_weight's denominator on both
-    // paths).
+    // The weights' elements the bytes cover, the own drafter, the proposal head and the engram
+    // left out: as a GGUF's tensor table counts the model it converts from (bits_per_weight's
+    // denominator on both paths).
     double elements = 0;
     std::set<std::string> formats, layer_formats, rest_formats;
     for (std::size_t i = 0; i < dir.objects.size(); ++i) {
@@ -2166,7 +2272,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
             drafter_bytes += tensor->bytes;
         } else if (alone && m[Proposal]) {
             proposal_bytes += tensor->bytes;
-        } else {
+        } else if (table[i] != 4) {
             double n = tensor->shape.empty() ? 0 : 1;
             for (const std::uint64_t d : tensor->shape) { n *= static_cast<double>(d); }
             elements += n;
@@ -2235,19 +2341,6 @@ PlanSourceFacts plan_facts_of_directory(const artifact::Directory& dir, const st
     return out;
 }
 
-double params_of_geometry(const PlanSourceFacts& facts, bool tied) {
-    const auto& s = facts.shape;
-    if (!(s.active_params > 0)) { return 0; }
-    // finish: params = active + the routed experts a token does not take + the untied head.
-    const double idle =
-        s.experts > 0 && s.experts_per_token > 0
-            ? s.routed_expert_params * (1.0 - static_cast<double>(s.experts_per_token) /
-                                                  static_cast<double>(s.experts))
-            : 0.0;
-    const double vocab = s.vocab_size > 0 ? s.vocab_size : 152064; // finish's default
-    return s.active_params + idle + (tied ? 0.0 : vocab * static_cast<double>(facts.model.hidden));
-}
-
 PlanSourceFacts with_weights(PlanSourceFacts facts, std::uint64_t bytes,
                              runtime::WeightBasis basis) {
     // The speculation-only shares at the other quantization: in proportion (a listing names only
@@ -2274,7 +2367,7 @@ PlanSourceFacts with_weights(PlanSourceFacts facts, std::uint64_t bytes,
         facts.model.expert_layers.clear();
         facts.model.artifact_directory.reset(); // its bindings are this file's too
         // Nor its host table (one table beside many quantizations, not in proportion: a listed
-        // row's own from with_host_table).
+        // row's own from row_host_table).
         facts.model.host_table_bytes = 0;
     }
     facts.model.weight_bytes      = bytes;
@@ -2342,13 +2435,8 @@ std::uint32_t plan_expert_file_layers(const EngineOptions& options) {
     }
 }
 
-PlanSourceFacts with_host_table(PlanSourceFacts facts, std::uint64_t last_part_bytes) {
-    auto& m = facts.model;
-    if (m.model_type == "qwen4_moe_text" && m.state.ple_conv_rows > 1 && m.host_table_bytes == 0 &&
-        last_part_bytes != 0 && last_part_bytes < m.weight_bytes) {
-        m.host_table_bytes = last_part_bytes;
-    }
-    return facts;
+bool has_host_table(const runtime::PlanModelFacts& model) {
+    return model.model_type == "qwen4_moe_text" && model.state.ple_conv_rows > 1;
 }
 
 bool host_paravirtual() {
@@ -2614,6 +2702,10 @@ runtime::PlanDeviceFacts plan_device_of_cuda(int device, bool measure_free, bool
     return out;
 }
 
+void release_plan_device(int device) noexcept {
+    if (cudaSetDevice(device) == cudaSuccess) { (void)cudaDeviceReset(); }
+}
+
 runtime::PlanDeviceFacts plan_device_of_stats(const std::string& name, std::uint64_t total_bytes,
                                               int cc_major, int cc_minor,
                                               std::optional<bool> display,
@@ -2667,6 +2759,7 @@ json plan_facts_json(const PlanSourceFacts& facts) {
                                           {"weight_formats", t.weight_formats},
                                           {"base_model", t.base_models.empty() ? std::string() : t.base_models.front()}}}};
     if (m.host_table_bytes != 0) { out["host_table_bytes"] = m.host_table_bytes; }
+    if (t.revisit_share != 0) { out["shape"]["revisit_share"] = t.revisit_share; }
     return out;
 }
 
@@ -2710,6 +2803,7 @@ PlanSourceFacts plan_facts_of_json(const json& j) {
     t.experts_per_token        = s.at("experts_per_token").get<int>();
     t.active_params            = s.at("active_params").get<double>();
     t.routed_expert_params     = s.at("routed_expert_params").get<double>();
+    t.revisit_share            = s.value("revisit_share", 0.0);
     t.builtin_mtp              = s.at("builtin_mtp").get<bool>();
     t.weight_formats           = s.at("weight_formats").get<std::vector<std::string>>();
     if (const auto base = s.at("base_model").get<std::string>(); !base.empty()) {

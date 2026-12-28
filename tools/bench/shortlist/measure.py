@@ -239,7 +239,9 @@ def routes_seen(lines, cal, inventory=None, *, expect_table=False):
         if not line.startswith('generic.'):
             continue
         op, route, t, n, k = line.split()
-        _, fmt, act, ep, phase, lanes = op.removesuffix('.table').split('.')
+        # A gated pair's one launch stands for its halves' calls ('.pair').
+        call = op.removesuffix('.table').removesuffix('.pair')
+        _, fmt, act, ep, phase, lanes = call.split('.')
         if phase != 'decode' or int(t) != width or lanes != f'l{width}':
             continue
         key = fmt, act, ep, int(n), int(k), width

@@ -8,6 +8,7 @@
 #include "core/ascii.h"
 #include "core/host_memory.h"
 #include "core/sys.h"
+#include "product/plan/plan_facts.h"
 #include "product/speculative_options.h"
 
 #include <algorithm>
@@ -129,11 +130,11 @@ void check_fits(const ServeOptions& options, const convert::FetchPlan& fetch,
     for (const auto& file : fetch.files) {
         const auto name = ascii_lower(fs::path(file).filename().string());
         if (name.ends_with(".gguf") && !name.starts_with("mmproj")) {
-            asked.quant = convert::gguf_quant_label(fs::path(file).filename().string());
+            // By its whole name: another file of the repository may carry its label.
+            asked.quant = convert::gguf_model_name(file);
             gguf        = true;
-            // A name without a quantization label (model.gguf): the plan could not name this
-            // file, so the start checks it.
-            if (asked.quant.empty()) { return; }
+            // A name without a quantization label (model.gguf): the start checks it.
+            if (convert::gguf_quant_label(fs::path(file).filename().string()).empty()) { return; }
             break;
         }
     }
@@ -219,6 +220,9 @@ ModelSource resolve_model_source(const ServeOptions& options,
                                             "(config.json beside safetensors weights) nor a GGUF "
                                             "model");
         }
+        if (log) {
+            if (const auto line = convert::full_head_warning(name); !line.empty()) { log(line); }
+        }
         out.artifact_path = name;
         return out;
     }
@@ -242,23 +246,27 @@ ModelSource resolve_model_source(const ServeOptions& options,
     }
     // A GGUF repository without --quant: the largest quantization that fits the asked context x
     // --max-concurrency on this GPU's class (serve/plan_offline.h), or a refusal before anything
-    // is downloaded. Not for --prepare-only, which needs no GPU: it keeps the fetch's default.
+    // is downloaded.
     // A GGUF model's separate drafters (DECISIONS 45): attached when the choice drafts with
-    // one, as with --with-drafters. --prepare-only asks the same choice where a GPU can be read,
-    // so the start with the same flags converts nothing more (#284); without one, only with
-    // --with-drafters.
+    // one, as with --with-drafters.
+    // --prepare-only asks the same of a machine with a GPU, so that the start with the same flags
+    // downloads and converts nothing more (#284); without one it takes the fetch's default file,
+    // and drafters only with --with-drafters.
     bool drafters = options.with_drafters;
     std::string drafter_note;
-    if (options.quant.empty() && !options.prepare_only) {
+    if (options.quant.empty()) {
         if (const auto choice = largest_fitting_hub_quant(options, log)) {
             acquire.fetch.quant = choice->quant;
             out.planned_context = choice->launch_context;
             drafters            = drafters || choice->drafters;
             drafter_note        = choice->drafter_note;
         }
-    } else if (!options.quant.empty() && !drafters) {
+    } else if (!drafters) {
         drafters = hub_start_attaches_drafters(options, log, &drafter_note);
     }
+    // The download and the conversion take minutes and no GPU: the card is not held meanwhile
+    // (#1767).
+    if (options.prepare_only) { product::release_plan_device(options.device); }
     const bool downloads = options.drafter_download != DrafterDownload::Off;
     if (drafters && !options.with_drafters && log) {
         log(std::string("drafters | the speculation rests on a separate drafter (the choice drafts "

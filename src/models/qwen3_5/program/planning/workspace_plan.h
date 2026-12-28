@@ -24,7 +24,7 @@ namespace ninferno::models::qwen3_5::detail {
 
 // What the workspace planner reads; it borrows every part. The pointers a plan's features need
 // must be set (build_workspace_plan refuses a plan that reads one left null):
-// - `mtp` under plan.features.mtp();
+// - `mtp` under plan.features.mtp(), and `qwen4_mtp` for Qwen4;
 // - `draft_config` and `draft` under plan.features.masked_draft();
 // - `proposal` under either of them with ProposalHead::Optimized.
 // The planner reads no Tensor of these forms (norms, biases, token ids): only the projections'
@@ -38,6 +38,7 @@ struct WorkspaceInputs {
     const DraftConfig* draft_config               = nullptr;
     const execution::DraftParameters* draft       = nullptr;
     const execution::Qwen4TextParameters* qwen4   = nullptr;
+    const execution::Qwen4MtpParameters* qwen4_mtp = nullptr;
 };
 
 // The view of a start's own prepared forms: what qwen3_5_workspace_plan passes for its Parameters.
@@ -47,7 +48,8 @@ workspace_inputs(const Config& config, std::int32_t public_tokens,
                  const std::optional<execution::MtpParameters>& mtp,
                  const std::optional<execution::ProposalParameters>& proposal,
                  const std::optional<execution::DraftParameters>& draft,
-                 const std::optional<execution::Qwen4TextParameters>& qwen4 = std::nullopt) {
+                 const std::optional<execution::Qwen4TextParameters>& qwen4    = std::nullopt,
+                 const std::optional<execution::Qwen4MtpParameters>& qwen4_mtp = std::nullopt) {
     return {.config        = config.text,
             .public_tokens = public_tokens,
             .text          = text,
@@ -55,7 +57,8 @@ workspace_inputs(const Config& config, std::int32_t public_tokens,
             .proposal      = proposal ? &*proposal : nullptr,
             .draft_config  = config.draft ? &*config.draft : nullptr,
             .draft         = draft ? &*draft : nullptr,
-            .qwen4         = qwen4 ? &*qwen4 : nullptr};
+            .qwen4         = qwen4 ? &*qwen4 : nullptr,
+            .qwen4_mtp     = qwen4_mtp ? &*qwen4_mtp : nullptr};
 }
 
 // The arenas of `plan` over `inputs`: the text prefill (and the causal score), the ordinary round,
@@ -143,16 +146,24 @@ private:
 
 // Qwen4's arena terms that read no weight, laid out as build_workspace_plan lays them out (the same
 // functions: #1386), over a Qwen4 text config's geometry alone (its residual width, the
-// hyper-connection streams, the attention layers' heads, the PLE gather): the widest of the text
-// prefill's, every ordinary round's and, under MTP, its prefill's, rounds' and single call's roots,
-// PLE stage and QSA call (the selection of pools = visible keys / 4 a row, held one layer at a
-// time; the masked attention's scratch by the visible keys, plan.kv_storage and
-// plan.multiprocessor_count), and the MTP block's call frame and head residual. What grows with the
-// context in a Qwen4 start's arena, and the dry run of a model no artifact binds adds it to its
-// estimate of the weights' route scratch (runtime/engine/plan_workspace.cpp). The capacity queries
-// answer as build_workspace_plan's do. Throws std::invalid_argument for a config without Qwen4 or
-// attention geometry.
-[[nodiscard]] std::size_t qwen4_context_workspace_bytes(const TextConfig& config,
-                                                        const SequencePlanImpl& plan);
+// hyper-connection streams, the attention layers' heads, the PLE gather). What grows with the
+// context in a Qwen4 start's arena: the dry run of a model no artifact binds takes them beside its
+// estimate of the weights' route scratch (runtime/engine/plan_workspace.cpp).
+struct Qwen4ContextWorkspace {
+    // Where the layers' route scratch stands beside them: the widest of the text prefill's, every
+    // ordinary round's and, under MTP, the rounds' and single call's roots, PLE stage and QSA call
+    // (the selection of pools = visible keys / 4 a row, held one layer at a time; the masked
+    // attention's scratch by the visible keys, plan.kv_storage and plan.multiprocessor_count), and
+    // the MTP block's call frame and head residual.
+    std::size_t with_layers = 0;
+    // What follows a prompt's text call under MTP, when its layers have run: the roots and the
+    // columns that leave the block their keys. 0 without MTP.
+    std::size_t mtp_prefill = 0;
+};
+
+// The capacity queries answer as build_workspace_plan's do. Throws std::invalid_argument for a
+// config without Qwen4 or attention geometry.
+[[nodiscard]] Qwen4ContextWorkspace qwen4_context_workspace(const TextConfig& config,
+                                                            const SequencePlanImpl& plan);
 
 } // namespace ninferno::models::qwen3_5::detail

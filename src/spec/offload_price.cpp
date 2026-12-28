@@ -13,11 +13,10 @@ namespace ninferno::spec {
 
 double offload_call_spread(const PassFacts& pass, double rows, std::int32_t streams) noexcept {
     if (pass.experts <= 0 || pass.experts_used <= 0) { return 0; }
-    const double u = double(pass.experts_used) / double(pass.experts);
-    // Routing is skewed: draws land on a pool smaller than the experts (v > u).
-    const double v = std::min(0.99, 0.719 * std::pow(u, 0.577));
+    const double pick = double(pass.experts_used) / double(pass.experts);
+    const double pool = std::max(std::min(1.0, pick), 0.719 * std::pow(pick, 0.577));
     const double n = double(std::max(1, streams)) * (1 + 0.649 * std::max(0.0, rows - 1));
-    return (1 - std::pow(1 - v, n)) / v;
+    return pool >= 1 ? 1.0 : (1 - std::pow(1 - pool, n)) / pool;
 }
 
 double offload_miss_share(double cache_fraction, double routed, std::int32_t streams, double rows,
@@ -62,21 +61,6 @@ double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config,
     return missed / price.link_bytes_per_s;
 }
 
-// One request's plain step on `card` from the bytes and parameters a token reads: at the DRAM
-// rate the card reaches, its operations (kappa) and its launches.
-double pass_seconds(double bytes, double params, const CardRates& card, double plain_kernels) {
-    if (card.dram_bytes_per_s <= 0) { return 0; }
-    const double read =
-        card.eta_dram > 0 ? card.eta_dram * card.dram_bytes_per_s : card.dram_bytes_per_s;
-    return (bytes + card.kappa() * 2 * params) / read + plain_kernels * card.launch_seconds;
-}
-
-double offload_plain_seconds(const PassFacts& t, const CardRates& card, double plain_kernels) {
-    const double active = double(t.experts_used) / double(t.experts);
-    return pass_seconds(t.bytes + t.expert_bytes * active, t.params + t.expert_params * active,
-                        card, plain_kernels);
-}
-
 bool offload_priced(const RoundFacts& facts, const OffloadPrice& price) {
     return facts.target.experts > 0 && facts.target.expert_bytes > 0 &&
            price.link_bytes_per_s > 0 && offload_miss_share(price.cache_fraction) > 0;
@@ -95,30 +79,21 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     if (!offload_priced(facts, price)) { return false; }
     // The bounds without the offload cap those with it (Profile::load_cap).
     p.load_cap = facts_load(p);
-    // A plain step's seconds as the profile measured each corpus section and its kernels a step.
-    std::map<std::string, std::pair<double, double>> step;
+    // A plain step's seconds as the profile holds each corpus section's.
+    std::map<std::string, double> step;
     for (const auto& m : p.measurements) {
-        if (!m.config.enabled() && m.tokens > 0) {
-            step[m.family] = {m.seconds / double(m.tokens),
-                              m.graph_rounds > 0 ? double(m.graph_kernels) / double(m.graph_rounds)
-                                                 : 0.0};
-        }
+        if (!m.config.enabled() && m.tokens > 0) { step[m.family] = m.seconds / double(m.tokens); }
     }
     if (step.empty()) { return false; }
-    // This card's seconds in the profile's: the measured weights' plain pass on the board that
-    // measured them over the served weights' on this card, both priced from facts (what the price
-    // leaves out of either cancels). The card's own tune of the served weights: 1. RTX 5090
-    // (Qwen4, its own lab card): the pass priced 1.6 ms against a measured 3.0 ms step, which as a
-    // divisor doubled every miss; a UD-IQ3_XXS profile served for UD-Q4_K_M weights reads 11 %
-    // fewer bytes a token than the served weights.
-    double units         = 1;
-    const double kernels = step.begin()->second.second;
-    const double here    = offload_plain_seconds(facts.target, card, kernels);
-    const CardRates lab  = p.lab_board != 0 ? card_rates_of_board(p.lab_board) : card;
-    const double there   = p.lab_pass_bytes > 0
-                               ? pass_seconds(p.lab_pass_bytes, p.lab_pass_params, lab, kernels)
-                               : offload_plain_seconds(facts.target, lab, kernels);
-    if (here > 0 && there > 0) { units = there / here; }
+    // The misses in the profile's seconds: this card's own, or plain steps
+    // (Profile::in_plain_steps), of which one is what this card takes for it.
+    const double plain = step.begin()->second;
+    double units       = 1.0;
+    if (p.in_plain_steps) {
+        const auto here = StepPrices(facts, card).plain();
+        if (!here || *here <= 0) { return false; }
+        units = plain / *here;
+    }
     for (auto& m : p.measurements) {
         if (!step.contains(m.family)) { continue; }
         const double drafted =
@@ -138,9 +113,11 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
             d.second += double(m.rounds);
         }
     }
-    const double plain = step.begin()->second.first;
-    const auto miss    = [&](const SpecConfig& config, std::int32_t streams, double drafted) {
-        return units * offload_round_seconds(facts, config, price, streams, drafted);
+    // A round's price there is over what its columns add to the chain's tokens
+    // (Profile::round_price_one), and so are its misses.
+    const auto miss = [&](const SpecConfig& config, std::int32_t streams, double drafted) {
+        return units * offload_round_seconds(facts, config, price, streams, drafted) /
+               columns_served(p, config, streams).yield;
     };
     for (auto& [label, by_streams] : p.joint_scale) {
         const auto one = p.round_price_one.find(label);

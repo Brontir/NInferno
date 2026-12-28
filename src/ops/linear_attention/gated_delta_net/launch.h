@@ -46,4 +46,13 @@ void launch_replay_fold(const GdnReplayRecords& records, LinearAttentionStateAll
                         const GdnReplayFoldKernelRows& rows, std::int32_t active_rows,
                         cudaStream_t stream);
 
+void launch_gdp_decode(const GdpPlanes& in, Tensor& states, const Tensor& slots, Tensor& out,
+                       cudaStream_t stream);
+
+void launch_gdp_verify(const GdpPlanes& in, const Tensor& states, const Tensor& slots, int steps,
+                       int value_dim, Tensor& out, cudaStream_t stream);
+
+void launch_gdp_commit(const Tensor& k, const Tensor& v, const Tensor& g, const Tensor& beta,
+                       const Tensor& source, Tensor& destination, cudaStream_t stream);
+
 } // namespace ninferno::ops::detail::gated_delta_net

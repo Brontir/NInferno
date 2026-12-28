@@ -12,6 +12,7 @@
 #include "core/ascii.h"
 #include "core/machine_facts.h"
 #include "spec/engine_support.h"
+#include "spec/pairs.h"
 #include "spec/round_cost.h"
 
 #include "product/activation_options.h"
@@ -73,6 +74,7 @@ struct Unsupported {
 Unsupported unsupported(const QuantListing& q, double bits_per_weight,
                         const runtime::PlanDeviceFacts& device) {
     if (q.drafter) { return {"drafter_file", "a drafter or sidecar file, not a model"}; }
+    if (q.table && !q.table->refused.empty()) { return {"unreadable", q.table->refused}; }
     if (q.format == "safetensors") {
         if (q.converted_bytes) { return {}; }
         return {"converted_size_unknown",
@@ -124,6 +126,21 @@ std::string reserve_name(runtime::PlanReserve reserve) {
 }
 
 } // namespace
+
+bool launch_takes_ceiling(const PlannedSpeculation& pool, const PlannedSpeculation& capped,
+                          std::uint32_t context, const runtime::QuantAsk& ask) {
+    if (context >= runtime::quant_own_targets(ask).front()) { return true; }
+    const runtime::DryRunRung* shared = pool.plan.chosen();
+    const runtime::DryRunRung* under  = capped.plan.chosen();
+    if (shared == nullptr || shared->rung.survival) { return true; }
+    const auto drafts = [](const PlannedSpeculation& p) {
+        return p.speculation.engine.backend != SpeculativeBackend::None;
+    };
+    const std::uint64_t each = runtime::plan_context_pages(context);
+    const std::uint64_t held = std::min<std::uint64_t>(
+        each * ask.concurrency, under == nullptr ? 0U : under->rung.kv_pages);
+    return shared->rung.kv_pages < held || (drafts(capped) && !drafts(pool));
+}
 
 LaunchPlanOptions launch_options(const LaunchAsk& launch) {
     LaunchPlanOptions out;
@@ -195,8 +212,11 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
         const double trunk = static_cast<double>(
             m.weight_bytes > 2 * m.head_bytes ? m.weight_bytes - 2 * m.head_bytes : m.weight_bytes);
         const double hidden     = static_cast<double>(m.hidden);
-        const double projection = 2 * hidden * hidden *
-                                  m.bits_per_weight(static_cast<double>(m.weight_bytes)) / 8;
+        const double projection =
+            2 * hidden * hidden *
+            m.bits_per_weight(static_cast<double>(m.weight_bytes -
+                                                  std::min(m.host_table_bytes, m.weight_bytes))) /
+            8;
         mtp_bytes = trunk / static_cast<double>(facts.shape.num_hidden_layers) + projection;
     }
     // A MoE MTP layer's routed experts are read as its one row routes them (the converter's
@@ -256,33 +276,6 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
     return convert::planned_proposal(
         head, static_cast<double>(m.weight_bytes), mtp_bytes, inputs.proposal_drafter, m.vocab,
         m.hidden, facts.shape.experts > 0, mtp_read, target ? &*target : nullptr);
-}
-
-void complete_split_gguf_head(PlanSourceFacts& facts, const std::string& spec,
-                              const convert::FetchOptions& fetch, const std::string& quant) {
-    auto& m = facts.model;
-    if (m.head_bytes != 0 || m.gguf_data_offset == 0 || m.hidden == 0 || m.vocab == 0 ||
-        !spec::engine_support(m.model_type).proposal_head) {
-        return;
-    }
-    std::set<std::string> tied;
-    const auto heads = convert::gguf_quants_head_bytes(spec, fetch, {quant}, m.gguf_data_offset,
-                                                       m.hidden, m.vocab, false, &tied);
-    const auto it = heads.find(quant);
-    if (it == heads.end() || it->second == 0) { return; }
-    m.head_bytes = it->second;
-    const bool tie = tied.contains(quant);
-    if (tie) {
-        facts.shape.tied_embeddings = true;
-        m.embedding_bytes           = 0;
-    } else {
-        // Untied: the parsed part's token table is the embedding a verify never reads.
-        m.embedding_bytes = m.token_table_bytes;
-    }
-    // The parameter count the part's table left out while the tie was unknown (plan_facts_of_gguf):
-    // the geometry's, its token table once more when untied (Opus on #202: a split MoE's routed
-    // share prices its verify and MTP passes by it).
-    if (m.params == 0) { m.params = params_of_geometry(facts, tie); }
 }
 
 std::uint64_t proposal_bytes_at(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
@@ -737,6 +730,7 @@ std::uint32_t own_context_of(const PlanSourceFacts& facts, const DryRunInputs& i
     if (shares_pinned_pool(inputs.options)) { return 0; }
     // An automatic context: the longest pinned context that keeps every stream's own (the plan
     // is monotone in the context: a shorter one fits whenever a longer one does).
+    const runtime::ScopedPlanProbe probe;
     const std::vector<std::uint32_t> probes = probe_contexts(facts.model.native_context);
     std::size_t lo = 0, hi = probes.size(); // [lo, hi): the first not own
     std::uint32_t best = 0;
@@ -760,6 +754,7 @@ bool shares_pinned_pool(const EngineOptions& options) noexcept {
 
 bool holds_own_context(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                        std::uint32_t context) {
+    const runtime::ScopedPlanProbe probe;
     return own_plan(plan_model(facts, at_context(inputs, context)).plan);
 }
 
@@ -784,6 +779,13 @@ bool quant_row_drafts(const QuantRow& row) {
 bool quant_row_plain_unknown(const QuantRow& row) {
     const SpeculationReport& s = row.planned.speculation;
     if (!row.candidate.supported || quant_row_drafts(row)) { return false; }
+    // Its drafter does not fit beside these weights, nor any the start would fall back to.
+    const bool no_room = s.engine.backend == SpeculativeBackend::None &&
+                         std::any_of(s.fallbacks.begin(), s.fallbacks.end(), [](const auto& at) {
+                             return at.step == "profile" && at.tried && !at.fits;
+                         });
+    if (no_room) { return false; }
+    if (row.drafter_unread) { return true; }
     // A preliminary resolution (a sibling's or the group's pair, this quantization unmeasured),
     // whether it drafts at depth 0 or its choice is plain decode.
     if (s.basis == "preliminary") { return true; }
@@ -793,32 +795,75 @@ bool quant_row_plain_unknown(const QuantRow& row) {
 
 const QuantRow* cached_quant_to_keep(const QuantPlan& plan,
                                      const std::function<bool(const std::string&)>& cached) {
-    const auto runs_here = [&](const QuantRow& r) {
-        return r.candidate.supported && cached(r.listing.quant) &&
-               (r.fit.state == runtime::QuantFitState::Own ||
-                r.fit.state == runtime::QuantFitState::Shared);
-    };
-    const bool drafting_first =
-        plan.plain_largest_index &&
-        std::any_of(plan.rows.begin(), plan.rows.end(),
-                    [&](const QuantRow& r) { return runs_here(r) && quant_row_drafts(r); });
-    const QuantRow* kept = nullptr;
-    for (const QuantRow& r : plan.rows) {
-        if (!runs_here(r) || (drafting_first && !quant_row_drafts(r))) { continue; }
-        if (kept == nullptr || runtime::quant_ranks_above(r.candidate, kept->candidate)) {
-            kept = &r;
+    const auto largest_of = [&](bool drafting) -> const QuantRow* {
+        std::vector<runtime::QuantCandidate> candidates;
+        std::vector<runtime::QuantFit> fits;
+        for (const QuantRow& r : plan.rows) {
+            const bool runs = r.fit.state == runtime::QuantFitState::Own ||
+                              r.fit.state == runtime::QuantFitState::Shared;
+            candidates.push_back(r.candidate);
+            fits.push_back(runs && cached(r.listing.quant) && (!drafting || quant_row_drafts(r))
+                               ? r.fit
+                               : runtime::QuantFit{});
         }
-    }
-    return kept;
+        const auto pick = runtime::largest_fitting_quant(candidates, fits, plan.ask);
+        return pick ? &plan.rows[pick->index] : nullptr;
+    };
+    const QuantRow* drafting = plan.plain_largest_index ? largest_of(true) : nullptr;
+    return drafting != nullptr ? drafting : largest_of(false);
 }
 
-QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
-                      const DryRunInputs& inputs) {
+namespace {
+
+// Each row's choice at its weights (choose_at_weights at the rule's tier), made once for each way
+// of asking its own context. A row's depends on no other row, so plan_quants_read keeps them from
+// one plan of the table to the next and forgets the row whose table it has read.
+class RowChoices {
+public:
+    // `row`: the table's row at `index`.
+    const std::optional<ServedChoice>& of(const PlanSourceFacts& shape, const DryRunInputs& inputs,
+                                          std::size_t index, const QuantRow& row,
+                                          OwnContext memory) {
+        const auto [it, first] = kept_.try_emplace({index, memory});
+        if (first) {
+            it->second = choose_at_weights(row_facts(shape, row), inputs_for(inputs, row.listing),
+                                           inputs.pins, row.listing.quant, memory, true);
+        }
+        return it->second;
+    }
+
+    void forget(std::size_t index) {
+        std::erase_if(kept_, [&](const auto& entry) { return entry.first.first == index; });
+    }
+
+private:
+    std::map<std::pair<std::size_t, OwnContext>, std::optional<ServedChoice>> kept_;
+};
+
+// Whether a start of the subject has a drafter to choose: one attached, or its own MTP layers.
+bool has_drafter(const SpeculationSubject& subject) {
+    return !subject.attached_drafters.empty() ||
+           std::any_of(subject.components.begin(), subject.components.end(),
+                       [](const auto& kind) { return spec::drafter_kind_mode(kind).has_value(); });
+}
+
+// Whether a plain pick of `plain` bits a weight gives way to a drafting file of `draft`:
+// kPlanDraftingBitsDrop below it at most, bits above Q8_0's counted as Q8_0's, and not below
+// kPlanLowQualityBits.
+bool within_drafting_drop(double plain, double draft) {
+    constexpr double kMost = runtime::kPlanDraftingBitsSaturation;
+    return plain > 0 && draft >= runtime::kPlanLowQualityBits &&
+           std::min(plain, kMost) - std::min(draft, kMost) <= runtime::kPlanDraftingBitsDrop;
+}
+
+QuantPlan plan_rows(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
+                    const DryRunInputs& inputs, RowChoices& choices) {
     // Every row's choice, speculation steps and own-context probes lay out many rungs alike: one
     // memo of their arenas (#1505).
     const runtime::ScopedPlanWorkspaceMemo memo;
     QuantPlan out;
-    const runtime::QuantAsk ask = quant_ask_of(inputs, shape.model.native_context);
+    out.ask                     = quant_ask_of(inputs, shape.model.native_context);
+    const runtime::QuantAsk ask = out.ask;
     std::vector<runtime::QuantCandidate> candidates;
     std::vector<runtime::QuantFit> fits;
     // The speed of a typical request at the storages a row's plan serves with (the row's
@@ -893,12 +938,13 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
         row.candidate.label      = q.quant;
         row.candidate.bytes      = row.weight_bytes;
         row.candidate.label_bits = q.bits;
-        // The bits of the target alone (an artifact table's own drafter left out, as the choice's
-        // quant_option_of prices it).
-        const std::uint64_t own_drafter =
-            row.mtp_bytes && q.table ? std::min(q.table->own_drafter_bytes, row.weight_bytes) : 0;
-        row.candidate.bits_per_weight =
-            shape.model.bits_per_weight(static_cast<double>(row.weight_bytes - own_drafter));
+        // The bits of the target alone (an artifact table's own drafter and a host table left out,
+        // as the choice's quant_option_of prices it).
+        row.host_table_bytes = row_host_table(shape, row);
+        const std::uint64_t aside =
+            (row.mtp_bytes && q.table ? q.table->own_drafter_bytes : 0) + row.host_table_bytes;
+        row.candidate.bits_per_weight = shape.model.bits_per_weight(
+            static_cast<double>(row.weight_bytes - std::min(aside, row.weight_bytes)));
         const Unsupported why   = unsupported(q, row.candidate.bits_per_weight, inputs.device);
         row.unsupported_code    = why.code;
         row.why_unsupported     = why.text;
@@ -927,8 +973,7 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             // The row's tier as before DECISIONS 116: a drafter only the start admits (below the
             // floor quality, one stream's plan) does not move the row; the row chosen is planned
             // at the start's choice below.
-            served = choose_at_weights(row_facts(shape, row), inputs_for(inputs, q), inputs.pins,
-                                       q.quant, OwnContext::Exact, true);
+            served = choices.of(shape, inputs, out.rows.size(), row, OwnContext::Exact);
             if (served) { row_axes = start_axes(*served, inputs.pins); }
         }
         if (row.candidate.supported) {
@@ -947,11 +992,19 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
                 row.launch_context = ask.context;
             } else if (ask.concurrency > 1 && row.fit.state == runtime::QuantFitState::Own &&
                        !own_plan(row.planned.plan)) {
-                row.launch_context = row.fit.own_context;
                 // The plan the launch serves under that cap (the one the row shows: the ladder,
                 // the speculation, fits_now), not the uncapped pool the streams would share.
-                row.planned = served_plan(under_context_cap(own, row.launch_context));
+                PlannedSpeculation capped =
+                    served_plan(under_context_cap(own, row.fit.own_context));
+                if (launch_takes_ceiling(row.planned, capped, row.fit.own_context, ask)) {
+                    row.launch_context = row.fit.own_context;
+                    row.planned        = std::move(capped);
+                }
             }
+            const std::string& basis = row.planned.speculation.basis;
+            row.drafter_unread       = q.format == "gguf" && !q.table &&
+                                 (basis == "none" || basis == "preliminary") &&
+                                 own.subject != nullptr && has_drafter(*own.subject);
         } else {
             row.fit.state = row.unsupported_code == "converted_size_unknown"
                                 ? runtime::QuantFitState::Unknown
@@ -978,20 +1031,12 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
     // and the launch's cap below, stay here. Elsewhere the rule's largest stands.
     if (out.pick) {
         const ChoicePins& pins = inputs.pins;
-        // Each row's choice at its weights, once per context mode (the axis asks the stepped one of
-        // a row it serves; the trade below asks it of the largest again).
-        std::map<std::pair<std::size_t, bool>, std::optional<ServedChoice>> chosen_at;
+        // The axis asks the stepped choice of a row it serves; the trade below asks it of the
+        // largest again.
         const auto served_at = [&](std::size_t i,
                                    bool steps) -> const std::optional<ServedChoice>& {
-            const auto key = std::make_pair(i, steps);
-            if (const auto it = chosen_at.find(key); it != chosen_at.end()) { return it->second; }
-            const QuantRow& row = out.rows[i];
-            return chosen_at
-                .emplace(key,
-                         choose_at_weights(row_facts(shape, row), inputs_for(inputs, row.listing),
-                                           pins, row.listing.quant,
-                                           steps ? OwnContext::Steps : OwnContext::Unbounded, true))
-                .first->second;
+            return choices.of(shape, inputs, i, out.rows[i],
+                              steps ? OwnContext::Steps : OwnContext::Unbounded);
         };
         choice::QuantAxis axis;
         axis.rows.reserve(out.rows.size());
@@ -1011,10 +1056,8 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             axis.rows.push_back(std::move(a));
         }
         axis.rule_pick          = out.pick->index;
-        axis.rule_pick_own_tier = out.pick->tier == runtime::QuantPickTier::Own ||
-                                  out.pick->tier == runtime::QuantPickTier::OwnStepped ||
-                                  out.pick->tier == runtime::QuantPickTier::OwnBelowFloor;
-        axis.target_context = out.pick->target_context;
+        axis.rule_pick_own_tier = runtime::own_tier(out.pick->tier);
+        axis.target_context     = out.pick->target_context;
         axis.ranks_above    = [&](std::size_t a, std::size_t b) {
             return runtime::quant_ranks_above(out.rows[a].candidate, out.rows[b].candidate);
         };
@@ -1056,26 +1099,31 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             bool capped_here = false;
             if (ask.automatic && best_context != 0 && row.launch_context != best_context &&
                 (shared_pool || drafter_lost)) {
-                const QuantRow before       = row;
-                row.launch_context          = best_context;
                 const PlanSourceFacts facts = row_facts(shape, row);
                 const DryRunInputs own      = inputs_for(inputs, row.listing);
-                const DryRunInputs capped   = under_context_cap(own, best_context);
-                std::optional<StartAxes> axes;
-                if (const auto served = choose_at_weights(facts, own, pins, row.listing.quant,
-                                                          OwnContext::Exact, true)) {
-                    const DryRunInputs at = inputs_at_choice(capped, *served, pins);
-                    row.planned = plan_at_choice(facts, at, *served, pins, plan_model(facts, at));
-                    axes        = start_axes(*served, pins);
+                const auto& served    = choices.of(shape, inputs, *best, row, OwnContext::Exact);
+                const auto planned_at = [&](const DryRunInputs& asked) {
+                    if (!served) { return plan_model(facts, asked); }
+                    const DryRunInputs at = inputs_at_choice(asked, *served, pins);
+                    return plan_at_choice(facts, at, *served, pins, plan_model(facts, at));
+                };
+                PlannedSpeculation capped = planned_at(under_context_cap(own, best_context));
+                // Several streams keep the pool where a ceiling promises nothing; one stream capped
+                // for its drafter keeps the cap only where the drafter returns.
+                std::optional<PlannedSpeculation> pool;
+                if (shared_pool) {
+                    pool        = planned_at(own);
+                    capped_here = launch_takes_ceiling(*pool, capped, best_context, ask);
                 } else {
-                    row.planned = plan_model(facts, capped);
+                    capped_here = capped.speculation.engine.backend != SpeculativeBackend::None;
                 }
-                // One stream capped for its drafter keeps the cap only where the drafter returns.
-                if (!shared_pool && row.planned.speculation.engine.backend == SpeculativeBackend::None) {
-                    row = before;
-                } else {
-                    capped_here = true;
-                    if (row.planned.plan.planned) { estimate_row(row, axes); }
+                if (capped_here || pool) {
+                    row.launch_context = capped_here ? best_context : 0;
+                    row.planned        = capped_here ? std::move(capped) : std::move(*pool);
+                    if (row.planned.plan.planned) {
+                        estimate_row(row, served ? start_axes(*served, pins)
+                                                 : std::optional<StartAxes>());
+                    }
                 }
             }
             row.fit.state       = runtime::QuantFitState::Own;
@@ -1105,11 +1153,8 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
         const double draft_bits = drafted ? out.rows[drafted->index].candidate.bits_per_weight : 0;
         if (drafted && quant_row_drafts(out.rows[drafted->index]) &&
             drafted->tier == out.pick->tier &&
-            drafted->target_context >= out.pick->target_context && plain_bits > 0 &&
-            draft_bits > 0 &&
-            std::min(plain_bits, runtime::kPlanDraftingBitsSaturation) -
-                    std::min(draft_bits, runtime::kPlanDraftingBitsSaturation) <=
-                runtime::kPlanDraftingBitsDrop) {
+            drafted->target_context >= out.pick->target_context &&
+            within_drafting_drop(plain_bits, draft_bits)) {
             out.plain_largest_index = out.pick->index;
             out.pick                = drafted;
         }
@@ -1149,6 +1194,14 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
     return out;
 }
 
+} // namespace
+
+QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
+                      const DryRunInputs& inputs) {
+    RowChoices choices;
+    return plan_rows(shape, listing, inputs, choices);
+}
+
 
 namespace {
 
@@ -1163,6 +1216,21 @@ std::string trade_words(const std::optional<QuantPlan::Trade>& trade) {
         << std::setprecision(0) << choice::kAccuracyWeight << ": 0.001 KLD is worth " << std::setprecision(1)
         << choice::kAccuracyWeight * 0.1 << " % of a request's time";
     return out.str();
+}
+
+// The largest quantization the rule passed over for the pick's longer pool, where the streams share
+// one or the desktop's reserve is given up (nullptr: none).
+const QuantRow* passed_over(const QuantPlan& plan) {
+    const QuantRow& picked = plan.rows[plan.pick->index];
+    const QuantRow* out    = nullptr;
+    for (const QuantRow& r : plan.rows) {
+        if (r.candidate.supported && r.fit.state == picked.fit.state &&
+            r.fit.context < plan.pick->target_context &&
+            runtime::quant_ranks_above(r.candidate, (out ? out : &picked)->candidate)) {
+            out = &r;
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -1230,7 +1298,17 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
         case runtime::QuantPickTier::Own:
         case runtime::QuantPickTier::OwnStepped:
         case runtime::QuantPickTier::OwnBelowFloor:
-            line += ", " + grouped(context) + (streams == 1 ? "" : " for each stream on its own");
+            line += ", " + grouped(context);
+            if (automatic && streams > 1 && row.launch_context == 0 &&
+                !own_plan(row.planned.plan) && row.planned.plan.chosen() != nullptr) {
+                // No ceiling (launch_takes_ceiling): the pool holds that for all, and one may be
+                // longer.
+                const std::uint32_t longest = row.planned.plan.chosen()->rung.max_context;
+                line += " for each stream at once, up to " + grouped(longest) + " for one";
+                params["longest_context"] = longest;
+            } else if (streams > 1) {
+                line += " for each stream on its own";
+            }
             if (row.drafter_context != 0) {
                 line += " (" + grouped(row.drafter_context) + " beside the drafter it starts with)";
                 params["drafter_context"] = row.drafter_context;
@@ -1256,10 +1334,16 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
             line += ": only by giving up the memory kept for the desktop (the screen may stutter)";
             break;
         }
+        if (const QuantRow* larger = runtime::own_tier(k.tier) ? nullptr : passed_over(plan)) {
+            line += "; the larger " + larger->listing.quant + " would hold " +
+                    grouped(larger->fit.context);
+            params["larger"]         = larger->listing.quant;
+            params["larger_context"] = larger->fit.context;
+        }
         if (k.low_quality) {
             line += "; below 3 bits per weight: the answers lose quality";
         } else if (k.below_floor) {
-            line += "; below 3.5 bits per weight: nothing larger fits";
+            line += "; below 3.5 bits per weight: nothing above that fits";
         }
         // The withheld trade was the plain largest's (the worth weighs before the drafting step).
         if (plan.quality_withheld && !plan.plain_largest_index) {
@@ -1472,6 +1556,7 @@ Json quant_plan_json(const QuantPlan& plan) {
             {"bits", row.listing.bits},
             {"bits_per_weight", round_to(row.candidate.bits_per_weight, 0.01)},
             {"weights_bytes", row.weight_bytes},
+            {"host_table_bytes", row.host_table_bytes},
             {"weights_basis", row.converted ? std::string("converted")
                                             : std::string(runtime::weight_basis_name(row.basis))},
             {"supported", row.candidate.supported},
@@ -1521,7 +1606,8 @@ Json quant_plan_json(const QuantPlan& plan) {
         pick                = {{"quant", row.listing.quant},
                                {"tier", std::string(runtime::quant_pick_tier_name(plan.pick->tier))},
                                {"target_context", plan.pick->target_context},
-                               {"context", plan.rule_params.value("planned_context", 0U)},
+                               {"context", plan.rule_params.value("longest_context",
+                                                                  plan.rule_params.value("planned_context", 0U))},
                                {"concurrency", plan.rule_params.value("concurrency", 1U)},
                                {"card_gb", plan.rule_params.value("card_gb", 0U)},
                                {"below_floor", plan.pick->below_floor},
@@ -1625,8 +1711,11 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
             }
             out << " ("
                 << (row->converted ? std::string_view("converted")
-                                   : runtime::weight_basis_name(row->basis))
-                << ")\n";
+                                   : runtime::weight_basis_name(row->basis));
+            if (row->host_table_bytes != 0) {
+                out << "; " << gib(row->host_table_bytes) << " of it a table kept in RAM";
+            }
+            out << ")\n";
         }
         out << "quant  | " << quants->rule << "\n";
     }
@@ -1735,7 +1824,8 @@ std::optional<GgufTensorTable> gguf_tensor_table(const PlanSourceFacts& facts) {
                           .own_drafter_bytes       = facts.model.own_drafter_bytes,
                           .routed_expert_bytes     = facts.model.routed_expert_bytes,
                           .mtp_routed_expert_bytes = facts.model.mtp_routed_expert_bytes,
-                          .token_table_bytes       = facts.model.token_table_bytes};
+                          .token_table_bytes       = facts.model.token_table_bytes,
+                          .host_table_bytes        = facts.model.host_table_bytes};
     const bool named = std::any_of(facts.model.linears.begin(), facts.model.linears.end(),
                                    [](const runtime::PlanLinear& l) { return !l.format.empty(); });
     if (named) { table.linears = facts.model.linears; }
@@ -1750,12 +1840,34 @@ std::optional<GgufTensorTable> gguf_tensor_table(const PlanSourceFacts& facts) {
     table.expert_up_formats      = facts.model.expert_up_formats;
     table.expert_down_formats    = facts.model.expert_down_formats;
     table.head_format            = facts.model.head_format;
+    table.round_facts            = facts.round_facts;
     return table;
 }
 
+GgufTensorTable table_of_gguf_header(const convert::GgufFile& head, std::uint64_t file_bytes) {
+    const PlanSourceFacts facts = plan_facts_of_gguf(head, file_bytes);
+    if (facts.model.known()) { return gguf_tensor_table(facts).value_or(GgufTensorTable{}); }
+    GgufTensorTable none;
+    none.refused = "holds no layers of a model";
+    return none;
+}
+
+std::uint64_t row_host_table(const PlanSourceFacts& shape, const QuantRow& row) {
+    const auto& m = shape.model;
+    if (!has_host_table(m)) { return 0; }
+    if (row.listing.table && row.listing.table->host_table_bytes) {
+        return *row.listing.table->host_table_bytes;
+    }
+    // A split file keeps it alone in its last part. Where the last part is smaller than the table
+    // of the smallest file, whose header the shape is, it holds the last layers of a file cut by
+    // size; that file, and one in one piece, holds a table at least as large as the smallest's.
+    const std::uint64_t bytes = std::max(row.listing.last_part_bytes, m.host_table_bytes);
+    return bytes < row.weight_bytes ? bytes : 0;
+}
+
 PlanSourceFacts row_facts(const PlanSourceFacts& shape, const QuantRow& row) {
-    PlanSourceFacts out = with_host_table(with_weights(shape, row.weight_bytes, row.basis),
-                                          row.listing.last_part_bytes);
+    PlanSourceFacts out        = with_weights(shape, row.weight_bytes, row.basis);
+    out.model.host_table_bytes = row_host_table(shape, row);
     // The source artifact's directory (the start's forms) only for the row that is that file:
     // equal bytes do not make another packing's or quantization's bindings this file's (codex on
     // #832). Identity is the files' digests; unknown on either side, the row has no directory.
@@ -1842,7 +1954,10 @@ QuantPlan plan_quants_read(const PlanSourceFacts& shape, std::vector<QuantListin
                            const DryRunInputs& inputs, const ReadTensorTable& read_table) {
     // A table can move the choice (the bits cross the floor, the worth changes): read again until
     // the chosen row has its own table or it cannot be read; each row at most once.
-    QuantPlan plan = plan_quants(shape, listing, inputs);
+    const runtime::ScopedPlanWorkspaceMemo memo; // of all the plans below
+    const artifact::ScopedDirectories directories;
+    RowChoices choices;
+    QuantPlan plan = plan_rows(shape, listing, inputs, choices);
     std::set<std::string> tried; // each row read at most once
     // A row still at its file size, supported or refused only by the width the file size gives
     // (no label bits: header and padding counted, its tensors may be 8 bits or fewer).
@@ -1851,12 +1966,41 @@ QuantPlan plan_quants_read(const PlanSourceFacts& shape, std::vector<QuantListin
         return r.listing.format == "gguf" && !r.listing.table &&
                (r.candidate.supported || by_file_width) && !tried.contains(r.listing.quant);
     };
+    // The row ranked next above the pick still at its file size: a larger one that may fit.
+    const auto next_above = [&](const QuantRow& chosen) {
+        const QuantRow* next = nullptr;
+        for (const QuantRow& r : plan.rows) {
+            if (unread(r) && runtime::quant_ranks_above(r.candidate, chosen.candidate) &&
+                (next == nullptr || runtime::quant_ranks_above(next->candidate, r.candidate))) {
+                next = &r;
+            }
+        }
+        return next;
+    };
+    // The largest below a pick that decodes plainly whose drafting only its table prices; none on
+    // the other side of the quality floor, from where the rule takes nothing in the pick's place.
+    const auto next_drafting = [&](const QuantRow& chosen) {
+        const QuantRow* next = nullptr;
+        if (!inputs.ask.automatic || quant_row_drafts(chosen)) { return next; }
+        const bool low = runtime::below_quality_floor(chosen.candidate);
+        for (const QuantRow& r : plan.rows) {
+            if (unread(r) && r.drafter_unread && runtime::below_quality_floor(r.candidate) == low &&
+                runtime::quant_ranks_above(chosen.candidate, r.candidate) &&
+                (plan.worth_weighed || within_drafting_drop(chosen.candidate.bits_per_weight,
+                                                            r.candidate.bits_per_weight)) &&
+                (next == nullptr || runtime::quant_ranks_above(r.candidate, next->candidate))) {
+                next = &r;
+            }
+        }
+        return next;
+    };
+    bool above_read = false, drafting_read = false; // nothing more to read above, below the pick
     for (std::size_t step = 0; step <= listing.size() && read_table; ++step) {
         const QuantRow* chosen = plan.chosen ? &plan.rows[*plan.chosen] : nullptr;
-        // The row to read: the chosen one without its table, else the one ranked next above it
-        // still at its file size; nothing chosen: the lowest-ranked one at its file size (it may
-        // fit by its tensors).
+        // The row to read: the chosen one without its table, else those beside it; nothing chosen:
+        // the lowest-ranked one at its file size (it may fit by its tensors).
         const QuantRow* next = nullptr;
+        bool below           = false;
         if (chosen == nullptr) {
             for (const QuantRow& r : plan.rows) {
                 if (unread(r) && (next == nullptr ||
@@ -1867,35 +2011,47 @@ QuantPlan plan_quants_read(const PlanSourceFacts& shape, std::vector<QuantListin
         } else if (chosen->listing.format == "gguf" && !chosen->listing.table) {
             next = chosen;
         } else {
-            for (const QuantRow& r : plan.rows) {
-                if (!unread(r) || !runtime::quant_ranks_above(r.candidate, chosen->candidate)) {
-                    continue;
-                }
-                if (next == nullptr || runtime::quant_ranks_above(next->candidate, r.candidate)) {
-                    next = &r;
-                }
+            if (!above_read) { next = next_above(*chosen); }
+            if (next == nullptr && !drafting_read) {
+                next  = next_drafting(*chosen);
+                below = next != nullptr;
             }
         }
         if (next == nullptr || tried.contains(next->listing.quant)) { break; }
         const std::string quant = next->listing.quant;
         tried.insert(quant);
         const auto table = read_table(quant);
-        // A read that fails leaves the file size, and nothing larger is read.
+        // A read that fails leaves the file size, and nothing more is read.
         if (!table) { break; }
-        const bool above = chosen != nullptr && next != chosen;
+        const bool above  = chosen != nullptr && next != chosen && !below;
+        std::size_t index = 0; // of its row
         for (auto& q : listing) {
-            if (!q.drafter && q.format == "gguf" && q.quant == quant) { q.table = table; }
+            if (q.drafter) { continue; }
+            if (q.format == "gguf" && q.quant == quant) {
+                q.table = table;
+                choices.forget(index);
+            }
+            ++index;
         }
         // Read, no whole table (a split file's part): its file size stands; the next row is read.
         if (table->tensor_bytes == 0) {
-            plan = plan_quants(shape, listing, inputs); // the rows carry the listing as read
+            plan = plan_rows(shape, listing, inputs, choices); // the rows carry the listing as read
             continue;
         }
-        plan = plan_quants(shape, listing, inputs);
-        // The lowest does not fit by its tensors, or the row above did not become the pick: the
-        // rows above it are larger and fit no better.
-        if (!plan.chosen) { break; }
-        if (above && plan.rows[*plan.chosen].listing.quant != quant) { break; }
+        plan = plan_rows(shape, listing, inputs, choices);
+        if (!plan.chosen) { break; } // the lowest does not fit by its tensors
+        // The row above did not become the pick: those above it are larger and fit no better.
+        if (above && plan.rows[*plan.chosen].listing.quant != quant) { above_read = true; }
+        // One that drafts and holds what the pick does was weighed at its price: those below it are
+        // smaller.
+        const auto row = std::find_if(plan.rows.begin(), plan.rows.end(),
+                                      [&](const QuantRow& r) { return r.listing.quant == quant; });
+        if (below && plan.pick && row != plan.rows.end() && quant_row_drafts(*row) &&
+            row->fit.state == plan.rows[*plan.chosen].fit.state &&
+            (runtime::own_tier(plan.pick->tier) ? row->fit.own_context : row->fit.context) >=
+                plan.pick->target_context) {
+            drafting_read = true;
+        }
     }
     return plan;
 }

@@ -137,7 +137,8 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     stage_plan_              = DeviceBuffer(65536);
     prefetch_plan_           = DeviceBuffer(65536);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
-    CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
+    stats_memory_.emplace(stats_.bytes);
+    stats_host_ = static_cast<unsigned long long*>(stats_memory_->data());
     std::memset(stats_host_, 0, stats_.bytes);
     call_tables_ = DeviceBuffer(6 * static_cast<std::size_t>(widest) * sizeof(void*));
     // CPU experts (`cpu_asked`, ops/host_moe): of a staged call's misses the PCIe share
@@ -217,19 +218,6 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         state_ = DeviceBuffer(2 * sizeof(unsigned));
         CUDA_CHECK(cudaMemset(state_.p, 0, state_.bytes));
     }
-    // The zero expert of every staged call, CPU experts or not: the kernel warm-up's misses read it
-    // as a staged expert, a whole slot (ops::set_moe_warm_up, #1618); the CPU path one plane of it.
-    {
-        std::size_t widest = zero_.bytes;
-        for (const auto& l : layers_) {
-            widest = std::max(widest, l.slot);
-            for (const std::size_t plane : l.plane) { widest = std::max(widest, plane); }
-        }
-        if (widest > zero_.bytes) {
-            zero_ = DeviceBuffer(widest);
-            CUDA_CHECK(cudaMemset(zero_.p, 0, zero_.bytes));
-        }
-    }
     // The file-resident layers' readers (#1574): a bounce slot per staging slot, 4 readers (a
     // warm page cache serves 2.6 MiB reads at 22 GB/s with 4 threads, about the PCIe rate).
     if (any_file) {
@@ -259,7 +247,6 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->stage_plan      = stage_plan_.p;
         l.weights->prefetch_plan   = prefetch_plan_.p;
         l.weights->cpu_layer       = static_cast<int>(&l - layers_.data());
-        l.weights->zero_expert     = static_cast<const std::uint8_t*>(zero_.p);
         if (l.remote) {
             l.weights->fetch_box    = fetch_->device_box();
             l.weights->fetch_bounce = fetch_->device_bounce();
@@ -354,7 +341,6 @@ ExpertCache::~ExpertCache() {
         if (e != nullptr) { (void)cudaEventDestroy(e); }
     }
     if (prestage_stream_ != nullptr) { (void)cudaStreamDestroy(prestage_stream_); }
-    if (stats_host_ != nullptr) { (void)cudaFreeHost(stats_host_); }
 }
 
 // Expert e's six entries in `tables`: its slot's planes when it is held, the bank's otherwise (a

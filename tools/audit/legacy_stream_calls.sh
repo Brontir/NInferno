@@ -25,18 +25,17 @@ src/core/arena.cu|5|DeviceBuffer::fill/copy_from_host/copy_to_host: startup and 
 src/artifact/materializer.cpp|1|--debug-poison fill of the weight arena, followed by cudaDeviceSynchronize before the first upload
 src/core/paged_kv_cache.cpp|1|--debug-poison fill at pool construction, followed by cudaDeviceSynchronize
 src/models/qwen3_5/execution/parameters.cpp|1|Qwen4 load: the FP32 norm vectors read once to convert them to BF16, after cudaDeviceSynchronize, before any stream work of the program
-src/models/common/expert_cache.cpp|11|expert offload cache construction at load (Qwen Parameters, Gemma 4 Model::load): fills (the zero expert's too), the table upload, the file readers' state and the first slot fills, settled by cudaDeviceSynchronize at the end of the constructor before any Engine stream work
-src/ops/moe/moe_stage.cu|1|set_moe_warm_up: the kernel warm-up's flag (#1618), written after cudaDeviceSynchronize settles every stream, at the start and the end of the Engine's warm-up loop
+src/models/common/expert_cache.cpp|10|expert offload cache construction at load (Qwen Parameters, Gemma 4 Model::load): fills, the table upload, the file readers' state and the first slot fills, settled by cudaDeviceSynchronize at the end of the constructor before any Engine stream work
 src/models/common/layer_dump.h|1|the debug layer dump (dense, Gemma 4, Qwen): D2H after cudaDeviceSynchronize
 src/models/gemma4/target.cu|1|NINFERNO_GEMMA4_DUMP: the first position of a dumped pass, after cudaStreamSynchronize
 src/models/dense/target.cu|1|NINFERNO_DENSE_DUMP: the first position of a dumped call (not under capture), after cudaStreamSynchronize
 src/models/speculation/decoder.cu|5|single-stream decoder (moved from gemma4/speculation.cu): each read follows device_.synchronize()
 src/models/gemma4/load_target.cpp|1|router_scale D2H at load, after demands.materialize synchronized its transfer stream and before any Engine stream work
 src/ops/generic/random_weight.h|1|clone_weight (benchmarks only): a D2D copy at setup, settled by cudaStreamSynchronize(nullptr) before the clone is returned
-tests/artifact/materialization_cuda_errors.cpp|1|D2H after materialize, which synchronizes its transfer stream
-tests/artifact/test_materialization.cpp|9|D2H after materialize, which synchronizes its transfer stream
+tests/artifact/materialization_cuda_errors.cpp|2|D2H after materialize or finish_upload, which synchronize the transfer stream
+tests/artifact/test_materialization.cpp|10|D2H after materialize, which synchronizes its transfer stream
 tests/models/qwen3_5/test_dflash_prefill_real.cpp|3|cache and block-table D2H, every prefill synchronizes device.stream first
-tests/models/qwen3_5/test_context_store.cpp|1|block-table D2H, every caller synchronizes device.stream first
+tests/models/qwen3_5/test_context_store.cpp|2|block-table and StateImage D2H, every caller synchronizes the stream that wrote them first
 tests/models/qwen3_5/test_loading_real.cpp|1|D2H after materialize_model, which synchronizes its transfer stream
 tests/models/qwen3_5/test_state_image.cpp|2|expect_bytes and expect_rows D2H, every caller synchronizes device.stream first
 tests/ops/test_fp8_e4m3.cu|1|D2H after the widening kernel on the same legacy stream; the test makes no other stream
@@ -44,7 +43,7 @@ tests/ops/test_gemma4_attention_fp8.cu|4|zero fills on the legacy stream before 
 tests/ops/test_gemma4_fused.cpp|1|H2D of the input before scale_bf16 runs on the legacy stream (stream nullptr), cuda_synchronize before the read
 tests/ops/test_ggml_decode.cu|3|legacy-stream only: upload, fill and launches on the default stream, cudaDeviceSynchronize before the read
 tests/ops/linear/linear_test_common.cpp|1|D2H after the launch stream is synchronized
-tests/ops/linear/test_generic_linear.cpp|13|legacy-stream reference, fills, a D2D shift of the sign plane and launches (stream nullptr), cudaDeviceSynchronize before reads (the ring tile's signals after the last run's)
+tests/ops/linear/test_generic_linear.cpp|14|legacy-stream reference, fills, a D2D shift of the sign plane and launches (stream nullptr), cudaDeviceSynchronize before reads (the ring tile's signals after the last run's)
 tests/ops/linear/test_group_sums.cpp|7|pre-pass: upload and fill on the legacy stream its launch uses (stream nullptr), cudaDeviceSynchronize before the read; plane capture: uploads synchronized before the non-blocking stream runs, reads after cudaStreamSynchronize
 tests/ops/linear/test_side_by_side_projection.cpp|2|poison fills before launches on the legacy stream (stream nullptr), cudaDeviceSynchronize before reads
 tests/ops/linear/test_dense_tune.cpp|1|download(): D2H after the call stream is synchronized
@@ -53,7 +52,7 @@ tests/ops/linear/test_ggml_vec_twin.cpp|5|uploads, fills and reads on the legacy
 tests/ops/linear/test_linear_gemma4_token_invariance.cpp|1|D2H after cudaDeviceSynchronize
 tests/ops/linear/test_qwen_prefill_token_invariance.cpp|3|the test's launch stream is the legacy stream; cuda_synchronize before reads
 tests/ops/linear/test_ring_exact.cpp|1|D2H of the tile's signals after cudaDeviceSynchronize
-tests/ops/linear/test_segmented_swiglu.cpp|1|poison fill before the launches on the legacy stream (stream nullptr), cudaDeviceSynchronize before reads
+tests/ops/linear/test_segmented_swiglu.cpp|2|poison fill before the launches on the legacy stream (stream nullptr), cudaDeviceSynchronize before reads
 tests/ops/linear_add/linear_add_test_common.cpp|1|D2H after the launch stream or the device is synchronized
 tests/ops/linear_pair/linear_pair_test_common.cpp|1|D2H after cudaDeviceSynchronize
 tests/ops/linear_swiglu/linear_swiglu_test_common.cpp|1|D2H after the launch stream or the device is synchronized
@@ -63,12 +62,12 @@ tests/ops/test_gated_delta_net_mix_record.cpp|1|upload of the projected rows on 
 tests/ops/test_gdn_replay_fold.cpp|17|legacy-stream reference path, fenced by cuda_synchronize before the graph and every read
 tests/ops/test_kv_cache_append.cpp|2|legacy-stream only, after cuda_synchronize
 tests/ops/test_linear_topk.cu|2|legacy stream; the graph streams are cudaStreamCreate (blocking) streams
-tests/ops/test_moe.cpp|35|legacy-stream fills, copies and launches (stream nullptr): run() synchronizes the device before its read; check_warp_plan and check_router_route launch on the legacy stream between their synchronous copies
+tests/ops/test_moe.cpp|36|legacy-stream fills, copies and launches (stream nullptr): run() synchronizes the device before its read; check_warp_plan and check_router_route launch on the legacy stream between their synchronous copies
 tests/ops/test_moe_frag.cpp|2|poison fill and launches on the legacy stream (stream nullptr), cudaDeviceSynchronize before the read
 tests/ops/test_rmsnorm.cpp|2|uploads fenced by the output fill's settle and cuda_synchronize before launch
 tests/ops/test_sparse_moe.cpp|2|legacy-stream eager path, cuda_synchronize before the graph
 tests/test_bench_fixtures.cu|4|D2H of fixtures whose uploads settle the default stream; the timing checks follow measure_*_prepared, which synchronizes its stream
-tests/test_arena.cpp|3|fill of a buffer no stream work touches, before cudaFree; the ticket page (#889) and the signals read back right after construction
+tests/test_arena.cpp|6|fill of a buffer no stream work touches, before cudaFree; to and from a buffer of the test's own, on no stream; the ticket page (#889) and the signals read back right after construction
 tests/test_decode_graph.cpp|1|D2H after device.synchronize
 tests/test_device_buffer_fill_order.cpp|2|the deliberately unfenced control arm of the fill-order test, read after cudaDeviceSynchronize
 tests/test_kv_cache.cpp|2|D2H after context.synchronize

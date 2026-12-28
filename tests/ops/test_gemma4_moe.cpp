@@ -780,7 +780,7 @@ int check_prefill_token_invariance(const Fixture& fixture, ops::Gemma4MoeActivat
     };
     const auto widest = run(kWidest, activations);
     int failures      = 0;
-    std::vector<int> widths{g4::kPrefillMin, 31, 33, 64, 100, 160, 256, 300, 513, 1000};
+    std::vector<int> widths{g4::kPrefillMin, 31, 33, 64, 100, 160, 256, 300, 513, 1000, 1016, 1017};
     if (invariant) { widths.insert(widths.begin(), {1, 2, 3, 4, 8, 15, 16}); }
     for (const int tokens : widths) {
         const auto got      = run(tokens, activations);
@@ -1246,9 +1246,10 @@ int main() {
     failures += check_route_boundaries();
     // The public entry over the required token counts; decode and small-T also
     // through a graph.
-    for (const int tokens : {1, 2, 7, 16, 33, 128, 512, 2048}) {
-        failures += run_case(fixture, tokens, false, g4::Route::Decode, g4::A4Input::PerExpert,
-                             tokens == 1 || tokens == 7 || tokens == 33);
+    for (const int tokens : {1, 2, 3, 4, 5, 7, 16, g4::kPrefillMin, 33, 128, 512, 2048}) {
+        failures +=
+            run_case(fixture, tokens, false, g4::Route::Decode, g4::A4Input::PerExpert,
+                     tokens == 1 || tokens == 7 || tokens == g4::kPrefillMin || tokens == 33);
     }
     // Every decode variant, alone and together; together also through a graph.
     for (const g4::DecodeOptions decode :
@@ -1262,13 +1263,13 @@ int main() {
     // capacity (where experts collect more tokens than one staging round holds); and the control
     // that shows the comparison can fail.
     static_assert(g4::kSmallTMax >= 16, "the verify pass of speculative decoding runs at T=16");
-    for (const int tokens : {2, g4::kSmallTMax, g4::kSmallTCapacity}) {
+    for (const int tokens : {2, 11, g4::kSmallTMax, g4::kSmallTCapacity}) {
         failures += check_decode_parity(fixture, tokens, g4::Route::SmallT);
     }
     failures += check_decode_parity(fixture, 16, g4::Route::PrefillA16);
     // The same comparison through a replayed graph whose workspace is cleared first: decode (T=1),
-    // the verify width of a four-token draft (T=5) and the frontier.
-    for (const int tokens : {1, 5, g4::kSmallTMax}) {
+    // the verify width of a four-token draft, one full tile, a ragged tile and the frontier.
+    for (const int tokens : {1, 5, 8, 15, g4::kSmallTMax}) {
         failures += check_replayed_against_decode(fixture, tokens, kPdlReplays);
     }
     // Every other route at the boundaries it could be chosen at.
@@ -1290,8 +1291,8 @@ int main() {
     failures += check_prefill_token_invariance(fixture, ops::Gemma4MoeActivations::Recorded);
     failures += check_prefill_token_invariance(fixture, ops::Gemma4MoeActivations::A16Only);
     // The invariant route profile: the A16 prefill route at every width, against the oracle at
-    // one and four tokens, and every width against the widest call.
-    for (const int tokens : {1, 4}) {
+    // the live-column transitions, and every width against the widest call.
+    for (const int tokens : {1, 4, 16, 17, 32, 33}) {
         failures +=
             run_case(fixture, tokens, true, g4::Route::PrefillA16, g4::A4Input::PerExpert, false);
     }

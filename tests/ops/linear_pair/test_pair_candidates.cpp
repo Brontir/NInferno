@@ -107,7 +107,8 @@ int main() {
                 ops::detail::linear_decision(f.weight, ninferno::ops::LinearPolicy::A16Only, t)
                     .claim;
             const bool owned = claim == ops::detail::LinearClaim::Owned ||
-                               claim == ops::detail::LinearClaim::RingVerify;
+                               claim == ops::detail::LinearClaim::RingVerify ||
+                               claim == ops::detail::LinearClaim::RingBand;
             const bool priced =
                 owned && (t <= 4 || ninferno::device_class().features.mma_bf16_native);
             check(r.separate.has_value() == priced,

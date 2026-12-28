@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -68,14 +69,16 @@ void run_test(const char* name, Test&& test) {
     }
 }
 
-ninferno::runtime::ContextMachineCostModel test_cost_model() {
+// 100 ns a token, for sums that are easy to read; `scale` 1000 as on a card, and more where few
+// tokens stand for many: a search does no more than there is to win.
+ninferno::runtime::ContextMachineCostModel test_cost_model(std::uint64_t scale = 1) {
     ninferno::runtime::ContextMachineCostModel model;
     for (auto& transfer : model.transfer) {
         transfer.batch_ns        = 0;
         transfer.operation_ns    = 0;
         transfer.ns_per_byte_q32 = ninferno::runtime::kContextCostQ32One;
     }
-    model.prefill.token_ns_q32          = 100ULL * ninferno::runtime::kContextCostQ32One;
+    model.prefill.token_ns_q32          = scale * 100ULL * ninferno::runtime::kContextCostQ32One;
     model.prefill.attention_pair_ns_q32 = ninferno::runtime::kContextCostQ32One;
     model.prefill.vision_item_ns        = 1;
     model.prefill.vision_patch_ns_q32   = ninferno::runtime::kContextCostQ32One;
@@ -218,17 +221,26 @@ struct FakeRequestBasePlan {
     RequestPlanSummary value;
     FakeContextCache cache;
     std::uint32_t shortlist_digest = 0;
+    std::uint32_t question         = 0; // where its last question ends; 0: unknown
+    // Where its text is another's up to there: that one's digest.
+    std::map<std::uint32_t, std::uint32_t> shared_digests;
     bool allow_shortlist           = true;
     bool isolated_feasible         = true;
 
     [[nodiscard]] const RequestPlanSummary& summary() const noexcept { return value; }
+
+    [[nodiscard]] std::uint32_t question_end() const noexcept { return question; }
 
     [[nodiscard]] const FakeContextCache& context_cache() const noexcept { return cache; }
 
     [[nodiscard]] std::optional<FakeShortlistKey>
     prefix_shortlist_key(std::uint32_t frontier) const noexcept {
         if (!allow_shortlist || frontier == 0) { return std::nullopt; }
-        return FakeShortlistKey{.digest = shortlist_digest, .frontier = frontier};
+        const auto shared = shared_digests.find(frontier);
+        return FakeShortlistKey{
+            .digest   = shared != shared_digests.end() ? shared->second : shortlist_digest,
+            .frontier = frontier,
+        };
     }
 
     [[nodiscard]] std::optional<PrefillWork>
@@ -284,6 +296,7 @@ struct FakeContinuationHandle {
 struct FakeSharedPrefixHandle {
     std::uint32_t id          = 0;
     std::uint32_t content_key = 0;
+    std::uint32_t frontier    = 0;
 
     FakeSharedPrefixHandle()                                             = default;
     FakeSharedPrefixHandle(FakeSharedPrefixHandle&&) noexcept            = default;
@@ -481,17 +494,25 @@ struct FakeActiveCaptureResult {
 using FakeContextTransactionProgress =
     std::variant<ContextTransactionInProgress, FakeMaterializationResult, FakeActiveCaptureResult>;
 
+struct FakeOwnAnchor {
+    CheckpointRef ref;
+    PrefillWork rebuild_work;
+};
+
 struct FakeCaptureAssessment {
     FakeShortlistKey shortlist_key;
     ninferno::SharedCandidateEvidence shared_evidence = ninferno::SharedCandidateEvidence::None;
     PrefillWork protected_rebuild_work;
     std::vector<ContextTransferRequirement> transfer_requirements;
     std::vector<CheckpointRecoveryAlternativeWork> projected_recovery_work{fake_recovery_work(0)};
-    std::vector<CheckpointRef> private_replacement_candidates;
+    std::vector<FakeOwnAnchor> own_anchors;
+    bool private_replacement_required = false;
+    bool last_of_prompt               = true;
     bool publishes_private   = false;
     bool publishes_shared    = false;
     bool needs_transfer      = false;
     bool physically_feasible = true;
+    bool crowded                      = false; // nearly every owner has to go for it
 };
 
 struct FakeTimings {
@@ -669,6 +690,7 @@ public:
                       const FakeSharedPrefixHandle* shared_source,
                       std::optional<CheckpointRef> checkpoint, bool must_retain_source) {
         ++admission_inspections;
+        capture_crowded_ = false;
         if (source != nullptr) {
             inspected_private_sources.push_back(source->id);
             if (source->content_key != prompt.content_key || !checkpoint) { return std::nullopt; }
@@ -720,8 +742,10 @@ public:
         }
         plan.identity.machine_work.remaining_prefill_work = plan.remaining;
         plan.identity.machine_work.reused_prompt_tokens   = plan.value.reusable_prompt_tokens;
+        const bool fits =
+            retained_source_fits || plan.private_source_id == 0 || !must_retain_source;
         plan.identity.physical_status =
-            target_feasible(std::span<const FakeTargetDecision>{})
+            fits && target_feasible(std::span<const FakeTargetDecision>{})
                 ? ninferno::runtime::MaterializationPhysicalStatus::Feasible
                 : ninferno::runtime::MaterializationPhysicalStatus::Infeasible;
         plan.identity.source_mode = plan.source_mode;
@@ -808,7 +832,7 @@ public:
 
     [[nodiscard]] bool
     target_feasible(std::span<const FakeTargetDecision> decisions) const noexcept {
-        if (pressure_units(decisions) < required_pressure_actions) { return false; }
+        if (pressure_units(decisions) < needed_pressure_actions()) { return false; }
         const bool has_eviction =
             std::any_of(decisions.begin(), decisions.end(),
                         [](const auto& decision) { return decision.evicts_continuation; });
@@ -826,11 +850,16 @@ public:
         return true;
     }
 
+    [[nodiscard]] std::size_t needed_pressure_actions() const noexcept {
+        return capture_crowded_ ? crowded_pressure_actions : required_pressure_actions;
+    }
+
     [[nodiscard]] std::size_t
     pressure_units(std::span<const FakeTargetDecision> decisions) const noexcept {
         std::size_t units = 0;
         for (const FakeTargetDecision& decision : decisions) {
-            units += decision.evicts_continuation ? eviction_pressure_action_units : 1U;
+            units += decision.evicts_continuation ? eviction_pressure_action_units
+                                                  : retained_pressure_action_units;
         }
         return units;
     }
@@ -936,6 +965,7 @@ public:
                     FakeSharedPrefixHandle handle;
                     handle.id          = next_shared_id_++;
                     handle.content_key = capture_assessment.shortlist_key.digest;
+                    handle.frontier    = capture_assessment.shortlist_key.frontier;
                     result.shared      = FakeSharedPrefixPublication{
                              .handle = std::move(handle),
                              .summary =
@@ -1044,12 +1074,19 @@ public:
 
     [[nodiscard]] FakeCaptureAssessment
     inspect_capture(const FakeCaptureOffer&, const FakeSharedPrefixHandle*,
-                    const FakeSharedPrefixHandle*, std::optional<CheckpointRef>,
-                    bool permit_shared_publication, std::uint32_t waiting_admissions) const {
+                    const FakeSharedPrefixHandle* replacement,
+                    std::optional<CheckpointRef> replaced_anchor, bool permit_shared_publication,
+                    std::uint32_t waiting_admissions) const {
         inspected_capture_waiting = waiting_admissions;
         ++capture_inspections;
         FakeCaptureAssessment assessment = capture_assessment;
         if (!permit_shared_publication) { assessment.publishes_shared = false; }
+        assessment.crowded =
+            replacement != nullptr && crowded_replacements.contains(replacement->content_key);
+        if (replaced_anchor && std::find(anchors_that_free.begin(), anchors_that_free.end(),
+                                         replaced_anchor->frontier) != anchors_that_free.end()) {
+            assessment.physically_feasible = true;
+        }
         return assessment;
     }
 
@@ -1069,6 +1106,7 @@ public:
                                     std::span<const PlanningOwnerId> private_owner_ids,
                                     std::span<const FakeSharedPrefixHandle* const> shared_owners,
                                     std::span<const PlanningOwnerId> shared_owner_ids) {
+        capture_crowded_                  = assessment.crowded;
         capture_pressure_candidate_       = std::make_unique<FakeAdmissionCandidate>();
         FakeAdmissionCandidate& candidate = *capture_pressure_candidate_;
         candidate.value.prompt_tokens     = assessment.shortlist_key.frontier;
@@ -1103,13 +1141,17 @@ public:
         return false;
     }
 
+    void release_sources(const FakeCaptureOffer&) { ++released_sources; }
+
     void skip_capture(FakeCaptureOffer&&) { ++skipped_captures; }
 
     [[nodiscard]] ContextTransactionReserveStatus
     reserve_active_capture(FakeCaptureOffer&&, const FakeSharedPrefixHandle*,
-                           const FakeSharedPrefixHandle*, std::optional<CheckpointRef>, bool,
+                           const FakeSharedPrefixHandle*,
+                           std::optional<CheckpointRef> replaced_anchor, bool,
                            std::uint32_t waiting_admissions, CancellationFlagView cancellation) {
         reserved_capture_waiting = waiting_admissions;
+        reserved_replacement     = replaced_anchor;
         if (cancellation.requested() || abort_capture_start) {
             return ContextTransactionReserveStatus::Aborted;
         }
@@ -1127,6 +1169,7 @@ public:
         bool publish_shared, std::uint32_t waiting_admissions, FakeResourcePlan&& pressure,
         CancellationFlagView cancellation) {
         pending_capture_replaces_shared_ = replacement != nullptr;
+        replaced_prefix                  = replacement != nullptr ? replacement->content_key : 0;
         pressured_capture_waiting        = waiting_admissions;
         if (cancellation.requested() || abort_capture_start || pressure.revision != revision_) {
             return ContextTransactionReserveStatus::Aborted;
@@ -1163,6 +1206,9 @@ public:
         result.summary.endpoint = endpoint(key, finish_frontier);
         if (finish_with_rewrite) {
             result.summary.rewrite = rewrite_checkpoint(key, finish_frontier - 1U);
+        }
+        if (finish_anchor) {
+            result.summary.long_anchors.push_back(long_anchor(key, *finish_anchor, 1));
         }
         result.continuation.emplace(sequence.id, key);
         return result;
@@ -1218,6 +1264,7 @@ public:
     std::vector<std::pair<std::uint32_t, std::vector<FakeTargetDecision>>> owner_decisions;
     std::size_t required_pressure_actions       = 0;
     std::size_t eviction_pressure_action_units  = 1;
+    std::size_t retained_pressure_action_units  = 1; // of a decision that evicts nobody
     std::uint32_t private_pressure_alternatives = 1;
     std::optional<std::size_t> pressure_optional_target_capacity;
     std::uint64_t pressure_action_immediate_ns      = 100'000'000;
@@ -1261,12 +1308,20 @@ public:
     std::uint64_t finish_cancelled_calls      = 0;
     std::uint64_t abort_calls                 = 0;
     std::uint64_t skipped_captures            = 0;
+    std::uint64_t released_sources                  = 0;
     mutable std::uint32_t inspected_capture_waiting = 0;
     mutable std::uint32_t capture_inspections       = 0;
     std::uint32_t reserved_capture_waiting          = 0;
     std::uint32_t pressured_capture_waiting         = 0;
     std::size_t pressure_target_count_peak    = 0;
     std::uint32_t finish_frontier             = 16;
+    std::optional<std::uint32_t> finish_anchor;
+    bool retained_source_fits = true;             // beside the request that goes on from it
+    std::vector<std::uint32_t> anchors_that_free; // room for a capture, by their frontiers
+    std::optional<CheckpointRef> reserved_replacement;
+    std::uint32_t replaced_prefix = 0; // content of the shared one whose place a capture took
+    std::set<std::uint32_t> crowded_replacements;  // contents whose place is of little use alone
+    std::size_t crowded_pressure_actions      = 0; // what a capture needs there
     std::uint32_t started_source_id           = 0;
     PrivateSourceMode started_source_mode     = PrivateSourceMode::ConsumeToActive;
     std::vector<std::uint32_t> inspected_private_sources;
@@ -1293,6 +1348,7 @@ private:
     TransactionKind transaction_kind_ = TransactionKind::None;
     FakePreparedPrompt pending_prompt_;
     std::optional<FakeResourcePlan> pending_plan_;
+    bool capture_crowded_ = false; // of the capture last planned
     std::unique_ptr<FakeAdmissionCandidate> capture_pressure_candidate_;
     bool pending_capture_publish_shared_ = false;
     bool pending_capture_replaces_shared_ = false;
@@ -1586,9 +1642,8 @@ FakePressurePlanningSession::guidance_for(const Target& target) {
         }
     }
     const std::size_t selected_units = program_->pressure_units(selected);
-    const std::size_t remaining      = selected_units >= program_->required_pressure_actions
-                                           ? 0
-                                           : program_->required_pressure_actions - selected_units;
+    const std::size_t needed         = program_->needed_pressure_actions();
+    const std::size_t remaining      = selected_units >= needed ? 0 : needed - selected_units;
     return ninferno::runtime::PressureTargetGuidance{
         .physical =
             {
@@ -1657,12 +1712,13 @@ FakeAssessedPressureTarget FakePressurePlanningSession::assess(FakePressureTarge
         };
         const bool endpoint_survives =
             !decision.evicts_continuation && decision.dropped_checkpoints == 0;
-        append_checkpoint_outcome(CheckpointRef{.kind     = owners_[index].shared
-                                                                ? CheckpointKind::SharedStablePrefix
-                                                                : CheckpointKind::SessionEndpoint,
-                                                .frontier = program_->finish_frontier,
-                                                .ordinal  = 0},
-                                  endpoint_survives);
+        append_checkpoint_outcome(
+            CheckpointRef{.kind     = owners_[index].shared ? CheckpointKind::SharedStablePrefix
+                                                            : CheckpointKind::SessionEndpoint,
+                          .frontier = owners_[index].shared ? owners_[index].shared_handle->frontier
+                                                            : program_->finish_frontier,
+                          .ordinal  = 0},
+            endpoint_survives);
         if (!owners_[index].shared && program_->finish_with_rewrite) {
             append_checkpoint_outcome(CheckpointRef{.kind     = CheckpointKind::TurnClosure,
                                                     .frontier = program_->finish_frontier - 1U,
@@ -1913,9 +1969,10 @@ struct FakeModelContract {
 using FakeManager = ninferno::runtime::ResourceManager<FakeModelContract>;
 
 FakeManager make_manager(std::uint32_t lanes = 1, std::uint32_t private_capacity = 4,
-                         std::uint32_t shared_capacity = 0, bool cache_enabled = true) {
+                         std::uint32_t shared_capacity = 0, bool cache_enabled = true,
+                         std::uint64_t cost_scale = 1) {
     return FakeManager(lanes, private_capacity, shared_capacity, cache_enabled, 2,
-                       test_cost_model());
+                       test_cost_model(cost_scale));
 }
 
 struct ActiveRequest {
@@ -2038,6 +2095,23 @@ void test_portfolio_demand_and_owner_aggregation() {
                 "private checkpoint transition losses were not summed across owners");
     }
 
+    // A system prompt that two requests to come may begin with, one of them eight times.
+    {
+        const std::array owners{ContextPortfolioOwnerPolicy{.owner = PlanningOwnerId{.value = 0}}};
+        std::array checkpoints{ContextPortfolioCheckpointValue{
+            .owner                = PlanningOwnerId{.value = 0},
+            .demand_mask          = 1ULL << 40U | 1ULL,
+            .rebuild_ns           = 1000,
+            .baseline_recovery_ns = 200,
+            .target_recovery_ns   = 1000,
+        }};
+        ninferno::runtime::PortfolioDemandUses uses;
+        uses.of[40]       = 8 * kPaceUnit;
+        const auto result = ContextPortfolioValue{}.fold(owners, checkpoints, uses);
+        require(result.baseline_public_value == 9 * 800 && result.target_public_value == 0,
+                "a request expected eight times counted as another number of requests");
+    }
+
     // A conversation, and the system prompt its last turn began with.
     const std::array owners{
         ContextPortfolioOwnerPolicy{.owner         = PlanningOwnerId{.value = 0},
@@ -2072,6 +2146,59 @@ void test_portfolio_demand_and_owner_aggregation() {
             "a system prompt was asked for by a turn that has a state of its own");
     require(losses(true, true) == std::pair<std::uint64_t, std::uint64_t>{500, 1800},
             "a system prompt lost with its conversation was asked for by nobody");
+
+    // A state that one turn in four goes on from stands in for the prompt as often.
+    {
+        std::array checkpoints{
+            ContextPortfolioCheckpointValue{
+                .owner                = PlanningOwnerId{.value = 0},
+                .demand_mask          = 1,
+                .own_demand           = 1,
+                .use_share            = kPaceUnit / 4,
+                .rebuild_ns           = 1200,
+                .baseline_recovery_ns = 0,
+                .target_recovery_ns   = 0,
+            },
+            ContextPortfolioCheckpointValue{
+                .owner                = PlanningOwnerId{.value = 1},
+                .demand_mask          = 1,
+                .rebuild_ns           = 600,
+                .baseline_recovery_ns = 0,
+                .target_recovery_ns   = 600,
+            },
+        };
+        const auto result = ContextPortfolioValue{}.fold(owners, checkpoints);
+        require(result.baseline_public_value - result.target_public_value == 600 - 300,
+                "a state that turns seldom go on from stands in for a system prompt");
+        checkpoints[0].target_recovery_ns = 1200;
+        checkpoints[1].target_recovery_ns = 0;
+        require(ContextPortfolioValue{}.fold(owners, checkpoints).private_transition_loss == 600,
+                "a state that turns seldom go on from counts for all of them");
+    }
+
+    // The other way round, a system prompt is captured: the conversation has no use for it.
+    for (const bool kept : {true, false}) {
+        const std::array checkpoints{
+            ContextPortfolioCheckpointValue{
+                .owner                = PlanningOwnerId{.value = 0},
+                .demand_mask          = 1,
+                .own_demand           = 1,
+                .rebuild_ns           = 1000,
+                .baseline_recovery_ns = kept ? 100U : 1000U,
+                .target_recovery_ns   = kept ? 100U : 1000U,
+            },
+            ContextPortfolioCheckpointValue{
+                .owner                = PlanningOwnerId{.value = 1},
+                .demand_mask          = 1,
+                .rebuild_ns           = 600,
+                .baseline_recovery_ns = 600,
+                .target_recovery_ns   = 100,
+            },
+        };
+        const auto result = ContextPortfolioValue{}.fold(owners, checkpoints);
+        require(result.target_public_value - result.baseline_public_value == (kept ? 0U : 500U),
+                "a captured system prompt serves a turn that has a state of its own");
+    }
 }
 
 // A forecast looks at what its target changes; the exact price folds the whole portfolio. One rule.
@@ -2095,15 +2222,22 @@ void test_portfolio_loss_of_a_change_is_that_of_the_whole_fold() {
                               .expected_uses          = shared ? 0 : draw(1, 8 * kPaceUnit),
                               .explicit_shared_credit = shared && draw(0, 1) != 0});
             for (std::uint32_t left = draw(0, 3); left != 0; --left) {
-                const std::uint32_t rebuild = draw(0, 1000), demands = draw(0, 63) & draw(0, 63);
-                checkpoints.push_back({.owner                = owner,
-                                       .demand_mask          = demands,
-                                       .own_demand           = shared ? 0 : demands & draw(0, 63),
-                                       .rebuild_ns           = rebuild,
-                                       .baseline_recovery_ns = draw(0, rebuild + 10)});
+                const std::uint32_t rebuild = draw(0, 1000);
+                // Six requests to come, by either half of the mask.
+                const PortfolioDemandMask demands =
+                    PortfolioDemandMask{draw(0, 63) & draw(0, 63)} * 0x4'0000'0001ULL;
+                checkpoints.push_back(
+                    {.owner       = owner,
+                     .demand_mask = demands,
+                     .own_demand = shared ? 0 : demands & (PortfolioDemandMask{draw(0, 63)} << 34U),
+                     .use_share  = draw(0, kPaceUnit),
+                     .rebuild_ns = rebuild,
+                     .baseline_recovery_ns = draw(0, rebuild + 10)});
             }
         }
-        loss.begin(owners, checkpoints);
+        PortfolioDemandUses uses;
+        for (std::uint32_t& of : uses.of) { of = draw(1, 4 * kPaceUnit); }
+        loss.begin(owners, checkpoints, uses);
         for (std::uint32_t target = 0; target < 4; ++target) {
             for (auto& checkpoint : checkpoints) {
                 checkpoint.target_recovery_ns = checkpoint.baseline_recovery_ns;
@@ -2119,7 +2253,7 @@ void test_portfolio_loss_of_a_change_is_that_of_the_whole_fold() {
                     return checkpoints[index].target_recovery_ns;
                 });
             }
-            const auto whole = ContextPortfolioValue{}.fold(owners, checkpoints);
+            const auto whole = ContextPortfolioValue{}.fold(owners, checkpoints, uses);
             const std::uint64_t of_public =
                 whole.baseline_public_value > whole.target_public_value
                     ? whole.baseline_public_value - whole.target_public_value
@@ -2174,8 +2308,7 @@ void test_shared_capture_subtracts_private_transition_loss() {
                                          .checkpoint_policies  = checkpoint_policies,
                                          .candidate_rebuild_ns = 1000,
                                      });
-    require(result && result->baseline_value == 0 && result->target_value == 1000 &&
-                result->immediate_ns == 0 && result->net_gain == 600,
+    require(result && result->immediate_ns == 0 && result->net_gain == 600,
             "shared capture gain did not subtract the private capability transition loss");
 }
 
@@ -2224,6 +2357,7 @@ void test_private_capture_is_priced_by_the_shared_rule() {
                                 .checkpoint_policies     = checkpoint_policies,
                                 .candidate_rebuild_ns    = candidate_rebuild_ns,
                                 .candidate_expected_uses = 4 * kPaceUnit,
+                                .candidate_recompute_ns  = candidate_rebuild_ns,
                             });
     };
     const auto worth = plan(2000);
@@ -2235,124 +2369,105 @@ void test_private_capture_is_priced_by_the_shared_rule() {
     require(!plan(500), "a private checkpoint worth less than its victim evicted it");
 }
 
-void test_shared_capture_budget_bounds_committed_canonical_targets() {
+// A capture short of room takes the place of the cheapest of all the owners, however many there
+// are. Once the options of forty conversations were more than the search would look at, and it kept
+// nothing from then on. Where nobody can make room, the search ends with its work.
+void test_a_capture_looks_at_every_owner() {
     using Planner = ninferno::runtime::CapturePublicationPlanner<FakeModelContract>;
+    constexpr std::uint32_t kOwners = 80, kCheapest = 53;
+    constexpr std::uint64_t kMs = 1'000'000;
 
-    constexpr std::size_t private_owner_count = 16;
-    constexpr std::size_t shared_owner_count  = 4;
-    constexpr std::uint32_t target_budget     = 64;
-
-    FakeProgram program;
-    program.required_pressure_actions         = private_owner_count + shared_owner_count + 1U;
-    program.pressure_optional_target_capacity = target_budget;
-
-    std::array<FakeContinuationHandle, private_owner_count> private_handles;
-    std::array<const FakeContinuationHandle*, private_owner_count> private_owners;
-    std::array<PlanningOwnerId, private_owner_count> private_owner_ids;
-    for (std::size_t index = 0; index < private_owner_count; ++index) {
-        private_handles[index] = FakeContinuationHandle(static_cast<std::uint32_t>(index + 1U), 0);
-        private_owners[index]  = &private_handles[index];
-        private_owner_ids[index] = PlanningOwnerId{.value = static_cast<std::uint32_t>(index)};
+    std::vector<FakeContinuationHandle> conversations;
+    for (std::uint32_t id = 1; id <= kOwners; ++id) { conversations.emplace_back(id, 0U); }
+    std::vector<const FakeContinuationHandle*> owners;
+    std::vector<PlanningOwnerId> owner_ids;
+    std::vector<Planner::OwnerPolicy> owner_policies;
+    std::vector<Planner::CheckpointPolicy> checkpoint_policies;
+    for (std::uint32_t index = 0; index < kOwners; ++index) {
+        const PlanningOwnerId owner{.value = index};
+        owners.push_back(&conversations[index]);
+        owner_ids.push_back(owner);
+        owner_policies.push_back({.owner = owner, .expected_uses = 4 * kPaceUnit});
+        checkpoint_policies.push_back(
+            {.owner      = owner,
+             .checkpoint = {.kind = CheckpointKind::SessionEndpoint, .frontier = 16},
+             .rebuild_ns = index == kCheapest ? 10 * kMs : (100 + index) * kMs});
     }
-
-    std::array<FakeSharedPrefixHandle, shared_owner_count> shared_handles;
-    std::array<const FakeSharedPrefixHandle*, shared_owner_count> shared_owners;
-    std::array<PlanningOwnerId, shared_owner_count> shared_owner_ids;
-    for (std::size_t index = 0; index < shared_owner_count; ++index) {
-        shared_handles[index].id = static_cast<std::uint32_t>(index + 1U);
-        shared_owners[index]     = &shared_handles[index];
-        shared_owner_ids[index] =
-            PlanningOwnerId{.value = static_cast<std::uint32_t>(private_owner_count + index)};
-    }
-
-    const FakeCaptureAssessment capture{
-        .shortlist_key       = FakeShortlistKey{.digest = 91, .frontier = 64},
-        .publishes_shared    = true,
-        .physically_feasible = false,
+    const auto search = [&](std::size_t needed, Planner& planner) {
+        FakeProgram program;
+        program.required_pressure_actions             = needed;
+        program.require_evictions                     = true;
+        program.private_pressure_alternatives         = 0;
+        program.pressure_target_immediate_ns_override = 0;
+        program.pressure_checkpoint_recovery_ns       = 1000 * kMs;
+        const FakeCaptureAssessment capture{.publishes_private   = true,
+                                            .physically_feasible = false};
+        return planner.plan(program, test_cost_model(),
+                            {.capture                 = &capture,
+                             .private_owners          = owners,
+                             .private_owner_ids       = owner_ids,
+                             .owner_policies          = owner_policies,
+                             .checkpoint_policies     = checkpoint_policies,
+                             .candidate_rebuild_ns    = 500 * kMs,
+                             .candidate_expected_uses = 4 * kPaceUnit,
+                             .candidate_recompute_ns  = 500 * kMs});
     };
     Planner planner;
-    const auto result = planner.plan(program, test_cost_model(),
-                                     Planner::Input{
-                                         .capture           = &capture,
-                                         .private_owners    = private_owners,
-                                         .private_owner_ids = private_owner_ids,
-                                         .shared_owners     = shared_owners,
-                                         .shared_owner_ids  = shared_owner_ids,
-                                         .target_budget     = target_budget,
-                                     });
-    require(!result, "bounded infeasible shared-capture search unexpectedly found a plan");
-    require(program.pressure_target_count_peak <= target_budget,
-            "shared-capture search committed more canonical targets than its budget");
+    const auto found = search(1, planner);
+    require(found && found->owner_outcomes.size() == 1 &&
+                found->owner_outcomes.front().owner.value == kCheapest &&
+                found->net_gain == 4 * 500 * kMs - 4 * 10 * kMs,
+            "a capture did not take the place of the cheapest of eighty owners");
+    require(planner.last_work() <= Planner::kDecisionWork,
+            "the cheapest owner took more work than a decision has");
+    require(!search(1000, planner), "a capture was planned where nobody can make room");
+    require(planner.last_work() <= Planner::kDecisionWork,
+            "a search without an end did not stop with its work");
 }
 
-void test_capture_search_grant_counts_targets() {
-    using Planner = ninferno::runtime::CapturePublicationPlanner<FakeModelContract>;
-    require(Planner::economic_grant_targets(0, 0) == 20, "capture grant floor");
-    require(Planner::economic_grant_targets(6'000'000, 0) == 30,
-            "capture grant is a twentieth of the saving at the nominal target cost");
-    require(Planner::economic_grant_targets(20'000'000, 3) == 25,
-            "capture grant is shared by the waiting requests");
-    require(Planner::economic_grant_targets(1'000'000'000, 0) == Planner::kDecisionTargets,
-            "capture grant ceiling is the decision's target count");
-    // Whatever the grant, a capture decision assesses at most kDecisionTargets over all its
-    // scenarios: 10 ms at a worst 200 us a target.
-    require(Planner::kDecisionTargets == 50 &&
-                Planner::kDecisionTargets * Planner::kWorstTargetUs <= 10'000,
-            "a capture decision's targets are not bounded to 10 ms");
+// The lanes stand still while a capture copies: each that could run pays for it, and nobody does
+// for what the private capture copies as well.
+void test_a_capture_costs_the_lanes_that_wait_for_it() {
+    using Planner               = ninferno::runtime::CapturePublicationPlanner<FakeModelContract>;
+    constexpr std::uint64_t kMs = 1'000'000;
 
-    constexpr std::size_t private_owner_count = 16;
-    constexpr std::size_t shared_owner_count  = 4;
-    constexpr std::uint32_t target_budget     = 64;
-
-    const auto search = [&](std::uint32_t grant_targets) {
+    const FakeContinuationHandle conversation(1U, 0U);
+    const std::array owners{&conversation};
+    const std::array owner_ids{PlanningOwnerId{.value = 0}};
+    const std::array owner_policies{
+        Planner::OwnerPolicy{.owner = owner_ids[0], .expected_uses = 4 * kPaceUnit}};
+    const std::array checkpoint_policies{Planner::CheckpointPolicy{
+        .owner      = owner_ids[0],
+        .checkpoint = {.kind = CheckpointKind::SessionEndpoint, .frontier = 16},
+        .rebuild_ns = 10 * kMs}};
+    const FakeCaptureAssessment capture{.publishes_private = true, .physically_feasible = false};
+    const auto net_gain = [&](std::uint32_t waiting, std::uint64_t baseline) {
         FakeProgram program;
-        program.required_pressure_actions         = private_owner_count + shared_owner_count + 1U;
-        program.pressure_optional_target_capacity = target_budget;
-        std::array<FakeContinuationHandle, private_owner_count> private_handles;
-        std::array<const FakeContinuationHandle*, private_owner_count> private_owners;
-        std::array<PlanningOwnerId, private_owner_count> private_owner_ids;
-        for (std::size_t index = 0; index < private_owner_count; ++index) {
-            private_handles[index] =
-                FakeContinuationHandle(static_cast<std::uint32_t>(index + 1U), 0);
-            private_owners[index]    = &private_handles[index];
-            private_owner_ids[index] = PlanningOwnerId{.value = static_cast<std::uint32_t>(index)};
-        }
-        std::array<FakeSharedPrefixHandle, shared_owner_count> shared_handles;
-        std::array<const FakeSharedPrefixHandle*, shared_owner_count> shared_owners;
-        std::array<PlanningOwnerId, shared_owner_count> shared_owner_ids;
-        for (std::size_t index = 0; index < shared_owner_count; ++index) {
-            shared_handles[index].id = static_cast<std::uint32_t>(index + 1U);
-            shared_owners[index]     = &shared_handles[index];
-            shared_owner_ids[index] =
-                PlanningOwnerId{.value = static_cast<std::uint32_t>(private_owner_count + index)};
-        }
-        const FakeCaptureAssessment capture{
-            .shortlist_key       = FakeShortlistKey{.digest = 92, .frontier = 64},
-            .publishes_shared    = true,
-            .physically_feasible = false,
-        };
+        program.required_pressure_actions             = 1;
+        program.require_evictions                     = true;
+        program.private_pressure_alternatives         = 0;
+        program.pressure_target_immediate_ns_override = 100 * kMs;
+        program.pressure_checkpoint_recovery_ns       = 1000 * kMs;
         Planner planner;
-        const auto result = planner.plan(program, test_cost_model(),
-                                         Planner::Input{
-                                             .capture              = &capture,
-                                             .private_owners       = private_owners,
-                                             .private_owner_ids    = private_owner_ids,
-                                             .shared_owners        = shared_owners,
-                                             .shared_owner_ids     = shared_owner_ids,
-                                             .target_budget        = target_budget,
-                                             .search_grant_targets = grant_targets,
-                                         });
-        require(!result, "infeasible capture search unexpectedly found a plan");
-        return program.pressure_target_assessments;
+        const auto found = planner.plan(program, test_cost_model(),
+                                        {.capture                       = &capture,
+                                         .private_owners                = owners,
+                                         .private_owner_ids             = owner_ids,
+                                         .owner_policies                = owner_policies,
+                                         .checkpoint_policies           = checkpoint_policies,
+                                         .candidate_rebuild_ns          = 500 * kMs,
+                                         .candidate_expected_uses       = 4 * kPaceUnit,
+                                         .candidate_recompute_ns        = 500 * kMs,
+                                         .private_baseline_immediate_ns = baseline,
+                                         .blocked_runnable_requests     = waiting});
+        return found ? found->net_gain : 0U;
     };
-    // With no selectable target the grant does not stop the search: the target budget (the
-    // decision's share of kDecisionTargets in the engine) alone bounds the walk, whatever the
-    // machine's speed.
-    const std::uint64_t unbounded = search(0);
-    require(unbounded > 8 && unbounded <= target_budget,
-            "the unbounded capture search did not walk its target budget");
-    require(search(1) == unbounded && search(2) == unbounded,
-            "a grant stopped a search with no selectable target");
+    constexpr std::uint64_t kSaved = 4 * 500 * kMs - 4 * 10 * kMs;
+    require(net_gain(0, 0) == kSaved - 100 * kMs && net_gain(3, 0) == kSaved - 400 * kMs,
+            "a capture's copies cost one lane, however many wait for them");
+    require(net_gain(30, 0) == 0, "a capture that costs the lanes more than it saves was made");
+    require(net_gain(3, 100 * kMs) == kSaved && net_gain(3, 60 * kMs) == kSaved - 160 * kMs,
+            "the copies that the private capture makes too were counted again");
 }
 
 void test_equal_lower_bound_does_not_short_circuit_tie_break() {
@@ -3179,12 +3294,26 @@ void test_session_publication_order_controls_tied_source() {
 
 // The uses expected of a conversation: the window over its pause, or over its silence once that is
 // longer.
+// The pace of a conversation whose turns were these requests.
+ninferno::runtime::ConversationPace pace_of(std::initializer_list<std::uint64_t> requests) {
+    ninferno::runtime::ConversationPace pace;
+    pace.first = pace.latest = *requests.begin();
+    for (const std::uint64_t request : requests) {
+        if (request == pace.first) { continue; }
+        ++pace.returns;
+        if (request != pace.latest + 1U) { ++pace.waited; }
+        pace.latest = request;
+    }
+    return pace;
+}
+
 void test_expected_uses_follow_the_pace() {
     using ninferno::runtime::ConversationPace;
+    using ninferno::runtime::expected_turns;
     using ninferno::runtime::expected_uses;
-    using ninferno::runtime::UsualPause;
+    using ninferno::runtime::UsualPace;
     const auto uses = [](RetentionClass retention, const ConversationPace& pace, std::uint64_t next,
-                         const UsualPause& usual = {}) {
+                         const UsualPace& usual = {}) {
         return static_cast<double>(expected_uses(retention, pace, next, usual)) / kPaceUnit;
     };
     const ConversationPace fresh{.first = 5, .latest = 5};
@@ -3198,7 +3327,7 @@ void test_expected_uses_follow_the_pace() {
                 uses(RetentionClass::LiveSession, fresh, 69) == 0.5,
             "a conversation loses before it is late, or keeps its uses after");
     // Turns 10, 12, 16 and 26, and a pause of 8 to begin with: 24 requests over 4 pauses.
-    const ConversationPace paced{.first = 10, .latest = 26, .returns = 3};
+    const ConversationPace paced = pace_of({10, 12, 16, 26});
     require(std::abs(uses(RetentionClass::LiveSession, paced, 27) - 32.0 / 6.0) < 1e-4 &&
                 std::abs(uses(RetentionClass::LiveSession, paced, 32) - 32.0 / 6.0) < 1e-4 &&
                 uses(RetentionClass::LiveSession, paced, 42) == 2.0,
@@ -3207,19 +3336,115 @@ void test_expected_uses_follow_the_pace() {
             "a disposable conversation is expected back because it came back before");
     // Six conversations in a circle are never late, whichever of them spoke last.
     for (std::uint64_t turn = 0; turn < 6; ++turn) {
-        const ConversationPace round{.first = turn, .latest = 600 + turn, .returns = 100};
+        const ConversationPace round{
+            .first = turn, .latest = 600 + turn, .returns = 100, .waited = 100};
         require(std::abs(uses(RetentionClass::LiveSession, round, 606) - 32.0 * 101 / 608) < 1e-3,
                 "a conversation counts less because its turn is the next");
     }
-    UsualPause usual;
+    // Ten questions in a row, and then others speak: no state of it had to wait yet, but one will
+    // if it comes back. Two of these turns came after others.
+    const ConversationPace row = pace_of({1, 2, 3, 4, 5, 6, 7, 8, 9, 10}),
+                           two = pace_of({1, 2, 3, 6, 7, 10, 11, 12, 13, 14});
+    require(expected_turns(RetentionClass::LiveSession, row, 14, {}) == 8 * kPaceUnit &&
+                std::abs(uses(RetentionClass::LiveSession, row, 14) - 0.8) < 1e-4 &&
+                expected_turns(RetentionClass::LiveSession, two, 20, {}) == 32 * kPaceUnit / 6 &&
+                std::abs(uses(RetentionClass::LiveSession, two, 20) - 1.6) < 1e-4,
+            "a turn that follows at once counted as one that needs a state to wait");
+    // Where hardly a turn waits, one that never has is hardly expected to.
+    UsualPace alone;
+    for (int i = 0; i < 9; ++i) { alone.observe(1); }
+    require(std::abs(uses(RetentionClass::LiveSession, fresh, 25, alone) - 1.6 / 10) < 1e-3 &&
+                std::abs(uses(RetentionClass::LiveSession, row, 14, alone) - 0.08) < 1e-3 &&
+                std::abs(uses(RetentionClass::LiveSession, two, 20, alone) - 32.0 / 6 * 0.21) <
+                    1e-3,
+            "a turn waits as often as on another server");
+    ConversationPace counted{.first = 1, .latest = 1};
+    for (const std::uint64_t request : {2, 3, 6, 7, 10, 11, 12, 13, 14}) {
+        counted = ninferno::runtime::next_turn(counted, request);
+    }
+    require(counted == two, "the turns of a conversation are counted differently");
+    UsualPace usual;
     usual.observe(24);
-    require(usual.value() == 9 * kPaceUnit, "the usual pause did not grow by a sixteenth");
+    usual.observe(4);
+    require(usual.pause.value() == 12 * kPaceUnit,
+            "the usual pause is not the mean of 8, 24 and 4");
+    for (int i = 0; i < 13; ++i) { usual.observe(12); }
+    usual.observe(28);
+    require(usual.pause.value() == 13 * kPaceUnit, "the usual pause did not grow by a sixteenth");
     for (int i = 0; i < 200; ++i) { usual.observe(3); }
-    require(std::abs(static_cast<double>(usual.value()) / kPaceUnit - 3.0) < 0.01,
+    require(std::abs(static_cast<double>(usual.pause.value()) / kPaceUnit - 3.0) < 0.01 &&
+                usual.waited.value() == kPaceUnit,
             "the usual pause does not forget where it began");
     require(std::abs(uses(RetentionClass::LiveSession, {.first = 0, .latest = 0}, 1000, usual) -
                      32.0 / 1000.0) < 1e-4,
             "a long silence counts by another law");
+}
+
+// A conversation counts by how many of those with as many turns have come back: one that has just
+// begun and one that may be over.
+void test_a_conversation_counts_by_those_that_return() {
+    using ninferno::runtime::expected_turns;
+    using ninferno::runtime::UsualPace;
+    const auto turns = [](const UsualPace& usual, const ninferno::runtime::ConversationPace& pace,
+                          RetentionClass retention = RetentionClass::RecentPrivate) {
+        return static_cast<double>(expected_turns(retention, pace, pace.latest + 1U, usual)) /
+               kPaceUnit;
+    };
+    // Its pauses are the usual 8 requests: without doubt four turns in the next 32.
+    const std::array<ninferno::runtime::ConversationPace, 5> after{
+        pace_of({5}), pace_of({5, 13}), pace_of({5, 13, 21}), pace_of({5, 13, 21, 29}),
+        pace_of({5, 13, 21, 29, 37})};
+    for (const auto& pace : after) {
+        const double doubt = pace.returns == 0 ? 0.25 : 1.0;
+        require(turns({}, pace) == 4.0 * doubt &&
+                    turns({}, pace, RetentionClass::LiveSession) == 4.0,
+                "a server that has seen nothing doubts more than a request without a session");
+    }
+    const auto served = [](std::uint32_t conversations, std::uint32_t turns) {
+        UsualPace usual;
+        for (std::uint32_t i = 0; i < conversations; ++i) {
+            for (std::uint32_t turn = 0; turn < turns; ++turn) { usual.nameless.observe(turn); }
+        }
+        return usual;
+    };
+    const UsualPace single = served(200, 1), dialogues = served(200, 2), long_ones = served(20, 40);
+    require(turns(single, after[0]) < 0.12 && turns(single, after[0]) > 0.0,
+            "where nobody comes back a new request counts as a conversation, or not at all");
+    require(turns(dialogues, after[0]) > 3.7 && turns(dialogues, after[1]) < 0.5 &&
+                turns(dialogues, after[2]) == 4.0,
+            "where all have two turns, one that had both is waited for");
+    for (const auto& pace : after) {
+        require(turns(long_ones, pace) > (pace.returns == 0 ? 3.4 : 3.7),
+                "a conversation of many turns is doubted at one of them");
+    }
+    UsualPace mixed;
+    for (std::uint32_t i = 0; i < 200; ++i) {
+        mixed.nameless.observe(0);
+        if (i % 2 == 0) { mixed.nameless.observe(1); }
+    }
+    require(std::abs(turns(mixed, after[0]) - 2.0) < 0.2 &&
+                turns(mixed, after[0], RetentionClass::LiveSession) == 4.0,
+            "half of the conversations came back, and a new one does not count for half");
+    UsualPace changed = served(1000, 2);
+    for (std::uint32_t i = 0; i < 100; ++i) { changed.nameless.observe(0); }
+    require(turns(changed, after[0]) < 1.0,
+            "a hundred requests that never came back do not weigh up what was long ago");
+}
+
+// Which of its points the next turn of a conversation goes on from.
+void test_turn_points_are_shares_of_the_turns() {
+    ninferno::runtime::TurnPoints points;
+    require(points.answer_end.value() == kPaceUnit / 2 && points.edits(0) == kPaceUnit &&
+                points.edits(1) == kPaceUnit / 16 && points.edits(2) == kPaceUnit / 256,
+            "a server that has seen no turn expects something else of one");
+    // A template that leaves the reasoning out shows at the first turns.
+    for (int i = 0; i < 6; ++i) { points.answer_end.observe(false); }
+    require(points.answer_end.value() == kPaceUnit / 8, "six turns told less than six turns");
+    for (int i = 0; i < 1000; ++i) { points.edit.observe(i % 4 == 0); }
+    require(std::abs(static_cast<double>(points.edit.value()) / kPaceUnit - 0.25) < 0.03,
+            "the share of edits is not the one of the last turns");
+    for (int i = 0; i < 200; ++i) { points.edit.observe(false); }
+    require(points.edits(1) < kPaceUnit / 32, "the turns of long ago still count");
 }
 
 // A session of many turns falls silent while two others go on. All cost the same to rebuild, and
@@ -3248,15 +3473,19 @@ void test_silent_conversation_gives_way_to_a_live_one() {
 
     // What the manager has counted: turns 1, 3 to 15 of the first, 2, 4 to 16, 17 to 28 and 30 of
     // the second, 29 and 31 of the third; and in the usual pause every one of their pauses.
-    ninferno::runtime::UsualPause usual;
+    ninferno::runtime::UsualPace usual;
     for (int pause = 0; pause < 14; ++pause) { usual.observe(2); }
     for (int pause = 0; pause < 12; ++pause) { usual.observe(1); }
     for (int pause = 0; pause < 2; ++pause) { usual.observe(2); }
     std::vector<std::uint32_t> expected, counted;
-    for (const ninferno::runtime::ConversationPace& pace :
-         {ninferno::runtime::ConversationPace{.first = 1, .latest = 15, .returns = 7},
-          ninferno::runtime::ConversationPace{.first = 2, .latest = 30, .returns = 20},
-          ninferno::runtime::ConversationPace{.first = 29, .latest = 31, .returns = 1}}) {
+    const std::vector<ninferno::runtime::ConversationPace> paces{
+        pace_of({1, 3, 5, 7, 9, 11, 13, 15}),
+        pace_of({2, 4, 6, 8, 10, 12, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30}),
+        pace_of({29, 31})};
+    for (const auto& pace : paces) {
+        for (std::uint32_t turn = 0; turn <= pace.returns; ++turn) { usual.sessions.observe(turn); }
+    }
+    for (const auto& pace : paces) {
         expected.push_back(
             ninferno::runtime::expected_uses(RetentionClass::LiveSession, pace, 32, usual));
     }
@@ -3290,7 +3519,7 @@ void test_kept_and_replaced_sessions_have_their_own_pace() {
     FakeManager manager = make_manager(1, 4);
     FakeProgram program;
     manager.set_kept_tokens(1000);
-    ninferno::runtime::UsualPause usual;
+    ninferno::runtime::UsualPace usual;
     std::uint64_t request = 0;
     const auto turn       = [&](std::uint32_t content, std::uint32_t session, bool kept) {
         FakeRequestBasePlan base =
@@ -3310,11 +3539,13 @@ void test_kept_and_replaced_sessions_have_their_own_pace() {
         return std::nullopt;
     };
     turn(1, 1, true);
-    for (int i = 0; i < 40; ++i) {
+    usual.sessions.observe(0);
+    for (std::uint32_t i = 0; i < 40; ++i) {
         turn(2, 2, false);
+        usual.sessions.observe(i);
         if (i != 0) { usual.observe(1); }
     }
-    const ConversationPace silent{.first = 1, .latest = 1};
+    const ConversationPace silent = pace_of({1});
     require(uses_of(RetentionClass::LiveSession, true) ==
                 expected_uses(RetentionClass::LiveSession, silent, 2, usual),
             "a kept session lost its value in silence");
@@ -3324,13 +3555,16 @@ void test_kept_and_replaced_sessions_have_their_own_pace() {
                     expected_uses(RetentionClass::RecentPrivate, silent, 42, usual),
             "a released session is not as late as any other");
 
-    // The other session starts over: what it has come to so far is a branch it left.
+    // The other session starts over: what it has come to so far is a branch it left, and the
+    // session goes on at its own pace.
     turn(3, 2, false);
+    usual.sessions.observe(40);
+    usual.observe(1);
     std::vector<std::uint32_t> counted,
-        expected{
-            expected_uses(RetentionClass::RecentPrivate, silent, 43, usual),
-            expected_uses(RetentionClass::RecentPrivate, {.first = 41, .latest = 41}, 43, usual),
-            expected_uses(RetentionClass::LiveSession, {.first = 42, .latest = 42}, 43, usual)};
+        expected{expected_uses(RetentionClass::RecentPrivate, silent, 43, usual),
+                 expected_uses(RetentionClass::RecentPrivate, pace_of({41}), 43, usual),
+                 expected_uses(RetentionClass::LiveSession,
+                               {.first = 2, .latest = 42, .returns = 40}, 43, usual)};
     for (std::uint32_t slot = 0; slot < 4; ++slot) {
         if (manager.catalog_state(slot) == FakeManager::CatalogState::Catalogued) {
             counted.push_back(manager.catalog_expected_uses(slot));
@@ -3339,6 +3573,411 @@ void test_kept_and_replaced_sessions_have_their_own_pace() {
     std::sort(counted.begin(), counted.end());
     std::sort(expected.begin(), expected.end());
     require(counted == expected, "the branch a session left still counts by the session's pace");
+}
+
+// A client without session keys, and a template that writes an answer another way than it was
+// generated: no checkpoint tells whose next turn a request is. The question before does.
+void test_conversation_is_known_by_its_questions() {
+    using ninferno::runtime::ConversationPace;
+    using ninferno::runtime::expected_uses;
+    FakeManager manager = make_manager(1, 6);
+    FakeProgram program;
+    std::uint64_t request = 0;
+    // A turn of `content` whose question ends at `question`, and whose earlier questions, by where
+    // they end, are of the contents they were asked in.
+    const auto turn = [&](std::uint32_t content, std::uint32_t question,
+                          std::map<std::uint32_t, std::uint32_t> earlier) {
+        FakeRequestBasePlan base   = make_base(content);
+        base.question              = question;
+        base.shared_digests        = std::move(earlier);
+        const ActiveRequest active = start_active(manager, program, content, base, ++request);
+        (void)finish_active(manager, program, active, question + 5U);
+    };
+    const auto uses_of = [&](RetentionClass retention) {
+        std::vector<std::uint32_t> uses;
+        for (std::uint32_t slot = 0; slot < 6; ++slot) {
+            if (manager.catalog_state(slot) == FakeManager::CatalogState::Catalogued &&
+                manager.catalog_retention(slot) == retention) {
+                uses.push_back(manager.catalog_expected_uses(slot));
+            }
+        }
+        std::sort(uses.begin(), uses.end());
+        return uses;
+    };
+    const auto counted = [&](std::initializer_list<ConversationPace> conversations,
+                             std::initializer_list<std::uint64_t> pauses) {
+        ninferno::runtime::UsualPace usual;
+        for (const std::uint64_t pause : pauses) { usual.observe(pause); }
+        for (const ConversationPace& pace : conversations) {
+            for (std::uint32_t turn = 0; turn <= pace.returns; ++turn) {
+                usual.nameless.observe(turn);
+            }
+        }
+        std::vector<std::uint32_t> uses;
+        for (const ConversationPace& pace : conversations) {
+            uses.push_back(expected_uses(RetentionClass::RecentPrivate, pace, request + 1U, usual));
+        }
+        std::sort(uses.begin(), uses.end());
+        return uses;
+    };
+    turn(1, 10, {});
+    turn(9, 12, {}); // somebody else
+    turn(2, 20, {{10, 1}});
+    require(uses_of(RetentionClass::RecentPrivate) ==
+                    counted({pace_of({1, 3}), pace_of({2})}, {2}) &&
+                uses_of(RetentionClass::Disposable).size() == 1,
+            "a next turn was not known by the question before it");
+    // The third question, then the same place in other words: known by the second question.
+    turn(3, 30, {{10, 1}, {20, 2}});
+    turn(4, 28, {{10, 1}, {20, 2}});
+    require(uses_of(RetentionClass::RecentPrivate) ==
+                    counted({pace_of({1, 3, 4, 5}), pace_of({2})}, {2, 1, 1}) &&
+                uses_of(RetentionClass::Disposable).size() == 3,
+            "an edited question was not known by the one before it");
+    turn(5, 10, {});
+    require(uses_of(RetentionClass::RecentPrivate) ==
+                counted({pace_of({1, 3, 4, 5}), pace_of({2}), pace_of({6})}, {2, 1, 1}),
+            "a new conversation was taken for the next turn of another");
+}
+
+// Its pace is not lost with its states: taken for a new conversation at every turn, it never got a
+// place for one.
+void test_conversation_without_a_state_keeps_its_pace() {
+    using ninferno::runtime::expected_uses;
+    FakeManager manager = make_manager(1, 2);
+    FakeProgram program;
+    FakeRequestBasePlan first = make_base(1), second = make_base(2);
+    first.question        = 10;
+    second.question       = 20;
+    second.shared_digests = {{10, 1}};
+    (void)finish_active(manager, program, start_active(manager, program, 1, first, 1), 15);
+    program.required_pressure_actions = 1;
+    program.require_evictions         = true;
+    const ActiveRequest other         = start_active(manager, program, 9, make_base(9), 2);
+    program.required_pressure_actions = 0;
+    (void)finish_active(manager, program, other);
+    require(manager.catalog_state(0) != FakeManager::CatalogState::Catalogued ||
+                manager.catalog_state(1) != FakeManager::CatalogState::Catalogued,
+            "the first conversation kept its state");
+    (void)finish_active(manager, program, start_active(manager, program, 2, second, 3), 25);
+    ninferno::runtime::UsualPace usual;
+    usual.observe(2);
+    for (const std::uint32_t turn : {0U, 0U, 1U}) { usual.nameless.observe(turn); }
+    std::vector<std::uint32_t> counted,
+        expected{expected_uses(RetentionClass::RecentPrivate, pace_of({1, 3}), 4, usual),
+                 expected_uses(RetentionClass::RecentPrivate, pace_of({2}), 4, usual)};
+    for (std::uint32_t slot = 0; slot < 2; ++slot) {
+        counted.push_back(manager.catalog_expected_uses(slot));
+    }
+    std::sort(counted.begin(), counted.end());
+    std::sort(expected.begin(), expected.end());
+    require(counted == expected, "a conversation without a state was taken for a new one");
+}
+
+// A request that goes on from another session's checkpoint is not that session's next turn.
+void test_a_shared_history_is_not_a_shared_pace() {
+    using ninferno::runtime::expected_uses;
+    FakeManager manager = make_manager(1, 4);
+    FakeProgram program;
+    std::uint64_t request = 0;
+    const auto turn       = [&](std::uint32_t session) {
+        FakeRequestBasePlan base =
+            make_base(7, FakeCacheSessionKey{session}, RetentionClass::LiveSession);
+        base.question = 12;
+        (void)finish_active(manager, program, start_active(manager, program, 7, base, ++request));
+    };
+    for (int i = 0; i < 5; ++i) { turn(1); }
+    turn(2);
+    ninferno::runtime::UsualPace usual;
+    for (int i = 0; i < 4; ++i) { usual.observe(1); }
+    for (const std::uint32_t turn : {0U, 1U, 2U, 3U, 4U, 0U}) { usual.sessions.observe(turn); }
+    std::vector<std::uint32_t> counted,
+        expected{expected_uses(RetentionClass::LiveSession, pace_of({1, 2, 3, 4, 5}), 7, usual),
+                 expected_uses(RetentionClass::LiveSession, pace_of({6}), 7, usual)};
+    for (std::uint32_t slot = 0; slot < 4; ++slot) {
+        if (manager.catalog_state(slot) == FakeManager::CatalogState::Catalogued) {
+            counted.push_back(manager.catalog_expected_uses(slot));
+        }
+    }
+    std::sort(counted.begin(), counted.end());
+    std::sort(expected.begin(), expected.end());
+    require(counted == expected, "a session took over the pace of the one it began from");
+}
+
+// Where the turns of a server begin is told by their text, whatever state they go on from.
+void test_turns_tell_where_they_begin() {
+    FakeManager manager = make_manager(1, 6);
+    FakeProgram program;
+    std::uint64_t request = 0;
+    const auto turn       = [&](std::uint32_t content, std::uint32_t question,
+                          std::map<std::uint32_t, std::uint32_t> earlier) {
+        FakeRequestBasePlan base =
+            make_base(content, FakeCacheSessionKey{1}, RetentionClass::LiveSession);
+        base.question       = question;
+        base.shared_digests = std::move(earlier);
+        (void)finish_active(manager, program,
+                                  start_active(manager, program, content, base, ++request), question + 5);
+    };
+    const auto told = [&](std::uint64_t handed_back, std::uint64_t answers, std::uint64_t edits,
+                          std::uint64_t turns) {
+        return manager.turn_points().answer_end.value() == handed_back * kPaceUnit / answers &&
+               manager.turn_points().edit.value() == edits * kPaceUnit / turns;
+    };
+    turn(1, 10, {});
+    require(told(1, 2, 1, 16), "the first request of a conversation told of a turn");
+    turn(2, 20, {{10, 1}, {15, 1}});
+    require(told(2, 3, 1, 17), "an answer handed back as it was generated was not seen");
+    turn(3, 30, {{10, 1}, {15, 1}, {20, 2}});
+    require(told(2, 4, 1, 18), "an answer written another way was not seen");
+    turn(4, 32, {{10, 1}, {15, 1}, {20, 2}});
+    require(told(2, 4, 2, 19), "a question asked in other words was not seen, or told of answers");
+    turn(5, 10, {});
+    require(told(2, 4, 2, 19), "a new chat of the same session told of a turn");
+}
+
+// A session starts over while memory is short: what it leaves goes first, however lively it was.
+void test_the_branch_a_session_leaves_goes_first() {
+    FakeManager manager = make_manager(1, 5);
+    FakeProgram program;
+    std::uint64_t request = 0;
+    std::uint32_t left    = 0;
+    for (const std::uint32_t session : {1U, 2U, 1U, 3U, 1U, 2U, 1U, 3U, 1U, 2U, 1U}) {
+        const ActiveRequest active = start_active(
+            manager, program, session,
+            make_base(session, FakeCacheSessionKey{session}, RetentionClass::LiveSession),
+            ++request);
+        (void)finish_active(manager, program, active);
+        left = active.sequence.id;
+    }
+    program.required_pressure_actions       = 1;
+    program.require_evictions               = true;
+    program.pressure_checkpoint_recovery_ns = 1600;
+    auto inspection                         = manager.inspect(
+        program, FakePreparedPrompt{4},
+        make_base(4, FakeCacheSessionKey{1}, RetentionClass::LiveSession), ++request);
+    require(inspection.choice.has_value(), "a session that starts over found no plan");
+    program.abort_start = true;
+    (void)manager.reserve_materialization(program, std::move(*inspection.choice),
+                                          FakePreparedPrompt{4}, {});
+    require(program.started_action_ids == std::vector<std::uint64_t>{2000U + left},
+            "a chat that goes on gave way to one its session has left");
+}
+
+// A capture without room is worth all the turns expected of its conversation: also those that
+// follow at once, for which no idle state has to wait.
+void test_a_capture_counts_by_all_the_turns() {
+    FakeManager manager = make_manager(1, 4);
+    FakeProgram program;
+    std::uint64_t request = 0;
+    const auto begin      = [&](std::uint32_t session) {
+        return start_active(
+            manager, program, session,
+            make_base(session, FakeCacheSessionKey{session}, RetentionClass::LiveSession),
+            ++request);
+    };
+    const ActiveRequest idle = begin(2);
+    (void)finish_active(manager, program, idle, 200);
+    for (int i = 0; i < 5; ++i) { (void)finish_active(manager, program, begin(1), 200); }
+    const ActiveRequest running                   = begin(1);
+    program.required_pressure_actions             = 1;
+    program.require_evictions                     = true;
+    program.pressure_checkpoint_recovery_ns       = 20000;
+    program.pressure_target_immediate_ns_override = 0;
+    program.capture_assessment                    = {
+                           .shortlist_key          = {.digest = 1, .frontier = 64},
+                           .protected_rebuild_work = {.tokens = 64},
+                           .publishes_private      = true,
+                           .physically_feasible    = false,
+    };
+    require(manager.reserve_active_capture(program, running.lane, FakeCaptureOffer{.id = 1}, 0, 0,
+                                           {}) ==
+                    FakeManager::ActiveCaptureReserveResult::Reserved &&
+                program.started_action_ids == std::vector<std::uint64_t>{2000U + idle.sequence.id},
+            "a person who asks at once goes on without a state, for one who has fallen silent");
+}
+
+// Two people take turns, and there is a place for the state of one. The one who speaks is a turn
+// ahead, as the other will be after the next turn: the other's state stays, if that turn adds what
+// the last one did.
+void test_an_idle_conversation_counts_its_next_turn() {
+    const auto gives_way = [](std::uint32_t last_turn) {
+        FakeManager manager = make_manager(1, 4);
+        FakeProgram program;
+        std::uint64_t request = 0;
+        const auto begin      = [&](std::uint32_t session, std::uint32_t question) {
+            FakeRequestBasePlan base =
+                make_base(session, FakeCacheSessionKey{session}, RetentionClass::LiveSession);
+            base.question = question;
+            return start_active(manager, program, session, base, ++request);
+        };
+        for (int turn = 0; turn < 8; ++turn) {
+            for (const std::uint32_t session : {1U, 2U}) {
+                (void)finish_active(manager, program, begin(session, 1000 - last_turn), 1000);
+            }
+        }
+        (void)finish_active(manager, program, begin(1, 1000), 1000);
+        const ActiveRequest running                   = begin(2, 1200);
+        program.required_pressure_actions             = 1;
+        program.require_evictions                     = true;
+        program.pressure_checkpoint_recovery_ns       = 100000;
+        program.pressure_target_immediate_ns_override = 0;
+        program.capture_assessment                    = {
+                               .shortlist_key          = {.digest = 2, .frontier = 1200},
+                               .protected_rebuild_work = {.tokens = 1200},
+                               .publishes_private      = true,
+                               .physically_feasible    = false,
+        };
+        return manager.reserve_active_capture(program, running.lane, FakeCaptureOffer{.id = 1}, 0,
+                                              0, {}) ==
+               FakeManager::ActiveCaptureReserveResult::Reserved;
+    };
+    require(!gives_way(400), "the state of the one whose turn is next gave way to a newer one");
+    require(gives_way(50), "a turn to come of 50 tokens kept 1,000 before 1,200");
+}
+
+// What a system prompt is worth: one use for each conversation begun with it lately, and the next
+// turns of those that are idle, as many as are expected. Not more for a conversation of many turns,
+// and nothing for the one that runs.
+void test_a_beginning_counts_by_the_conversations_behind_it() {
+    using ninferno::runtime::expected_uses;
+    FakeManager manager = make_manager(1, 8);
+    FakeProgram program;
+    const FakeShortlistKey system{.digest = 50, .frontier = 8};
+    std::uint64_t request = 0;
+    ninferno::runtime::UsualPace usual;
+    // A turn of the session, or of a client without one. The prompt marks its end too.
+    const auto base = [&](std::uint32_t content, std::uint32_t session, std::uint32_t question,
+                          std::map<std::uint32_t, std::uint32_t> earlier) {
+        FakeRequestBasePlan out = session != 0 ? make_base(content, FakeCacheSessionKey{session},
+                                                           RetentionClass::LiveSession)
+                                               : make_base(content);
+        out.question            = question;
+        out.shared_digests      = std::move(earlier);
+        out.shared_digests.emplace(8, 50);
+        for (const std::uint32_t frontier : {8U, question}) {
+            out.cache.opportunities.push_back(
+                {.evidence = ninferno::SharedCandidateEvidence::DefaultAutomatic,
+                 .frontier = frontier});
+        }
+        return out;
+    };
+    const auto turn = [&](std::uint32_t content, const FakeRequestBasePlan& plan) {
+        (void)finish_active(manager, program,
+                            start_active(manager, program, content, plan, ++request), 40);
+    };
+    const auto next_turns = [&](RetentionClass retention,
+                                std::initializer_list<std::uint64_t> requests) {
+        return expected_uses(retention, pace_of(requests), request + 1U, usual);
+    };
+    turn(1, base(1, 1, 12, {}));
+    usual.sessions.observe(0);
+    require(manager.prefix_expected_uses(system) ==
+                    kPaceUnit + next_turns(RetentionClass::LiveSession, {1}) &&
+                manager.prefix_expected_uses({.digest = 1, .frontier = 12}) == 0,
+            "a system prompt is not what another conversation begins with, or a question is");
+    turn(2, base(2, 1, 20, {{12, 1}}));
+    usual.sessions.observe(1);
+    usual.observe(1);
+    require(manager.prefix_expected_uses(system) ==
+                kPaceUnit + next_turns(RetentionClass::LiveSession, {1, 2}),
+            "the second turn of a conversation counted as another conversation");
+    turn(3, base(3, 1, 11, {})); // the session starts over
+    usual.sessions.observe(2);
+    usual.observe(1);
+    require(manager.prefix_expected_uses(system) ==
+                2 * kPaceUnit + next_turns(RetentionClass::LiveSession, {1, 2, 3}),
+            "a new chat of the same session did not count as a conversation");
+    turn(4, base(4, 0, 13, {}));
+    usual.nameless.observe(0);
+    require(manager.prefix_expected_uses(system) ==
+                3 * kPaceUnit + next_turns(RetentionClass::LiveSession, {1, 2, 3}) +
+                    next_turns(RetentionClass::RecentPrivate, {4}),
+            "the next turns of two idle conversations are not those expected of them");
+    const ActiveRequest running =
+        start_active(manager, program, 5, base(5, 1, 30, {{11, 3}}), ++request);
+    usual.observe(2);
+    require(manager.prefix_expected_uses(system) ==
+                3 * kPaceUnit + next_turns(RetentionClass::RecentPrivate, {4}),
+            "a request that runs counted as one to come");
+    (void)finish_active(manager, program, running, 40);
+    // Another session asks word for word what the first one did: now that is a beginning too.
+    const FakeShortlistKey question{.digest = 5, .frontier = 30};
+    require(manager.prefix_expected_uses(question) == 0,
+            "a question is what another one begins with");
+    turn(5, base(5, 2, 30, {}));
+    require(manager.prefix_expected_uses(question) >= kPaceUnit,
+            "a question that two conversations asked is no beginning");
+}
+
+// A capture that finds no room takes the place of an anchor of its own conversation, where the
+// turns to come save more by it than edits lose by the anchor: of the oldest, which an edit seldom
+// goes back to, unless that one is somebody else's too and frees nothing.
+void test_a_capture_takes_the_place_of_an_own_anchor() {
+    const auto replaced = [](std::uint32_t frontier, std::vector<std::uint32_t> free,
+                             bool past_their_limit) {
+        const auto anchor = [](std::uint32_t at, std::uint32_t ordinal) {
+            return FakeOwnAnchor{
+                .ref = {.kind = CheckpointKind::LongAnchor, .frontier = at, .ordinal = ordinal},
+                .rebuild_work = {.tokens = at},
+            };
+        };
+        FakeManager manager = make_manager(1, 2);
+        FakeProgram program;
+        program.anchors_that_free            = std::move(free);
+        auto& capture                        = program.capture_assessment;
+        capture.shortlist_key                = {.digest = 7, .frontier = frontier};
+        capture.protected_rebuild_work       = {.tokens = frontier};
+        capture.own_anchors                  = {anchor(100, 2), anchor(500, 1)};
+        capture.private_replacement_required = past_their_limit;
+        capture.publishes_private            = true;
+        capture.physically_feasible          = false;
+        const ActiveRequest active           = start_active(manager, program, 7, make_base(7), 1);
+        program.required_pressure_actions    = 1; // and nobody else to take room from
+        const auto result                    = manager.reserve_active_capture(program, active.lane,
+                                                                              FakeCaptureOffer{.id = 1}, 0, 0, {});
+        return result == FakeManager::ActiveCaptureReserveResult::Reserved &&
+                       program.reserved_replacement
+                   ? program.reserved_replacement->frontier
+                   : 0U;
+    };
+    require(replaced(560, {100, 500}, false) == 100, "not the oldest anchor gave up its place");
+    require(replaced(560, {500}, false) == 500,
+            "a conversation goes on without the state its next turn needs, for an older one");
+    require(replaced(502, {500}, false) == 0,
+            "an anchor gave up its place for two tokens of the next turn");
+    require(replaced(560, {}, false) == 0, "an anchor that frees nothing gave up its place");
+    require(replaced(502, {100, 500}, true) == 100,
+            "of more anchors than there may be, not the oldest went");
+}
+
+// An edited question goes on from the anchor before it. The branch it leaves stays while there is
+// room for both. Without room the request takes the conversation over, but only its own.
+void test_a_request_takes_only_its_conversation_over() {
+    for (const auto& [room, own, left] :
+         {std::tuple{true, true, 2}, std::tuple{true, false, 2}, std::tuple{false, true, 1},
+          std::tuple{false, false, 2}}) {
+        FakeManager manager = make_manager(1, 4);
+        FakeProgram program;
+        program.finish_anchor = 10;
+        (void)finish_active(
+            manager, program,
+            start_active(manager, program, 7,
+                         make_base(7, FakeCacheSessionKey{1}, RetentionClass::LiveSession), 1));
+        FakeRequestBasePlan edit =
+            make_base(8, FakeCacheSessionKey{own ? 1U : 2U}, RetentionClass::LiveSession);
+        edit.shared_digests          = {{10, 7}};
+        program.retained_source_fits = room;
+        (void)finish_active(manager, program, start_active(manager, program, 7, edit, 2));
+        int catalogued = 0;
+        for (std::uint32_t slot = 0; slot < 4; ++slot) {
+            catalogued += manager.catalog_state(slot) == FakeManager::CatalogState::Catalogued;
+        }
+        require(catalogued == left,
+                own ? room ? "a conversation lost the branch it left with room "
+                             "for both"
+                           : "a conversation kept a branch there is no room for"
+                    : "a request took over the conversation of another session");
+    }
 }
 
 // The request that left a checkpoint has not asked for it again. A one-time request, just answered,
@@ -3351,6 +3990,7 @@ void test_request_does_not_ask_for_its_own_checkpoint() {
                           RetentionClass retention) {
         // The end of its prompt is a place it could start from, and where its answer ends here.
         FakeRequestBasePlan base = make_base(content, session, retention);
+        base.question            = 16;
         base.cache.opportunities.push_back(FakeContextCache::Opportunity{
                   .kind     = ninferno::PromptCacheMarkerKind::SharedStablePrefix,
                   .evidence = ninferno::SharedCandidateEvidence::DefaultAutomatic,
@@ -3723,6 +4363,49 @@ void publish_shared_capture(FakeManager& manager, FakeProgram& program,
 
 } // namespace
 
+// A turn can always go on from the system prompt while that is there: a capture five tokens past it
+// saves five, not the whole way.
+void test_a_capture_saves_the_way_from_the_shared_beginning() {
+    constexpr auto kExplicit = ninferno::SharedCandidateEvidence::ExplicitBoundary;
+    FakeManager manager      = make_manager(1, 4, 1);
+    FakeProgram program;
+    const ActiveRequest seed =
+        start_active(manager, program, 91, shared_base(91, kExplicit, 40), 1);
+    publish_shared_capture(manager, program, seed, 91, kExplicit, 31, 40);
+    (void)finish_active(manager, program, seed, 40);
+    (void)finish_active(manager, program, start_active(manager, program, 95, make_base(95), 2), 40);
+    FakeRequestBasePlan base                      = shared_base(92, kExplicit, 40);
+    base.question                                 = 60;
+    base.shared_digests                           = {{40, 91}};
+    const ActiveRequest running                   = start_active(manager, program, 92, base, 3);
+    program.required_pressure_actions             = 1;
+    program.require_evictions                     = true;
+    program.pressure_checkpoint_recovery_ns       = 4000;
+    program.pressure_target_immediate_ns_override = 0;
+    program.capture_assessment                    = {
+                           .shortlist_key          = {.digest = 92, .frontier = 45},
+                           .protected_rebuild_work = {.tokens = 45},
+                           .publishes_private      = true,
+                           .physically_feasible    = false,
+    };
+    require(manager.reserve_active_capture(program, running.lane, FakeCaptureOffer{.id = 2}, 0, 0,
+                                           {}) == FakeManager::ActiveCaptureReserveResult::Skipped,
+            "a state five tokens past a system prompt pushed out another conversation");
+}
+
+// The end of a prompt is published where there is room: the request itself is one that asked for
+// it, although behind its question only its own conversation goes on.
+void test_a_prompt_end_is_published_in_spare_room() {
+    constexpr auto kAutomatic = ninferno::SharedCandidateEvidence::DefaultAutomatic;
+    FakeManager manager       = make_manager(1, 3, 1);
+    FakeProgram program;
+    FakeRequestBasePlan base   = shared_base(101, kAutomatic);
+    base.question              = 64;
+    const ActiveRequest active = start_active(manager, program, 101, base, 1);
+    publish_shared_capture(manager, program, active, 101, kAutomatic, 41);
+    (void)finish_active(manager, program, active);
+}
+
 // A conversation's prompt ends are engine candidates too, and they fill the shared slots one turn
 // at a time. The next first-seen engine candidate (a new system prompt) takes over a slot nothing
 // has vouched for instead of finding none vacant (#462).
@@ -3894,9 +4577,87 @@ void test_repeated_private_reuse_selects_zero_prefill_shared_promotion() {
     (void)finish_active(manager, program, second, 16);
 }
 
+namespace {
+
+// Thirty shared prefixes in as many places, the last (content 130) worth a quarter of any other,
+// and a request with a new one (90): what a capture of it finds.
+struct ManyPrefixes {
+    static constexpr auto kExplicit         = ninferno::SharedCandidateEvidence::ExplicitBoundary;
+    static constexpr std::uint32_t kSources = 30, kLeast = 100 + kSources;
+    FakeManager manager = make_manager(1, 4, kSources, true, 1000);
+    FakeProgram program;
+    ActiveRequest active;
+
+    ManyPrefixes() {
+        for (std::uint32_t source = 1; source <= kSources; ++source) {
+            const std::uint32_t key = 100 + source, frontier = key == kLeast ? 4 : 16;
+            const ActiveRequest seed =
+                start_active(manager, program, key, shared_base(key, kExplicit, frontier), source);
+            publish_shared_capture(manager, program, seed, key, kExplicit, key, frontier);
+            (void)finish_active(manager, program, seed);
+        }
+        active = start_active(manager, program, 90, shared_base(90, kExplicit), kSources + 1U);
+        program.pressure_target_immediate_ns_override = 0;
+        program.retained_pressure_action_units        = 0;
+        program.pressure_checkpoint_recovery_ns       = 1'000'000'000;
+        program.crowded_pressure_actions              = kSources - 5U;
+        program.capture_assessment                    = FakeCaptureAssessment{
+                               .shortlist_key          = FakeShortlistKey{.digest = 90, .frontier = 64},
+                               .shared_evidence        = kExplicit,
+                               .protected_rebuild_work = PrefillWork{.tokens = 64},
+                               .publishes_private      = true,
+                               .publishes_shared       = true,
+                               .physically_feasible    = false,
+        };
+    }
+
+    [[nodiscard]] bool capture() {
+        return manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 90}, 0,
+                                              0, {}) ==
+               FakeManager::ActiveCaptureReserveResult::Reserved;
+    }
+};
+
+} // namespace
+
 // A capture decision with three replacement scenarios and a private fallback, none of which can
-// find a feasible target, assesses at most kDecisionTargets targets over all of them: the bound
-// that keeps a capture decision within 10 ms at a worst 200 us a target.
+// find a feasible target, ends with the work of one decision over all of them (kDecisionWork: as
+// much as a busy admission boundary, about 10 ms on the slowest host).
+// A full catalog of shared prefixes gives up the one worth least: the last of thirty here, a
+// quarter as long as the others. One decision has work for a dozen of them; in the order of their
+// places it never got there, and a longer one went.
+void test_the_prefix_worth_least_of_many_is_replaced() {
+    ManyPrefixes cache;
+    require(cache.capture(), "a new prefix found no place among thirty");
+    require(cache.program.replaced_prefix == ManyPrefixes::kLeast,
+            "it took the place of one worth more than another");
+}
+
+// One decision's work over thirty places: half of it to the first, half of the rest to the next,
+// and half of all kept for the private part.
+void test_a_place_of_many_takes_half_of_the_work_left() {
+    ManyPrefixes short_of_room;
+    short_of_room.program.required_pressure_actions = 1; // an owner beside the place
+    require(short_of_room.capture() &&
+                short_of_room.program.replaced_prefix == ManyPrefixes::kLeast,
+            "where the place alone is no room, thirty of them left none enough work to find it");
+
+    ManyPrefixes next;
+    next.program.required_pressure_actions = 1;
+    next.program.crowded_replacements      = {ManyPrefixes::kLeast};
+    require(next.capture() && next.program.replaced_prefix != 0 &&
+                next.program.replaced_prefix != ManyPrefixes::kLeast,
+            "a place without room took the work of all the others");
+
+    ManyPrefixes none;
+    none.program.required_pressure_actions = 1;
+    for (std::uint32_t key = 101; key <= ManyPrefixes::kLeast; ++key) {
+        none.program.crowded_replacements.insert(key);
+    }
+    require(none.capture() && none.program.replaced_prefix == 0,
+            "places without room took the work of the private part");
+}
+
 void test_capture_decision_targets_are_bounded_over_scenarios() {
     using Planner       = ninferno::runtime::CapturePublicationPlanner<FakeModelContract>;
     FakeManager manager = make_manager(1, 4, 3);
@@ -3936,7 +4697,6 @@ void test_capture_decision_targets_are_bounded_over_scenarios() {
     });
     const ActiveRequest active                = start_active(manager, program, 120, base, 10);
     program.required_pressure_actions         = 1000; // no target is ever selectable
-    program.pressure_optional_target_capacity = Planner::kTargetBudget;
     program.capture_assessment                = FakeCaptureAssessment{
                        .shortlist_key          = FakeShortlistKey{.digest = 120, .frontier = 64},
                        .shared_evidence        = ninferno::SharedCandidateEvidence::ExplicitBoundary,
@@ -3952,8 +4712,9 @@ void test_capture_decision_targets_are_bounded_over_scenarios() {
     const std::uint64_t assessed = program.pressure_target_assessments - assessed_before;
     require(program.capture_inspections >= 3,
             "the bounded-decision fixture did not offer three replacement scenarios");
-    require(assessed > 0 && assessed <= Planner::kDecisionTargets,
-            "a capture decision assessed more than kDecisionTargets targets over its scenarios");
+    require(assessed > 0 &&
+                assessed * ninferno::runtime::PlanningWork::kAssessment <= Planner::kDecisionWork,
+            "a capture decision assessed more over its scenarios than it has work for");
     require(manager.last_capture_targets() == assessed,
             "the capture decision's target count is not what it assessed");
     program.required_pressure_actions = 0;
@@ -4093,6 +4854,37 @@ void test_lease_reclaim_shared_order_and_backend_pool() {
     }
 }
 
+// A request that goes on from a system prompt does not need it any more once it has computed a
+// state of its own. A conversation's first turn holds it to the end, since another conversation has
+// just asked for it; a later turn comes from there because its own states were lost, and lets it go
+// for the one that its next turn needs.
+void test_only_a_first_turn_holds_its_beginning() {
+    FakeManager manager = make_manager(1, 4, 1);
+    FakeProgram program;
+    seed_idle_shared_and_private(manager, program);
+    program.report_shared_source_summary = true;
+    program.capture_assessment           = {.shortlist_key = {.digest = 91, .frontier = 80}};
+    const auto held                      = [&] {
+        RuntimeStats stats;
+        manager.populate_runtime_stats(program, stats);
+        return stats.shared_active_references;
+    };
+    std::uint64_t request = 1;
+    for (const bool first : {true, false}) {
+        program.reported_shared_active_references = 0;
+        const ActiveRequest active                = start_active(
+            manager, program, 91,
+            make_base(91, FakeCacheSessionKey{7}, RetentionClass::LiveSession), ++request);
+        require(held() == 1, "the request did not go on from the system prompt");
+        (void)manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 32}, 0, 0,
+                                             {});
+        require(held() == (first ? 1U : 0U) && program.released_sources == (first ? 0U : 1U),
+                first ? "a new conversation let its beginning go"
+                      : "a later turn held the system prompt to its end");
+        (void)finish_active(manager, program, active);
+    }
+}
+
 void test_shared_fanout_keeps_owner_edges_live_across_summary_refresh() {
     FakeManager manager = make_manager(2, 3, 1);
     FakeProgram program;
@@ -4140,7 +4932,8 @@ void test_shared_fanout_keeps_owner_edges_live_across_summary_refresh() {
 }
 
 void test_full_cache_private_capture_evicts_lower_value_owner() {
-    FakeManager manager = make_manager(1, 4);
+    constexpr std::uint64_t kScale = 100'000;
+    FakeManager manager            = make_manager(1, 4, 0, true, kScale);
     FakeProgram program;
     const ActiveRequest first = start_active(manager, program, 51, make_base(51), 1);
     (void)finish_active(manager, program, first);
@@ -4148,12 +4941,13 @@ void test_full_cache_private_capture_evicts_lower_value_owner() {
     (void)finish_active(manager, program, second);
 
     // The cache is full: the checkpoint of the running request does not fit as it is. Its
-    // saving (64 tokens, 6400 ns) is larger than an evicted owner's (16 tokens rebuilt from
-    // scratch, 1600 ns) at the same retention weight, so it takes a slot.
+    // saving (64 tokens, 640 ms) is larger than an evicted owner's (16 tokens rebuilt from
+    // scratch, 160 ms) at the same retention weight, so it takes a slot.
     const ActiveRequest active              = start_active(manager, program, 53, make_base(53), 3);
     program.required_pressure_actions       = 1;
     program.pressure_action_immediate_ns    = 0;
-    program.pressure_checkpoint_recovery_ns = 1600;
+    program.pressure_checkpoint_recovery_ns       = 1600 * kScale;
+    program.private_pressure_alternatives         = 0;
     program.require_evictions               = true;
     program.pressure_target_immediate_ns_override = 0;
     program.capture_assessment           = FakeCaptureAssessment{
@@ -4179,14 +4973,15 @@ void test_full_cache_private_capture_evicts_lower_value_owner() {
     (void)finish_active(manager, program, active, 64);
 
     // A checkpoint worth less than the owner it would displace is skipped.
-    FakeManager small_manager = make_manager(1, 4);
+    FakeManager small_manager = make_manager(1, 4, 0, true, kScale);
     FakeProgram small;
     const ActiveRequest owner = start_active(small_manager, small, 61, make_base(61), 1);
     (void)finish_active(small_manager, small, owner, 64);
     const ActiveRequest small_active      = start_active(small_manager, small, 62, make_base(62), 2);
     small.required_pressure_actions       = 1;
     small.pressure_action_immediate_ns    = 0;
-    small.pressure_checkpoint_recovery_ns = 6400;
+    small.pressure_checkpoint_recovery_ns = 6400 * kScale;
+    small.private_pressure_alternatives   = 0;
     small.require_evictions               = true;
     small.pressure_target_immediate_ns_override = 0;
     small.capture_assessment           = FakeCaptureAssessment{
@@ -4914,9 +5709,10 @@ int main() {
              test_private_capture_is_priced_by_the_shared_rule);
     run_test("full cache private capture evicts a lower-value owner",
              test_full_cache_private_capture_evicts_lower_value_owner);
-    run_test("shared capture committed target budget",
-             test_shared_capture_budget_bounds_committed_canonical_targets);
-    run_test("capture search grant counts targets", test_capture_search_grant_counts_targets);
+    run_test("capture looks at every owner", test_a_capture_looks_at_every_owner);
+    run_test("capture costs the lanes that wait", test_a_capture_costs_the_lanes_that_wait_for_it);
+    run_test("cheapest prefix of many", test_the_prefix_worth_least_of_many_is_replaced);
+    run_test("work left to a place of many", test_a_place_of_many_takes_half_of_the_work_left);
     run_test("capture decision targets bounded over scenarios",
              test_capture_decision_targets_are_bounded_over_scenarios);
     run_test("equal lower-bound tie-break",
@@ -4952,8 +5748,23 @@ int main() {
     run_test("retained source protection", test_retained_source_is_protected_until_terminal);
     run_test("session publication order", test_session_publication_order_controls_tied_source);
     run_test("expected uses", test_expected_uses_follow_the_pace);
+    run_test("new conversations", test_a_conversation_counts_by_those_that_return);
+    run_test("turn points", test_turn_points_are_shares_of_the_turns);
     run_test("silent conversation", test_silent_conversation_gives_way_to_a_live_one);
     run_test("kept and replaced sessions", test_kept_and_replaced_sessions_have_their_own_pace);
+    run_test("conversation by its questions", test_conversation_is_known_by_its_questions);
+    run_test("conversation without a state", test_conversation_without_a_state_keeps_its_pace);
+    run_test("held beginning", test_only_a_first_turn_holds_its_beginning);
+    run_test("shared history", test_a_shared_history_is_not_a_shared_pace);
+    run_test("where turns begin", test_turns_tell_where_they_begin);
+    run_test("a session starts over", test_the_branch_a_session_leaves_goes_first);
+    run_test("turns of a capture", test_a_capture_counts_by_all_the_turns);
+    run_test("next turn of an idle one", test_an_idle_conversation_counts_its_next_turn);
+    run_test("way of a capture", test_a_capture_saves_the_way_from_the_shared_beginning);
+    run_test("prompt end", test_a_prompt_end_is_published_in_spare_room);
+    run_test("beginnings", test_a_beginning_counts_by_the_conversations_behind_it);
+    run_test("own anchors", test_a_capture_takes_the_place_of_an_own_anchor);
+    run_test("take-over", test_a_request_takes_only_its_conversation_over);
     run_test("own checkpoint", test_request_does_not_ask_for_its_own_checkpoint);
     run_test("canonical pressure", test_canonical_pressure_starts_with_disposable_owner);
     run_test("all preserving pressure alternatives",

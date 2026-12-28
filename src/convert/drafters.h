@@ -265,7 +265,8 @@ struct ManifestState {
     bool parsed = false; // and is JSON with a drafters list
     // Planned from this build's drafter registry (an update may name a new drafter), and by a
     // build whose GPUs take each drafter in this one's quantization, or served in it all the same
-    // (spec::served_drafter: a cache two GPU generations share).
+    // (spec::served_drafter: a cache two GPU generations share); and none of them converted with
+    // its full output head for want of a ranking this start finds.
     bool registry_current = false;
     // A drafter attached from a file that is gone, unreadable or written again since (its id is no
     // longer the recorded one); a file the user gave (status "attached") does not count, as no
@@ -293,6 +294,13 @@ struct ManifestState {
 };
 
 [[nodiscard]] ManifestState read_manifest_state(const std::filesystem::path& artifact);
+
+// The warnings of a start that serves drafters converted with their full output head because their
+// ranking was not found, where it does not find it either (one that does attaches them anew:
+// ManifestState::registry_current). `repository` as resolve_ranking takes it.
+[[nodiscard]] std::vector<std::string>
+full_head_warnings(const std::filesystem::path& target_artifact,
+                   const std::filesystem::path& repository);
 
 // Whether attaching is still to do: no manifest, an unreadable one, one planned from another
 // drafter registry than this build's (an update may name a new drafter), or one listing a published
@@ -346,6 +354,13 @@ std::vector<std::string> refresh_changed_drafters(const std::filesystem::path& t
 // `repository`, then the rankings installed beside this binary, then the tree it was built from.
 [[nodiscard]] std::optional<std::filesystem::path>
 resolve_ranking(const std::string& name, const std::filesystem::path& repository);
+// Its answer "none", for a warning: "the token ranking NAME is not found (looked in DIR, DIR,
+// ...)".
+[[nodiscard]] std::string ranking_not_found(const std::string& name,
+                                            const std::filesystem::path& repository);
+// Tests: the directories looked in after `repository`'s, in place of the installed one and of the
+// tree this binary was built from (nullopt: those again).
+void ranking_dirs_for_test(std::optional<std::vector<std::filesystem::path>> dirs);
 
 // How a converted drafter's provenance names a registry ranking: "<name> sha256:<hex>", the same
 // wherever the file lay.

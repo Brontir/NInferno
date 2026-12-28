@@ -5,6 +5,7 @@
 
 #include "artifact/reader.h"
 #include "core/weight_view.h"
+#include "runtime/contract/expert_offload.h"
 
 #include <array>
 #include <exception>
@@ -95,7 +96,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         return model;
     }
     if (offload.mapped) {
-        throw std::invalid_argument("--expert-offload: NemotronH models are not offloaded yet");
+        throw std::invalid_argument(runtime::expert_offload_refusal("nemotron_h"));
     }
     const auto& c  = model->config_;
     const auto h   = static_cast<std::uint64_t>(c.hidden_size);

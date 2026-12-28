@@ -242,6 +242,12 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
     case SpeculativeBackend::DFlash2:
         static_assert(spec::engine_support("qwen3_5_text").dflash_depth == 15 &&
                       spec::engine_support("qwen3_5_moe_text").dflash_depth == 15);
+        static_assert(spec::engine_support("qwen3_5_text").draft_columns ==
+                          family_side_drafts(models::StateFamily::Qwen35) &&
+                      spec::engine_support("gemma4_text").draft_columns ==
+                          family_side_drafts(models::StateFamily::Gemma4) &&
+                      spec::engine_support("qwen4_moe_text").draft_columns ==
+                          family_side_drafts(models::StateFamily::Qwen4));
         if (!depths_within(15)) {
             throw std::invalid_argument("masked draft window must be in [1,15]");
         }
@@ -289,6 +295,9 @@ StateShape qwen3_5_state_shape(const qwen3_5::Config& config, std::int32_t publi
         .kv_heads         = text.attention ? dimension(text.attention->num_key_value_heads) : 0,
         .head_dim         = text.attention ? dimension(text.attention->head_dim) : 0,
         .recurrent_layers = text.linear_attention_layers,
+        .layers           = text.full_attention_layers + text.linear_attention_layers,
+        .query_heads      = text.attention ? dimension(text.attention->num_attention_heads) : 0,
+        .experts          = std::holds_alternative<MoeConfig>(text.ffn),
         .hidden           = dimension(text.hidden_size),
         .output_rows      = dimension(text.vocab_size),
         .public_tokens    = public_tokens,
@@ -310,6 +319,9 @@ StateShape qwen3_5_state_shape(const qwen3_5::Config& config, std::int32_t publi
         // C's pooled plane (ninferno/ops/qwen4_qsa.h): a cell holds 1 / compress_ratio of a
         // pooled key (a 64-cell page: 16 pools x 128); the open pool's raw keys live in the tail.
         out.indexer_width = dimension(q.indexer.head_dim / q.indexer.compress_ratio);
+        if (ops::causal_softmax_attention_supports({out.head_dim, out.query_heads, out.kv_heads})) {
+            out.indexer_dense_keys = q.indexer.dense_context();
+        }
         out.hc_streams    = dimension(q.hc.count);
         // The per-slot state plane: the PLE convolution history (none without PLE), then one aux
         // row for the n-gram token history and the QSA tails (execution/qwen4.h).
@@ -339,10 +351,10 @@ WorkspacePlan prepared_workspace_plan(const qwen3_5::Config& config, std::int32_
                                       const SequencePlanImpl& plan) {
     // The text, MTP, proposal and drafter arenas over the prepared forms (workspace_plan.h), then
     // the Vision encoder's region above them.
-    WorkspacePlan out =
-        build_workspace_plan(workspace_inputs(config, public_tokens, forms.text, forms.mtp,
-                                              forms.proposal, forms.draft, forms.qwen4),
-                             plan);
+    WorkspacePlan out = build_workspace_plan(
+        workspace_inputs(config, public_tokens, forms.text, forms.mtp, forms.proposal, forms.draft,
+                         forms.qwen4, forms.qwen4_mtp),
+        plan);
     if (plan.features.vision) {
         if (!config.vision || !forms.vision) {
             throw std::invalid_argument("workspace inputs: a Vision plan without the encoder");

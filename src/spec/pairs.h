@@ -6,22 +6,17 @@
 // other model's profile stands in.
 //
 // What carries from the lab card to another (measured on four cards, four families):
-//   - tokens per round (E): the pair's own, on any card (within 2.6 %);
-//   - a round's price in plain decode steps (R): computed for the card from the pair's facts
-//     (spec/round_cost.h: the bytes each pass reads, the card's memory and tensor rates) while a
-//     round verifies at most kPortableDepth drafts of one request, on every card whose rates are
-//     known, the lab card itself included, never below what the lab card measured over its own
-//     facts unless those rounds are a stale engine's (round_cost_estimate, DECISIONS 118: then they
-//     are the law's exam, not its price); deeper drafts are measured only, on the lab card itself,
-//     and rounds of several requests are priced by the joint verify (price_load). A pair
-//     without facts, or a card whose rates are unknown, takes its own measurement, or the median
-//     R of the lab cards of its generation that measured the target, else of every lab card that
-//     did, said as a transfer (profile_for_target).
+//   - tokens per round (E): the pair's own, on any card (within 2.6 %), so every card's records of
+//     a target are one measurement of them;
+//   - the seconds of a round, of one request or of several: priced for the card and the weights
+//     that run (spec/round_cost.h StepPrices), the lab card itself included: what its rounds took
+//     is the law's exam, not its price. A pair without facts, or a card whose rates or matrices
+//     have no price, takes the median round of the lab cards that measured the target, in plain
+//     steps, said as such (profile_for_target).
 //
 // A target nobody measured takes its group's choice (profile_for_group): the pairs of the same
 // engine and drafter kind, of the same bit class (below 4 bits drafts pay less), measured on two
-// lab cards or more, the depth that is best on average over them, no deeper than kPortableDepth,
-// one request at a time.
+// lab cards or more, the depth that is best on average over them.
 
 #include "spec/profile.h"
 #include "spec/round_cost.h"
@@ -38,7 +33,8 @@
 
 namespace ninferno::spec {
 
-// The deepest draft whose round price carries between GPU generations (one request).
+// The deepest draft whose measured round carries from one card to another (one request), where
+// nothing prices it.
 inline constexpr std::int32_t kPortableDepth = 7;
 
 struct MeasuredPair {
@@ -81,8 +77,13 @@ struct MeasuredPair {
 [[nodiscard]] std::optional<std::string> provenance_weights(const nlohmann::json& provenance);
 
 // Whether the pair was measured by this build's speculation engine (its tune's key names
-// kSpecEngineVersion): a bump of the version invalidates every earlier measurement.
+// kSpecEngineVersion). A record of any other version answers nothing.
 [[nodiscard]] bool pair_current(const MeasuredPair& pair);
+
+// The model a repository holds, by its name: lower case, without the owner, a quantizer's prefix
+// ("Qwen_Qwen3.8-27B") and the words that say how the weights are stored ("GGUF", "NVFP4", "MTP",
+// "Q4_K_M"). Two quantizers' repositories of one model name the same; a fine-tune names its own.
+[[nodiscard]] std::string repo_model(std::string_view repo);
 
 // The generation key of a device (its chain's architecture, "sm89"); "" when the chain names none.
 [[nodiscard]] std::string gpu_generation(const GpuKey& gpu);
@@ -93,52 +94,12 @@ struct MeasuredPair {
 // disabled with the reason.
 [[nodiscard]] Profile profile_for_pair(const MeasuredPair& pair, const SelectOptions& options = {});
 
-// Whether a tune's rounds are a stale engine's (DECISIONS 118, #1471): the kernels a round's graphs
-// launched (Measurement::graph_kernels over its rounds, pooled over the sections) fall somewhere as
-// the depth grows within one drafter mode and head. The engine's rounds grow with the depth (each
-// draft adds its pass's kernels: the 05.12 tunes 377 / 403 / 428 / 452 at mtp:2..5+head on the
-// RTX 2080 Ti); the engine of 30.10 verified up to 4 rows by another route, ~100 more kernels a
-// round (mtp:3+head 518 against 413 at mtp:4+head), and its measured rounds carry that route. A
-// tune that counted no kernels is not known to be stale. Its rounds are the facts' exam, never
-// their price (round_cost_estimate).
-[[nodiscard]] bool stale_rounds(const Profile& tune);
-
-// How far a lab card's measured round may sit above its facts before the estimate is raised to it
-// (round_cost_estimate; the two Ada cards agree within 1.5 % on the 9B MTP pair).
-inline constexpr double kRoundCostAgreement = 0.05;
-// What scales a pair's rounds, by configuration label (a configuration without one is left out).
-struct RoundCostRatios {
-    std::map<std::string, double> ratio; // by configuration label
-    bool known = false;
-};
-
-// A round's cost on a card from the pair's facts (round_cost on card_rates), by configuration
-// label, for the measured configurations of at most kPortableDepth drafts: R(k) in plain decode
-// steps, raised to the lab card's measured R(k) x R_facts(card) / R_facts(lab card) where the lab
-// card measured rounds more than kRoundCostAgreement dearer than their facts (a cost the bytes do
-// not show: Gemma 4's verify, Q8_0's; conservative, said in `note`), but never by a stale engine's
-// rounds (their graph kernels falling with the depth, DECISIONS 118: the facts alone there, on the
-// lab card itself too); with `own` (the card is the pair's lab board), the configurations past
-// kPortableDepth at the lab card's own measurement. `known` false when the pair has no facts, the
-// card's rates are unknown, or no configuration of at most kPortableDepth drafts is priced.
-struct RoundCostEstimate {
-    std::map<std::string, double> cost; // by configuration label, plain decode steps a round
-    bool known = false;
-    std::string note; // how it was priced, for the choice's source
-};
-
-// `head_rows`: the draft head rows the card's artifact reads (nullptr: the lab artifact's,
-// pair.tune.proposal_rows for a "+head" configuration, the full head for any other: spec-tune
-// drafts those with the full head).
-[[nodiscard]] RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gpu,
-                                                    const ProposalRows* head_rows = nullptr,
-                                                    bool own                      = false);
-
 // What a round costs in a profile's measurements, by configuration label: per corpus section the
 // seconds a round over plain decode's seconds a token, the mean over the sections both measured
-// (plain decode steps a round). Of a profile priced by the facts (price_by_facts) it is their R(k);
-// of a measured one, the measuring card's. The plan reports it (its speculation's "round_cost") so
-// that a user's spec-tune can be held to it (tools/kit/validate.py).
+// (plain decode steps a round). Of a priced profile it is the price's R(k); of a measured one, the
+// measuring card's. Of the chain's round alone, without the columns a server fills beside it
+// (Profile::draft_columns), as spec-tune times it: the plan reports it (its speculation's
+// "round_cost") so that a user's spec-tune can be held to it (tools/kit/validate.py).
 [[nodiscard]] std::map<std::string, double> profile_round_costs(const Profile& profile);
 
 // A load table from the depth in force at 2, 3, ... streams, as the Engine reads one (the last
@@ -195,13 +156,12 @@ facts_load_one(const Profile& profile, const Choice& runs, bool thinking);
 // sidecar: not served, product served_of), as price_load prices it.
 [[nodiscard]] Profile runnable_of(const Profile& profile, const RoundFacts& facts);
 
-// The one load table every speculation profile runs under (#1315): the joint verify of `facts` (the
-// artifact's own, spec/artifact_round_facts.h, or a measured pair's) priced on `card`'s rates at
-// C = 2..kPricedStreams streams (Profile::joint_scale, plain_step_scale; the launch counts where
-// `profile`'s measurements hold them), and facts_load over it. load_basis "facts". `rows`: the
-// artifact's proposal head rows on this card (an empty set: it has none, the full head; nullptr:
-// no artifact, the tune's own rows for a "+head" configuration). Without `card`'s rates nothing is
-// priced and the table is plain decode from two streams (facts_load of no price).
+// The one load table every speculation profile runs under (#1315): the joint rounds of `facts` (the
+// artifact's own, spec/artifact_round_facts.h, or a measured pair's) priced on `card` at
+// C = 2..kPricedStreams streams (Profile::joint_scale, plain_step_scale), and facts_load over it.
+// load_basis "facts". `rows`: the artifact's proposal head rows on this card (an empty set: it has
+// none, the full head; nullptr: no artifact, the tune's own rows for a "+head" configuration).
+// Where no step is priced the table is plain decode from two streams (facts_load of no price).
 void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
                 const ProposalRows* rows);
 
@@ -219,51 +179,50 @@ class Registry;
 [[nodiscard]] std::vector<LoadExamRow> load_exam(const Registry& registry);
 
 // The profile of a target from its pairs measured on the lab's cards (the same target and
-// drafters), the same whatever the order of `measured` (records ordered by GPU class id, then
-// content):
-//   1. With `gpu`, the card prices its rounds by the facts (round_cost_estimate) where they are
-//      known, a lab card its own record's too (its tokens a round, its rounds by the facts as that
-//      estimate raises them, past kPortableDepth its own measured ones: DECISIONS 118); `note`
-//      says so.
-//   2. Two or more lab cards of the card's generation (the card itself among them or not): their
-//      median round cost per configuration, on the record that measured the most configurations
-//      (the card's own among equals, else the first by GPU class id; tokens a round are the pair's
-//      on any card); where they chose alike (each default's configuration) and the median keeps
-//      that choice, every measured depth and their load bounds when equal (else one request at a
-//      time), else the portable depths. `note`: "rounds: the median of N lab cards of
-//      <generation>".
-//   3. One lab card of the generation: its measurement, the portable depths.
-//   4. None, and no facts: the median round cost per configuration of every lab card that
-//      measured the target (on the record that measured the most configurations), the portable
-//      depths; `note`: "transferred: median of N lab cards of other generations (no facts for
-//      <generation>)" (or "no round facts for this target", "no card rates").
-// Pairs another engine version measured are left out; none left: plain decode, disabled with the
-// reason.
+// drafters), the same whatever the order of `measured`: the tokens a round of every record pooled,
+//   1. at the steps this card takes (`gpu`), priced from the facts of the weights that run
+//      (SelectOptions::facts, else the pairs' own), every measured depth and the load table of the
+//      joint rounds with them;
+//   2. where nothing prices a step here, at the median round of the lab's cards in plain steps, of
+//      at most kPortableDepth drafts, two requests or more decoding plainly.
+// `note` says which. Pairs another engine version measured are left out; none left: plain decode,
+// disabled with the reason.
 [[nodiscard]] Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
-                                         std::string_view generation,
                                          const SelectOptions& options = {},
                                          const GpuKey* gpu = nullptr, std::string* note = nullptr);
 
-// The group of a target nobody measured: the current pairs (pair_current) of `engine` drafting with
-// `kind` (a drafter of that kind, not only of its mode), each target once per card, of the target's
-// bit class (below 4 bits, or 4 and above) when any is, else of the other. Its choice is a lab
-// constant: empty unless the group's pairs were measured on two cards or more.
+// A choice for targets nobody measured rests on this many physical cards (card_of: chip, SM count,
+// reference clock, memory bus and rate, memory size; two board names of one chip are one card)
+// where its rounds took what those cards measured. Chosen, not fitted: two is the least that tells
+// a card's own trait from the group's. Where the rounds are priced for the card asked, a record
+// holds what its drafter yields alone, which is no card's, and one is enough (DECISIONS 220).
+inline constexpr std::size_t kGroupCards = 2;
+
+// The group of a target nobody measured: the pairs of `engine` drafting with `kind` (a drafter of
+// that kind, not only of its mode), each target once per card: those that drafted with the very
+// `drafter` attached (its repository; "": none named), of the target's bit class (below 4 bits, or
+// 4 and above), measured today, before others. Empty unless `least_cards` cards measured them.
 [[nodiscard]] std::vector<const MeasuredPair*> pair_group(const std::vector<MeasuredPair>& pairs,
                                                           std::string_view engine,
-                                                          std::string_view kind,
-                                                          double target_bits);
+                                                          std::string_view kind, double target_bits,
+                                                          std::string_view drafter = {},
+                                                          std::size_t least_cards  = kGroupCards);
 
 // The choice for a target nobody measured, from its group: per default (overall, thinking,
-// non-thinking) the configuration of that kind up to kPortableDepth, measured on two cards or
-// more, whose gain at a fine-tune's acceptance (each pair's drafted tokens accepted at
-// kFineTuneAcceptance of its measured rate) is highest on average over the pairs that measured it;
-// that gain its tok_s, its floor the highest any of them measured. Plain decode only where no
-// configuration gains kPreliminaryGain so (DECISIONS 49). One request speculates (load:
-// plain from two rows).
-// nullopt for an empty group. With `support`, only the depths the serving Engine runs.
-[[nodiscard]] std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>& group,
-                                                       std::string_view kind,
-                                                       const EngineSupport* support = nullptr);
+// non-thinking) the configuration of that kind, measured on kGroupCards cards (one with `prices`),
+// whose gain at a
+// fine-tune's acceptance (each pair's drafted tokens accepted at kFineTuneAcceptance of its
+// measured rate) is highest on average over the pairs that measured it; that gain its tok_s, its
+// floor the highest any of them measured. Plain decode only where no configuration gains
+// kPreliminaryGain so (DECISIONS 49). One request speculates (load: plain from two rows). nullopt
+// for an empty group. With `support`, only the depths the serving Engine runs. `prices`: the steps
+// of the target asked on the card asked, which every member's rounds are taken at, its proposal
+// head read as `head_rows` says; without them each member's rounds are its own card's, of at most
+// kPortableDepth drafts.
+[[nodiscard]] std::optional<Profile>
+profile_for_group(const std::vector<const MeasuredPair*>& group, std::string_view kind,
+                  const EngineSupport* support = nullptr, const StepPrices* prices = nullptr,
+                  const ProposalRows* head_rows = nullptr);
 
 // A target's bits per weight by its quantization label (quant_label_bits): enough to tell the bit
 // classes apart. 16 for "" (a checkpoint's own weights) and a label that names none.
@@ -275,49 +234,38 @@ class Registry;
 [[nodiscard]] std::string artifact_quant(const std::filesystem::path& artifact);
 
 // What the lab's pairs give a target carrying drafters of `kinds` (the kinds attached or built in):
-// its own measurements over those drafters (profile_for_target) with basis "measured"; else, for a
-// target of `repo` (org/name@commit, the repository revision its quantization was listed at), the
-// measurements of the sibling quantization of that revision nearest in bits per weight within its
-// bit class (DECISIONS 48) with basis "preliminary", else of the same repository's quantizations
-// measured at another commit (its last measured one: the repository is the model, a commit its
-// files, DECISIONS 118; no sibling without a commit); else the best of its groups' choices (one
-// per kind, the fastest overall, at a fine-tune's acceptance: another model) with basis
-// "preliminary"; else nullopt. `source` names where it came from (and,
-// with `gpu`, how its rounds were priced on that card: profile_for_target). `step` says which of
-// the three answered: the target's own weights, a sibling quantization of its revision (the same
-// weights quantized otherwise), or a group of other models.
+//   1. its own measurements over those drafters (profile_for_target), basis "measured";
+//   2. those of the quantization of the same model nearest in bits per weight, whoever stored it
+//      (repo_model of `repo`, org/name@commit), basis "preliminary";
+//   3. the best of its groups' choices (one per kind, the fastest overall, at a fine-tune's
+//      acceptance: another model), basis "preliminary";
+// else nullopt. `source` names where it came from (and, with `gpu`, how its rounds were priced on
+// that card: profile_for_target). `step` says which of the three answered.
 enum class PairStep { Own, Sibling, Group };
 struct PairChoice {
     Profile profile;
     std::string basis;
     std::string source;
     PairStep step = PairStep::Own;
-    // The round facts of the record the profile came from (its own pair's; the nearest sibling's or
-    // group member's by bits): what a plan prices the load table with before the artifact exists
-    // (spec::price_load; a start reads the artifact's own, spec/artifact_round_facts.h).
+    // The round facts its rounds are priced by: the asking file's own (SelectOptions::facts) with
+    // the drafters of the record the profile came from beside them, else that record's (its own
+    // pair's; the nearest sibling's or group member's by bits). A plan prices the load table with
+    // them before the artifact exists (spec::price_load; a start reads the artifact's own,
+    // spec/artifact_round_facts.h).
     std::optional<RoundFacts> facts;
 };
 
-[[nodiscard]] std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
-                                                    std::string_view target,
-                                                    std::string_view engine,
-                                                    const std::vector<std::string>& kinds,
-                                                    double target_bits, std::string_view generation,
-                                                    const SelectOptions& options = {},
-                                                    const std::map<std::string, std::string>&
-                                                        attached          = {},
-                                                    std::string_view repo = {},
-                                                    const GpuKey* gpu     = nullptr);
+[[nodiscard]] std::optional<PairChoice>
+pair_choice(const std::vector<MeasuredPair>& pairs, std::string_view target,
+            std::string_view engine, const std::vector<std::string>& kinds, double target_bits,
+            const SelectOptions& options                       = {},
+            const std::map<std::string, std::string>& attached = {}, std::string_view repo = {},
+            const GpuKey* gpu = nullptr);
 
-// A fine-tune's drafts may be accepted less than its base model's: WaveCut's uncensored Qwen3.8-27B
-// fine-tune took 2.90 tokens a round with the base's DFlash2 drafter against the base's 4.5-4.6,
-// 0.535 of the drafts past the first. A group's choice must still pay at that acceptance.
-// A group's choice is a lab constant for targets nobody measured once it rests on this many
-// physical cards (card_of: chip, SM count, reference clock, memory bus and rate, memory size; two
-// board names of one chip are one card). Chosen, not fitted: two is the least that tells a card's
-// own trait from the group's. A group resting on fewer cards gives no choice.
-inline constexpr std::size_t kGroupCards = 2;
-inline constexpr double kFineTuneAcceptance = 0.535;
+// A fine-tune's drafts may be accepted less than its base model's, and a group's choice must still
+// pay at that acceptance. Against the base model's record (DECISIONS 220): five fine-tunes 0.95 to
+// 1.03, Google's Gemma 4 12B QAT 0.81 to 0.90, a distillation into Qwen3.5 9B 0.67 to 0.76.
+inline constexpr double kFineTuneAcceptance = 0.65;
 inline constexpr double kPreliminaryGain    = 1.05;
 
 } // namespace ninferno::spec

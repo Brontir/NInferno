@@ -69,12 +69,35 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
         static_assert(4 * (kSharedBytes + 1024) <= 100 * 1024); // four CTAs an SM
         for (rows.first_group = 0; rows.first_group < all; rows.first_group += at_once) {
             const int count = std::min(at_once, all - rows.first_group);
-            kernel<<<dim3(kRowKvHeads, Whole ? 1 : kRowSplits, count), kWarps * 32, kSharedBytes,
-                     stream>>>(q, view, rows, row_blocks, words, partials, scale_l2, gate, out);
+            // A word has 32 bits and a split covers 32 selected pools.
+            // Retain the full workspace stride for graph and row compatibility.
+            static_assert(kRowSplitTiles * kRowTileBlocks == 32);
+            const bool trim = !Whole && words <= 8 && count >= 4;
+            const dim3 grid(kRowKvHeads, Whole ? 1 : (trim ? words : kRowSplits), count);
+            const auto issue = [&](auto selected) {
+                selected<<<grid, kWarps * 32, kSharedBytes, stream>>>(
+                    q, view, rows, row_blocks, words, partials, scale_l2, gate, out);
+            };
+            if constexpr (!Whole) {
+                if (words > 1 && words <= 32)
+                    issue(qsa_row_kernel<Group, false, kWarps, true>);
+                else
+                    issue(kernel);
+            } else
+                issue(kernel);
             CUDA_CHECK(cudaGetLastError());
             if constexpr (!Whole) {
-                qsa_row_merge_kernel<Group><<<(count * heads + 3) / 4, 128, 0, stream>>>(
-                    partials, rows, count, scale_l2, gate, out);
+                // Each word selects at most one split of 32 pools.
+                if (trim)
+                    qsa_live_row_merge_kernel<Group, true>
+                        <<<(count * heads + 3) / 4, 128, 0, stream>>>(partials, rows, count,
+                                                                      scale_l2, gate, out, words);
+                else if (gate || words <= 8)
+                    qsa_live_row_merge_kernel<Group><<<(count * heads + 3) / 4, 128, 0, stream>>>(
+                        partials, rows, count, scale_l2, gate, out);
+                else
+                    qsa_row_merge_kernel<Group><<<(count * heads + 3) / 4, 128, 0, stream>>>(
+                        partials, rows, count, scale_l2, gate, out);
                 CUDA_CHECK(cudaGetLastError());
             }
         }

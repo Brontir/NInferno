@@ -4,6 +4,10 @@ ninferno_test_includes(ninferno_linear_test_support)
 ninferno_op_oracle_options(ninferno_linear_test_support)
 target_link_libraries(ninferno_linear_test_support PUBLIC ninferno::ops)
 
+ninferno_add_op_test(ninferno_linear_q8_pair_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q8_pair.cpp"
+  LIBRARIES ninferno_linear_test_support)
+
 ninferno_add_op_test(ninferno_linear_q4_a16_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q4_a16.cpp"
   LIBRARIES ninferno_linear_test_support)
@@ -12,12 +16,20 @@ ninferno_add_op_test(ninferno_linear_q5_a16_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q5_a16.cpp"
   LIBRARIES ninferno_linear_test_support)
 
+ninferno_add_op_test(ninferno_linear_q8_multi_tile_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q8_multi_tile.cpp"
+  LIBRARIES ninferno_linear_test_support)
+
 ninferno_add_op_test(ninferno_linear_q6_a16_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q6_a16.cpp"
   LIBRARIES ninferno_linear_test_support)
 
 ninferno_add_op_test(ninferno_linear_q8_a16_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q8_a16.cpp"
+  LIBRARIES ninferno_linear_test_support)
+
+ninferno_add_op_test(ninferno_linear_q8_decode_scales_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q8_decode_scales.cpp"
   LIBRARIES ninferno_linear_test_support)
 
 # NVFP4 kernels ship only in the 120a build.
@@ -101,6 +113,10 @@ set_tests_properties(ninferno_route_table_shipped_boards_test PROPERTIES LABELS 
 add_test(NAME ninferno_route_table_analyzer_scope_test
   COMMAND ninferno_route_table_test --analyzer-scope)
 set_tests_properties(ninferno_route_table_analyzer_scope_test PROPERTIES LABELS host)
+ninferno_add_op_test(ninferno_scalar_projection_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_scalar_projection.cpp"
+  LIBRARIES ninferno_linear_test_support)
+
 # The generic projection path: random and awkward shapes in every format, every op and route,
 # against an FP64 reference GEMM, plus the token invariance of the prefill-admissible routes.
 ninferno_add_op_test(ninferno_linear_generic_test LABELS gpu slow
@@ -352,8 +368,9 @@ endif()
 #   keeps a value there once a thread's registers are all named, and only the loop's SASS shows
 #   it: an edit of the loop, of what a lane carries or of a codec moves every kernel's
 #   allocation. On the binary the kernel-facts check reads, where it holds every family's
-#   kernels and a list of the architecture is kept. Skips (77) under another nvcc than the
-#   list's, its last line `FRAME READS NOT CHECKED: ...` then (tools/audit/ctest_skips.sh).
+#   kernels and a list of the architecture is kept. Under another nvcc than the list's it holds
+#   each family to the mean families.txt allows any compiler, and within it skips (77), its last
+#   line `FRAME READS NOT CHECKED: ...` then (tools/audit/ctest_skips.sh).
 #   `ninja ninferno_frame_reads_update` rewrites the list from the binary; a new line has to be
 #   given its reason by hand before the check passes.
 if((TARGET ninferno-serve OR NINFERNO_SHARED_OP_TESTS) AND EXISTS
@@ -434,11 +451,19 @@ ninferno_add_op_test(ninferno_segmented_swiglu_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_segmented_swiglu.cpp"
   LIBRARIES ninferno_linear_test_support)
 
+ninferno_add_op_test(ninferno_ggml_vec_quant_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_ggml_vec_quant.cpp"
+  LIBRARIES ninferno_ops ninferno_ggml_mmq ninferno_core)
+
 # The bounded twin of ggml's 4-column vector kernel: bytes equal the plain instance's, and the launch's
 # choice (twin only when it saves a round and does not spill) read from its description.
 ninferno_add_op_test(ninferno_ggml_vec_twin_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_ggml_vec_twin.cpp"
   LIBRARIES ninferno_linear_test_support ninferno_ggml_mmq ninferno_core)
+
+ninferno_add_op_test(ninferno_mmq_scatter_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mmq_scatter.cpp"
+  LIBRARIES ninferno_ops)
 
 # Side-by-side q/k/v and gate projections (segmented, joined, spread) equal the separate ones.
 ninferno_add_op_test(ninferno_side_by_side_projection_test

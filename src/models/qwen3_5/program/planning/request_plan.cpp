@@ -613,9 +613,8 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
                                                  selected.frontier)) {
                 return std::nullopt;
             }
-            plan->reuse       = ReusePath::PrivateLongAnchor;
-            plan->reuse_base  = selected.frontier;
-            plan->source_mode = runtime::PrivateSourceMode::Retain;
+            plan->reuse      = ReusePath::PrivateLongAnchor;
+            plan->reuse_base = selected.frontier;
         } else {
             if (selected.ordinal != 0) {
                 throw std::logic_error("private rewrite checkpoint ordinal is invalid");
@@ -760,7 +759,7 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
             selected_state_requires_fork(*source, plan->reuse, plan->rewrite_disposition,
                                          plan->selected_checkpoint, plan->reuse_base);
     }
-    if (source != nullptr && is_rewrite_checkpoint_restore(plan->reuse) &&
+    if (source != nullptr && is_inner_checkpoint_restore(plan->reuse) &&
         plan->source_mode == runtime::PrivateSourceMode::ConsumeToActive) {
         std::vector<StateImageHandle> optional_states;
         optional_states.reserve(1U + source->long_anchors.size());

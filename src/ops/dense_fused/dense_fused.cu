@@ -5,6 +5,7 @@
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
 #include "core/pdl.cuh"
+#include "ops/common/arch_limits.h"
 #include "ops/common/dflash_rope.cuh"
 #include "ops/common/qkv_blocks.h"
 #include "ops/common/warp.cuh"
@@ -16,8 +17,10 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace ninferno::ops {
@@ -138,7 +141,7 @@ __device__ __forceinline__ RowRef row_ref(int r, int q_heads, int kv_heads) {
 // whose statistic needs every row of the token in one block). Lane l of a warp holds the E = D/32
 // contiguous features [l*E, (l+1)*E) of one row; the rotation reads the partner feature from the
 // warp's staged row, so any rotary width works.
-template <int D>
+template <int D, bool Plain = false, bool Full = false>
 __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParams p) {
     constexpr int E = D / 32;
     __shared__ float cosines[D / 2];
@@ -154,8 +157,8 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
     const int lane    = threadIdx.x & 31;
     const int warp    = threadIdx.x >> 5;
     const int pos     = p.positions[t];
-    const int half    = p.rotary_dim / 2;
-    const bool rotary = p.inv_freq != nullptr;
+    const int half    = Full ? D / 2 : p.rotary_dim / 2;
+    const bool rotary = Full || (!Plain && p.inv_freq != nullptr);
     if (rotary) {
         for (int i = threadIdx.x; i < half; i += kQkvThreads) {
             float s, c;
@@ -166,7 +169,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
         }
     }
     float query_factor = 1.0f;
-    if (p.query_period > 0) {
+    if (!Plain && !Full && p.query_period > 0) {
         query_factor = static_cast<float>(
             1.0 + static_cast<double>(p.query_beta) *
                       log(1.0 + floor(static_cast<double>(pos) / p.query_period)));
@@ -175,7 +178,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
     const int rows = p.q_heads + 2 * p.kv_heads;
     // A projection-wide norm: the sum of squares of every query and every key feature first.
     float inverse[2] = {0.0f, 0.0f};
-    if (p.norm_scope == static_cast<int>(QkNorm::Projection)) {
+    if (!Plain && !Full && p.norm_scope == static_cast<int>(QkNorm::Projection)) {
         float sums[2] = {0.0f, 0.0f};
         for (int r = warp; r < p.q_heads + p.kv_heads; r += kQkvWarps) {
             const RowRef ref = row_ref(r, p.q_heads, p.kv_heads);
@@ -183,7 +186,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
             load_features<E>(p.src[ref.kind] + t * p.stride[ref.kind] +
                                  static_cast<std::int64_t>(ref.head) * D + lane * E,
                              x);
-            if (p.bias[ref.kind] != nullptr) {
+            if (!Plain && p.bias[ref.kind] != nullptr) {
 #pragma unroll
                 for (int j = 0; j < E; ++j) {
                     x[j] += __bfloat162float(p.bias[ref.kind][ref.head * D + lane * E + j]);
@@ -198,7 +201,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
         const float k_total = block_sum<kQkvThreads>(sums[1], scratch);
         inverse[0]          = rsqrtf(q_total / (p.q_heads * D) + p.eps);
         inverse[1]          = rsqrtf(k_total / (p.kv_heads * D) + p.eps);
-    } else {
+    } else if constexpr (!Plain) {
         __syncthreads(); // the angle table
     }
 
@@ -208,13 +211,13 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
         load_features<E>(p.src[ref.kind] + t * p.stride[ref.kind] +
                              static_cast<std::int64_t>(ref.head) * D + lane * E,
                          x);
-        if (p.bias[ref.kind] != nullptr) {
+        if (!Plain && p.bias[ref.kind] != nullptr) {
 #pragma unroll
             for (int j = 0; j < E; ++j) {
                 x[j] += __bfloat162float(p.bias[ref.kind][ref.head * D + lane * E + j]);
             }
         }
-        if (ref.kind < 2) {
+        if (!Plain && ref.kind < 2) {
             // Warp-uniform: every lane of the warp works on the same row.
             if (p.norm_scope == static_cast<int>(QkNorm::Head)) {
                 float squares = 0.0f;
@@ -225,7 +228,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
                 for (int j = 0; j < E; ++j) {
                     x[j] *= inv * norm_gain(p.norm[ref.kind][lane * E + j], p.norm_unit_offset);
                 }
-            } else if (p.norm_scope == static_cast<int>(QkNorm::Projection)) {
+            } else if (!Plain && !Full && p.norm_scope == static_cast<int>(QkNorm::Projection)) {
                 const float inv = inverse[ref.kind];
 #pragma unroll
                 for (int j = 0; j < E; ++j) {
@@ -233,7 +236,16 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
                                             p.norm_unit_offset);
                 }
             }
-            if (rotary) {
+            if constexpr (Full) {
+                // Opposite half-warps hold the same feature indices in
+                // opposite halves of one full-width rotary row.
+#pragma unroll
+                for (int j = 0; j < E; ++j) {
+                    const int i         = (lane & 15) * E + j;
+                    const float partner = __shfl_xor_sync(kFullWarpMask, x[j], 16);
+                    x[j] = fmaf(x[j], cosines[i], (lane < 16 ? -partner : partner) * sines[i]);
+                }
+            } else if (rotary) {
 #pragma unroll
                 for (int j = 0; j < E; ++j) { staged[warp][lane * E + j] = x[j]; }
                 __syncwarp();
@@ -313,25 +325,38 @@ __device__ __forceinline__ void unpack8(const uint4& raw, float* out) {
     }
 }
 
+struct TapParams : ResidualParams {
+    uint4* dest;
+    const std::int32_t* lanes;
+    const std::int32_t* valid_columns;
+    std::int64_t column_stride;
+    std::int64_t lane_stride;
+};
+
 // One block per column; every vector a thread needs is requested in one burst into registers.
-template <bool kPost, bool kOut>
-__global__ void __launch_bounds__(kResidualThreads) residual_norm_kernel(ResidualParams p) {
-    __shared__ float scratch[kResidualThreads / 32];
+template <bool kPost, bool kOut, int Threads = kResidualThreads, int Vectors = kResidualVectors,
+          class Params = ResidualParams>
+__global__ void __launch_bounds__(Threads) residual_norm_kernel(Params p) {
+    __shared__ float scratch[Threads / 32];
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
     if (threadIdx.x == 0) pdl::trigger_dependents();
     // Joined to the branch's projection where the launcher says so; a no-op otherwise.
     pdl::wait_for_dependencies();
     const int vectors       = p.width / 8;
-    const std::int64_t base = static_cast<std::int64_t>(blockIdx.x) * p.width;
+    std::int64_t column     = blockIdx.x;
+    if constexpr (std::is_same_v<Params, TapParams>) {
+        column += static_cast<std::int64_t>(blockIdx.y) * gridDim.x;
+    }
+    const std::int64_t base = column * p.width;
     const auto load         = [](const __nv_bfloat16* src, int v) {
         return *reinterpret_cast<const uint4*>(src + static_cast<std::int64_t>(v) * 8);
     };
-    uint4 rb[kResidualVectors], rx[kResidualVectors], rbias[kResidualVectors];
-    uint4 wp[kResidualVectors], wo[kResidualVectors];
+    uint4 rb[Vectors], rx[Vectors], rbias[Vectors];
+    uint4 wp[Vectors], wo[Vectors];
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
-        const int v = threadIdx.x + c * kResidualThreads;
+    for (int c = 0; c < Vectors; ++c) {
+        const int v = threadIdx.x + c * Threads;
         if (v < vectors) {
             rb[c] = load(p.branch + base, v);
             rx[c] = load(p.x + base, v);
@@ -340,11 +365,18 @@ __global__ void __launch_bounds__(kResidualThreads) residual_norm_kernel(Residua
             if constexpr (kOut) { wo[c] = load(p.out_weight, v); }
         }
     }
-    float b[kResidualVectors][8];
+    std::int64_t feature = 0;
+    bool valid           = false;
+    if constexpr (std::is_same_v<Params, TapParams>) {
+        const int lane = p.lanes[blockIdx.y];
+        valid          = static_cast<int>(blockIdx.x) < p.valid_columns[blockIdx.y];
+        feature        = lane * p.lane_stride + blockIdx.x * p.column_stride;
+    }
+    float b[Vectors][8];
     float sb = 0.0f;
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
-        if (threadIdx.x + c * kResidualThreads < p.width / 8) {
+    for (int c = 0; c < Vectors; ++c) {
+        if (threadIdx.x + c * Threads < p.width / 8) {
             unpack8(rb[c], b[c]);
             if (p.bias != nullptr) {
                 float fb[8];
@@ -358,12 +390,12 @@ __global__ void __launch_bounds__(kResidualThreads) residual_norm_kernel(Residua
     }
     float branch_factor = p.scale;
     if constexpr (kPost) {
-        branch_factor *= rsqrtf(block_sum<kResidualThreads>(sb, scratch) / p.width + p.post_eps);
+        branch_factor *= rsqrtf(block_sum<Threads>(sb, scratch) / p.width + p.post_eps);
     }
     float sx = 0.0f;
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
-        const int v = threadIdx.x + c * kResidualThreads;
+    for (int c = 0; c < Vectors; ++c) {
+        const int v = threadIdx.x + c * Threads;
         if (v < vectors) {
             float fx[8], fp[8];
             unpack8(rx[c], fx);
@@ -391,13 +423,15 @@ __global__ void __launch_bounds__(kResidualThreads) residual_norm_kernel(Residua
                 sx += r.x * r.x + r.y * r.y;
             }
             *reinterpret_cast<uint4*>(p.x + base + static_cast<std::int64_t>(v) * 8) = stored;
+            // Keep the rounded packet across the reduction, reusing the spent input slot.
+            if constexpr (std::is_same_v<Params, TapParams>) { rx[c] = stored; }
         }
     }
     if constexpr (kOut) {
-        const float inv = rsqrtf(block_sum<kResidualThreads>(sx, scratch) / p.width + p.eps);
+        const float inv = rsqrtf(block_sum<Threads>(sx, scratch) / p.width + p.eps);
 #pragma unroll
-        for (int c = 0; c < kResidualVectors; ++c) {
-            const int v = threadIdx.x + c * kResidualThreads;
+        for (int c = 0; c < Vectors; ++c) {
+            const int v = threadIdx.x + c * Threads;
             if (v < vectors) {
                 float fo[8];
                 unpack8(wo[c], fo);
@@ -413,9 +447,38 @@ __global__ void __launch_bounds__(kResidualThreads) residual_norm_kernel(Residua
                                                  b[c][2 * j + 1] * inv * fo[2 * j + 1]);
                 }
                 *reinterpret_cast<uint4*>(p.out + base + static_cast<std::int64_t>(v) * 8) = o;
+                if constexpr (std::is_same_v<Params, TapParams>) {
+                    // Only the feature skips padding. The next reader needs every column.
+                    if (valid) p.dest[feature + v] = rx[c];
+                }
             }
         }
     }
+}
+
+// A plain residual update has no cross-feature dependency. Split
+// short draft windows across contiguous vectors of the same column.
+constexpr int kAddThreads = 128;
+
+__global__ void residual_add_kernel(ResidualParams p) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int v = blockIdx.y * blockDim.x + threadIdx.x;
+    if (v >= p.width / 8) return;
+    const auto i    = static_cast<std::int64_t>(blockIdx.x) * (p.width / 8) + v;
+    const auto read = [](const __nv_bfloat16* ptr, std::int64_t n) {
+        return reinterpret_cast<const uint4*>(ptr)[n];
+    };
+    float x[8], b[8], bias[8];
+    unpack8(read(p.branch, i), b);
+    unpack8(read(p.x, i), x);
+    if (p.bias) unpack8(read(p.bias, v), bias);
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        if (p.bias) b[j] += bias[j];
+        x[j] = fmaf(b[j], p.scale, x[j]);
+    }
+    store_features<8>(p.x + i * 8, x);
 }
 
 // ---- host-side validation ---------------------------------------------------------------------
@@ -440,6 +503,42 @@ void require_matrix(const Tensor& t, std::int32_t rows, std::int32_t columns, co
                 t.ne[3] == 1 && t.is_contiguous() && t.data != nullptr && aligned16(t.data),
             std::string(op) + ": " + name + " must be 16-byte aligned contiguous BF16 [" +
                 std::to_string(rows) + "," + std::to_string(columns) + "]");
+}
+
+TapParams map_tap(const ResidualNorm& a, const ResidualParams& p, int tokens) {
+    constexpr const char* op         = "residual_norm";
+    const auto& [dest, lanes, valid] = *a.tap;
+    const int batch                  = lanes.ne[0];
+    const int width                  = dest.ne[1];
+    require(p.post_weight && p.out, "residual_norm: a tap requires both norms");
+    require(batch > 0 && batch <= kMaxGridYZ && width > 0 &&
+                static_cast<std::int64_t>(batch) * width == tokens,
+            "residual_norm: expected T = W * B for a tap");
+    require_vector(lanes, batch, DType::I32, op, "lanes");
+    require_vector(valid, batch, DType::I32, op, "valid_columns");
+    require(dest.dtype == DType::BF16 && dest.ne[0] == p.width && dest.ne[2] >= batch &&
+                dest.ne[3] == 1 && aligned_to(dest.data, 16) && dest.nb[0] == 2 &&
+                dest.nb[1] >= 2 * p.width && dest.nb[1] % 16 == 0 &&
+                dest.nb[2] / width >= dest.nb[1] && dest.nb[2] % 16 == 0 &&
+                dest.nb[2] <= std::numeric_limits<std::int64_t>::max() / dest.ne[2],
+            "residual_norm: expected an aligned BF16 [H,W,C] tap with dense columns");
+    const std::size_t span = (dest.ne[2] - 1) * dest.nb[2] + (width - 1) * dest.nb[1] + p.width * 2;
+    for (const Tensor* t :
+         {&a.x, &a.out, &a.branch, &a.bias, &a.out_weight, &a.post_weight, &lanes, &valid}) {
+        require(!t->data || !overlaps(dest.data, span, t->data, t->bytes()),
+                "residual_norm: tap overlaps another tensor");
+    }
+    for (const Tensor* t : {&lanes, &valid}) {
+        require(aligned_to(t->data, alignof(std::int32_t)) && !overlaps(*t, a.x) &&
+                    !overlaps(*t, a.out),
+                "residual_norm: tap indices must be aligned and disjoint from outputs");
+    }
+    return {p,
+            static_cast<uint4*>(dest.data),
+            static_cast<const std::int32_t*>(lanes.data),
+            static_cast<const std::int32_t*>(valid.data),
+            dest.nb[1] / 16,
+            dest.nb[2] / 16};
 }
 
 std::int64_t source_stride(const Tensor& t, std::int32_t width, std::int32_t tokens,
@@ -622,13 +721,24 @@ void dense_qkv_prepare(const DenseQkvPrepare& a, cudaStream_t stream) {
             kernel<<<grid, kQkvThreads, 0, stream>>>(p);
         }
     };
-    if (d == 64) {
-        launch(dense_qkv_prepare_kernel<64>);
-    } else if (d == 128) {
-        launch(dense_qkv_prepare_kernel<128>);
-    } else {
-        launch(dense_qkv_prepare_kernel<256>);
-    }
+    const bool plain = p.query_period == 0 && p.inv_freq == nullptr && a.qk_norm == QkNorm::None &&
+                       p.bias[0] == nullptr && p.bias[1] == nullptr && p.bias[2] == nullptr;
+    const bool full = p.query_period == 0 && p.inv_freq != nullptr && p.rotary_dim == d &&
+                      a.qk_norm != QkNorm::Projection;
+    const auto select = [&]<int D>() {
+        if (plain)
+            launch(dense_qkv_prepare_kernel<D, true, false>);
+        else if (full)
+            launch(dense_qkv_prepare_kernel<D, false, true>);
+        else
+            launch(dense_qkv_prepare_kernel<D>);
+    };
+    if (d == 64)
+        select.template operator()<64>();
+    else if (d == 128)
+        select.template operator()<128>();
+    else
+        select.template operator()<256>();
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -675,23 +785,48 @@ void residual_norm(const ResidualNorm& a, cudaStream_t stream) {
     p.scale           = a.scale;
     p.unit_offset     = a.unit_offset;
     p.out_unit_offset = a.out_unit_offset.value_or(a.unit_offset);
-    const auto launch = [&](auto kernel) {
+    const auto launch = [&](auto kernel, int threads, dim3 grid, const auto& params) {
         if (a.join_previous) {
-            CUDA_CHECK(pdl::launch_dependent(
-                {dim3(static_cast<unsigned>(tokens)), dim3(kResidualThreads), 0, stream}, kernel,
-                p));
+            CUDA_CHECK(pdl::launch_dependent({grid, dim3(threads), 0, stream}, kernel, params));
         } else {
-            kernel<<<tokens, kResidualThreads, 0, stream>>>(p);
+            kernel<<<grid, threads, 0, stream>>>(params);
         }
     };
-    if (post && emit) {
-        launch(residual_norm_kernel<true, true>);
+    // Omit the second set of register vectors when one vector
+    // per lane covers the column. The missing tail warps previously
+    // contributed only zeros to the reduction.
+    const auto select = [&]<bool Post, bool Emit, class Params>(const Params& params, dim3 grid) {
+        // A dependent grid can overlap its producer, changing the
+        // scheduling tradeoff of the compact block.
+        const bool independent = !(a.join_previous && pdl::supported());
+        const bool short_grid  = independent && tokens <= 128;
+        if (width <= 2048 && (Post ? independent : short_grid && p.bias == nullptr))
+            launch(residual_norm_kernel<Post, Emit, 256, 1, Params>, 256, grid, params);
+        else if (Post && width <= 3072 && short_grid)
+            launch(residual_norm_kernel<Post, Emit, 384, 1, Params>, 384, grid, params);
+        else
+            launch(residual_norm_kernel<Post, Emit, kResidualThreads, kResidualVectors, Params>,
+                   kResidualThreads, grid, params);
+    };
+    if (a.tap) {
+        const auto mapped = map_tap(a, p, tokens);
+        select.template operator()<true, true>(mapped,
+                                               dim3(a.tap->destination.ne[1], a.tap->lanes.ne[0]));
+    } else if (post && emit) {
+        select.template operator()<true, true>(p, dim3(tokens));
     } else if (post) {
-        launch(residual_norm_kernel<true, false>);
+        select.template operator()<true, false>(p, dim3(tokens));
     } else if (emit) {
-        launch(residual_norm_kernel<false, true>);
+        select.template operator()<false, true>(p, dim3(tokens));
     } else {
-        launch(residual_norm_kernel<false, false>);
+        // Larger grids already have enough independent columns. A dependent
+        // launch keeps the producer's original block schedule.
+        if (width < 3072 || tokens > 16 || (a.join_previous && pdl::supported())) {
+            launch(residual_norm_kernel<false, false>, kResidualThreads, dim3(tokens), p);
+        } else {
+            const dim3 grid(tokens, (width + 8 * kAddThreads - 1) / (8 * kAddThreads));
+            residual_add_kernel<<<grid, kAddThreads, 0, stream>>>(p);
+        }
     }
     CUDA_CHECK(cudaGetLastError());
 }

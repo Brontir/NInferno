@@ -210,9 +210,11 @@ Options parse_options(int argc, char** argv) {
 // The server's ordinary decode graph profile whose frontiers hold position N-1, as the envelope
 // its captured step runs over (program/graphs.cpp: {min + 1, max + 1}).
 ops::CausalAttentionExecutionEnvelope server_graph_envelope(std::int32_t visible,
-                                                            std::uint32_t capacity) {
+                                                            const Options& options) {
     const auto frontier = static_cast<std::uint32_t>(visible - 1);
-    for (const auto& profile : models::qwen3_5::detail::ordinary_graph_profiles(capacity)) {
+    const models::qwen3_5::detail::GraphRules rules{.capacity   = options.capacity,
+                                                    .kv_storage = options.storage};
+    for (const auto& profile : models::qwen3_5::detail::graph_profiles(rules, {})) {
         if (profile.min <= frontier && frontier <= profile.max)
             return {profile.min + 1, profile.max + 1};
     }
@@ -600,7 +602,7 @@ int main(int argc, char** argv) {
         // Attention-kernel launches so far, for ncu's --launch-skip.
         long launched = 0;
         for (const std::int32_t visible : options.contexts) {
-            const auto graph_envelope = server_graph_envelope(visible, options.capacity);
+            const auto graph_envelope = server_graph_envelope(visible, options);
             ops::CausalAttentionExecutionEnvelope envelope{static_cast<std::uint32_t>(visible),
                                                            static_cast<std::uint32_t>(visible)};
             if (options.envelope_max != 0)

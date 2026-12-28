@@ -21,6 +21,9 @@ Adopted and local fixes, each pinned by `tests/text/test_jinja.cpp`:
   and a test), #30819 (`unique`; here strings fold case unless `case_sensitive`, as jinja2) and
   #30929 (`\xHH` escapes), ported by hand to this fork's layout. #30362 and #30483 (`tojson`
   floats, NaN and Infinity as Python writes them) were already this fork's behaviour.
+- llama.cpp #29244 (a sign before a name: `-n`, `x[:-n]`), read in the parser wherever an operand is
+  expected, so a number after `else` keeps its sign too (`a if b else -1`: the chat template of the
+  Mistral 5 Nano GGUF files, #1608).
 - Local: a test of one argument may drop its parentheses (`x is sameas false`, `x is eq 3`), as
   jinja2's `parse_test` reads it (upstream kept a FIXME), and the `sameas` test (Python's `is`:
   `0 is sameas false` is false). Muse Glimmer 1.5's chat template uses both (#1617).
@@ -30,3 +33,14 @@ Adopted and local fixes, each pinned by `tests/text/test_jinja.cpp`:
   through untraced, and `src/text/jinja.cpp` hands its message on without the source name, so a
   template's refusal ("No user query found in messages.") reaches the client as written; genuine
   template errors keep the source name and the source-location trace.
+- llama.cpp #29776 and #32396 (a scope holds what it sets and looks outward for the rest; a loop
+  opens one for its filter only where it has a filter) and #32023 (a value is as large as its kind
+  needs, literals and names are made once, a lookup copies no builtin table), ported by hand. Here a
+  macro reads the scope it was defined in, which may have ended by then, so scopes are shared nodes
+  and not pointers into the caller's stack.
+- Local: an iteration makes its `loop` object only where the loop's body names `loop`, which the
+  parser knows.
+- Local: a loop whose body is one `if` ends before an iteration that would run an empty branch by
+  tests that name nothing of the loop, as nothing can change behind it. Templates look for something
+  among all messages so, once for each of them, and jinja has no `break`: Gemma 4's took 20 times
+  as long for 301 messages (`for_statement::over`).

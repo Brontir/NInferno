@@ -49,6 +49,10 @@ struct ModelTraits {
     // and hidden are the same bytes in every call that carries it; under the others as far as any
     // cut of the prompt leaves them (ops/prefill_routes.h).
     bool joined_prefill = false;
+    // Its MTP heads keep state in the StateImage beside their keys and values (Qwen4's indexer
+    // tail). A resume makes the heads' last row again (MtpBridgeMode) and writes that state, so the
+    // sequence goes on from an image of its own by then.
+    bool heads_write_image = false;
 };
 
 // The model under the Program: its planning facts and every call the Program's orchestration makes

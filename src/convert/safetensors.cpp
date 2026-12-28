@@ -159,7 +159,8 @@ nlohmann::json metadata_head(const std::filesystem::path& path) {
     std::vector<std::byte> head(8U << 20);
     in.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()));
     head.resize(static_cast<std::size_t>(in.gcount()));
-    return parse_gguf_metadata_prefix(head.data(), head.size(), path.string()).metadata;
+    return parse_gguf_metadata_prefix(head.data(), head.size(), path.string(), GgufArrays::Short)
+        .metadata;
 }
 
 } // namespace
@@ -376,7 +377,8 @@ void Checkpoint::open_gguf(const std::vector<std::filesystem::path>& files, Gguf
         shards_.push_back({parts[i]});
         auto& shard = shards_.back();
         map_file(shard);
-        gguf_.push_back(parse_gguf(shard.base, shard.bytes, shard.path.string()));
+        gguf_.push_back(
+            parse_gguf(shard.base, shard.bytes, shard.path.string(), GgufArrays::InPlace));
         const auto& file   = gguf_.back();
         shard.header_bytes = file.data_offset;
         for (const auto& tensor : file.tensors) {
@@ -424,10 +426,14 @@ void Checkpoint::open_gguf(const std::vector<std::filesystem::path>& files, Gguf
         }
     }
     mapping_notes_.insert(mapping_notes_.end(), mapping.notes.begin(), mapping.notes.end());
-    mapper_        = std::move(mapping.mapper);
-    auto rebuilt       = gguf_frontend_resources(gguf_.front());
-    rebuilt_resources_ = std::move(rebuilt.files);
-    rebuilt_notes_     = std::move(rebuilt.notes);
+    mapper_ = std::move(mapping.mapper);
+}
+
+const RebuiltResources& Checkpoint::rebuilt() const {
+    std::call_once(rebuilt_once_, [&] {
+        if (!gguf_.empty()) { rebuilt_ = gguf_frontend_resources(gguf_.front()); }
+    });
+    return rebuilt_;
 }
 
 // A GGUF model whose file dropped its MTP (NextN) block, with that block in a sidecar beside it
@@ -455,7 +461,7 @@ void Checkpoint::attach_mtp_sidecar(const std::filesystem::path& first) {
     map_file(shard);
     GgufFile side;
     try {
-        side = parse_gguf(shard.base, shard.bytes, shard.path.string());
+        side = parse_gguf(shard.base, shard.bytes, shard.path.string(), GgufArrays::Short);
     } catch (const std::exception& error) {
         // An optional file that does not parse past its header leaves the trunk as it is.
         mapping_notes_.push_back("MTP sidecar " + sidecar->filename().string() +

@@ -57,9 +57,12 @@ tensor `mma.sync` the launch replaces a register-MMA route with the HMMA or GEMV
 a route name does not identify the kernel a race would time, and its fixed routes keep the
 selection. The speed profile can change reduction order and generated tokens. The invariant
 profile, prefill, explicit pins, protected multi-lane MMQ cases and unsupported calls retain
-their existing path. Grouped experts and attention use their existing selectors. Fused
-gate/up admission and the lab dense tuner's shared cache keep the Evidence policy under the
-ranking and under a shortlist. Isolated Store timings cannot price that fused product.
+their existing path. Grouped experts and attention use their existing selectors. The lab dense
+tuner's shared cache keeps the Evidence policy under the ranking and under a shortlist. A gate and
+an up weight that the walk runs as a pair on one of ggml's kernels stay a pair, whatever the
+ranking, a duel or a shortlist says of one alone: isolated Store timings do not see the
+quantization and the product of planes a pair saves. Only the time of whole rounds [beside a
+companion](#the-companions-tile-is-for-whole-rounds) sends its halves to the tile.
 
 The host tool accepts the same per-projection query as below with `"relative":true`.
 For example, send this line to `ninferno_route_analyzer_host route-analyzer --execution --launch graph`.
@@ -226,7 +229,9 @@ The duels are held before the served graphs are captured:
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in
-  `src/ops/generic/registered_claim.h`, which every such op asks). On a board without a BF16
+  `src/ops/generic/registered_claim.h`, which every such op asks). Without a duel it keeps the
+  calls of up to four tokens; from five on the ring tile has them, and what the tile's rule
+  leaves goes to the ranking, unless the shape's kernel won the duel. On a board without a BF16
   MMA (Turing) there is nothing to time: past one token these kernels take 2 to 5 times the
   best route's time there, and the generic path has their decode and verify calls outright.
 - *Which calls.* The time a duel is expected to save over what it costs. The saving is a share
@@ -234,16 +239,18 @@ The duels are held before the served graphs are captured:
   two, and rises with how far behind the first the walk's route scores where that one serves.
   Where the ring tile is timed with no rule behind it no score says how it compares, so 2 % are
   added: what it took off the calls of two to four tokens on an RTX 5090 and an RTX 5070 Ti.
-  The best ratio goes first, and the list ends where all that are left together would save
-  less than 0.25 % of the rounds. For the four models that is 50 to 90 calls. Three seconds
-  are the bound.
+  The best ratio goes first. The calls left out are, for each width, those that together would
+  save less than 0.25 % of its rounds, or of an even share of all rounds where that is more: a
+  width that few rounds run is not worth the time of a start. Three seconds are the bound.
 - *How.* A row is four launches of a route, on another layer's weights each time (twelve of a
   weight under 8 MiB, one of a model's head), [as a round launches
   it](#a-launch-as-a-round-runs-it). Two turns time a row of every route, two more those within
   5 % of the best and the route the call takes without a duel, each turn with another route
   first.
-- *Who wins.* The route with the least time, if it gains at least 1 % on the one the call takes
-  without a duel. A route's time is the mean of its rows within 2 us of the fastest: the events
+- *Who wins.* The route with the least time, if it gains at least 2 % on the one the call takes
+  without a duel: more than its lead moves between two starts
+  ([below](#what-a-starts-rows-repeat-to)). A route's time is the mean of its rows within 2 us
+  of the fastest: the events
   of the device tick every 1.024 us, and a row of four launches is a few dozen ticks. The call then
   answers with the authority `duel`.
 
@@ -254,7 +261,10 @@ follows all the large calls of a round. Where it follows a few it costs more tha
 others wait for its places on the SMs ([DECISIONS 137](decisions.md)). The row of one call shows
 neither. So on a board that has it no duel sets the tile against another kernel. Where the tile's
 rule gives it a call it keeps the call, and for the other calls of up to eight tokens the rounds
-decide before the duels are held:
+decide before the duels are held (`--round-tiles auto`, the default; `on` gives every such round
+the tile and `off` none, without timing). This is no duel, and it has its own key, file and
+authority. A start that times nothing (`--start-timing off`) times no round either and reads no
+verdict: one key gives the same kernels on every board of a class.
 
 1. The recorded graphs say which kinds of round have such calls, by the sequences and the tokens of
    each. The rounds with the most to save come first: a tenth of the time of those calls, by how
@@ -264,31 +274,259 @@ decide before the duels are held:
 2. A Program like the one that warmed the kernels up captures a round twice, with the kernels its
    calls have and with the tile for all of them, and replays each graph: once to load its kernels,
    then until the quickest two of four agree within 0.25 %.
-3. Where the round is at least 0.5 % quicker with the tile all those calls keep it. Otherwise none
-   does, and the duels choose among the other kernels.
+3. Where the round is at least 2 % quicker with the tile, one of a single token 1 %, all those calls
+   keep it. Otherwise none does, and the duels choose among the other kernels. A smaller lead may
+   be none in service: on a board at its power limit a round of two tokens and more runs up to
+   2.2 % slower with the tile than while the board is cool, and without it as fast
+   ([DECISIONS 199](decisions.md)).
 4. A second is the bound, and what it leaves out the next start times. A call that no timed round has
    takes the word on its matrix at the nearest width.
 
-The verdicts are kept with the winners, and `--plan` prints them:
+The verdicts are kept in a file of their own, and `--plan` prints them:
 
 ```
-route duel: a round of 1 x 1 takes 2436 us with the companion's tile for 11 calls, 2813 without
+round tiles: a round of 1 x 1 takes 2436 us with the companion's tile for 11 calls, 2813 without
 ```
+
+A call that has the tile from its rounds answers with the authority `round-tiles`.
 
 A call on the tile needs no duel. A first start of Gemma 4 E4B, whose rounds have eleven such
 matrices, spends 0.1 s on four rounds and 0.3 s on duels on an RTX 5090, where the duels of all its
 calls took 1.0 s.
 
+#### What a start's rows repeat to
+
+Six starts of one build timed every call again, each with a cache of its own, on two boards of the
+fit. The lead of a rival over the route the call takes without a duel, in one start against the
+same lead in another:
+
+| Board, model, calls with a rival | Median | 95 of 100 pairs under |
+| --- | ---: | ---: |
+| RTX 3090, Qwen3.8-27B UD-Q4_K_S, 76 | 0.6 % | 2.5 % |
+| RTX 4070 Ti, Qwen3.8-9B Q4_K_M without the companion, 27 | 0.3 % | 1.6 % |
+
+A rival that leads by less in one start can trail in the next. What the lead asked of a winner
+leaves, a start: the winners, those of them that the other five starts put behind the route they
+replaced, and the share of the time all winners save by the mean of the six starts.
+
+| Lead | RTX 3090 | RTX 4070 Ti |
+| --- | --- | --- |
+| 1 % | 33.5 winners, 0.33 of them wrong, 100 % | 7.3, 0.17 wrong, 100 % |
+| 1.5 % | 30.8, 0.17 wrong, 99 % | 6.0, none wrong, 94 % |
+| 2 % | 28.3, none wrong, 96 % | 5.5, none wrong, 89 % |
+| 3 % | 20.3, none wrong, 82 % | 4.2, none wrong, 75 % |
+
+A winner has to lead by 2 %. On real steps the lead between 1 and 2 % does not tell (the same
+RTX 3090 and model, the winners of one start kept at each lead, three servers an arm in turn:
+58.8, 58.7 and 58.4 tokens a second for one request at 1, 2 and 3 %, 57.9 with no winner): 2 %
+buys the same routes from one start to the next, not speed.
+
+A board the fit has races of holds its duels like any other, though they time again what those
+races timed. Qwen3.8-27B UD-Q4_K_S on an RTX 3090, three servers an arm in turn, ms a decode step:
+
+| The start duels | One request | Four requests |
+| --- | --- | --- |
+| nothing | 19.470 | 21.905 |
+| the ring tile alone, against the ranking's route (48 calls, 19 on the tile) | 19.475 (+0.0 %) | 21.387 (-2.4 %) |
+| the ranking's first routes (76 calls, 28 on another route) | 19.215 (-1.3 %) | 21.475 (-2.0 %) |
+
+The ranking alone loses 1.3 % of one request there. Where it does not follow the races of its
+own board the fit is what to mend, and until it is, the start's duels stand in for it.
+
+#### The board's pace
+
+A board does not run at one pace, and a row timed while the pace changes says nothing of its
+kernel.
+
+- *It raises its clocks.* An RTX 2080 Ti runs the same row of launches 14 % shorter from its 36th
+  millisecond of work on (975 us, then 835, in one step); an RTX 4090 202, 187 and then 184 us
+  within 20 ms.
+- *A hot one slows down.* A model's first start takes 48 s of measures on the RTX 2080 Ti of the
+  lab, at the limit of the board's power (255 W of 260; the driver names the power cap as its
+  reason for lowering the clocks through all of the start). In the duels behind them the board
+  fell into its hardware's thermal slowdown, at 80 degrees by the driver's reading: the driver's
+  count of it (`clocks_event_reasons_counters.hw_thermal_slowdown` of `nvidia-smi`) rose by 0.13 to
+  0.40 s a start, in stretches of 2 to 50 ms. In a stretch a row takes 1.5 times as long, one
+  kernel more than another, and a sixth to a third of a start's turns met one. The same board
+  counted 0.017 s of it in 12 s of serving one request, and none in a start that found the
+  measures of an earlier one (11 to 20 s).
+- *It lowers its clocks while it has little to do.* A board keeps the clocks of its work only
+  while it works for about half of the time or more: a third does not hold them, a half does.
+  After two seconds of less it runs at the clocks it idles at, and stays there through the first
+  80 to 300 ms of the work that follows, however much of it there is. By a kernel of register
+  arithmetic and one that reads 64 MB, timed around rests and around work for a part of the time
+  (`tools/bench/board_wake/board_wake.cu`; an RTX 5090 and an RTX 5070 Ti kept their clocks
+  through ten seconds of rest):
+
+  | | RTX 2080 Ti | RTX 4090 | RTX 3060 | RTX 3090 | RTX 4070 Ti | RTX 4070 Ti SUPER |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | arithmetic at the clocks it idles at | 1.43 | 1.09 | 1.09 | 1.06 to 1.08 | 1.06 | 1.05 |
+  | a read of memory there | 1.01 | | 1.00 | 1.00 | 1.00 | 1.00 |
+  | work until it is back, ms | 150 to 300 | 125 to 250 | 100 to 200 | 100 to 300 | 80 to 200 | 150 to 250 |
+
+  A start gives its board nothing between the warm-up's first request and its duels: the host
+  captures the graphs of the prefill widths meanwhile, for 1.0 to 1.1 s with Gemma 4 12B on a host
+  with nothing else to do, 1.3 to 2.8 s beside twenty busy threads and 2 to 5 s where they move
+  memory as well. On the RTX 2080 Ti, beside sixteen busy threads, eight first starts of ten timed
+  their first calls at the clocks the board idles at: the timer's row took 24 % longer there than
+  later, the routes of those calls 1 to 21 % longer, one more than another, and the SwiGLU call of
+  four tokens went to the register MMA, 5.6 % slower on the board at its work than the vector
+  kernel it has there. Beside twenty threads that move memory a start timed all of its calls so:
+  the host launched too slowly for the board to come back at all.
+
+With a timer that knew none of this, six such starts of Gemma 4 12B put 26 of 109 route times more
+than 10 % from their median over the six, at worst 50 to 80 % over, or under the time the weights
+take on the bus where the filler's rows fell into a stretch and a route's last row did not. Seven
+of the 21 calls did not get the same route in every start. A route's fastest row does not mend
+that: the stretches outlast every turn of a call, or take the same route's row in two.
+
+So the timer knows the pace (`round_timer.h`, `Pace` in `route_duel.h`). A row of its own, the same
+for every call (what a round leaves of a kernel's traces, as many of them as last 200 us), tells
+it:
+
+- A board that may be at the clocks it idles at is woken before anything is timed
+  (`wake_board`, `core/tune_timer.h`): one thread holds the stream for 0.4 s, and the rows queue
+  behind it. A single thread is enough to bring a board back (the RTX 2080 Ti in 150 to 250 ms of
+  such a hold, an RTX 4090 in 250 to 300) and takes no place from what is timed: beside one thread
+  that spins on a stream of its own, a kernel whose blocks fill every multiprocessor took 23 %
+  longer, one block waiting for the place of a warp. The timers know when to do it: a board is at
+  its work for 1.5 s behind a hold, and for as long as the samples timed on it keep it working
+  half of the time. So a start that times pays 0.4 s once, and one on a host too busy to launch
+  for half of the time every 1.9 s. The load-time tuners and the race tool wake the board the same
+  way, before their samples. The rounds that say whether a companion's tile takes their calls are
+  replayed behind a wake as well: without the tile first and with it second, they would be timed
+  at two clocks. Ten first starts of the RTX 2080 Ti beside sixteen busy threads gave the SwiGLU
+  call to the vector kernel in every one (eight of ten went to the register MMA before), in duels
+  of 0.8 s for 0.4 to 0.8.
+- Before a call's first turn, and after 50 ms of rest, the timer launches that row and the call's
+  in turn until the row has taken the same for 50 ms, each quarter of them within 1 % of the
+  whole: 82 ms on the RTX 2080 Ti and 52 to 63 on an RTX 4090 and an RTX 5090, where it launched
+  for 150 before.
+- In a turn the row goes before each of the turn's rows and behind the last, and the turn counts
+  when all of them kept the pace within 12 %. The row itself wanders by 5 % on a quiet RTX 3090,
+  with the calls timed between (their rows do not move with it: 0.3 % where it rose by 5.4), and
+  it is 19 % over at the edge of a slow stretch.
+- Behind a turn that does not count the timer waits for the pace to come back, three of its rows
+  in a row, and takes the turn again, four times at most. Where the row lies level at another
+  pace instead, that is the pace from then on.
+- A pace faster than the one before by more than the 12 % says that the board was on its way to
+  its work until then, the wake notwithstanding (`woke_since`): the calls timed at the slower
+  pace, and the one the board came to its pace in, are timed again, the worthiest first, while
+  the start's seconds last, and are left to the next start past them. The start's line says how
+  many (`the board was still coming to its pace under 3 calls, timed again`). The step shows on a
+  board whose clocks fall far, as the RTX 2080 Ti's, whose row is 24 % longer there; on the others
+  it is 4 to 5 % of the row and the wake alone stands for the clocks. With the wake left out, the
+  rule alone gave the SwiGLU call its kernel in ten starts of ten beside the busy threads, and
+  timed 2 to 14 calls again in five of them.
+- A wait ends after 0.3 s whatever the board does, and a timer whose waits have taken a second,
+  and a fifth of its life, times the board as it comes: a start does not hang on a board that
+  other work loads.
+- A duel in which a turn stayed off the pace, or the pace changed behind its first turn, decides
+  nothing: the call keeps its route, no winner is kept for it, and the next start times it again.
+  The start's line says how many (`the board left its pace in the timing of 2 calls, left to the
+  next start`).
+- A start that lost the pace in more than a fifth of its duels keeps no winner at all, as one
+  whose rows other work lengthened. Beside another program's copies that took half of the RTX
+  2080 Ti's time, 14 to 18 of a start's 21 duels lost the pace, and the three or four that kept
+  one were timed 1.4 to 1.9 times too long, one route more than another: the pace they kept was
+  the other program's, and two of them had another winner than on the quiet board. The hot board
+  alone lost the pace in two duels of 21 at most.
+
+Six first starts of Gemma 4 12B on the hot RTX 2080 Ti, each on a cache of its own:
+
+| | Route times over 10 % from their median | Calls not on one route in all six | Two starts differ in | A start's duels |
+| --- | --- | --- | --- | --- |
+| before | 26 of 109 | 7 of 21 | 3.4 calls, 5 at most | 0.4 s |
+| with the pace | none of 75 | 5 of 15 | 2.7 calls, 4 at most | 0.7 to 1.0 s, with 14 to 39 waits of 0.16 to 0.35 s together |
+
+A start left none to two calls to the next one (eight in the six starts), so 15 calls were timed
+in all six. The calls that still differ are no errors of the timer. Two starts on the quiet board
+(the measures kept, 0.4 s of duels, no wait) differ in four of the 21 calls as well: their routes
+lie within 1 to 2 % of each other, and a lead of 2 % over the call's own route does not order
+rivals among themselves. The two routes of the model's head are such a pair: 2 % apart in a
+start's rows, and no different under a load (below).
+
+On an RTX 3090 the pace costs 0.3 s (76 calls of Qwen3.8-27B in 1.1 s, 0.8 before; one turn of 288
+taken again in two starts of four, no call left), on an RTX 4090 and an RTX 5090 no turn was taken
+again.
+
+The races the fit is grown on are timed by the same timer (`--round 1`), each turn between rows
+that kept the pace as well; a turn that stayed off it is one sample of a race's median there.
+
+What the timer does not choose is the clocks of service. A board at the limit of its power serves
+at lower ones than a start's duels run at, whose rows draw less: the RTX 2080 Ti at 0.85 to 0.91
+of the clock its duels have, an RTX 3090 at 1,725 to 1,755 MHz for 1,950 to 1,995 by the driver.
+The driver's reading is coarse under a load: at one reading of 1,710 MHz a kernel of register
+arithmetic timed behind the calls took 5 % longer as the RTX 2080 Ti heated from 75 to 79
+degrees, and the calls went with it. On the RTX 3090 the rows took the same at either: 17 calls
+that a first start timed at a reading of 1,710 MHz lie within 2 % of the same calls at 1,965,
+most within 0.5.
+
+On the RTX 2080 Ti the winners of the duels won under the load in a first check, by less than
+their rows say. Gemma 4 12B Q4_K_M, the winners of two calls replaced in the file by hand, three servers an
+arm in turn, ms a decode step (the three arms that differ at four tokens alone agree within
+0.05 % at one request):
+
+| The head, 262144x3840 | SwiGLU 15360x3840 at four tokens, once a layer | One request | Four requests |
+| --- | --- | --- | --- |
+| `rmma.m1.n1.w1x8`, 2.5 % ahead in the rows | `ggml_vec`, the winner | 15.167 | 18.148 |
+| `rmma.m1.n1.w1x4` | `ggml_vec` | 15.179 (+0.08 %) | 18.139 (-0.05 %) |
+| `rmma.m1.n1.w1x4` | `rmma.m1.n1.w1x4`, 5 % behind in the rows | 15.181 | 18.164 (+0.14 % on the line above) |
+| `rmma.m1.n1.w1x4` | `r8.w4r1`, the call's route without a duel, 6 % behind | 15.174 | 18.256 (+0.65 %) |
+
+By the rows the head's winner would save 0.16 % of a step, and it saves 0.08 %. The SwiGLU call's
+would save 2.3 % of one over `r8.w4r1` and 1.8 % over `rmma.m1.n1.w1x4` in the model's 48 layers,
+and saves 0.65 % and 0.14 %. Of a lead in the rows service kept a half at best there and under a
+tenth at worst.
+
+The clock is what takes most of it. The SwiGLU call timed inside the graph it runs in (two events
+of the graph around its launches, in a duel's rows and in the served rounds), with a gauge behind
+it (5,000 turns of register arithmetic, a warp a multiprocessor, 35.6 us at the board's top
+clock), us a call:
+
+| Where the call runs | Gauge, us | `ggml_vec` | `rmma.m1.n1.w1x4` | `r8.w4r1` |
+| --- | --- | ---: | ---: | ---: |
+| a duel's row, the board at its top clock | 35.6 | 130.6 | 137.8 | 139.3 |
+| one round of service at a start | 37.1 to 37.7 | 132.1 | 135.6 | 136.5 |
+| service under a steady load of four requests | 39.5 | 137.0 | 137.9 | 140.2 |
+| | 40.5 | 140.5 | 139.8 | 143.2 |
+| | 41.5 | 143.8 | 142.3 | 146.7 |
+| a duel's row at the clocks the board idles at | 45 to 49 | 155 to 170 | 153 to 164 | 167 to 176 |
+
+A kernel takes the longer of what its memory allows and what its arithmetic does, and the
+second goes with the gauge: `ggml_vec` 130.6 us and 3.47 times the gauge, in rows and in rounds
+alike. At four tokens it waits for its arithmetic from 6 % under the top clock on, and a duel at
+the top clock times its memory's part alone. So the rows' winner leads the register MMA by 7.1 us
+a call in the rows, and over the clocks of service lies between 0.9 us ahead of it and 1.5
+behind. A third of the rows' lead is the row's own: the register MMA and `r8.w4r1` run 2 to 3 us
+shorter in a round at about the same clock than in a row, and `ggml_vec` the same. At one token,
+a quarter of the dot products for the same bytes, the rows' lead arrives whole: `r8.w4r1` is 3.7
+to 4.3 us ahead of `ggml_vec` in the rows and 3.7 us a call in service (1.18 % of a step).
+
+A load of the duel's own rows does not show this: launched back to back for 3 or 8 ms before each
+turn they hold the board at its limit (247 to 267 W, the limit named in every sample of the
+driver) at 1,850 MHz, where the routes of the SwiGLU call take under 1 % longer than at 1,935
+(`ggml_vec` 134.1 us for 133.3, `rmma.m1.n1.w1x4` 140.6 for 140.0) and the vector kernel still
+waits for the memory. A start does not time at the clock of service; for a kernel that waits for
+its arithmetic there, the lead of its rows is not the lead service keeps.
+
 #### What a start keeps
 
-The winners are kept in `route_duel.json` of NInferno's cache directory under the board, the
-display driver and the build's projection kernels, for every model the board runs. A later
-start takes them from there and times only what is still worth it: nothing, unless the three
-seconds ended before the list did. `--start-timing retune` times all of them again. The decision
-fingerprint names the winners of the model's calls (`sources.route_duel`).
+The winners are kept in `route_duel.json` and the rounds' verdicts in `round_tiles.json` of
+NInferno's cache directory, under the board, the display driver and the build's projection
+kernels, for every model the board runs. A file's `schema` stands for the rules that judged its
+entries: a build that would judge the same times otherwise raises it, and its first start times
+them again. A later start takes them from there and times only what is still worth it: nothing,
+unless the seconds ended before the list did. `--start-timing retune` times all of them again,
+calls and rounds. The decision fingerprint names the winners and the verdicts of the model's
+calls (`sources.route_duel`, `sources.round_tiles`).
 
-The start's log has a line on it: `route duel: 4 rounds timed in 0.1 s gave 44 calls the tile a
-companion reads ahead for; 7 calls timed in 0.3 s, 5 took another route`.
+The start's log has a line on each: `round tiles: 4 rounds timed in 0.1 s gave 44 calls the tile a
+companion reads ahead for` and `route duel: 7 calls timed in 0.3 s, 5 took another route`. A start
+with nothing to time says nothing, and one whose calls with another kernel to try are not worth
+their timing says that: `route duel: no call timed: the 48 calls with another kernel to try would
+save too little together` (Qwen3.8-27B with its drafter on an RTX 5090, whose rounds gave 145 calls
+the tile).
 What can go wrong leaves the calls with the routes they had, and never stops a start:
 
 - *Other work on the board* only lengthens a row, which is why the fastest counts, and why rows
@@ -305,6 +543,11 @@ What can go wrong leaves the calls with the routes they had, and never stops a s
   took about half of the board's time, 36 to 96 % of the rows of such starts were lengthened, and
   without them 13 % at most (RTX 2080 Ti, RTX 3060, RTX 5070 Ti). A call with a row no longer than
   the filler's alone keeps its route, and all its rows count as lengthened.
+- *A board that leaves its pace*, hot or at the limit of its power, lengthens whole stretches of
+  rows, a call's every turn among them. [The timer knows the pace](#the-boards-pace): it takes
+  such turns again, and a call whose duel it could not time at one pace keeps its route, is not
+  written, and is counted in the line (`the board left its pace in the timing of 2 calls, left to
+  the next start`).
 - *Too little memory.* The duels run while the memory of the sequences is still free. A call
   whose rows need more than that is left out and counted in the line. The code of the routes
   that lost stays loaded: 4 MiB for the 96 calls of Qwen3.8-27B UD-IQ3_XXS, inside the plan's
@@ -335,6 +578,15 @@ therefore time a launch behind
 2. what runs before it in the round: a projection of as many bytes as the round's own one
    there, which reads the memory to its last moment, and before a Store or SwiGLU projection
    the layer's norm, which lets the launch start under it.
+
+In the lab, `ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv --round 1`
+uses each measured weight's size for the preceding projection. Add `--round-before-bytes N`
+to try the same preceding read for every call in the plan. Give an unsigned decimal byte
+count. The projection reads whole turns up to half the timer's buffer. The eviction reads
+the rest. Zero keeps the producer and its activation writes but gives it no weight to read.
+Only runs with the option append `round_before_bytes` to the CSV, recording the requested
+count before rounding. Keep these diagnostic rows separate from ordinary fit races. The
+option has no effect on a model's startup duels.
 
 The row is timed once more without the launch, in the same turn, and the difference is the
 launch's time: what the launch hides under the kernel before it is not counted, what it
@@ -431,9 +683,9 @@ It checks the source tree and archive again before writing. These comparisons de
 recorded measurement provenance. Collect fresh timings when the measured kernels change.
 
 The projections a fit is raced on are the [census](../../tools/bench/data/relative/census.jsonl):
-weight format, activation policy, epilogue, N and K, one line a shape. A shape recorded from
-a served model is raced at every width a decode or verify round takes, a shape that only
-spreads the geometry at fewer. A served shape names its models, each with its layers: the
+weight format, activation policy, epilogue, N and K, one line a shape. A served shape gets
+the common grid of widths even before any rounds are recorded. Shapes added for geometry
+alone get a smaller grid. A served shape names its models, each with its layers: the
 weights of that shape in the model, which is how many calls of it one round makes. The
 record alone cannot say that, since it names a shape once a graph capture. To bring a model
 in, run it once with `NINFERNO_PROJECTION_RECORD` and merge its generic decode shapes with
@@ -455,8 +707,8 @@ python3 tools/bench/relative_board.py --pci-id 0x2684 --run fit-run-01 \
 It asks the host for the menu of every census call on that board, races them 250 at a time
 and ends with `tools/bench/data/relative/races/<arch>-<chip>-<pci>.jsonl.gz` and its SHA-256.
 That file is the contribution: it names the chip and its SM count, never the GPU's UUID. An
-archive of the board that is already there is not written over. A full census is 67 chunks,
-many hours on one GPU, and a chunk's races are written when it ends: after an interruption
+archive of the board that is already there is not written over. A full census can take
+many hours on one GPU. Each chunk's races are written when it ends. After an interruption
 the same command keeps the finished chunks and goes on with the next one. Calls the
 frozen `train.jsonl.gz` holds of the board are left out, since a fit takes a query once.
 
@@ -487,6 +739,21 @@ out. The run checks the identity reported by the measuring tuner against the ana
 writes the medians, protocol, sample and call counts, and identity to
 `fit-races.jsonl.gz` in its output directory. Each run covers one GPU. A fit takes any number of
 archives with distinct queries and a matching feature exporter for each architecture.
+
+To test sensitivity to the preceding projection, run the **same calls** a second time
+in a separate directory. For example, append `--round-before-bytes 8388608` to the
+`--fit-races --round` command for an 8 MiB request. The usual request is the size
+of the weight being timed. A smaller request moves part of the read from the
+projection to the earlier eviction. The projection uses at most half the timer
+buffer and reads whole turns of 32 KiB per SM (`filler_step`, `TuneTimer::filler`).
+Zero still launches the producer and keeps the eviction. An explicit size is
+recorded as `round_before_bytes` in the summary and each race. The collector
+checks the tuner's response on every pass.
+
+Use this as a sensitivity check. The fitter refuses these diagnostic rows in both
+`--races` and `--rounds`. The same geometry can follow a normalization or a much
+smaller projection in a captured graph. When the measured order flips, time the
+actual round before promoting either schedule.
 
 The [reproduction data](../../tools/bench/data/relative/README.md) hold the archives whose
 SHA-256 digests head `src/ops/generic/relative_model.inc`: the frozen `train.jsonl.gz` of
@@ -547,6 +814,18 @@ python3 tools/bench/relative_census.py widths --model unsloth/Qwen3.8-27B-GGUF:U
   projections-c1.txt graphs-c1.txt projections-c8.txt graphs-c8.txt
 ```
 
+Both `relative_census.py calls` and `relative_board.py` append the recorded widths missing
+from the grid. A positive share in any model of the shape adds one query for that shape and
+width. The fit accepts 1 through 128 tokens. Widths outside that range are reported on stderr
+and skipped. The original grid stays first so the collector can reuse complete chunks of an
+earlier run. The host still checks admission and the collector skips frozen queries. New
+queries only contribute to a fit once their timings are collected.
+
+To time just the recorded widths missing from the base grid, generate the input for
+`route_race.py --fit-races` with
+`python3 tools/bench/relative_census.py calls --pci-id 0x2684 --extra-widths > extra.jsonl`.
+This filters by width alone. Check for duplicate queries before combining timing archives.
+
 Every load counts alike. The shares are the speculation profile's and the load's, not the
 board's: at one, two, four and eight sequences an RTX 5090 and an RTX 4090 agreed to 3 % of
 the calls (Qwen3.8-27B UD-Q4_K_S, Gemma 4 12B Q4_K_M), while one sequence puts 87 % of the
@@ -563,14 +842,28 @@ independent medians. The lab replay uses the first two for selection and the thi
 candidate of every held case, calls outside the serving scope of its day included. These figures do
 not measure service throughput.
 
-With `--host` the replay leaves out the calls a build serves by a kernel these sweeps never timed:
-the ring tile takes 2,675 of the 4,000. On the other 1,325 the stored fit serves a route that loses
-1.96% on average, Evidence 6.71%. It holds races of the RTX 5090 and the RTX 5070 Ti, two of the
-replay's five boards. On the three it never raced it loses 1.47% (RTX 3080, Evidence 8.51%), 2.78%
-(RTX 3070, 4.91%) and 1.03% (RTX 4060 Ti, 2.78%). The fit of DECISIONS 122 lost 1.32%, 2.60% and
-0.95% there. Its races were rows of one kernel's launches like the replay's, and the stored fit's
-are [launches as a round runs them](#a-launch-as-a-round-runs-it): the replay is a check, and
-nothing to tune a fit to.
+With `--host`, read `coverage` before the losses in `groups`. A served route without an old
+timing counts in `total` and `untimed` for its board, format and width, even on a board with
+zero scored calls. `untimed_routes` counts them by schedule. `--require-complete` makes any such
+gap a nonzero exit after the report. At be4cf0f8b, 2,488 of 4,000 calls use untimed ring
+schedules. On the remaining 1,512 the route served loses 1.85% on average, Evidence 6.91%.
+Two boards, RTX 5090 and RTX 5070 Ti, contributed races to the fit. On the others the scored
+counts out of 800 each and mean losses are 296 and 1.37% (3080), 283 and 2.66% (3070), 278 and
+1.04% (4060 Ti). A change in the scored subset can change these numbers on its own.
+
+Add `--missing-dir gaps` to the host replay to write a new directory of inputs by PCI device ID.
+For example, to check the plan on an RTX 4060 Ti build:
+
+```sh
+python3 tools/bench/route_race.py --fit-races --round --input gaps/2805.jsonl \
+    --analyzer build/tests/ninferno_route_analyzer_host --output plan-2805 --plan-only
+```
+
+A fit race takes the launch-admitted menu from the native analyzer, including new families.
+Frozen lists must still match that menu (a subset for a round). The tuner checks the actual
+launch and the collector checks the build identity. Keep any new [round timings](#a-launch-as-a-round-runs-it)
+separate from the original three passes. A fresh comparison needs all contenders under the same
+protocol. Keep these examination queries out of the fit.
 
 The stored order predates the cluster features. Preserve it as a control.
 The cluster-aware fit of #1610 used 217,466 candidates from the same training groups.
@@ -586,6 +879,110 @@ can use its existing geometry descriptor when its launch and decoder semantics a
 Hold out entire GPUs and shape groups, keep the same reference set for every policy, and
 report both the mean per-case loss and the ratio of summed times. Record changes to greedy
 outputs and check end-to-end workloads separately.
+
+### Which calls cost one model the most
+
+Use [relative_trace.py](../../tools/bench/relative_trace.py) with the exact model and
+quantization whose width shares you recorded. This replays the current host without fitting
+anything. The first command restricts collection to that model's observed calls.
+
+```sh
+model=unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_S
+host=build/tests/ninferno_route_analyzer_host
+python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --calls > calls.jsonl
+python3 tools/bench/route_race.py --input calls.jsonl --output measured \
+  --fit-races --round --samples 15 --analyzer "$host" --tuner build/bench/ninferno_route_tune
+python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --analyzer "$host" \
+  --races measured/fit-races.jsonl.gz > loss.json
+```
+
+Pass `--census FILE` to both trace commands for a local profile. To reuse an incomplete
+collection, run the report with `--missing-input missing.jsonl`, race that file if nonempty
+and repeat the report with a second `--races`. Use disjoint round archives of the same board
+and kernel build. The initial call list uses only width shares. The report asks the host
+about all in-range calls, including absent races. A profile that reserves a call for its own
+kernel leaves no fit menu. Such calls count as `no_menu` and stay out of the retry file.
+The host must match the recorded architecture, fit digest and timed menu.
+Keep the source revision with the data. The fit digest excludes the ring tile, so a change
+to that kernel can require fresh timing even when the digest matches. Replace an incomplete
+race for a given call before including a new one for that same call.
+
+Each call weighs its layer count times its observed width share. Coverage divides the
+scored weight by all known weight, including widths beyond the tuner's range. Shapes without
+shares are listed separately. Missing times never count as wins. The report shows the scored
+slice and the subset with no unstable routes. Within each, `within_3pct` is the share of
+weight within 3% of the fastest timed candidate. Regret divides total weighted lost time by
+total weighted best time.
+
+Read `ranked` in descending weighted microseconds lost. `inside_us` is what choosing perfectly
+among the initial route and the analyzer's static duel menu could save. `outside_us` is the
+remaining loss to the fastest candidate. These are isolated projection times before startup.
+A server can also time whole rounds, skip comparisons or reuse cached choices. Verify changes
+on a live workload before drawing conclusions about throughput.
+
+#### Does the preceding projection change the winner?
+
+The report's `round_before_bytes` labels the [preceding projection](#a-launch-as-a-round-runs-it).
+A null value means the archive omitted the override and used the usual weight size.
+An explicit zero is a separate context. To check a second collection, for example one
+made with `--round-before-bytes 0`, reuse the same host decisions:
+
+```sh
+python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --analyzer "$host" \
+  --races measured/fit-races.jsonl.gz --control-races control/fit-races.jsonl.gz
+```
+
+Repeat either archive option for disjoint calls in that context. Both sets must name the
+same device and kernel build. The primary ranking, retry file and any capture costs use
+only `--races`. In the host report, `contexts` compares complete menus on both sides.
+`missing` gives each side's reason for exclusion (null for a complete side). Coverage uses
+all known profile weight. `stable` excludes a pair if either menu has an unstable route.
+
+In `scored` and `stable`, each side's `excess_us` sums weighted time lost by the host
+choice against that side's fastest route. `other_winner_excess_us` instead prices the other
+side's winner. Exact ties favour the cheapest transfer. `different_winners` counts calls
+without a shared winner. `reversals_over_3pct` counts those where the other winner costs
+over 3% more **in both directions**. See `pairs` for the individual times in microseconds.
+
+#### Which routes actually ran
+
+For each load and each build, start the server with fresh paths for
+`NINFERNO_PROJECTION_RECORD` and `NINFERNO_GRAPH_RECORD`. The files append and graph
+numbers restart in every process. Keep model, board, kernels, settings and prompts fixed.
+Record the cache state and the timing and companion settings alongside each run. These
+files identify the executed route, including decisions made at startup, but carry no
+board, model or build identity and do not say why that route won.
+
+Pass one pair of files per load, in the same order on both sides. A single set of
+`--capture` arguments also works. The reader counts every graph replay in each supplied
+file. For a serving-only experiment, save the measured window's start and stop with
+`time.monotonic_ns()` on the Linux server. After clean shutdown, filter the graph file by
+its first column in nanoseconds to exclude startup trials and warm-up. For example, with
+two matched loads and a common census and race archive:
+
+```sh
+python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --analyzer "$host" \
+  --census live.jsonl --races measured/fit-races.jsonl.gz \
+  --capture a/1/projections a/1/graphs --capture a/4/projections a/4/graphs \
+  --compare b/1/projections b/1/graphs --compare b/4/projections b/4/graphs
+```
+
+With captures, `host` holds the offline prediction and menu analysis. The separate
+`captured.before` and optional `captured.after` use generic decode routes in replayed
+graphs only. The reader divides each fixed shape and width weight among its observations
+by replay frequency. Each replay contributes the reciprocal of its load's replay count,
+as in `relative_census.py widths`. The record lists distinct launches, so layer counts
+still come from the census. A fused pair, ambiguous routes within one graph, unknown
+lanes and untimed choices retain their share in `missing_by_reason`. Replayed calls
+with no profile weight appear in `outside_profile`.
+
+`captured.common` compares the smaller scored weight on each side at each matching
+load, shape, width and recorded lane count. Within that weight each side retains its
+observed route frequencies. Check coverage and the weight unique to each side before
+reading `scored.saved_pct`, the reduction relative to the first arm. No overlap gives
+a null percentage. `changes` lists gains and losses by absolute weighted microseconds.
+These costs come from the same isolated projection races. They cannot price overlap,
+companion prefetch or whole-round effects. Measure throughput separately.
 
 ### Held field measurements
 

@@ -11,9 +11,6 @@
 namespace ninferno::models::qwen3_5::execution {
 namespace {
 
-constexpr std::int32_t kChainRows      = 32;
-constexpr std::int32_t kChainSequences = 8;
-
 // The aux row of a slot (bytes from its start): the token history (2 I32), then from byte 256 the
 // tails' keys (layer l: 128 x 4 BF16 at 256 + 1024 l), then their positions (layer l: 3 I32 at
 // 256 + 1024 L + 12 l), L the bound QSA layers.
@@ -38,7 +35,7 @@ struct SyncArgs {
     bool tokens_too;
 };
 
-template <bool Store>
+template <bool Store, bool Split>
 __global__ void state_sync_kernel(SyncArgs a) {
     const int b    = blockIdx.x;
     const int slot = a.slots[b];
@@ -47,7 +44,7 @@ __global__ void state_sync_kernel(SyncArgs a) {
     auto* aux =
         reinterpret_cast<std::byte*>(a.plane + std::int64_t(slot) * a.slot_stride + a.aux_offset);
     auto* aux_tokens = reinterpret_cast<std::int32_t*>(aux);
-    if (a.tokens_too && threadIdx.x < 2) {
+    if (a.tokens_too && (!Split || blockIdx.y == 0) && threadIdx.x < 2) {
         if constexpr (Store) {
             aux_tokens[threadIdx.x] = a.tokens[2 * slot + threadIdx.x];
         } else {
@@ -55,7 +52,8 @@ __global__ void state_sync_kernel(SyncArgs a) {
         }
     }
     auto* aux_pos = reinterpret_cast<std::int32_t*>(aux + kAuxKeys + kTailKeyB * a.bound_layers);
-    for (int l = a.layer_begin; l < a.layer_end; ++l) {
+    for (int l = a.layer_begin + (Split ? blockIdx.y : 0); l < a.layer_end;
+         l += Split ? gridDim.y : 1) {
         std::byte* layer = a.tails + std::size_t(l) * a.layer_bytes;
         auto* keys       = reinterpret_cast<std::uint32_t*>(layer + std::size_t(row) * kTailKeyB);
         auto* aux_keys   = reinterpret_cast<std::uint32_t*>(aux + kAuxKeys + kTailKeyB * l);
@@ -80,12 +78,21 @@ __global__ void state_sync_kernel(SyncArgs a) {
     }
 }
 
+template <bool Rows>
 __global__ void gdn_gating_kernel(const __nv_bfloat16* ba, const float* a_log, const float* dt_bias,
                                   float* g, float* beta, int heads, int tokens) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= heads * tokens) { return; }
-    const int h          = i % heads;
-    const int t          = i / heads;
+    int h, t, i;
+    if constexpr (Rows) {
+        h = threadIdx.x;
+        t = blockIdx.x * blockDim.y + threadIdx.y;
+        if (t >= tokens) { return; }
+        i = t * heads + h;
+    } else {
+        i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= heads * tokens) { return; }
+        h = i % heads;
+        t = i / heads;
+    }
     const float b        = __bfloat162float(ba[t * 2 * heads + h]);
     const float a        = __bfloat162float(ba[t * 2 * heads + heads + h]) + dt_bias[h];
     const float softplus = a > 20.0F ? a : log1pf(expf(a));
@@ -127,6 +134,63 @@ __global__ void residual_bf16_kernel(const float4* in, __nv_bfloat162* out, std:
         const float4 v = in[i];
         out[2 * i]     = __floats2bfloat162_rn(v.x, v.y);
         out[2 * i + 1] = __floats2bfloat162_rn(v.z, v.w);
+    }
+}
+
+// One embedding CTA broadcasts the first half of every packed row.
+// Each remaining CTA owns one hidden half. The two reductions from
+// the original kernel have the same lane order and rounding.
+constexpr int kQwen4PackStreams = 4;
+
+template <int Rounds>
+__global__ void mtp_rows_kernel(const __nv_bfloat16* __restrict__ embedding,
+                                const __nv_bfloat16* __restrict__ hidden,
+                                const float* __restrict__ enorm, const float* __restrict__ hnorm,
+                                float eps, int H, __nv_bfloat16* __restrict__ out) {
+    constexpr int S  = kQwen4PackStreams;
+    const bool emb   = blockIdx.x == 0;
+    const int s      = emb ? 0 : int(blockIdx.x) - 1;
+    const auto row   = int(blockIdx.y) * S + s;
+    const auto src   = emb ? std::int64_t(blockIdx.y) * H : row * H;
+    const auto* gain = emb ? enorm : hnorm + s * H;
+    float values[Rounds], gains[Rounds];
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Rounds; ++j) {
+        const int c = threadIdx.x + 256 * j;
+        if (c < H) {
+            const auto idx = src + c;
+            const float v  = __bfloat162float(emb ? embedding[idx] : hidden[idx]);
+            gains[j]       = gain[c];
+            values[j]      = v;
+            sum += v * v;
+        }
+    }
+    for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, off);
+    __shared__ float red[8];
+    const int lane = threadIdx.x % 32;
+    const int warp = threadIdx.x / 32;
+    if (lane == 0) red[warp] = sum;
+    __syncthreads();
+    if (warp == 0) {
+        sum = lane < 8 ? red[lane] : 0.f;
+        for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, off);
+        if (lane == 0) red[0] = rsqrtf(sum / float(H) + eps);
+    }
+    __syncthreads();
+    const float inv = red[0];
+    const auto base = row * 2 * H;
+#pragma unroll
+    for (int j = 0; j < Rounds; ++j) {
+        const int c = threadIdx.x + 256 * j;
+        if (c < H) {
+            const auto v = __float2bfloat16_rn(values[j] * inv * gains[j]);
+            if (emb) {
+#pragma unroll
+                for (int p = 0; p < S; ++p) out[base + p * 2 * H + c] = v;
+            } else
+                out[base + H + c] = v;
+        }
     }
 }
 
@@ -181,28 +245,7 @@ __global__ void mtp_pack_kernel(const __nv_bfloat16* embedding, const __nv_bfloa
     }
 }
 
-__global__ void round_committed_kernel(const std::int32_t* accepted, std::int32_t* committed,
-                                       int n) {
-    const int i = threadIdx.x;
-    if (i < n) { committed[i] = accepted[i] + 1; }
-}
-
-__global__ void chain_parents_kernel(std::int32_t* parents, int width, int n) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) { parents[i] = i % width - 1; }
-}
-
 } // namespace
-
-void qwen4_fill_chain_parents(Tensor& parents, cudaStream_t stream) {
-    const int n = static_cast<int>(parents.numel());
-    if (parents.dtype != DType::I32 || n <= 0) {
-        throw std::invalid_argument("qwen4_fill_chain_parents: I32 [W, B] expected");
-    }
-    chain_parents_kernel<<<(n + 255) / 256, 256, 0, stream>>>(
-        static_cast<std::int32_t*>(parents.data), parents.ne[0], n);
-    CUDA_CHECK(cudaGetLastError());
-}
 
 void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor& enorm,
                     const Tensor& hnorm, float eps, Tensor& out, cudaStream_t stream) {
@@ -215,21 +258,23 @@ void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor&
         S < 1) {
         throw std::invalid_argument("qwen4_mtp_pack: shapes or dtypes mismatch");
     }
+    // The models' four streams on a grid that fits a wave: the embedding's extra block costs one
+    // more on a larger prompt.
+    if (S == kQwen4PackStreams && (H == 2048 || H == 2560) && T > 0 && T <= 256 &&
+        !overlaps(out, embedding) && !overlaps(out, hidden) && !overlaps(out, enorm) &&
+        !overlaps(out, hnorm)) {
+        const auto kernel = H == 2048 ? mtp_rows_kernel<8> : mtp_rows_kernel<10>;
+        kernel<<<dim3(S + 1, T), 256, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(embedding.data),
+            static_cast<const __nv_bfloat16*>(hidden.data), static_cast<const float*>(enorm.data),
+            static_cast<const float*>(hnorm.data), eps, H, static_cast<__nv_bfloat16*>(out.data));
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     mtp_pack_kernel<<<dim3(S, T), 256, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(embedding.data),
         static_cast<const __nv_bfloat16*>(hidden.data), static_cast<const float*>(enorm.data),
         static_cast<const float*>(hnorm.data), eps, H, S, static_cast<__nv_bfloat16*>(out.data));
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void qwen4_round_committed(const Tensor& accepted, Tensor& committed, cudaStream_t stream) {
-    const int n = static_cast<int>(accepted.numel());
-    if (accepted.dtype != DType::I32 || committed.dtype != DType::I32 || committed.numel() < n ||
-        n > 32) {
-        throw std::invalid_argument("qwen4_round_committed: shapes or dtypes mismatch");
-    }
-    round_committed_kernel<<<1, 32, 0, stream>>>(static_cast<const std::int32_t*>(accepted.data),
-                                                 static_cast<std::int32_t*>(committed.data), n);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -285,35 +330,25 @@ void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_
     state.conv_rows          = conv_rows;
     state.trunk_layers       = trunk_layers;
     const std::size_t token_bytes = std::size_t(2) * slots * sizeof(std::int32_t);
-    const std::size_t parent_bytes =
-        std::size_t(kChainRows) * kChainSequences * sizeof(std::int32_t);
-    const std::size_t parent_offset = align(token_bytes);
-    const std::size_t ones_offset   = parent_offset + align(parent_bytes);
+    const std::size_t ones_offset   = align(token_bytes);
     state.storage                   = DeviceBuffer(ones_offset + 256);
     const std::vector<std::int32_t> host(std::size_t(2) * slots, -1);
     state.storage.copy_from_host(host.data(), token_bytes);
-    std::vector<std::int32_t> parents(std::size_t(kChainRows) * kChainSequences);
-    for (int b = 0; b < kChainSequences; ++b) {
-        for (int t = 0; t < kChainRows; ++t) { parents[std::size_t(b) * kChainRows + t] = t - 1; }
-    }
-    state.storage.copy_from_host(parents.data(), parent_bytes, parent_offset);
     const std::vector<std::int32_t> ones(32, 1);
     state.storage.copy_from_host(ones.data(), ones.size() * sizeof(std::int32_t), ones_offset);
     auto* base          = static_cast<std::byte*>(state.storage.p);
     state.token_history = Tensor(base, DType::I32, {2, slots});
-    state.chain_parents = Tensor(base + parent_offset, DType::I32, {kChainRows, kChainSequences});
     state.ones          = Tensor(base + ones_offset, DType::I32, {32});
     // A verify round's state up to 8 sequences x 32 rows.
     {
         constexpr std::int32_t kRoundColumns = 8 * 32;
         const std::size_t keys_bytes         = align(std::size_t(128) * kRoundColumns * 2 * 16);
         const std::size_t inputs_bytes = align(std::size_t(conv_history.ne[0]) * kRoundColumns * 4);
-        state.round_storage            = DeviceBuffer(keys_bytes + inputs_bytes + 256);
+        state.round_storage            = DeviceBuffer(keys_bytes + inputs_bytes);
         auto* round                    = static_cast<std::byte*>(state.round_storage.p);
         state.round_index_keys         = Tensor(round, DType::BF16, {128, kRoundColumns, 16});
         state.round_ple_inputs =
             Tensor(round + keys_bytes, DType::FP32, {conv_history.ne[0], kRoundColumns});
-        state.round_committed = Tensor(round + keys_bytes + inputs_bytes, DType::I32, {32});
     }
     // The QSA tails: per layer BF16 [128, 4, rows], then I32 [3, rows], then I32 [1, rows].
     const std::size_t key_bytes  = align(std::size_t(128) * 4 * table_rows * 2);
@@ -368,7 +403,14 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
     a.layer_end    = a.tails == nullptr ? a.layer_begin : mtp ? a.bound_layers : state.trunk_layers;
     a.tokens_too   = !mtp;
     a.axes         = axes;
-    state_sync_kernel<Store><<<sequences, 256, 0, stream>>>(a);
+    // Distinct layers occupy disjoint key and position ranges. Block
+    // zero also handles the token history, even without any tails.
+    const int layers = std::clamp(a.layer_end - a.layer_begin, 1, 65535);
+    if (layers > 1) {
+        state_sync_kernel<Store, true><<<dim3(sequences, layers), 256, 0, stream>>>(a);
+    } else {
+        state_sync_kernel<Store, false><<<sequences, 256, 0, stream>>>(a);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -394,10 +436,19 @@ void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bi
         throw std::invalid_argument("qwen4_gdn_gating: shapes or dtypes mismatch");
     }
     const int n = heads * tokens;
-    gdn_gating_kernel<<<(n + 255) / 256, 256, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(ba.data), static_cast<const float*>(a_log.data),
-        static_cast<const float*>(dt_bias.data), static_cast<float*>(g.data),
-        static_cast<float*>(beta.data), heads, tokens);
+    // Short gate grids have few warps to hide the variable integer divide.
+    if (n <= 4096 && heads >= 16 && heads <= 64 && heads % 16 == 0) {
+        const int rows = 128 / heads;
+        gdn_gating_kernel<true><<<(tokens + rows - 1) / rows, dim3(heads, rows), 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(ba.data), static_cast<const float*>(a_log.data),
+            static_cast<const float*>(dt_bias.data), static_cast<float*>(g.data),
+            static_cast<float*>(beta.data), heads, tokens);
+    } else {
+        gdn_gating_kernel<false><<<(n + 255) / 256, 256, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(ba.data), static_cast<const float*>(a_log.data),
+            static_cast<const float*>(dt_bias.data), static_cast<float*>(g.data),
+            static_cast<float*>(beta.data), heads, tokens);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

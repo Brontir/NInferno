@@ -6,6 +6,7 @@
 #include "core/ascii.h"
 #include "core/quant_label.h"
 #include "convert/files.h"
+#include "convert/gguf_resources.h"
 #include "convert/options_key.h"
 
 #include "convert/cache.h"
@@ -29,6 +30,7 @@
 #include <exception>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <regex>
 #include <set>
 #include <stdexcept>
@@ -101,19 +103,24 @@ void say(const AcquireOptions& options, const std::string& line) {
 // checks.cpp load_resources) count as absent here too.
 void base_tokenizer(const FetchResult& fetched, const FetchOptions& fetch, ConvertOptions& options) {
     if (!fs::is_regular_file(fetched.model)) { return; }
-    std::map<std::string, std::string> rebuilt;
+    const fs::path dir           = fetched.model.parent_path();
+    const bool beside_vocabulary = fs::exists(dir / "tokenizer.json");
+    std::set<std::string> rebuilt; // the roles
+    std::optional<std::string> own_vocab;
     try {
-        rebuilt = Checkpoint(fetched.model).rebuilt_resources();
-    } catch (const std::exception&) {}
-    const fs::path dir   = fetched.model.parent_path();
-    bool foreign_beside  = false;
-    const auto own_vocab = rebuilt.find("tokenizer.json");
-    if (own_vocab != rebuilt.end() && fs::exists(dir / "tokenizer.json")) {
+        const Checkpoint checkpoint(fetched.model);
+        if (checkpoint.gguf() != nullptr) { rebuilt = gguf_frontend_roles(*checkpoint.gguf()); }
+        if (beside_vocabulary && rebuilt.contains("tokenizer.json")) {
+            own_vocab = checkpoint.rebuilt_resources().at("tokenizer.json");
+        }
+    } catch (const std::exception&) { rebuilt.clear(); }
+    bool foreign_beside = false;
+    if (own_vocab) {
         // The same test as load_resources'.
         std::string beside_vocab, gguf_vocab;
         try {
             beside_vocab = spec::vocab_fingerprint_file(dir / "tokenizer.json").value;
-            gguf_vocab   = spec::vocab_fingerprint_text(own_vocab->second).value;
+            gguf_vocab   = spec::vocab_fingerprint_text(*own_vocab).value;
         } catch (const std::exception&) {}
         foreign_beside = beside_vocab != gguf_vocab;
     }
@@ -305,6 +312,9 @@ void refresh_drafters(const AcquireOptions& options, const fs::path& artifact) {
         say(options, "drafter " + name +
                          ": its file was written again since attach; the "
                          "manifest takes it as it is now");
+    }
+    for (const auto& line : full_head_warnings(artifact, options.repository)) {
+        say(options, line);
     }
     // A drafter the user gave that the refresh could not take (its file gone, unreadable or
     // refused by the checks) is served without, and no plan restores it: a start that requires
@@ -1039,7 +1049,7 @@ fs::path conversion_home(const FetchResult& fetched) {
            fetched.commit;
 }
 
-AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
+static AcquiredModel acquire(const std::string& spec, AcquireOptions options) {
     AcquiredModel out;
     // MovedRef::Refetch: the old conversion goes once the new commit's artifact is there: the
     // artifact with its sidecars, and its commit's directory when nothing but its own drafters
@@ -1272,12 +1282,9 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                                      "projections, slower than Q8), and its download is gone: "
                                      "delete " +
                                      kept->string() + " or fetch the model again");
-                } else if (!cache_serves(*kept)) {
-                    say(options, "warning: this cached artifact is conversion revision " +
-                                     std::to_string(cached_revision(*kept)) +
-                                     ", older than this NInferno's rules serve (revision " +
-                                     std::to_string(kCacheRevision) +
-                                     "), and its download is gone: served as it is; delete " +
+                } else if (!cache_serves(*kept) && full_head_warning(*kept).empty()) {
+                    say(options, "warning: " + repo + ": " + outdated_text(*kept) +
+                                     ". Its download is gone, so it is served as it is: delete " +
                                      kept->string() + " or fetch the model again");
                 }
                 // Its separate drafters planned from another registry, or one failed: planned
@@ -1589,7 +1596,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
             remove_artifact(out.artifact);
             out.conversion = convert(text_only);
         }
-        stamp_revision(out.artifact);
+        stamp_revision(out.artifact, out.conversion->ranking_missing);
     };
     std::optional<LockFile> lock;
     if (default_out) { lock.emplace(convert_options.out.parent_path() / ".convert.lock"); }
@@ -1645,9 +1652,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
             }
         }
         if (complete(out.artifact, false) && !cache_current(out.artifact)) {
-            say(options, "converting " + fetched.repo + " again: its cached artifact is conversion " +
-                             "revision " + std::to_string(cached_revision(out.artifact)) +
-                             ", this NInferno makes revision " + std::to_string(kCacheRevision));
+            say(options, "converting " + fetched.repo + " again: " + outdated_text(out.artifact));
             remove_artifact(out.artifact);
         }
         if (complete(out.artifact, false)) {
@@ -1765,7 +1770,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
     }
     say(options, "recipe " + out.recipe + (choice.note.empty() ? "" : " (" + choice.note + ")"));
     out.conversion = convert(convert_options);
-    stamp_revision(out.artifact);
+    stamp_revision(out.artifact, out.conversion->ranking_missing);
     if (out.drafters) {
         out.drafters = attach_drafters(std::move(*out.drafters), out.artifact, attach);
         require_drafters(*out.drafters, options);
@@ -1774,6 +1779,16 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
         attach_to_artifact();
     }
     record_options();
+    return out;
+}
+
+AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
+    const auto log = options.log;
+    auto out       = acquire(spec, std::move(options));
+    // Of an artifact converted now the converter has said it.
+    if (out.reused && log) {
+        if (const auto line = full_head_warning(out.artifact); !line.empty()) { log(line); }
+    }
     return out;
 }
 

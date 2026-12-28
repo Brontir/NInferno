@@ -926,8 +926,9 @@ Json App::listing_of(const std::string& repo, const std::string& hub) {
     Json list          = Json::array();
     std::lock_guard lock(sizes_mutex_);
     for (const auto& q : listing.quants) {
+        if (q.by_name) { continue; } // no choice of a start (convert::gguf_models)
         // A split GGUF's last part (where a Qwen4 quantization keeps its engram table, which a
-        // start places in host memory: product::with_host_table), as ninferno-serve's plan reads
+        // start places in host memory: product::row_host_table), as ninferno-serve's plan reads
         // it (serve/plan_offline.cpp last_part_bytes).
         std::uint64_t last_part = 0;
         if (q.format == "gguf" && q.files.size() >= 2) {
@@ -1915,6 +1916,17 @@ Json App::plan_json_idle(const std::string& repo, const std::string& hub, int gp
             return gguf_mtp(repo, hub, commit, label);
         };
     }
+    // The file the facts are of: a repository's smallest (kv_json's).
+    std::string facts_quant;
+    if (gguf) {
+        const product::QuantListing* smallest = nullptr;
+        for (const auto& q : listing) {
+            if (!q.drafter && q.format == "gguf" && (!smallest || q.bytes < smallest->bytes)) {
+                smallest = &q;
+            }
+        }
+        if (smallest) { facts_quant = smallest->quant; }
+    }
     // Kept with the "now" context (plan_now_): the inputs' subjects point into it.
     const auto subjects_kept = std::make_shared<product::PlannedSubjects>(
         product::PlannedTarget{.repo = repo, .facts = *facts, .gguf = gguf, .commit = commit},
@@ -1924,7 +1936,9 @@ Json App::plan_json_idle(const std::string& repo, const std::string& hub, int gp
     for (const auto& q : listing) {
         if (!q.drafter && q.quant == quant) { weights = q.weights; }
     }
-    const product::SpeculationSubject& subject = subjects.of(quant, weights);
+    // A named quantization that is another file takes its own facts with its table, read below.
+    const product::SpeculationSubject& subject = subjects.of(
+        quant, weights, quant.empty() || quant == facts_quant ? facts->round_facts : nullptr);
     inputs.subject    = &subject;
     inputs.subject_of = subjects.lookup(); // each quantization's own (the lab's pairs are of weights)
     // The drafters a start attaches beside the target, their weights and a DFlash drafter's
@@ -1959,21 +1973,14 @@ Json App::plan_json_idle(const std::string& repo, const std::string& hub, int gp
     // tables_seen: the repository's tables generation this plan prices (one kept since: not cached).
     std::uint64_t tables_seen = 0;
     {
-        const product::QuantListing* smallest = nullptr;
-        for (const auto& q : listing) {
-            if (!q.drafter && q.format == "gguf" && (!smallest || q.bytes < smallest->bytes)) {
-                smallest = &q;
-            }
-        }
-        const std::string own_quant = smallest ? smallest->quant : std::string();
-        const auto own              = product::gguf_tensor_table(*facts);
+        const auto own = product::gguf_tensor_table(*facts);
         {
         // The kept tables and their generation read together (another request keeps tables).
         std::lock_guard lock(sizes_mutex_);
         tables_seen = tables_generation_[hub_key(repo, hub)];
         for (auto& q : listing) {
             if (q.drafter || q.format != "gguf") { continue; }
-            if (own && q.quant == own_quant) { q.table = own; }
+            if (own && q.quant == facts_quant) { q.table = own; }
             // A plan that reads no header (the catalog, /api/quants): every table kept prices its
             // row, so an unknown row before it cannot hide it. A user's plan reads the rows the CLI
             // and the start read (plan_quants_read), its tables taken from what is kept.
@@ -3275,67 +3282,45 @@ std::optional<product::GgufTensorTable> App::gguf_table(const std::string& repo,
     fetch.quant = quant;
     if (!options_.hub_cache.empty()) { fetch.cache = options_.hub_cache; }
     const std::string spec = at_commit(repo, commit);
-    // A sibling's header size first (a few percent and 1 MiB over it), then the usual ladder
-    // above it: each quantization is one read instead of a truncated 8 MiB one and a 32 MiB one.
-    std::vector<std::uint64_t> ladder;
-    {
+    try {
+        const auto header =
+            convert::fetch_gguf_model_header(spec, fetch, convert::GgufArrays::Short);
+        const product::GgufTensorTable table =
+            product::table_of_gguf_header(header.file, header.file_bytes);
         std::lock_guard lock(sizes_mutex_);
-        if (const auto it = gguf_head_bytes_.find(hub_key(repo, hub));
-            it != gguf_head_bytes_.end()) {
-            ladder.push_back(it->second + it->second / 16 + (1ULL << 20));
+        gguf_tables_[key] = table;
+        gguf_failed_.erase(key);
+        if (product::table_prices_row(table)) {
+            ++tables_generation_[hub_key(repo, hub)];
+            if (read != nullptr) { read->stored = true; }
+            // The repository's plans priced before it (the catalog's too) are planned again.
+            const std::string prefix = hub_key(repo, hub) + "|";
+            // serve's own documents (|serve keys) read the hub themselves, not this table: kept
+            // (#1147 item 4: dropping them cost a serve run).
+            std::erase_if(plans_, [&](const auto& p) {
+                return p.first.starts_with(prefix) && !p.first.ends_with("|serve");
+            });
+            std::erase_if(plan_now_, [&](const auto& p) { return p.first.starts_with(prefix); });
         }
+        return table;
+    } catch (const convert::GgufTruncated&) {
+        // Metadata past 128 MiB: read, no table (an empty one, kept: not read again).
+        std::lock_guard lock(sizes_mutex_);
+        gguf_tables_[key] = product::GgufTensorTable{};
+        return product::GgufTensorTable{};
+    } catch (const convert::GgufUnreadable& error) {
+        // A format this build does not read: its row says so, and is not read again.
+        product::GgufTensorTable table;
+        table.refused = error.what();
+        std::lock_guard lock(sizes_mutex_);
+        gguf_tables_[key] = table;
+        return table;
+    } catch (const std::exception&) {
+        if (read != nullptr) { read->failed = true; }
+        std::lock_guard lock(sizes_mutex_);
+        gguf_failed_[key] = std::chrono::steady_clock::now();
+        return std::nullopt;
     }
-    for (const std::uint64_t bytes : {8ULL << 20, 32ULL << 20, 128ULL << 20}) {
-        if (ladder.empty() || bytes > ladder.front()) { ladder.push_back(bytes); }
-    }
-    for (const std::uint64_t bytes : ladder) {
-        try {
-            const auto head = convert::fetch_gguf_head(spec, fetch, bytes);
-            const auto file =
-                convert::parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
-                                         head.bytes.size(), head.size, head.path);
-            if (file.data_offset != 0) {
-                std::lock_guard lock(sizes_mutex_);
-                auto& kept = gguf_head_bytes_[hub_key(repo, hub)];
-                kept       = std::max(kept, file.data_offset);
-            }
-            // A split part's head: read, no whole table (kept too: its file size stands and the
-            // rows above it are still read), at most its banks' prefill route and its tensors'
-            // formats.
-            const product::GgufTensorTable table =
-                product::gguf_tensor_table(product::plan_facts_of_gguf(file, head.size))
-                    .value_or(product::GgufTensorTable{});
-            std::lock_guard lock(sizes_mutex_);
-            gguf_tables_[key] = table;
-            gguf_failed_.erase(key);
-            // A table that prices its row: its tensors, or a split part's prefill route (#775) or
-            // formats (#811).
-            if (product::table_prices_row(table)) {
-                ++tables_generation_[hub_key(repo, hub)];
-                if (read != nullptr) { read->stored = true; }
-                // The repository's plans priced before it (the catalog's too) are planned again.
-                const std::string prefix = hub_key(repo, hub) + "|";
-                // serve's own documents (|serve keys) read the hub themselves, not this table: kept
-                // (#1147 item 4: dropping them cost a serve run).
-                std::erase_if(plans_, [&](const auto& p) {
-                    return p.first.starts_with(prefix) && !p.first.ends_with("|serve");
-                });
-                std::erase_if(plan_now_, [&](const auto& p) { return p.first.starts_with(prefix); });
-            }
-            return table;
-        } catch (const convert::GgufTruncated&) {
-            continue;
-        } catch (const std::exception&) {
-            if (read != nullptr) { read->failed = true; }
-            std::lock_guard lock(sizes_mutex_);
-            gguf_failed_[key] = std::chrono::steady_clock::now();
-            return std::nullopt;
-        }
-    }
-    // Metadata past 128 MiB: read, no table (an empty one, kept: not read again).
-    std::lock_guard lock(sizes_mutex_);
-    gguf_tables_[key] = product::GgufTensorTable{};
-    return product::GgufTensorTable{};
 }
 
 std::optional<bool> App::gguf_mtp(const std::string& repo, const std::string& hub,
@@ -3453,28 +3438,14 @@ Json App::kv_json(const std::string& repo, const Json& listing, const std::strin
     }
     fetch.quant = quant;
     bool read   = false;
-    for (const std::uint64_t bytes : {8ULL << 20, 32ULL << 20}) {
-        try {
-            const auto head = convert::fetch_gguf_head(at, fetch, bytes);
-            const auto file =
-                convert::parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
-                                         head.bytes.size(), head.size, head.path);
-            auto facts = product::plan_facts_of_gguf(file, static_cast<std::uint64_t>(smallest));
-            // A split model's head from the part that holds it (as the server's plan reads it).
-            product::complete_split_gguf_head(facts, at, fetch, quant);
-            out        = kv_summary(&facts);
-            {
-                std::lock_guard lock(sizes_mutex_);
-                if (generation == hub_generation_) {
-                    plan_facts_[hub_key(repo, hub)] = std::move(facts);
-                }
-            }
-            read = true;
-            break;
-        } catch (const convert::GgufTruncated&) { continue; } catch (const std::exception&) {
-            break;
-        }
-    }
+    try {
+        auto facts = product::plan_facts_of_gguf(convert::fetch_gguf_model_header(at, fetch).file,
+                                                 static_cast<std::uint64_t>(smallest));
+        out = kv_summary(&facts);
+        std::lock_guard lock(sizes_mutex_);
+        if (generation == hub_generation_) { plan_facts_[hub_key(repo, hub)] = std::move(facts); }
+        read = true;
+    } catch (const std::exception&) {}
     remember(out, read);
     return out;
 }

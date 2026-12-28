@@ -196,24 +196,11 @@ bool skip_download(PlannedDrafter& d, const AttachOptions& options) {
 // downloaded whole. False when the mapping needs tensor bytes the head does not hold.
 bool gguf_head_config(const PlannedDrafter& d, const AttachOptions& options, Json& config,
                       std::string& fingerprint, std::string& commit, std::string& file) {
-    constexpr std::uint64_t kFirstHead = 16ULL << 20; // Muse's DFlash metadata: about 9 MiB
-    constexpr std::uint64_t kLastHead  = 256ULL << 20;
-    const auto fetch                   = drafter_fetch(d, options);
-    GgufHead head;
-    std::optional<GgufFile> parsed;
-    for (std::uint64_t want = kFirstHead; !parsed; want *= 4) {
-        head = fetch_gguf_head(d.decl.repo, fetch, want);
-        try {
-            parsed = parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
-                                     head.bytes.size(), head.size, head.path);
-        } catch (const GgufTruncated&) {
-            if (head.bytes.size() >= head.size || want >= kLastHead) { throw; }
-        }
-    }
-    commit = head.commit;
-    file   = fs::path(head.path).filename().string();
+    const GgufHeader header = fetch_gguf_header(d.decl.repo, drafter_fetch(d, options));
+    commit                  = header.commit;
+    file                    = fs::path(header.path).filename().string();
     std::map<std::string, TensorInfo> tensors;
-    for (const auto& tensor : parsed->tensors) {
+    for (const auto& tensor : header.file.tensors) {
         TensorInfo info;
         info.name       = tensor.name;
         info.shape      = tensor.shape();
@@ -230,7 +217,7 @@ bool gguf_head_config(const PlannedDrafter& d, const AttachOptions& options, Jso
         throw std::runtime_error(tensor.name + ": its bytes are not in the metadata");
     };
     try {
-        config = Json::parse(map_gguf_model(*parsed, lookup, read, head.path).config.dump());
+        config = Json::parse(map_gguf_model(header.file, lookup, read, header.path).config.dump());
     } catch (const std::exception& error) {
         // A refusal by name (a DSpine file) stands: the whole file would only be fetched to be
         // refused again.
@@ -239,7 +226,7 @@ bool gguf_head_config(const PlannedDrafter& d, const AttachOptions& options, Jso
                                   "); reading the whole file");
         return false;
     }
-    const auto rebuilt = gguf_frontend_resources(*parsed);
+    const auto rebuilt = gguf_frontend_resources(header.file);
     if (const auto it = rebuilt.files.find("tokenizer.json"); it != rebuilt.files.end()) {
         fingerprint = spec::vocab_fingerprint_text(it->second).value;
     }
@@ -679,6 +666,14 @@ DrafterPlan plan_drafters(DrafterTarget target, const spec::Registry& registry) 
                                    found->id + ", whose drafters and profiles it takes");
             }
         }
+        if (found && plan.matched_by != "repo") {
+            const std::string name = t.repo.empty() ? t.artifact.filename().string() : t.repo;
+            if (const auto* trained = registry.qat_entry(*found, name)) {
+                found = trained;
+                plan.notes.push_back("its name says these weights were trained for four bits: " +
+                                     found->id);
+            }
+        }
         // A fine-tune of the entry's model (DrafterPlan::base_model): not a repository it lists,
         // matched through a base model it declares, unless it is a GGUF whose own base model is
         // the one matched (a quantization of that model: its weights, quantized), or by its shape
@@ -906,9 +901,6 @@ void check_drafter(const DrafterTarget& target, const Json& config,
     if (d.decl.kind == "gemma4_assistant") {
         expect("backbone_hidden_size", spec::json_unsigned(config, "backbone_hidden_size"),
                target.geometry.hidden_size);
-        if (config.value("use_ordered_embeddings", false)) {
-            fail("use_ordered_embeddings drafters (Gemma 4 E-models) are not supported");
-        }
         const auto window = spec::json_unsigned(scope, "sliding_window");
         if (window != 0 && target.sliding_window != 0) {
             expect("sliding_window", window, target.sliding_window);
@@ -1160,18 +1152,7 @@ std::string hub_vocab_fingerprint(const std::string& spec, const std::string& qu
         }
         auto at  = fetch;
         at.quant = quant;
-        GgufHead head;
-        std::optional<GgufFile> parsed;
-        for (std::uint64_t want = 16ULL << 20; !parsed; want *= 4) {
-            head = fetch_gguf_head(spec, at, want);
-            try {
-                parsed = parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
-                                         head.bytes.size(), head.size, head.path);
-            } catch (const GgufTruncated&) {
-                if (head.bytes.size() >= head.size || want >= (256ULL << 20)) { throw; }
-            }
-        }
-        const auto rebuilt = gguf_frontend_resources(*parsed);
+        const auto rebuilt = gguf_frontend_resources(fetch_gguf_header(spec, at).file);
         if (const auto it = rebuilt.files.find("tokenizer.json"); it != rebuilt.files.end()) {
             return spec::vocab_fingerprint_text(it->second).value;
         }
@@ -1277,30 +1258,57 @@ void add_named_drafter(DrafterPlan& plan, PlannedDrafter named) {
     plan.drafters.push_back(std::move(named));
 }
 
+namespace {
+
+std::optional<std::vector<fs::path>> g_ranking_dirs; // ranking_dirs_for_test
+
+// The directories a ranking is looked for in, in order: the given source tree's (the working
+// directory for ninferno-convert), then the one installed beside this binary (<exe
+// dir>/../share/ninferno/rankings, as the route tables), then those of the tree it was built from:
+// the rankings the registry names ship in tools/spec/rankings.
+std::vector<fs::path> ranking_dirs(const fs::path& repository) {
+    std::vector<fs::path> out;
+    const auto tree = [&](const fs::path& root) {
+        if (root.empty()) { return; }
+        out.push_back(root / "tools" / "spec" / "rankings");
+        out.push_back(root / "tools" / "freq_corpus" / "fixtures" / "ranking");
+    };
+    tree(repository);
+    if (g_ranking_dirs) {
+        out.insert(out.end(), g_ranking_dirs->begin(), g_ranking_dirs->end());
+        return out;
+    }
+    if (const auto exe = sys::self_exe(); !exe.empty()) {
+        out.push_back(exe.parent_path().parent_path() / "share" / "ninferno" / "rankings");
+    }
+    tree(fs::path(NINFERNO_SOURCE_DIR));
+    return out;
+}
+
+} // namespace
+
 std::optional<fs::path> resolve_ranking(const std::string& name, const fs::path& repository) {
     if (name.empty()) { return std::nullopt; }
-    // The given source tree (the working directory for ninferno-convert), then the rankings
-    // installed beside this binary (<exe dir>/../share/ninferno/rankings, as the route tables),
-    // then the tree it was built from: the rankings the registry names ship in tools/spec/rankings.
     // A tree this user cannot read (the build tree of a binary built elsewhere, under /root say, or
     // an unreadable working directory) holds no ranking: exists() with an error code, which is
     // false there, never the throwing form that stopped every start of an ordinary user (#1047).
-    const auto in_tree = [&](const fs::path& root) -> std::optional<fs::path> {
-        if (root.empty()) { return std::nullopt; }
-        for (const auto& candidate : {root / "tools/spec/rankings" / name,
-                                      root / "tools/freq_corpus/fixtures/ranking" / name}) {
-            std::error_code missing;
-            if (fs::exists(candidate, missing)) { return candidate; }
-        }
-        return std::nullopt;
-    };
-    if (auto found = in_tree(repository)) { return found; }
-    std::error_code ec;
-    if (const auto exe = sys::self_exe(); !exe.empty()) {
-        const auto installed = exe.parent_path().parent_path() / "share" / "ninferno" / "rankings" / name;
-        if (fs::exists(installed, ec)) { return installed; }
+    for (const auto& dir : ranking_dirs(repository)) {
+        std::error_code missing;
+        if (fs::exists(dir / name, missing)) { return dir / name; }
     }
-    return in_tree(fs::path(NINFERNO_SOURCE_DIR));
+    return std::nullopt;
+}
+
+std::string ranking_not_found(const std::string& name, const fs::path& repository) {
+    std::string dirs;
+    for (const auto& dir : ranking_dirs(repository)) {
+        dirs += (dirs.empty() ? "" : ", ") + dir.string();
+    }
+    return "the token ranking " + name + " is not found (looked in " + dirs + ")";
+}
+
+void ranking_dirs_for_test(std::optional<std::vector<fs::path>> dirs) {
+    g_ranking_dirs = std::move(dirs);
 }
 
 std::uint64_t companion_drafter_bytes(std::string_view target_model_type, std::string_view kind,
@@ -1391,6 +1399,24 @@ void carry_failures(DrafterPlan& plan, const std::vector<PlannedDrafter>& failed
 }
 
 namespace {
+
+// The check a drafter converted with its full output head keeps: its ranking was not found.
+constexpr const char* kRankingNote = "note ranking ";
+
+// That check of a manifest's drafter; "" for one that has its short head, or never asked for one.
+std::string ranking_note(const Json& entry) {
+    for (const auto& check : entry.value("checks", Json::array())) {
+        if (check.is_string() && check.get_ref<const std::string&>().starts_with(kRankingNote)) {
+            return check.get<std::string>();
+        }
+    }
+    return {};
+}
+
+// The ranking such a drafter lacks; "" for any other.
+std::string missing_ranking(const Json& entry) {
+    return ranking_note(entry).empty() ? std::string() : entry.value("ranking", std::string());
+}
 
 // Whether a manifest entry's drafter is attached: built into the target, or a file of its own.
 bool attached_status(const std::string& status) {
@@ -1585,9 +1611,15 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                     d.checks.push_back("ok ranking " + convert_options.ranking_label + " from " +
                                        ranking->string());
                 } else {
-                    d.checks.push_back("note ranking " + d.decl.ranking +
+                    d.checks.push_back(kRankingNote + d.decl.ranking +
                                        " not found (tools/spec/rankings, share/ninferno/rankings): "
                                        "full drafter head");
+                    log_line(options.log,
+                             "warning: " + ranking_not_found(d.decl.ranking, options.repository) +
+                                 ": drafter " + d.decl.name +
+                                 " keeps its full output head, which lengthens every round. Put "
+                                 "the release's rankings into one of these directories and start "
+                                 "again");
                 }
             }
             // Frontend files the drafter checkpoint lacks come from the target.
@@ -1771,6 +1803,8 @@ PlannedDrafter check_attached(const DrafterPlan& plan, const Json& entry, const 
     PlannedDrafter d    = declared ? *planned : PlannedDrafter();
     d.decl              = spec::parse_drafter(entry);
     d.checks.clear();
+    // How the file was converted is no check of it: kept, or no later start would mend it.
+    if (auto note = ranking_note(entry); !note.empty()) { d.checks.push_back(std::move(note)); }
     if (!declared || entry.value("status", std::string()) == "attached") {
         d.taps_only   = true;
         d.unvalidated = false; // attached once: the engine runs it
@@ -1825,7 +1859,10 @@ void keep_earlier_drafters(DrafterPlan& plan, const fs::path& target_artifact,
         if (!options.conversion.drafter_quant.empty()) {
             asked.quant = options.conversion.drafter_quant;
         }
-        if (!spec::same_conversion(kept.decl, asked)) {
+        // The very one planned serves with nothing to wait for, unless its ranking is found now and
+        // was not when it was converted: the one planned would have its short head.
+        if (!spec::same_conversion(kept.decl, asked) ||
+            resolve_ranking(missing_ranking(*old), options.repository)) {
             kept.waiting           = std::move(asked);
             kept.waiting_status    = d.status;
             kept.fetch_failed      = d.fetch_failed;
@@ -1983,6 +2020,11 @@ ManifestState read_manifest_state(const fs::path& artifact) {
                 d.value("waiting", d).value("quant", std::string()) != declared->quant) {
                 state.registry_current = false;
             }
+            // Planned by a start that did not find the drafter's ranking, which this one finds.
+            if (const auto ranking = missing_ranking(d);
+                resolve_ranking(ranking, fs::current_path())) {
+                state.registry_current = false;
+            }
             // A file the user gave (--drafter-artifact) is not planned again: a plan made without
             // that flag would drop the entry, which the refresh takes back once its file passes.
             if (status != "attached" && changed_since_attach(d, true)) { state.changed = true; }
@@ -2009,6 +2051,26 @@ ManifestState read_manifest_state(const fs::path& artifact) {
         state.parsed = true;
     } catch (const std::exception&) {}
     return state;
+}
+
+std::vector<std::string> full_head_warnings(const fs::path& target_artifact,
+                                            const fs::path& repository) {
+    std::vector<std::string> out;
+    try {
+        const auto path = spec::manifest_path(target_artifact);
+        if (!fs::exists(path)) { return out; }
+        const auto manifest = Json::parse(read_file(path));
+        for (const auto& entry : manifest.at("drafters")) {
+            const auto ranking = missing_ranking(entry);
+            if (ranking.empty() || resolve_ranking(ranking, repository)) { continue; }
+            out.push_back("warning: drafter " + entry.value("name", std::string()) +
+                          " reads its full output head, which lengthens every round: " +
+                          ranking_not_found(ranking, repository) +
+                          ", as when it was converted. A start that finds it converts the drafter "
+                          "again");
+        }
+    } catch (const std::exception&) {} // an unreadable manifest is planned again
+    return out;
 }
 
 bool drafters_incomplete(const ManifestState& state) {

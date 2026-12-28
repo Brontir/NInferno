@@ -7,10 +7,11 @@
 // Usage: ninferno_moe_bench --format F [--down-format F] --experts E --topk K
 //                         --hidden H --inter F [--act swiglu|geglu|clamped|relu2]
 //                         [--layout concatenated|interleaved] [--tokens 1,2,4,...]
-//                         [--plans auto|sweep|gate-up|down|widths] [--prefill] [--repeat 20]
+//                         [--plans auto|sweep|gate-up|down|widths|tiles] [--prefill] [--repeat 20]
 //                         [--passes 3]
 //                         [--flush-mib 256] [--graph 0|1] [--stages 0|1] [--a8 0|1]
-//                         [--frag 0|1] [--waits 0|1]
+//                         [--shared F] [--shared-format q6_k] [--cold-code 0|1]
+//                         [--frag 0|1] [--waits 0|1] [--ctas n]
 //
 // Formats: mxfp4 nvfp4 bf16 fp8 q4 q5 q6 q8, and ggml's blocks as published: q4_k q5_k q6_k q3_k
 // q2_k iq4_xs iq3_xxs iq3_s iq2_xxs iq2_xs iq2_s and the 32-value q4_0 q4_1 q5_0 q5_1 iq4_nl.
@@ -34,17 +35,24 @@
 // (--repeat rounded up to sixteens) less the mean of the waits alone; the mean's standard error
 // stands in place of the minimum.
 //
+// --shared F adds a shared expert of F features (its gate/up and down in --shared-format, default
+// the expert's, and its BF16 gate row), whose three calls run on the branch stream beside the
+// router and the experts. --cold-code 1 runs 150 KiB of other code on every SM before a sample, as
+// the kernels between two calls of a model's step do: an SM keeps up to 128 KiB of code, and the
+// CTA that routes runs 40 KiB of it once.
+// --ctas n has an SM hold n CTAs of the W4A8 tiles, 0 as many as fit (moe_w4a8_ctas chooses).
+//
 // Every row ends with a digest of the plan's output (one eager call): two builds whose digests
 // match computed bit-identical outputs.
 //
 // --plans auto times the route the Op selects (under the prefill profile with --prefill); sweep
 // times every (gate/up schedule, down schedule) pair the compiled list allows, the router on its
 // selected schedule; gate-up and down every schedule of that stage, the other on its selected one
-// (tools/fits/moe reads those rows); widths the plan of a prefill call, whose tiles take 64 slots,
-// and the streaming plans of a decode call, the gate/up on R8 and on the register MMA
-// (narrow_mean_slots). Output: one CSV row per (T, plan): median and minimum
-// microseconds, and the weight bytes the call streams (selected experts' distinct rows) as a
-// read-bandwidth figure.
+// (tools/fits/moe reads those rows); widths the plan of a prefill call and the streaming plans of a
+// decode call, the gate/up on R8 and on the register MMA (narrow_mean_slots); tiles the plan of a
+// prefill call on each of its tiles (kMoeNarrowTileSlots). Output: one CSV row per (T, plan):
+// median and minimum microseconds, and the weight bytes the call streams (selected experts'
+// distinct rows) as a read-bandwidth figure.
 
 #include "core/device.h"
 #include "core/ggml_frag.h"
@@ -221,14 +229,18 @@ StageGraph stage_graph(cudaGraphNode_t node) {
     CUDA_CHECK(cudaGraphCreate(&s.graph, 0));
     cudaGraphNode_t copy = nullptr;
     CUDA_CHECK(cudaGraphAddKernelNode(&copy, s.graph, nullptr, 0, &params));
-    CUDA_CHECK(cudaGraphInstantiate(&s.exec, s.graph, 0));
+    // The nodes' own priorities, as the engine's graphs (core/decode_graph.cpp).
+    CUDA_CHECK(
+        cudaGraphInstantiateWithFlags(&s.exec, s.graph, cudaGraphInstantiateFlagUseNodePriority));
     return s;
 }
 
 // The gate/up and down launches of a captured call: its kernel nodes are the stream's launches
-// in order, and every call ends with gate/up, down and, unless an R8 down stage carries it
-// (GemmArgs::combine_tickets), combine. The grid widths check the pick.
-std::array<cudaGraphNode_t, 2> grouped_nodes(cudaGraph_t g, unsigned gate_up_x, unsigned down_x) {
+// in order, and every call ends with gate/up, down (behind the quantization of what it multiplies
+// where it is W4A8) and, unless an R8 down stage carries it (GemmArgs::combine_tickets), combine.
+// The grid widths check the pick.
+std::array<cudaGraphNode_t, 2> grouped_nodes(cudaGraph_t g, unsigned gate_up_x, unsigned down_x,
+                                             bool down_quantizes) {
     std::size_t n = 0;
     CUDA_CHECK(cudaGraphGetNodes(g, nullptr, &n));
     std::vector<cudaGraphNode_t> nodes(n);
@@ -240,9 +252,10 @@ std::array<cudaGraphNode_t, 2> grouped_nodes(cudaGraph_t g, unsigned gate_up_x, 
         if (type == cudaGraphNodeTypeKernel) kernels.push_back(node);
     }
     for (const std::size_t after : {std::size_t{1}, std::size_t{0}}) {
-        if (kernels.size() < after + 3) continue;
+        const std::size_t before = down_quantizes ? 2 : 1;
+        if (kernels.size() < after + before + 2) continue;
         const std::size_t down = kernels.size() - 1 - after;
-        const std::array<cudaGraphNode_t, 2> picked{kernels[down - 1], kernels[down]};
+        const std::array<cudaGraphNode_t, 2> picked{kernels[down - before], kernels[down]};
         cudaKernelNodeParams gu{}, dn{};
         CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[0], &gu));
         CUDA_CHECK(cudaGraphKernelNodeGetParams(picked[1], &dn));
@@ -268,6 +281,30 @@ __global__ void wait_clocks(unsigned clocks) {
 
 constexpr int kWaits = 16; // over 2.048 us
 
+// --cold-code 1: 150 KiB of code no other kernel has.
+template <int Part>
+__device__ __noinline__ float other_code(float v) {
+#pragma unroll 480
+    for (int i = 0; i < 480; ++i) {
+        const int n = Part * 480 + i;
+        v = fmaf(v, 1.0F + static_cast<float>(n) * 1e-6F, 0.5F + static_cast<float>(n) * 1e-5F);
+    }
+    return v;
+}
+
+template <int... Parts>
+__global__ void run_other_code(float* out, std::integer_sequence<int, Parts...>) {
+    float v = static_cast<float>(threadIdx.x);
+    ((v = other_code<Parts>(v)), ...);
+    if (v == 12345.0F) *out = v;
+}
+
+void evict_code(float* out, int sms, cudaStream_t stream) {
+    run_other_code<<<static_cast<unsigned>(sms), 1024, 0, stream>>>(
+        out, std::make_integer_sequence<int, 20>{});
+    CUDA_CHECK(cudaGetLastError());
+}
+
 int main(int argc, char** argv) {
     try {
         std::map<std::string, std::string> a{{"format", "mxfp4"}, {"experts", "32"}, {"topk", "4"},
@@ -283,8 +320,8 @@ int main(int argc, char** argv) {
             if (k.rfind("--", 0) != 0 || i + 1 >= argc) throw std::invalid_argument("bad argument " + k);
             a[k.substr(2)] = argv[++i];
         }
-        if (const std::string& p = a["plans"];
-            p != "auto" && p != "sweep" && p != "gate-up" && p != "down" && p != "widths") {
+        if (const std::string& p = a["plans"]; p != "auto" && p != "sweep" && p != "gate-up" &&
+                                               p != "down" && p != "widths" && p != "tiles") {
             throw std::invalid_argument("bad --plans " + p);
         }
         const QType q   = parse_format(a["format"]);
@@ -314,6 +351,19 @@ int main(int argc, char** argv) {
         w.gate_up = gate_up.weight;
         w.down    = down.weight;
         if (a.count("a8") && a["a8"] == "1") w.expert_policy = ops::LinearPolicy::AllowA8;
+        const int shared = a.count("shared") ? std::stoi(a["shared"]) : 0;
+        DeviceMatrix shared_gate_up, shared_down, shared_gate;
+        if (shared > 0) {
+            const QType qs = a.count("shared-format") ? parse_format(a["shared-format"]) : q;
+            shared_gate_up =
+                make_matrix(qs, static_cast<std::uint64_t>(shared) * gate_up_rows, H, 5);
+            shared_down      = make_matrix(qs, H, shared, 6);
+            shared_gate      = make_matrix(QType::BF16, 1, H, 7);
+            w.shared_gate_up = shared_gate_up.weight;
+            w.shared_down    = shared_down.weight;
+            w.shared_gate    = shared_gate.weight;
+            if (a.count("a8") && a["a8"] == "1") w.shared_policy = ops::LinearPolicy::AllowA8;
+        }
         if (a.count("frag") && a["frag"] == "1") {
             for (Weight* bank : {&w.gate_up, &w.down}) {
                 if (ggml_frag_format(bank->qtype)) bank->layout = QuantLayout::GgmlFrag;
@@ -335,6 +385,10 @@ int main(int argc, char** argv) {
         // A read flush (L2FlushBuffer): a memset one left the L2 dirty and the timed call paid
         // its write-back (core/tune_timer.h).
         bench::L2FlushBuffer flush(static_cast<std::size_t>(std::stoi(a["flush-mib"])) << 20);
+        const bool cold_code = a.count("cold-code") && a["cold-code"] == "1";
+        const DeviceBuffer code_out(sizeof(float));
+        int sms = 0;
+        CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
         cudaEvent_t e0, e1;
         CUDA_CHECK(cudaEventCreate(&e0));
         CUDA_CHECK(cudaEventCreate(&e1));
@@ -368,6 +422,7 @@ int main(int argc, char** argv) {
             waits_us = mean(alone);
         }
         const ops::ScopedPrefillRoutes profile(prefill);
+        if (a.count("ctas")) moe::set_w4a8_ctas(std::stoi(a["ctas"]));
 
         const double expert_bytes =
             static_cast<double>(gate_up.weight.payload_bytes + down.weight.payload_bytes) / E;
@@ -382,6 +437,18 @@ int main(int argc, char** argv) {
                 narrow.gate_up_schedule = moe::streaming_schedule(static_cast<int>(w.gate_up.k));
                 if (moe::r8_admits(w, w.gate_up, t)) plans.push_back(moe::with_r8(narrow, 0, -1));
                 plans.push_back(narrow);
+            } else if (a["plans"] == "tiles") {
+                // The tiles of a wide call: 16, 32 and 64 slots on the W4A8 tier, 8, 32 and 64 on
+                // the register MMA.
+                const auto wide =
+                    moe::select_plan(w, c, std::max(t, moe::kMoeBandEdgeTokens), true);
+                for (const auto& [columns, schedule] :
+                     {std::pair{16, 3}, std::pair{32, 4}, std::pair{64, moe::kPrefillSchedule}}) {
+                    moe::MoePlan p     = wide;
+                    p.gate_up_schedule = p.down_schedule = schedule;
+                    p.job_columns = p.w4a8() ? columns : moe::plan_job_columns(p);
+                    if (!p.w4a8() || moe::w4a8_tile_admitted(w, columns)) plans.push_back(p);
+                }
             } else if (a["plans"] != "auto") {
                 // A stage's candidates: every register-MMA schedule, and every R8 schedule where
                 // the layer admits R8 at this T (--a8 1).
@@ -423,6 +490,8 @@ int main(int argc, char** argv) {
             }
             std::size_t ws_bytes = 0;
             for (const auto& p : plans) ws_bytes = std::max(ws_bytes, moe::plan_workspace_bytes(w, c, t, p));
+            // The shared expert's projections take theirs behind the Op's buffers.
+            if (shared > 0) ws_bytes = std::max(ws_bytes, 2 * ops::moe_workspace_bytes(w, c, t, t));
             DeviceArena workspace(std::max<std::size_t>(ws_bytes, 256));
             Tensor tx(x.p, DType::BF16, {H, t});
             Tensor tout(out.p, DType::BF16, {H, t});
@@ -442,19 +511,25 @@ int main(int argc, char** argv) {
                     moe::moe_with_plan(tx, w, c, ops::MoeEpilogue::Store, tout, workspace,
                                        device.stream, plans[i]);
                     CUDA_CHECK(cudaStreamEndCapture(device.stream, &captured[i]));
-                    CUDA_CHECK(cudaGraphInstantiate(&execs[i], captured[i], 0));
+                    // The nodes' own priorities, as the engine's graphs (core/decode_graph.cpp).
+                    CUDA_CHECK(cudaGraphInstantiateWithFlags(
+                        &execs[i], captured[i], cudaGraphInstantiateFlagUseNodePriority));
                     if (stages) {
                         const auto rows = [](int schedule, int r8, const Weight& bank) {
                             return r8 >= 0 ? moe::r8_schedule_info(r8).rows_per_cta() * 32 /
                                                  moe::r8_lanes(bank)
                                            : moe::schedule_info(schedule).rows_per_cta();
                         };
-                        const int gu =
-                            rows(plans[i].gate_up_schedule, plans[i].gate_up_r8, w.gate_up);
-                        const int dn = rows(plans[i].down_schedule, plans[i].down_r8, w.down);
+                        const auto& p  = plans[i];
+                        const int tile = moe::moe_w4a8_tile_rows(p.job_columns);
+                        const int gu   = p.w4a8_gate_up
+                                             ? tile / gate_up_rows
+                                             : rows(p.gate_up_schedule, p.gate_up_r8, w.gate_up);
+                        const int dn =
+                            p.w4a8_down ? tile : rows(p.down_schedule, p.down_r8, w.down);
                         const auto nodes =
                             grouped_nodes(captured[i], static_cast<unsigned>((F + gu - 1) / gu),
-                                          static_cast<unsigned>((H + dn - 1) / dn));
+                                          static_cast<unsigned>((H + dn - 1) / dn), p.w4a8_down);
                         stage_graphs[i] = {stage_graph(nodes[0]), stage_graph(nodes[1])};
                     }
                 }
@@ -480,6 +555,9 @@ int main(int argc, char** argv) {
                             // A stage replays on the job list and inputs its whole call leaves.
                             if (sr > 0 && r == 0) {
                                 CUDA_CHECK(cudaGraphLaunch(execs[i], device.stream));
+                            }
+                            if (cold_code) {
+                                evict_code(static_cast<float*>(code_out.p), sms, device.stream);
                             }
                             flush.evict(device.stream);
                             workspace.reset();

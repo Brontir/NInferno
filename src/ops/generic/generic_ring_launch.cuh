@@ -36,6 +36,10 @@ struct CodecOf;
         using type = TYPE;                                                                         \
         static_assert(shared_of<type>() == RingCodec{ROW_BYTES, MINS, TABLE_BYTES} &&              \
                       type::kGroup == GROUP);                                                      \
+    };                                                                                             \
+    template <>                                                                                    \
+    struct WorkOf<TYPE> {                                                                          \
+        static constexpr RingWork value{GROUP, DECODE};                                            \
     };
 NINFERNO_RING_CODECS(NINFERNO_RING_CODEC_OF)
 #undef NINFERNO_RING_CODEC_OF
@@ -56,55 +60,122 @@ struct CallArgs : GemmArgs {
         }
     }
 
-    // A lane's outputs of grid rows r and r + 8: FloatSums or ExactSums (generic_ring.cuh).
+    // A lane's outputs of grid rows r and r + 8: FloatSums or ExactSums (generic_ring.cuh). The
+    // values are store_output's (generic_gemm.cuh), operation by operation, so the same bytes.
     //
-    // A call of one output segment without an epilogue flag has a path of its own: a CTA has
-    // nothing else to issue at its last tile's end, so a small call sees every instruction here
-    // (RTX 5090, Q4_K 3840x4096 at 8 tokens: 9.44 us by the general path, 9.18 by this).
+    // A CTA has nothing else to issue at its last tile's end, so a small call sees every
+    // instruction here, and a tile of 64 columns has 32 outputs a lane. So a row's segment is
+    // found once and not once an output, the epilogues share one path, and the residuals are asked
+    // for together: one trip to the L2 a tile, not one a token (DECISIONS 149).
     template <class Sums>
     __device__ __forceinline__ void store(int r, const Lane& lane, const Sums& sums) const {
-        if (segments == 1 && relu2 == 0 && gelu_gate == 0) {
-            store_rows<true>(r, lane, sums);
+        if constexpr (Gated) {
+            store_rows<1>((r >> 4) * 8 + (r & 7), 0, lane, sums);
+        } else if constexpr (Sums::kRowsTogether) {
+            store_rows<2>(r, 0, lane, sums);
         } else {
-            store_rows<false>(r, lane, sums);
+            store_rows<1>(r, 0, lane, sums);
+            store_rows<1>(r + 8, 1, lane, sums);
         }
     }
 
-    template <bool Plain, class Sums>
-    __device__ __forceinline__ void store_rows(int r, const Lane& lane, const Sums& sums) const {
+private:
+    // The outputs of `Rows` rows, l and l + 8, whose sums are the lane's halves from `half` on.
+    template <int Rows, class Sums>
+    __device__ __forceinline__ void store_rows(int l, int half, const Lane& lane,
+                                               const Sums& sums) const {
+        constexpr int kTokens = Sums::kTokens;
+        Place place[Rows];
+        float v[Rows][kTokens];
 #pragma unroll
-        for (int half = 0; half < (Gated ? 1 : 2); ++half) {
-            const int l = Gated ? (r >> 4) * 8 + (r & 7) : r + 8 * half;
-            if (l >= rows) return;
+        for (int h = 0; h < Rows; ++h) {
+            place[h] = place_of(l + 8 * h, Sums::first_token(lane));
 #pragma unroll
-            for (int i = 0; i < Sums::kTokens; ++i) {
-                const int token = Sums::token(lane, i);
-                if (token >= tokens) break;
-                // The up factor of a gated row, else unused.
-                store_value<Plain>(l, token, sums.value(lane, i, half), sums.value(lane, i, 1));
-            }
+            for (int i = 0; i < kTokens; ++i) v[h][i] = sums.value(lane, i, half + h);
         }
-    }
-
-    // The general path's operations in its order (store_output), so the same bytes.
-    template <bool Plain>
-    __device__ __forceinline__ void store_value(int l, int token, float value, float up) const {
-        if constexpr (Plain) {
-            auto* p =
-                static_cast<__nv_bfloat16*>(out[0]) + static_cast<std::int64_t>(token) * ld[0] + l;
-            if constexpr (Gated) {
-                value = generic_silu(value) * up;
-            } else if (add_residual != 0) {
-                value = __fadd_rn(value, __bfloat162float(*p));
-            }
-            *p = __float2bfloat16_rn(value);
-        } else if constexpr (Gated) {
-            store_output<Epilogue::SwiGlu>(*this, l, token, generic_gate(*this, value) * up);
+        if constexpr (Gated) {
+#pragma unroll
+            for (int i = 0; i < kTokens; ++i) v[0][i] = gate(v[0][i]) * sums.value(lane, i, 1);
         } else if (add_residual != 0) {
-            store_output<Epilogue::AddResidual>(*this, l, token, value);
-        } else {
-            store_output<Epilogue::Store>(*this, l, token, value);
+            // None is a zero: a register that a load may leave as it was would be kept through the
+            // units' loop for it, twenty of them at 40 columns.
+            __nv_bfloat16 before[Rows][kTokens];
+#pragma unroll
+            for (int h = 0; h < Rows; ++h) {
+#pragma unroll
+                for (int i = 0; i < kTokens; ++i) {
+                    before[h][i] = __ushort_as_bfloat16(0);
+                    if (Sums::ahead(i) < place[h].tokens)
+                        before[h][i] = *place[h].at(Sums::ahead(i));
+                }
+            }
+#pragma unroll
+            for (int h = 0; h < Rows; ++h) {
+#pragma unroll
+                for (int i = 0; i < kTokens; ++i) {
+                    v[h][i] = __fadd_rn(v[h][i], __bfloat162float(before[h][i]));
+                }
+            }
+        } else if (relu2 != 0) {
+#pragma unroll
+            for (int h = 0; h < Rows; ++h) {
+#pragma unroll
+                for (int i = 0; i < kTokens; ++i) {
+                    const float positive = fmaxf(v[h][i], 0.0F);
+                    v[h][i]              = positive * positive;
+                }
+            }
         }
+#pragma unroll
+        for (int h = 0; h < Rows; ++h) {
+#pragma unroll
+            for (int i = 0; i < kTokens; ++i) {
+                if (Sums::ahead(i) < place[h].tokens) {
+                    *place[h].at(Sums::ahead(i)) = __float2bfloat16_rn(v[h][i]);
+                }
+            }
+        }
+    }
+
+    // Where a lane's outputs of a row lie: that of its first token, the bytes from a token to the
+    // next, and the call's tokens from its first on, none past the call's last row.
+    struct Place {
+        std::uint8_t* first;
+        unsigned apart;
+        int tokens;
+
+        __device__ __forceinline__ __nv_bfloat16* at(int ahead) const {
+            return reinterpret_cast<__nv_bfloat16*>(
+                first + static_cast<std::uint64_t>(static_cast<unsigned>(ahead)) * apart);
+        }
+    };
+
+    __device__ __forceinline__ Place place_of(int l, int token) const {
+        void* to = out[0];
+        int from = 0, stride = ld[0];
+        if (segments > 1) {
+#pragma unroll
+            for (int s = 1; s < kMaxSegments; ++s) {
+                if (s < segments && l >= segment_end[s - 1]) {
+                    to     = out[s];
+                    from   = segment_end[s - 1];
+                    stride = ld[s];
+                }
+            }
+        }
+        const unsigned apart = 2U * static_cast<unsigned>(stride);
+        auto* first = static_cast<std::uint8_t*>(to) + 2 * static_cast<std::int64_t>(l - from) +
+                      static_cast<std::uint64_t>(static_cast<unsigned>(token)) * apart;
+        // One sum for the tokens' addresses: left to itself the compiler adds its parts at each.
+        asm volatile("" : "+l"(first));
+        return {first, apart, l < rows ? tokens - token : 0};
+    }
+
+    // generic_gate (generic_gemm.cuh) with one exponential and one division for both gates.
+    __device__ __forceinline__ float gate(float v) const {
+        constexpr float kTwoSqrt2Pi = 1.59576912160573071176F;
+        const float u = gelu_gate != 0 ? kTwoSqrt2Pi * (v + 0.044715F * v * v * v) : v;
+        return v / (1.0F + expf(-u));
     }
 };
 
@@ -194,7 +265,8 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
         cudaFuncAttributes attributes{};
         CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
         // A tile that writes no marks leaves no room, whatever its registers (ring_marks).
-        room = ring_marks(l.tile) && ring_leaves_companion(attributes, l, shared);
+        room = ring_marks(ring::shared_of<C>(), ring::WorkOf<C>::value, l.tile) &&
+               ring_leaves_companion(attributes, l, shared);
     }
     const WalkMarks marks = WeightWalk::marks(stream, walk_call(a, l), room, a.tokens);
     RingGrid work         = l.grid;

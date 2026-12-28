@@ -12,7 +12,9 @@
 #include "models/qwen3_5/frontend/test_access.h"
 #include "models/qwen3_5/frontend/tokenizer.h"
 #include "chat/tool_calls.h"
+#include "text/encoded_runs.h"
 #include "text/hf_token_codec.h"
+#include "text/kept_build.h"
 #include "text/unicode.h"
 
 #include <nlohmann/json.hpp>
@@ -682,6 +684,8 @@ std::shared_ptr<const OutputConventions> output_conventions(const chat::ChatConv
         result->canonical_close         = chat.reasoning->canonical_close;
         result->canonical_close_failure = prefix_failure_table(result->canonical_close);
         result->content_open            = chat.reasoning->content_open;
+        const auto close                = marker_token(tokenizer, chat.reasoning->close, false);
+        if (close && tokenizer.is_special_token(*close)) { result->control_close_token = close; }
     }
     // Every special token a marker is spelled with is structural, including one that begins a
     // longer marker: Gemma 4 opens reasoning with the special token <|channel> followed by the
@@ -989,6 +993,8 @@ public:
     std::shared_ptr<const OutputConventions> output;
     fi::ProcessorOptions processor;
     std::shared_ptr<fi::MediaPreprocessCache> media_cache;
+    // What earlier prompts of this model had tokenized, for those that carry it again.
+    const std::unique_ptr<text::EncodedRuns> encoded_runs = std::make_unique<text::EncodedRuns>();
     StopPolicy defaults;
     ModelSamplingDefaults sampling;
     std::shared_ptr<const std::vector<TokenId>> thinking_control_tokens;
@@ -1031,6 +1037,7 @@ PromptSummary PreparedPrompt::summary() const {
                          .prompt_tokens           = checked_token_count(data_->token_ids.size()),
                          .has_media               = data_->has_media(),
                          .thinking_budget_control = data_->thinking_budget_control,
+                         .effort_taken            = data_->effort_taken,
                          .banned_tokens           = data_->banned_tokens,
                          .refusal_tag             = data_->refusal_tag};
 }
@@ -1080,32 +1087,14 @@ Frontend make_frontend(const FrontendResources& resources, FrontendOptions optio
 
 namespace {
 
-// The last HF text tokenizer built, kept for the same three files (#1005, as #839 for Qwen 3.5):
-// the plan's public-id count (runtime::hf_public_token_count) and the load build the same
-// tokenizer, and the codec owns everything it decoded (no view into these bytes), so the load
-// shares the one the count built. Keyed by the bytes, compared whole; one entry, replaced by the
-// next distinct tokenizer. Its cost: the three files' bytes and one codec stay for the process.
+// The load's HF text tokenizer, shared with what a start built before it (#1005, as #839 for
+// Qwen 3.5).
 std::shared_ptr<const text::HfTokenCodec>
 shared_hf_codec(std::string_view json, std::string_view config, std::string_view generation) {
-    struct Kept {
-        std::string json, config, generation;
-        std::shared_ptr<const text::HfTokenCodec> codec;
-    };
-
-    static std::mutex mutex;
-    static Kept kept;
-    {
-        const std::lock_guard lock(mutex);
-        if (kept.codec && kept.json == json && kept.config == config &&
-            kept.generation == generation) {
-            return kept.codec;
-        }
-    }
-    auto built = std::make_shared<const text::HfTokenCodec>(json, config, generation);
-    Kept next{std::string(json), std::string(config), std::string(generation), built};
-    const std::lock_guard lock(mutex);
-    kept = std::move(next);
-    return built;
+    static text::KeptBuild<text::HfTokenCodec> kept;
+    return kept.of(json, config, generation, [&] {
+        return std::make_shared<const text::HfTokenCodec>(json, config, generation);
+    });
 }
 
 } // namespace
@@ -1135,6 +1124,14 @@ PreparedPromptData PreparedPromptAccess::take(PreparedPrompt&& prompt) {
 
 const PreparedPromptData& FrontendTestAccess::inspect(const PreparedPrompt& prompt) {
     return PreparedPromptAccess::view(prompt);
+}
+
+std::size_t FrontendTestAccess::kept_bytes(const Frontend& frontend) {
+    return frontend.impl_->encoded_runs->bytes();
+}
+
+PreparedPrompt FrontendTestAccess::make(PreparedPromptData data) {
+    return PreparedPrompt(std::make_unique<PreparedPromptData>(std::move(data)));
 }
 
 PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& control) const {
@@ -1200,7 +1197,7 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
     std::vector<std::optional<std::uint32_t>> cache_boundaries;
     if (has_media) {
         fi::Processor processor(*impl_->tokenizer, impl_->chat_template, impl_->processor,
-                                impl_->media_cache);
+                                impl_->media_cache, impl_->encoded_runs.get());
         fi::ProcessedInput processed;
         try {
             processed =
@@ -1211,6 +1208,7 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
         result.starts_in_reasoning    = processed.starts_in_reasoning;
         result.reasoning_open_allowed = processed.reasoning_open_allowed;
         result.reasoning_declined     = processed.reasoning_declined;
+        result.effort_taken           = processed.effort_taken;
         result.thinking_budget_control =
             impl_->thinking_control_tokens && !impl_->thinking_control_tokens->empty();
         result.token_types         = std::move(processed.token_types);
@@ -1247,11 +1245,13 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
         result.starts_in_reasoning    = rendered.starts_in_reasoning;
         result.reasoning_open_allowed = rendered.reasoning_open_allowed;
         result.reasoning_declined     = rendered.reasoning_declined;
+        result.effort_taken           = rendered.effort_taken;
         result.thinking_budget_control =
             impl_->thinking_control_tokens && !impl_->thinking_control_tokens->empty();
         const auto tokenize_started = Clock::now();
         fi::EncodedChat encoded     = fi::encode_rendered_chat(
-            *impl_->tokenizer, rendered, static_cast<std::size_t>(impl_->max_context) + 1U);
+            *impl_->tokenizer, rendered, static_cast<std::size_t>(impl_->max_context) + 1U,
+            impl_->encoded_runs.get());
         result.prepare.tokenize_seconds =
             std::chrono::duration<double>(Clock::now() - tokenize_started).count();
         fi::check_preparation_control(control, "tokenization");
@@ -1319,14 +1319,17 @@ std::uint32_t Frontend::count_tokens(PromptInput input, const PreparationControl
     if (!has_media) {
         const fi::RenderedChat rendered =
             impl_->chat_template.render(messages, render_options(options), control);
-        const std::uint32_t count = checked_token_count(
-            fi::encode_rendered_chat(*impl_->tokenizer, rendered).input_ids.size());
+        const std::uint32_t count =
+            checked_token_count(fi::encode_rendered_chat(*impl_->tokenizer, rendered,
+                                                         std::numeric_limits<std::size_t>::max(),
+                                                         impl_->encoded_runs.get())
+                                    .input_ids.size());
         fi::check_preparation_control(control, "tokenization");
         return count;
     }
 
     fi::Processor processor(*impl_->tokenizer, impl_->chat_template, impl_->processor,
-                            impl_->media_cache);
+                            impl_->media_cache, impl_->encoded_runs.get());
     try {
         return checked_token_count(
             processor.count_tokens(std::move(messages), render_options(options), control));

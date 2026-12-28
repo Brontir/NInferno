@@ -828,6 +828,10 @@ const std::vector<NotRule>& not_rules() {
          "the FP8 tile's weight rows, one 128-row scale block (a layout fact)"},
         {"generic_ring.cuh", "kHalfRows", 1, "a kernel's tile rows (a tile shape, counted)"},
         {"generic_ring.cuh", "kTokens", 3, "the tokens of a lane of the tile (counted)"},
+        {"generic_ring.cuh", "kRowsTogether", 2,
+         "whether a tile's end asks for the residuals of a lane's two rows at once (a form of the "
+         "kernel)"},
+        {"generic_ring_launch.cuh", "kTokens", 1, "the tokens of a lane of the tile (counted)"},
         {"generic_ring.cuh", "kValues", 1,
          "the activation values a thread quantizes at once (counted)"},
         {"generic_ring.cuh", "kMine", 1, "how many times a stage it does (counted)"},
@@ -839,6 +843,11 @@ const std::vector<NotRule>& not_rules() {
          "the shared memory a board gives a block (a device limit)"},
         {"generic_ring_shape.h", "kRingCompanionBytes", 1,
          "the shared memory padded CTAs leave a kernel beside them (that kernel's need)"},
+        {"generic_ring_shape.h", "kRingSpareColumns", 1,
+         "the width from which a tile leaves its units' loop some registers, by the compiler's "
+         "code "
+         "for the architecture (a form of the kernel; ninferno_frame_reads_test holds what it is "
+         "for)"},
         {"generic_ring_shape.h", "kRingSplitRows", 1,
          "the ring's tile rows with its rows split (a tile shape, counted)"},
         {"generic_wide.cuh", "kStepBytes", 1, "a step of the activation's stages (counted)"},
@@ -877,6 +886,10 @@ const std::vector<NotRule>& not_rules() {
         {"generic_tiled.cuh", "kBlockBytes", 1, "a codec's block size (a layout fact)"},
         {"generic_tiled.cuh", "kGroupBytes", 1, "a codec's group size (a layout fact)"},
         {"generic_tiled.cuh", "kMinTerm", 5, "a kernel's own accumulation term (a codec fact)"},
+        {"generic_gemm_internal.h", "kVoltaHmmaColumns", 1,
+         "a kernel's tile tokens (a tile shape): a wider call takes several launches"},
+        {"generic_routes.cpp", "kStageBytes", 1,
+         "eight staged tokens of a superblock (a layout fact)"},
         {"generic_volta_cutlass_sizes.cpp", "kChunkWeightBytes", 1,
          "Volta's decode chunk: 140 MiB of FP16 (a scratch size, derived in the comment from the "
          "memory it may take)"},
@@ -884,10 +897,12 @@ const std::vector<NotRule>& not_rules() {
         {"generic_volta_hmma.cuh", "kBlockBytes", 1, "a codec's block size (a layout fact)"},
         {"route_analyzer.cpp", "kVoltaCtaRows", 1,
          "the Volta HMMA kernel's rows per CTA (generic_volta_hmma.cuh kCtaRows, a tile shape)"},
+        {"route_analyzer.cpp", "kRowPageBytes", 1,
+         "a price input: the consecutive bytes of an open DRAM row (no call is compared to it)"},
         {"route_analyzer.cpp", "kL1MinKib", 1,
          "a price input: the L1 an SM keeps beside its shared memory (no call is compared to it)"},
         {"generic_volta_hmma.cuh", "kCtaRows", 1, "a kernel's rows per CTA (a tile shape)"},
-        {"generic_volta_hmma.cuh", "kMin", 7,
+        {"generic_volta_hmma.cuh", "kMin", 11,
          "a template parameter of a kernel (does the codec carry a min)"},
         {"generic_volta_hmma.cuh", "kWarpRows", 1, "a kernel's rows per warp (a tile shape)"},
         {"generic_w4a4.cu", "kRowsPerBlock", 1, "a kernel's tile rows (a tile shape, counted)"},
@@ -958,6 +973,9 @@ const std::vector<NotRule>& not_rules() {
         {"round_timer.cpp", "kLargeBytes", 1,
          "the weight from which a timed row holds fewer launches, of a millisecond each; no route "
          "is chosen by it"},
+        {"route_duel.cpp", "kLevelRows", 1,
+         "the rows a quarter of the pace's last 50 ms holds before the timer calls a board "
+         "settled; no route is chosen by it"},
         {"route_tune_tool.cpp", "kCopiesMaxTokens", 1,
          "the tuner's timing protocol: calls up to the analyzer's widest timed over the weight "
          "copies"},

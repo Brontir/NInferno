@@ -15,10 +15,17 @@ namespace ninferno::spec {
 
 inline constexpr const char* kFamilies[] = {"math", "code", "prose", "thinking"};
 
+// The tokens of each answer a tune's plain decode writes: a token a step whatever the text is, so
+// the first ones time it. A configuration that drafts writes the whole answer, for what its drafts
+// yield depends on it.
+inline constexpr std::int32_t kPlainTuneTokens = 64;
+
 struct CorpusPrompt {
     std::string id;
     std::string family;
-    bool thinking          = false;
+    bool thinking = false;
+    // Asked at temperature 0; else with the model's own sampling, as a request that names none.
+    bool greedy             = true;
     std::int32_t max_tokens = 0;
     std::string text;
 };

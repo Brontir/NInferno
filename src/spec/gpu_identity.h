@@ -9,6 +9,7 @@
 
 #include <exception>
 #include <string>
+#include <utility>
 
 namespace ninferno::spec {
 
@@ -25,11 +26,12 @@ inline GpuIdentity gpu_identity(int device) {
         const auto& d = ninferno::device_class(device);
         // Profiles are looked up along the similarity chain: a card nobody measured takes the
         // most similar measured card's choices (DeviceClass::similarity_chain).
-        return {d.name, d.id(), d.chip,
-                GpuKey{d.similarity_chain(), d.global_bytes, d.features.mma_mxf4nvf4,
-                       d.class_chain().size() - 1, d.sms, d.compute_capability(),
-                       d.facts.reference_clock_khz, d.dram_gbps(), d.facts.l2_mib * (1 << 20),
-                       d.features.mma_slow}};
+        GpuKey key{d.similarity_chain(),        d.global_bytes, d.features.mma_mxf4nvf4,
+                   d.class_chain().size() - 1,  d.sms,          d.compute_capability(),
+                   d.facts.reference_clock_khz, d.dram_gbps(),  d.facts.l2_mib * (1 << 20),
+                   d.features.mma_slow};
+        key.pci_device_id = d.pci_device_id;
+        return {d.name, d.id(), d.chip, std::move(key)};
     } catch (const std::exception&) {
         return {"unknown", "unknown", "unknown", GpuKey{{"*"}, 0, false}};
     }

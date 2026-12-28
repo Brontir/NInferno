@@ -21,7 +21,7 @@ std::vector<Invocation> a16_capacity_calls() {
     for (int t : {3, 7, 11, 15, 19, 23, 25, 33})
         calls.push_back({t, CallForm::Policy, ops::LinearPolicy::A16Only, true});
     calls.push_back({1, CallForm::A16Convenience});
-    for (int t : {64, 97, 129})
+    for (int t : {49, 64, 67, 80, 95, 97, 113, 129})
         calls.push_back({t, CallForm::Policy, ops::LinearPolicy::A16Only, true});
     return calls;
 }

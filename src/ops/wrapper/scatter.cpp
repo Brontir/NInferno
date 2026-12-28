@@ -58,6 +58,23 @@ void scatter_bf16_batch(const Tensor& source, const Tensor& lanes, const Tensor&
     detail::scatter_bf16_batch_launch(source, lanes, valid_columns, destination, stream);
 }
 
+void copy_bf16_rows(const Tensor& source, const Tensor& destination, cudaStream_t stream) {
+    constexpr const char* op = "copy_bf16_rows";
+    const std::size_t row    = static_cast<std::size_t>(source.ne[0]) * dtype_size(DType::BF16);
+    for (const Tensor* t : {&source, &destination}) {
+        if (t->dtype != DType::BF16 || t->data == nullptr || t->ne[0] <= 0 || t->ne[1] <= 0 ||
+            t->ne[2] != 1 || t->ne[3] != 1 || t->ne[0] != source.ne[0] ||
+            t->ne[1] != source.ne[1] || t->nb[0] != dtype_size(DType::BF16) || t->nb[1] < row) {
+            throw std::invalid_argument(std::string(op) +
+                                        ": two BF16 [R,T] views of dense rows, of one shape");
+        }
+    }
+    if (source.data == destination.data) {
+        throw std::invalid_argument(std::string(op) + ": the views must not overlap");
+    }
+    detail::copy_bf16_rows_launch(source, destination, stream);
+}
+
 void extract_bf16_columns(const Tensor& source, std::int32_t source_offset, Tensor& destination,
                           cudaStream_t stream) {
     if (source.dtype != DType::BF16 || destination.dtype != DType::BF16) {

@@ -364,9 +364,11 @@ void causal_softmax_attention(const Tensor& q, const Tensor& k, const Tensor& v,
         if (valid_columns.data == nullptr || width < 2 || width > detail::kCausalMaxBatchedWidth)
             throw std::invalid_argument("causal_softmax_attention: places need 2 to 16 columns "
                                         "and the live ones");
-        if (invariant_routes_active())
-            throw std::invalid_argument(
-                "causal_softmax_attention: no places under the invariant route profile");
+        // The prompt kernel, every call's under the prefill profile (causal_prompt_takes), knows
+        // one chain a row.
+        if (invariant_routes_active() || prefill_routes_active())
+            throw std::invalid_argument("causal_softmax_attention: no places under the invariant "
+                                        "or the prefill route profile");
     }
 
     tell_companion(cache.storage, kv_heads, batch, envelope, execution.stream);

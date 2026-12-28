@@ -5,6 +5,7 @@
 // cross-Op tolerance presets.
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -85,7 +86,14 @@ struct ReductionStats {
     std::int64_t first_non_finite     = -1;
     double actual_at_maximum          = 0.0;
     double reference_at_maximum       = 0.0;
+    bool bf16_output                  = true; // every output is a BF16 number
 };
+
+inline bool is_bf16(double value) {
+    const auto narrow = static_cast<float>(value);
+    return static_cast<double>(narrow) == value &&
+           (std::bit_cast<std::uint32_t>(narrow) & 0xffffU) == 0;
+}
 
 inline ReductionStats compute_reduction_stats(const double* actual, const double* reference,
                                               std::int64_t count) {
@@ -100,6 +108,7 @@ inline ReductionStats compute_reduction_stats(const double* actual, const double
             continue;
         }
 
+        stats.bf16_output           = stats.bf16_output && is_bf16(got);
         const double error          = got - expected;
         const double absolute_error = std::abs(error);
         squared_error += static_cast<long double>(error) * error;
@@ -124,9 +133,16 @@ inline ReductionStats compute_reduction_stats(const double* actual, const double
     return stats;
 }
 
+// Of a BF16 output at least half a step at the largest reference, by which a number rounded
+// correctly may be off, and what the relative limit allows of the number that was rounded.
 inline double gross_error_limit(const ReductionStats& stats, const ReductionCriterion& criterion) {
-    return criterion.gross_absolute +
-           criterion.gross_relative_to_max_reference * stats.maximum_absolute_reference;
+    const double limit = criterion.gross_absolute + criterion.gross_relative_to_max_reference *
+                                                        stats.maximum_absolute_reference;
+    if (!stats.bf16_output || stats.maximum_absolute_reference == 0.0) { return limit; }
+    constexpr int kBf16FractionBits = 7;
+    const double half_step =
+        std::ldexp(0.5, std::ilogb(stats.maximum_absolute_reference) - kBf16FractionBits);
+    return std::max(limit, half_step + criterion.relative_l2 * stats.reference_root_mean_square);
 }
 
 inline bool reduction_passes(const ReductionStats& stats, std::int64_t count,

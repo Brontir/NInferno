@@ -4,7 +4,9 @@
 // committed kernel-facts snapshot is readable. CPU, no toolkit.
 
 #include "core/machine_facts.h"
+#include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring_compiled.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/generic_variant_rules.h"
@@ -13,9 +15,11 @@
 #include "ops/generic/route_analyzer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <iostream>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -24,6 +28,8 @@ namespace gen = ninferno::ops::detail::generic;
 namespace kf  = ninferno::ops::detail::generic::kernel_facts;
 
 namespace {
+
+using ninferno::WeightCodec;
 
 int failures = 0;
 
@@ -86,17 +92,24 @@ void ring_ctas_by_memory() {
               " boards, the RTX PRO 4000 Blackwell SFF Edition among them");
 }
 
-// The shared memory a ring CTA asks for (ring_block_bytes), of every format and width on every
-// board of the facts table and at every count of CTAs an SM is to have: where it is more than the
-// tile's own, those CTAs leave the weight walk's companion its bytes (kRingCompanionBytes), one CTA
+// What the ring CTAs of an SM take of it, of every format and width on every board of the facts
+// table. Their registers, by the law the kernels are compiled to (ring_registers), leave the weight
+// walk's companion its own, on the boards that bring an SM more weight a clock than the kernel's
+// architecture does as a rule too: an RTX 4060 Laptop, an RTX 5050 and the laptops of its series.
+// And their shared memory (ring_block_bytes), at every count of CTAs an SM is to have: where it is
+// more than the tile's own, those CTAs leave the companion its bytes (kRingCompanionBytes), one CTA
 // more finds no room, and it would with a KiB less each.
 void ring_ctas_leave_the_companion_room() {
-    int padded = 0, alone = 0;
+    int padded = 0, alone = 0, capped = 0;
+    std::map<int, std::array<int, 2>> boards; // of an architecture: those of at most, and of more
     for (const ninferno::GpuFactsRow& row : ninferno::gpu_facts_table()) {
         const auto card = ninferno::ops::route_analyzer::card_of(row);
         if (!card) continue;
         const gen::RingBoard board{static_cast<int>(card->sms), static_cast<int>(card->smem_sm),
                                    card->bpc, card->banks, card->cc};
+        const bool rich = card->bpc > gen::kRingRichBytes;
+        ++boards[card->cc][rich];
+        capped += rich && !gen::ring_rich_boards(card->cc);
         for (const gen::RingCompiledCodec& c : gen::kCompiledRingCodecs) {
             const gen::RingCodec codec{c.row_bytes, c.mins, c.table_bytes};
             const gen::RingWork work{c.group, c.decode};
@@ -106,6 +119,17 @@ void ring_ctas_leave_the_companion_room() {
                         gen::ring_schedule_tile(codec, schedule, columns, 5120, card->cc);
                     const int own     = gen::ring_shared_bytes(codec, tile, card->cc);
                     const int running = gen::ring_running_ctas(codec, work, tile, board);
+                    const int each_thread = gen::ring_registers(codec, work, tile, card->cc);
+                    const int registers =
+                        running * tile.threads() * each_thread +
+                        gen::ring_companion_registers(codec, work, tile, card->cc);
+                    check(registers <= gen::kRingSmRegisters,
+                          std::string(row.name) + ", codec " +
+                              std::to_string(static_cast<int>(c.codec)) + ", schedule " +
+                              std::to_string(schedule) + ", " + std::to_string(columns) +
+                              " columns: " + std::to_string(running) + " CTAs of " +
+                              std::to_string(each_thread) + " registers a thread take " +
+                              std::to_string(registers) + " of an SM's");
                     for (int each = 1; each <= running; ++each) {
                         const int bytes =
                             gen::ring_block_bytes(codec, work, tile, board, each * board.sms);
@@ -131,6 +155,13 @@ void ring_ctas_leave_the_companion_room() {
     check(padded > 1000 && alone > 100 && alone < padded,
           "ring CTAs padded " + std::to_string(padded) + " times, one an SM " +
               std::to_string(alone) + " times");
+    check(capped >= 8, std::to_string(capped) + " boards bring more than the rest of their kind");
+    for (const auto& [arch, of] : boards) {
+        if (arch < 80) continue; // no ring tile
+        check(gen::ring_rich_boards(arch) == (of[1] > of[0]),
+              "sm_" + std::to_string(arch) + ": " + std::to_string(of[1]) + " boards bring an SM " +
+                  "more than six bytes a clock, " + std::to_string(of[0]) + " do not");
+    }
 }
 
 // The wide tile's launches (generic_wide_shape.h wide_grid): the CTAs of every one sum each part of
@@ -138,7 +169,7 @@ void ring_ctas_leave_the_companion_room() {
 // that wait for others start last, and after its whole waves a launch is one wave more at most. The
 // parts are the same for every board and width, which is what makes a token's bytes so.
 void wide_grids() {
-    int launches = 0, waits = 0, collected = 0, uncut = 0;
+    int launches = 0, waits = 0, collected = 0, uncut = 0, under = 0;
     std::set<int> widths;
     // An RTX 3060 and a 3090 with their L2 and memory, the other counts of SMs without.
     constexpr gen::WideBoard kBoards[] = {{1},  {3},  {7},   {24},  {28, 3 << 20, 202}, {34}, {66},
@@ -155,6 +186,18 @@ void wide_grids() {
                                              std::to_string(sms) + " SMs";
                     ++launches;
                     widths.insert(g.columns);
+                    // One CTA an SM of each kernel, at most, where the tile begins under the
+                    // preparation: a pass of more tokens than two an SM never does.
+                    const bool begins = gen::wide_begins_under(g, tokens, sms);
+                    under += begins;
+                    check(!begins || (g.ctas() <= sms && tokens <= 2 * sms),
+                          what + ": under the preparation with a CTA an SM of each");
+                    check(begins || g.ctas() > sms || tokens > 2 * sms - 8,
+                          what + ": behind it only with more CTAs than SMs");
+                    // Together with the preparation's CTAs, a CTA an SM: the ones that ask early.
+                    const int early = gen::wide_early_ctas(tokens, sms);
+                    check(!begins || (early >= 0 && early + gen::wide_prepare_ctas(tokens) == sms),
+                          what + ": the tile's first CTAs have the SMs the preparation leaves");
                     check(g.part == gen::wide_part(superblocks) && g.parts <= gen::kWideMostParts &&
                               (g.parts - 1) * g.part < superblocks &&
                               g.parts * g.part >= superblocks,
@@ -163,6 +206,19 @@ void wide_grids() {
                               g.column_units * g.columns >= tokens &&
                               (g.column_units - 1) * g.columns < tokens,
                           what + ": the units cover the call");
+                    // What the tile reads of its activation the preparation has written.
+                    const int read = g.column_units * g.columns;
+                    std::vector<int> written(static_cast<std::size_t>(read), 0);
+                    bool inside = gen::wide_unit_tokens(tokens, g.columns) == read;
+                    for (int cta = 0; inside && cta < gen::wide_prepare_ctas(read); ++cta) {
+                        const int token = gen::wide_prepared_token(cta);
+                        inside          = token + 8 < read;
+                        if (!inside) break;
+                        ++written[static_cast<std::size_t>(token)];
+                        ++written[static_cast<std::size_t>(token + 8)];
+                    }
+                    check(inside && std::ranges::all_of(written, [](int n) { return n == 1; }),
+                          what + ": every token of the units is prepared, once");
                     std::vector<int> summed(static_cast<std::size_t>(g.units() * g.parts), 0);
                     std::vector<int> handed(static_cast<std::size_t>(g.handed()), 0);
                     bool own_place = true;
@@ -210,10 +266,67 @@ void wide_grids() {
             }
         }
     }
-    check(waits > 100 && collected > 100 && uncut > 100 && widths.size() == 3,
+    check(waits > 100 && collected > 100 && uncut > 100 && widths.size() == 3 && under > 100 &&
+              launches - under > 100,
           "wide grids of every kind: " + std::to_string(waits) + " whose CTAs wait, " +
               std::to_string(collected) + " collected after, " + std::to_string(uncut) +
-              " uncut of " + std::to_string(launches));
+              " uncut, " + std::to_string(under) + " under the preparation of " +
+              std::to_string(launches));
+}
+
+// Volta's tile of up to eight columns (volta_hmma_form.cpp) on a Quadro GV100's 80 SMs.
+void volta_forms() {
+    const auto rows = kf::section_rows("70", "vhmma");
+    const auto form = [](WeightCodec codec, gen::Epilogue epilogue, int n, int k, int tokens) {
+        return gen::volta_hmma_form(codec, epilogue, n, k, tokens, 80);
+    };
+    // Every form has its facts: without them the law would not know it.
+    for (const WeightCodec codec : gen::kCompiledVoltaHmmaCodecs) {
+        for (const char* tile :
+             {" 0 1 0 0 ", " 0 1 1 0 ", " 1 1 0 0 ", " 1 1 1 0 ", " 2 1 0 0 ", " 2 1 1 0 "}) {
+            for (const char* own : {"0", "1"}) {
+                const std::string key = std::string(gen::volta_hmma_format(codec)) + tile + own;
+                check(std::ranges::any_of(rows, [&](const auto& row) { return row.first == key; }),
+                      "facts of vhmma " + key);
+            }
+        }
+    }
+    const auto head = form(WeightCodec::GgmlQ6K, gen::Epilogue::Store, 248320, 2048, 1);
+    check(!head.halves && !head.own, "a head: one team, x converted once");
+    check(form(WeightCodec::GgmlIq2Xxs, gen::Epilogue::AddResidual, 5120, 14336, 8).halves,
+          "two CTAs an SM of a long row: two teams");
+    check(form(WeightCodec::GgmlQ3K, gen::Epilogue::Store, 2048, 1024, 1).own,
+          "a short row of few: the CTAs convert x");
+    check(
+        gen::volta_hmma_form(WeightCodec::GgmlQ6K, gen::Epilogue::Store, 248320, 2048, 1, 80, false)
+            .own,
+        "no room for x converted: the CTAs convert it");
+}
+
+// What a plan reserves for a prompt's decoded weights on Volta (generic_volta_cutlass_sizes.cpp)
+// holds the widest chunk of rows, and no less does: the launch takes its chunk by the same layout.
+void volta_copy() {
+    int calls = 0;
+    for (const int k : {1024, 4096, 5120, 12288, 17408}) {
+        for (const int rows : {2048, 8192, 34816}) {
+            for (const int tokens : {17, 33, 2048}) {
+                for (const bool swiglu : {false, true}) {
+                    const std::size_t planned =
+                        gen::volta_cutlass_workspace_bytes(rows, k, tokens, swiglu);
+                    if (planned == 0) continue; // built without the route
+                    const auto taken = [&](std::size_t room) {
+                        return gen::volta_cutlass_chunk_bytes(rows, k, tokens, swiglu, room);
+                    };
+                    const std::string what = std::to_string(rows) + " x " + std::to_string(k) +
+                                             " T " + std::to_string(tokens);
+                    check(taken(planned) == planned, what + ": the planned room holds the chunk");
+                    check(taken(planned - 1) < planned, what + ": and no less does");
+                    ++calls;
+                }
+            }
+        }
+    }
+    check(calls == 0 || calls == 90, "every call of the decoded copy has its room");
 }
 
 } // namespace
@@ -288,6 +401,8 @@ int main() {
     ring_ctas_by_memory();
     ring_ctas_leave_the_companion_room();
     wide_grids();
+    volta_forms();
+    volta_copy();
 
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";

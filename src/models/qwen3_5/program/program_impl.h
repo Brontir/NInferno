@@ -1,4 +1,5 @@
 #pragma once
+#include "models/qwen3_5/program/planning/graph_profiles.h"
 #include "models/qwen3_5/program/internal.h"
 
 #include "core/arena.h"
@@ -60,6 +61,12 @@ using ReusePath = ninferno::PrefixReusePath;
 
 [[nodiscard]] constexpr bool is_rewrite_checkpoint_restore(ReusePath path) noexcept {
     return path == ReusePath::PrivateTurnClosure || path == ReusePath::PrivateResponseReplay;
+}
+
+// A restore from a checkpoint below the endpoint: what the sequence holds past it goes when the
+// request takes the sequence over.
+[[nodiscard]] constexpr bool is_inner_checkpoint_restore(ReusePath path) noexcept {
+    return is_rewrite_checkpoint_restore(path) || path == ReusePath::PrivateLongAnchor;
 }
 
 [[nodiscard]] constexpr ReusePath restore_path(RewriteCheckpointKind kind) noexcept {
@@ -196,6 +203,8 @@ struct PressureCheckpointRecoveryProjection {
 // The checkpoints a capture replaces: the session's previous one, an anchor, a shared prefix.
 struct CaptureReplacements {
     std::array<std::optional<StateImageHandle>, 3> states;
+    // The one of the sequence's own whose image it goes on in after the capture.
+    std::optional<StateImageHandle> recycled;
 
     [[nodiscard]] std::uint32_t references(StateImageHandle state) const noexcept {
         return static_cast<std::uint32_t>(std::count(states.begin(), states.end(), state));
@@ -217,7 +226,6 @@ struct CheckpointMovePlan {
 
 struct CaptureAssessmentImpl {
     PhysicalDemand demand;
-    PhysicalDelta active_entitlement_delta;
     PhysicalResources capacity_preparation_removed;
     // The capture's own copies: CaptureAssessment::transfer_requirements without checkpoint_moves.
     std::vector<runtime::ContextTransferRequirement> transfers;
@@ -408,6 +416,7 @@ struct DecodeGraphProfile {
 
 struct DecodeGraphTopology {
     std::uint32_t topology_class = 0;
+    std::uint32_t batch_size     = 1;
     DecodeGraphExecutable executable;
     std::optional<std::size_t> installed_profile;
     // CUDA refused an update between its profiles once (reported once; install_graph_profile).
@@ -575,8 +584,6 @@ struct RequestControl {
         return {.tokens = {copy.data(), copy_count}, .match = copy_match, .miss = copies.miss()};
     }
 
-    detail::PhysicalResources active_resources;
-    detail::PhysicalResources optional_resources;
     bool publish_continuation = true;
     // KV lease (kv_lease_window): the largest frontier its entitlement may grow to; set when it can
     // grow no further (the request then finishes where its lease covers, with its output limit),
@@ -735,6 +742,7 @@ public:
                              runtime::CheckpointRef checkpoint) const;
     [[nodiscard]] bool shared_capture_matches(const CaptureOffer& offer,
                                               const SharedPrefixHandle& shared) const;
+    void release_sources(const CaptureOffer& offer);
     void skip_capture(CaptureOffer&& offer);
     [[nodiscard]] runtime::ContextTransactionReserveStatus
     reserve_active_capture(CaptureOffer&& offer, const SharedPrefixHandle* exact_shared,
@@ -779,6 +787,8 @@ public:
     [[nodiscard]] ReleaseResult release_continuation(ContinuationHandle&& continuation) noexcept;
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
+    void copy_checkpoint_ahead();
+    void report_copies_ahead(RuntimeStats& out) const noexcept;
     [[nodiscard]] detail::PhysicalResources admission_capacity() const noexcept;
     [[nodiscard]] bool isolated_request_feasible(const RequestBasePlan& base) const noexcept;
 
@@ -830,6 +840,9 @@ public:
     const bool causal_scoring;
     const std::size_t kv_payload_bytes;
     const std::size_t graph_allowance_bytes;
+    const GraphRules graph_rules;         // of the graphs it captures (planning/graph_profiles.h)
+    std::size_t graph_shapes         = 0; // the executables they took
+    std::size_t graph_shapes_planned = 0; // and the plan has memory for
     const WorkspacePlan workspace_plan;
     const WeightWalkMode weight_walk_mode;
 
@@ -1161,6 +1174,12 @@ private:
     std::uint64_t next_materialization_id_ = 1;
     CudaCompletionEvent context_source_ready_;
     CudaCompletionEvent context_completion_;
+    // copy_checkpoint_ahead's last copy, all it has made, and the moves that needed no other.
+    CudaCompletionEvent copy_ahead_completion_;
+    CudaEventTimer copy_ahead_timer_;
+    std::uint64_t copies_ahead_  = 0;
+    double copies_ahead_seconds_ = 0;
+    std::uint64_t moves_ahead_   = 0;
     // Completion of the last steady speculative commit tail (ReplaySSM fold) on device.stream.
     CudaCompletionEvent speculative_tail_ready_;
     std::vector<TokenId> materialization_ledger_;
@@ -1177,10 +1196,6 @@ private:
         bool replaces_shared = false;
         std::optional<runtime::CheckpointRef> private_replacement;
         std::optional<std::uint32_t> shared_index;
-        // Full pages the owners this capture released shared with its own sequence alone: the
-        // new prefix shares them again at the publication; an abort gives them to the request
-        // (kv_alias_transfers).
-        detail::PhysicalResources deferred_kv_transfer;
         std::uint64_t replacement_generation = 0;
         StateImageHandle source_state;
         StateImageHandle destination_state;
@@ -1191,7 +1206,6 @@ private:
         std::optional<KVActiveSnapshotReservation> text_snapshot;
         std::optional<KVActiveSnapshotReservation> backend_snapshot;
         detail::PhysicalDelta resource_delta;
-        detail::PhysicalDelta active_entitlement_delta;
         detail::PhysicalResources capacity_preparation_removed;
         detail::CaptureReplacements replacements;
         std::uint32_t planned_checkpoint_moves = 0;
@@ -1209,7 +1223,6 @@ private:
         std::vector<MaterializationTransaction::PressureWork> shared_pressure;
         std::vector<MaterializationSharedVictimResult> shared_pressure_results;
         PressureTransition pressure_transition;
-        bool recycles_private_state        = false;
         bool replacement_removed           = false;
         bool prepared                      = false;
         std::uint64_t recycled_state_epoch = 0;
@@ -1304,6 +1317,13 @@ private:
     owner_exclusive_resources(const SequenceState& sequence) const;
     [[nodiscard]] detail::PhysicalResources
     owner_exclusive_resources(const SharedPrefixState& shared) const;
+    // The images of a sequence's checkpoints among them.
+    [[nodiscard]] detail::PhysicalResources
+    checkpoint_exclusive_resources(const SequenceState& sequence) const noexcept;
+    // What the request of a lane holds: the lane, and what its sequence owns alone. Counted when
+    // asked: a page or an image it shares becomes its own whenever the others let go of it, by an
+    // eviction, by a checkpoint they drop or by another request's end.
+    [[nodiscard]] detail::PhysicalResources lane_resources(std::uint32_t lane) const;
     [[nodiscard]] detail::PhysicalResources physical_occupancy() const noexcept;
     // The checkpoint an admission resumes from; an invalid handle without one.
     [[nodiscard]] StateImageHandle
@@ -1330,16 +1350,18 @@ private:
                     std::uint32_t movable) const;
     void plan_checkpoint_moves(detail::PhysicalDemand& demand, detail::CheckpointMovePlan& plan,
                                const detail::PhysicalDelta& pressure = {}) const;
-    // Move the first `planned` of `states`: start the copies on device.transfer_stream (their
-    // number), and publish them. `kept`: the checkpoint whose image the request takes over.
+    void end_copy_ahead(); // copy_checkpoint_ahead's last copy has completed
+    // Move the first `planned` of `states`: start the copies that are not made ahead on
+    // device.transfer_stream (whether one runs there now), and publish them. `kept`: the checkpoint
+    // whose image the request takes over.
     using CheckpointMove = MaterializationTransaction::CheckpointMove;
-    [[nodiscard]] std::uint32_t begin_checkpoint_moves(std::vector<StateImageHandle> states,
-                                                       std::uint32_t planned,
-                                                       std::vector<CheckpointMove>& moves,
-                                                       PressureTransition& transition);
+    [[nodiscard]] bool begin_checkpoint_moves(std::vector<StateImageHandle> states,
+                                              std::uint32_t planned,
+                                              std::vector<CheckpointMove>& moves,
+                                              PressureTransition& transition);
     void publish_checkpoint_moves(std::vector<CheckpointMove>& moves, StateImageHandle kept = {});
     void abort_checkpoint_moves(std::vector<CheckpointMove>& moves) noexcept;
-    // A sequence that runs, or is about to, counts the image of a checkpoint that is its alone.
+    // An admission counts the image of a checkpoint that nobody but its source holds.
     void recount_moved_checkpoint(const SequenceState& sequence, const CheckpointMove& move,
                                   detail::PhysicalResources& optional,
                                   detail::PhysicalResources& active) const;
@@ -1485,15 +1507,7 @@ private:
     [[nodiscard]] SequenceState& active_sequence(std::uint32_t lane);
     [[nodiscard]] const SequenceState& active_sequence(std::uint32_t lane) const;
     [[nodiscard]] bool can_release_continuation_slot_strict(std::uint32_t index) const;
-    void release_continuation_slot_strict(
-        std::uint32_t index, std::optional<std::uint32_t> resharing_lane = std::nullopt,
-        detail::PhysicalResources* resharing_deferred = nullptr) noexcept;
-    [[nodiscard]] std::array<detail::PhysicalResources, kMaximumConcurrency>
-    kv_alias_transfers(const SequenceKVBundle& released,
-                       std::uint32_t released_continuation) const;
-    void apply_kv_alias_transfers(
-        std::array<detail::PhysicalResources, kMaximumConcurrency> transfers,
-        std::optional<std::uint32_t> resharing_lane, detail::PhysicalResources* resharing_deferred);
+    void release_continuation_slot_strict(std::uint32_t index) noexcept;
     void release_continuation_slot_best_effort(std::uint32_t index) noexcept;
     void retire_continuation_slot(std::uint32_t index) noexcept;
     void clear_execution_failure_lanes(std::span<const std::uint32_t> lanes) noexcept;
@@ -1534,10 +1548,8 @@ private:
     [[nodiscard]] bool can_release_shared_prefix_state(std::uint32_t index,
                                                        SharedPrefixSlotRole expected_role) const;
     [[nodiscard]] detail::PhysicalResources
-    release_shared_prefix_state_strict(
-        std::uint32_t index, SharedPrefixSlotRole expected_role,
-        std::optional<std::uint32_t> resharing_lane = std::nullopt,
-        detail::PhysicalResources* resharing_deferred = nullptr) noexcept;
+    release_shared_prefix_state_strict(std::uint32_t index,
+                                       SharedPrefixSlotRole expected_role) noexcept;
     [[nodiscard]] detail::PhysicalResources
     install_private_capture(SequenceState& sequence, const CaptureGroup& group,
                             StateImageHandle checkpoint,
@@ -1876,6 +1888,7 @@ struct PressurePlanningSessionImpl {
     std::uint32_t scratch_generation = 1;
     std::vector<PhysicalCandidateBinding> candidates;
     std::vector<runtime::PlanningCandidateId> candidate_ids;
+    std::unique_ptr<const CapturePressureCandidateImpl> own_capture; // the one of a capture session
     std::vector<Owner> owners;
     std::vector<JointHolding> joint_holdings;
     std::vector<CandidateOptions> candidate_options;

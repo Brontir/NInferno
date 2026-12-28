@@ -310,29 +310,25 @@ void divide_by_token(std::span<double> outputs, std::span<const double> sizes, b
 quantized_weight::PackedWeight make_q4_g64_fp16_weight(std::int32_t n, std::int32_t k,
                                                        std::uint32_t seed) {
     return quantized_weight::make_patterned_weight(QType::Q4_G64_FP16, n, k, seed,
-                                                   {quantized_weight::RowSplitScalePattern::Small,
-                                                    quantized_weight::RowSplitCodePattern::Hashed});
+                                                   {quantized_weight::RowSplitScalePattern::Small});
 }
 
 quantized_weight::PackedWeight make_q5_g64_fp16_weight(std::int32_t n, std::int32_t k,
                                                        std::uint32_t seed) {
     return quantized_weight::make_patterned_weight(QType::Q5_G64_FP16, n, k, seed,
-                                                   {quantized_weight::RowSplitScalePattern::Small,
-                                                    quantized_weight::RowSplitCodePattern::Hashed});
+                                                   {quantized_weight::RowSplitScalePattern::Small});
 }
 
 quantized_weight::PackedWeight make_q6_g64_fp16_weight(std::int32_t n, std::int32_t k,
                                                        std::uint32_t seed) {
     return quantized_weight::make_patterned_weight(QType::Q6_G64_FP16, n, k, seed,
-                                                   {quantized_weight::RowSplitScalePattern::Small,
-                                                    quantized_weight::RowSplitCodePattern::Hashed});
+                                                   {quantized_weight::RowSplitScalePattern::Small});
 }
 
 quantized_weight::PackedWeight make_q8_g32_fp16_weight(std::int32_t n, std::int32_t k,
                                                        std::uint32_t seed) {
     return quantized_weight::make_patterned_weight(QType::Q8_G32_FP16, n, k, seed,
-                                                   {quantized_weight::RowSplitScalePattern::Small,
-                                                    quantized_weight::RowSplitCodePattern::Hashed});
+                                                   {quantized_weight::RowSplitScalePattern::Small});
 }
 
 quantized_weight::PackedWeight make_nvfp4_weight(std::int32_t n, std::int32_t k,

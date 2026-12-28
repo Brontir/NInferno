@@ -163,25 +163,33 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
 // The ring schedule of a call: the int8 one (heuristic_ring) where the policy has int8
 // activations, else the 16-bit one.
 int ring_call_schedule(const Problem& problem, std::int32_t tokens);
-// The ring tile's schedule for a verify it takes whole, a call of ring_verify_min_tokens to a pass
-// of it: the int8 one (heuristic_ring) where the policy has int8 activations, the 16-bit one under
-// an A16 policy. No ranking there: one kernel for every int8 call is within 0.1 % of the best pick
-// among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti). nullopt: the call is ranked.
-// Of the problem alone: whether the tile reads the weight is route_admits'.
-std::optional<int> ring_verify_schedule(const Problem& problem, std::int32_t tokens);
+// The ring tile's schedule where a verify's width lies in the band of its format, of
+// ring_verify_min_tokens to a pass of the tile, whatever the call's work.
+std::optional<int> ring_verify_band(const Problem& problem, std::int32_t tokens);
+// Whether it does, and the tile reads the weight.
+bool ring_verify_reads(const Problem& problem, const Weight& weight, std::int32_t tokens);
+// The ring tile's schedule for a verify it takes whole, a call of its band with the work for it
+// (ring_verify_takes): the int8 one (heuristic_ring) where the policy has int8 activations, the
+// 16-bit one under an A16 policy. No ranking there: one kernel for every int8 call is within 0.1 %
+// of the best pick among all of them (RTX 3060, 4070 Ti SUPER, 4090, 5070 Ti). nullopt: the call is
+// ranked. Of the problem alone: whether the tile reads the weight is route_admits'.
+//   `followed`: a companion of the graph reads the weight ahead of the call where the tile takes it
+// (Ask::followed). Past kRingContestedTokens the int8 tile takes such a call whatever its work.
+std::optional<int> ring_verify_schedule(const Problem& problem, std::int32_t tokens, bool followed);
 // Its route, where the tile reads the weight.
 std::optional<Route> ring_verify_route(const Problem& problem, const Weight& weight,
-                                       std::int32_t tokens);
+                                       std::int32_t tokens, bool followed);
 // Its route for a call of the prefill profile that one pass of it holds, where the policy has int8
 // activations: such a call waits for the weights, and the tile reads them in the longest runs. A
 // wider one is the wide tile's (generic_wide.h).
 std::optional<Route> ring_prefill_route(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens);
-// Whether the dispatch can give a call of the width to the schedule: under the invariant profile
+// Whether the dispatch can give a call of the width to the schedule, on a device that has the
+// tile's instructions: under the invariant profile
 // the 16-bit one at every width; in a prefill the one of ring_prefill_route; else the one of
-// ring_verify_schedule where the tile takes the verify whole, and any of them on the tile's eight
-// columns, where it is a candidate of the ranking. A plan reserves the tile's workspace for these
-// widths alone (ring_capacity_bytes).
+// ring_verify_schedule where the tile takes the verify whole, on a board whose rounds may have a
+// companion as beside it, and any of them on the tile's eight columns, where it is a candidate of
+// the ranking. A plan reserves the tile's workspace for these widths alone (ring_capacity_bytes).
 bool ring_dispatched(int schedule, const Problem& problem, std::int32_t tokens);
 // Its int8 schedule for a call no fit ranks: kRingSplit on GA10x where its tiles fill the SMs,
 // else kRingA8.
@@ -217,9 +225,9 @@ bool bf16_mma_native();
 // token tiles or more whose tiles give every SM at least one CTA; nullopt otherwise.
 std::optional<Route> nvfp4_tiled_route(const Problem& problem, const Weight& weight, int classes,
                                        std::int32_t tokens);
-// Volta's HMMA route of the verify widths (1..volta_hmma_max_tokens(speed) tokens of Q4_K / Q5_K /
-// Q6_K, Q8 G32 or NVFP4 without tensor mma.sync, outside the vector kernel's and R8's widths);
-// nullopt elsewhere. `speed`: the call's profile (32 under the speed profile, 16 otherwise).
+// Volta's HMMA route of the verify widths (1..volta_hmma_max_tokens(speed) tokens of a format of
+// volta_hmma_codec without tensor mma.sync, outside the vector kernel's and R8's widths); nullopt
+// elsewhere. `speed`: the call's profile.
 std::optional<Route> volta_hmma_route(const Problem& problem, const Weight& weight,
                                       std::int32_t tokens, bool speed = volta_speed_profile());
 // The maintainer's route pin for the call's band (ops/route_pins.h), where its family can compute

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ops/softmax_attention/dense/causal_cache/plan_rules.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ops/softmax_attention/common/causal_partition.h"
 
@@ -50,5 +51,28 @@ Int8KvCausalPlan make_int8_kv_causal_plan(int heads, int kv_heads, int width, in
                                           int multiprocessor_count);
 std::size_t int8_kv_workspace_bytes(int heads, int kv_heads, int batch, int min_width,
                                     int max_width, CausalAttentionExecutionEnvelope envelope, int multiprocessor_count);
+
+// The narrow split's kernel against the other tile of the invariant route profile. A CTA of that
+// tile has the rows of eight tokens over a split, 50 to 60 us at 512 keys however few they are; the
+// narrow split's has sixteen rows, for a fifth to a third of it. The other tile is the faster one
+// only where its CTAs are full of rows and the call needs more turns of the card than this many, in
+// halves, for each of the other tile's: 4.5 on GDDR6, 3 on GDDR7. On 1792 calls of eight boards (3
+// to 16 tokens, 1 to 28 thousand keys, four geometries) three are 2 to 3 % slower than with the
+// other tile, none more, and all together take 0.3 % more than with the better one of each.
+inline constexpr int kInt8NarrowSplitHalfTurns = NINFERNO_BUILD_ARCH >= 120 ? 6 : 9;
+
+inline bool int8_kv_narrow_split_takes(int width, int group, int kv_heads, int batch, int splits,
+                                       int multiprocessor_count) {
+    constexpr int tokens  = Int8KvCausalPlan::kTokenTile;
+    const int tiles       = causal_narrow_split_tiles(width, group);
+    const int token_tiles = (width + tokens - 1) / tokens;
+    if (tiles == 0) return false;
+    if (16 * tiles < tokens * group * token_tiles) return true;
+    const std::int64_t share = std::int64_t{batch} * kv_heads * splits;
+    const std::int64_t held =
+        std::int64_t{int8_kv_token_tile_ctas_per_sm(group)} * multiprocessor_count;
+    const std::int64_t turns = (share * token_tiles + held - 1) / held; // the other tile's
+    return 2 * share * tiles <= kInt8NarrowSplitHalfTurns * turns * multiprocessor_count;
+}
 
 } // namespace ninferno::ops::detail

@@ -339,13 +339,14 @@ void run_q8(const Options& options, bench::L2FlushBuffer& flush, cudaStream_t st
     const std::int32_t max_tokens = *std::max_element(options.tokens.begin(), options.tokens.end());
     bench::PackedQuantizedWeight parent =
         bench::make_row_split_weight(QType::Q8_G32_FP16, kOutputRows, kHidden, kHidden, 505U);
+    const auto workspace_capacity = [](std::int32_t tokens) {
+        return ops::gdn_input_proj_workspace_capacity_bytes(
+            QType::Q8_G32_FP16, kOutputRows, kHidden, ops::LinearPolicy::A16Only, tokens, tokens);
+    };
+    WorkspaceArena workspace(std::max<std::size_t>(workspace_capacity(max_tokens), 256));
     DeviceBuffer input = bench::make_bf16(static_cast<std::size_t>(kHidden) * max_tokens, 103U);
     DeviceBuffer qkv(static_cast<std::size_t>(kQkvRows) * max_tokens * 2);
     DeviceBuffer z(static_cast<std::size_t>(kZRows) * max_tokens * 2);
-    WorkspaceArena workspace(std::max<std::size_t>(
-        256,
-        ops::gdn_input_proj_workspace_capacity_bytes(QType::Q8_G32_FP16, kOutputRows, kHidden,
-                                                     ops::LinearPolicy::A16Only, 1, max_tokens)));
     const auto make_launch = [&](std::int32_t tokens) {
         return [&, tokens](cudaStream_t launch_stream) {
             Tensor x(input.p, DType::BF16, {kHidden, tokens});
@@ -354,10 +355,6 @@ void run_q8(const Options& options, bench::L2FlushBuffer& flush, cudaStream_t st
             ops::gdn_input_proj(x, parent.weight, tqkv, tz, ops::LinearPolicy::A16Only, workspace,
                                 launch_stream);
         };
-    };
-    const auto workspace_capacity = [](std::int32_t tokens) {
-        return ops::gdn_input_proj_workspace_capacity_bytes(
-            QType::Q8_G32_FP16, kOutputRows, kHidden, ops::LinearPolicy::A16Only, tokens, tokens);
     };
     measure_points(options, "q8", "a16", kHidden, kOutputRows, parent.model_weight_bytes(),
                    workspace_capacity, make_launch, flush, stream, results);

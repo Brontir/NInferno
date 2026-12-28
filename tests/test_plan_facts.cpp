@@ -157,26 +157,28 @@ int gguf_qwen35() {
     failures += check(s.model.weight_elements == 0 &&
                           s.model.bits_per_weight(8) == (s.model.params > 0 ? 64 / s.model.params : 0),
                       "a split part's elements unknown: the parameter count");
-    // Its part 0's token table kept whether or not it is the head (complete_split_gguf_head
-    // settles the tie from the later parts; Codex on #199).
+    // Its part 0's token table kept whether or not it is the head (Codex on #199).
     GgufFile split0 = split;
     split0.tensors.erase(split0.tensors.begin() + 1); // output.weight in a later part
     const auto s0   = pr::plan_facts_of_gguf(split0, 17000000000ULL);
     failures += same(s0.model.token_table_bytes, 1000, "split part 0's token table");
     failures += same(s0.model.head_bytes, 0, "split part 0: the head not known");
     failures += same(s0.model.embedding_bytes, 0, "split part 0: the embedding not known");
-    // Its parameter count, left out while the tie is unknown, from the geometry once settled
-    // (complete_split_gguf_head; Opus on #202): the untied count of the part naming its head,
-    // the token table once less when tied.
     failures += check(s0.model.params == 0 && s.model.params > 0, "split part 0: params unknown");
-    const double table = 5120.0 * 248320;
-    failures += check(std::abs(pr::params_of_geometry(s0, false) - s.model.params) <
-                              1e-9 * s.model.params &&
-                          std::abs(pr::params_of_geometry(s0, true) - (s.model.params - table)) <
-                              1e-9 * s.model.params,
-                      "split params from the geometry " +
-                          std::to_string(pr::params_of_geometry(s0, false)) + " vs " +
-                          std::to_string(s.model.params));
+    // Its parts read together are the file before it was cut: a first part of metadata alone
+    // (gguf-split --no-tensor-first-split), the table and the layers in the others.
+    GgufFile first = split, second, third;
+    first.tensors.clear();
+    second.tensors        = {file.tensors.begin(), file.tensors.begin() + 1};
+    third.tensors         = {file.tensors.begin() + 1, file.tensors.end()};
+    const GgufFile joined = ninferno::convert::join_gguf_parts({first, second, third});
+    failures += check(pr::plan_facts_json(pr::plan_facts_of_gguf(joined, 17000000000ULL)) ==
+                          pr::plan_facts_json(pr::plan_facts_of_gguf(file, 17000000000ULL)),
+                      "a split file's parts together are the whole file");
+    const GgufFile short_of_one = ninferno::convert::join_gguf_parts({first, second});
+    failures += check(pr::plan_facts_of_gguf(short_of_one, 17000000000ULL).model.weight_basis ==
+                          rt::WeightBasis::FileSize,
+                      "a part missing: the listed size stands");
 
     // Routed expert banks as stored (*_exps), the trunk's and the MTP layers' apart (Codex on
     // #199: a mixed-quant model's experts are not their parameter share of the bytes).
@@ -1003,6 +1005,19 @@ int inkling2() {
     failures += same(f.model.state.kv_heads, 8, "inkling2 kv heads");
     failures += same(f.model.state.window, 1024U, "inkling2 window");
     failures += same(f.model.recurrent_conv_bytes, 48ULL * 3 * 6656 * 4, "inkling2 conv bytes");
+    // What a token runs beyond each layer once: the core's 12 layers twice more, over 24 layers.
+    // The parameters stay the weights' (24 layers); a token's linears run by its 48 visits.
+    failures += same(f.shape.revisit_share, 1.0, "inkling2 revisits over its layers");
+    double runs = 0;
+    for (const auto& l : f.model.linears) { runs += l.expert ? 0 : l.per_token; }
+    failures += same(runs, 2.0 * 48, "inkling2 attention linears a token: two a visit");
+    json once           = config;
+    once["loop_config"] = {{"core_start", 6}, {"core_end", 18}, {"num_passes", 1}};
+    const auto unlooped = pr::plan_facts_of_config(once, 1, rt::WeightBasis::Artifact);
+    failures += same(unlooped.shape.revisit_share, 0.0, "one pass: every layer once");
+    failures += same(unlooped.model.params, f.model.params, "the loop adds no weights");
+    failures += same(unlooped.shape.active_params, f.shape.active_params,
+                     "nor a parameter to the layers a token runs, each counted once");
     // The same model from its GGUF header (llama.cpp's inkling2 keys).
     json swa = json::array();
     for (int i = 0; i < 24; ++i) { swa.push_back(i % 6 != 5); }
@@ -1025,6 +1040,7 @@ int inkling2() {
     failures += same(g.model.state.full_layers, 8U, "inkling2 gguf full visits");
     failures += same(g.model.state.sliding_layers, 40U, "inkling2 gguf sliding visits");
     failures += same(g.model.state.conv_channels, 6656, "inkling2 gguf convolution channels");
+    failures += same(g.shape.revisit_share, 1.0, "inkling2 gguf revisits over its layers");
     return failures;
 }
 
@@ -1151,8 +1167,8 @@ int model_types() {
         md["general.architecture"] = arch;
         return pr::plan_model_type_of_gguf(md);
     };
-    for (const char* dense : {"llama", "qwen2", "qwen3", "granite", "olmo2", "smollm3", "mistral3",
-                              "phi3", "muse-glimmer"}) {
+    for (const char* dense : {"llama", "qwen2", "qwen3", "qwen3vl", "granite", "olmo2", "smollm3",
+                              "mistral3", "phi3", "muse-glimmer"}) {
         failures += same(gguf(dense), std::string("dense_decoder"), std::string("gguf ") + dense);
     }
     failures += same(gguf("qwen3moe"), std::string("moe_decoder"), "gguf qwen3moe");
@@ -1208,20 +1224,20 @@ int boards() {
     // board has no mma.sync tiles, a Turing RTX board has them.
     if (tu116) {
         const auto key = pr::gpu_key_of(*tu116);
-        failures += check(key.mma_slow && !ninferno::spec::card_rates(key).mma_tiles,
-                          "a GTX 16 board's key: mma_slow, no mma.sync tiles");
+        failures += check(key.mma_slow && !ninferno::spec::card_rates(key).known(),
+                          "a GTX 16 board's key: mma_slow, no kernel's price its own");
     }
     if (const auto gtx = pr::plan_device_of_board("0x2182", &error)) {
         const auto key = pr::gpu_key_of(*gtx);
-        failures += check(key.mma_slow && !ninferno::spec::card_rates(key).mma_tiles,
-                          "the GTX 1660 Ti's key: mma_slow, no mma.sync tiles");
+        failures += check(key.mma_slow && !ninferno::spec::card_rates(key).known(),
+                          "the GTX 1660 Ti's key: mma_slow, no kernel's price its own");
     } else {
         failures += check(false, "the GTX 1660 Ti by its PCI id: " + error);
     }
     if (const auto rtx = pr::plan_device_of_board("2080 ti", &error)) {
         const auto key = pr::gpu_key_of(*rtx);
-        failures += check(!key.mma_slow && ninferno::spec::card_rates(key).mma_tiles,
-                          "the RTX 2080 Ti's key: mma.sync tiles");
+        failures += check(!key.mma_slow && ninferno::spec::card_rates(key).known(),
+                          "the RTX 2080 Ti's key: its rates known");
     } else {
         failures += check(false, "the RTX 2080 Ti by name: " + error);
     }
@@ -1829,6 +1845,93 @@ int artifact_bank_formats() {
     return failures;
 }
 
+// One file a quantization with the engram inside (synthetic0x's, OpenUncensored's and others'
+// builds of the 35B). The engram is a third to a half of the file, a start keeps it in host memory,
+// and its width follows the label only loosely. `metadata`: the header's.
+int qwen4_files(const json& metadata) {
+    int failures             = 0;
+    namespace gg             = ninferno::convert::ggml;
+    constexpr double kGiB    = 1024.0 * 1024.0 * 1024.0;
+    constexpr double kLayers = 35.1e9; // the elements of everything but the engram
+
+    struct Build {
+        const char* quant;
+        int bits;
+        double file, engram; // GiB
+        std::uint32_t type;
+    };
+
+    const std::vector<Build> builds = {
+        {"Q8_0", 8, 55.32, 20.27, gg::Q8_0},   {"Q6_K", 6, 47.51, 20.27, gg::Q8_0},
+        {"Q5_K_M", 5, 36.84, 13.11, gg::Q5_0}, {"Q4_K_M", 4, 33.53, 13.11, gg::Q5_0},
+        {"Q3_K_M", 3, 27.05, 10.73, gg::Q4_0}, {"IQ2_M", 2, 22.40, 10.73, gg::Q4_0},
+        {"IQ1_M", 1, 19.25, 10.73, gg::Q4_0}};
+    const auto bytes = [](double gib) { return static_cast<std::uint64_t>(gib * kGiB); };
+    const auto head  = [&](const Build& b) {
+        GgufFile file;
+        file.metadata = metadata;
+        file.tensors  = {
+            tensor("per_layer_token_embd.weight", {128, 160003584}, b.type, bytes(b.engram)),
+            tensor("blk.0.attn_qkv.weight", {2048, 17138672}, gg::Q4_K,
+                     bytes(b.file) - bytes(b.engram))};
+        return file;
+    };
+    const auto shape = pr::plan_facts_of_gguf(head(builds.back()), bytes(builds.back().file));
+    failures += same(shape.model.host_table_bytes, bytes(10.73), "the engram inside a file");
+    failures += check(std::abs(shape.model.weight_elements / kLayers - 1) < 1e-3,
+                      "the engram's rows are no weights of a layer");
+    failures += check(std::abs(pr::quant_option_of(shape).bits_per_weight -
+                               (19.25 - 10.73) * kGiB * 8 / kLayers) < 0.01,
+                      "a file's bits are its layers' (2.1, not 3.0)");
+    // The engram alone, whatever the file is called: the geometry of a model and no layer of it.
+    GgufFile alone = head(builds.back());
+    alone.tensors.pop_back();
+    failures += check(!pr::table_of_gguf_header(alone, bytes(10.73)).refused.empty() &&
+                          pr::table_of_gguf_header(head(builds.back()), 1).refused.empty(),
+                      "a file without a layer is refused");
+    std::vector<pr::QuantListing> listing;
+    for (const Build& b : builds) {
+        listing.push_back(
+            {.quant = b.quant, .format = "gguf", .bytes = bytes(b.file), .bits = b.bits});
+    }
+    pr::DryRunInputs inputs;
+    inputs.device                 = *pr::plan_device_of_board("RTX 4090", nullptr);
+    inputs.gpu                    = pr::gpu_key_of(inputs.device);
+    const pr::LaunchPlanOptions o = pr::launch_options({.spec = "none"});
+    inputs.options                = o.options;
+    inputs.ask                    = o.ask;
+    std::vector<std::string> read;
+    const pr::QuantPlan plan =
+        pr::plan_quants_read(shape, listing, inputs, [&](const std::string& quant) {
+            read.push_back(quant);
+            for (const Build& b : builds) {
+                if (b.quant == quant) {
+                    return std::optional(pr::table_of_gguf_header(head(b), bytes(b.file)));
+                }
+            }
+            return std::optional<pr::GgufTensorTable>();
+        });
+    const std::string picked = plan.chosen ? plan.rows[*plan.chosen].listing.quant : "nothing";
+    failures += same(picked, std::string("Q4_K_M"), "the largest whose layers fit 24 GB");
+    // At an engram of the smallest file's size Q3_K_M is the largest that fits: its header is read,
+    // then the one above it for as long as that becomes the pick.
+    failures += check(read == std::vector<std::string>{"Q3_K_M", "Q4_K_M", "Q5_K_M"},
+                      "the headers up to the first above the pick are read");
+    for (std::size_t i = 0; i < builds.size(); ++i) {
+        const double engram = has(read, builds[i].quant) ? builds[i].engram : 10.73;
+        failures += same(pr::row_facts(shape, plan.rows[i]).model.host_table_bytes, bytes(engram),
+                         std::string(builds[i].quant) + ": its own engram, or the smallest file's");
+    }
+    // A split build keeps it in its last part; one cut by size does not.
+    pr::QuantRow split;
+    split.weight_bytes            = bytes(26.76);
+    split.listing.last_part_bytes = bytes(12.0);
+    failures += same(pr::row_host_table(shape, split), bytes(12.0), "a last part of its own");
+    split.listing.last_part_bytes = bytes(3.0);
+    failures += same(pr::row_host_table(shape, split), bytes(10.73), "a last part of layers");
+    return failures;
+}
+
 // Qwen4-35B-A3B from its Hugging Face config (Qwen/Qwen4-35B-A3B-FP8's text_config, trimmed) and
 // from the converter's text config: the family, the QSA pooled-key width (head_dim / ratio), the
 // PLE history, the hyper-connection streams and the engram table's bytes.
@@ -1960,6 +2063,7 @@ int qwen4() {
     failures += same(g.model.state.indexer_width, 32, "qwen4 gguf indexer width");
     failures += same(g.model.state.hc_streams, 4, "qwen4 gguf streams");
     failures += same(g.model.state.ple_conv_rows, 10, "qwen4 gguf PLE history rows + the aux row");
+    failures += qwen4_files(gguf);
     return failures;
 }
 

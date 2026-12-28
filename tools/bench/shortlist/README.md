@@ -205,9 +205,10 @@ traces, and repeat the check when the deployment or workload changes.
   SM count, PCI product and chip against the bound CUDA device.
   SM80 supports measured tables without a relative ranker. Use `--adaptive` or `--race`
   to visit all admitted schedules when the relative fit is inactive.
-* Fused GGML gate/up products use their existing admission policy. Measurements of the
-  individual Store projections do not score or control the pair. Startup inventory alone
-  cannot establish whether a separate Store call actually ran.
+* A gate and an up weight that the evidence walk runs as a pair on one of ggml's kernels stay a
+  pair: the measurement of a Store projection alone does not part them, and where it names that
+  kernel for both halves it makes them one. Startup inventory alone cannot establish whether a
+  separate Store call actually ran.
 * The table is keyed to a board class and projection shapes. A `ninferno-shortlist/2`
   table also names the dense kernel build that timed it and the model it was prepared with.
   Startup refuses it on a binary with other dense kernels and for another model's artifact.

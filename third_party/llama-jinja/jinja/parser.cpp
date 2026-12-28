@@ -6,6 +6,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace jinja {
@@ -18,7 +19,8 @@ static bool is_type(const statement_ptr& ptr) {
 
 class parser {
     const std::vector<token>& tokens;
-    size_t current = 0;
+    size_t current  = 0;
+    bool names_loop = false; // the name `loop` has come up in the loop body being read
 
     std::string source; // for error reporting
 
@@ -291,8 +293,11 @@ private:
         statements body;
         statements alternate;
 
-        // Keep going until we hit {% endfor or {% else
+        // Keep going until we hit {% endfor or {% else. The name `loop` is this loop's in the body
+        // alone: before and behind it, it is the one's around.
+        const bool outer_names_loop = std::exchange(names_loop, false);
         while (!is_statement({"endfor", "else"})) { body.push_back(parse_any()); }
+        const bool body_names_loop = std::exchange(names_loop, outer_names_loop);
 
         if (is_statement({"else"})) {
             ++current; // consume {%
@@ -301,7 +306,7 @@ private:
             while (!is_statement({"endfor"})) { alternate.push_back(parse_any()); }
         }
         return mk_stmt<for_statement>(start_pos, std::move(loop_var), std::move(iterable),
-                                      std::move(body), std::move(alternate));
+                                      std::move(body), std::move(alternate), body_names_loop);
     }
 
     statement_ptr parse_expression() {
@@ -447,7 +452,8 @@ private:
     }
 
     statement_ptr parse_filter_expression() {
-        auto operand = parse_call_member_expression();
+        // Filters bind outside a sign: -n|abs is (-n)|abs.
+        auto operand = parse_unary_expression();
         while (is(token::pipe)) {
             size_t start_pos = current;
             ++current; // consume pipe
@@ -456,6 +462,18 @@ private:
             operand = mk_stmt<filter_expression>(start_pos, std::move(operand), std::move(filter));
         }
         return operand;
+    }
+
+    // A sign where an operand is expected: -x, x[:-n], a if b else -1. The lexer reads one after
+    // any name as binary, `else` and `and` included; here no left operand waits for it.
+    statement_ptr parse_unary_expression() {
+        if (is(token::unary_operator) ||
+            (is(token::additive_binary_operator) && peek().value != "~")) {
+            size_t start_pos = current;
+            auto op          = next();
+            return mk_stmt<unary_expression>(start_pos, op, parse_unary_expression());
+        }
+        return parse_call_member_expression();
     }
 
     statement_ptr parse_call_member_expression() {
@@ -570,6 +588,7 @@ private:
             return mk_stmt<string_literal>(start_pos, val);
         }
         case token::identifier:
+            names_loop = names_loop || t.value == "loop";
             return mk_stmt<identifier>(start_pos, t.value);
         case token::open_paren: {
             auto expr = parse_expression_sequence();

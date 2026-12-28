@@ -25,8 +25,9 @@ struct MaterializationCheckpointPolicy {
     RetentionClass retention_class     = RetentionClass::RecentPrivate;
     std::uint64_t selected_hit_count   = 0;
     std::uint64_t last_hit_epoch       = 0;
-    std::uint32_t demand_mask          = 0;
-    std::uint32_t own_demand           = 0;
+    PortfolioDemandMask demand_mask    = 0;
+    PortfolioDemandMask own_demand     = 0;
+    std::uint32_t use_share            = kPaceUnit; // ContextPortfolioCheckpointValue::use_share
     std::uint64_t rebuild_ns           = 0;
     std::uint64_t baseline_recovery_ns = 0;
 };
@@ -72,6 +73,7 @@ public:
         std::span<const PlanningOwnerId> shared_owner_ids;
         std::span<const MaterializationOwnerPolicy> owner_policy;
         std::span<const MaterializationCheckpointPolicy> checkpoint_policy;
+        PortfolioDemandUses demand_uses;
     };
 
     struct Result {
@@ -233,6 +235,7 @@ public:
             pressure.shared_owners.size() != pressure.shared_owner_ids.size()) {
             throw std::logic_error("materialization pressure owner arrays are not aligned");
         }
+        demand_uses_ = pressure.demand_uses;
         begin_guidance(pressure.owner_policy, pressure.checkpoint_policy);
         auto session = program.begin_pressure_planning(
             candidate_handles, candidate_ids, pressure.private_owners, pressure.private_owner_ids,
@@ -1069,10 +1072,12 @@ private:
                 {.owner                = policy.owner,
                  .demand_mask          = policy.demand_mask,
                  .own_demand           = policy.own_demand,
+                 .use_share            = policy.use_share,
                  .rebuild_ns           = policy.rebuild_ns,
                  .baseline_recovery_ns = policy.baseline_recovery_ns});
         }
-        portfolio_loss_.begin(portfolio_owner_scratch_, portfolio_checkpoint_scratch_);
+        portfolio_loss_.begin(portfolio_owner_scratch_, portfolio_checkpoint_scratch_,
+                              demand_uses_);
     }
 
     [[nodiscard]] GuidanceCost
@@ -1239,6 +1244,7 @@ private:
                 .owner                = policy.owner,
                 .demand_mask          = policy.demand_mask,
                 .own_demand           = policy.own_demand,
+                .use_share            = policy.use_share,
                 .rebuild_ns           = policy.rebuild_ns,
                 .baseline_recovery_ns = policy.baseline_recovery_ns,
                 .target_recovery_ns   = target_recovery,
@@ -1251,8 +1257,8 @@ private:
                     std::max(cost.newest_affected_hit_epoch, policy.last_hit_epoch);
             }
         }
-        const ContextPortfolioValueResult portfolio =
-            portfolio_value_.fold(portfolio_owner_scratch_, portfolio_checkpoint_scratch_);
+        const ContextPortfolioValueResult portfolio = portfolio_value_.fold(
+            portfolio_owner_scratch_, portfolio_checkpoint_scratch_, demand_uses_);
         if (portfolio.saturated && portfolio_degraded) {
             cost.future_loss_ns = std::numeric_limits<std::uint64_t>::max();
         } else {
@@ -1405,6 +1411,7 @@ private:
     BoundedTargetLedger target_ledger_;
     std::vector<CombinedImpact> impact_scratch_;
     ContextPortfolioValue portfolio_value_;
+    PortfolioDemandUses demand_uses_; // of the search
     ContextPortfolioLoss portfolio_loss_;
     std::vector<ContextPortfolioOwnerPolicy> portfolio_owner_scratch_;
     std::vector<ContextPortfolioCheckpointValue> portfolio_checkpoint_scratch_;

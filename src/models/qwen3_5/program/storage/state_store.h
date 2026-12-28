@@ -109,6 +109,12 @@ private:
 // a conversation alone on the server two copies out and one back at each turn, all before the first
 // token (#1639). Given to checkpoints that admission could not move, they left the late requests of
 // a burst waiting for a finish (#1633).
+//
+// Nobody waits for the copy, though. The next checkpoint to move is copied to Host as soon as no
+// image is free, while a round or a prompt runs or the Engine idles (StateImageStore::CopyAhead):
+// its move only takes the image. Copied when the image was needed, the checkpoints made a request
+// wait twice before its first token, for its own image and for its capture's: 4 of the 11.4 ms of a
+// short prompt (Qwen3.5 4B, 25 MiB an image, RTX 5070 Ti).
 
 // Checkpoints that move to Host for `wanted` Device images, of `movable` ones in the order above.
 // Fewer than it lacks: an admission waits for one of the running requests.
@@ -304,6 +310,7 @@ public:
             }
             object.host_slot.reset();
         }
+        forget_copy_ahead(handle);
         object.role = StateImageRole::ActiveMutable;
     }
 
@@ -395,6 +402,7 @@ public:
             object.destination_pinned || has_pending_replica(object)) {
             throw std::logic_error("StateImage checkpoint is not thawable");
         }
+        forget_copy_ahead(handle);
         object.frontier.reset();
         object.role = StateImageRole::ActiveMutable;
     }
@@ -412,6 +420,7 @@ public:
         if (!can_recycle_checkpoint_destination(handle)) {
             throw std::logic_error("StateImage checkpoint is not recyclable as a destination");
         }
+        forget_copy_ahead(handle);
         Object& object               = require(handle);
         const std::uint64_t epoch    = object.content_epoch;
         object.checkpoint_references = 0;
@@ -548,10 +557,18 @@ public:
             object.source_pins == std::numeric_limits<std::uint32_t>::max()) {
             return std::nullopt;
         }
-        std::optional<qwen3_5::HostStateSlotHandle> target = host_->allocate();
+        const bool ahead = has_copy_ahead(source);
+        if (ahead && !host_->count_spare(*ahead_->slot)) { return std::nullopt; }
+        const std::optional<qwen3_5::HostStateSlotHandle> target =
+            ahead ? ahead_->slot : host_->allocate();
         if (!target) { return std::nullopt; }
+        if (ahead) {
+            ahead_->slot.reset();
+            forget_copy_ahead(source);
+        }
         const std::uint64_t transfer = next_transfer();
         object.pending_host_slot     = *target;
+        object.pending_host_copied   = ahead;
         object.transfer_id           = transfer;
         object.destination_pinned    = true;
         ++object.source_pins;
@@ -559,6 +576,8 @@ public:
                                   source);
     }
 
+    // `stream`: the one the copies ahead run on. A checkpoint copied ahead has its copy in front of
+    // whatever is enqueued there now.
     void enqueue_device_to_host(const StateImageTransfer& transfer, cudaStream_t stream) {
         validate_transfer(transfer);
         Object& object = require(transfer.source_);
@@ -566,6 +585,7 @@ public:
             !object.device_slot || !object.pending_host_slot) {
             throw std::logic_error("StateImage Device-to-Host transfer is not enqueueable");
         }
+        if (object.pending_host_copied) { return; }
         device_->copy_to_host(*object.device_slot, host_->writable_view(*object.pending_host_slot),
                               stream, object.frontier);
     }
@@ -661,6 +681,7 @@ public:
         case StateTransferDirection::DeviceToHost:
             source.host_slot = source.pending_host_slot;
             source.pending_host_slot.reset();
+            source.pending_host_copied = false;
             if (!keep_source_replica) {
                 return_device_slot(*source.device_slot);
                 source.device_slot.reset();
@@ -706,8 +727,9 @@ public:
                 (void)host_->release(*source.pending_host_slot);
             }
             source.pending_host_slot.reset();
-            source.destination_pinned = false;
-            source.transfer_id        = 0;
+            source.pending_host_copied = false;
+            source.destination_pinned  = false;
+            source.transfer_id         = 0;
         } else {
             if (destination.pending_device_slot) {
                 return_device_slot(*destination.pending_device_slot);
@@ -723,8 +745,63 @@ public:
         consume(transfer);
     }
 
+    // The copy of the checkpoint that moves next, made before somebody waits for it (the rule is
+    // above). It lies in the spare slot of the Host pool, which nothing counts: until the
+    // checkpoint moves it is on Device alone to every plan (residency), and its move takes a Host
+    // slot like any other. reserve_device_to_host then gives it the slot the copy lies in. The copy
+    // of an image that is written again or given up is forgotten. One at a time.
+    //
+    // The checkpoint to copy now: the one used longest ago, where no Device image is free, it has
+    // no Host replica and is not copied yet. None while a copy runs.
+    [[nodiscard]] std::optional<StateImageHandle> next_copy_ahead() const noexcept {
+        if (host_ == nullptr || !host_->has_spare() || free_device_count_ != 0 || copying_ahead()) {
+            return std::nullopt;
+        }
+        const Object* first = nullptr;
+        for (const Object& object : objects_) {
+            if (can_leave_device(object) &&
+                (first == nullptr || object.last_use < first->last_use)) {
+                first = &object;
+            }
+        }
+        if (first == nullptr || first->host_slot) { return std::nullopt; }
+        const StateImageHandle image(this, static_cast<std::uint32_t>(first - objects_.data()),
+                                     first->generation);
+        return has_copy_ahead(image) ? std::nullopt : std::optional(image);
+    }
+
+    // `image`: next_copy_ahead's. After all that wrote it, as the caller orders `stream`.
+    void begin_copy_ahead(StateImageHandle image, cudaStream_t stream) {
+        const Object& object = require(image);
+        if (copying_ahead() || !can_leave_device(object) || object.host_slot) {
+            throw std::logic_error("StateImage is not to be copied ahead");
+        }
+        if (ahead_) { forget_copy_ahead(ahead_->image); } // of one that is no longer the next
+        const std::optional<qwen3_5::HostStateSlotHandle> slot = host_->allocate_spare();
+        if (!slot) { throw std::logic_error("the Host pool's spare slot is taken"); }
+        ahead_ = CopyAhead{.image = image, .slot = slot};
+        device_->copy_to_host(*object.device_slot, host_->writable_view(*slot), stream,
+                              object.frontier);
+    }
+
+    // Whether a copy ahead runs, of an image that may have gone since.
+    [[nodiscard]] bool copying_ahead() const noexcept { return ahead_ && !ahead_->complete; }
+
+    // That copy has ended.
+    void end_copy_ahead() noexcept {
+        if (!copying_ahead()) { return; }
+        ahead_->complete = true;
+        if (!ahead_->image.valid()) { forget_copy_ahead({}); }
+    }
+
+    // Whether the checkpoint's copy is made or runs.
+    [[nodiscard]] bool has_copy_ahead(StateImageHandle handle) const noexcept {
+        return ahead_ && handle.valid() && ahead_->image == handle;
+    }
+
     [[nodiscard]] bool release(StateImageHandle handle) noexcept {
         if (!can_release(handle)) { return false; }
+        forget_copy_ahead(handle);
         Object& object = objects_[handle.index_];
         if (object.host_slot) {
             if (host_ == nullptr || !host_->release(*object.host_slot)) { return false; }
@@ -788,8 +865,28 @@ private:
         std::uint32_t checkpoint_references = 0;
         std::uint32_t source_pins           = 0;
         bool destination_pinned             = false;
+        bool pending_host_copied            = false; // ahead: there is nothing to enqueue
         StateImageRole role                 = StateImageRole::Free;
     };
+
+    // The copy made ahead (next_copy_ahead).
+    struct CopyAhead {
+        // None once the image is written again, goes or moves: the copy that runs only has to end.
+        StateImageHandle image;
+        // None once it is the image's Host replica.
+        std::optional<qwen3_5::HostStateSlotHandle> slot;
+        bool complete = false;
+    };
+
+    // The copy of an image that is written again, goes, or takes the slot with it. One that still
+    // runs keeps its slot until it has ended.
+    void forget_copy_ahead(StateImageHandle handle) noexcept {
+        if (!ahead_ || ahead_->image != handle) { return; }
+        ahead_->image = {};
+        if (!ahead_->complete) { return; }
+        if (ahead_->slot) { (void)host_->release(*ahead_->slot); }
+        ahead_.reset();
+    }
 
     [[nodiscard]] static bool has_pending_replica(const Object& object) noexcept {
         return object.pending_device_slot.has_value() || object.pending_host_slot.has_value() ||
@@ -891,6 +988,7 @@ private:
     std::uint64_t next_content_epoch_ = 0;
     std::uint64_t last_use_           = 0;
     std::uint64_t next_transfer_id_   = 0;
+    std::optional<CopyAhead> ahead_;
     cudaStream_t poison_stream_       = nullptr;
     unsigned char poison_value_       = 0;
     bool poison_                      = false;

@@ -2,6 +2,7 @@
 #include "convert/fetch.h"
 #include "core/removed_environment.h"
 #include "core/device_class.h"
+#include "core/sys.h"
 #include "ops/generic/build_manifest.h"
 #include "ops/generic/price_tool.h"
 #include "ops/generic/route_analyzer_tool.h"
@@ -48,8 +49,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <future>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -175,9 +178,8 @@ int print_version() {
     return count > 0 ? 0 : 1;
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
+// The whole program: main ends the process with the code this returns.
+int run(int argc, char** argv) {
     std::set_terminate(log_terminate);
     // The measurement tools a release ships in this program, so the dispatcher runs them on the
     // GPU's own engine (tools/kit/measure.py): the route tuner and the speculation tune.
@@ -259,8 +261,9 @@ int main(int argc, char** argv) {
             p.thinking = p.non_thinking = p.overall;
             const auto rows = ninferno::spec::artifact_proposal_rows(reader.directory());
             ninferno::spec::price_load(p, *facts, rates, &rows);
-            std::printf("kappa %.6e launch_bytes %.6e mma_tiles %d\n", rates.kappa(),
-                        rates.launch_bytes(), rates.mma_tiles ? 1 : 0);
+            const ninferno::spec::StepPrices steps(*facts, rates);
+            std::printf("plain %.3f ms, a round %.3f ms\n", steps.plain().value_or(0) * 1e3,
+                        steps.round(p.overall.config, rows).value_or(0) * 1e3);
             for (const auto& [label, scales] : p.joint_scale) {
                 std::printf("%s", label.c_str());
                 for (const auto& [streams, scale] : scales) {
@@ -404,6 +407,23 @@ int main(int argc, char** argv) {
             std::cout.flush();
             return plan.fits ? 0 : 2;
         }
+        // The driver takes a fifth of a second to open the card: beside the reading that comes
+        // before the first question about it.
+        const auto beside = [](auto work) {
+            return std::async(std::launch::async, [work = std::move(work)] {
+                try {
+                    work();
+                } catch (const std::exception&) {} // whoever asks next says why
+            });
+        };
+        std::future<void> card, tokenizer;
+        // Every step up to the engine reads the artifact's directory: parsed once.
+        std::optional<ninferno::artifact::ScopedDirectories> directories(std::in_place);
+        if (!options.prepare_only) { // (which may need none)
+            card = beside([device = options.device] {
+                (void)ninferno::product::plan_device_of_cuda(device, true);
+            });
+        }
         // The model named on the command line, as an artifact: fetched and converted first when
         // it is a hub id or a checkpoint (serve/model_source.h).
         const ninferno::serve::ModelSource source =
@@ -430,6 +450,10 @@ int main(int argc, char** argv) {
         if (options.prepare_only) {
             logger->info("model | prepared {}", options.artifact_path);
             return 0;
+        }
+        if (!options.plan_only) { // the load's, built beside the choice
+            tokenizer = beside(
+                [path = options.artifact_path] { ninferno::runtime::build_start_tokenizer(path); });
         }
         // --activations given that the model's family does not run: refused before any weight
         // loads, with the plan's words (product::activation_refusal), not run at another mode.
@@ -461,7 +485,8 @@ int main(int argc, char** argv) {
             if (axes->chunk) { // the widest; not explicit (product::apply_start_axes)
                 options.prefill_chunk = *axes->chunk;
                 // Decided by the choice: no wider automatic rung (#1483).
-                options.prefill_chunk_by_choice = axes->chunk_by_speed;
+                options.prefill_chunk_by_choice     = axes->chunk_by_speed;
+                options.prefill_chunk_narrowed_from = axes->chunk_narrowed_from;
             }
             // The drafter the choice weighed for --spec auto: plain decode, or the profile chosen
             // again for its mode.
@@ -494,6 +519,7 @@ int main(int argc, char** argv) {
         }
 
         ninferno::serve::GenerationService service(options, startup_log.observer());
+        directories.reset();
         startup_log.engine_ready(service.load_summary());
         operational_log.engine_capacity(service);
 
@@ -565,8 +591,7 @@ int main(int argc, char** argv) {
             // through a context with a sticky error, which can block or abort before the exit
             // code reaches the supervisor. The driver reclaims a process that just ends.
             logger->flush();
-            std::fflush(nullptr);
-            std::_Exit(1);
+            ninferno::sys::leave(1);
         }
         return 0;
     } catch (const ninferno::convert::HubTransportError& exception) {
@@ -581,3 +606,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 }
+
+} // namespace
+
+// Not by exit(): the check for a newer release may be in the middle of its request and a grammar
+// still compiling, on threads nobody waits for (#1715).
+int main(int argc, char** argv) { ninferno::sys::leave(run(argc, argv)); }

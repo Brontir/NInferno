@@ -36,6 +36,8 @@ namespace {
 constexpr std::int32_t kQkHeads        = 16;
 constexpr std::int32_t kStateDim       = 128;
 constexpr std::int32_t kRecordCapacity = 8;
+constexpr std::int32_t kWidest         = 16; // of several rows, and of a row alone
+constexpr std::int32_t kWidestRow      = 64;
 constexpr std::int32_t kStateSlots     = 11;
 constexpr std::size_t kDefaultFlush    = 256ULL << 20;
 
@@ -135,7 +137,7 @@ void print_help(const char* program) {
                 "  --profile 27b|35b|all       Registered all-layer geometry (default all).\n"
                 "  --component fold|recurrent|all\n"
                 "                              Measured component (default all).\n"
-                "  --width T                   One physical width in [2,16].\n"
+                "  --width T                   One physical width in [2,64], over 16 of one row.\n"
                 "  --batch B                   One active row count in [1,8].\n"
                 "  --commits one|dense|mixed|all\n"
                 "                              Commit policy (default all).\n"
@@ -160,7 +162,7 @@ Options parse_options(int argc, char** argv) {
         } else if (argument == "--component") {
             options.component = parse_component(next("component"));
         } else if (argument == "--width") {
-            options.exact_width = parse_i32(next("width"), "width", 2, 16);
+            options.exact_width = parse_i32(next("width"), "width", 2, kWidestRow);
         } else if (argument == "--batch") {
             options.exact_batch = parse_i32(next("batch"), "batch", 1, 8);
         } else if (argument == "--commits") {
@@ -187,10 +189,10 @@ Options parse_options(int argc, char** argv) {
 std::vector<Profile> selected_profiles(ProfileSelection selection) {
     std::vector<Profile> profiles;
     if (selection == ProfileSelection::Qwen27B || selection == ProfileSelection::All) {
-        profiles.push_back({"27b", 48, 48, 10240, {2, 8, 16}});
+        profiles.push_back({"27b", 48, 48, 10240, {2, 8, 16, 64}});
     }
     if (selection == ProfileSelection::Qwen35B || selection == ProfileSelection::All) {
-        profiles.push_back({"35b-a3b", 30, 32, 8192, {2, 6, 16}});
+        profiles.push_back({"35b-a3b", 30, 32, 8192, {2, 6, 16, 64}});
     }
     return profiles;
 }
@@ -200,7 +202,8 @@ std::vector<std::int32_t> selected_widths(const Profile& profile, std::int32_t e
     return {exact_width};
 }
 
-std::vector<std::int32_t> selected_batches(std::int32_t exact_batch) {
+std::vector<std::int32_t> selected_batches(std::int32_t exact_batch, std::int32_t width) {
+    if (width > kWidest) return {1};
     if (exact_batch != 0) return {exact_batch};
     return {1, 2, 4, 8};
 }
@@ -597,7 +600,7 @@ int run(const Options& options) {
                                        options.component == ComponentSelection::All;
             if (run_fold) {
                 FoldResources resources(profile, width);
-                for (const std::int32_t batch : selected_batches(options.exact_batch)) {
+                for (const std::int32_t batch : selected_batches(options.exact_batch, width)) {
                     for (const CommitSelection commits :
                          selected_commit_policies(options.commits)) {
                         const std::vector<ops::GdnReplayFoldRow> rows =
@@ -609,7 +612,7 @@ int run(const Options& options) {
                 }
             }
             if (run_recurrent) {
-                for (const std::int32_t batch : selected_batches(options.exact_batch)) {
+                for (const std::int32_t batch : selected_batches(options.exact_batch, width)) {
                     for (const ValidSelection valid : selected_valid_policies(options.valid)) {
                         run_recurrent_point(profile, width, batch, valid, flush, options);
                     }

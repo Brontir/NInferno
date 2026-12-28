@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -45,6 +46,9 @@ struct GgufTensorTable {
     std::optional<std::uint64_t> routed_expert_bytes;
     std::optional<std::uint64_t> mtp_routed_expert_bytes;
     std::optional<std::uint64_t> token_table_bytes;
+    // Qwen4's engram inside the file (PlanModelFacts::host_table_bytes). Unset: a split file's
+    // last part, else as large as the smallest file's (row_host_table).
+    std::optional<std::uint64_t> host_table_bytes;
     // Its linears by their tensors' formats (plan_facts split_linears_by_format); empty: none named.
     // Another row's are not this one's: a row without its own keeps the label's.
     std::vector<runtime::PlanLinear> linears;
@@ -70,6 +74,11 @@ struct GgufTensorTable {
     std::vector<std::string> expert_up_formats;
     std::vector<std::string> expert_down_formats;
     std::string head_format;
+    // What a decode round of the file reads (PlanSourceFacts::round_facts); null: none read.
+    std::shared_ptr<const spec::RoundFacts> round_facts;
+    // Why the engine does not read the file at all (a tensor type it does not know): its row is
+    // not served. "" when it does.
+    std::string refused;
 };
 
 // Whether a read table prices its row (ninferno-ui counts it, and plans its repository again):
@@ -84,6 +93,11 @@ struct GgufTensorTable {
 // bytes (its file size stands), only the prefill route and the formats of the tensors it lists (a
 // sample of the file's); nullopt without either.
 [[nodiscard]] std::optional<GgufTensorTable> gguf_tensor_table(const PlanSourceFacts& facts);
+
+// The table of a hub file's header as its row takes it: empty where it tells no more than the file
+// size does, refused where the file holds no layers of a model.
+[[nodiscard]] GgufTensorTable table_of_gguf_header(const convert::GgufFile& head,
+                                                   std::uint64_t file_bytes);
 
 // One file group of a repository listing (convert::RepoQuant's fields the plan reads).
 struct QuantListing {
@@ -104,7 +118,7 @@ struct QuantListing {
     // A GGUF's own tensor table when its header was read (nullopt: the file size stands).
     std::optional<GgufTensorTable> table;
     // A split GGUF's last part's bytes (0: one file): Qwen4's per-layer token table where the
-    // model has one (with_host_table).
+    // model has one (row_host_table).
     std::uint64_t last_part_bytes = 0;
 };
 
@@ -194,14 +208,6 @@ struct DryRunInputs {
 // The default proposal head's bytes (convert::planned_proposal_bytes) at `facts`' weights: the
 // row's own head where its header was read, else the facts' head as it is (a head's format is
 // the file's, not a share of the weights); 0 when the inputs plan none.
-// A split Qwen GGUF's head, where its parsed part 0 did not hold it (Codex on #199): the later
-// parts' headers read (convert::gguf_quants_head_bytes) for `quant`'s output.weight, else the
-// tied token table every part was read without; the head's bytes, the tie, and an untied model's
-// embedding (its part 0's token_embd.weight) set in `facts`. Nothing for a whole table or a head
-// known.
-void complete_split_gguf_head(PlanSourceFacts& facts, const std::string& spec,
-                              const convert::FetchOptions& fetch, const std::string& quant);
-
 [[nodiscard]] std::uint64_t proposal_bytes_at(const PlanSourceFacts& facts,
                                               const DryRunInputs& inputs);
 // That head whole: its bytes, the drafters it serves and the rows each reads.
@@ -250,12 +256,25 @@ struct LaunchPlanOptions {
 
 [[nodiscard]] LaunchPlanOptions launch_options(const LaunchAsk& launch);
 
+// Whether a launch of several requests under an automatic context takes a ceiling at `context`,
+// what each of them holds of its own. `pool` is the plan without one, whose streams share its KV
+// pool, `capped` the plan under it. The ceiling keeps what every request is promised (the first of
+// quant_own_targets, 32,768 tokens): out of a pool one long request would take it from the others.
+// Below that it promises nothing. Where the pool holds as much for all of them at once as the plan
+// under the ceiling (`context` each; beside a drafter that plan may hold less), one may be longer
+// too, and a ceiling would only refuse it (DECISIONS 187). It stays where the pool leaves no room
+// for the drafter.
+[[nodiscard]] bool launch_takes_ceiling(const PlannedSpeculation& pool,
+                                        const PlannedSpeculation& capped, std::uint32_t context,
+                                        const runtime::QuantAsk& ask);
+
 struct QuantRow {
     QuantListing listing;
     runtime::QuantCandidate candidate;
     runtime::WeightBasis basis = runtime::WeightBasis::FileSize;
     bool converted             = false; // planned at a checkpoint's converted size
     std::uint64_t weight_bytes = 0;     // what the plan counts (the converted size when converted)
+    std::uint64_t host_table_bytes = 0; // of them, a table a start keeps in RAM (row_host_table)
     std::optional<std::uint64_t> mtp_bytes; // its own NextN share (a tensor table), else the shape's
     std::string unsupported_code;       // "" | drafter_file | converted_size_unknown | above_8_bits
                                         // | nvfp4_card
@@ -264,7 +283,8 @@ struct QuantRow {
     runtime::QuantFit fit;
     // What a launch passes as --max-context: under an automatic context with several streams and
     // an own fit the streams would otherwise share, the own context; the asked one when pinned;
-    // 0 (automatic) otherwise.
+    // 0 (automatic) otherwise, and where the pool they share holds an own context shorter than
+    // 32,768 tokens for each of them at once (one may then be longer, DECISIONS 187).
     std::uint32_t launch_context = 0;
     // The own context of each stream beside the drafter the pick's start keeps, where shorter than
     // what plain decode alone holds (choice::Choice::plain_context, DECISIONS 188); 0: not shorter.
@@ -287,12 +307,16 @@ struct QuantRow {
     // The plan counts a default proposal head whose size its own header did not give (the
     // parsed header's head taken as this row's).
     bool proposal_head_assumed = false;
+    // The model has a drafter nobody measured on this file, and its header was not read: nothing
+    // tells what its rounds cost (plan_quants_read reads it where a larger pick decodes plainly).
+    bool drafter_unread = false;
     // Whether the row's accuracy term may decide between quantizations (choice::quant_authority:
     // direct, transfer, estimate, unknown); the trade weighs the direct and transfer rows.
     choice::QualityAuthority quality_authority = choice::QualityAuthority::Unknown;
 };
 
 struct QuantPlan {
+    runtime::QuantAsk ask;      // what the rule was asked
     std::vector<QuantRow> rows; // the listing's order (drafters and sidecars left out)
     std::optional<std::size_t> chosen;
     std::optional<runtime::QuantPick> pick;
@@ -335,6 +359,10 @@ struct QuantPlan {
                                     const std::vector<QuantListing>& listing,
                                     const DryRunInputs& inputs);
 
+// The bytes of the table a start of the row places in host memory (PlanModelFacts::
+// host_table_bytes): Qwen4's engram, inside the file or alone in a split one's last part.
+[[nodiscard]] std::uint64_t row_host_table(const PlanSourceFacts& shape, const QuantRow& row);
+
 // The facts a row is planned at: the shape at the row's bytes and basis, its own NextN share when
 // its tensor table was read. One code for every plan of a row (the table, the pick, now).
 [[nodiscard]] PlanSourceFacts row_facts(const PlanSourceFacts& shape, const QuantRow& row);
@@ -345,8 +373,12 @@ struct QuantPlan {
 // choice) or its read fails; then the row ranked next above it, still at its file size (header
 // and padding counted: a row just over the line may fit by its tensors), is read once: when it
 // does not become the pick, the rows above it (larger) are not read. Nothing chosen: the
-// lowest-ranked row at its file size is read once. One code for ninferno-serve --plan --no-load and
-// ninferno-ui's /api/plan: the bytes a row shows are the ones its start reads.
+// lowest-ranked row at its file size is read once. Under --spec auto a pick that decodes plainly
+// stands against files whose drafting only their own tables price: those below it are read too,
+// from the largest down, until one drafts and fits as the pick does (none lower than the pick may
+// give up for a drafter, kPlanDraftingBitsDrop, unless the worth weighs the rows). One code for
+// ninferno-serve --plan --no-load and ninferno-ui's /api/plan: the bytes a row shows are the ones
+// its start reads.
 // The reader returns nullopt when the read fails, an empty table (tensor_bytes 0) when the header
 // was read but holds no whole table (a split file's part).
 using ReadTensorTable = std::function<std::optional<GgufTensorTable>(const std::string& quant)>;
@@ -366,15 +398,16 @@ using ReadTensorTable = std::function<std::optional<GgufTensorTable>(const std::
 
 // Whether a row decodes plainly at the asked streams only by what nobody measured: a preliminary
 // resolution (a sibling's or the group's pair, this quantization unmeasured), drafting at depth 0
-// or choosing plain decode, or a drafter served at depth 0 under a placeholder load table (basis
-// none). Its speculation is unknown, not off: it never moves the automatic pick to a smaller
-// quantization (#1437).
+// or choosing plain decode, a drafter served at depth 0 under a placeholder load table (basis
+// none), or no profile where the file's header was not read (QuantRow::drafter_unread). Its
+// speculation is unknown, not off: it never moves the automatic pick to a smaller quantization
+// (#1437). A drafter that does not fit beside the row's weights is off, whoever measured it.
 [[nodiscard]] bool quant_row_plain_unknown(const QuantRow& row);
 
 // The cached quantization a start without --quant keeps (other flags never download another file
-// silently): the largest cached one that runs at the ask (own or shared), and, where the pick
-// passed a plain largest over for one that drafts (#1437), the largest cached one that drafts
-// before any that would decode plainly. nullptr: none cached runs here.
+// silently): the rule's among the cached ones that run at the ask (own or shared), and, where the
+// pick passed a plain largest over for one that drafts (#1437), among those that draft before any
+// that would decode plainly. nullptr: none cached runs here.
 [[nodiscard]] const QuantRow*
 cached_quant_to_keep(const QuantPlan& plan, const std::function<bool(const std::string&)>& cached);
 

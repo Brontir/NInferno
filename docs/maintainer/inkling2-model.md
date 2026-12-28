@@ -145,6 +145,49 @@ written before any measurement) put a visit's seven attention projections at ~44
 latency-bound (3-10 us each). q, gate, relative and sink read the same input, so one packed
 projection (and k / v / taps another) is the first speed step after qualification.
 
+## The plan's price of a step
+
+A token makes 48 visits of the model's 24 layers, and a decode step reads, launches and computes
+by the visit. The plan's facts carry that as one number (`PlanTargetShape::revisit_share`: the
+visits beyond one a layer, over the layers; 1.0 here). The choice model charges the layers' bytes,
+kernels and arithmetic `1 + revisit_share` times and the output head once, and the family's row of
+the launch census (`kDecodeLaunches`) counts a step by its visits: 785 kernels that read weights
+and 1162 small ones (nsys, RTX 4090, 255 steps of one stream). The fused controller norms and
+message pairs of 2026-12-28 took 313 of the small ones away: 785 and 849 now, 1634 a step, and one
+stream of UD-Q4_K_M on the RTX 4090 went from 115.8 to 131.8 tokens a second. The table below is
+from before them.
+
+Priced by its layers once, a step came out 2.3 to 4.1 times too short on nine boards and 7.7
+times on the Quadro GV100. One stream, short requests, tokens a second:
+
+| Board | File | Planned by layers | Planned by visits | Measured |
+| --- | --- | ---: | ---: | ---: |
+| RTX 4090 | UD-Q4_K_M | 320.7 | 116.8 | 115.1 |
+| RTX 4070 Ti SUPER | UD-IQ3_XXS | 276.6 | 104.9 | 97.6 |
+| RTX 3090 | UD-Q4_K_M | 273.6 | 87.2 | 88.4 |
+| RTX 5090 | UD-Q4_K_M | 508.2 | 150.1 | 143.0 |
+| RTX 5070 Ti | UD-IQ3_XXS | 353.4 | 121.6 | 107.6 |
+| RTX 4060 Ti 16GB | UD-IQ3_XXS | 128.8 | 59.6 | 56.2 |
+| RTX 4070 Ti | UD-IQ2_XXS | 249.3 | 99.1 | 87.9 |
+| RTX 2080 Ti | UD-IQ2_XXS | 227.5 | 60.0 | 56.2 |
+| RTX 3060 | UD-IQ2_XXS | 173.8 | 66.4 | 49.7 |
+| Quadro GV100 | UD-Q4_K_M | 187.5 | 56.3 | 24.3 |
+
+The first two rows are the mix of forty ordinary requests on 2026-12-25; the others are the
+published one-stream rows of 2026-12-07 and 08 (`docs/performance/data/bench.jsonl`, twenty short
+chats), from a build about 5 % slower on the two boards measured both times. The RTX 3060 and the
+Quadro GV100 stay under the plan by more than the schedule explains (the Quadro GV100: issue
+1440). No exam holds a looped schedule's error yet, so the plan shows its estimate as a
+transferred one, with the wide band of such.
+
+The census row is held to the graph: `ninferno_decoder_plan_workspace_gpu_test` captures a step
+of the described model and counts its kernel nodes against the row, so a change of the pass's
+kernels that leaves the row behind fails there.
+
+The prefill takes the visits too (a token's linears run `1 + revisit_share` times), and is still
+planned about three times faster than measured on the RTX 4090 (11 666 tokens a second against
+4 000 at 500 to 1 900 tokens): not the schedule's count, open.
+
 ## Ops: reuse, extend, new
 
 | Step | Op | Status |

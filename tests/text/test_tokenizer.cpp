@@ -8,10 +8,13 @@
 // reference id sequence must decode to exactly the reference string. Exit status is non-zero
 // on any mismatch. Without arguments only the built-in refusal and pattern checks run.
 
+#include "text/encoded_runs.h"
+#include "text/kept_build.h"
 #include "text/onig_unicode.h"
 #include "text/onig_unicode_tables.h"
 #include "text/pattern.h"
 #include "text/tokenizer.h"
+#include "text/tokenizer_ids.h"
 #include "support/files.h"
 
 #include <nlohmann/json.hpp>
@@ -19,13 +22,17 @@
 #include <utf8proc/utf8proc.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -34,6 +41,9 @@ using Json  = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 namespace fs = std::filesystem;
 using ninferno::text::Pattern;
+using ninferno::text::ByteSpan;
+using ninferno::text::EncodedRun;
+using ninferno::text::EncodedRuns;
 using ninferno::text::EncodeOptions;
 using ninferno::text::Tokenizer;
 
@@ -126,6 +136,11 @@ bool check_model(const fs::path& dir) {
     }
     const Tokenizer& tokenizer = *loaded;
     const double load_secs     = seconds_since(load_start);
+    const auto ids = ninferno::text::tokenizer_id_count(read_file(dir / "tokenizer.json"), "");
+    if (ids && *ids != tokenizer.vocab_size()) {
+        std::cout << name << ": " << *ids << " ids counted, " << tokenizer.vocab_size() << " are\n";
+        return false;
+    }
     const Json fixture         = Json::parse(read_file(dir / "fixture.json"));
 
     ModelCheck check(tokenizer, name);
@@ -217,6 +232,132 @@ bool check_overflow_check() {
         std::cout << "  OVERFLOW CHECK over=" << over << " bounded=" << bounded
                   << " early=" << early << " exact=" << exact << " dropped=" << dropped << "\n";
     }
+    return ok;
+}
+
+// The runs encoded last (EncodeOptions::kept) are read back for the same run alone: not for the
+// same bytes at the other end of a control token, quoted instead of written by the template, or
+// left unfinished at a limit.
+bool check_kept_runs() {
+    // Metaspace marks the text's first run and no later one; "[x]" is a token in what the template
+    // writes and three letters in a quotation; and every byte has a token, so a limit can stop.
+    Json vocab = {{"\u2581", 0},   {"a", 1}, {"b", 2}, {"ab", 3},
+                  {"\u2581ab", 4}, {"[", 5}, {"x", 6}, {"]", 7}};
+    for (int byte = 0; byte < 256; ++byte) {
+        char name[8];
+        std::snprintf(name, sizeof(name), "<0x%02X>", byte);
+        vocab[name] = 8 + byte;
+    }
+    Json json;
+    json["model"]         = {{"type", "BPE"},
+                             {"byte_fallback", true},
+                             {"vocab", vocab},
+                             {"merges", {"a b", "\u2581 ab"}}};
+    json["pre_tokenizer"] = {{"type", "Metaspace"},
+                             {"replacement", "\u2581"},
+                             {"prepend_scheme", "first"},
+                             {"split", false}};
+    json["added_tokens"]  = Json::array(
+        {Json{{"id", 264}, {"content", "<s>"}, {"special", true}, {"normalized", false}},
+          Json{{"id", 265}, {"content", "[x]"}, {"special", false}, {"normalized", true}}});
+    const Tokenizer tokenizer(json.dump());
+
+    bool ok           = true;
+    const auto expect = [&](bool condition, const std::string& what) {
+        if (!condition) { std::cout << "  KEPT RUNS " << what << "\n"; }
+        ok &= condition;
+    };
+    const std::string run = "abababababababababab[x]abababababababababab";
+
+    struct Text {
+        std::string text;
+        std::vector<ByteSpan> quoted;
+        std::vector<std::size_t> cuts;
+    };
+
+    const std::vector<Text> texts{{run, {}, {0, 5, 6, 20, run.size()}},
+                                  {"<s>" + run, {}, {3, 7, 8, 26}},
+                                  {run, {{0, run.size()}}, {21, 22}},
+                                  {"<s>" + run + "<s>" + run, {{3, 3 + run.size()}}, {25, 60}}};
+    const auto encode = [&](const Text& text, EncodedRuns* kept, std::size_t limit = 1000) {
+        return tokenizer.encode_with_boundaries(
+            text.text, text.cuts,
+            {.max_tokens = limit, .overflow_check_only = limit != 1000, .kept = kept}, text.quoted);
+    };
+    const auto same = [](const auto& a, const auto& b) {
+        return a.input_ids == b.input_ids &&
+               std::equal(a.boundaries.begin(), a.boundaries.end(), b.boundaries.begin(),
+                          b.boundaries.end(), [](const auto& x, const auto& y) {
+                              return x.exact_frontier == y.exact_frontier &&
+                                     x.stable_frontier == y.stable_frontier;
+                          });
+    };
+    std::vector<std::vector<int>> all;
+    for (const Text& text : texts) { all.push_back(encode(text, nullptr).input_ids); }
+    expect(all[0] != all[2] && std::vector<int>(all[1].begin() + 1, all[1].end()) != all[0],
+           "the same run encodes alike everywhere: the texts test nothing");
+    for (const std::size_t first : {0U, 1U, 2U, 3U}) {
+        EncodedRuns kept;
+        (void)encode(texts[first], &kept, 4); // unfinished
+        for (int round = 0; round < 2; ++round) {
+            for (std::size_t i = 0; i < texts.size(); ++i) {
+                const Text& text = texts[(first + i) % texts.size()];
+                expect(same(encode(text, &kept), encode(text, nullptr)),
+                       "changed the encoding of " + escaped(text.text));
+            }
+        }
+    }
+
+    // What is found is what was kept, and only by its text, the way it was encoded and its cuts.
+    EncodedRuns kept;
+    const auto mark = [](int id) {
+        return std::make_shared<const EncodedRun>(EncodedRun{.ids = {id}, .cuts = {}});
+    };
+    const std::vector<std::size_t> cut{7};
+    kept.keep(run, 1, {}, mark(77));
+    expect(tokenizer.encode_with_boundaries(run, {}, {.kept = &kept}).input_ids == all[0],
+           "read a run that was encoded in another way");
+    kept.keep(run, 3, {}, mark(78));
+    expect(tokenizer.encode_with_boundaries(run, {}, {.kept = &kept}).input_ids ==
+               std::vector<int>{78},
+           "a run that is kept was encoded again");
+    expect(!kept.find(run, 3, cut) && !kept.find(run + "a", 3, {}) && !kept.find("ab", 3, {}),
+           "found what nobody kept");
+    kept.keep(run, 3, cut, mark(79));
+    expect(kept.find(run, 3, cut)->ids.front() == 79 && kept.find(run, 3, {})->ids.front() == 78,
+           "mistook the cuts of a run");
+
+    // Room for two: the one used longest ago goes, and one that is larger than all of it never
+    // comes in.
+    const auto name = [](int i) { return std::string(100, static_cast<char>('a' + i)); };
+    EncodedRuns one;
+    one.keep(name(0), 0, {}, mark(0));
+    EncodedRuns two(2 * one.bytes());
+    two.keep(name(0), 0, {}, mark(0));
+    two.keep(name(1), 0, {}, mark(1));
+    (void)two.find(name(0), 0, {});
+    two.keep(name(2), 0, {}, mark(2));
+    two.keep(std::string(1000, 'z'), 0, {}, mark(3));
+    expect(two.find(name(0), 0, {}) && !two.find(name(1), 0, {}) && two.find(name(2), 0, {}) &&
+               two.bytes() == 2 * one.bytes(),
+           "gave up another than the one used longest ago");
+
+    // Requests that share them and crowd one another out.
+    EncodedRuns shared(4 * one.bytes());
+    std::atomic<int> wrong = 0;
+    std::vector<std::thread> workers;
+    for (int worker = 0; worker < 4; ++worker) {
+        workers.emplace_back([&, worker] {
+            for (int i = 0; i < 400; ++i) {
+                const std::string text = "<s>" + name((i * 7 + worker) % 9) + run;
+                wrong += tokenizer.encode_with_boundaries(text, {}, {.kept = &shared}).input_ids !=
+                         tokenizer.encode_with_boundaries(text, {}).input_ids;
+            }
+        });
+    }
+    for (std::thread& worker : workers) { worker.join(); }
+    expect(wrong == 0 && shared.bytes() <= 4 * one.bytes(),
+           "requests at once read one another's runs");
     return ok;
 }
 
@@ -436,13 +577,86 @@ bool check_template_prefix() {
     return ok;
 }
 
+// The ids counted in one pass over the files (text/tokenizer_ids.h).
+bool check_id_count() {
+    using ninferno::text::tokenizer_id_count;
+    const std::string added = R"([{"id": 3, "content": "<a>", "special": true},{"content":"\\\"}",)"
+                              R"("id" : 4 , "lstrip":false, "x": [1, {"id": 90}, "]"]}])";
+    const std::string text  = R"({ "version" : "1.0", "added_tokens" : )" + added + R"(,
+      "normalizer": {"type": "NFC", "vocab": {"z": 70}}, "none": null, "empty": {}, "list": [ ],
+      "model": {"type":"BPE", "vocab": {"a": 0, "\"": 1, "b\\\\": 2}, "merges": ["a b", ["c", "d"]]}})";
+    bool ok                 = true;
+    const auto want         = [&](const char* what, std::string_view json, std::string_view config,
+                          std::optional<std::uint32_t> count) {
+        const auto got = tokenizer_id_count(json, config);
+        if (got == count) { return; }
+        std::cout << "id count, " << what << ": " << (got ? std::to_string(*got) : "none") << "\n";
+        ok = false;
+    };
+    want("vocabulary and added tokens", text, "", 5);
+    want("a decoder's ids too", text,
+         R"({"x": {"9": 1}, "added_tokens_decoder": {"4": {"content": "y"}, "5": {}}})", 6);
+    want("a gap", text, R"({"added_tokens_decoder": {"6": {}}})", std::nullopt);
+    want("no vocabulary", R"({"model": {"type": "BPE"}})", "", std::nullopt);
+    want("a list of pieces", R"({"model": {"vocab": [["a", -1.5]]}})", "", std::nullopt);
+    want("an empty vocabulary", R"({"model": {"vocab": {}}})", "", std::nullopt);
+    want("an id that is none", R"({"model": {"vocab": {"a": -1}}})", "", std::nullopt);
+    want("an id out of reach", R"({"model": {"vocab": {"a": 4000000000}}})", "", std::nullopt);
+    want("an added token without a text",
+         R"({"model": {"vocab": {"a": 0}},)"
+         R"("added_tokens": [{"id": 1, "content": ""}]})",
+         "", std::nullopt);
+    for (std::size_t cut = 0; cut + 1 < text.size(); ++cut) {
+        want("a file cut short", std::string_view(text).substr(0, cut), "", std::nullopt);
+    }
+    std::string holed        = text;
+    holed[text.find("null")] = '\0';
+    want("a zero byte", holed, "", std::nullopt);
+    return ok;
+}
+
+// What a start builds beside its choice and then loads (text/kept_build.h).
+bool check_kept_build() {
+    ninferno::text::KeptBuild<std::string> kept;
+    std::atomic<int> builds = 0;
+    const auto of           = [&](std::string_view json) {
+        return kept.of(json, "config", "generation", [&] {
+            ++builds;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            if (json == "broken") { throw std::runtime_error("broken"); }
+            return std::make_shared<const std::string>(json);
+        });
+    };
+    std::vector<std::shared_ptr<const std::string>> got(8);
+    std::vector<std::thread> threads;
+    for (auto& out : got) {
+        threads.emplace_back([&] { out = of("a"); });
+    }
+    for (auto& thread : threads) { thread.join(); }
+    bool ok = builds == 1;
+    for (const auto& out : got) { ok = ok && out == got.front() && *out == "a"; }
+    ok = ok && *of("b") == "b" && builds == 2 && *of("a") == "a" && builds == 3; // the last alone
+    for (int i = 0; i < 2; ++i) {
+        try {
+            (void)of("broken");
+            ok = false;
+        } catch (const std::runtime_error&) {}
+    }
+    ok = ok && builds == 5 && *of("a") == "a" && builds == 6;
+    if (!ok) { std::cout << "kept build: " << builds << " builds\n"; }
+    return ok;
+}
+
 int main(int argc, char** argv) {
     bool ok = true;
+    ok &= check_id_count();
+    ok &= check_kept_build();
     ok &= check_patterns();
     ok &= check_unicode_tables();
     ok &= check_template_prefix();
     ok &= check_refusals();
     ok &= check_overflow_check();
+    ok &= check_kept_runs();
     std::cout << "pattern and refusal checks: " << (ok ? "ok" : "FAILED") << "\n";
     for (int i = 1; i < argc; ++i) {
         try {

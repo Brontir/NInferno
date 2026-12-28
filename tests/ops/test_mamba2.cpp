@@ -383,6 +383,32 @@ int check_fold(const ops::Mamba2Geometry& g, int batch, int width, std::uint32_t
         std::printf("FAIL %s: the verify pair wrote a state\n", label.c_str());
         ++failures;
     }
+    // A one-column call never reads ahead. Compare every pre-scan value and
+    // raw verification record, even on a partial final strip.
+    if (width >= 4) {
+        const auto count  = static_cast<std::size_t>(c.channels) * T;
+        DeviceBuffer pool = to_device(start.conv), dref(count * sizeof(std::uint16_t));
+        Tensor independent(pool.p, DType::BF16, {c.channels, 3, c.pool});
+        Tensor reference(dref.p, DType::BF16, {c.channels, T});
+        for (int col = 0; col < T; ++col) {
+            Tensor one = reference.slice(1, col, 1);
+            ops::mamba2_conv(tx.slice(1, col, 1), tw, tb, independent,
+                             tslots.slice(0, col / width, 1), 1, one, nullptr);
+        }
+        cuda_synchronize();
+        std::vector<std::uint16_t> expected(count), actual(count);
+        dref.copy_to_host(expected.data(), count * sizeof(std::uint16_t));
+        dxbc_rec.copy_to_host(actual.data(), count * sizeof(std::uint16_t));
+        if (actual != expected) {
+            std::printf("FAIL %s: convolution differs from single-column calls\n", label.c_str());
+            ++failures;
+        }
+        din_rec.copy_to_host(actual.data(), count * sizeof(std::uint16_t));
+        if (actual != to_bits(c.x)) {
+            std::printf("FAIL %s: raw convolution record differs from input\n", label.c_str());
+            ++failures;
+        }
+    }
     std::vector<std::uint16_t> verify_y(static_cast<std::size_t>(inner) * T);
     dy.copy_to_host(verify_y.data(), verify_y.size() * sizeof(std::uint16_t));
     for (int b = 0; b < batch; ++b) {
@@ -570,9 +596,15 @@ int main() {
                 for (const int width : {1, 3, 4}) failures += check_fold(g, batch, width, seed += 10);
             }
         }
+        failures += check_fold(geometries[1], 3, 19, seed += 10);
+        failures += check_fold(geometries[0], 1, 16, seed += 10);
+        failures += check_fold(geometries[0], 3, 8, seed += 10);
+        failures += check_fold(geometries[2], 3, 10, seed += 10);
         failures += check_bf16_state(geometries[0], 1, 64, true, seed += 10);
+        failures += check_bf16_state(geometries[0], 1, 8, true, seed += 10);
         failures += check_bf16_state(geometries[0], 3, 40, false, seed += 10);
         failures += check_bf16_state(geometries[1], 3, 256, true, seed += 10);
+        failures += check_bf16_state(geometries[2], 3, 17, true, seed += 10);
         for (const int group : {36, 40, 256, 512, 1024}) {
             for (const int T : {1, 5}) {
                 for (const int z_offset : {0, 8, 1}) {

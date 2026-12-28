@@ -178,6 +178,26 @@ void free_pages_checks() {
     check(!zoneinfo_free_above_watermark(zones, {5}), "a node with no zone");
     check(!zoneinfo_free_above_watermark("", {}), "empty zoneinfo");
 
+    // Places a pin moves pages out of: CMA's by the zones or its total, the Movable zone's where it
+    // holds any.
+    using ninferno::pages_may_need_moving;
+    const std::string none =
+        "Node 0, zone   Normal\n  pages free 9\n        managed  4096\n        cma      0\n"
+        "Node 0, zone  Movable\n  pages free 0\n        managed  0\n        cma      0\n"
+        "Node 0, zone   Device\n        managed  0\n";
+    check(!pages_may_need_moving(none, "CmaTotal: 0 kB\nCmaFree: 0 kB\n"), "no such pages");
+    check(!pages_may_need_moving("", ""), "neither file");
+    check(pages_may_need_moving("Node 0, zone   Normal\n        managed  9\n        cma  4325376\n",
+                                "CmaTotal: 0 kB\n"),
+          "CMA that its total does not name");
+    check(pages_may_need_moving("", "CmaTotal: 65536 kB\nCmaFree: 0 kB\n"),
+          "CMA on a kernel whose zones do not tell");
+    check(pages_may_need_moving(none + "Node 1, zone  Movable\n        managed  4096\n", ""),
+          "a Movable zone");
+    const std::string slow = ninferno::slow_pin_text(std::uint64_t{34} << 30, 78);
+    check(slow.find("34.00 GiB") != std::string::npos && slow.find("78 s") != std::string::npos,
+          "a slow pin names its bytes and its time");
+
     // The issue's host: MemFree 1.0 GiB, MemAvailable 190.6 GiB (page cache), 204.5 GiB total.
     auto host = parse_meminfo("MemTotal:       214433792 kB\nMemFree:          1048576 kB\n"
                               "MemAvailable:   199860634 kB\nCached:         198496256 kB\n");
@@ -257,6 +277,63 @@ int main() {
     // Less available than the headroom: nothing may be pinned.
     check(pinned_host_limit({.total_bytes = 8 * kGiB, .available_bytes = 3 * kGiB}) == 0,
           "no pinned memory below the headroom");
+    // An explicit Host tier on that 30 GiB host with 20 available (#1745): 16 GiB is the most. It
+    // is taken whole or refused with what was asked, what there is and what fits instead.
+    {
+        const HostMemory host{.total_bytes             = 30 * kGiB,
+                              .available_bytes         = 20 * kGiB,
+                              .meminfo_total_bytes     = 30 * kGiB,
+                              .meminfo_available_bytes = 20 * kGiB};
+        const auto refusal = [&](const HostTierBytes& tier) -> std::string {
+            try {
+                require_host_tier_fits(tier, host);
+            } catch (const std::runtime_error& error) { return error.what(); }
+            return "";
+        };
+        check(refusal({.state_slots = 8, .states = 4 * kGiB, .kv = 12 * kGiB}).empty(),
+              "an explicit Host tier of exactly the limit");
+        check(!refusal({.state_slots = 8, .states = 4 * kGiB, .kv = 12 * kGiB + 1}).empty(),
+              "a byte more is refused");
+        check(!refusal({.state_slots = 8, .states = 4 * kGiB + 1, .kv = 12 * kGiB}).empty(),
+              "in either part");
+        const std::string message =
+            refusal({.state_slots = 8, .states = 4 * kGiB, .kv = 60 * kGiB});
+        check(message.find("the context cache's Host tier (8 Host StateImages, 4.00 GiB; Host KV "
+                           "60.00 GiB) needs 64.00 GiB") != std::string::npos &&
+                  message.find("can pin at most 16.00 GiB") != std::string::npos &&
+                  message.find("MemAvailable 20.00 GiB of MemTotal 30.00 GiB") !=
+                      std::string::npos &&
+                  message.find("--host-kv-mib 12288 fits now") != std::string::npos,
+              "the refusal names the most that fits: " + message);
+        const std::string less =
+            refusal({.state_slots = 8, .states = 4 * kGiB + 1, .kv = 60 * kGiB});
+        check(less.find("--host-kv-mib 12032 fits now") != std::string::npos,
+              "in steps of 256 MiB, for the host may have a little less by the next start: " +
+                  less);
+        const std::string none =
+            refusal({.state_slots = 8, .states = 16 * kGiB - (200U << 20U), .kv = 60 * kGiB});
+        check(none.find("fits now") == std::string::npos, "and none below the first: " + none);
+        const std::string images = refusal({.state_slots = 40, .states = 20 * kGiB, .kv = 0});
+        check(images.find("needs 20.00 GiB") != std::string::npos &&
+                  images.find("fits now") == std::string::npos,
+              "no Host KV fits beside StateImages past the limit: " + images);
+        // One image more beside a tier: within the same limit, over the two together.
+        const HostTierBytes tier{.state_slots = 8, .states = 4 * kGiB, .kv = 11 * kGiB};
+        check(fits_beside_host_tier(kGiB, tier, 0, host), "a spare image up to the limit");
+        check(!fits_beside_host_tier(kGiB + 1, tier, 0, host), "a byte more has no room");
+        // With the tier pinned the host has as much less, and the limit is what it was.
+        HostMemory after = host;
+        after.available_bytes -= 15 * kGiB;
+        check(fits_beside_host_tier(kGiB, tier, 15 * kGiB, after) &&
+                  !fits_beside_host_tier(kGiB + 1, tier, 15 * kGiB, after),
+              "a tier that is pinned already counts as before");
+        // 18 GiB of the 30 are the most one process pins, however much is left.
+        HostMemory idle      = host;
+        idle.available_bytes = 11 * kGiB;
+        const HostTierBytes most{.state_slots = 8, .states = 4 * kGiB, .kv = 14 * kGiB};
+        check(!fits_beside_host_tier(1, most, 18 * kGiB, idle),
+              "nothing is pinned beside a tier of the most a process may pin");
+    }
     // Missing or malformed values are no answer, not zero.
     check(!parse_meminfo("MemTotal: 1024 kB\n"), "MemAvailable missing");
     check(!parse_meminfo("MemTotal: x kB\nMemAvailable: 1 kB\n"), "malformed value");

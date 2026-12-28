@@ -318,8 +318,29 @@ TransferWork state_image_transfer_work(const StateImageHostLayout& layout) {
             payload, checked_mul(component_bytes, 2U, "StateImage transfer payload overflow"),
             "StateImage transfer payload overflow");
     }
+    // The device plan interleaves a convolution and recurrent plane
+    // per layer. Count two DMA commands unless the layer stride exceeds
+    // the 2-D transfer limit. Host plane rows have no alignment gaps.
+    const std::uint64_t linear_commands = [&]() -> std::uint64_t {
+        if (layout.spec.linear.layers == 0) { return 0; }
+        const auto padded = [&](std::size_t row) {
+            const auto bytes =
+                checked_mul(row, static_cast<std::size_t>(layout.spec.linear.slot_count),
+                            "StateImage linear pitch overflow");
+            return checked_add(bytes, kStateImageAlignment - 1,
+                               "StateImage linear pitch overflow") &
+                   ~(kStateImageAlignment - 1);
+        };
+        const auto pitch = checked_add(padded(layout.linear_conv_layer_bytes),
+                                       padded(layout.linear_recurrent_layer_bytes),
+                                       "StateImage linear pitch overflow");
+        if (pitch > std::numeric_limits<std::int32_t>::max()) {
+            return 2ULL * layout.spec.linear.layers;
+        }
+        return 2;
+    }();
     std::uint64_t operations =
-        2ULL * layout.spec.linear.layers + 1ULL +
+        linear_commands + 1ULL +
         (layout.spec.dflash_local ? 2ULL * layout.spec.dflash_local->layers : 0ULL);
     if (layout.history) {
         payload =
@@ -363,8 +384,8 @@ TransferWork dflash_local_transfer_work(const StateImageHostLayout& layout) {
 }
 
 HostStatePool::HostStatePool(StateImageHostLayout layout, std::uint32_t capacity,
-                             std::optional<PinnedHostBuffer> backing)
-    : layout_(std::move(layout)), slots_(capacity), free_slots_(capacity), free_count_(capacity) {
+                             std::optional<PinnedHostBuffer> backing, bool spare)
+    : layout_(std::move(layout)), capacity_(capacity) {
     if (!same_host_layout(layout_, plan_host_state_image(layout_.spec))) {
         throw std::invalid_argument("HostStatePool image layout is invalid");
     }
@@ -382,18 +403,45 @@ HostStatePool::HostStatePool(StateImageHostLayout layout, std::uint32_t capacity
     } else if (bytes != 0) {
         backing_.emplace(bytes);
     }
-    for (std::uint32_t index = 0; index < capacity; ++index) {
-        free_slots_[index] = capacity - 1U - index;
+    if (spare && bytes != 0) {
+        try {
+            spare_backing_.emplace(layout_.image_bytes);
+        } catch (const PinnedHostError&) {} // a copy ahead of need is all it is for
+    }
+    slots_.resize(capacity + (spare_backing_ ? 1U : 0U));
+    free_count_ = static_cast<std::uint32_t>(slots_.size());
+    free_slots_.resize(slots_.size());
+    for (std::uint32_t index = 0; index < free_count_; ++index) {
+        free_slots_[index] = free_count_ - 1U - index;
     }
 }
 
-std::optional<HostStateSlotHandle> HostStatePool::allocate() noexcept {
-    if (free_count_ == 0) { return std::nullopt; }
+HostStateSlotHandle HostStatePool::take_slot(bool spare) noexcept {
     const std::uint32_t index = free_slots_[--free_count_];
     Slot& slot                = slots_[index];
     slot.occupied             = true;
-    ++occupied_;
+    slot.spare                = spare;
     return HostStateSlotHandle{.index = index, .generation = slot.generation};
+}
+
+std::optional<HostStateSlotHandle> HostStatePool::allocate() noexcept {
+    if (occupied_ == capacity_) { return std::nullopt; }
+    ++occupied_;
+    return take_slot(false);
+}
+
+std::optional<HostStateSlotHandle> HostStatePool::allocate_spare() noexcept {
+    if (!spare_backing_ || spare_out_) { return std::nullopt; }
+    spare_out_ = true;
+    return take_slot(true);
+}
+
+bool HostStatePool::count_spare(HostStateSlotHandle handle) noexcept {
+    if (!valid(handle) || !slots_[handle.index].spare || occupied_ == capacity_) { return false; }
+    slots_[handle.index].spare = false;
+    spare_out_                 = false;
+    ++occupied_;
+    return true;
 }
 
 bool HostStatePool::release(HostStateSlotHandle handle) noexcept {
@@ -402,7 +450,11 @@ bool HostStatePool::release(HostStateSlotHandle handle) noexcept {
     slot.occupied = false;
     if (++slot.generation == 0) { ++slot.generation; }
     free_slots_[free_count_++] = handle.index;
-    --occupied_;
+    if (slot.spare) {
+        spare_out_ = false;
+    } else {
+        --occupied_;
+    }
     return true;
 }
 
@@ -416,16 +468,13 @@ HostStateImageConstView HostStatePool::view(HostStateSlotHandle handle) const {
     return {.data = slot_data(handle.index), .layout = &layout_};
 }
 
-std::uint32_t HostStatePool::capacity() const noexcept {
-    return static_cast<std::uint32_t>(slots_.size());
-}
-
 bool HostStatePool::valid(HostStateSlotHandle handle) const noexcept {
     return handle.index < slots_.size() && slots_[handle.index].occupied &&
            slots_[handle.index].generation == handle.generation;
 }
 
 std::byte* HostStatePool::slot_data(std::uint32_t index) const noexcept {
+    if (index == capacity_) { return static_cast<std::byte*>(spare_backing_->data()); }
     return static_cast<std::byte*>(backing_->data()) +
            static_cast<std::size_t>(index) * layout_.image_bytes;
 }
@@ -661,18 +710,13 @@ void StateImageDevicePool::copy_to_host(std::int32_t source, HostStateImageView 
                                         std::optional<std::uint64_t> frontier) const {
     validate_slot(source, slot_count(), "StateImage copy-to-host source is out of range");
     validate_host_layout(destination.layout, destination.data);
-    const std::uint32_t linear_layers = linear_ ? linear_->layer_count() : 0;
-    for (std::uint32_t layer = 0; layer < linear_layers; ++layer) {
-        const Tensor conv = linear_->conv_slot(layer, source);
-        CUDA_CHECK(cudaMemcpyAsync(
-            byte_offset(destination.data, host_layout_.linear_conv.offset +
-                                              layer * host_layout_.linear_conv_layer_bytes),
-            conv.data, conv.bytes(), cudaMemcpyDeviceToHost, stream));
-        const Tensor recurrent = linear_->recurrent_slot(layer, source);
-        CUDA_CHECK(cudaMemcpyAsync(
-            byte_offset(destination.data, host_layout_.linear_recurrent.offset +
-                                              layer * host_layout_.linear_recurrent_layer_bytes),
-            recurrent.data, recurrent.bytes(), cudaMemcpyDeviceToHost, stream));
+    if (linear_) {
+        linear_->conv_rows(source).copy_to(
+            byte_offset(destination.data, host_layout_.linear_conv.offset),
+            host_layout_.linear_conv_layer_bytes, cudaMemcpyDeviceToHost, stream);
+        linear_->recurrent_rows(source).copy_to(
+            byte_offset(destination.data, host_layout_.linear_recurrent.offset),
+            host_layout_.linear_recurrent_layer_bytes, cudaMemcpyDeviceToHost, stream);
     }
     const Tensor hidden = continuation_hidden_slot(source);
     CUDA_CHECK(
@@ -729,20 +773,13 @@ void StateImageDevicePool::copy_from_host(HostStateImageConstView source, std::i
     validate_slot(destination, slot_count(),
                   "StateImage copy-from-host destination is out of range");
     validate_host_layout(source.layout, source.data);
-    const std::uint32_t linear_layers = linear_ ? linear_->layer_count() : 0;
-    for (std::uint32_t layer = 0; layer < linear_layers; ++layer) {
-        const Tensor conv = linear_->conv_slot(layer, destination);
-        CUDA_CHECK(cudaMemcpyAsync(
-            conv.data,
-            byte_offset(source.data, host_layout_.linear_conv.offset +
-                                         layer * host_layout_.linear_conv_layer_bytes),
-            conv.bytes(), cudaMemcpyHostToDevice, stream));
-        const Tensor recurrent = linear_->recurrent_slot(layer, destination);
-        CUDA_CHECK(cudaMemcpyAsync(
-            recurrent.data,
-            byte_offset(source.data, host_layout_.linear_recurrent.offset +
-                                         layer * host_layout_.linear_recurrent_layer_bytes),
-            recurrent.bytes(), cudaMemcpyHostToDevice, stream));
+    if (linear_) {
+        linear_->conv_rows(destination)
+            .copy_from(byte_offset(source.data, host_layout_.linear_conv.offset),
+                       host_layout_.linear_conv_layer_bytes, cudaMemcpyHostToDevice, stream);
+        linear_->recurrent_rows(destination)
+            .copy_from(byte_offset(source.data, host_layout_.linear_recurrent.offset),
+                       host_layout_.linear_recurrent_layer_bytes, cudaMemcpyHostToDevice, stream);
     }
     const Tensor hidden = continuation_hidden_slot(destination);
     CUDA_CHECK(cudaMemcpyAsync(hidden.data,

@@ -1,10 +1,56 @@
 #pragma once
 
+#include "ops/common/warp.cuh"
+
 #include <cuda_bf16.h>
 
 #include <cstdint>
 
 namespace ninferno::ops {
+
+// Even blocks produce the normalized embedding, odd blocks produce
+// the normalized hidden. Keep the offset RMSNorm pair order so the
+// projection consumes the same rounded BF16 inputs.
+template <int Block, int Passes>
+__launch_bounds__(Block) __global__
+    void mtp_norm_pack_kernel(const __nv_bfloat162* embedding, const __nv_bfloat162* hidden,
+                              const __nv_bfloat162* e_gain, const __nv_bfloat162* h_gain,
+                              __nv_bfloat162* out, int d, float eps) {
+    const bool second = blockIdx.x & 1;
+    const auto row    = blockIdx.x / 2;
+    const int pairs   = d / 2;
+    const auto* x     = (second ? hidden : embedding) + std::int64_t(row) * pairs;
+    const auto* gain  = second ? h_gain : e_gain;
+    auto* dest        = out + std::int64_t(blockIdx.x) * pairs;
+    __nv_bfloat162 values[Passes], weights[Passes];
+    float sum = 0.f;
+#pragma unroll
+    for (int k = 0; k < Passes; ++k) {
+        const int c = threadIdx.x + k * Block;
+        if (c < pairs) {
+            values[k]      = x[c];
+            weights[k]     = gain[c];
+            const float2 a = __bfloat1622float2(values[k]);
+            sum += a.x * a.x + a.y * a.y;
+        }
+    }
+    __shared__ float warp_sums[Block / kWarpSize];
+    __shared__ float inv_shared;
+    const float block_sum = block_reduce_sum<Block>(sum, warp_sums);
+    if (threadIdx.x == 0) inv_shared = rsqrtf(block_sum / static_cast<float>(d) + eps);
+    __syncthreads();
+    const float inv = inv_shared;
+#pragma unroll
+    for (int k = 0; k < Passes; ++k) {
+        const int c = threadIdx.x + k * Block;
+        if (c < pairs) {
+            const auto v = __bfloat1622float2(values[k]);
+            const auto w = __bfloat1622float2(weights[k]);
+            dest[c] = __floats2bfloat162_rn(v.x * inv * (1.0f + w.x), v.y * inv * (1.0f + w.y));
+        }
+    }
+}
+
 
 __global__ void mtp_pack_fc_input_kernel(const __nv_bfloat16* embedding_norm,
                                          const __nv_bfloat16* hidden_norm, __nv_bfloat16* out,
@@ -18,6 +64,23 @@ __global__ void mtp_pack_fc_input_kernel(const __nv_bfloat16* embedding_norm,
     out[out_base + row]         = embedding_norm[in_idx];
     out[out_base + rows + row]  = hidden_norm[in_idx];
 }
+
+// Every 128-thread CTA transfers one 512-element tile. The tile
+// lies entirely in one plane. Grid y selects Q/K versus gate/V.
+template <int Block>
+__global__ void mtp_split_tile_kernel(const uint2* __restrict__ input, uint2* __restrict__ q,
+                                      uint2* __restrict__ k, uint2* __restrict__ gate,
+                                      uint2* __restrict__ v, int q_packs, int kv_packs) {
+    const int token            = blockIdx.z;
+    const bool second          = blockIdx.y != 0;
+    const int c                = blockIdx.x * Block + threadIdx.x;
+    const bool kv              = c >= q_packs;
+    auto* out                  = kv ? (second ? v : k) : (second ? gate : q);
+    const int span             = kv ? kv_packs : q_packs;
+    const int offset           = kv ? c - q_packs : c;
+    out[token * span + offset] = input[(2 * token + int(second)) * (q_packs + kv_packs) + c];
+}
+
 
 // q_rows = D*Hq, kv_rows = D*Hkv; a token's packed rows are [Q | K | Gate | V].
 __global__ void mtp_split_attn_in_kernel(const __nv_bfloat16* attn_in, __nv_bfloat16* q,
@@ -52,6 +115,35 @@ __global__ void mtp_split_attn_in_kernel(const __nv_bfloat16* attn_in, __nv_bflo
 
     const int local = row - kMtpQRows - kMtpKvRows - kMtpQRows;
     v[static_cast<std::int64_t>(token) * kMtpKvRows + local] = value;
+}
+
+// Each thread moves a complete vector from both halves of a token.
+__global__ void mtp_pack_vectors(const uint4* embedding, const uint4* hidden, uint4* dst,
+                                 int vectors) {
+    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= vectors) return;
+    const auto offset             = static_cast<std::int64_t>(blockIdx.y) * vectors;
+    const auto e                  = embedding[offset + j];
+    const auto h                  = hidden[offset + j];
+    dst[2 * offset + j]           = e;
+    dst[2 * offset + vectors + j] = h;
+}
+
+// Each row traverses the two halves independently. Each thread copies
+// exactly one vector. The four segment offsets are relative to the token.
+__global__ void mtp_split_vectors(const uint4* input, uint4* q, uint4* k, uint4* gate, uint4* v,
+                                  int nq, int nk) {
+    const int j    = blockIdx.x * blockDim.x + threadIdx.x;
+    const int half = nq + nk;
+    if (j >= 2 * half) return;
+    const auto token = static_cast<std::int64_t>(blockIdx.y);
+    const auto value = input[2 * token * half + j];
+    const int local  = j < half ? j : j - half;
+    if (local < nq) {
+        (j < half ? q : gate)[token * nq + local] = value;
+    } else {
+        (j < half ? k : v)[token * nk + (local - nq)] = value;
+    }
 }
 
 } // namespace ninferno::ops

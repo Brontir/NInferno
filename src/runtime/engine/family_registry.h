@@ -30,11 +30,12 @@ struct FamilyEntry {
 // family_loader when no family declares it.
 [[nodiscard]] KvCacheStorage automatic_kv_cache(std::string_view model_type);
 
-// The automatic KV storage on a GPU of `compute_capability` (major * 10 + minor): the family's,
-// except that FP8 rows fall back to BF16 on a chip without E4M3 instructions (plan_dry_run.h
-// kv_storage_on, the one rule for the Engine and the plan).
-[[nodiscard]] KvCacheStorage automatic_kv_cache(std::string_view model_type,
-                                                int compute_capability);
+// The automatic KV storage on a GPU of `compute_capability` (major * 10 + minor) under
+// `activations`: the family's, except that FP8 rows fall back to BF16 on a chip without E4M3
+// instructions where no kernel multiplies their int8 codes (plan_dry_run.h kv_storage_on, the one
+// rule for the Engine and the plan).
+[[nodiscard]] KvCacheStorage automatic_kv_cache(std::string_view model_type, int compute_capability,
+                                                ActivationMode activations);
 
 // The recurrent state the family declaring `model_type` takes under --activations fast when the
 // Engine chooses it. Throws like family_loader when no family declares it.

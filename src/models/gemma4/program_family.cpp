@@ -22,6 +22,7 @@
 #include "ninferno/ops/scatter.h"
 #include "ninferno/ops/mtp_round.h"
 #include "ninferno/ops/speculative_round.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 #include "runtime/contract/timing.h"
 #include "spec/engine_support.h"
 
@@ -267,13 +268,14 @@ public:
 
     [[nodiscard]] models::LoadOptions load_options() const override {
         const ExpertOffloadLoad& offload = model_.expert_offload();
-        return {.purpose          = purpose_,
-                .vision           = encoder_.has_value(),
-                .speculative      = drafter_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
-                .activations      = invariant_ ? ActivationMode::Exact : ActivationMode::Fast,
-                .experts_mapped   = offload.mapped,
-                .expert_cache_mib = offload.cache_mib,
-                .expert_cpu       = offload.cpu};
+        return {.purpose            = purpose_,
+                .vision             = encoder_.has_value(),
+                .speculative        = drafter_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
+                .activations        = invariant_ ? ActivationMode::Exact : ActivationMode::Fast,
+                .experts_mapped     = offload.mapped,
+                .expert_cache_mib   = offload.cache_mib,
+                .expert_file_layers = offload.file_layers,
+                .expert_cpu         = offload.cpu};
     }
 
     void validate_options(DeviceContext& device, const EngineOptions& options) const override {
@@ -332,16 +334,17 @@ public:
         // (ninferno/ops/prefill_routes.h): the invariant one under --activations exact, and the
         // prefill one for a prefill chunk.
         const ops::ScopedInvariantRoutes routes(invariant_);
+        const gemma4::CodedRows coded = gemma4::coded_rows(plan.kv_storage, plan.ring_storage);
         WorkspacePlan out;
         // One call's activations and every Op's transient capacity (Target::workspace_bytes),
         // plus the sampler of the rows it draws for.
         {
             const ops::ScopedPrefillRoutes prefill(true);
-            out.text_prefill = Target::workspace_bytes(model_, context, chunk, 1) +
+            out.text_prefill = Target::workspace_bytes(model_, context, chunk, 1, coded) +
                                ops::sampling_workspace_capacity_bytes(traits_.public_tokens, 1, 1);
         }
         out.ordinary_round =
-            Target::workspace_bytes(model_, context, batch, batch) +
+            Target::workspace_bytes(model_, context, batch, batch, coded) +
             ops::sampling_workspace_capacity_bytes(traits_.public_tokens, 1, batch);
         if (drafter_ != nullptr) {
             const auto width = static_cast<std::int32_t>(qwen3_5::detail::widest_window(plan)) + 1;
@@ -353,13 +356,14 @@ public:
             const auto columns = static_cast<std::int32_t>(
                 qwen3_5::detail::speculative_round_columns(plan));
             const std::size_t draft_one =
-                DrafterPass::workspace_bytes(*drafter_, context, 1) + 1024;
+                DrafterPass::workspace_bytes(*drafter_, context, 1, false, coded) + 1024;
             out.mtp_prefill = out.text_prefill + draft_one;
             out.mtp_round =
-                Target::workspace_bytes(model_, context, columns, columns) +
+                Target::workspace_bytes(model_, context, columns, columns, coded) +
                 ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
                     traits_.public_tokens, 1, width - 1, 1, rows) +
-                DrafterPass::workspace_bytes(*drafter_, context, rows, plan.side_drafts) + 1024;
+                DrafterPass::workspace_bytes(*drafter_, context, rows, plan.side_drafts, coded) +
+                1024;
         }
         // Causal scoring (ninferno-perplexity): the Program's scoring tiles over the output head.
         if (plan.causal_scoring) {
@@ -648,16 +652,15 @@ private:
             const Tensor places        = fb.target_places.view({columns});
             {
                 auto scope          = core.work.scope();
-                const Tensor normed = pass_.forward(
-                    core.work, fb.verify_ids.view({columns}), fb.target_positions.view({columns}),
-                    {.layers = layers,
-                     .batch  = b,
-                     .places = state.verifies_sides() ? &places : nullptr},
-                    {.max_visible_keys = envelopes.target_verify.max_visible_keys,
-                     .max_tokens       = width},
-                    Activations::Verify);
-                CUDA_CHECK(cudaMemcpyAsync(fb.target_hidden.data, normed.data,
-                                           fb.target_hidden.bytes(), cudaMemcpyDeviceToDevice, s));
+                const Tensor output = fb.target_hidden.view({c_.hidden_size, columns});
+                pass_.forward(core.work, fb.verify_ids.view({columns}),
+                              fb.target_positions.view({columns}),
+                              {.layers = layers,
+                               .batch  = b,
+                               .places = state.verifies_sides() ? &places : nullptr},
+                              {.max_visible_keys = envelopes.target_verify.max_visible_keys,
+                               .max_tokens       = width},
+                              Activations::Verify, nullptr, nullptr, &output);
             }
             const ops::SpeculativeSideDrafts sides{.valid_columns = fb.target_valid_columns,
                                                    .places        = fb.target_places,
@@ -727,10 +730,14 @@ private:
     bindings(const qwen3_5::PagedKVCache& cache, const qwen3_5::StateImageDevicePool& images,
              const Tensor& tables, const Tensor& rows_full, const Tensor& rows_ring,
              const Tensor& stored = {}) const {
-        return program::ring_decoder_bindings(
+        auto layers = program::ring_decoder_bindings(
             cache, images, index_,
             [&](std::size_t i) { return c_.kinds[i] == LayerKind::Full ? 0 : c_.sliding_window; },
             tables, rows_full, rows_ring, stored);
+        for (ops::Gemma4KvLayer& layer : layers) {
+            layer.turned = ops::kGemma4RowsTurned && !invariant_ && layer.k_scale.data != nullptr;
+        }
+        return layers;
     }
 
     std::function<void()> ordinary_body(program::OrdinaryBatchContext& state,
@@ -904,6 +911,10 @@ StateShape state_shape(const Config& config, std::int32_t public_tokens) {
         .sliding_head_dim = config.sliding.head_dim,
         .window           = static_cast<std::uint32_t>(config.sliding_window),
         .ring_call        = config.short_rings() ? kRingCallTokens : 0U,
+        .layers           = static_cast<std::uint32_t>(config.layers),
+        .query_heads      = config.query_heads,
+        .experts          = config.moe(),
+        .layer_inputs     = config.ple(),
         .hidden           = config.hidden_size,
         .output_rows      = config.vocab_size,
         .public_tokens    = public_tokens,

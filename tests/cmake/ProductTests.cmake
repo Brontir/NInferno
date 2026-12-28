@@ -124,6 +124,12 @@ ninferno_add_test(ninferno_update_check_test LABELS host
 target_include_directories(ninferno_update_check_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(ninferno_update_check_test PRIVATE NINFERNO_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
+# How ninferno-serve ends while its check for a newer release is still at work. No network.
+ninferno_add_test(ninferno_leave_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_leave.cpp"
+  LIBRARIES ninferno_product_update Threads::Threads)
+target_include_directories(ninferno_leave_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
 # The installer and the updater act only on a release manifest the release key signed, never
 # switch in a release that does not start, and order versions as update_check.cpp does.
 add_test(NAME ninferno_signed_install_test
@@ -191,8 +197,10 @@ target_compile_definitions(ninferno_plan_bench_fits_test PRIVATE
 # (spec::ResolvedSpeculation::other_kinds, the drafter axis, subject_of_mode).
 ninferno_add_test(ninferno_plan_drafter_kinds_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_plan_drafter_kinds.cpp"
-  LIBRARIES ninferno_product_plan ninferno_core ninferno::json)
+  LIBRARIES ninferno_product_plan ninferno_spec_analyzer ninferno_ops ninferno_core ninferno::json)
 target_include_directories(ninferno_plan_drafter_kinds_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(ninferno_plan_drafter_kinds_test PRIVATE
+  NINFERNO_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
 # The plan without the weights takes a start's bytes: every family's state shape from a config.json
 # or a GGUF header is the family planner's, and a dry-run rung's bytes are the start planner's

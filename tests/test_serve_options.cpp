@@ -328,6 +328,8 @@ int main() {
                                         "--debug-poison-skip",  "kv,state",
                                         "--artifact-io",        "direct",
                                         "--weight-walk",        "off",
+                                        "--round-tiles",        "off",
+                                        "--start-timing",       "off",
                                         "--drafter-registry",   "reg.json"});
         failures += check(lab.pacing.steps == 8 && lab.pacing.wait == ninferno::DecodeWait::Block &&
                               lab.pacing.cuda_sync == ninferno::CudaSyncSchedule::Yield,
@@ -341,10 +343,12 @@ int main() {
                               m.debug_poison_skip == std::vector<std::string>{"kv", "state"} &&
                               m.artifact_io == ninferno::ArtifactIo::Direct &&
                               m.weight_walk == ninferno::WeightWalkMode::Off &&
+                              m.round_tiles == ninferno::RoundTiles::Off &&
+                              m.start_timing == ninferno::TuneMode::Off &&
                               lab.drafter_registry == "reg.json",
                           "the maintainer flags are not read");
-        for (const char* bad :
-             {"--decode-steps", "--decode-wait", "--dense-tune", "--debug-poison"}) {
+        for (const char* bad : {"--decode-steps", "--decode-wait", "--dense-tune", "--debug-poison",
+                                "--round-tiles", "--start-timing"}) {
             bool refused = false;
             try {
                 (void)parse({"ninferno-serve", "model.ninferno", bad, "x"});
@@ -843,10 +847,13 @@ int main() {
     const auto non_thinking = resolve_prompt_semantics(request, thinking_budget);
     failures += check(!non_thinking.reasoning_effort,
                       "disabled thinking retained an effective reasoning effort");
-    failures += check(!to_request_options(request, thinking_budget, non_thinking,
-                                          thinking_budget.allow_prefix_reuse)
-                           .execution.thinking.budget,
-                      "non-thinking request inherited the server thinking budget");
+    // A template without a switch thinks all the same: the prompt decides, once it is written
+    // (GenerationService drops the budget where it does not think).
+    const auto undecided = to_request_options(request, thinking_budget, non_thinking,
+                                              thinking_budget.allow_prefix_reuse);
+    failures += check(undecided.execution.thinking.budget == 37 &&
+                          undecided.execution.thinking.answer_room == thinking_budget.answer_room,
+                      "a request without thinking lost the budget before its prompt was written");
     request.enable_thinking.reset();
     request.reasoning_effort   = ninferno::ReasoningEffort::Low;
     const auto explicit_effort = resolve_prompt_semantics(request, defaults);

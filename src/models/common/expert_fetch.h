@@ -6,6 +6,7 @@
 // copy index; then it writes the done word. The bounce is mapped pinned memory the copy kernel
 // reads, laid out as a staging slot.
 
+#include "core/arena.h"
 #include "ops/host_moe/expert_fetch.h"
 
 #include <atomic>
@@ -15,6 +16,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <span>
 #include <vector>
@@ -62,9 +64,11 @@ public:
 
     [[nodiscard]] ops::host_moe::FetchBox* box() const noexcept { return box_; }
 
-    [[nodiscard]] void* device_box() const noexcept { return device_box_; }
+    [[nodiscard]] void* device_box() const { return box_memory_->device(); }
 
-    [[nodiscard]] std::uint8_t* device_bounce() const noexcept { return device_bounce_; }
+    [[nodiscard]] std::uint8_t* device_bounce() const {
+        return static_cast<std::uint8_t*>(bounce_memory_->device());
+    }
 
     // The bounce as the host writes it.
     [[nodiscard]] const std::uint8_t* bounce() const noexcept { return bounce_; }
@@ -98,10 +102,9 @@ private:
     int slots_                    = 0;
     std::size_t slot_bytes_       = 0;
     int threads_                  = 1;
+    std::optional<PinnedHostBuffer> box_memory_, bounce_memory_;
     ops::host_moe::FetchBox* box_ = nullptr;
-    void* device_box_             = nullptr;
     std::uint8_t* bounce_         = nullptr;
-    std::uint8_t* device_bounce_  = nullptr;
     struct File;
     std::unique_ptr<File> file_;
     // A call handed to the workers: its layer and count, and the next index to take.

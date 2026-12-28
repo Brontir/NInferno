@@ -56,7 +56,7 @@ struct WarmUpClassProbe {
 // per-exact-T schedule), then the band edges in (48, chunk], per gap the odd and the tile-multiple
 // widths, one width of every probe class, and chunk; sorted ascending and deduplicated. The loaded
 // route table's own breakpoints (route_table_breakpoints) join the compiled edges, so a tuned
-// table's bands are covered exactly as written. `chunk` must be above kWarmUpExactWidths.
+// table's bands are covered exactly as written.
 [[nodiscard]] std::vector<std::uint32_t> kernel_warm_up_widths(std::uint32_t chunk);
 
 } // namespace ninferno::runtime::detail

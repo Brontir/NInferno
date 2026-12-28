@@ -3,6 +3,7 @@
 #include "core/utf8.h"
 
 #include "text/bpe_merge_table.h"
+#include "text/encoded_runs.h"
 #include "text/pattern.h"
 #include "text/unicode.h"
 
@@ -1288,14 +1289,22 @@ struct Tokenizer::Impl {
     }
 
     [[nodiscard]] std::vector<int>
-    encode_run(std::string_view run, bool at_origin, bool match_normalized,
+    encode_run(std::string_view run, bool at_origin, bool match_normalized, EncodedRuns* kept,
                std::size_t budget = std::numeric_limits<std::size_t>::max()) const {
-        std::vector<int> ids;
-        if (run.empty()) { return ids; }
+        if (run.empty()) { return {}; }
+        const unsigned how = (at_origin ? 1U : 0U) | (match_normalized ? 2U : 0U);
+        if (const auto known = kept != nullptr ? kept->find(run, how, {}) : nullptr) {
+            return known->ids;
+        }
+        EncodedRun encoded;
         std::vector<Piece> pieces;
         pieces.push_back(Piece{std::string(run), -1, at_origin});
-        encode_pieces(std::move(pieces), ids, match_normalized, budget);
-        return ids;
+        encode_pieces(std::move(pieces), encoded.ids, match_normalized, budget);
+        // Past its budget it is not the run's encoding.
+        if (kept != nullptr && encoded.ids.size() <= budget) {
+            kept->keep(run, how, {}, std::make_shared<const EncodedRun>(encoded));
+        }
+        return std::move(encoded.ids);
     }
 
     [[nodiscard]] BoundaryEncodedText
@@ -1352,8 +1361,9 @@ struct Tokenizer::Impl {
                         ? options.max_tokens -
                               std::min(options.max_tokens, encoded.input_ids.size())
                         : std::numeric_limits<std::size_t>::max();
-                const std::vector<int> ids = encode_run(text.substr(run.begin, run.end - run.begin),
-                                                        run.begin == 0, !run.literal, budget);
+                const std::vector<int> ids =
+                    encode_run(text.substr(run.begin, run.end - run.begin), run.begin == 0,
+                               !run.literal, options.kept, budget);
                 encoded.input_ids.insert(encoded.input_ids.end(), ids.begin(), ids.end());
             }
             run.count = encoded.input_ids.size() - run.first;
@@ -1378,8 +1388,10 @@ struct Tokenizer::Impl {
             } else {
                 const std::string_view head = text.substr(run->begin, boundary - run->begin);
                 const std::string_view tail = text.substr(boundary, run->end - boundary);
-                const std::vector<int> prefix = encode_run(head, run->begin == 0, !run->literal);
-                const std::vector<int> suffix = encode_run(tail, false, !run->literal);
+                const std::vector<int> prefix =
+                    encode_run(head, run->begin == 0, !run->literal, options.kept);
+                const std::vector<int> suffix =
+                    encode_run(tail, false, !run->literal, options.kept);
                 const auto whole =
                     std::span<const int>(encoded.input_ids).subspan(run->first, run->count);
                 const bool exact =

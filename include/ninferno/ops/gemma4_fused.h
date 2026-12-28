@@ -60,6 +60,9 @@ void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& 
  *
  * places (optional, I32 [T]): token t is rotated at places[t] and its rows land at positions[t]
  * (gemma4_attention's columns beside the chain).
+ *
+ * Over a cache whose rows are turned (Gemma4KvLayer) q_out and the keys are H R_t(qn) and H
+ * R_t(kn), H the Walsh-Hadamard matrix of order D over sqrt(D).
  */
 void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& v_src,
                         std::int32_t head_dim, const Tensor& q_weight, const Tensor& k_weight,
@@ -70,11 +73,11 @@ void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& 
 /**
  * The query half of gemma4_qkv_prepare alone, for layers that own no keys or values (the MTP
  * drafter reads its target's cache): q_out = R_t(x_hat(q_src) * q_weight), same layout, domain,
- * oracle and rounding as above.
+ * oracle and rounding as above. turned: that of the layer whose keys they meet.
  */
 void gemma4_q_prepare(const Tensor& q_src, std::int32_t head_dim, const Tensor& q_weight, float eps,
                       const Tensor& positions, float theta, std::int32_t rotary_pairs,
-                      Tensor& q_out, cudaStream_t stream);
+                      Tensor& q_out, cudaStream_t stream, bool turned = false);
 
 /**
  * Q/K/V preparation for the Qwen3-style layers of a Gemma 4 DFlash drafter (D = 128):
@@ -181,6 +184,10 @@ struct ResidualNormOutput {
  * branch read-only); weights contiguous BF16 [H]. H <= 8192. FP64 oracle from represented
  * inputs, rounding x' once and each output once. No workspace.
  *
+ * With one normalized output, feature may name another destination for the rounded x'.
+ * It must be BF16 [H,T] with dense columns, an optional pitch, and no overlap with
+ * any inputs or outputs.
+ *
  * join_previous: launch as a programmatic dependent of the kernel before on the stream (on a
  * device with programmatic dependent launch): the weights load before griddepcontrol.wait, x and
  * the branch after it. It pays when that kernel releases early (a projection launched with
@@ -188,15 +195,31 @@ struct ResidualNormOutput {
  */
 void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
                           float eps, float scale, std::span<const ResidualNormOutput> outputs,
-                          cudaStream_t stream, bool join_previous = false);
+                          cudaStream_t stream, bool join_previous = false,
+                          const Tensor* feature = nullptr);
 
 inline void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
                                  float eps, float scale,
                                  std::initializer_list<ResidualNormOutput> outputs,
-                                 cudaStream_t stream, bool join_previous = false) {
+                                 cudaStream_t stream, bool join_previous = false,
+                                 const Tensor* feature = nullptr) {
     gemma4_residual_norm(x, branch, post_weight, eps, scale,
                          std::span<const ResidualNormOutput>(outputs.begin(), outputs.size()),
-                         stream, join_previous);
+                         stream, join_previous, feature);
 }
+
+/// Scale a BF16 [D,T] residual in place, round, and apply the first RMSNorm
+/// to the represented values. The BF16 [D] gain, residual and output must
+/// not overlap. Returns false without launching if unsupported.
+[[nodiscard]] bool try_gemma4_scale_norm(Tensor& x, float scale, const Tensor& weight, float eps,
+                                         Tensor& out, cudaStream_t stream);
+
+/// Add the BF16-rounded post-normalized branch to x, rounding again.
+/// When next is non-null, write the next RMSNorm of the updated x into
+/// out. Otherwise out is untouched. The [D,T] inputs and [D] gains must
+/// be BF16. Returns false without launching if unsupported.
+[[nodiscard]] bool try_gemma4_vision_norm(Tensor& x, const Tensor& branch, const Tensor& post,
+                                          const Tensor* next, float eps, Tensor& out,
+                                          cudaStream_t stream);
 
 } // namespace ninferno::ops

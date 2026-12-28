@@ -4,7 +4,6 @@
 
 #include "ninferno/option_enums.h"
 #include "runtime/engine/hf_text_frontend.h"
-#include "runtime/engine/plan_dry_run.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -68,22 +67,6 @@ int qwen_only_options() {
         experts.expert_offload = offload;
         failures +=
             check(refused(experts).empty(), "--expert-offload refused as a Qwen-only option");
-        failures += check(
-            names(refusal([&] { ninferno::runtime::refuse_expert_offload(experts, "Gemma 4"); }),
-                  "--expert-offload", "Gemma 4"),
-            "--expert-offload not refused with the family named");
-    }
-    // The families a too-large start points at --expert-offload (serve/model_source.cpp): those
-    // whose loader binds the routed experts in host memory, not the ones that refuse it.
-    for (const char* family : {"qwen3_5_moe_text", "qwen4_moe_text", "gemma4_text"}) {
-        failures +=
-            check(ninferno::runtime::expert_offload_family(family),
-                  (std::string(family) + " not counted as running --expert-offload").c_str());
-    }
-    for (const char* family :
-         {"nemotron_h", "inkling2_text", "dense_decoder", "moe_decoder", "qwen3_5_text", ""}) {
-        failures += check(!ninferno::runtime::expert_offload_family(family),
-                          (std::string(family) + " counted as running --expert-offload").c_str());
     }
     return failures;
 }

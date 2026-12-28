@@ -40,11 +40,12 @@ int main() {
     try {
         require_mapped_host_fits(table, 1, host(16 * kGiB, 12 * kGiB));
     } catch (const std::runtime_error& error) { message = error.what(); }
-    require(message.find("the host-placed weight table (1 object(s)") != std::string::npos &&
+    require(message.find("keeps off the GPU (1 object(s)") != std::string::npos &&
                 message.find("needs 11.00 GiB of pinned Host memory") != std::string::npos &&
                 message.find("can pin at most 8.00 GiB") != std::string::npos &&
                 message.find("minus 4.00 GiB kept for the rest of the host") != std::string::npos &&
                 message.find("--host-table disk") != std::string::npos &&
+                message.find("without --expert-offload") != std::string::npos &&
                 message.find("UD-IQ3_XXS") != std::string::npos,
             "a 16 GiB host refuses the table with the numbers and the remedy: " + message);
 

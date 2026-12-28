@@ -13,6 +13,7 @@
 #    include <fcntl.h>
 #    include <sys/file.h>
 #    include <sys/stat.h>
+#    include <sys/utsname.h>
 #    include <unistd.h>
 #endif
 
@@ -418,6 +419,33 @@ void require_pinned_host_fits(std::uint64_t pinned_bytes, const HostMemory& memo
     throw std::runtime_error(message);
 }
 
+std::string describe_host_tier(const HostTierBytes& tier) {
+    return "the context cache's Host tier (" + std::to_string(tier.state_slots) +
+           " Host StateImages, " + format_gib(tier.states) + "; Host KV " + format_gib(tier.kv) +
+           ")";
+}
+
+void require_host_tier_fits(const HostTierBytes& tier, const HostMemory& memory) {
+    const std::uint64_t limit = pinned_host_limit(memory);
+    std::string remedy        = "Ask for less Host KV or fewer Host StateImages (--host-kv-mib, "
+                                "--host-state-slots)";
+    // Rounded down: by the next start the host may have a few MiB less.
+    const std::uint64_t kv_mib = limit > tier.states ? (limit - tier.states) / kMiB / 256 * 256 : 0;
+    if (kv_mib != 0) {
+        remedy +=
+            ": beside these StateImages --host-kv-mib " + std::to_string(kv_mib) + " fits now";
+    }
+    remedy += ". Without the two options the tier takes what the host can spare.";
+    require_pinned_host_fits(tier.states + tier.kv, memory, describe_host_tier(tier), remedy);
+}
+
+bool fits_beside_host_tier(std::uint64_t spare, const HostTierBytes& tier, std::uint64_t pinned,
+                           const HostMemory& memory) noexcept {
+    HostMemory before = memory;
+    before.available_bytes += pinned;
+    return tier.states + tier.kv + spare <= pinned_host_limit(before);
+}
+
 std::string pin_refusal_hint() {
 #ifdef _WIN32
     return {};
@@ -440,6 +468,57 @@ std::string pin_refusal_hint() {
         return hint;
     } catch (...) { return {}; }
 #endif
+}
+
+bool pages_may_need_moving(std::string_view zoneinfo, std::string_view meminfo) {
+    bool movable = false; // the zone whose lines follow
+    for (std::size_t at = 0; at < zoneinfo.size();) {
+        const std::size_t end = std::min(zoneinfo.find('\n', at), zoneinfo.size());
+        std::string_view line = trim(zoneinfo.substr(at, end - at));
+        at                    = end + 1;
+        if (line.starts_with("Node ")) {
+            movable = line.ends_with("Movable");
+            continue;
+        }
+        // "cma  4325376": the zone's pages in CMA blocks, free or not.
+        const std::string_view key = movable ? "managed " : "cma ";
+        if (line.starts_with(key) && leading_number(line.substr(key.size())).value_or(0) != 0) {
+            return true;
+        }
+    }
+    return meminfo_value(meminfo, "CmaTotal").value_or(0) != 0;
+}
+
+bool host_pages_may_need_moving() {
+    try {
+        return pages_may_need_moving(read_text("/proc/zoneinfo").value_or(""),
+                                     read_text("/proc/meminfo").value_or(""));
+    } catch (const std::exception&) { return false; }
+}
+
+std::string slow_pin_text(std::uint64_t bytes, std::uint64_t seconds) {
+    std::string kernel = "of this system";
+    std::string pages;
+#ifndef _WIN32
+    utsname name{};
+    if (::uname(&name) == 0) { kernel = std::string(name.sysname) + " " + name.release; }
+    try {
+        const std::string meminfo = read_text("/proc/meminfo").value_or("");
+        for (const char* key : {"CmaTotal", "CmaFree", "MemFree", "Cached"}) {
+            if (const auto value = meminfo_value(meminfo, key)) {
+                pages +=
+                    (pages.empty() ? " (" : ", ") + std::string(key) + " " + format_gib(*value);
+            }
+        }
+        if (!pages.empty()) { pages += ")"; }
+    } catch (const std::exception&) {}
+#endif
+    return "page-locking " + format_gib(bytes) + " of host memory for the GPU has taken " +
+           std::to_string(seconds) + " s and goes on: the kernel, " + kernel +
+           ", is still finding or moving its pages" + pages +
+           ". A start with less of it (--host-kv-mib, --host-state-slots) takes less time; one "
+           "that "
+           "does not end is a fault to report with this line";
 }
 
 std::uint64_t automatic_host_tier_budget(const HostMemory& memory, int host_gpus) noexcept {

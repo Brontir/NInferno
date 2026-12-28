@@ -254,8 +254,9 @@ int run() {
             Tensor residual(residual_device.p, DType::BF16, {kHidden, width, batch});
             Tensor prepared(pd.data(), DType::BF16, {kHidden, width, batch});
             Tensor finish(fd.data(), DType::BF16, {kGroups, kTaps, width, batch});
-            const bool graph_case = (width == 3 && batch == 3) || (width == 7 && batch == 7) ||
-                                    (width == 14 && batch == 7) || (width == 16 && batch == 8);
+            const bool graph_case = (width == 3 && batch == 3) || (width == 6 && batch == 8) ||
+                                    (width == 7 && batch == 7) || (width == 14 && batch == 7) ||
+                                    (width == 16 && batch == 8);
             for (int replay = 0; replay < (graph_case ? 2 : 1); ++replay) {
                 pd.fill(0xff);
                 fd.fill(0xff);

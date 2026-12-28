@@ -80,11 +80,29 @@ bool is_convertible(const std::filesystem::path& path) {
     return is_checkpoint_directory(path) || !gguf_model_files(path).empty();
 }
 
-int cached_revision(const std::filesystem::path& artifact) {
+namespace {
+
+// Behind the revision in <artifact>.revision: the drafters read the full output head because the
+// token ranking was not found (stamp_revision).
+constexpr const char* kNoRanking = "no-ranking";
+
+struct Stamp {
+    int revision         = 1; // converted before revisions were kept
+    bool ranking_missing = false;
+};
+
+Stamp stamp_of(const std::filesystem::path& artifact) {
     std::ifstream in(artifact.string() + ".revision");
-    int revision = 0;
-    return in >> revision && revision > 0 ? revision : 1;
+    Stamp stamp;
+    std::string note;
+    if (int revision = 0; in >> revision && revision > 0) { stamp.revision = revision; }
+    stamp.ranking_missing = in >> note && note == kNoRanking;
+    return stamp;
 }
+
+} // namespace
+
+int cached_revision(const std::filesystem::path& artifact) { return stamp_of(artifact).revision; }
 
 bool unquantized_drafter_attention(const std::filesystem::path& artifact) {
     std::ifstream stream(artifact.string() + ".conversion.json");
@@ -109,25 +127,47 @@ bool unquantized_drafter_attention(const std::filesystem::path& artifact) {
     return false;
 }
 
-bool default_head_outdated(const std::filesystem::path& artifact, int revision) {
-    if (revision >= 11) { return false; }
+namespace {
+
+// Whether this start finds the ranking the default proposal head is made by.
+bool ranking_found() {
+    return resolve_ranking(kDefaultProposalRanking, std::filesystem::current_path()).has_value();
+}
+
+// Whether the conversion was asked for the full draft head (its options, recorded beside it).
+bool full_head_asked(const std::filesystem::path& artifact) {
+    std::ifstream in(artifact.string() + ".options");
+    for (std::string line; std::getline(in, line);) {
+        if (line == "--no-proposal") { return true; }
+    }
+    return false;
+}
+
+// How the draft head of an artifact stands to the default one this converter gives its target.
+enum class DraftHead {
+    AsNow, // that one, or none is due: another family, no drafter, --no-proposal
+    Full,  // none: the drafters read the full output head
+    Older, // one an earlier revision made otherwise
+};
+
+// Read off the report of an artifact converted at `revision`, an older one than kCacheRevision.
+DraftHead draft_head_at(const std::filesystem::path& artifact, int revision) {
     std::ifstream stream(artifact.string() + ".conversion.json");
-    if (!stream) { return false; }
+    if (!stream) { return DraftHead::AsNow; }
     bool dflash = false, dflash2 = false, mtp = false, proposal = false, mtp_rows = false;
     bool qwen4 = false, wide = false;
     try {
         const OJson report = OJson::parse(stream);
-        // Only a Qwen target's (default_proposal), and only where this build finds the ranking.
+        // Only a Qwen target's (default_proposal).
         const auto& text   = report.at("components").at("text");
         const auto& config = text.at("config");
         const auto type    = config.value("model_type", std::string());
         qwen4              = type == "qwen4_moe_text";
-        if ((type != "qwen3_5_text" && type != "qwen3_5_moe_text" && !qwen4) ||
-            !resolve_ranking(kDefaultProposalRanking, std::filesystem::current_path())) {
-            return false;
+        if (type != "qwen3_5_text" && type != "qwen3_5_moe_text" && !qwen4) {
+            return DraftHead::AsNow;
         }
         const auto methods = report.find("methods");
-        if (methods == report.end() || !methods->is_array()) { return false; }
+        if (methods == report.end() || !methods->is_array()) { return DraftHead::AsNow; }
         for (const auto& method : *methods) {
             for (const auto& name : method.value("parameters", OJson::array())) {
                 if (!name.is_string()) { continue; }
@@ -150,8 +190,16 @@ bool default_head_outdated(const std::filesystem::path& artifact, int revision) 
             const auto rows = head->find("drafter_rows");
             mtp_rows = rows != head->end() && rows->is_object() && rows->contains("mtp");
         }
-    } catch (const std::exception&) { return false; }
-    if (wide) { return true; }
+    } catch (const std::exception&) { return DraftHead::AsNow; }
+    // Revision 12's: one that drafts without a head was converted where no ranking was found, and
+    // nothing said so (or no head paid for it, or the ranking is not of its vocabulary: the
+    // conversion that finds the ranking answers that, once).
+    if (!proposal && (mtp || dflash || dflash2) && !full_head_asked(artifact)) {
+        return DraftHead::Full;
+    }
+    if (revision >= 11) { return DraftHead::AsNow; }
+    if (wide) { return DraftHead::Older; }
+    if (!proposal) { return DraftHead::AsNow; }
     // Whether the artifact's head takes the drafter's final hidden states.
     const auto serves = [&](const char* final_hidden) {
         const artifact::Reader reader(artifact);
@@ -159,24 +207,17 @@ bool default_head_outdated(const std::filesystem::path& artifact, int revision) 
             {std::string("proposal/head"), std::string(final_hidden)});
     };
     try {
-        if (dflash2 && (!proposal || !serves("dflash2/final_hidden"))) { return true; }
+        if (dflash2 && !serves("dflash2/final_hidden")) { return DraftHead::Older; }
         // Qwen4's conversions had revision 8's head from the first.
-        if (revision >= 8 || qwen4) { return false; }
-    } catch (const std::exception&) { return false; }
-    // Without a head: one with MTP layers or a DFlash companion takes one now. With one: the
-    // head revision 6 gave served DFlash alone, so one with MTP layers takes MTP's use too; and a
-    // head made for MTP and DFlash at revisions 6 and 7 has MTP read DFlash's rows, where MTP's
-    // own fewer rows now lead it (revision 8).
-    if (!proposal) { return dflash || mtp; }
-    if (!mtp || revision < 6) { return false; }
-    if (dflash && !mtp_rows) { return true; }
-    if (revision != 6) { return false; }
-    try {
-        return !serves("mtp/final_hidden");
-    } catch (const std::exception&) { return false; }
+        if (revision >= 8 || qwen4 || !mtp || revision < 6) { return DraftHead::AsNow; }
+        // The head revision 6 gave served DFlash alone, so one with MTP layers takes MTP's use too;
+        // and a head made for MTP and DFlash at revisions 6 and 7 has MTP read DFlash's rows, where
+        // MTP's own fewer rows now lead it (revision 8).
+        if (dflash && !mtp_rows) { return DraftHead::Older; }
+        if (revision == 6 && !serves("mtp/final_hidden")) { return DraftHead::Older; }
+    } catch (const std::exception&) {}
+    return DraftHead::AsNow;
 }
-
-namespace {
 
 // Revision 10's change and epoch 10's: a model converted from a GGUF of this architecture, whose
 // rebuilt tokenizer.json declares no normalizer (#1391). An older release reads one of revision 10
@@ -284,35 +325,78 @@ bool qwen4_gguf_normalizer_outdated(const std::filesystem::path& artifact, int r
     } catch (const std::exception&) { return false; }
 }
 
-bool serves_at(const std::filesystem::path& artifact, int revision) {
-    return revision >= kCacheRevision ||
-           (revision >= 3 && !unquantized_drafter_attention(artifact) &&
-            !default_head_outdated(artifact, revision) &&
-            !gguf_tokenizer_outdated(artifact, revision) &&
-            !qwen4_gguf_normalizer_outdated(artifact, revision));
+// How a cached artifact stands to this converter's rules.
+struct Standing {
+    int revision   = 1;
+    DraftHead head = DraftHead::AsNow;
+    bool serves    = false; // as it is
+};
+
+Standing standing_of(const std::filesystem::path& artifact) {
+    const Stamp stamp = stamp_of(artifact);
+    Standing out{.revision = stamp.revision};
+    if (stamp.revision >= kCacheRevision) {
+        if (stamp.ranking_missing) { out.head = DraftHead::Full; }
+    } else if (stamp.revision < 3 || unquantized_drafter_attention(artifact) ||
+               gguf_tokenizer_outdated(artifact, stamp.revision) ||
+               qwen4_gguf_normalizer_outdated(artifact, stamp.revision)) {
+        return out;
+    } else {
+        out.head = draft_head_at(artifact, stamp.revision);
+    }
+    // Without the ranking a conversion would give no head, or take the older one away.
+    out.serves = out.head == DraftHead::AsNow || !ranking_found();
+    return out;
 }
 
 } // namespace
 
-bool cache_serves(const std::filesystem::path& artifact) {
-    return serves_at(artifact, cached_revision(artifact));
-}
+bool cache_serves(const std::filesystem::path& artifact) { return standing_of(artifact).serves; }
 
 bool cache_current(const std::filesystem::path& artifact) {
-    const int revision = cached_revision(artifact);
-    if (revision >= kCacheRevision) { return true; }
-    if (!serves_at(artifact, revision)) { return false; }
-    // Nothing a later revision changed is in it: stamped current, so its report is not read
-    // again. The stamp is the small sidecar beside the artifact, replaced atomically; a read-only
-    // cache keeps the old stamp (and reads the report next time).
+    const Standing standing = standing_of(artifact);
+    // An older head a start without the ranking serves keeps its stamp: one that finds the ranking
+    // makes it anew.
+    if (!standing.serves || standing.revision >= kCacheRevision ||
+        standing.head == DraftHead::Older) {
+        return standing.serves;
+    }
+    // Nothing a later revision changed is in it (or no ranking is found to mend it by, which the
+    // stamp keeps): stamped current, so its report is not read again. The stamp is the small
+    // sidecar beside the artifact, replaced atomically; a read-only cache keeps the old stamp (and
+    // reads the report next time).
     try {
-        stamp_revision(artifact);
+        stamp_revision(artifact, standing.head == DraftHead::Full);
     } catch (const std::exception&) {}
     return true;
 }
 
-void stamp_revision(const std::filesystem::path& artifact) {
-    write_file_atomic(artifact.string() + ".revision", std::to_string(kCacheRevision) + "\n");
+std::string outdated_text(const std::filesystem::path& artifact) {
+    const Standing standing = standing_of(artifact);
+    if (standing.head == DraftHead::Full) {
+        return "the drafters of its cached artifact read the full output head, and this NInferno "
+               "has the token ranking a short one is made by";
+    }
+    return "its cached artifact is conversion revision " + std::to_string(standing.revision) +
+           ", this NInferno makes revision " + std::to_string(kCacheRevision);
+}
+
+std::string full_head_warning(const std::filesystem::path& artifact) {
+    if (!stamp_of(artifact).ranking_missing) { return {}; }
+    const std::string cost = "warning: the drafters of " + artifact.filename().string() +
+                             " read its full output head, which lengthens every round: ";
+    if (ranking_found()) {
+        return cost + "it was converted without the token ranking, which this NInferno has: fetch "
+                      "or convert the model again to give them a short one";
+    }
+    return cost + ranking_not_found(kDefaultProposalRanking, std::filesystem::current_path()) +
+           ", as when it was converted. A start that finds it converts the model again";
+}
+
+void stamp_revision(const std::filesystem::path& artifact, bool ranking_missing) {
+    write_file_atomic(artifact.string() + ".revision",
+                      std::to_string(kCacheRevision) +
+                          (ranking_missing ? std::string(" ") + kNoRanking : "") + "\n");
 }
 
 bool checkpoint_has_vision(const std::filesystem::path& checkpoint) {
@@ -714,13 +798,10 @@ cached_artifact(const std::filesystem::path& path,
     if (serve_cached(out.path, path, stamp)) { return out; }
     if (fs::exists(out.path)) {
         if (log) {
-            log(cache_current(out.path)
-                    ? "converting " + path.string() +
-                          " again: its files changed since the cached artifact was converted"
-                    : "converting " + path.string() +
-                          " again: its cached artifact is conversion revision " +
-                          std::to_string(cached_revision(out.path)) +
-                          ", this NInferno makes revision " + std::to_string(kCacheRevision));
+            log("converting " + path.string() + " again: " +
+                (cache_current(out.path)
+                     ? "its files changed since the cached artifact was converted"
+                     : outdated_text(out.path)));
         }
         remove_artifact(out.path);
     }
@@ -745,7 +826,7 @@ cached_artifact(const std::filesystem::path& path,
     }
     options.log       = log;
     const auto result = convert(options);
-    stamp_revision(out.path);
+    stamp_revision(out.path, result.ranking_missing);
     stamp_source(out.path, stamp);
     out.converted     = true;
     out.seconds       = result.seconds;

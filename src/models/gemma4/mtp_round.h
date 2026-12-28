@@ -6,6 +6,7 @@
 
 #include "models/gemma4/model.h"
 #include "models/gemma4/target.h"
+#include "models/gemma4/workspace.h"
 #include "models/speculation/draft_round.h"
 #include "ninferno/ops/draft_choices.h"
 
@@ -22,10 +23,10 @@ public:
     DrafterPass(const Drafter& drafter, const Model& target, DeviceContext& device);
 
     // Activations and every Op's transient capacity of one step over `batch` rows, with its
-    // `choices` or its draft alone.
+    // `choices` or its draft alone, over the target's caches of `coded` rows.
     [[nodiscard]] static std::size_t workspace_bytes(const Drafter& drafter,
                                                      std::int32_t max_context, std::int32_t batch,
-                                                     bool choices = false);
+                                                     bool choices, CodedRows coded);
 
     // The target layers the drafter reads: its last sliding and last full layer.
     [[nodiscard]] std::int32_t sliding_source() const noexcept { return sliding_source_; }

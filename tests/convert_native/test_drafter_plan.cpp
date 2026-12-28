@@ -355,6 +355,59 @@ void nemotron_geometry() {
            "a 52-layer descendant matches through its base model");
 }
 
+// Gemma 4's QAT weights in the built-in registry: a fine-tune whose card names them as its base
+// model drafts with their assistant, one of the first weights with theirs, and a file nothing names
+// is taken for the first model. Where a header names the first model, "qat" in the repository's
+// name says which weights they are.
+void gemma_qat() {
+    const auto& builtin = spec::Registry::builtin();
+    const auto plan_of  = [&](std::vector<std::string> lineage,
+                             std::string repo = "someone/gemma-4-31B-finetune-GGUF") {
+        cv::DrafterTarget t;
+        t.engine       = "gemma4";
+        t.architecture = "Gemma4ForConditionalGeneration";
+        t.repo         = std::move(repo);
+        t.lineage      = std::move(lineage);
+        t.geometry =
+            spec::Geometry{.hidden_size = 5376, .num_hidden_layers = 60, .vocab_size = 262144};
+        if (const auto* model = builtin.by_repo("google/gemma-4-31B-it")) {
+            t.fingerprint = model->vocab_fingerprint;
+        }
+        return cv::plan_drafters(std::move(t), builtin);
+    };
+    const auto drafts = [](const cv::DrafterPlan& plan, std::string_view entry,
+                           std::string_view repo) {
+        return plan.entry == entry && plan.drafters.size() == 1 && plan.drafters[0].supported &&
+               plan.drafters[0].decl.repo == repo;
+    };
+    const auto of_qat = plan_of({"google/gemma-4-31B-it-qat-q4_0-unquantized"});
+    expect(of_qat.matched_by == "lineage" &&
+               drafts(of_qat, "gemma-4-31b-it-qat",
+                      "google/gemma-4-31B-it-qat-q4_0-unquantized-assistant"),
+           "a descendant of the QAT weights drafts with their assistant", of_qat.entry);
+    const auto of_first = plan_of({"google/gemma-4-31B-it"});
+    expect(drafts(of_first, "gemma-4-31b-it", "google/gemma-4-31B-it-assistant"),
+           "a descendant of the first weights drafts with theirs", of_first.entry);
+    const auto unnamed = plan_of({});
+    expect(unnamed.matched_by == "similar" &&
+               drafts(unnamed, "gemma-4-31b-it", "google/gemma-4-31B-it-assistant"),
+           "a file nothing names is taken for the first model", unnamed.entry);
+    for (const char* repo :
+         {"someone/Gemma-4-31B-it-QAT-abliterated-GGUF", "someone/gemma4_qat_31b"}) {
+        const auto named = plan_of({"google/gemma-4-31B-it"}, repo);
+        expect(drafts(named, "gemma-4-31b-it-qat",
+                      "google/gemma-4-31B-it-qat-q4_0-unquantized-assistant"),
+               std::string("the header names the first model, the repository the QAT weights: ") +
+                   repo,
+               named.entry);
+    }
+    const auto shape = plan_of({}, "someone/gemma-4-31b-qat");
+    expect(shape.matched_by == "similar" && shape.entry == "gemma-4-31b-it-qat", "by the shape too",
+           shape.entry);
+    const auto word = plan_of({"google/gemma-4-31B-it"}, "someone/gemma-4-31B-Qatar-GGUF");
+    expect(word.entry == "gemma-4-31b-it", "a word that begins with qat is another", word.entry);
+}
+
 // A Nemotron-H artifact converted from a GGUF before nemotron_h_moe/2 records no gguf_mapper. At a
 // depth a registry model has (52 layers at hidden size 2688) it is that model's trunk and runs its
 // drafters; at another (53: the MTP block counted as a layer) no drafter runs for it, with or
@@ -1254,6 +1307,42 @@ void keeps_earlier_drafter() {
     lines.clear();
     cv::check_attached_drafters(plan, acquire);
     expect(lines.empty(), "nothing is said of it", lines.empty() ? "" : lines[0]);
+    // One that has its full output head because its ranking was not found, planned again by a start
+    // that finds the ranking and cannot have the checkpoint: kept, and still one to mend.
+    {
+        auto ranked          = declared;
+        ranked.ranking       = "gemma4_ranking2.i64";
+        ranked.proposal_rows = 98304;
+        (void)start(ranked, ranked); // its file, as a start leaves it
+        auto doc                     = Json::parse(read_text(manifest_path));
+        doc["drafters"][0]["checks"] = Json::array({"note ranking gemma4_ranking2.i64 not found "
+                                                    "(tools/spec/rankings, "
+                                                    "share/ninferno/rankings): full drafter head"});
+        std::ofstream(manifest_path) << doc.dump();
+        expect(cv::drafters_incomplete(target.entry), "a start that finds the ranking plans it");
+        cv::DrafterPlan again;
+        again.target.engine               = "gemma4";
+        again.target.geometry.hidden_size = 256;
+        cv::PlannedDrafter d;
+        d.decl      = ranked;
+        d.supported = true;
+        again.drafters.push_back(d);
+        const auto kept = cv::attach_drafters(again, target.entry, options);
+        entry           = manifest();
+        expect(entry.value("status", "") == "cached" && entry.value("artifact", "") == file,
+               "it keeps the one it has", entry.dump());
+        lines.clear();
+        cv::check_attached_drafters(kept, acquire);
+        expect(lines.size() == 1 && line_starts_warning(lines[0]) &&
+                   lines[0].find("org/assistant in nvfp4 failed") != std::string::npos,
+               "and says why it has no better one", lines.empty() ? "" : lines[0]);
+        expect(cv::drafters_incomplete(target.entry), "and a later start tries again",
+               entry.dump());
+        cv::ranking_dirs_for_test(std::vector<std::filesystem::path>{});
+        expect(cv::full_head_warnings(target.entry, scratch.path()).size() == 1,
+               "and one without the ranking still says what it costs", entry.dump());
+        cv::ranking_dirs_for_test(std::nullopt);
+    }
     // Downloads off: kept without a retry until a start may download.
     options.download = false;
     plan             = start(earlier, declared);
@@ -1619,6 +1708,51 @@ void named_placement() {
            "a dense target's DFlash drafter is its own artifact", block.reason);
 }
 
+// A separate drafter converted with its full output head because its ranking was not found: a start
+// that finds the ranking attaches it anew, one that does not says so and serves it.
+void drafter_without_ranking() {
+    const TempDir scratch("ninferno_drafter_plan_ranking");
+    const auto& dir     = scratch.path();
+    const auto artifact = dir / "target.ninferno";
+    Json assistant      = {{"name", "assistant"},
+                           {"kind", "gemma4_assistant"},
+                           {"status", "converted"},
+                           {"ranking", "gemma4_ranking2.i64"},
+                           {"proposal_rows", 98304},
+                           {"checks", Json::array({"ok architecture Gemma4AssistantForCausalLM"})}};
+    const auto write    = [&](const char* check) {
+        auto entry = assistant;
+        entry["checks"].push_back(check);
+        std::ofstream(ninferno::spec::manifest_path(artifact)) << Json{
+               {"registry_sha256", ninferno::spec::Registry::builtin().source_sha256()},
+               {"target", {{"gguf_source", true}}},
+               {"drafters", Json::array({entry})}}.dump();
+        return cv::read_manifest_state(artifact);
+    };
+    const auto action = [](const cv::ManifestState& state) {
+        return cv::decide_drafters(cv::Drafters::Default, true, true, state, false).kind;
+    };
+    const char* lost = "note ranking gemma4_ranking2.i64 not found (tools/spec/rankings, "
+                       "share/ninferno/rankings): full drafter head";
+    auto state       = write(lost);
+    expect(!state.registry_current && action(state) == cv::DrafterActionKind::CompanionsThenAttach,
+           "a start that finds the ranking attaches the drafter again");
+    expect(cv::full_head_warnings(artifact, dir).empty(), "and has nothing to warn of");
+    cv::ranking_dirs_for_test(std::vector<std::filesystem::path>{dir});
+    state            = write(lost);
+    const auto lines = cv::full_head_warnings(artifact, dir);
+    expect(state.registry_current && action(state) == cv::DrafterActionKind::Nothing,
+           "one that does not find it serves the drafter as it is");
+    expect(lines.size() == 1 && lines.front().starts_with("warning: drafter assistant ") &&
+               lines.front().find("gemma4_ranking2.i64") != std::string::npos &&
+               lines.front().find(dir.string()) != std::string::npos,
+           "after one warning that says where it looked", lines.empty() ? "" : lines.front());
+    cv::ranking_dirs_for_test(std::nullopt);
+    state = write("ok ranking gemma4_ranking2.i64 sha256:00 from /somewhere");
+    expect(state.registry_current && cv::full_head_warnings(artifact, dir).empty(),
+           "a drafter with its short head is attached once");
+}
+
 void base_model_of_fine_tunes() {
     // A safetensors fine-tune whose card names the base: its drafters, a fine-tune's.
     cv::DrafterTarget ft = qwen9b();
@@ -1663,6 +1797,7 @@ int main() {
     reused_gguf_source();
     dense_scope();
     nemotron_geometry();
+    gemma_qat();
     nemotron_mapper();
     similar();
     checkpoint_engine();
@@ -1676,6 +1811,7 @@ int main() {
     named_refusals();
     named_placement();
     base_model_of_fine_tunes();
+    drafter_without_ranking();
     if (failures == 0) { std::cout << "drafter plan: ok\n"; }
     return failures == 0 ? 0 : 1;
 }

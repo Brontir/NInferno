@@ -21,7 +21,7 @@ using namespace ninferno::test;
 
 namespace {
 
-constexpr int kIx = 128, kD = 256, kHq = 16, kHix = 4;
+constexpr int kIx = 128, kD = 256, kHix = 4, kHq = 16;
 int failures = 0;
 
 void check(bool ok, const char* what, int a = 0, int b = 0) {
@@ -79,7 +79,8 @@ CodedRows coded_rows(std::size_t rows, std::uint32_t seed) {
 
 // One case: B rows of `keys` positions each; W query columns a row at the last W positions.
 // coded: the attention reads one-byte row codes (--kv-dtype fp8).
-void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = false) {
+void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = false,
+              int heads = kHq, bool flat = false, int ix_heads = kHix) {
     constexpr int kBatch = 2;
     const int t          = width * kBatch;
     const int capacity   = keys;
@@ -120,18 +121,20 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
         }
     }
     // Selection.
-    const auto q  = randoms(std::size_t(kIx) * kHix * t, seed + 3, -1.0F, 1.0F);
-    const auto hw = randoms(std::size_t(kHix) * t, seed + 4, -1.0F, 1.0F);
+    const auto q = randoms(std::size_t(kIx) * ix_heads * t, seed + 3, -1.0F, 1.0F);
+    auto hw      = randoms(std::size_t(ix_heads) * t, seed + 4, -1.0F, 1.0F);
+    if (flat) std::fill(hw.begin(), hw.end(), 0.0F);
     std::vector<int> pos(t);
     for (int c = 0; c < t; ++c) pos[c] = keys - width + c % width;
     DeviceBuffer d_q = to_device_bf16(q), d_hw = to_device_bf16(hw), d_pos = to_device_i32(pos);
     DeviceBuffer d_idx(std::size_t(top_k) * t * 4), d_cnt(std::size_t(t) * 4);
     Tensor idx(d_idx.p, DType::I32, {top_k, t}), cnt(d_cnt.p, DType::I32, {t});
-    const float scale = 1.0F / std::sqrt(float(kIx)) / std::sqrt(float(kHix));
+    const float scale = 1.0F / std::sqrt(float(kIx)) / std::sqrt(float(ix_heads));
     DeviceArena arena(ops::dsa_select_workspace_bytes(keys, t) + (1 << 20));
-    ops::dsa_select(Tensor(d_q.p, DType::BF16, {kIx, kHix, t}),
-                    Tensor(d_hw.p, DType::BF16, {kHix, t}), scale, Tensor(d_pos.p, DType::I32, {t}),
-                    kBatch, cache, top_k, keys, arena, idx, cnt, nullptr);
+    ops::dsa_select(Tensor(d_q.p, DType::BF16, {kIx, ix_heads, t}),
+                    Tensor(d_hw.p, DType::BF16, {ix_heads, t}), scale,
+                    Tensor(d_pos.p, DType::I32, {t}), kBatch, cache, top_k, keys, arena, idx, cnt,
+                    nullptr);
     cuda_synchronize();
     const auto sel    = from_device_i32(d_idx, std::size_t(top_k) * t);
     const auto counts = from_device_i32(d_cnt, t);
@@ -141,13 +144,13 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
         double big = 0;
         for (int s = 0; s < n; ++s) {
             double sum = 0;
-            for (int h = 0; h < kHix; ++h) {
+            for (int h = 0; h < ix_heads; ++h) {
                 double dot = 0;
                 for (int d = 0; d < kIx; ++d) {
-                    dot += double(q[(std::size_t(c) * kHix + h) * kIx + d]) *
+                    dot += double(q[(std::size_t(c) * ix_heads + h) * kIx + d]) *
                            keys_got[(std::size_t(b) * capacity + s) * kIx + d];
                 }
-                sum += scale * hw[std::size_t(c) * kHix + h] * std::max(dot, 0.0);
+                sum += scale * hw[std::size_t(c) * ix_heads + h] * std::max(dot, 0.0);
             }
             score[s] = sum;
             big      = std::max(big, std::abs(sum));
@@ -159,6 +162,7 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
         for (int i = 0; i < top_k; ++i) {
             const int s = sel[std::size_t(c) * top_k + i];
             if (i < want_count) {
+                if (flat) check(s == i, "lowest tied positions", c, s);
                 check(s > prev && s < n, "set order", c, s);
                 if (s >= 0 && s < n) in[s] = 1;
                 prev = s;
@@ -182,13 +186,13 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
     const CodedRows cv        = coded ? coded_rows(kv_rows, seed + 9) : CodedRows{};
     const auto kv_k           = coded ? ck.values : randoms(kD * kv_rows, seed + 5, -1.0F, 1.0F);
     const auto kv_v           = coded ? cv.values : randoms(kD * kv_rows, seed + 6, -1.0F, 1.0F);
-    const auto qa             = randoms(std::size_t(kD) * kHq * t, seed + 7, -1.0F, 1.0F);
+    const auto qa             = randoms(std::size_t(kD) * heads * t, seed + 7, -1.0F, 1.0F);
     DeviceBuffer d_k          = coded ? to_device(ck.codes) : to_device_bf16(kv_k);
     DeviceBuffer d_v          = coded ? to_device(cv.codes) : to_device_bf16(kv_v);
     DeviceBuffer d_ks         = coded ? to_device_f32(ck.scales) : DeviceBuffer();
     DeviceBuffer d_vs         = coded ? to_device_f32(cv.scales) : DeviceBuffer();
     DeviceBuffer d_qa         = to_device_bf16(qa);
-    DeviceBuffer d_out(std::size_t(kD) * kHq * t * 2);
+    DeviceBuffer d_out(std::size_t(kD) * heads * t * 2);
     ops::Gemma4KvLayer kv;
     const DType plane = coded ? ops::kGemma4RowDtype : DType::BF16;
     kv.k              = Tensor(d_k.p, plane, {kD, capacity, 1, kBatch});
@@ -198,23 +202,23 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
         kv.k_scale = Tensor(d_ks.p, DType::FP32, {capacity, 1, kBatch});
         kv.v_scale = Tensor(d_vs.p, DType::FP32, {capacity, 1, kBatch});
     }
-    Tensor out(d_out.p, DType::BF16, {kD, kHq, t});
+    Tensor out(d_out.p, DType::BF16, {kD, heads, t});
     const float attn_scale = 0.0625F;
-    DeviceArena attn_arena(ops::dsa_sparse_attention_workspace_bytes(t, kHq) + (1 << 20));
-    ops::dsa_sparse_attention(Tensor(d_qa.p, DType::BF16, {kD, kHq, t}), kv, kBatch, idx, cnt,
+    DeviceArena attn_arena(ops::dsa_sparse_attention_workspace_bytes(t, heads) + (1 << 20));
+    ops::dsa_sparse_attention(Tensor(d_qa.p, DType::BF16, {kD, heads, t}), kv, kBatch, idx, cnt,
                               attn_scale, attn_arena, out, nullptr);
     cuda_synchronize();
-    const auto got = from_device_bf16(d_out, std::size_t(kD) * kHq * t);
+    const auto got = from_device_bf16(d_out, std::size_t(kD) * heads * t);
     for (int c = 0; c < t; ++c) {
         const int b = c / width;
-        for (int h = 0; h < kHq; ++h) {
+        for (int h = 0; h < heads; ++h) {
             std::vector<double> logit(counts[c]);
             double mx = -INFINITY;
             for (int i = 0; i < counts[c]; ++i) {
                 const int s = sel[std::size_t(c) * top_k + i];
                 double dot  = 0;
                 for (int d = 0; d < kD; ++d) {
-                    dot += double(qa[(std::size_t(c) * kHq + h) * kD + d]) *
+                    dot += double(qa[(std::size_t(c) * heads + h) * kD + d]) *
                            kv_k[(std::size_t(b) * capacity + s) * kD + d];
                 }
                 logit[i] = attn_scale * dot;
@@ -229,7 +233,7 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
                     y += logit[i] * kv_v[(std::size_t(b) * capacity + s) * kD + d];
                 }
                 y /= den;
-                const double g = got[(std::size_t(c) * kHq + h) * kD + d];
+                const double g = got[(std::size_t(c) * heads + h) * kD + d];
                 check(std::abs(g - y) <= 1e-2 + 1e-2 * std::abs(y), "attention", c, d);
             }
         }
@@ -238,15 +242,97 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
                 coded ? " (one-byte KV rows)" : "", failures == 0 ? "ok" : "FAILED");
 }
 
+void test_paired_index() {
+    constexpr int h = 2688, t = 6, batch = 2;
+    const auto x = randoms(h * t, 821, -1, 1), k = randoms(kIx * t, 822, -1, 1);
+    const auto w = randoms(h, 823, 0.5F, 1.5F), b = randoms(h, 824, -0.25F, 0.25F);
+    auto dx = to_device_bf16(x), dk = to_device_bf16(k), dw = to_device_bf16(w),
+         db  = to_device_bf16(b);
+    auto row = to_device_i32({1, 0}), pos = to_device_i32({0, 1, 2, 0, 1, 2}),
+         valid = to_device_i32({1, 3});
+    auto keys  = to_device_bf16(std::vector<float>(kIx * t, 7.0F));
+    DeviceBuffer result(h * t * 2);
+    Tensor tx(dx.p, DType::BF16, {h, t}), tk(dk.p, DType::BF16, {kIx, t});
+    Tensor tw(dw.p, DType::BF16, {h}), tb(db.p, DType::BF16, {h});
+    Tensor positions(pos.p, DType::I32, {t}), out(result.p, DType::BF16, {h, t});
+    ops::DsaIndexCache cache;
+    cache.keys   = Tensor(keys.p, DType::BF16, {kIx, 3, 1, batch});
+    cache.rows   = Tensor(row.p, DType::I32, {batch});
+    cache.stored = Tensor(valid.p, DType::I32, {batch});
+    check(ops::try_dsa_prepare_index(tk, tw.slice(0, 0, kIx), tb.slice(0, 0, kIx), 1e-6F, positions,
+                                     batch, cache, {tx, tw, tb, out}, nullptr),
+          "paired call");
+    cuda_synchronize();
+    auto expected = [&](const float* a, int width, const double* y) {
+        double sum = 0, sq = 0;
+        for (int i = 0; i < width; ++i) {
+            sum += a[i];
+            sq += double(a[i]) * a[i];
+        }
+        const double mean = sum / width, inv = 1.0 / std::sqrt(sq / width - mean * mean + 1e-6);
+        for (int i = 0; i < width; ++i) {
+            const auto v = (double(a[i]) - mean) * inv * w[i] + b[i];
+            check(std::abs(v - y[i]) <= 1.e-2 * std::max(1.0, std::abs(v)), "paired index", width,
+                  i);
+        }
+    };
+    auto normed = from_device_bf16(result, h * t), cache_rows = from_device_bf16(keys, kIx * t);
+    for (int j = 0; j < t; ++j) {
+        expected(x.data() + j * h, h, normed.data() + j * h);
+        const double* dest = cache_rows.data() + ((j + 3) % 6) * kIx;
+        if (j == 1 || j == 2) {
+            for (int i = 0; i < kIx; ++i) check(dest[i] == 7.0, "masked key", j, i);
+        } else {
+            expected(k.data() + j * kIx, kIx, dest);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     if (cuda_unavailable()) return 0;
+    test_paired_index();
     run_case(40, 3, 64, 11U);       // every column sees at most top_k keys: all of them
+    run_case(65, 1, 64, 13U);       // one key beyond the selection threshold
+    run_case(4097, 2, 2049, 29U, false, kHq, true); // ties spanning five tiles
+    run_case(1025, 2, 1, 17U);                      // a single winner across tiles
     run_case(700, 3, 64, 21U);      // top 64 of 698..700
+    run_case(4096, 3, 2048, 151U);
+    run_case(8192, 2, 2048, 157U);
+    run_case(8193, 2, 2048, 163U, false, kHq, true);
     run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
     run_case(3000, 2, 2048, 51U, true); // --kv-dtype fp8: the build's one-byte row codes
+    run_case(537, 11, 64, 119U, false, kHq, false, 8);
+    run_case(537, 9, 64, 111U, false, kHq, false, 2);
+    run_case(537, 23, 64, 124U, false, kHq, false, 1);
+    run_case(537, 7, 64, 110U, false, kHq, false, 3);
+    run_case(73, 1, 64, 61U, false, 1); // single-head fallback
+    run_case(79, 3, 64, 62U, false, 3); // partial head tile
+    run_case(57, 2, 17, 63U, true, 7);
+    // Two rows straddle the warp-per-column threshold and leave a partial block.
+    run_case(1023, 2, 64, 90U);
+    run_case(1024, 2, 64, 91U);
+    run_case(1025, 2, 64, 92U);
+    // First selected row on the next 32-entry gather tile.
+    run_case(891, 5, 545, 61U);
+    run_case(891, 5, 545, 71U, true);
+    run_case(537, 16, 64, 117U, false, kHq, false, 1);
+    run_case(537, 8, 64, 110U, false, kHq, false, 2);
+    run_case(537, 4, 64, 108U, false, kHq, false, 4);
+    run_case(537, 2, 64, 110U, false, kHq, false, 8);
+    run_case(537, 3, 64, 111U, false, kHq, false, 8);
+    // Two sequences, one partial key tile and a grid just past the expansion limit.
+    run_case(397, 1, 64, 151U, false, kHq, false, 8);
+    run_case(4097, 2, 64, 152U, false, kHq, false, 8);
+    // The fourth group of probability rows starts at head 13.
+    run_case(1300, 3, 1024, 72U, false, 12);
+    run_case(1300, 3, 1024, 73U, false, 13);
+    run_case(1300, 3, 1024, 74U, true, 15);
+    // One head in the second half of a tile. Both direct and split writes.
+    run_case(391, 192, 32, 75U, false, 9);
+    run_case(391, 2, 32, 76U, true, 9);
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;

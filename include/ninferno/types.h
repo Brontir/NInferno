@@ -358,6 +358,8 @@ struct StartupEvent {
 struct StartupObserver {
     // Startup diagnostics never participate in Engine control flow. Callback exceptions are
     // ignored by the publishing boundary so a logging failure cannot invalidate model startup.
+    // Called for one event at a time, but the weights' come from a thread of their own, between
+    // those of other phases.
     std::function<void(const StartupEvent& event)> callback;
 };
 
@@ -432,10 +434,11 @@ struct MaintainerOptions {
     TuneMode moe_tune   = TuneMode::Off; // --moe-tune
     // --start-timing: a start times the routes the relative ranking puts first for the model's
     // decode and verify calls (the route duel), for a few seconds, and serves the winners; later
-    // starts read them. Off for the same kernels on every board of a class.
+    // starts read them. Off for the same kernels on every board of a class: a start then times
+    // nothing, its rounds neither (--round-tiles).
     TuneMode start_timing = TuneMode::On;
-    // --tune-cache DIR: where the tuners keep dense_tune.json, moe_tune.json and route_duel.json,
-    // read only while one of them is on. Empty: NInferno's cache directory.
+    // --tune-cache DIR: where the tuners keep dense_tune.json, moe_tune.json, route_duel.json and
+    // round_tiles.json, read only while one of them is on. Empty: NInferno's cache directory.
     std::filesystem::path tune_cache;
     // --debug-prefill-cuts p1,p2,...: Qwen 3.5 ends a prefill call at each of these absolute
     // positions, the way a restored or continued context meets the cache off the chunk grid.
@@ -461,9 +464,15 @@ struct MaintainerOptions {
     // premeasured picks under the selected route directory.
     RoutePolicy route_policy = kReleaseRoutePolicy;
     // --weight-walk auto|on|off: the companion that reads weights ahead of a decode graph
-    // (option_enums.h WeightWalkMode). It changes no byte of an answer itself, but the duel of
-    // --start-timing counts it, so the kernels it picks can differ with it and without it.
+    // (option_enums.h WeightWalkMode). It changes no byte of an answer itself, but the kernels of
+    // the rounds beside it are chosen for it (--round-tiles, and the duel of --start-timing counts
+    // it), so they can differ with it and without it.
     WeightWalkMode weight_walk = WeightWalkMode::Auto;
+    // --round-tiles auto|on|off: whether a round beside the companion gives the int8 ring tile
+    // every call that can take it (option_enums.h RoundTiles). Auto: a start times each kind of
+    // round both ways, for a second at most, and later starts read the verdicts. Off for the same
+    // kernels on every board of a class.
+    RoundTiles round_tiles = RoundTiles::Auto;
     // --artifact-io auto|direct|buffered: how the weights are read at load (O_DIRECT or the page
     // cache). An I/O mode, not a decision: the bytes read are the same.
     ArtifactIo artifact_io = ArtifactIo::Auto;
@@ -538,6 +547,11 @@ struct EngineOptions {
     // choice's chunk, ninferno-serve), so the top rungs start at it and never at the MoE's wider
     // one; it may still narrow as above.
     bool prefill_chunk_widens = true;
+    // Where the configuration choice narrowed an automatic prefill_chunk for a drafter without
+    // room at the usual one: that usual one (0: it did not). The choice reads an estimate of an
+    // idle card. The memory plan, on the memory measured beside the weights, goes back as far as
+    // this one where it costs no context and no KV pool.
+    std::uint32_t prefill_chunk_narrowed_from = 0;
     // Output tokens of KV a request reserves past its prompt at admission (0: its whole output
     // budget). A request then extends its reservation as it decodes, releasing idle cached
     // context when the pool is short; when that frees no page, the request admitted last leaves
@@ -1245,6 +1259,9 @@ struct PromptSummary {
     // The chat template defines a thinking-budget control (text that ends reasoning early), so a
     // thinking budget can be enforced; gpt-oss's harmony template defines none.
     bool thinking_budget_control = false;
+    // The effort the prompt was written with where the chat template refused the requested one
+    // (Qwen 3.8 takes no max: xhigh). Unset where it took it, or none was requested.
+    std::optional<ReasoningEffort> effort_taken;
     // Tokens this prompt's request must not sample (tool_choice none with tools declared: the
     // template's tool-call opener, so the model answers in text). The serve layer
     // (generation_service) adds each as a logit_bias of -100 that replaces the request's own entry
@@ -1727,8 +1744,8 @@ struct PlanRungSummary {
 struct PlanSummary {
     std::uint32_t rung  = 0; // 1-based; 0: no ladder (the causal-scoring Engine)
     std::uint32_t rungs = 0;
-    // The rung the measurement before the kernel warm-up picked; the warm-up may only move the
-    // plan to a lower rung, recorded here (equal to `rung` when it did not).
+    // The rung picked before the kernel warm-up, with allowances for what that takes; `rung` is
+    // picked once it is measured, higher or lower.
     std::uint32_t selected_rung = 0;
     // 1-based: the first rung at the configured prefill chunk. The rungs above it only widen an
     // MoE's automatic chunk (#1483), so a rung between them gives up no asked context, pool, state
@@ -1743,12 +1760,7 @@ struct PlanSummary {
     std::uint64_t free_bytes         = 0; // free after the weights, as the selection read it
     std::uint64_t base_margin_bytes  = 0;
     std::uint64_t reserve_bytes      = 0; // the class reserve (includes the base margin)
-    // The kernel warm-up's allowance: the declared one, or the larger residency a cold loop kept
-    // where the record lets the start skip the loop.
-    std::uint64_t allowance_bytes = 0;
-    // The key of the warm-up record the selection read for the chosen rung (warmup_cache.h; empty
-    // where none is kept): the dry run and the start name the same.
-    std::string warm_up_key;
+    std::uint64_t allowance_bytes    = 0; // the kernel warm-up's (0: none runs)
     // How much more free memory the top rung, and the rung above the chosen one, would need (0:
     // the chosen rung is the top).
     std::uint64_t top_shortfall_bytes  = 0;
@@ -1763,7 +1775,7 @@ struct PlanSummary {
     // What would get more, one sentence each ("--max-concurrency 2 fits 98,304 tokens").
     std::vector<std::string> advice;
     // What this model's rounds said at an earlier start of the tile that the weight walk's
-    // companion reads ahead for (--start-timing), one sentence each with both times.
+    // companion reads ahead for (--round-tiles), one sentence each with both times.
     std::vector<std::string> route_verdicts;
     // Every rung, top first: filled by the dry run (ninferno-serve --plan) only.
     std::vector<PlanRungSummary> ladder;
@@ -1805,6 +1817,10 @@ struct MemorySummary {
     std::size_t planned_slack_bytes               = 0;
     std::size_t workspace_logical_peak_bytes      = 0;
     std::size_t cuda_graph_allowance_bytes        = 0;
+    // The executables of the captured graphs, one for each shape of a batch's round, and how many
+    // of them the allowance is for (docs/reference/serving.md, "Graphs and workspace").
+    std::size_t cuda_graphs         = 0;
+    std::size_t cuda_graphs_planned = 0;
     // The speculative graphs each launch window takes of that allowance: its draft depth and the
     // speculative batches it is captured for (a depth only a load bound asks runs from the bound's
     // lanes; no window runs from a bound of 0's lanes on).
@@ -1844,37 +1860,33 @@ struct MemorySummary {
     bool host_tier_pin_unserialized               = false;
     std::size_t host_kv_occupied_bytes            = 0;
     // The kernel warm-up construction ran before it measured the free memory for an automatic fit
-    // (the plan's kernels load their code and grow the per-thread local memory for good at their
-    // first launch): the prefill widths it ran (1..N), the probe Programs that captured every
-    // decode graph class, its time, the free Device memory it took for good, and the CUDA stack
-    // limit (cudaLimitStackSize, per resident thread) before and after it, with the warm-up step
-    // that last raised it (empty when none did).
+    // (the plan's kernels load their code and grow the per-thread local memory for good): the
+    // prefill widths it covers (1..N), the probe Programs that captured every decode graph class,
+    // its time, the free Device memory it took for good, and the CUDA stack limit
+    // (cudaLimitStackSize, per resident thread) before and after it, with the warm-up step that
+    // last raised it (empty when none did).
     bool kernel_warm_up                           = false;
     std::uint32_t kernel_warm_up_prefill_widths   = 0;
-    // The widths the warm-up ran (one per width class of 1..prefill_widths), ascending.
+    // The widths whose kernels it asked for (one per width class of 1..prefill_widths), ascending.
     std::vector<std::uint32_t> kernel_warm_up_widths_run;
     std::uint32_t kernel_warm_up_graph_passes     = 0;
     double kernel_warm_up_seconds                 = 0.0;
     std::size_t kernel_warm_up_lasting_bytes      = 0;
-    // The width loop kept from an earlier start (runtime/engine/warmup_cache.h): its widths were
-    // not run again. On every start the warm-up is priced at its declared allowance: the reserve
-    // is the allowance less what the loop (or, when kept, the probe) left.
-    bool kernel_warm_up_from_cache                = false;
-    std::size_t kernel_warm_up_allowance_reserve_bytes = 0;
-    // What the plan reserved for the warm-up: the allowance, or the larger bytes a cold loop kept
-    // where the record let the start skip the loop (#1484); and whether the loop that ran was the
-    // process's first launch of kernels (a cold one, the one a record keeps).
-    std::size_t kernel_warm_up_reserve_bytes = 0;
-    bool kernel_warm_up_cold                 = false;
-    // The key of the record the warm-up read (the text the record's file is the SHA-256 of; empty
-    // where none is kept): PlanSummary::warm_up_key names the selection's.
-    std::string kernel_warm_up_key;
+    std::size_t kernel_warm_up_planned_bytes      = 0; // of them, by the selected plan
+    // What the kernels' code and per-thread stack may take. A start with every sizing option given
+    // runs no warm-up and keeps nothing for it: the kernels take it from what that plan leaves.
+    std::size_t kernel_memory_allowance_bytes     = 0;
     std::size_t stack_limit_before_bytes          = 0;
     std::size_t stack_limit_bytes                 = 0;
+    std::size_t stack_limit_planned_bytes         = 0; // the frame the plan keeps memory for
     std::string stack_limit_source;
     // Device memory pinning the context cache's Host tier takes (the driver's page tables for the
     // pinned bytes), measured by the warm-up and reserved in the fit.
     std::size_t host_pin_device_bytes             = 0;
+    // The host's memory the process keeps page-locked for the GPU, and what of it lies in pages of
+    // 2 MiB, which the GPU reads faster than those of 4 KiB.
+    std::size_t pinned_host_bytes                 = 0;
+    std::size_t pinned_host_large_bytes           = 0;
     std::size_t graph_returned_bytes              = 0;
     // The plan ladder's rung the free memory picked (context, pool, cached states and chunk above
     // are its sizes).
@@ -1930,7 +1942,8 @@ struct RuntimeStats {
     std::uint64_t active_captures_completed = 0;
     std::uint64_t active_captures_aborted   = 0;
     // Capture decisions that assessed a target, the targets they assessed, their host time and
-    // the longest one (since start): what kWorstTargetUs and kNominalTargetNs calibrate against.
+    // the longest one (since start): what the work units of a search are held against
+    // (materialization_budget.h).
     std::uint64_t capture_searches         = 0;
     std::uint64_t capture_targets_assessed = 0;
     std::uint64_t capture_search_ns        = 0;
@@ -1951,6 +1964,12 @@ struct RuntimeStats {
     std::uint64_t expert_cache_prefill_call_experts = 0;
     std::uint64_t expert_cache_prefill_pcie_experts = 0;
     std::uint64_t expert_cache_prefill_cpu_experts  = 0;
+
+    // The companions of decode graphs (core/weight_walk.h) that gave up, 70 to 100 ms after they
+    // began: the replays they ran beside, which took that long or waited for them, and the graphs
+    // of those.
+    std::uint64_t weight_walk_gave_up        = 0;
+    std::uint64_t weight_walk_gave_up_graphs = 0;
 
     std::uint64_t root_selections                    = 0;
     std::uint64_t private_endpoint_selections        = 0;
@@ -1974,6 +1993,10 @@ struct RuntimeStats {
     double state_d2h_seconds      = 0.0;
     double state_h2d_seconds      = 0.0;
     double state_d2d_seconds      = 0.0;
+    // Of state_d2h_count, the moves to Host whose copy was made ahead of the request that needed
+    // the place on Device: for each of the others a request waited. The bytes and seconds out hold
+    // those copies too, also one that no move took.
+    std::uint64_t state_d2h_ahead_count = 0;
 
     std::uint64_t main_kv_d2h_pages    = 0;
     std::uint64_t main_kv_h2d_pages    = 0;

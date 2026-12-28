@@ -12,6 +12,7 @@ set(ninferno_op_tests
   residual_add
   sigmoid_mul
   rmsnorm
+  rmsnorm_fused
   rmsnorm_pack_tail
   gated_rmsnorm
   l2norm
@@ -19,6 +20,7 @@ set(ninferno_op_tests
   causal_conv1d_silu
   layer_norm
   embedding
+  generic_embedding
   argmax
   logits_top16
   draft_choices
@@ -28,6 +30,7 @@ set(ninferno_op_tests
   rope
   gemma4_attention
   gemma4_kv_bindings
+  captured_launches
   vision_pos_embed
   sampling
   scalar
@@ -60,6 +63,10 @@ ninferno_add_op_test(ninferno_expert_fetch_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_expert_fetch.cpp"
   LIBRARIES ninferno_model_common ninferno_ops)
 target_include_directories(ninferno_expert_fetch_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
+ninferno_add_op_test(ninferno_moe_route_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_route.cpp"
+  LIBRARIES ninferno_ops)
 
 # Four runs of one executable (test_moe.cpp --part): the random formats in three shares and the
 # shipped layers, plans and refusals took 125 s in one process on the RTX 5090; the runs are
@@ -140,6 +147,12 @@ ninferno_add_op_test(ninferno_nvfp4_kv_slab_resources_test
 # bit: sm_80 instructions, Turing's composed k8 shapes or the sm_70 FMA / dp4a forms.
 ninferno_add_op_test(ninferno_mma_fragments_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mma_fragments.cu"
+  LIBRARIES ninferno_ops)
+
+# The weights the op tests multiply by have no period (quantized_weight.h, direct_bf16_weight.h).
+# CPU.
+ninferno_add_test(ninferno_patterned_weights_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_patterned_weights.cpp"
   LIBRARIES ninferno_ops)
 
 # The SM-count launch rules (ops/common/sm_wave_rules.h): the RTX 5090's decisions unchanged at
@@ -246,6 +259,10 @@ set_tests_properties(
 
 ninferno_add_op_test(ninferno_prepare_masked_block_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_prepare_masked_block.cpp"
+  LIBRARIES ninferno_ops)
+
+ninferno_add_op_test(ninferno_moe_staging_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_staging.cpp"
   LIBRARIES ninferno_ops)
 
 ninferno_add_op_test(ninferno_gemma4_moe_test

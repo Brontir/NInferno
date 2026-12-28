@@ -136,14 +136,17 @@ persistent pretty record and, when request logging is enabled, one full-precisio
 produced from the same interval at each configured deadline. Periodic scheduling uses absolute
 steady-clock deadlines so logging work does not accumulate drift. Missed periods are not replayed
 in a burst. A partial shutdown interval may be retained by JSONL, but does not create an irregular
-pretty throughput record.
+pretty throughput record. The interval in which a decode graph's companion kernel (`--weight-walk`)
+gives up for the first time adds one line, `weight walk | ...`: a round took 70 ms, as with experts
+in the host's memory, or a kernel of it waited for the companion, which is a defect to report.
 
 Engine startup is an inclusive typed hierarchy. `engine-startup` contains CUDA initialization,
 artifact inspection, semantic binding, weight materialization, model/frontend construction,
 runtime resource planning, Program construction and Engine finalization. `weights-staging-pin`
 is nested in `weights-materialize`; Host State pin,
 Host KV pin, and CUDA Graph preparation are nested in `program-initialize`. Nested durations explain
-their parent and must not be added to it. Disabled zero-capacity phases are omitted. Byte progress is
+their parent and must not be added to it. Nor may that of `weights-materialize`: the weights are
+uploaded by a thread of their own, whose events come between those of the planning and the warm-up. Disabled zero-capacity phases are omitted. Byte progress is
 reported as submitted work, while only a synchronized terminal event reports completed bytes.
 The normal pretty view retains weight materialization, enabled Host pinning, CUDA Graph preparation,
 and the merged Engine-ready summary. Internal staging, planning, frontend, Program aggregate, and

@@ -15,7 +15,8 @@ struct ParameterReference;
 namespace ninferno::models::qwen3_5 {
 
 // Cold load plan borrows its Reader until materialization. Its selected Host bytes and parsed
-// resources already have owners; no Program or device allocation is needed for plan_load.
+// resources already have owners; no Program or device allocation is needed for plan_load. The
+// resources may lack their tokenizer: materialize_model attaches it.
 class LoadPlan {
 public:
     ~LoadPlan();
@@ -37,12 +38,15 @@ private:
     explicit LoadPlan(std::unique_ptr<Impl> impl);
     friend LoadPlan plan_load(const artifact::Reader&, LoadOptions);
     friend std::unique_ptr<Model> materialize_model(LoadPlan&&, DeviceContext&,
-                                                    const StartupObserver*);
+                                                    const StartupObserver*, artifact::Upload);
 };
 
 [[nodiscard]] LoadPlan plan_load(const artifact::Reader& reader, LoadOptions options = {});
-[[nodiscard]] std::unique_ptr<Model> materialize_model(LoadPlan&& plan, DeviceContext& device,
-                                                       const StartupObserver* observer = nullptr);
+// `upload` Beside: the weights may still be on their way (Model::finish_upload), and what the plan
+// was made from stays until they are there (artifact::materialize).
+[[nodiscard]] std::unique_ptr<Model>
+materialize_model(LoadPlan&& plan, DeviceContext& device, const StartupObserver* observer = nullptr,
+                  artifact::Upload upload = artifact::Upload::Done);
 [[nodiscard]] std::unique_ptr<Model> load_model(const std::filesystem::path& path,
                                                 LoadOptions options, DeviceContext& device,
                                                 const StartupObserver* observer = nullptr);
@@ -93,5 +97,7 @@ private:
 // public_token_count): the artifact's tokenizer resources, the only objects read (no weight is).
 // Throws where plan_load's resources refuse.
 [[nodiscard]] std::uint32_t public_token_count(const artifact::Reader& reader);
+// Builds the artifact's tokenizer and keeps it for the load (frontend/resources.h).
+void build_tokenizer(const artifact::Reader& reader);
 
 } // namespace ninferno::models::qwen3_5

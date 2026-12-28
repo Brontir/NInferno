@@ -2,16 +2,17 @@
 
 #include "core/ascii.h"
 #include "core/format_facts.h"
-#include "core/generation.h"
+#include "core/launch_facts.h"
 #include "core/machine_facts.h"
-#include "product/choice/choice_constants.h"
 #include "spec/profile.h"
 
 #include <algorithm>
-#include <map>
-#include <mutex>
+#include <array>
+#include <bit>
 #include <cmath>
+#include <mutex>
 #include <stdexcept>
+#include <utility>
 
 namespace ninferno::spec {
 
@@ -30,6 +31,7 @@ Json pass_json(const PassFacts& p) {
         out["experts"]       = p.experts;
         out["experts_used"]  = p.experts_used;
     }
+    if (p.recurrent > 0) { out["recurrent"] = p.recurrent; }
     if (!p.linears.empty()) {
         Json groups = Json::array();
         for (const auto& g : p.linears) {
@@ -50,10 +52,10 @@ PassFacts parse_pass(const Json& doc) {
     p.expert_params = doc.value("expert_params", 0.0);
     p.experts       = doc.value("experts", 0);
     p.experts_used  = doc.value("experts_used", 0);
+    p.recurrent     = doc.value("recurrent", 0.0);
     if (p.bytes <= 0 || p.params <= 0 || p.expert_bytes < 0 || p.expert_params < 0 ||
-        p.experts < 0 || p.experts_used < 0 || p.experts_used > p.experts ||
-        (p.experts > 0 && p.experts_used == 0) ||
-        ((p.experts > 0) != (p.expert_bytes > 0))) {
+        p.experts < 0 || p.experts_used < 0 || p.experts_used > p.experts || p.recurrent < 0 ||
+        (p.experts > 0 && p.experts_used == 0) || ((p.experts > 0) != (p.expert_bytes > 0))) {
         throw std::runtime_error("round facts: a pass's bytes, parameters or experts are malformed");
     }
     if (const auto groups = doc.find("linears"); groups != doc.end()) {
@@ -75,94 +77,11 @@ PassFacts parse_pass(const Json& doc) {
     return p;
 }
 
-// A pass over `rows` rows of each of `streams` requests decoded together. With `tiles`, a pass of
-// more than kPricedVerifyRows rows prices its dense operations by `verify` where it covers them
-// (verify_dense_cost), else at verify_tile_rows (a joint verify); its routed experts' by their
-// rows.
-double pass_cost(const PassFacts& p, std::int32_t rows, double kappa, std::int32_t streams = 1,
-                 bool tiles = false, const VerifyLinears* verify = nullptr) {
-    const double active = p.experts > 0 ? double(p.experts_used) / double(p.experts) : 1.0;
-    const double bytes  = p.bytes + p.expert_bytes * moe_read_fraction(p, rows, streams);
-    if (!tiles || rows * streams <= kPricedVerifyRows) {
-        const double ops =
-            2.0 * double(rows) * double(streams) * (p.params + p.expert_params * active);
-        return bytes + kappa * ops;
-    }
-    const double experts = 2.0 * double(rows) * double(streams) * p.expert_params * active;
-    if (verify != nullptr && verify->covers(rows * streams)) {
-        return bytes + verify_dense_cost(p, rows * streams, kappa, *verify) + kappa * experts;
-    }
-    const double dense = 2.0 * double(verify_tile_rows(rows * streams)) * p.params;
-    return bytes + kappa * (dense + experts);
-}
-
-// The routes a pass's weights decode on, by its linears' formats as the choice classes a file's
-// (product/choice weight_class_of): a codebook or 4-bit float format anywhere is Other, then IQ4,
-// the K-quants, Q8_0. Facts without linears (written before they were listed): Other.
-product::choice::WeightClass weight_class_of_pass(const PassFacts& p) {
-    using product::choice::WeightClass;
-    const auto class_of = [](std::string_view format) {
-        const auto q = format_of_facts(format);
-        return q ? scheduling_class(*q) : SchedulingClass::Other;
-    };
-    bool k = false, q8 = false, iq4 = false;
-    for (const auto& g : p.linears) {
-        switch (class_of(g.format)) {
-        case SchedulingClass::KQuant:
-            k = true;
-            break;
-        case SchedulingClass::Q8:
-            q8 = true;
-            break;
-        case SchedulingClass::IQ4:
-            iq4 = true;
-            break;
-        case SchedulingClass::Other:
-            return WeightClass::Other;
-        case SchedulingClass::Unquantized:
-            break;
-        }
-    }
-    return iq4  ? WeightClass::IQ4
-           : k  ? WeightClass::KQuant
-           : q8 ? WeightClass::Q8
-                : WeightClass::Other;
-}
-
-// The share of the DRAM rate `rows` rows' weight reads reach on `generation`'s routes of a weight
-// class (product/choice kRowsEta, the plain decode law's: linear in log2 rows between the
-// generation's points from kDramEta at one row, the last point's beyond), as the plain decode law
-// reads it (choice.cpp rows_eta): a generation without rows takes kTransferGeneration's, a class
-// without rows the K-quants'. The generation's own DRAM share scales every row alike, so it
-// cancels in rows_share_step.
-double rows_share(std::string_view generation, product::choice::WeightClass weights, double rows) {
-    using namespace product::choice;
-    const auto has = [](std::string_view g, WeightClass w) {
-        return std::any_of(std::begin(kRowsEta), std::end(kRowsEta),
-                           [&](const RowsEta& r) { return r.generation == g && r.weights == w; });
-    };
-    std::string_view gen = generation;
-    if (!has(gen, weights) && !has(gen, WeightClass::KQuant)) { gen = kTransferGeneration; }
-    const WeightClass cls = has(gen, weights) ? weights : WeightClass::KQuant;
-    double lo_rows = 1, lo_eta = kDramEta;
-    for (const RowsEta& r : kRowsEta) {
-        if (r.generation != gen || r.weights != cls) { continue; }
-        if (rows <= r.rows) {
-            const double t = std::log2(rows / lo_rows) / std::log2(r.rows / lo_rows);
-            return lo_eta + t * (r.eta - lo_eta);
-        }
-        lo_rows = r.rows;
-        lo_eta  = r.eta;
-    }
-    return lo_eta;
-}
-
 // A head's facts over `rows` of its rows (0: all), as the converter stores a proposal head
 // (convert/checks.cpp add_official_proposal, planned_proposal_bytes): its gathered rows re-encoded
 // Q4_G64_FP16 (4.25 bits a value); those of a GGUF target converted before (ProposalRows::q4) in
-// its head's own format (its bytes' share; measured, RTX 4070 Ti: the Q6_K rows' GEMV 1038.5 /
-// 405.7 us at 147,456 / 57,344 rows, 94 % of the DRAM rate both). Unchanged when its facts list no
-// head linear, or `rows` covers them.
+// its head's own format (its bytes' share). Unchanged when its facts list no head linear, or `rows`
+// covers them.
 PassFacts head_over_rows(const PassFacts& head, std::uint64_t rows, bool q4) {
     std::int64_t all = 0;
     bool gguf        = !q4;
@@ -184,51 +103,31 @@ PassFacts head_over_rows(const PassFacts& head, std::uint64_t rows, bool q4) {
     return out;
 }
 
-CardRates rates(int major, int minor, int sms, double clock_hz, double dram_bytes_per_s,
-                bool mma_slow = false) {
-    CardRates out;
-    if (major <= 0 || sms <= 0 || clock_hz <= 0 || dram_bytes_per_s <= 0) { return out; }
-    out.mma_tiles             = (major > 7 || (major == 7 && minor >= 5)) && !mma_slow;
-    const GenerationRow& row = generation_row(major, minor);
-    const double per_sm_clock = row.s8 > 0 ? row.s8 : kDp4aOpsPerSmClock;
-    out.dram_bytes_per_s      = dram_bytes_per_s;
-    out.int8_ops_per_s        = per_sm_clock * double(sms) * clock_hz;
-    // A lent row's measured small-T efficiency and launch time are another generation's: none here
-    // (#300), the round's cost then without them.
-    out.generation            = generation_known(major, minor) ? row.name : "";
-    for (const auto& e : kSmallTEta) {
-        if (e.generation == out.generation) {
-            out.eta       = e.eta;
-            out.eta_cards = e.cards;
-        }
-    }
-    // The rows were fitted on boards whose verify runs the tensor cores at the row's s8 rate: a
-    // board whose mma.sync has none (mma_slow: the GTX 16 boards beside Turing's row, #1331)
-    // reaches neither that rate nor that share of it. No eta there: its rounds stay unpriced.
-    if (mma_slow) {
-        out.eta       = 0;
-        out.eta_cards = 0;
-    }
-    out.compute_capability = major * 10 + minor;
-    out.sms                = sms;
-    out.clock_hz           = clock_hz;
-    out.launch_seconds = launch_node_seconds(out.generation);
-    for (const auto& l : kLaunchTime) {
-        if (l.generation == out.generation) { out.eta_dram = l.eta_dram; }
-    }
-    return out;
-}
-
 } // namespace
+
+RoundFacts facts_beside(RoundFacts own, const RoundFacts& other) {
+    for (const auto& [mode, theirs] : other.drafters) {
+        if (own.drafters.contains(mode)) { continue; }
+        DraftFacts drafter = theirs;
+        if (drafter.head && own.head) { drafter.head = own.head; }
+        own.drafters.emplace(mode, std::move(drafter));
+    }
+    return own;
+}
 
 std::optional<QType> format_of_facts(std::string_view format) {
     std::string name = ascii_lower(format);
     if (name.starts_with("gguf:")) {
         name = name.substr(5);
         if (name == "q8_0") { return QType::Q8_G32_FP16; }
+        if (name == "mxfp4" || name == "nvfp4") { return find_format(name); }
         name = name == "f32" || name == "f16" || name == "bf16" ? "bf16" : "ggml_" + name;
     } else if (name == "f32" || name == "fp32" || name == "f16") {
         name = "bf16";
+    } else if (name == "conv:q4_g64") {
+        return QType::Q4_G64_FP16;
+    } else if (name == "conv:q8") {
+        return QType::Q8_G32_FP16;
     }
     return find_format(name);
 }
@@ -256,7 +155,9 @@ RoundFacts parse_round_facts(const nlohmann::json& doc) {
             f.rows      = d.at("rows").get<std::int32_t>();
             f.per_draft = d.at("per_draft").get<bool>();
             if (const auto h = d.find("head"); h != d.end()) { f.head = parse_pass(*h); }
-            if (f.rows < 1) { throw std::runtime_error("round facts: a drafter's rows below 1"); }
+            if (f.rows < (f.per_draft ? 1 : 0)) {
+                throw std::runtime_error("round facts: a drafter's rows are malformed");
+            }
             out.drafters[mode] = f;
         }
     } catch (const nlohmann::json::exception& error) {
@@ -266,279 +167,307 @@ RoundFacts parse_round_facts(const nlohmann::json& doc) {
 }
 
 double moe_read_fraction(const PassFacts& pass, std::int32_t rows) noexcept {
-    if (pass.experts <= 0) { return 1.0; }
-    const double pick  = double(pass.experts_used) / double(pass.experts);
-    const double apart = 1.0 - std::pow(1.0 - pick, double(rows));
-    return pick + kMoeRoutedShare * (apart - pick);
+    return moe_read_fraction(pass, rows, 1);
 }
 
 double moe_read_fraction(const PassFacts& pass, std::int32_t rows, std::int32_t streams) noexcept {
-    const double one = moe_read_fraction(pass, rows);
-    return streams <= 1 ? one : 1.0 - std::pow(1.0 - one, double(streams));
+    if (pass.experts <= 0) { return 1.0; }
+    const double pick = double(pass.experts_used) / double(pass.experts);
+    return pick * moe_call_spread(pick, double(rows), streams);
 }
 
 CardRates card_rates(int compute_capability, int sms, int sm_clock_khz, double dram_gbps,
                      bool mma_slow) {
-    return rates(compute_capability / 10, compute_capability % 10, sms, sm_clock_khz * 1e3,
-                 dram_gbps * 1e9, mma_slow);
+    if (mma_slow) { return {}; }
+    return CardRates{.compute_capability = compute_capability,
+                     .sms                = sms,
+                     .clock_hz           = sm_clock_khz * 1e3,
+                     .dram_bytes_per_s   = dram_gbps * 1e9};
 }
 
 CardRates card_rates(const GpuKey& gpu) {
     CardRates out =
         card_rates(gpu.compute_capability, gpu.sms, gpu.sm_clock_khz, gpu.dram_gbps, gpu.mma_slow);
-    out.l2_bytes    = gpu.l2_bytes;
-    out.activations = gpu.activations;
+    out.pci_device_id = gpu.pci_device_id;
+    out.l2_bytes      = gpu.l2_bytes;
+    out.activations   = gpu.activations;
     return out;
 }
 
 CardRates card_rates_of_board(std::uint32_t pci_device_id) {
     const GpuFactsRow* row = pci_device_id != 0 ? find_gpu_facts(pci_device_id) : nullptr;
     if (row == nullptr) { return {}; }
-    CardRates out = rates(row->major, row->minor, row->sms, row->boost_mhz * 1e6,
-                          row->bus_bits / 8.0 * row->gbps * 1e9, row->mma_slow);
-    out.l2_bytes  = row->l2_mib * 1024 * 1024;
+    CardRates out     = card_rates(row->major * 10 + row->minor, row->sms, row->boost_mhz * 1000,
+                                   row->bus_bits / 8.0 * row->gbps, row->mma_slow);
+    out.pci_device_id = pci_device_id;
+    out.l2_bytes      = row->l2_mib * 1024 * 1024;
     return out;
 }
 
 namespace {
 
-// The plain step of `streams` requests decoded together (plain_step_cost). One request's is the
-// facts' pass of one row. With a `generation`, from two streams on, the weights' bytes are read at
-// the share of the DRAM rate the plain decode law prices that many rows at (rows_share, kRowsEta:
-// one row's R8 GEMV reads near the DRAM rate, two rows' vec / MMQ kernels less of it), the compute
-// one row's, where that is dearer than the facts' pass of those rows (the routed experts' bytes as
-// moe_read_fraction reads them either way). Without one, the facts' pass (one share at any rows).
-double plain_pass(const PassFacts& t, double kappa, std::int32_t streams,
-                  std::string_view generation) {
-    const double facts = pass_cost(t, 1, kappa, streams);
-    if (streams < 2 || generation.empty()) { return facts; }
-    const auto weights = weight_class_of_pass(t);
-    const double step =
-        rows_share(generation, weights, 1) / rows_share(generation, weights, streams);
-    const double active = t.experts > 0 ? double(t.experts_used) / double(t.experts) : 1.0;
-    const double shared = t.bytes * step + t.expert_bytes * moe_read_fraction(t, 1, streams) +
-                          kappa * 2.0 * (t.params + t.expert_params * active);
-    return std::max(facts, shared);
-}
-
-// The verify of `streams` chains of `rows` columns with `sides` more beside each (no MoE's:
-// joint_round_cost): those at the price of a verify's further columns where the curve knows both
-// widths, else as rows of the chains.
-double verify_cost(const PassFacts& p, std::int32_t rows, std::int32_t sides, double kappa,
-                   std::int32_t streams, bool tiles, const VerifyLinears* verify) {
-    const std::int32_t chains = rows * streams;
-    const std::int32_t all    = (rows + sides) * streams;
-    if (sides == 0 || verify == nullptr || !verify->covers(all) ||
-        !(verify->dispatched[all - 1] > 0 && verify->dispatched[chains - 1] > 0)) {
-        return pass_cost(p, rows + sides, kappa, streams, tiles, verify);
-    }
-    return pass_cost(p, rows, kappa, streams, tiles, verify) +
-           verify_columns_cost(p, chains, all, kappa, *verify);
-}
-
-std::optional<double> round_price(const RoundFacts& facts, const SpecConfig& config, double kappa,
-                                  const ProposalRows& head_rows, double launch_bytes,
-                                  const RoundLaunches& launches, std::int32_t streams, bool tiles,
-                                  std::string_view generation = {},
-                                  const VerifyLinears* verify = nullptr, std::int32_t sides = 0) {
-    if (!config.enabled() || config.k < 1 || streams < 1) { return std::nullopt; }
-    const std::string mode = mode_name(config.mode);
-    const auto d           = facts.drafters.find(mode);
-    if (d == facts.drafters.end()) { return std::nullopt; }
-    const DraftFacts& draft_facts = d->second;
-    const double plain            = plain_pass(facts.target, kappa, streams, generation);
-    const double verify_pass =
-        verify_cost(facts.target, config.k + 1, sides, kappa, streams, tiles, verify);
-    const double passes           = draft_facts.per_draft ? double(config.k) : 1.0;
-    double head                   = 0;
-    if (draft_facts.head) {
-        const PassFacts read = head_over_rows(*draft_facts.head, head_rows.of(mode), head_rows.q4);
-        head = draft_facts.per_draft ? passes * pass_cost(read, draft_facts.rows, kappa, streams)
-                                     : pass_cost(read, config.k, kappa, streams);
-    }
-    // A drafter that drafts a block at once (DFlash) runs its whole block for one row, and from two
-    // rows on only the anchor and the k drafts the round verifies (the engine's default width:
-    // program::dflash_draft_width, k + 1 columns a row, at most the block; #1337). A width a load
-    // bound or --dflash-draft-width forces is not priced: the default's is.
-    const std::int32_t draft_rows = !draft_facts.per_draft && streams >= 2
-                                        ? std::min(draft_facts.rows, config.k + 1)
-                                        : draft_facts.rows;
-    const double draft = passes * pass_cost(draft_facts.pass, draft_rows, kappa, streams) + head;
-    if (launch_bytes > 0 && launches.known()) {
-        return (verify_pass + draft + launch_bytes * launches.round) /
-               (plain + launch_bytes * launches.step);
-    }
-    return (verify_pass + draft) / plain;
-}
-
-} // namespace
-
-std::optional<double> round_cost(const RoundFacts& facts, const SpecConfig& config, double kappa,
-                                 const ProposalRows& head_rows, double launch_bytes,
-                                 const RoundLaunches& launches, std::int32_t streams) {
-    return round_price(facts, config, kappa, head_rows, launch_bytes, launches, streams, false);
-}
-
-std::int32_t verify_tile_rows(std::int32_t rows) noexcept {
-    if (rows <= kPricedVerifyRows) { return std::max<std::int32_t>(rows, 0); }
-    if (rows > kVerifyColumnRows) { return 0; }
-    return kVerifyTokenTile * ((rows + kVerifyTokenTile - 1) / kVerifyTokenTile);
-}
-
-namespace {
-
-// A row's dense operations at the small-T rate, in the price's bytes.
-double small_row(const PassFacts& p, double kappa) { return kappa * 2.0 * p.params; }
-
-// What a further row takes beside the linears (VerifyLinears::rest_share).
-double further_row_rest(const PassFacts& p, double kappa, const VerifyLinears& verify) {
-    const double slope = verify.dram_bytes_per_s *
-                         (verify.seconds[kPricedVerifyRows - 1] - verify.seconds[0]) /
-                         double(kPricedVerifyRows - 1);
-    return verify.rest_share * std::max(0.0, small_row(p, kappa) - slope);
-}
-
-} // namespace
-
-double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
-                         const VerifyLinears& verify) noexcept {
-    const double anchor = verify.seconds[kPricedVerifyRows - 1];
-    return small_row(p, kappa) * double(kPricedVerifyRows) +
-           verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +
-           further_row_rest(p, kappa, verify) * double(rows - kPricedVerifyRows);
-}
-
-double verify_columns_cost(const PassFacts& p, std::int32_t from, std::int32_t to, double kappa,
-                           const VerifyLinears& verify) noexcept {
-    const double step = verify.dispatched[to - 1] - verify.dispatched[from - 1];
-    return verify.dram_bytes_per_s * std::max(0.0, step) +
-           further_row_rest(p, kappa, verify) * double(to - from);
-}
-
-namespace {
-
-struct LinearPrice {
-    LinearPriceNs ns;
-    double rest_share = kRowRestShare;
-    LinearPriceNs dispatched;
-};
-
-LinearPrice& linear_price() {
-    static LinearPrice price;
+LinearPriceNs& linear_price() {
+    static LinearPriceNs price;
     return price;
 }
 
-// The curves already built by the registered price, by board and linears.
-struct VerifyCurves {
-    std::mutex mutex;
-    std::map<std::string, std::shared_ptr<const VerifyLinears>> by_key;
+// Matrices a pass runs one after another, on one board: seconds by rows, each width asked once.
+class Matrices {
+public:
+    Matrices(CardRates card, std::vector<LinearGroup> groups)
+        : card_(std::move(card)), groups_(std::move(groups)) {
+        seconds_.fill(-1);
+    }
+
+    // nullopt where a matrix has no price over so many rows.
+    [[nodiscard]] std::optional<double> over(std::int32_t rows) {
+        if (rows < 1 || rows > kMostPricedRows || !linear_price()) { return std::nullopt; }
+        const std::lock_guard<std::mutex> lock(mutex_);
+        double& at = seconds_[static_cast<std::size_t>(rows - 1)];
+        if (at < 0) {
+            double ns = 0;
+            for (const LinearGroup& g : groups_) {
+                const double call = linear_price()(card_, g, rows);
+                if (!(call > 0)) {
+                    ns = 0;
+                    break;
+                }
+                ns += double(g.count) * call;
+            }
+            at = ns * 1e-9;
+        }
+        return at > 0 ? std::optional<double>(at) : std::nullopt;
+    }
+
+private:
+    CardRates card_;
+    std::vector<LinearGroup> groups_;
+    std::mutex mutex_;
+    std::array<double, kMostPricedRows> seconds_; // -1: not asked, 0: no price
 };
 
-VerifyCurves& verify_curves() {
-    static VerifyCurves curves;
-    return curves;
+// The matrices already asked for, by board and groups, until another price is registered.
+struct Asked {
+    std::mutex mutex;
+    std::map<std::string, std::shared_ptr<Matrices>> by_key;
+};
+
+Asked& asked() {
+    static Asked matrices;
+    return matrices;
+}
+
+// Null where there is none.
+std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const CardRates& card) {
+    std::erase_if(groups,
+                  [](const LinearGroup& g) { return g.count <= 0 || g.n <= 0 || g.k <= 0; });
+    if (groups.empty()) { return nullptr; }
+    std::string key = std::to_string(card.pci_device_id) + ":" +
+                      std::to_string(card.compute_capability) + ":" + std::to_string(card.sms) +
+                      ":" + std::to_string(card.clock_hz) + ":" +
+                      std::to_string(card.dram_bytes_per_s) + ":" + std::to_string(card.l2_bytes) +
+                      ":" + std::to_string(int(card.activations));
+    for (const LinearGroup& g : groups) {
+        key += "|" + g.format + ":" + std::to_string(g.n) + ":" + std::to_string(g.k) + ":" +
+               std::to_string(g.count) + (g.a16 ? ":a16" : "") + (g.expert ? ":expert" : "");
+    }
+    const std::lock_guard<std::mutex> lock(asked().mutex);
+    auto& at = asked().by_key[key];
+    if (!at) { at = std::make_shared<Matrices>(card, std::move(groups)); }
+    return at;
+}
+
+// A pass's dense matrices: null where it lists none (facts written before they were listed).
+std::shared_ptr<Matrices> dense_of(const PassFacts& pass, const CardRates& card) {
+    auto groups = pass.linears;
+    std::erase_if(groups, [](const LinearGroup& g) { return g.expert; });
+    return matrices_of(std::move(groups), card);
+}
+
+// `size` of each layer's routed experts as one matrix a bank: null where the pass lists no bank.
+std::shared_ptr<Matrices> experts_of(const PassFacts& pass, std::int64_t size,
+                                     const CardRates& card) {
+    auto groups = pass.linears;
+    std::erase_if(groups, [](const LinearGroup& g) { return !g.expert; });
+    for (LinearGroup& g : groups) {
+        g.n *= size;
+        g.count /= pass.experts;
+    }
+    return matrices_of(std::move(groups), card);
 }
 
 } // namespace
 
-void set_linear_price(LinearPriceNs price, double rest_share, LinearPriceNs dispatched) {
-    linear_price() = {std::move(price), rest_share, std::move(dispatched)};
-    const std::lock_guard<std::mutex> lock(verify_curves().mutex);
-    verify_curves().by_key.clear();
+void set_linear_price(LinearPriceNs price) {
+    linear_price() = std::move(price);
+    const std::lock_guard<std::mutex> lock(asked().mutex);
+    asked().by_key.clear();
 }
 
-std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
-                                                    const CardRates& card) {
-    const LinearPriceNs& price      = linear_price().ns;
-    const LinearPriceNs& dispatched = linear_price().dispatched;
-    if (!price || card.compute_capability <= 0 || card.sms <= 0 || card.clock_hz <= 0 ||
-        card.dram_bytes_per_s <= 0) {
-        return nullptr;
-    }
-    std::vector<const LinearGroup*> dense;
-    std::string key = std::to_string(card.compute_capability) + ":" + std::to_string(card.sms) +
-                      ":" + std::to_string(card.clock_hz) + ":" +
-                      std::to_string(card.dram_bytes_per_s) + ":" + std::to_string(card.l2_bytes) +
-                      ":" + std::to_string(int(card.activations));
-    for (const LinearGroup& g : target.linears) {
-        if (g.expert || g.count <= 0 || g.n <= 0 || g.k <= 0) { continue; }
-        dense.push_back(&g);
-        key += "|" + g.format + ":" + std::to_string(g.n) + ":" + std::to_string(g.k) + ":" +
-               std::to_string(g.count) + (g.a16 ? ":a16" : "");
-    }
-    if (dense.empty()) { return nullptr; }
-    VerifyCurves& curves = verify_curves();
-    {
-        const std::lock_guard<std::mutex> lock(curves.mutex);
-        if (const auto it = curves.by_key.find(key); it != curves.by_key.end()) {
-            return it->second;
+struct StepPrices::Impl {
+    RoundFacts facts;
+    CardRates card;
+    double node = 0; // an empty graph node on the card's architecture, seconds; 0: unknown
+    std::shared_ptr<Matrices> target;
+    std::map<std::string, std::shared_ptr<Matrices>> drafters; // by mode
+    // The output head a mode's drafter reads, over the rows asked.
+    mutable std::map<std::pair<std::string, std::uint64_t>, std::shared_ptr<Matrices>> heads;
+
+    Impl(const RoundFacts& f, const CardRates& c) : facts(f), card(c) {
+        if (!card.known()) { return; }
+        node = launch_seconds(card.compute_capability / 10, card.compute_capability % 10,
+                              LaunchKind::GraphNode)
+                   .value_or(0);
+        target = dense_of(facts.target, card);
+        for (const auto& [mode, d] : facts.drafters) {
+            drafters.emplace(mode, dense_of(d.pass, card));
         }
     }
-    auto out              = std::make_shared<VerifyLinears>();
-    out->dram_bytes_per_s = card.dram_bytes_per_s;
-    out->rest_share       = linear_price().rest_share;
-    const auto at         = [&](const LinearPriceNs& one, std::int32_t t) {
-        double ns = 0;
-        for (const LinearGroup* g : dense) {
-            const double call = one(card, *g, t);
-            if (!(call > 0)) { return 0.0; }
-            ns += double(g->count) * call;
-        }
-        return ns * 1e-9;
-    };
-    for (std::int32_t t = 1; t <= kVerifyColumnRows; ++t) {
-        out->seconds.push_back(at(price, t));
-        out->dispatched.push_back(dispatched ? at(dispatched, t) : out->seconds.back());
+
+    // Adds `times` passes over `rows` rows, `rows / streams` of each request; false where its
+    // matrices have no price.
+    bool add(StepTerms& step, const PassFacts& pass, const std::shared_ptr<Matrices>& matrices,
+             std::int32_t rows, std::int32_t streams, double times) const {
+        const auto dense = matrices ? matrices->over(rows) : std::nullopt;
+        if (!dense) { return false; }
+        const double routed = pass.experts > 0 ? experts(pass, rows, streams) : 0.0;
+        step.matrices += times * (*dense + routed);
+        step.experts += times * routed;
+        step.launches += times * launches(pass) * node;
+        const double weights = routed_weights(pass);
+        step.row_work += times * double(rows) * (pass.params + weights) / clocks_per_s();
+        step.expert_row += times * double(rows) * weights / clocks_per_s();
+        step.recurrent_row += times * double(rows) * pass.recurrent / clocks_per_s();
+        return true;
     }
-    std::shared_ptr<const VerifyLinears> done;
-    if (out->seconds[0] > 0 && out->seconds[kPricedVerifyRows - 1] > 0) { done = std::move(out); }
-    const std::lock_guard<std::mutex> lock(curves.mutex);
-    curves.by_key.emplace(key, done);
-    return done;
+
+    [[nodiscard]] double clocks_per_s() const { return double(card.sms) * card.clock_hz; }
+
+    // The routed experts a call of `rows` rows reads, seconds. A call reads and decodes each once a
+    // tile of the rows routed to it, so they are priced as one matrix of them all over the rows of
+    // the tiles they run; at the DRAM rate of their bytes where that has no price. The matrix is
+    // asked at the powers of two beside their number: a price is a launch and a rate past it, and
+    // every width of a round reads another number of them.
+    [[nodiscard]] double experts(const PassFacts& pass, std::int32_t rows,
+                                 std::int32_t streams) const {
+        const double share = moe_read_fraction(pass, rows / streams, streams);
+        const double read  = std::max(1.0, share * pass.experts);
+        const auto tiles   = moe_expert_tiles(double(rows) * pass.experts_used / read);
+        const auto seconds = [&](std::int64_t size) {
+            const auto banks = experts_of(pass, size, card);
+            double sum       = 0;
+            for (std::int32_t r = 1; r <= kMoeTileRows; ++r) {
+                const double some = tiles[static_cast<std::size_t>(r)];
+                if (some <= 0) { continue; }
+                const auto one = banks ? banks->over(r) : std::nullopt;
+                if (!one) { return 0.0; }
+                sum += some * *one;
+            }
+            return sum;
+        };
+        const auto below =
+            static_cast<std::int64_t>(std::bit_floor(static_cast<std::uint64_t>(read)));
+        const double few  = seconds(below);
+        const double more = few > 0 ? seconds(2 * below) : 0;
+        return more > 0 ? std::lerp(few, more, read / double(below) - 1)
+                        : share * pass.expert_bytes / card.dram_bytes_per_s;
+    }
+
+    // A pass's matrices, its routed experts apart.
+    [[nodiscard]] static double launches(const PassFacts& pass) {
+        double count = 0;
+        for (const LinearGroup& g : pass.linears) { count += g.expert ? 0 : g.count; }
+        return count;
+    }
+
+    // The weights of the experts one token routes to.
+    [[nodiscard]] static double routed_weights(const PassFacts& pass) {
+        return pass.experts > 0 ? pass.expert_params * pass.experts_used / pass.experts : 0.0;
+    }
+
+    [[nodiscard]] std::shared_ptr<Matrices> head_of(const std::string& mode, const PassFacts& head,
+                                                    const ProposalRows& rows) const {
+        auto& at = heads[{mode + (rows.q4 ? "q4" : ""), rows.of(mode)}];
+        if (!at) { at = dense_of(head_over_rows(head, rows.of(mode), rows.q4), card); }
+        return at;
+    }
+};
+
+StepPrices::StepPrices(const RoundFacts& facts, const CardRates& card)
+    : impl_(std::make_unique<Impl>(facts, card)) {}
+
+StepPrices::~StepPrices()                                = default;
+StepPrices::StepPrices(StepPrices&&) noexcept            = default;
+StepPrices& StepPrices::operator=(StepPrices&&) noexcept = default;
+
+bool StepPrices::known() const { return matrices(1).has_value(); }
+
+ActivationMode StepPrices::activations() const { return impl_->card.activations; }
+
+std::optional<double> StepPrices::matrices(std::int32_t rows) const {
+    return impl_->target ? impl_->target->over(rows) : std::nullopt;
 }
 
-std::optional<double> joint_round_cost(const RoundFacts& facts, const SpecConfig& config,
-                                       double kappa, const ProposalRows& head_rows,
-                                       double launch_bytes, const RoundLaunches& launches,
-                                       std::int32_t streams, bool mma_tiles,
-                                       std::string_view generation, const VerifyLinears* verify,
-                                       std::int32_t sides) {
-    const std::int64_t rows =
-        std::int64_t(streams) * (std::int64_t(config.k) + 1 + std::int64_t(sides));
-    if (!config.enabled() || streams < 1 || sides < 0 || rows > kVerifyColumnRows ||
-        (!mma_tiles && rows > kPricedVerifyRows) || (sides > 0 && facts.target.experts > 0)) {
+std::optional<StepTerms> StepPrices::terms(const SpecConfig& config, const ProposalRows& head_rows,
+                                           std::int32_t streams, std::int32_t sides) const {
+    const PassFacts& target = impl_->facts.target;
+    const bool drafts       = config.enabled();
+    if (streams < 1 || sides < 0 || (drafts && config.k < 1) ||
+        (sides > 0 && (!drafts || target.experts > 0))) {
         return std::nullopt;
     }
-    return round_price(facts, config, kappa, head_rows, launch_bytes, launches, streams, true,
-                       generation, verify, sides);
-}
-
-double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t streams,
-                       std::string_view generation) {
-    return plain_pass(facts.target, kappa, streams, generation);
-}
-
-std::optional<double> load_gain(const RoundFacts& facts, const SpecConfig& config, double kappa,
-                                double speedup, std::int32_t streams, const ProposalRows& head_rows,
-                                double launch_bytes, const RoundLaunches& launches, bool mma_tiles,
-                                std::string_view generation, const VerifyLinears* verify) {
-    if (streams < 1 || speedup <= 0) { return std::nullopt; }
-    if (streams == 1) { return speedup; }
-    // A drafter's joint pass past kPricedVerifyRows on a card without mma.sync tiles runs a route
-    // nobody priced (DECISIONS 107: the block is priced at its rows only where the tiles are).
-    // (the rows it runs a stream: round_price's draft_rows, k + 1 for DFlash from two streams).
-    const auto d = facts.drafters.find(mode_name(config.mode));
-    if (!mma_tiles && d != facts.drafters.end()) {
-        const std::int32_t rows =
-            d->second.per_draft ? d->second.rows : std::min(d->second.rows, config.k + 1);
-        if (streams * rows > std::max(kPricedVerifyRows, d->second.rows)) { return std::nullopt; }
+    const std::int64_t rows =
+        std::int64_t(streams) * (drafts ? std::int64_t(config.k) + 1 + sides : 1);
+    if (rows > kMostPricedRows) { return std::nullopt; }
+    StepTerms step;
+    if (!impl_->add(step, target, impl_->target, std::int32_t(rows), streams, 1)) {
+        return std::nullopt;
     }
-    const auto one   = joint_round_cost(facts, config, kappa, head_rows, launch_bytes, launches, 1,
-                                        mma_tiles, generation, verify);
-    const auto joint = joint_round_cost(facts, config, kappa, head_rows, launch_bytes, launches,
-                                        streams, mma_tiles, generation, verify);
-    if (!one || !joint || *one <= 0 || *joint <= 0) { return std::nullopt; }
-    return speedup * *one / *joint;
+    if (!drafts) { return step; }
+    const std::string mode = mode_name(config.mode);
+    const auto d           = impl_->facts.drafters.find(mode);
+    if (d == impl_->facts.drafters.end()) { return std::nullopt; }
+    const DraftFacts& drafter = d->second;
+    // A drafter that drafts a block at once runs over the anchor and the k drafts the round
+    // verifies, its whole block for one request where its family does
+    // (program::dflash_draft_width). A width --dflash-draft-width or a load bound forces is not
+    // priced: the default's is.
+    const bool own          = drafter.per_draft || (streams < 2 && drafter.rows > 0);
+    const std::int32_t each = own ? drafter.rows : config.k + 1;
+    const double passes     = drafter.per_draft ? double(config.k) : 1.0;
+    if (!impl_->add(step, drafter.pass, impl_->drafters.at(mode), each * streams, streams,
+                    passes)) {
+        return std::nullopt;
+    }
+    if (drafter.head) {
+        const auto read = impl_->head_of(mode, *drafter.head, head_rows);
+        const auto one  = read ? read->over(drafter.per_draft ? each * streams : config.k * streams)
+                               : std::nullopt;
+        if (!one) { return std::nullopt; }
+        step.matrices += passes * *one;
+        step.launches += passes * impl_->node;
+    }
+    return step;
+}
+
+std::optional<double> StepPrices::plain(std::int32_t streams) const {
+    const auto step = terms(SpecConfig{}, {}, streams);
+    return step ? std::optional<double>(step->seconds()) : std::nullopt;
+}
+
+std::optional<double> StepPrices::round(const SpecConfig& config, const ProposalRows& head_rows,
+                                        std::int32_t streams, std::int32_t sides) const {
+    const auto step = config.enabled() ? terms(config, head_rows, streams, sides) : std::nullopt;
+    return step ? std::optional<double>(step->seconds()) : std::nullopt;
+}
+
+std::optional<double> StepPrices::round_cost(const SpecConfig& config,
+                                             const ProposalRows& head_rows, std::int32_t streams,
+                                             std::int32_t sides) const {
+    const auto priced = round(config, head_rows, streams, sides);
+    const auto step   = priced ? plain(streams) : std::nullopt;
+    if (!step || *step <= 0) { return std::nullopt; }
+    return *priced / *step;
 }
 
 } // namespace ninferno::spec

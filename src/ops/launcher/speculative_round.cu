@@ -13,6 +13,28 @@
 
 namespace ninferno::ops::detail {
 
+namespace {
+
+// A pair of descending lists needs one warp. On a busy grid, launch exactly
+// those warps. Schedule each column across requests before moving to later
+// columns: short chains can put a long unused tail behind the active prefix.
+template <bool Sparse, class... Args>
+void launch_speculative_groups(int batch, int cols, int groups, cudaStream_t stream, Args... args) {
+    constexpr int kMergeThreads = (kSamplerPartialsPerGroup / 2) * kWarpSize;
+    const auto blocks           = static_cast<std::int64_t>(batch) * cols * groups;
+    if (blocks >= 256) {
+        const dim3 grid(groups, batch, cols);
+        speculative_sampling_group_finalize_kernel<Sparse, true>
+            <<<grid, kMergeThreads, 0, stream>>>(args...);
+    } else {
+        const dim3 grid(groups, cols, batch);
+        speculative_sampling_group_finalize_kernel<Sparse, false>
+            <<<grid, kSamplerGroupBlock, 0, stream>>>(args...);
+    }
+}
+
+} // namespace
+
 void speculative_prepare_verify_inputs_launch(const Tensor& anchors, const Tensor& drafts,
                                               const Tensor& base_positions,
                                               const Tensor& current_extents, Tensor& verify_ids,
@@ -22,12 +44,32 @@ void speculative_prepare_verify_inputs_launch(const Tensor& anchors, const Tenso
     const int batch      = drafts.ne[1];
     const dim3 grid(static_cast<unsigned int>(div_up(k + 1, kBlock)),
                     static_cast<unsigned int>(batch));
-    speculative_prepare_verify_inputs_kernel<<<grid, kBlock, 0, stream>>>(
-        static_cast<const std::int32_t*>(anchors.data),
-        static_cast<const std::int32_t*>(drafts.data),
-        static_cast<const std::int32_t*>(base_positions.data),
-        static_cast<const std::int32_t*>(current_extents.data),
-        static_cast<std::int32_t*>(verify_ids.data), static_cast<std::int32_t*>(positions.data), k);
+    const auto input = [](const Tensor& t) { return static_cast<const std::int32_t*>(t.data); };
+    auto* ids        = static_cast<std::int32_t*>(verify_ids.data);
+    auto* pos        = static_cast<std::int32_t*>(positions.data);
+    if (grid.x <= 4) {
+        speculative_prepare_verify_positions_kernel<<<dim3(1, batch), grid.x * kBlock, 0, stream>>>(
+            input(anchors), input(drafts), input(base_positions), input(current_extents), ids, pos,
+            k);
+    } else {
+        speculative_prepare_verify_inputs_kernel<<<grid, kBlock, 0, stream>>>(
+            input(anchors), input(drafts), input(base_positions), input(current_extents), ids, pos,
+            k);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void speculative_prepare_mapped_verify_inputs_launch(
+    const Tensor& anchors, Tensor& drafts, const Tensor& id_map, const Tensor& base_positions,
+    const Tensor& current_extents, Tensor& verify_ids, Tensor& positions, cudaStream_t stream) {
+    constexpr int kBlock = 32;
+    const int k          = drafts.ne[0];
+    const dim3 grid(div_up(k, kBlock), drafts.ne[1]);
+    const auto input = [](const Tensor& t) { return static_cast<const std::int32_t*>(t.data); };
+    speculative_prepare_mapped_verify_kernel<<<grid, kBlock, 0, stream>>>(
+        input(anchors), static_cast<std::int32_t*>(drafts.data), input(id_map),
+        input(base_positions), input(current_extents), static_cast<std::int32_t*>(verify_ids.data),
+        static_cast<std::int32_t*>(positions.data), k, id_map.ne[0]);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -92,19 +134,14 @@ void speculative_accept_greedy_drafts_launch(const Tensor& target_tokens, const 
         static_cast<const std::int32_t*>(current_extents.data), configs, token_domain,
         physical_rows, cols, drafts.ne[0], scratch, layout.bytes, sides);
     CUDA_CHECK(cudaGetLastError());
-    const dim3 batched_group_grid(static_cast<unsigned int>(groups),
-                                  static_cast<unsigned int>(cols),
-                                  static_cast<unsigned int>(batch));
-    speculative_sampling_group_finalize_kernel<false>
-        <<<batched_group_grid, kSamplerGroupBlock, 0, stream>>>(
-            static_cast<const std::int32_t*>(target_tokens.data),
-            static_cast<const std::int32_t*>(drafts.data), nullptr, nullptr,
-            static_cast<const std::int32_t*>(current_extents.data),
-            static_cast<std::int32_t*>(lengths.data), static_cast<std::int32_t*>(anchors.data),
-            static_cast<std::int32_t*>(licensed_tokens.data),
-            static_cast<std::int32_t*>(licensed_counts.data),
-            static_cast<std::int32_t*>(accepted.data), configs, token_domain, cols, partial_blocks,
-            groups, scratch, layout.bytes, sides);
+    launch_speculative_groups<false>(
+        batch, cols, groups, stream, static_cast<const std::int32_t*>(target_tokens.data),
+        static_cast<const std::int32_t*>(drafts.data), nullptr, nullptr,
+        static_cast<const std::int32_t*>(current_extents.data),
+        static_cast<std::int32_t*>(lengths.data), static_cast<std::int32_t*>(anchors.data),
+        static_cast<std::int32_t*>(licensed_tokens.data),
+        static_cast<std::int32_t*>(licensed_counts.data), static_cast<std::int32_t*>(accepted.data),
+        configs, token_domain, cols, partial_blocks, groups, scratch, layout.bytes, sides);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -140,11 +177,8 @@ void speculative_accept_sparse_drafts_launch(
         cols, k, scratch, layout.bytes, SpeculativeSides{});
     CUDA_CHECK(cudaGetLastError());
 
-    const dim3 group_grid(static_cast<unsigned int>(groups), static_cast<unsigned int>(cols),
-                          static_cast<unsigned int>(batch));
-
-    speculative_sampling_group_finalize_kernel<true><<<group_grid, kSamplerGroupBlock, 0, stream>>>(
-        static_cast<const std::int32_t*>(target_tokens.data),
+    launch_speculative_groups<true>(
+        batch, cols, groups, stream, static_cast<const std::int32_t*>(target_tokens.data),
         static_cast<const std::int32_t*>(drafts.data),
         static_cast<const std::int32_t*>(candidate_ids.data),
         static_cast<const float*>(proposal_q.data),
@@ -223,7 +257,7 @@ void speculative_draft_columns_launch(const Tensor& choices, const Tensor& proba
         .ranks          = choices.ne[0],
         .k              = drafts.ne[0],
         .cols           = out.verify_ids.ne[0]};
-    speculative_draft_columns_kernel<<<drafts.ne[1], 32, 0, stream>>>(args);
+    speculative_draft_columns_kernel<<<drafts.ne[1], kWarpSize * args.k, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -249,6 +283,90 @@ void proposal_remap_token_ids_launch(Tensor& proposal_tokens, const std::int32_t
     proposal_remap_token_ids_kernel<<<grid, kBlock, 0, stream>>>(
         static_cast<std::int32_t*>(proposal_tokens.data), count, id_map, n);
     CUDA_CHECK(cudaGetLastError());
+}
+
+namespace {
+
+template <class Launch>
+void launch_continuation(const Tensor& hidden, const Tensor& selected, const Tensor& store,
+                         Launch run) {
+    const auto bases = reinterpret_cast<std::uintptr_t>(hidden.data) |
+                       reinterpret_cast<std::uintptr_t>(selected.data) |
+                       reinterpret_cast<std::uintptr_t>(store.data);
+    const int rows = hidden.ne[0];
+    if (rows % 8 == 0 && bases % alignof(uint4) == 0) {
+        run.template operator()<uint4>(rows / 8, 128);
+    } else {
+        run.template operator()<__nv_bfloat16>(rows, 256);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace
+
+void speculative_place_scatter_hidden_launch(Tensor& verify_ids, Tensor& hidden,
+                                             const Tensor& accepted, const Tensor& last_columns,
+                                             const Tensor& destinations, Tensor& selected,
+                                             Tensor& store, cudaStream_t stream) {
+    launch_continuation(hidden, selected, store, [&]<class Element>(int width, int block) {
+        const dim3 grid(div_up(width, block), hidden.ne[2]);
+        speculative_place_scatter_hidden_kernel<<<grid, block, 0, stream>>>(
+            static_cast<std::int32_t*>(verify_ids.data), static_cast<Element*>(hidden.data),
+            static_cast<const std::int32_t*>(accepted.data),
+            static_cast<const std::int32_t*>(last_columns.data),
+            static_cast<const std::int32_t*>(destinations.data),
+            static_cast<Element*>(selected.data), static_cast<Element*>(store.data), width,
+            hidden.ne[1]);
+    });
+}
+
+void speculative_place_scatter_features_launch(Tensor& verify_ids, Tensor& hidden,
+                                               const Tensor& accepted, const Tensor& last_columns,
+                                               const Tensor& destinations, Tensor& selected,
+                                               Tensor& store, Tensor& features, const Tensor& lanes,
+                                               cudaStream_t stream) {
+    const auto bases = reinterpret_cast<std::uintptr_t>(hidden.data) |
+                       reinterpret_cast<std::uintptr_t>(selected.data) |
+                       reinterpret_cast<std::uintptr_t>(store.data) |
+                       reinterpret_cast<std::uintptr_t>(features.data);
+    constexpr int pack = sizeof(uint4) / sizeof(__nv_bfloat16);
+    if (bases % alignof(uint4) != 0 || hidden.ne[0] % pack || features.ne[0] % pack ||
+        features.nb[2] % alignof(uint4) != 0) {
+        speculative_place_scatter_hidden_launch(verify_ids, hidden, accepted, last_columns,
+                                                destinations, selected, store, stream);
+        speculative_place_side_columns_launch(features, lanes, accepted, last_columns, stream);
+        return;
+    }
+    constexpr int block = 128;
+    const int width     = hidden.ne[0] / pack;
+    // The feature pitch can span more columns than this verification window.
+    const std::int64_t pitch = features.nb[2] / static_cast<std::int64_t>(sizeof(uint4));
+    const SpeculativeFeatureLanes<uint4> extra{static_cast<uint4*>(features.data),
+                                               static_cast<const std::int32_t*>(lanes.data), pitch,
+                                               features.ne[0] / pack, div_up(width, block)};
+    const dim3 grid(extra.first_block + div_up(extra.rows, block), hidden.ne[2]);
+    speculative_place_scatter_hidden_kernel<uint4, true><<<grid, block, 0, stream>>>(
+        static_cast<std::int32_t*>(verify_ids.data), static_cast<uint4*>(hidden.data),
+        static_cast<const std::int32_t*>(accepted.data),
+        static_cast<const std::int32_t*>(last_columns.data),
+        static_cast<const std::int32_t*>(destinations.data), static_cast<uint4*>(selected.data),
+        static_cast<uint4*>(store.data), width, hidden.ne[1], extra);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void speculative_select_scatter_hidden_launch(const Tensor& hidden, const Tensor& selectors,
+                                              const Tensor& destinations, Tensor& selected,
+                                              Tensor& store, cudaStream_t stream) {
+    const auto run = [&]<class Element>(int width, int block) {
+        const dim3 grid(div_up(width, block), hidden.ne[2]);
+        speculative_select_scatter_hidden_kernel<<<grid, block, 0, stream>>>(
+            static_cast<const Element*>(hidden.data),
+            static_cast<const std::int32_t*>(selectors.data),
+            static_cast<const std::int32_t*>(destinations.data),
+            static_cast<Element*>(selected.data), static_cast<Element*>(store.data), width,
+            hidden.ne[1]);
+    };
+    launch_continuation(hidden, selected, store, run);
 }
 
 } // namespace ninferno::ops::detail

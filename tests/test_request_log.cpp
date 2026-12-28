@@ -138,6 +138,8 @@ int main() {
     memory.host_state_occupied_slots         = 1;
     memory.host_kv_capacity_bytes            = 64ULL << 20;
     memory.host_kv_occupied_bytes            = 8ULL << 20;
+    memory.pinned_host_bytes                 = 9ULL << 20;
+    memory.pinned_host_large_bytes           = 6ULL << 20;
     memory.kernel_warm_up                    = true;
     memory.kernel_warm_up_prefill_widths     = 1024;
     memory.kernel_warm_up_widths_run         = {1, 2, 48, 49, 1024};
@@ -334,6 +336,9 @@ int main() {
                           server.at("memory").at("host_kv_capacity_bytes") == (64ULL << 20) &&
                           server.at("memory").at("host_kv_occupied_bytes") == (8ULL << 20),
                       "Host context-cache memory ledger missing");
+    failures += check(server.at("memory").at("pinned_host_bytes") == (9ULL << 20) &&
+                          server.at("memory").at("pinned_host_large_bytes") == (6ULL << 20),
+                      "page-locked host memory missing");
     failures += check(server.dump().find("must-not-appear") == std::string::npos,
                       "server JSON leaked the API key");
     failures += check(server.at("argv").at(3) == "<redacted>",
@@ -393,6 +398,22 @@ int main() {
         check(default_thinking_start.find("thinking template default") != std::string::npos &&
                   default_thinking_start.find("unresolved") == std::string::npos,
               "default thinking state leaks an internal resolution detail");
+    // An effort the chat template refused: the level the prompt was written with, no warning.
+    RequestLogContext moved             = context;
+    moved.requested_reasoning_effort    = ninferno::ReasoningEffort::Max;
+    moved.effort_taken                  = ninferno::ReasoningEffort::XHigh;
+    const OperationalRecord moved_start = render_request_start(moved);
+    const Json moved_json = Json::parse(format_request_start_json("serve-test", 2000, moved));
+    failures += check(moved_start.message.find("| thinking max (runs as xhigh), budget 256 |") !=
+                              std::string::npos &&
+                          moved_start.severity == OperationalSeverity::Info &&
+                          moved_json.at("request").at("requested_reasoning_effort") == "max" &&
+                          moved_json.at("request").at("effort_taken") == "xhigh" &&
+                          Json::parse(format_request_start_json("serve-test", 2000, context))
+                              .at("request")
+                              .at("effort_taken")
+                              .is_null(),
+                      "the level a refused effort ran at is missing from the request's records");
     RequestLogContext noted = context;
     noted.notes             = {"reasoning Item rs_1 without reasoning_text left out of the prompt"};
     const OperationalRecord noted_start = render_request_start(noted);
@@ -839,6 +860,21 @@ int main() {
             single_decode_pretty.find("prefill") == std::string::npos &&
             single_decode_pretty.find("waiting") == std::string::npos,
         "single-request pretty throughput is noisy or incomplete");
+    // One line for the interval in which a graph's companion gives up for the first time.
+    failures += check(!render_companions_gave_up(throughput), "no companion gave up");
+    ThroughputReport given_up                    = throughput;
+    given_up.previous.weight_walk_gave_up        = 1;
+    given_up.previous.weight_walk_gave_up_graphs = 1;
+    given_up.current.weight_walk_gave_up         = 3;
+    given_up.current.weight_walk_gave_up_graphs  = 2;
+    const auto gave_up                           = render_companions_gave_up(given_up);
+    failures += check(gave_up && gave_up->message ==
+                                     "weight walk | the companion of a decode graph gave up: a "
+                                     "round took 70 ms or waited for it (2 graph(s), 3 round(s) so "
+                                     "far)",
+                      "a companion that gave up must be told of");
+    given_up.previous.weight_walk_gave_up_graphs = 2;
+    failures += check(!render_companions_gave_up(given_up), "and once a graph");
     const Json throughput_json =
         Json::parse(format_throughput_json("serve-test", 5000, throughput));
     failures += check(throughput_json.at("event") == "throughput", "throughput event mismatch");
@@ -976,6 +1012,27 @@ int main() {
                           "explicit --kv-capacity");
     }
 
+    // The host memory that the GPU reads: how much of it lies in large pages, and what small ones
+    // cost where they are many. Nothing for the small buffers that every start has.
+    {
+        ninferno::MemorySummary memory;
+        memory.pinned_host_bytes       = std::size_t{22} << 30;
+        memory.pinned_host_large_bytes = std::size_t{21} << 30;
+        const auto large               = render_host_memory(memory);
+        memory.pinned_host_large_bytes = std::size_t{2} << 30;
+        const auto small               = render_host_memory(memory);
+        memory.pinned_host_bytes       = std::size_t{5} << 20;
+        memory.pinned_host_large_bytes = 0;
+        failures += check(large && large->message == "host memory | 22.0 GiB page-locked for the "
+                                                     "GPU, 21.0 GiB of it in pages of 2 MiB",
+                          "host memory line");
+        failures += check(small && small->message.ends_with("2.00 GiB of it in pages of 2 MiB; the "
+                                                            "GPU may read the rest, in pages of 4 "
+                                                            "KiB, more slowly"),
+                          "host memory line with small pages");
+        failures += check(!render_host_memory(memory), "a host memory line for small buffers");
+    }
+
     // The plan lines: the rung on INFO, a warning only below what the options ask for.
     {
         ninferno::MemorySummary memory;
@@ -1029,6 +1086,13 @@ int main() {
             check(informed.size() == 2 && informed[1].severity == OperationalSeverity::Info &&
                       informed[1].message.find("from rung 16 down to rung 17") != std::string::npos,
                   "a warm-up move alone is not one INFO line");
+        warm.plan.selected_rung = 19;
+        const auto raised       = render_plan(warm, false, 1);
+        failures +=
+            check(raised.size() == 2 && raised[1].severity == OperationalSeverity::Info &&
+                      raised[1].message.find("took less than") != std::string::npos &&
+                      raised[1].message.find("from rung 19 up to rung 17") != std::string::npos,
+                  "a move up is not one INFO line");
         // The rung above fits without the desktop reserve: the INFO line says so instead of a
         // shortfall, and a warning names the reserve and the override.
         ninferno::MemorySummary limited      = memory;

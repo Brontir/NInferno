@@ -67,9 +67,7 @@ int run_contiguous_case(const char* label, std::int32_t rows, std::int32_t colum
     return failures;
 }
 
-int run_strided_gate_up_case() {
-    constexpr std::int32_t rows    = 17408;
-    constexpr std::int32_t columns = 17;
+int run_strided_gate_up_case(std::int32_t rows, std::int32_t columns) {
     const std::size_t count        = static_cast<std::size_t>(rows) * columns;
     std::vector<float> gate(count), up(count);
     fill_uniform(gate, 301u, -12.0f, 12.0f);
@@ -150,7 +148,10 @@ int main() {
     int failures = 0;
     failures += run_contiguous_case("silu_mul [17408,1]", 17408, 1, 101u);
     failures += run_contiguous_case("silu_mul [17408,48]", 17408, 48, 102u);
-    failures += run_strided_gate_up_case();
+    failures += run_strided_gate_up_case(17408, 17);
+    failures += run_strided_gate_up_case(1032, 257);
+    failures += run_strided_gate_up_case(1026, 257); // pair but not pack aligned
+    failures += run_strided_gate_up_case(8, 65536);
     failures += run_edge_case();
     std::cout << (failures ? "FAIL" : "OK") << " silu_mul\n";
     return failures ? 1 : 0;

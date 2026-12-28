@@ -28,5 +28,10 @@ struct FrontendResources {
 void attach_qwen3_5_tokenizer(FrontendResources& resources);
 
 void parse_resources(FrontendResources& resources, const Config& config);
+// parse_resources without the tokenizer, for a load that reads its weights before it needs one:
+// sets public_token_count from the files' ids (text/tokenizer_ids.h) and checks the rest. false,
+// and nothing set, where the files do not tell: the tokenizer has to.
+[[nodiscard]] bool parse_resources_without_tokenizer(FrontendResources& resources,
+                                                     const Config& config);
 
 } // namespace ninferno::models::qwen3_5

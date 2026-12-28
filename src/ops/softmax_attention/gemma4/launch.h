@@ -2,6 +2,7 @@
 
 #include "core/tensor.h"
 #include "ops/softmax_attention/gemma4/kv_address.h"
+#include "ops/softmax_attention/gemma4/prompt_cut.h"
 
 #include <cuda_runtime.h>
 
@@ -12,7 +13,7 @@
 namespace ninferno::ops::detail {
 
 // Largest T served by the split-K decode route; wider calls take the prefill route.
-inline constexpr std::int32_t kGemma4DecodeMaxTokens = 16;
+inline constexpr std::int32_t kGemma4DecodeMaxTokens = kGemma4DecodeColumns;
 // Narrowest heads whose decode kernels take columns beside the chain (gemma4_attention's places):
 // the compare costs a D <= 128 tile one of the four warps a register file holds of it.
 inline constexpr std::int32_t kGemma4PlacesHeadDim = 256;
@@ -26,6 +27,7 @@ struct Gemma4DecodePlan {
     std::int32_t warp_rows  = 0; // WR: 16-row warp rows per CTA
     std::int32_t row_groups = 0; // CTAs sharing one key chunk
     std::int32_t splits     = 0; // key chunks per KV head (grid capacity; live count is on device)
+    bool line               = false; // the CTAs are lines of stages (gemma4_step_plan)
 };
 
 [[nodiscard]] Gemma4DecodePlan

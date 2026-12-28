@@ -1,0 +1,148 @@
+// Device routing primitives against an independent host selection and ordering oracle.
+#include "core/device.h"
+#include "ops/moe/moe_internal.h"
+#include "ops/op_tester.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+#include <vector>
+
+using namespace ninferno;
+using namespace ninferno::test;
+namespace moe = ninferno::ops::detail::moe;
+
+namespace {
+
+void check_select(DeviceContext& device, int experts, int k, bool sigmoid) {
+    constexpr int tokens = 17;
+    std::vector<float> logits(tokens * experts), bias(experts), scale(experts);
+    for (int e = 0; e < experts; ++e) {
+        bias[e]  = e % 13 == 0 ? std::numeric_limits<float>::quiet_NaN() : 0.125F * (e % 3);
+        scale[e] = 1.0F + (e % 7) * 0.25F;
+        for (int t = 0; t < tokens; ++t) {
+            // All tied, winners in one lane, then mixed and partially filled lanes.
+            logits[t * experts + e] = t == 0   ? 0.0F
+                                      : t == 1 ? (e % 32 == 1 ? 2.0F : -2.0F)
+                                               : 0.25F * ((e * 17 + 3 * t) % 29 - 14);
+        }
+    }
+    auto x = to_device(logits), b = to_device(bias), g = to_device(scale);
+    DeviceBuffer ids(tokens * k * sizeof(int)), weights(tokens * k * sizeof(float));
+    moe::SelectArgs a;
+    a.logits         = static_cast<float*>(x.p);
+    a.experts        = experts;
+    a.top_k          = k;
+    a.tokens         = tokens;
+    a.sigmoid        = sigmoid;
+    a.routed_scale   = 1.25F;
+    a.selection_bias = sigmoid ? static_cast<float*>(b.p) : nullptr;
+    a.expert_scale   = static_cast<float*>(g.p);
+    a.ids            = static_cast<int*>(ids.p);
+    a.weights        = static_cast<float*>(weights.p);
+    moe::launch_select(a, device.stream);
+    CUDA_CHECK(cudaStreamSynchronize(device.stream));
+    const auto selected = from_device<int>(ids, tokens * k);
+    const auto result   = from_device<float>(weights, tokens * k);
+    for (int t = 0; t < tokens; ++t) {
+        std::vector<int> order(experts);
+        std::iota(order.begin(), order.end(), 0);
+        std::vector<float> score(experts), rank(experts);
+        for (int e = 0; e < experts; ++e) {
+            const float l = logits[t * experts + e];
+            score[e]      = sigmoid ? 1.0F / (1.0F + std::exp(-l)) : std::exp(l);
+            rank[e]       = sigmoid ? score[e] + bias[e] : score[e];
+            if (std::isnan(rank[e])) rank[e] = -std::numeric_limits<float>::infinity();
+        }
+        std::stable_sort(order.begin(), order.end(),
+                         [&](int i, int j) { return rank[i] > rank[j]; });
+        float sum = 0.0F;
+        for (int i = 0; i < k; ++i) sum += score[order[i]];
+        for (int i = 0; i < k; ++i) {
+            const int e          = order[i];
+            const float expected = score[e] / sum * a.routed_scale * scale[e];
+            if (selected[t * k + i] != e || !(std::abs(result[t * k + i] - expected) < 1e-5F))
+                throw std::runtime_error("incorrect MoE pick or weight");
+        }
+    }
+}
+
+void check_plan(DeviceContext& device, int experts, int tokens) {
+    constexpr int k = 8, width = 7;
+    const int n    = tokens * k;
+    const int jobs = moe::max_jobs(n, experts, width);
+    std::vector<std::vector<int>> by_expert(experts);
+    std::vector<int> ids(n);
+    for (int i = 0; i < n; ++i) {
+        // Concentrate half of the assignments, with tail experts and partial jobs.
+        const int t = i / k;
+        const int e = ((t % 2 == 0 ? 0 : t * 13) + i % k) % experts;
+        ids[i]      = e;
+        by_expert[e].push_back(i);
+    }
+    std::vector<int> slots(n), packed(n), job_expert(jobs, -1), job_begin(jobs, -1),
+        job_count(jobs, -1);
+    int slot = 0, total = 0;
+    for (int e = 0; e < experts; ++e) {
+        const auto& orders = by_expert[e];
+        const int size     = static_cast<int>(orders.size());
+        for (int j = 0; j < size; j += width) {
+            job_expert[total]  = e;
+            job_begin[total]   = slot + j;
+            job_count[total++] = std::min(width, size - j);
+        }
+        for (const int x : orders) {
+            slots[x]       = slot;
+            packed[slot++] = x / k;
+        }
+    }
+    auto input = to_device(ids);
+    DeviceBuffer output((2 * n + 3 * jobs + 1) * sizeof(int));
+    output.fill(0xff);
+    moe::PlanArgs p;
+    p.ids          = static_cast<int*>(input.p);
+    p.assignments  = n;
+    p.top_k        = k;
+    p.experts      = experts;
+    p.job_columns  = width;
+    p.slot_of      = static_cast<int*>(output.p);
+    p.packed_token = p.slot_of + n;
+    p.job_expert   = p.packed_token + n;
+    p.job_begin    = p.job_expert + jobs;
+    p.job_count    = p.job_begin + jobs;
+    p.job_total    = p.job_count + jobs;
+    moe::launch_plan(p, device.stream);
+    CUDA_CHECK(cudaStreamSynchronize(device.stream));
+    if (from_device<int>(p.slot_of, n) != slots || from_device<int>(p.packed_token, n) != packed ||
+        from_device<int>(p.job_expert, jobs) != job_expert ||
+        from_device<int>(p.job_begin, jobs) != job_begin ||
+        from_device<int>(p.job_count, jobs) != job_count ||
+        from_device<int>(p.job_total, 1)[0] != total) {
+        throw std::runtime_error("incorrect MoE job or stable slot map");
+    }
+}
+
+} // namespace
+
+int main() {
+    try {
+        if (cuda_unavailable()) return 77;
+        DeviceContext device;
+        for (int e : {255, 256, 257, 512, 513, 640}) {
+            check_plan(device, e, 19);
+            check_plan(device, e, 8193);
+        }
+        for (int e : {32, 64, 65, 128, 129, 256, 257, 384, 512, 513, 1024}) {
+            for (int k : {1, 2, 8, 32}) {
+                check_select(device, e, k, false);
+                check_select(device, e, k, true);
+            }
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "MoE route: " << e.what() << '\n';
+        return 1;
+    }
+}

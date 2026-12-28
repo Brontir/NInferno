@@ -1,5 +1,5 @@
-// ninferno::ops - Qwen4 QSA attention through the dense BF16 causal kernels with the selection's
-// per-row block bitmap as a key mask (M2a): any width, prefill included.
+// ninferno::ops - Qwen4 QSA attention through the dense kernels with the selection's per-row
+// block bitmap as a key mask, or through the sparse kernels over the selected blocks only.
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/qwen4_qsa.h"
 #include "ninferno/ops/sigmoid_mul.h"
@@ -56,34 +56,35 @@ void grouped_instance(const CausalAttentionOperands& p, Bf16KvReadView cache,
     }
 }
 
-// The path of a call over FP8 keys, a fixed rule of its shape (never of the data). The dense prompt
-// kernel with the key mask multiplies every visible key of a row: about N - W / 2 a row on average
-// for a chunk of W rows ending at N keys. The union-sparse kernel multiplies, per group of 8 rows,
-// the union of their blocks: for rows choosing their 513 blocks independently (the worst realistic
-// case; a real prompt's neighbouring rows overlap more), U(N) = N (1 - (1 - 2052 / N)^8) keys. A
-// key costs it 2.2x what it costs the dense kernel. Measured on the RTX 4070 Ti, 2048-row chunks,
-// dense masked vs sparse with independent / strongly overlapping rows (ms):
-//   N  4096:  2.20  vs  3.25 / 2.65
-//   N  8192:  3.52  vs  6.13 / 3.15
-//   N 16384:  6.15  vs  8.95 / 3.55
-//   N 24576:  8.83  vs 10.09 / 3.70
-// so the rule takes the sparse kernel from about N = 30K, where it is no slower even for
-// independent rows.
+// The path of a call over FP8 keys, a fixed rule of its shape (never of the data): the kernel that
+// multiplies less. The dense prompt kernel with the key mask multiplies a row by every visible key,
+// N - W / 2 of them on average in a call of W rows ending at N keys, and does no less for a few
+// rows than for half a tile's 64. The union-sparse kernel takes 8 rows at a time over the union of
+// their blocks: for rows choosing their 513 blocks independently (a real text's neighbours overlap
+// more) U(N) = N (1 - (1 - 2052 / N)^8) keys. A row by a key costs it 1.5x. Measured on the RTX
+// 4070 Ti and the RTX 4060 Ti, 244 shapes of 16 to 2048 rows, 1.5K to 24K keys, rows choosing
+// nearly alike and far apart; us, dense / sparse on the RTX 4070 Ti at 6K keys, rows far apart:
+//   W   16:  163 /   71
+//   W   48:  157 /  187
+//   W  256:  339 /  807
+//   W 2048: 2785 / 4809
+// Any ratio from 1.4 to 1.6 loses 5.4 % to the better kernel by the mean of the shapes, the
+// union-sparse kernel alone 33 %.
 //
 // INT8 keys have the row kernel at every width and length: a row's bytes then follow the row alone.
-constexpr double kSparseOverDenseKeyCost = 2.2;
-constexpr int kDenseMaskedMinWidth       = 64;
+constexpr int kDenseMaskedLeastRows      = kMxfp8TiledQueryRows / 2;
+constexpr int kSparseGroupRows           = 8;
+constexpr double kSparseOverDenseProduct = 1.5;
 
 bool dense_masked_takes(KvCacheStorage storage, int width, std::uint32_t max_visible) {
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
-    if (invariant_routes_active() || storage != KvCacheStorage::Fp8E4M3Row256 ||
-        width < kDenseMaskedMinWidth) {
-        return false;
-    }
+    if (invariant_routes_active() || storage != KvCacheStorage::Fp8E4M3Row256) { return false; }
     const double n      = std::max<double>(max_visible, 1.0);
     const double row    = std::min(n, 4.0 * (kQwen4QsaTopPools + 1));
-    const double unions = n * (1.0 - std::pow(1.0 - row / n, 8.0));
-    return unions * kSparseOverDenseKeyCost >= std::max(1.0, n - width / 2.0);
+    const double unions = n * (1.0 - std::pow(1.0 - row / n, kSparseGroupRows));
+    const int grouped   = (width + kSparseGroupRows - 1) / kSparseGroupRows * kSparseGroupRows;
+    return kSparseOverDenseProduct * grouped * unions >=
+           std::max(width, kDenseMaskedLeastRows) * std::max(1.0, n - width / 2.0);
 #else
     (void)storage, (void)width, (void)max_visible;
     return false; // the tiled kernel needs sm_80
@@ -213,7 +214,7 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     }
     if (invariant_routes_active())
         throw std::invalid_argument(std::string(op) + ": not under the invariant route profile");
-    (void)rows_view(rows, width, batch, op);
+    const auto r = rows_view(rows, width, batch, op);
     const auto s = selection_view(selection, width, batch, op);
     if (static_cast<std::int64_t>(envelope.max_visible_keys) > selection.max_keys)
         throw std::invalid_argument(std::string(op) +
@@ -235,6 +236,20 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     const cudaStream_t stream = execution.stream;
     kv_cache_append_batch_launch(k, v, rows.positions, rows.valid_columns, rows.table_rows, cache,
                                  stream);
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    // AQ: two rows' union takes at most twice a row's blocks. Four warps repeat QK and
+    // divide PV, at most five rows' worth of products. Leave room for scattered page reads
+    // and for enough pairs (two CTAs each) to fill the board.
+    constexpr int kKeysPerRow = (kTopPools + 1) * kPool;
+    if (batch == 1 && width >= 512 &&
+        std::int64_t(envelope.max_visible_keys) * 2 - width >= 48 * kKeysPerRow) {
+        bf16_pair_attention_cached(q, r, s, cache, out, stream);
+        if (gate) sigmoid_mul(*gate, out, stream);
+        return;
+    }
+#else
+    (void)r;
+#endif
     const CausalKeyBlockMask mask{s.row_blocks, s.words};
     const auto plan =
         make_bf16_kv_causal_plan(16, 2, width, batch, envelope, execution.multiprocessor_count);

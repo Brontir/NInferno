@@ -15,7 +15,10 @@
 
 namespace ninferno::models::qwen3_5::loading {
 
-[[nodiscard]] FrontendResources bind_resources(artifact::Binder& binder, const Config& config);
+// The frontend's resources. `tokenizer`: built and checked now, else where the files do not tell
+// its ids by themselves (parse_resources_without_tokenizer), and left to parse_resources.
+[[nodiscard]] FrontendResources bind_resources(artifact::Binder& binder, const Config& config,
+                                               bool tokenizer = true);
 
 struct PendingWeight {
     artifact::ParameterReference reference;

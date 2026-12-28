@@ -31,6 +31,7 @@ python3 -m tools.smoke.serve_contract --base-url http://127.0.0.1:8080 --model q
 | Exercise a running server | [`smoke/`](#serving-smoke-checks) |
 | Compare an MoE decoder (gpt-oss, Qwen3-MoE) with Hugging Face transformers | [`moe_quality/`](#moe-quality-comparison) |
 | Measure the physical device-memory bandwidth ceiling | [`hbm_bandwidth_probe.cu`](#hbm-bandwidth-probe) |
+| See how many CTAs an SM runs by its memory split, and which CTAs of a kernel begin under another | [`sm_split_probe.cu`](#sm-split-probe) |
 | Generate route and R8 decode tables from benchmark sweeps | [`route_as_table.py`, `moe_tune_to_table.py`, `route_table_merge.py`](#maintainer-tools), [`bench/r8_decode_table.py`](bench/README.md#r8-decode-table) |
 | Store the plan facts of every bench recipe for the offline plan test | `python3 tools/plan/bench_models.py --serve BUILD/apps/ninferno-serve [--all] [--check]` |
 | Maintain the drafter registry and speculation corpus | [`spec/`](#maintainer-tools) |
@@ -160,6 +161,25 @@ nvcc -O3 -std=c++17 -arch=native tools/hbm_bandwidth_probe.cu -o build/hbm_bandw
 | `--seconds N` | 0.25 | Target duration of each timed trial. |
 | `--trials N` | 5 | Timed trials per method. |
 | `--peak-gbps N` | memory clock x bus width | Advertised bandwidth for the percentage column. |
+
+## SM split probe
+
+`sm_split_probe.cu` prints two tables for CTAs of 256 threads: how many of them an SM runs at once,
+by the shared memory of a CTA and the split of the SM's memory a kernel asks for
+(`cudaFuncAttributePreferredSharedMemoryCarveout`); and, for a kernel with a CTA an SM launched as
+a dependent of a kernel that holds some of the SMs, how many of its CTAs begin while that kernel
+runs, which block numbers they are, and when the others begin. The launch of the wide tile under
+its preparation rests on both (`wide_begins_under` and `wide_early_ctas` in
+`src/ops/generic/generic_wide_shape.h`). It is a standalone CUDA program:
+
+```bash
+mkdir -p build
+nvcc -O2 -std=c++17 -arch=native tools/sm_split_probe.cu -o build/sm_split_probe
+./build/sm_split_probe
+```
+
+The one argument is how long a CTA keeps its SM, in loops (6000, about 150 us). The second table
+is printed on sm_90 and up.
 
 ## Maintainer tools
 

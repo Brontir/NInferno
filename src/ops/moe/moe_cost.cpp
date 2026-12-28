@@ -474,7 +474,7 @@ std::optional<MoeLayerPrice> moe_layer_price(const MoeWeights& weights, const Mo
     const bool router_binds     = router_priced && router_compute > router_dram;
     add(router_binds ? router_compute : router_dram, router_dram, router_binds, router_priced,
         "the router: " + router_note);
-    // The selection (select / select_plan, or the SIMT router's last CTA) reads the logits back,
+    // The selection (select / select_plan, or a CTA of the SIMT router) reads the logits back,
     // and the optional selection bias and expert scale ([E] FP32 each).
     double extra_bytes = t * experts * kFp32BytesPerValue + optional_bytes(weights.selection_bias) +
                          optional_bytes(weights.expert_scale);

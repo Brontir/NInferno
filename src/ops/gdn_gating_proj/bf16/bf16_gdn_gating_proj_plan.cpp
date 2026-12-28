@@ -220,40 +220,32 @@ void execute_resolved(const Bf16GdnGatingPlan& plan, const Bf16GdnGatingProblem&
         case 32:
             return p35 && bf16_gdn_gating_proj_35_mma_split32_launch(
                               plan.token_variant, x, a_weight, b_weight, A_log, dt_bias,
-                              scratch.data, g, beta, execution.multiprocessor_count,
-                              execution.stream);
+                              scratch.data, g, beta, execution.stream);
         case 16:
             return p35 && bf16_gdn_gating_proj_35_mma_split16_launch(
                               plan.token_variant, x, a_weight, b_weight, A_log, dt_bias,
-                              scratch.data, g, beta, execution.multiprocessor_count,
-                              execution.stream);
+                              scratch.data, g, beta, execution.stream);
         case 8:
             return p35 ? bf16_gdn_gating_proj_35_mma_split8_launch(
                              plan.token_variant, x, a_weight, b_weight, A_log, dt_bias,
-                             scratch.data, g, beta, execution.multiprocessor_count,
-                             execution.stream)
+                             scratch.data, g, beta, execution.stream)
                        : bf16_gdn_gating_proj_mma_split8_launch(
                              plan.token_variant, x, a_weight, b_weight, A_log, dt_bias,
-                             scratch.data, g, beta, execution.multiprocessor_count,
-                             execution.stream);
+                             scratch.data, g, beta, execution.stream);
         case 4:
             return p35 ? bf16_gdn_gating_proj_35_mma_split4_launch(
                              plan.token_variant, x, a_weight, b_weight, A_log, dt_bias,
-                             scratch.data, g, beta, execution.multiprocessor_count,
-                             execution.stream)
+                             scratch.data, g, beta, execution.stream)
                        : bf16_gdn_gating_proj_mma_split4_launch(
                              plan.token_variant, x, a_weight, b_weight, A_log, dt_bias,
-                             scratch.data, g, beta, execution.multiprocessor_count,
-                             execution.stream);
+                             scratch.data, g, beta, execution.stream);
         case 2:
             return p35 ? bf16_gdn_gating_proj_35_mma_split2_launch(
                              plan.token_variant, x, a_weight, b_weight, A_log, dt_bias,
-                             scratch.data, g, beta, execution.multiprocessor_count,
-                             execution.stream)
+                             scratch.data, g, beta, execution.stream)
                        : bf16_gdn_gating_proj_mma_split2_launch(
                              plan.token_variant, x, a_weight, b_weight, A_log, dt_bias,
-                             scratch.data, g, beta, execution.multiprocessor_count,
-                             execution.stream);
+                             scratch.data, g, beta, execution.stream);
         default:
             return false;
         }
@@ -486,9 +478,9 @@ void bf16_gdn_norm_gating_dispatch(const Tensor& x, const Tensor& norm_weight, f
     auto scratch_scope = ws.scope();
     DeviceSpan scratch{};
     if (plan.workspace_bytes != 0) { scratch = ws.alloc_bytes(plan.workspace_bytes); }
-    if (!bf16_gdn_norm_gating_proj_35_mma_split32_launch(
-            plan.control.token_variant, x, norm_weight, eps, h, a_weight, b_weight, A_log, dt_bias,
-            scratch.data, g, beta, execution.multiprocessor_count, execution.stream)) {
+    if (!bf16_gdn_norm_gating_proj_35_mma_split32_launch(plan.control.token_variant, x, norm_weight,
+                                                         eps, h, a_weight, b_weight, A_log, dt_bias,
+                                                         scratch.data, g, beta, execution.stream)) {
         rmsnorm(x, norm_weight, eps, true, h, execution.stream);
         const Bf16GdnGatingPlan fallback =
             bf16_gdn_gating_resolve_candidate(Bf16GdnGatingScheduleId::MmaUnsplit, problem);

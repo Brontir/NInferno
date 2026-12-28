@@ -5,6 +5,7 @@
 #include "core/device.h"
 #include "ops/direct_bf16_weight.h"
 #include "ops/op_tester.h"
+#include "ops/quantized_weight.h"
 
 #include <algorithm>
 #include <cmath>
@@ -25,15 +26,8 @@ using namespace ninferno::test::direct_bf16_weight;
 constexpr ReductionCriterion kA16Tolerance{1.0 / 256.0, 1.0 / 256.0, 2.0 / 256.0};
 
 std::vector<std::uint16_t> make_activation_bits(std::int32_t hidden, std::int32_t tokens) {
-    std::vector<std::uint16_t> result(static_cast<std::size_t>(hidden) * tokens);
-    for (std::int32_t token = 0; token < tokens; ++token) {
-        for (std::int32_t column = 0; column < hidden; ++column) {
-            const int centered = ((column * 29 + token * 71 + 17) & 0xff) - 128;
-            result[static_cast<std::size_t>(token) * hidden + column] =
-                f32_to_bf16(static_cast<float>(centered) * (1.0F / 512.0F));
-        }
-    }
-    return result;
+    return quantized_weight::patterned_input(
+        hidden, tokens, 17U, quantized_weight::detail::PatternPlane::Activation, 1.0F / 512.0F);
 }
 
 std::vector<float> materialize(std::span<const std::uint16_t> bits) {
@@ -250,8 +244,8 @@ int run_selector_linear() {
     for (int tokens : {121, 127, 128,  129,  159,  160,  161,  162,  256,  639,  640,
                        641, 642, 1023, 1024, 1025, 1026, 1279, 1280, 1281, 1282, 2048})
         run(tokens, false);
-    for (int tokens : {1,   7,   8,   15,  16,  63,  64,  65,   76,   77,   80,   81,
-                       119, 120, 129, 160, 161, 640, 641, 1024, 1025, 1280, 1281, 2048})
+    for (int tokens : {1,  3,  7,  8,   9,   15,  16,  24,  32,  49,  63,   64,   65,   75,   76,
+                       77, 80, 81, 119, 120, 129, 160, 161, 640, 641, 1024, 1025, 1280, 1281, 2048})
         run(tokens, true);
     failures += weight.verify_preserved("BF16 selector weight");
     return failures;

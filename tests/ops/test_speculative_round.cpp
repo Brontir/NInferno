@@ -61,8 +61,10 @@ int prepare_verify_case(int k, int batch) {
     DecodeGraphExecutable graph;
     if (k == 15 && batch == 8) { definition.capture(context.stream, launch); graph.instantiate(definition); }
     int failures = 0;
-    for (int phase = 0; phase <= k; ++phase) {
-        for (int b = 0; b < batch; ++b) extents[b] = (phase + 3 * b) % width;
+    for (int phase = -1; phase <= k + 1; ++phase) {
+        for (int b = 0; b < batch; ++b) {
+            extents[b] = phase < 0 || phase > k ? phase : (phase + 3 * b) % width;
+        }
         CUDA_CHECK(cudaMemcpyAsync(d_extents.p, extents.data(), d_extents.bytes, cudaMemcpyHostToDevice, context.stream));
         if (graph.ready()) graph.launch(context.stream); else launch();
         context.synchronize();
@@ -70,7 +72,7 @@ int prepare_verify_case(int k, int batch) {
         for (int b = 0; b < batch; ++b)
             for (int j = 0; j < width; ++j) {
                 expected_ids[b * width + j] = j > 0 && j <= extents[b] ? drafts[b * k + j - 1] : anchors[b];
-                expected_positions[b * width + j] = lengths[b] + std::min(j, extents[b]);
+                expected_positions[b * width + j] = lengths[b] + std::clamp(extents[b], 0, j);
             }
         failures += verify_exact("verify ids", read<std::int32_t>(d_ids, expected_ids.size()), expected_ids);
         failures += verify_exact("verify full ids", read<std::int32_t>(d_full, expected_ids.size()), expected_ids);
@@ -581,11 +583,12 @@ struct SparseAcceptSuite {
         std::vector<ops::SamplingConfig> configs(kSparseBatch);
         std::vector<int> history(kSparseTokenDomain * kSparseBatch, 3);
         for (int row = 0; row < kSparseBatch; ++row) {
-            const int kind   = (row + pattern) % 7;
+            const int kind   = (row + pattern) % 8;
             extents[row]     = kind == 0   ? kSparseDrafts
                                : kind == 1 ? 0
                                : kind == 5 ? -2
                                : kind == 6 ? kSparseDrafts + 3
+                               : kind == 7 ? kSparseDrafts / 2
                                            : kSparseDrafts;
             const int extent = std::clamp(extents[row], 0, kSparseDrafts);
             const int reject = kind == 2   ? 0
@@ -1296,6 +1299,39 @@ int batched_select_hidden_case(int width, int batch) {
     return failures;
 }
 
+int select_scatter_case(int rows, int shift) {
+    constexpr int width = 8, batch = 4, capacity = 9;
+    const std::vector<std::int32_t> selectors{0, 7, 3, 6}, slots{6, 1, 7, 2};
+    std::vector<std::uint16_t> hidden(rows * width * batch + shift),
+        selected(rows * batch + shift, 0xdead), store(rows * capacity + shift, 0xbeef);
+    for (std::size_t i = 0; i < hidden.size(); ++i)
+        hidden[i] = static_cast<std::uint16_t>(i * 7919 + 71);
+    DeviceBuffer input = to_device(hidden), chosen = to_device(selectors), dest = to_device(slots);
+    GuardedDeviceBuffer out(selected.size() * 2), state(store.size() * 2);
+    initialize(out, selected);
+    initialize(state, store);
+    for (int b = 0; b < batch; ++b) {
+        auto first = hidden.begin() + shift + rows * (b * width + selectors[b]);
+        std::copy_n(first, rows, selected.begin() + shift + rows * b);
+        std::copy_n(first, rows, store.begin() + shift + rows * slots[b]);
+    }
+    Tensor selected_tensor(static_cast<std::uint16_t*>(out.data()) + shift, DType::BF16,
+                           {rows, batch});
+    Tensor store_tensor(static_cast<std::uint16_t*>(state.data()) + shift, DType::BF16,
+                        {rows, capacity});
+    DeviceContext context;
+    ops::speculative_select_scatter_hidden(
+        Tensor(static_cast<std::uint16_t*>(input.p) + shift, DType::BF16, {rows, width, batch}),
+        Tensor(chosen.p, DType::I32, {batch}), Tensor(dest.p, DType::I32, {batch}), selected_tensor,
+        store_tensor, context.stream);
+    context.synchronize();
+    return verify_exact("selected hidden", read<std::uint16_t>(out, selected.size()), selected) +
+           verify_exact("continuation slots", read<std::uint16_t>(state, store.size()), store) +
+           verify_exact("hidden unchanged", from_device<std::uint16_t>(input, hidden.size()),
+                        hidden) +
+           out.verify_guards("selected hidden") + state.verify_guards("continuation slots");
+}
+
 int remap_case(int token_count) {
     constexpr int map_size = 131072;
     std::vector<std::int32_t> id_map(map_size);
@@ -1330,18 +1366,74 @@ int remap_case(int token_count) {
     return failures;
 }
 
+int mapped_verify_case(int k) {
+    constexpr int batch = 4;
+    const int width     = k + 1;
+    const std::vector<int> anchors{201, 202, 203, 204}, bases{0, 100, 200, 300};
+    const std::vector<int> extents{0, 1, k / 2, k};
+    // Only the first five rows are live in this drafter's shared map.
+    const std::vector<int> map{47, 3, 92, 0, 14, 88, 123};
+    std::vector<int> local(k * batch), expected(k * batch);
+    for (int i = 0; i < k * batch; ++i) {
+        local[i]    = i % 7 - 1;
+        expected[i] = local[i] >= 0 && local[i] < 5 ? map[local[i]] : local[i];
+    }
+    auto da = to_device(anchors), db = to_device(bases), de = to_device(extents),
+         dm = to_device(map);
+    GuardedDeviceBuffer dd(k * batch * sizeof(int)), di(width * batch * sizeof(int)),
+        dp(di.bytes());
+    Tensor a(da.p, DType::I32, {batch}), b(db.p, DType::I32, {batch}), e(de.p, DType::I32, {batch});
+    Tensor table(dm.p, DType::I32, {7}), d(dd.data(), DType::I32, {k, batch});
+    Tensor ids(di.data(), DType::I32, {width, batch}), pos(dp.data(), DType::I32, {width, batch});
+    DeviceContext context;
+    cuda_synchronize();
+    DecodeGraphDefinition definition;
+    DecodeGraphExecutable graph;
+    definition.capture(context.stream, [&] {
+        ops::speculative_prepare_mapped_verify_inputs(a, d, table.slice(0, 0, 5), b, e, ids, pos,
+                                                      context.stream);
+    });
+    graph.instantiate(definition);
+    int failures = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        CUDA_CHECK(cudaMemcpyAsync(dd.data(), local.data(), dd.bytes(), cudaMemcpyHostToDevice,
+                                   context.stream));
+        graph.launch(context.stream);
+        context.synchronize();
+        failures += verify_exact("mapped drafts", read<int>(dd, expected.size()), expected);
+        std::vector<int> tokens(width * batch), positions(width * batch);
+        for (int row = 0; row < batch; ++row) {
+            for (int j = 0; j < width; ++j) {
+                tokens[row * width + j] =
+                    j && j <= extents[row] ? expected[row * k + j - 1] : anchors[row];
+                positions[row * width + j] = bases[row] + std::min(j, extents[row]);
+            }
+        }
+        failures += verify_exact("mapped IDs", read<int>(di, tokens.size()), tokens);
+        failures += verify_exact("mapped positions", read<int>(dp, positions.size()), positions);
+    }
+    failures += verify_exact("verify map", from_device<int>(dm, map.size()), map);
+    return failures + dd.verify_guards("mapped drafts") + di.verify_guards("mapped IDs") +
+           dp.verify_guards("mapped positions");
+}
+
 int transforms_conformance() {
     int failures = 0;
     for (int k = 1; k <= 15; ++k)
         for (int batch : {1, 8}) failures += prepare_verify_case(k, batch);
+    for (int k : {31, 32, 33, 127, 128}) failures += prepare_verify_case(k, 8);
     for (int width = 2; width <= 16; ++width)
         for (int batch : {1, 8}) failures += batched_select_hidden_case(width, batch);
     failures += select_hidden_case(5120, 6, 0);
     failures += select_hidden_case(5120, 6, 5);
     failures += select_hidden_case(2048, 16, 7);
+    for (int k : {1, 7, 31, 32, 33, 129}) failures += mapped_verify_case(k);
     failures += remap_case(1);
     failures += remap_case(15);
     failures += remap_case(120);
+    failures += select_scatter_case(4096, 0);
+    failures += select_scatter_case(4096, 1);
+    failures += select_scatter_case(1027, 0);
     return failures;
 }
 
@@ -1414,7 +1506,7 @@ int main(int argc, char** argv) {
             failures += suite.generated_general_case();
             sparse_peak = std::max(sparse_peak, suite.observed_workspace);
             if (batch == 1)
-                for (int pattern = 1; pattern < 7; ++pattern)
+                for (int pattern = 1; pattern < 8; ++pattern)
                     failures += suite.sparse_greedy_direct_case(pattern);
         }
     }

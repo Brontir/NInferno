@@ -61,4 +61,10 @@ void rope_scaled(const Tensor& positions, int rotary_dim, const Tensor& inverse_
 void rope_scaled(const Tensor& positions, int rotary_dim, const Tensor& inverse_frequencies,
                  float attention_scale, Tensor& x, DeviceExecutionView execution);
 
+/// Add a BF16 bias to packed BF16 [3*D*heads,T] QKV, then rotate the
+/// rounded Q/K values on two axes at theta 10000. Position IDs are I32
+/// [T,2]. Returns false without launching if the layout is unsupported.
+[[nodiscard]] bool try_vision_bias_rope(const Tensor& positions, const Tensor& bias, int head_dim,
+                                        Tensor& packed, cudaStream_t stream);
+
 } // namespace ninferno::ops

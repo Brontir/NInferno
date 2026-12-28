@@ -11,6 +11,7 @@
 #include "ops/quantized_weight.h"
 #include "ops/qwen4_hc/qwen4_hc_forms.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -82,7 +83,6 @@ TestWeight make_weight(QType q, int n, int k, std::uint32_t seed) {
     }
     qw::PatternedWeightOptions options;
     options.row_split_scale = qw::RowSplitScalePattern::Tiny;
-    options.row_split_codes = qw::RowSplitCodePattern::Hashed;
     const auto packed       = qw::make_patterned_weight(q, n, k, seed, options);
     w.buffer                = to_device(packed.payload);
     w.weight                = packed.device_weight(w.buffer.p);
@@ -326,14 +326,16 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
     return failures;
 }
 
-// Under the invariant profile, and a prompt's, a column's bytes are the same in every call that
-// carries it: one call of all the columns against calls of each width that has tiles, passes, turns
-// or a cut of its own (a wide call's rows go in bands where the board has the SMs for them).
-// `aliased`: the one call writes mixed over the block output it reads. `hidden`: the model's H, or
-// a multiple of it, whose streams have more slices than a CTA of the int8 form takes in turn.
-int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed, int hidden = H) {
+// A column's bytes are the same in every call that carries it, under the invariant profile and
+// under the default one (`fast`), whose rounds take what a prompt's calls do: one call of all the
+// columns, a prompt's under `fast`, against calls of each width that has kernels, tiles, passes,
+// turns or a cut of its own (a call's rows go in bands where the board has the SMs for them), under
+// `fast` a round's and a prompt's. `aliased`: the one call writes mixed over the block output it
+// reads. `hidden`: the model's H, or a multiple of it, whose streams have more slices than a CTA of
+// the int8 form takes in turn.
+int one_arithmetic_case(const Pair& w, bool fast, int T, std::uint32_t seed, int hidden = H) {
     const int wide          = S * hidden;
-    const std::string label = std::string("qwen4_hc_mix ") + (prompt ? "prompt" : "invariant") +
+    const std::string label = std::string("qwen4_hc_mix ") + (fast ? "fast" : "invariant") +
                               " down=" + qname(w.down.weight.qtype) +
                               " up=" + qname(w.up.weight.qtype) + " H=" + std::to_string(hidden) +
                               " T=" + std::to_string(T);
@@ -344,16 +346,25 @@ int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed, i
     DeviceBuffer d_gamma = to_device_f32(in.gamma), d_block = to_device_bf16(in.block);
     const ops::Qwen4HcMixWeights weights{Tensor(d_gamma.p, DType::FP32, {wide}), w.down.weight,
                                          w.up.weight};
-    const ops::ScopedInvariantRoutes exact(!prompt);
-    const ops::ScopedPrefillRoutes routes(prompt);
-    const auto policy = prompt ? ops::LinearPolicy::AllowA8 : ops::LinearPolicy::A16Only;
-    const auto form   = [&](int t) { return ops::detail::qwen4_hc_form(weights, policy, t); };
-    if (form(1) != form(T)) {
+    const ops::ScopedInvariantRoutes exact(!fast);
+    const auto policy = fast ? ops::LinearPolicy::AllowA8 : ops::LinearPolicy::A16Only;
+    // Which kinds of call, a round's and a prompt's, have the whole call's form at every width.
+    const auto form = [&](bool prompt, int t) {
+        const ops::ScopedPrefillRoutes routes(prompt);
+        return ops::detail::qwen4_hc_form(weights, policy, t);
+    };
+    bool one[2] = {};
+    for (const bool prompt : {false, true}) {
+        one[prompt] = (fast || !prompt) && form(prompt, 1) == form(fast, T) &&
+                      form(prompt, T) == form(fast, T);
+    }
+    if (!one[fast]) {
         std::cout << label << ": not one form on this board, skipped\n";
         return 0;
     }
     DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(hidden, weights, policy, T));
-    const auto run = [&](std::initializer_list<int> calls, bool aliased) {
+    const auto run = [&](std::initializer_list<int> calls, bool prompt, bool aliased = false) {
+        const ops::ScopedPrefillRoutes routes(prompt);
         DeviceBuffer res(std::size_t(wide) * T * 4), mixed(std::size_t(hidden) * T * 2);
         DeviceBuffer inject(std::size_t(S) * T * 4);
         const DeviceBuffer& out_mixed = aliased ? d_block : mixed;
@@ -379,8 +390,13 @@ int one_arithmetic_case(const Pair& w, bool prompt, int T, std::uint32_t seed, i
                                              from_device_f32(inject, std::size_t(S) * T)};
         return got;
     };
-    const auto cuts = run({1, 6, 16, 17, 40, T - 80}, false);
-    if (run({T}, false) == cuts && run({T}, true) == cuts) { return 0; }
+    const auto whole = run({T}, fast);
+    bool same        = true;
+    for (const bool prompt : {false, true}) {
+        if (!one[prompt]) { continue; }
+        same = same && run({1, 2, 3, 4, 6, 9, 16, 17, 40, T - 98}, prompt) == whole;
+    }
+    if (same && run({T}, fast, true) == whole) { return 0; } // the last: it writes over the block
     std::cerr << "FAIL: " << label << ": a column's bytes follow the call that carries it\n";
     return 1;
 }
@@ -467,6 +483,60 @@ int standalone_cases(int tokens, std::uint32_t seed) {
     DeviceBuffer d_block = to_device_bf16(in.block), d_gamma = to_device_f32(in.gamma);
     const std::string t = " T=" + std::to_string(tokens);
 
+    DeviceBuffer tap(std::size_t(H) * tokens * 2);
+    Tensor tapped(tap.p, DType::BF16, {H, tokens});
+    ops::qwen4_hc_combine_mean(Tensor(d_res.p, DType::FP32, {K, tokens}),
+                               Tensor(d_block.p, DType::BF16, {H, tokens}),
+                               Tensor(d_inj.p, DType::FP32, {S, tokens}), tapped, nullptr);
+
+    // Place a middle layer in prefill and in a narrower verification window. Check
+    // untouched layers, inactive lanes, padded columns and the gap between lanes.
+    const auto reference = from_device<std::uint16_t>(tap, std::size_t(H) * tokens);
+    for (bool batch : {false, true}) {
+        if (batch && tokens != 12) continue;
+        const int width = batch ? 4 : tokens, capacity = batch ? 5 : 1;
+        const std::vector<int> lanes{4, 0, 2}, counts{4, 2, 0};
+        const auto dl = to_device_i32(lanes), dc = to_device_i32(counts);
+        const Tensor l(dl.p, DType::I32, {3}), c(dc.p, DType::I32, {3});
+        std::vector<std::uint16_t> expected(3 * H * (width + 1) * capacity, 0x5555);
+        DeviceBuffer output = to_device(expected);
+        Tensor target       = Tensor(output.p, DType::BF16, {3 * H, width + 1, capacity})
+                            .slice(0, H, H)
+                            .slice(1, 0, width);
+        ops::qwen4_hc_combine_mean(Tensor(d_res.p, DType::FP32, {K, tokens}),
+                                   Tensor(d_block.p, DType::BF16, {H, tokens}),
+                                   Tensor(d_inj.p, DType::FP32, {S, tokens}), target, nullptr,
+                                   batch ? &l : nullptr, batch ? &c : nullptr);
+        for (int i = 0; i < tokens; ++i) {
+            const int row = i / width, col = i % width;
+            if (batch && col >= counts[row]) continue;
+            const int lane = batch ? lanes[row] : 0;
+            const int at   = ((lane * (width + 1) + col) * 3 + 1) * H;
+            std::copy_n(reference.begin() + i * H, H, expected.begin() + at);
+        }
+        if (from_device<std::uint16_t>(output, expected.size()) != expected) {
+            std::cerr << "qwen4_hc_combine_mean misplaced feature slice" << t << "\n";
+            ++failures;
+        }
+    }
+
+    auto rejects = [&](Tensor out, const Tensor* lanes = nullptr) {
+        try {
+            ops::qwen4_hc_combine_mean(Tensor(d_res.p, DType::FP32, {K, tokens}),
+                                       Tensor(d_block.p, DType::BF16, {H, tokens}),
+                                       Tensor(d_inj.p, DType::FP32, {S, tokens}), out, nullptr,
+                                       lanes);
+            ++failures;
+        } catch (const std::invalid_argument&) {}
+    };
+    Tensor malformed = tapped;
+    malformed.nb[1] -= 2;
+    rejects(malformed);
+    rejects(Tensor(d_block.p, DType::BF16, {H, tokens}));
+    const auto row = to_device_i32({0});
+    const Tensor lane(row.p, DType::I32, {1});
+    rejects(tapped, &lane); // missing valid columns
+
     // combine, in place
     std::vector<double> combined(std::size_t(K) * tokens);
     for (int c = 0; c < tokens; ++c) {
@@ -477,6 +547,13 @@ int standalone_cases(int tokens, std::uint32_t seed) {
         }
     }
     Tensor res(d_res.p, DType::FP32, {K, tokens});
+    DeviceBuffer carried(std::size_t(K) * tokens * 2);
+    Tensor out(carried.p, DType::BF16, {K, tokens});
+    ops::qwen4_hc_combine_bf16(res, Tensor(d_block.p, DType::BF16, {H, tokens}),
+                               Tensor(d_inj.p, DType::FP32, {S, tokens}), out, nullptr);
+    cuda_synchronize();
+    failures += verify_reduction("qwen4_hc_combine_bf16" + t,
+                                 from_device_bf16(carried, combined.size()), combined, kBf16Out);
     ops::qwen4_hc_combine(res, Tensor(d_block.p, DType::BF16, {H, tokens}),
                           Tensor(d_inj.p, DType::FP32, {S, tokens}), res, nullptr);
     cuda_synchronize();
@@ -513,6 +590,9 @@ int standalone_cases(int tokens, std::uint32_t seed) {
                                  mean, kBf16Out);
     failures += verify_reduction("qwen4_hc_group_rmsnorm" + t,
                                  from_device_bf16(d_norm, normed.size()), normed, kBf16Out);
+    failures += verify_reduction("qwen4_hc_combine_mean" + t, from_device_bf16(tap, mean.size()),
+                                 mean, kBf16Out);
+    if (from_device_bf16(tap, mean.size()) != from_device_bf16(d_mean, mean.size())) ++failures;
     return failures;
 }
 
@@ -593,7 +673,7 @@ int main() {
         const Pair q8b = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr + S);
         failures += graph_chain_case(q8, q8b, 4, 5000);
         // A prompt's calls: the int8 form's tiles of 8, 16 and 32 columns, and each entry.
-        for (int t : {1, 8, 13, 17, 70}) {
+        for (int t : {1, 5, 8, 13, 17, 36, 70}) {
             failures += mix_case(q8, Qwen4HcEntry::Combine, t, 1300 + t, true, Form::Prompt);
         }
         failures += mix_case(q8, Qwen4HcEntry::Init, 9, 1400, true, Form::Prompt);
@@ -601,6 +681,14 @@ int main() {
         failures += mix_case(q8, Qwen4HcEntry::Plain, 5, 1402, true, Form::Prompt);
         failures += one_arithmetic_case(q8, false, 150, 5100);
         for (int t : {150, 1100}) { failures += one_arithmetic_case(q8, true, t, 5200 + t); }
+        for (const QType up : {QType::GGML_Q4_K, QType::GGML_Q5_K, QType::GGML_Q6_K}) {
+            const auto profile = pair(QType::Q8_G32_FP16, up, Lr + S);
+            failures += mix_case(profile, Qwen4HcEntry::Combine, 13, 5450, true, Form::Prompt);
+            failures += mix_case(profile, Qwen4HcEntry::Init, 2, 5460, true, Form::Prompt);
+            failures += mix_case(profile, Qwen4HcEntry::Widen, 3, 5461, true, Form::Prompt);
+            failures += mix_case(profile, Qwen4HcEntry::Plain, 4, 5462, true, Form::Prompt);
+            failures += one_arithmetic_case(profile, true, 150, 5400);
+        }
         const Pair twice{make_weight(QType::Q8_G32_FP16, Lr + S, 2 * K, seed),
                          make_weight(QType::Q8_G32_FP16, 2 * K, Lr, seed + 1)};
         failures += one_arithmetic_case(twice, true, 1100, 5300, 2 * H);
@@ -626,6 +714,9 @@ int main() {
         const Pair head{make_weight(QType::Q8_G32_FP16, R, K, seed + 2),
                         make_weight(QType::Q8_G32_FP16, K, R, seed + 3)};
         for (int t : {1, 17}) { failures += mix_case(head, Qwen4HcEntry::Combine, t, 9300 + t); }
+        Pair merged{make_weight(QType::Q8_G32_FP16, R + S, K, seed + 7),
+                    make_weight(QType::Q8_G32_FP16, K, R, seed + 8)};
+        failures += mix_case(merged, Qwen4HcEntry::Combine, 7, 9450, true, Form::Unfused);
         Pair q8{make_weight(QType::Q8_G32_FP16, Lr, K, seed + 4),
                 make_weight(QType::Q8_G32_FP16, K, Lr, seed + 5), flash.apart};
         failures += refusal_cases(q8);
@@ -649,6 +740,28 @@ int main() {
         failures += one_arithmetic_case(p, false, 150, 6100);
         failures += one_arithmetic_case(p, true, 150, 6300);
     }
+    // Boundaries of the grouped normalization register tiles.
+    for (int hidden : {512, 1536, 2560, 4096, 4608}) {
+        const int n = S * hidden;
+        std::vector<float> x(n), g(n);
+        fill_uniform(x, 9811, -1.0F, 1.0F);
+        fill_uniform(g, 9822, -2.0F, 2.0F);
+        std::vector<double> ref(n);
+        for (int s = 0; s < S; ++s) {
+            double ss = 0;
+            for (int i = s * hidden; i < (s + 1) * hidden; ++i) ss += double(x[i]) * x[i];
+            for (int i = s * hidden; i < (s + 1) * hidden; ++i)
+                ref[i] = double(x[i]) * g[i] / std::sqrt(ss / hidden + kEps);
+        }
+        auto rx = to_device_f32(x), rg = to_device_f32(g);
+        DeviceBuffer y(n * 2);
+        Tensor out(y.p, DType::BF16, {n, 1});
+        ops::qwen4_hc_group_rmsnorm(Tensor(rx.p, DType::FP32, {n, 1}),
+                                    Tensor(rg.p, DType::FP32, {n}), kEps, out, nullptr);
+        cuda_synchronize();
+        failures += verify_reduction("hc_group_norm H=" + std::to_string(hidden),
+                                     from_device_bf16(y, n), ref, kBf16Out);
+    }
     // The head mixes (no inject rows): the model's (Q8_0) and the MTP head's (Q5_K in UD-IQ3).
     {
         const Pair head = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr);
@@ -657,7 +770,7 @@ int main() {
         const Pair mtp = pair(QType::GGML_Q5_K, QType::GGML_Q5_K, Lr);
         for (int t : {1, 8}) { failures += mix_case(mtp, Qwen4HcEntry::Combine, t, 7100 + t); }
     }
-    for (int t : {1, 17}) { failures += standalone_cases(t, 8000 + t); }
+    for (int t : {1, 12, 17}) { failures += standalone_cases(t, 8000 + t); }
 
     if (failures != 0) {
         std::cerr << "qwen4_hc: " << failures << " failure(s)\n";

@@ -528,11 +528,12 @@ ninferno::RequestOptions to_request_options(const GenerationRequest& request,
     ninferno::RequestOptions options;
     options.execution.requested_output_tokens = static_cast<std::uint32_t>(request.max_tokens);
     options.execution.allow_prefix_reuse      = allow_prefix_reuse;
-    if (semantics.enable_thinking != false) {
-        options.execution.thinking.budget =
-            request.thinking_budget ? request.thinking_budget : server.default_thinking_budget;
-        options.execution.thinking.answer_room = server.answer_room;
-    }
+    // Whatever the request asked: a template without a thinking switch thinks under effort "none"
+    // too (at its weakest level). Where the prompt does not think, GenerationService drops the
+    // budget and the Engine the answer room (PromptSummary::thinking).
+    options.execution.thinking.budget =
+        request.thinking_budget ? request.thinking_budget : server.default_thinking_budget;
+    options.execution.thinking.answer_room = server.answer_room;
     options.execution.sampling             = resolve_sampling_overrides(request.sampling, server);
     options.output.raw                     = false;
     options.output.preserve_special_tokens = request.uses_tools() || request.has_tool_history();

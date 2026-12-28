@@ -26,6 +26,8 @@ python3 tools/bench/run_ninferno_bench_matrix.py --preset core             # run
 | `run_ninferno_bench_matrix.py` | Layered `ninferno_bench` matrix (prefill, decode, MTP sweep). |
 | `run_serve_corpus.py` | Serial fixed-corpus run against `ninferno-serve`. |
 | `run_serve_concurrency.py` | Decode saturation and corpus makespan at several concurrencies. |
+| `steady_rounds.py` | The time of a decode step on a running server under a steady load of 1 to 8 requests, none reading its prompt meanwhile: the rows of `tests/fixtures/round_cost/steady.json`, which the price of a step is held to (DECISIONS 193). |
+| `step_kernels.py` | A plain decode step of an nsys capture, split by its kernels: how long its matrices run and what stands beside them: the rows of `tests/fixtures/round_cost/beside.json` (DECISIONS 193). |
 | `run_serve_ttft_campaign.py`, `run_serve_ttft.py`, `summarize_serve_ttft.py` | External Serve TTFT benchmark ([ttft/README.md](ttft/README.md)). |
 | `make_bench_corpus.py` | Bake the token-id corpus used by `ninferno_bench`. |
 | `build_text_examples.py` | Build the long-context and long-decode CLI examples ([examples/cli](../../examples/cli/README.md)) from recent public-domain text and new problems. |
@@ -347,7 +349,7 @@ python3 tools/bench/run_serve_corpus.py \
 |---|---|---|
 | `--serve PATH` | `build/apps/ninferno-serve` | Server executable. |
 | `--artifact LABEL=PATH` | required | Report label (also the server model alias) and artifact; repeatable. |
-| `--mode M` | `mtp0` and `mtp3` | `mtp0` (no speculation), `mtp3`, `dflash7`, `dflash2_7`; repeatable. DFlash modes need the companion weights in the artifact. |
+| `--mode M` | `mtp0` and `mtp3` | `mtp0` passes `--spec none` for the four context-length fixtures. `mtp3`, `dflash7` and `dflash2_7` use the generation fixtures. Repeat to select several modes. DFlash modes need the companion weights in the artifact. |
 | `--sampling S` | `stochastic` | `stochastic` or `greedy` (exact argmax). The stochastic profile pins temperature, top-p, top-k, min-p and penalties explicitly. |
 | `--kv-dtype T` | `int8` | `bf16`, `int8`, `fp8`, `nvfp4` or `k8v4`. The runner verifies the loaded KV representation and records it; a run cannot resume records collected with another dtype. State it explicitly for new campaigns. |
 | `--output DIR` | required | Campaign directory. |
@@ -375,9 +377,27 @@ python3 tools/bench/run_serve_concurrency.py \
   --decode-tokens 8192 --output profiles/bench/concurrent-decode
 ```
 
+To compare the automatic drafter choice with plain decode for a converted artifact, run
+
+```bash
+python3 tools/bench/run_serve_concurrency.py \
+  --artifact qwen4=models/qwen4.ninferno --kv-dtype bf16 --kv-capacity auto \
+  --compare-auto --suite decode-saturation --concurrency 1 --concurrency 4 \
+  --max-context 16384 --decode-tokens 2048 --output profiles/bench/qwen4-auto
+```
+
+Both servers receive the same prompts, seeds and token budgets at each concurrency. For
+`corpus-makespan` both run the same 75 generation requests in the same shuffled order. Allow
+room for the long math prompts and their 65,536-token output budgets. For `decode-saturation`
+both run the same fixed wave. A request that finishes before its output limit invalidates the
+wave. The server may choose plain decode under `auto`. For a second run use
+`--compare-auto auto-first` and a fresh output directory to reverse the order. Compare
+independent starts before drawing a conclusion from a small difference.
+
 | Option | Default | Meaning |
 |---|---|---|
 | `--serve`, `--artifact`, `--mode`, `--sampling`, `--kv-dtype`, `--port`, `--device`, `--output`, `--prefill-route`, `--decode-route`, `--moe-path` | as for the corpus runner | `--artifact` and `--output` are required. |
+| `--compare-auto [plain-first\|auto-first]` | off | Run `plain` (`--spec none`) and `auto` (`--spec auto`) as a pair. Mutually exclusive with `--mode`. |
 | `--suite S` | required | `decode-saturation` or `corpus-makespan`; repeat for both. |
 | `--concurrency N` | required | Server `--max-concurrency` and client worker count, 1..8; repeat to sweep. |
 | `--decode-tokens N` | 8192 | Per-request output budget for decode saturation. |
@@ -386,10 +406,18 @@ python3 tools/bench/run_serve_concurrency.py \
 | `--prefill-chunk N` | 1024 | Positive multiple of 128. |
 | `--dry-run` | off | Print point commands and request counts only. |
 
-Output (schema 4): `points/*.json` (actual Engine configuration, automatic KV capacity, shuffle
-seed where applicable, dispatch method, per-request positions), `server/*.jsonl`, and combined
-`summary.json`, `summary.csv`, `summary.md`. C=1 corpus runs also write complete responses and
-per-request phase summaries under `corpus/<point>/`.
+Schema 5 writes `points/*.json`, `server/*.jsonl`, `summary.json`, `summary.csv` and `summary.md`.
+Each point records its Engine configuration, KV capacity, shuffle seed where applicable,
+dispatch method and per-request positions. `speculative_mode` names the requested mode.
+`speculative_backend` and `draft_tokens` give the server's actual startup choice. In a paired
+run, `totals.request_windows` counts requests by their initial backend and window. A zero window
+means plain decode for that request. The server log also reports changes during generation.
+
+The summary gives `speedup_vs_plain` for each automatic choice at the same concurrency. It is
+the automatic rate divided by the plain rate for saturated decode, or the plain makespan
+divided by the automatic makespan for a corpus. Values below one indicate a loss.
+`speedup_vs_c1` compares each mode with its own single-client result. C=1 corpus runs also
+write complete responses and per-request phase summaries under `corpus/<point>/`.
 
 ## External Serve TTFT
 

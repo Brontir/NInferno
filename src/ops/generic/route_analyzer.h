@@ -86,6 +86,11 @@ struct Settings {
     // two overlapping in part (price_mmq): what a round measures on Turing. The ranker's input
     // keeps the form its trees were grown on.
     bool mmq_apart = false;
+    // Whether a register-MMA call is priced as a closed network of queues (route_analyzer.cpp
+    // price_rmma_queue), where its weights are in the formats that law was scored on (Q4, Q5 and Q6
+    // by 64, BF16) and the board is sm_75 or later. For a price that is a time, a round's: what
+    // orders routes (rank, the ranker's features) was scored with the round law and keeps it.
+    bool queue_law = false;
 };
 
 // The board numbers and architecture facts a price reads. Built by card_of; nullopt where the
@@ -93,6 +98,10 @@ struct Settings {
 struct Card {
     int cc = 0;
     std::string arch; // the kernel-facts snapshot ("86", "120a")
+    // The SM clock under load, clocks a ns: the reference clock by what the probe's card of the
+    // architecture ran above its own.
+    double run_clk = 0;
+    double l2      = 0; // bytes; 0: not known
     double sms = 0, clk = 0, bus = 0,
            bpc  = 0; // SMs, SM clocks a ns, DRAM bytes a ns, bytes an SM clock
     int banks   = 0; // the banks of its DRAM (generic_ring_shape.h ring_dram_banks; 0: not known)

@@ -1,6 +1,8 @@
 #include "ninferno/ops/gdn_gating.h"
+#include "core/device.h"
 
 #include "ops/op_tester.h"
+#include "ops/launcher/gdn_gating.h"
 
 #include <algorithm>
 #include <cmath>
@@ -115,6 +117,27 @@ int run_case(std::int32_t tokens, std::uint32_t seed, bool stress_transcendental
                              from_device<float>(device_a_log, a_log.size()), a_log);
     failures += verify_exact((label + " dt_bias immutable").c_str(),
                              from_device<float>(device_dt_bias, dt_bias.size()), dt_bias);
+    // The composed control projection keeps each token's a/b rows adjacent.
+    std::vector<std::uint16_t> ab(2 * elements);
+    for (int t = 0; t < tokens; ++t) {
+        std::copy_n(a_bits.data() + t * kHeads, kHeads, ab.data() + 2 * t * kHeads);
+        std::copy_n(b_bits.data() + t * kHeads, kHeads, ab.data() + (2 * t + 1) * kHeads);
+    }
+    DeviceBuffer packed = to_device(ab);
+    Tensor tensor_ab(packed.p, DType::BF16, {2 * kHeads, tokens});
+    device_g.fill(0xff);
+    device_beta.fill(0xff);
+    DeviceContext device;
+    ops::detail::gdn_interleaved_launch(tensor_ab, tensor_a_log, tensor_dt_bias, tensor_g,
+                                        tensor_beta, device.stream);
+    cuda_synchronize(device.stream);
+    failures += verify_pointwise((label + " interleaved g").c_str(),
+                                 read_fp32(device_g.data(), elements), reference_g, kGdnGatingFp32);
+    failures +=
+        verify_pointwise((label + " interleaved beta").c_str(),
+                         read_fp32(device_beta.data(), elements), reference_beta, kGdnGatingFp32);
+    failures += device_g.verify_guards((label + " interleaved g").c_str());
+    failures += device_beta.verify_guards((label + " interleaved beta").c_str());
     return failures;
 }
 

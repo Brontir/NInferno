@@ -123,6 +123,12 @@ void qwen4_ple_rows(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std:
 void qwen4_ple_gather(const Tensor& rows, const Weight& table, float scale, Tensor& out,
                       cudaStream_t stream);
 
+/// Dequantize the first N * heads rows of a staged table in order, applying
+/// scale. The table formats match qwen4_ple_gather. Output is contiguous,
+/// 16-byte aligned BF16 [heads * D, N]. No row index array is needed.
+void qwen4_ple_gather_staged(const Weight& table, std::int32_t heads, float scale, Tensor& out,
+                             cudaStream_t stream);
+
 /// Op: qwen4_ple_rows followed by qwen4_ple_gather in one launch (the rows are not stored).
 void qwen4_ple_embed(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std::int32_t columns,
                      const Weight& table, float scale, Tensor& out, cudaStream_t stream);
@@ -153,7 +159,8 @@ struct Qwen4PleConvState {
 };
 
 /**
- * A speculative round's rows (null pointers: a plain call). parents: device I32 [T, B], row t's
+ * A speculative round's rows (both null: plain call). With normalized set, null parents
+ * describe a linear chain (predecessor t - 1). Explicit parents: device I32 [T, B], row t's
  * parent within its sequence (-1: the root, whose predecessor is the committed state; a parent
  * index is < its row), T <= kQwen4PleMaxRoundRows. normalized: device FP32 [4H, N], receives
  * every row's conv input u (below) for qwen4_ple_commit. A call with a round reads the conv state
@@ -201,11 +208,11 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
  * Op: commit a speculative round's accepted branch. tips: device I32 [B], the last accepted row of
  * each sequence (-1: none accepted; that sequence's state stays). For tip >= 0 the state becomes
  * the nine u along the branch ending at the tip: column 8 - d = normalized[:, anc(tip, d)], or the
- * old column 9 - (d - i) where the walk leaves the round after i steps (parents as in the round).
- * normalized: FP32 [4H, T, B] from qwen4_ple_post's round. With `history` non-null (the chain
- * form's token history, I32 [ngram - 1, Slots], the same slots) and `tokens` (I32 [T, B]) the
- * token history moves along the same branch: entry e - 1 = tokens[anc(tip, e - 1)], or the old
- * entry where the walk leaves the round.
+ * old column 9 - (d - i) where the walk leaves the round after i steps (null parents: a chain with
+ * predecessor t - 1). normalized: FP32 [4H, T, B] from qwen4_ple_post's round. With `history`
+ * non-null (the chain form's token history, I32 [ngram - 1, Slots], the same slots) and `tokens`
+ * (I32 [T, B]) the token history moves along the same branch: entry e - 1 = tokens[anc(tip, e -
+ * 1)], or the old entry where the walk leaves the round.
  */
 void qwen4_ple_commit(const Qwen4PleConvState& state, const Tensor& normalized,
                       const std::int32_t* parents, const std::int32_t* tips,

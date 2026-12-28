@@ -9,7 +9,7 @@ present build serves a kernel the sweeps never timed (the ring tile, which came 
 is left out and counted (`untimed`).
 """
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import gzip
 import json
 import math
@@ -20,12 +20,18 @@ import subprocess
 from route_race import decide, finalists
 
 
-def evaluate(case, order):
+def validate(case, order):
     times = case["times_us"]
-    if not order or len(set(order)) != len(order) or not set(order) <= times.keys():
+    if (case["stock"] not in times or not order or len(set(order)) != len(order)
+            or not set(order) <= times.keys()):
         raise ValueError(f"unmeasured or duplicate schedule for {case['query']}")
     if any(len(v) != 3 or not all(math.isfinite(x) and x > 0 for x in v) for v in times.values()):
         raise ValueError("expected three positive independent measurements per candidate")
+
+
+def evaluate(case, order):
+    validate(case, order)
+    times = case["times_us"]
     top = order[:6]
     screen = {r: times[r][0] for r in top}
     again = finalists(top, screen)
@@ -63,8 +69,10 @@ def native(host, rows):
         yield [served, *(route for route in ranked if route != served)]
 
 
-def replay(path, hosts):
+def replay(path, hosts, missing_dir=None):
     groups, batches = defaultdict(list), defaultdict(list)
+    coverage = {key: defaultdict(Counter) for key in ("board", "format", "tokens")}
+    missing, routes = defaultdict(list), Counter()
     seen = set()
     changed = untimed = 0
     with gzip.open(path, "rt", encoding="utf-8") as file:
@@ -74,6 +82,9 @@ def replay(path, hosts):
             if identity in seen:
                 raise ValueError(f"duplicate query {identity}")
             seen.add(identity)
+            # A new unmeasured winner must not hide a broken control sweep.
+            if hosts:
+                validate(case, case["order"])
             batches[case["arch"]].append(case)
     if not batches:
         raise ValueError("empty replay")
@@ -82,16 +93,35 @@ def replay(path, hosts):
             batch = cases[start:start + 128]
             orders = native(hosts[arch], batch) if hosts else (r["order"] for r in batch)
             for case, order in zip(batch, orders, strict=True):
-                if hosts and order[0] not in case["times_us"]:
+                query = case["query"]
+                absent = order[0] not in case["times_us"]
+                for key, value in (("board", case["board"]), ("format", query["format"]),
+                                   ("tokens", query["tokens"])):
+                    counts = coverage[key][value]
+                    counts["total"] += 1
+                    counts["scored"] += int(not absent)
+                    counts["untimed"] += int(absent)
+                if hosts and absent:
                     untimed += 1
+                    routes[order[0]] += 1
+                    missing[int(str(query["pci_id"]), 0)].append(query)
                     continue
                 changed += order != case["order"]
                 row = evaluate(case, order)
                 novel = case["group"] in ("extra", "large")
                 for group in ("all", "unseen_shapes" if novel else "model_shapes", case["board"]):
                     groups[group].append(row)
+    if missing_dir is not None:
+        # One board per route_race input. Never mix with a previous build's gaps.
+        missing_dir.mkdir(parents=True, exist_ok=False)
+        for pci, queries in sorted(missing.items()):
+            with (missing_dir / f"{pci:04x}.jsonl").open("w", encoding="utf-8") as file:
+                for query in queries:
+                    print(json.dumps(query), file=file)
     policies = ("evidence", "relative", "race", "top6_bound")
-    return dict(changed_lists=changed, untimed=untimed, groups={
+    return dict(total=len(seen), scored=len(seen) - untimed,
+                coverage=coverage, untimed_routes=routes,
+                changed_lists=changed, untimed=untimed, groups={
         group: {name: summary(rows, name) for name in policies} for group, rows in groups.items()})
 
 
@@ -99,9 +129,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("races", type=Path)
     parser.add_argument("--host", action="append", default=[], metavar="ARCH=PATH")
+    parser.add_argument("--missing-dir", type=Path,
+                        help="write untimed calls by PCI device ID to a new directory for route_race")
+    parser.add_argument("--require-complete", action="store_true",
+                        help="fail after printing the report if any served route was untimed")
     args = parser.parse_args()
     hosts = {int(s): Path(name).resolve() for s, name in (item.split("=", 1) for item in args.host)}
-    print(json.dumps(replay(args.races, hosts), indent=2, allow_nan=False))
+    if args.missing_dir and not hosts:
+        parser.error("--missing-dir requires --host")
+    report = replay(args.races, hosts, args.missing_dir)
+    print(json.dumps(report, indent=2, allow_nan=False))
+    if args.require_complete and report["untimed"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

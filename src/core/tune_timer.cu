@@ -3,10 +3,15 @@
 #include "core/device.h"
 #include "core/device_class.h"
 #include "core/pdl.cuh"
+#include "core/per_device.h"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <exception>
+#include <mutex>
 
 namespace ninferno {
 namespace {
@@ -22,11 +27,15 @@ __global__ void read_flush_kernel(const uint4* p, std::size_t n, unsigned* never
     if (acc == 0x9e3779b9U && never != nullptr) { *never = acc; }
 }
 
-// Waits `ns` nanoseconds of the GPU's global timer.
+// Waits `ns` nanoseconds of the GPU's global timer, and for as many of the multiprocessor's own
+// cycles as 5 GHz would give it at most: a timer that stood still would not hold a stream for good.
 __device__ void hold(unsigned long long ns) {
     unsigned long long t0 = 0, t = 0;
+    const long long from = clock64(), most = static_cast<long long>(ns) * 5;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
-    do { asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); } while (t - t0 < ns);
+    do {
+        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    } while (t - t0 < ns && clock64() - from < most);
 }
 
 // One thread holding the stream, outside the timed window: the host enqueues a sample's calls
@@ -83,6 +92,8 @@ __global__ void projection_kernel(uint4* x, std::size_t n, const uint4* weight, 
     }
 }
 
+constexpr int kProjectionCtas = 2, kProjectionThreads = 256; // CTAs an SM
+
 int multiprocessors() {
     int device = 0, sms = 0;
     CUDA_CHECK(cudaGetDevice(&device));
@@ -128,11 +139,17 @@ void TuneTimer::flush() {
     if (flush_.bytes > 0) { read_bytes(flush_.p, flush_.bytes, multiprocessors(), stream_); }
 }
 
-void TuneTimer::evict(int i) {
+FillerStep TuneTimer::filler(std::size_t projection, int i) const {
+    // A thread of the projection reads four words at a time, and no part of four.
+    const std::size_t turn = sizeof(uint4) * 4 * kProjectionThreads * kProjectionCtas *
+                             static_cast<std::size_t>(multiprocessors());
+    return filler_step(flush_.bytes, projection, turn, i);
+}
+
+void TuneTimer::evict(int i, std::size_t projection) {
     const int sms = multiprocessors();
-    // Two regions in turn: neither is in the L2 when it is read, whatever ran between.
-    if (const std::size_t half = flush_.bytes / 2; half > 0) {
-        read_bytes(static_cast<const std::byte*>(flush_.p) + (i % 2) * half, half, sms, stream_);
+    if (const BufferPart part = filler(projection, i).evicted; part.bytes > 0) {
+        read_bytes(static_cast<const std::byte*>(flush_.p) + part.at, part.bytes, sms, stream_);
     }
     foreign_code_kernel<0><<<sms, 32, 0, stream_>>>(1.0F, nullptr);
     foreign_code_kernel<1><<<sms, 32, 0, stream_>>>(1.0F, nullptr);
@@ -141,15 +158,62 @@ void TuneTimer::evict(int i) {
     CUDA_CHECK(cudaGetLastError());
 }
 
-void TuneTimer::project(void* x, std::size_t bytes, std::size_t read, int i, bool release) {
+void TuneTimer::project(void* x, std::size_t bytes, std::size_t projection, int i, bool release) {
     CUDA_CHECK(cudaFuncSetAttribute(projection_kernel,
                                     cudaFuncAttributePreferredSharedMemoryCarveout, 100));
-    const std::size_t half = flush_.bytes / 2;
-    const auto* weight     = static_cast<const std::byte*>(flush_.p) + ((i + 1) % 2) * half;
-    CUDA_CHECK(pdl::launch_dependent({dim3(2 * multiprocessors()), dim3(256), 0, stream_},
-                                     projection_kernel, static_cast<uint4*>(x), bytes / 16,
-                                     reinterpret_cast<const uint4*>(weight),
-                                     std::min(read, half) / 16, release));
+    const BufferPart part = filler(projection, i).projected;
+    const auto* weight    = static_cast<const std::byte*>(flush_.p) + part.at;
+    CUDA_CHECK(pdl::launch_dependent(
+        {dim3(kProjectionCtas * multiprocessors()), dim3(kProjectionThreads), 0, stream_},
+        projection_kernel, static_cast<uint4*>(x), bytes / 16,
+        reinterpret_cast<const uint4*>(weight), part.bytes / 16, release));
+}
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+// What is known of a board's clocks (wake_board).
+struct BoardWork {
+    Clock::time_point awake_until{}; // it has the clocks of its work until then
+    Clock::time_point told{};        // when `recent_ms` was
+    double recent_ms = 0;            // its timed work of about the last second, older counting less
+};
+
+std::mutex board_mutex;
+std::array<BoardWork, kMaxDevices> boards;
+
+// The hold that brings a board back. Six boards were at the clocks of their work 80 to 250 ms
+// into the work behind a rest, or into a thread's hold, and an RTX 2080 Ti and an RTX 3090 once
+// 300 ms in, by way of a step between.
+constexpr std::chrono::milliseconds kWake{400};
+// A board keeps the clocks of its work through a rest this long: all six did, and one had left
+// them 1.75 s in.
+constexpr std::chrono::milliseconds kAwake{1500};
+// And for as long as it works this share of the time, here of about the last second.
+constexpr double kWorking  = 0.5;
+constexpr double kRecentMs = 1000.0;
+
+// The board has just worked for `ms`: a sample of timed kernels, or a hold.
+void board_worked(BoardWork& board, Clock::time_point now, double ms) {
+    const double since = std::chrono::duration<double, std::milli>(now - board.told).count();
+    board.recent_ms    = board.recent_ms * std::exp(-std::max(since, 0.0) / kRecentMs) + ms;
+    board.told         = now;
+}
+
+} // namespace
+
+bool wake_board(cudaStream_t stream) {
+    const std::lock_guard<std::mutex> lock(board_mutex);
+    BoardWork& board = boards[static_cast<std::size_t>(current_device_ordinal())];
+    const auto now   = Clock::now();
+    if (now < board.awake_until) return false;
+    lead_kernel<<<1, 1, 0, stream>>>(
+        static_cast<unsigned long long>(std::chrono::nanoseconds(kWake).count()));
+    CUDA_CHECK(cudaGetLastError());
+    board_worked(board, now + kWake, static_cast<double>(kWake.count()));
+    board.awake_until = now + kWake + kAwake;
+    return true;
 }
 
 void TuneTimer::lead() {
@@ -167,6 +231,18 @@ std::vector<double> TuneTimer::elapsed_us(std::size_t first, std::size_t count) 
         float ms = 0.0F;
         CUDA_CHECK(cudaEventElapsedTime(&ms, start_[first + i], stop_[first + i]));
         us[i] = ms * 1000.0;
+    }
+    if (count > 0) {
+        // From the first sample's start to the last one's end, what was launched between them too.
+        float ms = 0.0F;
+        CUDA_CHECK(cudaEventElapsedTime(&ms, start_[first], stop_[first + count - 1]));
+        const std::lock_guard<std::mutex> lock(board_mutex);
+        BoardWork& board = boards[static_cast<std::size_t>(current_device_ordinal())];
+        const auto now   = Clock::now();
+        board_worked(board, now, ms);
+        if (board.recent_ms >= kWorking * kRecentMs) {
+            board.awake_until = std::max(board.awake_until, now + kAwake);
+        }
     }
     return us;
 }

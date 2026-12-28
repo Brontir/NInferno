@@ -481,7 +481,10 @@ int main(int argc, char** argv) {
             if (chosen_drafter == ninferno::spec::Mode::None) {
                 logger->info("speculation: plain decode, the configuration choice's");
             } else {
-                subject = ninferno::product::speculation_subject(cli.artifact_path, cli.device,
+                // Its rounds priced in the activation mode the engine runs, as the server's.
+                ninferno::spec::GpuKey gpu = ninferno::spec::gpu_identity(cli.device).key;
+                gpu.activations            = engine_options.activations;
+                subject = ninferno::product::speculation_subject(cli.artifact_path, gpu,
                                                                  cli.spec_profile);
                 if (chosen_drafter) {
                     subject = ninferno::product::subject_of_mode(std::move(*subject), *chosen_drafter);

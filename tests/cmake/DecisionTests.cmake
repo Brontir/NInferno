@@ -146,6 +146,11 @@ set_tests_properties(ninferno_route_cost_constants_test PROPERTIES LABELS host)
 ninferno_add_test(ninferno_fitted_holdouts_test LABELS host NEEDS_SOURCE_DIR
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_fitted_holdouts.cpp")
 
+# The law that cuts a call of Qwen4's int8 hyper-connection mix (ops/qwen4_hc/int8_cut.h), held to
+# the fit that scored it (tools/fits/qwen4_hc/fit_cut.py). No GPU.
+ninferno_add_test(ninferno_qwen4_hc_cut_test LABELS host NEEDS_SOURCE_DIR
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_qwen4_hc_cut.cpp")
+
 # The generic path's literal rules (ops/generic/route_rules.h: boards, cards, tolerance), held to
 # the sources they describe; `--list` prints them. No GPU.
 ninferno_add_test(ninferno_route_rules_test LABELS host NEEDS_SOURCE_DIR
@@ -223,6 +228,12 @@ cmake_language(DEFER CALL ninferno_assert_host_only ninferno_execution_analysis_
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_tile_work_test)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_residency_cost_test)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_route_duel_test)
+# The int8 ring tile's border past eight tokens against whole rounds of real models
+# (tests/fixtures/ring_border/rounds.json, DECISIONS 186). No GPU.
+ninferno_add_test(ninferno_ring_border_test LABELS host NEEDS_SOURCE_DIR
+  SOURCES "${PROJECT_SOURCE_DIR}/tests/ops/linear/test_ring_border.cpp"
+  LIBRARIES ninferno_decisions ninferno::json)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_ring_border_test)
 add_test(NAME ninferno_execution_tool_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_execution_tool.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)

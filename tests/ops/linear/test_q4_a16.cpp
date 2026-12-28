@@ -21,10 +21,10 @@ int q4_a16_conformance() {
     int failures = 0;
 
     constexpr std::array kN1024K5120{
-        convenience(1), graph(2), a16(3),  graph(4),  a16(5),    a16(7),    graph(8), a16(9),
-        a16(12),        a16(15),  a16(16), a16(17),   a16(24),   graph(25), a16(31),  a16(32),
-        a16(33),        a16(48),  a16(55), graph(56), graph(57), a16(58),   a16(63),  a16(64),
-        a16(65),        a16(79),  a16(80), graph(81), a16(96),   a16(97),   a16(127), graph(128),
+        convenience(1), graph(2), graph(3), graph(4),  a16(5),    a16(7),    graph(8), a16(9),
+        a16(12),        a16(15),  a16(16),  a16(17),   a16(24),   graph(25), a16(31),  a16(32),
+        a16(33),        a16(48),  a16(55),  graph(56), graph(57), a16(58),   a16(63),  a16(64),
+        a16(65),        a16(79),  a16(80),  graph(81), a16(96),   a16(97),   a16(127), graph(128),
     };
     failures += run_shape("Q4_A16", ActivationCompute::A16, make_q4_g64_fp16_weight,
                           {1024, 5120, 101U, Comparison::Full, true, kN1024K5120});
@@ -178,6 +178,15 @@ int q4_a16_conformance() {
     failures += run_shape("Q4_A16", ActivationCompute::A16, make_q4_g64_fp16_weight,
                           {4304, 1152, 139U, Comparison::Full, true, kVisionFull});
 
+    constexpr std::array kDirectText{graph(65), graph(80), graph(95), graph(96)};
+    constexpr std::array kDirectVision{graph(100), graph(124), graph(128), graph(196)};
+    constexpr std::array kDirectPartial{graph(68), graph(84), graph(96)};
+    failures += run_shape("Q4_A16 direct", ActivationCompute::A16, make_q4_g64_fp16_weight,
+                          {5120, 6144, 461U, Comparison::Sampled, false, kDirectText});
+    failures += run_shape("Q4_A16 direct", ActivationCompute::A16, make_q4_g64_fp16_weight,
+                          {3456, 1152, 463U, Comparison::Sampled, false, kDirectVision});
+    failures += run_shape("Q4_A16 partial control", ActivationCompute::A16, make_q4_g64_fp16_weight,
+                          {4304, 1152, 467U, Comparison::Sampled, false, kDirectPartial});
     return failures;
 }
 

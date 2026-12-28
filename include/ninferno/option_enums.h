@@ -104,6 +104,12 @@ inline constexpr RoutePolicy kReleaseRoutePolicy = RoutePolicy::Relative;
 // on, beside the graphs whose first replays it shortened; On runs it there beside every graph.
 enum class WeightWalkMode : std::uint8_t { Auto, On, Off };
 
+// Whether a round beside that companion gives the int8 ring tile the calls that can take it
+// (--round-tiles, ops/generic/route_duel.h): Auto asks the rounds, which a start times with the
+// tile and without it, unless it times nothing (--start-timing off); On gives it to every round;
+// Off to none.
+enum class RoundTiles : std::uint8_t { Auto, On, Off };
+
 // How artifact payloads (the weights) are read at load (--artifact-io): Auto reads local disks with
 // O_DIRECT (a 20+ GB payload kept out of the page cache) and network, FUSE and host-shared file
 // systems through the page cache; Direct and Buffered force one. The bytes read are the same.
@@ -312,6 +318,19 @@ inline constexpr std::uint32_t kMaximumDecodeSteps = 32;
         if (text == weight_walk_name(mode)) { return mode; }
     }
     throw std::invalid_argument("--weight-walk must be auto, on or off, not '" + std::string(text) +
+                                "'");
+}
+
+[[nodiscard]] constexpr const char* round_tiles_name(RoundTiles mode) noexcept {
+    return mode == RoundTiles::Off ? "off" : mode == RoundTiles::On ? "on" : "auto";
+}
+
+// --round-tiles auto|on|off.
+[[nodiscard]] inline RoundTiles parse_round_tiles(std::string_view text) {
+    for (const RoundTiles mode : {RoundTiles::Auto, RoundTiles::On, RoundTiles::Off}) {
+        if (text == round_tiles_name(mode)) { return mode; }
+    }
+    throw std::invalid_argument("--round-tiles must be auto, on or off, not '" + std::string(text) +
                                 "'");
 }
 

@@ -4,8 +4,11 @@
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/weight_input.h"
 
+#include "ops/cooperative_nodes.h"
 #include "ops/op_tester.h"
 #include "ops/linear/sm_hold.h"
+#include "ops/gdn_gating_proj/bf16/bf16_gdn_gating_proj_kernels.h"
+#include "ops/gdn_gating_proj/bf16/bf16_gdn_gating_proj_plan.h"
 #include "ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h"
 #include "ops/generic/segmented_gating.h"
 #include "ops/quantized_weight.h"
@@ -771,7 +774,11 @@ struct FusedForm {
 int run_segmented_control_case(const Geometry& geometry, QType format, bool one_parent,
                                std::uint32_t seed, cudaStream_t stream) {
     constexpr float kEps         = 1.0e-6F;
-    constexpr std::int32_t kMaxT = 64;
+    // A complete pass followed by one token uses both fold schedules when the
+    // working set fits in L2. Compare the prefix with the narrower split calls.
+    const std::int32_t kMaxT     = (geometry.hidden <= 1024 || geometry.heads == 24) && !one_parent
+                                       ? ops::detail::gdn_split::kPassTokens + 1
+                                       : 64;
     const bool q8                = format == QType::Q8_G32_FP16;
     const std::string base_label = std::string("segmented ") + (q8 ? "q8 " : "bf16 ") +
                                    geometry.label + " [" +
@@ -1069,6 +1076,67 @@ int verify_workspace_capacity_contract(const Geometry& geometry,
     return failures;
 }
 
+// Beside a decode graph's companion, which keeps its SMs until the graph ends, a call split in K
+// takes the form it takes alone, and its grid stands on the other SMs: a prompt's, and a round's
+// with the norm fused in. That one needs 64 CTAs together, which an RTX 3060 (28 SMs) has no room
+// for: its launcher says so, and the call takes the unsplit form. A board without BF16 tensor cores
+// (Volta) reads a round's few tokens with the SIMT kernel instead: no split form is asked for.
+int verify_beside_companion(const Geometry& geometry, std::int32_t tokens, bool norm) {
+    const std::size_t cells = static_cast<std::size_t>(geometry.heads) * geometry.hidden;
+    DeviceBuffer x(static_cast<std::size_t>(geometry.hidden) * tokens * 2), h(x.bytes),
+        gains(static_cast<std::size_t>(geometry.hidden) * 2), ab(2 * cells * 2),
+        a_log(static_cast<std::size_t>(geometry.heads) * 4), dt_bias(a_log.bytes),
+        g(static_cast<std::size_t>(geometry.heads) * tokens * 4), beta(g.bytes);
+    const Weight weight = bf16_weight(ab.p, 2 * geometry.heads, geometry.hidden);
+    const Tensor tx(x.p, DType::BF16, {geometry.hidden, tokens});
+    const Tensor tn(gains.p, DType::BF16, {geometry.hidden});
+    const Tensor ta(a_log.p, DType::FP32, {geometry.heads});
+    const Tensor td(dt_bias.p, DType::FP32, {geometry.heads});
+    Tensor th(h.p, DType::BF16, {geometry.hidden, tokens});
+    Tensor tg(g.p, DType::FP32, {geometry.heads, tokens});
+    Tensor tb(beta.p, DType::FP32, {geometry.heads, tokens});
+    const std::size_t capacity = norm ? ops::gdn_norm_gating_proj_workspace_capacity_bytes(
+                                            geometry.heads, geometry.hidden, tokens, tokens)
+                                      : ops::gdn_gating_proj_workspace_capacity_bytes(
+                                            geometry.heads, geometry.hidden, tokens, tokens);
+    WorkspaceArena workspace(std::max<std::size_t>(256, capacity));
+    bool room = true;
+    if (norm &&
+        ops::detail::bf16_gdn_norm_gating_resolve_plan({geometry.heads, geometry.hidden, tokens})
+                .schedule != ops::detail::Bf16GdnNormGatingScheduleId::MmaCooperativeSplit32) {
+        room = false;
+    } else if (norm) {
+        DeviceBuffer scratch(std::max<std::size_t>(256, capacity));
+        const Weight a = bf16_weight(ab.p, geometry.heads, geometry.hidden);
+        const Weight b =
+            bf16_weight(static_cast<std::byte*>(ab.p) + cells * 2, geometry.heads, geometry.hidden);
+        room = finds_room([&](cudaStream_t stream) {
+            return ops::detail::bf16_gdn_norm_gating_proj_35_mma_split32_launch(
+                ops::detail::Bf16GdnGatingTokenVariant::Predicated, tx, tn, 1e-6F, th, a, b, ta, td,
+                scratch.p, tg, tb, stream);
+        });
+        if (!room && current_device_class().sms >= 64) {
+            std::cout << "FAIL gdn_norm_gating_proj " << geometry.label
+                      << ": its launcher finds no room for 64 CTAs on "
+                      << current_device_class().sms << " SMs\n";
+            return 1;
+        }
+    }
+    return check_cooperative_grids(
+        std::string(norm ? "gdn_norm_gating_proj " : "gdn_gating_proj ") + geometry.label + ", " +
+            std::to_string(tokens) + " tokens",
+        [&](const DeviceContext& device) {
+            const DeviceExecutionView execution{device.stream, device.multiprocessor_count()};
+            if (norm) {
+                ops::gdn_norm_gating_proj(tx, tn, 1e-6F, weight, ta, td, workspace, th, tg, tb,
+                                          execution);
+            } else {
+                ops::gdn_gating_proj(tx, weight, ta, td, workspace, tg, tb, execution);
+            }
+        },
+        room);
+}
+
 } // namespace
 
 int main() {
@@ -1098,9 +1166,15 @@ int main() {
                                         0x2000u + static_cast<std::uint32_t>(tokens), execution);
     }
 
+    failures += verify_beside_companion(kQwen27, 1024, false);
+    failures += verify_beside_companion(kQwen35, 1024, false);
+    failures += verify_beside_companion(kQwen35, 4, true);
+
     // Direct complete norm/control oracles across variable widths and the existing 35B profile.
     failures += run_norm_projection_case(kQwen27, 1, 0x3001u, norm_execution);
     failures += run_norm_projection_case(kQwen27, 9, 0x3009u, norm_execution);
+    for (int n : {2, 3, 14, 15, 28, 29, 42, 43})
+        failures += run_norm_projection_case(kQwen27, n, 0x6200u + n, norm_execution);
     failures += run_norm_projection_case(kQwen27, 64, 0x3040u, norm_execution);
     for (int tokens = 1; tokens <= 128; ++tokens)
         failures +=
@@ -1138,9 +1212,9 @@ int main() {
     // every geometry; their BF16 a/b take the registered kernels).
     std::uint32_t segmented_seed = 0xa000u;
     for (const QType format : {QType::BF16, QType::Q8_G32_FP16}) {
-        std::vector<Geometry> geometries{Geometry{"qwen3_5_9b", 4096, 32, false},
-                                         Geometry{"qwen3_5_4b", 2560, 32, false},
-                                         Geometry{"qwen3_5_0_8b", 1024, 16, false}};
+        std::vector<Geometry> geometries{
+            Geometry{"qwen3_5_9b", 4096, 32, false}, Geometry{"qwen3_5_4b", 2560, 32, false},
+            Geometry{"control-24", 2048, 24, false}, Geometry{"qwen3_5_0_8b", 1024, 16, false}};
         if (format == QType::Q8_G32_FP16) {
             geometries.push_back(kQwen27Published);
             geometries.push_back(kQwen35Published);

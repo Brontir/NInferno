@@ -101,11 +101,11 @@ struct Qwen4HcMixOutputs {
  * depend on the width. The unfused one: the entry update and norm (xn rounded to BF16), linear()
  * for down and up (BF16 outputs), and the elementwise SiLU and gate-mix kernels.
  *
- * Decode and verify calls take the fused form, wider ones the unfused. The prefill and the
- * invariant route profiles (ops/prefill_routes.h) take one form for every call: a prompt's the int8
- * where the policy allows A8, down is Q8_0, up an integer format and the board has int8 tensor
- * cores, the fused for BF16 weights where the tensor cores take BF16 (Turing with those weights and
- * Volta with any keep the rule by width); the invariant profile's the fused but on Turing.
+ * Where the policy allows A8, down is Q8_0, up an integer format and the board has int8 tensor
+ * cores, every call takes the int8 form, a prompt's and a round's. The invariant route profile
+ * (ops/prefill_routes.h) has one form for every call too, the fused but on Turing, and so have a
+ * prompt's calls over BF16 weights where the tensor cores take BF16. The others go by width: decode
+ * and verify calls take the fused form, wider ones the unfused.
  *
  * Aliasing: out.residual equals entry.residual exactly in Plain (nothing is written), and is
  * disjoint from it otherwise (ping-pong buffers; the decode kernels read R while others write
@@ -136,6 +136,11 @@ void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weig
 void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
                       Tensor& out, cudaStream_t stream);
 
+/// Combine directly to BF16 [4H, T] for a carried residual. Inputs
+/// match qwen4_hc_combine. Output must be disjoint from all inputs.
+void qwen4_hc_combine_bf16(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
+                           Tensor& out, cudaStream_t stream);
+
 /**
  * Op: the streams' mean (hc_stream_mean, a DFlash drafter's layer input):
  *
@@ -144,6 +149,16 @@ void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Ten
  * residual: FP32 [S*H, T]; out: BF16 [H, T].
  */
 void qwen4_hc_stream_mean(const Tensor& residual, Tensor& out, cudaStream_t stream);
+
+/// Combine in FP32, then take the streams' mean without writing the updated residual.
+/// Inputs match qwen4_hc_combine. The output is disjoint from all inputs, with dense BF16
+/// columns and optional padding between columns or lanes.
+/// Without a lane map, out is [H,T]. Otherwise T = W * B and out is [H,W,capacity].
+/// Device I32 [B] lanes name distinct destinations in range. For request b, only its first
+/// valid_columns[b] columns (I32 [B], 0..W) are written to lane lanes[b].
+void qwen4_hc_combine_mean(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
+                           Tensor& out, cudaStream_t stream, const Tensor* lanes = nullptr,
+                           const Tensor* valid_columns = nullptr);
 
 /**
  * Op: grouped RMSNorm of the residual (the MTP block's hnorm on h):

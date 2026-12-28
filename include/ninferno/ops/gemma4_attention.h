@@ -46,6 +46,12 @@ namespace ninferno::ops {
  * that of an absmax of 1, and code = E4M3(x / scale) saturating, or round(x / scale) held to +-127
  * (src/ops/softmax_attention/gemma4/fp8_row.cuh). BF16 planes leave the scale tensors empty.
  *
+ * turned: the layer's keys, and the queries of every call over them, are in the Walsh-Hadamard
+ * basis (gemma4_qkv_prepare and gemma4_q_prepare write them so). It is orthogonal: every score is
+ * what it would be, and one-byte codes are closer to the rows, whose few large values are spread
+ * out. Only an int8 row cache of the default route profile is turned; a call over one may take its
+ * queries in codes too.
+ *
  * stored is empty, or contiguous device I32 [B]: batch row b writes the keys and values of its
  * first stored[b] tokens only, and its later tokens write nothing. A verify call pads a row with
  * fewer drafts than the launch's width by repeating the position of its last token; without it
@@ -60,6 +66,7 @@ struct Gemma4KvLayer {
     Tensor k_scale;
     Tensor v_scale;
     Tensor stored;
+    bool turned = false;
 };
 
 /**
@@ -67,7 +74,8 @@ struct Gemma4KvLayer {
  * p + 1 over every query position of every call made under it; max_tokens bounds T. It sizes
  * launch grids and workspace only. It is never a mask and never changes the admitted key set or
  * the numerical result; a captured call is valid for every device state inside the promise.
- * unit_values, a promise about the rows, is apart: it picks the arithmetic.
+ * unit_values, a promise about the rows, is apart: it picks the arithmetic. So is coded_rows, which
+ * a workspace query reads.
  */
 struct Gemma4AttentionEnvelope {
     std::uint32_t max_visible_keys = 0;
@@ -75,6 +83,9 @@ struct Gemma4AttentionEnvelope {
     // Every visible row of V has the root mean square 1 or is shorter, as Gemma 4's value norm
     // leaves it: what lets a call weigh the rows' codes by one-byte weights (Numeric).
     bool unit_values = false;
+    // Whether the rows may be one-byte codes. Over BF16 ones the kernels that multiply codes as
+    // they lie do not run, and a query of the workspace leaves out what those take.
+    bool coded_rows = true;
 };
 
 /**
@@ -210,8 +221,8 @@ void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Te
  *     J(t) = { j : j < places[t], and places[t] - W < j on a sliding layer } + { positions[t] }
  *
  *   Such columns follow all of the chain's, so no other column sees their keys. A padding column
- *   is the last real column again, in its place too. Causal decode calls (T <= 16, no invariant
- *   routes) of heads with D >= 256 only.
+ *   is the last real column again, in its place too. Causal decode calls (T <= 16, neither
+ *   invariant nor prefill routes) of heads with D >= 256 only.
  *
  *   call_rows (optional) holds the keys and values of the call's own positions, slot storage of T
  *   rows or more of the cache's geometry, window and dtype: the cache is read only at the positions

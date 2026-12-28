@@ -107,34 +107,15 @@ std::vector<std::int32_t> conformance_tokens(const ShapeCase& shape) {
 }
 
 std::vector<std::uint16_t> make_activation(std::int32_t k, std::int32_t t, std::uint32_t seed) {
+    namespace pattern = quantized_weight::detail;
     std::vector<std::uint16_t> result(checked_elements(k, t, "activation"));
     for (std::int32_t token = 0; token < t; ++token) {
+        const std::uint64_t row =
+            pattern::pattern_row(seed, pattern::PatternPlane::Activation, token);
         for (std::int32_t column = 0; column < k; ++column) {
-            const std::uint64_t token_block = static_cast<std::uint64_t>(token / 256);
-            const std::uint64_t coordinate =
-                static_cast<std::uint64_t>(column) * 17U + static_cast<std::uint64_t>(token) * 31U +
-                static_cast<std::uint64_t>(seed) * 13U +
-                token_block * (static_cast<std::uint64_t>(column / 256) * 13U + 47U);
-            const int raw = 32 + static_cast<int>(coordinate & 0x5fU);
+            const int raw = 32 + static_cast<int>(pattern::pattern_byte(row, column) & 0x5fU);
             result[static_cast<std::size_t>(token) * k + column] =
                 test::f32_to_bf16(static_cast<float>(raw) * (1.0F / 256.0F));
-        }
-    }
-    return result;
-}
-
-std::vector<std::uint16_t> make_residual(std::int32_t n, std::int32_t t, std::uint32_t seed) {
-    std::vector<std::uint16_t> result(checked_elements(n, t, "residual"));
-    for (std::int32_t token = 0; token < t; ++token) {
-        for (std::int32_t row = 0; row < n; ++row) {
-            const std::uint64_t token_block = static_cast<std::uint64_t>(token / 256);
-            const std::uint64_t coordinate =
-                static_cast<std::uint64_t>(row) * 23U + static_cast<std::uint64_t>(token) * 41U +
-                static_cast<std::uint64_t>(seed) * 7U +
-                token_block * (static_cast<std::uint64_t>(row / 256) * 17U + 29U);
-            const int raw = static_cast<int>(coordinate & 0xffU);
-            result[static_cast<std::size_t>(token) * n + row] =
-                test::f32_to_bf16(static_cast<float>(raw - 128) * (1.0F / 128.0F));
         }
     }
     return result;
@@ -270,7 +251,6 @@ HostWeight make_weight(WeightFormat format, const ShapeCase& shape) {
         (format == WeightFormat::Q4G64F16S || format == WeightFormat::Q5G64F16S)
             ? quantized_weight::RowSplitScalePattern::Small
             : quantized_weight::RowSplitScalePattern::Tiny,
-        quantized_weight::RowSplitCodePattern::Hashed,
     };
     return quantized_weight::make_patterned_weight(qtype_for(format), shape.n, shape.k, shape.seed,
                                                    options);
@@ -335,7 +315,9 @@ int run_shape(std::string_view label, WeightFormat format, const ShapeCase& shap
     const std::vector<float> oracle_weight = materialize_weight_rows(host_weight, oracle_rows);
     const std::vector<std::uint16_t> activation =
         make_activation(shape.k, maximum_t, shape.seed + 1U);
-    const std::vector<std::uint16_t> residual = make_residual(shape.n, maximum_t, shape.seed + 2U);
+    const std::vector<std::uint16_t> residual = quantized_weight::patterned_input(
+        shape.n, maximum_t, shape.seed + 2U, quantized_weight::detail::PatternPlane::Residual,
+        1.0F / 128.0F);
     const std::vector<std::int32_t> all_columns = all_indices(maximum_t);
     const std::vector<double> full_reference    = linear_add_oracle(
         shape.n, shape.k, oracle_rows, oracle_weight, activation, residual, all_columns);

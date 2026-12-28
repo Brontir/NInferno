@@ -1,6 +1,7 @@
 #include "models/qwen3_5/execution/attention.h"
 
 #include "core/device_class.h"
+#include "core/layout.h"
 #include "ninferno/ops/attn_input_proj.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/rmsnorm_rope.h"
@@ -8,6 +9,7 @@
 #include "ninferno/ops/segmented_projection.h"
 
 #include <exception>
+#include <optional>
 #include <stdexcept>
 
 namespace ninferno::models::qwen3_5::execution {
@@ -105,6 +107,50 @@ void attention_projection(const Tensor& hidden, const AttentionParameters& param
         ops::attn_input_proj(hidden, single.weight, query, gate, key, value, single.policy,
                              workspace, stream);
     }
+}
+
+namespace {
+
+// The key's and the value's matrices of a projection that keeps its four apart (query, key, gate,
+// value), or nothing.
+std::optional<ops::SegmentedProjectionWeights> kv_rows(const AttentionParameters& parameters,
+                                                       const AttentionConfig& attention) {
+    const auto* segmented = std::get_if<ops::SegmentedProjectionWeights>(&parameters.projection);
+    const auto width      = dimension(attention.key_width());
+    if (segmented == nullptr || segmented->slices.size() != 4 ||
+        segmented->slices[1].rows != width || segmented->slices[3].rows != width) {
+        return std::nullopt;
+    }
+    return ops::SegmentedProjectionWeights{{segmented->slices[1], segmented->slices[3]}};
+}
+
+} // namespace
+
+std::size_t attention_kv_projection_workspace_bytes(const AttentionParameters& parameters,
+                                                    const AttentionConfig& attention,
+                                                    std::int32_t columns) {
+    if (const auto rows = kv_rows(parameters, attention)) {
+        return ops::segmented_projection_workspace_capacity_bytes(*rows, columns, columns);
+    }
+    WorkspaceLayoutBuilder layout;
+    (void)layout.alloc(DType::BF16, {dimension(attention.query_width()), columns});
+    (void)layout.alloc(DType::BF16, {dimension(attention.query_width()), columns});
+    (void)layout.alloc_bytes(attention_projection_workspace_bytes(parameters, columns, columns));
+    return layout.peak_bytes(1);
+}
+
+void attention_kv_projection(const Tensor& hidden, const AttentionParameters& parameters,
+                             const AttentionConfig& attention, Tensor& key, Tensor& value,
+                             WorkspaceArena& workspace, cudaStream_t stream) {
+    if (const auto rows = kv_rows(parameters, attention)) {
+        const ops::ProjectionOutput outputs[] = {{&key, 0, key.ne[0]}, {&value, 0, value.ne[0]}};
+        ops::segmented_projection(hidden, *rows, outputs, workspace, stream);
+        return;
+    }
+    auto scope   = workspace.scope();
+    Tensor query = workspace.alloc(DType::BF16, {dimension(attention.query_width()), hidden.ne[1]});
+    Tensor gate  = workspace.alloc(DType::BF16, {dimension(attention.query_width()), hidden.ne[1]});
+    attention_projection(hidden, parameters, query, gate, key, value, workspace, stream);
 }
 
 // The device frequencies of a YaRN rope (RopeConfig::yarn_frequencies) as the Op's FP32 table.

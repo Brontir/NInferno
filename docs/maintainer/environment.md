@@ -11,8 +11,8 @@ none of them changes what the engine computes.
 `ninferno` and `ninferno-serve` take all of these but the lab tuners (`--dense-tune`, `--moe-tune`,
 `--tune-cache`), which they refuse. `ninferno-perplexity` takes all but `--decode-steps`,
 `--decode-wait` and `--decode-route`, which it refuses: it scores and runs no decode rounds.
-`ninferno spec-tune` takes `--decode-wait`, `--cuda-sync`, `--route-table`, `--route-dir` and
-`--drafter-registry`, and records them in the profile's settings (and an `--out`'s, which
+`ninferno spec-tune` takes `--decode-wait`, `--cuda-sync`, `--weight-walk`, `--start-timing`,
+`--route-table`, `--route-dir` and `--drafter-registry`, and records them in the profile's settings (and an `--out`'s, which
 `--resume` compares) by content, never by a local path: a route table or a drafter registry as
 the SHA-256 of its bytes, a route directory as the SHA-256 over the files the engine reads from it
 (every `*.json` table in it and `tuner/dense_tune.json`, symlinks followed), sorted by relative
@@ -73,7 +73,8 @@ how the host waits, never which tokens.
 
 | Option | Values | Effect |
 |---|---|---|
-| `--weight-walk` | `auto` (default), `on`, `off` | `auto`: beside each decode graph that it shortens, by a trial over the graph's first replays; `on`: beside every one, for an A/B; `off`: no kernel reads the next weights into the L2 beside a decode graph (`core/weight_walk.h`, [Engine architecture](engine-architecture.md), section 8). It writes nothing the graph reads. But the duel of `--start-timing` counts what it gives the ring tile, so under the default activations another kernel can take a call with it than without, and then the bytes differ in their last bits. Turn it off to profile the graph's own kernels: a profiler that runs kernels one after another (ncu) makes the companion wait in vain for up to 100 ms, after which it stays off by itself |
+| `--weight-walk` | `auto` (default), `on`, `off` | `auto`: beside each decode graph that it shortens, by a trial over the graph's first replays, whose verdict is a line on stderr (`weight walk | ...`); `on`: beside every one, for an A/B; `off`: no kernel reads the next weights into the L2 beside a decode graph (`core/weight_walk.h`, [Engine architecture](engine-architecture.md), section 8). It writes nothing the graph reads. But the kernels of the rounds beside it are chosen for it: `--round-tiles` below gives the ring tile the calls of a round that is quicker with it, and the duel of `--start-timing` leaves the tile to the rounds there. So under the default activations another kernel can take a call with it than without, and then the bytes differ in their last bits. Turn it off to profile the graph's own kernels: a profiler that runs kernels one after another (ncu) makes the companion wait in vain for up to 100 ms, after which it stays off by itself |
+| `--round-tiles` | `auto` (default), `on`, `off` | Whether a round beside the companion gives the int8 ring tile its calls of up to eight tokens that can take the tile and that no rule gives it ([the companion's tile](route-regret.md#the-companions-tile-is-for-whole-rounds)). `auto`: a start times each kind of round with the tile for all those calls and without it, for a second at most, keeps the tile where the round is at least 2 % quicker (1 % for a round of one token), and writes the verdicts for the starts after it; `on`: every such round takes the tile, for an A/B; `off`: none does. Neither `on` nor `off` times or reads anything, and under `--start-timing off` `auto` does not either: it gives no tile there. It does nothing without a companion (`--weight-walk off`, a board the companion's rule leaves out, a start without decode graphs) and in an `--activations exact` start, and `ninferno-perplexity` has it off unless asked. `--start-timing retune` times the rounds again with the calls |
 
 ### Route tables and lab tuners
 
@@ -87,8 +88,8 @@ GPU class's route table, else the ranking and the heuristic.
 | `--route-dir DIR` | directory | The directory of per-GPU-class route tables (`DIR/*.json`) and of the release's dense-tuner measurements (`DIR/tuner/dense_tune.json`). A directory that cannot be listed, or one of those files that cannot be resolved (with the file system's reason), is a dangling symlink or cannot be read, is refused before the device is touched. The GPU class's own table in it that does not parse stops startup (a broken install); another class's table is checked against this GPU's facts, so one refused here lends it nothing; a directory with no table for the class runs the heuristic routes. Default: `routes/` beside the binary, then `share/ninferno/routes/` above it, then the source tree the binary was built from (only a build with `NINFERNO_SOURCE_TREE_PATHS=ON`, the default; a release has none). |
 | `--dense-tune` | `off` (default), `on`, `retune` | The dense GEMM tuner. `on` times the candidate routes of a problem the table does not cover the first time the engine computes it outside graph capture (the warm-up's eager prefill) and stores the choice per GPU class and problem; `on` and `retune` also read the cache file (`retune` ignores its choices, then merges its new ones into it). Route tables are built offline ([route tuning helpers](../../bench/README.md#route-tuning-helpers)). |
 | `--moe-tune` | `off` (default), `on`, `retune` | The MoE schedule tuner an Engine runs at model load (the family tools, which load no model through an Engine, refuse it), with the same meaning per MoE layer shape; `tools/moe_tune_to_table.py` turns its cache into a route table's MoE bands. |
-| `--start-timing` | `on` (default), `off`, `retune` | The [duel](route-regret.md#the-duel) of the relative ranking's first routes, which `ninferno` and `ninferno-serve` take, unlike the tuners. A start under `--route-policy relative` times them against each other for the dense calls of its own rounds that are worth it, for three seconds at most, and keeps the winners per board, driver and kernel build. `on` takes an earlier start's winners and times only the calls it has none for; `retune` times all of them again; `off` runs the same kernels on every board of a class, for an A/B between two boards or against a machine without the file. An `--activations exact` start holds none, and `ninferno-perplexity` holds none unless asked. |
-| `--tune-cache DIR` | directory | Where the tuners keep `dense_tune.json` and `moe_tune.json`, read only while a tuner is on, and the duels `route_duel.json`. Default: NInferno's cache directory, `$XDG_CACHE_HOME/ninferno`, else `~/.cache/ninferno` (`%LOCALAPPDATA%\NInferno` on Windows). |
+| `--start-timing` | `on` (default), `off`, `retune` | The [duel](route-regret.md#the-duel) of the relative ranking's first routes, which `ninferno` and `ninferno-serve` take, unlike the tuners. A start under `--route-policy relative` times them against each other for the dense calls of its own rounds that are worth it, for three seconds at most, and keeps the winners per board, driver and kernel build. `on` takes an earlier start's winners and times only the calls it has none for; `retune` times all of them again; `off` runs the same kernels on every board of a class, for an A/B between two boards or against a machine without the file: a start then times nothing, its rounds neither (`--round-tiles auto` gives no tile under it). A board that is hot, at the limit of its power or busy with other work changes its pace while it is timed: what was timed meanwhile is taken again, a call that could not be timed at one pace is left to the next start, and a start that lost the pace in more than a fifth of its duels keeps no winner. An `--activations exact` start holds none, and `ninferno-perplexity` holds none unless asked. |
+| `--tune-cache DIR` | directory | Where the tuners keep `dense_tune.json` and `moe_tune.json`, read only while a tuner is on, and a start's own timings, `route_duel.json` and `round_tiles.json`. Default: NInferno's cache directory, `$XDG_CACHE_HOME/ninferno`, else `~/.cache/ninferno` (`%LOCALAPPDATA%\NInferno` on Windows). |
 
 ### Route pins
 
@@ -131,9 +132,10 @@ or `i8`.
 Where they do not: the fused NVFP4 plans of the registered Qwen shapes (attention and GDN input
 projections, `linear_add`, `linear_swiglu`) keep their own A4 or A16 choice; the routed experts'
 grouped GEMMs keep their schedules (`--moe-tune` and the route tables' MoE bands); a GPU without
-tensor mma.sync (Volta) keeps its tiled route for calls of 17 tokens or more of a format with a
-tiled codec, and its HMMA kernel for 1..16 tokens; both are the `a16` family's there (f16
-activations). A prefill pin of another family that no call can take is refused naming `a16`;
+tensor mma.sync (Volta) keeps its HMMA kernel for the formats it reads (up to 16 tokens, in decode
+and verify up to `kVoltaHmmaMaxTokens`) and its tiled route for wider calls of a format with a tiled
+codec; both are the `a16` family's there (f16 activations). A prefill pin of another family that no
+call can take is refused naming `a16`;
 another decode pin takes the verify calls where it computes them; the invariant routes of `--activations exact` take no pin at all; TMA and other
 schedule-level choices inside a shape table stay the table's.
 
@@ -211,7 +213,11 @@ serve bench tools take `--route-policy` with the route pins.
 
 The token-frequency rankings a drafter conversion names are found in `tools/spec/rankings` of the
 working tree, then among the rankings installed beside the binary, then in the tree it was built
-from; `ninferno-convert --ranking FILE` names the target's own.
+from; `ninferno-convert --ranking FILE` names the target's own. A server run from another place than
+its build or its release finds none of them and converts Qwen and Gemma 4 drafters with their full
+output head, after a warning: link `share` beside its directory (`<dir of the server>/../share`). The
+artifact is stamped `no-ranking` in its `.revision` file, and the next start that finds the ranking
+converts it again.
 
 ### Debug aids
 
@@ -256,6 +262,9 @@ Two variables steer choices outside the engine and its products, and stay variab
 | `NINFERNO_FORCE_WSL` | the Windows launcher and installer only (`tools/release/windows`) | `1` installs and runs the WSL engine even where a native Windows engine exists ([Windows](../windows.md)). The engine it starts reads none of it. |
 | `NINFERNO_BENCH_PREFILL_ROUTES` | the op benches only (`bench/ops`) | `1` runs the benched op under the prefill route profile for the rest of the process. |
 
+Whether a board slowed down during a run, a Quadro GV100's counters of nvidia-smi do not say (driver 580): `clocks_event_reasons_counters.sw_thermal_slowdown` stands still while the board
+goes from 1,447 to 1,267 MHz at 83 °C, and `sw_power_cap` answers another number whenever the board idles. Sample `clocks_event_reasons.active` during the run (bit 0x20: heat).
+
 ## Environment variables
 
 None of these changes a decision, and none enters the fingerprint. Each is read once and costs
@@ -267,10 +276,10 @@ The user-facing ones are documented where they belong: `NINFERNO_API_KEY` in
 [Serving](../serving.md), `NINFERNO_UI_KEY`, `NINFERNO_CATALOG_URL`, `NINFERNO_UPDATER`,
 `NINFERNO_UPDATE_URL` and `NINFERNO_UPDATE_CHECK` with the desktop UI and the release tools,
 `NINFERNO_HUB_REVISION_TTL` (how long a branch's hub answer is kept) in [Serving](../serving.md), and
-`NINFERNO_PDFIUM` (where the PDF library is) with document input, and `NINFERNO_WARMUP_CACHE`
-(`0` turns off the kept kernel warm-up) in [Serving](../reference/serving.md#kernel-warm-up).
-`NINFERNO_PLAN_MEMO_CHECK=1` lays out afresh every workspace a plan's memo answers
-(`runtime::ScopedPlanWorkspaceMemo`, #1505) and aborts on a difference: a check of the memo's key,
+`NINFERNO_PDFIUM` (where the PDF library is) with document input.
+`NINFERNO_PLAN_MEMO_CHECK=1` lays out afresh every ladder, workspace and capacity query a plan's
+memos answer (`runtime::ScopedPlanWorkspaceMemo`, #1505), and every rung that a choice's question
+passes over (`runtime::ScopedPlanProbe`), and aborts on a difference: a check of the memos' keys,
 slower, never a different plan. Test programs read
 `NINFERNO_TEST_*`, `NINFERNO_DET_*` and `NINFERNO_PROBE_*` and map them to the options above.
 
@@ -291,7 +300,7 @@ never for timing. Graph-captured passes are skipped.
 | `NINFERNO_SCORE_LOGITS` | file path | `ninferno-perplexity` on Qwen3.5: appends each scored column's logits over the public vocabulary as FP32, for comparing distributions with a reference. |
 | `NINFERNO_SCORE_ARGMAX` | file path | The same, the argmax id per scored column, for top-1 agreement. |
 | `NINFERNO_MOE_PLAN_RECORD` | file path | Appends every distinct call of the generic MoE op as `<gate_up> <down> E<n> k<n> H<n>[ pad<n>] F<n> p<policy> T=<n> <speed\|prefill\|invariant> <plan> <authority>`, the layer named as the MoE plan goldens name it (a ggml_frag_v1 bank is `<format>.frag`): the plan a model's MoE layers take at each width and which authority of the plan cascade chose it (`decode-r8`, `decode-streaming`, `table`, `tuner`, ...). Distinct also by device class and route profile. Steers no decision. |
-| `NINFERNO_PROJECTION_RECORD` | file path | Appends every distinct specialized NVFP4 projection call (attention input, GDN input, linear-add, SwiGLU, plain linear) as `<op> <route> <T> <N> <K>`: the route a call of that width took (`a4`, `a16`, `a16_exact` under the exact contract, `a16_verify` for the same kernel at 2..8 tokens under another policy, `w4a8`, fused variants). Also records generic calls after workspace fallback as `generic.<format>.<policy>.<epilogue>.<phase>.l<lanes> <route> <T> <N> <K>`. Includes CUDA graph capture. Graph replay adds no new projection records. With replay logging enabled, captured generic calls have a `capture.<id>.` prefix. |
+| `NINFERNO_PROJECTION_RECORD` | file path | Appends every distinct specialized NVFP4 projection call (attention input, GDN input, linear-add, SwiGLU, plain linear) as `<op> <route> <T> <N> <K>`: the route a call of that width took (`a4`, `a16`, `a16_exact` under the exact contract, `a16_verify` for the same kernel at 2..8 tokens under another policy, `w4a8`, fused variants). Also records generic calls after workspace fallback as `generic.<format>.<policy>.<epilogue>.<phase>.l<lanes> <route> <T> <N> <K>`, with `.pair` behind `l<lanes>` for the two calls of a gate and an up weight that one launch of ggml's kernels stands for, then `.table` where `--route-policy shortlist` decided the call. Includes CUDA graph capture. Graph replay adds no new projection records. With replay logging enabled, captured generic calls have a `capture.<id>.` prefix. |
 | `NINFERNO_GRAPH_RECORD` | file path | Lab diagnostics. For each successful decode graph launch, append the host steady-clock timestamp in nanoseconds and the process-local graph definition ID, separated by a space. Pair with `NINFERNO_PROJECTION_RECORD` in the same process. Use fresh files and disable both logs for independent throughput tests. While launches continue they are written out up to four times a second, and the rest at a clean stop: a process that dies while launching loses less than a quarter second of launches, one that dies idle loses the tail of its last burst, and the last line can be incomplete. |
 | `NINFERNO_ROUTE_RECORD` | file path | Appends every distinct problem that reaches the generic GEMM path, in `ninferno_route_tune --shapes` format, so a model's shapes come from running it (see [bench/README.md](../../bench/README.md)). |
 

@@ -31,8 +31,13 @@ constexpr std::int32_t kMaxBatch     = 8;
 // How the codebooks reach the Op: BF16 Tensors, BF16 Weights, or Q4_0 GGUF planes (the published
 // dflash GGUF's form) read by the generic decode. The Q4_0 fixture values are (q - 8) / 16,
 // exact in BF16 as well, so every form shares one oracle.
-enum class CodebookForm { Bf16Tensor, Bf16Weight, Q4_0Weight };
+enum class CodebookForm { Bf16Tensor, Bf16Weight, Q4_0Weight, Q8Weight, Q4ToQ8 };
 CodebookForm g_form = CodebookForm::Bf16Tensor;
+
+CodebookForm codebook_form(bool predecessor) {
+    if (g_form != CodebookForm::Q4ToQ8) return g_form;
+    return predecessor ? CodebookForm::Q4_0Weight : CodebookForm::Q8Weight;
+}
 
 constexpr PointwiseCriterion kProbabilityCriterion{/*absolute=*/2.0e-6,
                                                    /*relative=*/2.0e-5};
@@ -56,14 +61,14 @@ float represented_pattern(std::uint32_t first, std::uint32_t second, std::uint32
 
 float predecessor_value(std::int32_t token, std::int32_t rank) {
     // Q4_0 codebooks: (q - 8) / 16, the same range as the BF16 fixture's c / 256.
-    const bool q4 = g_form == CodebookForm::Q4_0Weight;
+    const bool q4 = codebook_form(true) == CodebookForm::Q4_0Weight;
     return represented_pattern(static_cast<std::uint32_t>(token), static_cast<std::uint32_t>(rank),
                                101U, q4 ? 1.0F / 16.0F : 1.0F / 256.0F, q4);
 }
 
 float successor_value(std::int32_t token, std::int32_t rank) {
     // Q4_0 codebooks: (q - 8) / 16, the same range as the BF16 fixture's c / 256.
-    const bool q4 = g_form == CodebookForm::Q4_0Weight;
+    const bool q4 = codebook_form(false) == CodebookForm::Q4_0Weight;
     return represented_pattern(static_cast<std::uint32_t>(token), static_cast<std::uint32_t>(rank),
                                211U, q4 ? 1.0F / 16.0F : 1.0F / 256.0F, q4);
 }
@@ -184,14 +189,34 @@ void populate_q4_codebook(DeviceBuffer& device, std::span<const std::int32_t> to
     }
 }
 
-Weight codebook_weight(void* data, bool q4) {
+constexpr std::size_t kQ8CodeBytes = static_cast<std::size_t>(kCodebookRows) * kRank;
+
+void populate_q8_codebook(DeviceBuffer& device, std::span<const std::int32_t> tokens,
+                          bool predecessor) {
+    std::array<std::int8_t, kRank> codes{};
+    std::array<std::uint16_t, kRank / 32> scales{};
+    scales.fill(0x1C00); // binary16 1/256
+    for (const int token : tokens) {
+        for (int r = 0; r < kRank; ++r) {
+            const float value =
+                predecessor ? predecessor_value(token, r) : successor_value(token, r);
+            codes[r] = static_cast<std::int8_t>(std::lround(value * 256.0F));
+        }
+        device.copy_from_host(codes.data(), sizeof(codes),
+                              static_cast<std::size_t>(token) * sizeof(codes));
+        device.copy_from_host(scales.data(), sizeof(scales),
+                              kQ8CodeBytes + static_cast<std::size_t>(token) * sizeof(scales));
+    }
+}
+
+Weight codebook_weight(void* data, CodebookForm form) {
     Weight w;
     w.payload       = data;
     w.ndim          = 2;
     w.n = w.shape[0] = w.padded_shape[0] = kCodebookRows;
     w.k = w.shape[1] = w.padded_shape[1] = kRank;
     w.qdata                              = data;
-    if (q4) {
+    if (form == CodebookForm::Q4_0Weight) {
         w.qtype         = QType::GGML_Q4_0;
         w.layout        = QuantLayout::GgmlPlanes;
         w.payload_bytes = kQ4CodeBytes + kQ4ScaleBytes;
@@ -199,6 +224,13 @@ Weight codebook_weight(void* data, bool q4) {
         w.scale_dtype   = DType::FP16;
         w.group_size    = 32;
         w.group         = 32;
+    } else if (form == CodebookForm::Q8Weight) {
+        w.qtype         = QType::Q8_G32_FP16;
+        w.layout        = QuantLayout::RowSplit;
+        w.payload_bytes = kQ8CodeBytes + kQ8CodeBytes / 32 * 2;
+        w.scales        = static_cast<std::uint8_t*>(data) + kQ8CodeBytes;
+        w.scale_dtype   = DType::FP16;
+        w.group_size = w.group = 32;
     } else {
         w.qtype         = QType::BF16;
         w.layout        = QuantLayout::Contiguous;
@@ -496,27 +528,28 @@ int run(bool ties = false, bool dependent = false) {
     DeviceBuffer anchor_device    = to_device(anchors);
     DeviceBuffer position_device  = to_device(base_positions);
     DeviceBuffer config_device    = to_device(configs);
-    const bool q4 = g_form == CodebookForm::Q4_0Weight;
-    const std::size_t book_bytes =
-        q4 ? kQ4CodeBytes + kQ4ScaleBytes
-           : static_cast<std::size_t>(kRank) * kCodebookRows * sizeof(std::uint16_t);
-    DeviceBuffer predecessor_device(book_bytes);
-    DeviceBuffer successor_device(book_bytes);
-    predecessor_device.fill();
-    successor_device.fill();
+    const auto bytes              = [](CodebookForm form) {
+        if (form == CodebookForm::Q4_0Weight) return kQ4CodeBytes + kQ4ScaleBytes;
+        if (form == CodebookForm::Q8Weight) return kQ8CodeBytes + kQ8CodeBytes / 32 * 2;
+        return static_cast<std::size_t>(kRank) * kCodebookRows * sizeof(std::uint16_t);
+    };
+    DeviceBuffer predecessor_device(bytes(codebook_form(true)));
+    DeviceBuffer successor_device(bytes(codebook_form(false)));
     const std::vector<std::int32_t> tokens = accessed_tokens(candidate_ids, anchors);
-    if (q4) {
-        populate_q4_codebook(predecessor_device, tokens, true);
-        populate_q4_codebook(successor_device, tokens, false);
-    } else {
-        populate_codebook(predecessor_device, tokens, true);
-        populate_codebook(successor_device, tokens, false);
-    }
-
+    const auto populate                    = [&](DeviceBuffer& device, bool pred) {
+        device.fill();
+        if (codebook_form(pred) == CodebookForm::Q4_0Weight)
+            populate_q4_codebook(device, tokens, pred);
+        else if (codebook_form(pred) == CodebookForm::Q8Weight)
+            populate_q8_codebook(device, tokens, pred);
+        else
+            populate_codebook(device, tokens, pred);
+        return codebook_weight(device.p, codebook_form(pred));
+    };
+    const Weight predecessor_weight = populate(predecessor_device, true);
+    const Weight successor_weight   = populate(successor_device, false);
     Tensor predecessor(predecessor_device.p, DType::BF16, {kRank, kCodebookRows});
     Tensor successor(successor_device.p, DType::BF16, {kRank, kCodebookRows});
-    const Weight predecessor_weight = codebook_weight(predecessor_device.p, q4);
-    const Weight successor_weight   = codebook_weight(successor_device.p, q4);
     // The Op under the selected codebook form; the Tensor arguments are the BF16 form's.
     const auto selector_path = [&](const Tensor& i, const Tensor& u, const Tensor& h,
                                    const Tensor& a, const Tensor& pred, const Tensor& succ,
@@ -531,6 +564,7 @@ int run(bool ties = false, bool dependent = false) {
     };
 
     int failures = 0;
+    std::vector<float> first_row_q;
     for (int batch_size = 1; batch_size <= kMaxBatch; ++batch_size) {
         const std::size_t draft_count = static_cast<std::size_t>(batch_size) * kSteps;
         const std::size_t q_count     = draft_count * kCandidates;
@@ -566,6 +600,18 @@ int run(bool ties = false, bool dependent = false) {
                                  std::vector<std::int32_t>(expected.drafts.begin(),
                                                            expected.drafts.begin() + draft_count));
         const std::vector<float> actual_q = from_device<float>(q_device.data(), q_count);
+        // A wider batch can switch the lattice to paired transitions.
+        // Row zero's candidates, predecessor and RNG key do not change.
+        if (kSteps >= 5) {
+            if (batch_size == 1) {
+                first_row_q = actual_q;
+            } else {
+                failures += verify_exact(
+                    (label + " first-row q").c_str(),
+                    std::vector<float>(actual_q.begin(), actual_q.begin() + first_row_q.size()),
+                    first_row_q);
+            }
+        }
         std::vector<double> actual_q_double(actual_q.begin(), actual_q.end());
         failures += verify_pointwise(
             label + " proposal_q", actual_q_double,
@@ -579,7 +625,7 @@ int run(bool ties = false, bool dependent = false) {
             std::cerr << label << " workspace scope/peak\n";
             ++failures;
         }
-        if (batch_size == 1 || batch_size == 8) {
+        if (batch_size == 1 || batch_size == 8 || (batch_size == 2 && kSteps == 4)) {
             cudaStream_t stream = nullptr;
             cuda_check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
                        "selector graph stream");
@@ -591,8 +637,11 @@ int run(bool ties = false, bool dependent = false) {
                 executable.launch(stream);
                 executable.launch(stream);
                 cuda_synchronize(stream);
-                if (!ties && !dependent && batch_size == 8 &&
-                    (kSteps == 1 || kSteps == 7 || kSteps == 15)) {
+                // Change positions and seeds after capture. In particular
+                // the K=4 direct suffix prepares all counters at once.
+                if (!ties && !dependent &&
+                    ((batch_size == 8 && (kSteps == 1 || kSteps == 7 || kSteps == 15)) ||
+                     (batch_size == 2 && kSteps == 4))) {
                     auto next_positions = base_positions;
                     for (auto& position : next_positions) position += 4096;
                     const auto next_configs =
@@ -611,12 +660,15 @@ int run(bool ties = false, bool dependent = false) {
                     cuda_synchronize(stream);
                     const auto next_drafts = from_device<int>(draft_device.data(), draft_count);
                     const auto next_q      = from_device<float>(q_device.data(), q_count);
-                    failures += verify_exact("selector graph updated RNG", next_drafts,
-                                             next_expected.drafts);
                     failures +=
-                        verify_pointwise("selector graph updated conditional q",
-                                         std::vector<double>(next_q.begin(), next_q.end()),
-                                         next_expected.probabilities, kProbabilityCriterion);
+                        verify_exact("selector graph updated RNG", next_drafts,
+                                     std::vector<int>(next_expected.drafts.begin(),
+                                                      next_expected.drafts.begin() + draft_count));
+                    failures += verify_pointwise(
+                        "selector graph updated conditional q",
+                        std::vector<double>(next_q.begin(), next_q.end()),
+                        std::span<const double>(next_expected.probabilities.data(), q_count),
+                        kProbabilityCriterion);
                     failures += verify_draws("selector graph updated q", batch_size, candidate_ids,
                                              next_configs, next_positions, next_drafts, next_q);
                     cuda_check(cudaMemcpyAsync(position_device.p, base_positions.data(),
@@ -731,8 +783,21 @@ int main() {
         for (const auto form : {CodebookForm::Bf16Weight, CodebookForm::Q4_0Weight}) {
             g_form = form;
             for (kSteps = 1; kSteps <= 15; kSteps += 7) failures += run();
-            kSteps = 15;
-            failures += run(false, true);
+            // The first and last lattice sizes, with a different
+            // predecessor at each step and exactly the advertised workspace.
+            for (int steps : {5, 15}) {
+                kSteps = steps;
+                failures += run(false, true);
+            }
+        }
+        // A matched pair and a mixed pair exercise static and dynamic
+        // decoding on both sides of the direct/lattice boundary.
+        for (const auto form : {CodebookForm::Q8Weight, CodebookForm::Q4ToQ8}) {
+            g_form = form;
+            for (int steps : {4, 5}) {
+                kSteps = steps;
+                failures += run(false, true);
+            }
         }
         g_form = CodebookForm::Bf16Tensor;
         {

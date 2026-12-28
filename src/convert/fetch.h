@@ -20,6 +20,7 @@
 //              the cache; a listing that fails falls back to it only for a commit (a branch or a
 //              tag may have moved: the error says so).
 
+#include "convert/gguf.h"
 #include "core/hub_revision.h"
 
 #include <cstdint>
@@ -213,9 +214,40 @@ struct GgufHead {
 };
 
 // `begin`: the bytes from there instead of the file's first (a window of its header).
+// A read from the file's start ends with the header, if that comes first, and what is read of a
+// commit's headers is kept (convert/gguf_headers.h): no byte is asked of the hub twice, and of a
+// quantization beside one read whole only what the two do not share.
 [[nodiscard]] GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
                                        std::uint64_t bytes, std::size_t part = 0,
                                        std::uint64_t begin = 0);
+
+// The whole header of that file (`part` of a split model), parsed. Throws as fetch_gguf_head and
+// parse_gguf_head; GgufTruncated where it is longer than kMostHeaderBytes.
+inline constexpr std::uint64_t kMostHeaderBytes = std::uint64_t{128} << 20;
+
+struct GgufHeader {
+    GgufFile file;
+    std::uint64_t file_bytes = 0;
+    std::string path; // in the repository
+    std::string commit;
+    std::size_t parts = 1; // of the split model
+};
+
+[[nodiscard]] GgufHeader fetch_gguf_header(const std::string& spec, const FetchOptions& options,
+                                           std::size_t part  = 0,
+                                           GgufArrays arrays = GgufArrays::All);
+
+// The same of the whole model: a split one's parts as one (join_gguf_parts), `file_bytes` all of
+// theirs.
+[[nodiscard]] GgufHeader fetch_gguf_model_header(const std::string& spec,
+                                                 const FetchOptions& options,
+                                                 GgufArrays arrays = GgufArrays::All);
+
+// Reads the headers of `quants`' files (FetchOptions::quant each) ahead, several at a time, for
+// the reads of them that follow. One that cannot be read is skipped. Worth it where all are asked
+// for, once one of them was read.
+void read_gguf_headers(const std::string& spec, const FetchOptions& options,
+                       const std::vector<std::string>& quants);
 
 // The bytes each dtype ("BF16", "F8_E4M3", "U8", ...) takes in the safetensors files of `plan`, from
 // their headers: read from the cache where a file is there, else by HTTP range requests (a header
@@ -250,7 +282,7 @@ gguf_quants_head_bytes(const std::string& spec, const FetchOptions& options,
 // first): a repository's quantizations differ (unsloth drops them from its smallest). nullopt when
 // it cannot be read. `with_sidecar`: a file without the block that the repository's MTP sidecar
 // completes counts as carrying it (the drafter plan's question); false asks of the file alone (the
-// fetch's: whether to take the sidecar).
+// fetch's: whether to take the sidecar; nullopt too for an architecture whose sidecar is not read).
 [[nodiscard]] std::optional<bool>
 gguf_carries_mtp(const std::string& spec, const FetchOptions& options, bool with_sidecar = true);
 // The same for each of `quants` (FetchOptions::quant each), read together (a few at a time): a
@@ -301,7 +333,14 @@ struct RemoteFile {
     std::uint64_t size = 0;
     std::string sha256;   // LFS files
     std::string git_sha1; // small files kept in git
+    std::string stored;   // where the repository keeps it, "" for `path` (share_ngram_table)
 };
+
+// A Qwen4 repository may keep the n-gram table of all its builds once (ISTA-DASLab's in ngram/):
+// each build is a split without its last part, and the model card has the user link the table under
+// that part's name. Gives every such build of a listing its last part, `stored` in the table's
+// place; of several tables the smallest (Q8_0 beside BF16).
+void share_ngram_table(std::vector<RemoteFile>& files);
 
 // One model a repository offers, as a listing shows it: a GGUF quantization (its split parts
 // together), a safetensors checkpoint (quant ""), an artifact in the engine's own format (.ninferno,
@@ -313,6 +352,8 @@ struct RepoQuant {
     std::uint64_t bytes = 0;
     int bits            = 0; // from the label (Q4_K_M -> 4, BF16 -> 16); 0 when it says none
     bool drafter        = false;
+    // A GGUF model that is taken only by its name (`quant`, its group's: GgufModel::offered).
+    bool by_name = false;
     std::vector<RemoteFile> files;
     // Of `bytes`, the safetensors weights' own part for the MTP layers (model_mtp.safetensors):
     // fetched with the model, loaded only under MTP (PlanModelFacts::mtp_bytes).
@@ -322,6 +363,28 @@ struct RepoQuant {
     // Each file's LFS digest, as files lists them ("": a file kept in git).
     [[nodiscard]] std::vector<std::string> digests() const;
 };
+
+// A GGUF model of a repository: a split's parts, or one file.
+struct GgufModel {
+    std::string group; // "UD-Q6_K/m-UD-Q6_K" for a split, "m-Q4_K_M.gguf" for a file
+    std::string label; // gguf_quant_label of its name; "" when that ends with none
+    std::uint64_t bytes = 0;
+    std::vector<RemoteFile> files; // in the listing's order
+    // Whether a start that names no file chooses among it (gguf_models).
+    bool offered = false;
+};
+
+// The GGUF models among a repository's files, in the listing's order; a file beside a model
+// (gguf_auxiliary_file) is none. A repository holds more than one model's quantizations: older
+// versions in a folder, a LoRA, patches, the same weights with MTP layers and without. Offered to a
+// start that names none are
+// - the models whose every part is there,
+// - of them those whose name ends with a quantization label, where one does,
+// - and are as large as the label says beside the others (a LoRA in F16 is not),
+// - and of several under one label the one the label names (gguf_group_for_quant).
+// Any other is taken by its name.
+[[nodiscard]] std::vector<GgufModel> gguf_models(const std::vector<RemoteFile>& files,
+                                                 const std::string& repo);
 
 // A repository's models at one commit (list_quants).
 struct RepoListing {
@@ -337,10 +400,18 @@ current_commit(const std::string& spec, const FetchOptions& options, bool fresh 
 
 // The GGUF model `quant` names among `groups` (each model's split stem and its bytes), as the
 // fetch picks it: a width ("4bit") the largest model of that width; else the models whose stem
-// holds the label, "Q4_K_M" matching "UD-Q4_K_M", an exact label when several do. Throws naming
-// the models when none or several match.
+// holds the label, "Q4_K_M" matching "UD-Q4_K_M", an exact label when several do. Several with that
+// very label: the one nearest the top of the repository, then the one with MTP layers of its own
+// (a start drafts with them), then the one whose name adds the fewest words to the repository's.
+// Among several, those of `offered` (GgufModel::offered) first. A file's whole name, with its
+// folder or without, is that file alone. Throws naming the models when none matches, or several and
+// none exactly.
 [[nodiscard]] std::string gguf_group_for_quant(const std::map<std::string, std::uint64_t>& groups,
-                                               const std::string& quant, const std::string& repo);
+                                               const std::string& quant, const std::string& repo,
+                                               const std::set<std::string>& offered = {});
+// A GGUF model's whole name as --quant takes it, from the path of one of its files: the folder
+// with it, without a split's numbering and ".gguf".
+[[nodiscard]] std::string gguf_model_name(const std::string& path);
 // The listing's GGUF quantization the fetch takes for --quant `quant` (gguf_group_for_quant over
 // list_quants' models): the plan without weights plans the files the start downloads. A split
 // model the listing gives a part at a time (no quantization label in its names) is one entry of

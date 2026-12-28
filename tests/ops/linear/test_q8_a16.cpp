@@ -67,6 +67,16 @@ int q8_a16_conformance() {
         failures += run_shape("Q8_A16", ActivationCompute::A16, make_q8_g32_fp16_weight,
                               {shape.n, shape.k, shape.seed, Comparison::Sampled, true, calls});
     }
+    // One partial W2 tile and the adjacent full-tile route use
+    // different kernels. Check every output after graph replay.
+    constexpr std::array two_warp_calls{
+        Invocation{1, CallForm::Policy, ninferno::ops::LinearPolicy::A16Only, true},
+        Invocation{2, CallForm::Policy, ninferno::ops::LinearPolicy::A16Only, true},
+        Invocation{3, CallForm::Policy, ninferno::ops::LinearPolicy::A16Only, true},
+        Invocation{4, CallForm::Policy, ninferno::ops::LinearPolicy::A16Only, true},
+    };
+    failures += run_shape("Q8_A16", ActivationCompute::A16, make_q8_g32_fp16_weight,
+                          {1024, 5120, 223U, Comparison::Full, true, two_warp_calls});
     return failures;
 }
 } // namespace

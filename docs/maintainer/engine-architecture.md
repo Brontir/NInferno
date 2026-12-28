@@ -118,6 +118,10 @@ The Frontend owns the model family's input and output semantics:
 - prefix-execution boundaries in model output that the history renderer can reconstruct exactly;
 - the per-request exclusive `OutputSession`.
 
+Every turn of a conversation brings all that was said before once more. The Frontend keeps what its tokenizer made of each run of text between two
+added tokens (`text::EncodedRuns`: the 32 MiB of texts and ids used last), and encodes only what is new. The chat template is rendered whole each time,
+because it reads later messages while it writes earlier ones.
+
 The Frontend may preview the semantic effect that a model output will produce, but may publish that effect only after the Engine has completed the commit.
 The Frontend does not own the waiting queue, the cache catalog, or physical model state.
 
@@ -212,13 +216,21 @@ The Engine interprets the logical requirements of the selected features accordin
 The Materializer establishes stable backing and uploads the raw bytes, producing the read-only Model. The ModelInstance holds the Model,
 forms const Parameters from it, and hands read-only resources such as the resolved tokenizer to the Frontend.
 
+The weights are most of a start, and nearly all of that is the disk, so a thread of their own reads and copies them (`artifact::Upload::Beside`) while the start does all that reads no weight: the tokenizer, the plan, the graphs of the
+kernel warm-up's Program, the kernels of its prompts, which are recorded and not run, and the pages of the pinned Host tier (`core/host_pages.h`). `FamilyLoad::finish_weights` is called before the first thing that runs the model.
+A Program makes its graphs at the start and runs none: instantiating one takes all the device memory and the stack it will ever need, and its first replay, which uploads it, is 0.2 ms longer than the next.
+
+Host memory that the GPU reads in bulk is a `PinnedHostBuffer` (`core/arena.h`), whatever it holds: the experts and tables that stay on the host, the Host tier, the buffers of an upload. That one class decides who makes the pages
+(threads of ours, 2 MiB each where the host has them, or the driver), refuses more than the host has left, and counts what the process holds. An object that stays on the host is read from the disk straight into its buffer,
+where it lies at the offset it has in the file, while the pages of the next one are made.
+
 The Planner and actual execution borrow the same Parameters. The Planner queries the requirements of each layer and the selected backends according to the startup scope,
 builds the capacity curve of each rung of the declared plan ladder, takes the first rung the Device memory remaining after weight residency fits ([plan levels](deterministic-decisions.md#plan-levels)), and then constructs the Program's final layout.
 GenerationCore or CausalScoreCore uses it once instance preparation is complete.
 
 Model configuration, bindings, and weight addresses are fixed for the lifetime of the instance; each Program exclusively owns its mutable State/KV,
 workspace, and Graph. On teardown, the Engine core and outstanding device work end first, then the instance's Program,
-Frontend, and Parameters are destroyed, and finally the Model backing is released. The Reader and upload staging belong to the loading lifecycle.
+Frontend, and Parameters are destroyed, and finally the Model backing is released. The Reader and upload staging belong to the loading lifecycle, which ends with the last weight.
 
 Weights, State/KV backing, block-table matrices, workspace, and CUDA Graph resources are established before the Engine starts accepting requests.
 At runtime, ownership, mapping, frontier, and replica placement change, but these large Device allocations are not rebuilt.
@@ -548,10 +560,14 @@ The following constraints belong to the Engine architecture, while the concrete 
   launch (including the host preparation of a speculative launch), and lag counts only late wake-ups from the wait: blocking is usually better, because spinning exhausts the CPU quota; under extremely heavy load
   a blocked host may wake too late, and spinning is better;
 - on boards with a large L2 (32 MiB or more: Ada, Blackwell) a decode graph runs beside a companion (`core/weight_walk.h`): one kernel per replay, on its own stream, that reads the weights of the next
-  dense calls into the L2 while the light kernels of the round leave the DRAM idle. The int8 ring tile's CTAs mark how far they are, the companion reads ahead of them, and a node of the graph ends it:
-  the last one, or one before the first call whose CTAs leave it no place on their SMs. It leaves the graph's last call alone, and it does not read past keys and values that would push the weights out of the L2 again.
+  dense calls into the L2 while the light kernels of the round leave the DRAM idle. The graph waits until all of the companion's CTAs stand on their SMs, a microsecond for a kernel of one thread ahead of
+  it: an SM keeps the split of its memory that the first CTA on it brings, and behind the graph's first kernel the companion would hold one that leaves the dense tiles no room (DECISIONS 204).
+  The int8 ring tile's CTAs mark how far they are, the companion reads ahead of them, and a node of the graph ends it:
+  the last one, or one before the first call whose CTAs leave it no place on their SMs. It does not come back within a graph, so a round that drafts before it verifies
+  is captured as two, cut between the drafts and the verify (`DecodeGraphDefinition::seam`), each with a companion and a trial of its own. It leaves the graph's last call alone, and it does not read past keys and values, or the experts a routed call is expected to read, that would push the weights out of the L2 again.
   It writes only its own state, so a result cannot depend on it, and its size is a rule over board facts (`weight_walk_rule`). Whether it stays is each graph's own matter: its first 96 replays are a
-  trial, half of them without the companion, and it stays where the median replay is at least 0.5 % shorter with it (a new trial every 4096 replays);
+  trial (a new one every 4096). Of every eight, two run with the companion, four without it and two with it, and only these eight are compared, so that neither the text nor a start's climbing clocks
+  pass for its work. It stays where the median of the twelve differences is more than 0.5 % of a replay and more than two errors of that median, by the differences' own spread. The first verdict of a graph and every one that turns it round is a line on stderr, `weight walk | ...`;
 - the workspace is a backing planned uniformly at Program startup; the Vision, Text, and speculative schedules use its internal regions
   with mutually exclusive lifetimes.
 

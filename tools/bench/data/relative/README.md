@@ -33,7 +33,8 @@ formats, widths 1 to 32. It predates per-row identities and is known by its byte
 `races/` holds one archive a board, named by build architecture, chip and PCI device id, the
 way [`relative_board.py`](../../../../docs/maintainer/route-regret.md#reproducing-the-ranker)
 packs it, of the calls of [`census.jsonl`](census.jsonl): 1,132 projection shapes, 151 of them
-recorded from served models and raced at every width a round takes. A row carries its
+recorded from served models. These archives used the base grid. They predate collection of
+extra widths from the recorded shares, including 80 and 112 tokens. A row carries its
 `query`, the median `times_us` of every admitted route, the routes whose repeated passes
 disagreed (`unstable`), the protocol, sample and call counts, the chip with its SM count as
 `device`, and the kernel identity of the measuring build as `fit_kernel_sha256`. A query is

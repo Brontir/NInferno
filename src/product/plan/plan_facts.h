@@ -38,6 +38,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -52,6 +53,10 @@ namespace ninferno::artifact {
 struct Directory;
 }
 
+namespace ninferno::spec {
+struct RoundFacts;
+}
+
 namespace ninferno::product {
 
 // What the configuration choice and the drafter plan read of the target beside the plan facts:
@@ -61,6 +66,11 @@ struct PlanTargetShape {
     int experts = 0, experts_per_token = 0;
     double active_params        = 0;
     double routed_expert_params = 0;
+    // A looped schedule (Inkling 2: its core's layers several times a token): the layer visits a
+    // token makes beyond one a layer, over the layers. Inkling-2-Mini's 24 layers with 12 of them
+    // three times: 1.0. A token then runs its layers' kernels, reads their weights and computes
+    // over them that much more than once a layer; the output head once. 0: every layer once.
+    double revisit_share = 0;
     // A token's attention over the context: heads x (key + value) summed over the full layers
     // (they attend over every earlier token) and over the sliding ones (over at most the window).
     double full_attention_width = 0, sliding_attention_width = 0;
@@ -108,6 +118,10 @@ struct PlanTargetShape {
 struct PlanSourceFacts {
     runtime::PlanModelFacts model;
     PlanTargetShape shape;
+    // What a decode round of the file reads (spec/round_cost.h): a whole GGUF's layers, output head
+    // and NextN layers by its tensor table, as spec::artifact_round_facts reads its conversion.
+    // Null for a part of a split file, a checkpoint and an artifact (a start reads its own).
+    std::shared_ptr<const spec::RoundFacts> round_facts;
 };
 
 // The family a GGUF architecture converts to ("" when none): qwen35 -> qwen3_5_text, qwen35moe ->
@@ -122,6 +136,8 @@ struct PlanSourceFacts {
 // From a GGUF header (convert::parse_gguf_head). `file_bytes`: every file of the model together
 // (the split parts as listed, or the file's size); the weights are the tensor table's bytes when
 // the header is the whole model's (no split.count above 1), else `file_bytes` (FileSize).
+// PlanTargetShape::prompt_tail_calls is counted from the tokenizer, so only from a header parsed
+// with every array.
 [[nodiscard]] PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head,
                                                  std::uint64_t file_bytes);
 // The same from the metadata alone (ninferno-ui keeps it as JSON): weights `file_bytes`, FileSize.
@@ -189,20 +205,14 @@ void set_prompt_tail_calls_files_source(PromptTailCallsFilesSource source);
 [[nodiscard]] std::optional<models::DrafterStateShape>
 plan_drafter_state_of_config(const nlohmann::json& config, std::uint32_t target_hidden);
 
-// Every weight's parameters by the geometry (finish's count), the token table once more when the
-// head is untied: a split GGUF's, whose part 0 table leaves the tie and so the count unknown
-// (complete_split_gguf_head settles it). 0 without the geometry's active parameters.
-[[nodiscard]] double params_of_geometry(const PlanSourceFacts& facts, bool tied);
 // The same model at another quantization of `bytes` (a hub listing's row): the shape kept, the
 // weights replaced (basis as given), the bits-per-weight of the rule from the parameter count.
 [[nodiscard]] PlanSourceFacts with_weights(PlanSourceFacts facts, std::uint64_t bytes,
                                            runtime::WeightBasis basis);
 
-// A split GGUF's host table (PlanModelFacts::host_table_bytes) where the facts' model has one and
-// its tensor table did not say (a part 0 header): a Qwen4 quantization keeps its per-layer token
-// table (the engram) alone in its last part, `last_part_bytes` (unsloth's -0000N-of-0000N; its
-// header's few hundred bytes counted with it). Unchanged for any other model.
-[[nodiscard]] PlanSourceFacts with_host_table(PlanSourceFacts facts, std::uint64_t last_part_bytes);
+// Whether the model keeps a table a start places in host memory (PlanModelFacts::
+// host_table_bytes): Qwen4's engram.
+[[nodiscard]] bool has_host_table(const runtime::PlanModelFacts& model);
 
 // Whether this host shares its GPUs through WDDM (native Windows; WSL 2, /dev/dxg).
 [[nodiscard]] bool host_paravirtual();
@@ -233,6 +243,10 @@ struct PlanDeviceError : std::runtime_error {
 // plan has an automatic axis (runtime::plan_automatic_fit).
 [[nodiscard]] runtime::PlanDeviceFacts plan_device_of_cuda(int device, bool measure_free,
                                                            bool stack_reset = true);
+
+// Gives back what reading the CUDA device `device` holds on the card (its context, a tenth of a GiB
+// and more), for a process that goes on without it. Nothing of this process may be on the device.
+void release_plan_device(int device) noexcept;
 
 // The device from what NVML says (ninferno-ui): total bytes, name, compute capability; the driver
 // model this host's; `display` as NVML reports it (nullopt: unknown, taken as driving one under

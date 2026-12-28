@@ -62,9 +62,13 @@ Both use `attention_k_eq_v` and `attention_scale = 1`. The drafters' configs are
 the target they are loaded for; each check is a pairing the attention or head call would otherwise
 get wrong in silence:
 
-- MTP (`gemma4_assistant`): backbone width, vocabulary, sliding window, query heads and both
-  attention geometries equal the target's. The 26B drafter has 4 layers of width 1024; an optional
-  `head_rows` shortlist restricts its head, with `text/head_token_ids` naming each row's token.
+- MTP (`gemma4_assistant`): backbone width, vocabulary, sliding window and both attention
+  geometries equal the target's; the query heads are the drafter's own (E4B's has 4 over the 2 KV
+  heads its target reads with 8). Every drafter has 4 layers, of width 1024, for E2B and E4B 256;
+  an optional `head_rows` shortlist restricts its head, with `text/head_token_ids` naming each
+  row's token. The checkpoints of E2B and E4B carry an index of clusters over the head's rows
+  (`masked_embedding`), by which a phone scores 4,096 of them: it is left out here, a GPU reads
+  the head's shortlist in one matrix product.
 - DFlash (`gemma4_dflash`): width, vocabulary and `num_target_layers` equal the target's, and every
   tapped layer lies inside it. Five D128 grouped-query layers, block 16, sliding window 2048.
 
@@ -96,7 +100,7 @@ callers that only take an argmax (verify, greedy acceptance) use the uncapped he
 
 ## KV pools
 
-The target keeps BF16 `[D, capacity, kv_heads]` K and V planes per layer, in two pools:
+The target keeps `[D, capacity, kv_heads]` K and V planes per layer, in BF16 or one-byte rows, in two pools:
 
 - a sliding layer keeps a ring of `window + 256` slots: the first query of a call reaches
   `window - 1` keys back, so the ring holds every key any query of a call of up to 256 columns can
@@ -108,10 +112,13 @@ The target keeps BF16 `[D, capacity, kv_heads]` K and V planes per layer, in two
 - a full layer keeps a plane of `max_context` slots.
 
 Three kernels read them. A decode or verify call (up to 16 tokens) and a prompt's call have their
-own; with one-byte rows on `sm_89` and up a prompt under `fast` takes a third, which works on the
-stored codes (`gemma4/prompt.cuh`, DECISIONS 139). It rounds the attention weights to E4M3, so the
-exact profile keeps the second. Each of the two prompt kernels gives a token the same bits wherever
-the prompt is cut, for a call of one token as for one of thousands (DECISIONS 155).
+own; with one-byte rows on `sm_80` and up a prompt under `fast` takes a third, which works on the
+stored codes: E4M3 from `sm_89` on (`gemma4/prompt.cuh`, DECISIONS 139), int8 on RTX 30
+(`gemma4/prompt_int8.cuh`, DECISIONS 144), where the keys are stored in the Walsh-Hadamard basis. It
+rounds the attention weights to a byte, so the exact profile keeps the second. Each of the prompt
+kernels gives a token the same bits wherever the prompt is cut, for a call of one token as for one
+of thousands (DECISIONS 155). On RTX 30 a decode or verify call over int8 rows runs on the third
+too, its keys cut into splits and their sums joined as in the first.
 
 Under `k_eq_v` the full layers still store both planes: V is the unweighted, unrotated norm of the
 same projection. The MTP drafter owns no keys or values; it attends over the target's last sliding

@@ -2,6 +2,7 @@
 
 #include "ops/common/math.cuh"
 #include "ops/common/memory.cuh"
+#include "ops/common/score_id_order.cuh"
 #include "ops/common/warp.cuh"
 #include "ops/gemma4_moe/gemma4_moe_internal.h"
 #include "ops/linear/nvfp4/nvfp4_codec.cuh"
@@ -78,11 +79,11 @@ struct RouterPartials {
     int tokens;
 };
 
-// Every lane's four logits: experts lane, lane+32, lane+64, lane+96 of token t. The partials of
+// Each lane reads either four consecutive experts or four at stride 32. The partials of
 // all slices are loaded before any of them is added, so the read is one L2 round trip instead of
 // one a slice (at eleven slices the serial read cost a selection 6 us); the sums still run slice
 // by slice, in order, so the logits are unchanged. MaxSplits bounds router.splits.
-template <int MaxSplits = kMaxRouterSplits>
+template <int MaxSplits = kMaxRouterSplits, bool Contiguous = false>
 __device__ __forceinline__ void load_token_logits(const RouterPartials& router, int token,
                                                   float eps, float (&logit)[4]) {
     const int lane = static_cast<int>(threadIdx.x) & 31;
@@ -94,8 +95,16 @@ __device__ __forceinline__ void load_token_logits(const RouterPartials& router, 
             square_part[split] = router.square[split * router.tokens + token];
             const float* row =
                 router.dot + (static_cast<std::int64_t>(split) * router.tokens + token) * kExperts;
+            if constexpr (Contiguous) {
+                const float4 v     = load_vec<float4>(row + lane * 4);
+                dot_part[split][0] = v.x;
+                dot_part[split][1] = v.y;
+                dot_part[split][2] = v.z;
+                dot_part[split][3] = v.w;
+            } else {
 #pragma unroll
-            for (int item = 0; item < 4; ++item) { dot_part[split][item] = row[lane + 32 * item]; }
+                for (int i = 0; i < 4; ++i) dot_part[split][i] = row[lane + 32 * i];
+            }
         }
     }
     float square = 0.0F;
@@ -111,6 +120,59 @@ __device__ __forceinline__ void load_token_logits(const RouterPartials& router, 
     const float factor = kInverseSqrtHidden / sqrtf(square / static_cast<float>(kHidden) + eps);
 #pragma unroll
     for (int item = 0; item < 4; ++item) { logit[item] = dot[item] * factor; }
+}
+
+// Contiguous groups put lower expert IDs in earlier lanes. Resolve a tied
+// maximum with a ballot, then the first matching slot in the elected lane.
+// Only the ranking keys are canonicalized. Keep raw logits for the softmax.
+template <int Splits>
+__device__ __forceinline__ int publish_group_rank(RouterPartials router, int token, float eps,
+                                                  const float* expert_scale, int* ids,
+                                                  float* weights) {
+    static_assert(kExperts == 128 && kTopK == 8);
+    const int lane = threadIdx.x & 31;
+    float logits[4];
+    load_token_logits<Splits, true>(router, token, eps, logits);
+    unsigned keys[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) keys[i] = ordered_score_bits(logits[i]);
+    float first = 0.0F, selected = 0.0F, denominator = 0.0F;
+    int id = 0;
+#pragma unroll
+    for (int rank = 0; rank < kTopK; ++rank) {
+        const unsigned local = max(max(keys[0], keys[1]), max(keys[2], keys[3]));
+        unsigned best        = local;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        best = __reduce_max_sync(kFullWarpMask, best);
+#else
+#    pragma unroll
+        for (int d = 16; d; d >>= 1) best = max(best, __shfl_xor_sync(kFullWarpMask, best, d));
+#endif
+        const int owner = __ffs(__ballot_sync(kFullWarpMask, local == best)) - 1;
+        const int slot  = keys[0] == local ? 0 : keys[1] == local ? 1 : keys[2] == local ? 2 : 3;
+        float value     = 0.0F;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            if (i == slot) {
+                value = logits[i];
+                if (lane == owner) keys[i] = 0; // Lower than the key for -infinity.
+            }
+        }
+        const int winner  = owner * 4 + __shfl_sync(kFullWarpMask, slot, owner);
+        const float score = __shfl_sync(kFullWarpMask, value, owner);
+        if (rank == 0) first = score;
+        denominator += expf(score - first);
+        if (rank == lane) {
+            id       = winner;
+            selected = score;
+        }
+    }
+    if (lane < kTopK) {
+        const int assignment = token * kTopK + lane;
+        ids[assignment]      = id;
+        weights[assignment]  = expf(selected - first) / denominator * expert_scale[id];
+    }
+    return id;
 }
 
 // The warp-wide top-8 of 128 logits held four a lane. Every lane ends with the

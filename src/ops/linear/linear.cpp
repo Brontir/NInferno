@@ -391,10 +391,11 @@ bool dispatch_linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy
     // shape's own kernels otherwise.
     const detail::LinearDecision decision = detail::linear_decision(w, policy, x.ne[1]);
     policy                                = decision.policy;
-    // A call without a workspace (linear_pair's two, the A16 form) keeps the shape's own kernels
-    // where the ring tile, which adds its parts up in one, would have taken it.
-    const bool own = decision.claim == detail::LinearClaim::Owned ||
-                     (decision.claim == detail::LinearClaim::RingVerify && workspace == nullptr);
+    // A call without a workspace (linear_pair's two, the A16 form) keeps the shape's own kernels in
+    // all the band of the ring tile, which adds its parts up in one.
+    const bool band = decision.claim == detail::LinearClaim::RingVerify ||
+                      decision.claim == detail::LinearClaim::RingBand;
+    const bool own = decision.claim == detail::LinearClaim::Owned || (band && workspace == nullptr);
     if (!own && detail::generic::supports(w)) {
         if (decision.claim == detail::LinearClaim::OwnedPrefillW4a8) {
             detail::generic::record_projection_route("linear", "w4a8", x.ne[1], w.n, w.k);

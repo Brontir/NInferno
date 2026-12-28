@@ -39,6 +39,7 @@ private:
     DeviceContext& device_;
     std::int32_t max_drafts_;
     DeviceBuffer draft_ids_;  // I32 [max_drafts + 1]
+    const std::int32_t* mapped_ = nullptr;
     PinnedHostBuffer staged_; // I32 [max_drafts]
 };
 

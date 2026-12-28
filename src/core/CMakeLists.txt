@@ -48,6 +48,7 @@ add_library(ninferno_core_host STATIC
   sha256.cpp
   tensor.cpp
   kernel_occupancy.cpp
+  weight_walk_shape.cpp
 )
 ninferno_internal_includes(ninferno_core_host)
 target_include_directories(ninferno_core_host PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
@@ -72,6 +73,8 @@ endif()
 add_library(ninferno_core STATIC
   arena.cu
   device.cu
+  kernel_recording.cpp
+  board_heat.cpp
   device_class.cpp
   per_device.cpp
   device_traits.cpp
@@ -82,6 +85,7 @@ add_library(ninferno_core STATIC
   cyclic_kv_cache.cpp
   host_kv_arena.cpp
   host_memory.cpp
+  host_pages.cpp
   paged_kv_cache.cpp
   linear_attention_state.cpp
   decode_graph.cpp

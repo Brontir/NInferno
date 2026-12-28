@@ -10,6 +10,7 @@
 
 #include "convert/gguf_request.h"
 #include "convert/gguf.h"
+#include "convert/gguf_resources.h"
 #include "convert/pyjson.h"
 
 #include <cstddef>
@@ -115,7 +116,8 @@ public:
     // Deallocate shard bytes (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE). Destroys the source.
     void punch(std::size_t shard, std::uint64_t offset, std::uint64_t bytes) const;
 
-    // The parsed GGUF file (the first split) when this checkpoint is one, else null.
+    // The parsed GGUF file (the first split) when this checkpoint is one, else null: its long
+    // arrays lie in place (GgufArrays::InPlace), in the file mapped here.
     [[nodiscard]] const GgufFile* gguf() const noexcept {
         return gguf_.empty() ? nullptr : &gguf_.front();
     }
@@ -133,14 +135,13 @@ public:
     }
 
     // Frontend resources a GGUF checkpoint's metadata rebuilds (gguf_resources.h), by role, and
-    // what was rebuilt or could not be; empty for a safetensors checkpoint.
-    [[nodiscard]] const std::map<std::string, std::string>& rebuilt_resources() const noexcept {
-        return rebuilt_resources_;
+    // what was rebuilt or could not be; empty for a safetensors checkpoint. Rebuilt when they are
+    // first asked for: it takes longer than all else of opening one.
+    [[nodiscard]] const std::map<std::string, std::string>& rebuilt_resources() const {
+        return rebuilt().files;
     }
 
-    [[nodiscard]] const std::vector<std::string>& rebuilt_notes() const noexcept {
-        return rebuilt_notes_;
-    }
+    [[nodiscard]] const std::vector<std::string>& rebuilt_notes() const { return rebuilt().notes; }
 
 private:
     struct Shard {
@@ -159,6 +160,7 @@ private:
     void attach_mtp_sidecar(const std::filesystem::path& first);
     void map_file(Shard& shard);
     const TensorInfo* find(std::string_view name) const;
+    const RebuiltResources& rebuilt() const;
 
     std::filesystem::path root_;
     std::string path_string_;
@@ -170,8 +172,8 @@ private:
     std::vector<GgufFile> gguf_;
     std::vector<std::string> mapping_notes_;
     std::string mapper_;
-    std::map<std::string, std::string> rebuilt_resources_;
-    std::vector<std::string> rebuilt_notes_;
+    mutable std::once_flag rebuilt_once_;
+    mutable RebuiltResources rebuilt_;
     mutable std::mutex pinned_mutex_;
     mutable std::set<const TensorInfo*> pinned_;
 };

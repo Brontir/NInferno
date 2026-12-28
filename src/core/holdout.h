@@ -5,7 +5,8 @@
 // checked that the fit did not see. The record has three states, so a test can tell a constant
 // whose holdout is declared absent from one that was forgotten:
 //   Unset    nothing was written (the default: a fitted constant with it fails its test);
-//   Checked  boards or models left out of the fit, a metric and the error seen on them;
+//   Checked  boards or models left out of the fit, a metric and the error seen on them, by a script
+//            under tools/fits/ or a test of the repository (`source`);
 //   None     no held-out check the repository can reproduce, said plainly with the reason: either
 //            the constant was fitted and checked on the same data (Holdout::none), or it was
 //            held out once but that check's data is not in the repository (Holdout::quoted,

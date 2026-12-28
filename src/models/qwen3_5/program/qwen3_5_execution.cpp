@@ -143,6 +143,7 @@ Qwen35Execution::Qwen35Execution(const execution::Parameters& parameters)
                                                      ? models::StateFamily::Qwen4
                                                      : models::StateFamily::Qwen35) &&
                             !execution::debug_prefill_cuts_set(),
+          .heads_write_image = parameters.model.config().text.qwen4.has_value(),
       },
       invariant_(parameters.model.options().activations == ActivationMode::Exact) {}
 

@@ -4,7 +4,8 @@
 // (the second after a partial commit, so it rewrites the rejected rows' ranks and pools) and
 // checks: the indexer queries and pooled keys; the scores; the selection exactly against the tie
 // rule applied to the kernel's scores and within score ties of the FP64 selection; the row masks;
-// both attentions against FP64 attention over J(r); the committed tail.
+// both attentions against FP64 attention over J(r); the committed tail. Before each round every
+// sequence's last token gets another key, as an MTP block's does at a resume.
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/paged_kv_cache.h"
@@ -27,7 +28,9 @@
 #include <numeric>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -94,6 +97,7 @@ struct Case {
     std::uint32_t seed     = 1;
     int heads              = kHq; // query heads: 16 (Qwen4-35B-A3B) or 24 (Qwen3.8-Flash-Next)
     bool exact             = false; // under the invariant route profile (--activations exact)
+    bool poison_pages      = false;
 };
 
 // Host copy of one sequence's inputs, by rank.
@@ -144,6 +148,10 @@ struct Fixture {
         case KvCacheStorage::BFloat16:
             d_kpages = DeviceBuffer(vectors * kD * 2);
             d_vpages = DeviceBuffer(vectors * kD * 2);
+            if (c.poison_pages) {
+                d_kpages.fill(0xff);
+                d_vpages.fill(0xff);
+            }
             break;
         case KvCacheStorage::Fp8E4M3Row256:
             d_kpages = DeviceBuffer(vectors * kD);
@@ -337,6 +345,52 @@ struct Fixture {
         }
     }
 
+    // The tail of row b's sequence: the members of its last token's pool and the first one's place.
+    void check_tail(int b, const std::string& label) {
+        const auto keys     = from_device<std::uint16_t>(d_tail.p, std::size_t(128) * 4 * batch);
+        const auto position = from_device<std::int32_t>(d_tail_pos.p, std::size_t(axes) * batch);
+        const int next = seqs[b].committed, head = std::max(next - 1, 0) / 4 * 4;
+        for (int r = head; r < next; ++r)
+            for (int d = 0; d < 128; ++d)
+                check(bf16_to_f32(keys[(std::size_t(b) * 4 + r % 4) * 128 + d]) ==
+                          seqs[b].raw_k[std::size_t(r) * 128 + d],
+                      label + ": tail key");
+        for (int a = 0; a < axes && next > 0; ++a)
+            check(position[b * axes + a] == rope_pos(head, a), label + ": tail position");
+    }
+
+    // Every sequence's last committed token gets another raw key, in a call that begins at it, as
+    // an MTP block's row does when the token after it turns out to be another one. The next round
+    // checks the pools.
+    void rewrite_last(const std::string& label, cudaStream_t stream) {
+        std::vector<int> pos(batch), rope(std::size_t(batch) * axes);
+        std::vector<float> index_k;
+        for (int b = 0; b < batch; ++b) {
+            pos[b] = seqs[b].committed - 1;
+            generate(b, pos[b], pos[b] + 1);
+            for (int a = 0; a < axes; ++a) rope[std::size_t(a) * batch + b] = rope_pos(pos[b], a);
+            index_k.insert(index_k.end(), seqs[b].raw_k.end() - 128, seqs[b].raw_k.end());
+        }
+        const std::vector<float> zeros(std::size_t(batch) * 512, 0.0F);
+        auto d_iq  = upload_bf16(zeros.data(), zeros.size()),
+             d_ik  = upload_bf16(index_k.data(), index_k.size());
+        auto d_pos = to_device_i32(pos), d_rope = to_device_i32(rope),
+             d_one = to_device_i32(std::vector<int>(batch, 1));
+        DeviceBuffer d_query(std::size_t(batch) * 512 * 4);
+        const ops::Qwen4QsaRows rows{Tensor(d_pos.p, DType::I32, {1, batch}),
+                                     Tensor(d_rope.p, DType::I32, {1, batch, axes}), Tensor{},
+                                     Tensor(d_table_rows.p, DType::I32, {batch})};
+        const Tensor keys(d_ik.p, DType::BF16, {128, 1, batch});
+        const auto cache = index_cache();
+        Tensor query(d_query.p, DType::FP32, {128, 4, 1, batch});
+        ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, 1, batch}), keys, norms(),
+                                     rows, cache, query, stream);
+        ops::qwen4_qsa_commit({&keys, 1}, {&cache, 1}, rows, Tensor(d_one.p, DType::I32, {batch}),
+                              stream);
+        cuda_synchronize(stream);
+        for (int b = 0; b < batch; ++b) check_tail(b, label);
+    }
+
     // The rows the FP64 reference takes: all of a call of up to 128; of a wider one both ends and
     // every seventh between, so each place of a group of 8 or 16 rows.
     bool referenced(int row, int live) const {
@@ -393,6 +447,8 @@ struct Fixture {
         DeviceBuffer d_query(std::size_t(batch) * width * 512 * 4);
         Tensor query(d_query.p, DType::FP32, {128, 4, width, batch});
         const auto cache = index_cache();
+        const std::size_t pool_values = std::size_t(128) * 16 * physical_pages;
+        const auto pools_before       = from_device<std::uint16_t>(d_pooled.p, pool_values);
         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, batch}),
                                      Tensor(d_ik.p, DType::BF16, {128, width, batch}), norms(),
                                      rows, cache, query, stream);
@@ -432,8 +488,20 @@ struct Fixture {
         }();
         const int pools = e[0], words = e[2];
         auto h_query = from_device<float>(d_query.p, std::size_t(batch) * width * 512);
-        auto h_pooled =
-            from_device<std::uint16_t>(d_pooled.p, std::size_t(128) * 16 * physical_pages);
+        auto h_pooled = from_device<std::uint16_t>(d_pooled.p, pool_values);
+        // Keys without queries (a prompt's columns no attention asks for) leave the same pools.
+        CUDA_CHECK(cudaMemcpyAsync(d_pooled.p, pools_before.data(), 2 * pool_values,
+                                   cudaMemcpyHostToDevice, stream));
+        Tensor no_query;
+        ops::qwen4_qsa_index_prepare(Tensor{}, Tensor(d_ik.p, DType::BF16, {128, width, batch}),
+                                     norms(), rows, cache, no_query, stream);
+        cuda_synchronize(stream);
+        check(from_device<std::uint16_t>(d_pooled.p, pool_values) == h_pooled,
+              label + ": the pools of a call without queries");
+        if (selection.scores.ne[1] < width) {
+            check(false, label + ": FP64 comparison needs the scores of every row in one tile");
+            return;
+        }
         auto h_scores                = from_device<float>(selection.scores.data,
                                                           std::size_t(std::max(pools, 1)) * width * batch);
         auto h_bits                  = from_device<std::uint32_t>(selection.row_blocks.data,
@@ -468,6 +536,21 @@ struct Fixture {
         for (int b = 0; b < batch; ++b) {
             const int L = first[b], V = valid[b];
             const int* tb = table.data() + b * logical_pages;
+            // Check the append independently of the attention reference, which decodes
+            // the device cache and would otherwise agree with a missed write.
+            if (c.storage == KvCacheStorage::BFloat16) {
+                bool written = true;
+                for (int i = 0; i < V; ++i)
+                    for (int head = 0; head < kHkv; ++head)
+                        for (int d = 0; d < kD; ++d) {
+                            const int rank = L + i;
+                            const auto src = (std::size_t(rank) * kHkv + head) * kD + d;
+                            written &= cache_value(h_k, h_ks, b, rank, head, d) == seqs[b].k[src];
+                            written &= std::abs(value_value(h_v, h_vs, b, rank, head, d) -
+                                                seqs[b].v[src]) <= 0x1p-25;
+                        }
+                check(written, label + ": BF16 cache append of sequence " + std::to_string(b));
+            }
             // Pooled keys of every complete pool of the live prefix.
             const int n_pools = (L + V) / 4;
             std::vector<std::vector<double>> kernel_pool(n_pools), oracle_pools(n_pools);
@@ -623,22 +706,130 @@ struct Fixture {
         ops::qwen4_qsa_commit({&ik, 1}, {&cache, 1}, rows,
                               Tensor(d_committed.p, DType::I32, {batch}), stream);
         cuda_synchronize(stream);
-        auto h_tail = from_device<std::uint16_t>(d_tail.p, std::size_t(128) * 4 * batch);
-        auto h_tpos = from_device<std::int32_t>(d_tail_pos.p, std::size_t(axes) * batch);
         for (int b = 0; b < batch; ++b) {
-            const int next = first[b] + committed[b], head = next / 4 * 4;
-            for (int r = head; r < next; ++r)
-                for (int d = 0; d < 128; ++d)
-                    check(bf16_to_f32(h_tail[(std::size_t(b) * 4 + r % 4) * 128 + d]) ==
-                              seqs[b].raw_k[std::size_t(r) * 128 + d],
-                          label + ": tail key");
-            if (next % 4)
-                for (int a = 0; a < axes; ++a)
-                    check(h_tpos[b * axes + a] == rope_pos(head, a), label + ": tail position");
-            seqs[b].committed = next;
+            seqs[b].committed = first[b] + committed[b];
+            check_tail(b, label);
         }
     }
 };
+
+// Complete the first pool from one, two or three retained keys. A fourth, inactive
+// request must neither write the poisoned cache nor leave a nonzero query.
+int check_prepare_tails(cudaStream_t stream) {
+    constexpr int batch = 4, width = 3, axes = 3;
+    Case c;
+    c.width    = width;
+    c.axes     = axes;
+    c.contexts = {4, 4, 4, 4};
+    c.seed     = 4445;
+    Fixture f(c);
+    std::vector<int> valid{3, 2, 1, 0}, pos(batch * width), rope(batch * width * axes);
+    std::vector<float> in(batch * width * 128);
+    for (int b = 0; b < batch; ++b) {
+        const int first = b == 3 ? 1 : b + 1;
+        f.generate(b, 0, first + width);
+        f.build_history(b, first, stream);
+        for (int i = 0; i < width; ++i) {
+            const int col = b * width + i;
+            pos[col]      = first + i;
+            for (int a = 0; a < axes; ++a) rope[a * batch * width + col] = f.rope_pos(first + i, a);
+            std::copy_n(f.seqs[b].raw_k.data() + (first + i) * 128, 128, in.data() + col * 128);
+        }
+    }
+    const auto iq = bf16_random(batch * width * 512, f.rng, -1.0F, 1.0F);
+    const auto dq = upload_bf16(iq.data(), iq.size()), dk = upload_bf16(in.data(), in.size());
+    const auto dp = to_device_i32(pos), dr = to_device_i32(rope), dv = to_device_i32(valid);
+    const ops::Qwen4QsaRows rows{
+        Tensor(dp.p, DType::I32, {width, batch}), Tensor(dr.p, DType::I32, {width, batch, axes}),
+        Tensor(dv.p, DType::I32, {batch}), Tensor(f.d_table_rows.p, DType::I32, {batch})};
+    DeviceBuffer output(iq.size() * sizeof(float));
+    Tensor query(output.p, DType::FP32, {128, 4, width, batch});
+    ops::qwen4_qsa_index_prepare(Tensor(dq.p, DType::BF16, {128, 4, width, batch}),
+                                 Tensor(dk.p, DType::BF16, {128, width, batch}), f.norms(), rows,
+                                 f.index_cache(), query, stream);
+    cuda_synchronize(stream);
+    const auto q     = from_device<float>(output.p, iq.size());
+    const auto pools = from_device<std::uint16_t>(f.d_pooled.p, f.d_pooled.bytes / 2);
+    std::vector<double> expected(q.size(), 0.0);
+    int errors = 0;
+    for (int b = 0; b < batch; ++b) {
+        const int offset = f.table[b * f.logical_pages] * 16 * 128;
+        if (valid[b]) {
+            std::vector<double> got(128);
+            for (int d = 0; d < 128; ++d) got[d] = bf16_to_f32(pools[offset + d]);
+            errors += verify_pointwise("prepare tail", got, f.oracle_pool(b, 0), {1.0e-3, 8.0e-3});
+        } else {
+            for (int d = 0; d < 128; ++d) errors += pools[offset + d] != 0x7f7f;
+        }
+        for (int i = 0; i < valid[b]; ++i) {
+            const int col = b * width + i;
+            int p[axes];
+            for (int a = 0; a < axes; ++a) p[a] = rope[a * batch * width + col];
+            const auto ref =
+                oq::index_query(iq.data() + col * 512, f.q_norm.data(), kEps, p, axes, kTheta);
+            std::copy_n(ref.begin(), 512, expected.begin() + col * 512);
+        }
+    }
+    return errors + verify_pointwise("prepare query", std::vector<double>(q.begin(), q.end()),
+                                     expected, {1.0e-4, 1.0e-4});
+}
+
+// Several layers can commit together. One unaligned layer sends the whole call down
+// the scalar path. Both layouts must keep the previous members of a partial pool.
+int check_commit_layers(cudaStream_t stream, ops::Qwen4QsaCount count) {
+    constexpr int width = 4, batch = 4;
+    Case c;
+    c.width    = width;
+    c.contexts = {4, 4, 4, 4};
+    c.axes     = 3;
+    Fixture a(c), b(c);
+    std::vector<int> pos(width * batch), rope(3 * width * batch);
+    for (int i = 0; i < width * batch; ++i) {
+        pos[i] = i / width + i % width;
+        for (int axis = 0; axis < 3; ++axis) rope[axis * width * batch + i] = 100 + 11 * axis + i;
+    }
+    const auto dp = to_device_i32(pos), dr = to_device_i32(rope);
+    const int anchor = count == ops::Qwen4QsaCount::Drafts ? 1 : 0;
+    const auto dc    = to_device_i32(std::vector<int>{4 - anchor, 2 - anchor, -anchor, 3 - anchor});
+    const ops::Qwen4QsaRows rows{Tensor(dp.p, DType::I32, {width, batch}),
+                                 Tensor(dr.p, DType::I32, {width, batch, 3}), Tensor{},
+                                 Tensor(a.d_table_rows.p, DType::I32, {batch})};
+    constexpr int size = 128 * width * batch;
+    std::vector<std::uint16_t> data(2 * size + 1);
+    std::iota(data.begin(), data.end(), std::uint16_t(1));
+    auto d  = to_device(data);
+    auto* p = static_cast<std::uint16_t*>(d.p);
+    const ops::Qwen4QsaIndexCache caches[]{a.index_cache(), b.index_cache()};
+    int errors = 0;
+    for (int offset : {0, 1}) {
+        const Tensor keys[]{Tensor(p, DType::BF16, {128, width, batch}),
+                            Tensor(p + size + offset, DType::BF16, {128, width, batch})};
+        for (auto* f : {&a, &b}) {
+            f->d_tail.fill(0);
+            f->d_tail_pos.fill(0);
+        }
+        ops::qwen4_qsa_commit(keys, caches, rows, Tensor(dc.p, DType::I32, {batch}), stream, count);
+        cuda_synchronize(stream);
+        for (auto* f : {&a, &b}) {
+            const auto tail      = from_device<std::uint16_t>(f->d_tail.p, size);
+            const auto positions = from_device<int>(f->d_tail_pos.p, batch * 3);
+            // Accepted source row, or -1 for an untouched cache row.
+            constexpr int src[] = {0, 1, 2, 3, -1, 4, 5, -1, -1, -1, -1, -1, 13, 14, -1, -1};
+            const int start     = f == &a ? 0 : size + offset;
+            for (int row = 0; row < 16; ++row)
+                for (int i = 0; i < 128; ++i)
+                    errors += tail[128 * row + i] !=
+                              (src[row] < 0 ? 0 : data[start + 128 * src[row] + i]);
+            for (int r = 0; r < batch; ++r)
+                for (int axis = 0; axis < 3; ++axis) {
+                    const int col = src[width * r];
+                    errors +=
+                        positions[r * 3 + axis] != (col < 0 ? 0 : rope[axis * width * batch + col]);
+                }
+        }
+    }
+    return errors;
+}
 
 int run_case(const Case& c, DeviceExecutionView execution) {
     const ops::ScopedInvariantRoutes routes(c.exact);
@@ -650,7 +841,9 @@ int run_case(const Case& c, DeviceExecutionView execution) {
         f.generate(b, 0, L);
         f.build_history(b, L, execution.stream);
     }
+    f.rewrite_last(c.name + " after its history", execution.stream);
     f.round(1, valid, execution);
+    f.rewrite_last(c.name + " between the rounds", execution.stream);
     f.round(2, valid, execution);
     const double seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -783,7 +976,7 @@ struct BenchTimes {
 };
 
 BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionView execution,
-                      float spread = 0.1F, int heads = kHq) {
+                      float spread = 0.1F, int heads = kHq, bool mask_only = false) {
     Case c;
     c.name     = "bench";
     c.width    = width;
@@ -836,7 +1029,7 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
     // Each call starts with a cold L2 (a decode step streams the other layers' weights between two
     // attention layers): 128 MB written before every timed call.
     DeviceBuffer flush(std::size_t(128) << 20);
-    const auto time = [&](auto&& fn) {
+    const auto time = [&](auto&& fn, bool select_only = false) {
         for (int i = 0; i < 3; ++i) fn();
         // Timed as a CUDA Graph, as the engine runs a round.
         cudaGraph_t graph;
@@ -846,6 +1039,16 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
         fn();
         cuda_check(cudaStreamEndCapture(execution.stream, &graph), "end capture");
         cuda_check(cudaGraphInstantiate(&exec, graph, 0), "instantiate");
+        if (select_only) {
+            // A single tile is a score kernel followed by selection. Warm-up left exactly
+            // these scores in the buffer. With multiple tiles they'd overwrite one another.
+            std::size_t nodes = 0, roots = 1;
+            cudaGraphNode_t score{};
+            cuda_check(cudaGraphGetNodes(graph, nullptr, &nodes), "index nodes");
+            cuda_check(cudaGraphGetRootNodes(graph, &score, &roots), "index root");
+            if (nodes != 2 || roots != 1) throw std::logic_error("expected score then selection");
+            cuda_check(cudaGraphNodeSetEnabled(exec, score, 0), "disable score");
+        }
         cudaEvent_t a, b;
         cudaEventCreate(&a);
         cudaEventCreate(&b);
@@ -867,14 +1070,21 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
         cudaGraphDestroy(graph);
         return total * 1000.0F / kIters;
     };
-    const float t_prepare = time([&] {
+    const auto prepare = [&] {
         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, 1}),
                                      Tensor(d_ik.p, DType::BF16, {128, width, 1}), f.norms(), rows,
                                      cache, query, execution.stream);
-    });
-    const float t_select =
-        time([&] { ops::qwen4_qsa_index_select(query, rows, cache, sel, execution.stream); });
-    const bool sparse    = width <= ops::kQwen4QsaMaxSparseRows;
+    };
+    if (mask_only) prepare();
+    const float t_prepare = mask_only ? 0.0F : time(prepare);
+    const auto select     = [&] {
+        ops::qwen4_qsa_index_select(query, rows, cache, sel, execution.stream);
+    };
+    const float t_select = time(select);
+    if (mask_only && sel.scores.ne[1] == width) {
+        std::printf("selector only %.2f us\n", time(select, true));
+    }
+    const bool sparse    = !mask_only && width <= ops::kQwen4QsaMaxSparseRows;
     const float t_sparse = !sparse ? 0.0F : time([&] {
         ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, sel, f.kv_view(), arena, out, execution);
     });
@@ -890,7 +1100,7 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
         ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, sel, f.kv_view(), env, arena, out,
                                         execution);
     });
-    const float t_dense  = !has_dense ? 0.0F : time([&] {
+    const float t_dense  = mask_only || !has_dense ? 0.0F : time([&] {
         ops::causal_softmax_attention(qt, kt, vt, rows.positions, Tensor{}, rows.table_rows,
                                        {256, 16, 2}, 0.0625F, f.kv_view(), env, arena, out,
                                        execution);
@@ -899,6 +1109,11 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
     const char* name = storage == KvCacheStorage::BFloat16        ? "bf16"
                        : storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8"
                                                                   : "int8";
+    if (mask_only) {
+        std::printf("bench %s ctx %6d T %2d H %d: select %6.1f us masked %6.1f us\n", name, context,
+                    width, heads, t_select, t_masked);
+        return {0, t_select, 0, 0, t_masked, 0};
+    }
     std::printf("bench %s ctx %6d T %2d H %d: prepare %6.1f us select %6.1f us sparse %6.1f us "
                 "masked %6.1f us | QSA chain %6.1f us | dense %6.1f us\n",
                 name, context, width, heads, t_prepare, t_select, t_sparse, t_masked, t_chain,
@@ -942,7 +1157,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     // --bench CTX ROWS bf16|fp8|int8 [SPREAD [exact|fast [HEADS]]]
-    if (only == "--bench" && argc >= 5) {
+    // --bench-mask takes the same arguments and times only selection and masked attention.
+    if ((only == "--bench" || only == "--bench-mask") && argc >= 5) {
         const std::string st = argv[4];
         const ops::ScopedInvariantRoutes routes(argc >= 7 && std::string(argv[6]) == "exact");
         bench_case(std::atoi(argv[2]), std::atoi(argv[3]),
@@ -950,7 +1166,7 @@ int main(int argc, char** argv) {
                    : st == "int8" ? KvCacheStorage::Int8Group64
                                   : KvCacheStorage::BFloat16,
                    execution, argc >= 6 ? std::strtof(argv[5], nullptr) : 0.1F,
-                   argc >= 8 ? std::atoi(argv[7]) : kHq);
+                   argc >= 8 ? std::atoi(argv[7]) : kHq, only == "--bench-mask");
         cuda_check(cudaStreamDestroy(stream), "stream destroy");
         return 0;
     }
@@ -1032,13 +1248,42 @@ int main(int argc, char** argv) {
         }
     {
         Case c;
+        {
+            Case probe;
+            probe.name     = "split_sum_gate";
+            probe.width    = 2;
+            probe.contexts = {1061, 1031};
+            probe.valid    = {2, 1};
+            probe.axes     = 1;
+            probe.heads    = 24;
+            probe.storage  = KvCacheStorage::BFloat16;
+            probe.gate     = true;
+            probe.seed     = 4448;
+            cases.push_back(probe);
+        }
         c.name     = "ties_ctx6000_T4_B2";
+        c.poison_pages = true;
         c.width    = 4;
         c.contexts = {6000, 4003};
         c.ties     = true;
         c.seed     = seed++;
         cases.push_back(c);
+        {
+            // Reserve the invariant split grid with a single live tile.
+            Case probe;
+            probe.name     = "fp8_one_live_split";
+            probe.width    = 2;
+            probe.contexts = {17, 23};
+            probe.valid    = {2, 1};
+            probe.heads    = 24;
+            probe.storage  = KvCacheStorage::Fp8E4M3Row256;
+            probe.gate     = true;
+            probe.exact    = true;
+            probe.seed     = 9179;
+            cases.push_back(probe);
+        }
         c.name     = "mrope_gate_ctx3000_T16_B2";
+        c.poison_pages = false;
         c.width    = 16;
         c.contexts = {3000, 2700};
         c.ties     = false;
@@ -1054,6 +1299,19 @@ int main(int argc, char** argv) {
         c.gate     = false;
         c.seed     = seed++;
         cases.push_back(c);
+        {
+            Case probe;
+            probe.name     = "rotate_fp8_24";
+            probe.width    = 2;
+            probe.contexts = {33, 65};
+            probe.valid    = {2, 1};
+            probe.axes     = 1;
+            probe.heads    = 24;
+            probe.storage  = KvCacheStorage::Fp8E4M3Row256;
+            probe.gate     = true;
+            probe.seed     = 4447;
+            cases.push_back(probe);
+        }
         // Quantized prefill through the masked op (16-row chunks): a partial last chunk, an inert
         // tail of the second sequence and the gate.
         for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64}) {
@@ -1067,10 +1325,30 @@ int main(int argc, char** argv) {
             c.seed     = seed++;
             cases.push_back(c);
         }
-        // Wide quantized prefill: INT8 on the row kernel, FP8 above on the dense prompt kernel with
-        // the key mask (masked_attention.cu dense_masked_takes); on sm < 80 the union-sparse kernel
-        // serves both (240 groups of 8 rows: one split a group on 60 SMs, the output written by the
-        // main kernel, no merge).
+        // FP8 on both sides of masked_attention.cu's dense_masked_takes: the union-sparse kernel
+        // has the first call of a pair, the dense prompt kernel with the key mask the second.
+        for (const auto [context, width] : {std::pair{3000, 40},
+                                            {3000, 48},
+                                            {9000, 48},
+                                            {8000, 48},
+                                            {20000, 2048},
+                                            {17000, 2048}}) {
+            c.name     = "fp8_prefill_ctx" + std::to_string(context) + "_T" + std::to_string(width);
+            c.width    = width;
+            c.contexts = {context};
+            c.valid    = {};
+            if (width < 64) { // a second row, shorter, with an inert tail
+                c.contexts.push_back(context - 900);
+                c.valid = {width, width / 2};
+            }
+            c.storage = KvCacheStorage::Fp8E4M3Row256;
+            c.gate    = true;
+            c.seed    = seed++;
+            cases.push_back(c);
+        }
+        // Wide quantized prefill: INT8 on the row kernel; on sm < 80 the union-sparse kernel serves
+        // it (240 groups of 8 rows: one split a group on 60 SMs, the output written by the main
+        // kernel, no merge).
         c.name     = "int8_prefill_ctx2600_T1920_B1";
         c.width    = 1920;
         c.contexts = {2600};
@@ -1104,6 +1382,39 @@ int main(int argc, char** argv) {
                 h.seed    = seed++;
                 cases.push_back(h);
             }
+        // A complete set of 512 pools and a partial final word, plus a short row.
+        // Cross the last accepted capacity in the same fixture.
+        for (const int total : {2048, 2051, 2052}) {
+            Case h;
+            h.name     = "h24_pool_boundary_" + std::to_string(total);
+            h.width    = 5;
+            h.contexts = {total - h.width, 127};
+            h.valid    = {h.width, 2};
+            h.heads    = 24;
+            h.seed     = 5050 + total;
+            cases.push_back(h);
+        }
+        // One active row per pool group and short query tiles with an unused row.
+        for (const int width : {2, 3, 4}) {
+            Case h;
+            h.name     = "short_score_grid_" + std::to_string(width);
+            h.width    = width;
+            h.contexts = {4099, 2801};
+            h.valid    = {width, width - 1};
+            h.heads    = 24;
+            h.seed     = 2050 + width;
+            cases.push_back(h);
+        }
+        // Decode scores across the two-way and four-way head split.
+        for (const int context : {3000, 10020}) {
+            Case h;
+            h.name     = "head_score_grid_" + std::to_string(context);
+            h.width    = 1;
+            h.contexts = {context};
+            h.heads    = 24;
+            h.seed     = 870 + context;
+            cases.push_back(h);
+        }
         // Below the dense context (2051 keys) every block is selected: Flash-Next runs these
         // through the union-sparse kernel too (the dense causal kernels have no 24/2 instance).
         for (const int width : {1, 8, 45}) {
@@ -1149,6 +1460,38 @@ int main(int argc, char** argv) {
         c.gate     = false;
         c.seed     = seed++;
         cases.push_back(c);
+        // Partial score words straddling both register-capacity boundaries.
+        for (const int total : {4095, 4099, 4100, 8195, 8196}) {
+            Case h;
+            h.name     = "pool_registers_" + std::to_string(total);
+            h.width    = 3;
+            h.contexts = {total - h.width};
+            h.heads    = 24;
+            h.seed     = 4120 + total;
+            cases.push_back(h);
+        }
+        // A partial boundary bin must take the lowest positions across warps.
+        for (const int total : {2111, 4099, 7429}) {
+            Case h;
+            h.name     = "pool_ties_" + std::to_string(total);
+            h.width    = 4;
+            h.contexts = {total - h.width, 2019};
+            h.valid    = {h.width, 1};
+            h.ties     = true;
+            h.seed     = 4420 + total;
+            cases.push_back(h);
+        }
+        // A row with over 16384 visible pools needs the streaming selection. Exercise
+        // ties cut in pool order, the boundary within one call, and a partial final word.
+        for (const bool ties : {true, false}) {
+            Case h;
+            h.name     = ties ? "ties_ctx65549_T4" : "stream_ctx65542_T4";
+            h.width    = 4;
+            h.contexts = {ties ? 65549 : 65542};
+            h.ties     = ties;
+            h.seed     = ties ? 4301 : 4302;
+            cases.push_back(h);
+        }
         // Under the invariant route profile: decode, verify and more rows than one launch takes,
         // with inert rows.
         for (const int heads : {16, 24})
@@ -1166,8 +1509,81 @@ int main(int argc, char** argv) {
                 e.seed    = seed++;
                 cases.push_back(e);
             }
+        // BF16 masked prefill at the long-call boundary (49,248 mean visible keys) and
+        // beyond it. Check an odd last row, a partially live call and the
+        // gate. Unwritten lanes of the last pool carry NaNs from the pages' previous owner.
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+        for (const auto [context, width] :
+             {std::pair{49504, 511}, {49503, 512}, {49504, 512}, {65537, 513}}) {
+            Case h;
+            h.name     = "bf16_long_ctx" + std::to_string(context) + "_T" + std::to_string(width);
+            h.width    = width;
+            h.contexts = {context};
+            h.valid    = {5};
+            if (context == 49504 && width == 512) {
+                h.valid.clear();
+                h.gate = true;
+            } else if (width == 513) {
+                h.valid        = {width - 2};
+                h.gate         = true;
+                h.poison_pages = true;
+            }
+            h.seed = context;
+            cases.push_back(h);
+        }
+#endif
     }
+    for (int heads : {16, 24})
+        for (int width : {1, 4})
+            for (int context : {126, 1010, 2046, 2051}) {
+                Case c;
+                c.name = "live_merge_H" + std::to_string(heads) + "_T" + std::to_string(width) +
+                         "_L" + std::to_string(context);
+                c.width    = width;
+                c.contexts = {context, context / 2};
+                if (width > 1) c.valid = {width, width - 1};
+                c.storage = KvCacheStorage::Int8Group64;
+                c.gate    = context != 126;
+                c.heads   = heads;
+                c.seed    = 7101 + seed++;
+                cases.push_back(c);
+            }
+    for (int heads : {16, 24})
+        for (int width : {2, 8})
+            for (int context : {16, 124, 251, 980, 1100}) {
+                Case c;
+                c.name = "compact_grid_H" + std::to_string(heads) + "_T" + std::to_string(width) +
+                         "_L" + std::to_string(context);
+                c.width    = width;
+                c.contexts = {context, context / 2};
+                if (width > 1) c.valid = {width, width - 1};
+                c.storage = KvCacheStorage::Int8Group64;
+                c.gate    = width == 2;
+                c.heads   = heads;
+                c.seed    = 7101 + seed++;
+                cases.push_back(c);
+            }
+    for (int heads : {16, 24})
+        for (int width : {3, 8})
+            for (int context : {124, 128, 255, 1700, 2053, 3900, 4100}) {
+                Case c;
+                c.name = "warp_pages_H" + std::to_string(heads) + "_T" + std::to_string(width) +
+                         "_L" + std::to_string(context);
+                c.width    = width;
+                c.contexts = {context, context / 2};
+                if (width > 1) c.valid = {width, width - 1};
+                c.storage = KvCacheStorage::Int8Group64;
+                c.gate    = true;
+                c.heads   = heads;
+                c.seed    = 7101 + seed++;
+                cases.push_back(c);
+            }
     int failures = 0;
+    if (only.empty() || only == "prepare_tails") failures += check_prepare_tails(stream) != 0;
+    if (only.empty() || only == "commit_layers") {
+        failures += check_commit_layers(stream, ops::Qwen4QsaCount::Rows) != 0;
+        failures += check_commit_layers(stream, ops::Qwen4QsaCount::Drafts) != 0;
+    }
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
             failures += run_case(c, execution) ? 1 : 0;

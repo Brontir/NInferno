@@ -68,6 +68,8 @@ MODELS = [
     ("muse_glimmer_30b", "meta-models/Muse-Glimmer-30B", "a4e59da52a7bc87ae7251dd5545c0dd437c44b68", "hf_text", "lineup"),
     ("ministral3_3b", "mistralai/Ministral-3-3B-Instruct-2512", "b35d4dfe56c142746f54dbd64f579faab2744308", "hf_text", "lineup"),
     ("ministral3_14b", "mistralai/Ministral-3-14B-Instruct-2512", "29439f81c2be264d8d393273f99e7db9c0961120", "hf_text", "lineup"),
+    ("ministral3_14b_reasoning", "mistralai/Ministral-3-14B-Reasoning-2512",
+     "5d85865c0abc856c74b7e34088d66660f3d6db40", "hf_text", "lineup"),
     ("phi4_mini", "microsoft/Phi-4-mini-instruct", "cfbefacb99257ffa30c83adab238a50856ac3083", "hf_text", "lineup"),
     ("phi4", "microsoft/phi-4", "2db69c1c3e91a05d2c64a3185acfbaf36f744e25", "hf_text", "lineup"),
     ("phi4_mini_reasoning", "microsoft/Phi-4-mini-reasoning", "0e3b1e2d02ee478a3743abe3f629e9c0cb722e0a", "hf_text", "lineup"),

@@ -1,5 +1,6 @@
 #include "core/arena.h"
 #include "core/device.h"
+#include "core/host_pages.h"
 #include "support/cuda.h"
 
 #include <cuda_runtime.h>
@@ -8,9 +9,12 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -201,6 +205,72 @@ int main() {
     }
     failures += expect_size(pinned.size(), 128, "pinned.size");
     std::memset(pinned.data(), 0x5a, pinned.size());
+
+    // A large buffer lies in pages that the process makes (core/host_pages.h), begun ahead or not:
+    // a copy takes it by the host's address and a kernel by the board's own, and it counts, with
+    // its large pages, until it goes.
+    constexpr std::size_t kLarge = (std::size_t{5} << 20) + 17;
+    for (const bool ahead : {false, true}) {
+        const std::size_t base       = ninferno::pinned_host_bytes();
+        const std::size_t base_large = ninferno::pinned_host_large_bytes();
+        void* at                     = nullptr;
+        {
+            auto pages = ahead ? ninferno::PinnedHostBuffer::begin(kLarge) : nullptr;
+            std::optional<ninferno::PinnedHostBuffer> made(std::in_place, kLarge, std::move(pages));
+            at = made->data();
+            failures += expect_size(made->size(), kLarge, "a large buffer's size");
+            failures += expect_size(ninferno::pinned_host_bytes(), base + kLarge, "pinned bytes");
+            if (ninferno::pinned_host_large_bytes() > base_large + kLarge) {
+                ++failures;
+                std::cerr << "more bytes in large pages than there are\n";
+            }
+            auto* const bytes = static_cast<unsigned char*>(at);
+            for (std::size_t i = 0; i < kLarge; ++i) { bytes[i] = static_cast<unsigned char>(i); }
+            // It goes where the buffer moves, and the buffers it left take nothing with them.
+            std::optional<ninferno::PinnedHostBuffer> passed(std::in_place, std::move(*made));
+            made.reset();
+            ninferno::PinnedHostBuffer moved(128);
+            moved = std::move(*passed);
+            passed.reset();
+            failures += expect_ptr(moved.data(), at, "its memory after two moves");
+            failures +=
+                expect_size(ninferno::pinned_host_bytes(), base + kLarge, "after two moves");
+            void* device_copy = nullptr;
+            CUDA_CHECK(cudaMalloc(&device_copy, kLarge));
+            std::vector<unsigned char> back(kLarge);
+            for (const bool mapped : {false, true}) {
+                CUDA_CHECK(cudaMemset(device_copy, 0, kLarge));
+                CUDA_CHECK(cudaMemcpy(device_copy, mapped ? moved.device() : moved.data(), kLarge,
+                                      cudaMemcpyDefault));
+                CUDA_CHECK(cudaMemcpy(back.data(), device_copy, kLarge, cudaMemcpyDeviceToHost));
+                if (std::memcmp(back.data(), moved.data(), kLarge) != 0) {
+                    ++failures;
+                    std::cerr << "a copy out of a large buffer changed bytes\n";
+                }
+            }
+            CUDA_CHECK(cudaFree(device_copy));
+        }
+        failures += expect_size(ninferno::pinned_host_bytes(), base, "the buffer is gone");
+        failures += expect_size(ninferno::pinned_host_large_bytes(), base_large, "its pages too");
+        unsigned int flags = 0;
+        if (cudaHostGetFlags(&flags, at) == cudaSuccess) {
+            ++failures;
+            std::cerr << "the driver still pins memory that is gone\n";
+        }
+        (void)cudaGetLastError();
+    }
+    if (ninferno::HostPages::make(0) != nullptr ||
+        ninferno::HostPages::make(std::size_t{1} << 45) != nullptr) {
+        ++failures;
+        std::cerr << "pages of nothing, or of more than the host has\n";
+    }
+    try {
+        ninferno::PinnedHostBuffer beyond(std::size_t{1} << 45);
+        ++failures;
+        std::cerr << "a pinned buffer of 32 TiB\n";
+    } catch (const ninferno::PinnedHostError& error) {
+        failures += expect_size(error.bytes(), std::size_t{1} << 45, "the bytes of a refused pin");
+    }
 
     // HostTierPins (#473): each owns its buffers, so the pinned bytes follow its lifetime; two of
     // them do not touch each other; dropping one unpins exactly its own.

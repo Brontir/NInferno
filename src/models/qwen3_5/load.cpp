@@ -2,6 +2,7 @@
 
 #include "artifact/reader.h"
 #include "models/qwen3_5/load/bindings.h"
+#include "runtime/contract/expert_offload.h"
 
 #include <stdexcept>
 #include <utility>
@@ -61,12 +62,10 @@ ModelWeights bind_model(loading::Bindings& bindings, const artifact::Directory& 
         out.text.output_head     = qwen4->text.output_head;
         out.qwen4                = std::move(qwen4);
     } else {
-        // Expert offload binds Qwen4's routed experts only (load/qwen4.cpp): a Qwen 3.5/3.6 MoE
-        // would load its experts into the Device the plan left to the cache, and the cache would
-        // refuse its banks after the weights had loaded.
+        // Of this program only Qwen4 binds its routed experts in host memory (load/qwen4.cpp).
         if (options.experts_mapped) {
-            throw std::invalid_argument("--expert-offload is for Qwen4 models; Qwen 3.5/3.6 keep "
-                                        "their experts in device memory: drop it");
+            throw std::invalid_argument(
+                runtime::expert_offload_refusal(architecture_name(text.architecture)));
         }
         out.text = loading::bind_text(bindings, text, options);
     }
@@ -116,7 +115,9 @@ LoadPlan plan_load(const artifact::Reader& reader, LoadOptions options) {
     out->options = options;
     out->config  = parse_config(reader.directory(), options);
     artifact::Binder binder(reader);
-    out->resources = loading::bind_resources(binder, out->config);
+    // The tokenizer takes a third of a second to build: materialize_model attaches it, after the
+    // weights it can be built beside (runtime::build_start_tokenizer).
+    out->resources = loading::bind_resources(binder, out->config, false);
     loading::Bindings bindings(binder);
     const auto& text = out->config.text;
     out->weights     = bind_model(bindings, reader.directory(), out->config, options,
@@ -133,11 +134,21 @@ LoadPlan plan_load(const artifact::Reader& reader, LoadOptions options) {
 }
 
 std::unique_ptr<Model> materialize_model(LoadPlan&& plan, DeviceContext& device,
-                                         const StartupObserver* observer) {
+                                         const StartupObserver* observer, artifact::Upload upload) {
     if (!plan.impl_) { throw artifact::ArtifactError("load plan was already consumed"); }
-    auto data    = std::move(plan.impl_);
-    auto backing = artifact::materialize(*data->materialization.source,
-                                         std::move(data->materialization), device, observer);
+    auto data = std::move(plan.impl_);
+    // Beside the caller in any case: a tokenizer that cannot be built is refused at once, not after
+    // the last weight.
+    auto backing =
+        artifact::materialize(*data->materialization.source, std::move(data->materialization),
+                              device, observer, artifact::Upload::Beside);
+    if (!data->resources.tokenizer) {
+        const std::uint32_t counted = data->resources.public_token_count;
+        parse_resources(data->resources, data->config);
+        if (data->resources.public_token_count != counted) {
+            throw artifact::ArtifactError("the tokenizer has other ids than its files count");
+        }
+    }
     auto bound =
         loading::resolve_weights(std::move(data->pending), backing, *data->materialization.source);
     DeviceBuffer yarn;
@@ -146,6 +157,8 @@ std::unique_ptr<Model> materialize_model(LoadPlan&& plan, DeviceContext& device,
         yarn.copy_from_host(rope->yarn_inv_freq.data(), yarn.bytes);
         rope->yarn_frequencies = static_cast<const float*>(yarn.p);
     }
+    // Qwen4's parameters read some vectors back from the device at once (execution::Parameters).
+    if (upload == artifact::Upload::Done || data->weights.qwen4) { backing.finish_upload(); }
     return std::unique_ptr<Model>(new Model(
         std::move(data->config), data->options, std::move(data->weights), std::move(bound),
         std::move(data->resources), std::move(data->info), std::move(backing), std::move(yarn)));
@@ -168,7 +181,12 @@ ops::WeightInput DescribedModel::input(WeightId id) const {
 std::uint32_t public_token_count(const artifact::Reader& reader) {
     const Config config = parse_config(reader.directory(), {});
     artifact::Binder binder(reader);
-    return loading::bind_resources(binder, config).public_token_count;
+    return loading::bind_resources(binder, config, false).public_token_count;
+}
+
+void build_tokenizer(const artifact::Reader& reader) {
+    artifact::Binder binder(reader);
+    (void)loading::bind_resources(binder, parse_config(reader.directory(), {}));
 }
 
 std::unique_ptr<DescribedModel> describe_model(const artifact::Directory& directory,

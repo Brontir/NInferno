@@ -10,6 +10,7 @@
 #include "ops/generic/kernel_facts.h"
 #include "ops/softmax_attention/gemma4/kernel.cuh"
 #include "ops/softmax_attention/gemma4/launch_args.cuh"
+#include "ops/softmax_attention/gemma4/prompt.h"
 #include "ops/softmax_attention/gemma4/thin_decode.h"
 #include "ops/softmax_attention/gemma4/volta_decode.h"
 
@@ -372,6 +373,19 @@ template <class Geo, int WR, int Bc, bool Partial, bool Bf16Only = false, bool C
 void launch_attention(const Gemma4AttentionArgs& args, dim3 grid, cudaStream_t stream) {
     const auto body = [&]<bool Fp8>() {
         using Tile        = Gemma4Tile<Geo, WR, Bc, Fp8>;
+        if constexpr (Fp8 && Partial && WR == 1 && Geo::D == 256 && kGemma4Fp8Hardware) {
+            // Independent (row, KV head) groups determine whether there
+            // is enough work to use the extra resident CTAs. A four-row
+            // batch alone can have as few as four such groups.
+            if (grid.z >= 32) {
+                using Physical = Gemma4Tile<Geo, WR, Bc, Fp8, kGemma4BuildArch, true>;
+                static_assert(Physical::SmemBytes <= 48 * 1024);
+                gemma4_attention_kernel<Geo, WR, Bc, Partial, Fp8, Chain, true>
+                    <<<grid, Physical::Threads, Physical::SmemBytes, stream>>>(args);
+                CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
         const auto kernel = prepared_kernel<Geo, WR, Bc, Partial, Fp8, Chain>();
         kernel<<<grid, Tile::Threads, Tile::SmemBytes, stream>>>(args);
         CUDA_CHECK(cudaGetLastError());
@@ -779,7 +793,9 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
                                     static_cast<unsigned>(args.tokens) * rows);
             const Gemma4AttentionArgs row = gemma4_batch_row_args(args, b, Geo::D);
             const bool volta = gemma4_volta_decode_takes(Geo::D, plan.rows);
-            if (volta) {
+            if (plan.line) {
+                gemma4_step_launch(row, Geo::D, grid, stream);
+            } else if (volta) {
                 gemma4_volta_decode_launch(row, Geo::D, kGemma4VoltaDecodeBc,
                                            dim3(grid.y, grid.z), stream);
             } else {
@@ -820,6 +836,15 @@ void gemma4_kv_append_launch(const Tensor& k, const Tensor& v, const Tensor& pos
                     static_cast<std::uint8_t*>(cache.v.data),
                     static_cast<float*>(cache.k_scale.data), static_cast<float*>(cache.v_scale.data),
                     static_cast<std::int32_t>(columns), kv_heads, tokens, binding.address);
+        } else if (const auto threads = static_cast<std::int64_t>(kv_heads) * (D / 8);
+                   D <= 128 && columns <= 128 && threads >= 32 && threads <= 256) {
+            gemma4_kv_column_kernel<D>
+                <<<dim3(tokens, binding.batch), static_cast<unsigned>(threads), 0, stream>>>(
+                    static_cast<const __nv_bfloat16*>(k.data),
+                    static_cast<const __nv_bfloat16*>(v.data),
+                    static_cast<const std::int32_t*>(positions.data),
+                    static_cast<__nv_bfloat16*>(cache.k.data),
+                    static_cast<__nv_bfloat16*>(cache.v.data), tokens, binding.address);
         } else {
             gemma4_kv_append_kernel<D><<<blocks, 256, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(k.data),

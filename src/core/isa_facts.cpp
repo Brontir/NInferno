@@ -57,6 +57,7 @@ const std::vector<Field>& fields() {
         by_warps("l1_latency", "clk", &IsaRow::l1_latency);
         by_warps("l2_latency", "clk", &IsaRow::l2_latency);
         by_warps("l2_latency_ns", "ns", &IsaRow::l2_latency_ns);
+        one("sm_clock_mhz_mma", "mhz", &IsaRow::sm_clock_mhz_mma);
         one("shared_latency", "clk", &IsaRow::shared_latency);
         by_warps("dram_latency", "clk", &IsaRow::dram_latency);
         by_warps("dram_tlbwarm_latency", "clk", &IsaRow::dram_tlbwarm_latency);

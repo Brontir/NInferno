@@ -569,4 +569,80 @@ __global__ void causal_conv1d_batched_snapshot_smallt_kernel(
     }
 }
 
+// Four successive outputs reuse their taps and weights. Only tile zero
+// consumes the incoming history for its channel pair. It can therefore
+// publish the final three inputs even when the two states alias exactly.
+template <class Output>
+__global__ void causal_conv1d_stripe_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
+                                            const __nv_bfloat162* initial,
+                                            __nv_bfloat162* final_state, Output out, int pairs,
+                                            int T) {
+    const int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= pairs) return;
+    const auto stride = static_cast<std::int64_t>(pairs);
+    const int t       = blockIdx.y * 4;
+    const auto* row   = x + t * stride + p;
+    // Bound both addresses independently, even on speculative loads.
+    const auto* past     = x + (t == 0 ? 0 : t - 3) * stride + p;
+    const auto* previous = t == 0 ? initial + p : past;
+    auto a               = previous[0];
+    auto b               = previous[stride];
+    auto c               = previous[2 * stride];
+    const auto w0        = weight[p];
+    const auto w1        = weight[p + stride];
+    const auto w2        = weight[p + 2 * stride];
+    const auto w3        = weight[p + 3 * stride];
+    const auto column    = out.column(p);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const auto next = row[(t + i < T ? i : 0) * stride];
+        if (t + i < T) {
+            float lo = 0.0F, hi = 0.0F;
+            causal_conv1d_acc_pair(w0, a, lo, hi);
+            causal_conv1d_acc_pair(w1, b, lo, hi);
+            causal_conv1d_acc_pair(w2, c, lo, hi);
+            causal_conv1d_acc_pair(w3, next, lo, hi);
+            *column.at(t + i) = __floats2bfloat162_rn(silu(lo), silu(hi));
+            a                 = b;
+            b                 = c;
+            c                 = next;
+        }
+    }
+    if (t == 0) {
+#pragma unroll
+        for (int i = 0; i < 3; ++i) final_state[i * stride + p] = x[(T - 3 + i) * stride + p];
+    }
+}
+
+// Two tokens fit in one short, fully unrolled channel update. Each
+// lane owns its entire channel, including both history reads and stores.
+template <class Output>
+__global__ void causal_conv1d_two_kernel(const __nv_bfloat16* x, const __nv_bfloat16* w,
+                                         const __nv_bfloat16* initial, __nv_bfloat16* states,
+                                         Output out, int C, bool release) {
+    if (release && threadIdx.x == 0) pdl::trigger_dependents();
+    using Index   = std::int64_t;
+    const Index c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= C) return;
+    auto a = initial[c], b = initial[c + C], d = initial[c + 2LL * C];
+    const auto w0 = w[c], w1 = w[C + c], w2 = w[2LL * C + c], w3 = w[3LL * C + c];
+    const auto col = out.column(c);
+#pragma unroll
+    for (int t = 0; t < 2; ++t) {
+        const auto next = x[t * Index(C) + c];
+        float f         = 0.0F;
+        f += __bfloat162float(w0) * __bfloat162float(a);
+        f += __bfloat162float(w1) * __bfloat162float(b);
+        f += __bfloat162float(w2) * __bfloat162float(d);
+        f += __bfloat162float(w3) * __bfloat162float(next);
+        *col.at(t) = __float2bfloat16_rn(silu(f));
+        a          = b;
+        b          = d;
+        d          = next;
+    }
+    states[c]           = a;
+    states[c + C]       = b;
+    states[c + 2LL * C] = d;
+}
+
 } // namespace ninferno::ops

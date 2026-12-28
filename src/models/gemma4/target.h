@@ -8,6 +8,7 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "models/gemma4/model.h"
+#include "models/gemma4/workspace.h"
 #include "models/speculation/draft_target.h"
 #include "ninferno/ops/gemma4_attention.h"
 
@@ -72,12 +73,15 @@ public:
     TargetPass(const Model& model, DeviceContext& device);
 
     // Embeds the T ids already on the device and runs every layer over them at the absolute
-    // positions `pos`; returns final_norm(x), the head's input, carved from `work`. `embeddings`
+    // positions `pos`; returns final_norm(x), the head's input. `embeddings`
     // (BF16 [hidden, T]) replaces the ids' embedding rows: an image's soft tokens.
+    // An optional final_output is the verifier's dedicated contiguous BF16 [hidden, T] frame,
+    // disjoint from work and the inputs. Only the closing norm writes it. Otherwise the result
+    // lives in work.
     Tensor forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, KvBindings kv,
                    ops::Gemma4AttentionEnvelope envelope,
-                   Activations activations = Activations::Recorded,
-                   const FeatureTap* tap = nullptr, const Tensor* embeddings = nullptr) const;
+                   Activations activations = Activations::Recorded, const FeatureTap* tap = nullptr,
+                   const Tensor* embeddings = nullptr, const Tensor* final_output = nullptr) const;
 
     // Soft-capped head over the columns of `normed`, which already carries final_norm.
     void head(DeviceArena& work, const Tensor& normed, Tensor& out) const;
@@ -91,7 +95,7 @@ public:
 private:
     void layers(DeviceArena& work, Tensor& x, Tensor& h, const Tensor& pos, KvBindings kv,
                 ops::Gemma4AttentionEnvelope envelope, Activations activations,
-                const FeatureTap* tap, const Tensor* ple) const;
+                const FeatureTap* tap, const Tensor* ple, const Tensor* final_output) const;
 
     const Model& model_;
     const Config& c_;
@@ -114,10 +118,10 @@ public:
            std::int32_t prefill_chunk, bool kv_fp8 = false, bool kv_fp8_full = false);
 
     // Activations of one whole chunk and of a head over `head_columns` columns, plus every Op's
-    // own transient capacity taken at its worst T.
+    // own transient capacity taken at its worst T, over caches of `coded` rows.
     [[nodiscard]] static std::size_t workspace_bytes(const Model& model, std::int32_t max_context,
                                                      std::int32_t prefill_chunk,
-                                                     std::int32_t head_columns);
+                                                     std::int32_t head_columns, CodedRows coded);
 
     // Embeds the T ids already on the device and runs every layer over them at the absolute
     // positions `pos`; returns final_norm(x), the head's input, carved from the workspace.

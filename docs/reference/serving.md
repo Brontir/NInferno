@@ -57,7 +57,10 @@ searched.
   (401, 404) is never covered by it. A commit's answer is kept for good. `--refetch` and
   ninferno-ui's moved-branch check ask the hub past a kept answer.
 - The served model id is the hub id.
-- `--prepare-only` fetches and converts, then exits (no GPU).
+- `--prepare-only` fetches and converts what a start with the same options takes on this machine's
+  GPU (for a GGUF repository without `--quant` the same quantization, with the same drafters), then
+  exits. It holds nothing on the card while it does. On a machine without a GPU it takes the fetch's
+  default file, and drafters only with `--with-drafters`: name the quantization there.
 - A GGUF hub model's separate drafters (a separate download: Gemma 4's assistant, a Qwen DFlash
   drafter) are an axis of the configuration choice: a start attaches them when the speculation on
   this GPU rests on one (the plan before the download): the choice drafts with it, or the profile
@@ -104,17 +107,35 @@ Refusals come before any weight is downloaded. Each says what to do instead:
   cannot pin fails the start. On a 32 GB host with Qwen4's GGUF the tier stays automatic and comes
   out smaller than its 8 GiB default. Servers on one host pin their tiers one at a time (a lock
   in `/run/lock`, `/dev/shm` or the temporary directory) and each sees what the earlier ones pinned.
-  The startup line names the share. A pin (`cudaMallocHost`) is served from free pages plus what
+  The startup line names the share. A pin is served from free pages plus what
   the kernel reclaims of the page cache that `MemAvailable` counts; how much it reclaims depends on
   the kernel and the NUMA layout (recent kernels reclaim it for the pin; some older hosts refuse a
   pin far below `MemAvailable` when the cache is full). An automatic tier that the driver refuses
-  is halved until it pins. For an explicit `--host-kv-mib` / `--host-state-slots`, the pin is the
-  judge: if the driver refuses it, the error names MemFree, Cached and the free pages above the
-  kernel's watermarks at that moment, and how to free the cache (evict the files' pages with
-  `posix_fadvise(DONTNEED)` or `vmtouch -e`, or as root `sync; echo 1 > /proc/sys/vm/drop_caches`).
+  is halved until it pins. An explicit `--host-kv-mib` / `--host-state-slots` is never cut: past
+  what the host can pin now (what is available less 4 GiB or an eighth of the total, whichever is
+  more, and at most three fifths of the total) the start is refused before anything is pinned, and
+  the error names the most that fits. If the driver refuses a smaller one, the error names MemFree,
+  Cached and the free pages above the kernel's watermarks at that moment, and how to free the cache
+  (evict the files' pages with `posix_fadvise(DONTNEED)` or `vmtouch -e`, or as root
+  `sync; echo 1 > /proc/sys/vm/drop_caches`).
   The weights themselves are read with `O_DIRECT` on local disks and leave no page cache. The
   state count is `max(8, 2 * private continuations)` (an endpoint
   and an edit point for each conversation).
+- **Pages of the page-locked memory.** The GPU reads the experts of `--expert-offload`, a host
+  table and the Host tier out of page-locked host memory. On Linux the server makes that memory
+  itself and has the driver lock it, in pages of 2 MiB while the host has such pieces free. The GPU
+  reads those as fast as the driver's own pages of 4 KiB or faster, up to twice as fast: Gemma 4
+  26B UD-Q4_K_XL with an expert cache of 3 GiB writes 80 tokens a second on an RTX 4090 where it
+  wrote 44, on PCIe 3.0 it stays as it was. The startup log says how much there is of both
+  (`host memory | 22.6 GiB page-locked for the GPU, 22.5 GiB of it in pages of 2 MiB`). Making a
+  large page takes the kernel long where the free memory lies in small pieces, so past a limit the
+  server makes the rest small and the start does not wait. More of them come after a restart of the
+  machine, or as root after
+  `sync; echo 1 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory`. There are none
+  where `/sys/kernel/mm/transparent_hugepage/enabled` says `never`, and none on Windows.
+  The experts and the table come straight from the disk at every start, and the page cache gives up
+  what it held of them. On a slow disk (15 GB at 0.5 GB/s take 30 seconds) `--artifact-io buffered`
+  reads them through the cache instead, where a second start finds them.
 - **Log lines.** The startup log states each choice (`context | ...`, `plan | rung k of N: ...`,
   `capacity | ...`, `context cache | ...`).
 - **Sampling source.** Every generation response names where its default sampling comes from in
@@ -123,47 +144,36 @@ Refusals come before any weight is downloaded. Each says what to do instead:
 
 ### Kernel warm-up
 
-Before an automatic choice measures the free GPU memory, the server runs the kernels its plan can
+Before an automatic choice measures the free GPU memory, the server loads the kernels its plan can
 choose for this model (`kernel warm-up | ...`). CUDA loads a kernel's code into GPU memory at its
 first launch, and a kernel with a larger stack frame grows the local memory the driver keeps for
 every resident thread. Neither is given back.
 
-- A probe engine with the plan rung's concurrency, speculation, KV formats and prefill chunk takes
-  one request of every prefill width up to the chunk. It captures every decode graph class at the
-  rung's context. The rung is checked again on the free memory left: it stays when it still fits,
-  else the plan moves to the first lower rung that does (never to a higher one).
+- A probe engine with the plan rung's concurrency, speculation, KV formats and prefill chunk runs
+  one request of one token with its decode round. Then it takes a prompt of every width class up to
+  the chunk, without running it: the stream records the prefill as CUDA records a graph, the server
+  reads the kernels from the recording and drops it, loads their code and raises the stack limit
+  to their largest frame. The probe captures every decode graph class at the rung's context. The
+  rung is then chosen again on the free memory left, with all of that measured: the first rung of
+  the same prefill chunk that fits, higher than the selected one where the allowances kept too
+  much. A higher rung's graphs are captured once more, and from there the plan only moves down.
 - The warm-up starts the CUDA stack limit from zero. It ends at the largest stack frame among the
-  kernels the plan launched, instead of the driver's 1 KiB default for every resident thread.
+  kernels of the plan, instead of the driver's 1 KiB default for every resident thread.
 - The log line names the memory this keeps: kernel code, the stack, and the memory of the probe's
   CUDA graphs. The driver keeps the graphs and the served graphs take them again, so the check after
-  it reserves no separate graph allowance (the selection before it kept the planner's bound and a
-  declared 64 MiB for the kernel code and the stack). The line also gives the limit, the driver's default, and the
-  warm-up step that raised it last.
+  it reserves no separate graph allowance (the selection before it kept the planner's bound, and
+  for the warm-up 64 MiB of code and the card's stack). The line also gives the limit, the frame
+  the plan kept memory for, the driver's default, and the warm-up step that raised the limit last.
 - Pinning the context cache's Host tier takes GPU memory too (the driver's page tables for the
   pinned bytes, about 2 MiB per GiB). The warm-up pins buffers of the Host tier's sizes once,
   measures the cost, and the check reserves it (`Host tier pinning takes ...`).
-- The width loop (one prefill of every width class) is most of the warm-up, and what it leaves
-  depends only on what runs: the binary (its commit and build type, and the file that holds the
-  device code by path, size and write time, so a rebuild with another compiler or flag misses), the GPU and driver, the model file, the probe's options,
-  the widths and the route data. So the server keeps it: after a loop it records the stack limit
-  it ended at and the memory it took under the cache directory (`warm-up/<sha256>.json`), and a
-  later start with the same inputs skips the loop. Every start prices the warm-up at the plan's
-  declared allowance (64 MiB), whether its loop ran or was kept: a loop that ran reserves the rest
-  of the allowance beside what it left, a kept one the allowance less what its probe left. So the
-  plan never reads a measurement from an earlier start, and does not depend on whether a record
-  exists (`kernel warm-up | ... | kept from an earlier start (… reserved up to its allowance): …`).
-  A loop that left more than the allowance is not recorded. The memory is a difference
-  of the GPU's free memory, which another program can move during one loop, so a record is used
-  only once two loops measured the same: the third start with the same inputs is the first to
-  skip it. The decode-graph probe and the memory check still run. On an RTX 4090 with Gemma 4 12B
-  this takes a start from 22.8 s to 13.9 s. The first requests then load the kernels' code once:
-  the first twenty short chats ran 0.4-0.7 % slower (about 40 ms in all), the next twenty as fast
-  as after a full warm-up. Any maintainer option but `--artifact-io` runs the loop, as does a build
-  from a changed tree or from no checkout, and `NINFERNO_WARMUP_CACHE=0` (`off`, `no`, `false`)
-  turns the record off.
-- The warm-up takes longer on larger models (one prefill of every width). Only an automatic choice
-  runs it: with `--max-context`, `--kv-capacity`, `--prefill-chunk` and `--device-state-slots` all
-  given, the ladder has one rung, which fits or is refused.
+- Every start does this anew, so no start depends on an earlier one. Recording the widths takes
+  half a second (Qwen3.8 27B on an RTX 4070 Ti SUPER); running them took 32 s. The first requests
+  find the code of their kernels loaded.
+- With `--dense-tune` the prompts run, as the tuner times them.
+- Only an automatic choice needs the warm-up: with `--max-context`, `--kv-capacity`,
+  `--prefill-chunk` and `--device-state-slots` all given, the ladder has one rung, which fits or
+  is refused.
 
 ## 2. Startup configuration
 
@@ -472,8 +482,13 @@ memory reserved for them (an automatic plan's kernel warm-up measures it instead
 - A depth only a bound asks is captured from that bound's lanes. A smaller speculative batch runs
   the next wider depth.
 - A depth deeper than every bound a batch of that many rows can meet is not captured for it. With
-  `2:3` at C=8, depths 5, 7 and 11 are captured for one row only: about 0.6 instead of 1.3 GiB of
-  planned graph allowance for Qwen3.6 DFlash on a 16 GB card.
+  `2:3` at C=8, depths 5, 7 and 11 are captured for one row only, and the plan keeps no memory for
+  the others.
+- One graph serves every stretch of the context whose rounds launch the same kernels. The plan
+  counts these shapes for each depth and batch and keeps what the driver takes for one: 2 to 6 MiB
+  on cards up to the RTX 40, 1 to 4 on an RTX 50, by its number of kernels. The debug log's
+  `memory ledger` names the shapes planned and captured, and a shape the plan does not have is a
+  warning at the start.
 - A round's workspace and the memory of its columns follow the same batches. A DFlash row that ran
   a wider round alone appends what that round brought in a launch of its own before its first round
   beside others.
@@ -587,7 +602,7 @@ prefix so that a following compatible turn can reuse it.
 | `GET /health` | Engine readiness |
 | `GET /v1/models` | configured OpenAI model alias, effective `max_model_len`, and a llama.cpp-compatible `meta` object |
 | `GET /props` | llama.cpp-style server properties (model alias, context, training context, vocabulary size, slots) |
-| `GET /metrics` | Prometheus text exposition: llama.cpp's `llamacpp:*` series (prompt and generated tokens, decode rounds, busy slots, running and deferred requests) and `ninferno_reused_prompt_tokens_total`, `ninferno_requests_prefilling`, `ninferno_requests_materializing`, `ninferno_http_active_requests`; under `--expert-offload` the cache's `ninferno_expert_cache_slots` and the counters `ninferno_expert_cache_staged_calls_total`, `ninferno_expert_cache_call_experts_total` (distinct experts the staged MoE calls routed), `ninferno_expert_cache_pcie_experts_total` and `ninferno_expert_cache_cpu_experts_total`, each with `phase="decode"` (calls of at most 256 routed rows, which the cache admits from: decode and verify) and `phase="prefill"` (wider calls, whose misses it does not admit) (held share = 1 - (PCIe + CPU) / call experts, per phase; a snapshot every 64 decode rounds); plus the info gauges `ninferno_decision_fingerprint_info{fingerprint,manifest,schema}` and `ninferno_server_info{server_instance_id}` (value 1; the instance id is the request log's `server_instance_id`, `serve-<pid>-<start µs>`) and `process_start_time_seconds`: both change on a restart, which empties the context cache |
+| `GET /metrics` | Prometheus text exposition: llama.cpp's `llamacpp:*` series (prompt and generated tokens, decode rounds, busy slots, running and deferred requests) and `ninferno_reused_prompt_tokens_total`, `ninferno_requests_prefilling`, `ninferno_requests_materializing`, `ninferno_http_active_requests`, `ninferno_weight_walk_gave_up_total` (decoding rounds that took 70 ms or waited for their companion kernel, see `--weight-walk` in [the environment](../maintainer/environment.md)); under `--expert-offload` the cache's `ninferno_expert_cache_slots` and the counters `ninferno_expert_cache_staged_calls_total`, `ninferno_expert_cache_call_experts_total` (distinct experts the staged MoE calls routed), `ninferno_expert_cache_pcie_experts_total` and `ninferno_expert_cache_cpu_experts_total`, each with `phase="decode"` (calls of at most 256 routed rows, which the cache admits from: decode and verify) and `phase="prefill"` (wider calls, whose misses it does not admit) (held share = 1 - (PCIe + CPU) / call experts, per phase; a snapshot every 64 decode rounds); plus the info gauges `ninferno_decision_fingerprint_info{fingerprint,manifest,schema}` and `ninferno_server_info{server_instance_id}` (value 1; the instance id is the request log's `server_instance_id`, `serve-<pid>-<start µs>`) and `process_start_time_seconds`: both change on a restart, which empties the context cache |
 | `GET /v1/models/{id}` | lookup of the configured alias, `max_model_len`, and `meta` object |
 | `POST /v1/chat/completions` | OpenAI-style chat generation |
 | `POST /v1/responses` | OpenAI Responses Core generation, state, typed Items, and SSE |
@@ -978,10 +993,15 @@ See also [error codes](#error-codes-summary).
 
 ### Reasoning output
 
-- Reasoning is returned separately as `reasoning_content`; answer text remains in `content`.
+- Reasoning is returned separately as `reasoning_content`; answer text remains in `content`. It is
+  read by the markers of the model's own chat template: `<think>` (Qwen, DeepSeek R1, Granite and
+  most others), Gemma 4's thought channel, gpt-oss's analysis channel, Muse Glimmer's message to
+  itself, Mistral's `[THINK]` (Magistral, Ministral 3 Reasoning, Mistral 5 Nano).
 - A reasoning close that the model writes right after a quote mark or backtick, and follows with
   anything but a line break (it is quoting the marker, in code or prose about the format), stays
-  reasoning. A close followed by a line break, or one that ends the output, ends it.
+  reasoning. A close followed by a line break, or one that ends the output, ends it, and so does
+  every close that is a control token of the model (Gemma 4, gpt-oss, Muse Glimmer, Mistral): these
+  models write the answer right behind it, and spell a marker they quote in ordinary tokens.
 - Under an output constraint (`response_format`, strict tools, `tool_choice` required or named, or
   `parallel_tool_calls: false`) the first close ends the reasoning, as the constraint's grammar opens
   there.
@@ -1169,9 +1189,14 @@ the share of responses in schema order and near-empty objects that stopped early
 - **Effort.** `reasoning_effort: "none"` requests disabled thinking. The selected template
   interprets the other standard values (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`). A value
   the template does not take renders at the next stronger level it takes (Qwen 3.8 takes `low`,
-  `medium` and `xhigh`: `minimal` runs as `low`, `high` as `xhigh`), never a weaker one. An effort
-  passed in `chat_template_kwargs` is the template's own input and is not changed. Conflicting
-  explicit `enable_thinking` and effort values return `conflicting_template_option`.
+  `medium` and `xhigh`: `minimal` runs as `low`, `high` as `xhigh`), or at its strongest where it
+  has none stronger (`max` runs as `xhigh`). `none` turns the thinking off where the template can
+  (Qwen4 calls it `off`); a template that cannot, and refuses the word, runs at its weakest level
+  (Muse Glimmer 1.5 and Mistral 5 Nano: `low`). The request's log line names the level it ran at
+  (`thinking max (runs as xhigh)`); the response does not. An effort in
+  `chat_template_kwargs` is the same option and moves the same way; it takes the standard values
+  only. Conflicting explicit
+  `enable_thinking` and effort values return `conflicting_template_option`.
 - **Preserve.** `preserve_thinking` controls reasoning retention according to the selected
   template. Request options override server defaults set with `--no-thinking` and
   `--preserve-thinking`. Unspecified thinking, effort and preservation options use the template's
@@ -1918,7 +1943,7 @@ contract.
 |---|---|---:|
 | `--recipe NAME` | conversion recipe of a hub model or checkpoint | the official one |
 | `--quant LABEL` | the GGUF quantization of a hub model | NVFP4, MXFP4, Q8_0, BF16, ... in that order |
-| `--prepare-only` | fetch and convert, then exit | off |
+| `--prepare-only` | fetch and convert what a start takes, then exit | off |
 | `--build-manifest` | as the first argument: print what this binary holds of the generic GEMM kernels and the compilers that built it as JSON, then exit, no GPU and no model ([build manifest](#build-manifest)) | off |
 | `--plan` | print the plan ladder, the rung the free memory picks now and the advice, then exit without serving ([automatic context selection](#automatic-context-selection)) | off |
 | `--json` | with `--plan`: print it as JSON | off |
@@ -1969,7 +1994,7 @@ contract.
 | `--rope-yarn-factor F` | Qwen 3.5/3.6: rotate with YaRN over the checkpoint's own context and admit `F` (`1..64`) times it. Other families refuse any other value. | `1` |
 | `--host-table auto\|device\|host\|disk` | Where a model's host table lives (Qwen4's 11-22 GB engram): `auto` places it in pinned host memory the GPU reads through PCIe; where this machine cannot pin the table now (#1373), in the artifact's file on the disk, its rows read a call at a time through a RAM row cache (`disk`); `device`; `host` (refused with `host_ram_short` when the RAM cannot pin it); `disk` (MTP or plain decode only: a DFlash round drafts inside the round, past the host's staging). On the disk a call's rows cost a few percent of decode (RTX 3090, Qwen4-35B-A3B UD-IQ3_XXS: -4.6 %); the outputs equal the RAM placement's. Other models have none. | `auto` |
 | `--host-table-cache PERCENT` | Under `--host-table disk`, the share of the table's rows the RAM row cache keeps (1-100; Qwen4: 0.35 GB a 3 %). | `3` |
-| `--expert-offload off\|auto\|MIB` | Keeps a MoE model's routed experts in host memory and the most used of them in a GPU cache (Qwen4 and Gemma 4 MoE models with GGUF or groupwise expert banks; Gemma 4 runs its experts through the generic expert Op, NVFP4 banks are refused, and `--expert-cpu` stays off for Gemma 4 (its GeGLU is not in the CPU pool); every other family refuses it at the start; probe stage): a call's missed experts are copied over PCIe into the cache (CLOCK replacement), a prefill call's into staging slots. `auto` gives the cache what the plan leaves free beside the cheapest plan that still holds a 32K-token request (or the asked context, when lower) at the asked chunk and concurrency; a number is the cache in MiB. A prefill chunk left automatic starts at 4096. Lets a model larger than the GPU run (Qwen4-35B-A3B UD-Q4_K_M on a 12 GB card: 64-99 tok/s) and trades a little speed for KV where it fits (RTX 3090: 237 vs 266 tok/s, 177K vs 52K tokens). Where the host cannot pin every routed layer's experts either, the last layers' experts stay in the model's file and each call reads the ones it misses from there (through the page cache; prefill-width calls read most of a layer), so the model still starts (Qwen4-35B-A3B UD-IQ3_XXS on an RTX 2080 Ti with 30 GB of RAM: 17 of 41 layers in the file, 30 tok/s at one request); such layers start with an empty cache, take no CPU experts and are not prestaged. | `off` |
+| `--expert-offload off\|auto\|MIB` | Keeps a MoE model's routed experts in host memory and the most used of them in a GPU cache (Qwen4, Gemma 4 MoE and Mistral 5 Nano models with GGUF or groupwise expert banks; Gemma 4 runs its experts through the generic expert Op, NVFP4 banks are refused, and `--expert-cpu` stays off for Gemma 4 (its GeGLU is not in the CPU pool); for any other model `--plan` and the start refuse it, before the weights load; probe stage): a call's missed experts are copied over PCIe into the cache (CLOCK replacement), a prefill call's into staging slots. `auto` gives the cache what the plan leaves free beside the cheapest plan that still holds a 32K-token request (or the asked context, when lower) at the asked chunk and concurrency; a number is the cache in MiB. A prefill chunk left automatic starts at 4096. Lets a model larger than the GPU run (Qwen4-35B-A3B UD-Q4_K_M on a 12 GB card: 64-99 tok/s) and trades a little speed for KV where it fits (RTX 3090: 237 vs 266 tok/s, 177K vs 52K tokens). Where the host cannot pin every routed layer's experts either, the last layers' experts stay in the model's file and each call reads the ones it misses from there (through the page cache; prefill-width calls read most of a layer), so the model still starts (Qwen4-35B-A3B UD-IQ3_XXS on an RTX 2080 Ti with 30 GB of RAM: 17 of 41 layers in the file, 30 tok/s at one request); such layers start with an empty cache, take no CPU experts and are not prestaged. | `off` |
 | `--expert-cpu on\|off` | Under `--expert-offload`, computes part of each call's missed experts (4 or more) on the CPU with ggml's dots instead of copying them; K-quant expert banks only (+9-17 % on 12-24 GB cards; IQ formats' CPU dots are slower than the copy). The CPU's dots quantize the activations their own way, which moves the output (Qwen4-35B-A3B UD-Q4_K_M on an RTX 3090, 4 GiB cache: mean KLD 0.0125 and 95.7 % top-1 agreement against every expert on the GPU, perplexity within 0.1 %), and which experts miss depends on what earlier requests left in the cache, so with it on the output is not reproducible across requests. | `off` |
 | `--no-cuda-graph` | disable CUDA Graph decode | graphs on |
 | `--decode-steps auto\|N` | ordinary decode steps per round, `1..32` ([decode round pacing](../cli.md#decode-round-pacing)) | `auto` |
@@ -1983,7 +2008,7 @@ contract.
 |---|---|---|
 | Qwen 3.5/3.6/3.8 | `int8` | `bf16`, `int8`, `fp8`, `nvfp4`, `k8v4` |
 | dense decoders (gpt-oss, Llama, Mistral, Granite, Muse Glimmer, ...) | `fp8` on GPUs that convert FP8 in hardware (sm_89 on: Ada, Hopper, Blackwell); `bf16` below | `bf16`, `fp8` |
-| Gemma 4 | `fp8` for the full layers on sm_89 on, `bf16` below; sliding rings `bf16` | `bf16`, `fp8` |
+| Gemma 4 | `fp8` on sm_80 on (on RTX 30 int8 codes, and under `exact` `bf16`), `bf16` below; the sliding rings follow | `bf16`, `fp8` |
 | Nemotron-H | `bf16` | `bf16`, `fp8` |
 
 `int8`, `nvfp4` and `k8v4` are Qwen 3.5/3.6/3.8 formats. Other families refuse the formats they do
@@ -2036,7 +2061,7 @@ not take at startup.
 |---|---|---:|
 | `--no-prefix-reuse` | disable compatible-prefix caching | prefix reuse on |
 | `--device-state-slots N` | extra Device checkpoint StateImages beyond the active-lane guarantee | up to `2 * max-concurrency` |
-| `--host-state-slots N` | pinned Host StateImage capacity | `max(8, 2 * private continuations)`, scaled with Host KV to what the host can pin when neither is given |
+| `--host-state-slots N` | pinned Host StateImage capacity; one more image is pinned for the copy that runs ahead of the next request, where the host can spare it | `max(8, 2 * private continuations)`, scaled with Host KV to what the host can pin when neither is given |
 | `--host-kv-mib N` | shared pinned Host Main/Backend KV byte capacity in MiB | `8192`, scaled likewise |
 | `--max-private-continuations N` | private continuation descriptor capacity | `max(2 * max-concurrency, max-concurrency + 8)` |
 | `--max-shared-prefixes N` | Engine-wide shared stable-prefix descriptor capacity | `max(max-concurrency, 7, cached Device states + Host state slots)`, the latter at most 256: every StateImage a cached prefix can hold (the requested counts, before the Host fit), so the count never binds before memory does |
@@ -2149,7 +2174,8 @@ rung's `max_context`, `kv_tokens`, `cached_device_states`, `prefill_chunk`, `ste
 | `throughput` | interval token/decode/context-cache pressure counter deltas, authoritative worker Host-work deltas, current scheduler/resource gauges, and decode-round batch statistics |
 
 `requested_reasoning_effort` and `preserve_thinking` record the explicit options, or `null` when
-unspecified. `enable_thinking` records whether the request thinks: its prompt starts the reasoning
+unspecified; `effort_taken` is the level the prompt was written with where the chat template refused
+the requested one, else `null`. `enable_thinking` records whether the request thinks: its prompt starts the reasoning
 (Qwen), or leaves the model to open it (Gemma 4 with thinking on, gpt-oss). A thinking request takes
 the thinking sampler preset and, under `--spec-select thinking`, the thinking speculation.
 
@@ -2370,9 +2396,18 @@ about 95.7 % (2^(-1/16), less the rounding to whole pages) of the axis it moves:
    rung logs a warning and its label keeps its axis (`survival chunk`); a prompt longer than the
    context is refused with the usual HTTP 400.
 
+Where the configuration choice narrowed an omitted `--prefill-chunk` to 512, 256 or 128 tokens
+because the drafter had no room at 1024, the top's context and pool are tried at the wider chunks
+first. The choice plans on an estimate of an idle card and the start on the memory it measures
+beside the weights, so what an explicit `--kv-capacity` leaves there often brings the usual chunk
+back. A wider chunk never costs context or pool; it may cost cached Device states, as the usual
+chunk does. The log says so: `prefill | chunk 1,024 tokens (auto: the plan rung's; the choice had
+narrowed it to 128 for the drafter, ...)`.
+
 Every step lowers one axis and keeps the others, so more free memory never selects less context,
-pool, cached states or chunk (the warm-up may then move the rung down by what it kept, never
-refusing a start that less free memory would serve). `ninferno-serve` configures a Host tier by default on Linux, WSL 2
+pool or chunk, nor fewer cached states but for those a wider chunk took (the warm-up may then move
+the rung by what it kept, never refusing a start that less free memory would serve).
+`ninferno-serve` configures a Host tier by default on Linux, WSL 2
 and native Windows (max(8, 2 x the private conversations) StateImages: 18, 24 and 32 at
 `--max-concurrency` 1, 4 and 8, and 8 GiB of KV, scaled down to what the host can pin); not on a
 GPU sharing the host's memory (GB10, Jetson), with `--no-prefix-reuse` or `--host-state-slots 0`.
@@ -2401,11 +2436,13 @@ pinning) the selection keeps:
   alone keeps the rung above out, a warning names it and the override (`the 1.00 GiB kept for the
   Windows desktop limits the context to <k>; --max-context <n> (or --kv-capacity <n>)
   gives it up, and the desktop may stall when Windows pages the card out`);
-- 64 MiB for the kernel warm-up's code and stack. The warm-up then checks the rung on the memory it
-  left and may only move the plan down (`selected_rung` in `meta.plan` records the rung before
-  it). A rung
-  admitted only on the warm-up's measurement (`reserve warm_up`: nothing fits with the margins) keeps
-  that admission: its graphs are measured, not bounded, and no reserve is added back.
+- what the kernel warm-up takes: 64 MiB for the kernels' code, and the stack of every thread the
+  card can run, 512 bytes each (21 MiB on an RTX 3060, 96 on a 4090, 128 on a 5090) and less on an
+  RTX 20 (128 bytes, 336 for a model with routed experts: 9 and 22 MiB on an RTX 2080 Ti). Once
+  the warm-up has measured what they took, the rung is chosen again without them (`selected_rung` in
+  `meta.plan` records the first choice, the one `--plan` names). A rung admitted only on the warm-up's
+  measurement (`reserve warm_up`: nothing fits with the margins) keeps that admission: its graphs
+  are measured, not bounded, and no reserve is added back.
 
 The startup line names the rung, its sizes and how much more free memory the rung above and the top
 would need:
@@ -2456,7 +2493,11 @@ the same options, with the same functions (`runtime/engine/plan_dry_run.h`: `pla
 model says about itself:
 
 - **A hub id**: the repository listing (every file's size) and the header of one GGUF file (an HTTP
-  range of a few MiB), or `config.json` for safetensors weights. Nothing else is downloaded.
+  range that ends with it: 11 MiB of a Qwen 3.8, nearly all of it the tokenizer), or `config.json`
+  for safetensors weights. Without `--quant` the headers of the other quantizations too: the tokenizer
+  is theirs as well, so 100 KiB of each. Nothing else is downloaded. What was read is kept beside the
+  repository's conversions (`<cache>/models--org--name/ninferno/<commit>/gguf_headers.v1`, 13 MiB): a
+  commit's files do not change, and the next plan asks the hub for nothing.
 - **A local GGUF file, checkpoint or `.ninferno` artifact**: its header, `config.json` or text
   config.
 
@@ -2504,11 +2545,17 @@ drafter are counted only when the plan serves MTP or DFlash (a start uploads the
 Vision encoder only under `--vision`, and a separate drafter's weights beside. The start stays the
 authority.
 
+Of a repository of GGUF files the plan and the start read the headers they need, one by one: of the
+file they would take, of the next larger one, and, where the one they would take decodes without a
+drafter, of the smaller ones from the top until one drafts. What a drafter brings to weights nobody
+measured is priced from the file's own tensor table (`src/product/plan/plan_quants.h`,
+`plan_quants_read`).
+
 The documented exception is what the start measures and the dry run cannot:
 
 - the load-time route tuner runs before the start reads the free memory, and whatever it leaves
   resident;
-- the kernel warm-up, which may move the plan a rung down.
+- the kernel warm-up, after which the start chooses its rung again, up or down, on what is left.
 
 The CPU tests check that the dry run and a start build the same ladder inputs and margins from
 the same options (`tests/test_plan_dry_run.cpp`).
@@ -2557,7 +2604,19 @@ whole contexts than `--max-concurrency` and plain decode holds more, the rule ha
 
 **The largest quantization that fits** (`runtime/engine/quant_rule.h`). A hub GGUF repository
 without `--quant` plans every listed quantization at the asked context and `--max-concurrency` on an
-idle card of the device, and the rule picks one. What "fits" means:
+idle card of the device, and the rule picks one.
+
+What is listed is decided from the names and sizes of the repository's files
+(`convert::gguf_models`). A model is a split's parts or one file. Offered to the rule are the models
+whose every part is there; of them those whose name ends with a quantization label, where one does;
+of them those that are as large as the label says beside the others (a LoRA in F16 is a hundredth);
+and one a label: the one nearest the top of the repository (a folder named by the label counts as the
+top), then one with `mtp` in its name, then the one whose name adds the fewest words to the
+repository's. The shape is read from the smallest of them, and from the next where that one's header
+names none. The others are taken by name (`by_name` in the plan's JSON). `--quant LABEL` follows the
+same order where several models carry the very label.
+
+What "fits" means:
 
 - **Own**: every stream holds the target context of its own. The target is an asked
   `--max-context`, or under an automatic context min(the model's own, 32,768), and never more than
@@ -2570,15 +2629,22 @@ idle card of the device, and the rule picks one. What "fits" means:
 - **No**, **unknown** (the shape could not be read: nothing is refused for it), **unsupported**.
 
 The pick goes through these tiers in order, and within a tier takes the most bits per weight (the
-bytes over the parameter count, the label's bits when the count is unknown), then the more bytes,
+bytes over the parameter count, Qwen4's engram in neither; the label's bits when the count is
+unknown), then the more bytes,
 then the label (a strict order; no published quality data is wired in, so there is no quality
 tie-break):
 
 1. own at the target, at or above 3.5 bits per weight;
 2. under an automatic context, own at 16K, then 8K (the context steps down before the quality);
-3. shared, at or above 3.5 bits;
+3. shared, at or above 3.5 bits: the largest whose pool holds the target for one request, then the
+   largest that holds 16K, 8K, and halves of that (a larger file never wins with a pool too short to
+   use);
 4. own below 3.5 bits (at the same targets), then shared below 3.5 bits;
-5. desktop.
+5. desktop, by the same steps.
+
+Where a larger quantization was passed over for a longer pool, the rule's line says which and what
+it would hold (`; the larger UD-Q4_K_XL would hold 8,192`), and `rule_params` carries `larger` and
+`larger_context`.
 
 A pick under 3 bits per weight is marked low quality. Above 8 bits per weight, drafters and
 sidecars are not served, nor NVFP4 weights on a card below compute capability 10.0. A safetensors
@@ -2593,13 +2659,19 @@ as `--max-context-cap`, and `ninferno-serve` without `--max-context` sets it bef
 (`quant | --max-context-cap 49152: each of the 4 streams keeps 49152 tokens of its own`): the
 context stays automatic under that ceiling, so a busy card steps down a rung as without it.
 
+The ceiling keeps the 32,768 tokens each request is promised. A pick at a shorter step (own at 16K
+or 8K) has none where the shared pool holds that much for every stream at once: one request may
+then be as long as the pool allows, instead of being refused. The rule's line says both (`8,192 for
+each stream at once, up to 131,072 for one`), and `rule_params` carries `longest_context`.
+
 A start without `--quant` does the same before the download:
 
 - it logs the rule's line (`quant | UD-Q4_K_XL: the largest that fits on this NVIDIA GeForce RTX
   4090 (24 GB) at auto context x 1 stream, 49,152`);
 - a quantization of the repository already in the hub cache that fits the ask is kept (`quant |
   using the cached Q4_K_M; Q5_K_M would be larger`, or, for a cached one larger than the pick,
-  `the rule's pick at this ask is ...`): other flags never download another file silently;
+  `the rule's pick at this ask is ...`): other flags never download another file silently. Of several
+  cached ones the rule picks;
 - when nothing fits, it refuses before anything is downloaded and names what fits instead;
 - when the hub cannot be reached, the cached quantizations are planned from their own headers and
   the rule picks among those that fit; when none fits it refuses (`can't reach the hub ...; pass
@@ -2651,13 +2723,13 @@ change.
 | `device` | `name`, `source` (`GPU n`, `named board ...`, `GPU (NVML)` where CUDA does not know the GPU), `total_bytes` (CUDA's totalGlobalMem, the server's own), `class_bytes`, `card_gb` (the memory as sold: the total rounded up to whole GiB), `compute_capability`, `pci_device_id`, `pci_subsystem_id` (only for a registered variant of the product id, named by `--plan-device` or read from the card: the board the plan priced), `wddm`, `display` (the kernel-run watchdog), `integrated`, `free_basis` (`measured` or `idle_card`), `free_bytes` (before the weights), `class_reserve_bytes` (the class reserve the selection keeps beside the free memory, for the growth of what Windows holds), `desktop_bytes` (the desktop's declared share an idle card's free memory lacks); `free_now_bytes` and `fits_now` beside a quant table built on the idle card of a live GPU |
 | `ask` | `context` (`"auto"` or tokens), `concurrency`, `kv_dtype` (`"auto"` or the codec), `spec` (`auto`, `none`, `mtp:3`, ...) |
 | `plan` | the plan of the chosen quantization (or of the model): PLAN with `ladder` |
-| `quants` | one row per listed quantization: `quant`, `format`, `bits`, `bits_per_weight` (`weights_bytes` × 8 over the model's weights: a whole GGUF tensor table's elements, else the parameter count its geometry gives), `weights_bytes` (what the plan counts: the converted size for a checkpoint), `weights_basis` (`gguf_tensors`, `file_size`, `artifact`, `converted`), `supported`, `unsupported_code` (`""`, `drafter_file`, `converted_size_unknown`, `above_8_bits`, `nvfp4_card`, `activations_not_run`: the `--activations` mode pinned is one the model's family does not run, `kv_not_run`: the `--kv-dtype` pinned is one the model does not take, `spec_not_run`: the explicit `--spec` is one its Engine family does not run), `why_unsupported`, `state` (`own`, `shared`, `desktop`, `no`, `unknown`, `unsupported`), `own_context`, `launch_context` (what a launch passes as `--max-context`; 0 automatic), `below_floor` (< 3.5 bits per weight), `low_quality` (< 3), `drafter_bytes` (a separate drafter's weights counted), `fits` (`state == own`), `fits_shared` (`state == shared`), `largest` (the rule's pick), `quality_authority` (`direct`, `transfer`, `estimate`, `unknown`: whether its accuracy term may decide between quantizations; the trade weighs `direct` rows only), `plan` (PLAN without `ladder`, `null` when not planned), `estimate` (`null` when not planned, else the choice model's speeds at the plan's storages: `decode_tok_s` one stream of the asked ones at `depth` tokens in its window, a quarter of the asked context or of Auto's first step and the same for every row, `prefill_tok_s`, `request_seconds` of the request mix (a `prompt` + `answer` token request and, when `long_prompt` is not 0, a `long_prompt` + `answer` one, weighted 20 : 6 in the geometric mean), `transferred` true unless `speed_basis` is `own`, `speed_basis` as in ESTIMATES below: `own`, `transferred` or `lent_generation`, `speed_why` as in ESTIMATES below, present only where a rule names a reason); a single quantization's row when one was named; empty for a single model |
+| `quants` | one row per listed quantization: `quant`, `format`, `bits`, `bits_per_weight` (`weights_bytes` × 8 over the model's weights: a whole GGUF tensor table's elements, else the parameter count its geometry gives; Qwen4's engram in neither), `weights_bytes` (what the plan counts: the converted size for a checkpoint), `host_table_bytes` (of `weights_bytes`, the table a start keeps in host memory: Qwen4's engram; 0 for any other model), `weights_basis` (`gguf_tensors`, `file_size`, `artifact`, `converted`), `supported`, `unsupported_code` (`""`, `drafter_file`, `converted_size_unknown`, `above_8_bits`, `nvfp4_card`, `unreadable`: a GGUF tensor type this build does not know, `activations_not_run`: the `--activations` mode pinned is one the model's family does not run, `kv_not_run`: the `--kv-dtype` pinned is one the model does not take, `spec_not_run`: the explicit `--spec` is one its Engine family does not run, `expert_offload_not_run`: `--expert-offload` for a model whose experts stay on the GPU), `why_unsupported`, `state` (`own`, `shared`, `desktop`, `no`, `unknown`, `unsupported`), `own_context`, `launch_context` (what a launch passes as `--max-context`; 0 automatic), `below_floor` (< 3.5 bits per weight), `low_quality` (< 3), `drafter_bytes` (a separate drafter's weights counted), `fits` (`state == own`), `fits_shared` (`state == shared`), `largest` (the rule's pick), `quality_authority` (`direct`, `transfer`, `estimate`, `unknown`: whether its accuracy term may decide between quantizations; the trade weighs `direct` rows only), `plan` (PLAN without `ladder`, `null` when not planned), `estimate` (`null` when not planned, else the choice model's speeds at the plan's storages: `decode_tok_s` one stream of the asked ones at `depth` tokens in its window, a quarter of the asked context or of Auto's first step and the same for every row, `prefill_tok_s`, `request_seconds` of the request mix (a `prompt` + `answer` token request and, when `long_prompt` is not 0, a `long_prompt` + `answer` one, weighted 20 : 6 in the geometric mean), `transferred` true unless `speed_basis` is `own`, `speed_basis` as in ESTIMATES below: `own`, `transferred` or `lent_generation`, `speed_why` as in ESTIMATES below, present only where a rule names a reason); a single quantization's row when one was named; empty for a single model |
 | `chosen` | the rule's quantization, `null` when none fits or there is no listing |
-| `pick` | `null`, or `quant`, `tier` (`own`, `own_stepped`, `shared`, `own_below_floor`, `shared_below_floor`, `desktop`), `target_context` (own per stream; 0 shared), `context` (what the launch gets), `concurrency`, `card_gb`, `below_floor`, `low_quality` |
+| `pick` | `null`, or `quant`, `tier` (`own`, `own_stepped`, `shared`, `own_below_floor`, `shared_below_floor`, `desktop`), `target_context` (the step reached: of each stream's own context, or of the longest request where they share a pool), `context` (what the launch gets), `concurrency`, `card_gb`, `below_floor`, `low_quality` |
 | `rule` | the rule's line (English, for a terminal) |
 | `choice` | CHOICE: the configuration choice at the chosen quantization's weights |
 | `now` | what a start right now would get (`product::plan_now`): the same plan at the GPU's free memory now (another process's share counted), the choice's storages and drafter kept (they are the idle card's): `free_now_bytes`, `fits_now`, `context_now` (each stream's; 0 when it does not fit), `rung_now` of `rungs`, `private_contexts_now`, `survival_now`, `reason_now`, `reason_code_now`, `reason_params_now` (as `reason_params`; one code of its own, `card_refused` with `message`: the card takes no new process for another reason than memory, such as an exclusive compute mode another process holds, so `fits_now` is false at 0 free bytes. Two sources name it: serve's plan, where the card refused a new CUDA context and `message` / `reason_now` name the CUDA error; and ninferno-ui's in-process fallback, where NVML reports the compute mode (prohibited, or exclusive with a process on the card and no MPS server of this user) and `message` / `reason_now` give NVML's mode and the id of the process that holds the card). ninferno-ui computes it at each request from NVML's free bytes (≈ under WDDM); `--plan --no-load` for a hub table's pick. Absent when the free memory is not known |
-| `rule_code`, `rule_params` | the same as data for a page to word: `largest_fits` (`quant`, `tier`, `planned_context`, `drafter_context` where the start keeps a drafter beside a shorter context of each stream's own, `below_floor`, `low_quality`), `largest_drafting` (the same and `plain_largest`: under `--spec auto`, the rule's largest decodes plainly at the asked streams, and `quant` is the largest of its tier and target context that drafts there and is at most one bit per weight below it, measured, bits above Q8_0's 8.5 counting as 8.5; the largest plain one stays where the drafting one is further below, where a row on the way down decodes plainly only by an unmeasured bound (a preliminary profile, a placeholder load table: its speculation unknown), and where the worth weighed the rows, DECISIONS 113, #1437), `best_worth` (the same and `largest`: on a GPU generation that decides, the configuration choice weighed the quantizations of the rule's tier by worth and took `quant` over the largest; and the trade, each at its own choice on the generation's reference card: `time_ratio` the largest's seconds per request over the pick's (above 1: the largest is slower), `kld_delta` the largest's KLD less the pick's (below 0: the largest is more accurate), `accuracy_weight` the lambda that priced them); where the worth would weigh them, `quality_estimates` (the supported quantizations whose accuracy is an estimate, not a measurement of their own files: they take no part in the trade, #368) and `quality_withheld` (the rule's own pick is one of them: no trade, the largest stands), `none_fits` (`smallest`, `reason_code`, `reason_params`, `fits_instead`), `none_served`; always `concurrency`, `card_gb`, `automatic`, `context` |
+| `rule_code`, `rule_params` | the same as data for a page to word: `largest_fits` (`quant`, `tier`, `planned_context`, `drafter_context` where the start keeps a drafter beside a shorter context of each stream's own, `below_floor`, `low_quality`), `largest_drafting` (the same and `plain_largest`: under `--spec auto`, the rule's largest decodes plainly at the asked streams, and `quant` is the largest of its tier and target context that drafts there and is at most one bit per weight below it, measured, bits above Q8_0's 8.5 counting as 8.5, and has 3 bits or more; the largest plain one stays where the drafting one is further below, where a row on the way down decodes plainly only by an unmeasured bound (a preliminary profile, a placeholder load table, a file whose header was not read: its speculation unknown; a drafter that does not fit beside the row's weights is known to be off), and where the worth weighed the rows, DECISIONS 113, #1437), `best_worth` (the same and `largest`: on a GPU generation that decides, the configuration choice weighed the quantizations of the rule's tier by worth and took `quant` over the largest; and the trade, each at its own choice on the generation's reference card: `time_ratio` the largest's seconds per request over the pick's (above 1: the largest is slower), `kld_delta` the largest's KLD less the pick's (below 0: the largest is more accurate), `accuracy_weight` the lambda that priced them); where the worth would weigh them, `quality_estimates` (the supported quantizations whose accuracy is an estimate, not a measurement of their own files: they take no part in the trade, #368) and `quality_withheld` (the rule's own pick is one of them: no trade, the largest stands), `none_fits` (`smallest`, `reason_code`, `reason_params`, `fits_instead`), `none_served`; always `concurrency`, `card_gb`, `automatic`, `context` |
 | `source_facts` | serve's document only (not ninferno-ui's in-process fallback): a subset of the model facts the plan stood on (`product::plan_facts_json`): `model_type`, `architecture`, `native_context`, the attention and recurrent geometry, `hidden`, `ffn_active`, `vocab`, `params`, `weight_bytes`, `weight_basis`, `shape`, `host_table_bytes` (only with a host table); not the family's state shape or the speculation, vision and workspace-query shares; [tests/fixtures/plan/bench_models.json](../../tests/fixtures/plan/bench_models.json) keeps them per bench recipe (`python3 tools/plan/bench_models.py`) |
 
 PLAN:
@@ -2676,7 +2748,7 @@ PLAN:
 | `weights_bytes`, `free_bytes`, `free_after_weights_bytes`, `class_reserve_bytes`, `base_margin_bytes`, `allowance_bytes`, `context_ceiling` | the selection's inputs |
 | `estimate_basis`, `estimate_reason` | `family_planner` (the rung bytes are the start planner's but the workspace) or `approximate` and why |
 | `reason`, `fits_instead` | when nothing fits: why, and `[{concurrency, context}]`, the longest automatic context each concurrency fits |
-| `reason_code`, `reason_params` | the reason as data: `""` (fits), `shape_unknown`, `weights_too_big` (`weights_bytes`, `free_bytes`), `smallest_plan_short` (`weights_bytes`, `needed_bytes`, `free_after_weights_bytes`, `short_bytes`, `context`, `concurrency`), `survival_only` (`context`, `reserve_bytes`), `activations_not_run` (the `--activations` mode pinned is one the model's family does not run: `fits` is false whatever the memory holds, and a start refuses it before any weight loads with the same words), `kv_not_run` (the same for a `--kv-dtype` the model does not take), `spec_not_run` (the same for an explicit `--spec` backend or depth the model's Engine family does not run, e.g. any `--spec` on Inkling 2, DFlash on Gemma 4, MTP deeper than 5 on Qwen) |
+| `reason_code`, `reason_params` | the reason as data: `""` (fits), `shape_unknown`, `weights_too_big` (`weights_bytes`, `free_bytes`), `smallest_plan_short` (`weights_bytes`, `needed_bytes`, `free_after_weights_bytes`, `short_bytes`, `context`, `concurrency`), `survival_only` (`context`, `reserve_bytes`), `activations_not_run` (the `--activations` mode pinned is one the model's family does not run: `fits` is false whatever the memory holds, and a start refuses it before any weight loads with the same words), `kv_not_run` (the same for a `--kv-dtype` the model does not take), `spec_not_run` (the same for an explicit `--spec` backend or depth the model's Engine family does not run, e.g. any `--spec` on Inkling 2, DFlash on Gemma 4, MTP deeper than 5 on Qwen), `expert_offload_not_run` (the same for `--expert-offload` on a model whose experts stay on the GPU) |
 | `ladder` | every rung, top first, as `chosen` |
 | `speculation` | SPEC: the speculation the plan was made with |
 
@@ -2688,7 +2760,7 @@ CHOICE:
 | `why` | the decision in one line (English) |
 | `by_worth` | `true` when the worth decided; `false` when the quant rule and the family's defaults stood (no reference card for this generation, or a constant set still on one lab card: the `why` says which). Under it a KV codec whose read cost on the generation rests on fewer than two lab cards stays only as the default or a pin (its alternative's `why_code` is `default`) |
 | `activations_by_worth` | `true` when the worth decided the activations too (the reference card's exact-route factor rests on two lab cards: Ada); `false` where the default (or the pinned) activations stood: on Blackwell (GB20x) the KV codec is decided and the activations keep `fast` (#851) |
-| `why_code` | what kind of `why` it is, for a caller's own words (#618): `by_worth`, `defaults` (a gate is closed: `gate_code`), `no_fit`, `pin_refused` (`--activations exact` with a rounded state pinned), `activations_not_run`, `kv_not_run`, `spec_not_run` (a pin the model does not take: no choice was made) |
+| `why_code` | what kind of `why` it is, for a caller's own words (#618): `by_worth`, `defaults` (a gate is closed: `gate_code`), `no_fit`, `pin_refused` (`--activations exact` with a rounded state pinned), `activations_not_run`, `kv_not_run`, `spec_not_run`, `expert_offload_not_run` (a pin the model does not take: no choice was made) |
 | `gate_code` | `open` where the worth decides the KV codec (and, where `activations_by_worth`, the activations; on Blackwell GB20x the activations keep the family's default with the gate open), else the first closed gate of `gates_closed` on the `switches` axis (the reason `why` gives in English), with `no_fit` too (nothing holds the context, the gate is reported all the same); `""` only where the choice was not run (`pin_refused`, `activations_not_run`, `kv_not_run`) |
 | `gates_closed` | every closed gate, in the order the choice reads them: `axis` (`switches`: the KV codec and the activations; `quant`: the quantizations' trade, the quant table's), `code` (`lent_generation`: a compute capability with no generation row; `no_reference_card`; `reference_other_capability`: the card's compute capability is not its generation's lab cards' (the GB10, 12.1, under the RTX 50 cards' 12.0), so their rates give the estimate and decide nothing (#863); `reference_one_card`: its KV read factors rest on one lab card; `family_unmeasured`: no KLD terms on the family; `kv_terms_one_card`; `int8_unmeasured`, `int8_one_card`: the int8 activations' term on the generation; `accuracy_gate_closed`: a test switch; `quant_curve_unmeasured`, `quant_curve_one_card`: the family's quantization curve; `quant_switches_closed`: the curve rests on two cards but the trade waits on a closed gate of the switches, whose measurement opens both), `opens_with` (the measurement that would open it: `generation_row`, `capability_lab_cards` (the KV read factors on two lab cards of the card's own compute capability), `reference_factors` (the KV read factors on two lab cards of the generation; the activations also need the exact-route factor there), `family_kld_terms`, `kv_kld_second_card`, `int8_kld`, `quant_curve`; `""`: none), `generation`, `family` (`""` where not its), `cards` (the lab cards the constant rests on now). Empty where every gate is open |
 | `decided_on` | the reference card the decision priced on, beside the board the estimates are for (an L4 decides as Ada's reference card and is estimated as itself): `generation`, `cards` (the lab cards it is the mean of; `""` when `lent`), `lent` (a compute capability with no generation row: priced on the board at the nearest generation's rates, deciding nothing), `decides` (its KV factors rest on two lab cards), `activations_decide` (the exact-route factor too), `sms`, `clock_mhz`, `dram_gb_s`. `null` without a reference card (nothing decided by worth) |
@@ -2756,8 +2828,8 @@ SPEC:
 | `side_price` | under `--spec auto`, what side drafts do to a round's price on this card: per configuration label and stream count, the price with 1, 2, ... of them a row over the chains' alone (`{"mtp:5": {"1": [1.004, 1.008, ...], ...}, ...}`). `side_drafts` takes the count whose rounds take the least time over the measured sections for it |
 | `fallbacks` | the start's order as tried: `[{step, label, fits, served, note}]`, `step` one of `profile`, `explicit`, `fit_fallback`, `shallower`, `head`, `plain`, `pool_head`, `pool_plain`; `served` marks the one the start ends on |
 | `notes` | the resolution's notes |
-| `round_cost` | under `--spec auto`, what a round of each measured configuration costs in the resolved profile, in plain decode steps (`{"dflash:7": 1.9, ...}`): per corpus section a round's seconds over plain decode's seconds a token, the mean over the sections. Where `source` says the rounds were priced from the weights' bytes it is the facts' R(k) for this card, otherwise the measuring card's; `{}` with no profile |
-| `joint_scale` | under `--spec auto`, where `load_basis` is `facts` (the bounds come from the joint price on this card; `{}` otherwise): per configuration label and stream count, R_1 / R_C, the one-stream round's price over the joint verify's (`{"dflash:3": {"2": 0.93, ...}, ...}`). The bounds (`load`) take, at each count in turn and never deeper than at the count before, the depth whose gains times this ratio are all above 1 and greatest for the choice they serve worst (leximin over the overall, thinking and non-thinking choices); plain decode where none is |
+| `round_cost` | under `--spec auto`, what a round of each measured configuration costs in the resolved profile, in plain decode steps (`{"dflash:7": 1.9, ...}`): per corpus section a round's seconds over plain decode's seconds a token, the mean over the sections; the chains alone, as `spec-tune` times them, without the columns of side drafts. Where `source` says the rounds were priced from the weights' bytes it is the facts' R(k) for this card, otherwise the measuring card's; `{}` with no profile |
+| `joint_scale` | under `--spec auto`, where `load_basis` is `facts` (the bounds come from the joint price on this card; `{}` otherwise): per configuration label and stream count, R_1 / R_C, the one-stream round's price over the joint verify's (`{"dflash:3": {"2": 0.93, ...}, ...}`). The bounds (`load`) take, at each count in turn, the depth whose gains times this ratio are all above 1 and greatest for the choice they serve worst (leximin over the overall, thinking and non-thinking choices), but keep that of the count before (at two requests the choices' own) while the best leads it by 1 % or less; plain decode where none is above 1. Where rounds choose their columns (`side_drafts`), R is the served round's price over what its columns add to the chain's tokens, each count with its own (DECISIONS 232) |
 | `gains` | beside `joint_scale`: per label the one-request gain the bounds multiply for the overall choice: its own at its depth, the profile's measured gain over every section below it (`{"dflash:7": 1.92, ...}`); a label with no measured gain is absent. The thinking and non-thinking choices weigh their own sections' gains |
 | `load_rule`, `section_gains` | beside `joint_scale` (`null` and `{}` otherwise): which table `load` is. `per_choice`: each choice the Engine runs at its own depth and sections, by the `gains` above (a per-request choice, `per_request`). `one_configuration`: without a per-request choice the Engine runs the served configuration for every request, so the bounds judge it on each group of sections its requests decode, and `section_gains` holds the gains they take: per group (`thinking` where the server thinks, `answer` for math, code and prose) and label, the measured gain over that group (`{"answer": {"dflash:3+head": 1.64, ...}, "thinking": {...}}`). A depth where any group's gain times R_1 / R_C is at most 1 is not run (DECISIONS 109) |
 | `by_thinking` | the profile's choice for requests with thinking and without, where the plan serves the profile's own choice: `{thinking: {config, speedup}, non_thinking: {config, speedup}, per_request}`, each the entry for that flag of the menu the start serves (`plain` when it decodes plainly), `speedup` the decode the profile measured for that configuration against plain (1 for a plain decode it chose; 0: not measured), `per_request` whether each request runs its own (`--spec-select thinking` by the measurements); `null` elsewhere |

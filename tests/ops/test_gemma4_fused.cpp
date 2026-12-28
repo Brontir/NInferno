@@ -1,5 +1,9 @@
 #include "core/device.h"
+#include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/residual_add.h"
+#include "ninferno/ops/rmsnorm.h"
+#include "ninferno/ops/embedding.h"
 #include "ops/op_tester.h"
 #include "ops/oracle.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
@@ -133,13 +137,35 @@ double row_code_value(std::uint8_t code) {
     return sign ? -v : v;
 }
 
+// Rows of `d` values in the Walsh-Hadamard basis over sqrt(d) (Gemma4KvLayer::turned), and how far
+// half a BF16 step of every value takes one of a row's.
+void turn_rows(std::vector<double>& rows, int d, std::vector<double>& moved) {
+    const double norm = 1.0 / std::sqrt(static_cast<double>(d));
+    for (std::size_t row = 0; row * d < rows.size(); ++row) {
+        double* const x = rows.data() + row * d;
+        double sizes    = 0.0;
+        for (int i = 0; i < d; ++i) { sizes += std::fabs(x[i]); }
+        moved[row] = sizes * norm / 256.0;
+        for (int h = 1; h < d; h *= 2) {
+            for (int i = 0; i < d; ++i) {
+                if ((i & h) != 0) { continue; }
+                const double a = x[i], b = x[i + h];
+                x[i]     = a + b;
+                x[i + h] = a - b;
+            }
+        }
+        for (int i = 0; i < d; ++i) { x[i] *= norm; }
+    }
+}
+
 // The cache-writing form into one-byte rows (the build's codec, a row scale each) against the
 // dense form on the same positions: every slot a token addresses holds that token's dense K/V row
 // as scale * code, the scale its row's absolute maximum over the codec's largest code, each value
 // within half a code step (int8) or the E4M3 rounding; every other slot keeps its prior bytes.
+// `turned`: the cache is in the Walsh-Hadamard basis, so Q and K are the dense form's in it.
 template <class Dense, class Cached>
 int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_heads, int t_count,
-                       Dense dense, Cached cached) {
+                       Dense dense, Cached cached, bool turned = false) {
     const int capacity = t_count + 3;
     std::vector<std::int32_t> ring(t_count);
     for (int t = 0; t < t_count; ++t) { ring[t] = capacity - 2 + t; }
@@ -170,17 +196,35 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
     cache.v       = Tensor(d_cv.data(), ops::kGemma4RowDtype, {d, capacity, kv_heads});
     cache.k_scale = Tensor(d_sk.data(), DType::FP32, {capacity, kv_heads});
     cache.v_scale = Tensor(d_sv.data(), DType::FP32, {capacity, kv_heads});
+    cache.turned  = turned;
     dense(pos, q1, k, v);
     cached(pos, q2, cache);
     cuda_synchronize();
     int failures       = 0;
     const auto q_count = std::size_t(q_heads) * d * t_count;
-    if (q_heads > 0 && from_device<std::uint16_t>(d_q1.data(), q_count) !=
-                           from_device<std::uint16_t>(d_q2.data(), q_count)) {
+    if (!turned && q_heads > 0 &&
+        from_device<std::uint16_t>(d_q1.data(), q_count) !=
+            from_device<std::uint16_t>(d_q2.data(), q_count)) {
         std::cerr << label << " rows: queries differ from the dense form\n";
         ++failures;
     }
-    const auto dk = download_bf16(d_k, std::size_t(kv_heads) * d * t_count);
+    auto dk = download_bf16(d_k, std::size_t(kv_heads) * d * t_count);
+    // How far the dense rows' own rounding, half a BF16 step a value, moves a turned one.
+    std::vector<double> moved(turned ? dk.size() / d : 0);
+    if (turned) {
+        turn_rows(dk, d, moved);
+        auto want = download_bf16(d_q1, q_count);
+        std::vector<double> off(q_count / d);
+        turn_rows(want, d, off);
+        const auto got = download_bf16(d_q2, q_count);
+        for (std::size_t i = 0; i < q_count && failures == 0; ++i) {
+            if (!(std::fabs(got[i] - want[i]) <= off[i / d] + std::fabs(want[i]) / 256.0 + 1e-6)) {
+                std::cerr << label << " turned rows: query value " << i << " is " << got[i]
+                          << ", want " << want[i] << '\n';
+                ++failures;
+            }
+        }
+    }
     const auto dv = download_bf16(d_v, std::size_t(kv_heads) * d * t_count);
     const auto ck = from_device<std::uint8_t>(d_ck.data(), plane);
     const auto cv = from_device<std::uint8_t>(d_cv.data(), plane);
@@ -190,8 +234,8 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
     double worst         = 0.0;
     const auto check_row = [&](const std::vector<double>& dense_rows, std::size_t src,
                                const std::vector<std::uint8_t>& codes,
-                               const std::vector<float>& scales, std::size_t row,
-                               const char* what) {
+                               const std::vector<float>& scales, std::size_t row, const char* what,
+                               double slack = 0.0) {
         double absmax = 0.0;
         for (int i = 0; i < d; ++i) { absmax = std::max(absmax, std::fabs(dense_rows[src + i])); }
         const double scale = scales[row];
@@ -210,7 +254,7 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
             // Half a code step, the dense row's BF16 rounding, and for E4M3 its relative rounding.
             const double bound =
                 (ops::kGemma4RowInt8 ? 0.5 * scale : std::fabs(x) / 16.0 + scale / 512.0) +
-                std::fabs(x) / 128.0 + 1e-6;
+                std::fabs(x) / 128.0 + 1e-6 + slack;
             worst = std::max(worst, std::fabs(got - x) / (bound > 0 ? bound : 1.0));
             if (!(std::fabs(got - x) <= (absmax > 0.0 ? bound : 0.0))) {
                 std::cerr << label << " rows: " << what << " row " << row << " dim " << i << " got "
@@ -226,7 +270,7 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
             const auto src = (std::size_t(t) * kv_heads + g) * d;
             const auto row = std::size_t(g) * capacity + slot;
             written[row]   = 1;
-            check_row(dk, src, ck, sk, row, "k");
+            check_row(dk, src, ck, sk, row, "k", turned ? moved[src / d] : 0.0);
             check_row(dv, src, cv, sv, row, "v");
         }
     }
@@ -242,8 +286,9 @@ int verify_cached_rows(const std::string& label, int d, int q_heads, int kv_head
             break;
         }
     }
-    std::cout << label << " one-byte rows (" << (ops::kGemma4RowInt8 ? "int8" : "e4m3")
-              << "): worst error " << worst << " of the bound\n";
+    std::cout << label << (turned ? " turned" : "") << " one-byte rows ("
+              << (ops::kGemma4RowInt8 ? "int8" : "e4m3") << "): worst error " << worst
+              << " of the bound\n";
     for (auto* buffer : {&d_ck, &d_cv, &d_sk, &d_sv, &d_q2}) {
         failures += buffer->verify_guards(label + " rows guards");
     }
@@ -349,6 +394,28 @@ int run_qkv(const QkvCase& c, bool report_controls) {
     const auto got_k = download_bf16(d_k, ref_k.size());
     const auto got_v = download_bf16(d_v, ref_v.size());
     int failures     = 0;
+    if (d == 512 && t_count <= 17) {
+        // The public contract allows BF16 offsets on either gain. They must
+        // use scalar reads and produce the same rounded rows as aligned gains.
+        auto q_bits = bits(q_weight), k_bits = bits(k_weight);
+        q_bits.insert(q_bits.begin(), 0);
+        k_bits.insert(k_bits.begin(), 0);
+        auto q_shifted = upload(q_bits), k_shifted = upload(k_bits);
+        Tensor qs(static_cast<std::uint16_t*>(q_shifted.data()) + 1, DType::BF16, {d});
+        Tensor ks(static_cast<std::uint16_t*>(k_shifted.data()) + 1, DType::BF16, {d});
+        for (bool offset_query : {false, true}) {
+            ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, offset_query ? qs : q_w,
+                                    offset_query ? k_w : ks, float(eps), pos, float(c.theta),
+                                    c.rotary_pairs, q_out, k_out, v_out, nullptr);
+            cuda_synchronize();
+            if (download_bf16(d_q, ref_q.size()) != got_q ||
+                download_bf16(d_k, ref_k.size()) != got_k ||
+                download_bf16(d_v, ref_v.size()) != got_v) {
+                std::cerr << c.label << ": shifted gain mismatch\n";
+                ++failures;
+            }
+        }
+    }
     {
         // The query-only form runs the same rows through the same kernel, so it must reproduce
         // the query half bit for bit.
@@ -383,17 +450,32 @@ int run_qkv(const QkvCase& c, bool report_controls) {
             },
             beside);
     }
-    // The same writer into one-byte rows, in the build's codec (#619 steps 9-10, #991).
-    failures += verify_cached_rows(
-        c.label, d, c.q_heads, c.kv_heads, t_count,
-        [&](const Tensor& p, Tensor& q, Tensor& k, Tensor& v) {
-            ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p, float(c.theta),
-                                    c.rotary_pairs, q, k, v, nullptr);
-        },
-        [&](const Tensor& p, Tensor& q, const ops::Gemma4KvLayer& cache) {
-            ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p, float(c.theta),
-                                    c.rotary_pairs, q, cache, nullptr, true);
-        });
+    // The same writer into one-byte rows, in the build's codec (#619 steps 9-10, #991), plain and
+    // turned.
+    for (const bool turned : {false, true}) {
+        failures += verify_cached_rows(
+            c.label, d, c.q_heads, c.kv_heads, t_count,
+            [&](const Tensor& p, Tensor& q, Tensor& k, Tensor& v) {
+                ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p,
+                                        float(c.theta), c.rotary_pairs, q, k, v, nullptr);
+            },
+            [&](const Tensor& p, Tensor& q, const ops::Gemma4KvLayer& cache) {
+                ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, q_w, k_w, float(eps), p,
+                                        float(c.theta), c.rotary_pairs, q, cache, nullptr, true);
+                // The queries alone, of a layer that reads another's keys, in the same basis.
+                GuardedDeviceBuffer alone(std::size_t(q_width) * t_count * 2);
+                Tensor q_only(alone.data(), DType::BF16, {d, c.q_heads, t_count});
+                ops::gemma4_q_prepare(q_src, d, q_w, float(eps), p, float(c.theta), c.rotary_pairs,
+                                      q_only, nullptr, cache.turned);
+                cuda_synchronize();
+                if (from_device<std::uint16_t>(q.data, ref_q.size()) !=
+                    from_device<std::uint16_t>(q_only.data, ref_q.size())) {
+                    std::cerr << c.label << " rows: query-only preparation differs\n";
+                    ++failures;
+                }
+            },
+            turned);
+    }
     failures += d_q.verify_guards(c.label + " q guards");
     failures += d_k.verify_guards(c.label + " k guards");
     failures += d_v.verify_guards(c.label + " v guards");
@@ -649,10 +731,11 @@ int run_scale(const std::string& label, int width, int tokens) {
     return failures ? 1 : 0;
 }
 
-int run_ple_inputs(const std::string& label, int width, int slices, int tokens, int hidden) {
+int run_ple_inputs(const std::string& label, int width, int slices, int tokens, int hidden,
+                   bool lookup = false, bool q8 = false) {
     const auto rows       = std::size_t(width) * slices;
     const auto projection = random_bf16_values(rows * tokens, 211 + width, -40.0f, 40.0f);
-    const auto table      = random_bf16_values(rows * tokens, 223 + width, -0.5f, 0.5f);
+    auto table            = random_bf16_values(rows * tokens, 223 + width, -0.5f, 0.5f);
     const auto weight     = random_bf16_values(width, 227 + width, 0.1f, 2.0f);
     auto d_proj = upload(bits(projection)), d_table = upload(bits(table));
     auto d_weight = upload(bits(weight));
@@ -664,8 +747,46 @@ int run_ple_inputs(const std::string& label, int width, int slices, int tokens, 
     const float embedding_scale  = bf16_to_f32(f32_to_bf16(std::sqrt(float(width))));
     const float input_scale      = static_cast<float>(1.0 / std::sqrt(2.0));
     // In place, as the forward pass calls it.
-    ops::gemma4_ple_inputs(tproj, ttable, tweight, float(eps), projection_scale, embedding_scale,
-                           input_scale, tproj, nullptr);
+    if (lookup) {
+        // Decode the stored planes independently and feed their rounded values
+        // to the same FP64 oracle used for a pre-gathered table.
+        constexpr int vocab = 17;
+        const std::vector<std::int32_t> ids{16, 0, 16, 5};
+        auto d_ids = upload(ids);
+        Tensor tid(d_ids.data(), DType::I32, {tokens});
+        const auto dense = random_bf16_values(rows * vocab, 912, -0.5f, 0.5f);
+        std::vector<std::int8_t> codes(rows * vocab);
+        std::vector<std::uint16_t> scales(codes.size() / 32);
+        for (std::size_t k = 0; k < codes.size(); ++k) codes[k] = int((k * 127 + 11) % 255) - 127;
+        for (std::size_t k = 0; k < scales.size(); ++k) scales[k] = (k % 2 ? 0x1c00 : 0x1800);
+        auto d_codes = upload(codes), d_scales = upload(scales), d_dense = upload(bits(dense));
+        Weight w{};
+        w.qtype    = q8 ? QType::Q8_G32_FP16 : QType::BF16;
+        w.layout   = q8 ? QuantLayout::RowSplit : QuantLayout::Contiguous;
+        w.ndim     = 2;
+        w.shape[0] = w.padded_shape[0] = vocab;
+        w.shape[1] = w.padded_shape[1] = int(rows);
+        w.qdata                        = q8 ? d_codes.data() : d_dense.data();
+        if (q8) {
+            w.scales      = d_scales.data();
+            w.scale_dtype = DType::FP16;
+            w.group = w.group_size = 32;
+        }
+        for (std::size_t i = 0; i < table.size(); ++i) {
+            const auto k = rows * ids[i / rows] + i % rows;
+            table[i] =
+                q8 ? codes[k] * (scales[k / 32] == 0x1c00 ? 1.f / 256 : 1.f / 512) : dense[k];
+        }
+        if (!ops::try_gemma4_ple_lookup(tid, w, tweight, float(eps), projection_scale,
+                                        embedding_scale, input_scale, tproj, nullptr)) {
+            std::cerr << label << " did not run\n";
+            return 1;
+        }
+        cuda_synchronize();
+    } else {
+        ops::gemma4_ple_inputs(tproj, ttable, tweight, float(eps), projection_scale,
+                               embedding_scale, input_scale, tproj, nullptr);
+    }
     cuda_synchronize();
     std::vector<double> ref(rows * tokens), unscaled(ref.size());
     for (int t = 0; t < tokens; ++t) {
@@ -747,11 +868,35 @@ int run_residual_norm(const std::string& label, int width, int tokens, bool two_
         tj2(d_j2.data(), DType::BF16, {width, tokens}),
         tj3(d_j3.data(), DType::BF16, {width, tokens});
     const ops::ResidualNormOutput joined_outputs[] = {{tw1, tj1}, {tw2, tj2}, {tw3, tj3}};
+    // Place a middle layer without changing the joined update, including
+    // cases that take the original scalar or wide fallback.
+    int failures               = 0;
+    const std::size_t features = 3ULL * width * tokens;
+    GuardedDeviceBuffer d_tap(features * 2);
+    d_tap.fill(0x55);
+    Tensor tap = Tensor(d_tap.data(), DType::BF16, {3 * width, tokens}).slice(0, width, width);
     ops::gemma4_residual_norm(tx, branch, twp, float(eps), scale, std::span(outputs, used),
                               nullptr);
     ops::gemma4_residual_norm(tjx, branch, twp, float(eps), scale, std::span(joined_outputs, used),
-                              nullptr, true);
+                              nullptr, true, used == 1 ? &tap : nullptr);
     cuda_synchronize();
+
+    if (used == 1) {
+        std::vector<std::uint16_t> expected(features, 0x5555);
+        const auto raw = from_device<std::uint16_t>(d_x.data(), std::size_t(width) * tokens);
+        for (int c = 0; c < tokens; ++c) {
+            std::copy_n(raw.begin() + c * width, width, expected.begin() + (3 * c + 1) * width);
+        }
+        failures += verify_exact((label + " tapped stream").c_str(),
+                                 from_device<std::uint16_t>(d_tap.data(), features), expected);
+        failures += d_tap.verify_guards(label + " tap guards");
+        try {
+            ops::gemma4_residual_norm(tx, branch, twp, float(eps), scale, std::span(outputs, used),
+                                      nullptr, false, &tx);
+            std::cerr << label << " accepted overlapping feature storage\n";
+            ++failures;
+        } catch (const std::invalid_argument&) {}
+    }
 
     std::vector<double> ref_x, ref_o1, ref_o2, ref_o3, stale_o1;
     for (int t = 0; t < tokens; ++t) {
@@ -785,7 +930,7 @@ int run_residual_norm(const std::string& label, int width, int tokens, bool two_
     }
     const auto got_x  = download_bf16(d_x, ref_x.size());
     const auto got_o1 = download_bf16(d_o1, ref_o1.size());
-    int failures      = verify_pointwise(label + " x", got_x, ref_x, kCriterion);
+    failures += verify_pointwise(label + " x", got_x, ref_x, kCriterion);
     if (update_only) {
         // No normalized output was asked for: out1 keeps the allocation's 0xa5 fill.
         const auto untouched = from_device<std::uint16_t>(d_o1.data(), ref_o1.size());
@@ -838,6 +983,114 @@ int run_residual_norm(const std::string& label, int width, int tokens, bool two_
     return failures;
 }
 
+int check_token_norm(int d, bool q8, bool scaled) {
+    constexpr int vocab = 19, tokens = 4;
+    const auto n = std::size_t(d) * tokens;
+    const std::vector<std::int32_t> ids{18, 1, 0, 18};
+    auto ids_dev      = upload(ids);
+    const auto dense  = random_bf16_values(d * vocab, 340, -1.f, 1.f);
+    const auto weight = random_bf16_values(d, 123, .25f, 1.5f);
+    auto dense_dev = upload(bits(dense)), weight_dev = upload(bits(weight));
+    std::vector<std::int8_t> codes(d * vocab);
+    std::vector<std::uint16_t> scales(codes.size() / 32);
+    for (std::size_t i = 0; i < codes.size(); ++i) codes[i] = int((i * 93 + 17) % 251) - 125;
+    for (std::size_t i = 0; i < scales.size(); ++i) scales[i] = (i % 2 ? 0x1c01 : 0x1800);
+    auto code_dev = upload(codes), scale_dev = upload(scales);
+    Weight table{};
+    table.ndim     = 2;
+    table.shape[0] = table.padded_shape[0] = vocab;
+    table.shape[1] = table.padded_shape[1] = d;
+    table.qtype                            = q8 ? QType::Q8_G32_FP16 : QType::BF16;
+    table.layout                           = q8 ? QuantLayout::RowSplit : QuantLayout::Contiguous;
+    table.qdata                            = q8 ? code_dev.data() : dense_dev.data();
+    if (q8) {
+        table.group = table.group_size = 32;
+        table.scale_dtype              = DType::FP16;
+        table.scales                   = scale_dev.data();
+    }
+    GuardedDeviceBuffer x(n * 2), y(n * 2);
+    Tensor tx(x.data(), DType::BF16, {d, tokens}), ty(y.data(), DType::BF16, {d, tokens});
+    Tensor tid(ids_dev.data(), DType::I32, {tokens}), tw(weight_dev.data(), DType::BF16, {d});
+    constexpr float eps = 1.e-6f;
+    const auto scale    = scaled ? bf16_to_f32(f32_to_bf16(std::sqrt(float(d)))) : 1.f;
+    if (ops::try_embedding_norm(tid, table, scale, tw, eps, tx, tx, nullptr) ||
+        !ops::try_embedding_norm(tid, table, scale, tw, eps, tx, ty, nullptr))
+        return 1;
+    cuda_synchronize();
+    std::vector<double> residual(n), norm(n);
+    for (int t = 0; t < tokens; ++t) {
+        double sum = 0;
+        for (int i = 0; i < d; ++i) {
+            const int k = ids[t] * d + i;
+            // Decode the two binary16 words exactly and round the gather
+            // separately from the optional multiplier.
+            const double f      = scales[k / 32] == 0x1c01 ? 1025. / 262144 : 1. / 512;
+            const double v      = q8 ? round_bf16(codes[k] * f) : dense[k];
+            const double r      = round_bf16(v * scale);
+            residual[t * d + i] = r;
+            sum += r * r;
+        }
+        const double inv = 1. / std::sqrt(sum / d + eps);
+        for (int i = 0; i < d; ++i) norm[t * d + i] = residual[t * d + i] * inv * weight[i];
+    }
+    if (download_bf16(x, n) != residual) return 1;
+    return verify_pointwise("token norm", download_bf16(y, n), norm, kCriterion) +
+           x.verify_guards("token residual") + y.verify_guards("token norm");
+}
+
+int check_scale_norm(int d, int tokens) {
+    const auto n    = std::size_t(d) * tokens;
+    const auto seed = bits(random_bf16_values(n, 241 + d, -3.f, 3.f));
+    auto x = upload(seed), expected = upload(seed);
+    auto w = upload(bits(random_bf16_values(d, 311 + d, .5f, 1.5f)));
+    GuardedDeviceBuffer y(n * 2), ref(n * 2);
+    Tensor tx(x.data(), DType::BF16, {d, tokens}), te(expected.data(), DType::BF16, {d, tokens});
+    Tensor ty(y.data(), DType::BF16, {d, tokens}), tr(ref.data(), DType::BF16, {d, tokens});
+    Tensor tw(w.data(), DType::BF16, {d});
+    constexpr float eps = 1.e-6f;
+    const auto scale    = bf16_to_f32(f32_to_bf16(std::sqrt(float(d))));
+    if (ops::try_gemma4_scale_norm(tx, scale, tw, eps, tx, nullptr)) return 1;
+    ops::scale_bf16(te, scale, nullptr);
+    ops::rmsnorm(te, tw, eps, false, tr, nullptr);
+    if (!ops::try_gemma4_scale_norm(tx, scale, tw, eps, ty, nullptr)) return 1;
+    cuda_synchronize();
+    if (from_device<std::uint16_t>(x.data(), n) != from_device<std::uint16_t>(expected.data(), n) ||
+        from_device<std::uint16_t>(y.data(), n) != from_device<std::uint16_t>(ref.data(), n)) {
+        std::cerr << "scale + norm mismatch at width " << d << '\n';
+        return 1;
+    }
+    return x.verify_guards("scaled residual") + y.verify_guards("scaled norm");
+}
+
+int check_vision_norm(int d, int tokens, bool last) {
+    const auto n    = std::size_t(d) * tokens;
+    const auto seed = bits(random_bf16_values(n, 413 + d, -2.f, 2.f));
+    auto x = upload(seed), expected = upload(seed);
+    auto p    = upload(bits(random_bf16_values(n, 441 + d, -3.f, 3.f)));
+    auto w    = upload(bits(random_bf16_values(d, 451 + d, .5f, 1.5f)));
+    auto gain = upload(bits(random_bf16_values(d, 463 + d, .1f, 2.f)));
+    auto y    = upload(seed);
+    GuardedDeviceBuffer ref(n * 2);
+    Tensor tx(x.data(), DType::BF16, {d, tokens}), te(expected.data(), DType::BF16, {d, tokens});
+    Tensor ty(y.data(), DType::BF16, {d, tokens}), tr(ref.data(), DType::BF16, {d, tokens});
+    Tensor tp(p.data(), DType::BF16, {d, tokens});
+    Tensor tw(w.data(), DType::BF16, {d}), tn(gain.data(), DType::BF16, {d});
+    constexpr float eps = 1.e-6f;
+    if (ops::try_gemma4_vision_norm(tx, tx, tw, &tn, eps, ty, nullptr)) return 1;
+    ops::rmsnorm(tp, tw, eps, false, tr, nullptr);
+    ops::residual_add(tr, te, nullptr);
+    if (!last) ops::rmsnorm(te, tn, eps, false, tr, nullptr);
+    if (!ops::try_gemma4_vision_norm(tx, tp, tw, last ? nullptr : &tn, eps, ty, nullptr)) return 1;
+    cuda_synchronize();
+    if (from_device<std::uint16_t>(x.data(), n) != from_device<std::uint16_t>(expected.data(), n) ||
+        from_device<std::uint16_t>(y.data(), n) !=
+            (last ? seed : from_device<std::uint16_t>(ref.data(), n))) {
+        std::cerr << "vision postnorm mismatch at width " << d << " last=" << last << '\n';
+        return 1;
+    }
+    return x.verify_guards("vision residual") + y.verify_guards("vision norm");
+}
+
 } // namespace
 
 int main() {
@@ -846,7 +1099,22 @@ int main() {
         return 77;
     }
     int failures = 0;
+    for (int d : {514, 768, 1024, 1152, 1536, 2048, 2816, 5120, 5376})
+        for (bool last : {false, true}) failures += check_vision_norm(d, 9, last);
+    for (int d : {514, 1536, 2048, 2560, 2816, 4096, 5120, 5376, 8192})
+        failures += check_scale_norm(d, 5);
+    for (int d : {1536, 1664, 2048, 2560, 2816, 4096, 4608, 5120, 5376}) {
+        failures += check_token_norm(d, false, false);
+        failures += check_token_norm(d, true, false);
+        failures += check_token_norm(d, true, true);
+    }
     // The four shipped geometries: 26B sliding/full, 31B sliding/full.
+    // Cover both edges of an angle-table row as well as a completely
+    // populated final row. Long positions keep angle and identity slots distinct.
+    for (int pairs : {15, 16, 17, 63, 65, 255, 256}) {
+        failures += run_qkv(
+            {"D512 RoPE bank boundaries", 512, 16, 2, 7, 229351, 1.0e6, pairs, false}, false);
+    }
     failures += run_qkv({"26B sliding D256 16/8", 256, 16, 8, 5, 0, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B full D512 16/2 k=v", 512, 16, 2, 5, 3000, 1.0e6, 64, true}, true);
     failures +=
@@ -862,6 +1130,15 @@ int main() {
     failures += run_geglu("geglu 26B dense", 2112, 7);
     failures += run_geglu("geglu 31B dense", 21504, 3);
     failures += run_geglu("geglu single", 704, 1);
+    failures += run_geglu("geglu partial pack", 516, 19);
+    failures += run_geglu("geglu long slice", 8, 65536);
+    failures += run_geglu_planes("geglu narrow slice", 384, 3, 1, 257);
+    failures += run_geglu_planes("geglu pair-aligned slice", 514, 3, 1, 23);
+    failures += run_geglu_planes("geglu packed slice", 1024, 3, 1, 23);
+    failures += run_residual_norm("residual_norm full single-vector boundary", 4096, 8, false, 1.f,
+                                  true, false, true);
+    failures +=
+        run_residual_norm("residual_norm two-branch update", 2560, 4, true, .25f, false, true);
     failures += run_residual_norm("residual_norm 26B after attention", 2816, 5, false, 1.0f, true);
     failures += run_residual_norm("residual_norm 26B GGUF router norm", 2816, 5, false, 1.0f, true,
                                   false, true);
@@ -870,6 +1147,9 @@ int main() {
     failures += run_residual_norm("residual_norm scalar width router norm", 2820, 3, false, 1.0f,
                                   true, false, true);
     failures += run_residual_norm("residual_norm 26B MoE join", 2816, 3, true, 0.0703125f, false);
+    failures += run_residual_norm("residual_norm tap boundary", 2816, 32, true, 0.5f, false);
+    failures += run_residual_norm("residual_norm wide tap", 2816, 33, false, 0.5f, false);
+    failures += run_residual_norm("residual_norm scalar tap", 2820, 3, true, 0.5f, false);
     failures += run_residual_norm("residual_norm 31B dense join", 5376, 2, false, 0.8125f, false);
     failures += run_residual_norm("residual_norm decode column", 2816, 1, true, 0.5f, true);
     // A width that is not whole 16-byte vectors takes the scalar schedule.
@@ -882,8 +1162,13 @@ int main() {
                                   false, true);
     failures += run_geglu_planes("geglu E2B per-layer slice", 256, 35, 17, 5);
     failures += run_geglu_planes("geglu E4B per-layer slice decode", 256, 42, 41, 1);
+    failures += run_ple_inputs("ple_inputs dense lookup", 256, 35, 3, 1536, true);
+    failures += run_ple_inputs("ple_inputs Q8 lookup", 256, 42, 3, 2560, true, true);
     failures += run_ple_inputs("ple_inputs E2B", 256, 35, 3, 1536);
     failures += run_ple_inputs("ple_inputs E4B decode", 256, 42, 1, 2560);
+    failures += run_ple_inputs("ple_inputs 2 pairs", 128, 33, 8, 1536);
+    failures += run_ple_inputs("ple_inputs 1 pair", 64, 31, 9, 1536);
+    failures += run_ple_inputs("ple_inputs 8 pairs", 512, 35, 3, 2560);
     failures += run_ple_inputs("ple_inputs narrow", 18, 4, 7, 288);
     failures += run_scale("scale E2B embedding rows", 1536, 5);
     failures += run_scale("scale E4B embedding decode", 2560, 1);

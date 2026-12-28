@@ -35,10 +35,6 @@ struct StagePlan {
 
 static_assert(sizeof(StagePlan) <= kStagePlanBytes);
 
-// The kernel warm-up (set_moe_warm_up; read at every launch, so a graph captured meanwhile is not
-// tied to it): no call copies an expert.
-__device__ int g_moe_warm_up = 0;
-
 __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
     return a.cache.slots > 0
                ? (a.cache.plane[q] != 0 && a.cache.bank[q] != nullptr
@@ -47,20 +43,41 @@ __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
                : a.tables[q / 3][(q % 3) * a.experts + e];
 }
 
+// Inclusive stable prefix of per-thread expert counts. The eight warp totals are
+// read only after the exchange and remain live until each plan has finished using them.
+__device__ __forceinline__ int stage_prefix(int count, int* totals) {
+    constexpr unsigned mask = 0xffffffffu;
+    const int lane          = threadIdx.x & 31;
+    const int warp          = threadIdx.x >> 5;
+#pragma unroll
+    for (int delta = 1; delta < 32; delta *= 2) {
+        const int earlier = __shfl_up_sync(mask, count, delta);
+        if (lane >= delta) { count += earlier; }
+    }
+    if (lane == 31) { totals[warp] = count; }
+    __syncthreads();
+#pragma unroll
+    for (int w = 0; w < kStageThreads / 32; ++w) {
+        if (w < warp) { count += totals[w]; }
+    }
+    return count;
+}
+
 // One CTA: which routed experts are held, copied (into the device cache's slot or a staging
 // slot) or the CPU's; the call's tables, the device cache's tables and state, the CPU's mailbox,
 // and the copy plan.
+template <bool Independent, bool Admit = !Independent>
 __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) {
     __shared__ int s_expert[kStageMaxExperts]; // distinct routed experts, by expert id
     __shared__ int s_miss[kStageMaxExperts];   // copy index; -1 held; -2 the CPU's; -3 in place;
-                                               // -5 prestaged; -6 the warm-up's zero expert
+                                               // -5 prestaged
     __shared__ std::uint8_t* s_dst[kStageMaxExperts];
     __shared__ int rows[kStageMaxExperts];    // a distinct expert's assignments
     __shared__ int order[kStageMaxExperts];   // the misses, most assignments first
     __shared__ int s_cnt[kStageMaxExperts];   // expert -> its assignments in this call
     __shared__ short s_pos[kStageMaxExperts]; // expert -> its index in s_expert, or -1
-    __shared__ int s_scan[kStageThreads];
-    __shared__ int s_count, s_cpu_entries, s_missed, s_cpu, s_prestaged;
+    __shared__ int s_scan[kStageThreads / 32];
+    __shared__ int s_count, s_cpu_entries, s_missed, s_prestaged;
     // A programmatic dependent (launch_stage): the copy kernel may be scheduled now; this call's
     // routing (a.ids) is read only after the producer's grid has finished.
     pdl::trigger_dependents();
@@ -84,16 +101,9 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     const int first = tid * per, last = min(first + per, a.experts);
     int mine = 0;
     for (int e = first; e < last; ++e) mine += s_cnt[e] > 0 ? 1 : 0;
-    s_scan[tid] = mine;
-    __syncthreads();
-    for (int step = 1; step < kStageThreads; step <<= 1) {
-        const int add = tid >= step ? s_scan[tid - step] : 0;
-        __syncthreads();
-        s_scan[tid] += add;
-        __syncthreads();
-    }
+    const int prefix = stage_prefix(mine, s_scan);
     {
-        int j = s_scan[tid] - mine;
+        int j = prefix - mine;
         for (int e = first; e < last; ++e) {
             if (s_cnt[e] == 0) continue;
             s_expert[j] = e;
@@ -102,7 +112,9 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             ++j;
         }
     }
-    if (tid == kStageThreads - 1) s_count = s_scan[tid];
+    // Counts are dead after compaction. Reuse that scratch for victim slots.
+    int* victim_of = s_cnt;
+    if (tid == kStageThreads - 1) s_count = prefix;
     __syncthreads();
     {
         const int n = s_count;
@@ -112,6 +124,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             const bool held = p >= a.arena_begin && p < a.arena_end; // a slot is whole
             const int pre   = held || a.prestage_slot_of == nullptr ? -1 : a.prestage_slot_of[e];
             s_miss[j]       = held ? -1 : pre >= 0 ? -5 : -4; // -4: missed, not yet placed
+            if constexpr (Admit) { victim_of[j] = -1; }
+            if constexpr (Independent) { order[j] = held || pre >= 0 ? 0 : rows[j]; }
             if (pre >= 0) {
                 s_dst[j] = a.prestage + static_cast<std::size_t>(pre) * a.slot_bytes;
                 atomicAdd(&s_prestaged, 1);
@@ -122,97 +136,115 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         }
     }
     __syncthreads();
-    // The kernel warm-up (#1618): a routed expert the cache does not hold, prestaged or not, reads
-    // the zero expert, so each width's kernels launch without moving a bank over PCIe (the warm-up
-    // ran 288 widths, each staging every layer: 4-7 minutes of a NemoChonk start). The cache, its
-    // clock and the CPU pool are left as they are.
-    if (g_moe_warm_up != 0 && a.zero != nullptr) {
-        for (int j = tid; j < s_count; j += blockDim.x) {
-            if (s_miss[j] == -4 || s_miss[j] == -5) s_miss[j] = -6;
+    if constexpr (Independent) {
+        // No CLOCK admission or CPU split. A miss can publish its own destination:
+        // higher assignment count first, breaking ties by the increasing expert id of
+        // the compact list. Non-misses have zero priority and consume no slot.
+        for (int j = tid; j < s_count; j += kStageThreads) {
+            const int count = order[j];
+            if (!count) continue;
+            int rank = 0;
+#pragma unroll 8
+            for (int i = 0; i < s_count; ++i) {
+                const int other = order[i];
+                rank += other > count || (other == count && i < j);
+            }
+            if (rank < a.staging_slots) {
+                s_miss[j] = rank;
+                s_dst[j]  = a.staging + static_cast<std::size_t>(rank) * a.slot_bytes;
+            } else {
+                s_miss[j] = -3;
+            }
         }
-        __syncthreads();
-        if (tid == 0) s_missed = 0;
-        __syncthreads();
     }
     if (tid == 0) {
         const int n = s_count, missed = s_missed;
-        // The PCIe share of the misses, those with the most tokens first (Basalt's bus_by_rows);
-        // the rest the CPU's when there is a pool, as many assignments as its mailbox takes.
-        int k = 0;
-        for (int j = 0; j < n; ++j) {
-            if (s_miss[j] != -4) continue;
-            int at = k++;
-            while (at > 0 && rows[order[at - 1]] < rows[j]) {
-                order[at] = order[at - 1];
-                --at;
+        int cpu = 0, m = 0, cpu_rows = 0;
+        if constexpr (Independent) {
+            if (a.fetch != nullptr && missed > a.staging_slots) {
+                printf("moe: a file-resident call misses more experts than %d slots\n",
+                       a.staging_slots);
+                __trap();
             }
-            order[at] = j;
-        }
-        const int bus = a.mailbox == nullptr || a.fetch != nullptr || missed < a.cpu_min_misses
-                            ? missed
-                            : (missed * a.pcie_share256) / 256;
-        int cpu = 0, cpu_rows = 0;
-        for (int r = bus; r < missed; ++r) {
-            const int j = order[r];
-            if (cpu_rows + rows[j] > host_moe::kMaxEntries) continue;
-            s_miss[j] = -2;
-            cpu_rows += rows[j];
-            ++cpu;
-        }
-        // Where each copy goes: (device cache) the slot of the first expert the clock hand finds
-        // unreferenced and not routed by this call, whose entries go back to the bank and the
-        // newcomer's to the slot; else a staging slot; else nowhere (read in place).
-        int m = 0, staged = 0;
-        for (int r = 0; r < missed; ++r) {
-            const int j = order[r];
-            if (s_miss[j] != -4) continue;
-            const int e = s_expert[j];
-            int victim  = -1;
-            if (c.slots > 0 && a.assignments <= c.admit_assignments) {
-                int hand = *c.hand;
-                for (int tries = 0; tries < 2 * c.slots + 1; ++tries) {
-                    const int sl = hand;
-                    hand         = hand + 1 == c.slots ? 0 : hand + 1;
-                    if (c.ref[sl] == 2) continue;
-                    if (c.ref[sl] == 1) {
-                        c.ref[sl] = 0;
+            m = min(missed, a.staging_slots);
+        } else if (missed > 0) {
+            // The PCIe share of the misses, those with the most tokens first (Basalt's
+            // bus_by_rows); the rest the CPU's when there is a pool, as many assignments as its
+            // mailbox takes.
+            int k = 0;
+            for (int j = 0; j < n; ++j) {
+                if (s_miss[j] != -4) continue;
+                int at = k++;
+                while (at > 0 && rows[order[at - 1]] < rows[j]) {
+                    order[at] = order[at - 1];
+                    --at;
+                }
+                order[at] = j;
+            }
+            const int bus = a.mailbox == nullptr || a.fetch != nullptr || missed < a.cpu_min_misses
+                                ? missed
+                                : (missed * a.pcie_share256) / 256;
+
+            for (int r = bus; r < missed; ++r) {
+                const int j = order[r];
+                if (cpu_rows + rows[j] > host_moe::kMaxEntries) continue;
+                s_miss[j] = -2;
+                cpu_rows += rows[j];
+                ++cpu;
+            }
+            // Where each copy goes: (device cache) the slot of the first expert the clock hand
+            // finds unreferenced and not routed by this call, whose entries go back to the bank and
+            // the newcomer's to the slot; else a staging slot; else nowhere (read in place).
+            int staged = 0;
+            const bool walk =
+                Admit && c.slots > 0 && a.assignments <= c.admit_assignments && missed > cpu;
+            int hand  = walk ? *c.hand : 0;
+            bool full = false;
+            for (int r = 0; r < missed; ++r) {
+                const int j = order[r];
+                if (s_miss[j] != -4) continue;
+                int victim = -1;
+                if (full) {
+                    // Once every slot is routed no later miss can be admitted. The
+                    // unsuccessful 2*S+1 probes advance the hand once modulo S.
+                    hand = hand + 1 == c.slots ? 0 : hand + 1;
+                } else if (walk) {
+                    for (int tries = 0; tries < 2 * c.slots + 1; ++tries) {
+                        const int sl = hand;
+                        hand         = hand + 1 == c.slots ? 0 : hand + 1;
+                        if (c.ref[sl] == 2) continue;
+                        if (c.ref[sl] == 1) {
+                            c.ref[sl] = 0;
+                            continue;
+                        }
+                        victim = sl;
+                        break;
+                    }
+                    full = victim < 0;
+                }
+                if (victim < 0) {
+                    if (staged >= a.staging_slots) {
+                        if (a.fetch != nullptr) {
+                            printf("moe: a file-resident call misses more experts than %d slots\n",
+                                   a.staging_slots);
+                            __trap();
+                        }
+                        s_miss[j] = -3;
                         continue;
                     }
-                    victim = sl;
-                    break;
-                }
-                *c.hand = hand;
-            }
-            if (victim < 0) {
-                if (staged >= a.staging_slots) {
-                    if (a.fetch != nullptr) {
-                        printf("moe: a file-resident call misses more experts than %d slots\n",
-                               a.staging_slots);
-                        __trap();
-                    }
-                    s_miss[j] = -3;
+                    s_dst[j]  = a.staging + static_cast<std::size_t>(staged++) * a.slot_bytes;
+                    s_miss[j] = m++;
                     continue;
                 }
-                s_dst[j]  = a.staging + static_cast<std::size_t>(staged++) * a.slot_bytes;
-                s_miss[j] = m++;
-                continue;
+                // This slot is protected for the rest of the walk. Its table writes
+                // can run beside the writes for all other victims after the barrier.
+                victim_of[j]       = victim;
+                std::uint8_t* slot = c.slot_base + static_cast<std::size_t>(victim) * c.slot_bytes;
+                c.ref[victim]      = 2;
+                s_dst[j]           = slot;
+                s_miss[j]          = m++;
             }
-            const int old      = c.expert_of[victim];
-            std::uint8_t* slot = c.slot_base + static_cast<std::size_t>(victim) * c.slot_bytes;
-            auto** gate_up     = const_cast<const std::uint8_t**>(a.tables[0]);
-            auto** down        = const_cast<const std::uint8_t**>(a.tables[1]);
-            for (int q = 0; q < 6; ++q) {
-                auto** t         = q < 3 ? gate_up : down;
-                const int at_old = (q % 3) * a.experts + old, at_new = (q % 3) * a.experts + e;
-                if (old >= 0) t[at_old] = bank_plane(a, q, old);
-                t[at_new] = c.plane[q] != 0 ? slot + a.at[q] : nullptr;
-            }
-            if (old >= 0) c.slot_of[old] = -1;
-            c.slot_of[e]        = victim;
-            c.expert_of[victim] = e;
-            c.ref[victim]       = 2;
-            s_dst[j]            = slot;
-            s_miss[j]           = m++;
+            if (walk) { *c.hand = hand; }
         }
         if (a.stats != nullptr) {
             // A call the cache admits from (decode, verify) apart from a wider one (prefill), whose
@@ -223,12 +255,34 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             s[2] += static_cast<unsigned long long>(missed - cpu + s_prestaged);
             s[3] += static_cast<unsigned long long>(cpu);
         }
-        s_cpu_entries = 0;
-        s_cpu         = cpu;
+        s_cpu_entries = cpu_rows;
         plan->count   = m;
     }
     __syncthreads();
     const int n = s_count;
+    if constexpr (Admit) {
+        for (int j = tid; j < n; j += kStageThreads) {
+            const int victim = victim_of[j];
+            if (victim < 0) continue;
+            const int e   = s_expert[j];
+            const int old = c.expert_of[victim];
+            auto* slot    = s_dst[j];
+#pragma unroll
+            for (int q = 0; q < 6; ++q) {
+                auto** t      = const_cast<const std::uint8_t**>(a.tables[q / 3]);
+                const int row = (q % 3) * a.experts;
+                if (old >= 0) { t[row + old] = bank_plane(a, q, old); }
+                t[row + e] = c.plane[q] ? slot + a.at[q] : nullptr;
+            }
+            if (old >= 0) { c.slot_of[old] = -1; }
+            c.slot_of[e]        = victim;
+            c.expert_of[victim] = e;
+        }
+    }
+    // Publish replacement tables before other threads gather call pointers.
+    if constexpr (Admit) {
+        if (c.slots > 0) { __syncthreads(); }
+    }
     // The routed mark back to referenced, every distinct expert's slot (its own thread: distinct
     // experts hold distinct slots).
     if (c.slots > 0) {
@@ -266,10 +320,6 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             dst = src != nullptr ? s_dst[i] + a.at[q] : nullptr;
         } else if (s_miss[i] == -2) {
             dst = src != nullptr ? a.zero : nullptr;
-        } else if (s_miss[i] == -6) {
-            // Laid out as a staged expert (a slot, each plane at its offset). A plane is there by
-            // its size, not by the table: a file-resident layer's bank entries are all null.
-            dst = a.chunks[q] > 0 ? a.zero + a.at[q] : nullptr;
         }
         a.out[bank][plane * a.experts + e] = dst;
     }
@@ -294,24 +344,31 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         }
     }
     // The CPU's entries and activations, then the sequence word.
-    if (a.mailbox != nullptr) {
+    if (!Independent && a.mailbox != nullptr) {
         auto* box = static_cast<host_moe::Mailbox*>(a.mailbox);
-        if (tid == 0) {
+        if (tid < 32) {
+            // Preserve assignment order, including repeated tokens, while coalescing
+            // the CPU mailbox writes by field. Capacity was reserved above by expert.
             int entries = 0;
-            for (int i = 0; s_cpu > 0 && i < a.assignments; ++i) {
-                const int e = a.ids[i];
-                if (s_miss[s_pos[e]] != -2) continue;
-                box->expert[entries] = e;
-                box->token[entries]  = i / a.top_k;
-                box->weight[entries] = a.weights[i];
-                ++entries;
+            for (int base = 0; s_cpu_entries > 0 && base < a.assignments; base += 32) {
+                const int i         = base + tid;
+                const int expert    = i < a.assignments ? a.ids[i] : 0;
+                const bool emit     = i < a.assignments && s_miss[s_pos[expert]] == -2;
+                const unsigned mask = __ballot_sync(0xffffffffu, emit);
+                if (emit) {
+                    const int slot    = entries + __popc(mask & ((1u << tid) - 1u));
+                    box->expert[slot] = expert;
+                    box->token[slot]  = i / a.top_k;
+                    box->weight[slot] = a.weights[i];
+                }
+                entries += __popc(mask);
             }
-            box->layer    = a.layer;
-            box->tokens   = a.tokens;
-            box->entries  = entries;
-            s_cpu_entries = entries;
+            if (tid == 0) {
+                box->layer   = a.layer;
+                box->tokens  = a.tokens;
+                box->entries = s_cpu_entries;
+            }
         }
-        __syncthreads();
         if (s_cpu_entries > 0) {
             auto* x = reinterpret_cast<std::uint16_t*>(static_cast<char*>(a.mailbox) + a.x_offset);
             for (int v = tid; v < a.tokens * a.hidden; v += blockDim.x) x[v] = a.x[v];
@@ -330,36 +387,69 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     }
 }
 
+// Wide call consuming a previously prestaged bank. With no staging destination
+// or CLOCK admission left, an uncovered expert stays at its original address.
+__global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    __shared__ int active[kStageMaxExperts];
+
+    const int tid = threadIdx.x;
+    for (int e = tid; e < a.experts; e += kStageThreads) { active[e] = 0; }
+    __syncthreads();
+    for (int i = tid; i < a.assignments; i += kStageThreads) { atomicExch(&active[a.ids[i]], 1); }
+    __syncthreads();
+    int touched = 0, missed = 0;
+    for (int e = tid; e < a.experts; e += kStageThreads) {
+        if (!active[e]) continue;
+        ++touched;
+        const auto* p   = a.tables[0][e];
+        const bool held = p >= a.arena_begin && p < a.arena_end;
+        const int sl    = held ? -1 : a.prestage_slot_of[e];
+        if (held && a.cache.slots > 0) { a.cache.ref[a.cache.slot_of[e]] = 1; }
+        if (!held) ++missed;
+#pragma unroll
+        for (int q = 0; q < 6; ++q) {
+            const int row   = (q % 3) * a.experts + e;
+            const auto* ptr = a.tables[q / 3][row];
+            if (sl >= 0) {
+                ptr = bank_plane(a, q, e) != nullptr
+                          ? a.prestage + static_cast<std::size_t>(sl) * a.slot_bytes + a.at[q]
+                          : nullptr;
+            }
+            a.out[q / 3][row] = ptr;
+        }
+    }
+    if (tid == 0) { static_cast<StagePlan*>(a.plan)->count = 0; }
+    if (a.stats != nullptr) {
+        __shared__ int totals[kStageThreads / 32];
+        const int counts = stage_prefix((missed << 16) | touched, totals);
+        if (tid == kStageThreads - 1) {
+            auto* stats = a.stats + (a.assignments <= a.cache.admit_assignments ? 0 : 4);
+            ++stats[0];
+            stats[1] += counts & 0xffff;
+            stats[2] += counts >> 16;
+        }
+    }
+}
+
 // Prestaging (#1578), one CTA: every expert the layer's cache does not hold, in id order, gets a
 // slot of the bank (as many as it has) and a copy in the plan; slot_of maps each expert to its
 // slot or -1. Reads the tables only: the cache and its tables stay as they are.
 __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs a, int* slot_of) {
-    __shared__ int s_scan[kStageThreads];
+    __shared__ int s_scan[kStageThreads / 32];
     const int tid   = static_cast<int>(threadIdx.x);
     auto* plan      = static_cast<StagePlan*>(a.plan);
     const int per   = (a.experts + kStageThreads - 1) / kStageThreads;
     const int first = tid * per, last = min(first + per, a.experts);
-    // The kernel warm-up prestages nothing: the call reads the zero expert (stage_plan_kernel).
-    if (g_moe_warm_up != 0 && a.zero != nullptr) {
-        for (int e = first; e < last; ++e) slot_of[e] = -1;
-        if (tid == 0) plan->count = 0;
-        return;
-    }
     const auto missed = [&](int e) {
         const auto* p = a.tables[0][e];
         return !(p >= a.arena_begin && p < a.arena_end);
     };
     int mine = 0;
     for (int e = first; e < last; ++e) mine += missed(e) ? 1 : 0;
-    s_scan[tid] = mine;
-    __syncthreads();
-    for (int step = 1; step < kStageThreads; step <<= 1) {
-        const int add = tid >= step ? s_scan[tid - step] : 0;
-        __syncthreads();
-        s_scan[tid] += add;
-        __syncthreads();
-    }
-    int k = s_scan[tid] - mine;
+    const int prefix = stage_prefix(mine, s_scan);
+    int k            = prefix - mine;
     for (int e = first; e < last; ++e) {
         if (!missed(e) || k >= a.staging_slots) {
             slot_of[e] = -1;
@@ -371,7 +461,7 @@ __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs 
         plan->dst[k] = dst;
         slot_of[e]   = k++;
     }
-    if (tid == kStageThreads - 1) plan->count = min(s_scan[tid], a.staging_slots);
+    if (tid == kStageThreads - 1) plan->count = min(prefix, a.staging_slots);
 }
 
 // The plan's copies, 16 bytes a thread over the whole grid.
@@ -417,6 +507,10 @@ __global__ __launch_bounds__(kStageThreads) void stage_copy_kernel(StageArgs a) 
     }
 }
 
+constexpr int kMergeThreads = 256;
+constexpr int kSumsPerLane  = 4;
+constexpr int kSumsPerBlock = kMergeThreads * kSumsPerLane;
+
 // Waits for the pool's done word to reach this call's sequence (state[1]; 0: no CPU experts),
 // then adds the pool's sums into out. Every CTA's thread 0 waits; ~10 s without an answer traps
 // (a pool that died would otherwise hang the stream).
@@ -441,28 +535,63 @@ __global__ void cpu_merge_kernel(const void* mailbox, std::size_t y_offset, cons
     }
     __syncthreads();
     (void)ok;
-    const volatile float* y =
-        reinterpret_cast<const volatile float*>(static_cast<const char*>(mailbox) + y_offset);
-    for (int v = blockIdx.x * blockDim.x + threadIdx.x; v < count; v += gridDim.x * blockDim.x) {
-        const float sum = __bfloat162float(__ushort_as_bfloat16(out[v])) + y[v];
-        out[v]          = __bfloat16_as_ushort(__float2bfloat16(sum));
+    const auto* y   = reinterpret_cast<const float*>(static_cast<const char*>(mailbox) + y_offset);
+    const int first = (blockIdx.x * blockDim.x + threadIdx.x) * kSumsPerLane;
+    for (int v = first; v < count; v += gridDim.x * kSumsPerBlock) {
+        float sums[kSumsPerLane];
+        if (v + kSumsPerLane <= count && (reinterpret_cast<std::uintptr_t>(y) & 15U) == 0) {
+            // The pool aligns its mapped plane to 256 bytes. Preserve volatile
+            // reads after the system fence while issuing one packet per lane.
+            asm volatile("ld.volatile.global.v4.f32 {%0,%1,%2,%3},[%4];"
+                         : "=f"(sums[0]), "=f"(sums[1]), "=f"(sums[2]), "=f"(sums[3])
+                         : "l"(y + v)
+                         : "memory");
+#pragma unroll
+            for (int i = 0; i < kSumsPerLane; ++i) {
+                const float sum = __bfloat162float(__ushort_as_bfloat16(out[v + i])) + sums[i];
+                out[v + i]      = __bfloat16_as_ushort(__float2bfloat16(sum));
+            }
+        } else {
+            const volatile float* tail = y;
+            for (int i = v; i < min(count, v + kSumsPerLane); ++i) {
+                const float sum = __bfloat162float(__ushort_as_bfloat16(out[i])) + tail[i];
+                out[i]          = __bfloat16_as_ushort(__float2bfloat16(sum));
+            }
+        }
     }
 }
 
 } // namespace
 
 void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream) {
-    // One CTA an SM, one 16-byte load a thread in flight: the link's rate (RTX 5090, 8-256
-    // experts: 22.3-22.9 GB/s, cudaMemcpyAsync 22.0; two CTAs an SM 19.3-20.7, four loads a
-    // thread 12-18).
-    const unsigned grid = static_cast<unsigned>(sms > 0 ? sms : 64);
+    // One 16-byte load a thread in flight, 128 KiB over the grid. A round trip takes 0.7 us, so
+    // PCIe 4.0 x16 is full from 32 KiB on (RTX 3060, 3090, 4070 Ti); the rest is for a link twice
+    // as fast and for a host that is slow to look up pages of 4 KiB. With more in flight the reads
+    // stand in each other's way. 24 experts a call come from the driver's pages at 21.1 GiB/s to 32
+    // CTAs of an RTX 3090 and at 16.3 to one an SM, 82; at 16.4 and 9.8 on an RTX 4090's host, from
+    // pages of 2 MiB there at 23.4 and 21.0.
+    constexpr int kCtas = 32;
+    const unsigned grid = static_cast<unsigned>(std::min(sms > 0 ? sms : kCtas, kCtas));
     if (args.plan == nullptr)
         throw std::invalid_argument("moe: miss staging needs its plan scratch");
     // Programmatic dependents where the device has them (sm_90+): each kernel lets its consumer
     // be scheduled at its start, so the plan, the copy and the expert GEMM after them do not each
     // wait out a launch (#1572).
-    CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false, stage_plan_kernel,
-                           args));
+    const bool independent =
+        args.mailbox == nullptr &&
+        (args.cache.slots == 0 || args.assignments > args.cache.admit_assignments);
+    if (independent && args.prestage != nullptr && args.prestage_slot_of != nullptr &&
+        args.staging_slots == 0 && args.fetch == nullptr && args.out[0] != nullptr &&
+        args.out[1] != nullptr) {
+        CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false,
+                               consume_prestaged_kernel, args));
+        return;
+    }
+    const bool admit = args.cache.slots > 0 && args.assignments <= args.cache.admit_assignments;
+    const auto plan  = independent ? stage_plan_kernel<true>
+                       : admit     ? stage_plan_kernel<false, true>
+                                   : stage_plan_kernel<false, false>;
+    CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false, plan, args));
     CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
                            stage_copy_kernel, args));
 }
@@ -473,7 +602,7 @@ void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream) {
         args.cache.slots <= 0) {
         throw std::invalid_argument("moe: a prefetch admits into the device cache only");
     }
-    stage_plan_kernel<<<1, kStageThreads, 0, stream>>>(args);
+    stage_plan_kernel<false><<<1, kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
     stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
@@ -493,24 +622,13 @@ void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t
 
 void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state,
                       std::uint16_t* out, int tokens, int hidden, cudaStream_t stream) {
+    // Keep at most 8192 values in flight. One PCIe completion poll and
+    // system fence now serve four times as many adds.
+    constexpr int kBlocks = 8192 / kSumsPerBlock;
     const int count = tokens * hidden;
-    cpu_merge_kernel<<<std::max(1, std::min(32, (count + 255) / 256)), 256, 0, stream>>>(
-        mailbox, y_offset, state, out, count);
+    const int grid        = std::clamp((count + kSumsPerBlock - 1) / kSumsPerBlock, 1, kBlocks);
+    cpu_merge_kernel<<<grid, kMergeThreads, 0, stream>>>(mailbox, y_offset, state, out, count);
     CUDA_CHECK(cudaGetLastError());
 }
 
 } // namespace ninferno::ops::detail::moe
-
-namespace ninferno::ops {
-
-void set_moe_warm_up(bool on) {
-    const int value = on ? 1 : 0;
-    // Every stream settled first: no staging kernel is queued when the flag changes (the copy runs
-    // on the legacy stream, which does not order against the Engine's non-blocking streams).
-    if (cudaDeviceSynchronize() != cudaSuccess ||
-        cudaMemcpyToSymbol(detail::moe::g_moe_warm_up, &value, sizeof(value)) != cudaSuccess) {
-        throw std::runtime_error("set_moe_warm_up: cudaMemcpyToSymbol failed");
-    }
-}
-
-} // namespace ninferno::ops

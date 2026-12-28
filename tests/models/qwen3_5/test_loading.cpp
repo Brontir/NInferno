@@ -185,8 +185,13 @@ void logical_data_and_instances() {
     require(plan.config().text.architecture == Architecture::Qwen3_5 &&
                 plan.config().text.hidden_size == 128,
             "binding chose a checkpoint-specific geometry");
-    require(plan.resources().public_token_count == 265 &&
-                plan.resources().tokenizer->encode("<|video_pad|>") == std::vector<int>{264},
+    // The files tell the tokenizer's ids, so the load leaves building it for after the weights.
+    qwen::FrontendResources built = plan.resources();
+    require(!built.tokenizer && built.public_token_count == 265,
+            "plan_load did not count the tokenizer's ids alone");
+    qwen::parse_resources(built, plan.config());
+    require(built.public_token_count == 265 &&
+                built.tokenizer->encode("<|video_pad|>") == std::vector<int>{264},
             "tokenizer_config added tokens were not included in the public domain");
     // The plan without the weights (#615 W2) reads the same public ids from the tokenizer
     // resources alone (265 of the embedding's 272 rows), and binds the directory without its
@@ -203,6 +208,16 @@ void logical_data_and_instances() {
                     described->weight(described->weights().text.output_head).view.shape ==
                         std::vector<std::uint64_t>{272, 128},
                 "the directory-only binding differs from plan_load's");
+        // Of this program only Qwen4 binds its experts in host memory: the load itself refuses
+        // --expert-offload for any other, with the words of the plan and the Engine.
+        std::string refused;
+        try {
+            (void)qwen::describe_model(divisorless, {.experts_mapped = true}, 265);
+        } catch (const std::invalid_argument& e) { refused = e.what(); }
+        require(refused == runtime::expert_offload_refusal("Qwen3_5ForCausalLM") &&
+                    !runtime::expert_offload_family("qwen3_5_text") &&
+                    !runtime::expert_offload_family("qwen3_5_moe_text"),
+                "a Qwen 3.5 load accepted --expert-offload");
     }
     {
         // A binding of a loaded component the model never binds: plan_load refuses the artifact,

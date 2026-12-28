@@ -1,6 +1,7 @@
 #pragma once
 
-// The int8 form of ops::qwen4_hc_mix (int8_mix.cu): a prompt's under the default profile.
+// The int8 form of ops::qwen4_hc_mix (int8_mix.cu): under the default profile a prompt's and a
+// round's.
 
 #include "ninferno/ops/qwen4_hc.h"
 #include "ops/qwen4_hc/weights.cuh"

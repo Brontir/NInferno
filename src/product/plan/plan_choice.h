@@ -173,6 +173,9 @@ struct StartAxes {
     // (EngineOptions::prefill_chunk_widens, #1483). Else `chunk` is the default that stood, and
     // the ladder's widest automatic chunk still applies.
     bool chunk_by_speed = false;
+    // The usual chunk where the choice narrowed `chunk` for the drafter: the start may widen it up
+    // to that (EngineOptions::prefill_chunk_narrowed_from, DECISIONS 197).
+    std::uint32_t chunk_narrowed_from = 0;
     // The speculation mode the choice took (None: plain decode), where it chose a drafter: a
     // --spec auto start serves its profile chosen again for that mode (subject_of_mode).
     std::optional<spec::Mode> drafter;
@@ -208,9 +211,9 @@ void refuse_unrun_kv_at_start(const std::filesystem::path& artifact, KvCacheStor
 void refuse_unrun_spec_at_start(const std::filesystem::path& artifact,
                                 const SpeculativeOptions& given);
 
-// What a start refuses of the pins (inputs.pins: --activations, --kv-dtype) and of an explicit
-// --spec for this model: {code, words}, code "" when it runs them. Codes: spec_not_run,
-// activations_not_run, kv_not_run.
+// What a start refuses of the pins (inputs.pins: --activations, --kv-dtype), of an explicit --spec
+// and of --expert-offload for this model: {code, words}, code "" when it runs them. Codes:
+// spec_not_run, activations_not_run, kv_not_run, expert_offload_not_run.
 struct PinRefusal {
     std::string code;
     std::string why;

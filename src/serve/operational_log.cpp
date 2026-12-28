@@ -118,9 +118,8 @@ void append_counted_clause(std::ostringstream& out, std::string_view label, std:
 }
 
 // The kernel warm-up's widths in one clause: "1..48 + 142 class widths (190 of 1024)", or
-// "1..1024 (1024 of 1024)" when every width ran. The server-start JSON lists them all.
+// "1..1024 (1024 of 1024)" with every width. The server-start JSON lists them all.
 std::string warm_up_widths_summary(const std::vector<std::uint32_t>& run, std::uint32_t range) {
-    if (run.empty()) { return "1.." + std::to_string(range); }
     std::size_t exact = 0;
     while (exact < run.size() && run[exact] == exact + 1) { ++exact; }
     const std::string total = fmt::format("({} of {})", run.size(), range);
@@ -175,6 +174,9 @@ OperationalRecord render_request_start(const RequestLogContext& context) {
     out << " | thinking ";
     if (context.enable_thinking) {
         out << requested_effort_name(context);
+        if (context.effort_taken) {
+            out << " (runs as " << ninferno::reasoning_effort_name(*context.effort_taken) << ')';
+        }
         if (context.thinking_budget) {
             out << ", budget " << product::format_pretty_count(*context.thinking_budget);
         }
@@ -384,6 +386,31 @@ std::optional<OperationalRecord> render_kv_shortfall(const ninferno::MemorySumma
             product::format_pretty_bytes(memory.available_after_weights_bytes))};
 }
 
+std::optional<OperationalRecord> render_host_memory(const ninferno::MemorySummary& memory) {
+    if (memory.pinned_host_bytes < std::size_t{64} << 20) { return std::nullopt; }
+    const std::size_t small = memory.pinned_host_bytes - memory.pinned_host_large_bytes;
+    return OperationalRecord{
+        .severity = OperationalSeverity::Info,
+        .message =
+            fmt::format("host memory | {} page-locked for the GPU, {} of it in pages of 2 MiB{}",
+                        product::format_pretty_bytes(memory.pinned_host_bytes),
+                        product::format_pretty_bytes(memory.pinned_host_large_bytes),
+                        small > memory.pinned_host_bytes / 10
+                            ? "; the GPU may read the rest, in pages of 4 KiB, more slowly"
+                            : "")};
+}
+
+std::optional<OperationalRecord> render_companions_gave_up(const ThroughputReport& report) {
+    const std::uint64_t graphs = report.current.weight_walk_gave_up_graphs;
+    if (graphs <= report.previous.weight_walk_gave_up_graphs) { return std::nullopt; }
+    return OperationalRecord{
+        .severity = OperationalSeverity::Info,
+        .message  = fmt::format(
+            "weight walk | the companion of a decode graph gave up: a round took 70 ms or waited "
+             "for it ({} graph(s), {} round(s) so far)",
+            graphs, report.current.weight_walk_gave_up)};
+}
+
 OperationalRecord render_throughput(const ThroughputReport& report) {
     const double prefill_rate =
         report.interval_seconds > 0.0
@@ -495,6 +522,7 @@ void OperationalLog::response_not_stored(std::uint64_t request_id,
 
 void OperationalLog::throughput(const ThroughputReport& report) const {
     write(render_throughput(report));
+    if (auto line = render_companions_gave_up(report)) { write(*std::move(line)); }
 }
 
 void OperationalLog::http_failure(std::string_view endpoint, const RequestFailure& failure,
@@ -551,6 +579,14 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
                           "StateImage)",
                           product::format_pretty_count(engine.prefill_chunk),
                           product::format_pretty_count(service.options().prefill_chunk));
+        } else if (engine.prefill_chunk > service.options().prefill_chunk &&
+                   engine.prefill_chunk <= service.options().prefill_chunk_narrowed_from) {
+            logger_->info(
+                "prefill | chunk {} tokens (auto: the plan rung's; the choice had narrowed "
+                "it to {} for the drafter, and the memory free beside the weights holds "
+                "both)",
+                product::format_pretty_count(engine.prefill_chunk),
+                product::format_pretty_count(service.options().prefill_chunk));
         } else if (engine.prefill_chunk > service.options().prefill_chunk) {
             // #1483: an MoE at one stream, where the memory has room after the context.
             logger_->info("prefill | chunk {} tokens (auto: the plan rung's; wider than {}: "
@@ -609,36 +645,30 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
     }
     if (memory.kernel_warm_up) {
         logger_->info(
-            "kernel warm-up | prefill widths 1..{} | {} {} | decode graphs {} {} | "
-            "{:.1f}s | kept {} ({}) | stack {} B per thread "
-            "(driver default {} B{}) | Host tier pinning takes {} | graphs given back {}",
-            memory.kernel_warm_up_prefill_widths,
-            (memory.kernel_warm_up_from_cache ? "kept from an earlier start ("
-             : memory.kernel_warm_up_cold     ? "ran cold ("
-                                              : "ran warm (") +
-                product::format_pretty_bytes(memory.kernel_warm_up_allowance_reserve_bytes) +
-                " reserved up to its " +
-                product::format_pretty_bytes(memory.kernel_warm_up_reserve_bytes) +
-                (memory.kernel_warm_up_from_cache ? ", the cold loop's or the allowance):"
-                                                  : " allowance)"),
-            memory.kernel_warm_up_from_cache
-                ? std::string("one decode request run, its widths not")
-                : warm_up_widths_summary(memory.kernel_warm_up_widths_run,
-                                         memory.kernel_warm_up_prefill_widths),
+            "kernel warm-up | prefill widths {} | decode graphs {} {} | {:.1f}s | kept {} of {} "
+            "planned (kernel code, stack, graphs) | stack {} B per thread of {} planned (driver "
+            "default {} B{}) | Host tier pinning takes {} | graphs given back {}",
+            warm_up_widths_summary(memory.kernel_warm_up_widths_run,
+                                   memory.kernel_warm_up_prefill_widths),
             memory.kernel_warm_up_graph_passes,
             memory.kernel_warm_up_graph_passes == 1 ? "pass" : "passes",
             memory.kernel_warm_up_seconds,
             product::format_pretty_bytes(memory.kernel_warm_up_lasting_bytes),
-            memory.kernel_warm_up_from_cache
-                ? "decode kernel code, stack, graphs; the other kernels' code loads at "
-                  "first use"
-                : "kernel code, stack, graphs",
-            memory.stack_limit_bytes, memory.stack_limit_before_bytes,
+            product::format_pretty_bytes(memory.kernel_warm_up_planned_bytes),
+            memory.stack_limit_bytes, memory.stack_limit_planned_bytes,
+            memory.stack_limit_before_bytes,
             memory.stack_limit_source.empty() ? std::string()
                                               : "; raised last by " + memory.stack_limit_source,
             product::format_pretty_bytes(memory.host_pin_device_bytes),
             product::format_pretty_bytes(memory.graph_returned_bytes));
+    } else if (memory.available_after_startup_bytes < memory.kernel_memory_allowance_bytes) {
+        logger_->warn("capacity | with every size given nothing is kept for the kernels' code and "
+                      "stack: {} are free, and their first launches may take {}; a smaller "
+                      "--kv-capacity or --max-context leaves more",
+                      product::format_pretty_bytes(memory.available_after_startup_bytes),
+                      product::format_pretty_bytes(memory.kernel_memory_allowance_bytes));
     }
+    if (const auto host = render_host_memory(memory)) { write(*host); }
 
     {
         const ninferno::ModelSamplingDefaults sampling = service.sampling_defaults();
@@ -787,16 +817,17 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
     const auto unplanned = static_cast<std::int64_t>(memory.planned_slack_bytes) +
                            static_cast<std::int64_t>(memory.cuda_graph_allowance_bytes) -
                            static_cast<std::int64_t>(memory.available_after_startup_bytes);
-    logger_->debug("memory ledger | after weights {} | after startup {} | headroom {} | slack {} | "
-                   "CUDA graphs {} planned, {}{} taken with the driver's",
-                   product::format_pretty_bytes(memory.available_after_weights_bytes),
-                   product::format_pretty_bytes(memory.available_after_startup_bytes),
-                   product::format_pretty_bytes(memory.kv_capacity_headroom_bytes),
-                   product::format_pretty_bytes(memory.planned_slack_bytes),
-                   product::format_pretty_bytes(memory.cuda_graph_allowance_bytes),
-                   unplanned < 0 ? "-" : "",
-                   product::format_pretty_bytes(static_cast<std::size_t>(
-                       unplanned < 0 ? -unplanned : unplanned)));
+    logger_->debug(
+        "memory ledger | after weights {} | after startup {} | headroom {} | slack {} | "
+        "CUDA graphs: {} of {} planned shapes, {} reserved, {}{} taken with the driver's",
+        product::format_pretty_bytes(memory.available_after_weights_bytes),
+        product::format_pretty_bytes(memory.available_after_startup_bytes),
+        product::format_pretty_bytes(memory.kv_capacity_headroom_bytes),
+        product::format_pretty_bytes(memory.planned_slack_bytes), memory.cuda_graphs,
+        memory.cuda_graphs_planned, product::format_pretty_bytes(memory.cuda_graph_allowance_bytes),
+        unplanned < 0 ? "-" : "",
+        product::format_pretty_bytes(
+            static_cast<std::size_t>(unplanned < 0 ? -unplanned : unplanned)));
     // Under WSL 2 Windows shares the card and WDDM pages Device memory out to Host memory when it
     // fills: a pool left this close to full prefilled 4x slower (runtime/engine/kv_capacity.h).
     if (std::error_code error; std::filesystem::exists("/dev/dxg", error) &&

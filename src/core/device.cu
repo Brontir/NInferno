@@ -1,4 +1,5 @@
 #include "core/device.h"
+#include "core/kernel_recording.h"
 #include "core/cuda_error.h"
 #include "ninferno/option_enums.h"
 
@@ -177,7 +178,10 @@ const char* DeviceContext::sync_mode() const {
     throw std::runtime_error("unknown CUDA synchronization schedule");
 }
 
-void DeviceContext::synchronize() const { CUDA_CHECK(cudaStreamSynchronize(stream)); }
+void DeviceContext::synchronize() const {
+    if (KernelRecording::on(stream)) { return; } // nothing runs on it
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+}
 
 CudaEventTimer::CudaEventTimer(const DeviceContext& ctx) : CudaEventTimer(ctx, ctx.stream) {}
 

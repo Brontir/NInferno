@@ -64,7 +64,8 @@ For a hub id:
   commit to take it at once, or set `NINFERNO_HUB_REVISION_TTL` (seconds; `0` keeps nothing and
   asks every time).
 - The served model id is the hub id, without an `@revision`.
-- `--prepare-only` downloads and converts, then exits.
+- `--prepare-only` downloads and converts what a start with the same options takes on this
+  machine's GPU, then exits. Without a GPU, name the quantization (`--quant`).
 - `--plan` prints the memory plan these options give on this GPU now (the plan ladder, every rung's
   bytes, the rung that fits and what would get more), then exits; `--plan --json` prints it as
   JSON for a UI's fit bar ([reference](reference/serving.md#automatic-context-selection)).
@@ -89,13 +90,21 @@ For a hub id:
   context and streams on this GPU's card type, and the log says which (`quant | ...`):
   - "fits" means each stream holds the asked context of its own; with an automatic context, at
     least 32K each (or the model's own length), then 16K, then 8K, before the streams share one
-    pool, and that is logged in plain words; with several streams and no `--max-context`, the
-    start keeps the context it chose the file for as the automatic context's ceiling
-    (`--max-context-cap`);
+    pool, and that is logged in plain words; of the files that only leave room for a shared pool it
+    takes the largest that still holds 32K for one request, then 16K, then 8K;
+  - with several streams and no `--max-context`, a start that gives each 32K or more keeps that
+    promise with a ceiling on every request (`--max-context-cap`); with less for each, one request
+    may take the whole pool;
   - below 3.5 bits per weight only when nothing larger fits at all;
   - a quantization already downloaded that fits is kept, so other flags do not download another
     file;
   - when none fits, nothing is downloaded and the refusal says what fits instead;
+  - a repository may hold more than one model's quantizations: a LoRA, patches, an older version in a
+    folder, the same file with MTP layers and without. The choice is among the whole models whose
+    names end with a quantization label. Of two with one label it takes the one at the top of the
+    repository, then the one with MTP layers (a start drafts with them), then the one whose name is
+    nearer the repository's. `--plan` names the others (`others | ...`), and `--quant NAME` takes
+    any of them;
   - when the hub cannot be reached, it takes the largest cached file that fits; with none it can
     plan, the fetch's own default applies;
   - the fetch's own default order (when no plan applies) now puts BF16 and F16 files last: the
@@ -199,7 +208,7 @@ remove a repository that way): the converted model is inside it.
 | `--remote-media auto\|on\|off` | `auto` | whether the server fetches the http(s) URLs a request names for images, videos and PDF documents (never private or loopback addresses): `auto` only while it listens on loopback, so a server bound beyond it takes inline `data:` media only; the start logs which (`remote media \| ...`), and a refused URL is a 400 `remote_media_disabled`. `auto` judges only this server's own `--host`: behind a reverse proxy or tunnel to a loopback server, pass `off` (the local page does when it listens beyond loopback) |
 | `--default-max-tokens N` | `8192` | output limit when the request gives none |
 | `--no-thinking` | the template's default | disable thinking by default |
-| `--default-thinking-budget N` | unset | cap on thinking tokens, where the chat template can end thinking (Qwen, Gemma 4; not gpt-oss) |
+| `--default-thinking-budget N` | unset | cap on thinking tokens, where the chat template can end thinking (Qwen, Gemma 4, Mistral, DeepSeek R1; not gpt-oss) |
 | `--no-answer-room` | room kept | without a budget, thinking may take the whole output limit (by default it closes at three quarters, leaving the rest for the answer) |
 | `--no-prefix-reuse` | reuse on | disable prefix caching |
 | `--trust-cache-hints` | off | read a router's `x-ninferno-cache-hint` header (below); only behind a router you trust |
@@ -488,13 +497,15 @@ server (`ninferno-convert --with-drafters` adds them, [drafters](weight-conversi
 | Qwen3.6-27B, Qwen3.6-35B-A3B | DFlash | separate | 3.46 GB, 0.77 GB |
 | Qwen3.8-27B | DFlash2 | separate | 3.85 GB |
 | Qwen4-35B-A3B | DFlash2 | separate; `auto` drafts with MTP on every card (every Qwen4 profile is MTP), so a start does not fetch it; `--spec dflash2` or `--with-drafters` does | 0.79 GB |
-| Gemma 4 12B, 26B-A4B, 31B | the Gemma 4 assistant | separate | 0.85 GB, 0.84 GB, 0.94 GB |
+| Gemma 4 E2B, E4B, 12B, 26B-A4B, 31B | the Gemma 4 assistant; Google's QAT weights have assistants of their own | separate | 0.16 GB, 0.16 GB, 0.85 GB, 0.84 GB, 0.94 GB |
 | gpt-oss-20b | DFlash | separate | 1.57 GB |
 | Muse Glimmer 30B | DFlash | a separate file of the model's GGUF repository | 1.63 GB |
 | Nemotron 3.5 Lightning 30B-A3B | MTP, as its own `mtp-*.gguf` file | separate | 1.16 GB |
 
 The sizes are the Hugging Face files at the revision the
-[drafter registry](../src/spec/data/drafter_registry.json) pins. Qwen's DFlash and DFlash2 drafters
+[drafter registry](../src/spec/data/drafter_registry.json) pins. Google's QAT weights of Gemma 4
+(`...-qat-...`), and fine-tunes of them, draft with the assistants trained for them, of the same
+sizes. Qwen's DFlash and DFlash2 drafters
 are built into the converted model: a GGUF model is converted text first, then a second time with
 the drafter (`converting ... again with its companion drafters`), once. The others are converted
 into their own file beside the model.
@@ -512,10 +523,9 @@ into their own file beside the model.
 - **With the flag:** every separate drafter of the model is fetched and converted, also one that
   `auto` will not run, and the start fails if one cannot be attached.
 - **When you need it:** rarely. Use it to have every drafter on disk before you go offline
-  (`--prepare-only --with-drafters`: `--prepare-only` fetches a separate drafter without the flag
-  only with `--quant` given and a GPU it can read, so on a machine without a GPU, or without
-  `--quant`, it fetches drafters only with the flag), or to make a missing drafter stop the start
-  rather than run without it.
+  (`--prepare-only --with-drafters`: `--prepare-only` fetches a separate drafter where a start
+  would, so on a machine without a GPU only with the flag), or to make a missing drafter stop the
+  start rather than run without it.
   MTP inside the model never needs it. Qwen4 does not need it: it would only add the DFlash2
   drafter, which `auto` does not run.
 

@@ -141,8 +141,8 @@ bool fp8_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                              const Tensor* places) {
     const cudaStream_t stream = execution.stream;
     const auto* gate_data     = gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr;
-    if (places == nullptr && causal_prompt_takes(KvCacheStorage::Fp8E4M3Row256, q.ne[3], q.ne[2],
-                                                 kFp8KvGroupedMaxWidth)) {
+    if (causal_prompt_takes(KvCacheStorage::Fp8E4M3Row256, q.ne[3], q.ne[2],
+                            kFp8KvGroupedMaxWidth)) {
         kv_cache_append_batch_launch(k, v, positions, valid, rows, cache, stream);
         fp8_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
                                            cache.num_kv_heads),

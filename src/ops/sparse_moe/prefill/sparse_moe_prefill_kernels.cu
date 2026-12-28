@@ -65,37 +65,36 @@ __global__ __launch_bounds__(kRouterSimtThreads, 4) void sparse_moe_prefill_rout
     const int lane       = tid & 31;
     const int warp       = tid >> 5;
     const auto* w        = weight + static_cast<std::int64_t>(row) * kHidden;
-    __shared__ float partial[kWarps];
-
+    // One vector per lane. Hold the decoded weights across columns, then
+    // publish all warp sums in one CTA handoff to independent token owners.
+    static_assert(kHidden == kRouterSimtThreads * 8);
+    __shared__ float partial[kWarps][kRouterSimtMaxTokens];
+    const uint4 wv = load_vec<uint4>(w + tid * 8);
+    const float2 a[4]{bf16x2_bits_to_float2(wv.x), bf16x2_bits_to_float2(wv.y),
+                      bf16x2_bits_to_float2(wv.z), bf16x2_bits_to_float2(wv.w)};
+#pragma unroll 2
     for (int token = 0; token < tokens; ++token) {
-        const auto* xt = x + static_cast<std::int64_t>(token) * kHidden;
-        float acc      = 0.0F;
-        for (int i = tid * 8; i < kHidden; i += kRouterSimtThreads * 8) {
-            const uint4 wv = load_vec<uint4>(w + i);
-            const uint4 xv = load_vec<uint4>(xt + i);
-            const std::uint32_t wb[4]{wv.x, wv.y, wv.z, wv.w};
-            const std::uint32_t xb[4]{xv.x, xv.y, xv.z, xv.w};
+        const uint4 xv = load_vec<uint4>(x + static_cast<std::int64_t>(token) * kHidden + tid * 8);
+        const std::uint32_t xb[4]{xv.x, xv.y, xv.z, xv.w};
+        float acc = 0.0F;
 #pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                const float2 a = bf16x2_bits_to_float2(wb[j]);
-                const float2 b = bf16x2_bits_to_float2(xb[j]);
-                acc            = fmaf(a.x, b.x, acc);
-                acc            = fmaf(a.y, b.y, acc);
-            }
+        for (int j = 0; j < 4; ++j) {
+            const float2 b = bf16x2_bits_to_float2(xb[j]);
+            acc            = fmaf(a[j].x, b.x, acc);
+            acc            = fmaf(a[j].y, b.y, acc);
         }
 #pragma unroll
         for (int offset = 16; offset > 0; offset >>= 1) {
             acc += __shfl_xor_sync(0xffffffffU, acc, offset);
         }
-        if (lane == 0) { partial[warp] = acc; }
-        __syncthreads();
-        if (tid == 0) {
-            float total = 0.0F;
+        if (lane == 0) partial[warp][token] = acc;
+    }
+    __syncthreads();
+    if (tid < tokens) {
+        float total = 0.0F;
 #pragma unroll
-            for (int i = 0; i < kWarps; ++i) { total += partial[i]; }
-            scores[static_cast<std::int64_t>(token) * kSparseMoeRouterScoreRows + row] = total;
-        }
-        __syncthreads();
+        for (int i = 0; i < kWarps; ++i) total += partial[i][tid];
+        scores[static_cast<std::int64_t>(tid) * kSparseMoeRouterScoreRows + row] = total;
     }
 
     // The NVFP4 route needs this same input as an encoded plane. It is the tensor this kernel has
@@ -121,37 +120,50 @@ __global__ __launch_bounds__(kRouterSimtThreads, 4) void sparse_moe_prefill_rout
     }
 }
 
-__global__ __launch_bounds__(kRouterThreads, 2) void sparse_moe_prefill_router_mma_kernel(
+// Use the deeper stage when every block can run on a distinct SM. For a
+// single wave, trade column reuse for a deeper K stage and half the handoffs.
+constexpr int kRouterNarrow = 32;
+constexpr int kRouterBlocks = (kRouterRows + kRouterBM - 1) / kRouterBM;
+
+constexpr bool narrow_router(int tokens, int sms) {
+    const int columns = (tokens + kRouterNarrow - 1) / kRouterNarrow;
+    return kRouterBlocks * columns <= sms;
+}
+
+template <int BN, int BK>
+__global__ __launch_bounds__(BN * 4, 2) void sparse_moe_prefill_router_mma_kernel(
     const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ weight,
     float* __restrict__ scores, int tokens) {
-    __shared__ __align__(16) __nv_bfloat16 Ws[kRouterStages][kRouterBM * kRouterBK];
-    __shared__ __align__(16) __nv_bfloat16 Xs[kRouterStages][kRouterBN * kRouterBK];
+    static_assert(BN % 8 == 0 && BK % 64 == 0 && kHidden % BK == 0);
+    // Each warp produces eight tokens, preserving the original K16 MMA chain.
+    __shared__ __align__(16) __nv_bfloat16 Ws[kRouterStages][kRouterBM * BK];
+    __shared__ __align__(16) __nv_bfloat16 Xs[kRouterStages][BN * BK];
 
     const int tid    = static_cast<int>(threadIdx.x);
     const int warp   = tid >> 5;
     const int lane   = tid & 31;
     const int row0   = static_cast<int>(blockIdx.x) * kRouterBM;
-    const int token0 = static_cast<int>(blockIdx.y) * kRouterBN;
+    const int token0 = static_cast<int>(blockIdx.y) * BN;
 
     float acc[4] = {};
 
     auto stage_inputs = [&](int stage, int kt) {
-        const int k0 = kt * kRouterBK;
-        for (int item = tid; item < kRouterBM * (kRouterBK / 8); item += kRouterThreads) {
-            const int row   = item / (kRouterBK / 8);
-            const int k8    = item - row * (kRouterBK / 8);
+        const int k0 = kt * BK;
+        for (int item = tid; item < kRouterBM * (BK / 8); item += BN * 4) {
+            const int row   = item / (BK / 8);
+            const int k8    = item - row * (BK / 8);
             const int rr    = row0 + row;
-            auto* dst       = &Ws[stage][row * kRouterBK + gemm_swz64(row, k8 * 8)];
+            auto* dst       = &Ws[stage][row * BK + gemm_swz64(row, k8 * 8)];
             const auto* src = weight +
                               static_cast<std::int64_t>(rr < kRouterRows ? rr : 0) * kHidden + k0 +
                               k8 * 8;
             cp_async_zfill<16, Cache::cg>(dst, src, rr < kRouterRows ? 16 : 0);
         }
-        for (int item = tid; item < kRouterBN * (kRouterBK / 8); item += kRouterThreads) {
-            const int col = item / (kRouterBK / 8);
-            const int k8  = item - col * (kRouterBK / 8);
+        for (int item = tid; item < BN * (BK / 8); item += BN * 4) {
+            const int col = item / (BK / 8);
+            const int k8  = item - col * (BK / 8);
             const int tt  = token0 + col;
-            auto* dst     = &Xs[stage][col * kRouterBK + gemm_swz64(col, k8 * 8)];
+            auto* dst     = &Xs[stage][col * BK + gemm_swz64(col, k8 * 8)];
             const auto* src =
                 x + static_cast<std::int64_t>(tt < tokens ? tt : 0) * kHidden + k0 + k8 * 8;
             cp_async_zfill<16, Cache::cg>(dst, src, tt < tokens ? 16 : 0);
@@ -172,13 +184,13 @@ __global__ __launch_bounds__(kRouterThreads, 2) void sparse_moe_prefill_router_m
     const int b_koff   = ((lane >> 3) & 1) << 3;
 
 #pragma unroll 1
-    for (int kt = 0; kt < kHidden / kRouterBK; ++kt) {
+    for (int kt = 0; kt < kHidden / BK; ++kt) {
         const int stage = kt & 1;
         cp_wait<kRouterStages - 1>();
         __syncthreads();
 
 #pragma unroll
-        for (int ki = 0; ki < kRouterBK / 16; ++ki) {
+        for (int ki = 0; ki < BK / 16; ++ki) {
             unsigned af[4];
             unsigned bf[2];
             const int arow = a_rowoff;
@@ -186,15 +198,14 @@ __global__ __launch_bounds__(kRouterThreads, 2) void sparse_moe_prefill_router_m
             const int brow = warp * 8 + b_rin;
             const int bcol = ki * 16 + b_koff;
             ldmatrix_x4(af[0], af[1], af[2], af[3],
-                        smem_addr(&Ws[stage][arow * kRouterBK + gemm_swz64(arow, acol)]));
-            ldmatrix_x2(bf[0], bf[1],
-                        smem_addr(&Xs[stage][brow * kRouterBK + gemm_swz64(brow, bcol)]));
+                        smem_addr(&Ws[stage][arow * BK + gemm_swz64(arow, acol)]));
+            ldmatrix_x2(bf[0], bf[1], smem_addr(&Xs[stage][brow * BK + gemm_swz64(brow, bcol)]));
             mma_bf16(acc[0], acc[1], acc[2], acc[3], af[0], af[1], af[2], af[3], bf[0], bf[1]);
         }
 
         __syncthreads();
         const int next = kt + kRouterStages;
-        if (next < kHidden / kRouterBK) { stage_inputs(stage, next); }
+        if (next < kHidden / BK) { stage_inputs(stage, next); }
         cp_commit();
     }
     cp_wait<0>();
@@ -235,18 +246,11 @@ __global__ void sparse_moe_prefill_select_count_kernel(const float* __restrict__
 
     const int token = static_cast<int>(blockIdx.x) * kSparseMoeRouteTileTokens + warp;
     if (token < tokens) {
-        sparse_moe_select_top8_warp(scores + static_cast<std::int64_t>(token) *
-                                                 kSparseMoeRouterScoreRows,
-                                    ids + token * kTopK, alpha + token * kTopK,
-                                    shared_scale + token, selected_logits[warp]);
-        __syncwarp();
-        if (lane == 0) {
-#pragma unroll
-            for (int rank = 0; rank < kTopK; ++rank) {
-                const int assignment   = token * kTopK + rank;
-                local_rank[assignment] = atomicAdd(&counts[ids[assignment]], 1);
-            }
-        }
+        const int selected = sparse_moe_select_top8_warp(
+            scores + static_cast<std::int64_t>(token) * kSparseMoeRouterScoreRows,
+            ids + token * kTopK, alpha + token * kTopK, shared_scale + token,
+            selected_logits[warp]);
+        if (lane < kTopK) { local_rank[token * kTopK + lane] = atomicAdd(&counts[selected], 1); }
     }
     __syncthreads();
     if (tid < kExperts) {
@@ -254,64 +258,103 @@ __global__ void sparse_moe_prefill_select_count_kernel(const float* __restrict__
     }
 }
 
-__global__ void sparse_moe_prefill_scan_kernel(const int* __restrict__ tile_counts,
-                                               int* __restrict__ tile_bases,
-                                               int* __restrict__ expert_offsets,
-                                               int* __restrict__ route_job_experts,
-                                               int* __restrict__ route_job_columns,
-                                               int* __restrict__ route_job_count, int route_tiles,
-                                               int job_bn, int tokens, bool adaptive) {
-    __shared__ int scan[kExperts];
-    const int expert = static_cast<int>(threadIdx.x);
-    int count        = 0;
-    for (int tile = 0; tile < route_tiles; ++tile) {
-        count += tile_counts[static_cast<std::int64_t>(tile) * kExperts + expert];
+// Partition each expert's history into Segments contiguous ranges. Each
+// segment has a full expert row, so loads from adjacent threads are contiguous.
+template <int Segments>
+__global__ __launch_bounds__(Segments* kExperts) void sparse_moe_prefill_scan_kernel(
+    const int* __restrict__ tile_counts, int* __restrict__ tile_bases,
+    int* __restrict__ expert_offsets, int* __restrict__ route_job_experts,
+    int* __restrict__ route_job_columns, int* __restrict__ route_job_count, int route_tiles,
+    int job_bn, int tokens, bool adaptive) {
+    static_assert(kExperts == 256 && Segments * kExperts <= 1024);
+    constexpr int warps = kExperts / 32;
+    __shared__ int prefix[Segments][kExperts];
+    __shared__ int slots[warps], work[warps];
+    const int tid     = static_cast<int>(threadIdx.x);
+    const int segment = tid / kExperts;
+    const int expert  = tid % kExperts;
+    const int lane    = tid & 31;
+    const int warp    = tid >> 5;
+    const int span    = (route_tiles + Segments - 1) / Segments;
+    const int lo      = span * segment;
+    const int hi      = min(lo + span, route_tiles);
+    int own           = 0;
+    for (int t = lo; t < hi; ++t) own += tile_counts[t * kExperts + expert];
+    if constexpr (Segments > 1) {
+        prefix[segment][expert] = own;
+        __syncthreads();
     }
-    scan[expert] = count;
-    __syncthreads();
-
+    int count = 0, jobs = 0, start = 0, job = 0;
+    if (segment == 0) {
+        if constexpr (Segments > 1) {
 #pragma unroll
-    for (int offset = 1; offset < kExperts; offset <<= 1) {
-        const int add = expert >= offset ? scan[expert - offset] : 0;
-        __syncthreads();
-        scan[expert] += add;
-        __syncthreads();
-    }
-
-    const int base         = expert == 0 ? 0 : scan[expert - 1];
-    expert_offsets[expert] = base;
-    if (expert == kExperts - 1) { expert_offsets[kExperts] = scan[expert]; }
-
-    int cursor = base;
-    for (int tile = 0; tile < route_tiles; ++tile) {
-        const std::int64_t index = static_cast<std::int64_t>(tile) * kExperts + expert;
-        tile_bases[index]        = cursor;
-        cursor += tile_counts[index];
-    }
-
-    // Reuse scan only after every expert has consumed the assignment prefix.
-    __syncthreads();
-    scan[expert] = (count + job_bn - 1) / job_bn;
-    __syncthreads();
+            for (int i = 0; i < Segments; ++i) count += prefix[i][expert];
+        } else
+            count = own;
+        jobs  = (count + job_bn - 1) / job_bn;
+        start = count;
+        job   = jobs;
 #pragma unroll
-    for (int offset = 1; offset < kExperts; offset <<= 1) {
-        const int add = expert >= offset ? scan[expert - offset] : 0;
-        __syncthreads();
-        scan[expert] += add;
-        __syncthreads();
+        for (int d = 1; d < 32; d <<= 1) {
+            const int a = __shfl_up_sync(0xffffffffU, start, d);
+            const int b = __shfl_up_sync(0xffffffffU, job, d);
+            if (lane >= d) {
+                start += a;
+                job += b;
+            }
+        }
+        if (lane == 31) {
+            slots[warp] = start;
+            work[warp]  = job;
+        }
     }
-    const int touched   = __syncthreads_count(count > 0);
-    const int job_begin = expert == 0 ? 0 : scan[expert - 1];
-    const int jobs      = (count + job_bn - 1) / job_bn;
-    for (int job = 0; job < jobs; ++job) {
-        route_job_experts[job_begin + job] = expert;
-        route_job_columns[job_begin + job] = job * job_bn;
+    const int touched = __syncthreads_count(count > 0);
+    if (segment == 0) {
+        int x = lane < warp ? slots[lane] : 0;
+        int y = lane < warp ? work[lane] : 0;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        x = __reduce_add_sync(0xffffffffU, x);
+        y = __reduce_add_sync(0xffffffffU, y);
+#else
+#    pragma unroll
+        for (int d = 16; d > 0; d >>= 1) {
+            x += __shfl_xor_sync(0xffffffffU, x, d);
+            y += __shfl_xor_sync(0xffffffffU, y, d);
+        }
+#endif
+        start += x - count;
+        job += y - jobs;
+        expert_offsets[expert] = start;
+        if (expert == kExperts - 1) {
+            const int total          = job + jobs;
+            expert_offsets[kExperts] = start + count;
+            route_job_count[0]       = adaptive && total * 2 > 7 * tokens ? -total : total;
+            route_job_count[1]       = touched;
+        }
+        if constexpr (Segments > 1) {
+            int cursor = start;
+#pragma unroll
+            for (int i = 0; i < Segments; ++i) {
+                const int n       = prefix[i][expert];
+                prefix[i][expert] = cursor;
+                cursor += n;
+            }
+        }
     }
-    if (expert == kExperts - 1) {
-        const int jobs = scan[expert];
-        // Above 3.5 grouped jobs per token, fixed token work wins by avoiding sparse expert tiles.
-        route_job_count[0] = adaptive && jobs * 2 > 7 * tokens ? -jobs : jobs;
-        route_job_count[1] = touched;
+    if constexpr (Segments > 1) {
+        __syncthreads();
+        start = prefix[segment][expert];
+    }
+    for (int t = lo; t < hi; ++t) {
+        const int at   = t * kExperts + expert;
+        tile_bases[at] = start;
+        start += tile_counts[at];
+    }
+    if (segment == 0) {
+        for (int j = 0; j < jobs; ++j) {
+            route_job_experts[job + j] = expert;
+            route_job_columns[job + j] = j * job_bn;
+        }
     }
 }
 
@@ -399,6 +442,64 @@ __device__ __forceinline__ int sparse_moe_block_inclusive_scan(int value, int* t
     return running + (warp == 0 ? 0 : totals[warp - 1]);
 }
 
+// Two waves of assignments and at most eight tile rows. Both the total
+// assignments and job count fit in 16 bits, including the inclusive endpoint.
+constexpr int kIndexedRouteTiles = 2 * kExperts / (kTopK * kSparseMoeRouteTileTokens);
+
+__global__ __launch_bounds__(kExpertThreads) void sparse_moe_scan_index_kernel(
+    const int* tile_counts, int* __restrict__ tile_bases, int* __restrict__ expert_offsets,
+    int* __restrict__ route_job_experts, int* __restrict__ route_job_columns,
+    int* __restrict__ route_job_count, int route_tiles, int job_bn, int tokens, const int* ids,
+    const int* local_rank, int* packed_index, int* packed_token) {
+    static_assert(kExpertThreads == kExperts && 2 * kExperts < 32768);
+    __shared__ int map[kIndexedRouteTiles * kExperts];
+    __shared__ int totals[kExperts / 32];
+    const int e = static_cast<int>(threadIdx.x);
+    int prior[kIndexedRouteTiles];
+    int count = 0;
+#pragma unroll
+    for (int i = 0; i < kIndexedRouteTiles; ++i) {
+        prior[i] = count;
+        if (i < route_tiles) count += tile_counts[i * kExperts + e];
+    }
+    const int jobs    = (count + job_bn - 1) / job_bn;
+    const int prefix  = sparse_moe_block_inclusive_scan(count + (jobs << 16), totals, e);
+    const int base    = (prefix & 0xffff) - count;
+    const int job     = (prefix >> 16) - jobs;
+    expert_offsets[e] = base;
+#pragma unroll
+    for (int i = 0; i < kIndexedRouteTiles; ++i) {
+        if (i < route_tiles) {
+            const int at   = i * kExperts + e;
+            tile_bases[at] = base + prior[i];
+            map[at]        = base + prior[i];
+        }
+    }
+    // Both output maps alias tile_counts. All count reads and shared bases
+    // must finish before the first map write. Neither map is restrict.
+    const int touched = __syncthreads_count(count > 0);
+    if (e == kExperts - 1) {
+        expert_offsets[kExperts] = base + count;
+        route_job_count[0]       = job + jobs;
+        route_job_count[1]       = touched;
+    }
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int at = e + i * kExpertThreads;
+        if (at < tokens * kTopK) {
+            const int token      = at / kTopK;
+            const int tile       = token / kSparseMoeRouteTileTokens;
+            const int packed     = map[tile * kExperts + ids[at]] + local_rank[at];
+            packed_index[at]     = packed;
+            packed_token[packed] = token;
+        }
+    }
+    for (int j = 0; j < jobs; ++j) {
+        route_job_experts[job + j] = e;
+        route_job_columns[job + j] = j * job_bn;
+    }
+}
+
 // Selection, scan and index as one kernel. Only correct for a single route tile, which is what the
 // launch checks: with route_tiles == 1 the tile-local ranks this writes are the global ones.
 __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_small_route_kernel(
@@ -421,17 +522,10 @@ __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_small_ro
     if (tid < kExperts) { counts[tid] = 0; }
     __syncthreads();
     if (warp < tokens) {
-        sparse_moe_select_top8_warp(
+        const int selected = sparse_moe_select_top8_warp(
             scores + static_cast<std::int64_t>(warp) * kSparseMoeRouterScoreRows,
             ids + warp * kTopK, alpha + warp * kTopK, shared_scale + warp, selected_logits[warp]);
-        __syncwarp();
-        if (lane == 0) {
-#pragma unroll
-            for (int rank = 0; rank < kTopK; ++rank) {
-                const int assignment   = warp * kTopK + rank;
-                local_rank[assignment] = atomicAdd(&counts[ids[assignment]], 1);
-            }
-        }
+        if (lane < kTopK) { local_rank[warp * kTopK + lane] = atomicAdd(&counts[selected], 1); }
     }
     __syncthreads();
 
@@ -728,6 +822,37 @@ __global__ __launch_bounds__(ExpertWarps * 32, 3) void sparse_moe_prefill_q4_gat
     }
 }
 
+// A warp covers four rows of eight lanes. Each group of four lanes reads
+// one scale at the same shared address. Eight consecutive codes stay inside
+// the group and inside a single aligned vector after the swizzle.
+__device__ __forceinline__ void expand_q8_expert_tile(__nv_bfloat16* dest,
+                                                      const std::uint8_t* codes,
+                                                      const std::uint8_t* scales, int kt) {
+    constexpr int groups_per_tile   = kExpertBK / 32;
+    constexpr int scale_cache_tiles = 8 / groups_per_tile;
+    const int scale_offset          = (kt % scale_cache_tiles) * groups_per_tile * 2;
+#pragma unroll
+    for (int item = static_cast<int>(threadIdx.x); item < kExpertBM * (kExpertBK / 8);
+         item += kExpertThreads) {
+        const int row = item / (kExpertBK / 8);
+        const int col = (item % (kExpertBK / 8)) * 8;
+        const auto scale =
+            __half2float(load_vec<__half>(&scales[row * 16 + scale_offset + 2 * (col / 32)]));
+        const auto bytes = load_vec<uint2>(&codes[row * kExpertBK + col]);
+        unsigned weights[4];
+#pragma unroll
+        for (int pair = 0; pair < 4; ++pair) {
+            const unsigned code = (pair < 2 ? bytes.x : bytes.y) >> (16 * (pair & 1));
+            const int q0        = static_cast<int>(static_cast<std::int8_t>(code));
+            const int q1        = static_cast<int>(static_cast<std::int8_t>(code >> 8));
+            weights[pair] =
+                pack_bf16x2(static_cast<float>(q0) * scale, static_cast<float>(q1) * scale);
+        }
+        store_vec(&dest[row * kExpertBK + gemm_swz64(row, col)],
+                  make_uint4(weights[0], weights[1], weights[2], weights[3]));
+    }
+}
+
 template <bool Routed, bool Adaptive = false>
 __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_q8_gate_up_kernel(
     const __nv_bfloat16* __restrict__ input, const int* __restrict__ expert_offsets,
@@ -846,7 +971,14 @@ __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_q8_gate_
             const int stage = kt & 1;
             cp_wait<0>();
             __syncthreads();
-            decode_weight(kt);
+            // Keep the routed stream on its pair schedule. With many
+            // different experts the larger transactions lost on the long
+            // K2048 weight stream, even at the same occupancy.
+            if constexpr (Routed) {
+                decode_weight(kt);
+            } else {
+                expand_q8_expert_tile(As, Cr, Sr, kt);
+            }
             __syncthreads();
 
             const int next = kt + 1;
@@ -1196,34 +1328,6 @@ __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_q8_down_
             }
         };
 
-        auto decode_weight = [&](int kt) {
-            constexpr int groups_per_tile   = kExpertBK / 32;
-            constexpr int scale_cache_tiles = 8 / groups_per_tile;
-            const int scale_offset          = (kt % scale_cache_tiles) * groups_per_tile * 2;
-            const int half                  = lane >> 4;
-            const int half_lane             = lane & 15;
-            for (int row_pair = warp * 2; row_pair < kExpertBM; row_pair += kExpertWarps * 2) {
-                const int row = row_pair + half;
-                unsigned scale_pair =
-                    half_lane == 0
-                        ? *reinterpret_cast<const std::uint32_t*>(&Sr[row * 16 + scale_offset])
-                        : 0;
-                scale_pair = __shfl_sync(0xffffffffu, scale_pair, half * 16);
-#pragma unroll
-                for (int group = 0; group < groups_per_tile; ++group) {
-                    const float scale = __half2float(__ushort_as_half(
-                        static_cast<std::uint16_t>((scale_pair >> (group * 16)) & 0xffffu)));
-                    const int col     = group * 32 + half_lane * 2;
-                    const std::uint16_t packed =
-                        *reinterpret_cast<const std::uint16_t*>(&Cr[row * kExpertBK + col]);
-                    const int q0 = static_cast<int>(static_cast<std::int8_t>(packed & 0xffu));
-                    const int q1 = static_cast<int>(static_cast<std::int8_t>(packed >> 8));
-                    const __nv_bfloat162 value = __floats2bfloat162_rn(
-                        static_cast<float>(q0) * scale, static_cast<float>(q1) * scale);
-                    store_vec(&As[row * kExpertBK + gemm_swz64(row, col)], value);
-                }
-            }
-        };
 
         stage_x(0, 0);
         stage_weight(0);
@@ -1234,7 +1338,7 @@ __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_q8_down_
             const int stage = kt & 1;
             cp_wait<0>();
             __syncthreads();
-            decode_weight(kt);
+            expand_q8_expert_tile(As, Cr, Sr, kt);
             __syncthreads();
 
             const int next = kt + 1;
@@ -1350,6 +1454,12 @@ union alignas(16) SparseMoeBf16x8 {
 
 // Arch-neutral: every non-NVFP4 down codec's grouped route ends in this reduction, so it lives
 // outside the NVFP4 guard below (its old home was inside, which hid it from the Ada build).
+// Four 64-thread strips cover the 2048 output channels without
+// sharing partial sums or changing a lane's rank-order accumulation.
+constexpr int kReduceStrips  = 4;
+constexpr int kReduceThreads = kHidden / (8 * kReduceStrips);
+static_assert(kReduceThreads >= kTopK && kReduceThreads * kReduceStrips * 8 == kHidden);
+
 template <bool Adaptive>
 __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict__ grouped_output,
                                                  const int* __restrict__ packed_index,
@@ -1359,10 +1469,13 @@ __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict
     if constexpr (Adaptive) {
         if (*route_job_count < 0) { return; }
     }
+    // An adaptive call can be empty, so avoid multiplying those CTAs.
+    constexpr int strips = Adaptive ? 1 : kReduceStrips;
     __shared__ int columns[kTopK];
     __shared__ float weights[kTopK];
-    const int token = static_cast<int>(blockIdx.x);
+    const int token = static_cast<int>(blockIdx.x) / strips;
     const int tid   = static_cast<int>(threadIdx.x);
+    const int lane  = (static_cast<int>(blockIdx.x) % strips) * kReduceThreads + tid;
     if (tid < kTopK) {
         columns[tid] = packed_index[token * kTopK + tid];
         weights[tid] = alpha[token * kTopK + tid];
@@ -1373,8 +1486,8 @@ __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict
 #pragma unroll
     for (int route = 0; route < kTopK; ++route) {
         SparseMoeBf16x8 packed;
-        packed.raw = load_vec<uint4>(grouped_output +
-                                     static_cast<std::int64_t>(columns[route]) * kHidden + tid * 8);
+        packed.raw = load_vec<uint4>(
+            grouped_output + static_cast<std::int64_t>(columns[route]) * kHidden + lane * 8);
 #pragma unroll
         for (int pair = 0; pair < 4; ++pair) {
             const float2 decoded = __bfloat1622float2(packed.pair[pair]);
@@ -1382,10 +1495,10 @@ __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict
             values[2 * pair + 1] += weights[route] * decoded.y;
         }
     }
-#pragma unroll
-    for (int item = 0; item < 8; ++item) {
-        routed_sum[static_cast<std::int64_t>(token) * kHidden + tid * 8 + item] = values[item];
-    }
+    // routed_sum aliases the 256-byte-aligned routed storage.
+    auto* dst = routed_sum + static_cast<std::int64_t>(token) * kHidden + lane * 8;
+    store_vec(dst, make_float4(values[0], values[1], values[2], values[3]));
+    store_vec(dst + 4, make_float4(values[4], values[5], values[6], values[7]));
 }
 
 // A route job is one column tile of one expert, so every routed schedule's token tile has to be the
@@ -1929,10 +2042,15 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
                 static_cast<std::uint8_t*>(workspace.nvfp4_input_scales.data),
                 weights.routed_gate_up.input_scale_divisor);
         } else {
-            sparse_moe_prefill_router_mma_kernel<<<dim3((kRouterRows + kRouterBM - 1) / kRouterBM,
-                                                        (tokens + kRouterBN - 1) / kRouterBN),
-                                                   kRouterThreads, 0, stream>>>(input, router,
-                                                                                scores, tokens);
+            if (narrow_router(tokens, execution.multiprocessor_count)) {
+                const dim3 grid(kRouterBlocks, (tokens + kRouterNarrow - 1) / kRouterNarrow);
+                sparse_moe_prefill_router_mma_kernel<kRouterNarrow, 128>
+                    <<<grid, kRouterNarrow * 4, 0, stream>>>(input, router, scores, tokens);
+            } else {
+                const dim3 grid(kRouterBlocks, (tokens + kRouterBN - 1) / kRouterBN);
+                sparse_moe_prefill_router_mma_kernel<kRouterBN, kRouterBK>
+                    <<<grid, kRouterThreads, 0, stream>>>(input, router, scores, tokens);
+            }
         }
         CUDA_CHECK(cudaGetLastError());
 
@@ -1970,8 +2088,21 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
         const int routed_down_work   = max_route_jobs * (kHidden / kExpertBM);
         const int routed_gate_blocks = std::min(routed_gate_work, kPrefillMaxBlocks);
         const int routed_down_blocks = std::min(routed_down_work, kPrefillMaxBlocks);
-        if (!fused_route) {
-            sparse_moe_prefill_scan_kernel<<<1, kExpertThreads, 0, stream>>>(
+        const bool index_in_scan =
+            needs_packed_token && !adaptive && !fused_route && route_tiles <= kIndexedRouteTiles;
+        if (index_in_scan) {
+            sparse_moe_scan_index_kernel<<<1, kExpertThreads, 0, stream>>>(
+                tile_counts, tile_bases, offsets, route_job_experts, route_job_columns,
+                route_job_count, route_tiles, route_job_bn, tokens, ids, local_rank, packed_index,
+                packed_token);
+        } else if (!fused_route) {
+            // One, two or four contiguous partitions of the tile history.
+            // Unit-stride loads per expert row at every partition count.
+            const int segments     = route_tiles <= 16 ? 1 : route_tiles <= 64 ? 2 : 4;
+            const auto scan_kernel = segments == 1   ? sparse_moe_prefill_scan_kernel<1>
+                                     : segments == 2 ? sparse_moe_prefill_scan_kernel<2>
+                                                     : sparse_moe_prefill_scan_kernel<4>;
+            scan_kernel<<<1, segments * kExpertThreads, 0, stream>>>(
                 tile_counts, tile_bases, offsets, route_job_experts, route_job_columns,
                 route_job_count, route_tiles, route_job_bn, tokens, adaptive);
         }
@@ -1997,7 +2128,7 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
                     scores, ids, alpha, shared_scale, local_rank, tile_counts, tile_bases, offsets,
                     route_job_experts, route_job_columns, route_job_count, packed_index,
                     packed_token, route_job_bn, tokens);
-            } else {
+            } else if (!index_in_scan) {
                 sparse_moe_prefill_index_kernel<false><<<index_blocks, kExpertThreads, 0, stream>>>(
                     ids, local_rank, packed_index, tile_bases, packed_token, assignments, nullptr);
             }
@@ -2115,8 +2246,9 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
             sparse_moe_prefill_reduce_kernel<true><<<tokens, kExpertThreads, 0, stream>>>(
                 grouped_io, packed_index, alpha, routed_sum, route_job_count);
         } else {
-            sparse_moe_prefill_reduce_kernel<false><<<tokens, kExpertThreads, 0, stream>>>(
-                grouped_io, packed_index, alpha, routed_sum, nullptr);
+            sparse_moe_prefill_reduce_kernel<false>
+                <<<tokens * kReduceStrips, kReduceThreads, 0, stream>>>(grouped_io, packed_index,
+                                                                        alpha, routed_sum, nullptr);
         }
         CUDA_CHECK(cudaGetLastError());
 

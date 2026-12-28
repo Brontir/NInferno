@@ -21,6 +21,7 @@ add_library(ninferno_convert STATIC
   formats.cpp
   ggml_quants.cpp
   gguf.cpp
+  gguf_headers.cpp
   gguf_model.cpp
   gguf_resources.cpp
   fetch.cpp

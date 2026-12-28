@@ -2,6 +2,8 @@
 // mathematics, evaluated from the represented (BF16 / FP32) inputs.
 #include "core/device.h"
 #include "ninferno/ops/inkling2.h"
+#include "ninferno/ops/linear.h"
+#include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
 
 #include <algorithm>
@@ -146,7 +148,7 @@ int conv_batch_case(int channels, int heads, std::uint32_t seed) {
                             history, {1e-6, 1e-6});
 }
 
-int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed) {
+int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed, bool in_place = false) {
     auto weight = std::vector<float>(std::size_t(channels) * 4);
     fill_uniform(weight, seed, -0.8f, 0.8f);
     std::vector<float> state(std::size_t(channels) * 3, 0.0f);
@@ -157,7 +159,7 @@ int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed) {
     for (std::size_t i = 0; i < history.size(); ++i) { history[i] = state[i]; }
     int failures = 0;
     for (int call = 0; call < 2; ++call) {
-        const int tokens = call == 0 ? 5 : 1;
+        const int tokens = call == 0 ? (in_place ? 21 : 5) : 1;
         auto x        = bf16_values(std::size_t(channels) * tokens, seed + 10 + call, -2.0f, 2.0f);
         auto taps     = bf16_values(std::size_t(heads) * 4 * tokens, seed + 20 + call, -0.5f, 0.5f);
         auto device_x = to_device_bf16(x);
@@ -167,7 +169,7 @@ int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed) {
         Tensor tw(device_weight.p, DType::FP32, {4, channels});
         Tensor tt = dynamic ? Tensor(device_taps.p, DType::BF16, {heads * 4, tokens}) : Tensor();
         const ops::Inkling2ConvState ts{static_cast<float*>(device_state.p), 0, nullptr};
-        Tensor to(device_out.p, DType::BF16, {channels, tokens});
+        Tensor to(in_place ? device_x.p : device_out.p, DType::BF16, {channels, tokens});
         ops::inkling2_conv(tx, tw, tt, heads, ts, to, nullptr);
         cuda_synchronize();
         const double scale = 1.0 / std::sqrt(4.0 * (dynamic ? 2 : 1) + 1.0);
@@ -197,12 +199,165 @@ int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed) {
         }
         failures +=
             verify_pointwise(dynamic ? "inkling2_conv dynamic" : "inkling2_conv",
-                             from_device_bf16(device_out, expected.size()), expected, kBf16Out);
+                             from_device_bf16(in_place ? device_x : device_out, expected.size()),
+                             expected, kBf16Out);
         failures +=
             verify_pointwise("inkling2_conv state", from_device_f32(device_state, history.size()),
                              history, PointwiseCriterion{1e-6, 1e-6});
     }
     return failures;
+}
+
+int conv_add_case(int tokens, bool in_place) {
+    constexpr int channels = 2304;
+    const int count        = tokens * channels;
+    auto values            = bf16_values(count, 116u, -1.f, 1.f);
+    auto skip              = bf16_values(count, 117u, -1.f, 1.f);
+    auto x = to_device_bf16(values), residual = to_device_bf16(skip);
+    std::vector<float> gains(4 * channels), history(3 * channels);
+    fill_uniform(gains, 118u, -0.5f, 0.5f);
+    fill_uniform(history, 119u, -1.f, 1.f);
+    auto w = to_device_f32(gains), sa = to_device_f32(history), sb = to_device_f32(history);
+    DeviceBuffer tmp(count * 2), storage(count * 2);
+    Tensor input(x.p, DType::BF16, {channels, tokens}),
+        branch(tmp.p, DType::BF16, {channels, tokens});
+    Tensor add(residual.p, DType::BF16, {channels, tokens}),
+        out(in_place ? x.p : storage.p, DType::BF16, {channels, tokens});
+    Tensor weight(w.p, DType::FP32, {4, channels});
+    ops::inkling2_conv(input, weight, {}, 1, {static_cast<float*>(sa.p)}, branch, nullptr);
+    ops::inkling2_conv(input, weight, {}, 1, {static_cast<float*>(sb.p)}, out, nullptr, &add);
+    cuda_synchronize();
+    auto expected = from_device<std::uint16_t>(tmp, count);
+    for (int i = 0; i < count; ++i) expected[i] = f32_to_bf16(skip[i] + bf16_to_f32(expected[i]));
+    return expected != from_device<std::uint16_t>(out.data, count) ||
+           from_device<float>(sa, history.size()) != from_device<float>(sb, history.size());
+}
+
+int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
+    constexpr int heads = 8, batch = 3;
+    const int n = tokens * channels * batch;
+    auto x = bf16_values(n, 130u, -1.f, 1.f), y = bf16_values(n, 131u, -1.f, 1.f);
+    auto k = to_device_bf16(x), v = to_device_bf16(y), kr = to_device_bf16(x),
+         vr   = to_device_bf16(y);
+    auto taps = to_device_bf16(bf16_values(8 * heads * tokens * batch, 132u, -1.f, 1.f));
+    std::vector<float> gains(8 * channels), history(6 * batch * channels);
+    fill_uniform(gains, 133u, -0.5f, 0.5f);
+    fill_uniform(history, 134u, -1.f, 1.f);
+    auto w = to_device_f32(gains), sa = to_device_f32(history), sb = to_device_f32(history);
+    auto slots = to_device_i32({2, 0, 1});
+    auto plane = [&](auto& buf) { return Tensor(buf.p, DType::BF16, {channels, tokens, batch}); };
+    auto state = [&](auto& buf, int offset) {
+        return ops::Inkling2ConvState{static_cast<float*>(buf.p) + offset * 3 * channels,
+                                      6 * channels, static_cast<int*>(slots.p)};
+    };
+    auto ka = plane(kr), va = plane(vr), kb = plane(k), vb = plane(v);
+    Tensor kw(w.p, DType::FP32, {4, channels});
+    Tensor vw(static_cast<float*>(w.p) + 4 * channels, DType::FP32, {4, channels});
+    Tensor kt, vt;
+    if (dynamic) {
+        kt = Tensor(taps.p, DType::BF16, {4 * heads, tokens, batch});
+        vt = Tensor(static_cast<std::uint16_t*>(taps.p) + kt.numel(), DType::BF16,
+                    {4 * heads, tokens, batch});
+    }
+    ops::inkling2_conv(ka, kw, kt, heads, state(sa, 0), ka, nullptr);
+    ops::inkling2_conv(va, vw, vt, heads, state(sa, 1), va, nullptr);
+    ops::inkling2_conv_pair(kb, kw, kt, state(sb, 0), vb, vw, vt, state(sb, 1), heads, nullptr);
+    cuda_synchronize();
+    return from_device<std::uint16_t>(k, n) != from_device<std::uint16_t>(kr, n) ||
+           from_device<std::uint16_t>(v, n) != from_device<std::uint16_t>(vr, n) ||
+           from_device<float>(sa, history.size()) != from_device<float>(sb, history.size());
+}
+
+int projection_pair_case(int t) {
+    constexpr int n = 2304, k = 64;
+    auto values       = to_device_bf16(bf16_values(k * t, 91u, -2, 2));
+    auto matrix       = to_device_bf16(bf16_values(2 * n * k, 97u, -1, 1));
+    const auto weight = [&](int size, int offset) {
+        Weight w{};
+        w.qtype  = QType::BF16;
+        w.layout = QuantLayout::Contiguous;
+        w.qdata = w.payload = static_cast<std::uint16_t*>(matrix.p) + offset;
+        w.payload_bytes     = std::size_t(size) * k * 2;
+        w.n = w.shape[0] = w.padded_shape[0] = size;
+        w.k = w.shape[1] = w.padded_shape[1] = k;
+        w.ndim                               = 2;
+        return w;
+    };
+    const auto a = weight(n, 0), b = weight(n, n * k), parent = weight(2 * n, 0);
+    DeviceBuffer result(4 * n * t), ref(4 * n * t);
+    Tensor x(values.p, DType::BF16, {k, t});
+    const auto plane = [&](auto& buf, int index) {
+        return Tensor(static_cast<std::uint16_t*>(buf.p) + index * n * t, DType::BF16, {n, t});
+    };
+    auto gain = plane(result, 0), forget = plane(result, 1), ga = plane(ref, 0), fb = plane(ref, 1);
+    DeviceArena work(4U << 20);
+    DeviceContext device;
+    ops::linear(x, a, ga, ops::LinearPolicy::A16Only, work, device.stream);
+    ops::linear(x, b, fb, ops::LinearPolicy::A16Only, work, device.stream);
+    const bool ran =
+        ops::try_inkling2_control_pair(x, a, b, parent, gain, forget, work, device.stream);
+    cuda_synchronize(device.stream);
+    if (ops::try_inkling2_control_pair(x, b, a, parent, gain, forget, work, device.stream))
+        return 1;
+    if (ops::try_inkling2_control_pair(x, a, b, parent, gain, gain, work, device.stream)) return 1;
+    if (!ran) return 0;
+    return verify_exact("inkling2_control_pair", from_device<std::uint16_t>(ref, 2 * n * t),
+                        from_device<std::uint16_t>(result, 2 * n * t));
+}
+
+int control_norm_case(int h, int t, int count) {
+    const std::size_t n = std::size_t(h) * t;
+    auto values         = to_device_bf16(bf16_values(12 * n, 93u, -2, 2));
+    const auto input    = [&](int i) {
+        return Tensor(static_cast<std::uint16_t*>(values.p) + n * i, DType::BF16, {h, t});
+    };
+    DeviceBuffer result(2 * n * count), ref(2 * n * count), scratch(2 * n);
+    DeviceContext device;
+    Tensor tmp(scratch.p, DType::BF16, {h, t}), outputs[3];
+    ops::Inkling2ControlInput x[3];
+    for (int i = 0; i < count; ++i) {
+        Tensor weight(input(3 * i).data, DType::BF16, {h});
+        x[i]       = {input(i), input(i + 3), input(i + 6), input(i + 9), weight};
+        outputs[i] = Tensor(static_cast<std::uint16_t*>(result.p) + n * i, DType::BF16, {h, t});
+        Tensor target(static_cast<std::uint16_t*>(ref.p) + n * i, DType::BF16, {h, t});
+        ops::inkling2_control(x[i].current, x[i].message, x[i].gain, x[i].forget, tmp,
+                              device.stream);
+        ops::rmsnorm(tmp, weight, 1e-6F, false, target, device.stream);
+    }
+    const auto run = [&] {
+        return ops::try_inkling2_control_norm({x, std::size_t(count)},
+                                              {outputs, std::size_t(count)}, 1e-6F, device.stream);
+    };
+    bool ok    = run();
+    outputs[0] = x[count - 1].gain;
+    ok         = !run() && ok;
+    cuda_synchronize(device.stream);
+    if (!ok) return 1;
+    return verify_exact("inkling2_control_norm", from_device<std::uint16_t>(ref, n * count),
+                        from_device<std::uint16_t>(result, n * count));
+}
+
+int message_pairs_case(int h, int t, bool common) {
+    const std::size_t n = std::size_t(h) * t;
+    auto values         = to_device_bf16(bf16_values(7 * n, 82u, -3, 3));
+    const auto input    = [&](int i) {
+        return Tensor(static_cast<std::uint16_t*>(values.p) + n * i, DType::BF16, {h, t});
+    };
+    const Tensor cur[3] = {input(0), input(common ? 0 : 1), input(common ? 0 : 2)};
+    const Tensor msg[4] = {input(3), input(4), input(5), input(6)};
+    DeviceBuffer result(12 * n), ref(12 * n);
+    Tensor out[3], expected[3];
+    DeviceContext device;
+    for (int i = 0; i < 3; ++i) {
+        out[i] = Tensor(static_cast<std::uint16_t*>(result.p) + 2 * n * i, DType::BF16, {2 * h, t});
+        expected[i] =
+            Tensor(static_cast<std::uint16_t*>(ref.p) + 2 * n * i, DType::BF16, {2 * h, t});
+        ops::inkling2_norm_pair(cur[i], msg[i], expected[i], device.stream);
+    }
+    ops::inkling2_message_pairs(cur, msg, out, device.stream);
+    cuda_synchronize(device.stream);
+    return verify_exact("inkling2_message_pairs", from_device<std::uint16_t>(result, 6 * n),
+                        from_device<std::uint16_t>(ref, 6 * n));
 }
 
 int control_case(int hidden, int tokens, std::uint32_t seed) {
@@ -245,8 +400,8 @@ std::vector<double> clipped(const std::vector<double>& x, double c) {
     return out;
 }
 
-int prepare_case(bool full, std::uint32_t seed) {
-    const int d = 128, hq = 24, hkv = 8, dr = 16, tokens = 3;
+int prepare_case(bool full, std::uint32_t seed, int hq = 24, int hkv = 8, int dr = 16) {
+    const int d = 128, tokens = 3;
     const std::vector<int> positions = {9000, 9001, 20000};
     auto q                           = bf16_values(std::size_t(d) * hq * tokens, seed, -3, 3),
          k                           = bf16_values(std::size_t(d) * hkv * tokens, seed + 1, -3, 3);
@@ -302,14 +457,59 @@ int prepare_case(bool full, std::uint32_t seed) {
            verify_pointwise("inkling2_prepare r", from_device_bf16(drr, r.size()), er, kBf16Out);
 }
 
+// Compare every BF16 slot, including unused holes and an entirely
+// suppressed row, on both sides of the short-call boundary.
+int append_columns_case(int tokens) {
+    const int d = 128, heads = 8, batch = 2, capacity = 79;
+    const auto n = static_cast<std::size_t>(d) * heads * tokens * batch;
+    const auto m = static_cast<std::size_t>(d) * heads * capacity * batch;
+    auto k = bf16_values(n, 67u, -1, 1), v = bf16_values(n, 68u, -2, 2);
+    auto dk = to_device_bf16(k), dv = to_device_bf16(v);
+    std::vector<float> empty(m, 0.0F);
+    auto ck = to_device_bf16(empty), cv = to_device_bf16(empty);
+    std::vector<int> positions(static_cast<std::size_t>(tokens) * batch);
+    for (int i = 0; i < tokens * batch; ++i) { positions[i] = 77 + i % tokens; }
+    auto pos    = to_device_i32(positions);
+    auto rows   = to_device_i32(std::vector<int>{1, 0});
+    auto counts = to_device_i32(std::vector<int>{tokens - 1, 0});
+    ops::Gemma4KvLayer layer{};
+    layer.k      = Tensor(ck.p, DType::BF16, {d, capacity, heads, batch});
+    layer.v      = Tensor(cv.p, DType::BF16, {d, capacity, heads, batch});
+    layer.rows   = Tensor(rows.p, DType::I32, {batch});
+    layer.stored = Tensor(counts.p, DType::I32, {batch});
+    layer.window = 8;
+    ops::gemma4_kv_append(Tensor(dk.p, DType::BF16, {d, heads, tokens, batch}),
+                          Tensor(dv.p, DType::BF16, {d, heads, tokens, batch}),
+                          Tensor(pos.p, DType::I32, {tokens, batch}), layer, nullptr);
+    cuda_synchronize();
+    auto ek = empty, ev = empty;
+    for (int t = 0; t < tokens - 1; ++t) {
+        for (int h = 0; h < heads; ++h) {
+            const auto src = (t * heads + h) * d;
+            const auto dst = ((heads + h) * capacity + (77 + t) % capacity) * d;
+            std::copy_n(k.begin() + src, d, ek.begin() + dst);
+            std::copy_n(v.begin() + src, d, ev.begin() + dst);
+        }
+    }
+    const auto actual_k = from_device_bf16(ck, m);
+    const auto actual_v = from_device_bf16(cv, m);
+    if (!std::equal(ek.begin(), ek.end(), actual_k.begin()) ||
+        !std::equal(ev.begin(), ev.end(), actual_v.begin())) {
+        std::cerr << "BF16 KV append wrote a wrong slot at T=" << tokens << '\n';
+        return 1;
+    }
+    return 0;
+}
+
 enum class KvLayout { Ring, Images, Paged };
 
 // Per batch row b: keys 0..last_b appended in calls of `chunk` (gemma4_kv_append through the row's
 // own binding), then the last call's queries attend. Ring: one sequence, slot storage with no
 // bindings; Images: two rows, one ring image each; Paged: two rows of a full layer in a page pool,
 // their pages scattered and interleaved.
-int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, int tokens = 3) {
-    const int d = 128, hq = 24, hkv = 8, dr = 16, chunk = 3;
+int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, int tokens = 3,
+                   int hq = 24, int d = 128) {
+    const int hkv = 8, dr = 16, chunk = 3;
     const int batch = layout == KvLayout::Ring ? 1 : 2;
     const int base  = layout == KvLayout::Paged ? 150 : 62; // the paged rows span three pages
     std::vector<int> last(static_cast<std::size_t>(batch));
@@ -453,23 +653,66 @@ int main() {
         return 77;
     }
     int failures = 0;
+    failures += depth_mix_case(2304, 385, 3, 1, 92u);
+    failures += depth_mix_case(3072, 385, 8, 1, 93u);
+    for (int t : {1, 3, 16, 64}) failures += projection_pair_case(t);
+    failures += control_norm_case(2304, 7, 3);
+    failures += control_norm_case(2048, 5, 3);
+    failures += control_norm_case(4096, 2, 3);
+    failures += control_norm_case(2304, 512, 1);
     failures += depth_mix_case(2304, 1, 1, 1, 11u);
+    failures += depth_mix_case(2312, 4, 6, 1, 12u);
+    failures += depth_mix_case(2304, 6, 7, 1, 13u);
     failures += depth_mix_case(2304, 3, 5, 3, 21u);
     failures += depth_mix_case(2304, 2, 12, 4, 31u);
+    failures += depth_mix_case(1032, 9, 2, 2, 32u);
+    failures += depth_mix_case(2304, 8, 3, 4, 33u);
     failures += conv_case(1024, 8, false, 41u);
     failures += conv_case(1024, 8, true, 51u);
     failures += conv_case(2304, 1, false, 61u);
+    failures += conv_case(1032, 8, true, 62u, true);
+    failures += conv_case(2304, 1, false, 63u, true);
     failures += conv_batch_case(1024, 8, 65u);
+    failures += control_case(1032, 5, 66u);
+    failures += control_case(4096, 2, 67u);
+    failures += control_case(4104, 2, 68u);
+    for (int t : {1, 4, 8, 9, 21, 128}) {
+        failures += conv_add_case(t, false);
+        failures += conv_add_case(t, true);
+        failures += conv_pair_case(t, true);
+        failures += conv_pair_case(t, false);
+    }
+    for (int t : {16, 17, 31, 32, 33, 65, 257}) {
+        failures += conv_pair_case(t, true, 512);
+        failures += conv_pair_case(t, false, 512);
+    }
+    failures += conv_pair_case(33, true, 520);
+    for (bool common : {false, true}) {
+        failures += message_pairs_case(2304, 7, common);
+        failures += message_pairs_case(1536, 13, common);
+        failures += message_pairs_case(512, 1, common);
+    }
     failures += control_case(2304, 3, 71u);
     failures += prepare_case(true, 81u);
+    failures += prepare_case(true, 83u, 15, 6);      // two unused warps in the final CTA
+    failures += prepare_case(false, 84u, 12, 4, 17); // generic relative width
     failures += prepare_case(false, 91u);
+    failures += append_columns_case(64);
+    failures += append_columns_case(65);
     failures += attention_case(0, 16, 101u, KvLayout::Ring);  // the bias ends below the context
     failures += attention_case(8, 8, 111u, KvLayout::Ring);   // a ring of window + chunk - 1 slots
     failures += attention_case(0, 128, 121u, KvLayout::Ring); // every distance biased
     failures += attention_case(8, 8, 131u, KvLayout::Images); // two sequences, a ring image each
-    failures += attention_case(0, 64, 141u, KvLayout::Paged); // two sequences in a page pool
+    failures += attention_case(0, 64, 141u, KvLayout::Paged);
+    failures += attention_case(0, 33, 143u, KvLayout::Paged, 1);
+    failures += attention_case(0, 11, 144u, KvLayout::Ring, 7);
+    failures += attention_case(0, 17, 145u, KvLayout::Ring, 13); // two sequences in a page pool
     // 48 queries: enough blocks without key splits (the one-split path writes the output itself).
     failures += attention_case(0, 64, 151u, KvLayout::Ring, 48);
+    failures += attention_case(0, 17, 152u, KvLayout::Paged, 4, 8);
+    failures += attention_case(0, 71, 153u, KvLayout::Ring, 5, 16);
+    failures += attention_case(0, 67, 154u, KvLayout::Ring, 4, 32);
+    failures += attention_case(9, 9, 155u, KvLayout::Images, 2, 24, 64);
     std::cout << (failures ? "FAIL" : "OK") << " inkling2\n";
     return failures ? 1 : 0;
 }

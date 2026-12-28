@@ -14,33 +14,46 @@ namespace ninferno::ops::detail::moe {
 
 namespace {
 
+// A small pack spans at most 64 of the narrower CTAs. Avoid the
+// dynamic row division when each G32 block has the same linear
+// address on both sides. Larger batches keep the wide CTA.
+constexpr int kFlatThreads = 128;
+
+bool flat_pack(int ldx, int k, int ld, std::int64_t tasks) {
+    return ldx == k && k == ld && tasks <= 64 * kFlatThreads;
+}
+
 // One thread per (row, 32-value block of ld): quantize_x_task.
-__global__ __launch_bounds__(256) void moe_w4a8_quantize_kernel(const __nv_bfloat16* __restrict__ x,
-                                                                int ldx, int k, int ld, int rows,
-                                                                std::int8_t* __restrict__ codes,
-                                                                float* __restrict__ scales,
-                                                                float* __restrict__ sums) {
+template <bool Flat>
+__global__ __launch_bounds__(Flat ? kFlatThreads : 256) void moe_w4a8_quantize_kernel(
+    const __nv_bfloat16* __restrict__ x, int ldx, int k, int ld, int rows,
+    std::int8_t* __restrict__ codes, float* __restrict__ scales, float* __restrict__ sums) {
     const int blocks = ld / 32;
     const std::int64_t task =
         static_cast<std::int64_t>(blockIdx.x) * blockDim.x + static_cast<int>(threadIdx.x);
     if (task >= static_cast<std::int64_t>(rows) * blocks) return;
-    quantize_x_task(x, ldx, k, ld, task, codes, scales, sums);
+    if constexpr (Flat) {
+        quantize_x_task(x + task * 32, 32, 32, 32, 0, codes + task * 32, scales + task,
+                        sums + task);
+    } else {
+        quantize_x_task(x, ldx, k, ld, task, codes, scales, sums);
+    }
 }
 
 // One thread per (row, 32-value block of ld): E4M3 codes in value order and the block's scale.
-__global__ __launch_bounds__(256) void moe_mx8_quantize_kernel(const __nv_bfloat16* __restrict__ x,
-                                                               int ldx, int k, int ld, int rows,
-                                                               std::int8_t* __restrict__ codes,
-                                                               float* __restrict__ scales) {
+template <bool Flat>
+__global__ __launch_bounds__(Flat ? kFlatThreads : 256) void moe_mx8_quantize_kernel(
+    const __nv_bfloat16* __restrict__ x, int ldx, int k, int ld, int rows,
+    std::int8_t* __restrict__ codes, float* __restrict__ scales) {
     const int blocks = ld / 32;
     const std::int64_t task =
         static_cast<std::int64_t>(blockIdx.x) * blockDim.x + static_cast<int>(threadIdx.x);
     if (task >= static_cast<std::int64_t>(rows) * blocks) return;
-    const int row     = static_cast<int>(task / blocks);
+    const int row     = Flat ? 0 : static_cast<int>(task / blocks);
     const int block   = static_cast<int>(task - static_cast<std::int64_t>(row) * blocks);
     unsigned words[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     float scale       = 0.0F;
-    if (block * 32 < k) {
+    if (Flat || block * 32 < k) {
         float v[32];
         generic::w4a8_load_block(x + static_cast<std::int64_t>(row) * ldx + block * 32, v);
         float amax = 0.0F;
@@ -76,9 +89,15 @@ void launch_moe_mx8_quantize(const void* x, int ldx, int k, int rows, const MoeW
                              cudaStream_t stream) {
     if (rows <= 0) return;
     const std::int64_t tasks = static_cast<std::int64_t>(rows) * (out.ld / 32);
-    const auto grid          = static_cast<unsigned>((tasks + 255) / 256);
-    moe_mx8_quantize_kernel<<<grid, 256, 0, stream>>>(static_cast<const __nv_bfloat16*>(x), ldx, k,
-                                                      out.ld, rows, out.codes, out.scales);
+    if (flat_pack(ldx, k, out.ld, tasks)) {
+        const auto grid = static_cast<unsigned>((tasks + kFlatThreads - 1) / kFlatThreads);
+        moe_mx8_quantize_kernel<true><<<grid, kFlatThreads, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(x), ldx, k, out.ld, rows, out.codes, out.scales);
+    } else {
+        const auto grid = static_cast<unsigned>((tasks + 255) / 256);
+        moe_mx8_quantize_kernel<false><<<grid, 256, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(x), ldx, k, out.ld, rows, out.codes, out.scales);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -86,10 +105,17 @@ void launch_moe_w4a8_quantize(const void* x, int ldx, int k, int rows, const Moe
                               cudaStream_t stream) {
     if (rows <= 0) return;
     const std::int64_t tasks = static_cast<std::int64_t>(rows) * (out.ld / 32);
-    const auto grid          = static_cast<unsigned>((tasks + 255) / 256);
-    moe_w4a8_quantize_kernel<<<grid, 256, 0, stream>>>(static_cast<const __nv_bfloat16*>(x), ldx, k,
-                                                       out.ld, rows, out.codes, out.scales,
-                                                       out.sums);
+    if (flat_pack(ldx, k, out.ld, tasks)) {
+        const auto grid = static_cast<unsigned>((tasks + kFlatThreads - 1) / kFlatThreads);
+        moe_w4a8_quantize_kernel<true>
+            <<<grid, kFlatThreads, 0, stream>>>(static_cast<const __nv_bfloat16*>(x), ldx, k,
+                                                out.ld, rows, out.codes, out.scales, out.sums);
+    } else {
+        const auto grid = static_cast<unsigned>((tasks + 255) / 256);
+        moe_w4a8_quantize_kernel<false>
+            <<<grid, 256, 0, stream>>>(static_cast<const __nv_bfloat16*>(x), ldx, k, out.ld, rows,
+                                       out.codes, out.scales, out.sums);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

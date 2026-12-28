@@ -5,7 +5,6 @@
 #include "runtime/engine/family_registry.h"
 #include "runtime/engine/plan_dry_run.h"
 #include "runtime/engine/plan_ladder.h"
-#include "runtime/engine/warmup_cache.h"
 #include "runtime/engine/warmup_widths.h"
 #include "artifact/reader.h"
 #include "artifact/formats.h"
@@ -16,9 +15,12 @@
 #include "core/device_class.h"
 #include "core/hex.h"
 #include "core/host_memory.h"
+#include "core/host_pages.h"
+#include "core/kernel_recording.h"
 #include "core/paged_kv_cache.h"
 #include "core/startup.h"
 #include "core/sys.h"
+#include "core/tune_timer.h"
 #include "core/weight_walk.h"
 #include "models/qwen3_5/execution/parameters.h"
 #include "models/qwen3_5/load.h"
@@ -44,6 +46,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <limits>
 #include <compare>
 #include <map>
@@ -82,14 +85,9 @@ std::size_t current_stack_limit_bytes() {
     return bytes;
 }
 
-// Whether a kernel warm-up or a Program of this process launched kernels already: a later warm-up's
-// loop then runs warm (the code its kernels share is loaded) and measures less than a cold one
-// keeps (warmup_cache.h, #1484).
-std::atomic<bool> g_kernels_launched{false};
-
 // The kernel warm-up's prompts repeat this text's tokens to each width.
 constexpr std::string_view kWarmUpText =
-    "Before it measures the free memory, the engine runs every kernel its plan can choose. ";
+    "Before it measures the free memory, the engine loads every kernel its plan can choose. ";
 // Checks after the prefill probe before the rung and the Host tier's pinned sizes stop moving
 // (each probe Program and each pinning measurement only settles them); a bound this far above
 // three means a fault.
@@ -98,13 +96,6 @@ constexpr std::uint32_t kMaximumWarmUpPasses = 8;
 // retry).
 constexpr std::size_t kGraphShortfallStepBytes = std::size_t{128} << 20;
 
-// The inputs the kernel warm-up's width loop depends on (warmup_cache.h), as text: the build, the
-// device's facts and driver, the artifact (its source identity, size and modification time: a
-// conversion again is another file), the probe Program's options with its drafter's identity, the
-// decode round, the widths, and the route data the routes are read from (the route table and its
-// lenders, the dense tuner's file), and CUDA's module loading mode (under eager loading the code
-// is in memory before the loop, which then measures none of it). The free memory is not among
-// them, so the same start keys the same record.
 // The NVIDIA driver's release ("575.57.08"), through NVML as device_class.cpp loads it; empty
 // where NVML is not there.
 std::string nvidia_driver_release() {
@@ -125,82 +116,13 @@ std::string nvidia_driver_release() {
     return text;
 }
 
-std::string warm_up_key_text(const EngineOptions& probe, std::uint32_t round_tokens,
-                             const std::vector<std::uint32_t>& widths) {
-    std::string text = "schema\tninferno-warm-up-key/1\n";
-    const auto line  = [&](std::string_view key, std::string_view value) {
-        text += std::string(key) + "\t" + std::string(value) + "\n";
-    };
-    const auto add = [&](std::string_view section, const DecisionSection& lines) {
-        for (const auto& [key, value] : lines) { line(std::string(section) + "." + key, value); }
-    };
-    int driver_version = 0;
-    if (cudaDriverGetVersion(&driver_version) != cudaSuccess) {
-        (void)cudaGetLastError();
-        driver_version = 0;
-    }
-    add("build", build_of());
-    add("facts",
-        facts_of(device_class(probe.device), build_features(), driver_version, HostFacts{}));
-    // The driver's own release, beside its CUDA level: a PTX build is compiled by the driver, and
-    // its frames follow that compiler.
-    line("driver.build", nvidia_driver_release());
-    line("cuda.module_loading", sys::env("CUDA_MODULE_LOADING"));
-    line("cuda.force_ptx_jit", sys::env("CUDA_FORCE_PTX_JIT"));
-    line("cuda.disable_ptx_jit", sys::env("CUDA_DISABLE_PTX_JIT"));
-#ifdef NDEBUG
-    line("build.type", "release");
-#else
-    line("build.type", "debug");
-#endif
-    // The file that holds the device code, by path, size and write time: two binaries of one
-    // commit and build type still differ when a compiler release or a CUDA flag does, and so can
-    // their frames. A rebuild or a copy only misses the record.
-    std::error_code binary_error;
-    const auto binary = sys::module_of(
-        reinterpret_cast<const void*>(&ops::detail::generic::build_manifest));
-    const auto binary_bytes = binary.empty() ? 0 : std::filesystem::file_size(binary, binary_error);
-    const auto binary_mtime =
-        binary.empty() ? std::filesystem::file_time_type{}
-                       : std::filesystem::last_write_time(binary, binary_error);
-    line("binary.path", binary.empty() ? "unknown" : binary.string());
-    line("binary.bytes", std::to_string(binary_bytes));
-    line("binary.mtime", std::to_string(binary_mtime.time_since_epoch().count()));
-    std::error_code error;
-    const auto size  = std::filesystem::file_size(probe.artifact_path, error);
-    const auto mtime = std::filesystem::last_write_time(probe.artifact_path, error);
-    std::string identity;
-    try {
-        identity = artifact::source_identity(probe.artifact_path).value_or("none");
-    } catch (const std::exception&) { identity = "unreadable"; }
-    line("artifact.identity", identity);
-    line("artifact.bytes", std::to_string(size));
-    line("artifact.mtime", std::to_string(mtime.time_since_epoch().count()));
-    add("probe", options_of(probe, identity, "", drafter_identity(probe.speculative.drafter)));
-    line("warm_up.round_tokens", std::to_string(round_tokens));
-    std::string list;
-    for (std::size_t i = 0; i < widths.size(); ++i) {
-        list += (i == 0 ? "" : ",") + std::to_string(widths[i]);
-    }
-    line("warm_up.widths", list);
-    const ops::RouteTableStatus routes = ops::route_table_status();
-    line("sources.route_table",
-         routes.loaded ? routes.content_sha256 + " + " + routes.lender_sha256 : "none");
-    // The files a started engine's tuner reads, named the same by the dry run (whose tuner stays
-    // off), so that `ninferno-serve --plan` reads the record the start reads.
-    if (probe.maintainer.route_policy == RoutePolicy::Shortlist) {
-        line("sources.shortlist", ops::detail::generic::shortlist_source());
-    }
-    add("sources", ops::detail::generic::dense_tune_file_sources());
-    return text;
-}
-
 // One request of `prompt` through the Program's request path, as the Engine runs it: admission,
-// the prefill (with its speculative and sampling work), the first token and, with `decode_round`,
-// one decode round of up to `round_tokens`; then the sequence is aborted.
+// the prefill (with its speculative and sampling work), the first token and one decode round of up
+// to `round_tokens`; then the sequence is aborted. With `recorded` nothing runs: the prefill's
+// kernels are recorded, its token is whatever the host holds, and there is no decode round.
 void warm_up_request(models::qwen3_5::Program& program, const models::qwen3_5::Frontend& frontend,
                      std::vector<TokenId> prompt_ids, std::uint32_t round_tokens,
-                     bool decode_round) {
+                     const DeviceContext& device, RecordedKernels* recorded = nullptr) {
     models::qwen3_5::PreparedPrompt prompt =
         frontend.prepare_tokens(std::move(prompt_ids), false);
     ResolvedExecutionOptions execution;
@@ -239,12 +161,15 @@ void warm_up_request(models::qwen3_5::Program& program, const models::qwen3_5::F
             if (prefill && prefill->capture) {
                 throw std::logic_error("the kernel warm-up request offered a capture");
             }
+            std::optional<KernelRecording> recording;
+            if (recorded != nullptr) { recording.emplace(device); }
             prefill.emplace(program.advance_prefill(sequence));
+            if (recording) { recording->finish(*recorded); }
         } while (!prefill->complete);
         if (!prefill->pending) { throw std::logic_error("the kernel warm-up prefill is pending"); }
         const std::array<CommitDecision, 1> first{CommitDecision{.accepted_tokens = 1}};
         (void)program.commit(std::move(*prefill->pending), first);
-        if (decode_round) {
+        if (recorded == nullptr) {
             const std::array<models::qwen3_5::SequenceHandle, 1> sequences{sequence};
             const std::array<RoundBudget, 1> budgets{
                 RoundBudget{.generated_tokens_remaining = round_tokens}};
@@ -291,10 +216,34 @@ void check_route_pin_options(const EngineOptions& options) {
 
 } // namespace
 
-bool takes_route_duels(const EngineOptions& options) {
-    return options.maintainer.start_timing != TuneMode::Off &&
-           options.maintainer.route_policy == RoutePolicy::Relative &&
+namespace {
+
+// Whether the options leave the speed routes to the relative ranking, which the duels order and
+// whose rounds decide on the tile.
+bool ranks_speed_routes(const EngineOptions& options) {
+    return options.maintainer.route_policy == RoutePolicy::Relative &&
            options.activations != ActivationMode::Exact;
+}
+
+// Whether a companion reads ahead of the decode graphs of `board` (core/weight_walk.h).
+bool walks_weights(const EngineOptions& options, const DeviceClass& board) {
+    return options.use_cuda_graph && options.maintainer.weight_walk != WeightWalkMode::Off &&
+           weight_walk_rule(board).has_value();
+}
+
+} // namespace
+
+bool takes_route_duels(const EngineOptions& options) {
+    return ranks_speed_routes(options) && options.maintainer.start_timing != TuneMode::Off;
+}
+
+RoundTiles round_tiles_of(const EngineOptions& options, const DeviceClass& board) {
+    if (!ranks_speed_routes(options) || !walks_weights(options, board)) return RoundTiles::Off;
+    // A start that times nothing times no round either, and reads no verdict of an earlier one.
+    const bool timed = options.maintainer.round_tiles == RoundTiles::Auto;
+    return timed && options.maintainer.start_timing == TuneMode::Off
+               ? RoundTiles::Off
+               : options.maintainer.round_tiles;
 }
 
 void validate_engine_options(const EngineOptions& options) {
@@ -386,8 +335,8 @@ EngineOptions normalize_engine_options(EngineOptions options) {
         // class cannot be read is an error here, not a guessed capability that picks another KV
         // codec (the load would fail on it anyway).
         const int compute_capability = device_class(options.device).compute_capability();
-        options.kv_cache =
-            automatic_kv_cache(artifact_model_type(options.artifact_path), compute_capability);
+        options.kv_cache           = automatic_kv_cache(artifact_model_type(options.artifact_path),
+                                                        compute_capability, options.activations);
         options.kv_cache_automatic = false;
     }
     switch (options.purpose) {
@@ -498,9 +447,11 @@ namespace {
 // The Qwen 3.5 model and the execution parameters prepared from it, which its execution reads.
 class Qwen35LoadedModel final : public LoadedModel {
 public:
-    explicit Qwen35LoadedModel(std::unique_ptr<models::qwen3_5::Model> source)
-        : model(std::move(source)), parameters(*model) {}
+    Qwen35LoadedModel(std::unique_ptr<const artifact::Reader> source_reader,
+                      std::unique_ptr<models::qwen3_5::Model> source)
+        : reader(std::move(source_reader)), model(std::move(source)), parameters(*model) {}
 
+    std::unique_ptr<const artifact::Reader> reader; // until the last weight is read
     const std::unique_ptr<models::qwen3_5::Model> model;
     const models::qwen3_5::execution::Parameters parameters;
 };
@@ -509,13 +460,15 @@ public:
 
 FamilyLoad load_qwen3_5(const EngineOptions& options, DeviceContext& device) {
     StartupPhaseScope inspect(options.startup_observer, StartupPhase::ArtifactInspect);
-    artifact::Reader reader(options.artifact_path);
+    auto opened = std::make_unique<const artifact::Reader>(options.artifact_path);
+    const artifact::Reader& reader = *opened;
     inspect.complete();
     StartupPhaseScope binding(options.startup_observer, StartupPhase::TargetPlan);
     auto plan = models::qwen3_5::plan_load(reader, models::load_options(options));
     binding.complete();
-    auto loaded = std::make_unique<Qwen35LoadedModel>(
-        models::qwen3_5::materialize_model(std::move(plan), device, &options.startup_observer));
+    auto source = models::qwen3_5::materialize_model(
+        std::move(plan), device, &options.startup_observer, artifact::Upload::Beside);
+    auto loaded = std::make_unique<Qwen35LoadedModel>(std::move(opened), std::move(source));
     device.synchronize();
     const models::qwen3_5::Model& model = *loaded->model;
     FamilyLoad out;
@@ -553,8 +506,12 @@ FamilyLoad load_qwen3_5(const EngineOptions& options, DeviceContext& device) {
         }
     }
     summary.weight_formats.assign(formats.begin(), formats.end());
-    summary.upload_seconds       = stats.upload_seconds;
-    summary.artifact_bytes_read  = stats.read_bytes;
+    out.finish_weights = [source = loaded.get()](LoadSummary& done) {
+        source->model->finish_upload();
+        source->reader.reset();
+        done.upload_seconds      = source->model->storage_stats().upload_seconds;
+        done.artifact_bytes_read = source->model->storage_stats().read_bytes;
+    };
     summary.host_to_device_bytes = stats.h2d_bytes;
     summary.peak_staging_bytes   = stats.peak_staging_bytes;
     summary.device_object_count  = stats.device_object_count;
@@ -657,12 +614,40 @@ std::string grouped_count(std::uint64_t value) {
 }
 
 // What a start may spend on the duels of its dense routes (ops/generic/route_duel_run.h). On eight
-// boards and four models a duel of every call took 2 to 16 s and three seconds got nearly all of
-// it: the calls left out cost at most 0.04 % of a round.
+// boards and four models a duel of every call's first routes took 2 to 16 s and three seconds got
+// nearly all of it: the calls left out cost at most 0.04 % of a round.
 constexpr double kRouteDuelSeconds = 3.0;
 // And on the rounds before them that say whether a companion's tile takes their calls (time_tiles),
 // which then need no duel.
 constexpr double kTileSeconds = 1.0;
+
+// The pages of the Host tier's two buffers, or none.
+struct HostTierPages {
+    std::unique_ptr<HostPages> states, kv;
+};
+
+// Makes them beside the caller where the host can hold them, else none: pinning then decides. One
+// process of the host at a time reads what it has and takes it (HostPinLock), so a server started
+// beside this one counts with these. `share_gpus`: of an automatic tier.
+std::future<HostTierPages> make_host_tier_pages(std::pair<std::size_t, std::size_t> bytes,
+                                                std::optional<int> share_gpus) {
+    return std::async(std::launch::async, [=] {
+        HostTierPages out;
+        if (bytes.first + bytes.second == 0) { return out; }
+        const HostPinLock turn;
+        const std::optional<HostMemory> memory = read_host_memory();
+        if (!turn.held() || !memory) { return out; }
+        const std::uint64_t most = share_gpus ? automatic_host_tier_budget(*memory, *share_gpus)
+                                              : pinned_host_limit(*memory);
+        if (bytes.first + bytes.second > most) { return out; }
+        for (const auto& [pages, size] :
+             {std::pair{&out.kv, bytes.second}, std::pair{&out.states, bytes.first}}) {
+            *pages = HostPages::make(size);
+            if (*pages != nullptr) { (void)(*pages)->wait(); }
+        }
+        return out;
+    });
+}
 
 // Builds the Engine's model, or with `dry_run` only its plan: the family load, the ladder and the
 // rung the free memory picks (no tuner, no kernel warm-up, no Program).
@@ -687,23 +672,37 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             }
         }
     }
-    // An exact engine leaves the winners of a fast one beside it alone.
-    const bool route_duels = takes_route_duels(options);
-    const auto model_identity =
-        route_duels ? artifact::source_identity(options.artifact_path).value_or("") : std::string();
+    if (options.expert_offload != ExpertOffload::Off) {
+        const std::string type = artifact_model_type(options.artifact_path);
+        if (!expert_offload_family(type)) {
+            throw std::invalid_argument(expert_offload_refusal(type));
+        }
+    }
+    // An exact engine leaves the winners and the verdicts of a fast one beside it alone.
+    const bool route_duels    = takes_route_duels(options);
+    const RoundTiles tiles    = round_tiles_of(options, device.device_class());
+    const bool timed_rounds   = tiles == RoundTiles::Auto;
+    const auto model_identity = timed_rounds
+                                    ? artifact::source_identity(options.artifact_path).value_or("")
+                                    : std::string();
     if (options.activations != ActivationMode::Exact) {
-        const bool companion = options.use_cuda_graph &&
-                               options.maintainer.weight_walk != WeightWalkMode::Off &&
-                               weight_walk_rule(device.device_class()).has_value();
         ops::detail::generic::set_route_duel(
-            route_duels ? options.maintainer.start_timing : TuneMode::Off,
-            options.maintainer.tune_cache, nvidia_driver_release(), companion);
+            {.timing    = route_duels ? options.maintainer.start_timing : TuneMode::Off,
+             .tiles     = tiles,
+             .companion = walks_weights(options, device.device_class())},
+            options.maintainer.tune_cache, nvidia_driver_release());
     }
     FamilyLoad loaded   = load(options, device);
     LoadSummary summary = std::move(loaded.summary);
     if (!loaded.execution || !loaded.make_frontend) {
         throw std::logic_error("a family load must carry its execution and its frontend");
     }
+    // Before anything runs the model. What is planned, captured or pinned until then goes ahead
+    // beside the weights' upload.
+    auto weights_on_their_way = std::move(loaded.finish_weights);
+    const auto finish_weights = [&] {
+        if (const auto finish = std::exchange(weights_on_their_way, nullptr)) { finish(summary); }
+    };
     const models::qwen3_5::detail::ModelExecution& execution = *loaded.execution;
     StartupPhaseScope planning(options.startup_observer, StartupPhase::TargetFinalize);
     // Keyed by the device's class and board facts, never its driver name.
@@ -909,27 +908,6 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         return cost;
     };
 
-    // The kernel warm-up's inputs on a rung of the served ladder (its context and chunk on the
-    // unfitted options): the probe Program's options at the probe's context, the prefill widths
-    // the loop runs, and the key of its record (warmup_cache.h; empty where none is kept: a
-    // maintainer option that steers what runs (any but --artifact-io), or a build from a changed
-    // tree or from no checkout, whose commit does not name the kernels it holds).
-    struct WarmUpInputs {
-        std::uint32_t probe_context = 0;
-        std::uint32_t widths        = 0;
-        std::vector<std::uint32_t> width_set;
-        std::string key_text;
-    };
-
-    const bool warm_up_cacheable = [&] {
-        MaintainerOptions steering = options.maintainer;
-        steering.artifact_io       = MaintainerOptions{}.artifact_io; // how the file is read
-        // The duels choose among decode kernels, which a start with a kept loop launches too.
-        steering.start_timing      = MaintainerOptions{}.start_timing;
-        const std::string commit   = build_of()["git_commit"];
-        return steering == MaintainerOptions{} && !commit.ends_with("-dirty") &&
-               commit != "unknown";
-    }();
     // The probe Program's options at `max_context` on options `base` whose rung is applied: the
     // rung's concurrency, speculation, KV formats and prefill chunk, one request's KV, no cached
     // states or Host tier.
@@ -940,82 +918,21 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         probe.kv_capacity   = KvCapacityPolicy::explicit_capacity(kv_tokens);
         probe.max_context   = max_context;
         probe.context_cache = ContextCacheOptions{.enabled = false};
+        probe.prefill_chunk_narrowed_from = 0; // a rung's chunk warms up the same either way
         return normalize_engine_options(std::move(probe));
     };
-    const auto warm_up_inputs = [&](const EngineOptions& base) {
-        WarmUpInputs in;
-        in.probe_context = std::min(base.max_context, base.prefill_chunk + round_tokens + 1U);
-        if (in.probe_context <= round_tokens + 1U) { return in; } // refused at the warm-up
-        in.widths = std::min(base.prefill_chunk, in.probe_context - round_tokens - 1U);
-        // One request per kernel class, not per width: at 1..48 every T is its own class (the
-        // per-exact-T schedules); above that the band edges, the full- and partial-tile widths
-        // inside each band and the exported plans' classes cover every kernel variant the plan
-        // can launch at any width in 1..chunk (warmup_widths.h).
-        if (in.widths <= detail::kWarmUpExactWidths) {
-            in.width_set.resize(in.widths);
-            for (std::uint32_t w = 1; w <= in.widths; ++w) { in.width_set[w - 1] = w; }
-        } else {
-            in.width_set = detail::kernel_warm_up_widths(in.widths);
-        }
-        if (warm_up_cacheable) {
-            in.key_text = warm_up_key_text(probe_options_on(base, in.probe_context), round_tokens,
-                                           in.width_set);
-        }
-        return in;
-    };
-    // The record of each warm-up key, read once a construction: the selection and the warm-up
-    // read the same (and plan_engine's dry run reads it as the start does).
-    std::map<std::string, std::optional<WarmUpRecord>> warm_up_records;
-    const auto warm_up_record = [&](const std::string& key_text) -> std::optional<WarmUpRecord> {
-        if (key_text.empty()) { return std::nullopt; }
-        const auto [at, added] = warm_up_records.try_emplace(key_text);
-        if (added) { at->second = read_warm_up_record(key_text); }
-        return at->second;
-    };
-
-    // What a rung of the served ladder reserves for the warm-up beyond the allowance where its
-    // record lets the start skip the loop (the cold loop's bytes: PlanRungCost::warm_up_bytes), and
-    // its record's key. Keyed as the warm-up's inputs are: the probe's context and the chunk.
-    struct WarmUpAt {
-        std::string key_text;
-        std::uint64_t bytes = 0;
-    };
-
-    std::map<std::pair<std::uint32_t, std::uint32_t>, WarmUpAt> warm_up_at_rung;
-    // Whether this process launched no kernel before (warmup_cache.h): read once, so the selection
-    // and the warm-up reserve the same.
-    const bool process_cold = !g_kernels_launched.load();
-    const auto warm_up_at   = [&](const PlanRung& rung) -> const WarmUpAt& {
-        static const WarmUpAt none;
-        if (!automatic_fit || !warm_up_cacheable) { return none; }
-        const auto [at, added] = warm_up_at_rung.try_emplace(
-            std::pair{std::min(rung.max_context, rung.prefill_chunk + round_tokens + 1U),
-                      rung.prefill_chunk});
-        if (added) {
-            EngineOptions base  = unfitted;
-            base.max_context    = rung.max_context;
-            base.prefill_chunk  = rung.prefill_chunk;
-            at->second.key_text = warm_up_inputs(base).key_text;
-            if (!at->second.key_text.empty()) {
-                at->second.bytes = warm_up_kept_reserve(warm_up_record(at->second.key_text),
-                                                          kPlanWarmUpAllowanceBytes, process_cold)
-                                       .value_or(0);
-            }
-        }
-        return at->second;
+    // The graph allowance a rung's cost counts until its graphs are held.
+    const auto graph_allowance_of = [&](const Ladder& ladder, std::size_t index) {
+        const std::optional<PlanRungCost> cost =
+            rung_cost(ladder, ladder.rungs.at(index), false, false, false, true);
+        return cost ? cost->bytes - cost->held_bytes : std::uint64_t{0};
     };
     const auto cost_of = [&](const Ladder& ladder, bool graphs_held, bool with_pin) {
         return PlanRungCostFn([&, graphs_held, with_pin, ladder_ptr = &ladder](
                                   std::size_t index) -> std::optional<PlanRungCost> {
-            std::optional<PlanRungCost> cost =
-                rung_cost(*ladder_ptr, ladder_ptr->rungs.at(index), graphs_held, with_pin,
-                          ladder_ptr->main && index == 0, index + 1U == ladder_ptr->rungs.size());
-            // The served ladder's rungs (the advice's ladders at other concurrencies key other
-            // warm-ups, none recorded).
-            if (cost && ladder_ptr->main) {
-                cost->warm_up_bytes = warm_up_at(ladder_ptr->rungs.at(index)).bytes;
-            }
-            return cost;
+            return rung_cost(*ladder_ptr, ladder_ptr->rungs.at(index), graphs_held, with_pin,
+                             ladder_ptr->main && index == 0,
+                             index + 1U == ladder_ptr->rungs.size());
         });
     };
     // What the selection keeps beside a rung (plan_ladder.h, PlanMargins). The class reserve of a
@@ -1027,12 +944,15 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         device.props.totalGlobalMem, paravirtual, with_display, device.props.integrated != 0);
     // The ladder's axes and margins (plan_dry_run.h): the seams the dry run without the weights
     // (ninferno-serve --plan --no-load) shares with a start.
-    const PlanAxes axes = plan_axes(unfitted, context.native, host_states_configured, class_reserve,
-                                    loaded.routed_experts, loaded.experts_per_token,
-                                    artifact_model_type(unfitted.artifact_path));
+    const std::uint64_t warm_up_allowance =
+        plan_warm_up_allowance(device.device_class(), loaded.routed_experts != 0);
+    const PlanAxes axes =
+        plan_axes(unfitted, context.native, host_states_configured, class_reserve,
+                  warm_up_allowance, loaded.routed_experts, loaded.experts_per_token,
+                  artifact_model_type(unfitted.artifact_path));
     if (axes.round_tokens != round_tokens || axes.kv_automatic != kv_automatic ||
         axes.states_pinned != configured_states || axes.states_minimum != states_minimum ||
-        plan_margins(axes).allowance != (automatic_fit ? kPlanWarmUpAllowanceBytes : 0)) {
+        plan_margins(axes).allowance != (automatic_fit ? warm_up_allowance : 0)) {
         throw std::logic_error("the plan axes disagree with the start's options");
     }
     const PlanMargins margins        = plan_margins(axes);
@@ -1197,8 +1117,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         }
         return out;
     };
-    // `after_warm_up`: the free memory the warm-up's last check measured, when it moved the plan
-    // down; the shortfalls are then the measured ones (the graphs held, the pinning taken) and the
+    // `after_warm_up`: the free memory the warm-up's last check measured, when it moved the plan;
+    // the shortfalls are then the measured ones (the graphs held, the pinning taken) and the
     // class reserve is not blamed for the move.
     const auto plan_summary = [&](PlanSelection chosen, std::size_t selected_index,
                                   std::uint64_t free_bytes, bool with_ladder,
@@ -1212,8 +1132,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         out.selected_rung      = static_cast<std::uint32_t>(selected_index + 1U);
         // The rungs above the first one at the configured chunk only widen an MoE's automatic
         // chunk (#1483): what a lower rung gave up, and the advice to get it back, count from it.
-        const std::size_t configured =
-            plan_first_configured_rung(served.rungs, unfitted.prefill_chunk);
+        const std::size_t configured = plan_first_configured_rung(
+            served.rungs, std::max(unfitted.prefill_chunk, axes.narrowed_from));
         out.configured_rung    = static_cast<std::uint32_t>(configured + 1U);
         out.reserve            = std::string(plan_reserve_name(chosen.reserve));
         out.chosen             = rung_summary(chosen.rung, cost);
@@ -1222,16 +1142,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         out.free_bytes         = free_bytes;
         out.base_margin_bytes  = margins.base;
         out.reserve_bytes      = margins.reserve;
-        if (route_duels) {
+        if (timed_rounds) {
             out.route_verdicts = ops::detail::generic::round_verdicts(model_identity);
         }
-        // What the warm-up was given on the chosen rung: the allowance, or the cold loop's
-        // recorded bytes where they are larger and the start skips the loop.
-        const std::optional<PlanRungCost> chosen_cost = cost(chosen.rung);
-        out.allowance_bytes                           = margins.allowance == 0 || !chosen_cost
-                                                            ? margins.allowance
-                                                            : std::max(margins.allowance, chosen_cost->warm_up_bytes);
-        out.warm_up_key           = warm_up_at(served.rungs[chosen.rung]).key_text;
+        out.allowance_bytes       = margins.allowance;
         out.planning_milliseconds = static_cast<std::uint32_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(planning_time).count());
         const auto shortfall = [&](std::size_t index) -> std::uint64_t {
@@ -1351,6 +1265,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // before the stack limit and the free memory are read. Exact activations run the invariant
     // routes, which the tuner does not touch; the dry run does not tune.
     if (options.activations != ActivationMode::Exact && dry_run == nullptr) {
+        if (options.maintainer.moe_tune != TuneMode::Off) { finish_weights(); }
         summary.moe_tune = execution.tune_routes(device.stream);
     }
     // The generic path's dense tuner times each dense problem at its first eager call (the
@@ -1360,6 +1275,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     if (automatic_fit) { CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, 0)); }
     // The one observation: the free Device memory after the weights (the target's and a separate
     // drafter's, both uploaded by the family load) picks the first rung that fits.
+    if (dry_run != nullptr) { finish_weights(); } // a plan is no start without its weights
     const std::size_t free_after_weights = current_free_device_bytes();
     const auto select_started            = Clock::now();
     const std::optional<PlanSelection> selected =
@@ -1426,20 +1342,21 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // at its first launch (lazy module loading), and the driver grows the local memory it keeps for
     // every resident thread (cudaLimitStackSize) at the first launch of a kernel with a larger
     // frame; neither is given back. The warm-up starts the stack limit from zero, so it ends at
-    // the largest frame of the plan's kernels. Which kernels run is what the routes choose for this
-    // model and plan, so construction runs them: a probe Program with the rung's concurrency,
-    // speculation, KV formats and prefill chunk takes one request of every prefill width 1..chunk
-    // through the request path (admission, the prefill with its speculative and sampling work, the
-    // first token and, once, a decode round), and a probe Program at the rung's context captures
-    // and launches every decode graph class of it. The selection kept kPlanWarmUpAllowanceBytes and
-    // the planned graph allowance for this; the free memory left is then measured, and the rung
-    // stays when it still fits, else the plan moves to the first lower rung that does (never to a
-    // higher one: re-measuring cannot move the plan above the declared selection). The probes hold
-    // one request's KV and no cached states or Host tier, so they fit wherever the plan does. The
+    // the largest frame of the plan's kernels. Which kernels those are is what the routes choose
+    // for this model and plan, so construction asks them: a probe Program with the rung's
+    // concurrency, speculation, KV formats and prefill chunk runs one request with its decode
+    // round, then takes a request of every class of prefill width in 1..chunk through the same
+    // path, where its prefill is recorded and not run (core/kernel_recording.h: 27B on an RTX 4070
+    // Ti SUPER, 0.5 s where running them took 32); and a probe Program at the rung's context
+    // captures every decode graph class of it. The selection kept plan_warm_up_allowance() and the
+    // planned graph allowance for this; the free memory left is then measured, and the plan takes
+    // the first rung of the same prefill chunk that fits it (plan_highest_measured_rung), once;
+    // from there it only moves down. The probes hold one
+    // request's KV and no cached states or Host tier, so they fit wherever the plan does. The
     // driver keeps a destroyed graph's memory for the next graph, so once the probe built the
     // rung's graph set, the served Program's identical set takes that memory again and the plan
     // reserves no graph allowance for it.
-    KernelWarmUpResolution warm_up;
+    KernelWarmUpResolution warm_up{.allowance_bytes = warm_up_allowance};
     // The free memory the warm-up's last check measured (the plan summary's shortfalls after a
     // move).
     std::uint64_t last_measured = free_after_weights;
@@ -1463,7 +1380,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // it pins again (#473: eight one-GPU servers started together, each sizing its automatic
     // tier from the same MemAvailable; half died on the second pin).
     // An automatic tier the driver refuses to pin, or that no longer fits what the host can pin
-    // now, is halved and pinned again; an explicit tier fails the start with the buffer named.
+    // now, is halved and pinned again; an explicit tier fails the start with its numbers.
     const auto shrink_automatic_tier = [&](std::uint64_t budget) {
         ContextCacheOptions& tier = resolved.context_cache;
         const std::size_t image_bytes =
@@ -1480,6 +1397,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         host_tier.reduced      = true;
         host_tier.budget_bytes = static_cast<std::size_t>(budget);
     };
+    // Pinning spends most of its time making the pages, so that begins now, beside the weights.
+    std::future<HostTierPages> pages = make_host_tier_pages(
+        host_tier_sizes(),
+        host_tier.automatic ? std::optional(host_tier.share_gpus) : std::nullopt);
     // Whether the Host tier's pins are held for the Program (pinning_device_bytes ran).
     bool host_tier_pinned           = false;
     const auto pinning_device_bytes = [&]() {
@@ -1495,30 +1416,41 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 host_pins = HostTierPins{};
                 return std::pair{sizes, std::size_t{0}};
             }
-            if (!pin_lock) {
+            // Pages of the rung's sizes are this process's already.
+            HostTierPages ready = pages.valid() ? pages.get() : HostTierPages{};
+            const auto size     = [](const auto& pages) { return pages ? pages->size() : 0; };
+            const bool made_ready =
+                size(ready.states) == sizes.first && size(ready.kv) == sizes.second;
+            if (!made_ready) { ready = HostTierPages{}; } // before the host's memory is read again
+            if (!pin_lock && !made_ready) {
                 pin_lock.emplace();
                 host_tier.pin_unserialized = !pin_lock->held();
                 // The rung moved: the old pins go and the new ones are made inside this one lock
                 // scope, so no other process takes the memory between (#473).
                 host_pins = HostTierPins{};
             }
-            if (host_tier.automatic) {
-                // What the host can pin now, after the sizing: another process may have pinned
-                // since.
-                if (const std::optional<HostMemory> memory = read_host_memory()) {
-                    const std::uint64_t budget =
-                        automatic_host_tier_budget(*memory, host_tier.share_gpus);
-                    if (asked > budget) {
-                        shrink_automatic_tier(budget);
-                        continue;
-                    }
+            const HostTierBytes tier{.state_slots = resolved.context_cache.host_state_slots,
+                                     .states      = sizes.first,
+                                     .kv          = sizes.second};
+            // What the host can pin now, after the sizing: another process may have pinned since.
+            // Asked before anything is pinned, whoever sized the tier; pages made ready were asked
+            // for before they were made, and are no longer among what the host has left.
+            if (const std::optional<HostMemory> memory =
+                    made_ready ? std::nullopt : read_host_memory()) {
+                if (!host_tier.automatic) {
+                    require_host_tier_fits(tier, *memory);
+                } else if (const std::uint64_t budget =
+                               automatic_host_tier_budget(*memory, host_tier.share_gpus);
+                           asked > budget) {
+                    shrink_automatic_tier(budget);
+                    continue;
                 }
             }
             const std::size_t before = current_free_device_bytes();
             try {
                 HostTierPins made;
-                if (sizes.first != 0) { made.states.emplace(sizes.first); }
-                if (sizes.second != 0) { made.kv.emplace(sizes.second); }
+                if (sizes.first != 0) { made.states.emplace(sizes.first, std::move(ready.states)); }
+                if (sizes.second != 0) { made.kv.emplace(sizes.second, std::move(ready.kv)); }
                 const std::size_t after = current_free_device_bytes();
                 host_pins               = std::move(made);
                 return std::pair{sizes, before > after ? before - after : std::size_t{0}};
@@ -1526,13 +1458,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 if (!host_tier.automatic) {
                     std::string refusal_hint = pin_refusal_hint();
                     if (!refusal_hint.empty()) { refusal_hint += ' '; }
-                    throw std::runtime_error(
-                        std::string("pinning the context cache's Host tier (") +
-                        std::to_string(resolved.context_cache.host_state_slots) +
-                        " Host StateImages, " + gib_text(sizes.first) + "; Host KV " +
-                        gib_text(sizes.second) + "): " + error.what() + ". " + refusal_hint +
-                        "Ask for fewer Host StateImages or less Host KV "
-                        "(--host-state-slots, --host-kv-mib).");
+                    throw std::runtime_error("pinning " + describe_host_tier(tier) + ": " +
+                                             error.what() + ". " + refusal_hint +
+                                             "Ask for fewer Host StateImages or less Host KV "
+                                             "(--host-state-slots, --host-kv-mib).");
                 }
                 ++host_tier.pin_refusals;
                 shrink_automatic_tier(asked / 2);
@@ -1545,10 +1474,13 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         const StartupObserver unobserved   = {};
         warm_up.ran                        = true;
         warm_up.stack_limit_before_bytes   = stack_limit_at_load;
-        // The warm-up starts from no per-thread stack (the limit is the process's, for the device):
-        // the driver raises it at the first launch of each larger frame, so after the warm-up it is
-        // the largest frame among the kernels this plan launched (S), and the local memory kept for
-        // it is S times every resident thread instead of the driver's default times every thread.
+        warm_up.stack_limit_planned_bytes  = plan_frame_bytes(
+            device.device_class().compute_capability(), loaded.routed_experts != 0);
+        // The warm-up starts from no per-thread stack (the limit is the process's, for the device).
+        // It goes up with each larger frame, by the driver at a kernel's first launch and here for
+        // the kernels that are only asked for, so after the warm-up it is the largest frame among
+        // this plan's kernels (S), and the local memory kept for it is S times every resident
+        // thread instead of the driver's default times every thread.
         CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, 0));
         std::size_t stack_limit            = current_stack_limit_bytes();
         const std::size_t free_before_warm = current_free_device_bytes();
@@ -1560,6 +1492,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             }
         };
         std::size_t probe_buffer_bytes   = 0;
+        // Of the first probe's graphs, which the driver keeps for the rung's.
+        std::size_t graphs_kept          = 0;
+        std::size_t widths_left          = 0; // of the allowance, by the prompts' kernels
         const auto probe_options         = [&](std::uint32_t max_context) {
             return probe_options_on(resolved, max_context);
         };
@@ -1575,10 +1510,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                                    device, unobserved, {}, trial);
         };
         {
-            // Whether this process launched kernels before: the loop then runs warm.
-            warm_up.cold                      = process_cold;
-            const WarmUpInputs in             = warm_up_inputs(resolved);
-            const std::uint32_t probe_context = in.probe_context;
+            const std::uint32_t probe_context =
+                std::min(resolved.max_context, resolved.prefill_chunk + round_tokens + 1U);
             if (probe_context <= round_tokens + 1U) {
                 // The rung left too short a context for the widest round: plain decode (or a
                 // shallower speculation) needs less, so this is a capacity refusal.
@@ -1587,96 +1520,52 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     " tokens does not hold one prompt token and one decode round of " +
                     std::to_string(round_tokens) + " tokens");
             }
-            const std::uint32_t widths                  = in.widths;
-            const std::vector<std::uint32_t>& width_set = in.width_set;
-            // What the loop leaves (the kernels' code, the stack limit) is kept from an earlier
-            // start with the same inputs (warmup_cache.h), read as the selection read it.
-            warm_up.key_text                       = in.key_text;
-            const std::optional<WarmUpRecord> kept = warm_up_record(in.key_text);
-            const std::optional<std::size_t> kept_reserve =
-                warm_up_kept_reserve(kept, kPlanWarmUpAllowanceBytes, process_cold);
-            // The small probe is built either way. What the warm-up left in Device memory once the
-            // probe is gone (the kernels' code, the stack's local memory, the graphs the driver
-            // keeps), measured from before the probe, is what a record compares against the
-            // allowance; memory the probe takes and gives back counts on neither path.
+            warm_up.prefill_widths =
+                std::min(resolved.prefill_chunk, probe_context - round_tokens - 1U);
+            warm_up.widths_run = detail::kernel_warm_up_widths(warm_up.prefill_widths);
+            // What the warm-up left in Device memory once the probe is gone (the kernels' code, the
+            // stack's local memory, the graphs the driver keeps) is measured from before the probe
+            // and compared against the allowance; memory the probe takes and gives back is not in
+            // it.
             const std::size_t free_before_probe = current_free_device_bytes();
-            // From the probe's first launch on the process is warm, whatever happens after (a probe
-            // or a check that throws leaves the code loaded for the next construction). The loads
-            // and the route tuner before the selection launch kernels in every construction, the
-            // warm-up's planned ones (ninferno-serve's --spec auto, #1480) too, before the free
-            // memory is read: they are part of the cold loop's measurement, so they leave the
-            // process cold.
-            g_kernels_launched = true;
             // The probe's graphs are the served Program's at a short context: what they launch is
             // what a round will.
             std::optional<ops::detail::generic::DenseCallRecorder> recorder;
-            if (route_duels) { recorder.emplace(); }
+            if (route_duels || timed_rounds) { recorder.emplace(); }
             std::unique_ptr<models::qwen3_5::Program> program = probe_program(probe_context);
             note_stack_limit("the decode graphs at a " + std::to_string(probe_context) +
                              "-token context");
-            device.synchronize();
-            // The warm-up is priced at what the selection reserved for it: a loop that runs at the
-            // declared allowance (plan_ladder.h, kPlanWarmUpAllowanceBytes), topping what it left
-            // up to it (more is measured, and the check below moves the plan down); a kept one at
-            // the larger of the allowance and the cold loop's recorded bytes
-            // (PlanRungCost::warm_up_bytes), less what its probe left: the rung the loop would
-            // have left the start (#1484). The stack limit grows from zero at the first launch of
-            // each larger frame, inside the same reserve.
-            const bool use_kept   = kept_reserve.has_value();
-            warm_up.reserve_bytes = kept_reserve.value_or(kPlanWarmUpAllowanceBytes);
-            if (use_kept) {
-                warm_up.from_cache = true;
-                // One decode request still runs (#1299): it loads the decode kernels' modules
-                // before the served Program's buffers. Left to load lazily at the first served
-                // request, after the buffers, they decoded 3.5 % slower for the whole run (RTX
-                // 5070 Ti, Qwen3.6-35B-A3B UD-IQ3_XXS C1: 277 tok/s against 287 with the loop;
-                // 286 with this request, the start 6.4 s against the loop's 17.9 s; RTX 4090,
-                // Qwen3.5-9B: 161.2 against 163.4). CUDA_MODULE_LOADING=EAGER also gave 287, at
-                // the loop's start time.
-                const models::qwen3_5::Frontend frontend = loaded.make_frontend(probe_context);
-                const std::vector<TokenId> text          = frontend.tokenize_text(kWarmUpText);
-                if (text.empty()) {
-                    throw std::logic_error("the kernel warm-up text has no tokens");
-                }
-                warm_up_request(*program, frontend, std::vector<TokenId>(1, text.front()),
-                                round_tokens, true);
-                note_stack_limit("a decode request of 1 token");
-            } else {
-                const models::qwen3_5::Frontend frontend = loaded.make_frontend(probe_context);
-                const std::vector<TokenId> text          = frontend.tokenize_text(kWarmUpText);
-                if (text.empty()) {
-                    throw std::logic_error("the kernel warm-up text has no tokens");
-                }
-                warm_up.widths_run.reserve(width_set.size());
-
-                // Under expert offload every width's prefill staged each layer's missed experts:
-                // the loop moved the routed banks 288 times (NemoChonk: 4-7 minutes of a start).
-                // It needs each kernel launched, not the bytes: the staged calls read the zero
-                // expert meanwhile (#1618).
-                struct MoeWarmUp {
-                    MoeWarmUp() { ops::set_moe_warm_up(true); }
-
-                    ~MoeWarmUp() {
-                        try {
-                            ops::set_moe_warm_up(false);
-                        } catch (...) {}
-                    }
-
-                    MoeWarmUp(const MoeWarmUp&)            = delete;
-                    MoeWarmUp& operator=(const MoeWarmUp&) = delete;
-                } const moe_warm_up;
-                for (const std::uint32_t width : width_set) {
+            const models::qwen3_5::Frontend frontend = loaded.make_frontend(probe_context);
+            const std::vector<TokenId> text          = frontend.tokenize_text(kWarmUpText);
+            if (text.empty()) { throw std::logic_error("the kernel warm-up text has no tokens"); }
+            // Of a prompt's other widths only the kernels are asked for: none of it runs, so the
+            // weights may still be on their way. Timing the dense calls (--dense-tune) needs them
+            // run.
+            const bool timed = options.maintainer.dense_tune != TuneMode::Off;
+            RecordedKernels kernels;
+            const auto ask_widths = [&](RecordedKernels* recorded) {
+                for (const std::uint32_t width : warm_up.widths_run) {
                     std::vector<TokenId> prompt(width);
-                    for (std::uint32_t i = 0; i < width; ++i) {
-                        prompt[i] = text[i % text.size()];
+                    for (std::uint32_t i = 0; i < width; ++i) { prompt[i] = text[i % text.size()]; }
+                    warm_up_request(*program, frontend, std::move(prompt), round_tokens, device,
+                                    recorded);
+                    if (kernels.frame_bytes > current_stack_limit_bytes()) {
+                        CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, kernels.frame_bytes));
                     }
-                    warm_up_request(*program, frontend, std::move(prompt), round_tokens,
-                                    width == 1);
                     note_stack_limit("a prefill of " + std::to_string(width) + " tokens");
-                    warm_up.widths_run.push_back(width);
                 }
-            }
-            warm_up.prefill_widths = widths;
+            };
+            if (!timed) { ask_widths(&kernels); }
+            finish_weights();
+            // One request runs, with its decode round (#1299): it loads the decode kernels' modules
+            // before the served Program's buffers. Left to load lazily at the first served request,
+            // after the buffers, they decoded 3.5 % slower for the whole run (RTX 5070 Ti,
+            // Qwen3.6-35B-A3B UD-IQ3_XXS C1: 277 tok/s against 286; RTX 4090, Qwen3.5-9B: 161.2
+            // against 163.4).
+            warm_up_request(*program, frontend, {text.front()}, round_tokens, device);
+            device.synchronize();
+            note_stack_limit("a request of 1 token");
+            if (timed) { ask_widths(nullptr); }
             program.reset();
             device.synchronize();
             const auto taken_since_probe = [&] {
@@ -1684,17 +1573,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 return free_before_probe > now ? free_before_probe - now : std::size_t{0};
             };
             std::size_t left = taken_since_probe();
-            // Every completed loop writes the record: a cold one its measurement (confirmed once
-            // a second cold loop measured the same, at the larger of the two), a warm one its
-            // bytes beside the cold measurement, which it never replaces (warmup_cache.h).
-            if (!use_kept && !in.key_text.empty()) {
-                write_warm_up_record(in.key_text,
-                                     merge_warm_up_loop(kept, left, current_stack_limit_bytes(),
-                                                        warm_up.stack_limit_source, warm_up.cold));
-            }
             if (recorder) {
-                // Before the served Program captures its graphs, which take the winners, and
-                // while the memory of its sequences is free.
+                // Before the served Program captures its graphs, which take the verdicts and the
+                // winners, and while the memory of its sequences is free.
                 const std::size_t loop_stack = current_stack_limit_bytes();
                 const std::uint64_t free_now = current_free_device_bytes();
                 const std::uint64_t kept_free =
@@ -1704,27 +1585,40 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     const auto rounds = ops::detail::generic::tile_rounds(*recorder);
                     const std::vector calls(recorder->calls().begin(), recorder->calls().end());
                     recorder.reset(); // of the rounds below it has nothing to learn
-                    ops::detail::generic::TileReport tiles;
+                    ops::detail::generic::TileReport round_tiles;
                     if (std::ranges::any_of(rounds,
                                             [](const auto& r) { return r.asks && r.open(); })) {
                         const auto begun = Clock::now();
                         try {
                             (void)probe_program(probe_context, [&](const auto& us) {
-                                ops::detail::generic::time_tiles(tiles, rounds, model_identity, us,
-                                                                 kTileSeconds);
+                                // The board has had nothing since the warm-up's request: the
+                                // replays without the tile, the first, would run at the clocks it
+                                // idles at, and those with it at the clocks of its work.
+                                wake_board(device.stream);
+                                device.synchronize();
+                                ops::detail::generic::time_tiles(round_tiles, rounds,
+                                                                 model_identity, us, kTileSeconds);
                             });
                             device.synchronize();
-                        } catch (const std::exception& error) { tiles.error = error.what(); }
-                        tiles.seconds = std::chrono::duration<double>(Clock::now() - begun).count();
+                        } catch (const std::exception& error) { round_tiles.error = error.what(); }
+                        round_tiles.seconds =
+                            std::chrono::duration<double>(Clock::now() - begun).count();
                     }
-                    summary.moe_tune.push_back(ops::detail::generic::hold_duels(
-                                                   calls,
-                                                   {.seconds = kRouteDuelSeconds, .bytes = room},
-                                                   device.stream, std::move(tiles))
-                                                   .text());
+                    ops::detail::generic::close_tiles(round_tiles, rounds);
+                    if (auto line = round_tiles.text(); !line.empty()) {
+                        summary.moe_tune.push_back(std::move(line));
+                    }
+                    if (route_duels) {
+                        auto line =
+                            ops::detail::generic::hold_duels(
+                                calls, {.seconds = kRouteDuelSeconds, .bytes = room}, device.stream)
+                                .text();
+                        if (!line.empty()) summary.moe_tune.push_back(std::move(line));
+                    }
                 } catch (const std::exception& error) {
                     // A start serves without them: every call keeps the route it had.
-                    summary.moe_tune.push_back(std::string("route duel: stopped, ") + error.what());
+                    summary.moe_tune.push_back(std::string("start timing: stopped, ") +
+                                               error.what());
                 }
                 // The losers launch no more: their frames are given back, their code is not.
                 if (current_stack_limit_bytes() > loop_stack) {
@@ -1732,11 +1626,14 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 }
                 left = taken_since_probe();
             }
-            warm_up.allowance_reserve_bytes =
-                warm_up.reserve_bytes - std::min<std::size_t>(warm_up.reserve_bytes, left);
+            // What the warm-up left beyond the allowance is the probe's graphs, as far as the
+            // rung's own graph allowance goes; more moves the plan down in the check below.
+            widths_left = left;
+            graphs_kept = left - std::min<std::size_t>(margins.allowance, left);
         }
         std::optional<std::pair<std::size_t, std::size_t>> pinned_sizes;
         std::uint32_t probed = 0;
+        bool raised          = false; // a check has found everything measured
         // The graph memory the last probe's destruction gave back beyond its buffers: a driver
         // that keeps it gives back none; WDDM (WSL 2) gave back all of it, and the served
         // Program then took it again past the plan (Qwen3.8-27B DFlash2 C=4: 0.8 GiB, the card
@@ -1759,25 +1656,35 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     " of Device memory free beside its reserves)");
             }
             const std::size_t free_now = current_free_device_bytes();
-            // A loop kept from an earlier start has loaded only its decode kernels' code (its one
-            // decode request): the bytes the rest took are reserved here, as if it had run.
             // The Host tier's measured pins are held (pinning_device_bytes), so their page tables
             // are out of free_now already.
-            const std::size_t taken =
-                returned_graph_bytes + graph_shortfall_bytes + warm_up.allowance_reserve_bytes;
-            const std::uint64_t measured = free_now > taken ? free_now - taken : 0;
-            last_measured                = measured;
+            const std::size_t taken = returned_graph_bytes + graph_shortfall_bytes;
+            // Until a probe has made the rung's own graphs its cost counts their allowance whole.
+            const std::uint64_t free_for_rung =
+                free_now + (graph_memory_held
+                                ? 0
+                                : std::min<std::uint64_t>(graphs_kept,
+                                                          graph_allowance_of(served, chosen.rung)));
             // The chosen rung keeps its admission tier (a WarmUp rung: its held bytes and the
             // base margin), so a probe's 6-40 MiB never refuse it before a graph is measured.
-            const std::optional<PlanSelection> kept =
-                plan_warm_up_check(served.rungs, cost_of(served, graph_memory_held, false),
-                                   free_now, taken, margins, chosen);
-            if (!kept) { refuse(measured); }
-            chosen = *kept;
+            // The first check that finds everything measured, the rung's graphs too, may take a
+            // higher rung for what the allowances kept too much; from then on the plan only
+            // moves down.
+            const bool all_measured = probed != 0 && !raised;
+            raised                  = raised || all_measured;
+            const PlanCheck check   = plan_warm_up_check(
+                served.rungs, cost_of(served, graph_memory_held, false), free_for_rung, widths_left,
+                taken, margins, chosen, graph_memory_held,
+                all_measured && chosen.reserve != PlanReserve::WarmUp
+                      ? plan_highest_measured_rung(served.rungs, chosen.rung)
+                      : chosen.rung);
+            last_measured = check.measured;
+            if (!check.kept) { refuse(check.measured); }
+            chosen = *check.kept;
             // A move to the last rung on its held bytes holds the graphs from here on.
             graph_memory_held = plan_graphs_held(chosen, probed != 0);
             apply_rung(chosen.rung);
-            resolution = resolution_of(chosen.rung, measured, chosen.reserve);
+            resolution = resolution_of(chosen.rung, check.measured, chosen.reserve);
             if (const auto sizes = host_tier_sizes(); sizes != pinned_sizes) {
                 const auto [pinned, device_bytes] = pinning_device_bytes();
                 warm_up.host_pin_device_bytes     = device_bytes;
@@ -1825,6 +1732,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         }
         const std::size_t free_after = current_free_device_bytes();
         warm_up.lasting_bytes = free_before_warm > free_after ? free_before_warm - free_after : 0;
+        warm_up.planned_bytes     = margins.allowance + graph_allowance_of(served, selected->rung);
         warm_up.stack_limit_bytes = current_stack_limit_bytes();
         warm_up.seconds = std::chrono::duration<double>(Clock::now() - warm_started).count();
         warming.complete();
@@ -1868,10 +1776,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     instance->kernel_warm_up         = warm_up;
     instance->plan                   = std::move(plan);
     StartupPhaseScope program(options.startup_observer, StartupPhase::ProgramInitialize);
-    g_kernels_launched = true; // the served Program's kernels (warmup_cache.h)
     instance->program =
         models::qwen3_5::create_program(*instance->execution, std::move(sequence), device,
                                         options.startup_observer, std::move(host_pins));
+    finish_weights();
     device.synchronize();
     program.complete();
     instance->kv_capacity_resolution.available_after_startup_bytes = current_free_device_bytes();
@@ -1935,6 +1843,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                       summary.artifact_id, summary.source_identity,
                                       instance->decode_round_shape.routed_expert_bytes);
     instance->decode_round_shape.weight_bytes = summary.metadata.weight_bytes;
+    if (weights_on_their_way) { throw std::logic_error("a start ended before its weights came"); }
     return {std::move(instance), std::move(summary), std::move(context_cost.model),
             std::move(resolved)};
 }

@@ -67,8 +67,13 @@ struct DFlashFeatureSink {
 
     void begin(const Tensor& value);
     void capture_layer(int layer, const Tensor& value, cudaStream_t stream);
+    void capture_combined(int layer, const Tensor& residual, const Tensor& block,
+                          const Tensor& inject, cudaStream_t stream);
     void capture_positions(const Tensor& source, cudaStream_t stream);
     void consume_prefill_chunk(std::int32_t tokens, bool rewrite_checkpoint);
+
+private:
+    Tensor feature_slice(std::size_t index, const Tensor& value) const;
 };
 
 class VisionPrefillSession;
@@ -232,8 +237,12 @@ private:
     void qwen4_forward(const Tensor& embedding, Phase phase, Tap& tap, const Qwen4PleCall& ple,
                        Tensor& hidden, Tensor* carried, const Tensor* qsa_committed);
     void qwen4_ple(const Qwen4PleCall& ple, Tensor& residual);
+    void qwen4_mtp_stem(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
+                        ops::Qwen4HcMixOutputs& out);
     void qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
                            Tensor& mtp_hidden);
+    void qwen4_mtp_append(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
+                          const Tensor& positions, const Tensor& rope_positions);
     // The call's QSA rows: the trunk's KV rows, or the MTP block's (`mtp`).
     [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns, bool mtp = false) const;
     [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,
@@ -245,12 +254,12 @@ private:
                              const Tensor& hidden, std::int32_t dense, const Tensor& qn,
                              const Tensor& kn, const Tensor& v, const Tensor& gate, Tensor& a,
                              Phase phase);
-    // Every trunk QSA layer's tail after the call: `committed` device I32 [B] rows a sequence.
-    void qwen4_qsa_commit(std::int32_t columns, const Tensor& committed);
+    // Update all trunk QSA tails from I32 [B] counts in the specified units.
+    void qwen4_qsa_commit(std::int32_t columns, const Tensor& committed, ops::Qwen4QsaCount count);
     // The decode / verify PLE call of `ids` [W, B] (chain form over the token history).
     [[nodiscard]] Qwen4PleCall qwen4_chain_call(const Tensor& ids, std::int32_t width,
                                                 std::int32_t batch, const Tensor& slots,
-                                                const std::int32_t* parents);
+                                                bool keep_round);
     template <class Tap>
     void target_verify_batch_impl(const Tensor& ids, const Tensor& cache_positions,
                                   const Tensor& rope_positions, const Tensor& valid_columns,

@@ -810,6 +810,32 @@ int main() {
     check(every.size() >= 50, "the registry has its target boards");
     check_asks(all, every);
 
+    // Over BF16 rows the query leaves out what the kernels of coded rows take. On RTX 30 a round of
+    // 16 tokens over the Gemma 4 12B's full layer (D 512, 16 query heads of one KV head) keeps the
+    // partial sums of more splits over int8 rows: asked for over BF16 ones too, they cost a start
+    // with --kv-dtype bf16 on an RTX 3060 a rung of its context.
+    for (const NamedBoard& b : every) {
+        if (!gemma4_facts_cover(b.substitute)) { continue; }
+        const ScopedDeviceClass scoped(b.substitute);
+        for (const std::int32_t tokens : {16, 1024}) {
+            const auto bytes = [&](bool coded) {
+                return ops::gemma4_attention_workspace_bytes(
+                    512, 16, 1,
+                    ops::Gemma4AttentionEnvelope{
+                        .max_visible_keys = 220416, .max_tokens = tokens, .coded_rows = coded},
+                    0);
+            };
+            const std::size_t plain = bytes(false), coded = bytes(true);
+            const std::string what = b.name + ", " + std::to_string(tokens) +
+                                     " tokens of the 12B's full layer: " + std::to_string(plain) +
+                                     " B over BF16 rows, " + std::to_string(coded) +
+                                     " over coded ones";
+            const bool ours = b.name == "GeForce RTX 3060" || b.name == "GeForce RTX 3090";
+            check(ours && tokens == 16 ? plain < coded : plain <= coded, what);
+            if (ours) { std::cout << what << '\n'; }
+        }
+    }
+
     // #1112: a substituted board's chained-prefill workspace is its own build's tile's, whatever
     // this build is (launch.cu chain_plan through with_tile_arch). At a Gemma 4 31B full layer
     // (D 512, 32 query and 4 KV heads), T 2048 is a wide-tile width where the tile fits it: the

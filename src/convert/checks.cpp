@@ -567,17 +567,16 @@ namespace {
 DefaultProposal default_proposal_of(const Model& model, const Recipe& recipe,
                                     const std::filesystem::path& ranking) {
     DefaultProposal out;
-    const auto type = model.config().value("model_type", std::string());
-    // Qwen4 shares Qwen 3.5's vocabulary (the ranking) and drafts with its MTP layer.
-    if (type != "qwen3_5_text" && type != "qwen3_5_moe_text" && type != "qwen4_moe_text") {
-        return out;
-    }
-    const bool mtp = model.components.contains("mtp");
+    bool mtp = false;
     std::map<std::string, double> block; // what a pass of each block drafter it carries reads
-    for (const char* drafter : {"dflash", "dflash2"}) {
-        if (model.components.contains(drafter)) { block[drafter] = 0; }
+    for (const auto& drafter : default_proposal_drafters(model)) {
+        if (drafter == "mtp") {
+            mtp = true;
+        } else {
+            block[drafter] = 0;
+        }
     }
-    if ((!mtp && block.empty()) || !model.index.contains("text/output_head")) { return out; }
+    if (!mtp && block.empty()) { return out; }
     // A round as spec/round_cost.h prices it: the target's verify pass over depth + 1 rows (its
     // routed experts at that width), the drafters' passes, the draft head (MTP: once a draft,
     // with its layer; DFlash: once a round, after its block).
@@ -661,6 +660,20 @@ DefaultProposal default_proposal_of(const Model& model, const Recipe& recipe,
 } // namespace
 
 bool proposal_requantized(QType published) { return proposal_in_q4(stored_bits(published)); }
+
+std::vector<std::string> default_proposal_drafters(const Model& model) {
+    std::vector<std::string> out;
+    const auto type = model.config().value("model_type", std::string());
+    // Qwen4 shares Qwen 3.5's vocabulary (the ranking) and drafts with its MTP layer.
+    if ((type != "qwen3_5_text" && type != "qwen3_5_moe_text" && type != "qwen4_moe_text") ||
+        !model.index.contains("text/output_head")) {
+        return out;
+    }
+    for (const char* drafter : {"mtp", "dflash", "dflash2"}) {
+        if (model.components.contains(drafter)) { out.emplace_back(drafter); }
+    }
+    return out;
+}
 
 DefaultProposal default_proposal(const Model& model, const Recipe& recipe,
                                  const std::filesystem::path& ranking) {

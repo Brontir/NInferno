@@ -30,14 +30,14 @@ struct HfTextFiles {
 // resources, the only objects read; the embedding rows are not checked): what the plan without
 // the weights sizes the sampler over (#615). Throws where the frontend would refuse the tokenizer.
 [[nodiscard]] std::uint32_t hf_public_token_count(const artifact::Reader& reader);
+// Builds the artifact's tokenizer and keeps it for the load.
+void build_hf_tokenizer(const artifact::Reader& reader);
 
 // Refuses the options only the Qwen 3.5 family implements, before the weights load, so a family
 // that would ignore one says so instead: --rope-yarn-factor (the checkpoint's own RoPE stays),
 // --activations int8 (it would run as fast) and --state-dtype bf16|f16 (it keeps no Gated
 // DeltaNet state). `family` names the model in the error.
 void refuse_qwen_only_options(const EngineOptions& options, std::string_view family);
-// --expert-offload, refused for a family whose loader keeps its routed experts in device memory.
-void refuse_expert_offload(const EngineOptions& options, std::string_view family);
 
 // Builds the HF tokenizer over `files`, checks that its public vocabulary is a contiguous domain
 // within the `embedding_rows`, and sets out.make_frontend. Returns the public vocabulary. `family`

@@ -83,6 +83,9 @@ struct ConvertResult {
     double seconds        = 0.0;
     std::uint64_t objects = 0;
     std::uint64_t files   = 0;
+    // A Qwen target's drafters read the full output head: the token ranking a short one is made by
+    // (proposal_default) is not found. A cached conversion is stamped so (stamp_revision).
+    bool ranking_missing = false;
     // Wall time per phase: model+recipe, plan, weights, finish (fdatasync and publish).
     double model_seconds  = 0.0;
     double plan_seconds   = 0.0;

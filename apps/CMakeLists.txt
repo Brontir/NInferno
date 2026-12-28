@@ -16,7 +16,8 @@ target_link_libraries(ninferno PRIVATE
 add_executable(ninferno-ui ui/main.cpp)
 ninferno_internal_includes(ninferno-ui)
 # The prefill's tail calls of its plans from the model's own frontend, as serve counts them (#793).
-target_link_libraries(ninferno-ui PRIVATE ninferno_ui ninferno_product_update ninferno_prompt_tail)
+target_link_libraries(ninferno-ui PRIVATE ninferno_ui ninferno_product_update ninferno_prompt_tail
+  ninferno_spec_analyzer)
 
 # Also `ninferno-serve spec-tune` / `spec-reselect` (the CLI's own code) and `route-tune`: a
 # release's measurement tools run through the dispatcher on the GPU's engine (tools/kit).

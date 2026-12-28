@@ -152,7 +152,8 @@ struct Session::Impl {
     // The target's chunk and a scoring head, plus what a DFlash drafter holds on top of it.
     static std::size_t workspace_bytes(const Model& m, const SessionOptions& o) {
         std::size_t bytes =
-            Target::workspace_bytes(m, o.max_context, o.prefill_chunk, o.score_columns);
+            Target::workspace_bytes(m, o.max_context, o.prefill_chunk, o.score_columns,
+                                    {.full = o.kv_fp8 || o.kv_fp8_full, .sliding = o.kv_fp8});
         if (o.dflash != nullptr) {
             bytes += speculation::DFlashRound::workspace_bytes(*o.dflash, o.max_context,
                                                                 o.prefill_chunk);

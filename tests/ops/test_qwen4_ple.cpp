@@ -7,6 +7,7 @@
 #include "core/device.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/qwen4_ple.h"
+#include "ops/cooperative_nodes.h"
 #include "ops/direct_bf16_weight.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
@@ -579,7 +580,7 @@ void run_post(const PostWeights& w, PostDevice& d, const CallInputs& in, int T, 
     ops::Qwen4PleConvState st{static_cast<float*>(d.state.p), std::int64_t(kHistory) * kChannels,
                               static_cast<const std::int32_t*>(d.slots.p)};
     ops::Qwen4PleRound round;
-    if (parents) {
+    if (normalized) {
         round.parents    = static_cast<const std::int32_t*>(dpar.p);
         round.normalized = static_cast<float*>(dnorm.p);
     }
@@ -673,7 +674,7 @@ int post_chunked_case(const std::vector<int>& chunks, std::uint32_t seed) {
 
 // A speculative round: rows on a tree (or a chain given as parents), the state unchanged by the
 // call, then qwen4_ple_commit at each sequence's tip; then a plain call continues from it.
-int post_round_case(int T, int B, bool tree, std::uint32_t seed) {
+int post_round_case(int T, int B, bool tree, std::uint32_t seed, bool implicit = false) {
     const PostWeights w = make_post_weights(seed);
     auto hist           = random_history(B, seed + 3, false);
     PostDevice d        = make_state(B, hist);
@@ -690,7 +691,7 @@ int post_round_case(int T, int B, bool tree, std::uint32_t seed) {
     auto oracle_hist    = hist;
     const PostOracle o  = post_oracle(w, in.key, in.value, in.res, T, B, &parents, oracle_hist);
     std::vector<double> out, normalized;
-    run_post(w, d, in, T, B, &parents, false, false, out, &normalized);
+    run_post(w, d, in, T, B, implicit ? nullptr : &parents, implicit, implicit, out, &normalized);
     const std::string label = std::string("qwen4_ple_post round ") + (tree ? "tree" : "chain") +
                               " T=" + std::to_string(T) + " B=" + std::to_string(B);
     int failures = verify_pointwise(label, out, o.out, kPostOut);
@@ -708,10 +709,11 @@ int post_round_case(int T, int B, bool tree, std::uint32_t seed) {
          dhist = to_device_i32(history);
     ops::Qwen4PleConvState st{static_cast<float*>(d.state.p), std::int64_t(kHistory) * kChannels,
                               static_cast<const std::int32_t*>(d.slots.p)};
-    ops::qwen4_ple_commit(
-        st, Tensor(dnorm.p, DType::FP32, {kChannels, T * B}),
-        static_cast<const std::int32_t*>(dpar.p), static_cast<const std::int32_t*>(dtips.p), T, B,
-        static_cast<const std::int32_t*>(dtok.p), static_cast<std::int32_t*>(dhist.p), 2, nullptr);
+    ops::qwen4_ple_commit(st, Tensor(dnorm.p, DType::FP32, {kChannels, T * B}),
+                          tree ? static_cast<const std::int32_t*>(dpar.p) : nullptr,
+                          static_cast<const std::int32_t*>(dtips.p), T, B,
+                          static_cast<const std::int32_t*>(dtok.p),
+                          static_cast<std::int32_t*>(dhist.p), 2, nullptr);
     cuda_synchronize();
     std::vector<std::int32_t> expected_history = history;
     for (int b = 0; b < B; ++b) {
@@ -826,6 +828,24 @@ double graph_us(const std::function<void(cudaStream_t)>& body, int chain = 20, i
 
 // The published table's size (160003584 rows, IQ4_NL GgmlPlanes, 11.5 GB) in mapped pinned host
 // memory, with the published hash: what one embed call costs read in place over PCIe.
+// A decode graph's companion keeps its SMs until the graph ends, and a wide window's grid must not
+// wait for them.
+int post_beside_companion() {
+    constexpr int kRows = 64;
+    const PostWeights w = make_post_weights(113);
+    DeviceBuffer kv(std::size_t(kRows) * 5 * kHidden * 2), res(std::size_t(kRows) * kChannels * 4),
+        state(std::size_t(kHistory) * kChannels * 4),
+        work(ops::qwen4_ple_post_workspace_bytes(kRows, kHidden));
+    const Tensor all(kv.p, DType::BF16, {5 * kHidden, kRows});
+    Tensor residual(res.p, DType::FP32, {kHidden, 4, kRows});
+    return check_cooperative_grids("qwen4_ple_post", [&](const DeviceContext& device) {
+        ops::qwen4_ple_post(all.slice(0, 0, kChannels), all.slice(0, kChannels, kHidden), residual,
+                            residual, w.op, {static_cast<float*>(state.p), 0, nullptr}, {}, kRows,
+                            1, Tensor(work.p, DType::FP32, {std::int32_t(work.bytes / 4)}),
+                            device.stream);
+    });
+}
+
 void time_host_table() {
     const std::int64_t rows = 160003584;
     const std::size_t codes = std::size_t(rows) * 64, scales_at = (codes + 255) / 256 * 256;
@@ -960,10 +980,13 @@ int main(int argc, char** argv) {
     failures += post_chunked_case({5, 16, 1, 42}, 79u);
     failures += post_chunked_case({7, 9, 2, 30, 1}, 83u);
     failures += post_round_case(8, 1, false, 89u);
+    failures += post_round_case(1, 3, false, 92u);
+    failures += post_round_case(24, 4, false, 93u);
     failures += post_round_case(8, 3, true, 97u);
     failures += post_round_case(3, 3, true, 101u);
     failures += linear_case(1, 103u);
     failures += linear_case(8, 107u);
+    failures += post_beside_companion();
     // Qwen3.8-Flash-Next: H 2560 (10 chunks a stream), 160-value table rows (a second pass of 8
     // lanes).
     kHidden   = 2560;
@@ -971,12 +994,17 @@ int main(int argc, char** argv) {
     kDim      = 160;
     for (QType q : {QType::GGML_IQ4_NL, QType::Q8_G32_FP16, QType::BF16}) {
         failures += gather_case(q, 5, false, 151u);
+        failures += gather_case(q, 17, false, 152u);
     }
     failures += gather_case(QType::GGML_IQ4_NL, 8, true, 157u);
     failures += post_chain_case({1, 1, 3, 8}, 1, false, false, 161u);
     failures += post_chain_case({3, 1, 8}, 3, true, true, 167u);
     failures += post_chunked_case({5, 16, 1, 42}, 179u);
     failures += post_round_case(8, 3, true, 197u);
+    failures += post_round_case(32, 4, false, 198u, true);
+    failures += post_round_case(3, 5, false, 214u, true);
+    failures += post_chunked_case({1, 128, 8, 9}, 199u);
+    failures += post_round_case(48, 3, true, 200u);
     std::cout << (failures ? "FAIL" : "OK") << " qwen4_ple\n";
     return failures ? 1 : 0;
 }
