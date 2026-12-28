@@ -527,6 +527,31 @@ __global__ void __launch_bounds__(128)
             rope_position(rows, head - first, b, tid);
 }
 
+// Grid (layers, B), 128 threads.
+__global__ void __launch_bounds__(128)
+    qsa_commit_warps_kernel(CommitLayers layers, RowsView rows, const std::int32_t* committed) {
+    const int layer = blockIdx.x, b = blockIdx.y, tid = threadIdx.x;
+    const int width = rows.width, first = rows.positions[b * width];
+    const int next      = first + committed[b];
+    const int head      = (next - 1) & ~(kPool - 1); // first member of the last pool begun
+    const int table_row = rows.table_rows[b];
+    static_assert(kPool == 4 && kDim == 128);
+    // One warp per rank. Only warp zero owns the pool position.
+    const int part = tid >> 5, lane = tid & 31;
+    const int rank = head + part;
+    if (rank < first || rank >= next) return;
+    {
+        const auto* in =
+            layers.index_k[layer] + (static_cast<std::int64_t>(b) * width + (rank - first)) * kDim;
+        auto* out =
+            layers.tail_keys[layer] + (static_cast<std::int64_t>(table_row) * kPool + part) * kDim;
+        reinterpret_cast<uint2*>(out)[lane] = reinterpret_cast<const uint2*>(in)[lane];
+    }
+    if (tid < rows.axes)
+        layers.tail_positions[layer][table_row * rows.axes + tid] =
+            rope_position(rows, head - first, b, tid);
+}
+
 CacheView cache_view(const Qwen4QsaIndexCache& cache, int axes, const char* op) {
     if (cache.pooled.dtype != DType::BF16 || cache.tail_keys.dtype != DType::BF16 ||
         cache.block_tables.dtype != DType::I32 || cache.tail_positions.dtype != DType::I32)
@@ -715,6 +740,7 @@ void qwen4_qsa_commit(std::span<const Tensor> index_k, std::span<const Qwen4QsaI
     require_shape(committed, batch, 1, 1, 1, op, "committed");
     require_contiguous_nonnull(committed, op, "committed");
     CommitLayers layers{};
+    bool packed = true;
     for (std::size_t l = 0; l < index_k.size(); ++l) {
         if (index_k[l].dtype != DType::BF16)
             throw std::invalid_argument(std::string(op) + ": index k must be BF16");
@@ -724,8 +750,10 @@ void qwen4_qsa_commit(std::span<const Tensor> index_k, std::span<const Qwen4QsaI
         layers.index_k[l]        = static_cast<const __nv_bfloat16*>(index_k[l].data);
         layers.tail_keys[l]      = c.tail_keys;
         layers.tail_positions[l] = c.tail_positions;
+        packed = packed && aligned_to(layers.index_k[l], 8) && aligned_to(c.tail_keys, 8);
     }
-    qsa_commit_kernel<<<dim3(static_cast<unsigned>(index_k.size()), batch), 128, 0, stream>>>(
+    const auto kernel = packed ? qsa_commit_warps_kernel : qsa_commit_kernel;
+    kernel<<<dim3(static_cast<unsigned>(index_k.size()), batch), 128, 0, stream>>>(
         layers, r, static_cast<const std::int32_t*>(committed.data));
     CUDA_CHECK(cudaGetLastError());
 }
