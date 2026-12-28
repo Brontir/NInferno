@@ -2311,3 +2311,29 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   median. Unchanged CPU and prestage controls measured 0.973–1.029x. Seven controls lost
   >2% twice, none across all four passes. The host plan, counters, ordered slots and
   output pointers matched exactly. No weight transfer or end-to-end speedup implied.
+
+### W3S09 (2026-12-28) — CPU expert mailbox compaction
+
+- **Regime.** Offloaded MoE CPU pool, 1–16 tokens, at most 64 CPU assignments, mapped
+  pinned mailbox. Preserve the existing queue boundary and inter-device fences.
+- **Counted law.** Lane zero walks every assignment and emits three mapped stores per
+  CPU entry. One warp can ballot each 32-assignment chunk, use population counts to keep
+  assignment order, and coalesce the expert, token and weight writes.
+- **Frozen gate.** Expect >1.25x with 32+ assignments and at least one CPU expert.
+  Require group median >=1.05x there, no repeated >2% controls, and byte-exact mapped
+  contents, pending sequence and output tables. Compare after staging priority.
+- **Second freeze.** Reuse the CPU entry count from expert assignment and overlap mailbox
+  field publication in the first warp with the other warps' activation copies. This removes
+  a CTA barrier and the repeated sum of CPU assignments. Preserve the fence before
+  notification. Expect >=1.25x with the same gate, including idle pool controls.
+- **Third freeze.** In the combined dispatch an independent plan can never be sent to a
+  CPU mailbox. Compile the mailbox tail out for that specialization. The first combined
+  build left a 2.8% control loss at four held tokens on RTX 4090 across four runs.
+  Expect a neutral or positive result on that specialization with unchanged CPU gains.
+- **Measured.** Four CUDA graph ABBA passes against W3S08 on nine GPUs. All 918 cells
+  with 32+ assignments and active CPU entries reached >=1.05x (1.134–1.645x, median
+  1.307x). All 1836 CPU-configured cases including no work gave 1.136x median and
+  0.993x minimum. With non-CPU and prestage controls the median was 1.023x, worst
+  0.966x on unchanged RTX 4090 prestaging. No repeated loss over 2% across four
+  passes. Exact CPU fields, sequence, raw activation and table checks passed. The host
+  mailbox was mapped. No CPU worker or weight copy was timed.

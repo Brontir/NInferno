@@ -77,7 +77,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     __shared__ int s_cnt[kStageMaxExperts];   // expert -> its assignments in this call
     __shared__ short s_pos[kStageMaxExperts]; // expert -> its index in s_expert, or -1
     __shared__ int s_scan[kStageThreads / 32];
-    __shared__ int s_count, s_cpu_entries, s_missed, s_cpu, s_prestaged;
+    __shared__ int s_count, s_cpu_entries, s_missed, s_prestaged;
     // A programmatic dependent (launch_stage): the copy kernel may be scheduled now; this call's
     // routing (a.ids) is read only after the producer's grid has finished.
     pdl::trigger_dependents();
@@ -156,7 +156,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     }
     if (tid == 0) {
         const int n = s_count, missed = s_missed;
-        int cpu = 0, m = 0;
+        int cpu = 0, m = 0, cpu_rows = 0;
         if constexpr (Independent) {
             if (a.fetch != nullptr && missed > a.staging_slots) {
                 printf("moe: a file-resident call misses more experts than %d slots\n",
@@ -181,7 +181,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             const int bus = a.mailbox == nullptr || a.fetch != nullptr || missed < a.cpu_min_misses
                                 ? missed
                                 : (missed * a.pcie_share256) / 256;
-            int cpu_rows  = 0;
+
             for (int r = bus; r < missed; ++r) {
                 const int j = order[r];
                 if (cpu_rows + rows[j] > host_moe::kMaxEntries) continue;
@@ -254,8 +254,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             s[2] += static_cast<unsigned long long>(missed - cpu + s_prestaged);
             s[3] += static_cast<unsigned long long>(cpu);
         }
-        s_cpu_entries = 0;
-        s_cpu         = cpu;
+        s_cpu_entries = cpu_rows;
         plan->count   = m;
     }
     __syncthreads();
@@ -321,24 +320,31 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         }
     }
     // The CPU's entries and activations, then the sequence word.
-    if (a.mailbox != nullptr) {
+    if (!Independent && a.mailbox != nullptr) {
         auto* box = static_cast<host_moe::Mailbox*>(a.mailbox);
-        if (tid == 0) {
+        if (tid < 32) {
+            // Preserve assignment order, including repeated tokens, while coalescing
+            // the CPU mailbox writes by field. Capacity was reserved above by expert.
             int entries = 0;
-            for (int i = 0; s_cpu > 0 && i < a.assignments; ++i) {
-                const int e = a.ids[i];
-                if (s_miss[s_pos[e]] != -2) continue;
-                box->expert[entries] = e;
-                box->token[entries]  = i / a.top_k;
-                box->weight[entries] = a.weights[i];
-                ++entries;
+            for (int base = 0; s_cpu_entries > 0 && base < a.assignments; base += 32) {
+                const int i         = base + tid;
+                const int expert    = i < a.assignments ? a.ids[i] : 0;
+                const bool emit     = i < a.assignments && s_miss[s_pos[expert]] == -2;
+                const unsigned mask = __ballot_sync(0xffffffffu, emit);
+                if (emit) {
+                    const int slot    = entries + __popc(mask & ((1u << tid) - 1u));
+                    box->expert[slot] = expert;
+                    box->token[slot]  = i / a.top_k;
+                    box->weight[slot] = a.weights[i];
+                }
+                entries += __popc(mask);
             }
-            box->layer    = a.layer;
-            box->tokens   = a.tokens;
-            box->entries  = entries;
-            s_cpu_entries = entries;
+            if (tid == 0) {
+                box->layer   = a.layer;
+                box->tokens  = a.tokens;
+                box->entries = s_cpu_entries;
+            }
         }
-        __syncthreads();
         if (s_cpu_entries > 0) {
             auto* x = reinterpret_cast<std::uint16_t*>(static_cast<char*>(a.mailbox) + a.x_offset);
             for (int v = tid; v < a.tokens * a.hidden; v += blockDim.x) x[v] = a.x[v];

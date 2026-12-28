@@ -2,11 +2,14 @@
 // padding and more experts than the staging area can hold. The oracle assigns slots on host.
 #include "core/device.h"
 #include "ops/moe/moe_internal.h"
+#include "ops/host_moe/host_moe.h"
 #include "ops/op_tester.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <cstring>
+#include <numeric>
 #include <stdexcept>
 #include <vector>
 
@@ -127,12 +130,84 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
     }
 }
 
+// Fixed expert frequencies make the mailbox cutoff exact. The assignment permutation
+// forces a compacted range to span several warps, including holes and a partial warp.
+void check_mailbox(DeviceContext& device, int tokens, int top_k) {
+    constexpr int experts = 64, hidden = 256;
+    const int count = tokens * top_k;
+    std::vector<int> ids(count);
+    std::vector<float> weights(count);
+    std::vector<std::uint16_t> x(tokens * hidden);
+    std::iota(x.begin(), x.end(), 0);
+    for (int i = 0; i < count; ++i) {
+        ids[i]     = (i * 17 + 3) % experts;
+        weights[i] = (i + 1) * 0.001F;
+    }
+    DeviceBuffer input = to_device_i32(ids), gain = to_device(weights), hidden_data = to_device(x);
+    DeviceBuffer storage(128), state(2 * sizeof(unsigned)), scratch(moe::kStagePlanBytes);
+    state.fill();
+    auto* p            = static_cast<Entry>(storage.p);
+    DeviceBuffer table = to_device(std::vector<Entry>(6 * experts, p)),
+                 call(6 * experts * sizeof(Entry));
+    using Box = ops::host_moe::Mailbox;
+    PinnedHostBuffer box(sizeof(Box) + hidden_data.bytes);
+    std::memset(box.data(), 0, box.size());
+    void* mapped = nullptr;
+    CUDA_CHECK(cudaHostGetDevicePointer(&mapped, box.data(), 0));
+    moe::StageArgs a;
+    a.ids         = static_cast<int*>(input.p);
+    a.assignments = count;
+    a.experts     = experts;
+    a.arena_begin = a.arena_end = p;
+    a.plan                      = scratch.p;
+    a.layer                     = 5;
+    a.mailbox                   = mapped;
+    a.x_offset                  = sizeof(Box);
+    a.state                     = static_cast<unsigned*>(state.p);
+    a.zero                      = p + 64;
+    a.pcie_share256             = 0;
+    a.top_k                     = top_k;
+    a.tokens                    = tokens;
+    a.hidden                    = hidden;
+    a.weights                   = static_cast<float*>(gain.p);
+    a.x                         = static_cast<std::uint16_t*>(hidden_data.p);
+    for (int b = 0; b < 2; ++b) {
+        a.tables[b] = static_cast<const Entry*>(table.p) + 3 * b * experts;
+        a.out[b]    = static_cast<Entry*>(call.p) + 3 * b * experts;
+    }
+    for (unsigned seq = 1; seq <= 2; ++seq) {
+        moe::launch_stage(a, 4, false, device.stream);
+        device.synchronize();
+        const auto* header = static_cast<const Box*>(box.data());
+        if (header->seq != seq || header->layer != a.layer || header->tokens != tokens ||
+            header->entries != std::min(count, ops::host_moe::kMaxEntries) ||
+            std::memcmp(static_cast<Byte*>(box.data()) + a.x_offset, x.data(), hidden_data.bytes) !=
+                0) {
+            throw std::runtime_error("incorrect CPU notification or activation");
+        }
+        int rank = 0;
+        for (int i = 0; i < count; ++i) {
+            if (count > experts && ids[i] >= experts / (count / experts)) continue;
+            if (rank >= header->entries || header->expert[rank] != ids[i] ||
+                header->token[rank] != i / top_k || header->weight[rank] != weights[i]) {
+                throw std::runtime_error("incorrect CPU assignment list");
+            }
+            ++rank;
+        }
+        if (rank != header->entries) throw std::runtime_error("CPU assignment count");
+    }
+}
+
 } // namespace
 
 int main() {
     try {
         if (cuda_unavailable()) { return 77; }
         DeviceContext device;
+        check_mailbox(device, 1, 8);
+        check_mailbox(device, 5, 8);
+        check_mailbox(device, 16, 8);
+        check_mailbox(device, 16, 32);
         for (int e : {31, 128, 255, 256, 257, 384, 513, 1024}) {
             check(device, e, false);
             check(device, e, false, true);
