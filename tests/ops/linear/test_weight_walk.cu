@@ -12,6 +12,7 @@
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
 
@@ -20,11 +21,16 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -41,6 +47,31 @@ void expect(bool holds, const std::string& what) {
     ++failures;
     std::cerr << "FAIL: " << what << '\n';
 }
+
+// The dispatcher's own record of the routes it ran, in a file of this process. The dispatcher asks
+// for it once, at its first call.
+struct RouteRecord {
+    const std::filesystem::path path = std::filesystem::temp_directory_path() /
+                                       ("ninferno_weight_walk_" + std::to_string(::getpid()));
+
+    RouteRecord() { ::setenv("NINFERNO_PROJECTION_RECORD", path.c_str(), 1); }
+
+    ~RouteRecord() {
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+
+    RouteRecord(const RouteRecord&)            = delete;
+    RouteRecord& operator=(const RouteRecord&) = delete;
+
+    // The last one.
+    static std::string last() {
+        std::ifstream in(std::getenv("NINFERNO_PROJECTION_RECORD"));
+        std::string op, route, out;
+        for (int tokens = 0, n = 0, k = 0; in >> op >> route >> tokens >> n >> k;) out = route;
+        return out;
+    }
+};
 
 // A kernel without a DRAM read of its own, as long as a round's attention and norms.
 __global__ void light_kernel(int cycles) {
@@ -278,6 +309,61 @@ struct SmallCall {
         call.planes[0] = {static_cast<const std::uint8_t*>(weight.p), kRowBytes, kRowBytes / 2};
     }
 };
+
+// A matrix of too little work for the tile (ring_verify_pays) at twelve tokens, through the
+// dispatch: the tile's in a followed capture, the ranking's in another and past the companion's
+// end.
+void check_dispatch(const DeviceContext& device) {
+    constexpr int kTokens = 12, kRows = 256, kCols = 2048;
+    const qw::PackedWeight packed = qw::make_patterned_weight(QType::GGML_Q4_K, kRows, kCols, 5U);
+    DeviceBuffer payload(packed.payload.size()), x(std::size_t{kCols} * kTokens * 2),
+        y(std::size_t{kRows} * kTokens * 2);
+    payload.copy_from_host(packed.payload.data(), payload.bytes);
+    x.fill(0);
+    const Weight weight = packed.device_weight(payload.p);
+    Tensor in(x.p, DType::BF16, {kCols, kTokens}), out(y.p, DType::BF16, {kRows, kTokens});
+    generic::Call call;
+    call.x               = &in;
+    call.weight          = &weight;
+    call.rows            = kRows;
+    call.out[0]          = &out;
+    call.segment_rows[0] = kRows;
+    const generic::Problem problem{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, kRows, kCols,
+                                   generic::Epilogue::Store};
+    DeviceArena workspace(generic::workspace_capacity_bytes(problem, &weight, kTokens, kTokens) +
+                              4096,
+                          generic::ring_signal_bytes());
+    WeightWalk walk(WeightWalkShape{.blocks = 2, .warps = 2, .ahead_bytes = 1 << 20});
+    const auto on_the_tile = [] {
+        const std::string route = RouteRecord::last();
+        expect(!route.empty(), "the dispatcher's record of the call");
+        return route.starts_with("ring");
+    };
+    // Whether the companion of a graph of the call alone has a call to follow.
+    const auto followed = [&](bool ended) {
+        DecodeGraphDefinition graph;
+        graph.capture(
+            device.stream,
+            [&] {
+                if (ended) (void)WeightWalk::marks(device.stream, {}, false);
+                auto scope = workspace.scope();
+                generic::run(call, ops::LinearPolicy::AllowA8, &workspace, device.stream);
+            },
+            &walk);
+        DecodeGraphExecutable executable;
+        executable.instantiate(graph);
+        const auto before = walk.totals().launches;
+        executable.launch(device.stream);
+        return walk.totals().launches > before;
+    };
+    expect(!generic::ring_verify_route(problem, weight, kTokens, false),
+           "a matrix of too little work for the tile alone");
+    if (weight_walk_rule(device.device_class())) {
+        expect(followed(false) && on_the_tile(),
+               "a companion's calls are the tile's, whatever their work");
+    }
+    expect(!followed(true) && !on_the_tile(), "but not once it has ended");
+}
 
 // Behind other work on the graph's stream, longer than a companion waits: it begins with its graph.
 void check_behind(const DeviceContext& device) {
@@ -667,6 +753,7 @@ void check_rule() {
 } // namespace
 
 int main() {
+    const RouteRecord record;
     try {
         const DeviceContext device(0);
         check_rule();
@@ -690,6 +777,7 @@ int main() {
         check_last(device);
         check_crowded(device);
         check_passed(device);
+        check_dispatch(device);
         check_late(device);
         check_gives_up(device);
     } catch (const std::exception& error) {
