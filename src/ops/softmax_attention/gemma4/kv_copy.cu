@@ -79,7 +79,7 @@ void gemma4_kv_copy_launch(const Gemma4KvMove& from, const Gemma4KvMove& to,
     args.heads     = from.kv_heads;
     // A row is a power of two of words, at most 64 of them: a block's words are whole rows.
     const std::int32_t block_rows =
-        kCopyBlock * kCopyWords * static_cast<std::int32_t>(sizeof(uint4)) / args.row_bytes;
+        kCopyBlock * static_cast<std::int32_t>(sizeof(uint4)) / args.row_bytes;
     const dim3 grid(1 + (rows - 1) / block_rows, args.heads, 2);
     gemma4_kv_copy_kernel<<<grid, kCopyBlock, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
