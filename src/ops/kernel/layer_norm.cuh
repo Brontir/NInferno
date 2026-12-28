@@ -131,4 +131,107 @@ __global__ void layer_norm_kernel(const __nv_bfloat16* x, const __nv_bfloat16* w
     }
 }
 
+// Preserve the existing Welford tree. The 1152-wide route visits
+// adjacent pairs in a warp. The other widths visit one element per
+// lane per pass and merge 256 equally populated subtrees.
+template <int D, int Block>
+__global__ void bias_residual_layer_norm_kernel(__nv_bfloat16* x, const __nv_bfloat16* projected,
+                                                const __nv_bfloat16* branch_bias,
+                                                const __nv_bfloat16* weight,
+                                                const __nv_bfloat16* bias, float eps,
+                                                __nv_bfloat16* out, int tokens) {
+    constexpr bool warp = D == 1152;
+    constexpr int lanes = warp ? 32 : Block;
+    constexpr int per   = warp ? 2 : 1;
+    constexpr int count = D / lanes;
+    const int lane      = threadIdx.x % lanes;
+    const auto row      = std::int64_t(blockIdx.x) * (Block / lanes) + threadIdx.x / lanes;
+    if (row >= tokens) return;
+    const auto base = row * D;
+    __nv_bfloat162 pairs[warp ? count / 2 : 1];
+    __nv_bfloat16 values[warp ? 1 : count];
+    LayerNormMoments local{0.f, 0.f, 0};
+    if constexpr (warp) {
+        const auto pair = [](auto* p) { return reinterpret_cast<const __nv_bfloat162*>(p); };
+#pragma unroll
+        for (int j = 0; j < count / 2; ++j) {
+            const int i  = lane + 32 * j;
+            const auto a = __bfloat1622float2(pair(projected)[base / 2 + i]);
+            const auto b = __bfloat1622float2(pair(branch_bias)[i]);
+            const auto r = __bfloat1622float2(pair(x)[base / 2 + i]);
+            const auto u = __bfloat1622float2(__floats2bfloat162_rn(a.x + b.x, a.y + b.y));
+            pairs[j]     = __floats2bfloat162_rn(r.x + u.x, r.y + u.y);
+            reinterpret_cast<__nv_bfloat162*>(x)[base / 2 + i] = pairs[j];
+            const auto v                                       = __bfloat1622float2(pairs[j]);
+            layer_norm_update(local, v.x);
+            layer_norm_update(local, v.y);
+        }
+    } else {
+#pragma unroll
+        for (int j = 0; j < count; ++j) {
+            const int i       = (lane + lanes * (j / per)) * per + j % per;
+            const auto branch = __float2bfloat16_rn(__bfloat162float(projected[base + i]) +
+                                                    __bfloat162float(branch_bias[i]));
+            values[j] =
+                __float2bfloat16_rn(__bfloat162float(x[base + i]) + __bfloat162float(branch));
+            x[base + i] = values[j];
+            layer_norm_update(local, __bfloat162float(values[j]));
+        }
+    }
+    __shared__ float2 parts[lanes];
+    if constexpr (!warp) {
+        parts[lane] = make_float2(local.mean, local.m2);
+        __syncthreads();
+#pragma unroll
+        for (int step = lanes / 2; step >= 32; step >>= 1) {
+            if (lane < step) {
+                const float2 b    = parts[lane + step];
+                const float delta = b.x - local.mean;
+                local.mean += delta * .5f;
+                local.m2    = local.m2 + b.y + delta * delta * (float(D) / float(4 * step));
+                parts[lane] = make_float2(local.mean, local.m2);
+            }
+            __syncthreads();
+        }
+    }
+    if (lane < 32) {
+#pragma unroll
+        for (int step = 16; step > 0; step >>= 1) {
+            const float delta = __shfl_down_sync(0xffffffffu, local.mean, step) - local.mean;
+            const float m2    = __shfl_down_sync(0xffffffffu, local.m2, step);
+            local.mean += delta * .5f;
+            local.m2 = local.m2 + m2 + delta * delta * (float(D) / float(4 * step));
+        }
+    }
+    float mean, inv;
+    if constexpr (warp) {
+        mean = __shfl_sync(0xffffffffu, local.mean, 0);
+        inv  = rsqrtf(__shfl_sync(0xffffffffu, local.m2, 0) / float(D) + eps);
+    } else {
+        if (lane == 0) parts[0] = make_float2(local.mean, rsqrtf(local.m2 / float(D) + eps));
+        __syncthreads();
+        mean = parts[0].x;
+        inv  = parts[0].y;
+    }
+    if constexpr (warp) {
+#pragma unroll
+        for (int j = 0; j < count / 2; ++j) {
+            const int i  = lane + 32 * j;
+            const auto v = __bfloat1622float2(pairs[j]);
+            const auto w = __bfloat1622float2(reinterpret_cast<const __nv_bfloat162*>(weight)[i]);
+            const auto b = __bfloat1622float2(reinterpret_cast<const __nv_bfloat162*>(bias)[i]);
+            reinterpret_cast<__nv_bfloat162*>(out)[base / 2 + i] = __floats2bfloat162_rn(
+                (v.x - mean) * inv * w.x + b.x, (v.y - mean) * inv * w.y + b.y);
+        }
+    } else {
+#pragma unroll
+        for (int j = 0; j < count; ++j) {
+            const int i   = (lane + lanes * (j / per)) * per + j % per;
+            const float v = (__bfloat162float(values[j]) - mean) * inv;
+            out[base + i] =
+                __float2bfloat16_rn(v * __bfloat162float(weight[i]) + __bfloat162float(bias[i]));
+        }
+    }
+}
+
 } // namespace ninferno::ops

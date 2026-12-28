@@ -2271,3 +2271,47 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFQ01. Consume the updated Qwen vision residual in LayerNorm
+- **Regime.** Each Qwen vision block applies a BF16 branch bias, a
+  rounded residual add and LayerNorm before the next projection.
+- **Law.** Keep the rounded residual values live through the corresponding
+  Welford merge, keeping the per-lane visitation order. This removes one
+  full read of the stream and one launch against the already fused
+  add_bias_residual in 37ef88e3e with LayerNorm in cc4403641.
+- **Frozen prediction.** 1.1–1.35× at D=1152 from 100 to 2304 patches.
+- **Acceptance.** Require identical normalized and residual planes, no
+  extra workspace, ≥1.05× on multiple GPU generations and no repeated
+  losses above 3% on enabled geometries.
+- **Follow-up.** The 768/1024 CTA gains at least 38% on RTX 4070 Ti.
+  A scalar version of the 1152-wide warp lost 44% on large grids.
+  Load and store BF16 pairs to reduce live values while retaining each
+  Welford step. Expect 1.05–1.2× at 1152.
+- **Cross-device revision.** BF16 pairs restored throughput, but the
+  long Welford chain lost 4–7% at D=1152 through 37 rows on GV100.
+  Keep short 1152 grids below 64 rows on the previous path. Add 64
+  and 80 rows as boundary checks. Expect 1.0–1.2× at the boundary.
+- **CTA granularity.** At 2304 patches and D=1152, RTX 5070 Ti
+  repeated a 0.962× loss with four warps per CTA while eight other
+  GPUs gained. Try two independent rows per CTA instead to reduce
+  resource quantization on that serial Welford chain.
+- **Observed.** 576 patches, including branch bias, residual update and next LayerNorm.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the previously optimized add_bias_residual from 37ef88e3e plus the selected LayerNorm in cc4403641. Last column
+  is the minimum ratio across all 38 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | 1024 features (μs) | A/B | 1152 features (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 13.600 → 7.424 | 1.832× | 18.048 → 13.408 | 1.346× | 1.020× |
+| RTX 2080 Ti | 12.296 → 7.325 | 1.679× | 12.874 → 9.699 | 1.327× | 1.077× |
+| RTX 3090 | 9.664 → 5.916 | 1.634× | 10.112 → 8.320 | 1.215× | 0.992× |
+| RTX 4060 Ti | 9.244 → 5.782 | 1.599× | 8.574 → 6.199 | 1.383× | 1.009× |
+| RTX 4070 Ti | 7.419 → 5.010 | 1.481× | 8.416 → 6.784 | 1.241× | 1.126× |
+| RTX 4070 Ti SUPER | 7.296 → 4.923 | 1.482× | 8.480 → 6.784 | 1.250× | 1.122× |
+| RTX 4090 | 5.725 → 3.616 | 1.583× | 8.345 → 6.912 | 1.207× | 1.122× |
+| RTX 5070 Ti | 7.168 → 4.608 | 1.556× | 8.694 → 7.040 | 1.235× | 0.975× |
+| RTX 5090 | 5.367 → 3.548 | 1.513× | 8.448 → 7.415 | 1.139× | 1.088× |
+
+- **Decision.** Produce the next LayerNorm after adding the rounded biased branch. Keep a warp per 1152-wide row, loading BF16 pairs. A CTA handles 768 and 1024 features. Both routes preserve the original Welford merge order, BF16 branch and BF16 residual rounding. The previous call chain handles unsupported shapes, 1152-wide rows below 64 patches and overlapping scratch intervals. The model still owns identical workspace regions. The benchmark includes disjoint layouts only. At 1152 channels on RTX 5070 Ti the slowest case regresses by 2.5% at 2304 patches. Checked byte equality of every updated BF16 residual and every normalized output across patch counts and aligned row widths.

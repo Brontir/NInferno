@@ -23,4 +23,12 @@ namespace ninferno::ops {
 void layer_norm(const Tensor& x, const Tensor& weight, const Tensor& bias, float eps, Tensor& out,
                 cudaStream_t stream);
 
+/// Add a BF16-rounded biased branch to the residual x, then normalize
+/// its BF16 sum. Matrices [D,T] and vectors [D] must be contiguous BF16.
+/// Refuses unsupported geometry or overlap without launching.
+[[nodiscard]] bool try_bias_residual_layer_norm(Tensor& x, const Tensor& projected,
+                                                const Tensor& branch_bias, const Tensor& weight,
+                                                const Tensor& bias, float eps, Tensor& out,
+                                                cudaStream_t stream);
+
 } // namespace ninferno::ops
