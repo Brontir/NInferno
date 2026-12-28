@@ -446,11 +446,17 @@ __device__ __forceinline__ int sparse_moe_block_inclusive_scan(int value, int* t
 // assignments and job count fit in 16 bits, including the inclusive endpoint.
 constexpr int kIndexedRouteTiles = 2 * kExperts / (kTopK * kSparseMoeRouteTileTokens);
 
+// One wave of assignments fits the first row of the tile-bases workspace.
+// A live expert's id and first assignment both fit in one byte.
+constexpr int kCompactRouteTokens = kExperts / kTopK;
+static_assert(kExperts == 256 && kCompactRouteTokens == 32);
+static_assert(kCompactRouteTokens % kSparseMoeRouteTileTokens == 0);
+
 __global__ __launch_bounds__(kExpertThreads) void sparse_moe_scan_index_kernel(
     const int* tile_counts, int* __restrict__ tile_bases, int* __restrict__ expert_offsets,
     int* __restrict__ route_job_experts, int* __restrict__ route_job_columns,
     int* __restrict__ route_job_count, int route_tiles, int job_bn, int tokens, const int* ids,
-    const int* local_rank, int* packed_index, int* packed_token) {
+    const int* local_rank, int* packed_index, int* packed_token, bool compact) {
     static_assert(kExpertThreads == kExperts && 2 * kExperts < 32768);
     __shared__ int map[kIndexedRouteTiles * kExperts];
     __shared__ int totals[kExperts / 32];
@@ -471,7 +477,7 @@ __global__ __launch_bounds__(kExpertThreads) void sparse_moe_scan_index_kernel(
     for (int i = 0; i < kIndexedRouteTiles; ++i) {
         if (i < route_tiles) {
             const int at   = i * kExperts + e;
-            tile_bases[at] = base + prior[i];
+            if (!compact) { tile_bases[at] = base + prior[i]; }
             map[at]        = base + prior[i];
         }
     }
@@ -493,6 +499,15 @@ __global__ __launch_bounds__(kExpertThreads) void sparse_moe_scan_index_kernel(
             packed_index[at]     = packed;
             packed_token[packed] = token;
         }
+    }
+    // The map was built from shared bases. A short indexed route needs no
+    // further tile bases, so its first 256 words can describe the work list.
+    // One job per nonempty expert: at most one assignment per token and a
+    // 64-column scan. The live entries and the sentinel tail are disjoint.
+    if (compact) {
+        if (count != 0) { tile_bases[job] = e | (base << 8) | (count << 16); }
+        if (e >= touched && e < tokens * kTopK) { tile_bases[e] = 0; }
+        return;
     }
     for (int j = 0; j < jobs; ++j) {
         route_job_experts[job + j] = e;
@@ -1501,10 +1516,9 @@ __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict
     store_vec(dst + 4, make_float4(values[4], values[5], values[6], values[7]));
 }
 
-// A route job is one column tile of one expert, so every routed schedule's token tile has to be the
-// job width exactly: wider, and one job would cover two tiles of which only one would run.
-// The value is the job width of every non-NVFP4 plan too through the launcher's `nvfp4` branch,
-// so the constant is defined unconditionally; the schedules that prove it are NVFP4-only.
+// The NVFP4 scan divides each expert's assignments into 64-column jobs.
+// The short indexed path below may use a narrower tile only when all of an
+// expert's assignments are guaranteed to fit that tile.
 constexpr int kNvfp4JobColumns = 64;
 
 #ifndef NINFERNO_WITHOUT_NVFP4  // NVFP4 expert banks: Blackwell-only schedule and kernel code
@@ -1540,6 +1554,13 @@ using Nvfp4RoutedDownSmallTSchedule   = Nvfp4A4MmaSchedule<64, 64, 128, 2, 2, 2,
 // tokens, so a whole call never has two.
 constexpr int kNvfp4RoutedSmallTokens = 2;
 
+// The router's top eight are distinct. With at most T assignments per expert,
+// the short gate/up tiles cover the whole job even on a concentrated route.
+using Nvfp4CompactGate16 = Nvfp4A4MmaSchedule<16, 64, 128, 1, 4, 3, 4>;
+using Nvfp4CompactGate32 = Nvfp4A4MmaSchedule<32, 64, 128, 2, 2, 3, 4>;
+static_assert(Nvfp4CompactGate32::kBlockTokens == kCompactRouteTokens);
+static_assert(kCompactRouteTokens <= kNvfp4JobColumns);
+
 // One divisor per source matrix, taken from the row the value belongs to. The routed planes are
 // stacks of separately quantised matrices - gate and up of an expert were quantised apart, so the
 // stride is half an expert's gate/up rows - and a stack of one carries its reciprocal directly,
@@ -1558,6 +1579,29 @@ struct Nvfp4SourceDivisorEpilogue {
         if (divisors == nullptr) { return value * uniform; }
         const int index = shift >= 0 ? (row >> shift) : (row / divisor_rows);
         return value * __frcp_rn(divisors[index]);
+    }
+};
+
+// A checkpoint's routed gate and up were quantized independently. Each
+// branch spans 512 rows, down spans all 2048. A tile never crosses experts.
+template <bool GateUp>
+struct Nvfp4RoutedTileDivisor {
+    const float* __restrict__ divisors;
+    float first  = 0.0F;
+    float second = 0.0F;
+
+    template <class Jobs>
+    __device__ __forceinline__ void bind(const Jobs& jobs) {
+        const int e     = jobs.expert();
+        const int index = GateUp ? 2 * e : e;
+        first           = __frcp_rn(divisors[index]);
+        if constexpr (GateUp) { second = __frcp_rn(divisors[index + 1]); }
+    }
+
+    __device__ __forceinline__ float apply(std::int32_t row, std::int32_t, float value) const {
+        static_assert((kIntermediate & (kIntermediate - 1)) == 0);
+        const float factor = GateUp && (row & kIntermediate) ? second : first;
+        return value * factor;
     }
 };
 
@@ -1589,11 +1633,63 @@ struct Nvfp4Jobs {
     __device__ __forceinline__ int column_base() const { return columns[blockIdx.y]; }
 
     __device__ __forceinline__ bool live() const { return static_cast<int>(blockIdx.y) < count[0]; }
+
+    __device__ __forceinline__ int begin(const int* offsets) const { return offsets[expert()]; }
+
+    __device__ __forceinline__ int size(const int* offsets) const {
+        const int e = expert();
+        return offsets[e + 1] - offsets[e];
+    }
 };
 
-template <int BlockM>
+// A compact record is always initialized, even past the live count. Those
+// sentinel records have zero size, so neither source lookup runs for them.
+struct Nvfp4CompactJobs {
+    const int* __restrict__ records;
+
+    int cached      = 0;
+    int code_token  = 0;
+    int scale_token = 0;
+
+    __device__ __forceinline__ int gather(int column) const {
+        return column == static_cast<int>(threadIdx.x) ? scale_token : code_token;
+    }
+
+    template <class Schedule, class Tokens, class Output, class Rows>
+    __device__ __forceinline__ void bind(Tokens& tokens, Output& output, Rows& rows) {
+        cached = records[blockIdx.y];
+        if constexpr (requires { tokens.packed_token; }) {
+            // One source for codes, one for scales; both stay put over K.
+            static_assert(Schedule::kBlockTokens * Schedule::kSegmentsPerRow <= Schedule::kThreads);
+            static_assert(Schedule::kK64PerStage <= 4);
+            const int c    = static_cast<int>(threadIdx.x) / Schedule::kSegmentsPerRow;
+            const int s    = static_cast<int>(threadIdx.x);
+            const int n    = size(nullptr);
+            const int base = begin(nullptr);
+            code_token     = c < n ? tokens.packed_token[base + c] : 0;
+            scale_token    = s < n ? tokens.packed_token[base + s] : 0;
+        }
+        tokens.jobs = *this;
+        output.jobs = *this;
+        if constexpr (requires { rows.jobs; }) { rows.jobs = *this; }
+    }
+
+    __device__ __forceinline__ int record() const { return cached; }
+
+    __device__ __forceinline__ int expert() const { return record() & 255; }
+
+    __device__ __forceinline__ int column_base() const { return 0; }
+
+    __device__ __forceinline__ bool live() const { return record() != 0; }
+
+    __device__ __forceinline__ int begin(const int*) const { return (record() >> 8) & 255; }
+
+    __device__ __forceinline__ int size(const int*) const { return record() >> 16; }
+};
+
+template <int BlockM, class Jobs>
 struct Nvfp4RoutedRaster {
-    Nvfp4Jobs jobs;
+    Jobs jobs;
 
     __device__ __forceinline__ void blocks(int& block_row, int& block_token) const {
         block_row   = static_cast<int>(blockIdx.x);
@@ -1606,9 +1702,9 @@ struct Nvfp4RoutedRaster {
 // `down` weight rows are contiguous inside an expert, so folding the expert's row base into the
 // block row lets the stock identity row policy and the stock contiguous scale staging address
 // the plane without knowing about routing.
-template <int BlockM, int BlockN>
+template <int BlockM, int BlockN, class Jobs>
 struct Nvfp4RoutedDownRaster {
-    Nvfp4Jobs jobs;
+    Jobs jobs;
 
     __device__ __forceinline__ void blocks(int& block_row, int& block_token) const {
         block_row   = jobs.expert() * (kHidden / BlockN) + static_cast<int>(blockIdx.x);
@@ -1618,13 +1714,13 @@ struct Nvfp4RoutedDownRaster {
     __device__ __forceinline__ bool live() const { return jobs.live(); }
 };
 
-template <int RowsPerBranch>
+template <int RowsPerBranch, class Jobs>
 struct Nvfp4ExpertGateUpRows {
     static constexpr bool kContiguous   = false;
     static constexpr bool kPaired       = true;
     static constexpr int kRowsPerBranch = RowsPerBranch;
 
-    Nvfp4Jobs jobs;
+    Jobs jobs;
 
     __device__ __forceinline__ int weight_row(int row_begin, int local_row, int) const {
         const int within = row_begin + (local_row & (kRowsPerBranch - 1)) +
@@ -1635,35 +1731,35 @@ struct Nvfp4ExpertGateUpRows {
 
 // The chunk's activation plane is shared by every expert; the route decides which rows this
 // expert reads and how many there are.
+template <class Jobs>
 struct Nvfp4RoutedGatherTokens {
     const int* __restrict__ packed_token;
     const int* __restrict__ expert_offsets;
-    Nvfp4Jobs jobs;
+    Jobs jobs;
 
     __device__ __forceinline__ int source_token(int column) const {
-        return packed_token[expert_offsets[jobs.expert()] + column];
+        if constexpr (requires { jobs.gather(column); }) {
+            return jobs.gather(column);
+        } else {
+            return packed_token[jobs.begin(expert_offsets) + column];
+        }
     }
 
-    __device__ __forceinline__ int active_tokens(int) const {
-        const int expert = jobs.expert();
-        return expert_offsets[expert + 1] - expert_offsets[expert];
-    }
+    __device__ __forceinline__ int active_tokens(int) const { return jobs.size(expert_offsets); }
 };
 
 // `down` reads what gate/up wrote, which is already in route order, so this is an offset rather
 // than a lookup.
+template <class Jobs>
 struct Nvfp4RoutedPackedTokens {
     const int* __restrict__ expert_offsets;
-    Nvfp4Jobs jobs;
+    Jobs jobs;
 
     __device__ __forceinline__ int source_token(int column) const {
-        return expert_offsets[jobs.expert()] + column;
+        return jobs.begin(expert_offsets) + column;
     }
 
-    __device__ __forceinline__ int active_tokens(int) const {
-        const int expert = jobs.expert();
-        return expert_offsets[expert + 1] - expert_offsets[expert];
-    }
+    __device__ __forceinline__ int active_tokens(int) const { return jobs.size(expert_offsets); }
 };
 
 union Nvfp4Bf16Pair {
@@ -1727,29 +1823,31 @@ __device__ __forceinline__ void nvfp4_store_half_group(std::uint8_t* codes, std:
     if (half == 0) { scales[packed * row_stride_scales + (group_row >> 4)] = scale; }
 }
 
+template <class Jobs>
 struct Nvfp4RoutedGateUpOutput {
     std::uint8_t* codes;
     std::uint8_t* scales;
     const int* __restrict__ expert_offsets;
-    Nvfp4Jobs jobs;
+    Jobs jobs;
     float divisor;
 
     __device__ __forceinline__ void store_pair_vector(std::int32_t row, std::int32_t column,
                                                       uint4 gate, uint4 up) const {
-        const std::int64_t packed = expert_offsets[jobs.expert()] + column;
+        const std::int64_t packed = jobs.begin(expert_offsets) + column;
         nvfp4_store_half_group(codes, scales, kIntermediate / 2, kIntermediate / 16, packed, row,
                                gate, up, divisor);
     }
 };
 
+template <class Jobs>
 struct Nvfp4RoutedDownOutput {
     __nv_bfloat16* data;
     const int* __restrict__ expert_offsets;
-    Nvfp4Jobs jobs;
+    Jobs jobs;
 
     __device__ __forceinline__ void store_vector(std::int32_t row, std::int32_t column,
                                                  uint4 values) const {
-        const std::int64_t packed = expert_offsets[jobs.expert()] + column;
+        const std::int64_t packed = jobs.begin(expert_offsets) + column;
         store_vec(data + packed * kHidden + (row & (kHidden - 1)), values);
     }
 };
@@ -1840,8 +1938,9 @@ void launch_sparse_moe_prefill_nvfp4(const __nv_bfloat16* input, const SparseMoe
                                      const int* packed_index, const float* alpha,
                                      const float* shared_scale, __nv_bfloat16* grouped_io,
                                      float* /*routed_sum*/, Nvfp4PrefillPlanes planes,
-                                     cudaStream_t stream) {
-    const Nvfp4Jobs jobs{route_job_experts, route_job_columns, route_job_count};
+                                     const int* compact_jobs, cudaStream_t stream) {
+    const Nvfp4Jobs index_jobs{route_job_experts, route_job_columns, route_job_count};
+    const Nvfp4CompactJobs short_jobs{compact_jobs};
 
     // One quantisation of the chunk serves both the routed and the shared gate/up. Below the
     // small-token threshold the router has already produced it on its way out, except under
@@ -1864,24 +1963,34 @@ void launch_sparse_moe_prefill_nvfp4(const __nv_bfloat16* input, const SparseMoe
         // Alpha keeps only what the whole plane shares; the row's own divisor is the epilogue's.
         const float scale = 1.0F / weights.routed_gate_up.input_scale_divisor;
         const Nvfp4SourceDivisorEpilogue epilogue = nvfp4_divisor_epilogue(weights.routed_gate_up);
-        const Nvfp4RoutedGatherTokens token_policy{packed_token, offsets, jobs};
-        const Nvfp4RoutedGateUpOutput output{planes.routed_codes, planes.routed_scales, offsets,
-                                             jobs, weights.routed_down.input_scale_divisor};
-        const auto launch = [&](auto tag) {
+        const auto launch = [&](auto tag, auto jobs, int grid_jobs, auto tile_epilogue) {
+            using Jobs = decltype(jobs);
+            const Nvfp4RoutedGatherTokens<Jobs> token_policy{packed_token, offsets, jobs};
+            const Nvfp4RoutedGateUpOutput<Jobs> output{planes.routed_codes, planes.routed_scales,
+                                                       offsets, jobs,
+                                                       weights.routed_down.input_scale_divisor};
             using Schedule          = typename decltype(tag)::type;
             constexpr int kPairRows = Schedule::kBlockRows / 2;
-            using Rows              = Nvfp4ExpertGateUpRows<kPairRows>;
-            using Raster            = Nvfp4RoutedRaster<Schedule::kBlockTokens>;
-            const dim3 grid(kIntermediate / kPairRows, max_route_jobs);
+            using Rows              = Nvfp4ExpertGateUpRows<kPairRows, Jobs>;
+            using Raster            = Nvfp4RoutedRaster<Schedule::kBlockTokens, Jobs>;
+            const dim3 grid(kIntermediate / kPairRows, grid_jobs);
             launch_nvfp4_a4_mma_geometry<Schedule, Nvfp4RoutedGateUpGeometry>(
                 grid, chunk, static_cast<const std::uint8_t*>(weights.routed_gate_up.qdata),
                 static_cast<const std::uint8_t*>(weights.routed_gate_up.scales), assignments, scale,
-                epilogue, output, Rows{jobs}, token_policy, Raster{jobs}, stream);
+                tile_epilogue, output, Rows{jobs}, token_policy, Raster{jobs}, stream);
         };
-        if (tokens <= kNvfp4RoutedSmallTokens) {
-            launch(Nvfp4ScheduleTag<Nvfp4RoutedGateUpSmallTSchedule>{});
+        if (compact_jobs) {
+            const Nvfp4RoutedTileDivisor<true> tile{epilogue.divisors};
+            if (tokens <= Nvfp4CompactGate16::kBlockTokens) {
+                launch(Nvfp4ScheduleTag<Nvfp4CompactGate16>{}, short_jobs, assignments, tile);
+            } else {
+                launch(Nvfp4ScheduleTag<Nvfp4CompactGate32>{}, short_jobs, assignments, tile);
+            }
+        } else if (tokens <= kNvfp4RoutedSmallTokens) {
+            launch(Nvfp4ScheduleTag<Nvfp4RoutedGateUpSmallTSchedule>{}, index_jobs, max_route_jobs,
+                   epilogue);
         } else {
-            launch(Nvfp4ScheduleTag<Nvfp4RoutedSchedule>{});
+            launch(Nvfp4ScheduleTag<Nvfp4RoutedSchedule>{}, index_jobs, max_route_jobs, epilogue);
         }
         CUDA_CHECK(cudaGetLastError());
     }
@@ -1889,21 +1998,27 @@ void launch_sparse_moe_prefill_nvfp4(const __nv_bfloat16* input, const SparseMoe
     {
         const float scale                         = 1.0F / weights.routed_down.input_scale_divisor;
         const Nvfp4SourceDivisorEpilogue epilogue = nvfp4_divisor_epilogue(weights.routed_down);
-        const Nvfp4RoutedPackedTokens token_policy{offsets, jobs};
-        const Nvfp4RoutedDownOutput output{grouped_io, offsets, jobs};
-        const auto launch = [&](auto tag) {
+        const auto launch = [&](auto tag, auto jobs, int grid_jobs, auto tile_epilogue) {
+            using Jobs = decltype(jobs);
+            const Nvfp4RoutedPackedTokens<Jobs> token_policy{offsets, jobs};
+            const Nvfp4RoutedDownOutput<Jobs> output{grouped_io, offsets, jobs};
             using Schedule = typename decltype(tag)::type;
-            using Raster   = Nvfp4RoutedDownRaster<Schedule::kBlockTokens, Schedule::kBlockRows>;
-            const dim3 grid(kHidden / Schedule::kBlockRows, max_route_jobs);
+            using Raster =
+                Nvfp4RoutedDownRaster<Schedule::kBlockTokens, Schedule::kBlockRows, Jobs>;
+            const dim3 grid(kHidden / Schedule::kBlockRows, grid_jobs);
             launch_nvfp4_a4_mma_geometry<Schedule, Nvfp4RoutedDownGeometry>(
                 grid, routed_middle, static_cast<const std::uint8_t*>(weights.routed_down.qdata),
                 static_cast<const std::uint8_t*>(weights.routed_down.scales), assignments, scale,
-                epilogue, output, Nvfp4IdentityRows{}, token_policy, Raster{jobs}, stream);
+                tile_epilogue, output, Nvfp4IdentityRows{}, token_policy, Raster{jobs}, stream);
         };
-        if (tokens <= kNvfp4RoutedSmallTokens) {
-            launch(Nvfp4ScheduleTag<Nvfp4RoutedDownSmallTSchedule>{});
+        if (compact_jobs) {
+            launch(Nvfp4ScheduleTag<Nvfp4RoutedSchedule>{}, short_jobs, assignments,
+                   Nvfp4RoutedTileDivisor<false>{epilogue.divisors});
+        } else if (tokens <= kNvfp4RoutedSmallTokens) {
+            launch(Nvfp4ScheduleTag<Nvfp4RoutedDownSmallTSchedule>{}, index_jobs, max_route_jobs,
+                   epilogue);
         } else {
-            launch(Nvfp4ScheduleTag<Nvfp4RoutedSchedule>{});
+            launch(Nvfp4ScheduleTag<Nvfp4RoutedSchedule>{}, index_jobs, max_route_jobs, epilogue);
         }
         CUDA_CHECK(cudaGetLastError());
     }
@@ -2090,11 +2205,19 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
         const int routed_down_blocks = std::min(routed_down_work, kPrefillMaxBlocks);
         const bool index_in_scan =
             needs_packed_token && !adaptive && !fused_route && route_tiles <= kIndexedRouteTiles;
+        // The compact epilogues expect one source divisor per branch. Other
+        // strides, sliced tails using fused selection, and long routes keep
+        // their original work lists and generic divisor addressing.
+        const bool compact = nvfp4 && index_in_scan && tokens <= kCompactRouteTokens &&
+                             weights.routed_gate_up.weight_divisors != nullptr &&
+                             weights.routed_gate_up.weight_divisor_rows == kIntermediate &&
+                             weights.routed_down.weight_divisors != nullptr &&
+                             weights.routed_down.weight_divisor_rows == kHidden;
         if (index_in_scan) {
             sparse_moe_scan_index_kernel<<<1, kExpertThreads, 0, stream>>>(
                 tile_counts, tile_bases, offsets, route_job_experts, route_job_columns,
                 route_job_count, route_tiles, route_job_bn, tokens, ids, local_rank, packed_index,
-                packed_token);
+                packed_token, compact);
         } else if (!fused_route) {
             // One, two or four contiguous partitions of the tile history.
             // Unit-stride loads per expert row at every partition count.
@@ -2150,7 +2273,8 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
             launch_sparse_moe_prefill_nvfp4(
                 input, weights, output, tokens, assignments, max_route_jobs, packed_token, offsets,
                 route_job_experts, route_job_columns, route_job_count, packed_index, alpha,
-                shared_scale, grouped_io, routed_sum, planes, stream);
+                shared_scale, grouped_io, routed_sum, planes, compact ? tile_bases : nullptr,
+                stream);
 #endif
             continue;
         }

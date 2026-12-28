@@ -2408,3 +2408,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+## Short routed NVFP4 tiles with one descriptor per active expert
+
+- **Regime.** SparseMoe prefill with a 256-expert top-eight NVFP4 bank. Each token picks
+  each expert at most once. At 9 to 32 tokens, the indexed scan therefore has at most
+  256 assignments and one job per nonempty expert, starting at column zero. A 64-column
+  gate/up tile does at least twice as much tensor work as needed.
+- **Law.** Use 16 or 32 columns for gate/up. Pack the expert id, starting index and
+  assignment count in one word in place of tile bases that the indexed scan no longer
+  needs. A block reads it and the source of each activation segment once for the 16
+  gate/up K steps. Each gate/up block needs two divisors, each down block one. Keep
+  the FP32 reciprocal rounding and multiplication order, and keep the original down tile.
+- **Predictions recorded before each experiment.** Short tiles alone should speed up
+  gate/up by 5 to 30 percent and down by 2 to 15. Compact descriptors should give
+  1 to 8 and 3 to 12 percent respectively, binding the descriptor and source indices
+  another 3 to 10 and 0 to 5, and hoisting divisors 3 to 15 and 5 to 20. Require
+  identical outputs, no spills, no repeatable regression over one percent, and a
+  speedup of at least five percent against the best equivalent route on both native GPUs.
+- **Tradeoff.** Shortening both tiles regressed down for concentrated routing on the
+  RTX 5070 Ti. The divisor specialization alone gave under one percent on gate/up on
+  both boards. Evaluate the combined change with the original 64-column down tile.
