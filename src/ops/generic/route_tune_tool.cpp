@@ -775,6 +775,19 @@ int route_tune_main(int argc, char** argv) {
                     std::max(planned_ring, generic::executed_workspace_bytes(r, false, p.qtype, p.k,
                                                                              p.n, p.epilogue, t));
             }
+            // And the 16-bit tile's at every width this run times it at.
+            const generic::Route exact{generic::Family::RingMma, generic::kRingExact};
+            const bool exact_ring = p.compute == generic::ComputeClass::A16 && !measure_only &&
+                                    generic::ring_supports(p.qtype) && generic::ring_k(p.k) &&
+                                    generic::ring_on_device();
+            const auto exact_most =
+                std::min<std::int32_t>(t_max, generic::ring_pass_tokens(generic::kRingExact));
+            for (std::int32_t t = 1; exact_ring && t <= exact_most; ++t) {
+                planned_ring = std::max(planned_ring,
+                                        generic::ring_workspace_bytes(generic::kRingExact,
+                                                                      *format_facts(p.qtype).codec,
+                                                                      p.k, p.n, p.epilogue, t));
+            }
             DeviceArena workspace(
                 std::max<std::size_t>(
                     {planned_ring,
@@ -1023,8 +1036,14 @@ int route_tune_main(int argc, char** argv) {
                            generic::ggml_mmq_admits(w.weight, ops::LinearPolicy::AllowA8)) {
                     time_route({generic::Family::GgmlMmq, 0}, t);
                 }
+                // The 16-bit ring tile to one pass, whatever takes the call: timed, never tabled.
+                if (exact_ring && t <= exact_most &&
+                    generic::route_admits(exact, w.weight, ops::LinearPolicy::A16Only)) {
+                    time_route(exact, t);
+                }
                 // The int8 ring tile at every width it is a candidate at, timed and never tabled.
                 for (int i = 0; a8_sweep && i < generic::ring_schedule_count(); ++i) {
+                    if (exact_ring && i == generic::kRingExact) continue;
                     const generic::Route ring{generic::Family::RingMma,
                                               static_cast<std::uint8_t>(i)};
                     const generic::Problem a8{p.qtype, ops::LinearPolicy::AllowA8, p.n, p.k,
