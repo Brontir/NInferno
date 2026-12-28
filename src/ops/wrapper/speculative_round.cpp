@@ -370,4 +370,18 @@ void proposal_remap_token_ids(Tensor& proposal_tokens, const std::int32_t* id_ma
     detail::proposal_remap_token_ids_launch(proposal_tokens, id_map, n, stream);
 }
 
+void speculative_select_scatter_hidden(const Tensor& hidden, const Tensor& selectors,
+                                       const Tensor& destinations, Tensor& selected, Tensor& store,
+                                       cudaStream_t stream) {
+    constexpr const char* op = "speculative_select_scatter_hidden";
+    const auto rows = hidden.ne[0], batch = hidden.ne[2];
+    require_tensor3(hidden, DType::BF16, rows, hidden.ne[1], batch, op, "hidden");
+    require_vector(selectors, DType::I32, batch, op, "selectors");
+    require_vector(destinations, DType::I32, batch, op, "destinations");
+    require_matrix(selected, DType::BF16, rows, batch, op, "selected");
+    require_matrix(store, DType::BF16, rows, store.ne[1], op, "store");
+    detail::speculative_select_scatter_hidden_launch(hidden, selectors, destinations, selected,
+                                                     store, stream);
+}
+
 } // namespace ninferno::ops

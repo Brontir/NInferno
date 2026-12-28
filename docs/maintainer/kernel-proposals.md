@@ -11354,3 +11354,40 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 72 | 1.01 | 0.92 | 1.081 | 1.092 | 1.348 | 0.993 |
 | 5070 Ti | 72 | 0.94 | 0.81 | 1.132 | 1.160 | 1.469 | 0.998 |
 | 5090 | 72 | 0.98 | 0.80 | 1.118 | 1.153 | 1.466 | 0.994 |
+
+### WS41. Select and scatter the accepted hidden column in one launch
+
+- **Regime and law.** Dense and Qwen DFlash and the shared MTP verify tail select
+  one BF16 hidden column per request, then scatter it to the continuation slots.
+  Combining the two copies removes one kernel launch and one read of D*B values
+  while retaining both outputs. A 128-thread CTA moves 1024 features with aligned
+  vector accesses, otherwise use scalar 256-thread tiles.
+- **Prediction (frozen 2026-12-28).** Against WS18 (c8d55a07d) plus tiled scatter
+  BD06 (68d44842a), 0.35–0.80 for D=1024–16384, B=1–16 and T=2–32. Require >=1.05x
+  per target. Exact BF16 bits and unchanged non-destination slots, source, indices
+  and guards. Include odd widths, independently misaligned bases, invalid selectors,
+  larger batches and the packed WS18 threshold. No consistent >2% outside loss.
+
+- **GPU A/B.** WS18 plus BD06 vs fused selection. Two CUDA graph ABBA runs per board, 64
+  identical pairs or fused launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded, synthetic BF16 bit
+  patterns. The CPU oracle checks both outputs, untouched slots and guards, source
+  and both index arrays. Tests compare the two kernels as one operation with the
+  fused launch. No claim about end-to-end inference.
+- **Observed.** 567/567 target cells reached 1.05x.
+  Each board has 63 targets over 1024–16384 features, one to sixteen rows and
+  2–32 verify columns. The 38 controls cover odd sizes, each misaligned base,
+  invalid selectors and larger batches across the WS18 packing threshold.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 63 | 3.04 | 1.69 | 1.627 | 1.800 | 1.949 | 1.170 |
+| 2080 Ti | 63 | 2.68 | 1.37 | 1.756 | 1.984 | 2.247 | 1.360 |
+| 3090 | 63 | 2.14 | 1.21 | 1.581 | 1.788 | 1.912 | 1.260 |
+| 4060 Ti | 63 | 1.70 | 0.94 | 1.346 | 1.801 | 2.006 | 1.194 |
+| 4070 Ti | 63 | 1.65 | 0.91 | 1.479 | 1.792 | 2.020 | 1.263 |
+| 4070 Ti Super | 63 | 1.71 | 0.95 | 1.458 | 1.790 | 1.933 | 1.257 |
+| 4090 | 63 | 1.85 | 1.01 | 1.561 | 1.838 | 1.977 | 1.304 |
+| 5070 Ti | 63 | 1.63 | 0.95 | 1.491 | 1.729 | 1.909 | 1.202 |
+| 5090 | 63 | 1.70 | 0.99 | 1.612 | 1.735 | 1.903 | 1.269 |

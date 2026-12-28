@@ -1298,6 +1298,39 @@ int batched_select_hidden_case(int width, int batch) {
     return failures;
 }
 
+int select_scatter_case(int rows, int shift) {
+    constexpr int width = 8, batch = 4, capacity = 9;
+    const std::vector<std::int32_t> selectors{0, 7, 3, 6}, slots{6, 1, 7, 2};
+    std::vector<std::uint16_t> hidden(rows * width * batch + shift),
+        selected(rows * batch + shift, 0xdead), store(rows * capacity + shift, 0xbeef);
+    for (std::size_t i = 0; i < hidden.size(); ++i)
+        hidden[i] = static_cast<std::uint16_t>(i * 7919 + 71);
+    DeviceBuffer input = to_device(hidden), chosen = to_device(selectors), dest = to_device(slots);
+    GuardedDeviceBuffer out(selected.size() * 2), state(store.size() * 2);
+    initialize(out, selected);
+    initialize(state, store);
+    for (int b = 0; b < batch; ++b) {
+        auto first = hidden.begin() + shift + rows * (b * width + selectors[b]);
+        std::copy_n(first, rows, selected.begin() + shift + rows * b);
+        std::copy_n(first, rows, store.begin() + shift + rows * slots[b]);
+    }
+    Tensor selected_tensor(static_cast<std::uint16_t*>(out.data()) + shift, DType::BF16,
+                           {rows, batch});
+    Tensor store_tensor(static_cast<std::uint16_t*>(state.data()) + shift, DType::BF16,
+                        {rows, capacity});
+    DeviceContext context;
+    ops::speculative_select_scatter_hidden(
+        Tensor(static_cast<std::uint16_t*>(input.p) + shift, DType::BF16, {rows, width, batch}),
+        Tensor(chosen.p, DType::I32, {batch}), Tensor(dest.p, DType::I32, {batch}), selected_tensor,
+        store_tensor, context.stream);
+    context.synchronize();
+    return verify_exact("selected hidden", read<std::uint16_t>(out, selected.size()), selected) +
+           verify_exact("continuation slots", read<std::uint16_t>(state, store.size()), store) +
+           verify_exact("hidden unchanged", from_device<std::uint16_t>(input, hidden.size()),
+                        hidden) +
+           out.verify_guards("selected hidden") + state.verify_guards("continuation slots");
+}
+
 int remap_case(int token_count) {
     constexpr int map_size = 131072;
     std::vector<std::int32_t> id_map(map_size);
@@ -1345,6 +1378,9 @@ int transforms_conformance() {
     failures += remap_case(1);
     failures += remap_case(15);
     failures += remap_case(120);
+    failures += select_scatter_case(4096, 0);
+    failures += select_scatter_case(4096, 1);
+    failures += select_scatter_case(1027, 0);
     return failures;
 }
 

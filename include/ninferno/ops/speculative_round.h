@@ -353,4 +353,19 @@ void speculative_place_side_columns(Tensor& columns, const Tensor& lanes,
 void proposal_remap_token_ids(Tensor& proposal_tokens, const std::int32_t* id_map,
                               std::int32_t count, cudaStream_t stream);
 
+/**
+ * Op: speculative_select_scatter_hidden
+ *
+ * selected[:,b] = hidden[:,selectors[b],b]
+ * store[:,destinations[b]] = selected[:,b]
+ *
+ * Exact BF16 copies. Hidden [D,T,B], selected [D,B] and store [D,C] are contiguous
+ * and disjoint. Both indices are contiguous I32 [B]. Selectors are in [0,T), and
+ * the destination slots in [0,C) are distinct. All other slots remain unchanged.
+ * No workspace.
+ */
+void speculative_select_scatter_hidden(const Tensor& hidden, const Tensor& selectors,
+                                       const Tensor& destinations, Tensor& selected, Tensor& store,
+                                       cudaStream_t stream);
+
 } // namespace ninferno::ops
