@@ -161,7 +161,7 @@ int masked_dense(int rows, int width, bool full) {
     table.qdata    = data.p;
     Tensor a(aa.p, DType::I32, {batch}), l(ll.p, DType::I32, {batch}), v(vv.p, DType::I32, {batch});
     if (full) {
-        CUDA_CHECK(cudaMemset(v.data, 0xFF, vv.bytes));
+        vv.fill(0xFF);
         ops::full_masked_embedding(a, l, v, mask, table, ids, pos, out, nullptr);
     } else {
         ops::masked_embedding(a, l, v, mask, table, ids, pos, out, nullptr);
