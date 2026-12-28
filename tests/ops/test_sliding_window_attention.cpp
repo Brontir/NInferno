@@ -680,6 +680,10 @@ int qualify() {
         failures += run_case(legacy, 2, 2, 8194, 8194, Prefix::Mixed, true);
         failures += run_case(legacy, 8, 1, 65, 96, Prefix::Zero, true);
         failures += run_case(legacy, 8, 1, 4096, 4096, Prefix::Zero, true);
+        // Below, at and above 512 output rows on a 32-head ring.
+        for (int width : {7, 8, 9})
+            for (int live : {127, 255, 256, 257, 991, 1023, 1024})
+                failures += run_case(legacy, width, 2, live, 4096, Prefix::Full, true);
         failures += legacy.verify();
         Cache edge(4096, true);
         failures += run_case(edge, 2, 1, 4096, 4096, Prefix::Full, true);

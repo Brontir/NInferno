@@ -86,17 +86,15 @@ __launch_bounds__(WarpsPerCta * 32, 2) __global__
         split_capacity, scale, partial_acc, partial_m, partial_l, out);
 }
 
-template <class Geo, int Tokens, int KeyBlock, int WarpsPerBlock>
+template <class Geo, int Tokens, int KeyBlock, int WarpsPerBlock, bool Packed = false>
 __launch_bounds__(WarpsPerBlock * 32, 2) __global__ void sliding_window_attention_reduce_kernel(
     const float* __restrict__ partial_acc, const float* __restrict__ partial_m,
     const float* __restrict__ partial_l, const std::int32_t* __restrict__ positions,
     const std::int32_t* __restrict__ valid_columns, int window_mask, int max_context,
     int split_capacity, __nv_bfloat16* __restrict__ out) {
     static_assert(WarpsPerBlock >= 1 && WarpsPerBlock <= 8);
-    constexpr int MaxSplits = 32;
     constexpr unsigned Mask = 0xffffffffu;
     constexpr int Items     = Geo::D / 32; // a warp's lanes over one output row
-    __shared__ float weights[WarpsPerBlock][MaxSplits];
 
     const int warp       = static_cast<int>(threadIdx.x) >> 5;
     const int lane       = static_cast<int>(threadIdx.x) & 31;
@@ -127,22 +125,65 @@ __launch_bounds__(WarpsPerBlock * 32, 2) __global__ void sliding_window_attentio
     const int context_tiles = (context_count + KeyBlock - 1) / KeyBlock;
     const int active_splits = context_tiles > 0 ? min(context_tiles, split_capacity) : 1;
 
-    float local_m = -CUDART_INF_F;
-    for (int split = lane; split < active_splits; split += 32) {
-        local_m =
-            fmaxf(local_m, partial_m[context_query_stat_index<Tokens, Geo>(q_head, token, split)]);
-    }
-    const float global_m = warp_max<32>(local_m, Mask);
+    if constexpr (Packed) {
+        // A split launch caps its workspace at one warp of statistics.
+        // Read each live pair once and keep its weight in the owning lane.
+        const auto stat      = context_query_stat_index<Tokens, Geo>(q_head, token, lane);
+        const float m        = lane < active_splits ? partial_m[stat] : -CUDART_INF_F;
+        const float l        = lane < active_splits ? partial_l[stat] : 0.0f;
+        const float global_m = warp_max<32>(m, Mask);
+        const float weight   = lane < active_splits ? expf(m - global_m) : 0.0f;
+        const float global_l = warp_sum<32>(l * weight, Mask);
+        static_assert(Items == 2 || Items == 4);
+        using Slice = std::conditional_t<Items == 4, float4, float2>;
+        float numerator[Items]{};
+        // Issue adjacent components together. Each keeps its original ordered FMA chain.
+#pragma unroll 8
+        for (int split = 0; split < active_splits; ++split) {
+            const auto offset =
+                context_query_partial_index<Tokens, Geo>(q_head, lane * Items, token, split);
+            const auto v  = load_vec<Slice>(partial_acc + offset);
+            const float w = __shfl_sync(Mask, weight, split);
+            numerator[0] += v.x * w;
+            numerator[1] += v.y * w;
+            if constexpr (Items == 4) {
+                numerator[2] += v.z * w;
+                numerator[3] += v.w * w;
+            }
+        }
+        auto* dst = out + context_query_q_index<Geo>(q_head, lane * Items, token);
+#pragma unroll
+        for (int i = 0; i < Items; i++)
+            numerator[i] = global_l > 0.0f ? numerator[i] / global_l : 0.0f;
+        if ((reinterpret_cast<std::uintptr_t>(out) & (Items * 2 - 1)) == 0) {
+            const unsigned lo = pack_bf16x2(numerator[0], numerator[1]);
+            if constexpr (Items == 4)
+                store_vec(reinterpret_cast<uint2*>(dst),
+                          make_uint2(lo, pack_bf16x2(numerator[2], numerator[3])));
+            else
+                store_vec(reinterpret_cast<unsigned*>(dst), lo);
+        } else {
+#pragma unroll
+            for (int i = 0; i < Items; i++) dst[i] = __float2bfloat16(numerator[i]);
+        }
+    } else {
+        __shared__ float weights[WarpsPerBlock][32];
+        float local_m = -CUDART_INF_F;
+        for (int split = lane; split < active_splits; split += 32) {
+            local_m = fmaxf(local_m,
+                            partial_m[context_query_stat_index<Tokens, Geo>(q_head, token, split)]);
+        }
+        const float global_m = warp_max<32>(local_m, Mask);
 
-    float local_l = 0.0f;
-    for (int split = lane; split < active_splits; split += 32) {
-        const auto stat      = context_query_stat_index<Tokens, Geo>(q_head, token, split);
-        const float weight   = expf(partial_m[stat] - global_m);
-        weights[warp][split] = weight;
-        local_l += partial_l[stat] * weight;
-    }
-    const float global_l = warp_sum<32>(local_l, Mask);
-    __syncwarp(Mask);
+        float local_l = 0.0f;
+        for (int split = lane; split < active_splits; split += 32) {
+            const auto stat      = context_query_stat_index<Tokens, Geo>(q_head, token, split);
+            const float weight   = expf(partial_m[stat] - global_m);
+            weights[warp][split] = weight;
+            local_l += partial_l[stat] * weight;
+        }
+        const float global_l = warp_sum<32>(local_l, Mask);
+        __syncwarp(Mask);
 
 #pragma unroll
     for (int item = 0; item < Items; ++item) {
@@ -155,6 +196,7 @@ __launch_bounds__(WarpsPerBlock * 32, 2) __global__ void sliding_window_attentio
         }
         const float value = global_l > 0.0f ? numerator / global_l : 0.0f;
         out[context_query_q_index<Geo>(q_head, d, token)] = __float2bfloat16(value);
+    }
     }
 }
 

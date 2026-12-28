@@ -2271,3 +2271,56 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### NA06. Stream sliding ring numerators in a single trip
+
+- Gap-map regime and counted law. The ring merge loops over all splits two or four times with a shared weight round trip. One lane already owns each statistic at the plan limit of 32. Broadcast directly, issue adjacent values in one load and keep all sums live.
+- Prediction before timing. 1.3–2.8x speedup for split sliding-window attention at 8 to 32 live splits. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Each sliding-window split plan reserves at most 32 statistics. Let each lane
+keep its weight and broadcast it in the loop that accumulates all four D128
+components together. Keep the same warp reductions, per-component FMA order
+and division. The aligned store has a scalar fallback, tested with a one-BF16
+offset. This changes neither the ring producer nor the separate context
+attention merge.
+
+Sweep 16 and 32 heads, 1 to 16 queries, batches 1/4/8 and 2048/4096 windows.
+Include prefix truncation, invalid positions and short live contexts in long
+captures. N denotes the requested live count before invalid-lane masking.
+Only aligned stores are timed. Grids with more than 512 rows suffered up to
+21 percent losses in the pilot. D64 was near parity at long split counts.
+Keep both on the existing path. Even small grids have individual losses.
+The operator test adds split-panel tails across the grid boundary.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 2240 | 5.168 | 3.708 | 1.394× | 0.938× | 2140 | 86 |
+| 2080ti | 2240 | 3.825 | 2.877 | 1.329× | 0.968× | 2125 | 40 |
+| 3090 | 2240 | 3.652 | 2.762 | 1.322× | 0.944× | 2130 | 87 |
+| 4060ti | 2240 | 2.854 | 2.233 | 1.278× | 0.931× | 2023 | 98 |
+| 4070tis | 2240 | 2.924 | 2.226 | 1.314× | 0.935× | 2122 | 87 |
+| 4070ti | 2240 | 2.771 | 2.109 | 1.314× | 0.936× | 2123 | 89 |
+| 4090 | 2240 | 2.920 | 2.207 | 1.323× | 0.940× | 2152 | 74 |
+| 5070ti | 2240 | 2.996 | 2.088 | 1.435× | 0.994× | 2137 | 38 |
+| 5090 | 2240 | 3.108 | 2.096 | 1.483× | 0.963× | 2152 | 33 |
+| All | 20160 | 3.292 | 2.433 | 1.353× | 0.931× | 19104 | 632 |
+| 8 through 32 splits | 11808 | 3.613 | 2.700 | 1.338× | 0.931× | 11040 | 407 |
+| Full valid | 10080 | 3.514 | 2.593 | 1.355× | 0.977× | 9849 | 17 |
