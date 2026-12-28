@@ -9,6 +9,29 @@
 
 namespace ninferno::ops::detail {
 
+// One-byte heads dequantize eight values per item. The 128-column,
+// K64 tile has exactly one such item per lane with four m16n32
+// warps across each row group. Keep two activation buffers so the
+// next input copy can run alongside the next weight copy.
+template <int TileColumns, int BlockK, int Rows>
+struct M64ByteSchedule {
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    static constexpr int kActivationStages =
+        Rows == 64 && TileColumns == 128 && BlockK == 64 ? 2 : 1;
+#else
+    static constexpr int kActivationStages = 1;
+#endif
+    static constexpr int kColumnWarps  = kActivationStages == 2 ? 4
+                                         : TileColumns == 120   ? 3
+                                         : TileColumns <= 48    ? TileColumns / 8
+                                                                : 2;
+    static constexpr int kWarps        = 4 * kColumnWarps;
+    static constexpr int kThreads      = kWarps * 32;
+    static constexpr int kBlockColumns = TileColumns;
+    static_assert(kActivationStages == 1 || kThreads * 8 == 64 * BlockK);
+};
+
+
 // One warp reduces a 64-row tile. For wide, single-pass schedules, each
 // reducer serves at least eight columns. Prune after each compare-exchange
 // merge rather than ranking all 64 entries. Smaller schedules and the

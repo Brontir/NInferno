@@ -371,8 +371,8 @@ int run_full(QType qtype, const char* profile, const DeviceBuffer& hidden,
         }
     }
 
-    for (int graph_columns : {1,  8,  9,  16, 17, 24, 25, 32,  33,  48,  49, 64,
-                              65, 80, 81, 88, 89, 96, 97, 112, 113, 120, 129}) {
+    for (int graph_columns : {1,  8,  9,  16, 17, 24, 25,  32,  33,  48,  49,  64,  65,
+                              80, 81, 88, 89, 96, 97, 112, 113, 120, 121, 127, 128, 129}) {
         Tensor graph_hidden(hidden.p, DType::BF16, {kHidden, graph_columns});
         Tensor graph_ids(ids.p, DType::I32, {kTopK, graph_columns});
         Tensor graph_scores(scores.p, DType::FP32, {kTopK, graph_columns});
@@ -389,7 +389,7 @@ int run_full(QType qtype, const char* profile, const DeviceBuffer& hidden,
                                       expected);
     }
     failures += graph_scratch.verify_guards("graph workspace tail");
-    for (int columns : {3, 64, 128}) {
+    for (int columns : {3, 64, 121, 128}) {
         failures += verify_zero_ties(fixture, nullptr, nullptr, columns);
     }
     return failures;

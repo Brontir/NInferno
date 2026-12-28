@@ -19,14 +19,7 @@ namespace {
 constexpr int kGroupsPerRow = kLinearTopKHidden / 32;
 
 template <int TileColumns, int kBlockK = 128, int kRowsPerProducer = 128>
-struct M64Schedule {
-    static constexpr int kColumnWarps  = TileColumns == 120  ? 3
-                                         : TileColumns <= 48 ? TileColumns / 8
-                                                             : 2;
-    static constexpr int kWarps        = 4 * kColumnWarps;
-    static constexpr int kThreads      = kWarps * 32;
-    static constexpr int kBlockColumns = TileColumns;
-};
+using M64Schedule = M64ByteSchedule<TileColumns, kBlockK, kRowsPerProducer>;
 
 union alignas(16) Bf16x8 {
     uint4 raw;
@@ -38,8 +31,10 @@ struct alignas(16) M64MainloopStorage {
     static constexpr int kBlockRows = 64;
     static constexpr int kBlockColumns =
         M64Schedule<TileColumns, kBlockK, kRowsPerProducer>::kBlockColumns;
+    static constexpr int kStages =
+        M64Schedule<TileColumns, kBlockK, kRowsPerProducer>::kActivationStages;
     __nv_bfloat16 weights[kBlockRows][kBlockK];
-    __nv_bfloat16 activations[kBlockColumns][kBlockK];
+    __nv_bfloat16 activations[kStages * kBlockColumns][kBlockK];
     std::uint8_t codes[kBlockRows][kBlockK];
     std::uint16_t scales[kBlockRows][kBlockK / 32];
 };
@@ -77,6 +72,8 @@ __launch_bounds__(M64Schedule<TileColumns, kBlockK, kRowsPerProducer>::kThreads,
     constexpr int kColumnWarps = M64Schedule<TileColumns, kBlockK, kRowsPerProducer>::kColumnWarps;
     constexpr int kBlockColumns =
         M64MainloopStorage<TileColumns, kBlockK, kRowsPerProducer>::kBlockColumns;
+    constexpr int kStages = M64Schedule<TileColumns, kBlockK, kRowsPerProducer>::kActivationStages;
+    constexpr Cache kXCache    = kStages == 2 ? Cache::cg : Cache::ca;
     constexpr int kWarpColumns = kBlockColumns / kColumnWarps;
     constexpr int kTokenMmas   = kWarpColumns / 8;
     static_assert(kRowsPerProducer == 64 || kRowsPerProducer == 128);
@@ -120,18 +117,21 @@ __launch_bounds__(M64Schedule<TileColumns, kBlockK, kRowsPerProducer>::kThreads,
 
             const auto stage_activation = [&](int k_tile) {
                 const int k_begin    = k_tile * kBlockK;
+                int stage_row        = 0;
+                if constexpr (kStages == 2) stage_row = (k_tile & 1) * kBlockColumns;
                 constexpr int kItems = kBlockColumns * (kBlockK / 8);
                 for (int item = tid; item < kItems; item += kThreads) {
                     const int column  = item / (kBlockK / 8);
                     const int k8      = item - column * (kBlockK / 8);
-                    auto* destination = &mainloop.activations[column][swizzle_128(column, k8 * 8)];
+                    auto* destination =
+                        &mainloop.activations[column + stage_row][swizzle_128(column, k8 * 8)];
                     if (column < live_columns) {
-                        cp_async<16, Cache::ca>(destination, hidden +
-                                                                 static_cast<std::int64_t>(column) *
-                                                                     kLinearTopKHidden +
-                                                                 k_begin + k8 * 8);
+                        cp_async<16, kXCache>(destination, hidden +
+                                                               static_cast<std::int64_t>(column) *
+                                                                   kLinearTopKHidden +
+                                                               k_begin + k8 * 8);
                     } else {
-                        cp_async_zfill<16, Cache::ca>(destination, hidden + k_begin + k8 * 8, 0);
+                        cp_async_zfill<16, kXCache>(destination, hidden + k_begin + k8 * 8, 0);
                     }
                 }
             };
@@ -195,6 +195,7 @@ __launch_bounds__(M64Schedule<TileColumns, kBlockK, kRowsPerProducer>::kThreads,
                 const int next = k_tile + 1;
                 if (next < kKTiles) {
                     stage_weight(next);
+                    if constexpr (kStages == 2) stage_activation(next);
                     cp_commit();
                 }
 
@@ -208,11 +209,14 @@ __launch_bounds__(M64Schedule<TileColumns, kBlockK, kRowsPerProducer>::kThreads,
                             &mainloop.weights[weight_row][swizzle_128(weight_row, weight_col)]));
 #pragma unroll
                     for (int token_mma = 0; token_mma < kTokenMmas; ++token_mma) {
+                        int stage_row = 0;
+                        if constexpr (kStages == 2) stage_row = (k_tile & 1) * kBlockColumns;
                         const int activation_row = warp_col * kWarpColumns + token_mma * 8 + b_row;
                         const int activation_col = k_step * 16 + b_coloff;
-                        ldmatrix_x2(b[token_mma][0], b[token_mma][1],
-                                    smem_addr(&mainloop.activations[activation_row][swizzle_128(
-                                        activation_row, activation_col)]));
+                        ldmatrix_x2(
+                            b[token_mma][0], b[token_mma][1],
+                            smem_addr(&mainloop.activations[activation_row + stage_row][swizzle_128(
+                                activation_row, activation_col)]));
                     }
                 };
 
@@ -235,7 +239,7 @@ __launch_bounds__(M64Schedule<TileColumns, kBlockK, kRowsPerProducer>::kThreads,
                     }
                 }
 
-                if (next < kKTiles) {
+                if (kStages == 1 && next < kKTiles) {
                     __syncthreads();
                     stage_activation(next);
                     cp_commit();

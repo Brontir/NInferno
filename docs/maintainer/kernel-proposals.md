@@ -1411,6 +1411,70 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: a layout fix whose kernel-level gain was measured and whose output is exact.
   The acceptance was not frozen beforehand, and is named here as missing.
 
+### WL175–178, WL184–207, WL226–227. Four warp columns for one-byte top-16 heads
+
+- Gap. The Q8G32 and FP8 E4M3 heads at N248320 K5120 T121–128
+  use a 64 by 128 output tile and K64. The 512 groups of eight
+  codes per step take two iterations on 256 lanes. Each warp has
+  eight n8 accumulator tiles. Use four warp columns instead of
+  two. That halves the live accumulator count and assigns exactly
+  one code group to each of 512 lanes. Double-buffer the activation
+  slab, issuing its next copy with the weight copy. The decode
+  barrier completes the previous stage before it is reused.
+- Frozen on be4cf0f8b and then d08ba1675, whose top-16 pruning
+  makes it the stronger baseline. Keep the existing K order, score
+  keys, padding and ties. Require exact bytes, >=1.05x aggregate
+  and no repeatable losses over 2%. The output epilogue and Q4
+  schedules are unchanged. Only the complete m16n32 layout with
+  one x8 conversion per lane on async-copy builds qualifies.
+- WL175–178, WL184–191. Register code prefetch lost at smaller
+  shapes. Bit expansion of Q8 via a permuted float mantissa did
+  not help. Double X alone reduced occupancy on K128. Four warp
+  columns and double X helped at T121–128. Forcing that layout
+  on partial n32 tiles lost up to 15% in the transfer probe.
+  WL192–199. Against master the geometry gave 1.1914x Q8 and
+  1.1756x FP8. With pruning in both arms the pilot gave 1.0902x
+  Q8 and 1.0888x FP8. WL200–205 split waits and private code
+  loads did not improve both. Freeze 1.06–1.14x for the shared
+  schedule against the actual parent d08ba1675.
+- WL206–207. All changed cells cleared the gates but four of 77
+  earlier controls lost 2–3.5%. Indexing a one-stage array by a
+  run-time tile modulo one changed code generation. WL226–227
+  assign a second offset only in the two-stage instantiation.
+  Compare 248320-row synthetic heads, 248077 valid rows, all
+  eight active widths. Two ABBA runs with warm CUDA graphs and
+  medians of ten replays. Geometric mean across 112 cases 1.0888x,
+  minimum 1.0182x. 87 cases reached 1.05x.
+
+  | GPU | Q8 | FP8 |
+  | --- | ---: | ---: |
+  | 3090 | 1.0880 | 1.0788 |
+  | 4060 Ti | 1.0892 | 1.0646 |
+  | 4070 Ti | 1.0748 | 1.0673 |
+  | 4070 Ti Super | 1.0923 | 1.0736 |
+  | 4090 | 1.2156 | 1.2950 |
+  | 5070 Ti | 1.0201 | 1.0228 |
+  | 5090 | 1.0531 | 1.0386 |
+  | All | 1.0891 | 1.0885 |
+
+- Q8 T128 on 3090 took 6588.03 to 6020.10 us, on 5090
+  2117.72 to 2001.15 us. FP8 T128 took 6381.82 to 5909.00 us
+  and 1962.80 to 1887.67 us. All partial keys and guards matched.
+  The SM89 public linear_topk suite passed with FP64 checks, graphs
+  and zero ties. A two-CTA T128 probe passed memcheck, synccheck
+  and racecheck. Nsight Compute showed Q8 warp occupancy rising
+  from 33.08% to 66.20% and FP8 from 33.08% to 66.21%. Barrier
+  stalls also rose from 13.26% to 25.50% and 9.07% to 25.17%.
+- WL236–239. All 119 earlier controls averaged 0.9988x. Five
+  controls on 3090 and 4090 lost 2–3.1% twice. CUDA 13.2 emitted
+  identical instruction bytes for all 17 unaffected production
+  instantiations on SM86, SM89 and SM120a, and all 19 on SM75.
+  The two hosts confirmed matching binaries for the retested
+  controls. The same baseline timed against itself dropped as
+  low as 0.9681x on the 3090. Reversing the measurement order
+  and combining both directions gave 0.9856–1.0001x for the five
+  controls. None of the controls contribute to the claimed gain.
+
 ### AB. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
 - **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
   82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous
