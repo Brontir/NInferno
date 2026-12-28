@@ -64,6 +64,9 @@ struct FamilyLoad {
     // decode-round price (interleave_cost.h).
     std::uint32_t routed_experts    = 0;
     std::uint32_t experts_per_token = 0;
+    // Waits for the weights the load has left on their way to the device, and tells the summary
+    // what they took. Nothing runs the model before. Empty: they are there.
+    std::function<void(LoadSummary&)> finish_weights;
 };
 
 // Loads and materializes one artifact of a family (the phases ArtifactInspect through

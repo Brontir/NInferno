@@ -130,6 +130,10 @@ set_tests_properties(
   ninferno_state_store_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+ninferno_add_test(ninferno_host_pages_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_host_pages.cpp"
+  LIBRARIES ninferno_core)
+
 ninferno_add_test(ninferno_host_timing_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_host_timing.cpp"
   LIBRARIES ninferno_core)

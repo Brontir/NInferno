@@ -14,10 +14,12 @@
 #include "serve/translate.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <iterator>
 #include <mutex>
 #include <stdexcept>
@@ -742,7 +744,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         ninferno::EngineOptions options = engine_options;
         if (gate == Gate::None) { return std::make_unique<ninferno::Engine>(std::move(options)); }
         gated->reset();
-        const auto declining            = std::make_shared<bool>(false);
+        // Read by the thread that uploads the weights too.
+        const auto declining            = std::make_shared<std::atomic<bool>>(false);
         const std::uint32_t concurrency = options_.max_concurrency;
         options.plan_gate               = [gated, declining, gate, concurrency,
                              planned = engine_options](const ninferno::PlanSummary& plan) {
@@ -1654,10 +1657,16 @@ void GenerationService::warmup() {
     PreparedRequest prepared =
         prepare_impl(request, GenerationConsumerMode::Aggregate, {}, {}, {},
                      CacheParticipation::Disabled, DeadlinePolicy::UnboundedStartup);
+    // The grammar vocabulary, a tenth of a second of the host's work, is built meanwhile.
+    auto vocabulary = std::async(std::launch::async, [this] {
+        return engine_->compile_output_constraint(
+            {.kind = ninferno::OutputConstraintKind::JsonObject});
+    });
     run(prepared, nullptr);
+    (void)vocabulary.get();
 
-    // Build the grammar vocabulary and exercise the device mask path once, so a platform that
-    // cannot map host memory fails at startup rather than on the first structured request.
+    // Exercise the device mask path once, so a platform that cannot map host memory fails at
+    // startup rather than on the first structured request.
     request.output_constraint = OutputConstraintRequest{
         .kind = ninferno::OutputConstraintKind::JsonObject, .param = "warmup"};
     request.enable_thinking   = false;

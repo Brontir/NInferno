@@ -134,11 +134,14 @@ LoadPlan plan_load(const artifact::Reader& reader, LoadOptions options) {
 }
 
 std::unique_ptr<Model> materialize_model(LoadPlan&& plan, DeviceContext& device,
-                                         const StartupObserver* observer) {
+                                         const StartupObserver* observer, artifact::Upload upload) {
     if (!plan.impl_) { throw artifact::ArtifactError("load plan was already consumed"); }
-    auto data    = std::move(plan.impl_);
-    auto backing = artifact::materialize(*data->materialization.source,
-                                         std::move(data->materialization), device, observer);
+    auto data = std::move(plan.impl_);
+    // Beside the caller in any case: a tokenizer that cannot be built is refused at once, not after
+    // the last weight.
+    auto backing =
+        artifact::materialize(*data->materialization.source, std::move(data->materialization),
+                              device, observer, artifact::Upload::Beside);
     if (!data->resources.tokenizer) {
         const std::uint32_t counted = data->resources.public_token_count;
         parse_resources(data->resources, data->config);
@@ -154,6 +157,8 @@ std::unique_ptr<Model> materialize_model(LoadPlan&& plan, DeviceContext& device,
         yarn.copy_from_host(rope->yarn_inv_freq.data(), yarn.bytes);
         rope->yarn_frequencies = static_cast<const float*>(yarn.p);
     }
+    // Qwen4's parameters read some vectors back from the device at once (execution::Parameters).
+    if (upload == artifact::Upload::Done || data->weights.qwen4) { backing.finish_upload(); }
     return std::unique_ptr<Model>(new Model(
         std::move(data->config), data->options, std::move(data->weights), std::move(bound),
         std::move(data->resources), std::move(data->info), std::move(backing), std::move(yarn)));
