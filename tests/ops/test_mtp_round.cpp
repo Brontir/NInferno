@@ -16,7 +16,7 @@ namespace {
 // the last have a budget of 12 - b tokens (row0_budget, when given, for row 0); the last row's
 // ends with its licensed tokens.
 int run_case(int k, const std::vector<std::int32_t>& accepted, int first = 20, int row0_budget = 0,
-             int stride = 17) {
+             int stride = 17, int draft_depth = 0, int padding = 0) {
     const int batch           = static_cast<int>(accepted.size());
     const int T               = k + 1;
     constexpr int max_context = 128;
@@ -29,10 +29,15 @@ int run_case(int k, const std::vector<std::int32_t>& accepted, int first = 20, i
     std::vector<std::int32_t> rope_deltas(static_cast<std::size_t>(batch));
     std::vector<std::int32_t> expected_alignment(static_cast<std::size_t>(T * batch));
     std::vector<std::int32_t> expected_extents(static_cast<std::size_t>(batch));
-    const int steps = std::max(k - 1, 1);
-    std::vector<std::int32_t> expected_positions(static_cast<std::size_t>(batch * steps));
-    std::vector<std::int32_t> expected_rope_positions(static_cast<std::size_t>(batch * steps));
-    std::vector<std::int32_t> expected_valid(static_cast<std::size_t>(batch * steps));
+    const int depth          = draft_depth > 0 ? draft_depth : k;
+    const int steps          = std::max(depth - 1, 1);
+    const int pitch          = batch + padding;
+    constexpr auto untouched = static_cast<std::int32_t>(0xcdcdcdcdU);
+    std::vector<std::int32_t> expected_positions(static_cast<std::size_t>(pitch * steps),
+                                                 untouched);
+    std::vector<std::int32_t> expected_rope_positions(static_cast<std::size_t>(pitch * steps),
+                                                      untouched);
+    std::vector<std::int32_t> expected_valid(static_cast<std::size_t>(pitch * steps), untouched);
     for (int b = 0; b < batch; ++b) {
         anchors[static_cast<std::size_t>(b)]  = 90000 + 31 * b;
         licensed[static_cast<std::size_t>(b)] = accepted[static_cast<std::size_t>(b)] + 1;
@@ -56,9 +61,9 @@ int run_case(int k, const std::vector<std::int32_t>& accepted, int first = 20, i
         const int context_extent =
             std::max(max_context - frontiers[static_cast<std::size_t>(b)] - 1, 0);
         expected_extents[static_cast<std::size_t>(b)] =
-            std::min({k, budget_extent, context_extent});
+            std::min({depth, budget_extent, context_extent});
         for (int s = 0; s < steps; ++s) {
-            const std::size_t offset   = static_cast<std::size_t>(s * batch + b);
+            const std::size_t offset = static_cast<std::size_t>(s * pitch + b);
             expected_positions[offset] =
                 std::min(frontiers[static_cast<std::size_t>(b)] + s, max_context - 1);
             expected_rope_positions[offset] =
@@ -94,12 +99,21 @@ int run_case(int k, const std::vector<std::int32_t>& accepted, int first = 20, i
     Tensor t_rope_deltas(d_rope_deltas.p, DType::I32, {batch});
     Tensor t_alignment(d_alignment.data(), DType::I32, {T, batch});
     Tensor t_extents(d_extents.data(), DType::I32, {batch});
-    Tensor t_positions(d_positions.data(), DType::I32, {batch, steps});
-    Tensor t_rope_positions(d_rope_positions.data(), DType::I32, {batch, steps});
-    Tensor t_valid(d_valid.data(), DType::I32, {batch, steps});
-    ops::mtp_prepare_next_round(t_verify, t_anchors, t_accepted, t_frontiers, t_budgets, t_licensed,
-                                t_rope_deltas, t_alignment, t_extents, t_positions,
-                                t_rope_positions, t_valid, max_context, nullptr);
+    Tensor t_positions(d_positions.data(), DType::I32, {pitch, steps});
+    Tensor t_rope_positions(d_rope_positions.data(), DType::I32, {pitch, steps});
+    Tensor t_valid(d_valid.data(), DType::I32, {pitch, steps});
+    if (draft_depth > 0) {
+        Tensor pos   = t_positions.slice(0, 0, batch);
+        Tensor rope  = t_rope_positions.slice(0, 0, batch);
+        Tensor flags = t_valid.slice(0, 0, batch);
+        ops::mtp_prepare_next_round(t_verify, t_anchors, t_accepted, t_frontiers, t_budgets,
+                                    t_licensed, t_rope_deltas, t_alignment, t_extents, pos, rope,
+                                    flags, max_context, draft_depth, nullptr);
+    } else {
+        ops::mtp_prepare_next_round(t_verify, t_anchors, t_accepted, t_frontiers, t_budgets,
+                                    t_licensed, t_rope_deltas, t_alignment, t_extents, t_positions,
+                                    t_rope_positions, t_valid, max_context, nullptr);
+    }
     cuda_synchronize();
 
     const std::string label = "mtp next round K=" + std::to_string(k) +
@@ -148,6 +162,10 @@ int main() {
     failures += run_case(31, {31});
     failures += run_case(63, {63});
     failures += run_case(63, {5});
+    // Check pitched AR outputs across warp boundaries and shorter copy rounds.
+    for (int d : {1, 2, 4, 31, 32, 33, 34, 63}) {
+        failures += run_case(63, {63, 31, 0}, 5, 120, 10, d, 7);
+    }
     // Rounds ending on and past the context's last slots: the AR steps stay on the last slot
     // (Nemotron 3.5 MTP read a page past its table at the context's end).
     failures += run_case(2, {1}, 126);

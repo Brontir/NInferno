@@ -11427,7 +11427,7 @@ smoke prompts. This does not resolve the distribution shift.
 - **GPU A/B.** WS18 plus BD06 vs fused selection. Two CUDA graph ABBA runs per board, 64
   identical pairs or fused launches per graph, median of eleven event samples after warm-up. Divide mean A
   by mean B per cell. The table gives minimum, median and maximum ratios across the target
-  cells and the median times in us. Controls are separate. Seeded, synthetic BF16 bit
+  cells and the median times in us. Seeded, synthetic BF16 bit
   patterns. The CPU oracle checks both outputs, untouched slots and guards, source
   and both index arrays. Tests compare the two kernels as one operation with the
   fused launch. No claim about end-to-end inference.
@@ -11484,3 +11484,50 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 3.267 → 1.092 | 2.992× | 6.700 → 4.380 | 1.530× | 0.999× |
 
 - **Decision.** Assign three separate source planes to the Y axis of a single grid. Each CTA keeps the selected RMS reduction order for the row width. Long repeated inputs retain the original independent grids after shared and interleaved experiments both lost on some hardware. The Inkling 2 full-layer and message paths use the new op when eligible. Single-input layers still use one existing norm. Builds on WFN09. Checked all three BF16 planes against ordinary RMSNorm, including shared sources, shared gains, ragged widths, and the 2048-wide reduction.
+
+### WS43. Issue the MTP transition's step metadata in parallel
+
+- **Regime and law.** Every Qwen MTP round prepares up to 63 alignment columns
+  and a pitched position, rope position and active flag for each autoregressive
+  step. One lane writes the entire step sequence after alignment. Use one lane
+  per step in that same warp and expose all read-only row metadata together.
+  A second warp handles steps above 32 without a cross-warp dependency.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.30–0.90 of time at
+  verify width 4–64 and draft depth at least 3. Require >=1.05x per target. Include
+  depth 1–2 and shorter copy rounds as controls. Exact pitch gaps, boundary
+  positions, invalid tails and empty budgets. No consistent >2% outside loss.
+
+### WS43a. Extend MTP transition checks to shallow drafts and short copies
+
+- **Regime and law.** WS43 reached 1.168–3.859x on the 4070 Ti and its 32 controls
+  also improved by at least 1.117x. Exercise the normal in-range workload separately
+  from invalid-input robustness checks, plus shallow and reduced-depth MTP.
+- **Prediction (frozen 2026-12-28).** Same WS43 gates. Also require >=1.05x on
+  valid depth 1–2 and reduced-depth calls. Check every valid K and D combination
+  against a CPU implementation on noncontiguous step pitches.
+
+- **GPU A/B.** Original MTP vs per-lane MTP. Two CUDA graph ABBA runs per board, 128
+  identical launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Each trial also ran every
+  legal (K, depth) pair on a batch of five including clipped acceptance and
+  exhausted budgets. Compare all integer outputs, pitch gaps, guards and read-only
+  inputs against a CPU implementation. Timings use valid acceptance counts and
+  isolate the transition on synthetic inputs.
+- **Observed.** 1152/1152 target cells reached 1.05x.
+  Each board has 96 depth >=3 targets and 32 shallow cases. K=1–63, B=1,3,8,64.
+  The depth >=3 cells ran 1.111–4.151x faster. Depth 1–2 gained 1.065–1.335x.
+  Deep rounds can beat the predicted range because pitched stores now overlap.
+  Keep the per-lane schedule for all legal depths and widths.
+
+| GPU | Cells | A us | B us | Min | Median | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| GV100 | 128 | 2.08 | 1.49 | 1.109 | 1.381 | 4.151 |
+| 2080 Ti | 128 | 1.69 | 1.28 | 1.065 | 1.314 | 3.852 |
+| 3090 | 128 | 1.57 | 1.12 | 1.120 | 1.387 | 3.905 |
+| 4060 Ti | 128 | 1.20 | 0.85 | 1.115 | 1.383 | 3.847 |
+| 4070 Ti | 128 | 1.20 | 0.86 | 1.115 | 1.382 | 3.861 |
+| 4070 Ti Super | 128 | 1.28 | 0.91 | 1.113 | 1.387 | 3.690 |
+| 4090 | 128 | 1.33 | 0.96 | 1.105 | 1.355 | 3.572 |
+| 5070 Ti | 128 | 1.28 | 0.98 | 1.070 | 1.302 | 3.710 |
+| 5090 | 128 | 1.30 | 1.00 | 1.072 | 1.293 | 3.760 |
