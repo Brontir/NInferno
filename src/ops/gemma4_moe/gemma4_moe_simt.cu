@@ -746,14 +746,15 @@ __global__ __launch_bounds__(kDownSetsPerBlock * 32,
 }
 
 // S5: every token sums its eight expert results in rank order.
-__global__ __launch_bounds__(kHidden /
-                             8) void small_t_reduce_kernel(const float* expert_out,
-                                                           const int* packed_index,
-                                                           const float* route_weights,
-                                                           __nv_bfloat16* __restrict__ out) {
+template <int Threads>
+__global__ __launch_bounds__(Threads) void small_t_reduce_kernel(const float* expert_out,
+                                                                 const int* packed_index,
+                                                                 const float* route_weights,
+                                                                 __nv_bfloat16* __restrict__ out) {
     pdl::wait_for_dependencies();
     const int token = static_cast<int>(blockIdx.x);
-    const int h     = static_cast<int>(threadIdx.x) * 8;
+    const int h     = (static_cast<int>(blockIdx.y) * Threads + threadIdx.x) * 8;
+    static_assert(kHidden % (8 * Threads) == 0);
     float value[8]  = {};
 #pragma unroll
     for (int k = 0; k < kTopK; ++k) {
@@ -866,8 +867,14 @@ void launch_small_t(const Tensor& router_input, const Tensor& expert_input,
          dim3(kDownSetsPerBlock * 32), 0, stream},
         small_t_down_kernel, static_cast<const float*>(activation), static_cast<const int*>(meta),
         codes_of(weights.down), scales_of(weights.down), divisors_of(weights.down), expert_out));
+    // A CTA per token leaves only a handful of SMs busy during verification.
+    // The rank-order sums of different hidden channels are independent.
+    constexpr int stripe = 32;
+    const bool split     = tokens <= kSmallTMax;
+    const int threads    = split ? stripe : kHidden / 8;
+    const auto reduce = split ? small_t_reduce_kernel<stripe> : small_t_reduce_kernel<kHidden / 8>;
     CUDA_CHECK(pdl::launch_dependent(
-        {dim3(tokens), dim3(kHidden / 8), 0, stream}, small_t_reduce_kernel,
+        {dim3(tokens, kHidden / (8 * threads)), dim3(threads), 0, stream}, reduce,
         static_cast<const float*>(expert_out), static_cast<const int*>(packed_index),
         static_cast<const float*>(route_weights), static_cast<__nv_bfloat16*>(out.data)));
 }

@@ -1214,6 +1214,40 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept, as an intercept in `generic::run`; its route on the selector side (describe,
   goldens, manifests) is #1265.
 
+### CW90. Distribute Gemma 4 expert reductions across the hidden dimension
+
+A single CTA per token leaves nearly all SMs idle during verification. Each warp now owns 256
+channels of a token as a separate CTA. Keep the eight terms per channel in the original rank
+order with FP32 FMA and a single BF16 rounding. Preserve the programmatic dependency on the down
+projection. The old grid stays available to forced SmallT runs above the public cutoff.
+
+Check every BF16 element against the previous grid and an independent CPU std::fma reference.
+Exercise every production width, identity and shuffled expert row assignments. Extend the public
+decode parity test to eleven tokens. Two preliminary alternative layouts mismatched on the RTX
+5090 with asynchronous buffer initialization. They are excluded. Both retained paths passed
+after a synchronization before the first launch.
+
+CUDA Graph ABBA on nine devices against be4cf0f8b, 48 calls per graph, median of seven replays
+per leg. Two seeds, reverse width order. Generated expert outputs, 2816 hidden channels and
+eight experts. Geometric means of (A1+A2)/(B1+B2) for the isolated final weighted sum, with both
+layouts. The public SmallT route is T=2 to 16. Direct decode, prefill, expert projections and
+router are unchanged. Timings exclude producer overlap.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 3.891 | 2.174 | 1.790× | 1.595× | 60/60 |
+| RTX 2080 Ti | 4.027 | 2.042 | 1.972× | 1.676× | 60/60 |
+| RTX 3090 | 2.653 | 1.611 | 1.647× | 1.417× | 60/60 |
+| RTX 4060 Ti | 1.970 | 1.452 | 1.356× | 1.094× | 60/60 |
+| RTX 4070 Ti | 1.991 | 1.270 | 1.568× | 1.322× | 60/60 |
+| RTX 4070 Ti SUPER | 2.002 | 1.273 | 1.573× | 1.372× | 60/60 |
+| RTX 4090 | 2.186 | 1.322 | 1.654× | 1.493× | 60/60 |
+| RTX 5070 Ti | 1.842 | 1.178 | 1.563× | 1.292× | 60/60 |
+| RTX 5090 | 1.893 | 1.074 | 1.763× | 1.569× | 60/60 |
+| All active | 2.384 | 1.449 | 1.646× | 1.094× | 540/540 |
+| Forced SmallT at one token | 2.321 | 1.188 | 1.954× | 1.839× | 36/36 |
+| Rejected above 16 | 4.081 | 3.748 | 1.089× | 0.881× | 75/180 |
+
 ### W. W4A4 128 x 128 tile: two K tiles a stage, token-fast grid (#1262, PR #1269): built before its entry
 - **Process breach, stated first.** The variant was built and timed before this entry existed
   (codex review of #1269). Its predictions were written in the session notes before each
