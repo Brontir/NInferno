@@ -196,11 +196,9 @@ Pool::Pool(std::vector<Layer> layers, int threads) : layers_(std::move(layers)) 
     x_offset_ = (sizeof(Mailbox) + 255) & ~std::size_t(255);
     y_offset_ = x_offset_ + ((kMaxTokens * max_hidden_ * 2 + 255) & ~std::size_t(255));
     const std::size_t bytes = y_offset_ + kMaxTokens * max_hidden_ * 4;
-    void* p                 = nullptr;
-    CUDA_CHECK(cudaHostAlloc(&p, bytes, cudaHostAllocMapped));
-    std::memset(p, 0, bytes);
-    box_ = static_cast<Mailbox*>(p);
-    CUDA_CHECK(cudaHostGetDevicePointer(&device_box_, p, 0));
+    box_memory_.emplace(bytes);
+    std::memset(box_memory_->data(), 0, bytes);
+    box_                     = static_cast<Mailbox*>(box_memory_->data());
     call_                    = new Call();
     std::size_t widest_inter = 0;
     for (const auto& l : layers_) widest_inter = std::max<std::size_t>(widest_inter, l.inter);
@@ -224,7 +222,6 @@ Pool::~Pool() {
     stop_.store(true);
     for (auto& t : workers_) t.join();
     delete call_;
-    if (box_ != nullptr) (void)cudaFreeHost(box_);
 }
 
 void Pool::work(int id) {

@@ -137,7 +137,8 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     stage_plan_              = DeviceBuffer(65536);
     prefetch_plan_           = DeviceBuffer(65536);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
-    CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
+    stats_memory_.emplace(stats_.bytes);
+    stats_host_ = static_cast<unsigned long long*>(stats_memory_->data());
     std::memset(stats_host_, 0, stats_.bytes);
     call_tables_ = DeviceBuffer(6 * static_cast<std::size_t>(widest) * sizeof(void*));
     // CPU experts (`cpu_asked`, ops/host_moe): of a staged call's misses the PCIe share
@@ -340,7 +341,6 @@ ExpertCache::~ExpertCache() {
         if (e != nullptr) { (void)cudaEventDestroy(e); }
     }
     if (prestage_stream_ != nullptr) { (void)cudaStreamDestroy(prestage_stream_); }
-    if (stats_host_ != nullptr) { (void)cudaFreeHost(stats_host_); }
 }
 
 // Expert e's six entries in `tables`: its slot's planes when it is held, the bank's otherwise (a

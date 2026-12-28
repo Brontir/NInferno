@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <span>
 
 namespace ninferno::artifact {
@@ -27,12 +28,20 @@ public:
     [[nodiscard]] std::uint64_t bytes() const noexcept { return bytes_; }
 
     void read_exact(std::uint64_t offset, std::span<std::byte> destination) const;
+    // The same, with the whole blocks by read_direct where `destination` lies as the file does
+    // (both mod kPayloadAlignment).
+    void read_blocks(std::uint64_t offset, std::span<std::byte> destination) const;
     [[nodiscard]] std::size_t read_direct(std::uint64_t offset,
                                           std::span<std::byte> destination) const;
+    // Gives back what the page cache holds of these bytes, where read_direct reads past it.
+    void drop_cached(std::uint64_t offset, std::uint64_t bytes) const;
 
 private:
+    void open_direct() const;
+
     std::filesystem::path path_;
     int fd_                = -1;
+    mutable std::once_flag direct_open_;
     mutable int direct_fd_     = -1;
     mutable bool direct_mode_  = false; // direct_fd_ was opened with O_DIRECT
     std::uint64_t bytes_   = 0;
