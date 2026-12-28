@@ -3,17 +3,29 @@
 // Implements: include/ninferno/ops/mtp_round.h
 // Match: request-major fixed K=1..63 autoregressive MTP round transition.
 
+#include "ops/common/speculative_hidden.cuh"
+
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops {
 
+template <class Element = void>
 __global__ void mtp_prepare_next_round_kernel(
     const std::int32_t* verify_ids, const std::int32_t* next_anchors, const std::int32_t* accepted,
     const std::int32_t* updated_frontiers, const std::int32_t* remaining_budgets,
     const std::int32_t* licensed_counts, const std::int32_t* rope_deltas,
     std::int32_t* alignment_ids, std::int32_t* next_extents, std::int32_t* ar_positions,
     std::int32_t* ar_rope_positions, std::int32_t* ar_valid_columns, std::int32_t k,
-    std::int32_t depth, std::int32_t ar_step_stride, std::int32_t max_context) {
+    std::int32_t depth, std::int32_t ar_step_stride, std::int32_t max_context,
+    SpeculativeHiddenColumns<Element> continuation = {}) {
+    if constexpr (!std::is_void_v<Element>) {
+        // Block zero prepares metadata. All other blocks own disjoint hidden tiles.
+        if (blockIdx.x != 0) {
+            continuation.copy(blockIdx.y, (blockIdx.x - 1) * blockDim.x + threadIdx.x);
+            return;
+        }
+    }
     const int row = static_cast<int>(blockIdx.y);
     const int T   = k + 1;
     const int j   = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);

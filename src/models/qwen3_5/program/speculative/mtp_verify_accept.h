@@ -44,25 +44,18 @@ void mtp_verify_accept(MtpDecodeState& fb, const ops::SamplingConfig* sampling,
             fb.base_frontiers, fb.anchors, fb.licensed_tokens, fb.licensed_counts,
             fb.accepted_drafts, public_tokens, sampling, work, s, sides);
     }
-    ops::speculative_select_scatter_hidden(
-        fb.target_hidden, sides != nullptr ? sides->last_columns : fb.accepted_drafts,
-        fb.state_destination_slots, fb.target_continuation_hidden, continuation_hidden_store, s);
-    if (depth == 0) {
-        ops::mtp_prepare_next_round(fb.verify_ids, fb.anchors, fb.accepted_drafts,
-                                    fb.base_frontiers, fb.remaining_budgets, fb.licensed_counts,
-                                    fb.rope_deltas, fb.alignment_ids, fb.next_extents,
-                                    fb.ar_positions, fb.ar_rope_positions, fb.ar_valid_columns,
-                                    max_context, s);
-        return;
-    }
-    const auto ar_steps    = std::max(depth, 2) - 1;
+    const ops::MtpContinuation continuation{
+        fb.target_hidden, sides ? sides->last_columns : fb.accepted_drafts,
+        fb.state_destination_slots, fb.target_continuation_hidden, continuation_hidden_store};
+    const int draft_depth  = depth == 0 ? fb.verify_ids.ne[0] - 1 : depth;
+    const auto ar_steps    = std::max(draft_depth, 2) - 1;
     Tensor depth_positions = fb.ar_positions.slice(1, 0, ar_steps);
     Tensor depth_rope      = fb.ar_rope_positions.slice(1, 0, ar_steps);
     Tensor depth_valid     = fb.ar_valid_columns.slice(1, 0, ar_steps);
     ops::mtp_prepare_next_round(fb.verify_ids, fb.anchors, fb.accepted_drafts, fb.base_frontiers,
                                 fb.remaining_budgets, fb.licensed_counts, fb.rope_deltas,
                                 fb.alignment_ids, fb.next_extents, depth_positions, depth_rope,
-                                depth_valid, max_context, depth, s);
+                                depth_valid, max_context, draft_depth, &continuation, s);
 }
 
 } // namespace ninferno::models::qwen3_5::execution

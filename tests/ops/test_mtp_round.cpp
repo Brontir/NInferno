@@ -16,7 +16,7 @@ namespace {
 // the last have a budget of 12 - b tokens (row0_budget, when given, for row 0); the last row's
 // ends with its licensed tokens.
 int run_case(int k, const std::vector<std::int32_t>& accepted, int first = 20, int row0_budget = 0,
-             int stride = 17, int draft_depth = 0, int padding = 0) {
+             int stride = 17, int draft_depth = 0, int padding = 0, int hidden = 0) {
     const int batch           = static_cast<int>(accepted.size());
     const int T               = k + 1;
     constexpr int max_context = 128;
@@ -102,13 +102,55 @@ int run_case(int k, const std::vector<std::int32_t>& accepted, int first = 20, i
     Tensor t_positions(d_positions.data(), DType::I32, {pitch, steps});
     Tensor t_rope_positions(d_rope_positions.data(), DType::I32, {pitch, steps});
     Tensor t_valid(d_valid.data(), DType::I32, {pitch, steps});
+    int failures = 0;
     if (draft_depth > 0) {
         Tensor pos   = t_positions.slice(0, 0, batch);
         Tensor rope  = t_rope_positions.slice(0, 0, batch);
         Tensor flags = t_valid.slice(0, 0, batch);
-        ops::mtp_prepare_next_round(t_verify, t_anchors, t_accepted, t_frontiers, t_budgets,
-                                    t_licensed, t_rope_deltas, t_alignment, t_extents, pos, rope,
-                                    flags, max_context, draft_depth, nullptr);
+        auto launch  = [&](const ops::MtpContinuation* continuation) {
+            ops::mtp_prepare_next_round(t_verify, t_anchors, t_accepted, t_frontiers, t_budgets,
+                                         t_licensed, t_rope_deltas, t_alignment, t_extents, pos,
+                                         rope, flags, max_context, draft_depth, continuation,
+                                         nullptr);
+        };
+        if (hidden == 0) {
+            launch(nullptr);
+        } else {
+            // A side draft can select a different hidden column from the chain length.
+            const int capacity = 2 * batch + 1;
+            std::vector<std::int32_t> selectors(batch), slots(batch);
+            std::vector<std::uint16_t> h(hidden * T * batch), y(hidden * batch),
+                store(hidden * capacity, 0x3535);
+            for (std::size_t i = 0; i < h.size(); ++i)
+                h[i] = static_cast<std::uint16_t>(i * 31 + 17);
+            for (int r = 0; r < batch; ++r) {
+                selectors[r] = (accepted[r] + 1) % T;
+                slots[r]     = 2 * (batch - r) - 1;
+                for (int j = 0; j < hidden; ++j) {
+                    const auto value             = h[(r * T + selectors[r]) * hidden + j];
+                    y[r * hidden + j]            = value;
+                    store[slots[r] * hidden + j] = value;
+                }
+            }
+            DeviceBuffer source = to_device(h), indices = to_device(selectors),
+                         dest = to_device(slots);
+            GuardedDeviceBuffer selected(y.size() * 2), state(store.size() * 2);
+            state.fill(0x35);
+            Tensor t_hidden(source.p, DType::BF16, {hidden, T, batch});
+            Tensor t_indices(indices.p, DType::I32, {batch});
+            Tensor t_dest(dest.p, DType::I32, {batch});
+            Tensor t_selected(selected.data(), DType::BF16, {hidden, batch});
+            Tensor t_store(state.data(), DType::BF16, {hidden, capacity});
+            const ops::MtpContinuation continuation{t_hidden, t_indices, t_dest, t_selected,
+                                                    t_store};
+            launch(&continuation);
+            cuda_synchronize();
+            failures +=
+                verify_exact("selected", from_device<std::uint16_t>(selected.data(), y.size()), y);
+            failures += verify_exact("store",
+                                     from_device<std::uint16_t>(state.data(), store.size()), store);
+            failures += selected.verify_guards("selected") + state.verify_guards("store");
+        }
     } else {
         ops::mtp_prepare_next_round(t_verify, t_anchors, t_accepted, t_frontiers, t_budgets,
                                     t_licensed, t_rope_deltas, t_alignment, t_extents, t_positions,
@@ -118,7 +160,7 @@ int run_case(int k, const std::vector<std::int32_t>& accepted, int first = 20, i
 
     const std::string label = "mtp next round K=" + std::to_string(k) +
                               " B=" + std::to_string(batch) + " first=" + std::to_string(first);
-    int failures =
+    failures +=
         verify_exact((label + " alignment").c_str(),
                      from_device<std::int32_t>(d_alignment.data(), expected_alignment.size()),
                      expected_alignment);
@@ -165,6 +207,10 @@ int main() {
     // Check pitched AR outputs across warp boundaries and shorter copy rounds.
     for (int d : {1, 2, 4, 31, 32, 33, 34, 63}) {
         failures += run_case(63, {63, 31, 0}, 5, 120, 10, d, 7);
+    }
+    for (int rows : {1023, 4096}) {
+        failures += run_case(15, {0, 7, 15}, 5, 120, 10, 4, 5, rows);
+        failures += run_case(63, {63, 31, 0}, 5, 120, 10, 63, 7, rows);
     }
     // Rounds ending on and past the context's last slots: the AR steps stay on the last slot
     // (Nemotron 3.5 MTP read a page past its table at the context's end).

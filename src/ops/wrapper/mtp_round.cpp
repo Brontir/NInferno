@@ -55,6 +55,20 @@ void mtp_prepare_next_round(const Tensor& verify_ids, const Tensor& next_anchors
                             Tensor& ar_positions, Tensor& ar_rope_positions,
                             Tensor& ar_valid_columns, std::int32_t max_context,
                             std::int32_t draft_depth, cudaStream_t stream) {
+    mtp_prepare_next_round(verify_ids, next_anchors, accepted, updated_frontiers, remaining_budgets,
+                           licensed_counts, rope_deltas, alignment_ids, next_extents, ar_positions,
+                           ar_rope_positions, ar_valid_columns, max_context, draft_depth, nullptr,
+                           stream);
+}
+
+void mtp_prepare_next_round(const Tensor& verify_ids, const Tensor& next_anchors,
+                            const Tensor& accepted, const Tensor& updated_frontiers,
+                            const Tensor& remaining_budgets, const Tensor& licensed_counts,
+                            const Tensor& rope_deltas, Tensor& alignment_ids, Tensor& next_extents,
+                            Tensor& ar_positions, Tensor& ar_rope_positions,
+                            Tensor& ar_valid_columns, std::int32_t max_context,
+                            std::int32_t draft_depth, const MtpContinuation* continuation,
+                            cudaStream_t stream) {
     constexpr const char* op = "mtp_prepare_next_round";
     const std::int32_t T     = verify_ids.ne[0];
     const std::int32_t batch = verify_ids.ne[1];
@@ -86,10 +100,23 @@ void mtp_prepare_next_round(const Tensor& verify_ids, const Tensor& next_anchors
         throw std::invalid_argument(
             "mtp_prepare_next_round: AR outputs must share one step stride");
     }
+    if (continuation) {
+        const auto& c  = *continuation;
+        const int rows = c.hidden.ne[0];
+        if (c.hidden.dtype != DType::BF16 || rows <= 0 || c.hidden.ne[1] != T ||
+            c.hidden.ne[2] != batch || c.hidden.ne[3] != 1) {
+            throw std::invalid_argument("mtp_prepare_next_round: invalid hidden shape");
+        }
+        require_contiguous_nonnull(c.hidden, op, "hidden");
+        require_vector(c.selectors, DType::I32, batch, op, "selectors");
+        require_vector(c.destinations, DType::I32, batch, op, "destinations");
+        require_matrix(c.selected, DType::BF16, rows, batch, op, "selected");
+        require_matrix(c.store, DType::BF16, rows, c.store.ne[1], op, "store");
+    }
     detail::mtp_prepare_next_round_launch(
         verify_ids, next_anchors, accepted, updated_frontiers, remaining_budgets, licensed_counts,
         rope_deltas, alignment_ids, next_extents, ar_positions, ar_rope_positions, ar_valid_columns,
-        max_context, draft_depth, stream);
+        max_context, draft_depth, continuation, stream);
 }
 
 } // namespace ninferno::ops
