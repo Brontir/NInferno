@@ -340,8 +340,7 @@ __global__ void gdp_logit_record_kernel(const __nv_bfloat16* __restrict__ proj,
 
 // A row's conv window after `n` accepted inputs: the last 3 of {window[source], u[0..n)}; one
 // thread a channel (in place when source is dest). Windows are BF16 [C, 3] a slot.
-__global__ void gdp_conv_commit_kernel(const __nv_bfloat16* __restrict__ source,
-                                       __nv_bfloat16* __restrict__ dest,
+__global__ void gdp_conv_commit_kernel(const __nv_bfloat16* source, __nv_bfloat16* dest,
                                        const __nv_bfloat16* __restrict__ inputs, int channels,
                                        int n) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
@@ -349,7 +348,7 @@ __global__ void gdp_conv_commit_kernel(const __nv_bfloat16* __restrict__ source,
     __nv_bfloat16 out[3];
     for (int i = 0; i < 3; ++i) {
         const int at = n + i; // in {window[0..3), u[0..n)}
-        out[i]       = at < 3 ? source[i * channels + c]
+        out[i]       = at < 3 ? source[at * channels + c]
                               : inputs[static_cast<std::int64_t>(at - 3) * channels + c];
     }
     for (int i = 0; i < 3; ++i) { dest[i * channels + c] = out[i]; }
