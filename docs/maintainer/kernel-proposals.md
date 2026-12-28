@@ -1700,6 +1700,47 @@ times. No model-level timing is inferred.
 - **Decision.** Kept, as an intercept in `generic::run`; its route on the selector side (describe,
   goldens, manifests) is #1265.
 
+### CW03. Reduce FP8 cache row magnitudes with a native warp maximum
+
+For full FP8 cache rows the running K and V maxima start at +0 and accumulate nonnegative
+magnitudes by fmaxf. Their unsigned bit order is exact. On SM80+ use two native warp reductions
+in place of ten shuffle steps. The row scales and represented-value boundary stay the same.
+
+Expect 0.85–0.97 times the old duration on short rows and 0.88–1.03 on long rows. Frozen
+2026-12-27. Require exact bytes, independent operator checks, at least 1.05× geometric mean
+throughput in the target regime on two architectures and no repeatable loss over 2% on changed
+paths.
+
+D=256, two or four KV heads. Direct widths 1, 4, 8, 32, 127, 128, 129, 512 and 2048.
+Four-request masked widths 1, 3, 64 and 129.
+
+Synthetic CUDA graph ABBA on nine devices, two sweeps with different seeds, page offsets and
+reverse suite order. Each arm uses the median of seven replays after warmup. A replay has 32
+launches through T128 and eight above it. Speedup is (A1+A2)/(B1+B2) for the isolated kernel.
+All output planes, untouched slots and scale bytes matched the original implementation. The
+combined KV changes passed the operation oracle on all nine cards.
+
+Against be4cf0f8b on the changed path, 341 of 364 comparisons reached 1.05×. The geometric mean
+was 1.075× and the minimum 0.988×. No active case lost over 2% on both sweeps. On 104 controls
+the geometric mean was 1.000× with a minimum of 0.978×. 0 control cases were below 0.98× in both
+sweeps.
+
+A second experiment loading V in pairs was rejected. It regressed against the new reduction on
+Ada and Blackwell. The older GPUs retain the shuffle path.
+
+Times are geometric means across the affected sizes and both runs per GPU. Ratios use unrounded
+times. No model-level timing is inferred.
+
+| GPU | Path | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---|---:|---:|---:|---:|---:|
+| RTX 3090 | FP8 | 4.762 | 4.485 | 1.062× | 1.042× | 48/52 |
+| RTX 4060 Ti | FP8 | 2.262 | 2.093 | 1.080× | 1.048× | 50/52 |
+| RTX 4070 Ti | FP8 | 2.173 | 2.030 | 1.071× | 1.023× | 47/52 |
+| RTX 4070 Ti SUPER | FP8 | 2.114 | 1.974 | 1.071× | 1.003× | 49/52 |
+| RTX 4090 | FP8 | 2.113 | 1.980 | 1.067× | 1.044× | 51/52 |
+| RTX 5070 Ti | FP8 | 1.945 | 1.789 | 1.087× | 1.008× | 47/52 |
+| RTX 5090 | FP8 | 1.848 | 1.705 | 1.084× | 0.988× | 49/52 |
+
 ### W. W4A4 128 x 128 tile: two K tiles a stage, token-fast grid (#1262, PR #1269): built before its entry
 - **Process breach, stated first.** The variant was built and timed before this entry existed
   (codex review of #1269). Its predictions were written in the session notes before each
