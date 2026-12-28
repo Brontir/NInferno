@@ -144,7 +144,8 @@ Eligibility describable(const Ask& ask, const Problem& p, const Weight& w) {
     if (ask.policy != RoutePolicy::Relative) return {nullptr, Policy};
     if (ask.profile != Profile::Speed) return {nullptr, Profile};
     if (ask.tokens < 1 || ask.lanes < 0 || ask.lanes > ask.tokens ||
-        ask.lanes > static_cast<int>(kMaximumConcurrency) || a4_candidate(p, w, ask.tokens) ||
+        ask.lanes > static_cast<int>(kMaximumConcurrency) ||
+        (ask.lanes == 0 && a4_candidate(p, w, ask.tokens)) ||
         (p.epilogue != Epilogue::Store && p.epilogue != Epilogue::AddResidual &&
          p.epilogue != Epilogue::SwiGlu) ||
         p.n < 1 || p.n > max_dim || p.k < 1 || p.k > max_dim || w.qtype != p.qtype || w.k != p.k ||

@@ -389,9 +389,10 @@ constexpr NamedAuthority kAutoAuthorities[] = {
 
 // ---- rules: the shape-class heuristic -----------------------------------------------------------
 
-// A4 only where the policy allows it, and never at T <= 16, which is where decode and speculative
-// verify run.
+// A4 only where the policy allows it, never at T <= 16, and never in a round, however many columns
+// its sequences make together: decode and speculative verify keep 16-bit activations.
 std::optional<RouteAnswer> w4a4_rule(const Ask& ask, const Problem& problem, const Weight& weight) {
+    if (ask.lanes != 0) return std::nullopt;
     if (ask.tokens < kPrefillBandMinTokens || !allows_w4a4(weight, problem.policy))
         return std::nullopt;
     const Route r{Family::W4a4Mma, static_cast<std::uint8_t>(
