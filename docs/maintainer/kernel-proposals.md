@@ -10073,3 +10073,103 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 32 | 112.41 | 66.68 | 1.441 | 1.658 | 2.344 | 1.044 |
 | 5070 Ti | 32 | 111.56 | 63.63 | 1.502 | 1.990 | 2.525 | 1.019 |
 | 5090 | 32 | 113.79 | 63.77 | 1.525 | 2.001 | 2.510 | 1.017 |
+
+### WS14. Bypass scoring when a speculative row cannot choose
+
+- **Regime and law.** speculative_prepare_draft_columns, one warp per row. Whole chains
+  and rows without room cannot place a side token. Yet the kernel computes powf and shares
+  for every draft before it avoids the choice loop. Skip tree construction altogether.
+  Existing output fallback already chooses the clipped chain and preserves padding.
+- **Prediction (frozen 2026-12-27).** 0.06–0.65 of be4cf0f8b time for whole or zero-room
+  rows with K=4 to 15 and ranks 2 to 16. Exact nine outputs. Graph ABBA on 4070 Ti then all
+  architectures, >=1.05x per target cell, no consistent >2% outside loss.
+
+### WS15. Find the first copied draft disagreement with a warp ballot
+
+- **Regime and law.** A copied chain may share its first 15 draft tokens. Replace a uniform
+  loop with one candidate per lane and locate the first mismatch by its lowest set bit.
+  No lookup on rows with zero copy extent. Test copies with short and long common prefixes.
+- **Prediction (frozen 2026-12-27).** 0.70–0.94 of WS14 time for >=4 common places, 0.96–1.02
+  elsewhere. Same correctness and ABBA gates.
+
+### WS16. Stage the drafter's independent shares in parallel
+
+- **Regime and law.** K=4 to 15, one row per CTA. Before scoring a tree a warp can compute
+  the shares of any draft independently. Assign a warp to each place. Store the power-weighted
+  normalized shares, token and matched rank once. Warp zero still computes chain probabilities
+  and selections in their original order, sharing that work across the two trees.
+- **Prediction (frozen 2026-12-27).** 0.45–0.87 of the best WS14/WS15 time on rows with >=4
+  actual drafts, no consistent >2% loss at smaller extents or bypasses. Same ABBA and exact
+  gates. No new workspace, other kernel launch or model-specific parameter.
+
+### WS16a. Keep the existing copy fork and increase the timing batch
+
+- **Regime and law.** WS15 improved the 4070 Ti by 1.00–1.04x and is discarded. WS14 and
+  WS16 reached 2.65–7.17x and 1.14–1.53x respectively. One short control in each fell to
+  0.947x or 0.958x. Retain the original serial copy-fork test. Time 64 graph launches per
+  sample to resolve the shortest calls.
+- **Prediction (frozen 2026-12-27).** Same WS14 and WS16 exact and ABBA gates. 0.06–0.65
+  of be4cf0f8b time for WS14, then 0.45–0.90 of WS14 time for WS16.
+
+### WS14b. Bypass a single guaranteed draft
+
+- **Regime and law.** WS14 missed one short choose control (0.952x 4070 Ti). Without copies
+  and with room for one token, the first own draft always wins. Its chance bounds every
+  other choice and breaks equal chances first. With zero chance or zero extent, the existing
+  chain fallback still applies. Also move the bypass before the fork and copy work.
+- **Prediction (frozen 2026-12-27).** Same WS14 gates, now also 0.30–0.80 of original time for
+  one available column without a copy. Preserve the copy path even for a single free column.
+
+### WS16b. Reserve parallel normalizations for rows needing choices
+
+- **Regime and law.** WS16a cost 3–5% on zero-room controls. Let extra warps exit before
+  synchronization on bypass rows. For ordinary rows still write each place's shares once.
+- **Prediction (frozen 2026-12-27).** Same WS16 gates against WS14b. 0.45–0.90 on targets.
+
+### WS16c. Measure parallel normalization before adding the bypass
+
+- **Regime and law.** WS14b fixed the short row, but two other short controls lost 2.5–2.7%.
+  WS16b with WS14b passed all 30 choice targets and all bypass controls on the 4070 Ti.
+  Test normalization on its own first. Whole rows and zero-room rows still perform their
+  original choice construction, so skipping it can be timed incrementally against parallel
+  normalization. Include extra one-column cases both with and without a competing copy.
+- **Prediction (frozen 2026-12-27).** Same exact gates. WS16c against be4cf0f8b 0.45–0.90
+  for K>=4. WS14c against WS16c 0.10–0.75 for whole, empty and guaranteed drafts. WS17
+  against WS14c 0.65–0.95 for positive choices on sm80+. No consistent >2% outside loss.
+
+### WS16d. Use a single preparation stage for speculative draft choices
+
+- **Regime and law.** Changing the stack order left small losses on the 4070 Ti. Applying
+  WS16c alone cost 2.9% at K=1,T=2. WS14c after it cost 2.8% at K=4,T=5. Measure and ship
+  one stage that computes only the shares a row may need, comparing directly to be4cf0f8b.
+  Include whole and zero-room rows, a guaranteed draft, copied single choices, repeated
+  choices, zero shares and copies with first, last or no disagreement.
+- **Prediction (frozen 2026-12-27).** Same exact gates. WS16d against be4cf0f8b 0.08–0.91
+  for K>=4 and for bypass rows. WS17 against WS16d 0.65–0.95 for positive choices on sm80+.
+  K=2 and K=3 are controls. No consistent >2% outside loss.
+
+- **GPU A/B.** be4cf0f8b vs the changed kernel. Two CUDA graph ABBA runs per board, 64
+  identical launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Synthetic choices and copies. All
+  nine outputs compared byte-for-byte against the original kernel. Whole chains and empty
+  rows also checked on the CPU. Another 180 untimed mixed-row cases per trial covered every
+  draft count from 1 to 15 and ranks 2,5,8,16. These are isolated kernel timings.
+- **Observed.** 387/387 target cells reached 1.05x.
+  Keep a single preparation stage. The 43 targets per board include whole chains, empty
+  rows, copied and independent choices, tied and zero shares, a single guaranteed draft and
+  a single competing copy. B=1 to 64 and T=2 to 32. The K=2 copy control on the two Blackwell
+  boards slowed slightly (0.981–0.982x, one 0.9798x repeat). K=3 improved on all boards.
+  The combined version stayed within the forecast.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 43 | 12.46 | 9.39 | 1.122 | 1.294 | 8.336 | 1.014 |
+| 2080 Ti | 43 | 9.59 | 6.96 | 1.137 | 1.322 | 7.484 | 1.033 |
+| 3090 | 43 | 9.53 | 6.78 | 1.117 | 1.324 | 7.706 | 1.012 |
+| 4060 Ti | 43 | 6.99 | 4.94 | 1.122 | 1.331 | 7.448 | 1.015 |
+| 4070 Ti | 43 | 7.09 | 4.99 | 1.127 | 1.332 | 7.583 | 1.015 |
+| 4070 Ti Super | 43 | 7.06 | 5.08 | 1.126 | 1.335 | 7.477 | 1.013 |
+| 4090 | 43 | 7.20 | 5.12 | 1.130 | 1.335 | 7.159 | 1.015 |
+| 5070 Ti | 43 | 7.64 | 5.63 | 1.125 | 1.279 | 7.676 | 0.981 |
+| 5090 | 43 | 7.74 | 5.75 | 1.118 | 1.279 | 7.585 | 0.982 |

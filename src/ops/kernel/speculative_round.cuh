@@ -817,24 +817,56 @@ struct SpeculativeDraftColumnsArgs {
     int ranks, k, cols;
 };
 
-// One warp a row. Tree 0 follows the drafter's chain, tree 1 the copy's from the place where they
-// differ (`fork`). A place's choices stand in `chance` with the chain's own first, then the
-// drafter's others by rank, then the other chain's token at the fork, so that the first of equal
-// chances is the earlier place's and there the chain's.
+// One warp prepares each draft. Warp zero selects the row's columns. Tree 0 follows the
+// drafter's chain, tree 1 the copy's from the place where they differ (`fork`). A place's
+// choices stand in `chance` with the chain's own first, then the drafter's others by rank,
+// then the other chain's token at the fork. Equal chances prefer the earlier place and then
+// the draft on that chain.
 __global__
-__launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDraftColumnsArgs a) {
+__launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDraftColumnsArgs a) {
     constexpr int kPlaces = 32, kSlots = 17;
     __shared__ float chance[kPlaces * kSlots];
     __shared__ int token_of[kPlaces * kSlots];
     __shared__ int side_place[2][kPlaces], side_token[2][kPlaces];
-    const int lane = threadIdx.x, row = blockIdx.x, first = row * a.k, ranks = a.ranks;
+    const int lane = threadIdx.x % kWarpSize, row = blockIdx.x, first = row * a.k, ranks = a.ranks;
+    const int warp    = threadIdx.x / kWarpSize;
     const int extent  = min(a.k, max(0, a.extents[row]));
     const int columns = min(a.cols - 1, max(0, a.room[row]));
     const bool whole  = a.whole_chains[row] != 0;
-    const int copied =
-        whole || a.copies == nullptr ? 0 : min(a.cols - 1, max(0, a.copy_counts[row]));
-    const int* copy      = a.copies + (copied > 0 ? row * (a.cols - 1) : 0);
-    const float* miss_of = a.copy_misses + (copied > 0 ? row * (a.cols - 1) : 0);
+    const int copied  = whole || columns == 0 || a.copies == nullptr
+                            ? 0
+                            : min(a.cols - 1, max(0, a.copy_counts[row]));
+    // With no copy the first own draft bounds all other chances and wins ties.
+    // If at most one place is available, the clipped chain already gives the answer.
+    const bool choose = !whole && (columns > 1 || (columns > 0 && copied > 0));
+    // Warp i prepares the i-th place. Share normalization is independent of every
+    // earlier place and identical in the draft and copy trees.
+    // The operator admits at most 15 drafts and 16 choices per place.
+    __shared__ float part[15][16];
+    __shared__ int choice[15][16], own_rank[15];
+    if (choose) {
+        if (warp < extent) {
+            const int i        = warp;
+            const int at       = (first + i) * ranks + lane;
+            const int token    = lane < ranks ? a.choices[at] : 0;
+            const float p      = lane < ranks ? a.probabilities[at] : 0.0f;
+            const float weight = p > 0.0f ? powf(p, a.sharpness) : 0.0f; // no NaN
+            const float sum    = warp_sum(weight);
+            const float share  = sum > 0.0f ? a.cover * (weight / sum) : 0.0f;
+            const unsigned own_lanes =
+                __ballot_sync(0xffffffffU, lane < ranks && token == a.drafts[first + i]);
+            const int rank = own_lanes ? __ffs(own_lanes) - 1 : 0;
+            if (lane == 0) own_rank[i] = rank;
+            if (lane < ranks) {
+                part[i][lane]   = share;
+                choice[i][lane] = token;
+            }
+        }
+        __syncthreads();
+    }
+    if (warp != 0) return;
+    const int* copy      = copied > 0 ? a.copies + row * (a.cols - 1) : nullptr;
+    const float* miss_of = copied > 0 ? a.copy_misses + row * (a.cols - 1) : nullptr;
     const int both       = min(extent, copied);
     int fork             = 0;
 #pragma unroll 1
@@ -844,7 +876,7 @@ __launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDra
     int chains[2] = {0, 0}, beside[2] = {0, 0};
     float brings[2] = {0.0f, 0.0f};
 #pragma unroll 1
-    for (int tree = 0; tree < (forks ? 2 : 1); ++tree) {
+    for (int tree = 0; choose && tree < (forks ? 2 : 1); ++tree) {
         const bool copies = tree != 0;
         const int places  = copies ? copied : forks ? extent : max(extent, copied);
         float held        = 1.0f; // the chance the chain holds up to the place
@@ -859,15 +891,9 @@ __launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDra
                 }
                 continue;
             }
-            const int at       = (first + i) * ranks + lane;
-            const int token    = lane < ranks ? a.choices[at] : 0;
-            const float p      = lane < ranks ? a.probabilities[at] : 0.0f;
-            const float weight = p > 0.0f ? powf(p, a.sharpness) : 0.0f; // no NaN
-            const float sum    = warp_sum(weight);
-            const float share  = sum > 0.0f ? a.cover * (weight / sum) : 0.0f;
-            const unsigned own_lanes =
-                __ballot_sync(0xffffffffU, lane < ranks && token == a.drafts[first + i]);
-            const int rank    = own_lanes ? __ffs(own_lanes) - 1 : 0;
+            const int token   = lane < ranks ? choice[i][lane] : 0;
+            const int rank    = own_rank[i];
+            const float share = lane < ranks ? part[i][lane] : 0.0f;
             const float draft = __shfl_sync(0xffffffffU, share, rank);
             // What the copy leaves (`rest`) of the chances the drafter gives its choices. All of
             // them come out of one expression, so that equal ones stay equal.
@@ -904,12 +930,12 @@ __launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDra
                 token_of[i * slots + slot] = taken;
             }
         }
-        __syncthreads();
+        __syncwarp();
         const int values = places * slots;
         int chain = 0, sides = 0;
         float tokens = 0.0f;
 #pragma unroll 1
-        while (!whole && chain + sides < columns) {
+        while (chain + sides < columns) {
             float best = 0.0f;
             int at     = values;
 #pragma unroll 1
@@ -936,10 +962,10 @@ __launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDra
             tokens += most;
             chain += own ? 1 : 0;
             sides += own ? 0 : 1;
-            __syncthreads();
+            __syncwarp();
         }
         chains[tree] = chain, beside[tree] = sides, brings[tree] = tokens;
-        __syncthreads();
+        __syncwarp();
     }
     const int tree  = brings[1] > brings[0] || (brings[1] == brings[0] && chains[1] > chains[0]);
     const int sides = beside[tree];
@@ -954,7 +980,7 @@ __launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDra
                         : lane <= drafted        ? a.drafts[first + lane - 1]
                                                  : copy[lane - 1];
     const int rope    = a.rope_positions[row * a.cols];
-    __syncthreads();
+    __syncwarp();
     if (lane < a.cols) {
         const int out     = row * a.cols + lane;
         a.verify_ids[out] = token;

@@ -223,7 +223,7 @@ void speculative_draft_columns_launch(const Tensor& choices, const Tensor& proba
         .ranks          = choices.ne[0],
         .k              = drafts.ne[0],
         .cols           = out.verify_ids.ne[0]};
-    speculative_draft_columns_kernel<<<drafts.ne[1], 32, 0, stream>>>(args);
+    speculative_draft_columns_kernel<<<drafts.ne[1], kWarpSize * args.k, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }
 

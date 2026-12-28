@@ -455,6 +455,9 @@ int main() {
             }
         }
     }
+    // A single free column forces the first chain draft only without a competing copy.
+    // Include a non-power-of-two choice count and launch the full fifteen warps.
+    for (bool copies : {false, true}) { failures += run_columns(5, 15, 2, 9, copies, seed++); }
     for (const int gap : {0, 96}) {
         for (const int rows : {2560, 100}) { failures += run_place(rows, 6, gap, seed++); }
     }
