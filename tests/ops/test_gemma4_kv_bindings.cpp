@@ -726,12 +726,14 @@ int run_move(std::uint32_t seed) {
     });
     graph.instantiate(definition);
     int failures = 0;
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 3; ++pass) {
         // Across a page's edge and a ring's wrap, a row that moves nothing, a neighbour.
-        const std::vector<int> from =
-            pass == 0 ? std::vector<int>{139, -1, 66} : std::vector<int>{-1, 72, 130};
-        const std::vector<int> to =
-            pass == 0 ? std::vector<int>{127, -1, 63} : std::vector<int>{-1, 69, 129};
+        const std::vector<int> from = pass == 2   ? std::vector<int>(kBatch, -1)
+                                      : pass == 0 ? std::vector<int>{139, -1, 66}
+                                                  : std::vector<int>{-1, 72, 130};
+        const std::vector<int> to   = pass == 2   ? std::vector<int>(kBatch, -1)
+                                      : pass == 0 ? std::vector<int>{127, -1, 63}
+                                                  : std::vector<int>{-1, 69, 129};
         dfrom.copy_from_host(from.data(), dfrom.bytes());
         dto.copy_from_host(to.data(), dto.bytes());
         graph.launch(context.stream);
