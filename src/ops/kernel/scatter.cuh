@@ -6,6 +6,22 @@
 
 namespace ninferno::ops {
 
+// The layer features may have a pitch at either end of the copy.
+// Parallelize 16-byte packets within a column and across columns.
+inline constexpr std::int32_t kPacketThreads = 128;
+
+inline constexpr bool split_row_copy(int vectors, int columns) {
+    return vectors >= kPacketThreads + 32 && columns <= 32 &&
+           static_cast<std::int64_t>(vectors) * columns <= 65536;
+}
+
+__global__ void column_packets(const uint4* src, uint4* dst, std::int64_t src_stride,
+                               std::int64_t dst_stride, int vectors) {
+    const auto c = static_cast<int>(blockIdx.y * blockDim.x + threadIdx.x);
+    if (c >= vectors) return;
+    dst[blockIdx.x * dst_stride + c] = src[blockIdx.x * src_stride + c];
+}
+
 // The vectors of a column that a CTA of copy_bf16_rows_kernel copies.
 inline constexpr std::int32_t kCopyRowsTile = 1024;
 
