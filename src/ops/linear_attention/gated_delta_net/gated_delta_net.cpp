@@ -313,4 +313,19 @@ bool try_gdp_decode(const GdpPlanes& in, Tensor& states, const Tensor& slots, Te
     return true;
 }
 
+bool try_gdp_verify(const GdpPlanes& in, const Tensor& states, const Tensor& slots, int steps,
+                    int value_dim, Tensor& out, cudaStream_t stream) {
+    if (!valid_gdp_planes(in, states, slots, out)) return false;
+    const int batch = slots.ne[0], n = in.q.ne[2] / batch;
+    // The full recurrence switches to its staged or wave-parallel
+    // kernel beyond six columns. Only compete there when multiple
+    // sequences and at least half the padded state can be skipped.
+    if (steps < 2 || steps > 4 || n % steps != 0 || n < 2 * steps || n >= 16 || value_dim < 8 ||
+        value_dim > 128 || value_dim % 8 != 0 || !takes_recurrent_path(n) ||
+        (n > 6 && (batch == 1 || value_dim > 64)))
+        return false;
+    detail::gated_delta_net::launch_gdp_verify(in, states, slots, steps, value_dim, out, stream);
+    return true;
+}
+
 } // namespace ninferno::ops

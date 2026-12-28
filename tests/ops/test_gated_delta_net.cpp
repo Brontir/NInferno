@@ -1063,6 +1063,57 @@ int gdp_decode_case(int steps) {
     return failures;
 }
 
+int gdp_verify_case(int batch, int tokens, int steps, int value_dim, bool active) {
+    constexpr int h = 3, d = 128, size = d * d * h;
+    const int n = tokens * steps, t = n * batch;
+    const float scale = 1.0F / std::sqrt(float(d));
+    std::vector<std::int32_t> slots(batch, 1);
+    auto aggregate = make_inputs({"GDP verification", h, h, t, true}, 62884U);
+    std::vector<float> pool(3 * size, 0.25F);
+    std::copy(aggregate.state.begin(), aggregate.state.end(), pool.begin() + size);
+    DeviceInputs x(aggregate);
+    auto state = to_device(pool), indices = to_device(slots);
+    GuardedDeviceBuffer result(2 * h * d * t);
+    result.fill(0);
+    Tensor q(x.q.p, DType::BF16, {d, h, t}), k(x.k.p, DType::BF16, {d, h, t}),
+        v(x.v.p, DType::BF16, {d, h, t});
+    Tensor g(x.g.p, DType::FP32, {h, t}), beta(x.beta.p, DType::FP32, {h, t});
+    Tensor states(state.p, DType::FP32, {d, d, h, 3}), selector(indices.p, DType::I32, {batch});
+    Tensor out(result.data(), DType::BF16, {d, h, t});
+    const ops::GdpPlanes planes{q, k, v, g, beta, scale};
+    const bool ok = ops::try_gdp_verify(planes, states, selector, steps, value_dim, out, nullptr);
+    if (!active) return ok ? 1 : 0;
+    if (!ok) return 1;
+    cuda_synchronize();
+    auto got = from_device_bf16(out.data, h * d * t);
+    if (from_device<float>(state, pool.size()) != pool) return 1;
+    std::vector<double> expected(h * d * t);
+    for (int row = 0; row < batch; ++row) {
+        auto input   = aggregate;
+        input.tokens = n;
+        auto cut     = [&](auto& to, const auto& from, int width) {
+            to.assign(from.begin() + row * n * width, from.begin() + (row + 1) * n * width);
+        };
+        cut(input.q, aggregate.q, h * d);
+        cut(input.k, aggregate.k, h * d);
+        cut(input.v, aggregate.v, h * d);
+        cut(input.g, aggregate.g, h);
+        cut(input.beta, aggregate.beta, h);
+        const auto ref = gdn_ref::evaluate(input, scale, true);
+        for (int i = steps - 1; i < n; i += steps) {
+            for (int j = 0; j < h; ++j) {
+                std::copy_n(ref.out.data() + (i * h + j) * d, value_dim,
+                            expected.data() + ((row * n + i) * h + j) * d);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        if (expected[i] == 0.0 && got[i] != 0.0) return 1;
+    }
+    return verify_heads("GDP verification", got, expected, h, t, PrecisionProfile::Recurrent,
+                        false);
+}
+
 } // namespace
 
 int main() {
@@ -1074,6 +1125,11 @@ int main() {
     int failures = 0;
 
     for (int n : {1, 2, 3, 4, 8, 9}) failures += gdp_decode_case(n);
+
+    failures += gdp_verify_case(1, 2, 2, 128, true);
+    failures += gdp_verify_case(3, 3, 4, 64, true);
+    failures += gdp_verify_case(2, 2, 3, 56, true);
+    failures += gdp_verify_case(1, 4, 4, 64, false);
 
     const std::size_t interval = ops::gated_delta_net_workspace_capacity_bytes(16, 48, 15, 17);
     const std::size_t witness  = ops::gated_delta_net_workspace_capacity_bytes(16, 48, 17, 17);

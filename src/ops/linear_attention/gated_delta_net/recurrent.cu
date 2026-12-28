@@ -266,4 +266,58 @@ void launch_gdp_decode(const GdpPlanes& in, Tensor& states, const Tensor& slots,
     CUDA_CHECK(cudaGetLastError());
 }
 
+namespace {
+// During verification the expanded inputs are [128,H,N,B]. Only
+// the last readout of each token and real value rows are consumed.
+__global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
+    gdp_verify_kernel(DirectAccess<float> access, const int* slots, int steps, int value_dim) {
+    const auto coord = access.coordinates();
+    if (coord.dv_base >= value_dim) return;
+    const auto row    = blockIdx.y;
+    const auto offset = std::int64_t(row) * access.width * access.heads.H_v;
+    access.state_read += std::int64_t(slots[row]) * access.heads.H_v * kStateDim * kStateDim;
+    access.q += offset * kStateDim;
+    access.k += offset * kStateDim;
+    access.v += offset * kStateDim;
+    access.g += offset;
+    access.beta += offset;
+    access.out += offset * kStateDim;
+    __align__(16) float state[kDvPerWarp][kQkPerLane];
+    load_state_tile(state, access.state_read_base(coord), coord);
+    int end = steps;
+    for (int t = 0; t < access.width; ++t) {
+        const auto gate  = access.load_gate(coord, t);
+        const auto key   = load_raw_qk_lane(access.key_ptr(coord, t), coord.dqk_base);
+        const auto value = load_value_lane(access.value_ptr(coord, t), coord.lane, coord.dv_base);
+        apply_gdn_transition<true>(state, key.value, value.value, gate.g, gate.beta);
+        if (t + 1 == end) {
+            OutputEffects::publish_output<true>(state, access, coord, t);
+            end += steps;
+        }
+    }
+}
+
+
+} // namespace
+
+void launch_gdp_verify(const GdpPlanes& in, const Tensor& states, const Tensor& slots, int steps,
+                       int value_dim, Tensor& out, cudaStream_t stream) {
+    const int batch = slots.ne[0], h = in.q.ne[1];
+    const DirectAccess<float> access{static_cast<const __nv_bfloat16*>(in.q.data),
+                                     static_cast<const __nv_bfloat16*>(in.k.data),
+                                     static_cast<const __nv_bfloat16*>(in.v.data),
+                                     static_cast<const float*>(in.g.data),
+                                     static_cast<const float*>(in.beta.data),
+                                     static_cast<const float*>(states.data),
+                                     nullptr,
+                                     static_cast<__nv_bfloat16*>(out.data),
+                                     head_map::of(h, h),
+                                     in.q.ne[2] / batch,
+                                     in.scale};
+    const dim3 grid(h, batch, (value_dim + kBlockDv - 1) / kBlockDv), block(kWarpSize, kNumWarps);
+    gdp_verify_kernel<<<grid, block, 0, stream>>>(access, static_cast<const int*>(slots.data),
+                                                  steps, value_dim);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail::gated_delta_net
