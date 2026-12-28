@@ -369,7 +369,16 @@ void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937&
 }
 
 // The fixture's weight; of Q8 a quarter, which the sums hold.
+// NVFP4 over a divisor of the weight.
+qw::PackedWeight nvfp4_weight(int n, int k, std::uint32_t seed, float divisor) {
+    qw::PatternedWeightOptions options;
+    options.weight_scale_divisor = divisor;
+    options.input_scale_divisor  = 1.0F;
+    return qw::make_patterned_weight(QType::NVFP4, n, k, seed, options);
+}
+
 qw::PackedWeight weight_of(QType qtype, int n, int k, std::uint32_t seed) {
+    if (qtype == QType::NVFP4) return nvfp4_weight(n, k, seed, 0.15F);
     qw::PackedWeight w = qw::make_patterned_weight(qtype, n, k, seed);
     if (qtype == QType::Q8_G32_FP16) { qw::scale_values(w, 0.25F); }
     return w;
@@ -378,6 +387,13 @@ qw::PackedWeight weight_of(QType qtype, int n, int k, std::uint32_t seed) {
 // A weight whose codes, scales and d are at their largest together: |W| is `mean`. The bytes of the
 // codes and of the high plane that give the largest are looked for.
 qw::PackedWeight loudest(QType qtype, int n, int k, double mean) {
+    if (qtype == QType::NVFP4) { // codes of 6 and scales of 448
+        qw::PackedWeight w = nvfp4_weight(n, k, 1U, static_cast<float>(6.0 * 448.0 / mean));
+        std::fill_n(w.payload.begin(), w.code_plane_bytes, std::uint8_t{0x77});
+        std::fill_n(w.payload.begin() + static_cast<std::ptrdiff_t>(w.scale_plane_offset),
+                    w.scale_plane_bytes, std::uint8_t{0x7E});
+        return w;
+    }
     qw::PackedWeight best;
     double most       = 0.0;
     const auto filled = [&](int codes, int high, float d) {
