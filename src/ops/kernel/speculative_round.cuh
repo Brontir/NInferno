@@ -831,13 +831,13 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
     __shared__ int token_of[kPlaces * kSlots];
     __shared__ int side_place[2][kPlaces], side_token[2][kPlaces];
     const int lane = threadIdx.x % kWarpSize, row = blockIdx.x, first = row * a.k, ranks = a.ranks;
-    const int warp    = threadIdx.x / kWarpSize;
-    const int extent  = min(a.k, max(0, a.extents[row]));
-    const int columns = min(a.cols - 1, max(0, a.room[row]));
-    const bool whole  = a.whole_chains[row] != 0;
-    const int copied  = whole || columns == 0 || a.copies == nullptr
-                            ? 0
-                            : min(a.cols - 1, max(0, a.copy_counts[row]));
+    const int warp = threadIdx.x / kWarpSize;
+    // A copy count, when present, is valid for every row and independent of its budget.
+    const int available = a.copies == nullptr ? 0 : min(a.cols - 1, max(0, a.copy_counts[row]));
+    const int extent    = min(a.k, max(0, a.extents[row]));
+    const int columns   = min(a.cols - 1, max(0, a.room[row]));
+    const bool whole    = a.whole_chains[row] != 0;
+    const int copied    = whole || columns == 0 ? 0 : available;
     // With no copy the first own draft bounds all other chances and wins ties.
     // If at most one place is available, the clipped chain already gives the answer.
     const bool choose = !whole && (columns > 1 || (columns > 0 && copied > 0));
@@ -916,9 +916,18 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
     if (warp != 0) return;
     const float* miss_of = copied > 0 ? a.copy_misses + row * (a.cols - 1) : nullptr;
     const int both       = min(extent, copied);
-    int fork             = 0;
-#pragma unroll 1
-    while (fork < both && copy[fork] == a.drafts[first + fork]) { ++fork; }
+    // One lane per place covers the full row (<=15 drafts and <=31 copied tokens).
+    // Only the overlapping prefix can have a first mismatch.
+    int fork      = both;
+    int own_token = 0, copy_token = 0;
+    float miss_chance = 1.0f;
+    if (copied > 0) {
+        own_token             = lane < extent ? a.drafts[first + lane] : 0;
+        copy_token            = lane < copied ? copy[lane] : 0;
+        miss_chance           = lane < copied ? miss_of[lane] : 1.0f;
+        const unsigned differ = __ballot_sync(0xffffffffu, lane < both && own_token != copy_token);
+        if (differ) fork = __ffs(differ) - 1;
+    }
     const bool forks = fork < both;
     const int slots  = copied > 0 ? ranks + 1 : ranks;
     int chains[2] = {0, 0}, beside[2] = {0, 0};
@@ -931,12 +940,14 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
         if (copied > 0) {
 #pragma unroll 1
             for (int i = 0; i < places; ++i) {
-                const float miss = i < copied ? miss_of[i] : 1.0f;
+                const float miss    = __shfl_sync(0xffffffffu, miss_chance, i);
+                const int copied_id = __shfl_sync(0xffffffffu, copy_token, i);
+                const int own_id    = __shfl_sync(0xffffffffu, own_token, i);
                 if (i >= extent || (copies && i > fork)) { // the copy's alone
                     held *= 1.0f - miss;
                     if (lane < slots) {
                         chance[i * slots + lane]   = lane == 0 ? held : 0.0f;
-                        token_of[i * slots + lane] = copy[i];
+                        token_of[i * slots + lane] = copied_id;
                     }
                     continue;
                 }
@@ -968,11 +979,11 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
                     int taken      = token;
                     if (lane == rank) {
                         value = held;
-                        taken = copies && here ? copy[i] : a.drafts[first + i];
+                        taken = copies && here ? copied_id : own_id;
                     } else if (lane == ranks) { // the other chain's token at the fork
                         value = !here ? 0.0f : copies ? drafts : copys;
-                        taken = copies ? a.drafts[first + i] : copied > i ? copy[i] : 0;
-                    } else if (here && token == copy[i]) {
+                        taken = copies ? own_id : copied > i ? copied_id : 0;
+                    } else if (here && token == copied_id) {
                         value = 0.0f;
                     }
                     chance[i * slots + slot]   = value;
@@ -1006,12 +1017,22 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
                         }
                     }
                 } else {
+                    // A copied suffix has no side choices, only the first slot of each place.
+                    // One lane per remaining place suffices. Keep the original flat offsets
+                    // so both the tie order and the winner decoding remain unchanged.
+                    const int full   = copies ? fork + 1 : extent;
+                    const int prefix = full * slots;
 #pragma unroll 1
-                    for (int v = lane; v < values; v += 32) {
+                    for (int v = lane; v < prefix; v += 32) {
                         if (chance[v] > best) {
                             best = chance[v];
                             at   = v;
                         }
+                    }
+                    const int tail = prefix + lane * slots;
+                    if (tail < values && chance[tail] > best) {
+                        best = chance[tail];
+                        at   = tail;
                     }
                 }
                 // best starts at positive zero and only increases. Its unsigned
