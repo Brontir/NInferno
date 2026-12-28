@@ -639,6 +639,8 @@ void launch_scan(ScanArgs& a, const Mamba2Geometry& g, const Tensor& dt_bias, co
     // Replaying the accepted prefix updates only the recurrent state. No C tile,
     // dot products, tree reduction or dt recording are needed.
     if (a.fold && g.state == 128) {
+        // A plain launch: the grid reads the round's records before its wait.
+        a.pdl                = 0;
         const auto kernel    = scan_128_kernel<ScanPath::Replay>(states.dtype);
         const auto fold_smem = sizeof(float) * a.tile * (g.state + rows + 2);
         launch_scan_kernel(kernel, a, grid, threads, fold_smem, stream);

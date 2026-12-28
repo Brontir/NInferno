@@ -100,6 +100,9 @@ nvfp4_a16_gemv_kernel<.*> 8,16
 # token back. q, k, v, g and beta (0..32) are read after the wait. '?' is a state address formed
 # from a loaded slot.
 gated_delta_net::recurrent_batch_update_kernel<.*> 40,56,104,?
+# The same state through the same access where a column keeps no trace (launch_gdp_decode); a plain
+# launch, whose wait returns at once.
+gated_delta_net::gdp_decode_kernel$ 40,56,104,?
 # A verify's GDN layer past its projection (mixer.cuh) launches as a programmatic dependent of that
 # projection. The CTAs that run the recurrence load their state rows before the wait: states (40)
 # through the initial slot (56), written by the last fold; and the row's valid columns (48), the
@@ -113,12 +116,17 @@ gated_delta_net::gdn_mix_record_kernel<.*> 40,48,56,176,180,196,200,?
 # bias (24), the state window (32; the previous token's, written by this layer's conv one step
 # back) through the row's slot (40), and channels (48) are older. '?' is a state address formed
 # from a loaded slot.
-ops::conv_kernel$ 16,24,32,40,48,?
+ops::conv_kernel<.*> 16,24,32,40,48,?
 # scan_kernel launches as a programmatic dependent of the conv (ScanArgs::pdl) and waits before
 # it reads xbc (0) or dt (16): dt_bias (32), a_log (40), d (48), the state (56) through the row's
 # slot (64), heads (88), head_dim (92) and state (100) are older than the conv. '?' is a state
 # address formed from a loaded slot.
 scan_kernel<.*> 32,40,48,56,64,88,92,100,?
+scan_one_kernel<.*> 32,40,48,56,64,88,92,?
+# The replay of a round's accepted columns (ScanPath::Replay, 1) is a plain launch (launch_scan sets
+# ScanArgs::pdl to 0), whose wait returns at once: the grid also commits the convolution's window
+# (232) from the round's record (240), as wide as ldxbc (8) by row_stride (108).
+scan_kernel<.*ScanPath\)1> 8,108,232,240
 # gated_norm_warp_kernel launches as a programmatic dependent of the scan and waits before it reads
 # y (0) or z (8): only the gain (24, a weight) at the group's offset (group 36) loads before it.
 gated_norm_warp_kernel<.*> 24,36
