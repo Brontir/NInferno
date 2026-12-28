@@ -365,10 +365,13 @@ struct PlanModelFacts {
     double params            = 0; // every weight (0: unknown)
     // The weights' elements as a whole GGUF tensor table counts them (0: unknown): the
     // denominator of bits_per_weight, exact where the geometry's parameter count above is an
-    // estimate (Gemma 4's runs 18 % over its tensors).
+    // estimate (Gemma 4's runs 18 % over its tensors). A host table's rows are in neither count.
     double weight_elements = 0;
+
     // `bytes` of weights over the weights: weight_elements where counted, else params; 0 when
-    // neither is known. What the quantization rule's floors and the accuracy curve read.
+    // neither is known. What the quantization rule's floors and the accuracy curve read. The
+    // caller leaves a host table's bytes out (host_table_bytes): Qwen4's is a third to a half of a
+    // file and as wide in a 2-bit one as in a 4-bit one, and no layer multiplies it.
     [[nodiscard]] double bits_per_weight(double bytes) const noexcept {
         const double of = weight_elements > 0 ? weight_elements : params;
         return of > 0 ? bytes * 8 / of : 0;
@@ -405,8 +408,8 @@ struct PlanModelFacts {
     // An untied model's token embedding table's stored bytes (a GGUF's token_embd.weight beside
     // its output.weight), 0 when tied or unknown: a decode step never reads it whole.
     std::uint64_t embedding_bytes = 0;
-    // The parsed GGUF header's token_embd.weight bytes, tied or not (a split part 0's table cannot
-    // say; product::complete_split_gguf_head settles it), 0: none in that table.
+    // The parsed GGUF header's token_embd.weight bytes, tied or not (one part of a split file
+    // cannot say), 0: none in that table.
     std::uint64_t token_table_bytes = 0;
     // The routed experts' stored bytes (a whole GGUF table's *_exps tensors: the trunk's, and the
     // MTP layers' apart), 0 when dense or unknown: a pass reads them at its rows' routed share.

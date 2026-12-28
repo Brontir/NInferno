@@ -60,7 +60,7 @@ struct ModelRead {
 std::string weights_of(const convert::RepoQuant& q) { return spec::weights_identity(q.digests()); }
 
 // A split GGUF's last part's bytes (0: one file), where a Qwen4 quantization keeps its per-layer
-// token table (product::with_host_table).
+// token table (product::row_host_table).
 std::uint64_t last_part_bytes(const convert::RepoQuant& q) {
     if (q.format != "gguf" || q.files.size() < 2) { return 0; }
     // The parts' names differ in their -0000N- index alone: the last one sorts last.
@@ -152,19 +152,15 @@ void check_listed_projector(const std::string& spec, const convert::FetchOptions
 }
 
 // A hub GGUF quantization's own tensor table: its header read as read_hub reads one (nullopt: not
-// read; a split part's has no tensor bytes). What a row of the table prices
-// (product::plan_quants_read).
+// read). What a row of the table prices (product::plan_quants_read).
 std::optional<product::GgufTensorTable> hub_tensor_table(const std::string& spec,
                                                          const std::string& quant) {
     convert::FetchOptions fetch = fetch_options();
     fetch.quant                 = quant;
     try {
-        const auto header = convert::fetch_gguf_header(spec, fetch, 0, convert::GgufArrays::Short);
-        // A split part's head: read, no whole table (no tensor bytes: the rows above are read), at
-        // most its banks' prefill route and its tensors' formats.
-        return product::gguf_tensor_table(
-                   product::plan_facts_of_gguf(header.file, header.file_bytes))
-            .value_or(product::GgufTensorTable{});
+        const auto header =
+            convert::fetch_gguf_model_header(spec, fetch, convert::GgufArrays::Short);
+        return product::table_of_gguf_header(header.file, header.file_bytes);
     } catch (const convert::GgufUnreadable& error) {
         product::GgufTensorTable table;
         table.refused = error.what();
@@ -285,9 +281,8 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
             };
             fetch.quant = q.quant;
             try {
-                const auto file  = convert::fetch_gguf_header(spec, fetch).file;
-                const auto facts = product::with_host_table(
-                    product::plan_facts_of_gguf(file, q.bytes), last_part_bytes(q));
+                const auto file  = convert::fetch_gguf_model_header(spec, fetch).file;
+                const auto facts = product::plan_facts_of_gguf(file, q.bytes);
                 if (header == nullptr || facts.model.known()) {
                     header    = &q;
                     out.facts = facts;
@@ -309,8 +304,6 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
         // (extend_lineage).
         if (out.facts.shape.base_models.empty()) { out.facts.shape.base_models = base_models; }
         extend_lineage(out.facts.shape.base_models, fetch);
-        // A split model's head from the part that holds it (table and --quant alike).
-        product::complete_split_gguf_head(out.facts, spec, fetch, header->quant);
         if (vision) {
             check_listed_projector(spec, fetch, quants);
             out.facts.model.vision_bytes = listed_projector_bytes(quants);
@@ -404,12 +397,8 @@ ModelRead read_model(const ServeOptions& options) {
         if (ascii_lower(path.extension().string()) == ".gguf") {
             out.kind  = "gguf";
             out.gguf  = true;
-            // A split Qwen4 quantization's engram in its last part, as a hub row's
-            // (last_part_bytes).
-            out.facts = product::with_host_table(
-                product::plan_facts_of_gguf(convert::read_gguf_header(path),
-                                            local_gguf_bytes(path)),
-                product::local_gguf_last_part_bytes(path));
+            out.facts = product::plan_facts_of_gguf(convert::read_gguf_model_header(path),
+                                                    local_gguf_bytes(path));
             return out;
         }
         out.kind     = "artifact";

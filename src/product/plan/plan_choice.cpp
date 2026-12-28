@@ -574,11 +574,14 @@ choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::str
     // The target's weights: the model's own DFlash drafter (an artifact's dflash component) is
     // the drafter's, priced by its round, and the proposal head (proposal/*) the drafters' (read in
     // their place of the full head, never by a decode step); the bits over the elements the same
-    // bytes hold (a GGUF's tensor table, an artifact's tensors: one measure on both paths).
+    // bytes hold (a GGUF's tensor table, an artifact's tensors: one measure on both paths), a host
+    // table in neither.
     const std::uint64_t aside = facts.model.own_drafter_bytes + facts.model.proposal_bytes;
     const std::uint64_t target =
         facts.model.weight_bytes > aside ? facts.model.weight_bytes - aside : facts.model.weight_bytes;
-    quant.bits_per_weight = facts.model.bits_per_weight(static_cast<double>(target));
+    const std::uint64_t table = facts.model.host_table_bytes;
+    quant.bits_per_weight =
+        facts.model.bits_per_weight(static_cast<double>(target > table ? target - table : target));
     // What one token's decode step reads: the trunk, not the MTP layers (read by an MTP round
     // only, which the drafter's gain prices), nor a host table (Qwen4's engram, 11.5 GB and up:
     // a token gathers 16 rows of it, ~1 KB, wherever the plan places it; PlanModelFacts::

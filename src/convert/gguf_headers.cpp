@@ -1,6 +1,7 @@
 #include "convert/gguf_headers.h"
 
 #include "convert/ggml_quants.h"
+#include "convert/safetensors.h"
 #include "core/cache_file.h"
 #include "core/checked.h"
 #include "core/sha256.h"
@@ -257,6 +258,14 @@ GgufFile read_gguf_header(const fs::path& file, GgufArrays arrays) {
     }
     return parse_gguf_head(reinterpret_cast<const std::byte*>(bytes.data()), bytes.size(), size,
                            label, arrays);
+}
+
+GgufFile read_gguf_model_header(const fs::path& file, GgufArrays arrays) {
+    std::vector<GgufFile> parts;
+    for (const auto& part : gguf_model_files(file, true)) {
+        parts.push_back(read_gguf_header(part, arrays));
+    }
+    return parts.empty() ? read_gguf_header(file, arrays) : join_gguf_parts(std::move(parts));
 }
 
 std::shared_ptr<GgufHeaders> GgufHeaders::of(const fs::path& dir) {
