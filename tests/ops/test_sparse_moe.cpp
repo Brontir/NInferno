@@ -1145,6 +1145,10 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
         std::cerr << profile.name << ": interval workspace capacity missed a route witness\n";
         ++failures;
     }
+    if (profile.routed_down == QType::Q5_G64_FP16) {
+        // Cross each boundary where one more segment first reads a partial tile.
+        for (int t : {128, 129, 512, 513}) failures += fixture.run(execution, t, 0, false);
+    }
     if (streams) {
         failures += fixture.run_streams(execution, 1, 1); // D1 beside D1
         failures += fixture.run_streams(execution, 2, 4); // S1 beside S1

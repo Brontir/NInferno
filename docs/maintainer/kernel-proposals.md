@@ -2271,3 +2271,25 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3S20 (2026-12-28) — sparse route tile segmentation
+
+- **Regime.** Qwen sparse prefill job planning, one to 512 tiles of eight tokens.
+- **Counted law.** A single thread scans each expert's entire tile history twice and
+  waits at more than 30 barriers between walks. Partition the tile axis into independent
+  segments and carry counts across segments. Keep the adaptive sign and touched-expert
+  count and both ordered job arrays.
+- **Frozen gate.** Expect 2x at 128+ tiles. Require a group median >=1.05x, no repeated
+  >2% loss at small tile counts, exact bases, offsets and work lists, adaptive boundary
+  tests and controls with empty experts and one repeated expert set.
+- **Follow-up before retest.** The segmented prototype gave 1.28x overall but 1.09x
+  at 4096 tokens. Test storing each count as a nibble in registers, avoiding a second
+  global walk. A tile has eight tokens and picks distinct experts, so 0..8 is exact.
+  Compare to unrolled independent reads and include all tail tiles.
+- **Measured.** Two ABBA runs on nine GPUs from GV100 through Blackwell. At 128+
+  tiles 535/540 cells reached 1.05x, median 1.117x (1.047–1.280x), below the 2x
+  estimate. Shorter calls gave 1.349x, all 1944 at 1.05x. Overall 2479/2484 reached
+  1.05x, median 1.304x. Nibble packing exhausted launch resources in the largest
+  CTA and fell as low as 0.14x with a register cap on the screening boards.
+  Unrolling the tile loops failed to improve the median. Exact tile/offset tables,
+  jobs, adaptive sign and touched-expert count all passed.
