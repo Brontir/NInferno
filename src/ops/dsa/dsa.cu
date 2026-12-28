@@ -383,11 +383,10 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
 
 // One column a block: the exact top_k of its scores by an 8-bit radix select over the order keys
 // (most significant byte first), then the set in increasing key position.
-__global__ __launch_bounds__(kSelectThreads) void select_kernel(const std::int32_t* positions,
-                                                                int column0, int top_k,
-                                                                const float* scores, int stride,
-                                                                std::int32_t* indices,
-                                                                std::int32_t* counts) {
+template <int Tiles>
+__device__ __forceinline__ void select_row(const std::int32_t* positions, int column0, int top_k,
+                                           const float* scores, int stride, std::int32_t* indices,
+                                           std::int32_t* counts) {
     __shared__ int hist[256];
     __shared__ int warp_sums[32];
     __shared__ std::uint32_t s_prefix;
@@ -402,6 +401,15 @@ __global__ __launch_bounds__(kSelectThreads) void select_kernel(const std::int32
         return;
     }
     const float* row_scores = scores + static_cast<std::int64_t>(blockIdx.x) * stride;
+    // Load each valid score once. The same unsigned key feeds all
+    // histogram passes and the final stable scan. Tiles==0 streams a
+    // general row without a per-thread score cache.
+    std::uint32_t resident[Tiles == 0 ? 1 : Tiles];
+#pragma unroll
+    for (int tile = 0; tile < Tiles; ++tile) {
+        const int i    = tid + tile * kSelectThreads;
+        resident[tile] = i < n ? order_key(row_scores[i]) : 0U;
+    }
     // Radix select: the key of the top_k-th largest score, and how many keys equal to it to take.
     if (tid == 0) {
         s_prefix = 0;
@@ -412,9 +420,18 @@ __global__ __launch_bounds__(kSelectThreads) void select_kernel(const std::int32
         if (tid < 256) hist[tid] = 0;
         __syncthreads();
         const std::uint32_t prefix = s_prefix;
-        for (int s = tid; s < n; s += kSelectThreads) {
-            const std::uint32_t k = order_key(row_scores[s]);
-            if ((k & mask) == prefix) atomicAdd(&hist[(k >> shift) & 255U], 1);
+        if constexpr (Tiles == 0) {
+            for (int s = tid; s < n; s += kSelectThreads) {
+                const std::uint32_t k = order_key(row_scores[s]);
+                if ((k & mask) == prefix) atomicAdd(&hist[(k >> shift) & 255U], 1);
+            }
+        } else {
+#pragma unroll
+            for (int tile = 0; tile < Tiles; ++tile) {
+                const std::uint32_t k = resident[tile];
+                if (tid + tile * kSelectThreads < n && (k & mask) == prefix)
+                    atomicAdd(&hist[(k >> shift) & 255U], 1);
+            }
         }
         __syncthreads();
         if (tid < 32) {
@@ -455,9 +472,7 @@ __global__ __launch_bounds__(kSelectThreads) void select_kernel(const std::int32
     const int ties                = s_need; // keys equal to the threshold to take, lowest first
     // The set in increasing position: every key above the threshold, and the first `ties` equal.
     int written = 0, ties_seen = 0;
-    for (int base = 0; base < n; base += kSelectThreads) {
-        const int s           = base + tid;
-        const std::uint32_t k = s < n ? order_key(row_scores[s]) : 0U;
+    const auto emit = [&](int s, std::uint32_t k) {
         const bool above      = s < n && k > threshold;
         const bool equal      = s < n && k == threshold;
         // Count both predicates at once. A tile has at most 1024 keys,
@@ -473,9 +488,39 @@ __global__ __launch_bounds__(kSelectThreads) void select_kernel(const std::int32
         if (above || (equal && prior < left)) out[written + slot] = s;
         written += (total >> 16) + min(total & 0xffff, left);
         ties_seen += total & 0xffff;
+    };
+    if constexpr (Tiles == 0) {
+        for (int base = 0; base < n; base += kSelectThreads) {
+            const int s = base + tid;
+            emit(s, s < n ? order_key(row_scores[s]) : 0U);
+        }
+    } else {
+#pragma unroll
+        for (int tile = 0; tile < Tiles; ++tile) {
+            const int base = tile * kSelectThreads;
+            if (base >= n) break;
+            emit(base + tid, resident[tile]);
+        }
     }
     for (int i = written + tid; i < top_k; i += kSelectThreads) out[i] = -1;
     if (tid == 0) counts[t] = written;
+}
+
+template <bool Cache>
+__global__
+__launch_bounds__(kSelectThreads) void select_kernel(const std::int32_t* positions, int column0,
+                                                     int top_k, const float* scores, int stride,
+                                                     std::int32_t* indices, std::int32_t* counts) {
+    if constexpr (Cache) {
+        const int n = positions[column0 + blockIdx.x] + 1;
+        if (n <= 4 * kSelectThreads) {
+            select_row<4>(positions, column0, top_k, scores, stride, indices, counts);
+        } else {
+            select_row<8>(positions, column0, top_k, scores, stride, indices, counts);
+        }
+    } else {
+        select_row<0>(positions, column0, top_k, scores, stride, indices, counts);
+    }
 }
 
 // ---- attention --------------------------------------------------------------------------------
@@ -898,6 +943,13 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
     const std::int32_t rows_per_tile = width <= tile ? tile / width : 1;
     const std::int32_t row_part      = width <= tile ? width : tile;
     const bool mma                   = kMmaRows % heads == 0 && heads <= 8;
+    // Two or more input tiles must have live scores to amortize
+    // staging. max_keys bounds every row in the call. A shorter
+    // prefix can use the four-word version even with a larger pitch.
+    const auto select =
+        (top_k >= 2 * kSelectThreads && max_keys > top_k && max_keys <= 8 * kSelectThreads)
+            ? select_kernel<true>
+            : select_kernel<false>;
     const auto launch = [&](std::int32_t column0, std::int32_t rows, std::int32_t row_columns) {
         if (mma) {
             const int per    = kMmaRows / heads;
@@ -929,7 +981,7 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
                 groups, binding.address, static_cast<const __nv_bfloat16*>(cache.keys.data), top_k,
                 static_cast<float*>(scores.data), max_keys);
             CUDA_CHECK(cudaGetLastError());
-            select_kernel<<<rows * row_columns, kSelectThreads, 0, stream>>>(
+            select<<<rows * row_columns, kSelectThreads, 0, stream>>>(
                 static_cast<const std::int32_t*>(positions.data), column0, top_k,
                 static_cast<const float*>(scores.data), max_keys,
                 static_cast<std::int32_t*>(indices.data), static_cast<std::int32_t*>(counts.data));
@@ -945,7 +997,7 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
             binding.address, static_cast<const __nv_bfloat16*>(cache.keys.data), top_k,
             static_cast<float*>(scores.data), max_keys);
         CUDA_CHECK(cudaGetLastError());
-        select_kernel<<<rows * row_columns, kSelectThreads, 0, stream>>>(
+        select<<<rows * row_columns, kSelectThreads, 0, stream>>>(
             static_cast<const std::int32_t*>(positions.data), column0, top_k,
             static_cast<const float*>(scores.data), max_keys,
             static_cast<std::int32_t*>(indices.data), static_cast<std::int32_t*>(counts.data));
