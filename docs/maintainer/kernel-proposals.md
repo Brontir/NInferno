@@ -1856,6 +1856,42 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
   the banks.
 
+### CW341. Stripe accepted Gemma 4 side-draft moves across batch rows
+
+Each independent binding now has a share of the grid instead of waiting for earlier sequences in
+its layer. Limit the grid to two blocks per SM across the group of layers where possible. Retain
+one launch for up to 62 layers. Decode plane, head and packet with a comparison and power-of-two
+shifts. Keep the existing helpers for image and page addressing.
+
+Bitwise verification covers entire K/V and scale planes including inactive rows, mixed layers
+and untouched padding. The public CPU reference crosses a page boundary and a ring wrap across
+70 layers. Added a graph replay where all bindings decline to move a row. One block per binding
+without a cap fell to 0.59× on all-idle calls, hence the grid limit. Even with this limit the
+idle control can regress and is shown separately. No system throughput claim.
+
+Two warmed CUDA Graph A/B/B/A sweeps against be4cf0f8b, 32 calls per replay and the median of
+seven replays per leg. Generated planes of BF16 and one-byte codes, heads of 64 to 512
+dimensions, batches one through eight and groups of 1, 17, 30, 42, 61 or 62 layers. A negative
+source leaves a row alone. The table counts only cases with at least one active binding in the
+aggregate.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 5.224 | 3.317 | 1.575× | 1.000× | 407/432 |
+| RTX 2080 Ti | 4.159 | 2.683 | 1.550× | 1.032× | 420/432 |
+| RTX 3090 | 4.043 | 2.392 | 1.690× | 1.021× | 413/432 |
+| RTX 4060 Ti | 3.082 | 2.177 | 1.416× | 1.012× | 412/432 |
+| RTX 4070 Ti | 3.039 | 1.982 | 1.534× | 1.024× | 418/432 |
+| RTX 4070 Ti SUPER | 3.075 | 1.891 | 1.626× | 1.013× | 417/432 |
+| RTX 4090 | 3.146 | 1.791 | 1.757× | 1.023× | 416/432 |
+| RTX 5070 Ti | 3.169 | 1.807 | 1.754× | 1.096× | 432/432 |
+| RTX 5090 | 3.251 | 1.662 | 1.956× | 1.107× | 432/432 |
+| All targets | 3.516 | 2.138 | 1.644× | 1.000× | 3767/3888 |
+| One request | 1.859 | 1.681 | 1.106× | 1.000× | 528/648 |
+| All active, batch > 1 | 5.042 | 2.439 | 2.067× | 1.091× | 1620/1620 |
+| Sparse, batch > 1 | 3.163 | 2.064 | 1.533× | 1.039× | 1619/1620 |
+| No active binding | 1.097 | 1.017 | 1.078× | 0.930× | 1054/1944 |
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.

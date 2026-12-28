@@ -1,9 +1,10 @@
 // Implements: include/ninferno/ops/gemma4_attention.h (gemma4_kv_move)
-// One block per layer: its threads copy the row's words of both planes and every head. All layers
-// go in one launch, their bindings in the kernel's own parameters, so a graph replays it whatever
-// the rows move.
+// One block per layer and batch stripe: its threads copy the row's words of both planes and every
+// head. All layers go in one launch, their bindings in the kernel's own parameters, so a graph
+// replays it whatever the rows move.
 #include "ops/softmax_attention/gemma4/launch.h"
 
+#include "core/device_class.h"
 #include "core/device.h" // CUDA_CHECK
 
 #include <algorithm>
@@ -41,28 +42,30 @@ struct MoveArgs {
 
 static_assert(sizeof(MoveArgs) <= 4096);
 
-__global__ __launch_bounds__(kMoveBlock) void gemma4_kv_move_kernel(const MoveArgs args) {
+__global__
+__launch_bounds__(kMoveBlock) void gemma4_kv_move_kernel(const __grid_constant__ MoveArgs args) {
     const MoveLayer& layer = args.layers[blockIdx.x];
     Gemma4KvAddress address;
-    address.capacity = layer.capacity;
-    address.image_elements =
-        static_cast<std::int64_t>(layer.head_dim) * layer.capacity * layer.heads;
+    address.capacity      = layer.capacity;
     address.tables        = layer.tables;
     address.pages_per_row = layer.pages_per_row;
     address.bindings      = layer.bindings;
     const int chunks      = layer.row_bytes / static_cast<int>(sizeof(uint4)); // of one row
     const int plane_words = layer.heads * chunks;
-    for (int row = 0; row < args.batch; ++row) {
+    // Row packets are powers of two. Head counts need not be.
+    const int shift = __ffs(chunks) - 1;
+    for (unsigned row = blockIdx.y; row < static_cast<unsigned>(args.batch); row += gridDim.y) {
         if (args.from[row] < 0) { continue; }
         const int binding = gemma4_kv_binding(address, row);
         const int from    = gemma4_kv_slot(address, binding, args.from[row]);
         const int to      = gemma4_kv_slot(address, binding, args.to[row]);
         // Rows of the planes, as the scale planes count them.
-        const std::int64_t first = gemma4_kv_plane_offset(address, binding) / layer.head_dim;
-        for (int i = threadIdx.x; i < 2 * plane_words; i += kMoveBlock) {
-            const int plane         = i / plane_words;
-            const int head          = i % plane_words / chunks;
-            const int chunk         = i % chunks;
+        const std::int64_t first =
+            layer.tables ? 0 : static_cast<std::int64_t>(binding) * layer.heads * layer.capacity;
+        for (int i = threadIdx.x; i < 2 * plane_words; i += blockDim.x) {
+            const int plane         = i >= plane_words;
+            const int head          = (i - plane * plane_words) >> shift;
+            const int chunk         = i & (chunks - 1);
             const std::int64_t rows = first + static_cast<std::int64_t>(head) * layer.capacity;
             char* const base        = layer.planes[plane];
             reinterpret_cast<uint4*>(base + (rows + to) * layer.row_bytes)[chunk] =
@@ -99,7 +102,11 @@ void gemma4_kv_move_launch(std::span<const Gemma4KvMove> layers, const Tensor& f
         args.from  = static_cast<const std::int32_t*>(from.data);
         args.to    = static_cast<const std::int32_t*>(to.data);
         args.batch = from.ne[0];
-        gemma4_kv_move_kernel<<<static_cast<unsigned int>(count), kMoveBlock, 0, stream>>>(args);
+        // The bindings are independent. Limit the cost of an all-idle replay
+        // by keeping at most two waves of stripes over this group of layers.
+        const int stripes = std::max(1, 2 * device_class().sms / static_cast<int>(count));
+        const dim3 grid(static_cast<unsigned>(count), std::min(args.batch, stripes));
+        gemma4_kv_move_kernel<<<grid, kMoveBlock, 0, stream>>>(args);
         CUDA_CHECK(cudaGetLastError());
     }
 }
