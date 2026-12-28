@@ -373,6 +373,19 @@ template <class Geo, int WR, int Bc, bool Partial, bool Bf16Only = false, bool C
 void launch_attention(const Gemma4AttentionArgs& args, dim3 grid, cudaStream_t stream) {
     const auto body = [&]<bool Fp8>() {
         using Tile        = Gemma4Tile<Geo, WR, Bc, Fp8>;
+        if constexpr (Fp8 && Partial && WR == 1 && Geo::D == 256 && kGemma4Fp8Hardware) {
+            // Independent (row, KV head) groups determine whether there
+            // is enough work to use the extra resident CTAs. A four-row
+            // batch alone can have as few as four such groups.
+            if (grid.z >= 32) {
+                using Physical = Gemma4Tile<Geo, WR, Bc, Fp8, kGemma4BuildArch, true>;
+                static_assert(Physical::SmemBytes <= 48 * 1024);
+                gemma4_attention_kernel<Geo, WR, Bc, Partial, Fp8, Chain, true>
+                    <<<grid, Physical::Threads, Physical::SmemBytes, stream>>>(args);
+                CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
         const auto kernel = prepared_kernel<Geo, WR, Bc, Partial, Fp8, Chain>();
         kernel<<<grid, Tile::Threads, Tile::SmemBytes, stream>>>(args);
         CUDA_CHECK(cudaGetLastError());

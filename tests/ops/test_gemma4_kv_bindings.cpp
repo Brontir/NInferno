@@ -1171,6 +1171,12 @@ int main() {
                 failures += run_attention(g, tokens, contexts, seed++, false, 0, true);
                 failures += run_attention(g, tokens, contexts, seed++, tokens > 1, 2, true);
             }
+            if (g.D == 256) {
+                // Exercise both sides of the physical-tile occupancy fence.
+                failures += run_attention(g, 2, {17, 129, 700}, seed++, false, 3, true);
+                failures += run_attention(g, 2, {17, 129, 700, 1100}, seed++, false, 4, true);
+                failures += run_attention(g, 5, {64, 62, 511, 1021}, seed++, true, 4, true);
+            }
             // The invariant profile's narrow calls: the rows of one launch, off the page grid too.
             const ops::ScopedInvariantRoutes invariant(true);
             for (const int tokens : {1, 6, 16}) {
