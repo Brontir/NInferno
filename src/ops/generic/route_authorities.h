@@ -92,6 +92,9 @@ struct Ask {
     int lanes; // the round's sequences (ops::round_lanes()): the MMQ verify rule reads it
     // The precedence over evidence (ops::route_policy() at resolve_ask / ask_below_profiles).
     RoutePolicy policy = RoutePolicy::Legacy;
+    // Whether a companion of the graph under capture reads the call's weight ahead of it where the
+    // ring tile takes it (calls_followed): the tile's verify rule reads it.
+    bool followed = false;
 
     // The prefill band, 17 tokens or more: every call of the prefill profile, for a narrower one
     // asks for the band's first width (ops::prefill_route_tokens).
@@ -100,6 +103,22 @@ struct Ask {
     }
 
     [[nodiscard]] bool prefill() const noexcept { return profile == Profile::Prefill; }
+};
+
+// Whether the dense calls launched on this thread now are of a graph whose companion reads their
+// weights ahead of them (core/weight_walk.h WeightWalk::reads_ahead). run() and run_registered()
+// say it of their call's stream while they last.
+[[nodiscard]] bool calls_followed() noexcept;
+
+class ScopedFollowed {
+public:
+    explicit ScopedFollowed(bool followed) noexcept;
+    ~ScopedFollowed();
+    ScopedFollowed(const ScopedFollowed&)            = delete;
+    ScopedFollowed& operator=(const ScopedFollowed&) = delete;
+
+private:
+    bool previous_;
 };
 
 // The Ask of a call entering select_route: Invariant while the invariant profile is active, else

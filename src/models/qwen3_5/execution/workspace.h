@@ -119,6 +119,13 @@ GdnProjectionRoots gdn_projection(Allocator& allocator, const TextConfig& config
     };
 }
 
+// The tokens of a prompt's chunk that Qwen4's MTP block takes through its stem at once
+// (TextContext::qwen4_mtp_append). A token is four columns there, one a hyper-connection stream:
+// whole, a chunk of 4096 holds 436 MB of embeddings, packed and projected columns, int8 activation
+// and a residual that nobody reads, more than any layer of the trunk takes; a part holds 55 MB.
+// Its 2048 columns fill the kernels' grids, so the parts take about the time of the whole.
+inline constexpr std::int32_t kQwen4StemTokens = 512;
+
 template <class Allocator>
 Tensor gdn_prefill_conv(Allocator& allocator, const TextConfig& config, std::int32_t tokens) {
     return matrix(allocator, DType::BF16, dimension(config.gdn->conv_channels()), tokens);

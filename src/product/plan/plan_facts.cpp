@@ -541,8 +541,9 @@ PlanSourceFacts finish(const Geometry& g, std::uint64_t weight_bytes, runtime::W
 // ---- GGUF.
 
 // The dense architectures of gguf_model.cpp's kDenseArchs (their GGUF names).
-constexpr std::string_view kDenseGgufArchs[] = {
-    "llama", "qwen2", "qwen3", "granite", "olmo2", "smollm3", "mistral3", "phi3", "muse-glimmer"};
+constexpr std::string_view kDenseGgufArchs[] = {"llama",   "qwen2",       "qwen3",   "qwen3vl",
+                                                "granite", "olmo2",       "smollm3", "mistral3",
+                                                "phi3",    "muse-glimmer"};
 
 // Which layers slide, as llama.cpp's load_swa_pattern and gguf_model.cpp read it: one flag per
 // layer, or a period n (every n-th layer full; 0: all sliding), else the period llama.cpp sets for
@@ -2702,6 +2703,10 @@ runtime::PlanDeviceFacts plan_device_of_cuda(int device, bool measure_free, bool
         out.free_bytes = free_bytes;
     }
     return out;
+}
+
+void release_plan_device(int device) noexcept {
+    if (cudaSetDevice(device) == cudaSuccess) { (void)cudaDeviceReset(); }
 }
 
 runtime::PlanDeviceFacts plan_device_of_stats(const std::string& name, std::uint64_t total_bytes,

@@ -3,6 +3,7 @@
 
 #include "core/debug_poison.h"
 #include "core/nvtx.h"
+#include "core/weight_walk.h"
 #include "models/common/layer_dump.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gemma4_fused.h"
@@ -505,7 +506,13 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 ops::gelu_tanh_mul(gate_up, product, s);
             }
             project(product, layer.down, branch, work_, s, activations);
-            if (layer.has_moe()) { join_.wait(s); }
+            if (layer.has_moe()) {
+                join_.wait(s);
+                WeightWalk::passes(s, layer.generic_moe
+                                          ? ops::moe_expected_bytes(*layer.generic_moe,
+                                                                    layer.generic_moe_config, t)
+                                          : ops::gemma4_moe_expected_bytes(*layer.moe, t));
+            }
             if (dump) {
                 dump_tensor(branch, t, p0, i, "mlp");
                 if (layer.has_moe()) { dump_tensor(experts, t, p0, i, "moe"); }

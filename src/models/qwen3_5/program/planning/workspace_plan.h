@@ -24,7 +24,7 @@ namespace ninferno::models::qwen3_5::detail {
 
 // What the workspace planner reads; it borrows every part. The pointers a plan's features need
 // must be set (build_workspace_plan refuses a plan that reads one left null):
-// - `mtp` under plan.features.mtp();
+// - `mtp` under plan.features.mtp(), and `qwen4_mtp` for Qwen4;
 // - `draft_config` and `draft` under plan.features.masked_draft();
 // - `proposal` under either of them with ProposalHead::Optimized.
 // The planner reads no Tensor of these forms (norms, biases, token ids): only the projections'
@@ -38,6 +38,7 @@ struct WorkspaceInputs {
     const DraftConfig* draft_config               = nullptr;
     const execution::DraftParameters* draft       = nullptr;
     const execution::Qwen4TextParameters* qwen4   = nullptr;
+    const execution::Qwen4MtpParameters* qwen4_mtp = nullptr;
 };
 
 // The view of a start's own prepared forms: what qwen3_5_workspace_plan passes for its Parameters.
@@ -47,7 +48,8 @@ workspace_inputs(const Config& config, std::int32_t public_tokens,
                  const std::optional<execution::MtpParameters>& mtp,
                  const std::optional<execution::ProposalParameters>& proposal,
                  const std::optional<execution::DraftParameters>& draft,
-                 const std::optional<execution::Qwen4TextParameters>& qwen4 = std::nullopt) {
+                 const std::optional<execution::Qwen4TextParameters>& qwen4    = std::nullopt,
+                 const std::optional<execution::Qwen4MtpParameters>& qwen4_mtp = std::nullopt) {
     return {.config        = config.text,
             .public_tokens = public_tokens,
             .text          = text,
@@ -55,7 +57,8 @@ workspace_inputs(const Config& config, std::int32_t public_tokens,
             .proposal      = proposal ? &*proposal : nullptr,
             .draft_config  = config.draft ? &*config.draft : nullptr,
             .draft         = draft ? &*draft : nullptr,
-            .qwen4         = qwen4 ? &*qwen4 : nullptr};
+            .qwen4         = qwen4 ? &*qwen4 : nullptr,
+            .qwen4_mtp     = qwen4_mtp ? &*qwen4_mtp : nullptr};
 }
 
 // The arenas of `plan` over `inputs`: the text prefill (and the causal score), the ordinary round,

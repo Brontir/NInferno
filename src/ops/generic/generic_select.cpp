@@ -15,6 +15,7 @@
 #include "core/measured_boards.h"
 #include "core/per_device.h"
 #include "core/tensor.h"
+#include "core/weight_walk_shape.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/arch_limits.h"
 #include "ops/common/native_nvfp4.h"
@@ -357,9 +358,15 @@ std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
     return ring_supports(p.qtype) ? std::optional(schedule) : std::nullopt;
 }
 
-std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens) {
+std::optional<int> ring_verify_schedule(const Problem& p, std::int32_t tokens, bool followed) {
     const auto schedule = ring_verify_band(p, tokens);
     if (!schedule) return std::nullopt;
+    // Beside a companion the tile's call finds a part of its weight in the L2 and leaves the marks
+    // the next one's is read by; no other kernel's does either. So there it has every call, those
+    // of too little work for it alone as well (DECISIONS 186): the 32 matrices of 1024x5120 that
+    // Qwen3.8 27B UD-Q4_K_S has take 0.9 and 1.0 % off its rounds of 12 and 16 tokens on an RTX
+    // 4090 on the tile, and up to 1.0 % off those of 16 and 20 on an RTX 5090.
+    if (followed && *schedule != kRingExact && tokens > kRingContestedTokens) return schedule;
     // A call of too little work for the tile's CTAs is ranked, past the widths at which a start's
     // duel has the word (kRingContestedTokens). To them the tile keeps the call as before. The
     // law is fitted past them, on calls timed alone. From five tokens it took Gemma 4 12B's
@@ -398,8 +405,9 @@ bool ring_verify_reads(const Problem& p, const Weight& w, std::int32_t tokens) {
     return ring_route(ring_verify_band(p, tokens), p, w).has_value();
 }
 
-std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens) {
-    return ring_route(ring_verify_schedule(p, tokens), p, w);
+std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens,
+                                       bool followed) {
+    return ring_route(ring_verify_schedule(p, tokens, followed), p, w);
 }
 
 std::optional<Route> ring_prefill_route(const Problem& p, const Weight& w, std::int32_t tokens) {
@@ -410,7 +418,8 @@ bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (!ring_on_device()) return false;
     if (invariant_routes_active()) return schedule == kRingExact;
     if (prefill_routes_active()) return schedule == ring_prefill_schedule(p, tokens);
-    if (const auto whole = ring_verify_schedule(p, tokens)) return schedule == *whole;
+    const bool followed = weight_walk_rule(device_class()).has_value();
+    if (const auto whole = ring_verify_schedule(p, tokens, followed)) return schedule == *whole;
     return tokens <= kRingContestedTokens && schedule == ring_call_schedule(p, tokens);
 }
 
