@@ -2301,7 +2301,7 @@ hold live indices. The table includes the unchanged BF16 control.
 
 #### Measurements
 
-Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA15 parent.
 Two ABBA passes with different seeds. Each leg uses the median of seven
 warm CUDA event times with reused buffers. Compute the ratio of the two leg
 means per comparison, then geometric means across comparisons. The minimum
@@ -2326,3 +2326,54 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Page table | 5760 | 30.043 | 27.326 | 1.099× | 0.795× | 3569 | 847 |
 | Coded rows | 4320 | 36.115 | 32.523 | 1.110× | 0.899× | 3233 | 314 |
 | BF16 sync control | 960 | 80.737 | 80.746 | 1.000× | 0.947× | 3 | 389 |
+
+### NA17. Interleave the four sparse probability rows owned by a warp
+
+- Gap-map regime and counted law. A warp executes up to four serial softmax max-sum pairs, each with a ten-shuffle dependency chain. Expose row-level ILP and keep recurrent states local, committing only final statistics.
+- Prediction before timing. 1.1–1.5x speedup for DSA with 8–16 heads and multiple tiles. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Once a warp needs a fourth row, retain the four recurrent maxima and
+normalizers in registers. Interleave independent reductions and publish
+statistics once per split. Padded rows can compute because their fragments
+cannot contribute to a live output. The scan direction, max/sum trees and
+probability rounding stay fixed. All four row groups overwrite P.
+
+Keep the old loop at 1–12 heads. Forcing four rows at four heads lost about
+5% in an exploratory run. Test the transition at twelve and thirteen and
+an odd tail against the CPU oracle. Time both sides of the enabled domain
+(13 and 16), including neutral splits, shuffled pages and both KV formats.
+Throughput varies at very small grids and some individual samples regress.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA15 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 1080 | 98.532 | 91.837 | 1.073× | 0.976× | 560 | 5 |
+| 2080ti | 1080 | 73.665 | 69.085 | 1.066× | 0.940× | 815 | 61 |
+| 3090 | 1080 | 30.323 | 27.828 | 1.090× | 0.971× | 896 | 36 |
+| 4060ti | 1080 | 32.820 | 30.048 | 1.092× | 0.924× | 850 | 54 |
+| 4070tis | 1080 | 24.610 | 22.746 | 1.082× | 0.959× | 797 | 63 |
+| 4070ti | 1080 | 26.906 | 24.432 | 1.101× | 0.957× | 904 | 41 |
+| 4090 | 1080 | 18.149 | 16.790 | 1.081× | 0.951× | 815 | 56 |
+| 5070ti | 1080 | 22.495 | 20.487 | 1.098× | 0.872× | 814 | 43 |
+| 5090 | 1080 | 16.483 | 15.183 | 1.086× | 0.834× | 747 | 92 |
+| All | 9720 | 31.685 | 29.193 | 1.085× | 0.834× | 7198 | 451 |
+| 13 heads | 4860 | 30.261 | 27.826 | 1.088× | 0.834× | 3697 | 188 |
+| 16 heads | 4860 | 33.175 | 30.627 | 1.083× | 0.872× | 3501 | 263 |
+| Multiple tiles | 6480 | 57.817 | 52.320 | 1.105× | 0.834× | 5652 | 105 |

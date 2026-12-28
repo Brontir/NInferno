@@ -400,7 +400,7 @@ __device__ __forceinline__ uint4 load_bf16_row8(const void* plane, const Gemma4K
 // four heads runs the online softmax in FP32, and warp w adds P x V (P rounded to BF16) for
 // dimensions 64w..64w+63. One part: the output; more: each part's max, sum and unnormalised
 // output into `partial` ([T, splits] records of heads x (2 + D) floats), merged by combine_kernel.
-template <bool Fp8>
+template <bool Fp8, bool FullRows>
 __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
     const __nv_bfloat16* q, int heads, int width, Gemma4KvAddress a, const void* k, const void* v,
     const float* k_scale, const float* v_scale, const std::int32_t* indices,
@@ -435,13 +435,25 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
         qa[s][2]    = qword(g, d + 8);
         qa[s][3]    = qword(g + 8, d + 8);
     }
-    for (int i = tid; i < kAttnMaxHeads * kAttnPStride; i += kAttnThreads) {
-        sp[i] = __float2bfloat16(0.0F); // the rows past `heads` stay zero
-    }
-    if (tid < kAttnMaxHeads) {
-        sm[tid]     = -INFINITY;
-        sl[tid]     = 0.0F;
-        salpha[tid] = 1.0F;
+    // When the fourth warp group is used, all rows fit in four
+    // independent register pairs per warp. Padded rows are discarded.
+    constexpr int kRows = kAttnMaxHeads / (kAttnThreads / 32);
+    float maxima[kRows], totals[kRows];
+    if constexpr (FullRows) {
+#pragma unroll
+        for (int i = 0; i < kRows; i++) {
+            maxima[i] = -INFINITY;
+            totals[i] = 0.f;
+        }
+    } else {
+        for (int i = tid; i < kAttnMaxHeads * kAttnPStride; i += kAttnThreads) {
+            sp[i] = __float2bfloat16(0.0F); // the rows past `heads` stay zero
+        }
+        if (tid < kAttnMaxHeads) {
+            sm[tid]     = -INFINITY;
+            sl[tid]     = 0.0F;
+            salpha[tid] = 1.0F;
+        }
     }
     float acc[8][4];
 #pragma unroll
@@ -518,10 +530,25 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
             ss[g + 8][key + 1] = c3;
         }
         __syncthreads();
-        // Online softmax a head at a time (a warp a head, a lane a key).
-        for (int h = warp; h < heads; h += kAttnThreads / 32) {
-            const float x = lane < tile ? ss[h][lane] * scale : -INFINITY;
-            float mx      = x;
+        if constexpr (FullRows) {
+            // A warp owns four heads, with one recurrent pair per head.
+#pragma unroll
+            for (int i = 0; i < kRows; i++) {
+                const int h                 = warp + i * (kAttnThreads / 32);
+                const float x               = lane < tile ? ss[h][lane] * scale : -INFINITY;
+                const float m_new           = fmaxf(maxima[i], warp_max(x));
+                const float p               = lane < tile ? __expf(x - m_new) : 0.0F;
+                const float alpha           = __expf(maxima[i] - m_new);
+                totals[i]                   = totals[i] * alpha + warp_sum(p);
+                maxima[i]                   = m_new;
+                sp[h * kAttnPStride + lane] = __float2bfloat16(p);
+                if (lane == 0) salpha[h] = alpha;
+            }
+        } else {
+            // Online softmax a head at a time (a warp a head, a lane a key).
+            for (int h = warp; h < heads; h += kAttnThreads / 32) {
+                const float x = lane < tile ? ss[h][lane] * scale : -INFINITY;
+                float mx      = x;
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xFFFFFFFFU, mx, o));
             const float m_new           = fmaxf(sm[h], mx);
@@ -533,6 +560,7 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
                 salpha[h]         = alpha;
                 sl[h]             = sl[h] * alpha + sum;
                 sm[h]             = m_new;
+            }
             }
         }
         __syncthreads();
@@ -559,6 +587,16 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
                 unsigned b0 = 0, b1 = 0;
                 ldmatrix_x2_t(b0, b1, row + i * 8 * sizeof(__nv_bfloat16));
                 mma_bf16(acc[i][0], acc[i][1], acc[i][2], acc[i][3], a0, a1, a2, a3, b0, b1);
+            }
+        }
+    }
+    if constexpr (FullRows) {
+        if (lane == 0) {
+#pragma unroll
+            for (int i = 0; i < kRows; i++) {
+                const int h = warp + i * (kAttnThreads / 32);
+                sm[h]       = maxima[i];
+                sl[h]       = totals[i];
             }
         }
     }
@@ -789,8 +827,11 @@ void dsa_sparse_attention(const Tensor& q, const Gemma4KvLayer& kv, std::int32_t
         partial = static_cast<float*>(
             workspace.alloc(DType::FP32, {(2 + kAttnDim) * heads, splits, t}).data);
     }
-    auto* const kernel =
-        binding.fp8 ? sparse_attention_kernel<true> : sparse_attention_kernel<false>;
+    auto* const kernel = heads > kAttnMaxHeads - kAttnThreads / 32
+                             ? (binding.fp8 ? sparse_attention_kernel<true, true>
+                                            : sparse_attention_kernel<false, true>)
+                             : (binding.fp8 ? sparse_attention_kernel<true, false>
+                                            : sparse_attention_kernel<false, false>);
     kernel<<<dim3(splits, t), kAttnThreads, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(q.data), heads, t / batch, binding.address, kv.k.data,
         kv.v.data, binding.fp8 ? static_cast<const float*>(kv.k_scale.data) : nullptr,

@@ -21,7 +21,7 @@ using namespace ninferno::test;
 
 namespace {
 
-constexpr int kIx = 128, kD = 256, kHq = 16, kHix = 4;
+constexpr int kIx = 128, kD = 256, kHix = 4;
 int failures = 0;
 
 void check(bool ok, const char* what, int a = 0, int b = 0) {
@@ -79,7 +79,8 @@ CodedRows coded_rows(std::size_t rows, std::uint32_t seed) {
 
 // One case: B rows of `keys` positions each; W query columns a row at the last W positions.
 // coded: the attention reads one-byte row codes (--kv-dtype fp8).
-void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = false) {
+void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = false,
+              int kHq = 16) {
     constexpr int kBatch = 2;
     const int t          = width * kBatch;
     const int capacity   = keys;
@@ -250,6 +251,10 @@ int main() {
     // First selected row on the next 32-entry gather tile.
     run_case(891, 5, 545, 61U);
     run_case(891, 5, 545, 71U, true);
+    // The fourth group of probability rows starts at head 13.
+    run_case(1300, 3, 1024, 72U, false, 12);
+    run_case(1300, 3, 1024, 73U, false, 13);
+    run_case(1300, 3, 1024, 74U, true, 15);
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;
