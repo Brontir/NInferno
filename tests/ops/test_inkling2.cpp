@@ -308,8 +308,9 @@ enum class KvLayout { Ring, Images, Paged };
 // own binding), then the last call's queries attend. Ring: one sequence, slot storage with no
 // bindings; Images: two rows, one ring image each; Paged: two rows of a full layer in a page pool,
 // their pages scattered and interleaved.
-int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, int tokens = 3) {
-    const int d = 128, hq = 24, hkv = 8, dr = 16, chunk = 3;
+int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, int tokens = 3,
+                   int hq = 24, int d = 128) {
+    const int hkv = 8, dr = 16, chunk = 3;
     const int batch = layout == KvLayout::Ring ? 1 : 2;
     const int base  = layout == KvLayout::Paged ? 150 : 62; // the paged rows span three pages
     std::vector<int> last(static_cast<std::size_t>(batch));
@@ -470,6 +471,10 @@ int main() {
     failures += attention_case(0, 64, 141u, KvLayout::Paged); // two sequences in a page pool
     // 48 queries: enough blocks without key splits (the one-split path writes the output itself).
     failures += attention_case(0, 64, 151u, KvLayout::Ring, 48);
+    failures += attention_case(0, 17, 152u, KvLayout::Paged, 4, 8);
+    failures += attention_case(0, 71, 153u, KvLayout::Ring, 5, 16);
+    failures += attention_case(0, 67, 154u, KvLayout::Ring, 4, 32);
+    failures += attention_case(9, 9, 155u, KvLayout::Images, 2, 24, 64);
     std::cout << (failures ? "FAIL" : "OK") << " inkling2\n";
     return failures ? 1 : 0;
 }

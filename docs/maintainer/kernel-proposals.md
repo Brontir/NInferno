@@ -2271,3 +2271,54 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### NA04. Move Inkling grouped attention exchange into lane-major shared banks
+
+- Gap-map regime and counted law. Inkling 2 attention with three queries per KV head. For each of the four warps, all three accumulators write four FP32 channels per lane. The scalar [4*lane+j] writes and reads step over four banks per lane on all listed GPUs. Store lane-major stripes, retaining neighbor pairs for input and output and eliminating the dead width checks of a full D128 head.
+- Prediction before timing. 1.08–1.40x speedup for D128, G3, short decode and sliding or paged longer windows, single and multiple splits. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+Use compile-time full fragments in the grouped attention producer at
+D128. Eliminate per-lane bounds checks on Q/K/V and accumulator exchange.
+Keep runtime rsqrt of the width even there. Folding it to a constant
+changed FP32 partial bytes in an early prototype. Both one-split output
+and multiple-split temporary records are checked byte for byte.
+
+Measured groups 1 through 4 at eight KV heads, D128 and Dr16, 1 to 64
+columns per sequence and key lengths through 4105. Include ring, image and
+paged storage. Public FP64 checks include a narrower head. The originally
+predicted shared-memory conflict was not the main cost. Reorienting the
+scratch stripes did not improve the full-width variant (1.566× versus
+1.568× on 4070 Ti SUPER). The much larger saving comes from resolving the
+head width itself. Retain the original scratch layout and ring arithmetic.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 1134 | 27.151 | 17.993 | 1.509× | 1.110× | 1134 | 0 |
+| 2080ti | 1134 | 25.589 | 16.575 | 1.544× | 1.232× | 1134 | 0 |
+| 3090 | 1134 | 19.797 | 12.467 | 1.588× | 1.217× | 1134 | 0 |
+| 4060ti | 1134 | 22.215 | 14.251 | 1.559× | 1.182× | 1134 | 0 |
+| 4070tis | 1134 | 15.979 | 9.768 | 1.636× | 1.306× | 1134 | 0 |
+| 4070ti | 1134 | 18.103 | 11.167 | 1.621× | 1.195× | 1134 | 0 |
+| 4090 | 1134 | 13.357 | 7.967 | 1.676× | 1.301× | 1134 | 0 |
+| 5070ti | 1134 | 15.925 | 9.528 | 1.671× | 1.289× | 1134 | 0 |
+| 5090 | 1134 | 11.618 | 6.786 | 1.712× | 1.314× | 1134 | 0 |
+| All | 10206 | 18.194 | 11.289 | 1.612× | 1.110× | 10206 | 0 |
+| G3 | 4536 | 27.022 | 17.771 | 1.521× | 1.110× | 4536 | 0 |
+| Single split | 1752 | 59.651 | 41.320 | 1.444× | 1.110× | 1752 | 0 |
+| Multiple splits | 8454 | 14.225 | 8.627 | 1.649× | 1.126× | 8454 | 0 |

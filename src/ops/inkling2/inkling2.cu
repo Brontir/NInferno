@@ -326,8 +326,9 @@ __device__ __forceinline__ void load4(const __nv_bfloat16* row, int i, int d, fl
 // The batch row's keys through its binding (kv_address.h: a ring image or a page table row). Lane
 // l keeps dims 4l..4l+3 of every head of the group; each warp walks its split's keys two at a
 // time; the block's warps then join, and either write the output (one split) or the partial.
-template <int G>
+template <int G, bool Wide = false>
 __global__ void attention_kernel(AttnParams p) {
+    const int D = Wide ? 128 : p.d;
     const int g = blockIdx.x, col = blockIdx.y, split = blockIdx.z, lane = threadIdx.x & 31,
               warp = threadIdx.x >> 5;
     const int b = col / p.tokens, h0 = g * G, i = 4 * lane;
@@ -336,15 +337,16 @@ __global__ void attention_kernel(AttnParams p) {
     const int n    = pos - low + 1;
     const int span = (n + p.splits - 1) / p.splits;
     const int k0 = low + split * span, k1 = min(pos + 1, k0 + span);
+    // Keep the runtime rsqrt rounding, even for the full-width load path.
     const float sc          = rsqrtf(static_cast<float>(p.d));
     const int binding       = detail::gemma4_kv_binding(p.kv, b);
     const std::int64_t base = detail::gemma4_kv_plane_offset(p.kv, binding) +
-                              static_cast<std::int64_t>(g) * p.kv.capacity * p.d;
+                              static_cast<std::int64_t>(g) * p.kv.capacity * D;
     float qv[G][4], acc[G][4], rv[G], m[G], z[G];
 #pragma unroll
     for (int hh = 0; hh < G; ++hh) {
         const std::int64_t qh = static_cast<std::int64_t>(col) * p.q_heads + h0 + hh;
-        load4(p.q + qh * p.d, i, p.d, qv[hh]);
+        load4(p.q + qh * D, i, D, qv[hh]);
 #pragma unroll
         for (int j = 0; j < 4; ++j) { qv[hh][j] *= sc, acc[hh][j] = 0.0F; }
         // The bias and the sink join the mask, after the scale (llama.cpp folds them into kq_mask).
@@ -358,9 +360,9 @@ __global__ void attention_kernel(AttnParams p) {
         for (int u = 0; u < 2; ++u) {
             const int kk = u == 0 || two ? key + u : key;
             const std::int64_t row =
-                base + static_cast<std::int64_t>(detail::gemma4_kv_slot(p.kv, binding, kk)) * p.d;
-            load4(p.k + row, i, p.d, kx[u]);
-            load4(p.v + row, i, p.d, vx[u]);
+                base + static_cast<std::int64_t>(detail::gemma4_kv_slot(p.kv, binding, kk)) * D;
+            load4(p.k + row, i, D, kx[u]);
+            load4(p.v + row, i, D, vx[u]);
             const int dist   = pos - kk;
             const float bias = dist < p.extent && lane < p.dr
                                    ? p.bias[static_cast<std::int64_t>(dist) * p.dr + lane]
@@ -398,7 +400,7 @@ __global__ void attention_kernel(AttnParams p) {
         if (lane == 0) { sm[warp][hh] = m[hh], sz[warp][hh] = z[hh]; }
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
-            if (i + j < p.d) { sacc[warp][hh][i + j] = acc[hh][j]; }
+            if (i + j < D) { sacc[warp][hh][i + j] = acc[hh][j]; }
         }
     }
     __syncthreads();
@@ -418,10 +420,10 @@ __global__ void attention_kernel(AttnParams p) {
     }
     if (p.splits == 1) {
         zt += expf(__bfloat162float(p.sink[qh]) - mt);
-        __nv_bfloat16* o = p.out + qh * p.d;
+        __nv_bfloat16* o = p.out + qh * D;
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
-            if (i + j >= p.d) { continue; }
+            if (i + j >= D) { continue; }
             float sum = 0;
             for (int w = 0; w < kAttnWarps; ++w) { sum += sacc[w][hh][i + j] * cw[w]; }
             o[i + j] = __float2bfloat16(sum / zt);
@@ -432,7 +434,7 @@ __global__ void attention_kernel(AttnParams p) {
     if (lane == 0) { part[0] = mt, part[1] = zt; }
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-        if (i + j >= p.d) { continue; }
+        if (i + j >= D) { continue; }
         float sum = 0;
         for (int w = 0; w < kAttnWarps; ++w) { sum += sacc[w][hh][i + j] * cw[w]; }
         part[2 + i + j] = sum;
@@ -671,18 +673,25 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
         p.part = static_cast<float*>(scratch.data);
     }
     const dim3 grid(hkv, columns, p.splits);
+    const auto launch = [&]<int G>() {
+        if (d == 128) {
+            attention_kernel<G, true><<<grid, 32 * kAttnWarps, 0, stream>>>(p);
+        } else {
+            attention_kernel<G><<<grid, 32 * kAttnWarps, 0, stream>>>(p);
+        }
+    };
     switch (hq / hkv) {
     case 1:
-        attention_kernel<1><<<grid, 32 * kAttnWarps, 0, stream>>>(p);
+        launch.template operator()<1>();
         break;
     case 2:
-        attention_kernel<2><<<grid, 32 * kAttnWarps, 0, stream>>>(p);
+        launch.template operator()<2>();
         break;
     case 3:
-        attention_kernel<3><<<grid, 32 * kAttnWarps, 0, stream>>>(p);
+        launch.template operator()<3>();
         break;
     default:
-        attention_kernel<4><<<grid, 32 * kAttnWarps, 0, stream>>>(p);
+        launch.template operator()<4>();
         break;
     }
     CUDA_CHECK(cudaGetLastError());
