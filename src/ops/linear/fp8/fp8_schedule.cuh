@@ -110,10 +110,21 @@ struct Fp8A16MmaSchedule {
     static constexpr int kMmaRows     = kWarpRows / 16;
     static constexpr int kMmaTokens   = kWarpTokens / 8;
     static constexpr int kMmaK        = kBlockK / 16;
+    // Keep at least two full code packets per lane in flight to amortize
+    // register staging. The shorter K64 loop has too little overlap.
+    static constexpr int kCodePackets    = kBlockRows * (kBlockK / 16);
+    static constexpr bool kRegisterCodes = [] {
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 75
+        // NINFERNO-SPECIAL(arch:sm70): the software FMA loop loses
+        // performance when the last packet round has inactive lanes.
+        if constexpr (kCodePackets % kThreads != 0) return false;
+#endif
+        return kBlockK == 128 && kCodePackets >= 2 * kThreads;
+    }();
     static constexpr int kSharedBytes =
         kBlockRows * kBlockK * static_cast<int>(sizeof(__nv_bfloat16)) +
         kActivationStages * kBlockTokens * kBlockK * static_cast<int>(sizeof(__nv_bfloat16)) +
-        kBlockRows * kBlockK;
+        (kRegisterCodes ? 0 : kBlockRows * kBlockK);
 
     static_assert(kBlockRows > 0 && kBlockTokens > 0 && kBlockK > 0);
     static_assert((kBlockRows % kWarpRows) == 0 && (kBlockTokens % kWarpTokens) == 0);

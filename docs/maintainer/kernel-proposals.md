@@ -5529,6 +5529,62 @@ not times. CUDA 12.8 on SM70 and 13.4 otherwise.
   indices and byte-offset scales are included. Other Q8 routes at
   2048/5120 remain in place. The majority of the gain is above T=16,
   short Q6 calls miss 1.05x in some cases.
+### W3L028. Stream compressed FP8 panels through registers
+
+Dense FP8 A16 MMA keeps both a compact and a BF16
+weight tile in shared memory. Remove one of them.
+Compare loading code vectors into registers across
+the previous MMA before expanding them once into
+the swizzled shared tile, with retaining only two
+compact shared buffers and widening in the consumer
+warps. Neither choice changes output arithmetic.
+The tradeoff is register residency versus redundant
+per-warp conversions. Expect 1.10–1.3× on K64 tiles
+with a full 16-byte copy per lane and two activation
+buffers. Demand ≥1.05× on a GPU group, no repeated
+loss over 2%, and exact bytes with guards. Include
+unbalanced and large vocabulary shapes as controls.
+
+Track whether register streaming adds value over a
+pure vector widening pass. Include that pass as a
+separate challenger. Since register ingress no longer
+touches the compact tile, remove exactly BM × BK bytes
+from the dynamic shared request and compare residency
+at identical K and warp schedules. Confirm vocabulary
+and fused schedules separately before shipping.
+
+In the initial sweep register staging was unreliable
+when each lane owned only one code packet. Select it
+only when the packet count exceeds the thread count,
+where it removes multiple shared accesses per lane.
+Test that rule including the 128-row vocabulary tail,
+masked and full panels, segmented outputs, residual
+and SwiGLU. Keep the existing route for any group
+with an unresolved repeated regression.
+
+The holdout rules out K64 fragments, including both
+vocabulary tails, and schedules with fewer than two
+whole packets per lane. A partly occupied last
+packet round also lost on the software FMA fallback
+below tensor mma.sync. Require complete packet rounds
+there. Retest the retained K128 profiles against
+stock and the vector-only shared-memory challenger.
+Controls keep the original layout and byte count.
+
+Decision: retain register staging for those profiles.
+On nine GPU builds 510 active pairs gave 1.226× over
+stock, minimum 1.003×. On each pair repeat against
+a separate vector-only widening pass. That averaged
+1.125×, minimum 0.964× (one 5070 Ti panel preferred
+the vector-only variant in both runs). Taking the
+lower speedup for every pair leaves 1.119×. The
+246 unchanged controls averaged 1.001×, with identical
+instruction encodings for 88 control specializations
+across the five architecture builds. Two paired ABBA
+runs of nine warmed graph medians per leg, exact
+bytes and guards on deterministic finite operands.
+The public FP8 A16 linear test passed on 5070 Ti.
+No FP8 A8 or generic execution change.
 
 ### AI. The Qwen4 kernels at Qwen3.8-Flash-Next's geometry (#1590, PR #1592): built before its entry
 - **Regime.** Qwen3.8-Flash-Next (`qwen4exp`) on every card. It has hidden 2560, 24 query heads
