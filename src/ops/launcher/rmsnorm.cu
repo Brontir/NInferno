@@ -205,6 +205,44 @@ void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_
     CUDA_CHECK(cudaGetLastError());
 }
 
+namespace {
+template <class F>
+void dispatch_transform(int d, F run) {
+    if (d == 2048)
+        run.template operator()<512, 2, true>();
+    else if (d <= 3072)
+        run.template operator()<256, 6, false>();
+    else if (d == 5120)
+        run.template operator()<256, 10, false>();
+    else
+        run.template operator()<512, 8, false>();
+}
+} // namespace
+
+void rmsnorm_three_launch(const Tensor (&x)[3], const Tensor (&weight)[3], float eps,
+                          Tensor (&out)[3], cudaStream_t stream) {
+    const int d = x[0].ne[0];
+    // On long shared inputs the three independent grids reuse the same
+    // cache lines. Interleaving planes occasionally evicts them too early.
+    if (x[0].ne[1] > kRmsPrefetchBlocks && x[0].data == x[1].data && x[0].data == x[2].data) {
+        for (int i = 0; i < 3; ++i)
+            rmsnorm_launch(x[i], weight[i], eps, false, nullptr, out[i], 0, x[i].ne[1], 0, stream,
+                           false);
+        return;
+    }
+    const dim3 grid(x[0].ne[1], 3);
+    const auto plane = [&](int i) {
+        return RmsPlane{static_cast<const __nv_bfloat162*>(x[i].data),
+                        static_cast<const __nv_bfloat162*>(weight[i].data),
+                        static_cast<__nv_bfloat162*>(out[i].data)};
+    };
+    dispatch_transform(d, [&]<int Block, int Passes, bool FourTerms>() {
+        const auto kernel = rmsnorm_three_kernel<Block, Passes, FourTerms>;
+        kernel<<<grid, Block, 0, stream>>>(plane(0), plane(1), plane(2), d, eps);
+    });
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void rmsnorm_transform_launch(RmsTransform mode, const Tensor& x, const Tensor& weight,
                               const Tensor* other, const Tensor* gain, Tensor& out, Tensor* second,
                               float eps, cudaStream_t stream) {
@@ -220,15 +258,9 @@ void rmsnorm_transform_launch(RmsTransform mode, const Tensor& x, const Tensor& 
             second == nullptr ? nullptr : static_cast<__nv_bfloat162*>(second->data), d, eps);
     };
     const auto dispatch = [&]<RmsTransform Kind, bool Prefetch = true>() {
-        if (d == 2048) {
-            run(rmsnorm_transform_kernel<Kind, 512, 2, true, Prefetch>, 512);
-        } else if (d <= 3072) {
-            run(rmsnorm_transform_kernel<Kind, 256, 6, false, Prefetch>, 256);
-        } else if (d == 5120) {
-            run(rmsnorm_transform_kernel<Kind, 256, 10, false, Prefetch>, 256);
-        } else {
-            run(rmsnorm_transform_kernel<Kind, 512, 8, false, Prefetch>, 512);
-        }
+        dispatch_transform(d, [&]<int Block, int Passes, bool FourTerms>() {
+            run(rmsnorm_transform_kernel<Kind, Block, Passes, FourTerms, Prefetch>, Block);
+        });
     };
     switch (mode) {
     case RmsTransform::Concat:

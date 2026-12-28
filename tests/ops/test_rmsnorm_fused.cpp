@@ -70,6 +70,24 @@ int check(int d, int t) {
     failures += verify_reduction("dual left", from_device_bf16(l.data, n), ref_a, limit);
     failures +=
         verify_reduction("dual right", from_device_bf16(r.data, n), oracle(x, v, d, t), limit);
+    const Tensor inputs[3] = {a, b, a}, weights[3] = {wa, wb, wb};
+    Tensor results[3] = {l, r, l};
+    if (ops::try_rmsnorm_three(inputs, weights, eps, results, nullptr)) return 1;
+    results[2] = alias;
+    if (!ops::try_rmsnorm_three(inputs, weights, eps, results, nullptr)) return 1;
+    cuda_synchronize();
+    failures += verify_reduction("three first", from_device_bf16(l.data, n), ref_a, limit);
+    failures += verify_reduction("three second", from_device_bf16(r.data, n), ref_b, limit);
+    failures +=
+        verify_reduction("three third", from_device_bf16(alias.data, n), oracle(x, v, d, t), limit);
+    const Tensor shared[3] = {a, a, a};
+    if (!ops::try_rmsnorm_three(shared, weights, eps, results, nullptr)) return 1;
+    cuda_synchronize();
+    failures += verify_reduction("shared first", from_device_bf16(l.data, n), ref_a, limit);
+    failures +=
+        verify_reduction("shared second", from_device_bf16(r.data, n), oracle(x, v, d, t), limit);
+    failures += verify_reduction("shared third", from_device_bf16(alias.data, n),
+                                 oracle(x, v, d, t), limit);
     // Sum in FP32, round to BF16, then run the independent reference norm.
     if (ops::try_rmsnorm_add_inplace(a, a, wa, eps, nullptr)) return 1;
     if (!ops::try_rmsnorm_add_inplace(a, b, wa, eps, nullptr)) return 1;
@@ -85,8 +103,8 @@ int check(int d, int t) {
 
 int main() {
     int failures = 0;
-    for (int d : {512, 514, 2048, 2688, 3072, 3074, 4096, 5120, 6656, 8192}) {
-        for (int t : {1, 8}) failures += check(d, t);
+    for (int d : {512, 514, 2048, 2304, 2688, 3072, 3074, 4096, 5120, 6656, 8192}) {
+        for (int t : {1, 8, 192}) failures += check(d, t);
     }
     failures += check(2688, 512);
     return failures != 0;

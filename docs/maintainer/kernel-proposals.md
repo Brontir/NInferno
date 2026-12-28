@@ -11447,3 +11447,40 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 63 | 1.85 | 1.01 | 1.561 | 1.838 | 1.977 | 1.304 |
 | 5070 Ti | 63 | 1.63 | 0.95 | 1.491 | 1.729 | 1.909 | 1.202 |
 | 5090 | 63 | 1.70 | 0.99 | 1.612 | 1.735 | 1.903 | 1.269 |
+### WFI08. Normalize three independent Inkling 2 input planes in one launch
+- **Regime.** Full layers and message-controlled loops need RMSNorm over
+  separate Q, K and V inputs at C=2304, with shared or distinct gains.
+- **Law.** Unlike dual gains over one input, each plane has a separate
+  sum of squares. A three-plane grid assigns one reduction to each row
+  across all planes without materializing contiguous QKV buffers.
+- **Frozen prediction.** 1.5–2.4× on 1–8 tokens over three selected RMSNorm
+  launches, preserving the existing dispatch and reduction order.
+- **Acceptance.** Verify every BF16 output bit against the best existing
+  kernel for the shape. Require ≥1.05× on multiple device generations
+  with no repeatable losses over 3% on enabled shapes.
+- **Follow-up after the nine-GPU grid.** Repeating the same source three times at D=2304 T=512 cost 16% and 12% on RTX 2080 Ti. Share the reduction when all source addresses coincide and load secondary gains after that reduction. Expect 1.15–1.65× at T=512. Distinct sources keep independent reductions.
+- **Second revision.** Sharing one reduction on a repeated 2304-wide
+  source helped Turing at 512 rows but reduced GV100 and RTX 3090 to
+  0.899× and 0.943×. Keep the existing serial kernels on long identical
+  inputs past the established prefetched-grid limit. Expect parity there.
+  Distinct inputs remain eligible at all lengths.
+- **Observed.** Distinct input and gain planes at C=2304.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is three selected RMSNorm launches on WFN09. Last column
+  is the minimum ratio across all 90 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T=1 (μs) | A/B | T=512 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 7.465 → 2.616 | 2.853× | 28.671 → 25.631 | 1.119× | 0.997× |
+| RTX 2080 Ti | 6.654 → 2.167 | 3.071× | 29.004 → 27.397 | 1.059× | 0.983× |
+| RTX 3090 | 4.447 → 1.547 | 2.875× | 19.597 → 18.198 | 1.077× | 0.998× |
+| RTX 4060 Ti | 3.368 → 1.154 | 2.918× | 12.166 → 9.521 | 1.278× | 1.000× |
+| RTX 4070 Ti | 3.327 → 1.145 | 2.906× | 9.527 → 6.740 | 1.414× | 0.998× |
+| RTX 4070 Ti SUPER | 3.304 → 1.177 | 2.806× | 9.308 → 6.848 | 1.359× | 1.000× |
+| RTX 4090 | 3.641 → 1.245 | 2.924× | 7.613 → 5.216 | 1.460× | 0.992× |
+| RTX 5070 Ti | 3.222 → 1.050 | 3.067× | 8.688 → 6.095 | 1.425× | 1.000× |
+| RTX 5090 | 3.267 → 1.092 | 2.992× | 6.700 → 4.380 | 1.530× | 0.999× |
+
+- **Decision.** Assign three separate source planes to the Y axis of a single grid. Each CTA keeps the selected RMS reduction order for the row width. Long repeated inputs retain the original independent grids after shared and interleaved experiments both lost on some hardware. The Inkling 2 full-layer and message paths use the new op when eligible. Single-input layers still use one existing norm. Builds on WFN09. Checked all three BF16 planes against ordinary RMSNorm, including shared sources, shared gains, ragged widths, and the 2048-wide reduction.

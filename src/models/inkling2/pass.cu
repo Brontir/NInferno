@@ -197,11 +197,18 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             }
         }
         Tensor hq, hk, hv;
-        if (full) {
-            hq = rms(in[0], L.q_norm), hk = rms(in[1], L.k_norm), hv = rms(in[2], L.v_norm);
-        } else if (messages) {
-            hq = rms(in[0], L.input_norm), hk = rms(in[1], L.input_norm),
-            hv = rms(in[2], L.input_norm);
+        if (full || messages) {
+            const Tensor weights[3] = {full ? L.q_norm : L.input_norm,
+                                       full ? L.k_norm : L.input_norm,
+                                       full ? L.v_norm : L.input_norm};
+            Tensor normalized[3] = {tmp(H), tmp(H), tmp(H)};
+            if (!ops::try_rmsnorm_three(in, weights, c_.rms_norm_eps, normalized, s)) {
+                for (int j = 0; j < 3; ++j)
+                    ops::rmsnorm(in[j], weights[j], c_.rms_norm_eps, false, normalized[j], s);
+            }
+            hq = normalized[0];
+            hk = normalized[1];
+            hv = normalized[2];
         } else {
             hq = hk = hv = rms(in[0], L.input_norm);
         }

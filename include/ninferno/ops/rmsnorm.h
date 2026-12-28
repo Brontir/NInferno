@@ -48,4 +48,10 @@ void rmsnorm(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
 [[nodiscard]] bool try_rmsnorm_add_inplace(Tensor& x, const Tensor& branch, const Tensor& weight,
                                            float eps, cudaStream_t stream);
 
+/// Three independent plain RMSNorms over BF16 [D,T] planes with BF16 [D]
+/// gains. Inputs and gains may be shared. Outputs must be disjoint from each
+/// other and from every read. Same numerical contract and fallback as above.
+[[nodiscard]] bool try_rmsnorm_three(const Tensor (&x)[3], const Tensor (&weight)[3], float eps,
+                                     Tensor (&out)[3], cudaStream_t stream);
+
 } // namespace ninferno::ops

@@ -21,4 +21,7 @@ void rmsnorm_transform_launch(RmsTransform mode, const Tensor& x, const Tensor& 
                               const Tensor* other, const Tensor* gain, Tensor& out, Tensor* second,
                               float eps, cudaStream_t stream);
 
+void rmsnorm_three_launch(const Tensor (&x)[3], const Tensor (&weight)[3], float eps,
+                          Tensor (&out)[3], cudaStream_t stream);
+
 } // namespace ninferno::ops::detail
