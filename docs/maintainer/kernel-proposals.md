@@ -2612,3 +2612,205 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 48 | 3.18 | 2.81 | 1.080 | 1.154 | 1.464 | 0.997 |
 | 5070 Ti | 48 | 3.69 | 3.21 | 1.102 | 1.205 | 1.603 | 0.995 |
 | 5090 | 48 | 3.76 | 3.26 | 1.101 | 1.195 | 1.596 | 0.995 |
+
+### WS28. Score competing draft and copy trees concurrently
+
+- **Regime and law.** Once normalizations are available, competing trees use the
+  same immutable choices and probabilities. With two or more draft warps and a first
+  differing place, assign one warp to each tree. Keep the original accumulation order
+  inside each tree, store one score and two lengths for the competitor, then select
+  by total score and chain length. Keep one-warp rows serial.
+- **Prediction (frozen 2026-12-27).** Against WS27c over WS26, 0.53–0.87 of baseline
+  for early and late conflicts with four or more drafts and room >=4. Require >=1.05x
+  per target and identical nine outputs, no consistent >2% outside loss. Include equal
+  copies, no-copy rows, whole and empty budgets, zero shares and single-warps.
+
+### WS28a. Give each warp just one tree
+
+- **Regime and law.** WS28 improved every 4070 Ti fork by 1.149–1.394x but the dynamic
+  tree loop lost up to 11.5% on single trees. Eliminate the loop and all dynamic local
+  indexing into two-element arrays. Guarantee a second warp, even on one-draft rows.
+  Only the second warp writes a shared summary and only when a conflict exists.
+- **Prediction (frozen 2026-12-27).** Same WS28 gates. Add a single-draft copy conflict
+  and an identical single-draft copy to the controls. Verify any change in launch size.
+
+### WS28b. Resolve the drafter and copy roles at compile time
+
+- **Regime and law.** WS28a still lost 9.9% in single-tree controls. Inside one warp
+  the tree role never changes. A compile-time role can remove copy-only cases on the
+  draft path and use fixed offsets for shared storage. Keep the two-warp minimum.
+- **Prediction (frozen 2026-12-27).** Same WS28 gates with WS28a controls.
+
+### WS28c. Separate unopposed trees and parallelize the shared-prefix check
+
+- **Regime and law.** WS28b lowered the worst single-tree loss to 6.2% but did not
+  remove it. Start from the compacted WS29b layout and use a single mismatch ballot
+  on the at-most-fifteen drafted tokens shared by both branches. Keep the two warp
+  roles static and give early bypass rows their original publication path.
+- **Prediction (frozen 2026-12-27).** Same WS28a gates on top of WS29b.
+
+### WS28d. Keep own-token loads out of the side scratch
+
+- **Regime and law.** WS28c improved early/late conflicts by 1.205–1.653x but the
+  no-copy ties fell to 0.953x. The dispatch reads token_of only for side winners.
+  Do not repeat draft loads for own slots. The ordinary publication path still gets
+  each own token from its actual chain. Keep a single warp for a one-draft row if
+  a second warp cannot improve that case.
+- **Prediction (frozen 2026-12-27).** Same WS28c gates. Recheck all bypasses.
+
+### WS15b. Measure prefix disagreement after register caching
+
+- **Regime and law.** WS29b changed selection cost enough to recheck the previously
+  deferred mismatch ballot. Test one comparison per lane only when the two trees
+  overlap. The earliest mismatch is the lowest set bit, including ties and short copies.
+- **Prediction (frozen 2026-12-28).** Against WS29b, 0.60–0.93 of baseline for >=4 common
+  positions, require >=1.05x per target. Exact nine outputs. Check early mismatches,
+  short copies and unopposed trees as controls, no consistent >2% outside loss.
+
+### WS28e. Evaluate parallel forks after per-place prefix work
+
+- **Regime and law.** WS28d lost up to 5.9% in bypass controls. The isolated WS15b
+  prefix ballot alone also missed its target (0.997–1.107x). WS30 moved unopposed
+  probability work before the fork. Compare both parallel approaches against the
+  faster baseline while preserving each unopposed prefix computation.
+- **Prediction (frozen 2026-12-28).** Same WS28c gates over WS30, 0.53–0.87 on early
+  and late K>=4 conflicts and no consistent >2% outside loss.
+
+### WS28f. Use one score loop on both warps
+
+- **Regime and law.** WS28e reached 1.200–1.648x on conflicting rows but slowed ties
+  to 0.936x on the 4070 Ti. Share a single selection body across the draft and copy
+  warps now that WS30 moved the unopposed tree construction outside that body.
+- **Prediction (frozen 2026-12-28).** Same WS28e gates, two or more warps on every row.
+
+### WS31. Pack copy-only tails into a dense own-choice stripe
+
+- **Regime and law.** Once a copy diverges from a draft, each remaining copied
+  place has only its chain choice. A copied extension past the drafter has the same
+  property. Omit the zero side slots in those tails and classify a tail winner as
+  own. Keep the earlier places in rank order so tie semantics are unchanged.
+- **Prediction (frozen 2026-12-28).** Against WS30, 0.62–0.94 of baseline for >=8
+  copied-only places at 8 or more ranks. Require >=1.05x per target, exact nine
+  outputs and no consistent >2% outside loss in whole, empty and unopposed rows,
+  shorter copies and late mismatches.
+
+### WS32. Construct copied-place factors once, score positions concurrently
+
+- **Regime and law.** WS28f still lost up to 19.2% on unopposed controls. WS31 omitted
+  empty slots in the copy tail but missed six of thirteen targets. Instead stage the
+  K<=15 drafter factors and <=31 copy survival factors once. For each competing tree,
+  distribute its places over the existing warps. Multiply all earlier factors in order,
+  with two separate products at the draft fork. Warp zero still picks the winners.
+- **Prediction (frozen 2026-12-28).** Against WS30, 0.45–0.91 of baseline in identical
+  and conflicting copies at K>=4 and room>=4. Require >=1.05x per target. Exact nine
+  outputs including tie handling, copied counts and positions. No consistent >2% outside
+  loss in empty, whole and unopposed rows, smaller budgets or shorter copies.
+
+### WS32a. Finish both trees before selection
+
+- **Regime and law.** WS32 reached 1.051–1.412x on the 4070 Ti but the barrier
+  between scoring passes cost unopposed controls up to 15.6%. At a conflict the
+  draft tree has at most 15 places and a copy has at most 31. Append space for
+  exactly 15 places to the shared work area and distribute both sets of positions
+  across existing warps. Return all but warp zero before either selection pass.
+- **Prediction (frozen 2026-12-28).** Same WS32 gates. Preserve the one-warp case and
+  early unopposed path.
+- **Observed.** WS32a missed two of 48 copied cells on the 4070 Ti and
+  short-copy controls measured as low as 0.839x. Defer the extra shared scratch.
+
+### WS33. Keep the winning draft-tree record in scalar registers
+
+- **Regime and law.** WS30 indexes three two-element arrays by a runtime tree ordinal.
+  A CUDA 13.2 sm89 compilation reports 24 bytes of stack, equal to the six fields.
+  Keep the first score, length and side count, and update that single record only if
+  the second tree wins on score or chain length. Keep first-tree ties.
+- **Prediction (frozen 2026-12-28).** Against WS30, 0.78–0.94 for K>=4 and room>=4
+  with at least one choice. Require >=1.05x per target. Exact nine outputs, no consistent
+  >2% outside loss in whole, empty and shorter chains. Check ptxas stack sizes directly.
+- **Observed.** The sm89 stack frame did fall from 24 to zero bytes. Registers
+  increased from 45 to 48. The 4070 Ti median ratio was just 1.010x over 96 targets.
+  Do not change the winner record.
+
+### WS34. Load copied metadata once across the warp
+
+- **Regime and law.** Every copied tree fits one 32-lane warp. The serial selection
+  loop issues repeated per-position loads of the copied token, own token and miss
+  chance. Load the three arrays once by place, find disagreement with one ballot, and
+  broadcast the selected place as each tree advances.
+- **Prediction (frozen 2026-12-28).** Against WS30, 0.63–0.91 on copied rows with
+  K>=4 and room>=4. Require >=1.05x per target. Exact nine outputs, no consistent
+  >2% outside loss in whole, empty and unopposed rows, smaller budgets or shorter copies.
+
+### WS34a. Fetch the optional count alongside the row limits
+
+- **Regime and law.** WS34 reached 1.071–1.235x on 48 copied cells. Rows with copy
+  metadata but a zero active count lost up to 4.2%, while absent-pointer rows improved.
+  Fetch the count, if present, independently of the whole-chain and room checks.
+  The public wrapper validates all row counts whenever it supplies copy inputs.
+- **Prediction (frozen 2026-12-28).** Same WS34 gates. In particular test non-null,
+  zero-count rows separately from absent metadata. No extra reads of inactive tokens.
+
+### WS35. Isolate independent count and limit loading
+
+- **Regime and law.** WS34a reached 1.073–1.134x on whole and empty controls where
+  the new copy shuffle is never needed. Test moving the optional, validated count
+  alongside the extent and room independently, then measure WS34 incrementally.
+- **Prediction (frozen 2026-12-28).** Against WS30, 0.79–0.94 on whole or empty rows
+  with copy metadata, no consistent >2% outside loss in all other cases. Require
+  >=1.05x per target. Check the incremental WS34a over that baseline at >=1.05x for
+  K>=4 and room>=4 copied rows. If either misses its gates, keep one coupled change.
+
+### WS34b. Avoid metadata fetches for copy-only places
+
+- **Regime and law.** WS35 alone missed the target on GV100 and twice measured
+  1.02–1.04x there. WS34 over WS35 missed ten cells and hurt Blackwell controls.
+  Keep one combined change. The joint version reached 1.05x in 429/432 cells,
+  missing at 1.043–1.047x with a first-place conflict, 31 columns of room and
+  16 ranks. A copy-only suffix has no side token. Fetch just the miss chance there.
+- **Prediction (frozen 2026-12-28).** Same WS34 gates over WS30. Recheck all controls,
+  then test denser copied tails if the longest early conflict still misses.
+
+### WS34c. Visit one slot per copied tail in the long-list scan
+
+- **Regime and law.** WS34b only changed the longest 4070 Ti early fork from 1.088x
+  to 1.088x. For lists above 256 entries the shared path still scans every padded
+  slot on every pick. Scan only fully populated places and assign at most one copied
+  tail place per lane. Keep original flat offsets, with no change to winner decoding.
+- **Prediction (frozen 2026-12-28).** Against WS30, 0.30–0.94 for K>=4 and room>=4
+  copied rows. Same gates. Add lengths above the 256-entry threshold, including
+  non-power-of-two rank counts and short draft prefixes.
+
+### WS34d. Keep one uniform shuffle sequence in all copied places
+
+- **Regime and law.** WS34c improved long tails but hurt unopposed Blackwell controls
+  to 0.940x and three short early conflicts per Blackwell GPU measured 1.041–1.047x.
+  Restore the uniform WS34a shuffle and store schedule at every copied place. Keep
+  the long shared scan bounded to the live slots. Recheck Blackwell first.
+- **Prediction (frozen 2026-12-28).** Same WS34c gates on all nine boards. No per-model
+  or per-rank routing.
+
+- **GPU A/B.** WS30 vs the changed kernel. Two CUDA graph ABBA runs per board, 64
+  identical launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Synthetic choices and copies. All
+  nine outputs compared byte-for-byte against the original kernel. Whole chains and empty
+  rows also checked on the CPU. Another 675 untimed mixed-row cases per trial covered every
+  draft count from 1 to 15 and every rank from 2 to 16. These are isolated kernel timings.
+- **Observed.** 594/594 target cells reached 1.05x.
+  Each board has 66 targets spanning identical, late-fork and early-fork copies.
+  K=4 to 15, ranks 2 to 16, T=5 to 32 and B=1 to 64. Include 117 controls per GPU,
+  covering zero active copies with non-null metadata, absent metadata, zero and tied
+  choices, one draft, whole chains and empty budgets. Keep a single combined change
+  for copied trees. Earlier independent steps missed their gates.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 66 | 23.55 | 21.18 | 1.063 | 1.123 | 1.447 | 0.989 |
+| 2080 Ti | 66 | 17.19 | 15.45 | 1.067 | 1.126 | 1.418 | 0.987 |
+| 3090 | 66 | 10.60 | 9.18 | 1.115 | 1.193 | 1.804 | 1.014 |
+| 4060 Ti | 66 | 7.63 | 6.58 | 1.119 | 1.192 | 1.812 | 1.002 |
+| 4070 Ti | 66 | 7.73 | 6.65 | 1.119 | 1.196 | 1.815 | 1.015 |
+| 4070 Ti Super | 66 | 7.85 | 6.78 | 1.121 | 1.202 | 1.813 | 1.015 |
+| 4090 | 66 | 7.87 | 6.78 | 1.117 | 1.194 | 1.811 | 1.014 |
+| 5070 Ti | 66 | 9.67 | 8.30 | 1.092 | 1.194 | 1.630 | 1.009 |
+| 5090 | 66 | 9.81 | 8.40 | 1.089 | 1.193 | 1.636 | 1.009 |
