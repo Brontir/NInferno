@@ -4012,6 +4012,43 @@ uniform. The 64-row cases include both ordinary and uniform attention.
 | D72, tile 32 | 19.562 | 17.328 | 1.129× | 0.928× | 910/1080 |
 | D72, tile 64 | 26.367 | 23.645 | 1.115× | 0.914× | 2883/3168 |
 
+### CW22. Specialize four- and eight-head DSA score reductions
+
+Frozen 2026-12-27. Specialize the power-of-two head count. The current kernel pays per-row
+variable divides and a dynamic shuffle loop per pair of scores. Expect 0.55–0.9 times the
+original time. Require exact results and at least 1.05× geometric speedup on two or more
+generations.
+
+Use the known head count to fold row division and the shuffle loop in the existing MMA kernel.
+H1 showed a repeatable 3.7% loss and H2 repeated a 4% loss at 79 columns with 32775 keys on
+GV100. Keep both dynamic. Other head counts retain the scalar fallback. The grid and dot product
+order are unchanged.
+
+Mistral 5 NemoChonk DSA, D128. Generated BF16 inputs with ring and shuffled paged storage, two
+paired CUDA graph ABBA sweeps per GPU against be4cf0f8b. Each letter is the median of seven
+replays after warmup. Speedup is (A1+A2)/(B1+B2) for the isolated kernel, excluding host
+overhead. Per-board rows cover active calls. Geometric means include both sweeps. Minimum ratios
+are single comparisons. Each replay uses 32 calls. Compare every FP32 score byte including
+untouched stride padding and whole inactive columns. K2048, H1/2/4/8 with a 2017-key padded
+control. Tested 1–79 columns and up to 32768 keys, with dynamic controls at H1 and H2.
+
+The combined build passed the extended ninferno_dsa_test on nine GPUs. It checks BF16 and coded
+KV, FP64 key normalization, selection and attention. No inference speed claim.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 197.845 | 187.649 | 1.054× | 1.011× | 162/200 |
+| RTX 2080 Ti | 141.580 | 131.263 | 1.079× | 1.059× | 200/200 |
+| RTX 3090 | 58.068 | 49.242 | 1.179× | 1.119× | 200/200 |
+| RTX 4060 Ti | 45.935 | 38.528 | 1.192× | 1.155× | 200/200 |
+| RTX 4070 Ti | 44.580 | 37.431 | 1.191× | 1.153× | 200/200 |
+| RTX 4070 Ti SUPER | 43.088 | 36.484 | 1.181× | 1.149× | 200/200 |
+| RTX 4090 | 40.992 | 34.719 | 1.181× | 1.149× | 200/200 |
+| RTX 5070 Ti | 39.915 | 34.254 | 1.165× | 1.092× | 200/200 |
+| RTX 5090 | 37.907 | 32.594 | 1.163× | 1.089× | 200/200 |
+| Active | 59.178 | 51.330 | 1.153× | 1.011× | 1762/1800 |
+| Control | 2.168 | 2.037 | 1.064× | 0.976× | 720/972 |
+
 ### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
   start capped the context at 2048). Per attention layer and query column, as Mistral 5 runs it:

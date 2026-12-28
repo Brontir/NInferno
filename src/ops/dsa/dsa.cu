@@ -263,10 +263,12 @@ constexpr int kMmaKeys     = 64;
 constexpr int kMmaKeyTiles = 8;
 constexpr int kMmaStride   = kDim + 8; // BF16 values a staged row: 68 words, conflict-free reads
 
+template <int FixedHeads>
 __global__ __launch_bounds__(128) void score_mma_kernel(
-    const __nv_bfloat16* q, const __nv_bfloat16* head_weights, float weight_scale, int heads,
+    const __nv_bfloat16* q, const __nv_bfloat16* head_weights, float weight_scale, int head_count,
     const std::int32_t* positions, int width, int column0, int row_columns, int groups,
     Gemma4KvAddress a, const __nv_bfloat16* keys, int top_k, float* scores, int stride) {
+    const int heads = FixedHeads ? FixedHeads : head_count;
     __shared__ __align__(16) __nv_bfloat16 sa[kMmaRows * kMmaStride];
     __shared__ __align__(16) __nv_bfloat16 sb[kMmaKeys * kMmaStride];
     __shared__ float sw[kMmaRows];
@@ -852,7 +854,11 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
             const int groups = (row_columns + per - 1) / per;
             const dim3 grid((max_keys + kMmaKeys * kMmaKeyTiles - 1) / (kMmaKeys * kMmaKeyTiles),
                             rows * groups);
-            score_mma_kernel<<<grid, 128, 0, stream>>>(
+            // Only H4 and H8 amortize a fixed reduction across the measured range.
+            const auto score = heads == 4   ? score_mma_kernel<4>
+                               : heads == 8 ? score_mma_kernel<8>
+                                            : score_mma_kernel<0>;
+            score<<<grid, 128, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(q.data),
                 static_cast<const __nv_bfloat16*>(head_weights.data), weight_scale, heads,
                 static_cast<const std::int32_t*>(positions.data), width, column0, row_columns,

@@ -80,7 +80,7 @@ CodedRows coded_rows(std::size_t rows, std::uint32_t seed) {
 // One case: B rows of `keys` positions each; W query columns a row at the last W positions.
 // coded: the attention reads one-byte row codes (--kv-dtype fp8).
 void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = false,
-              int heads = kHq, bool flat = false) {
+              int heads = kHq, bool flat = false, int ix_heads = kHix) {
     constexpr int kBatch = 2;
     const int t          = width * kBatch;
     const int capacity   = keys;
@@ -129,11 +129,12 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
     DeviceBuffer d_q = to_device_bf16(q), d_hw = to_device_bf16(hw), d_pos = to_device_i32(pos);
     DeviceBuffer d_idx(std::size_t(top_k) * t * 4), d_cnt(std::size_t(t) * 4);
     Tensor idx(d_idx.p, DType::I32, {top_k, t}), cnt(d_cnt.p, DType::I32, {t});
-    const float scale = 1.0F / std::sqrt(float(kIx)) / std::sqrt(float(kHix));
+    const float scale = 1.0F / std::sqrt(float(kIx)) / std::sqrt(float(ix_heads));
     DeviceArena arena(ops::dsa_select_workspace_bytes(keys, t) + (1 << 20));
-    ops::dsa_select(Tensor(d_q.p, DType::BF16, {kIx, kHix, t}),
-                    Tensor(d_hw.p, DType::BF16, {kHix, t}), scale, Tensor(d_pos.p, DType::I32, {t}),
-                    kBatch, cache, top_k, keys, arena, idx, cnt, nullptr);
+    ops::dsa_select(Tensor(d_q.p, DType::BF16, {kIx, ix_heads, t}),
+                    Tensor(d_hw.p, DType::BF16, {ix_heads, t}), scale,
+                    Tensor(d_pos.p, DType::I32, {t}), kBatch, cache, top_k, keys, arena, idx, cnt,
+                    nullptr);
     cuda_synchronize();
     const auto sel    = from_device_i32(d_idx, std::size_t(top_k) * t);
     const auto counts = from_device_i32(d_cnt, t);
@@ -143,13 +144,13 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
         double big = 0;
         for (int s = 0; s < n; ++s) {
             double sum = 0;
-            for (int h = 0; h < kHix; ++h) {
+            for (int h = 0; h < ix_heads; ++h) {
                 double dot = 0;
                 for (int d = 0; d < kIx; ++d) {
-                    dot += double(q[(std::size_t(c) * kHix + h) * kIx + d]) *
+                    dot += double(q[(std::size_t(c) * ix_heads + h) * kIx + d]) *
                            keys_got[(std::size_t(b) * capacity + s) * kIx + d];
                 }
-                sum += scale * hw[std::size_t(c) * kHix + h] * std::max(dot, 0.0);
+                sum += scale * hw[std::size_t(c) * ix_heads + h] * std::max(dot, 0.0);
             }
             score[s] = sum;
             big      = std::max(big, std::abs(sum));
@@ -300,6 +301,10 @@ int main() {
     run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
     run_case(3000, 2, 2048, 51U, true); // --kv-dtype fp8: the build's one-byte row codes
+    run_case(537, 11, 64, 119U, false, kHq, false, 8);
+    run_case(537, 9, 64, 111U, false, kHq, false, 2);
+    run_case(537, 23, 64, 124U, false, kHq, false, 1);
+    run_case(537, 7, 64, 110U, false, kHq, false, 3);
     run_case(73, 1, 64, 61U, false, 1); // single-head fallback
     run_case(79, 3, 64, 62U, false, 3); // partial head tile
     run_case(57, 2, 17, 63U, true, 7);
