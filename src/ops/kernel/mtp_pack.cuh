@@ -1,10 +1,56 @@
 #pragma once
 
+#include "ops/common/warp.cuh"
+
 #include <cuda_bf16.h>
 
 #include <cstdint>
 
 namespace ninferno::ops {
+
+// Even blocks produce the normalized embedding, odd blocks produce
+// the normalized hidden. Keep the offset RMSNorm pair order so the
+// projection consumes the same rounded BF16 inputs.
+template <int Block, int Passes>
+__launch_bounds__(Block) __global__
+    void mtp_norm_pack_kernel(const __nv_bfloat162* embedding, const __nv_bfloat162* hidden,
+                              const __nv_bfloat162* e_gain, const __nv_bfloat162* h_gain,
+                              __nv_bfloat162* out, int d, float eps) {
+    const bool second = blockIdx.x & 1;
+    const auto row    = blockIdx.x / 2;
+    const int pairs   = d / 2;
+    const auto* x     = (second ? hidden : embedding) + std::int64_t(row) * pairs;
+    const auto* gain  = second ? h_gain : e_gain;
+    auto* dest        = out + std::int64_t(blockIdx.x) * pairs;
+    __nv_bfloat162 values[Passes], weights[Passes];
+    float sum = 0.f;
+#pragma unroll
+    for (int k = 0; k < Passes; ++k) {
+        const int c = threadIdx.x + k * Block;
+        if (c < pairs) {
+            values[k]      = x[c];
+            weights[k]     = gain[c];
+            const float2 a = __bfloat1622float2(values[k]);
+            sum += a.x * a.x + a.y * a.y;
+        }
+    }
+    __shared__ float warp_sums[Block / kWarpSize];
+    __shared__ float inv_shared;
+    const float block_sum = block_reduce_sum<Block>(sum, warp_sums);
+    if (threadIdx.x == 0) inv_shared = rsqrtf(block_sum / static_cast<float>(d) + eps);
+    __syncthreads();
+    const float inv = inv_shared;
+#pragma unroll
+    for (int k = 0; k < Passes; ++k) {
+        const int c = threadIdx.x + k * Block;
+        if (c < pairs) {
+            const auto v = __bfloat1622float2(values[k]);
+            const auto w = __bfloat1622float2(weights[k]);
+            dest[c] = __floats2bfloat162_rn(v.x * inv * (1.0f + w.x), v.y * inv * (1.0f + w.y));
+        }
+    }
+}
+
 
 __global__ void mtp_pack_fc_input_kernel(const __nv_bfloat16* embedding_norm,
                                          const __nv_bfloat16* hidden_norm, __nv_bfloat16* out,

@@ -1,4 +1,5 @@
 #include "ninferno/ops/mtp_pack.h"
+#include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
 
 #include <cstddef>
@@ -20,6 +21,38 @@ std::vector<std::uint16_t> bit_pattern(std::size_t count, std::uint32_t seed) {
         values[i] = static_cast<std::uint16_t>((state >> 16) ^ static_cast<std::uint32_t>(i));
     }
     return values;
+}
+
+int norm_pack_case(int d, int t) {
+    constexpr float eps = 1.e-6f;
+    const auto n        = std::size_t(d) * t;
+    std::vector<float> x(n), y(n), w(d), g(d);
+    fill_uniform(x, 667, -1.f, 1.f);
+    fill_uniform(y, 669, -1.f, 1.f);
+    fill_uniform(w, 671, -1.f, 1.f);
+    fill_uniform(g, 673, -1.f, 1.f);
+    auto dx = to_device_bf16(x), dy = to_device_bf16(y);
+    auto dw = to_device_bf16(w), dg = to_device_bf16(g);
+    GuardedDeviceBuffer scratch(4 * n), reference(4 * n), output(4 * n);
+    output.fill(0xcd);
+    Tensor emb(dx.p, DType::BF16, {d, t}), hidden(dy.p, DType::BF16, {d, t});
+    Tensor eg(dw.p, DType::BF16, {d}), hg(dg.p, DType::BF16, {d});
+    Tensor both(scratch.data(), DType::BF16, {d, 2 * t});
+    Tensor e = both.slice(1, 0, t), h = both.slice(1, t, t);
+    Tensor out(output.data(), DType::BF16, {2 * d, t}),
+        ref(reference.data(), DType::BF16, {2 * d, t});
+    Tensor alias = both.view({2 * d, t});
+    if (ops::try_mtp_norm_pack(emb, hidden, eg, hg, 0.f, out, nullptr)) return 1;
+    if (ops::try_mtp_norm_pack(e, h, eg, hg, eps, alias, nullptr)) return 1;
+    ops::rmsnorm(emb, eg, eps, true, e, nullptr);
+    ops::rmsnorm(hidden, hg, eps, true, h, nullptr);
+    ops::mtp_pack_fc_input(e, h, ref, nullptr);
+    if (!ops::try_mtp_norm_pack(emb, hidden, eg, hg, eps, out, nullptr)) return 1;
+    cuda_synchronize();
+    const auto label = "mtp_norm_pack D=" + std::to_string(d) + " T=" + std::to_string(t);
+    return verify_exact(label.c_str(), from_device<std::uint16_t>(output.data(), 2 * n),
+                        from_device<std::uint16_t>(reference.data(), 2 * n)) +
+           output.verify_guards(label.c_str());
 }
 
 int pack_case(std::int32_t hidden, std::int32_t tokens) {
@@ -146,6 +179,10 @@ int main() {
     }
 
     int failures = 0;
+    for (int d : {1024, 2048, 2304, 3072, 4096, 5120, 6144, 8192}) {
+        failures += norm_pack_case(d, 1);
+        failures += norm_pack_case(d, 17);
+    }
     failures += pack_case(5120, 1);
     failures += pack_case(5120, 6);
     failures += pack_case(5120, 48);

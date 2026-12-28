@@ -10,6 +10,27 @@
 
 namespace ninferno::ops::detail {
 
+void mtp_norm_pack_launch(const Tensor& embedding, const Tensor& hidden, const Tensor& e_gain,
+                          const Tensor& h_gain, float eps, Tensor& out, cudaStream_t stream) {
+    const int d    = embedding.ne[0];
+    const auto run = [&]<int Block, int Passes>() {
+        mtp_norm_pack_kernel<Block, Passes><<<2u * embedding.ne[1], Block, 0, stream>>>(
+            static_cast<const __nv_bfloat162*>(embedding.data),
+            static_cast<const __nv_bfloat162*>(hidden.data),
+            static_cast<const __nv_bfloat162*>(e_gain.data),
+            static_cast<const __nv_bfloat162*>(h_gain.data), static_cast<__nv_bfloat162*>(out.data),
+            d, eps);
+    };
+    if (d == 5120)
+        run.template operator()<256, 10>();
+    else if (d <= 3072)
+        run.template operator()<256, 6>();
+    else
+        run.template operator()<512, 8>();
+    CUDA_CHECK(cudaGetLastError());
+}
+
+
 void mtp_pack_fc_input_launch(const Tensor& embedding_norm, const Tensor& hidden_norm, Tensor& out,
                               cudaStream_t stream) {
     constexpr int kBlock = 256;
