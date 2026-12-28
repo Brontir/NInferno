@@ -42,7 +42,8 @@ struct QkvParams {
 };
 
 // One warp per (token, head, q|k|v) vector; each lane holds pairs (i, i + D/2).
-__global__ void __launch_bounds__(kQkvWarps * 32) vision_qkv_kernel(QkvParams p) {
+__global__ void __launch_bounds__(kQkvWarps * 32)
+    vision_qkv_kernel(const __grid_constant__ QkvParams p) {
     const int warp = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
     const int lane = static_cast<int>(threadIdx.x & 31);
     if (warp >= p.tokens * p.heads * 3) { return; }
@@ -53,9 +54,13 @@ __global__ void __launch_bounds__(kQkvWarps * 32) vision_qkv_kernel(QkvParams p)
     const int d     = p.head_dim;
     const int half  = d / 2;
     const int quart = d / 4;
-    const __nv_bfloat16* x =
-        p.src[which] + static_cast<std::int64_t>(t) * p.src_stride[which] +
-        static_cast<std::int64_t>(h) * d;
+    const __nv_bfloat16* x = (which == 0   ? p.src[0]
+                              : which == 1 ? p.src[1]
+                                           : p.src[2]) +
+                             static_cast<std::int64_t>(t) * (which == 0   ? p.src_stride[0]
+                                                             : which == 1 ? p.src_stride[1]
+                                                                          : p.src_stride[2]) +
+                             static_cast<std::int64_t>(h) * d;
     float ss = 0.0F;
     for (int i = lane; i < d; i += 32) {
         const float v = __bfloat162float(x[i]);
@@ -64,12 +69,15 @@ __global__ void __launch_bounds__(kQkvWarps * 32) vision_qkv_kernel(QkvParams p)
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) { ss += __shfl_xor_sync(0xffffffffU, ss, o); }
     const float inv = rsqrtf(ss / static_cast<float>(d) + p.eps);
-    __nv_bfloat16* y = p.out[which] + (static_cast<std::int64_t>(t) * p.heads + h) * d;
+    __nv_bfloat16* y = (which == 0   ? p.out[0]
+                        : which == 1 ? p.out[1]
+                                     : p.out[2]) +
+                       (static_cast<std::int64_t>(t) * p.heads + h) * d;
     if (which == 2) {
         for (int i = lane; i < d; i += 32) { y[i] = __float2bfloat16(__bfloat162float(x[i]) * inv); }
         return;
     }
-    const __nv_bfloat16* w = p.weight[which];
+    const __nv_bfloat16* w = which == 0 ? p.weight[0] : p.weight[1];
     const float scale      = which == 0 ? p.q_scale : 1.0F;
     for (int i = lane; i < half; i += 32) {
         const float a    = __bfloat162float(x[i]) * inv * __bfloat162float(w[i]);

@@ -2271,3 +2271,47 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFG06. Avoid per-thread parameter copies for Gemma 4 vision QKV
+- **Regime.** The general vision preparation kernel receives the three
+  strided pointers and lengths by value and selects one of them per warp.
+- **Law.** Taking the address of a dynamically indexed by-value parameter
+  can force each thread to materialize a local copy. Explicitly immutable
+  grid parameters let every warp read the same argument storage. No new
+  launch geometry or arithmetic, including on unusual dimensions.
+- **Frozen prediction.** The tiled WFG05 experiment moved from 1.02× to
+  7× with the parameter change. Predict 2–6× for the original warp kernel
+  alone at D=72 and 2304 patches. Compare WFG05 separately to this kernel.
+- **Acceptance.** Byte-for-byte Q/K/V on standard and unusual dimensions,
+  separate and packed projections, ≥1.05× on multiple generations without
+  repeatable losses above 3%.
+- **Extension.** Dense and Nemotron QKV have the same dynamically indexed
+  parameter arrays. Test this same qualifier without changing any position,
+  cache or normalization logic against the selected launch geometry of
+  be4cf0f8b. Predict 1.15–2.0× from launches over multiple rows, preserving
+  the represented cache payloads and scales. Include it here only if
+  supported by the same performance and exactness criteria.
+- **Single-patch control.** The qualifier alone at D=256, T=1 lost
+  7–8% on SM120. Select the Q/K/V parameter members with constant indices
+  in each branch to avoid indirect indexing as well. Expect 1.0–1.2×
+  at one patch, retaining large gains for full grids.
+- **Observed.** D=72, 16 heads, packed QKV. Both columns include all three outputs.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the original vision QKV warp kernel from be4cf0f8b. Last column
+  is the minimum ratio across all 88 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | 108 patches (μs) | A/B | 2304 patches (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 43.494 → 9.574 | 4.543× | 911.552 → 159.553 | 5.713× | 1.026× |
+| RTX 2080 Ti | 52.670 → 8.722 | 6.039× | 1134.462 → 156.915 | 7.230× | 1.042× |
+| RTX 3090 | 30.170 → 6.306 | 4.784× | 628.760 → 99.966 | 6.290× | 1.038× |
+| RTX 4060 Ti | 22.373 → 9.224 | 2.425× | 429.030 → 165.629 | 2.590× | 1.040× |
+| RTX 4070 Ti | 15.060 → 5.884 | 2.559× | 274.170 → 95.187 | 2.880× | 1.038× |
+| RTX 4070 Ti SUPER | 15.459 → 5.581 | 2.770× | 285.049 → 87.866 | 3.244× | 1.035× |
+| RTX 4090 | 10.854 → 3.891 | 2.789× | 183.886 → 46.219 | 3.979× | 1.036× |
+| RTX 5070 Ti | 12.537 → 4.993 | 2.511× | 221.146 → 79.690 | 2.775× | 1.051× |
+| RTX 5090 | 7.184 → 2.696 | 2.665× | 113.246 → 34.042 | 3.327× | 1.049× |
+
+- **Decision.** Mark the by-value plane arrays as immutable grid parameters. Select each source, stride, output and weight using constant member indices. This avoids materializing a private parameter copy for each thread. The arithmetic and grid stay unchanged for every supported head width. The same qualifier in dense QKV yielded only 0.975–1.003× over 75 local controls and was dropped. Checked both separate and packed projections, including D=32,68,256 and 13-head controls.

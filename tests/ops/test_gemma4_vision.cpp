@@ -195,6 +195,8 @@ int main() {
         return 77;
     }
     int failures = 0;
+    failures += run_qkv("qkv D68 nonuniform tail", 68, 13, 121, 11, std::sqrt(68.f));
+    failures += run_qkv("qkv D256", 256, 3, 121, 11, 16.f);
     failures += run_qkv("qkv 31B tower D72 16 heads", 72, 16, 37, 9, std::sqrt(72.0f));
     failures += run_qkv("qkv D72 one token", 72, 16, 1, 1, 1.0f);
     failures += run_qkv("qkv D64 4 heads", 64, 4, 130, 13, 1.0f);
