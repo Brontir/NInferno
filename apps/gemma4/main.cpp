@@ -74,6 +74,7 @@
 
 #include "core/removed_environment.h"
 #include "convert/cache.h"
+#include "core/board_heat.h"
 #include "core/clock.h"
 #include "core/device.h"
 #include "ninferno/option_enums.h"
@@ -619,9 +620,10 @@ int spec_tune(const Arguments& args, const Model& model, DeviceContext& device, 
         profile.settings += ", route dir " + product::route_dir_label(args.text("route-dir"));
     }
 
+    CoolRuns cool(board_heat(device.device));
     std::map<std::string, std::vector<std::int32_t>> reference; // plain output per prompt
     for (const auto& config : configs) {
-        const double elapsed = ninferno::seconds_since(started);
+        const double elapsed = ninferno::seconds_since(started) - cool.rested_seconds();
         if (config.enabled() && elapsed > budget) {
             profile.skipped.push_back(config.label());
             continue;
@@ -666,10 +668,15 @@ int spec_tune(const Arguments& args, const Model& model, DeviceContext& device, 
             for (const auto& p : corpus.prompts) {
                 if (p.family != family) { continue; }
                 for (int r = 0; r < repeat; ++r) {
-                    const auto before = session.speculation_stats();
-                    double seconds    = 0;
-                    const auto out    = run(p, true, &seconds);
-                    const auto after  = session.speculation_stats();
+                    // The session counts every attempt, including the wake-up after a rest.
+                    SpeculationStats before, after;
+                    double seconds = 0;
+                    const auto out = cool([&] {
+                        before   = session.speculation_stats();
+                        auto ids = run(p, true, &seconds);
+                        after    = session.speculation_stats();
+                        return ids;
+                    });
                     m.prompts += 1;
                     m.tokens += static_cast<std::int64_t>(out.size());
                     m.seconds += seconds;
@@ -706,7 +713,7 @@ int spec_tune(const Arguments& args, const Model& model, DeviceContext& device, 
         const auto published = spec::published_from_profile(
             profile, args.text("gpu-class", gpu.chip), gpu.name, applies,
             args.text("measured-on", std::filesystem::path(artifact).filename().string()));
-        std::ofstream(args.text("publish")) << published.dump(1) << '\n';
+        spec::write_json_file(args.text("publish"), published);
     }
     const auto show = [](const char* what, const spec::Choice& c) {
         std::fprintf(stderr, "choice %-12s %-10s x%.3f  %.1f tok/s  floor %.2f tok/round\n", what,

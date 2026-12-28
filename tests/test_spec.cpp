@@ -264,6 +264,18 @@ int test_select() {
                           !q.thinking.config.enabled(),
                       "a wrong drafter is rejected and plain decode chosen");
 
+    // Older tunes recorded exhausted thermal retries only in the settings.
+    auto legacy = to_json(p);
+    for (const auto* count : {"1", "12"}) {
+        legacy["settings"] =
+            std::string("context 4096, ") + count + " requests slowed by the board's heat";
+        failures += check(rejects([&] { (void)profile_from_json(legacy); }),
+                          "a heat-slowed tune cannot be loaded or published by spec-reselect");
+    }
+    legacy["settings"] = "context 4096, 0 requests slowed by the board's heat";
+    failures += check(profile_from_json(legacy).overall.config == p.overall.config,
+                      "no slowed measurements in the tune");
+
     // Round trip through JSON, and the published form.
     const auto again = profile_from_json(to_json(p));
     failures +=
