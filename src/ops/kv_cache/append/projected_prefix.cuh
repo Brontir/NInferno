@@ -182,19 +182,19 @@ __global__ void __launch_bounds__(256) append_projected_prefix_kernel(Params p) 
         x[j]              = fmaf(x[j], cosines[i], (lane < 16 ? -other : other) * sines[i]);
     }
 #pragma unroll
-        for (int j = 0; j < E; j += 2) {
-            *reinterpret_cast<__nv_bfloat162*>(p.cache_k + dst + j) =
-                __floats2bfloat162_rn(x[j], x[j + 1]);
-            auto v = load_vec<__nv_bfloat162>(p.value + t * p.v_stride + f + j);
-            if (p.v_bias) {
-                const auto pair = __bfloat1622float2(v);
-                v               = __floats2bfloat162_rn(pair.x + __bfloat162float(p.v_bias[f + j]),
-                                                        pair.y + __bfloat162float(p.v_bias[f + j + 1]));
-            }
-            // A separate preparation rounds V to BF16 before the saturating cache conversion.
-            *reinterpret_cast<std::uint32_t*>(p.cache_v + dst + j) =
-                bf16x2_bits_to_f16x2_bits(load_vec<std::uint32_t>(&v));
+    for (int j = 0; j < E; j += 2) {
+        *reinterpret_cast<__nv_bfloat162*>(p.cache_k + dst + j) =
+            __floats2bfloat162_rn(x[j], x[j + 1]);
+        auto v = load_vec<__nv_bfloat162>(p.value + t * p.v_stride + f + j);
+        if (p.v_bias) {
+            const auto pair = __bfloat1622float2(v);
+            v               = __floats2bfloat162_rn(pair.x + __bfloat162float(p.v_bias[f + j]),
+                                                    pair.y + __bfloat162float(p.v_bias[f + j + 1]));
         }
+        // A separate preparation rounds V to BF16 before the saturating cache conversion.
+        *reinterpret_cast<std::uint32_t*>(p.cache_v + dst + j) =
+            bf16x2_bits_to_f16x2_bits(load_vec<std::uint32_t>(&v));
+    }
 }
 
 } // namespace ninferno::ops::detail

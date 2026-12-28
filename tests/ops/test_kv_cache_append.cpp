@@ -931,7 +931,7 @@ int run_projected_int8(bool cyclic, bool rotate) {
         v[i]                  = f32_to_bf16(amplitude * float((i * 3) % 79 - 39) / 16.f);
     }
     auto key = to_device(x), value = to_device(v);
-    auto gain = to_device(std::vector<std::uint16_t>(d, f32_to_bf16(1.f)));
+    auto gain       = to_device(std::vector<std::uint16_t>(d, f32_to_bf16(1.f)));
     using Transform = ops::KVCachePrefixProjection::Transform;
     const ops::KVCachePrefixProjection src{Tensor(key.p, DType::BF16, {h, width}),
                                            Tensor(value.p, DType::BF16, {h, width}),
