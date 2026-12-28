@@ -344,7 +344,8 @@ void append_projected_prefix_launch(const KVCachePrefixProjection& source, const
                                     const Tensor& counts, const Tensor& selectors,
                                     const Tensor& keys, const Tensor& values, const Tensor* tables,
                                     int capacity, int pitch, const KVCacheAppendPrefixPlan& plan,
-                                    cudaStream_t stream) {
+                                    cudaStream_t stream, const Tensor* key_scales,
+                                    const Tensor* value_scales) {
     if (plan.max_count == 0) return;
     const auto bf16 = [](const Tensor& t) { return static_cast<const __nv_bfloat16*>(t.data); };
     const auto i32  = [](const Tensor& t) { return static_cast<const std::int32_t*>(t.data); };
@@ -370,17 +371,23 @@ void append_projected_prefix_launch(const KVCachePrefixProjection& source, const
                             source.eps,
                             source.rotary_scale};
     const dim3 grid(plan.max_count, positions.ne[1]);
-    const auto launch = [&]<int D>() {
+    const auto launch = [&]<int D, class Params>(const Params& params) {
         if (tables) {
-            append_projected_prefix_kernel<D, true><<<grid, 256, 0, stream>>>(p);
+            append_projected_prefix_kernel<D, true, Params><<<grid, 256, 0, stream>>>(params);
         } else {
-            append_projected_prefix_kernel<D, false><<<grid, 256, 0, stream>>>(p);
+            append_projected_prefix_kernel<D, false, Params><<<grid, 256, 0, stream>>>(params);
         }
     };
-    if (source.k_norm.ne[0] == 128)
-        launch.template operator()<128>();
-    else
-        launch.template operator()<64>();
+    if (keys.dtype == DType::I8) {
+        // Ring scales follow each lane's codes. Only paged caches pass separate planes.
+        const QuantizedPrefix q{p, key_scales ? static_cast<__half*>(key_scales->data) : nullptr,
+                                value_scales ? static_cast<__half*>(value_scales->data) : nullptr};
+        launch.template operator()<128>(q);
+    } else if (source.k_norm.ne[0] == 128) {
+        launch.template operator()<128>(p);
+    } else {
+        launch.template operator()<64>(p);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

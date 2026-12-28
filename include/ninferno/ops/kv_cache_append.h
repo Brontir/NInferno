@@ -104,13 +104,16 @@ void kv_cache_append_prefix(const Tensor& k, const Tensor& v, const Tensor& posi
                             CyclicKVCacheLayerView cache, cudaStream_t stream);
 
 /**
- * Unprepared columns for an eight-head BF16 prefix, D = 64 or 128.
+ * Unprepared columns for an eight-head BF16 prefix (D = 64 or 128) or Int8Group64
+ * prefix (D = 128).
  * k/v are BF16 [8*D,T*B], dense within each column with aligned 16-byte pitches.
  * Optional biases are BF16 [8*D], k_norm is BF16 [D], inv_freq is FP32 [D/2].
  * For each live column, add the biases, apply per-head RMSNorm to K with gain k_norm,
  * then rotate its two halves as in dense_qkv_prepare at the supplied position. Both
  * outputs round to BF16 before the ordinary prefix append (including V's saturating
- * conversion to FP16). Layout, count, aliasing and frontier contracts are as above.
+ * conversion to FP16 for BF16 storage). Int8Group64 uses the represented FP16 scale
+ * and signed codes defined above for both streams. Layout, count, aliasing and frontier
+ * contracts are as above.
  */
 struct KVCachePrefixProjection {
     Tensor k, v;

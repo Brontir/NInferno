@@ -300,14 +300,19 @@ void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor&
                             KVCacheAppendPrefixExecutionEnvelope envelope,
                             PagedKVBatchLayerView cache, cudaStream_t stream) {
     validate_paged_cache(cache, envelope);
-    if (cache.storage != KvCacheStorage::BFloat16) {
-        throw std::invalid_argument("kv_cache_append_prefix: projected input needs a BF16 cache");
+    if (cache.storage == KvCacheStorage::Int8Group64) {
+        require_contiguous_nonnull(cache.k_scale_pages, kPrefixAppendOp, "k scales");
+        require_contiguous_nonnull(cache.v_scale_pages, kPrefixAppendOp, "v scales");
+        if (!aligned_to(cache.k_scale_pages.data, 2) || !aligned_to(cache.v_scale_pages.data, 2)) {
+            throw std::invalid_argument("kv_cache_append_prefix: misaligned FP16 scales");
+        }
     }
     const auto plan =
         validate_projected(source, positions, counts, table_rows, envelope, cache.head_dim);
-    detail::append_projected_prefix_launch(
-        source, positions, counts, table_rows, cache.k_pages, cache.v_pages, &cache.block_tables,
-        cache.block_tables.ne[0], cache.k_pages.ne[2], plan, stream);
+    detail::append_projected_prefix_launch(source, positions, counts, table_rows, cache.k_pages,
+                                           cache.v_pages, &cache.block_tables,
+                                           cache.block_tables.ne[0], cache.k_pages.ne[2], plan,
+                                           stream, &cache.k_scale_pages, &cache.v_scale_pages);
 }
 
 void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor& positions,
@@ -315,8 +320,8 @@ void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor&
                             KVCacheAppendPrefixExecutionEnvelope envelope,
                             CyclicKVCacheLayerView cache, cudaStream_t stream) {
     validate_cyclic_cache(cache, envelope);
-    if (cache.int8 || cache.num_kv_heads != kKVHeads) {
-        throw std::invalid_argument("kv_cache_append_prefix: expected eight BF16 KV heads");
+    if (cache.num_kv_heads != kKVHeads) {
+        throw std::invalid_argument("kv_cache_append_prefix: expected eight KV heads");
     }
     const auto plan =
         validate_projected(source, positions, counts, lanes, envelope, cache.head_dim);

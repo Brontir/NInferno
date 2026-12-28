@@ -2323,3 +2323,58 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 832 | 2.94 | 1.78 | 1.416 | 1.654 | 3.188 |
 | 5070 Ti | 832 | 2.97 | 1.94 | 1.344 | 1.541 | 3.395 |
 | 5090 | 832 | 3.00 | 1.97 | 1.325 | 1.542 | 3.247 |
+
+### WS71. Encode paired K/V G64 groups from the D128 producer's warp
+
+- **Regime and law.** Dense DFlash (without the second-generation
+  selector) requests INT8 G64 rings and paged caches at D128.
+  The short CW04 writer forms eight-lane groups from materialized
+  BF16 columns. Each key-transform warp already owns 128 K and V
+  channels. Give its two half-warps the corresponding quantization
+  groups. Round both streams to BF16, reduce their magnitudes
+  together in four exchanges and store scales through the existing
+  FP16 boundary. Encode four codes per lane in the cache layout.
+  Save the intermediate planes, a launch and suffix transforms.
+- **Prediction (frozen 2026-12-28).** Against d9b2d665d plus
+  204042aee, expect 0.53–0.81x elapsed at full count on 1..16
+  columns and 0.65–0.95x near 128. Compare packed unsigned
+  halfword maxima with two floating-point half-warp trees, plus
+  two masked hardware maxima on sm80+. Discard packed arithmetic
+  if not worthwhile. Check all code and FP16 scale bytes across
+  wrap, page crossings, changed mappings, empty and partial
+  counts, with zero and small represented scales. Require 1.05x
+  per target and identical untouched rows.
+
+- **Screen.** On Ada the 2048 ring median improved 1.658x with
+  two 16-lane float trees, 1.619x with packed halfwords and
+  1.484x with hardware reductions. Packed arithmetic narrowly
+  won the paged median but had the weakest worst case across
+  layouts. Keep two float trees and the shared codec.
+- **GPU A/B.** Compare full-head d9b2d665d column outputs plus
+  the 204042aee eight-lane G64 prefix writer. Two graph ABBA
+  passes per board, median of nine event samples per arm after
+  warm-up. Graphs contain 24 calls through 16 columns and eight
+  above. Divide mean A by mean B per cell. Ratios and median
+  times in us. D=128, B=1/4/8, W=1..128 up to 128 total columns.
+  Full, partial, one and empty prefixes, independent biases and
+  packed or separate inputs. Check both complete caches, including
+  FP16 scales and padding. Change selectors during replay. Compare
+  sampled group bytes with an independent host encoder.
+- **Observed.** 7128/7128 target cells reached 1.05x.
+  Paged 2376/2376 1.348–5.054x, 2048 rings
+  2376/2376 1.262–4.801x, 4096 rings 2376/2376 1.260–4.958x.
+  Full prefixes alone reached 2268/2268 1.260–1.844x.
+  The upper end comes from empty prefixes. Original BF16
+  prefix kernel text remained identical on sm75/86/89/120a.
+
+| GPU | Cells | A us | B us | Min | Median | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| GV100 | 792 | 5.80 | 3.49 | 1.260 | 1.666 | 4.167 |
+| 2080 Ti | 792 | 4.68 | 2.68 | 1.495 | 1.750 | 5.054 |
+| 3090 | 792 | 4.35 | 2.47 | 1.485 | 1.766 | 4.000 |
+| 4060 Ti | 792 | 3.29 | 1.85 | 1.518 | 1.747 | 3.799 |
+| 4070 Ti | 792 | 3.24 | 1.85 | 1.573 | 1.749 | 3.714 |
+| 4070 Ti Super | 792 | 3.37 | 1.92 | 1.554 | 1.763 | 3.375 |
+| 4090 | 792 | 3.44 | 1.94 | 1.618 | 1.770 | 3.218 |
+| 5070 Ti | 792 | 3.48 | 2.20 | 1.438 | 1.636 | 3.645 |
+| 5090 | 792 | 3.51 | 2.23 | 1.479 | 1.629 | 3.316 |

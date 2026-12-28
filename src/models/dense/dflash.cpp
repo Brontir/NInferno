@@ -492,11 +492,9 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
         // Bias, the per-head key norm and the rotation, in one pass (no queries).
         const Tensor layer_positions = positions.slice(0, offset, layer_width);
         const std::uint32_t index    = drafter_index_[static_cast<std::size_t>(layer)];
-        // The short BF16 prefix writer transforms each committed head in registers.
-        // Longer prefills and quantized caches retain their two-stage paths.
-        if (layer_columns <= 128 &&
-            (local ? !dflash.local_layer(index).int8
-                   : dflash.full_batch_layer(index).storage == KvCacheStorage::BFloat16)) {
+        // A short prefix writer transforms each committed head in registers.
+        // Longer prefills retain their two-stage path.
+        if (layer_columns <= 128) {
             const ops::KVCachePrefixProjection source{
                 key_src,          value_src,        weights.key_bias, weights.value_bias,
                 weights.key_norm, dw.rope_inv_freq, dc.rms_norm_eps,  dc.rope_attention_scaling};
