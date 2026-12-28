@@ -29,4 +29,10 @@ __global__ void feed_sampled_tokens_kernel(const std::int32_t* sampled, std::int
     }
 }
 
+__global__ void offset_i32_immediate_kernel(const int* source, int delta, int* destination,
+                                            int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) destination[i] = source[i] + delta;
+}
+
 } // namespace ninferno::ops

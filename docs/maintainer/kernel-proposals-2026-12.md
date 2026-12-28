@@ -13176,3 +13176,131 @@ smoke prompts. This does not resolve the distribution shift.
   No repeated >2% loss. All packed-word and full-plane checks passed.
   The initial arithmetic screen gave 1.074–1.107x on seven boards and
   1.058–1.063x on Turing and Ampere, with no repeatable losses.
+
+### CW254. Pair GDN readout and the next state product on multi-wave grids
+
+Use the existing verification lane layout for direct Gated DeltaNet calls from seven columns on.
+Cooperatively permute pairs of Q/K halves and reduce each norm once per block. Read out one
+column and prepare the next update in the same shuffle tree. State storage precision and update
+order stay fixed. Grids at or below one block per SM retain the staged implementation. On RTX
+5090 at 16 heads an unrestricted trial fell below 0.88×.
+
+Compare the complete output and state byte for byte with the staged baseline for both normalized
+and raw Q/K, including ragged final windows. The public test forces recurrent execution across a
+16-column boundary and over successive 7, 15, 16 and 17 column calls. The selected-slot update,
+fused verify and the chunked prefill path are unchanged. Timings exclude an upstream PDL
+producer and model execution.
+
+Two A/B/B/A sweeps of CUDA Graphs on nine physical GPUs. Each leg uses the median of seven
+warmed runs over 3 to 27 calls, using generated BF16 activations and nonzero states. Sequence
+lengths 7 through 512, 16, 32, 48 and 64 value heads. The last row shows rejected single-wave
+trials, excluded from GPU rows and aggregates. A separate boundary experiment with fixed window
+increments on eight boards covered 13 intervening and smaller head counts, including odd group
+sizes. Of 4320 selected boundary samples 4320 achieved 1.05×, with a minimum of 1.059× and
+geometric mean of 1.431×. The 1296 unselected trials reached as low as 0.866×.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 48.594 | 35.443 | 1.371× | 1.064× | 576/576 |
+| RTX 2080 Ti | 50.046 | 31.088 | 1.610× | 1.103× | 576/576 |
+| RTX 3090 | 39.483 | 23.529 | 1.678× | 1.105× | 576/576 |
+| RTX 4060 Ti | 54.946 | 28.729 | 1.913× | 1.331× | 576/576 |
+| RTX 4070 Ti | 36.051 | 19.846 | 1.817× | 1.291× | 576/576 |
+| RTX 4070 Ti SUPER | 30.119 | 18.138 | 1.661× | 1.097× | 576/576 |
+| RTX 4090 | 21.279 | 14.120 | 1.507× | 1.057× | 432/432 |
+| RTX 5070 Ti | 28.759 | 18.441 | 1.560× | 1.067× | 576/576 |
+| RTX 5090 | 20.225 | 14.018 | 1.443× | 1.056× | 432/432 |
+| All targets | 35.647 | 22.035 | 1.618× | 1.056× | 4896/4896 |
+| FP32 state | 36.455 | 23.195 | 1.572× | 1.057× | 1632/1632 |
+| BF16 state | 35.455 | 21.501 | 1.649× | 1.056× | 1632/1632 |
+| FP16 state | 35.046 | 21.453 | 1.634× | 1.057× | 1632/1632 |
+| Rejected single wave | 10.996 | 10.675 | 1.030× | 0.869× | 114/288 |
+
+### WFN02. NemoChonk wide residual read and write
+
+- **Merged.** The four instances of three values a thread, the width of the one model there is (3,072);
+  other widths and stream counts keep the general kernel.
+- **Regime.** One or two output ports with or without a pending write. S=3, H=3072, T=1–8, and larger prefill.
+- **Law.** One 1,024-thread CTA per token. The dynamic four-stream, two-output body can issue 12 stream predicates per thread, up to three redundant second-output multiply chains, and a second warp/block reduction. Specialize full tiles, stream count and active ports to remove dead work while keeping FP32 reduction order.
+- **Frozen prediction.** 1.2–1.6× with a single read and 1.1–1.4× with both reads active.
+- **Acceptance.** Compare against `be4cf0f8b` in identical CUDA Graphs, ABBA medians.
+  Require byte-identical outputs, ≥1.05× on multiple GPU generations for decode, and no
+  repeatable loss over 3% elsewhere. Report misses and any fallback cases.
+- **Follow-up frozen after local A/B.** The first four port-specialized variants measured 1.14–1.65× at T=1. Try specializing the active ports with a dynamic stream count to cover all S=1–4, avoiding separate full/partial versions. Predict 1.1–1.5× single-read and parity dual-read.
+- **Second follow-up frozen after local A/B.** The dynamic stream count reduced the T=1 single-read speedup from 1.65× to 1.30×. Restore S=3 specialization, keep the old dynamic path for S=1,2,4, and check partial widths and long prefill. Expect the original prediction again.
+- **Follow-up frozen after cross-GPU A/B.** On both Blackwell boards the first port specializations changed the FP32 write by up to 2.384e-7 for H=769, including one BF16 rounding difference. Keep the original PER=1 kernel and dynamic fallbacks exactly as before. Specialize only reads and writes amortized over multiple elements per thread. Check all width bins and preserve the original acceptance.
+- **Follow-up after the second cross-GPU A/B.** The generic fallback still compiled different arithmetic on SM120 at PER=1. Preserve the old kernel body and pointer conditionals on default instantiations and let templates eliminate only unused ports and fourth-stream predicates. Expect 1.15–1.60× decode.
+- **Observed.** H=3072, T=1, three streams.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 24 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | Read (μs) | A/B | Write + read (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 6.032 → 3.980 | 1.516× | 7.124 → 5.880 | 1.212× | 1.021× |
+| RTX 2080 Ti | 5.224 → 3.519 | 1.485× | 6.770 → 5.601 | 1.209× | 1.011× |
+| RTX 3090 | 3.788 → 2.488 | 1.523× | 5.104 → 4.068 | 1.255× | 1.009× |
+| RTX 4060 Ti | 2.795 → 1.899 | 1.472× | 3.698 → 3.064 | 1.207× | 1.032× |
+| RTX 4070 Ti | 2.928 → 1.912 | 1.531× | 3.876 → 3.124 | 1.241× | 1.051× |
+| RTX 4070 Ti SUPER | 2.880 → 1.895 | 1.520× | 3.830 → 3.015 | 1.270× | 1.047× |
+| RTX 4090 | 3.072 → 2.048 | 1.500× | 4.104 → 3.376 | 1.216× | 1.025× |
+| RTX 5070 Ti | 2.624 → 1.728 | 1.519× | 3.584 → 2.976 | 1.204× | 1.019× |
+| RTX 5090 | 2.654 → 1.760 | 1.508× | 3.616 → 2.982 | 1.213× | 1.028× |
+
+- **Decision.** With three wide streams and multiple elements per thread, compile out unused ports and the fourth stream. Keep original summation order. Single-element lanes stay on the original path, because changing even a pointer predicate changed the FP32 contraction on SM120 in a rejected prototype. Checked stream updates, all four read/write combinations, 1–4 streams and 769–8192 hidden features.
+- **Decision.** When at least 32 blocks remain, group four adjacent heads per CTA with a warp of paired BF16 loads per head. The arena owns both 256-byte-aligned buffers, and accepted value widths are multiples of eight. Keep the original one-head block on short grids. Checked exact host reconstruction for both layouts, partial four-head groups, value widths 8/64/72/128 and one to four steps.
+
+### WFN13. Read the last GDP plane directly during gated normalization
+- **Regime.** NemoChonk decode and prefill with a 128-wide expanded output,
+  24 heads, active widths in multiples of eight, and strided projection z.
+- **Law.** The final step is a regular view of token and head strides in
+  the expanded output. Reading that view in the gated RMSNorm avoids one
+  gather launch and a write/read pair (6144 bytes at H=24, dv=64 per token).
+  Reuse the production reduction order, BF16 rounding and PDL ordering.
+- **Frozen prediction.** 1.3–1.9× at T=1–8 and 1.1–1.4× at T≥128 versus
+  WFN05 gather plus WFM02 gated norm. Keep the existing path for misalignment.
+- **Acceptance.** Check both step-major and token-major layouts, pitch,
+  tails, fallback and BF16 exactness. Target ≥1.05× on multiple generations,
+  no repeatable losses over 3% in enabled shapes.
+- **Observed.** H=24, nh=3, dv=64. Compare WFN05 gather plus WFM02 gated normalization with a single strided gated normalization.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is WFN05 (95070a1cf) plus WFM02 (41b4d0769). Last column
+  is the minimum ratio across all 54 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T=1, step-major (μs) | A/B | T=128, token-major (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.692 → 2.352 | 1.570× | 9.677 → 7.168 | 1.350× | 1.316× |
+| RTX 2080 Ti | 3.025 → 1.873 | 1.615× | 7.946 → 6.030 | 1.318× | 1.230× |
+| RTX 3090 | 2.601 → 1.587 | 1.639× | 5.683 → 4.147 | 1.370× | 1.293× |
+| RTX 4060 Ti | 1.984 → 1.200 | 1.653× | 6.018 → 4.513 | 1.333× | 1.264× |
+| RTX 4070 Ti | 1.968 → 1.199 | 1.641× | 4.325 → 3.142 | 1.377× | 1.265× |
+| RTX 4070 Ti SUPER | 2.058 → 1.236 | 1.666× | 4.208 → 2.991 | 1.407× | 1.287× |
+| RTX 4090 | 2.108 → 1.264 | 1.669× | 4.288 → 2.917 | 1.470× | 1.316× |
+| RTX 5070 Ti | 1.978 → 0.953 | 2.076× | 4.276 → 3.051 | 1.402× | 1.192× |
+| RTX 5090 | 2.052 → 0.966 | 2.124× | 4.110 → 2.860 | 1.437× | 1.182× |
+
+- **Decision.** Use the last step of each token directly as a BF16 [group, groups, T] view. Preserve group order, the intermediate BF16 rounding and the dependency wait from the existing gated RMSNorm. Unsupported pitches or alignment keep the gather and ordinary norm. This change builds on WFN05 and WFM02 and affects the last-plane extraction after the recurrent step. Checked step-major and token-major output against the previous gated norm, an FP64 reference, strided projection inputs, widths 8, 64, 72 and 128, and misaligned fallback.
+- **Decision.** Preserve the single-vector route when no extra output is required. Intermediate chunks never change the bonus-token scalars. The sole extra non-final case generates a shifted rotary strip.
+
+### W3F03. Form Gemma 4 assistant key frontiers with an immediate offset
+- **Regime and cost law.** Gemma 4 MTP draft after verification. The key base equals each active row frontier minus one, including rows with different acceptance lengths. A scalar upload kernel plus a 256-thread vector kernel currently precede drafting. Pass the fixed offset by value and cover 1–8 lanes with one warp.
+- **Frozen prediction.** 1.5–2.2× for B=1–8. Preserve source and apply the offset once to every active row, including zeros.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.779× geometric mean over 56 GPU and shape pairs. Minimum 1.687×. The prior path issues a separate scalar setter and a 256-thread add. All eight supported batch counts are included.
+- **Method.** Captured graph replays. Use 64 repetitions below 64 columns, 20 below 256 and 8 otherwise. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | B1 in μs | B8 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 3090 | 1.680 → 0.928 | 1.683 → 0.931 | 1.806× | 1.800× |
+| RTX 4060 Ti | 1.312 → 0.728 | 1.264 → 0.704 | 1.798× | 1.795× |
+| RTX 4070 Ti | 1.304 → 0.712 | 1.299 → 0.724 | 1.810× | 1.794× |
+| RTX 4070 Ti SUPER | 1.232 → 0.688 | 1.232 → 0.688 | 1.790× | 1.782× |
+| RTX 4090 | 1.392 → 0.768 | 1.392 → 0.773 | 1.810× | 1.801× |
+| RTX 5070 Ti | 1.177 → 0.697 | 1.177 → 0.697 | 1.688× | 1.687× |
+| RTX 5090 | 1.187 → 0.677 | 1.188 → 0.677 | 1.755× | 1.754× |
+
+- **Decision.** Use the immediate offset on the Gemma 4 assistant key frontier. Keep the existing device-delta operator for changing rotary positions.

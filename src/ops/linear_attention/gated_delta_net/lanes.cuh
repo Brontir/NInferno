@@ -109,4 +109,21 @@ __device__ __forceinline__ void lane_transition(LaneState& to, const LaneState& 
     }
 }
 
+// Sums four values over the 16 lanes of a row pair in the order of warp_sum_all, whose first step
+// a lane has made, and leaves value i with lanes 4 i ... 4 i + 3 of the 16.
+__device__ __forceinline__ float mix_sum(const float (&value)[4], int lane) {
+    const bool half = lane & 8, quarter = lane & 4;
+    float two[2];
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        two[i] = (half ? value[2 + i] : value[i]) +
+                 __shfl_xor_sync(kFullWarpMask, half ? value[i] : value[2 + i], 8);
+    }
+    float one =
+        (quarter ? two[1] : two[0]) + __shfl_xor_sync(kFullWarpMask, quarter ? two[0] : two[1], 4);
+    one += __shfl_xor_sync(kFullWarpMask, one, 2);
+    one += __shfl_xor_sync(kFullWarpMask, one, 1);
+    return one;
+}
+
 } // namespace ninferno::ops::detail::gated_delta_net
