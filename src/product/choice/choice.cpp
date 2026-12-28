@@ -1846,6 +1846,10 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
             std::min(weights, table > 0 ? table : model.head_params * quant.bits_per_weight / 8);
         weights += model.revisit_share * (weights - head);
         routed_read *= 1 + model.revisit_share;
+        // The banks' share of the DRAM rate and the kernels' costs were fitted on schedules that
+        // run a layer once, and no exam holds a looped one's error: planned over measured ran
+        // 0.99 to 1.13 on eight boards (Inkling-2-Mini, 2026-12), 1.34 and 2.32 on two more.
+        transferred = true;
     }
     // A generation's own row (one card's marks the estimate transferred), else Ada's (transferred).
     const KernelCost* cost = measured_row_of(kKernelCost, gen, transferred);

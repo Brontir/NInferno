@@ -34,7 +34,10 @@
 #include "core/weight_view.h"
 #include "models/dense/model.h"
 #include "models/dense/program_family.h"
+#include "core/arena.h"
+#include "core/decode_graph.h"
 #include "models/inkling2/model.h"
+#include "models/inkling2/pass.h"
 #include "models/inkling2/program_family.h"
 #include "models/nemotron_h/model.h"
 #include "models/nemotron_h/program_family.h"
@@ -45,6 +48,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/route_pins.h"
+#include "product/choice/choice_constants.h"
 #include "product/plan/plan_facts.h"
 #include "runtime/engine/family_experts.h"
 #include "runtime/engine/plan_dry_run.h"
@@ -944,6 +948,68 @@ void real_artifacts(const std::vector<std::pair<std::string, DeviceClass>>& boar
 
 } // namespace
 
+// The kernels a decode step of Inkling-2-Mini launches, against the family's row of the launch
+// census that prices the step (product/choice/choice_constants.h kDecodeLaunches). The count is
+// the captured graph's: the pass and the head over the described model, one row. A capture runs
+// no kernel, so no weight and no plane is read, and every tensor of the call stands at one small
+// buffer. A change of the pass's kernels that leaves the row as it was fails here.
+void inkling2_step_is_the_census(const art::Directory& directory) {
+    namespace ch = ninferno::product::choice;
+    // A round's kernels behind the head, the engine's own and no pass's: the scatter of the
+    // rows, the partial top-k, the sample, the token's probabilities, the copy, the finite check.
+    constexpr double kRoundKernels = 6;
+    const auto row =
+        std::find_if(std::begin(ch::kDecodeLaunches), std::end(ch::kDecodeLaunches),
+                     [](const ch::DecodeLaunches& r) { return r.family == "inkling2_text"; });
+    check(row != std::end(ch::kDecodeLaunches), "the launch census has Inkling 2's row");
+    if (row == std::end(ch::kDecodeLaunches)) { return; }
+    const auto model     = ink::Model::describe(directory);
+    const ink::Config& c = model->config();
+    ink::Pass pass(*model);
+    check(static_cast<double>(pass.visits().size()) == row->layers,
+          "Inkling 2's census row counts a step by the visits of a token");
+    if (device_hidden) { return; } // a capture needs a device
+    const auto cuda_check = [](cudaError_t status, const char* what) {
+        if (status != cudaSuccess) {
+            throw CudaError(status, std::string("the census capture: ") + what + ": " +
+                                        cudaGetErrorString(status));
+        }
+    };
+    void* buffer        = nullptr;
+    cudaStream_t stream = nullptr;
+    cuda_check(cudaMalloc(&buffer, std::size_t{1} << 20), "a buffer");
+    cuda_check(cudaStreamCreate(&stream), "a stream");
+    {
+        DeviceArena work(ink::Pass::work_bytes(*model, 1));
+        std::vector<ops::Gemma4KvLayer> kv(static_cast<std::size_t>(pass.slots()));
+        std::vector<ops::Inkling2ConvState> conv(kv.size());
+        for (const auto& v : pass.visits()) {
+            const bool full = c.kinds[static_cast<std::size_t>(v.layer)] == ink::LayerKind::Full;
+            auto& slot      = kv[static_cast<std::size_t>(v.slot)];
+            slot.k = slot.v = Tensor(buffer, DType::BF16, {c.head_dim, 4096, c.kv_heads});
+            slot.window     = full ? 0 : c.sliding_window;
+            conv[static_cast<std::size_t>(v.slot)] = {static_cast<float*>(buffer), 0, nullptr};
+        }
+        const Tensor tokens(buffer, DType::I32, {1}), positions(buffer, DType::I32, {1});
+        const ink::Bindings bound{.kv = kv, .conv = conv, .batch = 1};
+        DecodeGraphDefinition step;
+        step.capture(stream, [&] {
+            const Tensor hidden = pass.forward(work, tokens, positions, bound, stream);
+            Tensor logits(buffer, DType::BF16, {c.vocab_rows, 1});
+            pass.head(work, hidden, logits, stream);
+        });
+        const double census = row->gemv + row->small[0];
+        std::cout << "Inkling-2-Mini: a step's pass launches " << step.kernel_nodes()
+                  << " kernels, the census " << census << " with the round's " << kRoundKernels
+                  << "\n";
+        check(step.kernel_nodes() + kRoundKernels == census,
+              "Inkling 2's census row is the kernels its step launches (choice_constants.h "
+              "kDecodeLaunches: the plan prices them)");
+    }
+    cuda_check(cudaStreamDestroy(stream), "the stream");
+    cuda_check(cudaFree(buffer), "the buffer");
+}
+
 int main() {
     try {
         // The plan's workspace query (and the tokenizer's), as ninferno-serve registers them.
@@ -1056,6 +1122,7 @@ int main() {
                 check(rt::expert_facts(model->config()).routed == 128,
                       "Nemotron-3-Nano: a start reports its 128 routed experts");
             }
+            inkling2_step_is_the_census(inkling());
             {
                 const art::Directory directory = inkling();
                 const auto model               = ink::Model::describe(directory);
