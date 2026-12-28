@@ -25,7 +25,8 @@
     X(GgmlIq4Nl, wide::Iq4Nl)                                                                      \
     X(GgmlIq4Xs, wide::Iq4Xs)                                                                      \
     X(GgmlIq3Xxs, wide::Iq3Xxs)                                                                    \
-    X(GgmlIq3S, wide::Iq3S)
+    X(GgmlIq3S, wide::Iq3S)                                                                        \
+    X(Nvfp4, wide::Nvfp4)
 
 namespace ninferno::ops::detail::generic {
 

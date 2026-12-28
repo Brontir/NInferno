@@ -23,6 +23,7 @@
 // FP16 subtracts from it exactly. So every weight is rounded once, in the FMA that scales it (its
 // scale and its block's min are rounded to FP16 before).
 
+#include "ops/generic/generic_gemm.cuh"
 #include "ops/generic/generic_wide_shape.h"
 #include "ops/generic/ggml_iq_tables.cuh"
 
@@ -204,6 +205,75 @@ struct Q45K : NoTable {
 
 // The quarter orders' lane has values 16 (c % 2) .. + 15 of the four blocks of half c / 2, whose
 // codes share their bytes.
+
+// NVFP4: 128 bytes of E2M1 codes a superblock (codes), two consecutive values a byte, and an E4M3
+// scale a 16 values (scales) in tiles of 128 rows by four groups (nvfp4_scale_offset). A run is a
+// group, and the four of a lane are a tile's: one word.
+struct Nvfp4 : NoTable {
+    static constexpr WideOrder kOrder = WideOrder::Straight;
+    static constexpr PlaneBytes kPlanes{128, 0, 0}; // the scales do not follow the rows
+
+    struct Head {
+        unsigned scales;
+        float unit; // the row's inverse divisor
+    };
+
+    struct Scales {
+        unsigned pair[2]; // of runs 0 and 1, and of 2 and 3
+    };
+
+    using Run = uint2;
+
+    template <class Args>
+    __device__ __forceinline__ static Head head(const Args& a, int c, unsigned block) {
+        const unsigned superblocks = static_cast<unsigned>(a.k) / kWideStageK;
+        const unsigned row = block / superblocks, s = block - row * superblocks;
+        const auto at =
+            nvfp4_scale_offset(a, static_cast<int>(row), static_cast<int>(16 * s + 4 * c));
+        return {*reinterpret_cast<const unsigned*>(a.scales + at),
+                Nvfp4Decoder::row_scale(a, static_cast<int>(row))};
+    }
+
+    // Weights of at most 6 x 448 units.
+    __device__ __forceinline__ static float largest(const Head& h) { return 42.0F * fabsf(h.unit); }
+
+    __device__ __forceinline__ static float scale_value(unsigned byte) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+        __nv_fp8_e4m3 value;
+        value.__x = static_cast<__nv_fp8_storage_t>(byte);
+        return static_cast<float>(value);
+#else
+        return e4m3_value(byte);
+#endif
+    }
+
+    // Halved: the codes are twice their values.
+    __device__ __forceinline__ static Scales scales(int /*c*/, const Head& h, float by) {
+        const float unit = 0.5F * h.unit * by;
+        const auto of    = [&](int g) { return unit * scale_value((h.scales >> (8 * g)) & 255U); };
+        return {two_halves(of(0), of(1)), two_halves(of(2), of(3))};
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
+        return plane_load<uint2>(a.codes, block, 128, 32 * c + 8 * u);
+    }
+
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
+                                                   unsigned (&out)[2]) {
+        const unsigned word = step < 2 ? r.x : r.y, four = (step & 1) != 0 ? word >> 16 : word;
+        // Twice an E2M1 value is 0, 1, 2, 3, 4, 6, 8 or 12, whose FP16 has a low byte of zero: a
+        // byte permute picks the high ones, and the nibble's top bit is the sign.
+        const unsigned high   = __byte_perm(0x42403c00U, 0x4a484644U, four & 0x7777U);
+        const unsigned two[2] = {
+            __byte_perm(high, 0U, 0x1404U) | ((four & 0x8U) << 12) | ((four & 0x80U) << 24),
+            __byte_perm(high, 0U, 0x3424U) | ((four & 0x800U) << 4) | ((four & 0x8000U) << 16)};
+        const __half2 scale = both(s.pair[u >> 1], (u & 1) != 0);
+        out[0]              = bits_of(__hmul2(half2_of(two[0]), scale));
+        out[1]              = bits_of(__hmul2(half2_of(two[1]), scale));
+    }
+};
 
 // Q6_K: 128 bytes of nibbles and 64 of high bit pairs a superblock (codes), 16 int8 scales (high),
 // an FP16 d (scales).

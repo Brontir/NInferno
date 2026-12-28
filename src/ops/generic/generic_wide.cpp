@@ -114,6 +114,7 @@ std::size_t wide_capacity_bytes(const Problem& p, const Weight* weight, std::int
 std::optional<Route> wide_prefill_route(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens) {
     const Route wide{Family::WideMma, 0};
+    if (problem.qtype == QType::NVFP4) return std::nullopt;
     if (tokens < kPrefillBandMinTokens || !route_admits(wide, weight, problem.policy)) {
         return std::nullopt;
     }
