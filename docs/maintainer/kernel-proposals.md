@@ -2185,6 +2185,41 @@ No gain claimed for the exact activation profile.
 | FP16 state | 28.174 | 24.041 | 1.172× | 1.001× | 237/262 |
 | Other head counts | 26.042 | 21.752 | 1.197× | 0.994× | 532/576 |
 | Unchanged controls | 7.966 | 7.959 | 1.001× | 0.951× | 0/738 |
+### CW89. Normalize a single live QSA split without a reduction
+
+A short call can allocate many splits but have only one live tile range. For a finite maximum
+its weight is one. Omit both reductions and retain the original mask for invalid denominators
+and nonfinite maxima. Load maximum and sum together in the short multiple-split path. Keep the
+wide entry point and register budget for widths above eight. A prototype with one shared launch
+bound slowed some wide controls by 18%.
+
+Compare every BF16 output byte on distinct buffers before timing. Include optional gates, ragged
+and inactive rows, empty unions, zero denominators, NaN accumulators and infinite maxima. The
+public case reserves the invariant grid for 24 heads and a short FP8 KV prefix. Only the
+separate merge is timed. When the reserved capacity is one the engine already bypasses it.
+
+CUDA Graph ABBA on nine devices against CW48. Two seeds, reversing capacity order. Median of
+seven replays per leg, 32 calls through 4096 allocated head splits and eight above. Generated
+partials at 16 or 24 heads, widths 1 to 16, capacities 2 to 256 and batches up to 16. Speedup is
+(A1+A2)/(B1+B2). Per-device rows cover short calls with exactly one live split in every active
+request. Mixed batches and other controls are separate. Individual control timings can regress.
+No claim for complete attention or throughput.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 3.348 | 2.437 | 1.374× | 1.280× | 404/404 |
+| RTX 2080 Ti | 2.632 | 1.946 | 1.353× | 1.228× | 404/404 |
+| RTX 3090 | 2.532 | 1.838 | 1.378× | 1.263× | 404/404 |
+| RTX 4060 Ti | 2.106 | 1.584 | 1.330× | 1.189× | 404/404 |
+| RTX 4070 Ti | 1.943 | 1.423 | 1.365× | 1.182× | 404/404 |
+| RTX 4070 Ti SUPER | 1.999 | 1.460 | 1.369× | 1.232× | 404/404 |
+| RTX 4090 | 2.019 | 1.488 | 1.356× | 1.260× | 404/404 |
+| RTX 5070 Ti | 2.028 | 1.466 | 1.383× | 1.246× | 404/404 |
+| RTX 5090 | 2.042 | 1.493 | 1.368× | 1.239× | 404/404 |
+| One live split | 2.258 | 1.655 | 1.364× | 1.182× | 3636/3636 |
+| Mixed | 2.593 | 2.393 | 1.083× | 0.998× | 120/252 |
+| Other short calls | 3.479 | 3.351 | 1.038× | 0.938× | 351/3240 |
+| Wide control | 3.624 | 3.619 | 1.002× | 0.919× | 12/2016 |
 
 ### Z. Volta BF16 KV prefill attention on mma.m8n8k4 (#1255)
 - **Regime.** Prefill attention over a BF16 cache on Volta (GV100), head dim 256, causal, the full
