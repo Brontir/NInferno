@@ -40,8 +40,8 @@ int q6_a16_conformance() {
                           {248320, 2048, 193U, Comparison::Sampled, false, kN248320K2048});
 
     constexpr std::array kVisionFull{
-        convenience(4), a16(8),  a16(16),  a16(20),   a16(24),   a16(28),
-        a16(80),        a16(84), graph(8), graph(24), graph(28), graph(84),
+        convenience(4), a16(8),   a16(16),  a16(20),   a16(24),   a16(28),   a16(80),
+        a16(84),        graph(4), graph(8), graph(24), graph(28), graph(84),
     };
     failures += run_shape("Q6_A16", ActivationCompute::A16, make_q6_g64_fp16_weight,
                           {1152, 1536, 197U, Comparison::Full, true, kVisionFull});
