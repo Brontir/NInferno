@@ -22,7 +22,7 @@ namespace {
 // the grids of one stream, each done with them before the next looks. Else they are zeroed behind
 // the inverse norms, whose tensor holds 16 times what the norms take.
 constexpr int kCounters = arena_tickets::kMoeCombine;
-static_assert(kCounters + 1 + mixer::kMostHeads * 8 <= static_cast<int>(kArenaTicketInts));
+static_assert(kCounters + 1 + mixer::kMostHeads * 8 <= arena_tickets::kMoeLogits);
 
 unsigned* counters(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t stream) {
     if (int* page = workspace.ticket_page(); page != nullptr) {
