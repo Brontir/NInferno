@@ -27,4 +27,20 @@ __global__ void gdn_gating_kernel(const __nv_bfloat16* a, const __nv_bfloat16* b
     }
 }
 
+// A composed projection writes [a; b] for each token. Keep whole token
+// groups in the CTA so a head is the x-coordinate, including at the tail.
+__global__ void gdn_interleaved_kernel(const __nv_bfloat16* __restrict__ ab,
+                                       const float* __restrict__ A_log,
+                                       const float* __restrict__ dt_bias, float* __restrict__ g,
+                                       float* __restrict__ beta, int tokens) {
+    const int h = threadIdx.x, heads = blockDim.x;
+    const auto t = static_cast<std::int64_t>(blockIdx.x) * blockDim.y + threadIdx.y;
+    if (t >= tokens) return;
+    const auto out = t * heads + h;
+    const float av = __bfloat162float(ab[t * 2 * heads + h]);
+    const float bv = __bfloat162float(ab[t * 2 * heads + heads + h]);
+    g[out]         = -expf(A_log[h]) * softplus(av + dt_bias[h]);
+    beta[out]      = sigmoid(bv);
+}
+
 } // namespace ninferno::ops

@@ -208,6 +208,8 @@ NOT_DECIDING = {
     "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h",
     "src/ops/gdn_input_proj/gdn_projected_conv.cu", "src/ops/gdn_input_proj/gdn_projected_conv.h",
     "src/ops/generic/segmented_gating.cu",  # kernel
+    # Interleaved post-projection gates compute g and beta only. No linear route reads these.
+    "src/ops/launcher/gdn_gating.h", "src/ops/launcher/gdn_gating.cu", "src/ops/kernel/gdn_gating.cuh",
     # the companion of the decode graphs: a kernel beside them, launched by no route. What it gives a
     # call of the ring tile is the duel's (route_duel.cpp)
     "src/core/weight_walk.cu", "src/core/weight_walk.h",
