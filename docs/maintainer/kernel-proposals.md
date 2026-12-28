@@ -7565,6 +7565,19 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
   Each leg uses the median of nine CUDA Graph replays. A and B in μs are
   medians across sweeps of the two-leg means. A is WFN04 (a5133c1e9). Last column
   is the minimum ratio across all 24 timed cells for that GPU.
+
+### WFN07. NemoChonk MTP input normalization and packing
+- **Regime.** The Nemotron-H MTP head packs the normalized embedding and hidden vectors at each token. Main width 3072, decode through prefill.
+- **Law.** Two plain RMS norms and two strided D2D copies consume 20 bytes per hidden feature and token. Write both normalized inputs directly to the interleaved destination in a single grid. Keep both weight vectors and both reductions independent. Twelve bytes per feature remain.
+- **Frozen prediction.** 1.8–3.0× short inputs, 1.25–1.65× at prefill size.
+- **Acceptance.** Compare against `be4cf0f8b` in identical CUDA Graphs, ABBA medians.
+  Require byte-identical outputs, ≥1.05× on multiple GPU generations for MTP input packing, and no
+  repeatable loss over 3% elsewhere. Report misses and any fallback cases.
+- **Observed.** D=3072, one or eight tokens.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 30 timed cells for that GPU.
   Repeated buffers, isolated kernels and generated inputs.
 
 | GPU | T=1 (μs) | A/B | T=8 (μs) | A/B | Lowest A/B |
@@ -10804,3 +10817,14 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 37 | 6.59 | 6.06 | 1.054 | 1.117 | 1.198 | 0.994 |
 | 5070 Ti | 0 | – | – | – | – | – | 0.993 |
 | 5090 | 0 | – | – | – | – | – | 0.994 |
+| Quadro GV100 | 7.556 → 2.416 | 3.127× | 7.648 → 2.448 | 3.124× | 2.021× |
+| RTX 2080 Ti | 6.278 → 1.947 | 3.225× | 6.504 → 2.013 | 3.231× | 1.981× |
+| RTX 3090 | 5.456 → 1.608 | 3.393× | 5.712 → 1.608 | 3.552× | 2.048× |
+| RTX 4060 Ti | 4.128 → 1.184 | 3.486× | 4.359 → 1.208 | 3.608× | 2.058× |
+| RTX 4070 Ti | 4.124 → 1.196 | 3.448× | 4.336 → 1.232 | 3.519× | 2.079× |
+| RTX 4070 Ti SUPER | 4.255 → 1.256 | 3.389× | 4.592 → 1.304 | 3.521× | 2.289× |
+| RTX 4090 | 4.416 → 1.264 | 3.495× | 4.711 → 1.272 | 3.704× | 2.707× |
+| RTX 5070 Ti | 3.648 → 1.152 | 3.167× | 3.808 → 1.184 | 3.216× | 1.868× |
+| RTX 5090 | 3.680 → 1.152 | 3.194× | 3.904 → 1.214 | 3.216× | 2.756× |
+
+- **Decision.** Replace the two independent RMSNorm calls and two pitched copies in the Nemotron-H MTP input path with one grid. Each CTA keeps the source row in registers and writes directly into its half of the interleaved projection input. Both gains and both reductions stay independent. The existing composition remains the fallback for unsupported layouts, including odd widths and unaligned inputs. Checked both halves of every packed token, input and gain ordering, unsupported and overlapping layouts, and direct FP64 formulas.

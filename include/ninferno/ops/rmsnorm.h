@@ -23,4 +23,18 @@ namespace ninferno::ops {
 void rmsnorm(const Tensor& x, const Tensor& weight, float eps, bool unit_offset, Tensor& out,
              cudaStream_t stream);
 
+/**
+ * Try to write [rmsnorm(a, wa), rmsnorm(b, wb)] into one contiguous BF16 [2D,T]
+ * output, first a then b within each token. Inputs are contiguous BF16 [D,T] and
+ * weights [D]. Plain gains, positive finite eps. Inputs may alias each other but
+ * not the output. No workspace. Same FP64 oracle as rmsnorm for each half.
+ *
+ * The fused operations below return false before launching or writing anything
+ * when the operands or geometry are unsupported. The caller then uses its
+ * original composition. A true return enqueues the full operation on stream.
+ */
+[[nodiscard]] bool try_rmsnorm_concat(const Tensor& a, const Tensor& wa, const Tensor& b,
+                                      const Tensor& wb, float eps, Tensor& out,
+                                      cudaStream_t stream);
+
 } // namespace ninferno::ops

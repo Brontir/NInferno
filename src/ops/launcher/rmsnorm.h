@@ -15,4 +15,10 @@ void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_
                     bool sigmoid_gate = false);
 
 
+enum class RmsTransform { Concat };
+
+void rmsnorm_transform_launch(RmsTransform mode, const Tensor& x, const Tensor& weight,
+                              const Tensor* other, const Tensor* gain, Tensor& out, Tensor* second,
+                              float eps, cudaStream_t stream);
+
 } // namespace ninferno::ops::detail

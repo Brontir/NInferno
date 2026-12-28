@@ -387,23 +387,24 @@ void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden
     }
     const float eps = mtp_.rms_norm_eps; // the drafter's own
     auto scope      = work.scope();
-    // [norm(e); norm(h)] as one [2H, T] input of the fusion projection (the norms write
-    // contiguous planes; one strided copy interleaves them per column).
+    // [norm(e); norm(h)] as a single [2H, T] input of the fusion projection.
     Tensor fused = work.alloc(DType::BF16, {2 * H, t});
     {
         auto embed_scope = work.scope();
         Tensor e         = work.alloc(DType::BF16, {H, t});
-        Tensor e_normed  = work.alloc(DType::BF16, {H, t});
-        Tensor h_normed  = work.alloc(DType::BF16, {H, t});
         ops::embedding(ids, target_.weights().token_embedding, e, s);
-        ops::rmsnorm(e, mtp_.enorm, eps, false, e_normed, s);
-        ops::rmsnorm(hidden, mtp_.hnorm, eps, false, h_normed, s);
-        const std::size_t row = sizeof(std::uint16_t) * static_cast<std::size_t>(H);
-        auto* base            = static_cast<std::uint8_t*>(fused.data);
-        CUDA_CHECK(cudaMemcpy2DAsync(base, 2 * row, e_normed.data, row, row, t,
-                                     cudaMemcpyDeviceToDevice, s));
-        CUDA_CHECK(cudaMemcpy2DAsync(base + row, 2 * row, h_normed.data, row, row, t,
-                                     cudaMemcpyDeviceToDevice, s));
+        if (!ops::try_rmsnorm_concat(e, mtp_.enorm, hidden, mtp_.hnorm, eps, fused, s)) {
+            Tensor e_normed = work.alloc(DType::BF16, {H, t});
+            Tensor h_normed = work.alloc(DType::BF16, {H, t});
+            ops::rmsnorm(e, mtp_.enorm, eps, false, e_normed, s);
+            ops::rmsnorm(hidden, mtp_.hnorm, eps, false, h_normed, s);
+            const std::size_t row = sizeof(std::uint16_t) * static_cast<std::size_t>(H);
+            auto* base            = static_cast<std::uint8_t*>(fused.data);
+            CUDA_CHECK(cudaMemcpy2DAsync(base, 2 * row, e_normed.data, row, row, t,
+                                         cudaMemcpyDeviceToDevice, s));
+            CUDA_CHECK(cudaMemcpy2DAsync(base + row, 2 * row, h_normed.data, row, row, t,
+                                         cudaMemcpyDeviceToDevice, s));
+        }
     }
     {
         auto p = work.scope();
