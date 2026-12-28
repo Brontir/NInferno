@@ -310,7 +310,12 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
                     (weight == nullptr || allows_w4a4(*weight, problem.policy)) && forced != 0 &&
                     (band || forced == 1);
     if (a4) {
-        return with_gather(route_workspace_bytes(Route{Family::W4a4Mma, 0}, problem.k, max_tokens));
+        // And the ring tile's, which a round and the invariant profile take under that policy too.
+        std::size_t planes =
+            route_workspace_bytes(Route{Family::W4a4Mma, 0}, problem.k, max_tokens);
+        const std::size_t ring = ring_capacity_bytes(problem, weight, min_tokens, max_tokens);
+        if (ring > 0) planes = std::max(planes, ring + kGgmlArenaSlack);
+        return with_gather(planes);
     }
     // The W4A8 planes likewise (int8 codes, FP32 scales and sums). Without tensor mma.sync a call
     // of 17 tokens or more whose format has a tiled codec takes the tiled route whatever the policy

@@ -410,11 +410,20 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "T 9 / 16 / 32: Q2_K -32 / -30 / -35 %, IQ2_XXS -35 / -36 / -35, IQ2_XS -28 / -27 / -27, "
      "IQ2_S -27 / -27 / -29, IQ1_S -29 / -34 / -38, IQ1_M -30 / -33 / -46, Q4_0 -12 / -16 / -26, "
      "Q8_0 -9 / -12 / -17"},
+    {Rule::RingVerify, Basis::Measured, FormatSet{Q::NVFP4}, 9, "ad102:128sm, gb202:170sm",
+     "RTX 4090, RTX 5090", Evidence::TwoCards,
+     "route-tune of every route for the matrices of Muse Glimmer 1.5 30B (RTX 5090) and Gemma 4 "
+     "26B (RTX 4090) at T 1 to 32",
+     "2026-12-28",
+     "the 16-bit ring tile against the best register MMA at T 12 / 16 / 24 / 32: 19968x6656 SwiGLU "
+     "-29 / -16 %, 6656x19968 -16 / -9 / -24 / -14, 2816x8192 -2 / -5 / -18 / -20; 8192x2816, of "
+     "eleven superblocks, +10 / +11 / +4 / +2. To eight tokens it is up to 10 % behind: a group is "
+     "16 values, so a block takes two products"},
 
     // --- ring_verify_by_work: the formats whose band asks the tile's work from its first width ---
     {Rule::RingVerifyByWork, Basis::Measured,
      FormatSet{Q::GGML_Q2_K, Q::GGML_IQ2_XXS, Q::GGML_IQ2_XS, Q::GGML_IQ2_S, Q::GGML_IQ1_S,
-               Q::GGML_IQ1_M, Q::GGML_Q4_0, Q::Q8_G32_FP16},
+               Q::GGML_IQ1_M, Q::GGML_Q4_0, Q::Q8_G32_FP16, Q::NVFP4},
      0,
      "ga106:28sm, ga102:82sm, ad106:34sm, ad104:60sm, ad103:66sm, ad102:128sm, gb203:70sm, "
      "gb202:170sm",
