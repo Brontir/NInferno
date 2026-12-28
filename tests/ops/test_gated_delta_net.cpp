@@ -1091,6 +1091,9 @@ int main() {
         run_case({"packet write tail", 8, 32, 137, false}, 22139U, InputPattern::StrongDecay);
     failures += run_case({"27b strong tail", 16, 48, 65, true}, 12065U, InputPattern::StrongDecay);
     // The first checkpoint is the aligned T=64 prefix of the identical T=65 stress input.
+    failures += run_case({"two bundles per QK", 8, 32, 513, true}, 37233U, InputPattern::WeakDecay);
+    failures +=
+        run_case({"six values per QK", 8, 48, 1025, false}, 32933U, InputPattern::StrongDecay);
     failures += run_case({"27b strong continuation", 16, 48, 65, true}, 12065U,
                          InputPattern::StrongDecay, true, {64, 1});
 

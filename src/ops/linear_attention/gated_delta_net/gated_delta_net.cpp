@@ -269,7 +269,7 @@ void gated_delta_net(const Tensor& q, const Tensor& k, const Tensor& v, const Te
                                   q.ne[2],
                                   scale,
                                   ssm_state_out.dtype};
-    chunked::launch_prepare(args, qk, control, normalize_qk, execution.stream);
+    chunked::launch_prepare(args, qk, control, normalize_qk, execution);
     chunked::launch_recurrence(args, qk, control, execution);
 }
 

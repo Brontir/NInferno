@@ -6,24 +6,9 @@
 namespace ninferno::ops::detail::gated_delta_net::chunked {
 namespace {
 
-struct PrepareShared {
-    QkChunk qk;
-    ControlChunk control;
-    float prefix[kChunkSize];
-    float beta[kChunkSize];
-    float lower[kChunkSize * kChunkSize];
-};
-
 template <bool Normalize>
-__global__
-__launch_bounds__(256, (NINFERNO_FMA_MMA || NINFERNO_SM75_MMA ? 4 : 5)) void prepare_kernel(
-    Arguments args, QkChunk* __restrict__ qk_workspace,
-    ControlChunk* __restrict__ control_workspace) {
-    __shared__ PrepareShared sm;
-    const int tid = threadIdx.x, lane = tid & 31;
-    const int head = blockIdx.x % args.value_heads, chunk = blockIdx.x / args.value_heads;
-    const int start = chunk * kChunkSize, length = min(kChunkSize, args.tokens - start);
-    const int group = args.value_heads / args.qk_heads, qh = head / group;
+__device__ __forceinline__ void stage_qk(const Arguments& args, QkChunk& qk, int tid, int start,
+                                         int length, int qh) {
     const int row = tid / 16, col = (tid & 15) * 8;
     const auto qo = (static_cast<std::int64_t>(start + row) * args.qk_heads + qh) * kStateDim;
 
@@ -63,61 +48,103 @@ __launch_bounds__(256, (NINFERNO_FMA_MMA || NINFERNO_SM75_MMA ? 4 : 5)) void pre
         kbits[p] = __floats2bfloat162_rn(k[2 * p], k[2 * p + 1]);
     }
     const int qk_offset = vector_index(row, col);
-    store_vec(sm.qk.q + qk_offset, load_vec<uint4>(qbits));
-    store_vec(sm.qk.k + qk_offset, load_vec<uint4>(kbits));
-    if (tid < 32) sm.control.padding[tid] = 0;
-    if (tid < kChunkSize) {
-        const auto off = static_cast<std::int64_t>(start + tid) * args.value_heads + head;
-        float g        = tid < length ? args.g[off] : 0.0F;
-        sm.beta[tid]   = tid < length ? args.beta[off] : 0.0F;
-#pragma unroll
-        for (int offset = 1; offset < kChunkSize; offset <<= 1) {
-            const float previous = __shfl_up_sync(0xffffU, g, offset, kChunkSize);
-            if (tid >= offset) g += previous;
-        }
-        sm.prefix[tid]         = g;
-        sm.control.prefix[tid] = exp2_approx(g * kLog2E);
-        const float last       = __shfl_sync(0xffffU, g, kChunkSize - 1, kChunkSize);
-        sm.control.suffix[tid] = exp2_approx((last - g) * kLog2E);
-    }
-    __syncthreads();
+    store_vec(qk.q + qk_offset, load_vec<uint4>(qbits));
+    store_vec(qk.k + qk_offset, load_vec<uint4>(kbits));
+}
 
-    // Both products consume the same represented Q/K that recurrence will load.
-    if (tid < 64) {
-        const auto* a = tid < 32 ? sm.qk.k : sm.qk.q;
-        float acc[2][4]{};
+template <class Tile>
+__device__ __forceinline__ void gate_prefix(const Arguments& args, Tile& sm, ControlChunk& packet,
+                                            int tid, int start, int length, int head) {
+    const auto off = static_cast<std::int64_t>(start + tid) * args.value_heads + head;
+    float g        = tid < length ? args.g[off] : 0.0F;
+    sm.beta[tid]   = tid < length ? args.beta[off] : 0.0F;
 #pragma unroll
-        for (int offset = 0; offset < kStateDim; offset += 16) {
-            unsigned af[4];
-            ldmatrix_x4(af[0], af[1], af[2], af[3],
-                        smem_addr(a + vector_index((lane & 7) + ((lane >> 3) & 1) * 8,
-                                                   offset + (lane >> 4) * 8)));
+    for (int offset = 1; offset < kChunkSize; offset <<= 1) {
+        const float previous = __shfl_up_sync(0xffffU, g, offset, kChunkSize);
+        if (tid >= offset) g += previous;
+    }
+    sm.prefix[tid]     = g;
+    packet.prefix[tid] = exp2_approx(g * kLog2E);
+    const float last   = __shfl_sync(0xffffU, g, kChunkSize - 1, kChunkSize);
+    packet.suffix[tid] = exp2_approx((last - g) * kLog2E);
+}
+
+// Both products consume the same represented Q/K that recurrence will load.
+template <class Tile>
+__device__ __forceinline__ void score_tile(Tile& sm, const QkChunk& qk, ControlChunk& packet,
+                                           int lane, bool lower) {
+    const auto* a = lower ? qk.k : qk.q;
+    float acc[2][4]{};
 #pragma unroll
-            for (int n = 0; n < 2; ++n) {
-                unsigned bf[2];
-                ldmatrix_x2(bf[0], bf[1],
-                            smem_addr(sm.qk.k + vector_index(n * 8 + (lane & 7),
-                                                             offset + ((lane >> 3) & 1) * 8)));
-                mma_bf16(acc[n][0], acc[n][1], acc[n][2], acc[n][3], af[0], af[1], af[2], af[3],
-                         bf[0], bf[1]);
-            }
-        }
+    for (int offset = 0; offset < kStateDim; offset += 16) {
+        unsigned af[4];
+        ldmatrix_x4(af[0], af[1], af[2], af[3],
+                    smem_addr(a + vector_index((lane & 7) + ((lane >> 3) & 1) * 8,
+                                               offset + (lane >> 4) * 8)));
 #pragma unroll
         for (int n = 0; n < 2; ++n) {
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                const int r = lane / 4 + (i / 2) * 8;
-                const int c = n * 8 + (lane & 3) * 2 + (i & 1);
-                // Do not evaluate upper-triangle exponentials: g can be strongly negative.
-                const float value =
-                    r >= c ? acc[n][i] * exp2_approx((sm.prefix[r] - sm.prefix[c]) * kLog2E) : 0.0F;
-                if (tid < 32)
-                    sm.lower[r * kChunkSize + c] = r > c ? sm.beta[r] * value : 0.0F;
-                else
-                    sm.control.mqk[square_index(r, c)] = value;
-            }
+            unsigned bf[2];
+            ldmatrix_x2(
+                bf[0], bf[1],
+                smem_addr(qk.k + vector_index(n * 8 + (lane & 7), offset + ((lane >> 3) & 1) * 8)));
+            mma_bf16(acc[n][0], acc[n][1], acc[n][2], acc[n][3], af[0], af[1], af[2], af[3], bf[0],
+                     bf[1]);
         }
     }
+#pragma unroll
+    for (int n = 0; n < 2; ++n) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int r = lane / 4 + (i / 2) * 8;
+            const int c = n * 8 + (lane & 3) * 2 + (i & 1);
+            // Do not evaluate upper-triangle exponentials: g can be strongly negative.
+            const float value =
+                r >= c ? acc[n][i] * exp2_approx((sm.prefix[r] - sm.prefix[c]) * kLog2E) : 0.0F;
+            if (lower)
+                sm.lower[r * kChunkSize + c] = r > c ? sm.beta[r] * value : 0.0F;
+            else
+                packet.mqk[square_index(r, c)] = value;
+        }
+    }
+}
+
+template <class Tile>
+__device__ __forceinline__ void solve_column(const Tile& sm, ControlChunk& packet, int c) {
+    // Each lane owns its column. Only the unscaled values feed later rows.
+    float column[kChunkSize];
+#pragma unroll
+    for (int r = 0; r < kChunkSize; ++r) {
+        float value = r == c ? 1.0F : 0.0F;
+#pragma unroll
+        for (int j = 0; j < r; ++j) value = fmaf(-sm.lower[r * kChunkSize + j], column[j], value);
+        column[r]                        = value;
+        packet.solve[square_index(r, c)] = value * sm.beta[c];
+    }
+}
+
+struct PrepareShared {
+    QkChunk qk;
+    ControlChunk control;
+    float prefix[kChunkSize];
+    float beta[kChunkSize];
+    float lower[kChunkSize * kChunkSize];
+};
+
+template <bool Normalize>
+__global__
+__launch_bounds__(256, (NINFERNO_FMA_MMA || NINFERNO_SM75_MMA ? 4 : 5)) void prepare_kernel(
+    Arguments args, QkChunk* __restrict__ qk_workspace,
+    ControlChunk* __restrict__ control_workspace) {
+    __shared__ PrepareShared sm;
+    const int tid = threadIdx.x, lane = tid & 31;
+    const int head = blockIdx.x % args.value_heads, chunk = blockIdx.x / args.value_heads;
+    const int start = chunk * kChunkSize, length = min(kChunkSize, args.tokens - start);
+    const int group = args.value_heads / args.qk_heads, qh = head / group;
+    stage_qk<Normalize>(args, sm.qk, tid, start, length, qh);
+    if (tid < 32) sm.control.padding[tid] = 0;
+    if (tid < kChunkSize) gate_prefix(args, sm, sm.control, tid, start, length, head);
+    __syncthreads();
+    if (tid < 64) score_tile(sm, sm.qk, sm.control, lane, tid < 32);
     __syncthreads();
     const int chunks = chunk_count(args.tokens);
     // Only the first value head in a group publishes Q/K. Other producers never read this
@@ -136,31 +163,78 @@ __launch_bounds__(256, (NINFERNO_FMA_MMA || NINFERNO_SM75_MMA ? 4 : 5)) void pre
     constexpr int first = sizeof(ControlChunk::solve) / sizeof(uint4);
     static_assert(offsetof(ControlChunk, solve) == 0);
     if (tid >= first && tid < sizeof(ControlChunk) / sizeof(uint4)) ctrl[tid] = src[tid];
-    if (tid < kChunkSize) {
-        const int c = tid;
-        // Each lane owns its column. Only the unscaled values feed later rows.
-        float column[kChunkSize];
+    if (tid < kChunkSize) solve_column(sm, packet, tid);
+}
+
+struct GateTile {
+    float prefix[kChunkSize];
+    float beta[kChunkSize];
+    float lower[kChunkSize * kChunkSize];
+};
+
+template <bool Normalize, int G>
+__global__
+__launch_bounds__(256, 4) void grouped_kernel(Arguments args, QkChunk* __restrict__ qk_workspace,
+                                              ControlChunk* __restrict__ control_workspace) {
+    __shared__ QkChunk qk;
+    __shared__ GateTile gate[G];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int bundles = args.value_heads / G;
+    const int group   = args.value_heads / args.qk_heads;
+    const int first   = (blockIdx.x % bundles) * G;
+    const int chunk = blockIdx.x / bundles, qh = first / group;
+    const int start = chunk * kChunkSize, length = min(kChunkSize, args.tokens - start);
+    const int chunks = chunk_count(args.tokens);
+    auto* out        = control_workspace + static_cast<std::int64_t>(first) * chunks + chunk;
+    static_assert(G == 2 || G == 3);
+    stage_qk<Normalize>(args, qk, tid, start, length, qh);
+    if (warp < G) {
+        auto& packet         = out[static_cast<std::int64_t>(warp) * chunks];
+        packet.padding[lane] = 0;
+        if (lane < kChunkSize)
+            gate_prefix(args, gate[warp], packet, lane, start, length, first + warp);
+    }
+    __syncthreads();
+    // Two warps per value head apply independent gates to one shared Q/K tile.
+    if (warp < 2 * G) {
+        auto& packet = out[static_cast<std::int64_t>(warp / 2) * chunks];
+        score_tile(gate[warp / 2], qk, packet, lane, (warp & 1) == 0);
+    }
+    if (warp >= 2 * G && first % group == 0) {
+        auto* dst =
+            reinterpret_cast<uint4*>(qk_workspace + static_cast<std::int64_t>(qh) * chunks + chunk);
+        const auto* data = reinterpret_cast<const uint4*>(&qk);
 #pragma unroll
-        for (int r = 0; r < kChunkSize; ++r) {
-            float value = r == c ? 1.0F : 0.0F;
-#pragma unroll
-            for (int j = 0; j < r; ++j)
-                value = fmaf(-sm.lower[r * kChunkSize + j], column[j], value);
-            column[r]                        = value;
-            packet.solve[square_index(r, c)] = value * sm.beta[c];
-        }
+        for (int p = tid - 64 * G; p < sizeof(QkChunk) / 16; p += 256 - 64 * G) dst[p] = data[p];
+    }
+    __syncthreads();
+    if (warp < G && lane < kChunkSize) {
+        solve_column(gate[warp], out[static_cast<std::int64_t>(warp) * chunks], lane);
     }
 }
 } // namespace
 
 void launch_prepare(const Arguments& args, QkChunk* qk, ControlChunk* control, bool normalize_qk,
-                    cudaStream_t stream) {
+                    DeviceExecutionView execution) {
     const unsigned blocks = static_cast<unsigned>(static_cast<std::int64_t>(args.value_heads) *
                                                   chunk_count(args.tokens));
+    const auto launch     = [&]<bool Normalize>() {
+        const auto stream = execution.stream;
+        const int group   = args.value_heads / args.qk_heads;
+        // A divisor keeps every block within a single Q/K group. Retain the single-head
+        // schedule unless the smaller grid can still feed more than two full SM waves.
+        const auto min_blocks = 2 * static_cast<std::int64_t>(execution.multiprocessor_count);
+        if (group % 3 == 0 && blocks / 3 > min_blocks)
+            grouped_kernel<Normalize, 3><<<blocks / 3, 256, 0, stream>>>(args, qk, control);
+        else if (group % 2 == 0 && blocks / 2 > min_blocks)
+            grouped_kernel<Normalize, 2><<<blocks / 2, 256, 0, stream>>>(args, qk, control);
+        else
+            prepare_kernel<Normalize><<<blocks, 256, 0, stream>>>(args, qk, control);
+    };
     if (normalize_qk)
-        prepare_kernel<true><<<blocks, 256, 0, stream>>>(args, qk, control);
+        launch.template operator()<true>();
     else
-        prepare_kernel<false><<<blocks, 256, 0, stream>>>(args, qk, control);
+        launch.template operator()<false>();
     CUDA_CHECK(cudaGetLastError());
 }
 } // namespace ninferno::ops::detail::gated_delta_net::chunked

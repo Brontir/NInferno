@@ -1755,6 +1755,45 @@ No claim for projection, dependent recurrence, or complete inference.
 | Active W ≤ 16 | 4.390 | 2.855 | 1.538× | 1.179× | 432/432 |
 | Active W ≥ 17 | 25.691 | 9.281 | 2.768× | 1.300× | 756/756 |
 | Rejected batch > 1 | 5.431 | 4.921 | 1.104× | 0.673× | 124/216 |
+### CW190. Share QK staging across grouped DeltaNet value heads
+
+Prepare two or three value heads in the same block when they share the same Q/K. Load and
+normalize the input only once. Assign one gate tile per head, let two warps compute its
+products, and write the independent fields directly. The remaining warps publish one Q/K packet
+per query head. Keep the existing representation and the single-head route for small grids. The
+group must divide the number of value heads per Q/K and the reduced grid must exceed two blocks
+per SM. A group of six can use either divisor.
+
+Compare all bytes in both workspaces against the parent before each timed pair. Additional
+untimed checks use zero inputs and extreme decay, normalized and raw Q/K, three query heads,
+partial chunks and a 2049-token probe. Extend the operator test to multiple bundles within the
+same Q/K group. An early design shared the product accumulator too, but serializing the gates
+reduced throughput. Another unified kernel regressed controls, so keep the two schedules
+separate and extract just their common computations.
+
+Time only prepare_kernel or its grouped replacement against #1944. Generated data, two seeded
+sweeps with and without normalization, reversed main length order, A/B/B/A CUDA Graph legs with
+median of seven replays each, 24 calls through T128, eight through T1024, three beyond. Primary
+Qwen head counts are 16/32 and 16/48. Include 16/16 and transfers with 8 query heads, 8 to 64
+value heads, and 17 to 1025 tokens. Show all control timings separately. The exact activation
+profile uses a different kernel.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 74.653 | 57.280 | 1.303× | 1.118× | 48/48 |
+| RTX 2080 Ti | 40.699 | 27.482 | 1.481× | 1.250× | 54/54 |
+| RTX 3090 | 21.875 | 16.821 | 1.300× | 1.002× | 46/48 |
+| RTX 4060 Ti | 16.282 | 12.190 | 1.336× | 1.000× | 63/72 |
+| RTX 4070 Ti | 13.245 | 10.222 | 1.296× | 0.988× | 54/58 |
+| RTX 4070 Ti SUPER | 13.463 | 10.317 | 1.305× | 0.999× | 50/54 |
+| RTX 4090 | 12.963 | 10.364 | 1.251× | 0.997× | 35/38 |
+| RTX 5070 Ti | 13.069 | 8.546 | 1.529× | 1.015× | 50/54 |
+| RTX 5090 | 10.953 | 7.265 | 1.508× | 1.242× | 34/34 |
+| All targets | 19.395 | 14.239 | 1.362× | 0.988× | 434/460 |
+| Two value heads per block | 19.343 | 15.140 | 1.278× | 0.988× | 124/138 |
+| Three value heads per block | 24.611 | 17.674 | 1.393× | 0.997× | 126/138 |
+| Other active head counts | 16.256 | 11.563 | 1.406× | 1.054× | 184/184 |
+| Single-head controls | 5.381 | 5.376 | 1.001× | 0.957× | 4/836 |
 
 ### AA. R8's pre-quantized activation laid group-major (#1248, PR #1348): built before its entry
 - **Regime.** R8 (the W4A8 / k-quant dp4a decode kernel) at verify widths T 2-8, where it reads
