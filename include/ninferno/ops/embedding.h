@@ -34,4 +34,11 @@ bool try_gemma4_ple_lookup(const Tensor& ids, const Weight& table, const Tensor&
  */
 void embedding(const Tensor& ids, const Weight& table, Tensor& out, cudaStream_t stream);
 
+/// Text prelude. Write x = BF16(scale * embedding(ids,table)) and
+/// out = RMSNorm(x, weight, eps). The two BF16 outputs must not overlap
+/// each other or any input. The embedding contract applies to IDs and
+/// the table. Returns false without launching for unsupported layouts.
+bool try_embedding_norm(const Tensor& ids, const Weight& table, float scale, const Tensor& weight,
+                        float eps, Tensor& x, Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops

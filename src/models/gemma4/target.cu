@@ -598,6 +598,10 @@ Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& p
         }
         CUDA_CHECK(cudaMemcpyAsync(x.data, embeddings->data, x.bytes(), cudaMemcpyDeviceToDevice,
                                    device_.stream));
+    } else if (ops::try_embedding_norm(ids, w.token_embedding, c_.embedding_scale,
+                                       w.layers.front().input_norm, c_.rms_norm_eps, x, h,
+                                       device_.stream)) {
+        normalized = true;
     } else if (c_.embedding_scale != 1.f) {
         // A preserved token table has not absorbed the embedding scale.
         ops::embedding(ids, w.token_embedding, x, device_.stream);

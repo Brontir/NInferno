@@ -271,8 +271,11 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, co
     const auto& w = model_.weights();
     Tensor x      = work.alloc(DType::BF16, {c_.hidden_size, t});
     Tensor h      = work.alloc(DType::BF16, {c_.hidden_size, t});
-    ops::embedding(ids, w.token_embedding, x, s);
-    ops::rmsnorm(x, w.layers.front().norm, c_.rms_norm_eps, false, h, s);
+    if (!ops::try_embedding_norm(ids, w.token_embedding, 1.f, w.layers.front().norm,
+                                 c_.rms_norm_eps, x, h, s)) {
+        ops::embedding(ids, w.token_embedding, x, s);
+        ops::rmsnorm(x, w.layers.front().norm, c_.rms_norm_eps, false, h, s);
+    }
     for (std::int32_t i = 0; i < c_.layers; ++i) {
         const auto& layer = w.layers[i];
         auto scope        = work.scope();

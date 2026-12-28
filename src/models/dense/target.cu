@@ -392,7 +392,10 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
     const bool pre       = c_.pre_norms();
     Tensor x             = work_.alloc(DType::BF16, {c_.hidden_size, t});
     Tensor h             = work_.alloc(DType::BF16, {c_.hidden_size, t});
-    ops::embedding(ids, w.token_embedding, x, s);
+    const bool normalized         = pre && !c_.embedding_norm && !c_.norm_unit_offset &&
+                            ops::try_embedding_norm(ids, w.token_embedding, 1.f,
+                                                    w.layers.front().attention_norm, eps, x, h, s);
+    if (!normalized) ops::embedding(ids, w.token_embedding, x, s);
     if (c_.embedding_norm) {
         // RMS-normalized without weight (gain 1); h holds it, then the two swap roles.
         ops::rmsnorm(x, w.unit_gain_hidden, eps, false, h, s);
@@ -404,7 +407,7 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
     // and feed-forward outputs into x in the producing kernel's epilogue (the output projection's,
     // the down projection's, the MoE combine's), and the following norm reads x alone: the update
     // residual_norm makes, without the branch plane.
-    if (pre) { ops::rmsnorm(x, w.layers.front().attention_norm, eps, offset, h, s); }
+    if (pre && !normalized) { ops::rmsnorm(x, w.layers.front().attention_norm, eps, offset, h, s); }
     std::optional<DumpCall> dump_call;
     last_dump_prefix.clear();
     if (batch == 1 && dumping(s)) {
