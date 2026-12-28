@@ -79,16 +79,17 @@ constexpr int kMixSums    = kInkling2MaxMixStates * (kInkling2MaxMixQueries + 1)
 // after another). The first gathers every sum the weights need over its chunk (each state's sum of
 // squares, its dot with every query) into `part`; the second adds the chunks' sums, takes the
 // softmax, and writes its chunk of every output.
+template <int S, int Q>
 __global__ void depth_mix_sums_kernel(MixParams p, float* part) {
-    constexpr int S = kInkling2MaxMixStates, Q = kInkling2MaxMixQueries;
+    constexpr int kLive  = S * (Q + 1);
     constexpr int kWarps = kMixThreads / 32;
-    __shared__ float warp_part[kWarps][kMixSums];
+    __shared__ float warp_part[kWarps][kLive];
     const int chunk = blockIdx.x, chunks = gridDim.x, t = blockIdx.y;
     const int h             = chunk * kMixThreads + threadIdx.x;
     const std::int64_t base = static_cast<std::int64_t>(t) * p.hidden;
-    float acc[kMixSums];
+    float acc[kLive];
 #pragma unroll
-    for (int i = 0; i < kMixSums; ++i) { acc[i] = 0.0F; }
+    for (int i = 0; i < kLive; ++i) { acc[i] = 0.0F; }
     if (h < p.hidden) {
         float qv[Q];
 #pragma unroll
@@ -107,15 +108,21 @@ __global__ void depth_mix_sums_kernel(MixParams p, float* part) {
     }
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
 #pragma unroll
-    for (int i = 0; i < kMixSums; ++i) {
+    for (int i = 0; i < kLive; ++i) {
         const float v = warp_sum(acc[i]);
         if (lane == 0) { warp_part[warp][i] = v; }
     }
     __syncthreads();
+    // Keep the full scratch pitch. The output stage reads all slots, so give
+    // even the skipped states and queries defined zero values.
     if (threadIdx.x < kMixSums) {
+        const int group = threadIdx.x / kInkling2MaxMixStates,
+                  st    = threadIdx.x % kInkling2MaxMixStates;
         float sum = 0.0F;
 #pragma unroll
-        for (int w = 0; w < kWarps; ++w) { sum += warp_part[w][threadIdx.x]; }
+        for (int w = 0; w < kWarps; ++w) {
+            if (group <= Q && st < S) { sum += warp_part[w][group * S + st]; }
+        }
         part[(static_cast<std::int64_t>(t) * chunks + chunk) * kMixSums + threadIdx.x] = sum;
     }
 }
@@ -554,7 +561,18 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
          op, "scratch of inkling2_depth_mix_scratch_bytes");
     const dim3 grid((hidden + kMixThreads - 1) / kMixThreads, tokens);
     float* part = static_cast<float*>(scratch.data);
-    depth_mix_sums_kernel<<<grid, kMixThreads, 0, stream>>>(p, part);
+    constexpr int S = kInkling2MaxMixStates, Q = kInkling2MaxMixQueries;
+    if (p.count <= S / 2) {
+        if (p.queries == 1) {
+            depth_mix_sums_kernel<S / 2, 1><<<grid, kMixThreads, 0, stream>>>(p, part);
+        } else {
+            depth_mix_sums_kernel<S / 2, Q><<<grid, kMixThreads, 0, stream>>>(p, part);
+        }
+    } else if (p.queries == 1) {
+        depth_mix_sums_kernel<S, 1><<<grid, kMixThreads, 0, stream>>>(p, part);
+    } else {
+        depth_mix_sums_kernel<S, Q><<<grid, kMixThreads, 0, stream>>>(p, part);
+    }
     CUDA_CHECK(cudaGetLastError());
     depth_mix_out_kernel<<<grid, kMixThreads, 0, stream>>>(p, part);
     CUDA_CHECK(cudaGetLastError());

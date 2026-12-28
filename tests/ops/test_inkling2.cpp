@@ -454,6 +454,8 @@ int main() {
     }
     int failures = 0;
     failures += depth_mix_case(2304, 1, 1, 1, 11u);
+    failures += depth_mix_case(2312, 4, 6, 1, 12u);
+    failures += depth_mix_case(2304, 6, 7, 1, 13u);
     failures += depth_mix_case(2304, 3, 5, 3, 21u);
     failures += depth_mix_case(2304, 2, 12, 4, 31u);
     failures += conv_case(1024, 8, false, 41u);
