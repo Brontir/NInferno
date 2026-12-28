@@ -2271,3 +2271,38 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFX13. Normalize and rotate Q/K while unpacking MTP projections
+- **Regime.** Packed Qwen3.5-family MTP generic linear path. D=256,
+  R=64, theta=1e7, epsilon=1e-6 and 1-D text positions only.
+- **Law.** Read Q/K from the packed projection while moving gate/value
+  rows unchanged. Reuse the standalone warp reduction, BF16 rounding
+  and pair rotation. Save one dispatch and 4 (Q+KV) T bytes compared
+  with WFX12 split followed by d1fc3bb28 shared-coefficient RMSNorm/RoPE.
+- **Frozen prediction.** 1.3–1.6× at T=1–16 and 1.15–1.4× at T=128.
+  The extra registers for gate/value traffic may cost occupancy at
+  long widths, so test all instantiated head counts and T through 256.
+- **Acceptance.** Byte-exact Q, K, gate and V. Require ≥1.05× on
+  multiple generations and exclude repeatable losses larger than 3%.
+  Leave fused projection producers and other RoPE semantics intact.
+- **Observed.** 1.613× geometric mean over
+  360 active cells, 1.585× at T≤16 and
+  1.663× over 45 T=128 cells.
+  A uses WFX12 split + the faster of master and d1fc3bb28 D256 RMSNorm/RoPE. Two ABBA sweeps per cell per baseline. Each leg is the
+  median of nine CUDA Graph replays. The table shows medians of
+  leg-pair means across sweeps, with geometric mean and minimum
+  over each GPU's active cells.
+
+| GPU | Q16 K2 T1 (μs) | A/B | Q24 K4 T128 (μs) | A/B | Mean | Min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.424 → 3.136 | 1.411× | 21.478 → 12.684 | 1.693× | 1.572× | 1.403× |
+| RTX 2080 Ti | 3.942 → 2.572 | 1.533× | 20.900 → 12.634 | 1.654× | 1.639× | 1.472× |
+| RTX 3090 | 2.907 → 1.851 | 1.571× | 14.234 → 9.033 | 1.576× | 1.611× | 1.471× |
+| RTX 4060 Ti | 2.154 → 1.360 | 1.583× | 9.398 → 5.990 | 1.569× | 1.600× | 1.503× |
+| RTX 4070 Ti | 2.159 → 1.382 | 1.562× | 6.805 → 4.352 | 1.564× | 1.615× | 1.557× |
+| RTX 4070 Ti SUPER | 2.232 → 1.392 | 1.603× | 6.860 → 4.557 | 1.505× | 1.629× | 1.505× |
+| RTX 4090 | 2.363 → 1.504 | 1.571× | 5.478 → 3.448 | 1.589× | 1.655× | 1.561× |
+| RTX 5070 Ti | 2.109 → 1.338 | 1.576× | 6.534 → 4.742 | 1.378× | 1.569× | 1.354× |
+| RTX 5090 | 2.165 → 1.374 | 1.576× | 4.594 → 2.887 | 1.591× | 1.631× | 1.393× |
+
+- **Decision.** Enable for the existing one-axis D256 R64 fixed-epsilon text route on packed MTP fallback projections through T=256, with aligned fresh output. Other callers retain the ordinary split and rotation. No model-specific or hardware-specific dispatch. The workspace plan stays conservative for fallback.

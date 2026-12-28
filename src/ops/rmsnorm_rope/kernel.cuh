@@ -86,4 +86,60 @@ __global__ __launch_bounds__(HeadsPerBlock * 32) void rmsnorm_rope_d256_text_ker
         detail::rmsnorm_rope_d256_rotate(normalized.pair[0], c0, c1, s0, s1, lane);
 }
 
+// Shared coefficients from d1fc3bb28 for packed text heads. The two
+// halves of the warp each compute one sine/cosine pair for both.
+__device__ __forceinline__ void store_text_rope_head(const std::int32_t* positions, int tokens,
+                                                     int token,
+                                                     const detail::RmsnormRopeD256Head& normalized,
+                                                     __nv_bfloat162* output, std::int64_t base,
+                                                     int lane) {
+    constexpr int kHalfPair = 16;
+#pragma unroll
+    for (int k = 1; k < 4; ++k) { output[base + lane + k * 32] = normalized.pair[k]; }
+
+    // Lanes l and l+16 rotate the same two channel pairs. Each computes one angle, then
+    // sends its coefficients to the other.
+    const bool low = lane < kHalfPair;
+    const int pair = (lane & (kHalfPair - 1)) * 2 + (low ? 0 : 1);
+    float s, c;
+    fixed_sincos<RopeKernelMode::Text1D>(positions, tokens, token, pair, &s, &c);
+    const float other_s = __shfl_xor_sync(kFullWarpMask, s, kHalfPair);
+    const float other_c = __shfl_xor_sync(kFullWarpMask, c, kHalfPair);
+    output[base + lane] =
+        detail::rmsnorm_rope_d256_rotate(normalized.pair[0], low ? c : other_c, low ? other_c : c,
+                                         low ? s : other_s, low ? other_s : s, lane);
+}
+
+// One warp transfers a gate or V head and normalizes its Q or K
+// partner from [Q | K | gate | V]. Two warps per CTA divide every
+// supported Q+K head count exactly.
+template <int QHeads, int KHeads, int HeadsPerBlock>
+__global__ __launch_bounds__(HeadsPerBlock * 32) void mtp_unpack_rope_kernel(
+    const std::int32_t* __restrict__ positions, const __nv_bfloat162* __restrict__ q_norm,
+    const __nv_bfloat162* __restrict__ k_norm, const __nv_bfloat162* __restrict__ packed,
+    __nv_bfloat162* __restrict__ q_out, __nv_bfloat162* __restrict__ k_out,
+    uint2* __restrict__ gate, uint2* __restrict__ value, int tokens) {
+    constexpr int kPairs    = 128;
+    constexpr int kCombined = QHeads + KHeads;
+    constexpr int kGroups   = (kCombined + HeadsPerBlock - 1) / HeadsPerBlock;
+    const int token         = blockIdx.x / kGroups;
+    const int lane          = threadIdx.x & 31;
+    const int combined      = (blockIdx.x % kGroups) * HeadsPerBlock + threadIdx.x / 32;
+    if (combined >= kCombined) return;
+    const bool query = combined < QHeads;
+    const int head   = query ? combined : combined - QHeads;
+    const int heads  = query ? QHeads : KHeads;
+    const int base   = (token * heads + head) * kPairs;
+    const int src    = (2 * token * kCombined + combined) * kPairs;
+    auto* out        = query ? q_out : k_out;
+    auto* aux        = query ? gate : value;
+    const auto* side = reinterpret_cast<const uint2*>(packed + src + kCombined * kPairs);
+    const auto a = side[lane], b = side[lane + 32];
+    const auto normalized =
+        detail::rmsnorm_rope_d256_normalize(packed, query ? q_norm : k_norm, src, lane);
+    aux[base / 2 + lane]      = a;
+    aux[base / 2 + lane + 32] = b;
+    store_text_rope_head(positions, tokens, token, normalized, out, base, lane);
+}
+
 } // namespace ninferno::ops

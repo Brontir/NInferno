@@ -1,5 +1,7 @@
 #include "models/qwen3_5/execution/mtp.h"
 
+#include "models/qwen3_5/execution/attention.h"
+#include "ninferno/ops/rmsnorm_rope.h"
 #include "core/layout.h"
 #include "ninferno/ops/attn_input_proj.h"
 #include "ninferno/ops/linear_pair.h"
@@ -86,19 +88,20 @@ std::size_t mtp_query_gate_workspace_bytes(const MtpProjectionParameters& parame
     return layout.peak_bytes(1);
 }
 
-void mtp_projection(const Tensor& hidden, const MtpProjectionParameters& parameters,
+bool mtp_projection(const Tensor& hidden, const MtpProjectionParameters& parameters,
                     const AttentionConfig& config, Tensor& query, Tensor& gate, Tensor& key,
-                    Tensor& value, WorkspaceArena& workspace, cudaStream_t stream) {
+                    Tensor& value, WorkspaceArena& workspace, cudaStream_t stream,
+                    const MtpTextNormalization* norm) {
     if (!parameters.packed) {
         mtp_query_gate_projection(hidden, parameters, config, query, gate, workspace, stream);
         mtp_kv_projection(hidden, parameters, config, key, value, workspace, stream);
-        return;
+        return false;
     }
     const auto& p = *parameters.packed;
     if (fused(parameters, config)) {
         ops::attn_input_proj(hidden, p.weight, query, gate, key, value, p.policy, workspace,
                              stream);
-        return;
+        return false;
     }
     auto scope         = workspace.scope();
     const auto columns = hidden.ne[1];
@@ -112,7 +115,14 @@ void mtp_projection(const Tensor& hidden, const MtpProjectionParameters& paramet
         gate.view({dimension(config.head_dim), dimension(config.num_attention_heads), columns});
     Tensor v =
         value.view({dimension(config.head_dim), dimension(config.num_key_value_heads), columns});
+    if (norm != nullptr &&
+        fused_text_qk_norm_rope(norm->positions, norm->rope, config, norm->eps, columns) &&
+        ops::try_mtp_unpack_rope(norm->positions, norm->query_gain, norm->key_gain, packed, q, k, g,
+                                 v, stream)) {
+        return true;
+    }
     ops::mtp_split_attn_in(packed, q, k, g, v, stream);
+    return false;
 }
 
 void mtp_kv_projection(const Tensor& hidden, const MtpProjectionParameters& parameters,

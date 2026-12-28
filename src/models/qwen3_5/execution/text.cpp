@@ -427,19 +427,23 @@ void TextContext::mtp_forward_tail(Tensor& x, const Tensor& ah, const Tensor& po
     Tensor gate_flat      = gate.view({dimension(config_.attention->query_width()), T});
     Tensor k_flat         = k.view({dimension(config_.attention->key_width()), T});
     Tensor v_flat         = v.view({dimension(config_.attention->key_width()), T});
-    mtp_projection(ah, mtp_->projection, *config_.attention, q_flat, gate_flat, k_flat, v_flat,
-                   work_, s);
-
-    const auto results = workspace::mtp_attention_results(work_, config_, T);
-    Tensor qn =
-        results.normalized_query.view({dimension(config_.attention->head_dim),
-                                       dimension(config_.attention->num_attention_heads), T});
-    Tensor kn = results.normalized_key.view({dimension(config_.attention->head_dim),
-                                             dimension(config_.attention->num_key_value_heads), T});
-
-    Tensor rope_for_op = active_sequence_batch_ != 0 ? rope_positions.view({T}) : rope_positions;
-    text_qk_norm_rope(rope_for_op, *config_.rope_parameters, *config_.attention,
-                      config_.rms_norm_eps, mtp_->query_norm, mtp_->key_norm, q, k, qn, kn, ctx_.execution_view());
+    const Tensor rope_for_op =
+        active_sequence_batch_ != 0 ? rope_positions.view({T}) : rope_positions;
+    const MtpTextNormalization norm{rope_for_op, *config_.rope_parameters, mtp_->query_norm,
+                                    mtp_->key_norm, config_.rms_norm_eps};
+    const bool normalized = mtp_projection(ah, mtp_->projection, *config_.attention, q_flat,
+                                           gate_flat, k_flat, v_flat, work_, s, &norm);
+    const auto results    = workspace::mtp_attention_results(work_, config_, T);
+    Tensor qn = q, kn = k;
+    if (!normalized) {
+        qn = results.normalized_query.view({dimension(config_.attention->head_dim),
+                                            dimension(config_.attention->num_attention_heads), T});
+        kn = results.normalized_key.view({dimension(config_.attention->head_dim),
+                                          dimension(config_.attention->num_key_value_heads), T});
+        text_qk_norm_rope(rope_for_op, *config_.rope_parameters, *config_.attention,
+                          config_.rms_norm_eps, mtp_->query_norm, mtp_->key_norm, q, k, qn, kn,
+                          ctx_.execution_view());
+    }
 
     Tensor a = results.attention.view({dimension(config_.attention->head_dim),
                                        dimension(config_.attention->num_attention_heads), T});

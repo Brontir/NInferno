@@ -51,6 +51,8 @@ bool fused_text_qk_norm_rope_width(std::int32_t query_heads, std::int32_t key_he
     }
 }
 
+} // namespace
+
 // The fused kernel fixes the RMSNorm epsilon (1e-6) and the RoPE frequencies (theta 1e7) in its
 // formula; a checkpoint with other constants takes the three-call route at every width.
 constexpr float kFusedTextRopeTheta  = 1.0e7F;
@@ -66,8 +68,6 @@ bool fused_text_qk_norm_rope(const Tensor& positions, const RopeConfig& rope,
            fused_text_qk_norm_rope_width(attention.num_attention_heads,
                                          attention.num_key_value_heads, tokens);
 }
-
-} // namespace
 
 std::size_t attention_projection_workspace_bytes(const AttentionParameters& parameters,
                                                  std::int32_t first, std::int32_t last) {

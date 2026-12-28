@@ -106,4 +106,33 @@ void rmsnorm_rope_text_launch(const Tensor& positions, const Tensor& q_norm_weig
     CUDA_CHECK(cudaGetLastError());
 }
 
+void mtp_unpack_rope_launch(const Tensor& positions, const Tensor& q_norm, const Tensor& k_norm,
+                            const Tensor& packed, Tensor& q, Tensor& k, Tensor& gate, Tensor& value,
+                            cudaStream_t stream) {
+    constexpr int Heads = 2;
+    const int t         = positions.ne[0];
+    const auto run      = [&]<int Q, int K>() {
+        constexpr int groups = (Q + K + Heads - 1) / Heads;
+        mtp_unpack_rope_kernel<Q, K, Heads><<<t * groups, 32 * Heads, 0, stream>>>(
+            static_cast<const std::int32_t*>(positions.data),
+            static_cast<const __nv_bfloat162*>(q_norm.data),
+            static_cast<const __nv_bfloat162*>(k_norm.data),
+            static_cast<const __nv_bfloat162*>(packed.data), static_cast<__nv_bfloat162*>(q.data),
+            static_cast<__nv_bfloat162*>(k.data), static_cast<uint2*>(gate.data),
+            static_cast<uint2*>(value.data), t);
+    };
+    if (q.ne[1] == 8)
+        run.template operator()<8, 2>();
+    else if (q.ne[1] == 16 && k.ne[1] == 2)
+        run.template operator()<16, 2>();
+    else if (q.ne[1] == 16)
+        run.template operator()<16, 4>();
+    else if (q.ne[1] == 24)
+        run.template operator()<24, 4>();
+    else
+        run.template operator()<32, 2>();
+    CUDA_CHECK(cudaGetLastError());
+}
+
+
 } // namespace ninferno::ops::detail

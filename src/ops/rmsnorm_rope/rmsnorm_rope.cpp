@@ -225,4 +225,30 @@ void rmsnorm_rope(const Tensor& positions, const Tensor& q_norm_weight, const Te
                                      k_out, tokens, stream);
 }
 
+bool try_mtp_unpack_rope(const Tensor& positions, const Tensor& q_norm, const Tensor& k_norm,
+                         const Tensor& packed, Tensor& q, Tensor& k, Tensor& gate, Tensor& value,
+                         cudaStream_t stream) {
+    const int qh = q.ne[1], kh = k.ne[1], t = positions.ne[0];
+    if (t < 1 || t > 256 || !rmsnorm_rope_text_heads(qh, kh) || !aligned_to(packed.data, 8) ||
+        !aligned_to(gate.data, 8) || !aligned_to(value.data, 8))
+        return false;
+    require_tensor(packed, DType::BF16, {2 * kTextHeadDim * (qh + kh), t, 1, 1}, "MTP packed");
+    require_tensor(positions, DType::I32, {t, 1, 1, 1}, "MTP positions");
+    require_tensor(q_norm, DType::BF16, {kTextHeadDim, 1, 1, 1}, "MTP query gain");
+    require_tensor(k_norm, DType::BF16, {kTextHeadDim, 1, 1, 1}, "MTP key gain");
+    require_tensor(q, DType::BF16, {kTextHeadDim, qh, t, 1}, "MTP Q");
+    require_tensor(k, DType::BF16, {kTextHeadDim, kh, t, 1}, "MTP K");
+    require_tensor(gate, DType::BF16, {kTextHeadDim, qh, t, 1}, "MTP gate");
+    require_tensor(value, DType::BF16, {kTextHeadDim, kh, t, 1}, "MTP V");
+    const Tensor* destinations[] = {&q, &k, &gate, &value};
+    for (int i = 0; i < 4; ++i) {
+        for (const Tensor* x : {&positions, &q_norm, &k_norm, &packed})
+            if (overlaps(*destinations[i], *x)) return false;
+        for (int j = 0; j < i; ++j)
+            if (overlaps(*destinations[i], *destinations[j])) return false;
+    }
+    detail::mtp_unpack_rope_launch(positions, q_norm, k_norm, packed, q, k, gate, value, stream);
+    return true;
+}
+
 } // namespace ninferno::ops

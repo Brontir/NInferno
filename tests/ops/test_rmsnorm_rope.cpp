@@ -459,6 +459,55 @@ int run_text_case(int query_heads, int key_heads, int tokens, int first_position
     failures +=
         verify_exact((label + " positions").c_str(),
                      from_device<std::int32_t>(position_device, positions.size()), positions);
+    if (tokens <= 256) {
+        const auto q_width = q_count / tokens, k_width = k_count / tokens;
+        const auto half = q_width + k_width;
+        std::vector<std::uint16_t> packed(2 * (q_count + k_count));
+        auto gates = q_bits, values = k_bits;
+        for (auto& x : gates) x ^= 0x5a5a;
+        for (auto& x : values) x ^= 0xa55a;
+        for (int t = 0; t < tokens; ++t) {
+            auto* p = packed.data() + 2 * t * half;
+            std::copy_n(q_bits.data() + t * q_width, q_width, p);
+            std::copy_n(k_bits.data() + t * k_width, k_width, p + q_width);
+            std::copy_n(gates.data() + t * q_width, q_width, p + half);
+            std::copy_n(values.data() + t * k_width, k_width, p + half + q_width);
+        }
+        auto input = to_device(packed);
+        GuardedDeviceBuffer gate_buffer(2 * q_count), value_buffer(2 * k_count);
+        Tensor projection(input.p, DType::BF16, {int(2 * half), tokens});
+        Tensor gate(gate_buffer.data(), DType::BF16, {kTextHeadDim, query_heads, tokens});
+        Tensor value(value_buffer.data(), DType::BF16, {kTextHeadDim, key_heads, tokens});
+        if (ops::try_mtp_unpack_rope(position_tensor, q_weight_tensor, k_weight_tensor, projection,
+                                     q_split, k_split, q_split, value, nullptr))
+            return 1;
+        q_split_device.fill(0xcd);
+        k_split_device.fill(0xcd);
+        execute(
+            [&](cudaStream_t stream) {
+                if (!ops::try_mtp_unpack_rope(position_tensor, q_weight_tensor, k_weight_tensor,
+                                              projection, q_split, k_split, gate, value, stream)) {
+                    throw std::runtime_error("MTP packed text path rejected a registered case");
+                }
+            },
+            [](cudaStream_t) {}, graph);
+        cuda_synchronize();
+        failures += verify_exact((label + " MTP Q").c_str(),
+                                 from_device<std::uint16_t>(q_split_device.data(), q_count),
+                                 from_device<std::uint16_t>(q_out_device.data(), q_count));
+        failures += verify_exact((label + " MTP K").c_str(),
+                                 from_device<std::uint16_t>(k_split_device.data(), k_count),
+                                 from_device<std::uint16_t>(k_out_device.data(), k_count));
+        failures += verify_exact((label + " MTP gate").c_str(),
+                                 from_device<std::uint16_t>(gate_buffer.data(), q_count), gates);
+        failures += verify_exact((label + " MTP V").c_str(),
+                                 from_device<std::uint16_t>(value_buffer.data(), k_count), values);
+        failures += gate_buffer.verify_guards(label + " MTP gate");
+        failures += value_buffer.verify_guards(label + " MTP V");
+        failures += q_split_device.verify_guards(label + " MTP Q");
+        failures += k_split_device.verify_guards(label + " MTP K");
+    }
+
     return failures;
 }
 

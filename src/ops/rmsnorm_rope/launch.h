@@ -67,4 +67,8 @@ void rmsnorm_rope_text_launch(const Tensor& positions, const Tensor& q_norm_weig
                               Tensor& q_out, Tensor& k_out, std::int32_t tokens,
                               cudaStream_t stream);
 
+void mtp_unpack_rope_launch(const Tensor& positions, const Tensor& q_norm, const Tensor& k_norm,
+                            const Tensor& packed, Tensor& q, Tensor& k, Tensor& gate, Tensor& value,
+                            cudaStream_t stream);
+
 } // namespace ninferno::ops::detail

@@ -98,4 +98,12 @@ void rmsnorm_rope(const Tensor& positions, const Tensor& q_norm_weight, const Te
                                                  std::int32_t query_heads, std::int32_t key_heads,
                                                  std::int32_t tokens);
 
+// MTP packed text projection [Q|K|Gate|V] BF16 [2*256*(QHeads+KHeads),T].
+// Normalize and rotate Q/K with the D256 text contract above, copy gate
+// and V unchanged. All outputs have their respective [256,heads,T]
+// shape and must be fresh. False requests the staged path without writes.
+[[nodiscard]] bool try_mtp_unpack_rope(const Tensor& positions, const Tensor& q_norm,
+                                       const Tensor& k_norm, const Tensor& packed, Tensor& q,
+                                       Tensor& k, Tensor& gate, Tensor& value, cudaStream_t stream);
+
 } // namespace ninferno::ops
