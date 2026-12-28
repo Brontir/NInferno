@@ -65,12 +65,12 @@ __global__ __launch_bounds__(kPlanWarps * 32) void select_plan_kernel(SelectArgs
 }
 
 // The same for at most 32 C experts and top-k 8 (moe_route_short.cuh).
-template <int C>
+template <int C, bool Single>
 __global__ __launch_bounds__(kPlanWarps * 32) void route_short_kernel(SelectArgs s, PlanArgs p) {
     extern __shared__ __align__(16) unsigned char route_smem[];
     pdl::wait_for_dependencies();
-    route_short<C, kPlanShortWarps, false>(s, p, static_cast<int>(threadIdx.x) >> 5,
-                                           static_cast<int>(threadIdx.x) & 31, route_smem);
+    route_short<C, kPlanShortWarps, false, Single>(s, p, static_cast<int>(threadIdx.x) >> 5,
+                                                   static_cast<int>(threadIdx.x) & 31, route_smem);
 }
 
 template <int C>
@@ -79,8 +79,10 @@ void launch_route_short(const SelectArgs& select, const PlanArgs& plan, cudaStre
     static_assert(route_short_smem_bytes<C, kPlanShortWarps>(kPlanWarps) <=
                   kStaticSharedBytesPerBlock);
     const std::size_t smem = route_short_smem_bytes<C, kPlanShortWarps>(select.tokens);
-    CUDA_CHECK(pdl::launch({dim3(1), dim3(kPlanWarps * 32), smem, stream}, pdl, true,
-                           route_short_kernel<C>, select, plan));
+    const bool single      = plan.assignments <= 32 && plan.job_columns >= select.tokens;
+    const auto kernel      = single ? route_short_kernel<C, true> : route_short_kernel<C, false>;
+    CUDA_CHECK(pdl::launch({dim3(1), dim3(kPlanWarps * 32), smem, stream}, pdl, true, kernel,
+                           select, plan));
 }
 
 // Grid (token, run of 64 * 8 features); each thread owns one run of eight features. It issues

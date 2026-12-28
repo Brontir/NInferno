@@ -13824,3 +13824,35 @@ smoke prompts. This does not resolve the distribution shift.
   every inverse slot, token, job, ticket and tail in assignment order, including over
   65,535 assignments. Publishing the jobs before the shared-memory barrier serialized
   long, skewed runs and fell to 0.83x. Keeping the separate job loop solved that issue.
+
+### W3S17 (2026-12-28) — short-call assignment grouping
+
+- **Regime.** Short route on up to 256 experts, 16 tokens, top-8. The standalone
+  selection+plan kernel allocates four planning warps even for a single live warp.
+- **Counted law.** Routing words fit one warp at <=32 assignments. A direct warp-local
+  plan can skip cross-warp staging, while larger routes need only eight expert bits
+  instead of ten. Keep the existing one-warp SIMT router behavior.
+- **Frozen gate.** Expect 1.1x median on <=32 assignments. Require >=1.05x median there,
+  no repeatable >2% loss on wider calls, and exact expert, score, assignment and job arrays.
+
+- **Follow-up before retest.** A device branch among one, two or four planning warps
+  improved small calls but had seven repeated losses on long GV100 controls. Put the
+  dispatch at launch, retaining the ten-bit default for the separate SIMT caller. Test
+  the two- and four-warp boundaries and the largest short cases for the same gate.
+- **One-job variant.** When every token fits in one job, each expert contributes at
+  most one job because each token selects an expert at most once. Test a dedicated
+  one-warp publication with one ballot for starts and no job loop. Dispatch only
+  within 32 assignments and width >= tokens. Leave longer calls unchanged.
+- **Measured.** Four ABBA runs on nine GPUs from GV100 through Blackwell. Among the
+  1440 changed cells, 1383 reached 1.05x and the median was 1.123x (1.000–1.350x).
+  For five or more tokens, 597/630 reached 1.05x, median 1.117x. All <=32-assignment
+  cells including narrow jobs had a 1.117x median. The 990 unchanged controls gave
+  1.000x (0.976–1.053x), no repeated >2% loss. A separate two-warp planner caused
+  repeatable losses on biased calls and was dropped. Exact IDs, weights, ordered
+  slot and job maps, ticket clearing and sentinels passed.
+
+- **After #1759.** Keep the SIMT wait separate from the standalone one-job plan.
+  Against 1f9723472, 2724/2790 changed cases reached 1.05x in four runs on nine GPUs
+  (median 1.114x). At 9–16 tokens, outside the SIMT path, 1400/1440 reached 1.05x
+  (median 1.106x) for top-1 or top-2 and widths 16–64. The 990 unchanged controls
+  had a 1.000x median and no repeated loss above 2%. No speedup is claimed inside SIMT.
