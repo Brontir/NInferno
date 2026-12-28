@@ -152,7 +152,10 @@ by the visit. The plan's facts carry that as one number (`PlanTargetShape::revis
 visits beyond one a layer, over the layers; 1.0 here). The choice model charges the layers' bytes,
 kernels and arithmetic `1 + revisit_share` times and the output head once, and the family's row of
 the launch census (`kDecodeLaunches`) counts a step by its visits: 785 kernels that read weights
-and 1162 small ones (nsys, RTX 4090, 255 steps of one stream).
+and 1162 small ones (nsys, RTX 4090, 255 steps of one stream). The fused controller norms and
+message pairs of 2026-12-28 took 313 of the small ones away: 785 and 849 now, 1634 a step, and one
+stream of UD-Q4_K_M on the RTX 4090 went from 115.8 to 131.8 tokens a second. The table below is
+from before them.
 
 Priced by its layers once, a step came out 2.3 to 4.1 times too short on nine boards and 7.7
 times on the Quadro GV100. One stream, short requests, tokens a second:
