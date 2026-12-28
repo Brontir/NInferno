@@ -65,7 +65,7 @@ void alloc_scratch(WorkspaceLayoutBuilder& layout, std::size_t bytes) {
 // with the same, so the two cannot drift.
 
 // The call's roots (TextContext::qwen4_forward): the residual pair, the injects, the mixer's
-// output and the block output (and a DFlash capture's mean) for the whole call, the head mixer's
+// output and the block output for the whole call, the head mixer's
 // output, every attention layer's raw indexer keys and the PLE contexts.
 void qwen4_trunk_roots(WorkspaceLayoutBuilder& layout, const TextConfig& config,
                        std::int32_t last) {
@@ -77,7 +77,6 @@ void qwen4_trunk_roots(WorkspaceLayoutBuilder& layout, const TextConfig& config,
     alloc_matrix(layout, DType::FP32, hc, last);
     alloc_matrix(layout, DType::FP32, streams, last);
     alloc_matrix(layout, DType::FP32, streams, last);
-    alloc_matrix(layout, DType::BF16, h, last);
     alloc_matrix(layout, DType::BF16, h, last);
     alloc_matrix(layout, DType::BF16, h, last);
     alloc_matrix(layout, DType::BF16, h, last); // the head mixer's output
@@ -479,7 +478,7 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         const ops::ScopedPrefillRoutes route_profile(phase == qwen3_5::TextPhase::Prefill);
         if (inputs.qwen4 != nullptr && config.qwen4) {
             // Qwen4 (TextContext::qwen4_forward): the residual pair, the injects, the mixer's
-            // output and the block output (and a DFlash capture's mean) for the whole call, then
+            // output and the block output for the whole call, then
             // the widest of a mix's scratch, the PLE layer's and the GDN control's.
             const auto h = dimension(config.hidden_size);
             qwen4_trunk_roots(layout, config, last);

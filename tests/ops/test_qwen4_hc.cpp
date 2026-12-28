@@ -11,6 +11,7 @@
 #include "ops/quantized_weight.h"
 #include "ops/qwen4_hc/qwen4_hc_forms.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -488,6 +489,54 @@ int standalone_cases(int tokens, std::uint32_t seed) {
                                Tensor(d_block.p, DType::BF16, {H, tokens}),
                                Tensor(d_inj.p, DType::FP32, {S, tokens}), tapped, nullptr);
 
+    // Place a middle layer in prefill and in a narrower verification window. Check
+    // untouched layers, inactive lanes, padded columns and the gap between lanes.
+    const auto reference = from_device<std::uint16_t>(tap, std::size_t(H) * tokens);
+    for (bool batch : {false, true}) {
+        if (batch && tokens != 12) continue;
+        const int width = batch ? 4 : tokens, capacity = batch ? 5 : 1;
+        const std::vector<int> lanes{4, 0, 2}, counts{4, 2, 0};
+        const auto dl = to_device_i32(lanes), dc = to_device_i32(counts);
+        const Tensor l(dl.p, DType::I32, {3}), c(dc.p, DType::I32, {3});
+        std::vector<std::uint16_t> expected(3 * H * (width + 1) * capacity, 0x5555);
+        DeviceBuffer output = to_device(expected);
+        Tensor target       = Tensor(output.p, DType::BF16, {3 * H, width + 1, capacity})
+                            .slice(0, H, H)
+                            .slice(1, 0, width);
+        ops::qwen4_hc_combine_mean(Tensor(d_res.p, DType::FP32, {K, tokens}),
+                                   Tensor(d_block.p, DType::BF16, {H, tokens}),
+                                   Tensor(d_inj.p, DType::FP32, {S, tokens}), target, nullptr,
+                                   batch ? &l : nullptr, batch ? &c : nullptr);
+        for (int i = 0; i < tokens; ++i) {
+            const int row = i / width, col = i % width;
+            if (batch && col >= counts[row]) continue;
+            const int lane = batch ? lanes[row] : 0;
+            const int at   = ((lane * (width + 1) + col) * 3 + 1) * H;
+            std::copy_n(reference.begin() + i * H, H, expected.begin() + at);
+        }
+        if (from_device<std::uint16_t>(output, expected.size()) != expected) {
+            std::cerr << "qwen4_hc_combine_mean misplaced feature slice" << t << "\n";
+            ++failures;
+        }
+    }
+
+    auto rejects = [&](Tensor out, const Tensor* lanes = nullptr) {
+        try {
+            ops::qwen4_hc_combine_mean(Tensor(d_res.p, DType::FP32, {K, tokens}),
+                                       Tensor(d_block.p, DType::BF16, {H, tokens}),
+                                       Tensor(d_inj.p, DType::FP32, {S, tokens}), out, nullptr,
+                                       lanes);
+            ++failures;
+        } catch (const std::invalid_argument&) {}
+    };
+    Tensor malformed = tapped;
+    malformed.nb[1] -= 2;
+    rejects(malformed);
+    rejects(Tensor(d_block.p, DType::BF16, {H, tokens}));
+    const auto row = to_device_i32({0});
+    const Tensor lane(row.p, DType::I32, {1});
+    rejects(tapped, &lane); // missing valid columns
+
     // combine, in place
     std::vector<double> combined(std::size_t(K) * tokens);
     for (int c = 0; c < tokens; ++c) {
@@ -684,7 +733,7 @@ int main() {
         const Pair mtp = pair(QType::GGML_Q5_K, QType::GGML_Q5_K, Lr);
         for (int t : {1, 8}) { failures += mix_case(mtp, Qwen4HcEntry::Combine, t, 7100 + t); }
     }
-    for (int t : {1, 17}) { failures += standalone_cases(t, 8000 + t); }
+    for (int t : {1, 12, 17}) { failures += standalone_cases(t, 8000 + t); }
 
     if (failures != 0) {
         std::cerr << "qwen4_hc: " << failures << " failure(s)\n";

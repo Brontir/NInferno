@@ -2306,3 +2306,74 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 3.029 → 1.569 | 1.931× | 3.418 → 1.715 | 1.993× | 1.508× |
 
 - **Decision.** Each tap consumer needs only the stream mean. Compute the four FP32 updates and sum in the existing order inside one kernel. This eliminates the write and read of four FP32 intermediates per output. The general combine and standalone mean remain available. No change to model weights or other layers. Checked FP64 results, guard words and exact comparison with both two-launch baselines including partial blocks.
+
+### WS63. Publish the HC stream mean directly into a DFlash feature plane
+
+- **Regime and law.** Qwen4 and Flash-Next already fuse the four-way
+  combine and mean in 3caf1e03f. The only reader then copies that BF16
+  plane into one layer's feature slice. Give each CTA the output pitch
+  and, in verification, the row's lane and valid extent. Eliminate a
+  launch, 4 * hidden * tokens bytes and all work on padded columns.
+  Preserve the ordered FP32 sum and FMA for every written element.
+- **Prediction (frozen 2026-12-28).** Against 3caf1e03f plus scatter
+  for verification, 0.43–0.78 with full rows and 0.18–0.67 with padding.
+  Against both 2D copy and vector rows after 3caf1e03f on prefill,
+  0.55–0.95. Require exact active and untouched bytes, FP64 mean oracle,
+  >=1.05x per target. Include H=2048,2560, B=1..8, widths 2..16,
+  empty and partial extents, prefill 1..1024 and multiple layer pitches.
+
+- **GPU A/B.** Compare against 3caf1e03f with the tiled scatter
+  for verification, 2D and vector copies for prefill. Two CUDA
+  graph ABBA passes per board (four on 4060 Ti for reused data).
+  Median of nine event samples after warm-up, 24 calls per graph
+  through 128 columns, four above. Divide mean A by mean B per cell.
+  Min, median, max speedups and median times in us. Seeded synthetic
+  data at the two live geometries. Checked against the FP64 oracle
+  and exact GPU bytes, including guards, inactive lanes and layers.
+- **Observed.** 7452/7452 target cells reached 1.05x.
+  Full verification 1.161–2.090x, mixed extents 1.372–3.584x and
+  empty rows 1.853–6.205x. Prefill against the original 2D copy
+  reached 1.064–2.216x and against the vector copy 1.05065–2.394x.
+  Full, partial and empty rows each contribute 2160 cases, each
+  prefill comparison 486. Large grids sometimes save less than the
+  forecast and single-column prefill saves more. The borderline 4060
+  Ti prefill cell measured 1.05039–1.05095x in four trials.
+- **Rotating inputs.** Displace 128 MiB before each graph, with 4–24
+  distinct input and output sets. Give each lane three extra columns
+  of untouched workspace at its end, as with a sliced verification
+  window. Check every rotated buffer. All 486 verification comparisons
+  passed (1.083–13.289x). Prefill passed 351/360 (1.041–2.267x).
+  The nine misses all had 1024 columns, seven on 4070 Ti and one
+  each on 4070 Ti Super and 4090. Keep the same direct write there
+  since it saves memory and is still faster. The table covers reused
+  inputs only.
+
+| GPU | Cells | A us | B us | Min | Median | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| GV100 | 828 | 4.14 | 2.30 | 1.155 | 1.725 | 2.767 |
+| 2080 Ti | 828 | 3.40 | 1.87 | 1.138 | 1.751 | 6.205 |
+| 3090 | 828 | 3.11 | 1.71 | 1.176 | 1.764 | 3.937 |
+| 4060 Ti | 828 | 2.93 | 1.58 | 1.051 | 1.718 | 2.834 |
+| 4070 Ti | 828 | 2.47 | 1.34 | 1.201 | 1.754 | 2.552 |
+| 4070 Ti Super | 828 | 2.52 | 1.37 | 1.248 | 1.755 | 2.464 |
+| 4090 | 828 | 2.43 | 1.32 | 1.283 | 1.807 | 2.161 |
+| 5070 Ti | 828 | 2.46 | 1.27 | 1.211 | 1.943 | 2.648 |
+| 5090 | 828 | 2.39 | 1.20 | 1.259 | 1.970 | 2.519 |
+
+### WS64. Reuse HC injection gates across adjacent channels
+
+- **Regime and law.** Once WS63 removed the second pass, a warp
+  still computes the same four sigmoids 32 times. Process 2 or 4
+  adjacent channels per thread, read float2 or float4 residuals
+  and share the four gates within that group. Test 64, 128 and 256
+  threads per block. Preserve the FP32 stream order and BF16 boundary.
+- **Prediction (frozen 2026-12-28).** Against WS63, 0.65–0.91x elapsed
+  for verification at width >=8, full and partial rows. Expect short
+  rows to be launch bound and very long prefill to be bandwidth bound.
+  Keep only if integral speedup >=1.05x across the changed regime on
+  shared and displaced inputs. No untouched or active word may differ.
+- **Result.** Rejected on the local 4070 Ti. The six variants had
+  median verification speedups between 0.996 and 1.035x. With rotation
+  they reached 1.005–1.013x, with individual cases down to 0.808x.
+  For prefill the best median with rotation was 1.009x. Fewer gate
+  evaluations do not compensate for less parallelism. Keep WS63.

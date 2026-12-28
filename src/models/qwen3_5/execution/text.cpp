@@ -227,36 +227,48 @@ void DFlashFeatureSink::begin(const Tensor& value) {
     }
 }
 
+Tensor DFlashFeatureSink::feature_slice(std::size_t index, const Tensor& value) const {
+    Tensor* destination     = batch_features != nullptr ? batch_features : features;
+    if (layers.size() > 32 || active_tokens <= 0 || value.dtype != DType::BF16 ||
+        destination == nullptr ||
+        value.ne[0] * static_cast<std::int64_t>(layers.size()) != destination->ne[0] ||
+        value.ne[1] != active_tokens) {
+        throw std::logic_error("DFlash feature capture shape is invalid");
+    }
+    if (batch_features != nullptr && destination->ne[1] != batch_width) {
+        throw std::logic_error("DFlash batch feature capture has an invalid width");
+    }
+    if (batch_features == nullptr && active_tokens > destination->ne[1]) {
+        throw std::logic_error("DFlash prefill feature capture exceeds its buffer");
+    }
+    Tensor slice = destination->slice(0, static_cast<int>(index) * value.ne[0], value.ne[0]);
+    return batch_features != nullptr ? slice : slice.slice(1, 0, active_tokens);
+}
+
 void DFlashFeatureSink::capture_layer(int layer, const Tensor& value, cudaStream_t stream) {
     const auto it = std::find(layers.begin(), layers.end(), layer);
     if (it == layers.end()) { return; }
     const std::size_t index = static_cast<std::size_t>(it - layers.begin());
-    Tensor* destination     = batch_features != nullptr ? batch_features : features;
-    if (layers.size() > 32 || active_tokens <= 0 || value.dtype != DType::BF16 ||
-        destination == nullptr ||
-        value.ne[0] * static_cast<std::int32_t>(layers.size()) != destination->ne[0] ||
-        value.ne[1] != active_tokens) {
-        throw std::logic_error("DFlash feature capture shape is invalid");
-    }
+    Tensor target           = feature_slice(index, value);
     if (batch_features != nullptr) {
         Tensor source = value.view({value.ne[0], batch_width, batch_size});
-        Tensor target =
-            batch_features->slice(0, static_cast<std::int32_t>(index) * value.ne[0], value.ne[0]);
         ops::scatter_bf16_batch(source, *batch_lanes, *batch_valid_columns, target, stream);
-        captured_mask |= 1U << index;
-        return;
+    } else {
+        const std::size_t width = static_cast<std::size_t>(value.ne[0]) * dtype_size(DType::BF16);
+        CUDA_CHECK(cudaMemcpy2DAsync(target.data, target.nb[1], value.data, value.nb[1], width,
+                                     active_tokens, cudaMemcpyDeviceToDevice, stream));
     }
-    if (active_tokens > features->ne[1]) {
-        throw std::logic_error("DFlash prefill feature capture exceeds its buffer");
-    }
-    const std::size_t element_bytes = dtype_size(DType::BF16);
-    const std::size_t width_bytes   = static_cast<std::size_t>(value.ne[0]) * element_bytes;
-    const std::size_t source_pitch  = static_cast<std::size_t>(value.nb[1]);
-    const std::size_t target_pitch  = static_cast<std::size_t>(features->nb[1]);
-    auto* target                    = static_cast<std::byte*>(features->data) + index * width_bytes;
-    CUDA_CHECK(cudaMemcpy2DAsync(target, target_pitch, value.data, source_pitch, width_bytes,
-                                 static_cast<std::size_t>(active_tokens), cudaMemcpyDeviceToDevice,
-                                 stream));
+    captured_mask |= 1U << index;
+}
+
+void DFlashFeatureSink::capture_combined(int layer, const Tensor& residual, const Tensor& block,
+                                         const Tensor& inject, cudaStream_t stream) {
+    const auto it = std::find(layers.begin(), layers.end(), layer);
+    if (it == layers.end()) { return; }
+    const auto index = static_cast<std::size_t>(it - layers.begin());
+    Tensor target    = feature_slice(index, block);
+    ops::qwen4_hc_combine_mean(residual, block, inject, target, stream, batch_lanes,
+                               batch_valid_columns);
     captured_mask |= 1U << index;
 }
 
@@ -1990,8 +2002,6 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
                         work_.alloc(DType::FP32, {streams, T})};
     Tensor mixed     = work_.alloc(DType::BF16, {h, T});
     Tensor block     = work_.alloc(DType::BF16, {h, T});
-    Tensor mean;
-    if constexpr (Tap::enabled) { mean = work_.alloc(DType::BF16, {h, T}); }
     // The raw indexer keys until the commit: this call's, or a verify round's kept past it.
     q4_index_keys_ =
         qsa_committed != nullptr
@@ -2070,12 +2080,7 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
             }
             entry = {ops::Qwen4HcEntry::Combine, res[cur], block, inject[inj]};
             if constexpr (Tap::enabled) {
-                if (std::find(tap.layers.begin(), tap.layers.end(),
-                              static_cast<std::uint32_t>(layer)) != tap.layers.end()) {
-                    // A DFlash drafter reads the streams' mean of the layer's output.
-                    ops::qwen4_hc_combine_mean(res[cur], block, inject[inj], mean, s);
-                    tap.capture_layer(static_cast<int>(layer), mean, s);
-                }
+                tap.capture_combined(static_cast<int>(layer), res[cur], block, inject[inj], s);
             }
         } catch (const std::exception&) {
             restore_q4();
