@@ -849,42 +849,44 @@ int run_q4_q5() {
                                               workspace, nullptr);
         },
         QType::Q4_G64_FP16);
-    // One batched case with mixed valid prefixes whose aggregate column count is 48 (16 x 3). The
+    // Mixed valid prefixes with both complete and partial final tiles. The
     // projection is routed once for the whole call from that aggregate column count - so this case
     // exercises the mixed valid prefixes and the exact-zero invalid tails, not three different
     // projection routes for the three batch rows. Those per-row route cases are covered by the
     // per-side test suite, which sweeps every column count of both parents.
-    constexpr std::int32_t kMixedWidth = 16;
-    constexpr std::int32_t kMixedBatch = 3;
-    const std::vector<std::int32_t> mixed_valid{16, 9, 4};
-    const std::size_t mixed_workspace_bytes =
-        ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
-            kQueryRows, kKeyRows, kValueRows, kMixedBatch, kMixedWidth, kMixedWidth);
-    failures += run_batched_case(
-        "Q4/Q5 A16 B=3 W=16 masked", kHidden, kValueRows, kZRows, kMixedWidth, kMixedBatch,
-        mixed_valid, conv_weight, mixed_workspace_bytes, kGdnInputProjConvSnapshotA16Tolerance,
-        [&](std::int32_t row, std::int32_t flat_column, const std::vector<float>& activation) {
-            const float* column =
-                activation.data() + static_cast<std::size_t>(flat_column) * kHidden;
-            if (row < kQueryRows + kKeyRows) {
-                return quantized_weight::dot_fp64(query_key.host, row, column, kHidden);
-            }
-            return quantized_weight::dot_fp64(value_z_weight.host, row - kQueryRows - kKeyRows,
-                                              column, kHidden);
-        },
-        [&](std::int32_t row, std::int32_t flat_column, const std::vector<float>& activation) {
-            return quantized_weight::dot_fp64(
-                value_z_weight.host, kValueRows + row,
-                activation.data() + static_cast<std::size_t>(flat_column) * kHidden, kHidden);
-        },
-        [&](const Tensor& x, const Tensor& conv, Tensor& state, const Tensor& valid,
-            const Tensor& initial, const Tensor& snapshot_base, Tensor& q, Tensor& k, Tensor& v,
-            Tensor& z, WorkspaceArena& workspace) {
-            ops::gdn_input_proj_conv_snapshot(x, query_key.view(), value_z_weight.view(), conv,
-                                              state, valid, initial, snapshot_base, q, k, v, z,
-                                              workspace, nullptr);
-        },
-        QType::Q4_G64_FP16);
+    for (const int kMixedWidth : {16, 11}) {
+        constexpr std::int32_t kMixedBatch = 3;
+        const std::vector<std::int32_t> mixed_valid{kMixedWidth, 9, 4};
+        const std::size_t mixed_workspace_bytes =
+            ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
+                kQueryRows, kKeyRows, kValueRows, kMixedBatch, kMixedWidth, kMixedWidth);
+        failures += run_batched_case(
+            kMixedWidth == 16 ? "Q4/Q5 A16 B=3 W=16 masked" : "Q4/Q5 A16 B=3 W=11 masked", kHidden,
+            kValueRows, kZRows, kMixedWidth, kMixedBatch, mixed_valid, conv_weight,
+            mixed_workspace_bytes, kGdnInputProjConvSnapshotA16Tolerance,
+            [&](std::int32_t row, std::int32_t flat_column, const std::vector<float>& activation) {
+                const float* column =
+                    activation.data() + static_cast<std::size_t>(flat_column) * kHidden;
+                if (row < kQueryRows + kKeyRows) {
+                    return quantized_weight::dot_fp64(query_key.host, row, column, kHidden);
+                }
+                return quantized_weight::dot_fp64(value_z_weight.host, row - kQueryRows - kKeyRows,
+                                                  column, kHidden);
+            },
+            [&](std::int32_t row, std::int32_t flat_column, const std::vector<float>& activation) {
+                return quantized_weight::dot_fp64(
+                    value_z_weight.host, kValueRows + row,
+                    activation.data() + static_cast<std::size_t>(flat_column) * kHidden, kHidden);
+            },
+            [&](const Tensor& x, const Tensor& conv, Tensor& state, const Tensor& valid,
+                const Tensor& initial, const Tensor& snapshot_base, Tensor& q, Tensor& k, Tensor& v,
+                Tensor& z, WorkspaceArena& workspace) {
+                ops::gdn_input_proj_conv_snapshot(x, query_key.view(), value_z_weight.view(), conv,
+                                                  state, valid, initial, snapshot_base, q, k, v, z,
+                                                  workspace, nullptr);
+            },
+            QType::Q4_G64_FP16);
+    }
     failures += query_key.verify_preserved("batched Q4/Q5 query/key weight");
     failures += value_z_weight.verify_preserved("batched Q4/Q5 value/z weight");
     failures += query_key.verify_preserved("batched Q4/Q5 query/key weight");
