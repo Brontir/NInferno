@@ -2398,3 +2398,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 3.267 → 1.092 | 2.992× | 6.700 → 4.380 | 1.530× | 0.999× |
 
 - **Decision.** Assign three separate source planes to the Y axis of a single grid. Each CTA keeps the selected RMS reduction order for the row width. Long repeated inputs retain the original independent grids after shared and interleaved experiments both lost on some hardware. The Inkling 2 full-layer and message paths use the new op when eligible. Single-input layers still use one existing norm. Builds on WFN09. Checked all three BF16 planes against ordinary RMSNorm, including shared sources, shared gains, ragged widths, and the 2048-wide reduction.
+
+### W3F31. Share the Inkling 2 controller source normalization
+- **Regime and cost law.** Three controls prepare [normalized current, normalized message] per token. Sliding visits reuse a single current row, so normalize four rows instead of six, broadcasting the first half into three existing pair buffers. Other loop visits can process six independent halves in a single launch.
+- **Frozen prediction.** 1.4× for shared inputs at 1–64 columns, with smaller gains for independent inputs. Use the published WFI02 register-resident pair kernel as baseline.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.975× geometric mean over 1506 GPU and shape pairs. Minimum 0.994×. Before is three launches of the published register-resident pair kernel from WFI02 (bd01315c5). Shared currents average 1.972×. All H2304 cases average 1.972×.
+- **Method.** CUDA Graph replays with 32 calls per sample below T64, 12 through T128 and four at wider T. Measurements exclude the low-rank projections themselves. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H2304 T1 shared in μs | H2304 T32 distinct in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 7.360 → 2.721 | 7.904 → 4.448 | 2.304× | 1.303× |
+| RTX 2080 Ti | 5.976 → 2.087 | 6.436 → 3.390 | 2.407× | 1.273× |
+| RTX 3090 | 4.351 → 1.856 | 4.731 → 2.310 | 2.250× | 1.422× |
+| RTX 4060 Ti | 3.260 → 1.362 | 4.069 → 2.579 | 1.781× | 1.010× |
+| RTX 4070 Ti | 3.236 → 1.354 | 3.836 → 1.989 | 1.862× | 0.994× |
+| RTX 4070 Ti SUPER | 3.296 → 1.376 | 3.680 → 1.790 | 1.836× | 1.008× |
+| RTX 4090 | 3.484 → 1.439 | 3.744 → 1.581 | 1.931× | 1.031× |
+| RTX 5070 Ti | 3.441 → 1.395 | 3.571 → 1.652 | 1.847× | 1.065× |
+| RTX 5090 | 3.463 → 1.415 | 3.660 → 1.468 | 1.964× | 1.148× |
+
+- **Decision.** Use the joint call at H1024–4096 when all twelve input/output halves fit together in L2. Other layouts keep separate calls. Larger working sets averaged 1.107× with a 0.847× minimum.

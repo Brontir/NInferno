@@ -95,6 +95,12 @@ void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& ga
  */
 void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStream_t stream);
 
+// The three Q/K/V controller inputs [n(cur); n(message)] for a loop visit.
+// Inputs are contiguous BF16 [H,T]. Each output is a distinct BF16 [2H,T]
+// plane disjoint from all inputs. The fourth message is reserved for the FFN.
+void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tensor (&out)[3],
+                            cudaStream_t stream);
+
 /**
  * Op: the attention inputs of one layer visit (the clips, the value norm, the log scaling).
  *
