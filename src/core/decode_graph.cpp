@@ -111,6 +111,60 @@ std::uint32_t count_kernel_nodes(cudaGraph_t graph) noexcept {
     return kernels;
 }
 
+// LAB_SPLIT="FIRST,STEP": a four-byte memset after the FIRST-th kernel of a graph and after every
+// STEP kernels from there, on an edge that is the only one out of its kernel and into the next.
+void split_launch(cudaGraph_t graph) {
+    static const std::pair<int, int> at = [] {
+        int first = 0, step = 0;
+        if (const char* v = std::getenv("LAB_SPLIT")) { (void)std::sscanf(v, "%d,%d", &first, &step); }
+        return std::pair{first, step};
+    }();
+    if (at.first <= 0) { return; }
+    static void* const word = [] {
+        void* p = nullptr;
+        CUDA_CHECK(cudaMalloc(&p, 256));
+        return p;
+    }();
+    std::size_t n = 1;
+    cudaGraphNode_t node{};
+    CUDA_CHECK(cudaGraphGetRootNodes(graph, nullptr, &n));
+    if (n != 1) { return; }
+    CUDA_CHECK(cudaGraphGetRootNodes(graph, &node, &n));
+    int kernels = 0, next = at.first, put = 0;
+    while (true) {
+        cudaGraphNodeType type{};
+        CUDA_CHECK(cudaGraphNodeGetType(node, &type));
+        kernels += type == cudaGraphNodeTypeKernel;
+        std::size_t out = 0;
+        CUDA_CHECK(cudaGraphNodeGetDependentNodes(node, nullptr, nullptr, &out));
+        if (out == 0) { break; }
+        std::vector<cudaGraphNode_t> to(out);
+        std::vector<cudaGraphEdgeData> edge(out);
+        CUDA_CHECK(cudaGraphNodeGetDependentNodes(node, to.data(), edge.data(), &out));
+        std::size_t in = 0;
+        CUDA_CHECK(cudaGraphNodeGetDependencies(to[0], nullptr, nullptr, &in));
+        const bool plain = out == 1 && in == 1 && edge[0].from_port == 0 && edge[0].to_port == 0 &&
+                           edge[0].type == 0;
+        if (kernels >= next && plain) {
+            cudaMemsetParams set{};
+            set.dst         = word;
+            set.elementSize = 4;
+            set.width       = 1;
+            set.height      = 1;
+            cudaGraphNode_t mid{};
+            CUDA_CHECK(cudaGraphRemoveDependencies(graph, &node, &to[0], &edge[0], 1));
+            CUDA_CHECK(cudaGraphAddMemsetNode(&mid, graph, &node, 1, &set));
+            CUDA_CHECK(cudaGraphAddDependencies(graph, &mid, &to[0], nullptr, 1));
+            ++put;
+            if (at.second <= 0) { break; }
+            next = kernels + at.second;
+        }
+        node = to[0];
+    }
+    static std::atomic<int> said{0};
+    if (said.fetch_add(1) < 12) { std::fprintf(stderr, "LAB split: %d kernels on the path, %d splits\n", kernels, put); }
+}
+
 void discard_capture(cudaStream_t stream) noexcept {
     cudaGraph_t discard = nullptr;
     log_cuda_error("cudaStreamEndCapture(discard)", cudaStreamEndCapture(stream, &discard));
@@ -157,6 +211,7 @@ struct DecodeGraphDefinition::Capture {
             destroy_graph(graph);
             CUDA_CHECK(err);
         }
+        split_launch(graph);
         into.parts_.push_back({graph, {}});
         const std::uint32_t kernels = count_kernel_nodes(graph);
         into.kernel_nodes_ += kernels;
