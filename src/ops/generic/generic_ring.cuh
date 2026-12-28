@@ -229,6 +229,16 @@ __device__ __forceinline__ void multiply(const Stage& at, const Lane& l, typenam
                 int d[4], e[4] = {};
                 if constexpr (C::kGroup == 32) {
                     mma_s8_k32(d, codes[g], v[g][0], v[g][1]);
+                } else if constexpr (C::kOrder == 1) {
+                    // A group is in the operands of two of the four lane columns: the others
+                    // multiply zeros.
+                    const unsigned one   = l.c < 2 ? ~0U : 0U;
+                    const unsigned a0[4] = {codes[g][0] & one, codes[g][1] & one, codes[g][2] & one,
+                                            codes[g][3] & one};
+                    const unsigned a1[4] = {codes[g][0] & ~one, codes[g][1] & ~one,
+                                            codes[g][2] & ~one, codes[g][3] & ~one};
+                    mma_s8_k32(d, a0, v[g][0], v[g][1]);
+                    mma_s8_k32(e, a1, v[g][0], v[g][1]);
                 } else {
                     mma_s8_k16(d, codes[g][0], codes[g][1], v[g][0]);
                     mma_s8_k16(e, codes[g][2], codes[g][3], v[g][1]);
@@ -454,6 +464,11 @@ struct ExactSums {
                         dots[n][i] =
                             fmaf(scales[0][i], static_cast<float>(256 * d[2 * i] + d[2 * i + 1]),
                                  dots[n][i]);
+                        if constexpr (C::kGroup == 16) {
+                            dots[n][i] =
+                                fmaf(scales[1][i],
+                                     static_cast<float>(256 * e[2 * i] + e[2 * i + 1]), dots[n][i]);
+                        }
                     } else {
 #pragma unroll
                         for (int byte = 2 * i; byte < 2 * i + 2; ++byte) {

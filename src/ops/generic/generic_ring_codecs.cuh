@@ -42,6 +42,7 @@
 // byte comes by a 16-byte copy past L1: one 8-byte copy through L1 in each row of IQ3_S cost 2 to
 // 6 % of the kernel's time at 8 tokens and up to 21 % at 32.
 
+#include "ops/generic/generic_gemm.cuh"
 #include "ops/generic/ggml_iq_tables.cuh"
 
 #include <cuda_bf16.h>
@@ -84,6 +85,9 @@ struct AsyncCopies {
                      "l"(from));
     }
 
+    // Such a word whose sector no neighbouring unit reads.
+    __device__ __forceinline__ void copy4_apart(unsigned to, const void* from) { copy4(to, from); }
+
     __device__ __forceinline__ void commit() { asm volatile("cp.async.commit_group;\n" ::); }
 
     __device__ __forceinline__ void wait() { asm volatile("cp.async.wait_group 0;\n" ::); }
@@ -100,6 +104,10 @@ struct SectorReads {
 
     // Eight units' words are one sector.
     __device__ __forceinline__ void copy4(unsigned /*to*/, const void* /*from*/) const {}
+
+    __device__ __forceinline__ void copy4_apart(unsigned /*to*/, const void* from) const {
+        asm volatile("prefetch.global.L2 [%0];\n" ::"l"(from));
+    }
 };
 
 template <class T>
@@ -589,6 +597,94 @@ struct Q40 : Iq4Nl {
         for (int g = 0; g < 2; ++g) {
             scales[g][0][0] = block_d_of(x.d[0], j, g) * 0.0625F;
             scales[g][0][1] = block_d_of(x.d[1], j, g) * 0.0625F;
+        }
+    }
+};
+
+// NVFP4: 128 bytes of E2M1 codes a superblock (codes), two consecutive values a byte, and an E4M3
+// scale a 16 values (scales) in tiles of 128 rows by four groups (nvfp4_scale_offset); a row's
+// divisor beside them. A 16-byte chunk is a block of 32 values, so a lane's word of it is eight
+// consecutive ones (kOrder 1) and a group is the block's of two of the four lane columns.
+struct Nvfp4 {
+    using Scale                 = float;
+    static constexpr int kGroup = 16, kPair = 1, kOrder = 1, kTable = 0;
+    static constexpr int kMins = 0;
+    static constexpr int kRow  = 128 + 16;
+
+    __device__ __forceinline__ static void tables(int /*tid*/, int /*threads*/) {}
+
+    // Rows q (0) and q + 8 (1): the sixteen scales, and what they are times: half the row's
+    // inverse divisor, the codes being twice their values.
+    struct St {
+        uint4 scale[2];
+        float unit[2];
+    };
+
+    // A row's scales: four words 512 bytes apart, two a thread.
+    template <class Copies, class Args>
+    __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
+                                                 unsigned to, int tid, int rows) {
+        const auto stride = static_cast<std::size_t>(a.k / 256) * 128;
+        stage_plane<8>(copies, a, a.codes + static_cast<std::size_t>(s) * 128, stride, row0, to,
+                       tid, rows);
+        const int second = tid < rows ? 0 : 1, r = tid - second * rows;
+        const std::uint8_t* from = a.scales + nvfp4_scale_offset(a, a.row(row0 + r), 16 * s);
+        const unsigned at        = to + rows * 128 + r * 16;
+        copies.copy4_apart(at + 8 * second, from + 1024 * second);
+        copies.copy4_apart(at + 8 * second + 4, from + 1024 * second + 512);
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static void begin(const Args& a, int row0, int /*s*/, unsigned at,
+                                                 int rows, const Lane& l, St& x) {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int r = l.warp * 16 + l.q + 8 * i;
+            x.scale[i]  = shared_load<uint4>(at + rows * 128 + r * 16);
+            x.unit[i]   = 0.5F * Nvfp4Decoder::row_scale(a, a.row(row0 + r));
+        }
+    }
+
+    // Four E2M1 codes (nibble n: code n) as twice their values, in signed bytes: a byte permute
+    // picks among the magnitudes 0, 1, 2, 3, 4, 6, 8, 12, another among their negatives, a third
+    // between the two by the nibble's top bit.
+    __device__ __forceinline__ static unsigned doubled(unsigned nibbles) {
+        const unsigned pick = nibbles & 0x7777U, half = ((nibbles & 0x8888U) >> 1) | 0x3210U;
+        return __byte_perm(__byte_perm(0x03020100U, 0x0c080604U, pick),
+                           __byte_perm(0xfdfeff00U, 0xf4f8fafcU, pick), half);
+    }
+
+    __device__ __forceinline__ static float scale_value(unsigned byte) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+        __nv_fp8_e4m3 value;
+        value.__x = static_cast<__nv_fp8_storage_t>(byte);
+        return static_cast<float>(value);
+#else
+        return e4m3_value(byte);
+#endif
+    }
+
+    __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
+                                                St& x, unsigned (&codes)[2][4],
+                                                Scale (&scales)[2][2][2]) {
+        const uint4 w          = load_chunks<8>(at, l, 2 * j);
+        const unsigned v[2][2] = {{w.x, w.y}, {w.z, w.w}};
+#pragma unroll
+        for (int g = 0; g < 2; ++g) {
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                codes[g][i]     = doubled(v[g][i]);
+                codes[g][2 + i] = doubled(v[g][i] >> 16);
+            }
+        }
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const unsigned s = j < 2 ? (j == 0 ? x.scale[i].x : x.scale[i].y)
+                                     : (j == 2 ? x.scale[i].z : x.scale[i].w);
+#pragma unroll
+            for (int n = 0; n < 4; ++n) {
+                scales[n >> 1][n & 1][i] = scale_value(byte_of(s, n)) * x.unit[i];
+            }
         }
     }
 };

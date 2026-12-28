@@ -40,6 +40,7 @@ struct CodecOf;
     template <>                                                                                    \
     struct WorkOf<TYPE> {                                                                          \
         static constexpr RingWork value{GROUP, DECODE};                                            \
+        static constexpr bool exact_only = ring_exact_only(WeightCodec::CODEC);                    \
     };
 NINFERNO_RING_CODECS(NINFERNO_RING_CODEC_OF)
 #undef NINFERNO_RING_CODEC_OF
@@ -319,8 +320,10 @@ void launch_columns(const ring::CallArgs<Gated>& a, const ring::Activation& x, c
 template <class C, bool Gated, int... Eights>
 void launch_kernel(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
                    cudaStream_t stream, std::integer_sequence<int, Eights...>) {
-    (launch_columns<C, kRingA8, 8 * (Eights + 1)>(a, x, l, stream), ...);
-    (launch_columns<C, kRingSplit, 8 * (Eights + 1)>(a, x, l, stream), ...);
+    if constexpr (!ring::WorkOf<C>::exact_only) {
+        (launch_columns<C, kRingA8, 8 * (Eights + 1)>(a, x, l, stream), ...);
+        (launch_columns<C, kRingSplit, 8 * (Eights + 1)>(a, x, l, stream), ...);
+    }
     (launch_columns<C, kRingExact, 8 * (Eights + 1)>(a, x, l, stream), ...);
 }
 

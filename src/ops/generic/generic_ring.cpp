@@ -69,6 +69,8 @@ std::array<std::int32_t, 3> plane_bytes_of(WeightCodec codec) {
         const std::int32_t blocks = kRingStageK / f.block_values;
         return {f.planes.code * blocks, f.planes.high * blocks, f.planes.scale * blocks};
     }
+    // Its scales lie in tiles of 128 rows (nvfp4_scale_offset), which no walk by rows follows.
+    if (codec == WeightCodec::Nvfp4) return {kRingStageK / 2, 0, 0};
     if (codec == WeightCodec::Q8) return {kRingStageK, 0, kRingStageK / 32 * 2}; // q8_g32_fp16
     throw std::invalid_argument("generic ring: a format of unknown planes");
 }
@@ -103,6 +105,7 @@ int ring_schedule_count() noexcept { return kRingSchedules; }
 
 bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens, int arch) {
     if (!ring_supports(qtype)) return false;
+    if (schedule != kRingExact && ring_exact_only(*format_facts(qtype).codec)) return false;
     if (schedule != kRingSplit) return true;
     return ring_split_compiled(ring_codec(*format_facts(qtype).codec),
                                ring_columns(schedule, std::min(tokens, ring_pass_tokens(schedule))),
@@ -112,7 +115,9 @@ bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens, int arch
 ScheduleRefusal ring_refusal(int index, const Weight& w, LinearPolicy policy) {
     if (index < 0 || index >= ring_schedule_count()) return ScheduleRefusal::NotDeclared;
     if (!supports(w) || !ring_supports(w.qtype)) return ScheduleRefusal::Format;
-    if (index != kRingExact && !allows_a8(policy)) return ScheduleRefusal::Policy;
+    if (index != kRingExact &&
+        (!allows_a8(policy) || ring_exact_only(*format_facts(w.qtype).codec)))
+        return ScheduleRefusal::Policy;
     if (!ring_on_device()) return ScheduleRefusal::Instruction;
     if (!on_16_bytes(w.qdata) || !on_16_bytes(w.qhigh) || !on_16_bytes(w.scales)) {
         return ScheduleRefusal::Alignment;
@@ -226,7 +231,9 @@ std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int
         if (weight != nullptr) {
             return ring_refusal(schedule, *weight, p.policy) == ScheduleRefusal::None;
         }
-        return ring_supports(p.qtype) && (schedule == kRingExact || allows_a8(p.policy)) &&
+        return ring_supports(p.qtype) &&
+               (schedule == kRingExact ||
+                (allows_a8(p.policy) && !ring_exact_only(*format_facts(p.qtype).codec))) &&
                ring_k(p.k) && ring_on_device();
     };
     // The invariant profile runs a call of any width, a pass at a time: the last is any width too.

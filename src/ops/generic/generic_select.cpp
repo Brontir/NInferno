@@ -348,7 +348,9 @@ std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass&, QType qty
 }
 
 int ring_call_schedule(const Problem& p, std::int32_t tokens) {
-    return allows_a8(p.policy) ? heuristic_ring(p, tokens) : kRingExact;
+    const auto codec = format_facts(p.qtype).codec;
+    if (!allows_a8(p.policy) || (codec && ring_exact_only(*codec))) return kRingExact;
+    return heuristic_ring(p, tokens);
 }
 
 std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
