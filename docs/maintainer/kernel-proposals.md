@@ -1082,6 +1082,17 @@ The A16 public graph/oracle test passed on 5070 Ti with
 the replacement object. These are isolated projection
 measurements. Gains depend on use of the A16 route.
 
+Public reachability correction: only the two SM120a
+builds in this fleet admit the native Gemma4 expert
+banks. The other timings above are isolated portability
+checks. The public wrapper rejects non-native builds
+before dispatch. On 5070 Ti and 5090 the same runs give
+1.518× geometric mean over 176 active pairs, minimum
+1.013×. The 20 stock-width controls averaged 1.001×.
+T1–16 exercises A16 through the invariant route (1.691×).
+At T17–32 the A16Only profile also reaches this kernel
+(1.363×). A4 and SIMT calls see no speedup.
+
 ### R. Q6_K W4A8 halves weighed in the integer domain (#1116, #1126): removed
 - Regime: generic W4A8 prefill, Q6_K, T 32-512, every dense W4A8 tile (classic `w4a8_kernel` and producer-warp
   `w4a8ws.128x64.p4`). Boards: RTX 3090, 3060, 4070 Ti, 4060 Ti, 4090, 5090. #1116 shows the producer-warp kernel
