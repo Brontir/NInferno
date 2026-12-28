@@ -76,4 +76,10 @@ void offset_i32_positions(const Tensor& source, const Tensor& delta, Tensor& des
 void feed_sampled_tokens(const Tensor& sampled, Tensor& record, Tensor& tokens,
                          Tensor& cache_positions, Tensor& rope_positions, cudaStream_t stream);
 
+
+// Add a host-known I32 offset to a contiguous vector. Disjoint output
+// or the same vector in place. All sums must be representable by I32.
+void offset_i32_immediate(const Tensor& source, int delta, Tensor& destination,
+                          cudaStream_t stream);
+
 } // namespace ninferno::ops

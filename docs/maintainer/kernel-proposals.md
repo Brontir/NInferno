@@ -2513,3 +2513,23 @@ geometric mean of 1.431×. The 1296 unselected trials reached as low as 0.866×.
 | RTX 5090 | 2.052 → 0.966 | 2.124× | 4.110 → 2.860 | 1.437× | 1.182× |
 
 - **Decision.** Use the last step of each token directly as a BF16 [group, groups, T] view. Preserve group order, the intermediate BF16 rounding and the dependency wait from the existing gated RMSNorm. Unsupported pitches or alignment keep the gather and ordinary norm. This change builds on WFN05 and WFM02 and affects the last-plane extraction after the recurrent step. Checked step-major and token-major output against the previous gated norm, an FP64 reference, strided projection inputs, widths 8, 64, 72 and 128, and misaligned fallback.
+- **Decision.** Preserve the single-vector route when no extra output is required. Intermediate chunks never change the bonus-token scalars. The sole extra non-final case generates a shifted rotary strip.
+
+### W3F03. Form Gemma 4 assistant key frontiers with an immediate offset
+- **Regime and cost law.** Gemma 4 MTP draft after verification. The key base equals each active row frontier minus one, including rows with different acceptance lengths. A scalar upload kernel plus a 256-thread vector kernel currently precede drafting. Pass the fixed offset by value and cover 1–8 lanes with one warp.
+- **Frozen prediction.** 1.5–2.2× for B=1–8. Preserve source and apply the offset once to every active row, including zeros.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.779× geometric mean over 56 GPU and shape pairs. Minimum 1.687×. The prior path issues a separate scalar setter and a 256-thread add. All eight supported batch counts are included.
+- **Method.** Captured graph replays. Use 64 repetitions below 64 columns, 20 below 256 and 8 otherwise. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | B1 in μs | B8 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 3090 | 1.680 → 0.928 | 1.683 → 0.931 | 1.806× | 1.800× |
+| RTX 4060 Ti | 1.312 → 0.728 | 1.264 → 0.704 | 1.798× | 1.795× |
+| RTX 4070 Ti | 1.304 → 0.712 | 1.299 → 0.724 | 1.810× | 1.794× |
+| RTX 4070 Ti SUPER | 1.232 → 0.688 | 1.232 → 0.688 | 1.790× | 1.782× |
+| RTX 4090 | 1.392 → 0.768 | 1.392 → 0.773 | 1.810× | 1.801× |
+| RTX 5070 Ti | 1.177 → 0.697 | 1.177 → 0.697 | 1.688× | 1.687× |
+| RTX 5090 | 1.187 → 0.677 | 1.188 → 0.677 | 1.755× | 1.754× |
+
+- **Decision.** Use the immediate offset on the Gemma 4 assistant key frontier. Keep the existing device-delta operator for changing rotary positions.

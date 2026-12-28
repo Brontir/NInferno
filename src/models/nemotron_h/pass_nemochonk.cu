@@ -410,41 +410,30 @@ void wide_step(Tensor& streams, const WidePort* port, const Tensor* u, float max
             b != nullptr ? cf(*b->logit) : nullptr, b != nullptr ? cbf(*b->norm) : nullptr,
             b != nullptr ? bf(*b->out) : nullptr, eps);
     };
-    // With only one element per thread keep the original arithmetic path.
-    const auto dispatch = [&]<int N>() {
-        if (k != 3) {
-            launch(wide_step_kernel<N>);
-            return;
-        }
-        if (u != nullptr) {
-            if (b != nullptr) {
-                launch(wide_step_kernel<N, true, true, true>);
-            } else {
-                launch(wide_step_kernel<N, true, true, false>);
-            }
-        } else {
-            if (b != nullptr) {
-                launch(wide_step_kernel<N, true, false, true>);
-            } else {
-                launch(wide_step_kernel<N, true, false, false>);
-            }
-        }
-    };
     switch ((h + kWideThreads - 1) / kWideThreads) {
     case 1:
         launch(wide_step_kernel<1>);
         break;
     case 2:
-        dispatch.template operator()<2>();
+        launch(wide_step_kernel<2>);
         break;
     case 3:
-        dispatch.template operator()<3>();
+        // Mistral 5 Nano's width (3,072) and its three streams: a kernel for the ports in use.
+        if (k != 3) {
+            launch(wide_step_kernel<3>);
+        } else if (u != nullptr) {
+            launch(b != nullptr ? wide_step_kernel<3, true, true, true>
+                                : wide_step_kernel<3, true, true, false>);
+        } else {
+            launch(b != nullptr ? wide_step_kernel<3, true, false, true>
+                                : wide_step_kernel<3, true, false, false>);
+        }
         break;
     case 4:
-        dispatch.template operator()<4>();
+        launch(wide_step_kernel<4>);
         break;
     default:
-        dispatch.template operator()<kWideMaxPer>();
+        launch(wide_step_kernel<kWideMaxPer>);
         break;
     }
 }
