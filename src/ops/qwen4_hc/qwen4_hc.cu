@@ -1545,7 +1545,80 @@ auto fixed_entry(int entry) {
     }
 }
 
+// Init repeats one embedding across all four streams. A CTA shares the sum
+// of squares and residual values across a pair, keeping enough token CTAs
+// live while applying stream-specific gamma. Maintain the original lane order.
+template <int Rounds>
+__global__ void __launch_bounds__(kNormThreads) init_entry_kernel(EntryNormParams p) {
+    __shared__ float part[kNormThreads / 32];
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int tid = threadIdx.x, t = blockIdx.y;
+    const long long base  = static_cast<long long>(t) * p.hidden;
+    float ss              = 0.0F;
+    constexpr int Streams = 2;
+    const int first       = blockIdx.x * Streams;
+    float4 values[Rounds], weights[Rounds][Streams];
+#pragma unroll
+    for (int i = 0; i < Rounds; ++i) {
+        const int c = 4 * (tid + i * kNormThreads);
+        if (c >= p.hidden) continue;
+        float r[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            r[j] = __bfloat162float(p.block[base + c + j]);
+            ss   = fmaf(r[j], r[j], ss);
+        }
+        values[i] = make_float4(r[0], r[1], r[2], r[3]);
+#pragma unroll
+        for (int s = 0; s < Streams; ++s) {
+            const int off = (first + s) * p.hidden + c;
+            weights[i][s] = *reinterpret_cast<const float4*>(p.gamma + off);
+            *reinterpret_cast<float4*>(p.res_out + base * S + off) = values[i];
+        }
+    }
+    ss = warp_sum(ss);
+    if ((tid & 31) == 0) part[tid >> 5] = ss;
+    __syncthreads();
+    float sum = 0.0F;
+#pragma unroll
+    for (int w = 0; w < kNormThreads / 32; ++w) sum += part[w];
+    const float rs = rsqrtf(sum / static_cast<float>(p.hidden) + p.eps);
+    if (tid < Streams && p.rstd) p.rstd[t * S + first + tid] = rs;
+#pragma unroll
+    for (int i = 0; i < Rounds; ++i) {
+        const int c = 4 * (tid + i * kNormThreads);
+        if (c >= p.hidden) continue;
+        const float4 r = values[i];
+#pragma unroll
+        for (int s = 0; s < Streams; ++s) {
+            const int off     = (first + s) * p.hidden + c;
+            const float4 g    = weights[i][s];
+            const unsigned lo = bf16_pair(r.x * rs * g.x, r.y * rs * g.y);
+            const unsigned hi = bf16_pair(r.z * rs * g.z, r.w * rs * g.w);
+            *reinterpret_cast<uint2*>(p.xn + base * S + off) = make_uint2(lo, hi);
+        }
+    }
+}
+
 void launch_entry(EntryNormParams p, int tokens, cudaStream_t stream) {
+    if (p.entry == static_cast<int>(Qwen4HcEntry::Init) && tokens > 16 &&
+        p.hidden >= 2 * kNormThreads && p.hidden <= 8 * kNormThreads) {
+        const auto& dc = device_class();
+        // Use at least half the lanes and two CTAs per SM. Each stream pair
+        // reads the embedding, writes two FP32 residual and BF16 normalized
+        // rows and stores two statistics. Beyond L2 the stores set the cost.
+        const std::size_t row =
+            sizeof(__nv_bfloat16) * (S + S / 2) * p.hidden + sizeof(float) * S * (p.hidden + 1);
+        const std::size_t bytes = tokens * row + sizeof(float) * S * p.hidden;
+        if (tokens >= dc.sms && bytes <= dc.l2_bytes) {
+            const auto init =
+                p.hidden <= 4 * kNormThreads ? init_entry_kernel<1> : init_entry_kernel<2>;
+            CUDA_CHECK(pdl::launch_dependent({dim3(S / 2, tokens), dim3(kNormThreads), 0, stream},
+                                             init, p));
+            return;
+        }
+    }
     // Cache across the reduction only on small grids, where the extra
     // registers do not constrain the number of resident blocks.
     const auto kernel = tokens > 16 || tokens * S > device_class().sms ? entry_norm_kernel<0, -1>

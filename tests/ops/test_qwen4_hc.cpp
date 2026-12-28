@@ -641,6 +641,8 @@ int main() {
         }
         failures += mix_case(flash, Qwen4HcEntry::Plain, 3, 9100);
         failures += mix_case(flash, Qwen4HcEntry::Init, 2, 9200);
+        failures += mix_case(flash, Qwen4HcEntry::Init, 96, 9201);
+        failures += mix_case(flash, Qwen4HcEntry::Init, 192, 9202);
         const Pair head{make_weight(QType::Q8_G32_FP16, R, K, seed + 2),
                         make_weight(QType::Q8_G32_FP16, K, R, seed + 3)};
         for (int t : {1, 17}) { failures += mix_case(head, Qwen4HcEntry::Combine, t, 9300 + t); }

@@ -2316,3 +2316,45 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.523 → 1.154 | 1.320× | 1.849 → 1.459 | 1.267× | 0.982× |
 
 - **Decision.** Specialize by entry type and retain up to eight channels and weights across the reduction for short grids of up to 64 CTAs and one CTA per SM. The same ordered dot products, reduction tree and BF16 rounding remain. Larger grids or widths above 4096 stream as before. Checked FP64 normalized outputs, FP32 residual updates and inverse RMS, all four entry forms, hidden widths 512–4608 and the 16/17-column transition.
+
+### WFH07. Share Qwen4 HC initialization statistics across four streams
+- **Regime.** Qwen3.8-Flash-Next and other unfused HC prompts enter
+  the first mixer with one BF16 embedding, before stream-specific gains.
+  WFH03 already retains short-grid rows, with one CTA per stream.
+- **Law.** All four initialized residuals and reciprocal RMS values
+  are identical. Load each BF16 embedding once, reduce once in the
+  original 512-lane order, and emit the four different normalized
+  outputs with their individual gains. Reduce the CTA count by four
+  if a row per CTA exposes enough independent work.
+- **Frozen prediction.** 1.10–1.5× for T=128–1024 at 2048/2560
+  features, a possible occupancy loss on short grids. Compare to
+  ca0426d21, with the original WFH03 dispatch intact.
+- **Acceptance.** Byte-identical residuals, statistics and normalized
+  outputs. At least 1.05× on multiple generations without reliable
+  losses exceeding 3% in active regimes.
+- **Observed.** 283 eligible board/shape pairs, two A/B/B/A sweeps each.
+  Warm geometric mean 1.372× over production, 1.478× over the forced single-stream control.
+  Rotating embedding and output buffers over twice L2 gave 1.060× over production.
+  Each leg uses the median of nine CUDA Graph replays. Per-cell times use
+  the median across sweeps of the two-leg means. The lowest values are
+  minimum ratios of those per-cell times for each GPU. Inputs are generated.
+
+| GPU | Cells | Warm A/B | Lowest | Rotating A/B | Lowest | Forced A/B | Lowest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 13 | 2.790× | 2.529× | 1.913× | 1.655× | 2.556× | 2.224× |
+| RTX 2080 Ti | 13 | 1.653× | 1.190× | 1.178× | 0.982× | 1.465× | 1.114× |
+| RTX 3090 | 13 | 1.546× | 1.253× | 1.158× | 1.071× | 1.332× | 1.006× |
+| RTX 4060 Ti | 46 | 1.457× | 1.228× | 1.009× | 0.994× | 1.699× | 1.174× |
+| RTX 4070 Ti | 49 | 1.398× | 1.132× | 1.011× | 0.967× | 1.655× | 1.134× |
+| RTX 4070 Ti SUPER | 42 | 1.367× | 1.092× | 1.024× | 0.991× | 1.662× | 1.094× |
+| RTX 4090 | 32 | 1.302× | 1.007× | 1.016× | 0.993× | 1.649× | 1.045× |
+| RTX 5070 Ti | 42 | 1.147× | 1.027× | 1.022× | 0.981× | 1.044× | 1.002× |
+| RTX 5090 | 33 | 1.095× | 1.010× | 1.020× | 0.986× | 1.044× | 0.987× |
+
+- **Decision.** Only the Init entry sees the same BF16 embedding in all four residual streams. A CTA reads the embedding and reduces it once for a pair of streams, keeping both stream-specific gains live. Each stream still receives its FP32 residual, FP32 reciprocal RMS and BF16 normalized row. Plain, Widen, Combine and the fused forms are unchanged.
+
+The four-stream version delayed gain loads and reached only 0.423× locally at H4096 T1. Staging each pair's gains early restored overlap. Issuing consecutive CTAs for a token's two pairs improved the large-grid result. Testing a favorable shape alone would miss underfilled Blackwell grids and store-bound large cases on Turing and Ampere. Keep at least half the lanes active, require at least one token per SM and budget the two embedding reads plus output traffic and gamma against L2. This also avoids two cases that lost to a forced extension of the earlier short implementation, H512 and H3072 near cache capacity. Cold streaming can still be limited by output stores. The lowest rotating result was 0.967× on RTX 4070 Ti at H4096 T61. Two additional full sweeps on that GPU gave 1.029× and 0.987× for this cell. They are diagnostic only and excluded from all summary statistics.
+
+The paired harness compares against ca0426d21 with WFH03 active in its production regimes. It also forces WFH03's existing one-stream short-grid specialization beyond its dispatch as an experimental control. The change counts once.
+
+All tested residuals, reciprocal RMS values and normalized rows matched byte for byte. Additional checks exercise all four entry kinds and verify FP64 references on the first three rows. Each GPU covers its own launch boundaries (SM count, one more, and fixed lengths up to 1024) over 1024 to 4096 channels where eligible.
