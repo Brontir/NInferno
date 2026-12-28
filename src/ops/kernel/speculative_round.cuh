@@ -39,6 +39,24 @@ __global__ void speculative_prepare_verify_inputs_kernel(const std::int32_t* anc
     }
 }
 
+// A single CTA covers the row. Every live j is already <= k, so only
+// the lower extent clamp is needed for the position value.
+__global__ void speculative_prepare_verify_positions_kernel(
+    const std::int32_t* anchors, const std::int32_t* drafts, const std::int32_t* base_positions,
+    const std::int32_t* current_extents, std::int32_t* verify_ids, std::int32_t* positions,
+    std::int32_t k) {
+    const int row = static_cast<int>(blockIdx.y);
+    const int T   = k + 1;
+    const int j   = static_cast<int>(threadIdx.x);
+    if (j >= T) return;
+    const int anchor = anchors[row];
+    const int base   = base_positions[row];
+    const int extent = current_extents[row];
+    const int off    = row * T + j;
+    verify_ids[off]  = j > 0 && j <= extent ? drafts[row * k + j - 1] : anchor;
+    positions[off]   = base + min(j, max(0, extent));
+}
+
 template <typename T>
 __device__ inline T* speculative_workspace_offset(T* ptr, std::size_t byte_offset) {
     return ptr == nullptr
