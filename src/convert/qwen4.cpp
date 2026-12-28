@@ -515,14 +515,34 @@ void moe(Builder& b, Model& model, const std::string& p, const std::string& s, c
           {.inputs = {p + "ffn_input"}});
     b.group({m + "router", m + "shared_score"});
     std::vector<std::string> gate_up, downs;
+    // An expert's matrices by themselves, or all of them stacked in one tensor a role, gate rows
+    // above up rows, as an MTP block kept in BF16 beside NVFP4 layers has them.
+    const bool fused = b.has(sp + "experts.gate_up_proj");
     for (std::uint64_t expert = 0; expert < e; ++expert) {
         const auto ep = m + "experts/" + std::to_string(expert) + "/";
         const auto sx = sp + "experts." + std::to_string(expert) + ".";
-        for (const char* role : {"gate", "up"}) {
-            b.add(ep + role, sx + role + "_proj.weight", {ir, h}, {.inputs = {p + "ffn_input"}});
+        for (const std::uint64_t up : {0, 1}) {
+            const char* role = up == 0 ? "gate" : "up";
+            const auto first = (2 * expert + up) * ir;
+            if (fused) {
+                b.add(ep + role, sp + "experts.gate_up_proj", {ir, h},
+                      {.inputs       = {p + "ffn_input"},
+                       .source_shape = Shape{e * 2 * ir, h},
+                       .rows         = Spans{{first, first + ir}}});
+            } else {
+                b.add(ep + role, sx + role + "_proj.weight", {ir, h},
+                      {.inputs = {p + "ffn_input"}});
+            }
             gate_up.push_back(ep + role);
         }
-        b.add(ep + "down", sx + "down_proj.weight", {h, ir}, {.inputs = {ep + "product"}});
+        if (fused) {
+            b.add(ep + "down", sp + "experts.down_proj", {h, ir},
+                  {.inputs       = {ep + "product"},
+                   .source_shape = Shape{e * h, ir},
+                   .rows         = Spans{{expert * h, (expert + 1) * h}}});
+        } else {
+            b.add(ep + "down", sx + "down_proj.weight", {h, ir}, {.inputs = {ep + "product"}});
+        }
         downs.push_back(ep + "down");
     }
     model.expert_banks.push_back(b.group(gate_up));
