@@ -3685,6 +3685,47 @@ KV, FP64 key normalization, selection and attention. No inference speed claim.
   - The served-round share is to be measured with nsys on a DFlash2 run. Both are follow-ups in
     #1626.
 
+### CW34. Bound Qwen4 QSA register tiles by the visible pool count
+
+Frozen 2026-12-27. At up to 1024 visible pools, one thread can retain exactly one key. Use it
+for all digits and ties. This cuts the unrolled 16-key register array and the extra tied-row
+loads. Predict 0.65–0.9 of latency. Require exact results and at least 1.05× geometric speedup
+on two or more generations.
+
+Use the host-visible upper bound on the number of pools to reserve one or two register values
+per thread in place of sixteen. Other envelopes use the existing kernel. The exploratory version
+with four or eight values also improved the average but regressed repeated calls, including
+0.944× at 4096 pools. It is excluded. No change to radix digits, histogram updates, stable tie
+order, bitmap shape or the streaming implementation in #1799.
+
+Qwen4 QSA. Synthetic row positions, valid lengths and scores on nine GPUs. Two paired CUDA graph
+ABBA sweeps per GPU against #1799 (6bd6b3474e). Each letter is the median of seven replays after
+warmup. Speedup is (A1+A2)/(B1+B2) for the isolated mask kernel, excluding host overhead.
+Per-board rows cover active calls. Geometric means include both sweeps. Minimum ratios are
+single comparisons. All words match both the predecessor and the CPU top-512 with a lower-index
+tie break. 512–9137 pools. One and four requests. One, eight and 66 rows. Random, eight-valued,
+all-zero, close and sparse scores. 20 launches per replay through 16 rows and six above. The
+unchanged T66 N512 control on RTX 5090 reached 0.902× in a single measurement, despite identical
+dispatch on both sides. There is no speed claim for controls.
+
+The combined build passed the extended ninferno_qwen4_qsa_test on nine GPUs. It includes the
+FP64 reference, a partial commit, invalid tail rows and the mask transitions. No inference speed
+claim.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 10.196 | 8.919 | 1.143× | 1.052× | 330/330 |
+| RTX 2080 Ti | 8.708 | 7.169 | 1.215× | 1.048× | 329/330 |
+| RTX 3090 | 6.924 | 5.601 | 1.236× | 1.162× | 330/330 |
+| RTX 4060 Ti | 6.050 | 4.893 | 1.236× | 1.172× | 330/330 |
+| RTX 4070 Ti | 6.063 | 4.887 | 1.241× | 1.164× | 330/330 |
+| RTX 4070 Ti SUPER | 5.153 | 4.203 | 1.226× | 1.136× | 330/330 |
+| RTX 4090 | 5.142 | 4.192 | 1.227× | 1.138× | 330/330 |
+| RTX 5070 Ti | 4.528 | 4.102 | 1.104× | 0.999× | 320/330 |
+| RTX 5090 | 4.546 | 4.124 | 1.102× | 1.031× | 323/330 |
+| Active | 6.134 | 5.151 | 1.191× | 0.999× | 2952/2970 |
+| Control | 5.331 | 5.330 | 1.000× | 0.902× | 4/810 |
+
 ### AM. The ring tile: a verify's weight read once, by every SM, to the end (PR B): built before its entry
 - **Regime.** A dense projection of a speculative round: 5 to 64 tokens (streams × (drafts + 1)), GGUF
   block formats, boards with `mma.sync` on int8 (sm_80 on).

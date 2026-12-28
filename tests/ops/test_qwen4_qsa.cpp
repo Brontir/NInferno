@@ -1259,6 +1259,16 @@ int main(int argc, char** argv) {
         c.gate     = false;
         c.seed     = seed++;
         cases.push_back(c);
+        // Partial score words straddling both register-capacity boundaries.
+        for (const int total : {4095, 4099, 4100, 8195, 8196}) {
+            Case h;
+            h.name     = "pool_registers_" + std::to_string(total);
+            h.width    = 3;
+            h.contexts = {total - h.width};
+            h.heads    = 24;
+            h.seed     = 4120 + total;
+            cases.push_back(h);
+        }
         // A row with over 16384 visible pools needs the streaming selection. Exercise
         // ties cut in pool order, the boundary within one call, and a partial final word.
         for (const bool ties : {true, false}) {

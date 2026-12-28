@@ -314,9 +314,10 @@ __device__ __forceinline__ void find_bin(const int* hist, int bins, int k, int* 
 // Scores are finite and >= 0 for visible pools (+0 for none positive), so their bits order them.
 __device__ __forceinline__ unsigned score_key(float s) { return __float_as_uint(s); }
 
-// Grid (W, B), 1024 threads, dynamic shared memory: the histogram and the row's words. One CTA
-// selects one row; the CTA that finishes a sequence's last row compacts the union of its blocks.
+// One CTA selects one row. The register capacity bounds the number of keys held by
+// a thread. Larger rows use the streaming path when the capacity is exhausted.
 // Thread t owns the contiguous pools [t c, t c + c), c = ceil(n / 1024), where order matters.
+template <int kHeld>
 __global__ void __launch_bounds__(kSelectThreads)
     qsa_select_kernel(RowsView rows, SelectionView sel) {
     extern __shared__ __align__(16) unsigned char select_smem[];
@@ -341,9 +342,8 @@ __global__ void __launch_bounds__(kSelectThreads)
                 sel.scores +
                 (static_cast<std::int64_t>(b) * sel.score_rows + i - sel.row0) * sel.pools;
             // Three radix passes (12, 11, 8 bits) find T, the 512th largest key, and how many of
-            // the keys equal to T the selection takes. Up to 16384 pools (64K keys) the row's
-            // keys stay in registers, loaded once and all at once (the passes are latency-bound).
-            constexpr int kHeld = 16;
+            // the keys equal to T the selection takes. Up to kHeld keys per thread, the row's
+            // keys stay in registers, loaded once for the passes.
             const bool held     = nv <= kSelectThreads * kHeld;
             unsigned keys[kHeld];
             if (held) {
@@ -587,9 +587,13 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     }
     const std::size_t shared = (kRadixBins + std::size_t(s.words)) * 4;
     static_assert(kRadixBins * 4 <= 48 * 1024);
+    // Restrict short rows to the register count the full selection envelope needs.
+    const auto select = s.pools > kTopPools && s.pools <= kSelectThreads ? qsa_select_kernel<1>
+                        : s.pools > kSelectThreads && s.pools <= 2 * kSelectThreads
+                            ? qsa_select_kernel<2>
+                            : qsa_select_kernel<16>;
     if (shared > 48 * 1024) {
-        CUDA_CHECK(cudaFuncSetAttribute(qsa_select_kernel,
-                                        cudaFuncAttributeMaxDynamicSharedMemorySize,
+        CUDA_CHECK(cudaFuncSetAttribute(select, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                         static_cast<int>(shared)));
     }
     // The rows in tiles of the scores' rows (#1577): each tile's scores, then its selection.
@@ -605,7 +609,7 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
             launch_score<8, 64, 4>(q, r, c, s, stream);
         else
             launch_score<16, 64, 4>(q, r, c, s, stream);
-        qsa_select_kernel<<<dim3(tile, batch), kSelectThreads, shared, stream>>>(r, s);
+        select<<<dim3(tile, batch), kSelectThreads, shared, stream>>>(r, s);
         CUDA_CHECK(cudaGetLastError());
     }
 }
