@@ -200,6 +200,17 @@ __launch_bounds__(256) __global__
                                            physical_page, position & kPagedKVPageMask, lane);
 }
 
+// Two NaNs in a lane are equivalent to zero for the final positive scale.
+// Magnitudes are nonnegative. Unsigned order agrees with float order on
+// those bits, so a native warp integer maximum replaces five shuffle steps.
+__device__ __forceinline__ float int8_group_max(float x) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return __uint_as_float(__reduce_max_sync(0xffffffffU, __float_as_uint(fmaxf(x, 0.0f))));
+#else
+    return warp_max(x);
+#endif
+}
+
 template <typename Geometry, typename Metadata, bool MultiBatch = false>
 __launch_bounds__(256) __global__
     void kv_cache_append_full_i8_kernel(const __nv_bfloat16* __restrict__ k,
@@ -254,8 +265,8 @@ __launch_bounds__(256) __global__
         const std::int64_t src1      = kv_cache_int8_quant_src_index<Geometry>(kv_head, d1, token);
         const float v0               = __bfloat162float(v[src0]);
         const float v1               = __bfloat162float(v[src1]);
-        const float k_abs            = warp_max(fmaxf(fabsf(k0), fabsf(k1)), FullMask);
-        const float v_abs            = warp_max(fmaxf(fabsf(v0), fabsf(v1)), FullMask);
+        const float k_abs            = int8_group_max(fmaxf(fabsf(k0), fabsf(k1)));
+        const float v_abs            = int8_group_max(fmaxf(fabsf(v0), fabsf(v1)));
         const auto k_quant           = kv_cache_int8_quant_params(k_abs);
         const auto v_quant           = kv_cache_int8_quant_params(v_abs);
         const std::int64_t code_base = kv_cache_int8_quant_code_index<Geometry>(
@@ -325,8 +336,8 @@ __launch_bounds__(256) __global__
         const std::int64_t src1      = kv_cache_int8_quant_src_index<Geometry>(kv_head, d1, token);
         const float v0               = __bfloat162float(v[src0]);
         const float v1               = __bfloat162float(v[src1]);
-        const float k_abs            = warp_max(fmaxf(fabsf(k0), fabsf(k1)), FullMask);
-        const float v_abs            = warp_max(fmaxf(fabsf(v0), fabsf(v1)), FullMask);
+        const float k_abs            = int8_group_max(fmaxf(fabsf(k0), fabsf(k1)));
+        const float v_abs            = int8_group_max(fmaxf(fabsf(v0), fabsf(v1)));
         const auto k_quant           = kv_cache_int8_quant_params(k_abs);
         const auto v_quant           = kv_cache_int8_quant_params(v_abs);
         const std::int64_t code_base = kv_cache_int8_quant_code_index<Geometry>(

@@ -247,6 +247,46 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   The standalone production test_gemma4_vision also passes on 4070 Ti,
   including odd and unaligned inputs, overlap, invalid axes and grids
   exceeding 65,535 positions in either direction.
+### CW04. Reduce the eight INT8 cache group maxima with warp instructions
+
+Full INT8 cache rows need eight maxima across four G64 groups in K and V. Replace 40
+shuffle/comparison stages by eight native integer maxima on SM80+. A lane with two NaNs
+contributes zero, which leaves the positive-scale test unchanged even when the whole group is
+NaN. Keep the Hadamard order and the represented scale.
+
+Expect 0.73–0.94 times the old duration. Frozen 2026-12-27. Require exact bytes, independent
+operator checks, at least 1.05× geometric mean throughput in the target regime on two
+architectures and no repeatable loss over 2% on changed paths.
+
+D=256, two or four KV heads. Direct widths 1, 4, 8, 32, 127, 128, 129, 512 and 2048.
+Four-request masked widths 1, 3, 64 and 129.
+
+Synthetic CUDA graph ABBA on nine devices, two sweeps with different seeds, page offsets and
+reverse suite order. Each arm uses the median of seven replays after warmup. A replay has 32
+launches through T128 and eight above it. Speedup is (A1+A2)/(B1+B2) for the isolated kernel.
+All output planes, untouched slots and scale bytes matched the original implementation. The
+combined KV changes passed the operation oracle on all nine cards.
+
+Against be4cf0f8b on the changed path, 361 of 364 comparisons reached 1.05×. The geometric mean
+was 1.198× and the minimum 1.027×. No active case lost over 2% on both sweeps. On 104 controls
+the geometric mean was 1.002× with a minimum of 0.986×. 0 control cases were below 0.98× in both
+sweeps.
+
+The original shuffle reduction is retained below SM80. A separate attempt at fused butterfly
+arithmetic missed the speed target and was discarded.
+
+Times are geometric means across the affected sizes and both runs per GPU. Ratios use unrounded
+times. No model-level timing is inferred.
+
+| GPU | Path | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---|---:|---:|---:|---:|---:|
+| RTX 3090 | INT8 | 3.784 | 3.146 | 1.203× | 1.065× | 52/52 |
+| RTX 4060 Ti | INT8 | 3.227 | 2.641 | 1.222× | 1.162× | 52/52 |
+| RTX 4070 Ti | INT8 | 3.137 | 2.588 | 1.212× | 1.156× | 52/52 |
+| RTX 4070 Ti SUPER | INT8 | 3.033 | 2.532 | 1.198× | 1.027× | 51/52 |
+| RTX 4090 | INT8 | 2.995 | 2.531 | 1.183× | 1.077× | 52/52 |
+| RTX 5070 Ti | INT8 | 2.748 | 2.301 | 1.195× | 1.036× | 50/52 |
+| RTX 5090 | INT8 | 2.606 | 2.214 | 1.177× | 1.071× | 52/52 |
 
 ### E. Narrow-T (17-64) register-MMA load chain: a deeper ring or split loads (#619 step 12)
 - Regime: the register MMA at T 17-64. On four cards the winner is latency-bound at 2-4 warps per
