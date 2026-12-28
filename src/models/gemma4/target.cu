@@ -24,6 +24,10 @@
 #include <vector>
 
 namespace ninferno::models::gemma4 {
+// LAB
+static int lab_dense_wait() { static const int v = std::getenv("LAB_DENSE_WAIT") ? std::atoi(std::getenv("LAB_DENSE_WAIT")) : 1; return v; }
+static int lab_dense_first() { static const int v = std::getenv("LAB_DENSE_FIRST") ? std::atoi(std::getenv("LAB_DENSE_FIRST")) : 0; return v; }
+
 namespace {
 
 // Debug aid: NINFERNO_GEMMA4_DUMP=<dir> appends, per layer and per intermediate, the token columns
@@ -158,7 +162,7 @@ bool project_side_by_side(const Tensor& x, std::span<const Projection* const> pr
 } // namespace
 
 TargetPass::TargetPass(const Model& model, DeviceContext& device)
-    : model_(model), c_(model.config()), device_(device), side_(device), fork_(device),
+    : model_(model), c_(model.config()), device_(device), side_(device), fork_(device), dense_(device),
       join_(device) {}
 
 Target::Target(const Model& model, DeviceContext& device, DeviceArena& work,
@@ -465,29 +469,8 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             // branches never share arena bytes.
             Tensor experts;
             std::optional<WorkspaceArena> moe_scratch;
-            if (layer.generic_moe) {
-                // The generic MoE Op (experts not in NVFP4): its router reads router_input (the
-                // residual update's third output), the experts read expert_input.
-                const auto& gm = *layer.generic_moe;
-                experts        = work_.alloc(DType::BF16, {c_.hidden_size, t});
-                moe_scratch.emplace(
-                    work_.alloc_bytes(ops::moe_workspace_bytes(gm, layer.generic_moe_config, t, t))
-                        .beside());
-                fork_.record(s);
-                fork_.wait(side_.get());
-                ops::moe(expert_input, gm, layer.generic_moe_config, ops::MoeEpilogue::Store,
-                         experts, *moe_scratch, side_.get(), &router_input);
-                join_.record(side_.get());
-            } else if (layer.moe) {
-                experts = work_.alloc(DType::BF16, {c_.hidden_size, t});
-                moe_scratch.emplace(
-                    work_.alloc_bytes(ops::gemma4_moe_workspace_bytes(t, t)).beside());
-                fork_.record(s);
-                fork_.wait(side_.get());
-                ops::gemma4_moe(x, expert_input, *layer.moe, eps, experts, *moe_scratch,
-                                side_.get(), layer.moe_activations);
-                join_.record(side_.get());
-            }
+            bool dense_done      = false;
+            const auto run_dense = [&] {
             Tensor product = work_.alloc(DType::BF16, {c_.intermediate[i], t});
             if (ops::linear_geglu_supports(layer.gate_up.weight)) {
                 // GeGLU in the projection's epilogue: no BF16 gate/up plane, no second kernel.
@@ -506,6 +489,42 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 ops::gelu_tanh_mul(gate_up, product, s);
             }
             project(product, layer.down, branch, work_, s, activations);
+            };
+            if (layer.generic_moe) {
+                // The generic MoE Op (experts not in NVFP4): its router reads router_input (the
+                // residual update's third output), the experts read expert_input.
+                const auto& gm = *layer.generic_moe;
+                experts        = work_.alloc(DType::BF16, {c_.hidden_size, t});
+                moe_scratch.emplace(
+                    work_.alloc_bytes(ops::moe_workspace_bytes(gm, layer.generic_moe_config, t, t))
+                        .beside());
+                fork_.record(s);
+                fork_.wait(side_.get());
+                if (t <= lab_dense_first()) {
+                    const ops::MoeBeside beside{[&] {
+                                                    run_dense();
+                                                    dense_.record(s);
+                                                },
+                                                [&] { if (lab_dense_wait()) dense_.wait(side_.get()); }};
+                    ops::moe(expert_input, gm, layer.generic_moe_config, ops::MoeEpilogue::Store,
+                             experts, *moe_scratch, side_.get(), &router_input, &beside);
+                    dense_done = true;
+                } else {
+                    ops::moe(expert_input, gm, layer.generic_moe_config, ops::MoeEpilogue::Store,
+                             experts, *moe_scratch, side_.get(), &router_input);
+                }
+                join_.record(side_.get());
+            } else if (layer.moe) {
+                experts = work_.alloc(DType::BF16, {c_.hidden_size, t});
+                moe_scratch.emplace(
+                    work_.alloc_bytes(ops::gemma4_moe_workspace_bytes(t, t)).beside());
+                fork_.record(s);
+                fork_.wait(side_.get());
+                ops::gemma4_moe(x, expert_input, *layer.moe, eps, experts, *moe_scratch,
+                                side_.get(), layer.moe_activations);
+                join_.record(side_.get());
+            }
+            if (!dense_done) { run_dense(); }
             if (layer.has_moe()) {
                 join_.wait(s);
                 WeightWalk::passes(s, layer.generic_moe

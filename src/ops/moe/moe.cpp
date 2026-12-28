@@ -1432,7 +1432,7 @@ CombineArgs combine_args(const Workspace& ws, const Geometry& g, const MoeConfig
 // FUSION-SITE: moe_combine_fused
 void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const MoePlan& p,
-         const Tensor* router_input = nullptr) {
+         const Tensor* router_input = nullptr, const MoeBeside* beside = nullptr) {
     namespace generic = detail::generic;
     const Geometry g = validate(w, c);
     for (const int s : {p.router_schedule, p.gate_up_schedule, p.down_schedule}) {
@@ -1758,6 +1758,15 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         }
     }
     run_shared_late();
+    static const bool lab_shared_wait = std::getenv("LAB_SHARED_WAIT") != nullptr;
+    if (branch != nullptr && lab_shared_wait && t <= 64) {
+        CUDA_CHECK(cudaEventRecord(branch->fork, branch->stream));
+        CUDA_CHECK(cudaStreamWaitEvent(stream, branch->fork, 0));
+    }
+    if (beside != nullptr) {
+        beside->launch();
+        beside->wait();
+    }
     // Reserve NT=1 for a one-token call. Its gate/up uses token zero
     // and its down projection has one slot per selected expert. Even a
     // custom one-column plan on multiple tokens needs the general route.
@@ -1992,7 +2001,8 @@ void set_w4a8_ctas(int ctas) { g_w4a8_ctas.store(ctas, std::memory_order_relaxed
 
 void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
                    MoeEpilogue epilogue, Tensor& out, WorkspaceArena& workspace,
-                   cudaStream_t stream, const MoePlan& p, const Tensor* router_input) {
+                   cudaStream_t stream, const MoePlan& p, const Tensor* router_input,
+                   const MoeBeside* beside) {
     if ((w.gate_up_experts != nullptr) != (w.down_experts != nullptr)) {
         throw std::invalid_argument(
             "moe: expert relocation needs both the gate/up and down tables");
@@ -2002,7 +2012,7 @@ void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
         throw std::invalid_argument(
             "moe: expert relocation needs banks without divisors (not NVFP4)");
     }
-    run(x, w, c, epilogue, out, workspace, stream, p, router_input);
+    run(x, w, c, epilogue, out, workspace, stream, p, router_input, beside);
 }
 
 namespace {
@@ -2091,11 +2101,12 @@ std::uint64_t moe_expected_bytes(const MoeWeights& w, const MoeConfig& c, std::i
 
 void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,
-         const Tensor* router_input) {
+         const Tensor* router_input, const MoeBeside* beside) {
     const std::int32_t t = x.ne[1];
     const auto plan = detail::moe::select_plan(w, c, t, prefill_routes_active());
     detail::moe::record_plan(w, c, t, prefill_routes_active());
-    detail::moe::moe_with_plan(x, w, c, epilogue, out, workspace, stream, plan, router_input);
+    detail::moe::moe_with_plan(x, w, c, epilogue, out, workspace, stream, plan, router_input,
+                               beside);
     WeightWalk::passes(stream, moe_expected_bytes(w, c, t));
 }
 

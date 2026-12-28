@@ -103,7 +103,7 @@ private:
     // The expert bank's parallel branch, and the two events that fork and join it per layer:
     // synchronization handles, not state, so a const pass records on them.
     CudaStream side_;
-    mutable CudaCompletionEvent fork_, join_;
+    mutable CudaCompletionEvent fork_, dense_, join_;
 };
 
 // The target of speculative rounds too (speculation::DraftTarget): the verify pass, the uncapped

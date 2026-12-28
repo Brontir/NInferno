@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 
@@ -322,9 +323,16 @@ bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int*
  * router_input, when given, is what the router reads instead of x (contiguous BF16 [H, T], the
  * same T): a family whose router sees a differently normalized stream (Gemma 4) passes it.
  */
+/// What a layer runs beside its router and plan: `launch` once they are launched, and `wait` on
+/// the call's stream before the experts' first stage.
+struct MoeBeside {
+    std::function<void()> launch;
+    std::function<void()> wait;
+};
+
 void moe(const Tensor& x, const MoeWeights& weights, const MoeConfig& config, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,
-         const Tensor* router_input = nullptr);
+         const Tensor* router_input = nullptr, const MoeBeside* beside = nullptr);
 
 /// What tune_moe did for one layer (summary: one line for the startup log).
 struct MoeTuneReport {

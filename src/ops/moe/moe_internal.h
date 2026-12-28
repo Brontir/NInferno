@@ -344,7 +344,8 @@ struct MoePlan {
                                   std::int32_t tokens, bool prefill);
 void moe_with_plan(const Tensor& x, const MoeWeights& weights, const MoeConfig& config,
                    MoeEpilogue epilogue, Tensor& out, WorkspaceArena& workspace,
-                   cudaStream_t stream, const MoePlan& plan, const Tensor* router_input = nullptr);
+                   cudaStream_t stream, const MoePlan& plan, const Tensor* router_input = nullptr,
+                   const MoeBeside* beside = nullptr);
 [[nodiscard]] std::size_t plan_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
                                                std::int32_t tokens, const MoePlan& plan);
 // Whether every stage's schedule is compiled for its weight's format (a 2 x 8 register-MMA tile is
