@@ -27,7 +27,8 @@ namespace {
 //   the ranking's           0.3     1.3      0           0           0      5.2
 //   the ring tile          22      20       45          41          36     19
 bool ranked_over_own(const Ask& ask, const Problem& problem, const Weight& weight) {
-    return ring_verify_reads(problem, weight, ask.tokens) && !own_won_duel(ask, problem) &&
+    return !wide_outside_round(ask, problem.qtype) &&
+           ring_verify_reads(problem, weight, ask.tokens) && !own_won_duel(ask, problem) &&
            !records_dense_calls();
 }
 
@@ -39,8 +40,7 @@ RegisteredClaim verify_claim(const Problem& problem, const Weight& weight, std::
     }
     if (owned_bf16_emulated(weight.qtype)) return RegisteredClaim::Bf16Emulated;
     const Ask ask = resolve_ask(tokens, false);
-    if (ring_verify_route(problem, weight, tokens, ask.followed))
-        return RegisteredClaim::RingVerify;
+    if (ring_verify_answer(ask, problem, weight)) return RegisteredClaim::RingVerify;
     if (dueled_over_own(ask, problem, weight)) return RegisteredClaim::Duel;
     return ranked_over_own(ask, problem, weight) ? RegisteredClaim::RingBand
                                                  : RegisteredClaim::Owned;

@@ -249,7 +249,8 @@ class RelativeSelector(unittest.TestCase):
     def test_a_round_of_wide_nvfp4_a16_is_ranked(self):
         # The one summation order is a prefill's, whose bytes must not follow its chunk's size. A
         # round (its lanes are set) has no chunk: past 16 tokens it is ranked as below them, one
-        # request's as several requests', whether or not the half-L2 rule would take the call.
+        # request's as several requests', whether or not the half-L2 rule would take the call; or
+        # the ring tile takes it, where its rule does.
         base = projection(self.pci, format="nvfp4", policy="a16", n=5120, k=5120, relative=True)
         for n, k in ((5120, 5120), (43008, 5376), (248320, 5120)):
             for tokens in (17, 24, 32):
@@ -257,7 +258,9 @@ class RelativeSelector(unittest.TestCase):
                 for answer in self.query([dict(call, lanes=1), dict(call, lanes=8)]):
                     self.assertNotEqual(answer["relative_abstain"], "profile", call)
                     self.assertNotEqual(answer["authority"], "nvfp4-half-l2", call)
-                    if answer["fit_tokens"] >= tokens and answer["relative_abstain"] == "none":
+                    if answer["authority"] == "ring-verify-rule":
+                        self.assertEqual(answer["executed"], "ring.exact", call)
+                    elif answer["fit_tokens"] >= tokens and answer["relative_abstain"] == "none":
                         self.assertEqual(answer["authority"], "relative", call)
 
     def test_no_round_takes_four_bit_activations(self):

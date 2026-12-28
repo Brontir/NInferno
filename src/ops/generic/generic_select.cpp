@@ -342,8 +342,14 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
     return mmq_verify_rule(w, policy, rows, tokens, ops::round_lanes());
 }
 
-std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass&, QType qtype) {
-    const auto from = format_rules::value_of(format_rules::Rule::RingVerify, qtype);
+std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass& board, QType qtype) {
+    auto from = format_rules::value_of(format_rules::Rule::RingVerify, qtype);
+    // On Ampere, which has no instruction for an E4M3 value, NVFP4's tile leads from 17 tokens on:
+    // RTX 3060, five matrices of Qwen3.5 9B against the register MMA, the mean: +16 and +10 % at 12
+    // and 16 tokens, -11 and -9 at 24 and 32.
+    if (qtype == QType::NVFP4 && board.compute_capability() < 89) {
+        from = std::max<std::int64_t>(from, kPrefillBandMinTokens);
+    }
     return from != 0 ? std::optional(static_cast<std::int32_t>(from)) : std::nullopt;
 }
 
@@ -355,6 +361,21 @@ std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
     const int schedule = ring_call_schedule(p, tokens);
     const auto from    = ring_verify_min_tokens(device_class(), p.qtype);
     if (!from || tokens < *from || tokens > ring_pass_tokens(schedule)) return std::nullopt;
+    // NVFP4 with 16-bit activations takes four products a block of 32 values, so the tile leads by
+    // its reading alone: not on Ampere (RTX 3060: +9 to +48 % at 12 to 32 tokens), and not on a K
+    // of an odd count of superblocks, the last of whose pairs is half empty (RTX 4090, 8192x2816:
+    // +2 to +11 %, where 2816x8192 is 2 to 20 % ahead).
+    if (p.qtype == QType::NVFP4 && schedule == kRingExact &&
+        (device_class().compute_capability() < 89 || p.k % 512 != 0)) {
+        return std::nullopt;
+    }
+    // Nor on Ampere for a gate and an up matrix, on 8 bits either: RTX 3060, 12288x4096, -3 and +4
+    // % at 24 and 32 tokens, where the plain calls are 7 to 21 % ahead. RTX 3090, Gemma 4 12B at
+    // eight requests: 110.6 tok/s without the tile, 110.2 with it on every matrix, 113.7 so.
+    if (p.qtype == QType::NVFP4 && p.epilogue == Epilogue::SwiGlu &&
+        device_class().compute_capability() < 89) {
+        return std::nullopt;
+    }
     return ring_supports(p.qtype) ? std::optional(schedule) : std::nullopt;
 }
 
@@ -395,6 +416,9 @@ std::optional<Route> ring_route(std::optional<int> schedule, const Problem& p, c
 // The int8 schedule of a prefill call of `tokens` tokens, where one pass holds it.
 std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) {
     if (!allows_a8(p.policy)) return std::nullopt;
+    // NVFP4's longer calls run on activations of four or sixteen bits, no tile of whose has the
+    // bytes of eight: a prompt's end would read by its chunk's size.
+    if (p.qtype == QType::NVFP4) return std::nullopt;
     const int schedule = heuristic_ring(p, prefill_route_tokens(tokens));
     return tokens <= ring_pass_tokens(schedule) ? std::optional(schedule) : std::nullopt;
 }
@@ -416,7 +440,7 @@ std::optional<Route> ring_prefill_route(const Problem& p, const Weight& w, std::
 
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (!ring_on_device()) return false;
-    if (invariant_routes_active()) return schedule == kRingExact;
+    if (invariant_routes_active()) return schedule == kRingExact && p.qtype != QType::NVFP4;
     if (prefill_routes_active()) return schedule == ring_prefill_schedule(p, tokens);
     const bool followed = weight_walk_rule(device_class()).has_value();
     if (const auto whole = ring_verify_schedule(p, tokens, followed)) return schedule == *whole;

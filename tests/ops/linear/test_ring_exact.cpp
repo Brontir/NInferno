@@ -369,7 +369,16 @@ void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937&
 }
 
 // The fixture's weight; of Q8 a quarter, which the sums hold.
+// NVFP4 over a divisor of the weight.
+qw::PackedWeight nvfp4_weight(int n, int k, std::uint32_t seed, float divisor) {
+    qw::PatternedWeightOptions options;
+    options.weight_scale_divisor = divisor;
+    options.input_scale_divisor  = 1.0F;
+    return qw::make_patterned_weight(QType::NVFP4, n, k, seed, options);
+}
+
 qw::PackedWeight weight_of(QType qtype, int n, int k, std::uint32_t seed) {
+    if (qtype == QType::NVFP4) return nvfp4_weight(n, k, seed, 0.15F);
     qw::PackedWeight w = qw::make_patterned_weight(qtype, n, k, seed);
     if (qtype == QType::Q8_G32_FP16) { qw::scale_values(w, 0.25F); }
     return w;
@@ -378,6 +387,13 @@ qw::PackedWeight weight_of(QType qtype, int n, int k, std::uint32_t seed) {
 // A weight whose codes, scales and d are at their largest together: |W| is `mean`. The bytes of the
 // codes and of the high plane that give the largest are looked for.
 qw::PackedWeight loudest(QType qtype, int n, int k, double mean) {
+    if (qtype == QType::NVFP4) { // codes of 6 and scales of 448
+        qw::PackedWeight w = nvfp4_weight(n, k, 1U, static_cast<float>(6.0 * 448.0 / mean));
+        std::fill_n(w.payload.begin(), w.code_plane_bytes, std::uint8_t{0x77});
+        std::fill_n(w.payload.begin() + static_cast<std::ptrdiff_t>(w.scale_plane_offset),
+                    w.scale_plane_bytes, std::uint8_t{0x7E});
+        return w;
+    }
     qw::PackedWeight best;
     double most       = 0.0;
     const auto filled = [&](int codes, int high, float d) {
@@ -516,22 +532,33 @@ void check_resident(const std::string& name, const qw::PackedWeight& packed) {
     }
 }
 
-constexpr QType kFormats[] = {
-    QType::GGML_Q4_K,  QType::GGML_Q5_K,    QType::GGML_Q6_K,   QType::GGML_Q3_K,
-    QType::GGML_Q2_K,  QType::GGML_IQ4_XS,  QType::GGML_IQ4_NL, QType::GGML_IQ3_XXS,
-    QType::GGML_IQ3_S, QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_S,
-    QType::GGML_IQ1_S, QType::GGML_IQ1_M,   QType::GGML_Q4_0,   QType::Q8_G32_FP16};
+constexpr QType kFormats[] = {QType::GGML_Q4_K,    QType::GGML_Q5_K,    QType::GGML_Q6_K,
+                              QType::GGML_Q3_K,    QType::GGML_Q2_K,    QType::GGML_IQ4_XS,
+                              QType::GGML_IQ4_NL,  QType::GGML_IQ3_XXS, QType::GGML_IQ3_S,
+                              QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS,  QType::GGML_IQ2_S,
+                              QType::GGML_IQ1_S,   QType::GGML_IQ1_M,   QType::GGML_Q4_0,
+                              QType::Q8_G32_FP16,  QType::NVFP4};
 
 // The bytes themselves, held from one release to the next: every format's values of a fixed weight
 // and activation, as one number. Another number is another arithmetic, and other answers of
 // --activations exact: a change to be made knowingly.
 constexpr std::uint64_t kPromised = 0xD09FEDCAB21C7A4DU;
+// NVFP4's, and those of the formats before it.
+constexpr std::uint64_t kPromisedNvfp4 = 0x41E1DDB9E08EECA3U;
 
 void check_promise() {
     constexpr int kTokens = 4, kRows = 48, kWidth = 5 * kStage;
     std::uint64_t digest = 14695981039346656037U; // FNV-1a, a value at a time
     std::mt19937 rng(20261224U);
+    const auto held = [&](std::uint64_t promised) {
+        if (digest == promised) return;
+        std::ostringstream text;
+        text << "the arithmetic's values are 0x" << std::hex << digest << ", not the promised 0x"
+             << promised;
+        fail(text.str());
+    };
     for (const QType q : kFormats) {
+        if (q == QType::NVFP4) held(kPromised);
         Bits x(static_cast<std::size_t>(kTokens) * kWidth);
         for (std::uint16_t& v : x) {
             const unsigned exponent = 120U + rng() % 11U;
@@ -543,12 +570,7 @@ void check_promise() {
             digest = (digest ^ qw::detail::float_bits(v)) * 1099511628211U;
         }
     }
-    if (digest != kPromised) {
-        std::ostringstream text;
-        text << "the arithmetic's values are 0x" << std::hex << digest << ", not the promised 0x"
-             << kPromised;
-        fail(text.str());
-    }
+    held(kPromisedNvfp4);
 }
 
 } // namespace
@@ -580,7 +602,7 @@ int main() {
     for (const QType q : kFormats) {
         if (!generic::ring_supports(q)) continue;
         const std::string name(format_facts(q).name);
-        check_resident(name, qw::make_patterned_weight(q, 64, 2 * kStage, 1U));
+        check_resident(name, weight_of(q, 64, 2 * kStage, 1U));
         constexpr int kTokens = 72;
         for (const int least : {3, 4, 11}) { // odd, even, odd; one tile of rows first
             const int k              = (least + 2 * pick(rng, 0, 4)) * kStage;

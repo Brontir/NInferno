@@ -69,6 +69,8 @@ std::array<std::int32_t, 3> plane_bytes_of(WeightCodec codec) {
         const std::int32_t blocks = kRingStageK / f.block_values;
         return {f.planes.code * blocks, f.planes.high * blocks, f.planes.scale * blocks};
     }
+    // Its scales lie in tiles of 128 rows (nvfp4_scale_offset), which no walk by rows follows.
+    if (codec == WeightCodec::Nvfp4) return {kRingStageK / 2, 0, 0};
     if (codec == WeightCodec::Q8) return {kRingStageK, 0, kRingStageK / 32 * 2}; // q8_g32_fp16
     throw std::invalid_argument("generic ring: a format of unknown planes");
 }
