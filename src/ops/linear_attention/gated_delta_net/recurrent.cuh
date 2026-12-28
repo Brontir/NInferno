@@ -9,6 +9,7 @@
 #include <cuda_bf16.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail::gated_delta_net {
 
@@ -177,9 +178,9 @@ __device__ __forceinline__ RawGatePair load_record_gate(const uint2* gate, std::
 
 // `key` is raw when Normalize: the unit key is key * inv, folded into the reduced products and
 // into the rank-one step.
-template <bool Normalize>
+template <bool Normalize, class Value>
 __device__ __forceinline__ void apply_gdn_transition(float (&state)[kDvPerWarp][kQkPerLane],
-                                                     const float (&key)[kQkPerLane], float v_local,
+                                                     const float (&key)[kQkPerLane], Value v_local,
                                                      float g, float beta) {
     const float alpha = expf(g);
     float partial[kDvPerWarp];
@@ -187,7 +188,14 @@ __device__ __forceinline__ void apply_gdn_transition(float (&state)[kDvPerWarp][
 
 #pragma unroll
     for (int r = 0; r < kDvPerWarp; ++r) {
-        const float v_r   = __shfl_sync(0xffffffff, v_local, r, kWarpSize);
+        float v_r;
+        if constexpr (std::is_same_v<Value, float>) {
+            v_r = __shfl_sync(0xffffffff, v_local, r, kWarpSize);
+        } else {
+            static_assert(kDvPerWarp == 4);
+            const float2 pair = bf16x2_to_float2(v_local.pair[r / 2]);
+            v_r               = r % 2 == 0 ? pair.x : pair.y;
+        }
         const float delta = beta * (v_r - alpha * (partial[r] * inv));
         const float step  = delta * inv;
 
@@ -198,10 +206,8 @@ __device__ __forceinline__ void apply_gdn_transition(float (&state)[kDvPerWarp][
 
 template <bool Normalize>
 __device__ __forceinline__ void readout_and_store(float (&state)[kDvPerWarp][kQkPerLane],
-                                                  const __nv_bfloat16* query, __nv_bfloat16* output,
-                                                  std::uint32_t dqk_base, std::uint32_t dv_base,
-                                                  int lane, float scale) {
-    const RawQkLane q = load_raw_qk_lane(query, dqk_base);
+                                                  const RawQkLane& q, __nv_bfloat16* output,
+                                                  std::uint32_t dv_base, int lane, float scale) {
     float partial[kDvPerWarp];
     const float factor = reduce_rows_and_norm<Normalize>(state, q.value, partial) * scale;
 
@@ -246,9 +252,9 @@ struct OutputEffects {
     __device__ __forceinline__ static void
     publish_output(float (&state)[kDvPerWarp][kQkPerLane], const Access& access,
                    const RecurrentCoordinates& coord, std::int32_t token) {
-        readout_and_store<NormalizeInputs>(state, access.query_ptr(coord, token),
-                                           access.output_ptr(coord, token), coord.dqk_base,
-                                           coord.dv_base, coord.lane, access.scale);
+        readout_and_store<NormalizeInputs>(
+            state, load_raw_qk_lane(access.query_ptr(coord, token), coord.dqk_base),
+            access.output_ptr(coord, token), coord.dv_base, coord.lane, access.scale);
     }
 };
 
@@ -377,7 +383,7 @@ struct BatchUpdateAccess {
     }
 };
 
-// A direct call of two tokens or more (an `exact` prefill, or a short fast-mode call outside
+// A staged call of two tokens or more (an `exact` prefill, or a short fast-mode call outside
 // prefill) streams its inputs through two shared-memory windows of
 // kDirectStageTokens tokens: the next window's q, k, this CTA's value rows and the gates are copied
 // with cp.async while the current one runs. run_recurrent_sequence otherwise loads each token's
@@ -526,8 +532,51 @@ __global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
     store_state_tile(state, access.state_write_base(coord), coord);
 }
 
-// The direct recurrence over two staged windows (DirectStage). Launched for calls of
-// kDirectStageMinTokens tokens or more; decode's one-token calls keep recurrent_bf16_direct_kernel.
+template <bool NormalizeInputs, class StateT, int T>
+__global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
+    recurrent_bf16_register_kernel(const __nv_bfloat16* __restrict__ q,
+                                   const __nv_bfloat16* __restrict__ k,
+                                   const __nv_bfloat16* __restrict__ v, const float* __restrict__ g,
+                                   const float* __restrict__ beta,
+                                   const StateT* __restrict__ state_read,
+                                   StateT* __restrict__ state_write,
+                                   __nv_bfloat16* __restrict__ out, std::int32_t width,
+                                   head_map heads, float scale) {
+    const DirectAccess<StateT> access{q,           k,   v,     g,     beta, state_read,
+                                      state_write, out, heads, width, scale};
+    const RecurrentCoordinates coord = access.coordinates();
+    __align__(16) float state[kDvPerWarp][kQkPerLane];
+    load_state_tile(state, access.state_read_base(coord), coord);
+    // Launched as a programmatic dependent of the conv where the device has PDL. The state is the
+    // previous call's (written two or more kernels ago; a launch right after the one that wrote it
+    // is a plain one, DeviceExecutionView::state_loads_early); q, k, v, g and beta are this call's.
+    // In a plain launch the wait returns at once.
+    pdl::wait_for_dependencies();
+    // Issue this warp's independent reads before the serial state updates. Each
+    // lane needs all four values, so it can load a single aligned word pair.
+    static_assert(T >= 2 && T <= 6);
+    RawQkLane key[T], query[T];
+    RawGatePair gate[T];
+    Bf16x4Pack value[T];
+#pragma unroll
+    for (int t = 0; t < T; ++t) {
+        key[t]   = load_raw_qk_lane(access.key_ptr(coord, t), coord.dqk_base);
+        query[t] = load_raw_qk_lane(access.query_ptr(coord, t), coord.dqk_base);
+        gate[t]  = access.load_gate(coord, t);
+        value[t] = load_vec<Bf16x4Pack>(access.value_ptr(coord, t) + coord.dv_base);
+    }
+#pragma unroll
+    for (int t = 0; t < T; ++t) {
+        apply_gdn_transition<NormalizeInputs>(state, key[t].value, value[t], gate[t].g,
+                                              gate[t].beta);
+        if (t == T - 1) store_state_tile(state, access.state_write_base(coord), coord);
+        readout_and_store<NormalizeInputs>(state, query[t], access.output_ptr(coord, t),
+                                           coord.dv_base, coord.lane, scale);
+    }
+}
+
+// The direct recurrence over two staged windows (DirectStage). Used when a multi-token
+// call does not take the register path.
 inline constexpr int kDirectStageMinTokens = 2;
 
 template <bool NormalizeInputs, class StateT = float>

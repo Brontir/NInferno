@@ -1573,6 +1573,42 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
   32K (cold L2), QSA ~1.5x slower (select latency).
 
+### CW240. Keep short Gated DeltaNet recurrent windows in registers
+
+Replace the two shared-memory windows at widths 2–6 with a warp-local register window. Load all
+independent keys, queries, gates and aligned BF16 value quartets before the serial state
+updates. Publish state after the last update, ahead of the independent final readout. The
+fallback handles longer calls. Keep the dependency wait and the exact operation order for both
+normalized and raw Q/K.
+
+The output and the entire stored state were compared byte for byte with be4cf0f8b before timing.
+Raw and normalized Q/K, FP16, BF16 and FP32 state storage, 16 Q/K heads with 32 and 48 value
+heads and additional grouped geometries are included. No model-level timing. The public tests
+include the transition back to staged execution at seven columns. The batch/slot kernel and
+chunked route do not use this optimization.
+
+Synthetic BF16 activations, generated nonzero state and independent gate inputs. Two paired
+A/B/B/A sweeps per GPU with the order of widths reversed on the second sweep. Each leg uses the
+median of seven warmed CUDA Graph replays with 32 calls. Compare standalone recurrent kernels
+with identical state inputs and separate output buffers, without a concurrent projection or PDL
+producer.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 8.902 | 7.669 | 1.161× | 0.988× | 381/420 |
+| RTX 2080 Ti | 8.839 | 7.351 | 1.202× | 1.050× | 420/420 |
+| RTX 3090 | 6.257 | 5.455 | 1.147× | 0.983× | 394/420 |
+| RTX 4060 Ti | 7.259 | 6.425 | 1.130× | 1.054× | 420/420 |
+| RTX 4070 Ti | 5.186 | 4.569 | 1.135× | 1.051× | 420/420 |
+| RTX 4070 Ti SUPER | 4.666 | 4.082 | 1.143× | 1.057× | 420/420 |
+| RTX 4090 | 3.471 | 2.993 | 1.160× | 1.019× | 414/420 |
+| RTX 5070 Ti | 4.334 | 3.705 | 1.170× | 1.029× | 415/420 |
+| RTX 5090 | 3.189 | 2.679 | 1.190× | 0.972× | 413/420 |
+| All targets | 5.437 | 4.688 | 1.160× | 0.972× | 3697/3780 |
+| FP32 state | 5.843 | 5.122 | 1.141× | 0.972× | 1211/1260 |
+| BF16 state | 5.293 | 4.557 | 1.161× | 0.990× | 1242/1260 |
+| FP16 state | 5.195 | 4.415 | 1.177× | 0.989× | 1244/1260 |
+
 ### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather

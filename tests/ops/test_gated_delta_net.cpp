@@ -1036,6 +1036,12 @@ int main() {
     failures += run_case({"27b recurrent", 16, 48, 1, true}, 12001U, InputPattern::Ordinary, true);
     failures += run_case({"27b recurrent", 16, 48, 7, false}, 12007U);
     failures += run_case({"35b recurrent", 16, 32, 15, true}, 12015U);
+    for (int width = 2; width <= 7; ++width) {
+        for (bool normalize : {false, true}) {
+            failures += run_case({"register recurrence", 5, 15, width, normalize}, 17240U + width,
+                                 InputPattern::Ordinary, !normalize);
+        }
+    }
 
     struct Geometry {
         const char* name;
@@ -1125,6 +1131,8 @@ int main() {
         failures +=
             rounded_state_oracle_case({"27b", 16, 48, 0, true}, 17101U, {1024, 1024, 17}, dtype);
         failures += rounded_state_oracle_case({"35b-a3b", 16, 32, 0, true}, 17102U, {2048}, dtype);
+        failures += rounded_state_oracle_case({"register windows", 16, 32, 0, false}, 17241U,
+                                              {2, 3, 4, 5, 6, 7}, dtype);
         failures += rounded_state_oracle_case({"35b-a3b raw", 16, 32, 0, false}, 17103U,
                                               {15, 17, 7, 100, 33}, dtype);
     }

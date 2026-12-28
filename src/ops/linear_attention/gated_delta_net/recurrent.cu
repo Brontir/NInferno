@@ -60,10 +60,31 @@ void launch_recurrent_direct_fixed(const Tensor& q, const Tensor& k, const Tenso
     auto* sw       = static_cast<StateT*>(state_write.data);
     auto* op       = static_cast<__nv_bfloat16*>(out.data);
     // Where the device has PDL the state loads go out under the previous kernel's tail. A call of
-    // several tokens streams its inputs through shared memory; the one-token decode call does not.
-    const auto kernel = q.ne[2] >= kDirectStageMinTokens
-                            ? recurrent_bf16_staged_kernel<NormalizeQK, StateT>
-                            : recurrent_bf16_direct_kernel<NormalizeQK, StateT>;
+    // two to six tokens keeps its aligned inputs in registers. Larger calls use shared memory.
+    auto kernel = q.ne[2] >= kDirectStageMinTokens
+                      ? recurrent_bf16_staged_kernel<NormalizeQK, StateT>
+                      : recurrent_bf16_direct_kernel<NormalizeQK, StateT>;
+    if (reinterpret_cast<std::uintptr_t>(vp) % alignof(Bf16x4Pack) == 0) {
+        switch (q.ne[2]) {
+        case 2:
+            kernel = recurrent_bf16_register_kernel<NormalizeQK, StateT, 2>;
+            break;
+        case 3:
+            kernel = recurrent_bf16_register_kernel<NormalizeQK, StateT, 3>;
+            break;
+        case 4:
+            kernel = recurrent_bf16_register_kernel<NormalizeQK, StateT, 4>;
+            break;
+        case 5:
+            kernel = recurrent_bf16_register_kernel<NormalizeQK, StateT, 5>;
+            break;
+        case 6:
+            kernel = recurrent_bf16_register_kernel<NormalizeQK, StateT, 6>;
+            break;
+        default:
+            break;
+        }
+    }
     CUDA_CHECK(pdl::launch({grid, block, 0, stream},
                            device_class().features.pdl && state_loads_early, false, kernel, qp, kp,
                            vp, gp, bp, sr, sw, op, q.ne[2], heads, scale));
