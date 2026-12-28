@@ -361,6 +361,14 @@ std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
     const int schedule = ring_call_schedule(p, tokens);
     const auto from    = ring_verify_min_tokens(device_class(), p.qtype);
     if (!from || tokens < *from || tokens > ring_pass_tokens(schedule)) return std::nullopt;
+    // NVFP4 with 16-bit activations takes four products a block of 32 values, so the tile leads by
+    // its reading alone: not on Ampere (RTX 3060: +9 to +48 % at 12 to 32 tokens), and not on a K
+    // of an odd count of superblocks, the last of whose pairs is half empty (RTX 4090, 8192x2816:
+    // +2 to +11 %, where 2816x8192 is 2 to 20 % ahead).
+    if (p.qtype == QType::NVFP4 && schedule == kRingExact &&
+        (device_class().compute_capability() < 89 || p.k % 512 != 0)) {
+        return std::nullopt;
+    }
     return ring_supports(p.qtype) ? std::optional(schedule) : std::nullopt;
 }
 
