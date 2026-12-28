@@ -500,8 +500,7 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
             keys[item] =
                 v < token_domain ? sampling_bf16_tile_sort_key(logits[base + v], tile_index) : 0u;
         }
-        sampling_store_bf16_tile_topk(keys, cap, tile_start, workspace, col, partial,
-                                      topk_storage.bf16);
+        sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.bf16);
         return;
     }
 
@@ -521,31 +520,26 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
         col <= extent
             ? SamplingRoundPrefix{row_drafts, col}
             : SamplingRoundPrefix{row_drafts, sides.parent(row, cols, col), row_drafts[col - 1]};
-#pragma unroll
-    for (int item = 0; item < kSamplerItemsPerThread; ++item) {
-        const int v = tile_start + item * blockDim.x + threadIdx.x;
-        if (v < token_domain) {
-            const __nv_bfloat16 raw = logits[base + v];
-            keys[item]              = sampling_sort_key(
-                sampling_staged_logit(__bfloat162float(raw), v, cfg, stage, tile_start, prefix), v);
-        } else {
-            keys[item] = 0ull;
-        }
-    }
+    sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys, prefix);
     if (greedy) {
         unsigned long long best = keys[0];
 #pragma unroll
         for (int item = 1; item < kSamplerItemsPerThread; ++item) {
             if (keys[item] > best) { best = keys[item]; }
         }
-        best = sampling_block_max_key(best, greedy_warp_keys);
+        best = sampling_tile_max(best, greedy_warp_keys);
         if (threadIdx.x == 0) {
             const int off               = sampling_partial_offset(workspace, col, partial, 0);
             workspace.partial_keys[off] = best;
         }
         return;
     }
-    sampling_store_tile_topk(keys, cap, workspace, col, partial, topk_storage.fp32);
+    // A short FP32 list costs fewer exchanges by the speculative warp ballot path.
+    if (cap <= 32) {
+        sampling_store_tile_topk(keys, cap, workspace, col, partial, topk_storage.small);
+    } else {
+        sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.fp32);
+    }
 }
 
 template <bool SparseProposal>
