@@ -58,11 +58,21 @@ bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp, bool 
     }
     CUDA_CHECK(cudaMemsetAsync(state.tail_storage.p, 0, state.tail_storage.bytes, device.stream));
     CUDA_CHECK(cudaMemsetAsync(state.token_history.data, 0, tokens.size() * 4, device.stream));
-    ex::qwen4_state_load(state, ids, Tensor(dst.p, DType::I32, {slots}), slots, device.stream, mtp);
+    auto dst_slots = to_device_i32({1, 0, -1, 3});
+    if (decode) {
+        ex::qwen4_decode_state_load(state, ids, static_cast<const std::int32_t*>(dst_slots.p),
+                                    Tensor(dst.p, DType::I32, {slots}), slots, device.stream);
+    } else {
+        ex::qwen4_state_load(state, ids, Tensor(dst.p, DType::I32, {slots}), slots, device.stream,
+                             mtp);
+    }
     device.synchronize();
     const auto actual = from_device<std::int32_t>(state.token_history.data, tokens.size());
     for (int i = 0; i < 2 * slots; ++i) {
-        const int expected = !mtp && (i / 2 == 2 || i / 2 == 0) ? tokens[i] : 0;
+        const int restored = decode ? 1 : 2;
+        const int expected = !mtp && (i / 2 == restored || i / 2 == 0)
+                                 ? tokens[i / 2 == restored ? 4 + i % 2 : i]
+                                 : 0;
         if (actual[i] != expected) return false;
     }
     for (int l = 0; l < layers; ++l) {

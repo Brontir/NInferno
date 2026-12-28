@@ -902,8 +902,7 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
             const auto* source = static_cast<const std::int32_t*>(linear_state_source_slots.data);
             const auto* destination =
                 static_cast<const std::int32_t*>(linear_state_destination_slots.data);
-            qwen4_ple_move_slots(q4_state(), source, destination, batch, stream);
-            qwen4_state_load(q4_state(), destination, kv_table_rows, batch, stream);
+            qwen4_decode_state_load(q4_state(), source, destination, kv_table_rows, batch, stream);
             const Qwen4PleCall call =
                 qwen4_chain_call(ids, 1, batch, linear_state_destination_slots, nullptr);
             const Tensor committed = q4_state().ones.slice(0, 0, batch);

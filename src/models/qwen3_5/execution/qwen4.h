@@ -109,6 +109,12 @@ void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
                           const std::int32_t* destination, std::int32_t sequences,
                           cudaStream_t stream);
 
+// Copy each slot to its destination and restore decode metadata directly
+// from its source. Distinct destinations cannot alias other sources.
+void qwen4_decode_state_load(Qwen4RuntimeState& state, const std::int32_t* source,
+                             const std::int32_t* destination, const Tensor& rows,
+                             std::int32_t sequences, cudaStream_t stream);
+
 // A plain decode advances the two-token history at each slot before storing the
 // trunk state. tokens: one device I32 per sequence.
 void qwen4_decode_state_store(Qwen4RuntimeState& state, const std::int32_t* slots,

@@ -2342,3 +2342,36 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.996 → 1.381 | 1.446× | 2.053 → 1.413 | 1.453× | 1.412× |
 
 - **Decision.** The only caller of advance_tokens_kernel has a single token per sequence. A single thread now publishes the new ID and its predecessor to both working history and the persistent slot. Other CTAs store their QSA tails as before. The verify, MTP and prefill paths retain the original store semantics. Checked the entire persistent plane and working token, key and position buffers against a CPU layout oracle, inactive rows, permuted slots and both RoPE layouts.
+
+### WFX07. Restore Qwen4 decode tails directly from the source slot
+- **Regime.** The decode entrance moves an entire slot, then loads
+  its token history and per-layer QSA tails into working storage.
+  The source slot remains immutable while the destination is prepared.
+- **Law.** Restore the tails and token history from source while
+  independent CTAs copy the persistent plane. Same-slot decodes skip
+  all copy work. Avoid the intermediate history write and launch.
+- **Frozen prediction.** 1.1–1.6× over separate move and split state
+  load for H=2048,2560, B=1–8, both same and moved sources.
+- **Acceptance.** Exact entire state and both working layouts. Require
+  ≥1.05× on multiple generations, no reliable losses above 3%.
+- **Observed.** Decode movement and trunk restore.
+  All active cells across both sweeps have a geometric mean of 1.333×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the move kernel followed by #1855 split state restoration. Last column
+  is the minimum ratio across all 54 timed cells including controls for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H2048 B1 same (μs) | A/B | H2560 B4 moved (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.092 → 2.368 | 1.306× | 5.592 → 4.040 | 1.384× | 1.036× |
+| RTX 2080 Ti | 2.578 → 1.978 | 1.304× | 4.518 → 3.209 | 1.408× | 1.106× |
+| RTX 3090 | 2.382 → 1.895 | 1.257× | 4.238 → 3.024 | 1.401× | 1.122× |
+| RTX 4060 Ti | 1.822 → 1.424 | 1.279× | 3.958 → 3.155 | 1.255× | 1.058× |
+| RTX 4070 Ti | 1.808 → 1.440 | 1.256× | 3.339 → 2.479 | 1.347× | 1.118× |
+| RTX 4070 Ti SUPER | 1.862 → 1.466 | 1.271× | 3.567 → 2.688 | 1.327× | 1.123× |
+| RTX 4090 | 1.992 → 1.552 | 1.284× | 3.360 → 2.352 | 1.429× | 1.266× |
+| RTX 5070 Ti | 1.881 → 1.530 | 1.229× | 3.544 → 2.681 | 1.322× | 1.141× |
+| RTX 5090 | 1.924 → 1.540 | 1.249× | 3.620 → 2.401 | 1.508× | 1.229× |
+
+- **Decision.** Load the trunk tails and working token history from each immutable source slot while other CTAs copy the persistent plane to the destination. Same-slot copies return immediately. Preserve the existing requirement that a destination cannot overwrite a different sequence's source. Configurations with more than 65535 - 16 trunk layers use separate launches to respect the grid limit. Verify and speculative commit retain their own paths. An earlier stand-alone attempt to resize only the copy grid lost on same-slot calls and was discarded. Checked the entire persistent plane and working token, key and position buffers against a CPU layout oracle, same-slot, mixed and fully moved sequences, with and without tails.

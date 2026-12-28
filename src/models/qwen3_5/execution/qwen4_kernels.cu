@@ -37,16 +37,34 @@ struct SyncArgs {
     int axes;
     bool tokens_too;
     const std::int32_t* decode_tokens;
+    const std::int32_t* source_slots;
 };
 
-template <bool Store, bool Split, bool Decode = false>
+template <bool Store, bool Split, bool Decode = false, bool Move = false>
 __global__ void state_sync_kernel(SyncArgs a) {
     const int b    = blockIdx.x;
     const int slot = a.slots[b];
     const int row  = a.rows[b];
     if (slot < 0) return;
+    const int source = Move ? a.source_slots[b] : slot;
+    if constexpr (Move) {
+        if (source < 0) return;
+        // Copy the whole plane, while the metadata blocks consume the source.
+        const int layers = max(1, a.layer_end);
+        if (blockIdx.y >= layers) {
+            if (source == slot) return;
+            const auto* from = reinterpret_cast<const float4*>(a.plane + source * a.slot_stride);
+            auto* to         = reinterpret_cast<float4*>(a.plane + slot * a.slot_stride);
+            for (std::int64_t i = (blockIdx.y - layers) * blockDim.x + threadIdx.x;
+                 i < a.slot_stride / 4; i += std::int64_t(gridDim.y - layers) * blockDim.x)
+                to[i] = from[i];
+            return;
+        }
+        if (row < 0 && source != slot && blockIdx.y == 0 && threadIdx.x < 2)
+            a.tokens[2 * slot + threadIdx.x] = a.tokens[2 * source + threadIdx.x];
+    }
     auto* aux =
-        reinterpret_cast<std::byte*>(a.plane + std::int64_t(slot) * a.slot_stride + a.aux_offset);
+        reinterpret_cast<std::byte*>(a.plane + std::int64_t(source) * a.slot_stride + a.aux_offset);
     auto* aux_tokens = reinterpret_cast<std::int32_t*>(aux);
     if constexpr (Decode) {
         // A single thread owns the old newest token and both stores, including
@@ -347,10 +365,11 @@ void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_
 
 namespace {
 
-template <bool Store, bool Decode = false>
+template <bool Store, bool Decode = false, bool Move = false>
 void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
                 std::int32_t sequences, std::int32_t axes, bool mtp, cudaStream_t stream,
-                const std::int32_t* decode_tokens = nullptr) {
+                const std::int32_t* decode_tokens = nullptr,
+                const std::int32_t* source_slots  = nullptr) {
     if (state.conv_history.data == nullptr || state.token_history.data == nullptr) {
         throw std::logic_error("Qwen4 state is unbound");
     }
@@ -360,6 +379,7 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
     }
     const std::int32_t rows_n = state.tail_rows;
     SyncArgs a{};
+    a.source_slots  = source_slots;
     a.decode_tokens = decode_tokens;
     a.plane        = static_cast<float*>(state.conv_history.data);
     a.slot_stride  = std::int64_t(state.conv_history.ne[0]) * state.conv_history.ne[1];
@@ -379,7 +399,10 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
     // Distinct layers occupy disjoint key and position ranges. Block
     // zero also handles the token history, even without any tails.
     const int layers = std::clamp(a.layer_end - a.layer_begin, 1, 65535);
-    if (layers > 1) {
+    if constexpr (Move) {
+        state_sync_kernel<false, true, false, true>
+            <<<dim3(sequences, layers + 16), 256, 0, stream>>>(a);
+    } else if (layers > 1) {
         state_sync_kernel<Store, true, Decode><<<dim3(sequences, layers), 256, 0, stream>>>(a);
     } else {
         state_sync_kernel<Store, false, Decode><<<sequences, 256, 0, stream>>>(a);
@@ -427,6 +450,20 @@ void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
         source, destination, static_cast<float*>(state.conv_history.data), stride,
         static_cast<std::int32_t*>(state.token_history.data));
     CUDA_CHECK(cudaGetLastError());
+}
+
+void qwen4_decode_state_load(Qwen4RuntimeState& state, const std::int32_t* source,
+                             const std::int32_t* destination, const Tensor& rows,
+                             std::int32_t sequences, cudaStream_t stream) {
+    // A fused grid reserves sixteen y stripes for slot copying. Compare before
+    // adding to stay within the signed host range and the CUDA grid limit.
+    if (state.trunk_layers > 65535 - 16) {
+        qwen4_ple_move_slots(state, source, destination, sequences, stream);
+        qwen4_state_load(state, destination, rows, sequences, stream);
+        return;
+    }
+    state_sync<false, false, true>(state, destination, rows, sequences, 3, false, stream, nullptr,
+                                   source);
 }
 
 void qwen4_decode_state_store(Qwen4RuntimeState& state, const std::int32_t* slots,
