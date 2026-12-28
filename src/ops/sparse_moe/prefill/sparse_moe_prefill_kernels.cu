@@ -438,6 +438,64 @@ __device__ __forceinline__ int sparse_moe_block_inclusive_scan(int value, int* t
     return running + (warp == 0 ? 0 : totals[warp - 1]);
 }
 
+// Two waves of assignments and at most eight tile rows. Both the total
+// assignments and job count fit in 16 bits, including the inclusive endpoint.
+constexpr int kIndexedRouteTiles = 2 * kExperts / (kTopK * kSparseMoeRouteTileTokens);
+
+__global__ __launch_bounds__(kExpertThreads) void sparse_moe_scan_index_kernel(
+    const int* tile_counts, int* __restrict__ tile_bases, int* __restrict__ expert_offsets,
+    int* __restrict__ route_job_experts, int* __restrict__ route_job_columns,
+    int* __restrict__ route_job_count, int route_tiles, int job_bn, int tokens, const int* ids,
+    const int* local_rank, int* packed_index, int* packed_token) {
+    static_assert(kExpertThreads == kExperts && 2 * kExperts < 32768);
+    __shared__ int map[kIndexedRouteTiles * kExperts];
+    __shared__ int totals[kExperts / 32];
+    const int e = static_cast<int>(threadIdx.x);
+    int prior[kIndexedRouteTiles];
+    int count = 0;
+#pragma unroll
+    for (int i = 0; i < kIndexedRouteTiles; ++i) {
+        prior[i] = count;
+        if (i < route_tiles) count += tile_counts[i * kExperts + e];
+    }
+    const int jobs    = (count + job_bn - 1) / job_bn;
+    const int prefix  = sparse_moe_block_inclusive_scan(count + (jobs << 16), totals, e);
+    const int base    = (prefix & 0xffff) - count;
+    const int job     = (prefix >> 16) - jobs;
+    expert_offsets[e] = base;
+#pragma unroll
+    for (int i = 0; i < kIndexedRouteTiles; ++i) {
+        if (i < route_tiles) {
+            const int at   = i * kExperts + e;
+            tile_bases[at] = base + prior[i];
+            map[at]        = base + prior[i];
+        }
+    }
+    // Both output maps alias tile_counts. All count reads and shared bases
+    // must finish before the first map write. Neither map is restrict.
+    const int touched = __syncthreads_count(count > 0);
+    if (e == kExperts - 1) {
+        expert_offsets[kExperts] = base + count;
+        route_job_count[0]       = job + jobs;
+        route_job_count[1]       = touched;
+    }
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int at = e + i * kExpertThreads;
+        if (at < tokens * kTopK) {
+            const int token      = at / kTopK;
+            const int tile       = token / kSparseMoeRouteTileTokens;
+            const int packed     = map[tile * kExperts + ids[at]] + local_rank[at];
+            packed_index[at]     = packed;
+            packed_token[packed] = token;
+        }
+    }
+    for (int j = 0; j < jobs; ++j) {
+        route_job_experts[job + j] = e;
+        route_job_columns[job + j] = j * job_bn;
+    }
+}
+
 // Selection, scan and index as one kernel. Only correct for a single route tile, which is what the
 // launch checks: with route_tiles == 1 the tile-local ranks this writes are the global ones.
 __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_small_route_kernel(
@@ -2009,7 +2067,14 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
         const int routed_down_work   = max_route_jobs * (kHidden / kExpertBM);
         const int routed_gate_blocks = std::min(routed_gate_work, kPrefillMaxBlocks);
         const int routed_down_blocks = std::min(routed_down_work, kPrefillMaxBlocks);
-        if (!fused_route) {
+        const bool index_in_scan =
+            needs_packed_token && !adaptive && !fused_route && route_tiles <= kIndexedRouteTiles;
+        if (index_in_scan) {
+            sparse_moe_scan_index_kernel<<<1, kExpertThreads, 0, stream>>>(
+                tile_counts, tile_bases, offsets, route_job_experts, route_job_columns,
+                route_job_count, route_tiles, route_job_bn, tokens, ids, local_rank, packed_index,
+                packed_token);
+        } else if (!fused_route) {
             // One, two or four contiguous partitions of the tile history.
             // Unit-stride loads per expert row at every partition count.
             const int segments     = route_tiles <= 16 ? 1 : route_tiles <= 64 ? 2 : 4;
@@ -2042,7 +2107,7 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
                     scores, ids, alpha, shared_scale, local_rank, tile_counts, tile_bases, offsets,
                     route_job_experts, route_job_columns, route_job_count, packed_index,
                     packed_token, route_job_bn, tokens);
-            } else {
+            } else if (!index_in_scan) {
                 sparse_moe_prefill_index_kernel<false><<<index_blocks, kExpertThreads, 0, stream>>>(
                     ids, local_rank, packed_index, tile_bases, packed_token, assignments, nullptr);
             }
