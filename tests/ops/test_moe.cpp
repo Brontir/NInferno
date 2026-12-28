@@ -1625,17 +1625,19 @@ const char* qname(QType q) {
     }
 }
 
-// Cover both static fan-ins and adjacent dynamic values. The last CTA has
-// just one live vector. Expert slots are deliberately out of order.
-int check_combine_order() {
+// Static fan-ins and adjacent dynamic values. Expert slots are deliberately
+// out of order. Exercise store, shared and gated shared with and without a residual.
+int check_combine_order(int tokens, int hidden) {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
     DeviceContext context;
-    constexpr int tokens = 3, hidden = 520;
-    for (const int k : {1, 2, 3, 4, 6, 8, 12}) {
+    for (const int k : {1, 2, 3, 4, 6, 7, 8, 9, 12}) {
         const int slots = tokens * k;
         std::vector<std::uint16_t> y(slots * hidden), out(tokens * hidden), expected(out.size());
-        std::vector<std::uint16_t> shared(out.size()), gate(tokens, to_bf16(0.0));
+        std::vector<std::uint16_t> shared(out.size()), gate(tokens);
+        // Sigmoid(0) is 1/2, and sigmoid(32) rounds to 1 in FP32.
+        // Vary the logit by token without depending on CPU vs GPU exp rounding.
+        for (int t = 0; t < tokens; ++t) gate[t] = to_bf16(t % 2 == 0 ? 0.0 : 32.0);
         std::vector<int> index(slots);
         std::vector<float> weights(slots);
         for (int i = 0; i < slots; ++i) {
@@ -1653,7 +1655,9 @@ int check_combine_order() {
             return b;
         };
         auto dy = upload(y), di = upload(index), dw = upload(weights), dg = upload(gate);
-        for (int flags = 0; flags < 4; ++flags) {
+        for (int flags = 0; flags < 6; ++flags) {
+            const bool with_shared = flags >= 2;
+            const bool gated       = (flags & 2) != 0;
             for (int i = 0; i < tokens * hidden; ++i) {
                 shared[i] = to_bf16((i % 5 - 2) * 0.25);
                 out[i]    = to_bf16((i % 11 - 5) * 0.03125);
@@ -1664,7 +1668,10 @@ int check_combine_order() {
                         static_cast<float>(from_bf16(y[index[at] * hidden + i % hidden]));
                     sum = std::fma(weights[at], x, sum);
                 }
-                if (flags & 2) sum = std::fma(0.5f, static_cast<float>(from_bf16(shared[i])), sum);
+                if (with_shared) {
+                    const float scale = gated && gate[i / hidden] == 0 ? 0.5f : 1.0f;
+                    sum = std::fma(scale, static_cast<float>(from_bf16(shared[i])), sum);
+                }
                 if (flags & 1) sum += static_cast<float>(from_bf16(out[i]));
                 expected[i] = to_bf16(sum);
             }
@@ -1672,8 +1679,8 @@ int check_combine_order() {
             const moe::CombineArgs args{dy.p,
                                         static_cast<const int*>(di.p),
                                         static_cast<const float*>(dw.p),
-                                        flags & 2 ? ds.p : nullptr,
-                                        flags & 2 ? dg.p : nullptr,
+                                        with_shared ? ds.p : nullptr,
+                                        gated ? dg.p : nullptr,
                                         result.p,
                                         hidden,
                                         k,
@@ -1686,7 +1693,8 @@ int check_combine_order() {
                   "combine");
             context.synchronize();
             if (out != expected) {
-                std::cerr << "slot combine mismatch at k=" << k << " flags=" << flags << '\n';
+                std::cerr << "slot combine mismatch at T=" << tokens << " H=" << hidden
+                          << " k=" << k << " flags=" << flags << '\n';
                 return 1;
             }
         }
@@ -3008,7 +3016,14 @@ int main(int argc, char** argv) {
     try {
         if (runs("layers")) failures += check_expected_bytes();
         if (runs("layers")) failures += check_told_bytes();
-        if (runs("layers")) failures += check_combine_order();
+        if (runs("layers")) {
+            // Partial CTA, decode, and both sides of the 96-CTA boundary.
+            // Cross it once by adding a token and once by adding eight columns.
+            for (const auto& [tokens, hidden] :
+                 {std::pair{3, 520}, {1, 2048}, {16, 2816}, {17, 2816}, {24, 2048}, {24, 2056}}) {
+                failures += check_combine_order(tokens, hidden);
+            }
+        }
         if (runs("layers")) failures += check_short_plan();
         if (runs("layers")) failures += check_router_route();
         // 1. Random geometries in every expert format.
