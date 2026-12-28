@@ -2435,3 +2435,48 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 264 | 3.84 | 2.28 | 1.537 | 1.728 | 3.895 |
 | 5070 Ti | 264 | 3.99 | 2.46 | 1.504 | 1.641 | 3.970 |
 | 5090 | 264 | 4.02 | 2.43 | 1.488 | 1.666 | 4.076 |
+
+### WS72. Dispatch packed DFlash context layers in one grid
+
+- **Regime and law.** A packed K/V projection exposes every layer's
+  column before the first append. For L=2..8 disjoint layers with
+  common geometry, move the layer loop to grid.z. Pass a bounded
+  read-only descriptor array by value. Select each layer's page
+  table or ring uniformly across a block. This removes L-1
+  serialized launches without another host upload or scratch.
+- **Prediction (frozen 2026-12-28).** Against 6711a1a29, expect
+  0.19–0.75x elapsed at 1..16 columns and 0.40–1.05x at 32..128
+  where the original launches fill more of the device. Screen for
+  saturation before adopting the dispatch bound. Check BF16 K and
+  FP16 V at D64/128, G64 at D128, all-local, mixed and all-paged
+  layouts, bias and position changes, full, partial and empty
+  prefixes. Require exact output bytes and >=1.05x per target.
+- **Dispatch correction.** The active packed projection is Dense
+  DFlash, which allocates BF16 keys and FP16 values for both
+  destinations. Keep the synthetic INT8 group out of the shipped
+  code and totals. Qwen's G64 route produces each layer separately.
+- **A/B.** Against the WS70 single BF16 writer per layer
+  (unchanged on WS71). Two ABBA passes per board. Median of
+  nine events, 24 grouped appends per warmed graph through 16
+  columns or eight above. Compare mean A to mean B per cell.
+  All-paged, all-ring and alternating layers. B=1/4/8 and
+  W=1/2/8/16/32/128 up to 128 total columns. Compare full
+  caches including padding before and after mapping changes.
+  The grouped BF16 kernels in the harness and production cubins
+  match byte for byte on sm75/86/89/120a.
+- **Observed.** 8046/8046 at 1.205–8.040x. Full counts alone
+  3726/3726 at 1.205–8.010x. Paged 2232/2232 at 1.205–8.040x,
+  ring 2232/2232 at 1.229–8.010x and mixed groups 3582/3582
+  at 1.219–7.861x. Median times in us.
+
+| GPU | Cells | A us | B us | Min | Median | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| GV100 | 894 | 10.98 | 3.31 | 1.364 | 3.439 | 7.803 |
+| 2080 Ti | 894 | 9.15 | 2.56 | 1.354 | 3.445 | 8.040 |
+| 3090 | 894 | 8.45 | 2.43 | 1.562 | 3.578 | 7.569 |
+| 4060 Ti | 894 | 6.40 | 1.98 | 1.205 | 2.727 | 7.618 |
+| 4070 Ti | 894 | 6.32 | 1.83 | 1.243 | 3.270 | 7.569 |
+| 4070 Ti Super | 894 | 6.58 | 1.92 | 1.286 | 3.248 | 7.286 |
+| 4090 | 894 | 6.79 | 1.92 | 1.482 | 3.634 | 7.496 |
+| 5070 Ti | 894 | 7.13 | 2.03 | 1.399 | 3.292 | 7.645 |
+| 5090 | 894 | 7.40 | 2.09 | 1.524 | 3.729 | 7.680 |

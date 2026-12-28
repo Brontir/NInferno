@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ninferno/ops/kv_cache_append.h"
 #include "ops/common/dflash_rope.cuh"
 #include "ops/common/math.cuh"
 #include "ops/common/memory.cuh"
@@ -128,8 +129,8 @@ __device__ __forceinline__ void append_quantized_head(const QuantizedPrefix& p, 
 
 // The eight warps share the angle table for a live token. Each warp normalizes
 // and rotates one key, then writes both rows to the same resolved cache address.
-template <int D, bool Paged, class Params = ProjectedPrefix, bool Rotate = true>
-__global__ void __launch_bounds__(256) append_projected_prefix_kernel(Params p) {
+template <int D, bool Paged, bool Rotate, class Params>
+__device__ __forceinline__ void append_projected_prefix(const Params& p) {
     constexpr int E  = D / 32;
     const int batch  = blockIdx.y;
     const int column = blockIdx.x;
@@ -195,6 +196,28 @@ __global__ void __launch_bounds__(256) append_projected_prefix_kernel(Params p) 
             *reinterpret_cast<std::uint32_t*>(p.cache_v + dst + j) =
                 bf16x2_bits_to_f16x2_bits(load_vec<std::uint32_t>(&v));
         }
+}
+
+template <int D, bool Paged, class Params = ProjectedPrefix, bool Rotate = true>
+__global__ void __launch_bounds__(256) append_projected_prefix_kernel(Params p) {
+    append_projected_prefix<D, Paged, Rotate>(p);
+}
+
+struct PrefixGroup {
+    ProjectedPrefix layers[kMaxProjectedPrefixLayers];
+};
+
+template <int D>
+__global__ void __launch_bounds__(256)
+    append_projected_layers_kernel(const __grid_constant__ PrefixGroup group) {
+    // Every thread in the CTA reads the same descriptor directly from parameter
+    // space. The group is read-only and carries no device-side indirection.
+    const auto& p = group.layers[blockIdx.z];
+    if (p.tables) {
+        append_projected_prefix<D, true, true>(p);
+    } else {
+        append_projected_prefix<D, false, true>(p);
+    }
 }
 
 } // namespace ninferno::ops::detail
