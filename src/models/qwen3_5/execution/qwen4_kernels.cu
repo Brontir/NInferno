@@ -137,6 +137,63 @@ __global__ void residual_bf16_kernel(const float4* in, __nv_bfloat162* out, std:
     }
 }
 
+// One embedding CTA broadcasts the first half of every packed row.
+// Each remaining CTA owns one hidden half. The two reductions from
+// the original kernel have the same lane order and rounding.
+constexpr int kQwen4PackStreams = 4;
+
+template <int Rounds>
+__global__ void mtp_rows_kernel(const __nv_bfloat16* __restrict__ embedding,
+                                const __nv_bfloat16* __restrict__ hidden,
+                                const float* __restrict__ enorm, const float* __restrict__ hnorm,
+                                float eps, int H, __nv_bfloat16* __restrict__ out) {
+    constexpr int S  = kQwen4PackStreams;
+    const bool emb   = blockIdx.x == 0;
+    const int s      = emb ? 0 : int(blockIdx.x) - 1;
+    const auto row   = int(blockIdx.y) * S + s;
+    const auto src   = emb ? std::int64_t(blockIdx.y) * H : row * H;
+    const auto* gain = emb ? enorm : hnorm + s * H;
+    float values[Rounds], gains[Rounds];
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Rounds; ++j) {
+        const int c = threadIdx.x + 256 * j;
+        if (c < H) {
+            const auto idx = src + c;
+            const float v  = __bfloat162float(emb ? embedding[idx] : hidden[idx]);
+            gains[j]       = gain[c];
+            values[j]      = v;
+            sum += v * v;
+        }
+    }
+    for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, off);
+    __shared__ float red[8];
+    const int lane = threadIdx.x % 32;
+    const int warp = threadIdx.x / 32;
+    if (lane == 0) red[warp] = sum;
+    __syncthreads();
+    if (warp == 0) {
+        sum = lane < 8 ? red[lane] : 0.f;
+        for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, off);
+        if (lane == 0) red[0] = rsqrtf(sum / float(H) + eps);
+    }
+    __syncthreads();
+    const float inv = red[0];
+    const auto base = row * 2 * H;
+#pragma unroll
+    for (int j = 0; j < Rounds; ++j) {
+        const int c = threadIdx.x + 256 * j;
+        if (c < H) {
+            const auto v = __float2bfloat16_rn(values[j] * inv * gains[j]);
+            if (emb) {
+#pragma unroll
+                for (int p = 0; p < S; ++p) out[base + p * 2 * H + c] = v;
+            } else
+                out[base + H + c] = v;
+        }
+    }
+}
+
 // One block a (column, stream): 2H outputs.
 __global__ void mtp_pack_kernel(const __nv_bfloat16* embedding, const __nv_bfloat16* hidden,
                                 const float* enorm, const float* hnorm, float eps, int H, int S,
@@ -200,6 +257,19 @@ void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor&
         hnorm.numel() != std::int64_t(S) * H || out.numel() != std::int64_t(2) * H * S * T ||
         S < 1) {
         throw std::invalid_argument("qwen4_mtp_pack: shapes or dtypes mismatch");
+    }
+    // The models' four streams on a grid that fits a wave: the embedding's extra block costs one more
+    // on a larger prompt.
+    if (S == kQwen4PackStreams && (H == 2048 || H == 2560) && T > 0 && T <= 256 &&
+        !overlaps(out, embedding) && !overlaps(out, hidden) && !overlaps(out, enorm) &&
+        !overlaps(out, hnorm)) {
+        const auto kernel = H == 2048 ? mtp_rows_kernel<8> : mtp_rows_kernel<10>;
+        kernel<<<dim3(S + 1, T), 256, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(embedding.data),
+            static_cast<const __nv_bfloat16*>(hidden.data), static_cast<const float*>(enorm.data),
+            static_cast<const float*>(hnorm.data), eps, H, static_cast<__nv_bfloat16*>(out.data));
+        CUDA_CHECK(cudaGetLastError());
+        return;
     }
     mtp_pack_kernel<<<dim3(S, T), 256, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(embedding.data),

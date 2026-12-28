@@ -315,6 +315,11 @@ set_tests_properties(
   ninferno_qwen3_5_determinism_real_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+ninferno_add_test(ninferno_qwen4_mtp_pack_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_qwen4_mtp_pack.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+target_include_directories(ninferno_qwen4_mtp_pack_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
 # The exact mode on a small Qwen4 of random weights made and converted here (#1652): a token's
 # log-probabilities are the same bits at every width of its call and beside any other conversation.
 ninferno_add_test(ninferno_qwen4_exact_calls_test LABELS gpu
