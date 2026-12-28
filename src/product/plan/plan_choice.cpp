@@ -312,6 +312,8 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     // artifact holds a Q8 input table beside its Q6 head); 0 where one object serves both.
     out.input_table_bytes = static_cast<double>(s.input_table_bytes);
     out.layers            = static_cast<std::uint32_t>(s.num_hidden_layers);
+    out.revisit_share     = s.revisit_share;
+    out.head_params       = static_cast<double>(s.vocab_size) * static_cast<double>(s.hidden_size);
     out.decode_graph         = s.decode_graph;
     out.added_weight_kernels = s.added_weight_kernels;
     out.added_small_kernels  = s.added_small_kernels;
