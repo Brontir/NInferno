@@ -42,6 +42,16 @@ bool try_embedding_norm(const Tensor& ids, const Weight& table, float scale, con
                         float eps, Tensor& x, Tensor& out, cudaStream_t stream);
 
 /**
+ * Concatenate the token embedding and a carried hidden state in BF16 [2D,T].
+ * The ids and table follow embedding. The first D elements are embedding's BF16 result
+ * multiplied by finite scale in FP32 and rounded to BF16. The second D are an exact
+ * copy of contiguous BF16 hidden [D,T]. The contiguous output must be disjoint from
+ * every input. False leaves the output untouched when the layout has no fused route.
+ */
+bool try_embedding_with_hidden(const Tensor& ids, const Weight& table, const Tensor& hidden,
+                               float scale, Tensor& out, cudaStream_t stream);
+
+/**
  * Op: masked_embedding
  *
  * Prepare the same [W,B] I32 IDs and positions as prepare_masked_block, then

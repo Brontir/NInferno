@@ -6,6 +6,7 @@
 #include "ops/common/math.h"
 #include "ops/common/arch_limits.h"
 #include "ops/kernel/embed_gather.cuh"
+#include "ops/kernel/embed_hidden.cuh"
 #include "core/device.h" // CUDA_CHECK
 
 #include <algorithm>
@@ -94,6 +95,33 @@ void embed_gather_q8_2048_launch(const Tensor& ids, const Weight& table, Tensor&
             static_cast<const std::int32_t*>(ids.data), codes, scales,
             static_cast<__nv_bfloat16*>(out.data));
     }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void embed_with_hidden_launch(const Tensor& ids, const Weight& table, const Tensor& hidden,
+                              float scale, Tensor& out, cudaStream_t stream) {
+    const int dim = hidden.ne[0];
+    const dim3 grid(div_up(dim / 4, kBlock), ids.ne[0]);
+    const auto launch = [&]<EmbeddingCodec codec>() {
+        const int stride = codec == EmbeddingCodec::Bf16 || codec == EmbeddingCodec::Fp8
+                               ? dim
+                               : table.padded_shape[1];
+        embed_with_hidden_kernel<codec><<<grid, kBlock, 0, stream>>>(
+            static_cast<const std::int32_t*>(ids.data),
+            static_cast<const std::uint8_t*>(table.qdata),
+            static_cast<const std::uint8_t*>(table.qhigh),
+            static_cast<const std::uint8_t*>(table.scales),
+            static_cast<const EmbeddingQuartet*>(hidden.data),
+            static_cast<EmbeddingQuartet*>(out.data), dim, stride, scale);
+    };
+    if (table.qtype == QType::BF16)
+        launch.template operator()<EmbeddingCodec::Bf16>();
+    else if (table.qtype == QType::Q6_G64_FP16)
+        launch.template operator()<EmbeddingCodec::Q6>();
+    else if (table.qtype == QType::Q8_G32_FP16)
+        launch.template operator()<EmbeddingCodec::Q8>();
+    else
+        launch.template operator()<EmbeddingCodec::Fp8>();
     CUDA_CHECK(cudaGetLastError());
 }
 

@@ -57,22 +57,22 @@ void masked_embedding_quant_launch(const Tensor& anchors, const Tensor& lengths,
     const auto rows     = masked_rows(anchors, lengths, valid_columns, mask_id, ids, positions);
     const int groups    = 1 + div_up(rows.width - 1, kMasksPerGroup);
     const dim3 grid(div_up(out.ne[0] / 4, block), groups, ids.ne[1]);
-    const auto launch = [&]<MaskedCodec codec>() {
-        const int stride = codec == MaskedCodec::Fp8 ? out.ne[0] : table.padded_shape[1];
+    const auto launch = [&]<EmbeddingCodec codec>() {
+        const int stride  = codec == EmbeddingCodec::Fp8 ? out.ne[0] : table.padded_shape[1];
         const auto kernel = full ? prepare_masked_quant_kernel<codec, true>
                                  : prepare_masked_quant_kernel<codec, false>;
         kernel<<<grid, block, 0, stream>>>(rows, static_cast<const std::uint8_t*>(table.qdata),
                                            static_cast<const std::uint8_t*>(table.qhigh),
                                            static_cast<const std::uint8_t*>(table.scales),
-                                           static_cast<MaskedQuartet*>(out.data), out.ne[0],
+                                           static_cast<EmbeddingQuartet*>(out.data), out.ne[0],
                                            stride);
     };
     if (table.qtype == QType::Q6_G64_FP16)
-        launch.template operator()<MaskedCodec::Q6>();
+        launch.template operator()<EmbeddingCodec::Q6>();
     else if (table.qtype == QType::Q8_G32_FP16)
-        launch.template operator()<MaskedCodec::Q8>();
+        launch.template operator()<EmbeddingCodec::Q8>();
     else
-        launch.template operator()<MaskedCodec::Fp8>();
+        launch.template operator()<EmbeddingCodec::Fp8>();
     CUDA_CHECK(cudaGetLastError());
 }
 

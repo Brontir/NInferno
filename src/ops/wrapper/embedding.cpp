@@ -11,6 +11,7 @@
 #include "ops/launcher/embed_gather.h" // detail::embed_gather_*_launch
 #include "core/weight_view.h"
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -331,6 +332,43 @@ bool try_embedding_norm(const Tensor& ids, const Weight& table, float scale, con
 void masked_embedding(const Tensor& anchors, const Tensor& lengths, const Tensor& valid_columns,
                       std::int32_t mask_id, const Weight& table, Tensor& ids, Tensor& positions,
                       Tensor& out, cudaStream_t stream) {
+bool try_embedding_with_hidden(const Tensor& ids, const Weight& table, const Tensor& hidden,
+                               float scale, Tensor& out, cudaStream_t stream) {
+    require_ids_shape(ids);
+    require_out_shape(ids, hidden);
+    require_out_shape(ids, out);
+    const int d = hidden.ne[0];
+    if (ids.dtype != DType::I32 || hidden.dtype != DType::BF16 || out.dtype != DType::BF16 ||
+        d <= 0 || out.ne[0] != 2LL * d || !std::isfinite(scale)) {
+        throw std::invalid_argument("embedding with hidden: invalid shape, type or scale");
+    }
+    const bool dense = table.qtype == QType::BF16;
+    const bool q6    = table.qtype == QType::Q6_G64_FP16;
+    const bool q8    = table.qtype == QType::Q8_G32_FP16;
+    const bool fp8   = table.qtype == QType::FP8_E4M3FN_ROW_BF16;
+    if (!(dense || q6 || q8 || fp8) || ids.ne[0] < 1 || ids.ne[0] > 8 || d % 4 != 0 ||
+        !ids.is_contiguous() || !hidden.is_contiguous() || !out.is_contiguous() ||
+        !aligned_to(hidden.data, 8) || !aligned_to(out.data, 8) ||
+        !aligned_to(table.qdata, dense ? 8
+                                 : q6  ? 2
+                                       : 4))
+        return false;
+    require_non_empty_tensors(ids, hidden);
+    if (overlaps(out, hidden) || overlaps(out, ids)) {
+        throw std::invalid_argument("embedding with hidden: output overlaps input");
+    }
+    if (dense)
+        require_dense_metadata(table, hidden);
+    else if (q6)
+        require_q6_metadata(table, hidden);
+    else if (q8)
+        require_q8_metadata(table, hidden);
+    else
+        require_fp8_metadata(table, hidden);
+    detail::embed_with_hidden_launch(ids, table, hidden, scale, out, stream);
+    return true;
+}
+
 namespace {
 
 void build_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor valid_columns,

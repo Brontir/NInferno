@@ -14862,3 +14862,58 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 543 | 1.87 | 1.13 | 1.351 | 1.649 | 1.711 | 0.994 |
 | 5070 Ti | 543 | 1.72 | 1.05 | 1.296 | 1.637 | 1.755 | 0.991 |
 | 5090 | 543 | 1.71 | 1.07 | 1.411 | 1.603 | 1.675 | 0.992 |
+
+### WS62. Build the Gemma 4 MTP projection input while embedding
+
+- **Regime and law.** Every assistant step consumes one token embedding
+  and one carried hidden column per sequence. Gather and, when needed,
+  scale the embedding while moving the corresponding hidden quartet.
+  Write both directly to the two halves of the projection input.
+  Eliminate one copy kernel at B=1, two from B=2, plus optional scaling.
+  Remove 4 * hidden * batch bytes per eliminated intermediate pass.
+  Keep the original BF16 round before multiplying the embedding gain.
+- **Prediction (frozen 2026-12-28).** Against the vectorized gather in
+  68d44842a with copy_bf16_rows, 0.53–0.82 at B=1, 0.33–0.64 at
+  B=2..8 and 0.26–0.56 with runtime gain. Require bit-exact output,
+  unchanged inputs and >=1.05x per target. Include repeated token IDs
+  and non-power-of-two widths. Retain the old route for other layouts.
+
+- **GPU A/B.** Against 68d44842a gather, optional scale and the
+  original one (B=1) or two (B>1) copies. Two CUDA graph ABBA passes
+  per board, 48 calls per graph, median of eleven event samples after
+  warm-up. Divide mean A by mean B per cell. Report minimum, median
+  and maximum ratios and median times in us. Synthetic reused rows.
+  Exact BF16 bytes after the two rounding stages against independent
+  host decoding. Check carry, inputs and output guards after replay.
+- **Observed.** 6480/6480 target cells reached 1.05x.
+  Without scale, 270 one-token calls reached 1.780–3.094x and
+  1890 batched calls 2.645–5.301x. With runtime scale (sqrt(D)
+  and 0.37 with repeated IDs), 4320 cases reached 2.432–6.106x.
+  Larger column copies beat the forecast. B=1..8, BF16 D=1024, 1536,
+  2048, 2560, 2816, 3072, 4096, 5120, 5376, 6144, 8192. Q6 and
+  Q8 from 2048 on, FP8 at 5120. This includes the registered Gemma 4
+  Q8 widths and additional synthetic layouts. Public tests use the
+  registered table geometries. Unsupported formats or alignments use
+  the original gather and copies.
+- **Cold controls.** Displace 128 MiB before each graph, with the
+  median of nine event samples. A single call reached 1.05x in
+  1942/1944 cases (1.000–3.083x). The BF16 D=1152 test fixture
+  at B=1 and unit gain measured 1.020x on 5070 Ti and 1.000x
+  on 5090 (4.096 us both ways). Single launches approach event
+  resolution. With 32 distinct input, carry and output sets per
+  graph all 1944 cases reached 1.946–5.433x. Both checks use
+  BF16 1152, 2816, 5120, 5376, Q8 2816, 5120, 5376 and Q6/FP8
+  5120. Every rotated input was checked. The table covers reused
+  rows only.
+
+| GPU | Cells | A us | B us | Min | Median | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| GV100 | 720 | 6.49 | 1.73 | 1.850 | 3.722 | 5.207 |
+| 2080 Ti | 720 | 5.36 | 1.24 | 2.044 | 4.292 | 6.049 |
+| 3090 | 720 | 4.91 | 1.19 | 1.861 | 4.109 | 5.704 |
+| 4060 Ti | 720 | 3.72 | 0.92 | 1.885 | 4.018 | 5.410 |
+| 4070 Ti | 720 | 3.69 | 0.90 | 1.885 | 4.094 | 5.551 |
+| 4070 Ti Super | 720 | 3.84 | 0.94 | 1.826 | 4.068 | 5.545 |
+| 4090 | 720 | 4.04 | 1.00 | 1.887 | 4.050 | 5.469 |
+| 5070 Ti | 720 | 3.86 | 0.89 | 1.892 | 4.221 | 6.100 |
+| 5090 | 720 | 3.97 | 0.95 | 1.780 | 4.178 | 6.106 |
