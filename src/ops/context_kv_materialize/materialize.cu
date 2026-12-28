@@ -34,6 +34,7 @@ struct DeviceLayers {
     DeviceLayerView layer[kContextKVMaterializeLayers];
 };
 
+template <bool Shared = false>
 __device__ __forceinline__ void store_key_head(const float* input, DeviceLayerView layer,
                                                const int* positions, const int* slots, int column,
                                                int width, int head) {
@@ -47,11 +48,35 @@ __device__ __forceinline__ void store_key_head(const float* input, DeviceLayerVi
     y0 *= inverse * __bfloat162float(layer.key_norm[j + 64]);
     y1 *= inverse * __bfloat162float(layer.key_norm[j + 65]);
     float sin0, cos0, sin1, cos1;
-    dflash_rope_sincos(positions, column, j, &sin0, &cos0);
-    dflash_rope_sincos(positions, column, j + 1, &sin1, &cos1);
+    if constexpr (Shared) {
+        // All heads in this CTA use the same physical column. Fused projection
+        // warps have different columns and retain the independent path below.
+        __shared__ float2 phases[64];
+        if (threadIdx.x < 64) {
+            float2 phase;
+            dflash_rope_sincos(positions, column, threadIdx.x, &phase.x, &phase.y);
+            phases[threadIdx.x] = phase;
+        }
+        __syncthreads();
+        sin0 = phases[j].x;
+        cos0 = phases[j].y;
+        sin1 = phases[j + 1].x;
+        cos1 = phases[j + 1].y;
+    } else {
+        dflash_rope_sincos(positions, column, j, &sin0, &cos0);
+        dflash_rope_sincos(positions, column, j + 1, &sin1, &cos1);
+    }
     const auto dst = 128LL * ((positions[column] & 2047) + (long long)layer.padded_capacity *
                                                                (head + 8 * slots[column / width]));
     auto* out      = reinterpret_cast<__nv_bfloat162*>(layer.cache_k + dst);
+    if constexpr (Shared) {
+        // Preserve the writer's contractions across the phase load.
+        out[lane] =
+            __floats2bfloat162_rn(fmaf(x0, cos0, -(y0 * sin0)), fmaf(x1, cos1, -(y1 * sin1)));
+        out[lane + 32] =
+            __floats2bfloat162_rn(fmaf(y0, cos0, x0 * sin0), fmaf(y1, cos1, x1 * sin1));
+        return;
+    }
     out[lane]      = __floats2bfloat162_rn(x0 * cos0 - y0 * sin0, x1 * cos1 - y1 * sin1);
     out[lane + 32] = __floats2bfloat162_rn(y0 * cos0 + x0 * sin0, y1 * cos1 + x1 * sin1);
 }
@@ -404,24 +429,29 @@ void launch_grouped(const Tensor& x, const Tensor& positions, const Tensor& coun
     CUDA_CHECK(cudaGetLastError());
 }
 
+template <bool Shared>
 __global__ __launch_bounds__(256) void context_kv_key_post_kernel(
     const float* __restrict__ key_scratch, const std::int32_t* __restrict__ positions,
     const std::int32_t* __restrict__ counts, const std::int32_t* __restrict__ state_slots,
     DeviceLayers layers, std::int32_t batch_size, std::int32_t width, std::int32_t min_count,
     std::int32_t max_count) {
     const int packed_column   = static_cast<int>(blockIdx.x);
-    const int physical_column = context_column(packed_column, width, max_count);
-    const int layer_index     = static_cast<int>(blockIdx.y);
-    const int batch           = physical_column / width;
-    const int local           = physical_column % width;
-    const int count           = counts[batch];
+    // Short projections can validate the packed index before mapping a
+    // potentially padded request, avoiding a second runtime division.
+    const int index = Shared ? packed_column : context_column(packed_column, width, max_count);
+    const int span  = Shared ? max_count : width;
+    const int batch = index / span;
+    const int local = index % span;
+    const int count = counts[batch];
     if (count < min_count || count > max_count || local >= count) return;
+    const int physical_column = Shared ? batch * width + local : index;
+    const int layer_index     = static_cast<int>(blockIdx.y);
     const auto layer   = layers.layer[layer_index];
     const int head     = threadIdx.x >> 5;
     const float* input = key_scratch +
                          kRows * (packed_column + max_count * batch_size * layer_index) +
                          head * kHeadDim;
-    store_key_head(input, layer, positions, state_slots, physical_column, width, head);
+    store_key_head<Shared>(input, layer, positions, state_slots, physical_column, width, head);
 }
 
 DeviceLayers make_device_layers(
@@ -482,8 +512,11 @@ void context_kv_materialize_launch(
                                   key_scratch, stream);
         break;
     }
-    context_kv_key_post_kernel<<<dim3(envelope.max_count * context.ne[2], kLayers), 256, 0,
-                                 stream>>>(
+    // The long prefill is bandwidth bound. The short routes share one phase
+    // table across the eight heads, whose column is uniform within each CTA.
+    const auto kernel = route == Route::Mma64 ? context_kv_key_post_kernel<false>
+                                              : context_kv_key_post_kernel<true>;
+    kernel<<<dim3(envelope.max_count * context.ne[2], kLayers), 256, 0, stream>>>(
         static_cast<const float*>(key_scratch.data), static_cast<const int*>(positions.data),
         static_cast<const int*>(counts.data), static_cast<const int*>(state_slots.data),
         device_layers, context.ne[2], context.ne[1], envelope.min_count, envelope.max_count);

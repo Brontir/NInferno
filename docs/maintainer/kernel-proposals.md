@@ -2271,3 +2271,135 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WS49. Compact ragged prefix features in contiguous grid order
+
+- **Regime and law.** Every Qwen and Dense DFlash batch gathers pending feature
+  columns. The existing grid schedules full columns before neighboring tiles,
+  and computes a feature grid-stride loop even for one vector per thread. Put
+  feature tiles on x, batch on y and width on z. Emit directly, retaining the
+  original grid-stride layout for widths above the grid-z limit.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.78–0.93 on D=8192–49152,
+  W=4–16, B=1–8. Require >=1.05x per target. Include active, mixed and empty
+  rows, identical lanes, explicit column and lane strides and width boundaries.
+  Exact BF16 copies, zero tail, position and count guards. No consistent >2% loss
+  on other geometries.
+
+### WS49a. Pair source stripes on high-volume prefix copies
+
+- **Regime and law.** Changing grid order missed 174 of 191 4070 Ti cells and lost
+  5.6% on some empty rows. Keep original grid order, combine two feature stripes
+  per CTA and expose both loads before stores. Reuse metadata and 64-bit address
+  calculations. Require enough independent tiles to fill a large grid.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.65–0.91 on D divisible
+  by 2048 features with at least 256 two-stripe blocks. Same WS49 gates and
+  control cases, including empty and repeated rows.
+
+- **Rejected.** On the 4070 Ti, WS49a reached the gate on only two of 69 large
+  cells and the slowest full cell ran at 0.899x. No production launch change.
+
+### WS50. Transform four independent pairs of BF16 logits per lane
+
+- **Regime and law.** Dense, Gemma 4 and Inkling2 apply a softcap to vocabulary
+  logits. A thread currently loads one BF16 pair, applies two tanhf transforms
+  and updates the same pair. Use one aligned vector of four independent pairs
+  per lane at 128 threads per block. Keep the same host reciprocal, tanhf and
+  output rounding, reducing memory instructions and address arithmetic.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.75–0.91 on aligned
+  N=131072 through eight 262144-token columns. Exact GPU baseline including
+  special values and CPU FP64 criterion on finite inputs. Require >=1.05x per
+  target and no consistent >2% outside loss. Restore the entire input outside
+  each timed interval and keep nonoverlapping buffers for consecutive launches.
+
+### WS50a. Two-pair or narrow block alternative for short vocabulary passes
+
+- **Regime and law.** WS50 screening on 4070 Ti missed at 131072 and 151936
+  with 1.00–1.02x, i.e. about 1.15 us per launch for both. Doubling the CTA
+  count at the same extent can increase scheduler coverage. Try two pairs per
+  thread at 128 threads, then keep four pairs with 64-thread CTAs.
+- **Prediction (frozen 2026-12-28).** For both, 0.81–0.95 of the current
+  two-value path at >=131072 elements. Same exact-byte and FP64 gates. Drop
+  duplicate sizes that arose by multiplying vocabulary by number of columns.
+
+### WS50b. Distinguish streaming and reused softcap inputs
+
+- **Regime and law.** WS50a improved every >=1 MiB aligned Ada or newer pass
+  with a 16 MiB working set. That fits in the larger caches but can stream
+  from DRAM on earlier parts. Test a two-input working set and a rotating
+  128 MiB set as independent controls. Preserve identical in-place transforms
+  by restoring every input before timing.
+- **Prediction (frozen 2026-12-28).** At >=1 MiB, two pairs per lane and
+  128-thread blocks should cost 0.65–0.93 on hot inputs and 0.91–1.02 when
+  streaming. Reject if a clear rotating regression appears. Report all cases
+  even if the improvement is restricted to cache-resident data.
+
+- **Result, rejected.** Four-pair tiles fell to 0.844x on GV100 and
+  0.943x on Ampere. Narrow CTAs fell to 0.950x on the local 4070 Ti.
+  Two-pair tiles helped all tested >=1 MiB Ada and Blackwell passes with
+  a 16 MiB working set. But on the local 4070 Ti, restoring just two
+  inputs produced 1.000–1.500x (median 1.214x), while the same launches
+  over 128 MiB produced 0.977–1.055x (median 1.008x). The gain depends
+  on cache residency, which this standalone launcher cannot establish.
+  Do not dispatch on architecture labels as a proxy for residency.
+
+### WS52. Share rotary phases across eight DFlash key heads
+
+- **Regime and law.** Context KV append, D128/H8. The separate key writer
+  assigns all eight warps the same position in one layer, but each warp
+  evaluates 64 double-precision phase reductions and sincosf. Let two warps
+  publish 64 phase pairs to the block, exchange one barrier for seven copies of
+  that work. Keep the fused projection's independent per-warp positions intact.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b standalone writer,
+  0.53–0.88 at 32 or more live columns across a layer, 0.73–1.08 for shorter
+  windows. Require >=1.05x per target and no consistent >2% outside loss,
+  byte-identical complete cache including untouched lanes and wraparound.
+  Record widths in the fused projection's interval separately, without
+  counting those as targets. Include partial physical envelopes and empty rows.
+
+### WS52a. Preserve standalone writer FMA order
+
+- **Regime and law.** WS52 first replay missed one BF16 rounding boundary.
+  The compiler fused the other multiplicand of the final addition after
+  moving sincos into shared memory. Keep the existing rounded x*sin term
+  and fuse y*cos as emitted in the original writer, independently of load order.
+- **Prediction (frozen 2026-12-28).** Same time and byte gates as WS52.
+
+### WS52b. Restrict phase exchange to the short projection routes
+
+- **Regime and law.** WS52a exact replay on a local 4070 Ti won 27/28 full
+  cases, but just 1.011x at 2048 columns and 0.876x on one empty envelope.
+  At that width the writer reads 40 MiB and writes 20 MiB, so reducing the
+  phase instruction count cannot remove the bandwidth floor. Restrict the
+  exchange to the existing KSplit and short Mma32/80/96 projection routes.
+  On those routes derive the request and local column by dividing once by
+  max_count, rejecting invalid lanes before physical column remapping.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b standalone writer,
+  0.46–0.91 on the five short routes. Leave Mma64 and Fused64 unchanged.
+  Require the WS52 correctness, gain and control gates on a fresh replay.
+
+- **GPU A/B.** be4cf0f8b vs the changed kernel. Two CUDA graph ABBA runs per board, 64
+  identical launches (12 for long prefill) per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded FP32 scratch,
+  five BF16 norm vectors, different ring slots and positions straddling a
+  wrap. Compare all cache bytes after graph replay against the original
+  kernel, including guards. These timings isolate the postprocessing writer.
+- **Observed.** 297/297 target cells reached 1.05x.
+  The 33 full targets per GPU cover physical widths 1–96, padded width 2048
+  with 1–96 packed columns, and batches 2, 4 and 8. The 52 controls cover
+  mixed, empty and long prefill calls up to width 2048. The existing Fused64
+  projection uses no separate writer, so it is absent from the timing set.
+  Keep sharing on the five short routes. The fastest cells exceeded the
+  forecast and reached 2.334x, and the 468 controls stayed above 0.987x.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 33 | 4.37 | 3.52 | 1.164 | 1.256 | 1.572 | 0.999 |
+| 2080 Ti | 33 | 5.13 | 3.47 | 1.208 | 1.518 | 1.829 | 0.998 |
+| 3090 | 33 | 3.89 | 2.78 | 1.217 | 1.411 | 2.094 | 0.987 |
+| 4060 Ti | 33 | 4.72 | 2.43 | 1.243 | 1.902 | 2.334 | 1.000 |
+| 4070 Ti | 33 | 3.46 | 2.14 | 1.241 | 1.608 | 2.112 | 0.990 |
+| 4070 Ti Super | 33 | 3.50 | 2.16 | 1.239 | 1.613 | 1.933 | 0.993 |
+| 4090 | 33 | 2.80 | 2.01 | 1.188 | 1.383 | 1.788 | 0.999 |
+| 5070 Ti | 33 | 3.51 | 2.23 | 1.194 | 1.570 | 2.080 | 0.999 |
+| 5090 | 33 | 2.53 | 2.08 | 1.183 | 1.238 | 1.532 | 0.990 |

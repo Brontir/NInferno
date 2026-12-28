@@ -481,6 +481,21 @@ int main() {
                                          " count=" + std::to_string(count),
                                      width, 8, counts, slots, positions, 0x704U, true);
             }
+        // A 12-column launch envelope over physical width 16. The 96 packed
+        // columns touch every head and layer, including empty and wrapped rows.
+        {
+            fixture.reset_cache();
+            const std::vector<int> counts = {12, 0, 3, 5, 1, 0, 11, 12};
+            const std::vector<int> slots  = {7, -1, 5, 4, 3, -1, 1, 0};
+            std::vector<int> positions(16 * 8, -1);
+            for (int b = 0; b < 8; ++b) {
+                for (int i = 0; i < counts[b]; ++i) {
+                    positions[b * 16 + i] = 262143 + b * 2097152 + i;
+                }
+            }
+            failures += run_case(fixture, "mixed padded block", 16, 8, counts, slots, positions,
+                                 0x7A1U, true);
+        }
         for (int width : {17, 81, 85, 86, 97, 128, 129, 256, 257, 2048}) {
             fixture.reset_cache();
             std::vector<int> positions(width);
