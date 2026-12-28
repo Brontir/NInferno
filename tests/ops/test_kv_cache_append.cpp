@@ -1511,16 +1511,15 @@ int order_independence_case(KvCacheStorage storage, const char* name) {
 }
 
 // Paged prefix append at a registered head width (D=128, and D=64 for gpt-oss's DFlash drafter):
-// two rows through their own table rows, prefixes crossing a page boundary and, at D=64 (eight
-// tokens to a CTA), a CTA boundary. The exact oracle copies K and converts V to FP16.
-int paged_head_dim_case(int head_dim) {
-    constexpr int tokens = 11;
+// Two independent rows cross page and block boundaries. The exact oracle copies K and
+// converts V to FP16.
+int paged_head_dim_case(int head_dim, int tokens = 11) {
     constexpr int batch  = 2;
-    const std::vector<std::int32_t> counts{11, 4};
+    const std::vector<std::int32_t> counts{tokens, 4};
     const std::vector<std::int32_t> selectors{1, 0};
     std::vector<std::int32_t> positions;
-    for (int t = 0; t < tokens; ++t) positions.push_back(58 + t);  // row 0: 58..68
-    for (int t = 0; t < tokens; ++t) positions.push_back(125 + t); // row 1: 125..135
+    for (int t = 0; t < tokens; ++t) positions.push_back(58 + t);
+    for (int t = 0; t < tokens; ++t) positions.push_back(125 + t);
     const auto input_index_d = [&](int d, int head, int token) {
         return static_cast<std::size_t>(d) +
                static_cast<std::size_t>(head_dim) *
@@ -1594,7 +1593,8 @@ int paged_head_dim_case(int head_dim) {
                                 {0, static_cast<std::uint32_t>(tokens)}, cache, nullptr);
     cuda_synchronize();
 
-    const std::string label = "kv_cache_append_prefix paged D=" + std::to_string(head_dim) + " B=2";
+    const std::string label = "kv_cache_append_prefix paged D=" + std::to_string(head_dim) +
+                              " B=2 T=" + std::to_string(tokens);
     int failures =
         verify_exact((label + " k").c_str(),
                      from_device<std::uint16_t>(cache_k.data(), expected_k.size()), expected_k);
@@ -1672,6 +1672,10 @@ int main(int argc, char** argv) {
     failures += batch_selector_case(false);
     failures += paged_head_dim_case(128);
     failures += paged_head_dim_case(64);
+    for (const int width : {63, 64, 65}) {
+        failures += paged_head_dim_case(64, width);
+        failures += paged_head_dim_case(128, width);
+    }
     failures += cyclic_decode_batch_case(kDFlashWindow);
     failures += cyclic_decode_batch_case(kDFlash2Window);
     failures += cyclic_variable_prefix_tests();
