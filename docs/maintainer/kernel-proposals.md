@@ -6708,3 +6708,31 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
   increasing indices to local and full layers. Each addresses
   its own cache region. The grouped public test compares both
   regions against separate launches with different selectors.
+
+### W3S02 (2026-12-28) — Gemma 4 prefill route scan
+
+- **Regime.** Gemma 4 MoE prefill, 17–4096 tokens per slice, one CTA of 128 experts.
+- **Counted law.** For T tiles of eight tokens, each thread fetches T entries twice while
+  computing counts and bases. Stage a bounded group of independent reads and carry the
+  prefix across the group. Short slices can retain all inputs until writing the bases.
+- **Frozen gate.** Expect at least 1.3x median at 128+ tokens from overlapping L1/L2 loads.
+  Keep a group gain of at least 1.05x without repeatable >2% losses on shorter controls.
+  Require exact tile bases, offsets, job lists and touched expert count against a host scan.
+
+- **W3S02 second freeze.** An eight-way unroll by itself lost as much as 33% at short
+  counts. Partition long scans across 4 or 8 contiguous tile stripes with 128 threads
+  per stripe. Sum stripe totals in shared memory and offset each stripe by its predecessors.
+  At 32+ tiles predict at least 1.3x from parallel prefix carries. Keep shorter controls on
+  their original scan or a register-resident scan subject to the same correctness and gates.
+- **W3S02 third freeze.** Four stripes help at 128+ tiles, eight hurt short slices.
+  A slice has at most 32768 assignments and 639 jobs, so pack counts and jobs into separate
+  half-words for a single exclusive scan. This removes one five-shuffle chain and two CTA
+  barriers. Expect a further 1.10x on shorter slices. Use the same gate and oracle.
+- **Measured.** CUDA graph ABBA, two repetitions, nine GPUs from GV100 through RTX 5090,
+  31 widths including short final slices, concentrated, clustered and spread assignments.
+  The packed scan with eight stripes at 128+ tiles gave 1.303x median at 128+ tokens,
+  1.460x at 128+ tiles (324/324 above 1.05x), and 1.189x across all 837 cells
+  (1.005–2.063x, 830 at >=1.05x). A first combined version left the stripe bounds
+  dynamic in the one-stripe case and regressed to 0.81x at 768 tokens on RTX 2080 Ti.
+  Making that stripe statically zero removed the loss. All job lists, counts, offsets and
+  tile bases matched a serial host scan. Pre-Ampere runs only cover this isolated kernel.

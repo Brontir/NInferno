@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <stdexcept>
+#include <type_traits>
 
 namespace ninferno::ops::detail::gemma4 {
 namespace {
@@ -219,7 +220,7 @@ __global__ __launch_bounds__(kRouteTile * 32) void select_count_kernel(
 __device__ __forceinline__ int block128_exclusive_scan(int value, int* totals) {
     const int tid  = static_cast<int>(threadIdx.x);
     const int lane = tid & 31;
-    const int warp = tid >> 5;
+    const int warp = (tid % kExperts) >> 5;
     int inclusive  = value;
 #pragma unroll
     for (int offset = 1; offset < 32; offset <<= 1) {
@@ -230,37 +231,71 @@ __device__ __forceinline__ int block128_exclusive_scan(int value, int* totals) {
     __syncthreads();
     int base = 0;
     for (int w = 0; w < warp; ++w) { base += totals[w]; }
-    __syncthreads();
     return base + inclusive - value;
 }
 
-__global__ __launch_bounds__(kExperts) void scan_kernel(
+template <int stripes>
+__global__ __launch_bounds__(kExperts* stripes) void scan_kernel(
     const int* __restrict__ tile_counts, int route_tiles, int* __restrict__ tile_bases,
     int* __restrict__ offsets, int* __restrict__ job_experts, int* __restrict__ job_columns,
     int* __restrict__ job_count) {
-    __shared__ int totals[kExperts / 32];
-    const int expert = static_cast<int>(threadIdx.x);
+    static_assert(stripes == 1 || stripes == 8);
+    __shared__ int warp_totals[stripes][kExperts / 32];
+
+    const int stripe = stripes == 1 ? 0 : threadIdx.x / kExperts;
+    const int expert = stripes == 1 ? threadIdx.x : threadIdx.x % kExperts;
+    const int lo     = route_tiles * stripe / stripes;
+    const int hi     = route_tiles * (stripe + 1) / stripes;
     int count        = 0;
-    for (int tile = 0; tile < route_tiles; ++tile) {
-        count += tile_counts[static_cast<std::int64_t>(tile) * kExperts + expert];
+    int before       = 0;
+    if constexpr (stripes == 1) {
+        for (int tile = 0; tile < route_tiles; ++tile) {
+            count += tile_counts[static_cast<std::int64_t>(tile) * kExperts + expert];
+        }
+    } else {
+        // Each stripe handles a contiguous interval of tiles. Its cursor starts after
+        // all preceding stripes of this expert, so the resulting tile order is unchanged.
+        __shared__ int sums[stripes][kExperts];
+        int subtotal = 0;
+#pragma unroll 4
+        for (int tile = lo; tile < hi; ++tile) {
+            subtotal += tile_counts[static_cast<std::int64_t>(tile) * kExperts + expert];
+        }
+        sums[stripe][expert] = subtotal;
+        __syncthreads();
+#pragma unroll
+        for (int s = 0; s < stripes; ++s) {
+            const int n = sums[s][expert];
+            count += n;
+            if (s < stripe) before += n;
+        }
     }
-    const int base  = block128_exclusive_scan(count, totals);
-    offsets[expert] = base;
-    if (expert == kExperts - 1) { offsets[kExperts] = base + count; }
-    int cursor = base;
-    for (int tile = 0; tile < route_tiles; ++tile) {
+    int* totals    = warp_totals[stripe];
+    const int jobs = (count + kJobColumns - 1) / kJobColumns;
+    // Pack assignment and job prefixes in one scan. No cross-field carry, even
+    // when the slice is full and every expert needs a partial job.
+    static_assert(kSliceMax * kTopK < (1 << 16));
+    static_assert(kSliceMax * kTopK / kJobColumns + kExperts < (1 << 15));
+    const int packed    = block128_exclusive_scan((jobs << 16) | count, totals);
+    const int base      = packed & 0xFFFF;
+    const int job_begin = packed >> 16;
+    if (stripe == 0) {
+        offsets[expert] = base;
+        if (expert == kExperts - 1) offsets[kExperts] = base + count;
+    }
+    int cursor = base + before;
+
+    for (int tile = lo; tile < hi; ++tile) {
         const std::int64_t index = static_cast<std::int64_t>(tile) * kExperts + expert;
         tile_bases[index]        = cursor;
         cursor += tile_counts[index];
     }
-    const int jobs      = (count + kJobColumns - 1) / kJobColumns;
-    const int job_begin = block128_exclusive_scan(jobs, totals);
-    for (int job = 0; job < jobs; ++job) {
+    for (int job = stripe; job < jobs; job += stripes) {
         job_experts[job_begin + job] = expert;
         job_columns[job_begin + job] = job * kJobColumns;
     }
-    const int touched = __syncthreads_count(count > 0);
-    if (expert == kExperts - 1) {
+    const int touched = __syncthreads_count(stripe == 0 && count > 0);
+    if (stripe == 0 && expert == kExperts - 1) {
         job_count[0] = job_begin + jobs;
         job_count[1] = touched;
     }
@@ -864,8 +899,17 @@ void launch_slice(const __nv_bfloat16* router_input, const __nv_bfloat16* expert
         RouterPartials{router_dot, router_square, splits, tokens}, eps, expert_scale, tokens, ids,
         route_weights, local_rank, tile_counts);
     CUDA_CHECK(cudaGetLastError());
-    scan_kernel<<<1, kExperts, 0, stream>>>(tile_counts, route_tiles, tile_bases, offsets,
-                                            job_experts, job_columns, job_count);
+    // With at least 16 tiles per stripe a full CTA amortizes the shared prefix.
+    const auto scan = [&](auto size) {
+        constexpr int stripes = decltype(size)::value;
+        scan_kernel<stripes><<<1, kExperts * stripes, 0, stream>>>(
+            tile_counts, route_tiles, tile_bases, offsets, job_experts, job_columns, job_count);
+    };
+    if (route_tiles >= 8 * 16) {
+        scan(std::integral_constant<int, 8>{});
+    } else {
+        scan(std::integral_constant<int, 1>{});
+    }
     CUDA_CHECK(cudaGetLastError());
     index_kernel<<<(assignments + 255) / 256, 256, 0, stream>>>(
         ids, local_rank, tile_bases, assignments, packed_index, packed_token, packed_expert);
