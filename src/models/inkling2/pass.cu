@@ -91,11 +91,15 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
               "stream copy");
         return to;
     };
-    const auto mix = [&](const std::vector<Tensor>& states, const Tensor& cur, const Tensor& query,
-                         std::span<Tensor> outs) {
+    const auto mix_states = [](const std::vector<Tensor>& states, const Tensor& cur) {
         ops::Inkling2MixStates in;
         for (const auto& b : states) { in.data[static_cast<std::size_t>(in.count++)] = b.data; }
         in.data[static_cast<std::size_t>(in.count++)] = cur.data;
+        return in;
+    };
+    const auto mix = [&](const std::vector<Tensor>& states, const Tensor& cur, const Tensor& query,
+                         std::span<Tensor> outs) {
+        const auto in = mix_states(states, cur);
         ops::Inkling2MixOutputs out;
         for (auto& o : outs) { out.data[static_cast<std::size_t>(out.count++)] = o.data; }
         const Tensor q(query.data, DType::FP32, {H, static_cast<std::int32_t>(outs.size())});
@@ -119,6 +123,17 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         Tensor out = tmp(H);
         ops::rmsnorm(x, w, c_.rms_norm_eps, false, out, s);
         return out;
+    };
+    const auto normalized_mix = [&](const std::vector<Tensor>& blocks, const Tensor& cur,
+                                    const Tensor& query, const Tensor& weight, Tensor& dst) {
+        const Tensor q(query.data, DType::FP32, {H, 1});
+        if (ops::try_inkling2_depth_norm(mix_states(blocks, cur), q, weight, c_.rms_norm_eps, dst,
+                                         s))
+            return;
+        auto scope   = work.scope();
+        Tensor mixed = tmp(H);
+        mix(blocks, cur, query, std::span<Tensor>(&mixed, 1));
+        ops::rmsnorm(mixed, weight, c_.rms_norm_eps, false, dst, s);
     };
     // The slot's convolution state planes from channel `offset` on.
     const auto conv_at = [&](std::int32_t slot, std::int32_t offset) {
@@ -181,7 +196,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         }
         // Attention inputs.
         Tensor in[3] = {cur, cur, cur};
-        if (L.attention_query.data) {
+        if (L.attention_query.data && (full || messages)) {
             const int m = full ? 3 : 1;
             Tensor mixed[3];
             for (int j = 0; j < m; ++j) { mixed[j] = tmp(H); }
@@ -199,6 +214,10 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         } else if (messages) {
             hq = rms(in[0], L.input_norm), hk = rms(in[1], L.input_norm),
             hv = rms(in[2], L.input_norm);
+        } else if (L.attention_query.data) {
+            hq = tmp(H);
+            normalized_mix(blocks, cur, L.attention_query, L.input_norm, hq);
+            hk = hv = hq;
         } else {
             hq = hk = hv = rms(in[0], L.input_norm);
         }
@@ -279,10 +298,14 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         }
 
         // MoE.
-        Tensor f = tmp(H);
-        mix(blocks, x, L.ffn_query, std::span<Tensor>(&f, 1));
-        if (messages) { f = control(f, msg[3], L.control[3]); }
-        Tensor fn = rms(f, L.ffn_norm);
+        Tensor fn = tmp(H);
+        if (messages) {
+            Tensor f = tmp(H);
+            mix(blocks, x, L.ffn_query, std::span<Tensor>(&f, 1));
+            f = control(f, msg[3], L.control[3]);
+            ops::rmsnorm(f, L.ffn_norm, c_.rms_norm_eps, false, fn, s);
+        } else
+            normalized_mix(blocks, x, L.ffn_query, L.ffn_norm, fn);
         see("node_108", fn);
         Tensor y = tmp(H);
         {
@@ -310,11 +333,8 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     }
 
     // Output: the depth mix of the blocks and the stream, then the final norm, every column.
-    auto scope    = work.scope();
-    Tensor mixed  = tmp(H);
     Tensor hidden = P(kHidden);
-    mix(blocks, cur, W.output_query, std::span<Tensor>(&mixed, 1));
-    ops::rmsnorm(mixed, W.final_norm, c_.rms_norm_eps, false, hidden, s);
+    normalized_mix(blocks, cur, W.output_query, W.final_norm, hidden);
     return hidden;
 }
 

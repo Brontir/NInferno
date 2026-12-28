@@ -2327,3 +2327,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 22.082 → 12.308 | 66.720 → 41.018 | 1.683× | 1.104× |
 
 - **Decision.** Apply for one query, one to eight states, whole 256-channel chunks at H1024–3072 and at least two rows per SM. Earlier grids and larger banks remain on two kernels. These controls averaged 1.441× with a 0.579× minimum.
+
+### W3F38. Apply the learned norm at the Inkling 2 depth-mix output
+- **Regime and cost law.** One-query FFN and sliding inputs without loop messages and the final hidden all consume a rounded mixed row only through a weighted RMSNorm. Retain the BF16 mixture in registers and share the mixing block with the RMS reduction, matching the original warp topology at each width. Compare against W3F33 followed by the ordinary weighted norm.
+- **Frozen prediction.** 1.15× at H2304, two to six states and at least two rows per SM. Check the full eight-state limit and adjacent chunk counts as controls.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.140× geometric mean over 2016 GPU and shape pairs. Minimum 0.999×. Before includes the one-block scorer from W3F33 (e8aee1f8a) and the existing weighted RMSNorm. H2304 cases average 1.139×.
+- **Method.** CUDA Graph replays use 12 sequences at T64–128 and four from T256. Baseline and candidate each produce the complete normalized plane. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H2304 T512 S3 in μs | H2304 T1024 S5 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 36.738 → 35.456 | 90.560 → 79.876 | 1.134× | 1.019× |
+| RTX 2080 Ti | 43.858 → 39.856 | 115.136 → 102.572 | 1.133× | 1.000× |
+| RTX 3090 | 32.512 → 28.584 | 84.326 → 74.728 | 1.154× | 1.043× |
+| RTX 4060 Ti | 47.340 → 42.104 | 128.226 → 118.972 | 1.126× | 1.033× |
+| RTX 4070 Ti | 28.662 → 25.126 | 77.026 → 71.016 | 1.134× | 1.034× |
+| RTX 4070 Ti SUPER | 26.112 → 22.784 | 69.632 → 63.744 | 1.132× | 1.013× |
+| RTX 4090 | 15.028 → 12.904 | 37.358 → 33.280 | 1.177× | 1.030× |
+| RTX 5070 Ti | 25.490 → 22.438 | 63.400 → 58.288 | 1.133× | 0.999× |
+| RTX 5090 | 14.384 → 12.284 | 31.306 → 28.638 | 1.148× | 1.049× |
+
+- **Decision.** Apply at the same one-query geometry as W3F33 when all BF16 pairs are aligned, the output is fresh, and the next operation is the learned norm. Other cases use the original two operations. Shorter grids were used as controls only. They are outside W3F33 and are excluded from both columns of the comparison.

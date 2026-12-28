@@ -44,6 +44,13 @@ struct Inkling2MixOutputs {
     std::int32_t count = 0;
 };
 
+/// A single-query mix rounded to BF16 and passed directly to weighted
+/// RMSNorm. The states are contiguous [H,T] as for inkling2_depth_mix.
+/// Returns false without launching if the caller should issue both Ops.
+[[nodiscard]] bool try_inkling2_depth_norm(const Inkling2MixStates& states, const Tensor& query,
+                                           const Tensor& weight, float eps, Tensor& out,
+                                           cudaStream_t stream);
+
 /// The scratch one depth mix of `tokens` tokens takes (its per-chunk sums, FP32).
 [[nodiscard]] std::size_t inkling2_depth_mix_scratch_bytes(std::int32_t hidden,
                                                            std::int32_t tokens);

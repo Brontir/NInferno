@@ -2,6 +2,7 @@
 // mathematics, evaluated from the represented (BF16 / FP32) inputs.
 #include "core/device.h"
 #include "ninferno/ops/inkling2.h"
+#include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
 
 #include <algorithm>
@@ -60,6 +61,23 @@ int depth_mix_case(int hidden, int tokens, int count, int queries, std::uint32_t
     const Tensor scratch_t(scratch.p, DType::FP32, {static_cast<std::int32_t>(scratch_bytes / 4)});
     ops::inkling2_depth_mix(in, q, hidden, tokens, out, scratch_t, nullptr);
     cuda_synchronize();
+    if (queries == 1 && tokens >= 385) {
+        const int d   = hidden;
+        auto dev_gain = to_device_bf16(bf16_values(hidden, seed + 32, -2, 2));
+        Tensor gain(dev_gain.p, DType::BF16, {hidden});
+        DeviceBuffer actual(std::size_t(d) * tokens * 2), ref(std::size_t(d) * tokens * 2);
+        Tensor fused(actual.p, DType::BF16, {d, tokens}), expected(ref.p, DType::BF16, {d, tokens}),
+            mixed(device_out[0].p, DType::BF16, {d, tokens});
+        DeviceContext device;
+        ops::rmsnorm(mixed, gain, 1e-5F, false, expected, device.stream);
+        bool ok = ops::try_inkling2_depth_norm(in, q, gain, 1e-5F, fused, device.stream);
+        Tensor alias(device_states[0].p, DType::BF16, {d, tokens});
+        ok = !ops::try_inkling2_depth_norm(in, q, gain, 1e-5F, alias, device.stream) && ok;
+        cuda_synchronize(device.stream);
+        if (!ok || from_device<std::uint16_t>(actual, std::size_t(d) * tokens) !=
+                       from_device<std::uint16_t>(ref, std::size_t(d) * tokens))
+            return 1;
+    }
     int failures = 0;
     for (int r = 0; r < queries; ++r) {
         std::vector<double> expected(std::size_t(hidden) * tokens);
@@ -453,6 +471,7 @@ int main() {
         return 77;
     }
     int failures = 0;
+    failures += depth_mix_case(2048, 385, 6, 1, 96u);
     failures += depth_mix_case(2304, 385, 3, 1, 92u);
     failures += depth_mix_case(3072, 385, 8, 1, 93u);
     failures += depth_mix_case(2304, 1, 1, 1, 11u);

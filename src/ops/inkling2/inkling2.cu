@@ -5,6 +5,7 @@
 #include "ninferno/ops/inkling2.h"
 
 #include "core/device.h" // CUDA_CHECK
+#include "ops/common/warp.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
 #include <cuda_bf16.h>
@@ -77,9 +78,9 @@ constexpr int kMixSums    = kInkling2MaxMixStates * (kInkling2MaxMixQueries + 1)
 // A warp reduces one 256-channel partial at a time. Use the same XOR
 // trees and the same order within and between chunks as the two-stage mix.
 template <int S, int Block>
-__global__ void depth_mix_token_kernel(MixParams p, int chunks) {
+__device__ __forceinline__ void depth_mix_scores(const MixParams& p, int chunks,
+                                                 float (&weight)[S]) {
     __shared__ float2 parts[S * 12];
-    __shared__ float weight[S];
     const int lane  = threadIdx.x % 32;
     const auto base = static_cast<std::int64_t>(blockIdx.x) * p.hidden;
     for (int i = threadIdx.x / 32; i < p.count * chunks; i += Block / 32) {
@@ -117,12 +118,68 @@ __global__ void depth_mix_token_kernel(MixParams p, int chunks) {
         if (lane < p.count) weight[lane] = e / z * inv;
     }
     __syncthreads();
+}
+
+template <int S, int Block>
+__global__ void depth_mix_token_kernel(MixParams p, int chunks) {
+    __shared__ float weight[S];
+    depth_mix_scores<S, Block>(p, chunks, weight);
+    const auto base = static_cast<std::int64_t>(blockIdx.x) * p.hidden;
     for (int h = threadIdx.x; h < p.hidden; h += Block) {
         float sum = 0;
 #pragma unroll
         for (int st = 0; st < S; ++st)
             if (st < p.count) sum += weight[st] * bf(p.states[st], base + h);
         p.out[0][base + h] = __float2bfloat16(sum);
+    }
+}
+
+// Keep all 16 warps for the depth reductions. For a 256-thread RMSNorm,
+// the high eight contribute zeros to the ordinary butterfly.
+template <int S, int Block>
+__global__ void depth_mix_norm_kernel(MixParams p, int chunks, const __nv_bfloat162* norm,
+                                      float eps) {
+    __shared__ float weight[S];
+    depth_mix_scores<S, 512>(p, chunks, weight);
+    const auto base = static_cast<std::int64_t>(blockIdx.x) * p.hidden;
+    // Preserve the intermediate BF16 rounding and the ordinary RMSNorm
+    // reduction on adjacent pairs. The 2048-wide reduction sums four terms.
+    constexpr int Passes = Block == 512 ? 2 : 6;
+    __nv_bfloat162 rounded[Passes];
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + j * Block;
+        if (threadIdx.x >= Block || i >= p.hidden / 2) continue;
+        float a = 0, b = 0;
+#pragma unroll
+        for (int st = 0; st < S; ++st) {
+            if (st < p.count) {
+                const auto* x = reinterpret_cast<const __nv_bfloat162*>(p.states[st] + base);
+                const auto v  = __bfloat1622float2(x[i]);
+                a += weight[st] * v.x;
+                b += weight[st] * v.y;
+            }
+        }
+        rounded[j]   = __floats2bfloat162_rn(a, b);
+        const auto v = __bfloat1622float2(rounded[j]);
+        if constexpr (Block == 512)
+            sum = sum + v.x * v.x + v.y * v.y;
+        else
+            sum += v.x * v.x + v.y * v.y;
+    }
+    __shared__ float warps[16];
+    __shared__ float inv;
+    const float total = block_reduce_sum<512>(sum, warps);
+    if (threadIdx.x == 0) inv = rsqrtf(total / static_cast<float>(p.hidden) + eps);
+    __syncthreads();
+    auto* out = reinterpret_cast<__nv_bfloat162*>(p.out[0] + base);
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + j * Block;
+        if (threadIdx.x >= Block || i >= p.hidden / 2) continue;
+        const auto v = __bfloat1622float2(rounded[j]), w = __bfloat1622float2(norm[i]);
+        out[i] = __floats2bfloat162_rn(v.x * inv * w.x, v.y * inv * w.y);
     }
 }
 
@@ -552,6 +609,43 @@ int attention_splits(int groups, int columns) {
 }
 
 } // namespace
+
+bool try_inkling2_depth_norm(const Inkling2MixStates& states, const Tensor& query,
+                             const Tensor& weight, float eps, Tensor& out, cudaStream_t stream) {
+    const int d = out.ne[0], t = out.ne[1];
+    if (d < 1024 || d > 3072 || d % kMixThreads || states.count < 1 || states.count > 8 ||
+        t < 2 * device_sms() || !std::isfinite(eps) || eps <= 0)
+        return false;
+    const auto fits = [&](const Tensor& x, DType type, int rows) {
+        return x.data && aligned_to(x.data, 4) && x.dtype == type && x.ne[0] == d &&
+               x.ne[1] == rows && x.ne[2] == 1 && x.ne[3] == 1 && x.is_contiguous();
+    };
+    if (!fits(out, DType::BF16, t) || !fits(query, DType::FP32, 1) ||
+        !fits(weight, DType::BF16, 1) || overlaps(out, query) || overlaps(out, weight))
+        return false;
+    MixParams p{};
+    for (int i = 0; i < states.count; ++i) {
+        const auto data = states.data[static_cast<std::size_t>(i)];
+        if (!data || !aligned_to(data, 4) || overlaps(data, out.bytes(), out.data, out.bytes()))
+            return false;
+        p.states[i] = static_cast<const __nv_bfloat16*>(data);
+    }
+    p.query           = static_cast<const float*>(query.data);
+    p.out[0]          = static_cast<__nv_bfloat16*>(out.data);
+    p.hidden          = d;
+    p.count           = states.count;
+    p.queries         = 1;
+    const auto launch = [&](auto kernel) {
+        kernel<<<t, 512, 0, stream>>>(p, d / kMixThreads,
+                                      static_cast<const __nv_bfloat162*>(weight.data), eps);
+    };
+    if (d == 2048)
+        launch(p.count <= 6 ? depth_mix_norm_kernel<6, 512> : depth_mix_norm_kernel<8, 512>);
+    else
+        launch(p.count <= 6 ? depth_mix_norm_kernel<6, 256> : depth_mix_norm_kernel<8, 256>);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
 
 std::size_t inkling2_depth_mix_scratch_bytes(std::int32_t hidden, std::int32_t tokens) {
     const std::size_t chunks = (static_cast<std::size_t>(hidden) + kMixThreads - 1) / kMixThreads;
