@@ -284,6 +284,23 @@ void masked_embedding(const Tensor& anchors, const Tensor& lengths, const Tensor
                                               positions, out, stream);
         return;
     }
+    const bool q6  = table.qtype == QType::Q6_G64_FP16;
+    const bool q8  = table.qtype == QType::Q8_G32_FP16;
+    const bool fp8 = table.qtype == QType::FP8_E4M3FN_ROW_BF16;
+    // Q6 reads a halfword of nibbles per quartet. Q8 and FP8 read full words.
+    if ((q6 || q8 || fp8) && out.ne[0] >= 2048 && out.ne[0] % 4 == 0 &&
+        reinterpret_cast<std::uintptr_t>(out.data) % 8 == 0 &&
+        reinterpret_cast<std::uintptr_t>(table.qdata) % (q6 ? 2 : 4) == 0) {
+        if (q6)
+            require_q6_metadata(table, out);
+        else if (q8)
+            require_q8_metadata(table, out);
+        else
+            require_fp8_metadata(table, out);
+        detail::masked_embedding_quant_launch(anchors, lengths, valid_columns, mask_id, table, ids,
+                                              positions, out, stream);
+        return;
+    }
     detail::prepare_masked_block_launch(anchors, lengths, valid_columns, mask_id, ids, positions,
                                         ids.ne[0], stream);
     embedding(flat_ids, table, out, stream);
