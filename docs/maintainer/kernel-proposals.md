@@ -15155,3 +15155,24 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 3.463 → 1.415 | 3.660 → 1.468 | 1.964× | 1.148× |
 
 - **Decision.** Use the joint call at H1024–4096 when all twelve input/output halves fit together in L2. Other layouts keep separate calls. Larger working sets averaged 1.107× with a 0.847× minimum.
+
+### W3F32. Consume rounded Inkling 2 controls within their RMS epilogue
+- **Regime and cost law.** Each loop controller projects gain and forget, rounds the interpolated control to BF16 and immediately applies an RMSNorm. Compute the pair in registers and retain the rounded value across the exact reduction. Compare with the stronger path including WFI01 packed controls and WFI08 triple weighted RMSNorm.
+- **Frozen prediction.** 1.2× for individual FFN and grouped QKV control epilogues on the actual H2304 geometry. Test odd token tails, controls sharing a current plane and separate current planes.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.608× geometric mean over 2024 GPU and shape pairs. Minimum 1.051×. Before includes the published packed controller route where selected (WFI01, 3bf10e2a0), followed by WFI08's combined three-way norm (3905a872e) or the ordinary FFN RMSNorm. H2304 cases average 1.561×.
+- **Method.** CUDA Graph replays with 32 calls per sample below T64, 12 through T128 and four at wider T. Measurements exclude the low-rank projections themselves. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H2304 T1 shared in μs | H2304 T32 distinct in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 6.464 → 4.320 | 8.832 → 5.600 | 1.510× | 1.073× |
+| RTX 2080 Ti | 5.383 → 3.341 | 7.735 → 4.430 | 1.609× | 1.232× |
+| RTX 3090 | 4.539 → 2.668 | 6.183 → 3.392 | 1.642× | 1.126× |
+| RTX 4060 Ti | 3.462 → 1.979 | 5.675 → 2.970 | 1.645× | 1.071× |
+| RTX 4070 Ti | 3.391 → 1.992 | 4.564 → 2.496 | 1.624× | 1.124× |
+| RTX 4070 Ti SUPER | 3.488 → 2.054 | 4.647 → 2.528 | 1.657× | 1.119× |
+| RTX 4090 | 3.744 → 2.097 | 4.848 → 2.303 | 1.779× | 1.169× |
+| RTX 5070 Ti | 3.254 → 2.162 | 4.019 → 2.484 | 1.503× | 1.071× |
+| RTX 5090 | 3.398 → 2.187 | 3.659 → 2.324 | 1.516× | 1.051× |
+
+- **Decision.** Use the fused epilogue for three controls at aligned even widths 1024–4096. Use it for one FFN control through width 3072 from two rows per SM. The remaining one-control cases averaged 1.065× with a 0.743× minimum and keep both existing launches.

@@ -106,12 +106,16 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         ops::inkling2_depth_mix(in, q, H, n, out, scratch, s);
     };
     const auto control = [&](const Tensor& cur, const Tensor& msg, const Controller& ctrl,
-                             Tensor pair) {
-        Tensor z = tmp(c_.gate_rank), gain = tmp(H), forget = tmp(H), out = tmp(H);
+                             const Tensor& pair, const Tensor& weight) {
+        Tensor z = tmp(c_.gate_rank), gain = tmp(H), forget = tmp(H);
         project(pair, ctrl.down, z, work, s);
         project(z, ctrl.gain, gain, work, s);
         project(z, ctrl.forget, forget, work, s);
-        ops::inkling2_control(cur, msg, gain, forget, out, s);
+        return ops::Inkling2ControlInput{cur, msg, gain, forget, weight};
+    };
+    const auto rounded = [&](const ops::Inkling2ControlInput& c) {
+        Tensor out = tmp(H);
+        ops::inkling2_control(c.current, c.message, c.gain, c.forget, out, s);
         return out;
     };
     const auto rms = [&](const Tensor& x, const Tensor& w) {
@@ -190,20 +194,25 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             mix(blocks, cur, L.attention_query, std::span<Tensor>(mixed, std::size_t(m)));
             for (int j = 0; j < 3; ++j) { in[j] = mixed[full ? j : 0]; }
         }
-        if (messages) {
-            Tensor pairs[3] = {tmp(2 * H), tmp(2 * H), tmp(2 * H)};
-            ops::inkling2_message_pairs(in, msg, pairs, s);
-            for (int j = 0; j < 3; ++j) {
-                in[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)], pairs[j]);
-            }
-        }
         Tensor hq, hk, hv;
         if (full || messages) {
             const Tensor weights[3] = {full ? L.q_norm : L.input_norm,
                                        full ? L.k_norm : L.input_norm,
                                        full ? L.v_norm : L.input_norm};
             Tensor normalized[3] = {tmp(H), tmp(H), tmp(H)};
-            if (!ops::try_rmsnorm_three(in, weights, c_.rms_norm_eps, normalized, s)) {
+            bool done            = false;
+            if (messages) {
+                Tensor pairs[3] = {tmp(2 * H), tmp(2 * H), tmp(2 * H)};
+                ops::inkling2_message_pairs(in, msg, pairs, s);
+                ops::Inkling2ControlInput inputs[3];
+                for (int j = 0; j < 3; ++j)
+                    inputs[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)],
+                                        pairs[j], weights[j]);
+                done = ops::try_inkling2_control_norm(inputs, normalized, c_.rms_norm_eps, s);
+                if (!done)
+                    for (int j = 0; j < 3; ++j) in[j] = rounded(inputs[j]);
+            }
+            if (!done && !ops::try_rmsnorm_three(in, weights, c_.rms_norm_eps, normalized, s)) {
                 for (int j = 0; j < 3; ++j)
                     ops::rmsnorm(in[j], weights[j], c_.rms_norm_eps, false, normalized[j], s);
             }
@@ -295,12 +304,18 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         // MoE.
         Tensor f = tmp(H);
         mix(blocks, x, L.ffn_query, std::span<Tensor>(&f, 1));
+        Tensor fn;
         if (messages) {
             Tensor pair = tmp(2 * H);
             ops::inkling2_norm_pair(f, msg[3], pair, s);
-            f = control(f, msg[3], L.control[3], pair);
-        }
-        Tensor fn = rms(f, L.ffn_norm);
+            const auto c = control(f, msg[3], L.control[3], pair, L.ffn_norm);
+            fn           = tmp(H);
+            if (!ops::try_inkling2_control_norm({&c, 1}, {&fn, 1}, c_.rms_norm_eps, s)) {
+                f = rounded(c);
+                ops::rmsnorm(f, L.ffn_norm, c_.rms_norm_eps, false, fn, s);
+            }
+        } else
+            fn = rms(f, L.ffn_norm);
         see("node_108", fn);
         Tensor y = tmp(H);
         {
