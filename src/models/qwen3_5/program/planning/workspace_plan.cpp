@@ -118,8 +118,7 @@ std::size_t qwen4_mix_bytes(const TextConfig& config, const execution::Qwen4HcMi
 // output, the block output and, where a DFlash drafter captures (`tapped`), the streams' mean for
 // the whole call, the head mixer's output, every attention layer's raw indexer keys, the PLE
 // contexts, a prompt chunk's state slot and committed rows.
-void qwen4_trunk_roots(WorkspaceLayoutBuilder& layout, const TextConfig& config, std::int32_t last,
-                       bool tapped) {
+void qwen4_trunk_roots(WorkspaceLayoutBuilder& layout, const TextConfig& config, std::int32_t last) {
     const auto h       = dimension(config.hidden_size);
     const auto hc      = dimension(config.qwen4->hc.residual_width(config.hidden_size));
     const auto streams = dimension(config.qwen4->hc.count);
@@ -130,7 +129,6 @@ void qwen4_trunk_roots(WorkspaceLayoutBuilder& layout, const TextConfig& config,
     alloc_matrix(layout, DType::FP32, streams, last);
     alloc_matrix(layout, DType::BF16, h, last);
     alloc_matrix(layout, DType::BF16, h, last);
-    if (tapped) { alloc_matrix(layout, DType::BF16, h, last); }
     alloc_matrix(layout, DType::BF16, h, last); // the head mixer's output
     alloc_matrix(layout, DType::BF16, ops::kQwen4QsaIndexDim,
                  last * dimension(config.full_attention_layers)); // the indexer's raw keys
@@ -392,7 +390,7 @@ Qwen4ContextWorkspace qwen4_context_workspace(const TextConfig& config,
                            std::int32_t batch, std::int32_t max_width) {
         // Under the route profile target_body sizes it under (the prefill's for a prefill chunk).
         const ops::ScopedPrefillRoutes route_profile(prefill);
-        qwen4_trunk_roots(layout, config, last, plan.features.masked_draft());
+        qwen4_trunk_roots(layout, config, last);
         if (config.qwen4->ple) { qwen4_ple_stage(layout, config, nullptr, last); }
         auto stage = layout.scope();
         qwen4_qsa_call(layout, nullptr, nullptr, last, prefill ? last : std::max(max_width, 1),
@@ -589,7 +587,7 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         if (inputs.qwen4 != nullptr && config.qwen4) {
             // Qwen4 (TextContext::qwen4_forward): the call's roots, then the widest of a mix's
             // scratch and the PLE layer's.
-            qwen4_trunk_roots(layout, config, last, plan.features.masked_draft());
+            qwen4_trunk_roots(layout, config, last);
             std::size_t mix = qwen4_mix_bytes(config, inputs.qwen4->head, last);
             for (const auto& b : inputs.qwen4->layers) {
                 mix = std::max({mix, qwen4_mix_bytes(config, b.hc_attention, last),

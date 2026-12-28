@@ -150,11 +150,15 @@ void qwen4_hc_combine_bf16(const Tensor& residual, const Tensor& block_out, cons
  */
 void qwen4_hc_stream_mean(const Tensor& residual, Tensor& out, cudaStream_t stream);
 
-/// Combine in FP32, then take the streams' mean without writing the
-/// updated residual. Inputs match qwen4_hc_combine and out is BF16 [H, T],
-/// disjoint from all inputs.
+/// Combine in FP32, then take the streams' mean without writing the updated residual.
+/// Inputs match qwen4_hc_combine. The output is disjoint from all inputs, with dense BF16
+/// columns and optional padding between columns or lanes.
+/// Without a lane map, out is [H,T]. Otherwise T = W * B and out is [H,W,capacity].
+/// Device I32 [B] lanes name distinct destinations in range. For request b, only its first
+/// valid_columns[b] columns (I32 [B], 0..W) are written to lane lanes[b].
 void qwen4_hc_combine_mean(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
-                           Tensor& out, cudaStream_t stream);
+                           Tensor& out, cudaStream_t stream, const Tensor* lanes = nullptr,
+                           const Tensor* valid_columns = nullptr);
 
 /**
  * Op: grouped RMSNorm of the residual (the MTP block's hnorm on h):
