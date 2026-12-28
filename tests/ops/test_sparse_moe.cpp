@@ -1146,6 +1146,8 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
         ++failures;
     }
     if (streams) {
+        // Repeat D1 with a different shared gate and no top-8 boundary tie.
+        failures += fixture.run(execution, 1, 0, true);
         failures += fixture.run_streams(execution, 1, 1); // D1 beside D1
         failures += fixture.run_streams(execution, 2, 4); // S1 beside S1
     }

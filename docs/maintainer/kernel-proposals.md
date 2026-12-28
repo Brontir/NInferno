@@ -2351,3 +2351,55 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   old launch at widths where the larger CTA loses occupancy.
 - **Rejected.** On the same boards, coalescing CTAs dropped the short producer
   median to 0.817x and the longer producer to 0.812x. Kept four independent CTAs.
+
+### W3S39 (2026-12-28) — group sparse decode score publication
+
+- **Regime.** Qwen fixed sparse decode D1, one token, 257 BF16 router rows
+  by 2048 channels. Compare with the packed-key selector of W3S18/19/24.
+- **Counted law.** Every row publishes through the same ticket with a device
+  fence and atomic increment, then a CTA barrier. Group rows per CTA, keep
+  the original score and selection orders, and broadcast the ticket only to
+  the selecting warp. Preserve prefetch coverage and PDL triggers.
+- **Frozen gate.** Expect 1.15x on reused router matrices. Require >=1.05x
+  group median with bit-exact scores, weights, shared gates and selected
+  IDs after graph replay, ticket wrap and no repeated control loss beyond
+  2%. Check a rotating set larger than device L2.
+- Two rows won on the shorter GPU but left SMs idle on the larger one and
+  lost on its rotating controls. Four and eight rows gave larger losses.
+  Measure the transition for two rows on all boards. Keep the one-row
+  schedule whenever the reduced grid cannot keep a full wave occupied.
+- Two rows did not generalize even on GPUs whose grid contained more blocks
+  than SMs. Test a single wrapping device-scope acquire/release increment
+  preserving the row geometry and ticket lifetime. Only the selecting warp
+  needs the synchronized value returned to lane zero.
+- Acquire/release alone missed the gate. The selecting warp also waits for
+  the shared gate's score after ranking. Let the independent gate owner
+  publish the sigmoid itself. Keep that owner in the ticket protocol, with
+  the original score and a separate last-warp selector. Compare to loading
+  the gate score at the beginning of selection.
+- Early shared-gate publication and warp-local handoff improved both screens.
+  The cold 1 MiB prefetch control regressed repeatedly by 2.7% on one GPU.
+  The seven warps that no longer block can issue hints before the score grid
+  has drained. Spread the same byte coverage over the ticket-taking warp
+  of every CTA instead of the first eighth of the grid.
+- Moving prefetch work alone did not remove the cold outlier. Measure the
+  same gate ownership in the first CTA. The gate producer now runs an extra
+  sigmoid, so its placement at the back of the grid can delay the ticket.
+- The first-CTA gate and voting-warp prefetch together meet the cold
+  screening requirement. Repeat this exact combination on all nine devices,
+  preserving each hint's address, the ticket fence and the selector.
+- The ticket warp now carries 32 hints after the atomic and lost 3% on
+  hot Q8 on the smallest tested L2. Move the hints onto the first idle warp
+  after the shared reduction, or stripe them over all eight idle groups.
+  Keep the first gate, logical addresses and ticket protocol unchanged.
+- A single otherwise-idle warp gave the best floor across the screening
+  set. Run its final production source on all devices with ten rotation
+  counts, a wraparound check and all prefetch byte counts.
+- **Measured.** The active profiles across nine boards reached 1.078x
+  (92/110 at >=1.05x), below the forecast. Reused matrices gave 1.086x,
+  rotating 64–128 sets 1.055x. Three cells lost: hot GV100 Q8 0.988x
+  and 0.995x, and 4070 Ti Q8 with 32 matrices 0.9802x over six passes
+  (0.973–0.989x). Keep this near-threshold loss visible. Including all
+  controls gave 1.076x, 232/270 at >=1.05x. Bitwise checks all passed.
+  The two-row alternative dropped as low as 0.907x and ticket ordering
+  alone gave only 1.003–1.008x. Retain the single-row atomic protocol.
