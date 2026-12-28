@@ -31,7 +31,7 @@ struct WeightUsePolicy {
 
 // Reads the Use of parameter `name` fed by `input`. A Use without a recorded policy, an unknown
 // auxiliary, or a divisor that is not a positive finite FP32 is an ArtifactError naming
-// `name@input`.
+// `name@input`. Over a directory without its files a recorded divisor reads as 1.
 [[nodiscard]] WeightUsePolicy read_weight_use(artifact::Binder& binder, const std::string& name,
                                               std::string_view input);
 

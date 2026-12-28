@@ -40,7 +40,10 @@ WeightUsePolicy read_weight_use(artifact::Binder& binder, const std::string& nam
         if (role != "activation_input_divisor") {
             throw artifact::ArtifactError(site + ": unknown auxiliary " + role);
         }
-        const auto value = binder.values(binding, QType::FP32).scalar_f32();
+        // Without the payload (Demands::describe) a positive one stands in: a plan reads whether a
+        // matrix has a divisor, not its value.
+        const float value =
+            binder.reader().has_payload() ? binder.values(binding, QType::FP32).scalar_f32() : 1.0F;
         if (!std::isfinite(value) || value <= 0) {
             throw artifact::ArtifactError(site +
                                           ": activation divisor must be positive finite FP32");

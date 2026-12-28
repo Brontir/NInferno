@@ -51,6 +51,7 @@ public:
     // A directory without its files (the plan without the weights binds a model over it, #615):
     // its bindings, uses and the objects' geometry; reading a byte of the payload throws.
     [[nodiscard]] static Reader detached(Directory directory);
+    [[nodiscard]] bool has_payload() const noexcept;
     ~Reader();
     Reader(Reader&&) noexcept;
     Reader& operator=(Reader&&) noexcept;

@@ -160,7 +160,7 @@ public:
     // without the weights, #615): the parameters load binds and prepares, each a view of its
     // object at an address that is never read (loading::Demands::describe), so what the start's
     // workspace planner reads (target_workspace_plan) is the start's. Throws where load would
-    // refuse the bindings, or where one reads the payload (a Use's activation divisor).
+    // refuse the bindings, or where one reads the payload (a Use's activation divisor reads as 1).
     static std::unique_ptr<Model> describe(const artifact::Directory& directory,
                                            ActivationProfile profile);
     ~Model();
