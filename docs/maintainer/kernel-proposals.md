@@ -1480,6 +1480,47 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (top-1 99.135 %, PPL ratio 1.0001). Within the bound: Z's f16 operands add no measurable error.
 - **Decision.** Kept (PR #1277).
 
+### CW73. Compute GDN snapshot windows across parallel token tiles
+
+For one request of 8 to 262140 columns, each CTA processes four consecutive tokens. Later CTAs
+recover their three predecessors from the immutable projection. Only tile zero may publish to
+the initial state slot. If a later snapshot aliases that slot, tile zero produces its three
+values after consuming its original history and the other tile skips just that write. This
+avoids a race between CTAs without a second launch. The first prototype serialized the entire
+request on this overlap and lost 8% in one case. A separate batched experiment regressed and is
+not dispatched. The fallback includes the faster CW72 routing.
+
+Compare complete BF16 query, key, value and state buffers to the routed parent. One request,
+widths 8 to 512. Test disjoint state and the first, last or middle snapshot as the initial slot.
+A middle overlap above width 64 is a correctness-only check. The full public projection test
+adds FP64 comparisons for initial slots at the start of the second and third tile, with a final
+incomplete tile. The rejected batched trials are listed separately to show why the dispatch is
+limited.
+
+Two CUDA Graph ABBA sweeps per GPU with the second reversing width order. The baseline is CW72.
+Generated BF16 projections at 8192 and 10240 channels, with 2048 query and 2048 key rows. Each
+letter is the median of seven replays after warmup. A graph contains 32 calls below 32 columns,
+12 below 256 and four above. The state is reused in timed replays. Correctness is checked with
+independent fresh buffers before timing. Speedup is (A1+A2)/(B1+B2) for the isolated convolution
+with state publication. Geometric means include both sweeps. Per-board rows cover active calls.
+No claim for projection, dependent recurrence, or complete inference.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 22.769 | 10.098 | 2.255× | 1.307× | 132/132 |
+| RTX 2080 Ti | 21.508 | 10.177 | 2.113× | 1.191× | 132/132 |
+| RTX 3090 | 16.008 | 6.871 | 2.330× | 1.238× | 132/132 |
+| RTX 4060 Ti | 11.802 | 7.898 | 1.494× | 1.179× | 132/132 |
+| RTX 4070 Ti | 10.771 | 5.352 | 2.013× | 1.224× | 132/132 |
+| RTX 4070 Ti SUPER | 10.944 | 5.172 | 2.116× | 1.236× | 132/132 |
+| RTX 4090 | 10.984 | 4.244 | 2.588× | 1.286× | 132/132 |
+| RTX 5070 Ti | 11.155 | 4.582 | 2.434× | 1.306× | 132/132 |
+| RTX 5090 | 11.240 | 3.590 | 3.131× | 1.276× | 132/132 |
+| All active | 13.513 | 6.045 | 2.235× | 1.179× | 1188/1188 |
+| Active W ≤ 16 | 4.390 | 2.855 | 1.538× | 1.179× | 432/432 |
+| Active W ≥ 17 | 25.691 | 9.281 | 2.768× | 1.300× | 756/756 |
+| Rejected batch > 1 | 5.431 | 4.921 | 1.104× | 0.673× | 124/216 |
+
 ### AA. R8's pre-quantized activation laid group-major (#1248, PR #1348): built before its entry
 - **Regime.** R8 (the W4A8 / k-quant dp4a decode kernel) at verify widths T 2-8, where it reads
   the quantizer's pre-quantized codes and scales from global memory. Profile of q6k add 4096 x
