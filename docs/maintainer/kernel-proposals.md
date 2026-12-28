@@ -2271,3 +2271,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3F11. Batch checkpoint transport for recurrent and convolution histories
+- **Regime and cost law.** The recurrent state image stores all convolution layers and all recurrent layers in two packed host arrays, interleaved by layer and slot in device pools. Replace 2L separate transfer calls with two pitched copies. In-device fork and fill can use the same validated regular geometry. Unlike the CUDA grid used for short rings this should let the DMA engines do the transfer, especially for asymmetric narrow recurrent or convolution history.
+- **Frozen prediction.** 1.15–3× on the smaller histories, in particular a one-element recurrence and a 48–128 KiB convolution. Wide recurrent states above 512 KiB per layer may saturate the bus. Test in both directions and retain ordinary transfers for saturated or irregular layouts.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 3.274× geometric mean over 756 GPU and shape pairs. Minimum 1.012×. Before is the existing 2L separate async commands for an L-layer slot, after is two 2-D async commands. Host transfers use pinned buffers. Widths are bytes. Device copies use distinct stride and slot indices for source and destination.
+- **Method.** Time repeated sequences on a non-blocking stream, two per event for host transfers and six for device transfers, with all initialization outside events. This includes any GPU wait for the next command to be queued. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | 24 layers checkpoint in μs | 24 layers fork in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 254.692 → 205.616 | 148.565 → 53.248 | 2.941× | 1.039× |
+| RTX 2080 Ti | 277.672 → 240.104 | 120.619 → 54.952 | 2.649× | 1.031× |
+| RTX 3090 | 197.348 → 161.700 | 118.713 → 37.367 | 3.336× | 1.036× |
+| RTX 4060 Ti | 237.380 → 204.276 | 80.221 → 23.723 | 2.951× | 1.030× |
+| RTX 4070 Ti | 186.284 → 158.448 | 68.248 → 14.677 | 3.443× | 1.036× |
+| RTX 4070 Ti SUPER | 240.344 → 205.044 | 99.197 → 15.360 | 3.899× | 1.030× |
+| RTX 4090 | 250.468 → 222.100 | 71.888 → 15.119 | 3.550× | 1.018× |
+| RTX 5070 Ti | 126.684 → 106.548 | 54.605 → 14.601 | 3.310× | 1.026× |
+| RTX 5090 | 126.016 → 105.568 | 54.671 → 14.573 | 3.572× | 1.012× |
+
+- **Decision.** Use the regular pitches for both packed host and cross-pool device transport. By direction the geometric means were checkpoint 1.175× (minimum 1.018×), restore 1.543× (minimum 1.012×), fork 7.512× (minimum 1.505×), fill 8.437× (minimum 2.333×). Wide checkpoint cases are link-limited and benefit less.
