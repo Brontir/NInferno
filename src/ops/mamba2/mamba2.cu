@@ -221,8 +221,6 @@ __global__ void scan_one_kernel(ScanArgs a) {
     for (int e = 0; e < kItems; ++e) store_state(s + e * kLanes, r[e]);
 }
 
-template <int EPT, class StateT>
-template <int EPT, class StateT, bool FoldOnly = false>
 enum class ScanPath {
     General,
     Replay,
