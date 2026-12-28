@@ -101,6 +101,10 @@ set_tests_properties(ninferno_route_table_shipped_boards_test PROPERTIES LABELS 
 add_test(NAME ninferno_route_table_analyzer_scope_test
   COMMAND ninferno_route_table_test --analyzer-scope)
 set_tests_properties(ninferno_route_table_analyzer_scope_test PROPERTIES LABELS host)
+ninferno_add_op_test(ninferno_scalar_projection_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_scalar_projection.cpp"
+  LIBRARIES ninferno_linear_test_support)
+
 # The generic projection path: random and awkward shapes in every format, every op and route,
 # against an FP64 reference GEMM, plus the token invariance of the prefill-admissible routes.
 ninferno_add_op_test(ninferno_linear_generic_test LABELS gpu slow
