@@ -376,8 +376,14 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                                         "session's context, which this call was not given");
         }
     }
+    const bool mapped = tap && tap->lanes;
+    if ((tap && tap->valid_columns && !mapped) ||
+        (mapped && (!tap->valid_columns || tap->lanes->ne[0] != batch || tap->project ||
+                    !c_.pre_norms() || !c_.post_norms()))) {
+        throw std::invalid_argument("dense forward: invalid mapped feature tap");
+    }
     if (tap != nullptr && (static_cast<std::int32_t>(tap->slots.size()) != c_.layers ||
-                           tap->sink.ne[1] != t)) {
+                           tap->sink.ne[1] != (mapped ? t / batch : t))) {
         throw std::invalid_argument("dense forward: the feature tap does not match the layers or T");
     }
     // A batched call runs attention over [.., T/B, B]; every other step is per column.
@@ -624,6 +630,12 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                                          fold, !dump_call);
             }
             if (dump_call) { dump(*dump_call, branch, i, "mlp"); }
+            std::optional<ops::ResidualTap> placement;
+            if (mapped && tap->slots[i] >= 0) {
+                placement.emplace(ops::ResidualTap{
+                    tap->sink.slice(0, tap->slots[i] * c_.hidden_size, c_.hidden_size), *tap->lanes,
+                    *tap->valid_columns});
+            }
             // The closing update writes the next reader's normalized input: the next layer's
             // pre-attention norm, the final norm after the last layer, or nothing between
             // post-norm layers (they read x itself).
@@ -646,13 +658,14 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                                     .out_weight  = next ? *next : Tensor{},
                                     .out         = next ? h : Tensor{},
                                     .out_unit_offset = last ? c_.final_norm_unit_offset : offset,
-                                    .join_previous   = mlp_released},
+                                    .join_previous   = mlp_released,
+                                    .tap             = placement ? &*placement : nullptr},
                                    s);
             }
             if (dump_call) { dump(*dump_call, x, i, "x"); }
             // x is now this layer's output: a tapped layer copies it into its row block of the
             // sink, or hands it to the tap's projection once its own buffers are free again.
-            if (tap != nullptr && tap->slots[i] >= 0) {
+            if (tap != nullptr && !mapped && tap->slots[i] >= 0) {
                 if (tap->project) {
                     { const auto released = std::move(scope); }
                     tap->project(tap->slots[i], x);

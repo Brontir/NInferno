@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -619,19 +620,19 @@ int run_residual(const std::string& label, int width, int tokens, bool bias, boo
     Tensor to(d_o.data(), DType::BF16, {width, tokens});
     const double eps = 1e-6;
     const double branch_eps = post_eps > 0 ? post_eps : eps;
-    ops::residual_norm(
-        {.x               = tx,
-         .branch          = tb,
-         .bias            = bias ? tbb : Tensor{},
-         .post_weight     = post ? twp : Tensor{},
-         .scale           = scale,
-         .eps             = float(eps),
-         .post_eps        = post_eps > 0 ? std::optional<float>(float(post_eps)) : std::nullopt,
-         .unit_offset     = unit_offset,
-         .out_weight      = emit ? two : Tensor{},
-         .out             = emit ? to : Tensor{},
-         .out_unit_offset = out_offset < 0 ? std::nullopt : std::optional<bool>(out_unit)},
-        nullptr);
+    ops::ResidualNorm args{
+        .x               = tx,
+        .branch          = tb,
+        .bias            = bias ? tbb : Tensor{},
+        .post_weight     = post ? twp : Tensor{},
+        .scale           = scale,
+        .eps             = float(eps),
+        .post_eps        = post_eps > 0 ? std::optional<float>(float(post_eps)) : std::nullopt,
+        .unit_offset     = unit_offset,
+        .out_weight      = emit ? two : Tensor{},
+        .out             = emit ? to : Tensor{},
+        .out_unit_offset = out_offset < 0 ? std::nullopt : std::optional<bool>(out_unit)};
+    ops::residual_norm(args, nullptr);
     cuda_synchronize();
     std::vector<double> ref_x, ref_o, unscaled_x;
     for (int t = 0; t < tokens; ++t) {
@@ -666,6 +667,59 @@ int run_residual(const std::string& label, int width, int tokens, bool bias, boo
                std::vector<std::uint8_t>(d_o.bytes(), 0xa5)) {
         std::cerr << label << ": out written although not requested\n";
         ++failures;
+    }
+    // Compare the tapped path to both ordinary outputs already checked against FP64.
+    if (post && emit && tokens == 12) {
+        constexpr int window   = 4;
+        constexpr int pitch    = window + 2;
+        constexpr int capacity = 5;
+        const int features     = 3 * width;
+        const std::vector<std::int32_t> lane{4, 1, 3}, valid{4, 1, 0};
+        auto d_lane = upload(lane), d_valid = upload(valid);
+        Tensor lanes(d_lane.data(), DType::I32, {3});
+        Tensor counts(d_valid.data(), DType::I32, {3});
+        GuardedDeviceBuffer d_frame(std::size_t(features) * pitch * capacity * 2);
+        Tensor frame(d_frame.data(), DType::BF16, {features, pitch, capacity});
+        ops::ResidualTap tap{frame.slice(0, width, width).slice(1, 0, window), lanes, counts};
+        const auto ref_x_bits = from_device<std::uint16_t>(d_x.data(), x.size());
+        const auto ref_o_bits = from_device<std::uint16_t>(d_o.data(), x.size());
+        std::vector<std::uint16_t> expected(d_frame.bytes() / 2, 0xa5a5);
+        for (int row = 0; row < 3; ++row) {
+            for (int c = 0; c < valid[row]; ++c) {
+                std::copy_n(ref_x_bits.begin() + (row * window + c) * width, width,
+                            expected.begin() + (lane[row] * pitch + c) * features + width);
+            }
+        }
+        args.tap         = &tap;
+        const auto reset = bits(x);
+        d_x.copy_from_host(reset.data(), d_x.bytes());
+        d_o.fill(0x5a);
+        ops::residual_norm(args, nullptr);
+        cuda_synchronize();
+        if (from_device<std::uint16_t>(d_frame.data(), expected.size()) != expected ||
+            from_device<std::uint16_t>(d_x.data(), x.size()) != ref_x_bits ||
+            from_device<std::uint16_t>(d_o.data(), x.size()) != ref_o_bits) {
+            std::cerr << label << ": mapped tap or normalization differs\n";
+            ++failures;
+        }
+        failures += d_frame.verify_guards(label + " tap guards");
+        const auto reject = [&](ops::ResidualTap invalid) {
+            auto bad = args;
+            bad.tap  = &invalid;
+            try {
+                ops::residual_norm(bad, nullptr);
+            } catch (const std::invalid_argument&) { return; }
+            std::cerr << label << ": invalid tap accepted\n";
+            ++failures;
+        };
+        auto invalid             = tap;
+        invalid.destination.data = tx.data;
+        reject(invalid);
+        invalid.destination       = tap.destination;
+        invalid.destination.nb[2] = invalid.destination.nb[1];
+        reject(invalid);
+        Tensor short_counts = counts.slice(0, 0, 2);
+        reject({tap.destination, lanes, short_counts});
     }
     failures += d_o.verify_guards(label + " guards");
     if (scale != 1.0f) {
@@ -791,6 +845,10 @@ int main() {
                              true, true, 1e-8, 0);
     failures += run_residual("residual muse post eps, 1+w next 6656", 6656, 1, false, true, 1.0f,
                              true, true, 1e-8, 1);
+    for (int h : {2048, 2816, 6656}) {
+        failures += run_residual("residual mapped tap " + std::to_string(h), h, 12, false, true,
+                                 1.0f, true, true, 1e-8, h == 6656 ? 0 : 1);
+    }
     if (failures != 0) {
         std::cerr << "dense_fused: " << failures << " checks failed\n";
         return 1;

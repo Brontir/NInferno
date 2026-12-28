@@ -48,6 +48,11 @@ using speculation::Projection;
 
 constexpr std::size_t kAlign = 256;
 
+// A sandwich layer closes with both norms. Its rounded residual is still in registers.
+bool place_taps(const Config& c, int columns) {
+    return c.pre_norms() && c.post_norms() && columns <= 128;
+}
+
 // An arena allocation of `elements` values of `bytes` each, with its alignment.
 std::size_t carved(std::int64_t elements, std::size_t bytes = 2) {
     return static_cast<std::size_t>(elements) * bytes + kAlign;
@@ -211,7 +216,8 @@ void DenseExecution::dflash_workspace(const SequencePlanImpl& plan, WorkspacePla
         if (window == 0) { continue; }
         const std::int32_t columns = (window + 1) * batch;
         const std::size_t verify =
-            carved(std::int64_t(traits_.draft_feature_rows) * columns) +
+            (place_taps(c_, columns) ? 0
+                                     : carved(std::int64_t(traits_.draft_feature_rows) * columns)) +
             DensePass::workspace_bytes(model_, context, columns, columns);
         // DFlash2 accepts against the selector's proposal distribution (the sparse form).
         const std::size_t accept =
@@ -810,8 +816,13 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
                          state.text_cache.batch_layer_view(0).block_tables, text_rows,
                          destinations, valid_columns);
             auto scope            = work.scope();
-            Tensor tapped         = work.alloc(DType::BF16, {features, columns});
-            const FeatureTap tap  = feature_tap(tapped);
+            const bool direct     = place_taps(c_, columns);
+            Tensor tapped         = direct ? pending : work.alloc(DType::BF16, {features, columns});
+            FeatureTap tap        = feature_tap(tapped);
+            if (direct) {
+                tap.lanes         = &active_lanes;
+                tap.valid_columns = &valid_columns;
+            }
             const Tensor normed   = pass_.forward(
                 work, verify_ids.view({columns}), verify_positions.view({columns}),
                 {.layers = layers, .batch = b}, session_context(core),
@@ -819,8 +830,10 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
                 Activations::Recorded, &tap);
             ops::copy_bf16_rows(normed.view({c_.hidden_size, columns}),
                                 target_hidden.view({c_.hidden_size, columns}), s);
-            ops::scatter_bf16_batch(tapped.view({features, width, b}), active_lanes, valid_columns,
-                                    pending, s);
+            if (!direct) {
+                ops::scatter_bf16_batch(tapped.view({features, width, b}), active_lanes,
+                                        valid_columns, pending, s);
+            }
         }
         {
             auto scope    = work.scope();

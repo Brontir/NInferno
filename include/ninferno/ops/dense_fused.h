@@ -108,6 +108,17 @@ struct DenseQkvPrepare {
  */
 void dense_qkv_prepare(const DenseQkvPrepare& args, cudaStream_t stream);
 
+/// Optional placement of the rounded residual for a verification batch, T = W * B.
+/// destination is an aligned BF16 [H,W,C] row slice with 16-byte column and lane pitches.
+/// For each request b in [0,B), copy its first valid_columns[b] columns to lane lanes[b].
+/// The caller supplies distinct lanes in [0,C) and counts in [0,W], both contiguous I32 [B]
+/// on the device. destination must be disjoint from all other tensors.
+struct ResidualTap {
+    Tensor destination;
+    const Tensor& lanes;
+    const Tensor& valid_columns;
+};
+
 /// The arguments of residual_norm. A tensor without data is absent.
 struct ResidualNorm {
     Tensor x; // updated in place
@@ -126,6 +137,8 @@ struct ResidualNorm {
     // projection, launched with ops::linear_release_next): x and the branch are read after the
     // wait. The bytes are the same either way.
     bool join_previous = false;
+    // The feature is x', before the next reader's gain. Requires both norms.
+    const ResidualTap* tap = nullptr;
 };
 
 /**
