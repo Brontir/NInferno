@@ -2845,6 +2845,16 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Follow-up after the second cross-GPU A/B.** Dynamic step strides retained a 16% prefill loss on one Blackwell. Make the split a compile-time choice with the exact original loop for the wide grid and one step per block below 256 token-heads. Expect the same short-grid gains and wide-grid parity.
 - **Observed.** 24 heads, three steps, one-token step-major decode and four-column verify fold.
   Two A/B/B/A sweeps per GPU.
+
+### WFN06. NemoChonk GDP slot transfer
+- **Regime.** Device-selected recurrent state copied in and out per verify or prefill row. 128×128 FP32 per head.
+- **Law.** One 24-head slot costs 1.5 MiB read plus 1.5 MiB written per copy. Four aligned FP32 lanes per thread cut scalar instructions and dynamic slot lookups by four, leaving 384 blocks, enough for at least two blocks per SM on the lab cards.
+- **Frozen prediction.** 1.10–1.30× while the state fits L2, closer to parity from DRAM.
+- **Acceptance.** Compare against `be4cf0f8b` in identical CUDA Graphs, ABBA medians.
+  Require byte-identical outputs, ≥1.05× on multiple GPU generations for warm state transfers, and no
+  repeatable loss over 3% elsewhere. Report misses and any fallback cases.
+- **Observed.** 24 heads, 1.5 MiB per slot.
+  Two A/B/B/A sweeps per GPU, four on RTX 4070 Ti.
   Each leg uses the median of nine CUDA Graph replays. A and B in μs are
   medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
   is the minimum ratio across all 12 timed cells for that GPU.
@@ -2863,3 +2873,16 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 2.181 → 1.381 | 1.579× | 2.212 → 1.380 | 1.603× | 1.001× |
 
 - **Decision.** Below 256 token-heads, expose each independent Householder step as a block. Wider calls keep the old loop. The decay remains on step zero and the query on the last step. Verify-fold still consumes committed columns in the original order. Checked host-generated q/k/v, FP64 beta and decay, step-major, token-major, recorded folds, value widths 8/64/72/128 and one to four steps.
+| GPU | Load (μs) | A/B | Store (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.976 → 3.008 | 1.655× | 4.992 → 3.008 | 1.660× | 1.163× |
+| RTX 2080 Ti | 4.330 → 2.359 | 1.836× | 4.380 → 2.379 | 1.841× | 1.065× |
+| RTX 3090 | 3.520 → 2.112 | 1.667× | 3.520 → 2.112 | 1.667× | 1.216× |
+| RTX 4060 Ti | 4.921 → 2.571 | 1.914× | 4.950 → 2.569 | 1.927× | 1.525× |
+| RTX 4070 Ti | 3.484 → 2.221 | 1.569× | 3.514 → 2.228 | 1.577× | 1.300× |
+| RTX 4070 Ti SUPER | 3.255 → 2.199 | 1.480× | 3.264 → 2.240 | 1.457× | 1.273× |
+| RTX 4090 | 2.400 → 1.817 | 1.321× | 2.409 → 1.824 | 1.321× | 1.136× |
+| RTX 5070 Ti | 2.918 → 1.909 | 1.529× | 2.920 → 2.021 | 1.444× | 1.304× |
+| RTX 5090 | 1.881 → 1.555 | 1.210× | 1.817 → 1.530 | 1.187× | 1.068× |
+
+- **Decision.** Transfer one aligned float4 per thread. The state pool and scratch arena both have 256-byte alignment, and every slot consists of complete 128×128 FP32 planes. The device slot lookup remains on the stream. This change only touches the GDP state staging around verify and prefill. Checked a host copy oracle, a nonzero device-selected slot, untouched slots and both copy directions from 8 to 64 heads.

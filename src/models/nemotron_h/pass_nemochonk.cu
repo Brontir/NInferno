@@ -347,12 +347,15 @@ __global__ void state_copy_kernel(float* __restrict__ pool, std::int64_t slot_fl
                                   const int* __restrict__ slots, int row, float* __restrict__ tmp,
                                   bool to_tmp) {
     float* s = pool + static_cast<std::int64_t>(slots[row]) * slot_floats;
-    for (std::int64_t i = blockIdx.x * std::int64_t(blockDim.x) + threadIdx.x; i < slot_floats;
+    // 128 x 128 FP32 lanes per head. The arena and every slot start aligned.
+    auto* slot = reinterpret_cast<float4*>(s);
+    auto* buf  = reinterpret_cast<float4*>(tmp);
+    for (std::int64_t i = blockIdx.x * std::int64_t(blockDim.x) + threadIdx.x; i < slot_floats / 4;
          i += std::int64_t(gridDim.x) * blockDim.x) {
         if (to_tmp) {
-            tmp[i] = s[i];
+            buf[i] = slot[i];
         } else {
-            s[i] = tmp[i];
+            slot[i] = buf[i];
         }
     }
 }
@@ -587,7 +590,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     for (std::int32_t r = 0; !step_major && r < rows; ++r) {
         auto rs    = work.scope();
         Tensor tmp = work.alloc(DType::FP32, {128, 128, H});
-        state_copy_kernel<<<grid_for(slot_floats), kThreads, 0, s>>>(
+        state_copy_kernel<<<grid_for(slot_floats / 4), kThreads, 0, s>>>(
             static_cast<float*>(recurrent.data), slot_floats,
             static_cast<const int*>(state.slots.data), r, static_cast<float*>(tmp.data), true);
         WorkspaceArena ws(work.alloc_bytes(
@@ -601,7 +604,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
         after_copy.state_loads_early   = false;
         ops::gated_delta_net(q, k, v, gg, bb, scale, true, ws, tmp, o, after_copy);
         if (!verify) {
-            state_copy_kernel<<<grid_for(slot_floats), kThreads, 0, s>>>(
+            state_copy_kernel<<<grid_for(slot_floats / 4), kThreads, 0, s>>>(
                 static_cast<float*>(recurrent.data), slot_floats,
                 static_cast<const int*>(state.slots.data), r, static_cast<float*>(tmp.data), false);
         }
