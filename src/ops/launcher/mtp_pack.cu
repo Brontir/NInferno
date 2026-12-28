@@ -17,6 +17,19 @@ void mtp_pack_fc_input_launch(const Tensor& embedding_norm, const Tensor& hidden
         const Tensor embedding_slice = embedding_norm.slice(1, token_offset, token_count);
         const Tensor hidden_slice    = hidden_norm.slice(1, token_offset, token_count);
         Tensor out_slice             = out.slice(1, token_offset, token_count);
+        const int rows               = embedding_norm.ne[0];
+        const auto address           = reinterpret_cast<std::uintptr_t>(embedding_slice.data) |
+                             reinterpret_cast<std::uintptr_t>(hidden_slice.data) |
+                             reinterpret_cast<std::uintptr_t>(out_slice.data);
+        if (rows % 8 == 0 && address % alignof(uint4) == 0) {
+            const dim3 grid(div_up(rows / 8, 128), token_count);
+            mtp_pack_vectors<<<grid, 128, 0, stream>>>(
+                static_cast<const uint4*>(embedding_slice.data),
+                static_cast<const uint4*>(hidden_slice.data), static_cast<uint4*>(out_slice.data),
+                rows / 8);
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
         const dim3 grid(static_cast<unsigned int>(div_up(embedding_norm.ne[0], kBlock)),
                         static_cast<unsigned int>(token_count));
         mtp_pack_fc_input_kernel<<<grid, kBlock, 0, stream>>>(
@@ -30,6 +43,21 @@ void mtp_pack_fc_input_launch(const Tensor& embedding_norm, const Tensor& hidden
 void mtp_split_attn_in_launch(const Tensor& attn_in, Tensor& q, Tensor& k, Tensor& gate, Tensor& v,
                               cudaStream_t stream) {
     constexpr int kBlock = 256;
+    const int nq         = q.ne[0] * q.ne[1];
+    const int nk         = k.ne[0] * k.ne[1];
+    const auto address =
+        reinterpret_cast<std::uintptr_t>(attn_in.data) | reinterpret_cast<std::uintptr_t>(q.data) |
+        reinterpret_cast<std::uintptr_t>(k.data) | reinterpret_cast<std::uintptr_t>(gate.data) |
+        reinterpret_cast<std::uintptr_t>(v.data);
+    if ((nq | nk) % 8 == 0 && address % alignof(uint4) == 0 && attn_in.ne[1] <= kCudaGridYLimit) {
+        const dim3 launch(div_up(attn_in.ne[0] / 8, 128), attn_in.ne[1]);
+        mtp_split_vectors<<<launch, 128, 0, stream>>>(
+            static_cast<const uint4*>(attn_in.data), static_cast<uint4*>(q.data),
+            static_cast<uint4*>(k.data), static_cast<uint4*>(gate.data),
+            static_cast<uint4*>(v.data), nq / 8, nk / 8);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const std::int64_t n = static_cast<std::int64_t>(attn_in.ne[0]) * attn_in.ne[1];
     const int grid =
         static_cast<int>(std::max<std::int64_t>(1, div_up(n, static_cast<std::int64_t>(kBlock))));

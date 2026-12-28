@@ -2,6 +2,7 @@
 #include "ops/launcher/causal_conv1d.h"
 
 #include "ops/common/math.h"
+#include "ops/common/arch_limits.h"
 #include "ops/kernel/causal_conv1d.cuh"
 #include "core/device.h" // CUDA_CHECK
 
@@ -13,8 +14,8 @@
 
 namespace ninferno::ops::detail {
 
-// The small-T routes launch one thread per channel and token in one block, so the bound and the
-// channel tile together may not exceed the hardware block ceiling.
+// The shared-memory small-T routes launch one thread per channel and token in one block, so the
+// bound and the channel tile together may not exceed the hardware block ceiling.
 static_assert(kCausalConvChannelTile * kCausalConvParallelMaxTokens <= 1024,
               "small-T block would exceed 1024 threads");
 namespace {
@@ -38,6 +39,41 @@ int prefill_output_grid_for(std::int32_t C, std::int32_t T, int block) {
     return static_cast<int>(std::max<std::int64_t>(1, grid));
 }
 
+template <class Output>
+void launch_short(const Tensor& x, const Tensor& weight, const Tensor& state_in, Tensor& state_out,
+                  Output out, int C, int T, bool release, cudaStream_t stream) {
+    const auto* src     = static_cast<const __nv_bfloat16*>(x.data);
+    const auto* w       = static_cast<const __nv_bfloat16*>(weight.data);
+    const auto* initial = static_cast<const __nv_bfloat16*>(state_in.data);
+    auto* final_state   = static_cast<__nv_bfloat16*>(state_out.data);
+    if (T == 2 && C >= 2048) {
+        constexpr int threads = 64;
+        causal_conv1d_two_kernel<<<grid_for(C, threads, "two-token"), threads, 0, stream>>>(
+            src, w, initial, final_state, out, C, release);
+        return;
+    }
+    const dim3 block(kCausalConvChannelTile, static_cast<unsigned>(T));
+    const int grid = grid_for(C, kCausalConvChannelTile, "small-T");
+    causal_conv1d_smallt_kernel<<<grid, block, 0, stream>>>(src, w, initial, final_state, out, C, T,
+                                                            release);
+}
+
+template <class Output>
+bool launch_prefill_stripes(const Tensor& x, const Tensor& weight, const Tensor& state_in,
+                            Tensor& state_out, Output out, cudaStream_t stream) {
+    constexpr int block = 128;
+    const int pairs     = x.ne[0] / 2;
+    const int tokens    = x.ne[1];
+    if (tokens < 4 || tokens > 4 * kMaxGridYZ) return false;
+    const dim3 grid(div_up(pairs, block), div_up(tokens, 4));
+    causal_conv1d_stripe_kernel<<<grid, block, 0, stream>>>(
+        static_cast<const __nv_bfloat162*>(x.data), static_cast<const __nv_bfloat162*>(weight.data),
+        static_cast<const __nv_bfloat162*>(state_in.data),
+        static_cast<__nv_bfloat162*>(state_out.data), out, pairs, tokens);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
 } // namespace
 
 void causal_conv1d_prefill_launch(const Tensor& x, const Tensor& weight,
@@ -59,6 +95,8 @@ void causal_conv1d_prefill_launch(const Tensor& x, const Tensor& weight,
         (C & 1) == 0) {
         const CausalConvContiguousOutput<__nv_bfloat162> out_map{
             reinterpret_cast<__nv_bfloat162*>(out.data), C / 2};
+        if (launch_prefill_stripes(x, weight, conv_state_in, conv_state_out, out_map, stream))
+            return;
         causal_conv1d_prefill_pairs_kernel<<<prefill_output_grid_for(C / 2, T, kPairBlock),
                                              kPairBlock, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(x.data),
@@ -88,15 +126,9 @@ void causal_conv1d_smallt_launch(const Tensor& x, const Tensor& weight, const Te
                                  Tensor& conv_state_out, Tensor& out, cudaStream_t stream) {
     const std::int32_t C = x.ne[0];
     const std::int32_t T = x.ne[1];
-    const dim3 block(kCausalConvChannelTile, static_cast<unsigned int>(T));
-    const int grid = grid_for(C, kCausalConvChannelTile, "small-T");
-
     const CausalConvContiguousOutput<__nv_bfloat16> out_map{static_cast<__nv_bfloat16*>(out.data),
                                                             C};
-    causal_conv1d_smallt_kernel<<<grid, block, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(x.data), static_cast<const __nv_bfloat16*>(weight.data),
-        static_cast<const __nv_bfloat16*>(conv_state_in.data),
-        static_cast<__nv_bfloat16*>(conv_state_out.data), out_map, C, T, 0);
+    launch_short(x, weight, conv_state_in, conv_state_out, out_map, C, T, false, stream);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -109,15 +141,10 @@ void causal_conv1d_smallt_split_launch(const Tensor& x, const Tensor& weight,
     if (out0.ne[0] + out1.ne[0] + out2.ne[0] != C) {
         throw std::invalid_argument("causal_conv1d: split geometry does not cover the channels");
     }
-    const dim3 block(kCausalConvChannelTile, static_cast<unsigned int>(T));
-    const int grid = grid_for(C, kCausalConvChannelTile, "small-T");
     const CausalConvSplitOutputRuntime<__nv_bfloat16> out_map{
         static_cast<__nv_bfloat16*>(out0.data), static_cast<__nv_bfloat16*>(out1.data),
         static_cast<__nv_bfloat16*>(out2.data), out0.ne[0], out1.ne[0], out2.ne[0]};
-    causal_conv1d_smallt_kernel<<<grid, block, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(x.data), static_cast<const __nv_bfloat16*>(weight.data),
-        static_cast<const __nv_bfloat16*>(conv_state_in.data),
-        static_cast<__nv_bfloat16*>(conv_state_out.data), out_map, C, T, 1);
+    launch_short(x, weight, conv_state_in, conv_state_out, out_map, C, T, true, stream);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -137,6 +164,7 @@ void causal_conv1d_prefill_split_launch(const Tensor& x, const Tensor& weight,
         reinterpret_cast<__nv_bfloat162*>(out0.data), reinterpret_cast<__nv_bfloat162*>(out1.data),
         reinterpret_cast<__nv_bfloat162*>(out2.data), out0.ne[0] / 2, out1.ne[0] / 2,
         out2.ne[0] / 2};
+    if (launch_prefill_stripes(x, weight, conv_state_in, conv_state_out, out_map, stream)) return;
     causal_conv1d_prefill_pairs_kernel<<<prefill_output_grid_for(C / 2, T, kPairBlock), kPairBlock,
                                          0, stream>>>(
         static_cast<const __nv_bfloat16*>(x.data), static_cast<const __nv_bfloat16*>(weight.data),

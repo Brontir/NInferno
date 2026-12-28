@@ -563,7 +563,8 @@ private:
 
 template <typename Table>
 int run_quantized_case(const char* label, Table& table, const std::vector<std::int32_t>& ids,
-                       std::int32_t d, bool replay = false, std::size_t output_offset = 0) {
+                       std::int32_t d, bool replay = false, std::size_t output_offset = 0,
+                       bool reverse_rows = false) {
     GuardedDeviceBuffer device_ids(ids.size() * sizeof(std::int32_t));
     GuardedDeviceBuffer output(static_cast<std::size_t>(d) * ids.size() * 2 + output_offset);
     Tensor input(device_ids.data(), DType::I32, {static_cast<std::int32_t>(ids.size())});
@@ -576,7 +577,13 @@ int run_quantized_case(const char* label, Table& table, const std::vector<std::i
     const auto launch = [&] { ops::embedding(input, weight, result, device.stream); };
     int failures      = 0;
     for (int phase = 0; phase < (replay ? 2 : 1); ++phase) {
-        const auto selected = phase == 0 ? ids : dflash2_ids(ids.size(), true);
+        auto selected = ids;
+        if (phase != 0) {
+            if (reverse_rows)
+                std::reverse(selected.begin(), selected.end());
+            else
+                selected = dflash2_ids(ids.size(), true);
+        }
         device_ids.copy_from_host(selected.data(), selected.size() * 4);
         output.fill(0x7d);
         cuda_synchronize();
@@ -623,6 +630,10 @@ int qualify_dflash2(const char* format, Table& table, std::size_t aligned_offset
 int test_q6() {
     Q6Table table;
     int failures = 0;
+    failures +=
+        run_quantized_case("embedding Q6 offset output", table, repeated_ids(17), kQ6D, false, 2);
+    failures +=
+        run_quantized_case("embedding Q6 graph", table, repeated_ids(33), kQ6D, true, 0, true);
     failures += run_quantized_case("embedding Q6 [248320,5120] T=1", table, repeated_ids(1), kQ6D);
     failures += run_quantized_case("embedding Q6 [248320,5120] T=7", table, repeated_ids(7), kQ6D);
     failures +=
@@ -670,6 +681,8 @@ int test_q8_gemma4() {
                                       "] T=" + std::to_string(static_cast<unsigned long long>(t));
             failures += run_quantized_case(label.c_str(), table, gemma4_ids(t), d);
         }
+        failures += run_quantized_case("embedding Q8 Gemma 4 graph", table, gemma4_ids(19), d, true,
+                                       0, true);
         // An odd output offset keeps the scalar reader honest about two-byte alignment.
         failures += run_quantized_case("embedding Q8 Gemma 4 offset output", table, gemma4_ids(5),
                                        d, false, 2);
@@ -742,6 +755,19 @@ int test_dense() {
     int failures = verify_exact("embedding BF16 [2304,1152]",
                                 guarded_to_host<std::uint16_t>(output, expected.size()), expected);
     failures += output.verify_guards("embedding BF16 output");
+    // A view starting one BF16 after the allocation cannot use a vector store.
+    GuardedDeviceBuffer shifted((expected.size() + 1) * sizeof(std::uint16_t));
+    shifted.fill(0x7d);
+    Tensor view(static_cast<std::uint16_t*>(shifted.data()) + 1, DType::BF16,
+                {kDenseD, static_cast<std::int32_t>(ids.size())});
+    ops::embedding(input, weight, view, nullptr);
+    cuda_synchronize();
+    auto with_prefix = expected;
+    with_prefix.insert(with_prefix.begin(), 0x7d7d);
+    failures +=
+        verify_exact("unaligned dense output",
+                     guarded_to_host<std::uint16_t>(shifted, with_prefix.size()), with_prefix);
+    failures += shifted.verify_guards("unaligned dense output");
     failures += verify_input("embedding BF16 ids", device_ids, ids);
     failures += device_table.verify_guards("embedding BF16 table");
     failures += verify_exact("embedding BF16 table",

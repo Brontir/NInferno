@@ -18,6 +18,16 @@ void scatter_launch(const Tensor& src, const Tensor& indices, Tensor& dst, cudaS
     const auto src_addr        = reinterpret_cast<std::uintptr_t>(src.data);
     const auto dst_addr        = reinterpret_cast<std::uintptr_t>(dst.data);
     if ((d % 8) == 0 && ((src_addr | dst_addr) & 0xfu) == 0) {
+        // BD06: spread a few wide columns across SMs. A wide grid of
+        // columns already saturates the memory path with one CTA per column.
+        const int tiles = div_up(d / 8, vector_block);
+        if (vision <= 128 && tiles > 1 && tiles <= kMaxGridYZ) {
+            scatter_vector_tiles<<<dim3(vision, tiles), vector_block, 0, stream>>>(
+                static_cast<const uint4*>(src.data), static_cast<const std::int32_t*>(indices.data),
+                static_cast<uint4*>(dst.data), d / 8);
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
         scatter_bf16x8_kernel<<<vision, vector_block, 0, stream>>>(
             static_cast<const uint4*>(src.data), static_cast<const std::int32_t*>(indices.data),
             static_cast<uint4*>(dst.data), d / 8);
@@ -98,6 +108,18 @@ void regroup_bf16_heads_launch(const Tensor& source, std::int32_t groups, Tensor
     const int chunks         = source.ne[0] / 8;
     const int heads          = source.ne[1];
     const std::int64_t total = static_cast<std::int64_t>(chunks) * heads * source.ne[2] * source.ne[3];
+    // BD04: avoid the runtime divisions while the original flat grid
+    // has at most 512 CTAs. Above that the copy is bandwidth limited.
+    if (total <= 512 * block && chunks >= 8 && chunks <= block && groups <= kMaxGridYZ) {
+        const int per  = heads / groups;
+        const int rows = std::min(per, block / chunks);
+        const dim3 grid(source.ne[2] * source.ne[3], groups, div_up(per, rows));
+        regroup_head_tiles<<<grid, dim3(chunks, rows), 0, stream>>>(
+            static_cast<const uint4*>(source.data), static_cast<uint4*>(destination.data), per,
+            groups);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     regroup_bf16_heads_kernel<<<static_cast<unsigned>((total + block - 1) / block), block, 0,
                                 stream>>>(static_cast<const uint4*>(source.data),
                                           static_cast<uint4*>(destination.data), total, chunks,
