@@ -58,8 +58,8 @@ __device__ __forceinline__ void kv_cache_append_full_k8v4_row(
             values[r] = __bfloat162float(v[kv_cache_nvfp4_src_index<Geometry>(kv_head, d, token)]);
         }
         normalized_hadamard_d256_inplace(values, lane);
-        kv_cache_store_rotated_nvfp4<Geometry>(
-            values, scratch, cache_v, scale_v, physical_page, kv_head, page_offset, lane);
+        kv_cache_store_rotated_nvfp4<Geometry>(values, scratch, cache_v, scale_v, physical_page,
+                                               kv_head, page_offset, lane);
     }
 }
 

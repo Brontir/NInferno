@@ -189,8 +189,8 @@ kv_cache_store_rotated_nvfp4(const float (&values)[8], float* scratch, std::uint
         pairs[j]      = make_float2(x, y);
         largest       = fmaxf(largest, fmaxf(fabsf(x), fabsf(y)));
     }
-    kv_cache_store_packet_nvfp4<Geometry>(pairs, largest, codes, scales, physical_page,
-                                                      kv_head, page_offset, lane);
+    kv_cache_store_packet_nvfp4<Geometry>(pairs, largest, codes, scales, physical_page, kv_head,
+                                          page_offset, lane);
 }
 
 __device__ __forceinline__ int4 kv_cache_nvfp4_dequant_f16x8(const std::uint8_t* codes,

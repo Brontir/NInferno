@@ -258,8 +258,8 @@ void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor&
         S < 1) {
         throw std::invalid_argument("qwen4_mtp_pack: shapes or dtypes mismatch");
     }
-    // The models' four streams on a grid that fits a wave: the embedding's extra block costs one more
-    // on a larger prompt.
+    // The models' four streams on a grid that fits a wave: the embedding's extra block costs one
+    // more on a larger prompt.
     if (S == kQwen4PackStreams && (H == 2048 || H == 2560) && T > 0 && T <= 256 &&
         !overlaps(out, embedding) && !overlaps(out, hidden) && !overlaps(out, enorm) &&
         !overlaps(out, hnorm)) {
