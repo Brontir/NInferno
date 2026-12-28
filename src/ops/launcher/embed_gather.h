@@ -15,6 +15,9 @@ enum class Q8EmbedRoute {
     Row,
 };
 
+void embed_with_hidden_launch(const Tensor& ids, const Weight& table, const Tensor& hidden,
+                              float scale, Tensor& out, cudaStream_t stream);
+
 void embed_gather_dense_launch(const Tensor& ids, const Tensor& table, Tensor& out,
                                cudaStream_t stream);
 void embed_gather_q6_launch(const Tensor& ids, const Weight& table, Tensor& out,

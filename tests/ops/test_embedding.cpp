@@ -601,6 +601,40 @@ int run_quantized_case(const char* label, Table& table, const std::vector<std::i
     return failures;
 }
 
+int check_assistant_input(const Weight& table, const Tensor& ids, int d,
+                          const std::vector<std::uint16_t>& embedded) {
+    const int batch = ids.ne[0];
+    const int count = d * batch;
+    std::vector<std::uint16_t> carry(count), expected(2 * count);
+    for (int i = 0; i < count; ++i) carry[i] = static_cast<std::uint16_t>(i * 31);
+    carry.push_back(0x5a5a);
+    auto src = to_device(carry);
+    const Tensor hidden(src.p, DType::BF16, {d, batch});
+    GuardedDeviceBuffer dst(2 * count * sizeof(std::uint16_t));
+    Tensor out(dst.data(), DType::BF16, {2 * d, batch});
+    int failures = 0;
+    for (float gain : {1.0F, std::sqrt(static_cast<float>(d))}) {
+        for (int i = 0; i < count; ++i) {
+            const int pos     = i + (i / d) * d;
+            expected[pos]     = f32_to_bf16(bf16_to_f32(embedded[i]) * gain);
+            expected[pos + d] = carry[i];
+        }
+        if (!ops::try_embedding_with_hidden(ids, table, hidden, gain, out, nullptr)) {
+            std::cerr << "assistant input refused aligned rows\n";
+            return failures + 1;
+        }
+        cuda_synchronize();
+        failures += verify_exact("assistant input", guarded_to_host<std::uint16_t>(dst, 2 * count),
+                                 expected);
+        failures += dst.verify_guards("assistant input");
+    }
+    const Tensor shifted(static_cast<std::uint16_t*>(src.p) + 1, DType::BF16, {d, batch});
+    if (ops::try_embedding_with_hidden(ids, table, shifted, 1.f, out, nullptr)) ++failures;
+    failures += verify_exact("assistant preserved carry",
+                             from_device<std::uint16_t>(src, count + 1), carry);
+    return failures;
+}
+
 template <typename Table>
 int masked_quantized_case(Table& table, int d, int anchor, int mask) {
     constexpr int batch = 3;
@@ -649,6 +683,13 @@ int masked_quantized_case(Table& table, int d, int anchor, int mask) {
             verify_exact("full ids", guarded_to_host<std::int32_t>(ii, columns), expected_ids);
         failures += ii.verify_guards("full ids") + pp.verify_guards("full positions") +
                     yy.verify_guards("full rows");
+        if (width == 1) {
+            std::vector<std::uint16_t> embedded;
+            for (double value : table.oracle(anchors))
+                embedded.push_back(f32_to_bf16(static_cast<float>(value)));
+            failures += check_assistant_input(table.weight(), Tensor(aa.p, DType::I32, {batch}), d,
+                                              embedded);
+        }
         failures += table.verify_unchanged("masked table");
     }
     return failures;
@@ -804,6 +845,7 @@ int test_dense() {
     failures += device_table.verify_guards("embedding BF16 table");
     failures += verify_exact("embedding BF16 table",
                              guarded_to_host<std::uint16_t>(device_table, table.size()), table);
+    failures += check_assistant_input(weight, input, kDenseD, expected);
     // A table format no path reads names itself (here a number no QType holds), so the load error
     // says what to fix.
     weight.qtype = static_cast<QType>(250);
