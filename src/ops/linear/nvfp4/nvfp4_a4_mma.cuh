@@ -192,10 +192,12 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_m
     RasterPolicy raster = {}) {
     constexpr bool PairRows = RowPolicy::kPaired;
     const int k             = Schedule::kStaticK ? Schedule::kStaticK : input_rows;
-    const int tokens        = token_policy.active_tokens(token_offset + count);
     auto* shared_raw        = nvfp4_shared_storage<nvfp4_mma_shared_bytes<Schedule, Epilogue>>();
     auto& shared            = *reinterpret_cast<Nvfp4A4SharedStorage<Schedule>*>(shared_raw);
     if (!raster.live()) { return; }
+    // After the check: a tile past the end of a work list has no job, and its words are whatever
+    // the workspace held.
+    const int tokens = token_policy.active_tokens(token_offset + count);
     int block_row = 0, block_token = 0;
     raster.blocks(block_row, block_token);
     const int token_begin       = token_offset + block_token * Schedule::kBlockTokens;
