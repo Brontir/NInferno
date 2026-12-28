@@ -2423,3 +2423,58 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | All | 20160 | 6.083 | 5.733 | 1.061× | 0.800× | 10704 | 342 |
 | D128 | 8640 | 5.999 | 5.679 | 1.056× | 0.853× | 4094 | 154 |
 | D256 | 11520 | 6.147 | 5.774 | 1.065× | 0.800× | 6610 | 188 |
+
+### NA49. Match D256 partial dynamic shared bytes to direct operands
+
+- Gap-map regime and counted law. After NA39 both planes are direct in WR1. Halve the unused key and value footprints and adjust store offsets to raise CTA residency without changing the split schedule.
+- Prediction before timing. 1.05–1.4x speedup for D256 WR1 FP8 under multiwave decode. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+The single-warp-row D256 hardware FP8 partial reads both K and V
+directly after NA39. Pack their two planes and move the score exchange
+down. Keep the existing planner, dynamic memory opt-in ceiling, grid
+and number of splits. Admit extra blocks only at four or more batch
+rows. Smaller grids keep the previous dynamic allocation. Prefill,
+thin decode, BF16 and D128 retain their old layout.
+
+Time the producer only. Vary batch, context, head grouping, causal
+and sliding ranges, slots and shuffled pages. Batch rows use distinct
+queries and endpoints on a shared KV binding. Derive the number of
+splits from the BF16 kernel occupancy and the attention window.
+Compare all partials and both score statistics byte for byte. The
+table includes forced compact allocation for one and two rows as
+experimental controls. The latter lost up to 30% and is not enabled.
+The D128 exploratory batch sweep is outside this PR. No claim for
+single-sequence latency. The public binding tests also use independent
+histories and columns beside the main sequence.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA39 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 4060ti | 1536 | 14.845 | 12.441 | 1.193× | 0.787× | 1064 | 181 |
+| 4070tis | 1536 | 11.028 | 9.534 | 1.157× | 0.778× | 971 | 231 |
+| 4070ti | 1536 | 11.596 | 9.926 | 1.168× | 0.764× | 999 | 219 |
+| 4090 | 1536 | 8.642 | 7.718 | 1.120× | 0.793× | 900 | 235 |
+| 5070ti | 1536 | 9.638 | 8.541 | 1.128× | 0.722× | 940 | 352 |
+| 5090 | 1536 | 7.217 | 6.721 | 1.074× | 0.697× | 831 | 415 |
+| All | 9216 | 10.222 | 8.972 | 1.139× | 0.697× | 5705 | 1633 |
+| Enabled batch 4+ | 4608 | 15.437 | 12.541 | 1.231× | 0.792× | 4231 | 244 |
+| Batch 4 | 2304 | 12.093 | 10.173 | 1.189× | 0.792× | 1969 | 226 |
+| Batch 8 | 2304 | 19.706 | 15.461 | 1.275× | 0.859× | 2262 | 18 |
+| Forced small control | 4608 | 6.769 | 6.419 | 1.055× | 0.697× | 1474 | 1389 |
