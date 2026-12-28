@@ -1183,7 +1183,7 @@ int main() {
                 std::optional<ops::ScopedInvariantRoutes> profile;
                 if (invariant) { profile.emplace(); }
                 for (const int context : {0, 5, 700, 3001}) {
-                    for (const int tokens : {257, 1000, 2100}) {
+                    for (const int tokens : {257, 383, 1000, 1279, 2100}) {
                         const bool codes = tokens % 2 == context % 2;
                         failures += run_call_rows(g, context, tokens, codes, false, seed++);
                         if (g.D < 128) { continue; } // no block mask there
