@@ -116,7 +116,9 @@ std::uint32_t count_kernel_nodes(cudaGraph_t graph) noexcept {
 void split_launch(cudaGraph_t graph) {
     static const std::pair<int, int> at = [] {
         int first = 0, step = 0;
-        if (const char* v = std::getenv("LAB_SPLIT")) { (void)std::sscanf(v, "%d,%d", &first, &step); }
+        if (const char* v = std::getenv("LAB_SPLIT")) {
+            (void)std::sscanf(v, "%d,%d", &first, &step);
+        }
         return std::pair{first, step};
     }();
     if (at.first <= 0) { return; }
@@ -153,7 +155,8 @@ void split_launch(cudaGraph_t graph) {
             set.height      = 1;
             cudaGraphNode_t mid{};
             CUDA_CHECK(cudaGraphRemoveDependencies(graph, &node, &to[0], &edge[0], 1));
-            static const std::string kind = std::getenv("LAB_SPLIT_KIND") ? std::getenv("LAB_SPLIT_KIND") : "memset";
+            static const std::string kind =
+                std::getenv("LAB_SPLIT_KIND") ? std::getenv("LAB_SPLIT_KIND") : "memset";
             if (kind == "empty") {
                 CUDA_CHECK(cudaGraphAddEmptyNode(&mid, graph, &node, 1));
             } else if (kind == "event") {
@@ -174,7 +177,9 @@ void split_launch(cudaGraph_t graph) {
         node = to[0];
     }
     static std::atomic<int> said{0};
-    if (said.fetch_add(1) < 12) { std::fprintf(stderr, "LAB split: %d kernels on the path, %d splits\n", kernels, put); }
+    if (said.fetch_add(1) < 12) {
+        std::fprintf(stderr, "LAB split: %d kernels on the path, %d splits\n", kernels, put);
+    }
 }
 
 void discard_capture(cudaStream_t stream) noexcept {
