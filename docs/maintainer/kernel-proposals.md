@@ -2194,6 +2194,65 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     the mean. The depth it ranks first is 0.2 % slower than the fastest on the mean and 4.4 at worst,
     the former price's 1.8 and 14.5 (DECISIONS 126).
 
+### WL54–67. Keep each BF16 selector warp's K slice private
+
+- Gap. The BF16 selector at N256 K5120 T1–76 stages 16 disjoint
+  64-value slices. Every warp copies other warps' operands. The CTA
+  waits twice per group. Original depth two takes 96 KiB, so a device
+  below this opt-in limit uses a single stage.
+- Frozen on be4cf0f8b. Preserve the FP32 partial order, BF16 MMA order
+  and exact output. Require >=1.05x aggregate with no repeatable losses
+  over 2% against the registered schedule and its legal one-stage
+  alternative. Initial hypotheses covered both 8- and 16-warp slices.
+- WL54–56. Direct fragment loads, unrolled or plain, were predicted to
+  need 0.65–1.00 of stock time. These made too many partial transactions
+  (0.67–0.76x local). Retain vectorized asynchronous copies.
+- WL57–61. Give each warp its own copies and ring, with warp barriers.
+  A CTA barrier before overwriting stages with partials remains. Try
+  one or two K64 buffers, also two K32 buffers to raise occupancy. The
+  smaller pair with parity unrolled reached 1.222x at 16 warps. Eight
+  warps missed the no-regression gate, so retain that path. WL62's full
+  loop unroll gave little further benefit.
+- WL63–66. Using only two K32 buffers averaged 1.233x across 1,368
+  cases but repeatedly lost at T55–56 with reused weights on 5090
+  (0.976x). A transposed launch order aimed at weight locality reached
+  1.159x in a partial three-board screen. Retain the original grid.
+- WL67. When all blocks already fit in a single wave and two K64
+  buffers fit, halving storage cannot buy another resident CTA.
+  Keep both K64 buffers there, use K32 pairs elsewhere. Prediction
+  1.10–1.28x in one wave, 1.11–1.40x beyond it, no chip identifiers.
+- Results. Synthetic weights, same address or cycling at least 128 MiB.
+  Two runs of ABBA CUDA graphs, each letter the median of ten warmed
+  replays. Geometric mean of the per-run A/B ratios. All 76 widths
+  and both weight patterns on nine boards gave 1.2180x across 1,368
+  cases (reused 1.2237x, cycling 1.2124x, worst case 0.9933x).
+  Cycling T64 took 37.39 to 23.38 us on 2080 Ti and 6.90 to 6.46 us
+  on 5090. The secondary baseline on eight boards gave 1.3096x across
+  1,216 cases, minimum 0.9890x. On 2080 Ti it is the stock depth.
+
+  | GPU | Reused | Cycling |
+  | --- | ---: | ---: |
+  | GV100 | 1.3655 | 1.3143 |
+  | 2080 Ti | 1.5948 | 1.5006 |
+  | 3090 | 1.1808 | 1.2277 |
+  | 4060 Ti | 1.2400 | 1.2601 |
+  | 4070 Ti | 1.1654 | 1.1534 |
+  | 4070 Ti Super | 1.2008 | 1.1348 |
+  | 4090 | 1.1288 | 1.1340 |
+  | 5070 Ti | 1.1142 | 1.1220 |
+  | 5090 | 1.0966 | 1.1138 |
+
+- The 162 eight-warp controls averaged 1.0000x. The 216 additional
+  N128 K4096 and N512 K6144 experiments averaged 1.2000x, with one
+  repeatable loss at N128 K4096 T32 reused on 4070 Ti (0.9384x).
+  Neither geometry is registered for this BF16 schedule.
+- Every per-case comparison matched the output and guard bytes. On
+  4070 Ti the public BF16 linear test passed its FP64 and CUDA graph
+  checks. The T1/8/32/64 kernel probe passed synccheck and racecheck.
+  Nsight Compute at T64, reused, reported 96 to 48 KiB dynamic shared
+  memory, 32.91 to 58.35% active warps, 17.74 to 4.04% barrier stalls,
+  and 2,647,936 to 1,055,616 executed warp instructions.
+
 ### AN. The wide tile: a prompt's call in FP16 from registers alone (DECISIONS 135): built before its entry
 - **Regime.** A trunk projection of a prompt, 65 to 1 024 tokens a call, GGUF block formats, boards with
   `mma.sync` (RTX 30, 40 and 50). To 64 tokens the call waits for its weights, and the ring tile (AM)

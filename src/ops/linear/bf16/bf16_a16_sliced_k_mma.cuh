@@ -3,19 +3,25 @@
 #include "ops/linear/bf16/bf16_mma_common.cuh"
 
 namespace ninferno::ops::detail {
-template <class Schedule, class Output, class Epilogue>
+template <class Schedule, class Output, class Epilogue, int Substeps = Schedule::kSubsteps>
 __global__
 __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void bf16_a16_sliced_k_mma_kernel(
     const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ weight, Output output,
     Epilogue epilogue, int rows, int input_rows, int tokens, int token_offset) {
     const int kHidden          = Schedule::kStaticK ? Schedule::kStaticK : input_rows;
     constexpr int kMmaRows     = Schedule::kBlockRows;
-    constexpr int kMmaK        = Schedule::kWarpK;
+    constexpr bool kPrivate    = Schedule::kPrivateStages;
+    constexpr int kSubsteps    = Substeps;
+    static_assert(Substeps == 1 || (kPrivate && Substeps == 2));
+    constexpr int kMmaK          = Schedule::kWarpK / kSubsteps;
     constexpr int kKWarps      = Schedule::kKWarps;
     constexpr int kBlockTokens = Schedule::kBlockTokens;
     constexpr int kTokenMmas   = Schedule::kMmaTokens;
     constexpr int kBlockK      = Schedule::kBlockK;
-    const int kGroups          = kHidden / kBlockK;
+    constexpr int kStride        = kPrivate ? kMmaK : kBlockK;
+    constexpr int kStageElements = (kMmaRows + kBlockTokens) * kStride;
+    constexpr int kCopyThreads   = kPrivate ? 32 : Schedule::kThreads;
+    const int kGroups            = kHidden / kBlockK * kSubsteps;
     static_assert((kMmaK % 16) == 0);
 
     extern __shared__ __align__(16) unsigned char shared_raw[];
@@ -37,41 +43,60 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void bf16_a16_s
     const int a_col_offset = (a_matrix >> 1) << 3;
     const int b_inner_row  = lane & 7;
     const int b_k_offset   = ((lane >> 3) & 1) << 3;
-    const int warp_k0      = warp * kMmaK;
+    const int warp_k0      = kPrivate ? 0 : warp * kMmaK;
+    const int copy_lane    = kPrivate ? lane : tid;
+    if constexpr (kPrivate) staging += warp * Schedule::kStages * kStageElements;
+
+    const auto index = [](int row, int col) {
+        // A K32 row spans half the shared banks. XOR the vector
+        // index by row pair so eight ldmatrix lanes visit eight
+        // distinct groups of four banks.
+        if constexpr (Substeps == 2)
+            return row * kStride + (col ^ (((row >> 1) & 3) * 8));
+        else
+            return row * kStride + bf16_mma_shared_col<Schedule>(row, col);
+    };
+    const auto stage_fence = []() {
+        if constexpr (kPrivate)
+            __syncwarp();
+        else
+            __syncthreads();
+    };
 
     constexpr int kFragments   = Schedule::kMmaRows * kTokenMmas;
     float accum[kFragments][4] = {};
 
     const auto stage_group = [&](int stage, int group) {
-        const int group_k0  = group * kBlockK;
-        auto* weight_shared = staging + stage * Schedule::kStageElements;
-        auto* x_shared      = weight_shared + kMmaRows * kBlockK;
+        const int group_k0 = group / kSubsteps * kBlockK +
+                             (kPrivate ? warp * Schedule::kWarpK + (group % kSubsteps) * kMmaK : 0);
+        auto* weight_shared = staging + stage * kStageElements;
+        auto* x_shared      = weight_shared + kMmaRows * kStride;
 
-        constexpr int kWeightVectors = kMmaRows * (kBlockK / 8);
-        for (int item = tid; item < kWeightVectors; item += Schedule::kThreads) {
-            const int row = item / (kBlockK / 8);
-            const int k8  = item - row * (kBlockK / 8);
+        constexpr int kWeightVectors = kMmaRows * (kStride / 8);
+        for (int item = copy_lane; item < kWeightVectors; item += kCopyThreads) {
+            const int row = item / (kStride / 8);
+            const int k8  = item - row * (kStride / 8);
             cp_async<16, Schedule::kWeightCache>(
-                &weight_shared[row * kBlockK + bf16_mma_shared_col<Schedule>(row, k8 * 8)],
+                &weight_shared[index(row, k8 * 8)],
                 &weight[static_cast<std::int64_t>(row0 + row) * kHidden + group_k0 + k8 * 8]);
         }
 
-        constexpr int kActivationVectors = kBlockTokens * (kBlockK / 8);
-        for (int item = tid; item < kActivationVectors; item += Schedule::kThreads) {
-            const int token        = item / (kBlockK / 8);
-            const int k8           = item - token * (kBlockK / 8);
+        constexpr int kActivationVectors = kBlockTokens * (kStride / 8);
+        for (int item = copy_lane; item < kActivationVectors; item += kCopyThreads) {
+            const int token        = item / (kStride / 8);
+            const int k8           = item - token * (kStride / 8);
             const bool valid_token = token0 + token < tokens;
             const int source_token = valid_token ? token0 + token : 0;
             cp_async_zfill<16, Schedule::kActivationCache>(
-                &x_shared[token * kBlockK + bf16_mma_shared_col<Schedule>(token, k8 * 8)],
+                &x_shared[index(token, k8 * 8)],
                 &x[static_cast<std::int64_t>(source_token) * kHidden + group_k0 + k8 * 8],
                 valid_token ? 16 : 0);
         }
     };
 
     const auto compute_group = [&](int stage) {
-        const auto* weight_shared = staging + stage * Schedule::kStageElements;
-        const auto* x_shared      = weight_shared + kMmaRows * kBlockK;
+        const auto* weight_shared = staging + stage * kStageElements;
+        const auto* x_shared      = weight_shared + kMmaRows * kStride;
 #pragma unroll
         for (int k_step = 0; k_step < kMmaK / 16; ++k_step) {
 #pragma unroll
@@ -80,16 +105,13 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void bf16_a16_s
                 const int a_col = warp_k0 + k_step * 16 + a_col_offset;
                 const int a_row = mi * 16 + a_row_offset;
                 ldmatrix_x4(a_frag[0], a_frag[1], a_frag[2], a_frag[3],
-                            smem_addr(weight_shared + a_row * kBlockK +
-                                      bf16_mma_shared_col<Schedule>(a_row, a_col)));
+                            smem_addr(weight_shared + index(a_row, a_col)));
 #pragma unroll
                 for (int ni = 0; ni < kTokenMmas; ++ni) {
                     unsigned b_frag[2];
                     const int b_row = ni * 8 + b_inner_row;
                     const int b_col = warp_k0 + k_step * 16 + b_k_offset;
-                    ldmatrix_x2(b_frag[0], b_frag[1],
-                                smem_addr(x_shared + b_row * kBlockK +
-                                          bf16_mma_shared_col<Schedule>(b_row, b_col)));
+                    ldmatrix_x2(b_frag[0], b_frag[1], smem_addr(x_shared + index(b_row, b_col)));
                     auto& c = accum[mi * kTokenMmas + ni];
                     mma_bf16(c[0], c[1], c[2], c[3], a_frag[0], a_frag[1], a_frag[2], a_frag[3],
                              b_frag[0], b_frag[1]);
@@ -106,17 +128,17 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void bf16_a16_s
         }
     }
 
-#pragma unroll 1
+#pragma unroll kSubsteps
     for (int group = 0; group < kGroups; ++group) {
         if (group + Schedule::kStages <= kGroups) {
             cp_wait<Schedule::kStages - 1>();
         } else {
             cp_wait<0>();
         }
-        __syncthreads();
+        stage_fence();
         const int stage = group % Schedule::kStages;
         compute_group(stage);
-        __syncthreads();
+        stage_fence();
 
         const int next = group + Schedule::kStages;
         if (next < kGroups) {
@@ -125,6 +147,8 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void bf16_a16_s
         }
     }
 
+    // Reduction scratch aliases all stage buffers.
+    if constexpr (kPrivate) __syncthreads();
     if ((warp & 1) != 0) {
 #pragma unroll
         for (int fragment = 0; fragment < kFragments; ++fragment) {

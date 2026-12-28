@@ -178,7 +178,12 @@ struct Bf16A16SlicedKMmaSchedule {
     static constexpr Cache kWeightCache      = WeightCache;
     static constexpr Cache kActivationCache  = ActivationCache;
     static constexpr Bf16MmaSwizzle kSwizzle = Bf16MmaSwizzle::Xor64;
-    static constexpr int kStageElements      = (BlockRows + BlockTokens) * kBlockK;
+    // Two K32 substeps fit both buffers in 48 KiB. Each warp still
+    // owns the same ordered K64 slice and the same output fragment.
+    static constexpr bool kPrivateStages =
+        BlockRows == 16 && BlockTokens == 8 && KWarps == 16 && WarpK == 64 && Stages == 2;
+    static constexpr int kSubsteps           = kPrivateStages ? 2 : 1;
+    static constexpr int kStageElements      = (BlockRows + BlockTokens) * kBlockK / kSubsteps;
     static constexpr int kStagingBytes       = Stages * kStageElements * 2;
     static constexpr int kPartialBytes       = KWarps * BlockRows * BlockTokens * sizeof(float);
     static constexpr int kSharedBytes =
