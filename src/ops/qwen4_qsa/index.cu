@@ -635,10 +635,14 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     // The rows in tiles of the scores' rows (#1577): each tile's scores, then its selection.
     for (s.row0 = 0; s.row0 < width; s.row0 += s.score_rows) {
         const int tile = std::min(s.score_rows, width - s.row0);
+        // Trade per-lane accumulators for more warps on short query tiles.
+        const int blocks = (s.blocks - 1) / 64 + 1;
         if (tile == 1)
             launch_score<1>(q, r, c, s, stream);
-        else if (tile <= 2)
-            launch_score<2>(q, r, c, s, stream);
+        else if (tile == 2)
+            launch_score<2, 64, 2>(q, r, c, s, stream);
+        else if (tile <= 4 && blocks <= 64 / batch)
+            launch_score<4, 64, 4>(q, r, c, s, stream);
         else if (tile <= 4)
             launch_score<4, 64, 2>(q, r, c, s, stream);
         else if (tile <= 8)
