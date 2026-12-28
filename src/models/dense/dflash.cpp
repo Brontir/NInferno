@@ -820,7 +820,7 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
             ops::copy_bf16_rows(normed.view({c_.hidden_size, columns}),
                                 target_hidden.view({c_.hidden_size, columns}), s);
             ops::scatter_bf16_batch(tapped.view({features, width, b}), active_lanes, valid_columns,
-                                    pending, s);
+                                    pending, s, ops::BatchScatterSource::Anchored);
         }
         {
             auto scope    = work.scope();

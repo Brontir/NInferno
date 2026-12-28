@@ -2377,3 +2377,67 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   they reached 1.005–1.013x, with individual cases down to 0.808x.
   For prefill the best median with rotation was 1.009x. Fewer gate
   evaluations do not compensate for less parallelism. Keep WS63.
+
+### WS68. Check initialized-row scatter outside a fused tap
+
+- **Regime and law.** Ordinary Qwen verification captures a full
+  residual plane for each selected layer. Its caller creates all
+  columns by embedding the fixed-width IDs. The live extent has an
+  anchor (target_valid_columns = extent + 1). Test direct
+  packet reads alongside lane and count resolution against ordinary
+  scatter, as in the direct Dense layer placement experiment. Generic
+  callers keep the no-read rule for invalid columns.
+- **Prediction (frozen 2026-12-28).** Removing the load dependency
+  on the valid count should cost 0.75–0.91x elapsed on short rows
+  and approach parity or lose for sparse or long transfers. Compare
+  1, partial and full rows, and zero-count controls, BF16 hidden
+  widths 1536..6656 plus full stacked features. Require >=1.05x
+  throughout the affected region against old scatter with no changes
+  to untouched words. Account for this as one mechanism with WS66b.
+- **Local screen.** Reading every source column loses when a
+  zero-length row lets ordinary scatter skip memory entirely. Those
+  callers will retain prefix-only reads. A 4070 Ti reused sweep of
+  anchored rows lost the 1.05x margin in 20/351 cells, all above
+  1 MiB. On displaced sets a full [4096,32] case was 1.047x and
+  wider ones went down to 0.989x. No standalone improvement is
+  claimed on wide transfers.
+- **WS68b prediction (frozen 2026-12-28).** Require known initialized
+  columns and at least one active column per row, at most 64 total
+  tiles (2 KiB each). The input can then be read as a single short
+  wave on many of the target boards. Expect 0.76–0.93x elapsed for
+  both the reused and rotated checks. Leave unproven sources, empty
+  rows and large grids on the old kernel even for small payloads.
+
+- **GPU A/B.** Against the existing scatter, on synthetic pitched
+  rows in both ordinary Qwen taps and the Dense stacked geometry.
+  Two CUDA graph ABBA passes per board, median of thirteen event
+  samples after warm-up, 64 repeated calls on reused data. Displace
+  128 MiB before a graph of up to 16 distinct source and destination
+  sets for the second check. Divide mean A by mean B per cell.
+  Min, median, max speedups and median times in us. Widths 2..16,
+  1/2/4/8 requests, heights 1536..46592 and compact layer slices.
+  Check every BF16 word and all gaps against CPU placement.
+- **Observed.** 16240/16254 target cells reached 1.05x.
+  All 13014 reused cases reached 1.123–1.261x. A displaced
+  set reached 1.011–1.280x, clearing the gate in 3226/3240 cases.
+  Fourteen cold cases fell short of the prediction. The deployed
+  source is the just-written feature plane. Retain the same limit
+  since all live hot and displaced transfers measured faster.
+  The controls include empty rows and grids beyond 64 blocks.
+  Seven of 10638 controls measured below 0.98x, with the largest
+  swing on 2080 Ti [1536,16] empty (0.855/1.003x, 0.917x combined).
+  Both arms use the same kernel for controls. Verified identical
+  original scatter device text before and after the patch on
+  sm75/86/89/120a, including a simulated WS65 merge.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 1806 | 1.78 | 1.49 | 1.011 | 1.186 | 1.210 | 0.978 |
+| 2080 Ti | 1806 | 1.31 | 1.11 | 1.079 | 1.171 | 1.190 | 0.916 |
+| 3090 | 1806 | 1.35 | 1.14 | 1.063 | 1.181 | 1.200 | 0.992 |
+| 4060 Ti | 1806 | 1.06 | 0.90 | 1.044 | 1.181 | 1.201 | 0.975 |
+| 4070 Ti | 1806 | 1.04 | 0.88 | 1.050 | 1.184 | 1.203 | 0.979 |
+| 4070 Ti Super | 1806 | 1.10 | 0.93 | 1.067 | 1.186 | 1.211 | 0.984 |
+| 4090 | 1806 | 1.15 | 0.98 | 1.067 | 1.170 | 1.187 | 0.978 |
+| 5070 Ti | 1806 | 1.11 | 0.92 | 1.049 | 1.214 | 1.280 | 0.963 |
+| 5090 | 1806 | 1.13 | 0.93 | 1.036 | 1.208 | 1.260 | 0.980 |

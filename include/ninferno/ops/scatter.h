@@ -32,6 +32,10 @@ namespace ninferno::ops {
  */
 void scatter(const Tensor& src, const Tensor& indices, Tensor& dst, cudaStream_t stream);
 
+/// A prefix-only source may have uninitialized padding. An anchored source has
+/// every column initialized and at least one valid column per request.
+enum class BatchScatterSource { ValidPrefix, Anchored };
+
 /**
  * Scatter compact request-major BF16 blocks into lane-owned fixed storage.
  *
@@ -45,11 +49,14 @@ void scatter(const Tensor& src, const Tensor& indices, Tensor& dst, cudaStream_t
  * Columns j>=valid_columns[b], every unselected lane and rows outside the destination slice
  * remain unchanged. The caller supplies distinct lanes in [0,C), valid_columns in [0,W], and
  * strides describing disjoint columns/lanes. D is divisible by eight and all column starts are
- * 16-byte aligned. Inputs and destination do not alias. There is no workspace; device zero
- * counts leave the corresponding lane unchanged without reading source values.
+ * 16-byte aligned. Inputs and destination do not alias. There is no workspace.
+ * ValidPrefix is the default and does not read a source with a zero count. Anchored
+ * permits the kernel to read initialized padding while resolving the destination.
+ * Both paths update only the valid prefix.
  */
 void scatter_bf16_batch(const Tensor& source, const Tensor& lanes, const Tensor& valid_columns,
-                        Tensor& destination, cudaStream_t stream);
+                        Tensor& destination, cudaStream_t stream,
+                        BatchScatterSource storage = BatchScatterSource::ValidPrefix);
 
 /**
  * Op: copy_bf16_rows

@@ -252,7 +252,10 @@ void DFlashFeatureSink::capture_layer(int layer, const Tensor& value, cudaStream
     Tensor target           = feature_slice(index, value);
     if (batch_features != nullptr) {
         Tensor source = value.view({value.ne[0], batch_width, batch_size});
-        ops::scatter_bf16_batch(source, *batch_lanes, *batch_valid_columns, target, stream);
+        // The target embeds the entire window, including repeated padding.
+        // Every request contributes at least its anchor.
+        ops::scatter_bf16_batch(source, *batch_lanes, *batch_valid_columns, target, stream,
+                                ops::BatchScatterSource::Anchored);
     } else {
         const std::size_t width = static_cast<std::size_t>(value.ne[0]) * dtype_size(DType::BF16);
         CUDA_CHECK(cudaMemcpy2DAsync(target.data, target.nb[1], value.data, value.nb[1], width,

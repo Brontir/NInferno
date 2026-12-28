@@ -22,7 +22,8 @@ std::vector<std::uint16_t> bits(std::size_t count, unsigned salt) {
     return values;
 }
 
-int run_case(int d, int width, int batch, bool padded, int mode, bool replay, int features = 5) {
+int run_case(int d, int width, int batch, bool padded, int mode, bool replay, int features = 5,
+             ops::BatchScatterSource storage = ops::BatchScatterSource::ValidPrefix) {
     const std::int64_t column_stride = features * d + (padded ? 8 : 0);
     const std::int64_t lane_stride =
         column_stride * (padded ? std::max(width, 16) : width) + (padded ? 16 : 0);
@@ -47,7 +48,7 @@ int run_case(int d, int width, int batch, bool padded, int mode, bool replay, in
     DecodeGraphExecutable graph;
     const auto capture = [&] {
         for (int slice = 0; slice < features; ++slice)
-            ops::scatter_bf16_batch(x[slice], l, v, y[slice], device.stream);
+            ops::scatter_bf16_batch(x[slice], l, v, y[slice], device.stream, storage);
     };
     std::vector<int> hl(batch), hv(batch);
     int failures = 0;
@@ -64,6 +65,7 @@ int run_case(int d, int width, int batch, bool padded, int mode, bool replay, in
                                 : pattern == 1 ? width - 1
                                 : pattern == 2 ? 1
                                                : 0;
+            if (storage == ops::BatchScatterSource::Anchored) hv[b] = std::max(hv[b], 1);
         }
         input.copy_from_host(source.data(), source.size() * 2);
         destination.copy_from_host(pool.data(), pool.size() * 2);
@@ -85,7 +87,7 @@ int run_case(int d, int width, int batch, bool padded, int mode, bool replay, in
         if (phase == 0) {
             // Check after each slice, while the other slices still contain old state.
             for (int slice = 0; slice < features; ++slice) {
-                ops::scatter_bf16_batch(x[slice], l, v, y[slice], device.stream);
+                ops::scatter_bf16_batch(x[slice], l, v, y[slice], device.stream, storage);
                 cuda_synchronize(device.stream);
                 oracle(slice);
                 failures += verify_exact(
@@ -131,6 +133,15 @@ int main() {
     for (int d : {8, 24, 16384}) failures += run_case(d, 3, 8, true, 1, true);
     failures += run_case(5120, 17, 1, true, 1, true);
     failures += run_case(2048, 16, 8, true, 1, true, 8);
+    // Change the lane map and lengths between graph replays. The
+    // initialized path is also legal across its 64-tile boundary.
+    for (int d : {2048, 2056, 4096, 5120, 6656, 33280}) {
+        for (int w : {2, 8, 16}) {
+            for (int b : {1, 2}) {
+                failures += run_case(d, w, b, true, 1, true, 3, ops::BatchScatterSource::Anchored);
+            }
+        }
+    }
     std::cout << (failures ? "FAIL" : "PASS") << " scatter_bf16_batch\n";
     return failures ? 1 : 0;
 }

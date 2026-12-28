@@ -32,7 +32,7 @@ void scatter(const Tensor& src, const Tensor& indices, Tensor& dst, cudaStream_t
 }
 
 void scatter_bf16_batch(const Tensor& source, const Tensor& lanes, const Tensor& valid_columns,
-                        Tensor& destination, cudaStream_t stream) {
+                        Tensor& destination, cudaStream_t stream, BatchScatterSource storage) {
     const std::int32_t width = source.ne[1];
     const std::int32_t batch = source.ne[2];
     if (source.dtype != DType::BF16 || destination.dtype != DType::BF16 ||
@@ -55,7 +55,8 @@ void scatter_bf16_batch(const Tensor& source, const Tensor& lanes, const Tensor&
         throw std::invalid_argument(
             "scatter_bf16_batch: tensors must have aligned dense-column storage");
     }
-    detail::scatter_bf16_batch_launch(source, lanes, valid_columns, destination, stream);
+    detail::scatter_bf16_batch_launch(source, lanes, valid_columns, destination, stream,
+                                      storage == BatchScatterSource::Anchored);
 }
 
 void copy_bf16_rows(const Tensor& source, const Tensor& destination, cudaStream_t stream) {

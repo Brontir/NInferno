@@ -62,6 +62,24 @@ __global__ void scatter_scalar_kernel(const __nv_bfloat16* src, const std::int32
 
 inline constexpr int kScatterBatchThreads = 128;
 
+// A verified anchor and its repeated padding are all initialized. Issue
+// the packet read alongside the lane lookup. Only the store depends on
+// the count. The launcher limits this form to one packet per lane.
+__global__ void scatter_initialized_kernel(const uint4* __restrict__ source,
+                                           const std::int32_t* __restrict__ lanes,
+                                           const std::int32_t* __restrict__ valid_columns,
+                                           uint4* __restrict__ destination, int vectors, int width,
+                                           std::int64_t column_stride, std::int64_t lane_stride) {
+    const int v = blockIdx.z * blockDim.x + threadIdx.x;
+    if (v >= vectors) return;
+    const int col        = blockIdx.x;
+    const int batch      = blockIdx.y;
+    const std::int64_t t = static_cast<std::int64_t>(batch) * width + col;
+    const uint4 value    = source[t * vectors + v];
+    const auto at        = lanes[batch] * lane_stride + col * column_stride + v;
+    if (col < valid_columns[batch]) destination[at] = value;
+}
+
 // A 2 KiB feature tile exposes parallelism even when the block has few columns.
 __launch_bounds__(kScatterBatchThreads) __global__
     void scatter_bf16_batch_kernel(const uint4* __restrict__ source,
