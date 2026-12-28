@@ -140,24 +140,19 @@ __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
         total[threadIdx.x] = sum;
     }
     __syncthreads();
-    if (threadIdx.x < p.queries) {
-        const int r       = threadIdx.x;
+    // One warp per query, one lane per state. The denominator is still
+    // accumulated in state order so the final BF16 output stays bit exact.
+    const int query = threadIdx.x / 32, lane = threadIdx.x % 32;
+    if (query < p.queries) {
         const float scale = rsqrtf(static_cast<float>(p.hidden));
-        float inv[S], w[S];
-        float m = -INFINITY;
+        const float inv   = lane < p.count ? rsqrtf(total[lane] / p.hidden + 1e-6F) : 0.0F;
+        const float score = lane < p.count ? total[S + query * S + lane] * inv * scale : -INFINITY;
+        const float m     = warp_max(score);
+        const float e     = lane < p.count ? expf(score - m) : 0.0F;
+        float z           = 0.0F;
 #pragma unroll
-        for (int st = 0; st < S; ++st) {
-            inv[st] = st < p.count ? rsqrtf(total[st] / p.hidden + 1e-6F) : 0.0F;
-            w[st]   = st < p.count ? total[S + r * S + st] * inv[st] * scale : -INFINITY;
-            m       = fmaxf(m, w[st]);
-        }
-        float z = 0.0F;
-#pragma unroll
-        for (int st = 0; st < S; ++st) { z += st < p.count ? expf(w[st] - m) : 0.0F; }
-#pragma unroll
-        for (int st = 0; st < S; ++st) {
-            weight[r][st] = st < p.count ? expf(w[st] - m) / z * inv[st] : 0.0F;
-        }
+        for (int st = 0; st < S; ++st) { z += __shfl_sync(0xffffffffU, e, st); }
+        if (lane < S) { weight[query][lane] = lane < p.count ? e / z * inv : 0.0F; }
     }
     __syncthreads();
     const int h = chunk * kMixThreads + threadIdx.x;
