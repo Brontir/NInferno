@@ -2271,3 +2271,21 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3F23. Separate GDN folds from producer completion
+- **Regime and cost law.** The GDN split-K plan launches spinning consumer CTAs in the same grid as producers. Run the existing independent producers together without publication counters and a second grid for folds using ordinary cached loads. CUDA stream order guarantees visibility without relying on undocumented block launch order.
+- **Frozen prediction.** 1.15× on prompt widths above one tile, where removing per-CTA completion fences and polling amortizes another launch. Measure all widths against the existing single grid.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.119× geometric mean over 72 GPU and shape pairs. Minimum 1.007×. Before is the published GDN norm and control split-K kernel on be4cf0f8b. After includes both producer and fold launches, with x, h, both weight planes and partials charged against L2 at BF16 storage size.
+- **Method.** CUDA Graph replays with six complete control operations per sample. All cells below have T=1024, with both BF16 and Q8 rows. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | D2048 Q8 in μs | D4096 BF16 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4060 Ti | 36.437 → 31.373 | 48.889 → 44.475 | 1.141× | 1.099× |
+| RTX 4070 Ti | 25.064 → 20.992 | 33.091 → 29.179 | 1.164× | 1.093× |
+| RTX 4070 Ti SUPER | 22.528 → 19.827 | 30.037 → 27.561 | 1.107× | 1.063× |
+| RTX 4090 | 15.349 → 13.748 | 19.797 → 18.373 | 1.082× | 1.045× |
+| RTX 5070 Ti | 18.367 → 15.296 | 24.519 → 22.124 | 1.145× | 1.106× |
+| RTX 5090 | 10.348 → 9.269 | 12.731 → 12.644 | 1.078× | 1.007× |
+
+- **Decision.** Apply on full 1,024-token passes when the working set fits in L2. Shorter and nonresident trials on the same nine GPUs averaged 1.060× with a 0.913× minimum. Keep the existing single grid there, including on GV100, 2080 Ti and 3090 for these shapes.

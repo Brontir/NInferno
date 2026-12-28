@@ -38,6 +38,24 @@ void launch_pass(GdnSplitCall call, WorkspaceArena& workspace, cudaStream_t stre
     call.grid    = gdn_split::grid_of(call.D, call.H, call.tokens);
     call.partial = static_cast<float*>(
         workspace.alloc_bytes(gdn_split::partial_bytes(call.D, call.H, call.tokens)).data);
+    // A full pass has enough fold CTAs to amortize a launch. Keep the two grids
+    // adjacent while x, h, partials and both control matrices fit together in L2.
+    // Charge both BF16 and Q8 the larger BF16 footprint.
+    if (call.tokens == gdn_split::kPassTokens) {
+        using namespace gdn_split;
+        const std::size_t working = partial_bytes(call.D, call.H, call.tokens) +
+                                    2 * sizeof(__nv_bfloat16) * call.D * (call.tokens + call.H);
+        if (working <= class_l2_bytes(device_class())) {
+            const auto parts =
+                call.a_scales ? gdn_control_parts_kernel<true> : gdn_control_parts_kernel<false>;
+            parts<<<call.grid.parts(), kThreads, shared_bytes(call.H, call.tokens), stream>>>(call);
+            CUDA_CHECK(cudaGetLastError());
+            constexpr int scratch = kWideLines / kLines * kWarps * 32 * sizeof(float);
+            gdn_control_fold_kernel<<<call.grid.folds, kThreads, scratch, stream>>>(call);
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
+    }
     int* ticket = workspace.ticket_page();
     if (ticket != nullptr) {
         ticket += arena_tickets::kGdnControl;
