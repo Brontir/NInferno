@@ -7077,3 +7077,57 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | All | 7296 | 15.855 | 13.238 | 1.198× | 0.970× | 6054 | 284 |
 | 4 through 8 rows | 2688 | 12.288 | 10.770 | 1.141× | 0.970× | 1918 | 246 |
 | At least 16 rows | 4608 | 18.395 | 14.931 | 1.232× | 0.976× | 4136 | 38 |
+
+### NA11. Directly address full QSA bitmap prefixes
+
+- Gap-map regime and counted law. A dense 32-pool window is enumerated by 32 dependent bit-clears in a single thread, then shared page indirection. A full prefix can identify its pages by rank alone. Prove density from the counted bitmap before taking the shortcut.
+- Prediction before timing. 1.07–1.3x speedup for fully selected rows through the 512-pool boundary. Compare with
+  NA10 on be4cf0f8b. Use Ampere through Blackwell where INT8 QSA row attention is supported. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Assign one bitmap word per lane. A warp scans the popcounts and finds each
+destination's source word with five shuffle steps. Select the corresponding
+bit within that word and address its cache page directly. All four warps can
+locate the partial last block. One writes the page offsets. There is only
+one shared handoff. No assumption of density or change in key ordering.
+
+The first shortcut used the prefix length. It was faster on dense masks
+but regressed repeatedly with artificial holes. Replace it with rank lookup
+for 2 through 32 words, including sparse top-k rows. One-word calls stayed
+near parity or regressed on Blackwell. Keep their prior mapping. The wide
+and whole-row producers also retain their prior code. This supersedes both
+the dense and sparse mapping experiments and counts as one change.
+
+Time producer and merge against NA10, with and without its grid trim.
+Use both head groups on the seven SM80+ boards, compact and full grids,
+a nonzero launch offset, fragmented pages, partial tails, holes and masked
+rows. The token frontier runs from 1 through 3999 before the current row
+batch. B denotes bitmap words. The public test crosses the 32-word limit.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against NA10 on be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 3090 | 1708 | 26.096 | 23.074 | 1.131× | 1.039× | 1696 | 0 |
+| 4060ti | 964 | 16.845 | 14.872 | 1.133× | 1.049× | 961 | 0 |
+| 4070tis | 1460 | 17.701 | 15.664 | 1.130× | 1.030× | 1451 | 0 |
+| 4070ti | 1460 | 18.347 | 16.234 | 1.130× | 1.042× | 1454 | 0 |
+| 4090 | 1972 | 17.648 | 15.637 | 1.129× | 1.032× | 1956 | 0 |
+| 5070ti | 1460 | 17.247 | 15.247 | 1.131× | 0.975× | 1380 | 5 |
+| 5090 | 1972 | 16.576 | 14.634 | 1.133× | 0.964× | 1817 | 11 |
+| All | 10996 | 18.515 | 16.373 | 1.131× | 0.964× | 10715 | 16 |
+| Forced holes | 3388 | 18.514 | 16.489 | 1.123× | 0.964× | 3274 | 8 |
+| Compact | 4784 | 13.738 | 12.027 | 1.142× | 0.975× | 4730 | 7 |
+| Full | 6212 | 23.297 | 20.764 | 1.122× | 0.964× | 5985 | 9 |
