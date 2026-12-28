@@ -5348,6 +5348,33 @@ The correctness tests use the separate host oracles in `ninferno_argmax_test`,
 `ninferno_logits_top16_test`, `ninferno_dflash2_generic_routes_test` and
 `ninferno_linear_topk_test`. The latter also checks zero ties over 3, 64
 and 128 columns including mapped Q4 IDs. No timings are taken at dispatch.
+### WL03. Native integer reductions for GGML q8_1 vector activations
+
+- Gap: Family::GgmlVec, the 32-value group quantized before a vector
+  product. Both its absolute maximum and sum take five shuffle and
+  arithmetic pairs. On sm_80+ reduce nonnegative float encodings as
+  unsigned integers, and signed int8 codes as integers. All partial
+  sums are exact integers below 4096. Preserve NaN handling, d,
+  roundf, clipping, zero groups, PDL and layout. Earlier SMs keep
+  their existing reduction.
+- Frozen 2026-12-27. Expect time ratio 0.65–0.95 across K2048–16384,
+  T1–8. Require exact codes and half2 scales and sums, >=1.05x
+  geometric mean with no repeatable loss >2% where changed. Compare
+  against be4cf0f8b via warm graph ABBA.
+- Result 2026-12-27. The SM80+ branch was timed on 3090, 4060 Ti,
+  4070 Ti, 4070 Ti Super, 4090, 5070 Ti and 5090. Each GPU ran 51
+  shapes twice. Each A or B is the median of ten warm graphs of 32
+  launches. Geometric mean 1.097x (time ratio 0.912), 713/714 above
+  1.05x, minimum 1.049x on 4090 K11008 T8, worst individual pair
+  1.047x. On 5090 K5120 T4 the first run took 1.024 versus 0.896
+  microseconds. The 204 GV100 and 2080 Ti controls averaged 1.002x.
+  These are standalone quantizations using synthetic BF16 values.
+- The first harness aligned the scale base to 128 bytes. This changed
+  the offset in nine small, odd-width cases. The results above use the
+  corrected second series with the kernel's 16-byte layout. The code
+  and scale planes agreed in all comparisons.
+  The independent test includes strided input, half-way ties, entirely
+  zero blocks and both signs of a sum exceeding the binary16 range.
 
 ### AM. The ring tile: a verify's weight read once, by every SM, to the end (PR B): built before its entry
 - **Regime.** A dense projection of a speculative round: 5 to 64 tokens (streams × (drafts + 1)), GGUF

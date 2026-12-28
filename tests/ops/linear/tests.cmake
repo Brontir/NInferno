@@ -439,6 +439,10 @@ ninferno_add_op_test(ninferno_segmented_swiglu_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_segmented_swiglu.cpp"
   LIBRARIES ninferno_linear_test_support)
 
+ninferno_add_op_test(ninferno_ggml_vec_quant_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_ggml_vec_quant.cpp"
+  LIBRARIES ninferno_ops ninferno_ggml_mmq ninferno_core)
+
 # The bounded twin of ggml's 4-column vector kernel: bytes equal the plain instance's, and the launch's
 # choice (twin only when it saves a round and does not spill) read from its description.
 ninferno_add_op_test(ninferno_ggml_vec_twin_test

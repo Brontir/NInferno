@@ -22,3 +22,8 @@
 86 d926d5a58b0b5c33c161f448dd39ae9c77d4713b012783b5373d3754bc8b52e9  #1807 Scalar fallback is outside the ranked route menu.
 89 d52f9a157aefd1b2f1d5e7c72ce0c64de71ebb0a06677d4f37526ea8fc309049  #1807 Scalar fallback is outside the ranked route menu.
 120 d2cba8e9fd3be4b4bcc6339b5dffb826ac376fa544b7d4e19851bf9223d79927  #1807 Scalar fallback is outside the ranked route menu.
+
+75 409a3d1b2ce4ae5ab54d50220e03fe82b9f7d9feea204a494fa368b9fbd5398f  #1808 The vector reduction change requires SM80 or later.
+86 16d9829adcca92e0aa26f8fb1d67f56569b13820273a53aeb7aedc257354a365  #1808 Vector menu re-races scheduled. Refit before release.
+89 6162916b3a7f57180513c976dfe98ef47815abaaea3229cb5df64d016f2cdab5  #1808 Vector menu re-races scheduled. Refit before release.
+120 58577c17b53b3a792da1fed12f8f330dc4c18ed2206afee562e622a98a626279  #1808 Vector menu re-races scheduled. Refit before release.
