@@ -159,6 +159,122 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - Decision: run the kit first. Build only if the loss is above 3 % and #606's rule holds on the
   3090.
 
+### WL738–743. Eliminate Q6 sliced-K shared bank conflicts
+
+In the Q6 sliced-K kernel a warp reads one four-byte code
+word per lane group, for eight different rows. Four K warps
+stride 128 bytes between code rows, and 64 between high
+rows, producing eight- and four-way bank conflicts. XOR
+the local row into the 16-byte copy destination, separately
+for code and high planes. A warp then addresses eight bank
+groups, preserving alignment, K order and the exact shared
+footprint. Check each plane separately before combination.
+Also test direct BF16 mantissa expansion of signed six-bit
+integers against the integer-to-float baseline, in isolation
+and with the conflict-free layout. Predict 1.10–1.40×
+for the layout and 1.05–1.20× for decoding. Require byte
+identity, >1.05× over the fastest same-order schedule,
+and no repeatable losses over 2%. Check actual 248320-row
+language heads and the 1152-row vision geometry separately.
+
+### WL744–749. Reuse 32-bit Q6 high words for paired MMA fragments
+
+The initial conflict-free decode reached 1.23–1.38× in four
+vision schedules, but only 1.00–1.08× on language heads.
+In each K16 step four consecutive high bytes carry both of
+a lane's partial operand pairs. A single broadcast high-word
+read and one lane-dependent shift serve them together. Keep
+the original K order and compare shared code swizzle, high
+swizzle, and the original row order. Separate weight-tile
+validity from activation masks for the complete weight cases.
+Forecast 1.12–1.3× on the vision projection and 1.05–1.12× on
+the longer output heads. Same exact-byte and transfer gates.
+
+### WL750. Transfer the Q6 warp layout across both large and small rows
+
+The shared-word and swizzle combination retained byte
+identity. On the local board vision gained 1.22–1.46× for
+four K warps, but only 1.05× for two. Language heads
+showed 0.99–1.09×. Compare the full combination, layout
+alone, and adjacent W4 schedules against the exact
+registered geometry. Check all active widths or boundaries
+with aligned R and K and include language and vision paths.
+Require strict performance against same-arithmetic schedules.
+Predict 1.10–1.25× on vision with lower parity on the
+language cases. Never reorder dot operands.
+
+### WL794. Q6 four-warp masked and unmasked bank layout
+
+In the seven-device pilot the R32 T16 head cycled large
+weights with little benefit on 4060 Ti, 4070 Ti and 4090,
+down to 0.95× vs the fastest wider sibling. Keep that
+schedule and two-warp reduction unchanged. The other
+four-warp schedules gained across both shape families.
+On a full T32 strip a second nearly full wave of R16
+CTAs can be slower than one wave of R32. At 144 CTAs
+on 82 SMs this cost 9% vs R32. Try R32 with the new
+layout only if it covers >=75% of all SMs without
+needing a second wave. Keep masked tile boundaries and
+all other schedule sizes. Test all vision widths through
+384, sample every changed language width, include
+unchanged controls and retest against all same-order
+competitors. Expect 1.15–1.30× and no persistent
+regressions over 2%. Check actual bank traffic separately.
+
+### WL810. Reclaim inactive Q6 accumulator columns
+
+The integrated layout removed nearly all measured bank
+conflicts on the local test. At vision T36–48, two T32
+tiles still compute 16–28 unused columns. Against a
+two-tile T24 sibling this lost 8–11%. Try the same banked
+R16 kernel with T24 whenever ceil(T/24) == ceil(T/32)
+for an original 32-column strip. Retain all other calls,
+including the R32 wave policy and head schedules. Verify
+the resulting T36–48 and T68–72 regions against the same
+full set of controls. Expected 1.10–1.25× over the best.
+
+### WL843. Pack the masked Q6 wave after trimming columns
+
+The 24-column strip fixed the register waste at 36–48 and
+68–72. A held-out 60-token call has the same 144 CTAs as
+the complete 64-token call. Its 82-SM result still trails
+an R32 alternative by 6% although the registered schedule
+improved. Apply the same activation-sharing rule to partial
+strips when the T24 variant cannot reduce work at equal
+grid size. Repeat all widths in the original R16 T32 route
+and keep the exact gates. Expect 1.10–1.25× over best.
+
+**WL843 result.** Land one W4 bank layout with the paired
+high-word decode, leaving R32 T16, W2, padded or partially
+stored weights, insufficient scale alignment and devices
+without native BF16 on their old routes. No bit-packing,
+public shape, dot order, scale timing or reduction changes.
+
+Two independent Graph ABBA runs per case on 3090, 4060 Ti,
+4070 Ti, 4070 Ti Super, 4090, 5070 Ti and 5090. Each leg
+uses ten warm event samples and their median. Take ratios
+of paired-leg means and geometric means across runs and
+cells. Use the final R16 T32 retest in place of its pilot
+at every T28–80. Compare every width with all six W4
+schedules (R16 T8/24/32 S2, R32 T16 S2 and T32 S1/S2).
+Each case checked all output bytes and a 16-byte guard.
+
+- Vision N1152 K1536, T8 through 384 by four, 665 changes.
+  1.346× vs registered, 1.277× vs fastest matched, min 1.037×.
+- Language N248320 K2048/5120, T17–32 plus T3–8 on K5120.
+  Against fastest matched, 112 and 154 changes at 1.246×
+  and 1.193×. K5120 minimum 0.995×. Unchanged R32 T16
+  and W2 controls gave 1.001× across 42 cases.
+- Pooled 931 changes, 1.310× registered, 1.259× fastest
+  matched, 896/931 at least 1.05× vs fastest. Kernel only.
+- On the 4070 Ti, T256 vision fell from 31.54 to 23.01 µs.
+  A separate Nsight Compute sample showed 2,215,306→4,241
+  shared-load bank conflicts despite instructions rising
+  from 6.15M to 6.51M. This supports the layout rationale.
+  SM89 Q6 Linear and Gemma 4 Q6 tests passed, including
+  graph coverage. Memcheck, racecheck and synccheck passed
+  across five reduced K1024 tile configurations.
+
 ### G. NVFP4 KV decode attention: register decode on warp-private key slabs (#849)
 - Regime: causal attention over the NVFP4 G16 KV cache at decode, the grouped calls whose query
   rows fit one n8 tile (W = 1 on every geometry, W = 2 at four query heads per KV head), sm_80
