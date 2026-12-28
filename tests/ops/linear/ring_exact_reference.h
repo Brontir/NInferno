@@ -167,8 +167,8 @@ inline Superblock superblock(const qw::PackedWeight& w, std::int32_t row, std::i
         for (int g = 0; g < 16; ++g) {
             const std::size_t tile =
                 static_cast<std::size_t>(row / 128) * (w.weight.k / 64) + s * 4 + g / 4;
-            const std::uint8_t e4m3 = raw[scale_at + tile * 512 + row % 32 * 16 +
-                                          row % 128 / 32 * 4 + g % 4];
+            const std::uint8_t e4m3 =
+                raw[scale_at + tile * 512 + row % 32 * 16 + row % 128 / 32 * 4 + g % 4];
             b.group_d[g] = static_cast<float>(qw::detail::decode_e4m3fn(e4m3)) * half_unit;
         }
         break;
@@ -289,8 +289,8 @@ inline Values values(const qw::PackedWeight& w, const Activation& x) {
                     block_h = block_l = 0;
                 }
                 c           = b.block_d || b.grouped ? 64.0F * c
-                                        : std::fma(64.0F * b.d[0], joined(h, l),
-                                                   -64.0F * b.dmin * joined(min_h, min_l));
+                                                     : std::fma(64.0F * b.d[0], joined(h, l),
+                                                                -64.0F * b.dmin * joined(min_h, min_l));
                 most_dot[t] = std::max(most_dot[t], std::fabs(c));
                 if (most_dot[t] >= 0x1p31F) continue; // a NaN already
                 const std::int64_t part = static_cast<std::int64_t>(std::nearbyint(c)) *
