@@ -142,6 +142,10 @@ int main() {
     failures += run_case("rmsnorm plain [128,8,128]", {128, 8, 128}, false, 1204U);
     failures += run_case("rmsnorm offset unaligned [128,32]", {128, 32}, true, 1301U, 4.0F, true);
     failures += run_case("rmsnorm plain unaligned [128,8]", {128, 8}, false, 1302U, 4.0F, true);
+    failures += run_case("rmsnorm odd D319", {319, 11}, false, 1310U);
+    failures += run_case("rmsnorm offset D384", {384, 11}, true, 1311U);
+    failures += run_case("rmsnorm unaligned D512", {512, 11}, true, 1312U, 4.0F, true);
+    failures += run_case("rmsnorm odd D513", {513, 11}, false, 1313U);
     failures += run_case("rmsnorm plain near-zero [128,32]", {128, 32}, false, 1303U, 1.0e-5F);
     for (int t = 1; t <= 128; ++t) {
         const bool graph = t == 1 || t == 2 || t == 7 || t == 8 || t == 15 || t == 16 || t == 31 ||

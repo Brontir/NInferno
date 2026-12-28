@@ -284,6 +284,61 @@ __launch_bounds__(512) __global__
                               rmsnorm_epilogue<Epilogue>(x1.y, inv, w1.y, z1.y));
 }
 
+// Scalar rows up to two elements per thread. Keep x and its gain across the reduction.
+template <RmsEpilogue Epilogue>
+__launch_bounds__(256) __global__
+    void rmsnorm_narrow_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
+                               const __nv_bfloat16* z, __nv_bfloat16* out, std::int32_t d,
+                               std::int64_t rows, float eps) {
+    // A programmatic dependent (a decode projection of the output) may launch now: it waits for
+    // this kernel before it reads, and streams its weights meanwhile.
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    // Launched as a programmatic dependent itself where the launcher says so: its CTAs are then
+    // resident when the producer of x finishes instead of being dispatched after it. A no-op for
+    // a stream-ordered launch.
+    pdl::wait_for_dependencies();
+    const std::int64_t row = static_cast<std::int64_t>(blockIdx.x);
+    if (row >= rows) { return; }
+
+    const std::int64_t base = row * static_cast<std::int64_t>(d);
+    float values[2], weights[2];
+    float sum = 0.0F;
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int col = threadIdx.x + 256 * i;
+        if (col < d) {
+            values[i]  = __bfloat162float(x[base + col]);
+            weights[i] = __bfloat162float(weight[col]);
+            sum += values[i] * values[i];
+        }
+    }
+
+    __shared__ float scratch[256];
+    scratch[threadIdx.x] = sum;
+    __syncthreads();
+    for (int stride = blockDim.x / 2; stride >= kWarpSize; stride >>= 1) {
+        if (threadIdx.x < stride) { scratch[threadIdx.x] += scratch[threadIdx.x + stride]; }
+        __syncthreads();
+    }
+
+    if (threadIdx.x < kWarpSize) {
+        const float total = warp_reduce_sum(scratch[threadIdx.x]);
+        if (threadIdx.x == 0) scratch[0] = total;
+    }
+    __syncthreads();
+    const float inv = rsqrtf(scratch[0] / static_cast<float>(d) + eps);
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int col = threadIdx.x + 256 * i;
+        if (col < d) {
+            float gate = 0.0F;
+            if constexpr (rms_gated(Epilogue)) gate = __bfloat162float(z[base + col]);
+            out[base + col] =
+                __float2bfloat16_rn(rmsnorm_epilogue<Epilogue>(values[i], inv, weights[i], gate));
+        }
+    }
+}
+
 // Functional fallback outside the aligned fast domains. It intentionally favors a simple complete
 // implementation over another family of shape-specific paths.
 template <RmsEpilogue Epilogue>
