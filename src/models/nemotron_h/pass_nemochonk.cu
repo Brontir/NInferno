@@ -668,11 +668,19 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
         gdp_logit_record_kernel<<<t, 128, 0, s>>>(cbf(proj), g.in_rows(), C, logits, bf(conv_out),
                                                   C);
     }
-    Tensor y = work.alloc(DType::BF16, {g.gate_rows(), t});
-    gdp_gather_kernel<<<t * H, 64, 0, s>>>(cbf(oe), H, nh, g.value_dim, t, step_major, bf(y));
     const Tensor z = proj.slice(0, C + g.beta_rows() + H, g.gate_rows());
     Tensor gated   = work.alloc(DType::BF16, {g.gate_rows(), t});
-    ops::mamba2_gated_norm(y, z, m.output_norm, g.value_dim, c.rms_norm_eps, gated, s);
+    // The last step of each token is a regular view, even with padding between
+    // heads. In token-major order the stride skips the other steps as well.
+    Tensor last = oe.slice(0, 0, g.value_dim).slice(2, step_major ? (nh - 1) * t : nh - 1, 1);
+    last.ne[2]  = t;
+    if (!step_major) last.nb[2] *= nh;
+    if (!ops::try_mamba2_gated_norm_grouped(last, z, m.output_norm, c.rms_norm_eps, gated, s)) {
+        Tensor y = work.alloc(DType::BF16, {g.gate_rows(), t});
+        gdp_gather_kernel<<<t * H, 64, 0, s>>>(cbf(oe), H, nh, g.value_dim, t, step_major,
+                                               bf(y));
+        ops::mamba2_gated_norm(y, z, m.output_norm, g.value_dim, c.rms_norm_eps, gated, s);
+    }
     auto os = work.scope();
     ops::linear(gated, m.out_proj.weight, u, m.out_proj.policy, work, s);
 }

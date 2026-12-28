@@ -112,4 +112,13 @@ void mamba2_verify_fold(const Tensor& input_record, const Tensor& xbc_record,
 void mamba2_gated_norm(const Tensor& y, const Tensor& z, const Tensor& weight, std::int32_t group,
                        float eps, Tensor& out, cudaStream_t stream);
 
+/**
+ * Gated group RMSNorm reading a strided BF16 [group, groups, T] input.
+ * z, weight, and out have the same layout as for mamba2_gated_norm with
+ * R = group * groups. Return false without launching for unsupported layouts.
+ */
+[[nodiscard]] bool try_mamba2_gated_norm_grouped(const Tensor& y, const Tensor& z,
+                                                 const Tensor& weight, float eps, Tensor& out,
+                                                 cudaStream_t stream);
+
 } // namespace ninferno::ops

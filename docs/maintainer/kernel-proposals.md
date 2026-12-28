@@ -2440,3 +2440,37 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 2.654 → 1.760 | 1.508× | 3.616 → 2.982 | 1.213× | 1.028× |
 
 - **Decision.** With three wide streams and multiple elements per thread, compile out unused ports and the fourth stream. Keep original summation order. Single-element lanes stay on the original path, because changing even a pointer predicate changed the FP32 contraction on SM120 in a rejected prototype. Checked stream updates, all four read/write combinations, 1–4 streams and 769–8192 hidden features.
+- **Decision.** When at least 32 blocks remain, group four adjacent heads per CTA with a warp of paired BF16 loads per head. The arena owns both 256-byte-aligned buffers, and accepted value widths are multiples of eight. Keep the original one-head block on short grids. Checked exact host reconstruction for both layouts, partial four-head groups, value widths 8/64/72/128 and one to four steps.
+
+### WFN13. Read the last GDP plane directly during gated normalization
+- **Regime.** NemoChonk decode and prefill with a 128-wide expanded output,
+  24 heads, active widths in multiples of eight, and strided projection z.
+- **Law.** The final step is a regular view of token and head strides in
+  the expanded output. Reading that view in the gated RMSNorm avoids one
+  gather launch and a write/read pair (6144 bytes at H=24, dv=64 per token).
+  Reuse the production reduction order, BF16 rounding and PDL ordering.
+- **Frozen prediction.** 1.3–1.9× at T=1–8 and 1.1–1.4× at T≥128 versus
+  WFN05 gather plus WFM02 gated norm. Keep the existing path for misalignment.
+- **Acceptance.** Check both step-major and token-major layouts, pitch,
+  tails, fallback and BF16 exactness. Target ≥1.05× on multiple generations,
+  no repeatable losses over 3% in enabled shapes.
+- **Observed.** H=24, nh=3, dv=64. Compare WFN05 gather plus WFM02 gated normalization with a single strided gated normalization.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is WFN05 (95070a1cf) plus WFM02 (41b4d0769). Last column
+  is the minimum ratio across all 54 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T=1, step-major (μs) | A/B | T=128, token-major (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.692 → 2.352 | 1.570× | 9.677 → 7.168 | 1.350× | 1.316× |
+| RTX 2080 Ti | 3.025 → 1.873 | 1.615× | 7.946 → 6.030 | 1.318× | 1.230× |
+| RTX 3090 | 2.601 → 1.587 | 1.639× | 5.683 → 4.147 | 1.370× | 1.293× |
+| RTX 4060 Ti | 1.984 → 1.200 | 1.653× | 6.018 → 4.513 | 1.333× | 1.264× |
+| RTX 4070 Ti | 1.968 → 1.199 | 1.641× | 4.325 → 3.142 | 1.377× | 1.265× |
+| RTX 4070 Ti SUPER | 2.058 → 1.236 | 1.666× | 4.208 → 2.991 | 1.407× | 1.287× |
+| RTX 4090 | 2.108 → 1.264 | 1.669× | 4.288 → 2.917 | 1.470× | 1.316× |
+| RTX 5070 Ti | 1.978 → 0.953 | 2.076× | 4.276 → 3.051 | 1.402× | 1.192× |
+| RTX 5090 | 2.052 → 0.966 | 2.124× | 4.110 → 2.860 | 1.437× | 1.182× |
+
+- **Decision.** Use the last step of each token directly as a BF16 [group, groups, T] view. Preserve group order, the intermediate BF16 rounding and the dependency wait from the existing gated RMSNorm. Unsupported pitches or alignment keep the gather and ordinary norm. This change builds on WFN05 and WFM02 and affects the last-plane extraction after the recurrent step. Checked step-major and token-major output against the previous gated norm, an FP64 reference, strided projection inputs, widths 8, 64, 72 and 128, and misaligned fallback.
