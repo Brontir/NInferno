@@ -2700,7 +2700,7 @@ GgufHeader fetch_gguf_header(const std::string& spec, const FetchOptions& option
 
 GgufHeader fetch_model_header(const std::string& spec, const FetchOptions& options,
                               GgufArrays arrays) {
-    GgufHeader out  = fetch_gguf_header(spec, options, 0, arrays);
+    GgufHeader out  = fetch_gguf_model_header(spec, options, arrays);
     const auto arch = out.file.metadata.value("general.architecture", std::string());
     if (out.mtp_sidecar.empty() || !converts_mtp_block(arch) ||
         out.file.metadata.value(arch + ".nextn_predict_layers", 0) > 0) {

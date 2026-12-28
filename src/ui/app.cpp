@@ -3285,8 +3285,7 @@ std::optional<product::GgufTensorTable> App::gguf_table(const std::string& repo,
     if (!options_.hub_cache.empty()) { fetch.cache = options_.hub_cache; }
     const std::string spec = at_commit(repo, commit);
     try {
-        const auto header =
-            convert::fetch_model_header(spec, fetch, convert::GgufArrays::Short);
+        const auto header = convert::fetch_model_header(spec, fetch, convert::GgufArrays::Short);
         const product::GgufTensorTable table =
             product::table_of_gguf_header(header.file, header.file_bytes);
         std::lock_guard lock(sizes_mutex_);

@@ -95,7 +95,7 @@ std::string join_mtp_sidecar(GgufFile& model, const GgufFile& sidecar) {
 }
 
 GgufFile read_model_header(const std::filesystem::path& file, GgufArrays arrays) {
-    GgufFile out = read_gguf_header(file, arrays);
+    GgufFile out = read_gguf_model_header(file, arrays);
     if (!converts_mtp_block(text_of(out.metadata, "general.architecture"))) { return out; }
     const auto sidecar = gguf_mtp_sidecar(file);
     if (!sidecar) { return out; }

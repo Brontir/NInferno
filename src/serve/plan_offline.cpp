@@ -159,8 +159,7 @@ std::optional<product::GgufTensorTable> hub_tensor_table(const std::string& spec
     convert::FetchOptions fetch = fetch_options();
     fetch.quant                 = quant;
     try {
-        const auto header =
-            convert::fetch_model_header(spec, fetch, convert::GgufArrays::Short);
+        const auto header = convert::fetch_model_header(spec, fetch, convert::GgufArrays::Short);
         return product::table_of_gguf_header(header.file, header.file_bytes);
     } catch (const convert::GgufUnreadable& error) {
         product::GgufTensorTable table;
