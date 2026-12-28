@@ -1149,12 +1149,13 @@ int main() {
     failures += verify_workspace_capacity_contract(kQwen35, {1, 127, 1024, 2048, 4096, 4097});
 
     // Every registered 27B projection route, including predicated and full token tiles.
-    for (const std::int32_t tokens : {1, 8, 9, 1024, 1025, 2049, 4097}) {
+    for (const std::int32_t tokens : {1, 2, 3, 4, 5, 6, 7, 8, 9, 1024, 1025, 2049, 4097}) {
         failures += run_projection_case(kQwen27, tokens,
                                         0x1000u + static_cast<std::uint32_t>(tokens), execution);
     }
     // The Qwen3.8 parent changes only the public storage boundary. One direct oracle case proves
     // its [A,B] row partition; the split 27B cases above cover every unchanged execution route.
+    failures += run_projection_case(kQwen38Parent, 6, 0xC197u, execution);
     failures += run_projection_case(kQwen38Parent, 1, 0x1801u, execution);
     // Every registered 35B projection route and its contiguous-parent storage contract.
     for (const std::int32_t tokens : {1, 127, 128, 1024, 1025, 2049, 4097}) {

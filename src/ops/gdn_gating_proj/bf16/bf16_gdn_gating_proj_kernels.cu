@@ -39,6 +39,74 @@ constexpr int k35N           = 32;
 constexpr int k35K           = 2048;
 constexpr int k35LogicalRows = 2 * k35N;
 
+template <int TokenTile>
+__global__ void
+gating_rows_kernel(const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ a_weight,
+                   const __nv_bfloat16* __restrict__ b_weight, const float* __restrict__ A_log,
+                   const float* __restrict__ dt_bias, float* __restrict__ g,
+                   float* __restrict__ beta) {
+    static_assert(TokenTile >= 2 && TokenTile <= kBf16GdnInlineColumns);
+    constexpr int kVecsPerCol = kSmallTKSlice / 8;
+    const int lane            = threadIdx.x & 31;
+    const int split           = threadIdx.x >> 5;
+    const int k0              = split * kSmallTKSlice;
+    const int logical_row     = blockIdx.x;
+    const bool is_b           = logical_row >= kN;
+    const int row             = is_b ? logical_row - kN : logical_row;
+    const auto* wrow = (is_b ? b_weight : a_weight) + static_cast<std::int64_t>(row) * kK + k0;
+
+    float acc[TokenTile];
+#pragma unroll
+    for (int tt = 0; tt < TokenTile; ++tt) { acc[tt] = 0.0f; }
+
+#pragma unroll
+    for (int vec = lane; vec < kVecsPerCol; vec += 32) {
+        const uint4 wv   = load_vec<uint4>(wrow + vec * 8);
+        const float2 wf0 = bf16x2_bits_to_float2(wv.x);
+        const float2 wf1 = bf16x2_bits_to_float2(wv.y);
+        const float2 wf2 = bf16x2_bits_to_float2(wv.z);
+        const float2 wf3 = bf16x2_bits_to_float2(wv.w);
+
+#pragma unroll
+        for (int tt = 0; tt < TokenTile; ++tt) {
+            const uint4 xv = load_vec<uint4>(x + static_cast<std::int64_t>(tt) * kK + k0 + vec * 8);
+            const float2 xf0 = bf16x2_bits_to_float2(xv.x);
+            const float2 xf1 = bf16x2_bits_to_float2(xv.y);
+            const float2 xf2 = bf16x2_bits_to_float2(xv.z);
+            const float2 xf3 = bf16x2_bits_to_float2(xv.w);
+            acc[tt]          = fmaf(wf0.x, xf0.x, acc[tt]);
+            acc[tt]          = fmaf(wf0.y, xf0.y, acc[tt]);
+            acc[tt]          = fmaf(wf1.x, xf1.x, acc[tt]);
+            acc[tt]          = fmaf(wf1.y, xf1.y, acc[tt]);
+            acc[tt]          = fmaf(wf2.x, xf2.x, acc[tt]);
+            acc[tt]          = fmaf(wf2.y, xf2.y, acc[tt]);
+            acc[tt]          = fmaf(wf3.x, xf3.x, acc[tt]);
+            acc[tt]          = fmaf(wf3.y, xf3.y, acc[tt]);
+        }
+    }
+
+    // A block owns one row of A or B. Reproduce the ten 512-element
+    // partial sums in the original order without a global workspace.
+    __shared__ float sums[kSmallTSplits][TokenTile];
+#pragma unroll
+    for (int col = 0; col < TokenTile; col++) {
+        float value = warp_reduce_sum(acc[col]);
+        if (lane == 0) sums[split][col] = value;
+    }
+    __syncthreads();
+    if (threadIdx.x < TokenTile) {
+        const int col = threadIdx.x;
+        float value   = 0;
+#pragma unroll
+        for (int p = 0; p < kSmallTSplits; p++) value += sums[p][col];
+        const int output = col * kN + row;
+        if (is_b)
+            beta[output] = sigmoid(value);
+        else
+            g[output] = -expf(A_log[row]) * softplus(value + dt_bias[row]);
+    }
+}
+
 template <int TokenTile, int KSlice, int RowsPerBlock>
 __global__ void bf16_gdn_gating_proj_small_t_partial_kernel(
     const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ a_weight,
@@ -420,6 +488,37 @@ void bf16_gdn_gating_proj_small_t_split10_launch(const Tensor& x, const Weight& 
     require_shape(a_weight, "a_weight");
     require_shape(b_weight, "b_weight");
     const std::int32_t t       = x.ne[1];
+    if (t <= kBf16GdnInlineColumns) {
+        const auto launch = [&]<int T>() {
+            gating_rows_kernel<T><<<kLogicalRows, kSmallTSplits * 32, 0, stream>>>(
+                static_cast<const __nv_bfloat16*>(x.data),
+                static_cast<const __nv_bfloat16*>(a_weight.qdata),
+                static_cast<const __nv_bfloat16*>(b_weight.qdata),
+                static_cast<const float*>(A_log.data), static_cast<const float*>(dt_bias.data),
+                static_cast<float*>(g.data), static_cast<float*>(beta.data));
+        };
+        switch (t) {
+        case 2:
+            launch.template operator()<2>();
+            break;
+        case 3:
+            launch.template operator()<3>();
+            break;
+        case 4:
+            launch.template operator()<4>();
+            break;
+        case 5:
+            launch.template operator()<5>();
+            break;
+        case 6:
+            launch.template operator()<6>();
+            break;
+        default:
+            throw std::invalid_argument("gdn_gating_proj: invalid inline width");
+        }
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const std::size_t required = static_cast<std::size_t>(kSmallTSplits) *
                                  static_cast<std::size_t>(t) *
                                  static_cast<std::size_t>(kLogicalRows) * sizeof(float);

@@ -336,8 +336,11 @@ Bf16GdnGatingPlan bf16_gdn_gating_resolve_candidate(Bf16GdnGatingScheduleId sche
     // A split MMA route writes one partial per canonical segment, however few CTAs share K.
     const std::int32_t partials =
         mma ? std::max(split_k, static_cast<std::int32_t>(kBf16GdnCanonicalSegments)) : split_k;
-    const std::size_t workspace =
-        split_k > 1 ? checked_partial_bytes(problem.heads, partials, problem.cols) : 0;
+    const bool inline_reduction =
+        schedule == Bf16GdnGatingScheduleId::SmallTSplit10 && problem.cols <= kBf16GdnInlineColumns;
+    const std::size_t workspace = split_k > 1 && !inline_reduction
+                                      ? checked_partial_bytes(problem.heads, partials, problem.cols)
+                                      : 0;
     return {schedule, variant, workspace};
 }
 

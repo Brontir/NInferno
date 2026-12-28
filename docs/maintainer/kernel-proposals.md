@@ -1411,6 +1411,46 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: a layout fix whose kernel-level gain was measured and whose output is exact.
   The acceptance was not frozen beforehand, and is named here as missing.
 
+### CW197. Reduce ten short GDN projection slices inside one block
+
+Give each A or B row one block of ten warps. Specialize the width and sum ten 512-element
+partial products in shared memory in the original order. Remove the second launch and 3,840
+bytes of global workspace per column for T2–6. Keep the existing path at T7–8 on all devices.
+The T8 trial regressed to 0.953× on RTX 2080 Ti and its T7 result varied around parity.
+Splitting the column tile again and changing warp count both failed to correct the worst cases.
+
+Both FP32 outputs are compared byte for byte with be4cf0f8b before timing each real case. The
+standalone projection in the speed profile is the only timed route. Separate normalized and
+canonical MMA dispatches do not pick this kernel. The public test now exercises the whole
+interval at the workspace query boundary and a second model geometry at six columns.
+
+Resident BF16 pairs of 48×5120 matrices and per-row parameters from Qwen3.8 27B layers 0, 1, 16,
+32, 48 and 62. The two sweeps use prefixes and suffixes of eight embedding rows (760, 1727,
+1324, 369, 220, 19, 17, 13) normalized with the first input RMSNorm in double precision and
+rounded to BF16. These first-layer inputs are reused on the five later weight pairs as
+controlled probes. No later hidden states or model latency are inferred. Each A/B/B/A leg uses
+the median of seven warmed CUDA Graph replays with 48 calls. The last row shows rejected
+experiments on widths seven and eight. They are excluded from all target aggregates. A separate
+generated-input trial including the rejected T7–8 measured 1.252× (minimum 1.005× across 126)
+with one matrix pair and 1.422× (minimum 1.045× across 126) with 192 pairs on a 180 MiB rotating
+buffer.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 6.184 | 4.743 | 1.304× | 1.215× | 60/60 |
+| RTX 2080 Ti | 5.154 | 4.495 | 1.147× | 1.026× | 51/60 |
+| RTX 3090 | 4.456 | 3.819 | 1.167× | 1.101× | 60/60 |
+| RTX 4060 Ti | 3.843 | 2.951 | 1.302× | 1.209× | 60/60 |
+| RTX 4070 Ti | 3.309 | 2.560 | 1.293× | 1.171× | 60/60 |
+| RTX 4070 Ti SUPER | 3.407 | 2.679 | 1.272× | 1.145× | 60/60 |
+| RTX 4090 | 3.444 | 2.638 | 1.305× | 1.255× | 60/60 |
+| RTX 5070 Ti | 3.451 | 2.530 | 1.364× | 1.299× | 60/60 |
+| RTX 5090 | 3.284 | 2.289 | 1.435× | 1.331× | 60/60 |
+| All targets | 3.961 | 3.083 | 1.285× | 1.026× | 531/540 |
+| Layer zero | 4.077 | 3.151 | 1.294× | 1.063× | 90/90 |
+| Five later matrix pairs | 3.938 | 3.070 | 1.283× | 1.026× | 441/450 |
+| Rejected T7 and T8 experiment | 4.847 | 4.200 | 1.154× | 0.953× | 182/216 |
+
 ### AB. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
 - **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
   82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous
