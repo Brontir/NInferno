@@ -780,26 +780,26 @@ __global__ __launch_bounds__(256) void causal_prompt_merge_kernel(
             for (int i = 0; i < 32 && from + i < blocks; i += kAhead) {
                 uint4 part[kAhead];
 #pragma unroll
-            for (int j = 0; j < kAhead; ++j) {
-                part[j] = from + i + j < blocks ? load_vec<uint4>(pairs_of(from + i + j))
-                                                : make_uint4(0U, 0U, 0U, 0U);
-            }
+                for (int j = 0; j < kAhead; ++j) {
+                    part[j] = from + i + j < blocks ? load_vec<uint4>(pairs_of(from + i + j))
+                                                    : make_uint4(0U, 0U, 0U, 0U);
+                }
 #pragma unroll
-            for (int j = 0; j < kAhead; ++j) {
-                const float block_maximum = __shfl_sync(0xffffffffu, lanes_m, i + j);
-                const float block_sum     = __shfl_sync(0xffffffffu, lanes_l, i + j);
-                if (block_maximum == -CUDART_INF_F) { continue; } // past the row's last key
-                const auto fold =
-                    causal_prompt_fold(maximum, sum, block_maximum, block_sum, scale_l2);
-                maximum = fold.maximum;
-                sum     = fold.sum;
-                float block[8];
-                unpack(part[j], block);
+                for (int j = 0; j < kAhead; ++j) {
+                    const float block_maximum = __shfl_sync(0xffffffffu, lanes_m, i + j);
+                    const float block_sum     = __shfl_sync(0xffffffffu, lanes_l, i + j);
+                    if (block_maximum == -CUDART_INF_F) { continue; } // past the row's last key
+                    const auto fold =
+                        causal_prompt_fold(maximum, sum, block_maximum, block_sum, scale_l2);
+                    maximum = fold.maximum;
+                    sum     = fold.sum;
+                    float block[8];
+                    unpack(part[j], block);
 #pragma unroll
-                for (int k = 0; k < 8; ++k) { values[k] = fold(values[k], block[k]); }
-                unpack(pack(), values); // causal_prompt_halves
+                    for (int k = 0; k < 8; ++k) { values[k] = fold(values[k], block[k]); }
+                    unpack(pack(), values); // causal_prompt_halves
+                }
             }
-        }
         }
     }
     if (last) {
