@@ -32,29 +32,44 @@ __device__ __forceinline__ float bf(const __nv_bfloat16 v) { return __bfloat162f
 __device__ __forceinline__ float silu(float v) { return v / (1.0F + __expf(-v)); }
 
 // ---------------------------------------------------------------------------------------------
-// Convolution: one thread per (channel, row), sequential over the row's tokens.
+// Short rows stay sequential. In prefill, a tile reads its own three-column halo
+// from the immutable projection. Only tile zero touches the persistent window,
+// so no CTA has to wait on another CTA.
 
-__global__ void conv_kernel(const __nv_bfloat16* __restrict__ x, std::int64_t ldx,
-                            const __nv_bfloat16* __restrict__ w,
-                            const __nv_bfloat16* __restrict__ bias,
-                            __nv_bfloat16* __restrict__ states,
-                            const std::int32_t* __restrict__ slots, int channels, int row_tokens,
-                            __nv_bfloat16* __restrict__ out, __nv_bfloat16* __restrict__ record) {
+template <int Tile>
+__global__ void
+conv_kernel(const __nv_bfloat16* x, std::int64_t ldx, const __nv_bfloat16* __restrict__ w,
+            const __nv_bfloat16* __restrict__ bias, __nv_bfloat16* __restrict__ states,
+            const std::int32_t* __restrict__ slots, int channels, int row_tokens,
+            __nv_bfloat16* __restrict__ out, __nv_bfloat16* __restrict__ record) {
     // The scan that follows joins this kernel by PDL and waits for it before it reads anything this
     // kernel writes; letting it launch now puts its state loads under this kernel.
     if (threadIdx.x == 0) pdl::trigger_dependents();
     const int c = static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x;
     const int b = static_cast<int>(blockIdx.y);
     if (c >= channels) return;
+    const int first       = Tile * blockIdx.z;
     __nv_bfloat16* window = states + static_cast<std::int64_t>(slots[b]) * 3 * channels + c;
-    float u0 = bf(window[0]), u1 = bf(window[channels]), u2 = bf(window[2 * channels]);
+    float u0, u1, u2;
+    if (first == 0) {
+        u0 = bf(window[0]);
+        u1 = bf(window[channels]);
+        u2 = bf(window[2 * channels]);
+    }
     const float w0 = bf(w[4 * c]), w1 = bf(w[4 * c + 1]), w2 = bf(w[4 * c + 2]), w3 = bf(w[4 * c + 3]);
     const float b0 = bias != nullptr ? bf(bias[c]) : 0.0F;
     // Launched as a programmatic dependent of the input projection (mamba2_conv's join_previous),
     // which writes x: the window (the previous token's) and the weights are read before the wait.
     // In a plain launch the wait returns at once.
     pdl::wait_for_dependencies();
-    for (int j = 0; j < row_tokens; ++j) {
+    const std::int64_t start = static_cast<std::int64_t>(b) * row_tokens;
+    if (first != 0) {
+        u0 = bf(x[(start + first - 3) * ldx + c]);
+        u1 = bf(x[(start + first - 2) * ldx + c]);
+        u2 = bf(x[(start + first - 1) * ldx + c]);
+    }
+    const int end = Tile ? min(first + Tile, row_tokens) : row_tokens;
+    for (int j = first; j < end; ++j) {
         const std::int64_t col = static_cast<std::int64_t>(b) * row_tokens + j;
         const __nv_bfloat16 raw = x[col * ldx + c];
         if (record != nullptr) record[col * channels + c] = raw;
@@ -70,6 +85,13 @@ __global__ void conv_kernel(const __nv_bfloat16* __restrict__ x, std::int64_t ld
         u2 = u3;
     }
     if (record != nullptr) return; // verify: the window stays the source's
+    if constexpr (Tile != 0) {
+        if (first != 0) return;
+        // The entire row has at least three tokens. Its new window is raw input.
+        u0 = bf(x[(start + row_tokens - 3) * ldx + c]);
+        u1 = bf(x[(start + row_tokens - 2) * ldx + c]);
+        u2 = bf(x[(start + row_tokens - 1) * ldx + c]);
+    }
     window[0]            = __float2bfloat16_rn(u0);
     window[channels]     = __float2bfloat16_rn(u1);
     window[2 * channels] = __float2bfloat16_rn(u2);
@@ -426,7 +448,18 @@ void mamba2_conv(const Tensor& x, const Tensor& weight, const Tensor& bias, Tens
     if (input_record != nullptr && !contiguous_bf16(*input_record, c, t)) {
         fail("input_record must be contiguous BF16 [C, T]");
     }
-    const dim3 grid((c + 127) / 128, static_cast<unsigned>(batch));
+    constexpr int kTile = 8;
+    const int length    = t / batch;
+    // A tile reads the previous three projected columns. Only split immutable
+    // inputs, accounting for the projection's full stride between columns.
+    const std::size_t span =
+        static_cast<std::size_t>(t - 1) * x.nb[1] + static_cast<std::size_t>(c) * 2;
+    const bool tiled =
+        length >= 2 * kTile && length <= 65535 * kTile &&
+        !overlaps(x.data, span, out.data, out.bytes()) &&
+        (!input_record || !overlaps(x.data, span, input_record->data, input_record->bytes()));
+    const dim3 grid((c + 127) / 128, static_cast<unsigned>(batch),
+                    tiled ? (length + kTile - 1) / kTile : 1);
     const auto* xp  = static_cast<const __nv_bfloat16*>(x.data);
     const auto* wp  = static_cast<const __nv_bfloat16*>(weight.data);
     const auto* bp  = static_cast<const __nv_bfloat16*>(bias.data);
@@ -437,8 +470,9 @@ void mamba2_conv(const Tensor& x, const Tensor& weight, const Tensor& bias, Tens
     // join_previous: the kernel before is a projection that released this one (ops::
     // linear_release_next); the conv waits for it before it reads x.
     CUDA_CHECK(pdl::launch({grid, dim3(128), 0, stream},
-                           join_previous && device_class().features.pdl, false, conv_kernel, xp,
-                           ldx, wp, bp, sp, slp, c, t / batch, op, rp));
+                           join_previous && device_class().features.pdl, false,
+                           tiled ? conv_kernel<kTile> : conv_kernel<0>, xp, ldx, wp, bp, sp, slp, c,
+                           t / batch, op, rp));
 }
 
 namespace {
