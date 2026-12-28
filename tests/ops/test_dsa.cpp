@@ -79,7 +79,8 @@ CodedRows coded_rows(std::size_t rows, std::uint32_t seed) {
 
 // One case: B rows of `keys` positions each; W query columns a row at the last W positions.
 // coded: the attention reads one-byte row codes (--kv-dtype fp8).
-void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = false) {
+void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = false,
+              int heads = kHq) {
     constexpr int kBatch = 2;
     const int t          = width * kBatch;
     const int capacity   = keys;
@@ -182,13 +183,13 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
     const CodedRows cv        = coded ? coded_rows(kv_rows, seed + 9) : CodedRows{};
     const auto kv_k           = coded ? ck.values : randoms(kD * kv_rows, seed + 5, -1.0F, 1.0F);
     const auto kv_v           = coded ? cv.values : randoms(kD * kv_rows, seed + 6, -1.0F, 1.0F);
-    const auto qa             = randoms(std::size_t(kD) * kHq * t, seed + 7, -1.0F, 1.0F);
+    const auto qa             = randoms(std::size_t(kD) * heads * t, seed + 7, -1.0F, 1.0F);
     DeviceBuffer d_k          = coded ? to_device(ck.codes) : to_device_bf16(kv_k);
     DeviceBuffer d_v          = coded ? to_device(cv.codes) : to_device_bf16(kv_v);
     DeviceBuffer d_ks         = coded ? to_device_f32(ck.scales) : DeviceBuffer();
     DeviceBuffer d_vs         = coded ? to_device_f32(cv.scales) : DeviceBuffer();
     DeviceBuffer d_qa         = to_device_bf16(qa);
-    DeviceBuffer d_out(std::size_t(kD) * kHq * t * 2);
+    DeviceBuffer d_out(std::size_t(kD) * heads * t * 2);
     ops::Gemma4KvLayer kv;
     const DType plane = coded ? ops::kGemma4RowDtype : DType::BF16;
     kv.k              = Tensor(d_k.p, plane, {kD, capacity, 1, kBatch});
@@ -198,23 +199,23 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
         kv.k_scale = Tensor(d_ks.p, DType::FP32, {capacity, 1, kBatch});
         kv.v_scale = Tensor(d_vs.p, DType::FP32, {capacity, 1, kBatch});
     }
-    Tensor out(d_out.p, DType::BF16, {kD, kHq, t});
+    Tensor out(d_out.p, DType::BF16, {kD, heads, t});
     const float attn_scale = 0.0625F;
-    DeviceArena attn_arena(ops::dsa_sparse_attention_workspace_bytes(t, kHq) + (1 << 20));
-    ops::dsa_sparse_attention(Tensor(d_qa.p, DType::BF16, {kD, kHq, t}), kv, kBatch, idx, cnt,
+    DeviceArena attn_arena(ops::dsa_sparse_attention_workspace_bytes(t, heads) + (1 << 20));
+    ops::dsa_sparse_attention(Tensor(d_qa.p, DType::BF16, {kD, heads, t}), kv, kBatch, idx, cnt,
                               attn_scale, attn_arena, out, nullptr);
     cuda_synchronize();
-    const auto got = from_device_bf16(d_out, std::size_t(kD) * kHq * t);
+    const auto got = from_device_bf16(d_out, std::size_t(kD) * heads * t);
     for (int c = 0; c < t; ++c) {
         const int b = c / width;
-        for (int h = 0; h < kHq; ++h) {
+        for (int h = 0; h < heads; ++h) {
             std::vector<double> logit(counts[c]);
             double mx = -INFINITY;
             for (int i = 0; i < counts[c]; ++i) {
                 const int s = sel[std::size_t(c) * top_k + i];
                 double dot  = 0;
                 for (int d = 0; d < kD; ++d) {
-                    dot += double(qa[(std::size_t(c) * kHq + h) * kD + d]) *
+                    dot += double(qa[(std::size_t(c) * heads + h) * kD + d]) *
                            kv_k[(std::size_t(b) * capacity + s) * kD + d];
                 }
                 logit[i] = attn_scale * dot;
@@ -229,7 +230,7 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
                     y += logit[i] * kv_v[(std::size_t(b) * capacity + s) * kD + d];
                 }
                 y /= den;
-                const double g = got[(std::size_t(c) * kHq + h) * kD + d];
+                const double g = got[(std::size_t(c) * heads + h) * kD + d];
                 check(std::abs(g - y) <= 1e-2 + 1e-2 * std::abs(y), "attention", c, d);
             }
         }
@@ -247,6 +248,9 @@ int main() {
     run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
     run_case(3000, 2, 2048, 51U, true); // --kv-dtype fp8: the build's one-byte row codes
+    run_case(73, 1, 64, 61U, false, 1); // single-head fallback
+    run_case(79, 3, 64, 62U, false, 3); // partial head tile
+    run_case(57, 2, 17, 63U, true, 7);
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;
