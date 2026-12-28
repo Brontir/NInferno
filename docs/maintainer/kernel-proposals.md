@@ -5697,3 +5697,38 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | RTX 5090 | 1.936 → 1.663 | 1.164× | 2.765 → 2.249 | 1.229× | 1.106× |
 
 - **Decision.** Fuse the scaling pass needed for a preserved, unscaled token table with the first norm. The scaled BF16 residual is still available for the per-layer embedding path. Input embeddings and models with folded scales keep their original path. The scaled BF16 values are the input to the reduction. Retain the original kernels where L2 cannot fit both written planes and a third plane of intervening traffic. The initial 1.3–1.8× short-grid estimate was optimistic for the 2816-wide case. At T=1 the gain was only 1.3% on GV100, 2.4% on RTX 2080 Ti and 11–16% on newer devices. At T=128 every measured GPU gained at least 17%. Checked byte equality of both the scaled residual and normalized output, plus untimed width controls including 514, 3074, 5120 and 8192.
+
+### WFG04. Consume rounded Gemma 4 vision branches in RMSNorm
+- **Regime.** Gemma 4 vision after attention and after the feed-forward
+  projection. Common image lengths span hundreds or thousands of patches.
+- **Law.** The branch is normalized and rounded, then added into the BF16
+  residual and rounded again. The updated row is normalized for the next
+  reader except on the final layer. A single block can own all those steps
+  and preserve both BF16 boundaries. This saves two launches, two BF16
+  reads and a temporary BF16 write for each feature.
+- **Frozen prediction.** 1.25–1.8× over two plain RMSNorms and the optimized
+  packed residual in 37ef88e3e at widths 768–1536. The final update alone
+  should gain 1.1–1.4×.
+- **Acceptance.** Both output planes must agree bytewise with the actual
+  unfused composition. Target ≥1.05× on multiple GPU generations with no
+  repeated losses beyond 3% in active use.
+- **Observed.** Width 1152, 2304 patches. The last update only writes the rounded residual.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is plain RMSNorm, the packed residual from 37ef88e3e and optionally the next plain RMSNorm. Last column
+  is the minimum ratio across all 48 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | With next norm (μs) | A/B | Last update (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 69.344 → 38.816 | 1.786× | 50.496 → 29.248 | 1.726× | 1.440× |
+| RTX 2080 Ti | 72.460 → 40.962 | 1.769× | 51.449 → 30.624 | 1.680× | 1.287× |
+| RTX 3090 | 45.728 → 26.880 | 1.701× | 33.312 → 19.488 | 1.709× | 1.309× |
+| RTX 4060 Ti | 34.589 → 17.302 | 1.999× | 23.021 → 11.088 | 2.076× | 1.685× |
+| RTX 4070 Ti | 22.400 → 10.784 | 2.077× | 15.360 → 7.168 | 2.143× | 1.342× |
+| RTX 4070 Ti SUPER | 21.664 → 9.983 | 2.170× | 15.104 → 6.528 | 2.314× | 1.567× |
+| RTX 4090 | 15.132 → 7.156 | 2.115× | 10.624 → 4.992 | 2.128× | 1.544× |
+| RTX 5070 Ti | 17.152 → 9.728 | 1.763× | 11.008 → 6.144 | 1.792× | 1.607× |
+| RTX 5090 | 9.966 → 5.623 | 1.772× | 6.646 → 3.822 | 1.739× | 1.492× |
+
+- **Decision.** The vision tower normalizes each projected branch before the residual add. Preserve that BF16 rounding and the BF16 addition result before the next norm. The final layer skips the next norm and leaves the scratch output untouched. Unlike the text residual kernel, this operation rounds the normalized branch before addition and follows plain RMSNorm’s pair reduction tree. Builds on WFG03 for the shared row helpers. Checked byte equality of the updated residual and normalized output, plus unchanged output sentinels for the last update, and untimed widths from 512 to 8192.

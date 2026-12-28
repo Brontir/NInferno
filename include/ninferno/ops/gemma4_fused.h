@@ -208,4 +208,12 @@ inline void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const 
 [[nodiscard]] bool try_gemma4_scale_norm(Tensor& x, float scale, const Tensor& weight, float eps,
                                          Tensor& out, cudaStream_t stream);
 
+/// Add the BF16-rounded post-normalized branch to x, rounding again.
+/// When next is non-null, write the next RMSNorm of the updated x into
+/// out. Otherwise out is untouched. The [D,T] inputs and [D] gains must
+/// be BF16. Returns false without launching if unsupported.
+[[nodiscard]] bool try_gemma4_vision_norm(Tensor& x, const Tensor& branch, const Tensor& post,
+                                          const Tensor* next, float eps, Tensor& out,
+                                          cudaStream_t stream);
+
 } // namespace ninferno::ops

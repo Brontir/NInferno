@@ -162,8 +162,17 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
     Tensor projected  = layout.projected.bind(workspace);
     Tensor gate_up    = layout.gate_up.bind(workspace);
     Tensor activation = layout.activation.bind(workspace);
-    for (const VisionLayer& layer : weights_.layers) {
-        ops::rmsnorm(x, layer.input_norm, eps, false, normed, stream);
+    const auto update     = [&](const Tensor& post, const Tensor* next) {
+        if (!ops::try_gemma4_vision_norm(x, projected, post, next, eps, normed, stream)) {
+            ops::rmsnorm(projected, post, eps, false, normed, stream);
+            ops::residual_add(normed, x, stream);
+            if (next) ops::rmsnorm(x, *next, eps, false, normed, stream);
+        }
+    };
+    if (!weights_.layers.empty())
+        ops::rmsnorm(x, weights_.layers.front().input_norm, eps, false, normed, stream);
+    for (std::size_t i = 0; i < weights_.layers.size(); ++i) {
+        const auto& layer = weights_.layers[i];
         Tensor q_src, k_src, v_src;
         if (layer.qkv) {
             project(normed, *layer.qkv, qkv, layout.qkv_scratch);
@@ -186,15 +195,12 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
                                       attended, stream);
         Tensor attended_flat = attended.reshape({h, patches});
         project(attended_flat, layer.output, projected, layout.output_scratch);
-        ops::rmsnorm(projected, layer.post_attention_norm, eps, false, normed, stream);
-        ops::residual_add(normed, x, stream);
-
-        ops::rmsnorm(x, layer.pre_ffn_norm, eps, false, normed, stream);
+        update(layer.post_attention_norm, &layer.pre_ffn_norm);
         project(normed, layer.gate_up, gate_up, layout.up_scratch);
         ops::gelu_tanh_mul(gate_up, activation, stream);
         project(activation, layer.down, projected, layout.down_scratch);
-        ops::rmsnorm(projected, layer.post_ffn_norm, eps, false, normed, stream);
-        ops::residual_add(normed, x, stream);
+        update(layer.post_ffn_norm,
+               i + 1 < weights_.layers.size() ? &weights_.layers[i + 1].input_norm : nullptr);
     }
 
     Tensor pooled = layout.pooled.bind(workspace);

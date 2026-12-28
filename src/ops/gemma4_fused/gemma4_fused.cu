@@ -811,6 +811,39 @@ __global__ void scale_norm_kernel(__nv_bfloat162* x, float scale, const __nv_bfl
     rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps);
 }
 
+template <int Block, int Passes, bool FourTerms, bool Normalize>
+__global__ void vision_norm_kernel(__nv_bfloat162* x, const __nv_bfloat162* branch,
+                                   const __nv_bfloat162* post, const __nv_bfloat162* next,
+                                   float eps, __nv_bfloat162* out, int d) {
+    const auto base = std::int64_t(blockIdx.x) * (d / 2);
+    __nv_bfloat162 v[Passes], w[Passes], residual[Passes], gain[Passes];
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (i < d / 2) {
+            v[j]        = branch[base + i];
+            w[j]        = post[i];
+            residual[j] = x[base + i];
+            if constexpr (Normalize) gain[j] = next[i];
+        }
+    }
+    const float inv = rounded_inverse<Block, Passes, FourTerms>(v, d, eps);
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (i < d / 2) {
+            const auto a = __bfloat1622float2(v[j]);
+            const auto b = __bfloat1622float2(w[j]);
+            const auto y =
+                __bfloat1622float2(__floats2bfloat162_rn(a.x * inv * b.x, a.y * inv * b.y));
+            const auto r = __bfloat1622float2(residual[j]);
+            residual[j]  = __floats2bfloat162_rn(y.x + r.x, y.y + r.y);
+            x[base + i]  = residual[j];
+        }
+    }
+    if constexpr (Normalize) rounded_output<Block, Passes, FourTerms>(residual, gain, out, d, eps);
+}
+
 } // namespace
 
 namespace {
@@ -1354,6 +1387,30 @@ bool try_gemma4_scale_norm(Tensor& x, float scale, const Tensor& weight, float e
             <<<t, Block, 0, stream>>>(static_cast<__nv_bfloat162*>(x.data), scale,
                                       static_cast<const __nv_bfloat162*>(weight.data), eps,
                                       static_cast<__nv_bfloat162*>(out.data), d);
+    });
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
+bool try_gemma4_vision_norm(Tensor& x, const Tensor& branch, const Tensor& post, const Tensor* next,
+                            float eps, Tensor& out, cudaStream_t stream) {
+    const int d = x.ne[0], t = x.ne[1];
+    if (!rounded_operand(x, d, t) || !rounded_operand(branch, d, t) || !rounded_operand(post, d) ||
+        !std::isfinite(eps) || eps <= 0 || extents_overlap(x, branch) || extents_overlap(x, post))
+        return false;
+    if (next &&
+        (!rounded_operand(*next, d) || !rounded_operand(out, d, t) || extents_overlap(x, *next) ||
+         extents_overlap(out, x) || extents_overlap(out, *next) || extents_overlap(out, branch) ||
+         extents_overlap(out, post)))
+        return false;
+    rounded_dispatch(d, [&]<int Block, int Passes, bool FourTerms>() {
+        const auto kernel = next ? vision_norm_kernel<Block, Passes, FourTerms, true>
+                                 : vision_norm_kernel<Block, Passes, FourTerms, false>;
+        kernel<<<t, Block, 0, stream>>>(
+            static_cast<__nv_bfloat162*>(x.data), static_cast<const __nv_bfloat162*>(branch.data),
+            static_cast<const __nv_bfloat162*>(post.data),
+            next ? static_cast<const __nv_bfloat162*>(next->data) : nullptr, eps,
+            next ? static_cast<__nv_bfloat162*>(out.data) : nullptr, d);
     });
     CUDA_CHECK(cudaGetLastError());
     return true;

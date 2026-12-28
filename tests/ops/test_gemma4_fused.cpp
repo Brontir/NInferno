@@ -1,5 +1,6 @@
 #include "core/device.h"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
 #include "ops/oracle.h"
@@ -919,6 +920,35 @@ int check_scale_norm(int d, int tokens) {
     return x.verify_guards("scaled residual") + y.verify_guards("scaled norm");
 }
 
+int check_vision_norm(int d, int tokens, bool last) {
+    const auto n    = std::size_t(d) * tokens;
+    const auto seed = bits(random_bf16_values(n, 413 + d, -2.f, 2.f));
+    auto x = upload(seed), expected = upload(seed);
+    auto p    = upload(bits(random_bf16_values(n, 441 + d, -3.f, 3.f)));
+    auto w    = upload(bits(random_bf16_values(d, 451 + d, .5f, 1.5f)));
+    auto gain = upload(bits(random_bf16_values(d, 463 + d, .1f, 2.f)));
+    auto y    = upload(seed);
+    GuardedDeviceBuffer ref(n * 2);
+    Tensor tx(x.data(), DType::BF16, {d, tokens}), te(expected.data(), DType::BF16, {d, tokens});
+    Tensor ty(y.data(), DType::BF16, {d, tokens}), tr(ref.data(), DType::BF16, {d, tokens});
+    Tensor tp(p.data(), DType::BF16, {d, tokens});
+    Tensor tw(w.data(), DType::BF16, {d}), tn(gain.data(), DType::BF16, {d});
+    constexpr float eps = 1.e-6f;
+    if (ops::try_gemma4_vision_norm(tx, tx, tw, &tn, eps, ty, nullptr)) return 1;
+    ops::rmsnorm(tp, tw, eps, false, tr, nullptr);
+    ops::residual_add(tr, te, nullptr);
+    if (!last) ops::rmsnorm(te, tn, eps, false, tr, nullptr);
+    if (!ops::try_gemma4_vision_norm(tx, tp, tw, last ? nullptr : &tn, eps, ty, nullptr)) return 1;
+    cuda_synchronize();
+    if (from_device<std::uint16_t>(x.data(), n) != from_device<std::uint16_t>(expected.data(), n) ||
+        from_device<std::uint16_t>(y.data(), n) !=
+            (last ? seed : from_device<std::uint16_t>(ref.data(), n))) {
+        std::cerr << "vision postnorm mismatch at width " << d << " last=" << last << '\n';
+        return 1;
+    }
+    return x.verify_guards("vision residual") + y.verify_guards("vision norm");
+}
+
 } // namespace
 
 int main() {
@@ -927,6 +957,8 @@ int main() {
         return 77;
     }
     int failures = 0;
+    for (int d : {514, 768, 1024, 1152, 1536, 2048, 2816, 5120, 5376})
+        for (bool last : {false, true}) failures += check_vision_norm(d, 9, last);
     for (int d : {514, 1536, 2048, 2560, 2816, 4096, 5120, 5376, 8192})
         failures += check_scale_norm(d, 5);
     // The four shipped geometries: 26B sliding/full, 31B sliding/full.
