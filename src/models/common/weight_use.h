@@ -31,8 +31,9 @@ struct WeightUsePolicy {
 
 // Reads the Use of parameter `name` fed by `input`. A Use without a recorded policy, an unknown
 // auxiliary, or a divisor that is not a positive finite FP32 is an ArtifactError naming
-// `name@input`. Over a directory without its files a recorded divisor reads as 1.
+// `name@input`. `unread`: what stands for a recorded divisor, whose value is not read then.
 [[nodiscard]] WeightUsePolicy read_weight_use(artifact::Binder& binder, const std::string& name,
-                                              std::string_view input);
+                                              std::string_view input,
+                                              std::optional<float> unread = {});
 
 } // namespace ninferno::models

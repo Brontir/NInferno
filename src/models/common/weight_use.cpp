@@ -18,7 +18,7 @@ static_assert(effective_policy(ops::LinearPolicy::AllowA4, ActivationMode::Int8)
               ops::LinearPolicy::AllowA8);
 
 WeightUsePolicy read_weight_use(artifact::Binder& binder, const std::string& name,
-                                std::string_view input) {
+                                std::string_view input, std::optional<float> unread) {
     const std::string site = name + "@" + std::string(input);
     const auto& use        = binder.use(name, std::string(input));
     if (!use.activation_policy) {
@@ -40,10 +40,7 @@ WeightUsePolicy read_weight_use(artifact::Binder& binder, const std::string& nam
         if (role != "activation_input_divisor") {
             throw artifact::ArtifactError(site + ": unknown auxiliary " + role);
         }
-        // Without the payload (Demands::describe) a positive one stands in: a plan reads whether a
-        // matrix has a divisor, not its value.
-        const float value =
-            binder.reader().has_payload() ? binder.values(binding, QType::FP32).scalar_f32() : 1.0F;
+        const float value = unread ? *unread : binder.values(binding, QType::FP32).scalar_f32();
         if (!std::isfinite(value) || value <= 0) {
             throw artifact::ArtifactError(site +
                                           ": activation divisor must be positive finite FP32");
