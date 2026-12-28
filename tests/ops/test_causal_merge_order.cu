@@ -662,6 +662,17 @@ int main() {
             causal_case<true, true, false, false>(c, b);
         }
     }
+    for (int capacity : {9, 15, 16, 17}) {
+        for (int splits : {1, capacity}) {
+            const Case c{"one statistics warp",          splits, capacity, 3, 2, true, false,
+                         window_positions(splits, 3, 2), {0, 3}};
+            Buffers b;
+            if (!fill(c, ++seed, b)) return 1;
+            causal_case<true, true, false, false>(c, b);
+            causal_case<true, true, true, false>(c, b);
+            bf16_case<true, true, false>(c, b);
+        }
+    }
     // Aligned partitions: at most kAlignedSplits (64) a column.
     const int aligned_counts[] = {1, 2, 3, 7, 16, 17, 33, 43, 63, 64};
     for (const int splits : aligned_counts) {

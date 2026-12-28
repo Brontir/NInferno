@@ -2303,7 +2303,7 @@ panels and the return to the block path.
 
 #### Measurements
 
-Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA08 parent.
 Two ABBA passes with different seeds. Each leg uses the median of seven
 warm CUDA event times with reused buffers. Compute the ratio of the two leg
 means per comparison, then geometric means across comparisons. The minimum
@@ -2325,3 +2325,56 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | All | 34560 | 3.368 | 2.454 | 1.372× | 0.891× | 33231 | 292 |
 | 4-slot | 17280 | 3.298 | 2.319 | 1.422× | 0.958× | 16924 | 53 |
 | 8-slot | 17280 | 3.439 | 2.598 | 1.324× | 0.891× | 16307 | 239 |
+
+### NA68. Publish normalized merge weights with a single warp handoff
+
+- Gap-map regime and counted law. For up to a warp of live splits the block-wide maximum and sum can be computed without CTA scratch. Warp zero owns weights and denominator, other warps still fetch the column stages. Keep the sum reduction order.
+- Prediction before timing. 1.05–1.2x speedup for causal BF16 and quantized CTA merges. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+The block still stages the numerator in parallel and keeps the original
+FMA order. For up to 16 allocated splits only warp zero computes the
+maximum and denominator. Publish weights and total in a single CTA
+barrier. Larger capacities retain the full original kernel, compiled
+separately. The 1–8 nonrotated byte-cache cases keep NA08's separate
+register-only kernel. These calls are excluded from this table.
+
+Exercise the old BF16 and quantized CTA kernels, masks, gates,
+per-token aligned partitioning, batch rows, partial blocks, zero-sum
+splits, and both value rotations. Compare all output bytes. The
+19–32 split pilot reduced the benefit and is excluded from dispatch.
+The public test compares both launch paths with the independent
+pre-staging ordered reference, including NaNs in zero-weight splits.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA08 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 648 | 6.335 | 5.827 | 1.087× | 0.958× | 537 | 23 |
+| 2080ti | 648 | 5.063 | 4.658 | 1.087× | 0.980× | 515 | 6 |
+| 3090 | 648 | 4.400 | 4.044 | 1.088× | 0.943× | 511 | 15 |
+| 4060ti | 648 | 4.372 | 3.942 | 1.109× | 0.928× | 542 | 11 |
+| 4070tis | 648 | 3.430 | 3.148 | 1.090× | 0.933× | 508 | 19 |
+| 4070ti | 648 | 3.509 | 3.190 | 1.100× | 0.949× | 533 | 17 |
+| 4090 | 648 | 2.895 | 2.696 | 1.074× | 0.949× | 465 | 22 |
+| 5070ti | 648 | 3.013 | 2.796 | 1.078× | 0.927× | 473 | 32 |
+| 5090 | 648 | 2.543 | 2.385 | 1.066× | 0.945× | 424 | 33 |
+| All | 5832 | 3.799 | 3.496 | 1.086× | 0.927× | 4508 | 178 |
+| BF16 | 3456 | 3.927 | 3.642 | 1.078× | 0.927× | 2550 | 126 |
+| Natural scales | 2376 | 3.620 | 3.295 | 1.099× | 0.958× | 1958 | 52 |
+| 9–16 splits | 2592 | 3.968 | 3.715 | 1.068× | 0.927× | 1633 | 159 |
