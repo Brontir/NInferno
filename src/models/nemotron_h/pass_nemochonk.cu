@@ -569,7 +569,9 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     Tensor recurrent               = pool.recurrent;
     const std::int64_t slot_floats = 128LL * 128 * H;
     const DeviceExecutionView exec = device.execution_view();
-    for (std::int32_t j = 0; step_major && j < nh; ++j) {
+    const bool decoded = step_major && ops::try_gdp_decode({qe, ke, ve, ge, be, scale}, recurrent,
+                                                           state.slots, oe, s);
+    for (std::int32_t j = 0; step_major && !decoded && j < nh; ++j) {
         const auto plane = [&](const Tensor& e) {
             return e.slice(2, j * rows, rows).view({128, H, 1, rows});
         };
