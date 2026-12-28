@@ -1193,6 +1193,19 @@ int main(int argc, char** argv) {
         c.gate     = false;
         c.seed     = seed++;
         cases.push_back(c);
+        {
+            Case probe;
+            probe.name     = "rotate_fp8_24";
+            probe.width    = 2;
+            probe.contexts = {33, 65};
+            probe.valid    = {2, 1};
+            probe.axes     = 1;
+            probe.heads    = 24;
+            probe.storage  = KvCacheStorage::Fp8E4M3Row256;
+            probe.gate     = true;
+            probe.seed     = 4447;
+            cases.push_back(probe);
+        }
         // Quantized prefill through the masked op (16-row chunks): a partial last chunk, an inert
         // tail of the second sequence and the gate.
         for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64}) {
