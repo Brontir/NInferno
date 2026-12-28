@@ -2271,3 +2271,34 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFD02. Stream DFlash2 projected rows into the residual update
+- **Regime.** Decomposed linear dynamic grouped convolution after any
+  projection materializing BF16. H=2048,5120,6656. W=2–16, B=1–8.
+- **Law.** Assign the grid by position and batch to remove the 64-bit
+  linear index divisions. Keep each four-channel BF16 group in registers
+  through both taps and the rounded residual update.
+- **Frozen prediction.** 1.2–2.0× over be4cf0f8b's scalar add_kernel.
+- **Acceptance.** Compare the whole in-place update bitwise without
+  crossing any sequence boundary or changing the FP32 order. Require
+  ≥1.05× across generations with no repeated regression above 3%.
+- **Observed.** Apply dynamic taps to projected rows and update BF16 residuals.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the decomposed add_kernel in be4cf0f8b. Last column
+  is the minimum ratio across all 54 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | 2048 · W8 B3 (μs) | A/B | 6656 · W16 B8 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 2.144 → 1.936 | 1.107× | 11.648 → 5.700 | 2.043× | 1.019× |
+| RTX 2080 Ti | 1.820 → 1.634 | 1.114× | 11.684 → 6.024 | 1.940× | 1.114× |
+| RTX 3090 | 1.584 → 1.475 | 1.074× | 7.552 → 4.568 | 1.653× | 1.031× |
+| RTX 4060 Ti | 1.440 → 1.168 | 1.233× | 11.725 → 4.968 | 2.360× | 1.070× |
+| RTX 4070 Ti | 1.248 → 1.056 | 1.182× | 7.087 → 3.372 | 2.102× | 1.049× |
+| RTX 4070 Ti SUPER | 1.227 → 1.147 | 1.070× | 6.632 → 3.364 | 1.971× | 1.052× |
+| RTX 4090 | 1.248 → 1.134 | 1.101× | 4.144 → 2.928 | 1.415× | 1.024× |
+| RTX 5070 Ti | 1.056 → 0.960 | 1.100× | 6.112 → 3.104 | 1.969× | 1.100× |
+| RTX 5090 | 1.022 → 0.896 | 1.140× | 3.040 → 2.431 | 1.251× | 1.069× |
+
+- **Decision.** One lane applies both taps across four projected channels. A position-aware CTA grid replaces per-lane 64-bit division and prevents crossing a sequence boundary. Each lane holds the original residual values in registers through the FP32 add, then stores one rounded BF16 vector. Checked the complete BF16 residual bitwise, W=2 through 16 with B=1,3,8.
