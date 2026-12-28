@@ -2271,3 +2271,35 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFQ02. Apply packed Qwen vision QKV biases in the rotary pass
+- **Regime.** Qwen vision blocks apply a per-channel bias to a contiguous
+  QKV plane just before rotating the strided Q and K views.
+- **Law.** A combined pass updates each element once, saving reads and
+  writes of Q and K. Round the bias addition before rotation and preserve
+  the packed V values exactly. Reuse the rotation across heads and Q/K.
+- **Frozen prediction.** 1.25–1.7× for D=72 against the selected add_bias
+  and cc4403641 rotary kernels at 100–2304 patches.
+- **Acceptance.** Compare all Q, K and V values bytewise over both axes
+  with arbitrary position IDs. Require ≥1.05× across generations and no
+  repeatable losses above 3% on enabled geometries.
+- **Observed.** D=72, 16 heads, packed QKV. Both columns include all three outputs.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the optimized add_bias in 37ef88e3e and selected RoPE in cc4403641. Last column
+  is the minimum ratio across all 49 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | 108 patches (μs) | A/B | 2304 patches (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 9.088 → 5.862 | 1.550× | 107.584 → 58.209 | 1.848× | 1.542× |
+| RTX 2080 Ti | 6.514 → 4.434 | 1.469× | 108.635 → 62.107 | 1.749× | 1.327× |
+| RTX 3090 | 5.350 → 3.328 | 1.608× | 76.832 → 41.504 | 1.851× | 1.345× |
+| RTX 4060 Ti | 4.096 → 2.491 | 1.644× | 44.384 → 25.472 | 1.742× | 1.151× |
+| RTX 4070 Ti | 3.725 → 2.202 | 1.692× | 29.468 → 17.024 | 1.731× | 1.692× |
+| RTX 4070 Ti SUPER | 3.686 → 2.253 | 1.636× | 29.600 → 17.408 | 1.700× | 1.636× |
+| RTX 4090 | 3.575 → 2.406 | 1.486× | 21.092 → 12.288 | 1.716× | 1.486× |
+| RTX 5070 Ti | 3.584 → 2.249 | 1.594× | 24.576 → 14.592 | 1.684× | 1.550× |
+| RTX 5090 | 3.478 → 2.348 | 1.481× | 15.031 → 8.960 | 1.678× | 1.481× |
+
+- **Decision.** Add the Q/K biases with BF16 rounding immediately before each rotation, and bias V in the same pass. The 72-wide 16-head path retains the fixed-frequency table and the other widths retain the generic exponent formula. Other widths, partial aliases and unsupported strides fall back without launching. Qwen vision uses the combined operation for its packed projections. Checked the full packed BF16 plane after all three biases and both rotations, including large positions and the two-axis layout.
