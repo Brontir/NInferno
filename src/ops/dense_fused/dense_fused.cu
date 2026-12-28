@@ -138,7 +138,7 @@ __device__ __forceinline__ RowRef row_ref(int r, int q_heads, int kv_heads) {
 // whose statistic needs every row of the token in one block). Lane l of a warp holds the E = D/32
 // contiguous features [l*E, (l+1)*E) of one row; the rotation reads the partner feature from the
 // warp's staged row, so any rotary width works.
-template <int D, bool Plain = false>
+template <int D, bool Plain = false, bool Full = false>
 __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParams p) {
     constexpr int E = D / 32;
     __shared__ float cosines[D / 2];
@@ -154,8 +154,8 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
     const int lane    = threadIdx.x & 31;
     const int warp    = threadIdx.x >> 5;
     const int pos     = p.positions[t];
-    const int half    = p.rotary_dim / 2;
-    const bool rotary = !Plain && p.inv_freq != nullptr;
+    const int half    = Full ? D / 2 : p.rotary_dim / 2;
+    const bool rotary = Full || (!Plain && p.inv_freq != nullptr);
     if (rotary) {
         for (int i = threadIdx.x; i < half; i += kQkvThreads) {
             float s, c;
@@ -166,7 +166,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
         }
     }
     float query_factor = 1.0f;
-    if (!Plain && p.query_period > 0) {
+    if (!Plain && !Full && p.query_period > 0) {
         query_factor = static_cast<float>(
             1.0 + static_cast<double>(p.query_beta) *
                       log(1.0 + floor(static_cast<double>(pos) / p.query_period)));
@@ -175,7 +175,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
     const int rows = p.q_heads + 2 * p.kv_heads;
     // A projection-wide norm: the sum of squares of every query and every key feature first.
     float inverse[2] = {0.0f, 0.0f};
-    if (!Plain && p.norm_scope == static_cast<int>(QkNorm::Projection)) {
+    if (!Plain && !Full && p.norm_scope == static_cast<int>(QkNorm::Projection)) {
         float sums[2] = {0.0f, 0.0f};
         for (int r = warp; r < p.q_heads + p.kv_heads; r += kQkvWarps) {
             const RowRef ref = row_ref(r, p.q_heads, p.kv_heads);
@@ -225,7 +225,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
                 for (int j = 0; j < E; ++j) {
                     x[j] *= inv * norm_gain(p.norm[ref.kind][lane * E + j], p.norm_unit_offset);
                 }
-            } else if (!Plain && p.norm_scope == static_cast<int>(QkNorm::Projection)) {
+            } else if (!Plain && !Full && p.norm_scope == static_cast<int>(QkNorm::Projection)) {
                 const float inv = inverse[ref.kind];
 #pragma unroll
                 for (int j = 0; j < E; ++j) {
@@ -233,7 +233,16 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
                                             p.norm_unit_offset);
                 }
             }
-            if (rotary) {
+            if constexpr (Full) {
+                // Opposite half-warps hold the same feature indices in
+                // opposite halves of one full-width rotary row.
+#pragma unroll
+                for (int j = 0; j < E; ++j) {
+                    const int i         = (lane & 15) * E + j;
+                    const float partner = __shfl_xor_sync(kFullWarpMask, x[j], 16);
+                    x[j] = fmaf(x[j], cosines[i], (lane < 16 ? -partner : partner) * sines[i]);
+                }
+            } else if (rotary) {
 #pragma unroll
                 for (int j = 0; j < E; ++j) { staged[warp][lane * E + j] = x[j]; }
                 __syncwarp();
@@ -624,9 +633,13 @@ void dense_qkv_prepare(const DenseQkvPrepare& a, cudaStream_t stream) {
     };
     const bool plain = p.query_period == 0 && p.inv_freq == nullptr && a.qk_norm == QkNorm::None &&
                        p.bias[0] == nullptr && p.bias[1] == nullptr && p.bias[2] == nullptr;
+    const bool full = p.query_period == 0 && p.inv_freq != nullptr && p.rotary_dim == d &&
+                      a.qk_norm != QkNorm::Projection;
     const auto select = [&]<int D>() {
         if (plain)
-            launch(dense_qkv_prepare_kernel<D, true>);
+            launch(dense_qkv_prepare_kernel<D, true, false>);
+        else if (full)
+            launch(dense_qkv_prepare_kernel<D, false, true>);
         else
             launch(dense_qkv_prepare_kernel<D>);
     };

@@ -12002,3 +12002,37 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 1.490 → 1.317 | 1.132× | 2.270 → 2.044 | 1.111× | 1.000× |
 
 - **Decision.** Specialize away the angle barrier, normalization logic, bias and temperature reads when the current arguments require no transforms. Nemotron H uses this route. Keep the existing per-token row layout, cache store bounds, codec and dependent launch contract. Calls with a temperature, bias, norm or rotary table keep the previous path. Checked all Q/K/V planes and row scales bitwise, plus untimed projection norm, partial rotary, query temperature and full-width rotary controls.
+
+### WFE02. Exchange Dense full-rotation Q/K partners in registers
+- **Regime.** Full head RoPE on Dense, including DFlash key/value-only
+  and draft block projections. No query-temperature scaling or projection
+  norm. Allow per-head norms, arbitrary per-plane biases and cache layouts.
+- **Law.** The lane 16 positions away holds every same-index partner.
+  Use warp shuffles to rotate Q/K without staged row stores, warp
+  barriers or variable shared offsets. Keep FP64 angle reduction and
+  the exact multiply/FMA order.
+- **Frozen prediction.** 1.15–1.6× from 36 tokens over
+  dense_qkv_prepare_kernel in be4cf0f8b. Other rotary widths and
+  projection-wide normalization keep their original path.
+- **Acceptance.** Q/K/V and scales bitwise, at least 1.05× on multiple
+  generations without repeatable regressions over 3%.
+- **Observed.** Dense full-width rotary with 32 query and eight KV heads. Unnormalized BF16 slot case and head-normalized column case.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is dense_qkv_prepare_kernel in be4cf0f8b. Last column
+  is the minimum ratio across all 105 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | D128 BF16 · T36 (μs) | A/B | D128 column · T128 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.236 → 3.440 | 1.231× | 10.803 → 8.346 | 1.294× | 1.057× |
+| RTX 2080 Ti | 4.487 → 3.658 | 1.227× | 9.323 → 6.714 | 1.389× | 1.046× |
+| RTX 3090 | 3.177 → 2.651 | 1.199× | 7.089 → 5.596 | 1.267× | 0.984× |
+| RTX 4060 Ti | 3.440 → 2.655 | 1.296× | 7.208 → 5.478 | 1.316× | 1.074× |
+| RTX 4070 Ti | 2.483 → 2.143 | 1.158× | 5.879 → 4.587 | 1.282× | 1.075× |
+| RTX 4070 Ti SUPER | 2.560 → 2.215 | 1.156× | 5.283 → 4.133 | 1.278× | 1.070× |
+| RTX 4090 | 2.182 → 1.904 | 1.146× | 3.328 → 2.815 | 1.182× | 1.064× |
+| RTX 5070 Ti | 2.585 → 2.329 | 1.110× | 5.406 → 3.970 | 1.362× | 1.069× |
+| RTX 5090 | 2.335 → 2.084 | 1.120× | 3.396 → 2.780 | 1.222× | 0.990× |
+
+- **Decision.** For full rotary width every partner belongs to the opposite half-warp at the same register index. Exchange registers directly and retain the original FP64 angle reduction and multiply/FMA order. Projection-wide normalization, partial rotary, query scaling and NoPE remain on their previous paths. Stacks on WFE01. Its NoPE selector cannot activate on any timed WFE02 row. Checked Q/K/V planes and scales bitwise including packed sources, KV-only columns, head norms, unit-offset gains and FP32 row scales.

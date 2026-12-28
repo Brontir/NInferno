@@ -736,6 +736,9 @@ int main() {
                      128, 1e6, 1.0f, false, 0.0f, 0};
         muse.columns = true;
         failures += run_qkv(muse);
+        muse.no_queries = true;
+        muse.label      = "dflash D128 full rotary context columns";
+        failures += run_qkv(muse);
     }
     // Gemma 3: per-head q/k norm with the unit-offset gain, D256, one KV head (1B) and two (4B).
     {
