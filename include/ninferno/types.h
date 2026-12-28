@@ -1259,6 +1259,9 @@ struct PromptSummary {
     // The chat template defines a thinking-budget control (text that ends reasoning early), so a
     // thinking budget can be enforced; gpt-oss's harmony template defines none.
     bool thinking_budget_control = false;
+    // The effort the prompt was written with where the chat template refused the requested one
+    // (Qwen 3.8 takes no max: xhigh). Unset where it took it, or none was requested.
+    std::optional<ReasoningEffort> effort_taken;
     // Tokens this prompt's request must not sample (tool_choice none with tools declared: the
     // template's tool-call opener, so the model answers in text). The serve layer
     // (generation_service) adds each as a logit_bias of -100 that replaces the request's own entry
@@ -1939,7 +1942,8 @@ struct RuntimeStats {
     std::uint64_t active_captures_completed = 0;
     std::uint64_t active_captures_aborted   = 0;
     // Capture decisions that assessed a target, the targets they assessed, their host time and
-    // the longest one (since start): what kWorstTargetUs and kNominalTargetNs calibrate against.
+    // the longest one (since start): what the work units of a search are held against
+    // (materialization_budget.h).
     std::uint64_t capture_searches         = 0;
     std::uint64_t capture_targets_assessed = 0;
     std::uint64_t capture_search_ns        = 0;
@@ -1989,6 +1993,10 @@ struct RuntimeStats {
     double state_d2h_seconds      = 0.0;
     double state_h2d_seconds      = 0.0;
     double state_d2d_seconds      = 0.0;
+    // Of state_d2h_count, the moves to Host whose copy was made ahead of the request that needed
+    // the place on Device: for each of the others a request waited. The bytes and seconds out hold
+    // those copies too, also one that no move took.
+    std::uint64_t state_d2h_ahead_count = 0;
 
     std::uint64_t main_kv_d2h_pages    = 0;
     std::uint64_t main_kv_h2d_pages    = 0;

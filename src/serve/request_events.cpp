@@ -26,6 +26,7 @@ RequestLogContext make_request_log_context(std::uint64_t id, std::string protoco
         prepared.reasoning_effort ? ninferno::parse_reasoning_effort(
                                         ninferno::reasoning_effort_name(*prepared.reasoning_effort))
                                   : std::nullopt;
+    context.effort_taken                      = prepared.effort_taken;
     context.preserve_thinking                 = prepared.preserve_thinking;
     context.preserve_thinking_semantic_change = metadata.preserve_thinking_semantic_change;
     context.sampling                          = prepared.sampling;

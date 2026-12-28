@@ -213,7 +213,7 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
 std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
                                        const Weight& weight) {
     if (ask.prefill()) return std::nullopt;
-    const auto ring = ring_verify_route(problem, weight, ask.tokens);
+    const auto ring = ring_verify_route(problem, weight, ask.tokens, ask.followed);
     if (!ring) return std::nullopt;
     if (const auto timed = timed_here(ask, problem, weight)) return *timed;
     return by_rule(*ring, "ring-verify-rule");
@@ -686,11 +686,22 @@ static std::int32_t asked_tokens(Profile profile, std::int32_t tokens) {
     return profile == Profile::Prefill ? std::max(tokens, kPrefillBandMinTokens) : tokens;
 }
 
+static thread_local bool t_followed = false;
+
+bool calls_followed() noexcept { return t_followed; }
+
+ScopedFollowed::ScopedFollowed(bool followed) noexcept
+    : previous_(std::exchange(t_followed, followed)) {}
+
+ScopedFollowed::~ScopedFollowed() { t_followed = previous_; }
+
 Ask resolve_ask(std::int32_t tokens, bool prefill) {
     const Profile profile = invariant_routes_active() ? Profile::Invariant
                             : prefill                 ? Profile::Prefill
                                                       : Profile::Speed;
-    return Ask{profile, asked_tokens(profile, tokens), ops::round_lanes(), ops::route_policy()};
+    Ask ask{profile, asked_tokens(profile, tokens), ops::round_lanes(), ops::route_policy()};
+    ask.followed = calls_followed();
+    return ask;
 }
 
 Ask ask_below_profiles(std::int32_t tokens, bool prefill) {

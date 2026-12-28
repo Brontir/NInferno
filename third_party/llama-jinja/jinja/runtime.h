@@ -51,6 +51,18 @@ const T* cast_stmt(const statement_ptr& ptr) {
 using visitor_pair = std::pair<std::string, std::vector<statement*>>;
 using visitor_fn   = std::function<void(bool, statement*, std::vector<visitor_pair>)>;
 
+// The variables one scope has set, and the scope it was opened in: a name it did not set is looked
+// up there, so opening a scope copies no variable.
+struct variable_scope {
+    value_object own;
+    std::shared_ptr<variable_scope> outer;
+
+    explicit variable_scope(std::shared_ptr<variable_scope> outer)
+        : own(mk_val<value_object>()), outer(std::move(outer)) {
+        own->has_builtins = false; // a scope is no template object
+    }
+};
+
 struct context {
     std::shared_ptr<std::string>
         src;                  // for debugging; use shared_ptr to avoid copying on scope creation
@@ -61,64 +73,57 @@ struct context {
     visitor_fn visitor;
 
     // src is optional, used for error reporting
-    context(std::string src = "") : src(std::make_shared<std::string>(std::move(src))) {
-        env               = mk_val<value_object>();
-        env->has_builtins = false; // context object has no builtins
-        env->insert("true", mk_val<value_bool>(true));
-        env->insert("True", mk_val<value_bool>(true));
-        env->insert("false", mk_val<value_bool>(false));
-        env->insert("False", mk_val<value_bool>(false));
-        env->insert("none", mk_val<value_none>());
-        env->insert("None", mk_val<value_none>());
-        current_time = std::time(nullptr);
+    context(std::string src = "")
+        : src(std::make_shared<std::string>(std::move(src))), current_time(std::time(nullptr)) {
+        set_val("true", mk_val<value_bool>(true));
+        set_val("True", mk_val<value_bool>(true));
+        set_val("false", mk_val<value_bool>(false));
+        set_val("False", mk_val<value_bool>(false));
+        set_val("none", mk_val<value_none>());
+        set_val("None", mk_val<value_none>());
     }
+
+    // A scope inside parent.
+    context(const context& parent) : context(parent, parent.scope) {}
+
+    // The scope of a macro or a call block: the caller's settings, the definition's variables.
+    context(const context& caller, const std::weak_ptr<variable_scope>& definition)
+        : context(caller, definition.lock()) {}
 
     ~context() = default;
 
     // Keep macro definition scopes alive for this render. Callables refer back weakly,
     // so an environment containing its own macro does not form an ownership cycle.
-    std::weak_ptr<value_object_t> capture_scope() {
-        captured_scopes->push_back(env);
-        return env;
+    std::weak_ptr<variable_scope> capture_scope() {
+        captured_scopes->push_back(scope);
+        return scope;
     }
 
-    std::weak_ptr<value_object_t> current_scope() const { return env; }
+    std::weak_ptr<variable_scope> current_scope() const { return scope; }
 
-    context(const context& caller, const std::weak_ptr<value_object_t>& lexical_scope) : context() {
-        const auto scope = lexical_scope.lock();
-        if (!scope) throw std::runtime_error("macro definition scope has expired");
-        for (const auto& pair : scope->as_ordered_object()) set_val(pair.first, pair.second);
-        current_time    = caller.current_time;
-        checkpoint      = caller.checkpoint;
-        src             = caller.src;
-        captured_scopes = caller.captured_scopes;
+    // Null when no scope has set it.
+    value find_val(const value& name) const {
+        for (const variable_scope* at = scope.get(); at != nullptr; at = at->outer.get()) {
+            if (value found = at->own->find(name)) return found;
+        }
+        return nullptr;
     }
 
-    context(const context& parent) : context() {
-        // inherit variables (for example, when entering a new scope)
-        auto& pvar = parent.env->as_ordered_object();
-        for (const auto& pair : pvar) { set_val(pair.first, pair.second); }
-        current_time    = parent.current_time;
-        checkpoint      = parent.checkpoint;
-        src             = parent.src;
-        captured_scopes = parent.captured_scopes;
-    }
+    void set_val(const std::string& name, const value& val) { scope->own->insert(name, val); }
 
-    value get_val(const std::string& name) {
-        value default_val = mk_val<value_undefined>(name);
-        return env->at(name, default_val);
-    }
-
-    void set_val(const std::string& name, const value& val) { env->insert(name, val); }
-
-    void set_val(const value& name, const value& val) { env->insert(name, val); }
-
-    void print_vars() const { printf("Context Variables:\n%s\n", value_to_json(env, 2).c_str()); }
+    void set_val(const value& name, const value& val) { scope->own->insert(name, val); }
 
 private:
-    value_object env;
-    std::shared_ptr<std::vector<value_object>> captured_scopes =
-        std::make_shared<std::vector<value_object>>();
+    context(const context& caller, std::shared_ptr<variable_scope> outer)
+        : src(caller.src), current_time(caller.current_time), checkpoint(caller.checkpoint),
+          scope(std::make_shared<variable_scope>(std::move(outer))),
+          captured_scopes(caller.captured_scopes) {
+        if (!scope->outer) throw std::runtime_error("macro definition scope has expired");
+    }
+
+    std::shared_ptr<variable_scope> scope = std::make_shared<variable_scope>(nullptr);
+    std::shared_ptr<std::vector<std::shared_ptr<variable_scope>>> captured_scopes =
+        std::make_shared<std::vector<std::shared_ptr<variable_scope>>>();
 };
 
 // utils for visiting AST nodes
@@ -237,14 +242,10 @@ struct for_statement : public statement {
     statement_ptr iterable;
     statements body;
     statements default_block; // if no iteration took place
+    bool names_loop;          // the body says `loop` somewhere: only then an iteration makes it
 
     for_statement(statement_ptr&& loopvar, statement_ptr&& iterable, statements&& body,
-                  statements&& default_block)
-        : loopvar(std::move(loopvar)), iterable(std::move(iterable)), body(std::move(body)),
-          default_block(std::move(default_block)) {
-        chk_type<identifier, tuple_literal>(this->loopvar);
-        chk_type<expression>(this->iterable);
-    }
+                  statements&& default_block, bool names_loop);
 
     std::string type() const override { return "For"; }
 
@@ -257,6 +258,14 @@ struct for_statement : public statement {
                      {"body", stmts_to_ptr(body)},
                      {"default_block", stmts_to_ptr(default_block)}});
     }
+
+private:
+    // Whether no item left can make an iteration run anything.
+    bool over(context& ctx) const;
+
+    // How many tests of the body, from its first, ask nothing about the loop's item, where the
+    // body is one if with its elifs.
+    size_t steady_tests = 0;
 };
 
 struct break_statement : public statement {
@@ -393,8 +402,9 @@ struct call_expression : public expression {
  */
 struct identifier : public expression {
     std::string val;
+    const value key; // val as every lookup asks for it; renders share it, none returns it
 
-    explicit identifier(const std::string& val) : val(val) {}
+    explicit identifier(const std::string& val) : val(val), key(mk_val<value_string>(val)) {}
 
     std::string type() const override { return "Identifier"; }
 
@@ -403,34 +413,39 @@ struct identifier : public expression {
 
 // Literals
 
+// A literal's value is made once and shared by all renders: nothing changes a number or a string.
 struct integer_literal : public expression {
     int64_t val;
+    const value constant;
 
-    explicit integer_literal(int64_t val) : val(val) {}
+    explicit integer_literal(int64_t val) : val(val), constant(mk_val<value_int>(val)) {}
 
     std::string type() const override { return "IntegerLiteral"; }
 
-    value execute_impl(context&) override { return mk_val<value_int>(val); }
+    value execute_impl(context&) override { return constant; }
 };
 
 struct float_literal : public expression {
     double val;
+    const value constant;
 
-    explicit float_literal(double val) : val(val) {}
+    explicit float_literal(double val) : val(val), constant(mk_val<value_float>(val)) {}
 
     std::string type() const override { return "FloatLiteral"; }
 
-    value execute_impl(context&) override { return mk_val<value_float>(val); }
+    value execute_impl(context&) override { return constant; }
 };
 
 struct string_literal : public expression {
     std::string val;
+    const value constant;
 
-    explicit string_literal(const std::string& val) : val(val) {}
+    explicit string_literal(const std::string& val)
+        : val(val), constant(mk_val<value_string>(val)) {}
 
     std::string type() const override { return "StringLiteral"; }
 
-    value execute_impl(context&) override { return mk_val<value_string>(val); }
+    value execute_impl(context&) override { return constant; }
 };
 
 struct array_literal : public expression {
@@ -781,7 +796,7 @@ static void gather_string_parts_recursive(const value& val, value_string& parts)
         std::string str_val = val->as_string().str();
         parts->val_str.append(str_val);
     } else if (is_val<value_array>(val)) {
-        auto items = cast_val<value_array>(val)->as_array();
+        const auto& items = cast_val<value_array>(val)->as_array();
         for (const auto& item : items) { gather_string_parts_recursive(item, parts); }
     }
 }

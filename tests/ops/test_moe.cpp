@@ -19,6 +19,7 @@
 #include "core/ggml_frag.h"
 #include "core/weight.h"
 #include "core/weight_view.h"
+#include "core/weight_walk.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
@@ -48,10 +49,12 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -231,6 +234,7 @@ struct Case {
     QType gate_up, down;
     ops::MoeConfig config;
     QType shared_format = QType::Q8_G32_FP16;
+    std::optional<QType> shared_up_format; // the up rows in a format of their own (shared_up)
     ops::LinearPolicy shared_policy = ops::LinearPolicy::A16Only;
     ops::LinearPolicy expert_policy = ops::LinearPolicy::A16Only;
     bool router_bias, selection_bias, expert_scale, expert_bias, shared_gate;
@@ -245,7 +249,7 @@ struct Case {
 };
 
 struct Layer {
-    Matrix router, gate_up, down, shared_gate_up, shared_down, shared_gate;
+    Matrix router, gate_up, down, shared_gate_up, shared_up, shared_down, shared_gate;
     Vector router_bias, selection_bias, expert_scale, gate_up_bias, down_bias;
     ops::MoeWeights weights;
     bool has_router_bias = false, has_selection_bias = false, has_expert_scale = false,
@@ -288,8 +292,13 @@ Layer make_layer(const Case& c, std::uint32_t seed) {
         l.weights.down_bias    = l.down_bias.tensor;
     }
     if ((l.has_shared = c.shared_inter > 0)) {
-        l.shared_gate_up = make_matrix(c.shared_format, sets * c.shared_inter, H, seed + 9);
-        l.shared_down    = make_matrix(c.shared_format, H, c.shared_inter, seed + 10);
+        const int stacked = c.shared_up_format ? 1 : sets;
+        l.shared_gate_up  = make_matrix(c.shared_format, stacked * c.shared_inter, H, seed + 9);
+        l.shared_down     = make_matrix(c.shared_format, H, c.shared_inter, seed + 10);
+        if (c.shared_up_format) {
+            l.shared_up         = make_matrix(*c.shared_up_format, c.shared_inter, H, seed + 14);
+            l.weights.shared_up = l.shared_up.weight;
+        }
         l.weights.shared_gate_up = l.shared_gate_up.weight;
         l.weights.shared_down    = l.shared_down.weight;
         l.weights.shared_policy  = c.shared_policy;
@@ -500,7 +509,9 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
                 mid[i] = round_bf16(u > 0.0 ? u * u : 0.0);
                 continue;
             }
-            const double g = dot(l.shared_gate_up, i, x), u = dot(l.shared_gate_up, Fs + i, x);
+            const double g = dot(l.shared_gate_up, i, x);
+            const double u =
+                c.shared_up_format ? dot(l.shared_up, i, x) : dot(l.shared_gate_up, Fs + i, x);
             mid[i] = round_bf16(g / (1.0 + std::exp(-g)) * u);
         }
         double gate = 1.0;
@@ -1221,10 +1232,11 @@ int check_r8_wide_jobs() {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
     Case c;
-    c.label          = "q4k/q5k E8 k2 H512 F256 (A8, every token alike)";
+    // More tasks of 32 values to quantize than the router's CTAs of eight rows have threads.
+    c.label          = "q4k/q5k E8 k2 H2048 F256 (A8, every token alike)";
     c.experts        = 8;
     c.top_k          = 2;
-    c.hidden         = 512;
+    c.hidden         = 2048;
     c.inter          = 256;
     c.shared_inter   = 0;
     c.gate_up        = QType::GGML_Q4_K;
@@ -1342,6 +1354,24 @@ int check_expert_policy() {
                           << expected << " expected\n";
                 ++failures;
             }
+        }
+    }
+    // A shared gate and up of two parents (stored in two formats): a weight each.
+    {
+        std::vector<ops::WeightInput> gu_in, dn_in;
+        for (const auto& v : gu_views) gu_in.push_back({v, ops::LinearPolicy::AllowA8});
+        for (const auto& v : dn_views) dn_in.push_back({v, ops::LinearPolicy::AllowA8});
+        const Parent gate = parent(QType::GGML_IQ4_XS, F, H), up = parent(QType::GGML_Q2_0, F, H);
+        const auto w = ops::prepare_moe_weights(
+            {router_v, ops::LinearPolicy::A16Only}, {score_v, ops::LinearPolicy::A16Only}, gu_in,
+            dn_in, {rows(gate, 0, F, H), ops::LinearPolicy::AllowA8},
+            {rows(up, 0, F, H), ops::LinearPolicy::AllowA8}, {sd, ops::LinearPolicy::AllowA8});
+        if (w.shared_gate_up.qtype != QType::GGML_IQ4_XS || w.shared_up.qtype != QType::GGML_Q2_0 ||
+            w.shared_gate_up.n != static_cast<std::int32_t>(F) ||
+            w.shared_policy != ops::LinearPolicy::AllowA8 ||
+            ops::moe_workspace_bytes(w, config, 1, 64) == 0) {
+            std::cerr << "a shared gate and up of two formats: not a weight each\n";
+            ++failures;
         }
     }
     // A Q4_0 or Q4_K frag bank under an A8 policy takes w4r1 at every T (its fragment-order
@@ -1675,6 +1705,53 @@ int check_tuner() {
     return failures;
 }
 
+// What the companion of a graph is told of a call's experts: one column's top_k, for two columns
+// those of either, for many all of them.
+int check_expected_bytes() {
+    ops::MoeWeights w;
+    w.router.n              = 64;
+    w.gate_up.payload_bytes = 64 * 3000;
+    w.down.payload_bytes    = 64 * 1000;
+    ops::MoeConfig c;
+    c.top_k      = 8;
+    int failures = 0;
+    for (const auto& [tokens, experts] :
+         {std::pair<std::int32_t, std::uint64_t>{1, 8}, {2, 15}, {4096, 64}}) {
+        const std::uint64_t got = ops::moe_expected_bytes(w, c, tokens), want = experts * 4000;
+        if (got + 1 >= want && got <= want) continue; // a sum of doubles, cut to whole bytes
+        std::cerr << "expected bytes of " << tokens << " columns: " << got << ", not " << want
+                  << '\n';
+        ++failures;
+    }
+    return failures;
+}
+
+// A layer tells the companion of the graph it is captured in as much.
+int check_told_bytes() {
+    if (filtering()) return 0;
+    Case c;
+    c.label   = "told bytes";
+    c.experts = 32;
+    c.top_k   = 4;
+    c.hidden  = 256;
+    c.inter   = 256;
+    c.gate_up = c.down = QType::GGML_Q4_K;
+    c.shared_inter     = 0;
+    c.config.top_k     = c.top_k;
+    c.router_bias = c.selection_bias = c.expert_scale = c.expert_bias = c.shared_gate = false;
+    c.epilogue    = ops::MoeEpilogue::Store;
+    const Layer l = make_layer(c, 20261225U);
+    const auto x  = random_bf16(static_cast<std::size_t>(3) * c.hidden, 7, -1.0, 1.0);
+    WeightWalk walk(WeightWalkShape{.blocks = 1, .warps = 1, .ahead_bytes = 1});
+    walk.begin(nullptr);
+    (void)run_op(c, l, x, 0, 3, {});
+    const std::uint64_t told = WeightWalk::passed(nullptr);
+    walk.abandon();
+    if (told == ops::moe_expected_bytes(l.weights, c.config, 3) && told > 0) return 0;
+    std::cerr << "a layer told " << told << " bytes\n";
+    return 1;
+}
+
 // The selection and plan of a short call in one launch (route_short_kernel up to 256 experts,
 // select_plan_kernel past them) against the separate selection and the CTA plan: the same ids,
 // weights, slots and job list, bit for bit. Ties (logits from a few levels), NaN and infinities
@@ -1796,18 +1873,19 @@ int check_short_plan() {
     return failures;
 }
 
-// The routing router (launch_router_simt with select and plan: its last CTA selects on its warps
-// and plans) against the router's logits selected and planned by the standalone kernels
-// (launch_select, launch_plan), bit for bit: the logits, ids, weights and the whole plan. Every
-// expert count up to the routing bound (256), top-k 1..8, one to four tokens, the three scorings,
-// with and without an expert scale, and ties: router rows repeated, so whole groups of experts
-// share a logit and the lower id must win.
+// The routing router (launch_router_simt with select and plan: a CTA of its grid waits for the
+// logits, selects on its warps and plans) against the router's logits selected and planned by the
+// standalone kernels (launch_select, launch_plan), bit for bit: the ids, weights and the whole
+// plan; and the words the logits were left in are zero again. Every expert count up to the routing
+// bound (256), top-k 1..8, one to eight tokens, the three scorings, with and without an expert
+// scale, and ties: router rows repeated, so whole groups of experts share a logit and the lower id
+// must win; and rows of zeros, whose logits are +0.
 int check_router_route() {
     if (filtering()) return 0;
     namespace mo    = ops::detail::moe;
     int failures    = 0;
     int cases       = 0;
-    constexpr int H = 512, kMaxE = 256, kMaxT = mo::kRouterSimtWarps, kMaxA = 32;
+    constexpr int H = 512, kMaxE = 256, kMaxT = mo::kRouterSimtMaxTokens, kMaxA = 64;
     constexpr int kInts = 6 * kMaxA + 1;
     std::mt19937 rng(20261204U);
     std::uint16_t* w = nullptr;
@@ -1817,7 +1895,6 @@ int check_router_route() {
     float* bias      = nullptr;
     float* scale     = nullptr;
     int* ints        = nullptr;
-    int* ticket      = nullptr;
     check(cudaMalloc(&w, sizeof(std::uint16_t) * kMaxE * H), "malloc router");
     check(cudaMalloc(&x, sizeof(std::uint16_t) * kMaxT * H), "malloc x");
     check(cudaMalloc(&logits, sizeof(float) * 2 * kMaxT * kMaxE), "malloc logits");
@@ -1825,8 +1902,7 @@ int check_router_route() {
     check(cudaMalloc(&bias, sizeof(float) * kMaxE), "malloc bias");
     check(cudaMalloc(&scale, sizeof(float) * kMaxE), "malloc scale");
     check(cudaMalloc(&ints, sizeof(int) * 2 * kInts), "malloc ints");
-    check(cudaMalloc(&ticket, sizeof(int)), "malloc ticket");
-    check(cudaMemset(ticket, 0, sizeof(int)), "zero ticket");
+    check(cudaMemset(logits, 0, sizeof(float) * 2 * kMaxT * kMaxE), "zero logits");
     {
         std::normal_distribution<float> normal(0.0F, 0.5F);
         std::uniform_real_distribution<float> uniform(0.5F, 2.0F);
@@ -1841,9 +1917,10 @@ int check_router_route() {
               "x");
     }
     for (const int experts : {8, 64, 100, 128, 200, 256}) {
-        for (const int ties : {0, 1, 2}) {
+        for (const int ties : {0, 1, 2, 3}) {
             // Ties: 1, 8 distinct rows each repeated over a run of experts (ties within a lane's
-            // group); 2, row e repeats row e % 64 (ties between groups: broken by the lower id).
+            // group); 2, row e repeats row e % 64 (ties between groups: broken by the lower id);
+            // 3, every other row is zero.
             std::normal_distribution<float> normal(0.0F, 0.08F);
             std::vector<std::uint16_t> rows(static_cast<std::size_t>(experts) * H);
             for (int e = 0; e < experts; ++e) {
@@ -1852,8 +1929,9 @@ int check_router_route() {
                                                          : e;
                 for (int i = 0; i < H; ++i) {
                     rows[static_cast<std::size_t>(e) * H + i] =
-                        copy != e ? rows[static_cast<std::size_t>(copy) * H + i]
-                                  : to_bf16(normal(rng));
+                        ties == 3 && e % 2 == 0 ? std::uint16_t{0}
+                        : copy != e             ? rows[static_cast<std::size_t>(copy) * H + i]
+                                                : to_bf16(normal(rng));
                 }
             }
             check(cudaMemcpy(w, rows.data(), sizeof(std::uint16_t) * rows.size(),
@@ -1905,23 +1983,30 @@ int check_router_route() {
                                     mo::launch_select(sel, nullptr);
                                     mo::launch_plan(pl, nullptr);
                                 } else {
-                                    mo::launch_router_simt(g, nullptr, &sel, &pl, ticket);
+                                    mo::launch_router_simt(g, nullptr, &sel, &pl);
                                 }
                                 check(cudaDeviceSynchronize(), "route");
                                 const int a = tokens * top_k;
-                                out[arm].resize(static_cast<std::size_t>(tokens) * experts + kInts +
-                                                a);
-                                check(cudaMemcpy(out[arm].data(), g.out_f32,
-                                                 sizeof(float) * tokens * experts,
+                                out[arm].resize(static_cast<std::size_t>(kInts) + a);
+                                check(cudaMemcpy(out[arm].data(), base, sizeof(int) * kInts,
+                                                 cudaMemcpyDeviceToHost),
+                                      "copy plan");
+                                check(cudaMemcpy(out[arm].data() + kInts, weights + arm * kMaxA,
+                                                 sizeof(float) * a, cudaMemcpyDeviceToHost),
+                                      "copy weights");
+                                if (arm == 0) continue;
+                                std::vector<std::uint32_t> left(static_cast<std::size_t>(tokens) *
+                                                                experts);
+                                check(cudaMemcpy(left.data(), g.out_f32,
+                                                 sizeof(float) * left.size(),
                                                  cudaMemcpyDeviceToHost),
                                       "copy logits");
-                                check(cudaMemcpy(out[arm].data() + tokens * experts, base,
-                                                 sizeof(int) * kInts, cudaMemcpyDeviceToHost),
-                                      "copy plan");
-                                check(cudaMemcpy(out[arm].data() + tokens * experts + kInts,
-                                                 weights + arm * kMaxA, sizeof(float) * a,
-                                                 cudaMemcpyDeviceToHost),
-                                      "copy weights");
+                                if (std::any_of(left.begin(), left.end(),
+                                                [](std::uint32_t v) { return v != 0; })) {
+                                    ++failures;
+                                    std::cout << "FAIL router route E" << experts << " T" << tokens
+                                              << ": a logit's word is not cleared\n";
+                                }
                             }
                             ++cases;
                             if (out[0] != out[1]) {
@@ -1931,6 +2016,7 @@ int check_router_route() {
                                           << (scaled ? " scaled" : "")
                                           << (ties == 1   ? " ties"
                                               : ties == 2 ? " ties64"
+                                              : ties == 3 ? " zeros"
                                                           : "")
                                           << '\n';
                             }
@@ -1940,10 +2026,9 @@ int check_router_route() {
             }
         }
     }
-    for (void* p :
-         {static_cast<void*>(w), static_cast<void*>(x), static_cast<void*>(logits),
-          static_cast<void*>(weights), static_cast<void*>(bias), static_cast<void*>(scale),
-          static_cast<void*>(ints), static_cast<void*>(ticket)}) {
+    for (void* p : {static_cast<void*>(w), static_cast<void*>(x), static_cast<void*>(logits),
+                    static_cast<void*>(weights), static_cast<void*>(bias),
+                    static_cast<void*>(scale), static_cast<void*>(ints)}) {
         check(cudaFree(p), "free");
     }
     std::cout << "router route: " << cases << " cases, " << failures << " failures\n";
@@ -2604,13 +2689,12 @@ int check_bank_refusals() {
 }
 
 // Two MoE layers in flight on one GPU at once (#882), as two engines run them: each its own stream
-// and workspace, E = 128 at T = 1 and E = 256 at T = 4 (router grids of 32 and 64 CTAs). The
-// last-block tickets (the SIMT router's route ticket where its last CTA routes, the R8 down stage's
-// fused combine) are each call's own, so every call gives the bytes it gives alone. On one device
-// counter both grids counted in, a CTA could elect itself last before its own grid had stored and
-// route on the logits buffer's previous bytes: every call takes the next of three inputs, so those
-// bytes are another input's. Eager calls first, then each stream's calls replayed from its graph
-// (the tickets' addresses fixed in the graph, one workspace per stream).
+// and workspace, E = 128 at T = 1 and E = 256 at T = 4 (router grids of 32 and 64 CTAs). The words
+// that a grid's CTAs leave one another (the SIMT router's logits, the tickets of the R8 down
+// stage's fused combine) are each call's own, so every call gives the bytes it gives alone. On
+// words that both grids shared, one would route on the other's logits: every call takes the next of
+// three inputs, so those are another input's. Eager calls first, then each stream's calls replayed
+// from its graph (the words' addresses fixed in the graph, one workspace per stream).
 int check_concurrent_streams() {
     namespace mo           = ops::detail::moe;
     constexpr int kInputs  = 3;   // a call's x is input (call % kInputs)
@@ -2698,10 +2782,7 @@ int check_concurrent_streams() {
                                                         side.t) == mo::MoeRouterKernel::Simt;
                 std::cout << label << ": plan " << mo::plan_name(plan) << ", SIMT router "
                           << (simt ? "yes" : "no") << ", routes in the router "
-                          << (simt && side.t <= mo::kRouterSimtWarps &&
-                                      mo::short_route(side.c.experts, side.c.top_k)
-                                  ? "yes"
-                                  : "no")
+                          << (simt && mo::short_route(side.c.experts, side.c.top_k) ? "yes" : "no")
                           << ", fused combine "
                           << (plan.down_r8 >= 0 && mo::moe_r8_down_fuses_combine(
                                                        side.l.weights, side.c.config, plan.down_r8)
@@ -2845,6 +2926,8 @@ int main(int argc, char** argv) {
     int failures = 0;
     std::mt19937 rng(20260925U);
     try {
+        if (runs("layers")) failures += check_expected_bytes();
+        if (runs("layers")) failures += check_told_bytes();
         if (runs("layers")) failures += check_short_plan();
         if (runs("layers")) failures += check_router_route();
         // 1. Random geometries in every expert format.
@@ -2995,6 +3078,22 @@ int main(int argc, char** argv) {
                 g8.gate_up = QType::Q8_G32_FP16;
                 g8.down    = QType::Q5_G64_FP16;
                 failures += check_relocation(g8, 85U, {1, 2, 33});
+                // The shared gate and up rows in two formats (ISTA-DASLab's Qwen3.8-Flash-Next).
+                for (const auto& [gate, up, policy] :
+                     {std::tuple{QType::GGML_IQ4_XS, QType::GGML_Q2_0, ops::LinearPolicy::AllowA8},
+                      std::tuple{QType::GGML_Q3_K, QType::GGML_IQ4_XS, ops::LinearPolicy::A16Only},
+                      std::tuple{QType::Q8_G32_FP16, QType::BF16, ops::LinearPolicy::AllowA8}}) {
+                    Case two  = c;
+                    two.label = std::string("shared expert gate ") + qname(gate) + " up " +
+                                qname(up) + " E64 k6";
+                    two.shared_inter     = 256;
+                    two.shared_format    = gate;
+                    two.shared_up_format = up;
+                    two.shared_policy    = policy;
+                    failures += check_case(two, 86U, {1, 2, 4, 17, 40, 300});
+                    failures += check_invariance(two, 87U);
+                    failures += check_invariant_profile(two, 87U);
+                }
             }
             // 2a. Nemotron-H's layer class: relu^2 experts (Q4_0 / Q5_0, F of whole 32-value blocks
             //     but not whole 128-value steps), sigmoid routing with a selection bias, routed

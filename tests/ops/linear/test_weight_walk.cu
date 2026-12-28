@@ -12,6 +12,7 @@
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
 
@@ -20,11 +21,16 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -41,6 +47,31 @@ void expect(bool holds, const std::string& what) {
     ++failures;
     std::cerr << "FAIL: " << what << '\n';
 }
+
+// The dispatcher's own record of the routes it ran, in a file of this process. The dispatcher asks
+// for it once, at its first call.
+struct RouteRecord {
+    const std::filesystem::path path = std::filesystem::temp_directory_path() /
+                                       ("ninferno_weight_walk_" + std::to_string(::getpid()));
+
+    RouteRecord() { ::setenv("NINFERNO_PROJECTION_RECORD", path.c_str(), 1); }
+
+    ~RouteRecord() {
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+
+    RouteRecord(const RouteRecord&)            = delete;
+    RouteRecord& operator=(const RouteRecord&) = delete;
+
+    // The last one.
+    static std::string last() {
+        std::ifstream in(std::getenv("NINFERNO_PROJECTION_RECORD"));
+        std::string op, route, out;
+        for (int tokens = 0, n = 0, k = 0; in >> op >> route >> tokens >> n >> k;) out = route;
+        return out;
+    }
+};
 
 // A kernel without a DRAM read of its own, as long as a round's attention and norms.
 __global__ void light_kernel(int cycles) {
@@ -279,6 +310,61 @@ struct SmallCall {
     }
 };
 
+// A matrix of too little work for the tile (ring_verify_pays) at twelve tokens, through the
+// dispatch: the tile's in a followed capture, the ranking's in another and past the companion's
+// end.
+void check_dispatch(const DeviceContext& device) {
+    constexpr int kTokens = 12, kRows = 256, kCols = 2048;
+    const qw::PackedWeight packed = qw::make_patterned_weight(QType::GGML_Q4_K, kRows, kCols, 5U);
+    DeviceBuffer payload(packed.payload.size()), x(std::size_t{kCols} * kTokens * 2),
+        y(std::size_t{kRows} * kTokens * 2);
+    payload.copy_from_host(packed.payload.data(), payload.bytes);
+    x.fill(0);
+    const Weight weight = packed.device_weight(payload.p);
+    Tensor in(x.p, DType::BF16, {kCols, kTokens}), out(y.p, DType::BF16, {kRows, kTokens});
+    generic::Call call;
+    call.x               = &in;
+    call.weight          = &weight;
+    call.rows            = kRows;
+    call.out[0]          = &out;
+    call.segment_rows[0] = kRows;
+    const generic::Problem problem{QType::GGML_Q4_K, ops::LinearPolicy::AllowA8, kRows, kCols,
+                                   generic::Epilogue::Store};
+    DeviceArena workspace(generic::workspace_capacity_bytes(problem, &weight, kTokens, kTokens) +
+                              4096,
+                          generic::ring_signal_bytes());
+    WeightWalk walk(WeightWalkShape{.blocks = 2, .warps = 2, .ahead_bytes = 1 << 20});
+    const auto on_the_tile = [] {
+        const std::string route = RouteRecord::last();
+        expect(!route.empty(), "the dispatcher's record of the call");
+        return route.starts_with("ring");
+    };
+    // Whether the companion of a graph of the call alone has a call to follow.
+    const auto followed = [&](bool ended) {
+        DecodeGraphDefinition graph;
+        graph.capture(
+            device.stream,
+            [&] {
+                if (ended) (void)WeightWalk::marks(device.stream, {}, false);
+                auto scope = workspace.scope();
+                generic::run(call, ops::LinearPolicy::AllowA8, &workspace, device.stream);
+            },
+            &walk);
+        DecodeGraphExecutable executable;
+        executable.instantiate(graph);
+        const auto before = walk.totals().launches;
+        executable.launch(device.stream);
+        return walk.totals().launches > before;
+    };
+    expect(!generic::ring_verify_route(problem, weight, kTokens, false),
+           "a matrix of too little work for the tile alone");
+    if (weight_walk_rule(device.device_class())) {
+        expect(followed(false) && on_the_tile(),
+               "a companion's calls are the tile's, whatever their work");
+    }
+    expect(!followed(true) && !on_the_tile(), "but not once it has ended");
+}
+
 // Behind other work on the graph's stream, longer than a companion waits: it begins with its graph.
 void check_behind(const DeviceContext& device) {
     WeightWalk walk(WeightWalkShape{.blocks = 2, .warps = 2, .ahead_bytes = 1 << 20});
@@ -370,17 +456,19 @@ void check_trial(const DeviceContext& device) {
     constexpr int kTrial = 16, kAfter = 8;
     Crowd crowd(device, kTrial, 1, 3, kEveryWarp, 0, [](Crowd& c) { c.two_calls(); });
     const WeightWalk& walk = crowd.walk;
-    std::uint64_t quarter  = 0;
-    int met                = 0;
+    std::uint64_t two      = 0;
     for (int replay = 0; replay < kTrial + kAfter; ++replay) {
-        if (replay == kTrial / 4) quarter = walk.totals().pieces;
+        if (replay == 2) two = walk.totals().pieces;
         if (replay == kTrial) expect(walk.verdicts().empty(), "no verdict within the trial");
-        met += crowd.meets() ? 1 : 0;
+        const int of_eight = replay % 8;
+        const bool with    = replay < kTrial && (of_eight < 2 || of_eight >= 6);
+        expect(crowd.meets() == !with,
+               "of eight replays two with a companion, which takes a light "
+               "kernel's SMs, four without, two with; none after the trial");
     }
     const auto totals = walk.totals();
-    expect(totals.launches == kTrial / 2, "a companion for half of the trial, none after");
-    expect(met == kTrial / 2 + kAfter, "which takes a light kernel's SMs");
-    expect(quarter > 0 && totals.pieces == 2 * quarter,
+    expect(totals.launches == kTrial / 2, "a companion for half of the trial");
+    expect(two > 0 && totals.pieces == kTrial / 4 * two,
            "it reads as much after the replays without one as before them");
     const auto verdicts = walk.verdicts();
     expect(verdicts.size() == 1 && !verdicts[0].stays && verdicts[0].calls == 2 &&
@@ -394,10 +482,10 @@ void check_trial(const DeviceContext& device) {
 // of these replays on RTX 50: a first kernel on half of the SMs, behind a trial's event.
 void check_shared_memory(const DeviceContext& device) {
     constexpr int kReplays = 32, kTimes = 8;
-    // The first quarter of a trial's replays all have a companion.
-    Crowd crowd(device, 4 * kTimes * kReplays, device.multiprocessor_count() / 2, 2, 128,
+    // Half of a trial's replays have a companion.
+    Crowd crowd(device, 2 * kTimes * kReplays, device.multiprocessor_count() / 2, 2, 128,
                 std::size_t{40} << 10, [](Crowd& c) { c.two_calls(); });
-    for (int time = 0; time < kTimes; ++time) {
+    for (int time = 0; time < 2 * kTimes; ++time) {
         expect(crowd.meets(kReplays), "a kernel finds the shared memory of a companion's SMs free");
     }
     const auto totals = crowd.walk.totals();
@@ -463,6 +551,55 @@ void check_crowded(const DeviceContext& device) {
         },
         &crowd.walk);
     expect(first.kernel_nodes() == 1, "a graph without a companion gets no end node");
+}
+
+// At a seam the graph is cut: what follows has a companion of its own, whatever became of the one
+// before. Without a walk it stays whole.
+void check_seam(const DeviceContext& device) {
+    Crowd crowd(device, 0, 1, 3, kEveryWarp, 0, [](Crowd& c) {
+        (void)WeightWalk::marks(c.stream, c.small.call, false);
+        DecodeGraphDefinition::seam(nullptr); // not this capture's stream
+        expect(WeightWalk::marks(c.stream, c.small.call).words == nullptr, "no marks ahead of it");
+        DecodeGraphDefinition::seam(c.stream);
+        c.two_calls();
+    });
+    expect(crowd.definition.graphs() == 2, "cut at the seam");
+    expect(crowd.definition.kernel_nodes() == 3, "one end node, the second graph's");
+    for (int replay = 0; replay < 8; ++replay) {
+        expect(!crowd.meets(), "a companion beside the calls behind the seam");
+    }
+    const auto totals = crowd.walk.totals();
+    expect(totals.launches == 8 && totals.pieces > 0, "one a replay, and it reads");
+
+    DecodeGraphDefinition whole;
+    whole.capture(device.stream, [&] {
+        light_kernel<<<1, 32, 0, device.stream>>>(1);
+        DecodeGraphDefinition::seam(device.stream);
+        light_kernel<<<1, 32, 0, device.stream>>>(1);
+    });
+    expect(whole.graphs() == 1 && whole.kernel_nodes() == 2, "one graph without a walk");
+    DecodeGraphDefinition half;
+    half.capture(device.stream, [&] {
+        opening_kernel<<<1, 32, 0, device.stream>>>(static_cast<Meeting*>(crowd.meeting.p));
+    });
+    expect(!crowd.graph.try_update(half), "its first graph alone is another topology");
+    expect(crowd.graph.try_update(crowd.definition), "the same graphs are not");
+
+    bool threw = false;
+    try {
+        whole.capture(
+            device.stream,
+            [&] {
+                light_kernel<<<1, 32, 0, device.stream>>>(1);
+                DecodeGraphDefinition::seam(device.stream);
+                throw std::runtime_error("a body that fails behind the seam");
+            },
+            &crowd.walk);
+    } catch (const std::runtime_error&) { threw = true; }
+    cudaStreamCaptureStatus capturing{};
+    CUDA_CHECK(cudaStreamIsCapturing(device.stream, &capturing));
+    expect(threw && !whole.ready() && capturing == cudaStreamCaptureStatusNone,
+           "leaves no graph and no capture");
 }
 
 // The SM of each CTA. With all of an SM's shared memory it finds no room beside a companion.
@@ -542,6 +679,26 @@ void check_passed(const DeviceContext& device) {
     WeightWalk::passes(device.stream, kWindow); // outside a capture: nothing
 }
 
+// What a trial makes of its replays' times.
+void check_verdict() {
+    // Twelve groups whose rounds grow by `drift` and that save `ms`, give or take `spread`.
+    const auto verdict = [](float ms, float spread, float drift = 0) {
+        std::vector<WeightWalk::Group> groups;
+        for (int i = 0; i < 12; ++i) {
+            const float without = 10 + drift * static_cast<float>(i) / 11;
+            const float saves   = ms + spread * static_cast<float>(i * 5 % 12 - 6) / 6;
+            groups.push_back({.with_ms = without - saves, .without_ms = without});
+        }
+        return WeightWalk::judge(groups);
+    };
+    expect(verdict(0.1F, 0.01F).stays, "a hundredth less stays where the groups are alike");
+    expect(verdict(0.1F, 0.01F, 2).stays, "and where the rounds grow by a fifth meanwhile");
+    expect(!verdict(0.03F, 0.01F).stays, "three thousandths do not");
+    expect(!verdict(0.1F, 0.3F).stays, "nor a hundredth among groups 6 % apart");
+    expect(verdict(0.5F, 0.3F).stays, "a twentieth stays there too");
+    expect(!verdict(-0.5F, 0.01F).stays, "a companion that costs time goes");
+}
+
 // Graphs of the same calls among other kernels, a plain step of six sequences and a verify of one
 // with five drafts, have a trial each: their replays in turn would mix two times in one. So do
 // graphs of the same calls by more tokens: the tiles of 24 to 64 columns cut a weight alike. Two
@@ -588,6 +745,13 @@ void check_trials_apart(const DeviceContext& device) {
     expect(walk.verdicts().size() == 2, "a graph of more tokens has not that trial's verdict");
     replay(second);
     expect(walk.verdicts().size() == 3, "but one of its own");
+    // The steps of one round are launched one right behind the other.
+    DecodeGraphDefinition steps;
+    capture(steps, 3, 40);
+    second.update(steps);
+    for (int i = 0; i <= kTrial; ++i) { second.launch(device.stream); }
+    CUDA_CHECK(cudaStreamSynchronize(device.stream));
+    expect(walk.verdicts().size() == 4, "replays under way as the next begins are timed too");
 }
 
 // A companion that comes after its graph, as where kernels run one after another, does not wait.
@@ -667,9 +831,11 @@ void check_rule() {
 } // namespace
 
 int main() {
+    const RouteRecord record;
     try {
         const DeviceContext device(0);
         check_rule();
+        check_verdict();
         const qw::PackedWeight probe = qw::make_patterned_weight(QType::GGML_Q4_K, 64, 512, 1U);
         if (generic::ring_refusal(generic::kRingA8, probe.weight, ops::LinearPolicy::AllowA8) ==
             generic::ScheduleRefusal::Instruction) {
@@ -689,7 +855,9 @@ int main() {
         check_trials_apart(device);
         check_last(device);
         check_crowded(device);
+        check_seam(device);
         check_passed(device);
+        check_dispatch(device);
         check_late(device);
         check_gives_up(device);
     } catch (const std::exception& error) {

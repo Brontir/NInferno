@@ -319,11 +319,19 @@ MoeWeights prepare_moe_weights(const WeightInput& router, const WeightInput& sha
     // one allows that (moe_policy: the grouped W4A8 leaves A4 NVFP4 banks on A16 where W4A4
     // kernels exist, moe.cpp w4a8_bank_refusal).
     out.expert_policy         = moe_policy(gate_up.policy, down.policy);
-    const auto shared_gate_up = prepare_linear_swiglu_weight(shared_gate, shared_up);
-    const auto shared_down_w  = prepare_linear_weight(shared_down);
-    out.shared_gate_up        = shared_gate_up.weight;
-    out.shared_down           = shared_down_w.weight;
-    out.shared_policy         = shared_moe_policy(shared_gate_up.policy, shared_down_w.policy);
+    // The shared gate and up rows: one parent, or a weight each where the file stores them in two
+    // formats (a GGUF mixed tensor by tensor, ISTA-DASLab's Qwen3.8-Flash-Next).
+    const std::array shared_rows{shared_gate, shared_up};
+    require(matrix(shared_gate) == matrix(shared_up), "SwiGLU gate and up geometry differs");
+    if (consecutive_rows_of_one_parent(shared_rows)) {
+        out.shared_gate_up = single(shared_rows).weight;
+    } else {
+        out.shared_gate_up = prepare_linear_weight(shared_gate).weight;
+        out.shared_up      = prepare_linear_weight(shared_up).weight;
+    }
+    const auto shared_down_w = prepare_linear_weight(shared_down);
+    out.shared_down          = shared_down_w.weight;
+    out.shared_policy        = shared_moe_policy(common_policy(shared_rows), shared_down_w.policy);
     return out;
 }
 

@@ -68,7 +68,7 @@ jinja::value convert(const nlohmann::ordered_json& input, const std::string& poi
         throw std::invalid_argument("Unsupported template JSON value");
     if (const auto it = tags.find(pointer); it != tags.end()) {
         result->origin = it->second;
-        if (is_val<value_string>(result)) result->val_str.tag(it->second);
+        if (auto* text = cast_val<value_string>(result)) text->val_str.tag(it->second);
     }
     return result;
 }

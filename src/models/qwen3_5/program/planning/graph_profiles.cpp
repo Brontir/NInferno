@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <numeric>
 #include <stdexcept>
 
 namespace ninferno::models::qwen3_5::detail {
@@ -236,6 +237,12 @@ std::uint32_t round_nodes(const GraphRules& rules, const CapturedRound& round,
     return static_cast<std::uint32_t>(std::ceil(nodes));
 }
 
+// The most kernels a masked drafter's block has, where the round's graph is cut behind it.
+std::uint32_t cut_nodes(const GraphRules& rules, const CapturedRound& round) {
+    if (!rules.companion || round.steps == 0 || !is_masked_draft_backend(rules.backend)) return 0;
+    return static_cast<std::uint32_t>(round_kernels(rules.model).block);
+}
+
 } // namespace
 
 GraphRules graph_rules(const SequencePlanImpl& plan) {
@@ -247,13 +254,15 @@ GraphRules graph_rules(const SequencePlanImpl& plan) {
     if (plan.compute_capability != 0) {
         out.compute_capability = plan.compute_capability;
         out.multiprocessors    = plan.multiprocessor_count;
-        return out;
+    } else {
+        try {
+            const DeviceClass& card = device_class();
+            out.compute_capability  = card.compute_capability();
+            out.multiprocessors     = card.sms;
+        } catch (const std::exception&) {} // on a host without a card, for none in particular
     }
-    try {
-        const DeviceClass& card = device_class();
-        out.compute_capability  = card.compute_capability();
-        out.multiprocessors     = card.sms;
-    } catch (const std::exception&) {} // a plan on a host without a card, for none in particular
+    // weight_walk_rule asks for the L2 too, which a plan for another card does not know.
+    out.companion = out.compute_capability >= 89 && plan.weight_walk != WeightWalkMode::Off;
     return out;
 }
 
@@ -279,6 +288,7 @@ std::vector<GraphExecutionProfile> graph_profiles(const GraphRules& rules,
         const auto known                = std::ranges::find(classes, launches);
         profile.topology_class = static_cast<std::uint32_t>(std::distance(classes.begin(), known));
         profile.nodes          = round_nodes(rules, round, launches);
+        profile.drafts         = cut_nodes(rules, round);
         if (known == classes.end()) { classes.push_back(launches); }
     }
     return out;
@@ -293,13 +303,14 @@ std::size_t graph_classes(std::span<const GraphExecutionProfile> profiles) {
 }
 
 std::size_t graph_bytes(const GraphRules& rules, std::span<const GraphExecutionProfile> profiles) {
-    std::vector<std::uint32_t> nodes(graph_classes(profiles));
+    std::vector<std::size_t> bytes(graph_classes(profiles));
     for (const GraphExecutionProfile& profile : profiles) {
-        nodes[profile.topology_class] = std::max(nodes[profile.topology_class], profile.nodes);
+        std::size_t& most = bytes[profile.topology_class];
+        most              = std::max<std::size_t>(
+            most, graph_device_bytes(profile.nodes - profile.drafts, rules.compute_capability) +
+                      graph_device_bytes(profile.drafts, rules.compute_capability));
     }
-    std::size_t out = 0;
-    for (const std::uint32_t n : nodes) { out += graph_device_bytes(n, rules.compute_capability); }
-    return out;
+    return std::accumulate(bytes.begin(), bytes.end(), std::size_t{0});
 }
 
 } // namespace ninferno::models::qwen3_5::detail

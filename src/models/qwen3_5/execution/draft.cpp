@@ -811,6 +811,7 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                                          offsetof(qwen3_5::DFlashDecodeIngress, round_epoch),
                                      sizeof(std::uint32_t), state.execution.device.stream);
         }
+        DecodeGraphDefinition::seam(state.execution.device.stream);
 
         TextContext card(state.execution.device, qwen3_5::detail::qwen_parameters(state.execution),
                          state.execution.work, {}, state.execution.state_images.linear(),

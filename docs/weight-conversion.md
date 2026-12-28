@@ -346,6 +346,7 @@ Supported GGUF architectures:
 | `gemma4` | Gemma 4. |
 | `llama` | Llama, SmolLM2, TinyLlama, Mistral 7B. |
 | `qwen2`, `qwen3`, `smollm3` | Dense decoders. |
+| `qwen3vl` | Qwen3-VL's text decoder, which for text is Qwen3's. Its vision tower is not run: a request with an image is refused. |
 | `granite` | Dense Granite 3.x/4.x. |
 | `olmo2` | OLMo 2; OLMo 3 when the file declares a sliding window. |
 | `mistral3` | Ministral 3. |

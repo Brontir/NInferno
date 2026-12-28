@@ -72,8 +72,9 @@ enum class MoeEpilogue : std::uint8_t {
  * - down: [E * H, F], expert e's rows at [e * H, (e + 1) * H). down_bias: optional [E * H].
  * - shared_gate_up [2Fs, H] (concatenated), shared_down [H, Fs]: an optional always-selected
  *   shared expert with the SwiGlu activation and unit route weight; shared_gate: optional [1, H],
- *   whose sigmoid(shared_gate . x) multiplies the shared expert's output. Empty Weights (qdata
- *   null) are absent.
+ *   whose sigmoid(shared_gate . x) multiplies the shared expert's output. shared_up [Fs, H]: the
+ *   up rows where the file stores gate and up in two formats; shared_gate_up then holds the gate
+ *   rows [Fs, H] alone. Empty Weights (qdata null) are absent.
  */
 /// The expert offload's device-side cache of one MoE layer (CLOCK with fetch admission): a
 /// staged call copies each missed expert it sends over PCIe straight into a slot, the slot of the
@@ -128,6 +129,7 @@ struct MoeWeights {
     Weight shared_gate_up;
     Weight shared_down;
     Weight shared_gate;
+    Weight shared_up;
     /// The shared expert's projections run on the generic projection path under this policy (the
     /// artifact's, where both of them allow it; moe_policy). Under AllowA8 an NVFP4 projection
     /// takes the generic int8 W4A8 from 17 tokens on every build, except that a speed-profile call
@@ -259,6 +261,15 @@ struct MoeConfig {
  */
 [[nodiscard]] std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
                                               std::int32_t min_tokens, std::int32_t max_tokens);
+
+/**
+ * The bytes of the experts' weights a call of `tokens` columns is expected to read: of those that
+ * some column takes where each takes its top_k at random. moe() tells them the companion of the
+ * graph it is captured in (core/weight_walk.h, passes) on its own stream; a family that has it run
+ * beside its other calls tells them on the stream that waits for it.
+ */
+[[nodiscard]] std::uint64_t moe_expected_bytes(const MoeWeights& weights, const MoeConfig& config,
+                                               std::int32_t tokens);
 
 /// Expert offload: the experts `ids` routes (device, `assignments` entries in [0, E)) that the
 /// layer's device cache misses are copied into it (admitted by its clock), nothing computed: a

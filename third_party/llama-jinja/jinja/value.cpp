@@ -161,7 +161,7 @@ static value tojson(const func_args& args) {
     if (args.get_pos(0)->origin)
         result->val_str.tag(args.get_pos(0)->origin, false);
     else if (is_val<value_string>(args.get_pos(0))) {
-        const auto& parts = args.get_pos(0)->val_str.parts;
+        const auto parts = args.get_pos(0)->as_string().parts;
         if (parts.size() == 1) result->val_str.tag(parts.front().origin, false);
     }
     return result;
@@ -356,7 +356,7 @@ const func_builtins& global_builtins() {
         {"test_is_divisibleby",
          [](const func_args& args) -> value {
              args.ensure_vals<value_int, value_int>();
-             bool res = args.get_pos(0)->val_int % args.get_pos(1)->val_int == 0;
+             bool res = args.get_pos(0)->as_int() % args.get_pos(1)->as_int() == 0;
              return mk_val<value_bool>(res);
          }},
         {"test_is_string", test_type_fn<value_string>},
@@ -369,12 +369,12 @@ const func_builtins& global_builtins() {
         {"test_is_lower",
          [](const func_args& args) -> value {
              args.ensure_vals<value_string>();
-             return mk_val<value_bool>(args.get_pos(0)->val_str.is_lowercase());
+             return mk_val<value_bool>(args.get_pos(0)->as_string().is_lowercase());
          }},
         {"test_is_upper",
          [](const func_args& args) -> value {
              args.ensure_vals<value_string>();
-             return mk_val<value_bool>(args.get_pos(0)->val_str.is_uppercase());
+             return mk_val<value_bool>(args.get_pos(0)->as_string().is_uppercase());
          }},
         {"test_is_none", test_type_fn<value_none>},
         {"test_is_defined",
@@ -437,7 +437,7 @@ const func_builtins& global_builtins() {
          [](const func_args& args) -> value {
              args.ensure_vals<value_string>();
              auto& builtins        = global_builtins();
-             std::string test_name = args.get_pos(0)->val_str.str();
+             std::string test_name = args.get_pos(0)->as_string().str();
              auto it               = builtins.find("test_is_" + test_name);
              bool res              = it != builtins.end();
              return mk_val<value_bool>(res);
@@ -1218,7 +1218,7 @@ bool value_compare(const value& a, const value& b, value_compare_op op) {
         if (op == gt) return lhs > rhs;
         return lhs < rhs;
     };
-    if (a->is_numeric() && b->is_numeric()) return compare(a->val_flt, b->val_flt);
+    if (a->is_numeric() && b->is_numeric()) return compare(a->as_float(), b->as_float());
     if (is_val<value_string>(a) && is_val<value_string>(b))
         return compare(a->as_string().str(), b->as_string().str());
     throw raised_exception("Cannot order " + a->type() + " and " + b->type());
