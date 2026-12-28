@@ -3169,3 +3169,36 @@ cover active calls. No claim for projection, dependent recurrence, or complete i
 | RTX 5090 | 1.022 → 0.896 | 1.140× | 3.040 → 2.431 | 1.251× | 1.069× |
 
 - **Decision.** One lane applies both taps across four projected channels. A position-aware CTA grid replaces per-lane 64-bit division and prevents crossing a sequence boundary. Each lane holds the original residual values in registers through the FP32 add, then stores one rounded BF16 vector. Checked the complete BF16 residual bitwise, W=2 through 16 with B=1,3,8.
+
+### WFD03. Reduce adjacent DFlash2 coefficient groups together
+- **Regime.** BF16 kernel projection on the 5120-wide Qwen3.8 27B
+  DFlash2 route. W=2–16, B=1–8, split count 4 or 8.
+- **Law.** One CTA per group forces its coefficient lanes to read
+  separate sectors. Tile adjacent groups, unroll the selected split
+  count and stage both neighboring rows before overwriting either.
+  Write the two projected finish taps from the same tile.
+- **Frozen prediction.** 1.4–2.5× over the original reduce kernel in
+  be4cf0f8b. Partial projection and scratch size remain unchanged.
+- **Acceptance.** Exact equality of prepared rows and finish taps at
+  both split counts including W=8/9 and 48/49-token transitions. Require
+  ≥1.05× on multiple generations, no repeated loss over 3%.
+- **Observed.** Prepare BF16 inputs and finish tap planes from partial coefficient sums at 48 and 49 tokens.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the BF16 dynamic_grouped_conv_prepare_reduce_kernel in be4cf0f8b. Last column
+  is the minimum ratio across all 19 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | W16 B3 · split 8 (μs) | A/B | W7 B7 · split 4 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 12.724 → 4.516 | 2.818× | 8.296 → 3.520 | 2.357× | 1.356× |
+| RTX 2080 Ti | 12.154 → 4.707 | 2.582× | 8.981 → 3.902 | 2.302× | 1.369× |
+| RTX 3090 | 8.468 → 3.226 | 2.625× | 5.787 → 2.679 | 2.160× | 1.222× |
+| RTX 4060 Ti | 15.480 → 4.880 | 3.172× | 10.135 → 3.423 | 2.961× | 1.414× |
+| RTX 4070 Ti | 9.908 → 3.564 | 2.780× | 6.352 → 2.432 | 2.612× | 1.289× |
+| RTX 4070 Ti SUPER | 10.252 → 3.852 | 2.661× | 6.484 → 2.512 | 2.581× | 1.295× |
+| RTX 4090 | 6.688 → 2.848 | 2.348× | 4.255 → 2.112 | 2.014× | 1.263× |
+| RTX 5070 Ti | 11.136 → 3.960 | 2.812× | 7.136 → 2.624 | 2.720× | 1.478× |
+| RTX 5090 | 6.368 → 2.399 | 2.655× | 4.576 → 1.760 | 2.600× | 1.382× |
+
+- **Decision.** One CTA handles four contiguous groups of the 5120-wide BF16 path. Accumulate in the existing split order, write the two finish planes and stage normalized BF16 pairs before updating either neighboring column. Both split counts and the existing 8/9-width CTA boundary are preserved. Checked both prepared rows and finish taps bitwise at both split counts, W=2 through 16 with B=1,3,8.
