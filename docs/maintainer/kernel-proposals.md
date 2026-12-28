@@ -2359,3 +2359,19 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   residual_norm with output gain then packed gather, which changes
   the reduction tree. Require >=1.05x per target, exact BF16 vs
   production, FP64 checks, untouched inputs and guard words.
+- **Screen.** Across nine boards 8120/8154 primary comparisons
+  passed (0.924–3.322x). All 34 misses involved large widths on
+  GV100 and 2080 Ti. The alternative emit-plus-gather baseline
+  gave 8154/8154 at 1.163–4.030x. Avoid any such regression.
+- **WS73b (frozen before build).** A 512-thread pass covers
+  1024 features. Specialize the pass count above five passes and
+  bounds-check only the final pair per thread. Preserve accumulation
+  order. Expect 5–20% less time for wide rows on hardware emulating
+  the BF16 intermediate rounding. Require the same gates.
+- **WS73c (frozen before build).** A single-sequence DFlashRound
+  has the same two live final inputs and a contiguous tail of
+  B-1 columns. Its baseline is 37ef88e3e residual_add and plain
+  RMSNorm. Expect 0.53–0.91x elapsed for block sizes 2..16.
+  Test separately with the same byte and host checks. The eighth
+  1024-channel pass missed on both pre-Ampere boards, so retain
+  the original route beyond seven passes on all hardware.

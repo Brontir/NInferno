@@ -192,6 +192,19 @@ void launch_pitched(const Tensor& x, const Tensor& weight, float eps, Tensor& ou
     auto* dst                = static_cast<__nv_bfloat162*>(out.data);
     const std::int64_t pitch = x.nb[2] / sizeof(__nv_bfloat162);
     const dim3 grid(x.ne[1], x.ne[2]);
+    if constexpr (Add) {
+        if (d > 5120) {
+            const auto wide = [&]<int Passes>() {
+                rmsnorm_cta_bf16x2_kernel<plain, 512, Passes, true, 0, true, true, true, true>
+                    <<<grid, 512, 0, stream>>>(src, gains, add, dst, d, pitch, eps);
+            };
+            const int passes = (d + 1023) / 1024;
+            if (passes == 6) wide.template operator()<6>();
+            else if (passes == 7) wide.template operator()<7>();
+            else wide.template operator()<8>();
+            return;
+        }
+    }
     if (d == 2048) {
         rmsnorm_d2048_bf16x2_kernel<plain, true, Add>
             <<<grid, 512, 0, stream>>>(src, gains, add, dst, pitch, eps);

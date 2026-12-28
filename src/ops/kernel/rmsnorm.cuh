@@ -177,7 +177,7 @@ __device__ __forceinline__ __nv_bfloat162 rms_input(const __nv_bfloat162* x,
 // 2880, Nemotron's 2688) and the last pass is bounds-checked per lane; it is a separate
 // instantiation because the check costs registers that the even widths' occupancy needs.
 template <RmsEpilogue Epilogue, int Block, int MaxPairsPerThread, bool Prefetch, int FixedD = 0,
-          bool Ragged = false, bool Pitched = false, bool Add = false>
+          bool Ragged = false, bool Pitched = false, bool Add = false, bool FinalCheck = false>
 __launch_bounds__(Block) __global__
     void rmsnorm_cta_bf16x2_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
                                    const __nv_bfloat162* z, __nv_bfloat162* out,
@@ -217,7 +217,7 @@ __launch_bounds__(Block) __global__
 #pragma unroll
     for (int k = 0; k < MaxPairsPerThread; ++k) {
         const int pair = static_cast<int>(threadIdx.x) + k * Block;
-        if (Ragged ? pair < pairs : k < pairs_per_thread) {
+        if (FinalCheck ? k+1 < MaxPairsPerThread || pair < pairs : (Ragged ? pair < pairs : k < pairs_per_thread)) {
             values[k] = rms_input<Add>(x, z, row_base + pair);
             if constexpr (Prefetch) {
                 weights[k] = weight[pair];
@@ -238,7 +238,7 @@ __launch_bounds__(Block) __global__
 #pragma unroll
     for (int k = 0; k < MaxPairsPerThread; ++k) {
         const int pair = static_cast<int>(threadIdx.x) + k * Block;
-        if (Ragged ? pair < pairs : k < pairs_per_thread) {
+        if (FinalCheck ? k+1 < MaxPairsPerThread || pair < pairs : (Ragged ? pair < pairs : k < pairs_per_thread)) {
             const float2 xf = __bfloat1622float2(values[k]);
             __nv_bfloat162 w_pair;
             __nv_bfloat162 z_pair{};
