@@ -5958,3 +5958,46 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | 4090 | 33 | 2.80 | 2.01 | 1.188 | 1.383 | 1.788 | 0.999 |
 | 5070 Ti | 33 | 3.51 | 2.23 | 1.194 | 1.570 | 2.080 | 0.999 |
 | 5090 | 33 | 2.53 | 2.08 | 1.183 | 1.238 | 1.532 | 0.990 |
+### WS60. Normalize directly into the verifier's hidden frame
+
+- **Regime and law.** Dense DFlash and Gemma 4 MTP verification have
+  a dedicated BF16 [hidden, columns] frame. Direct the target pass's
+  last normalization into it to remove the subsequent row copy. Eliminate
+  one launch and 4 * hidden * columns bytes. Keep the same reduction,
+  intermediate allocations, column order, taps and feature writes.
+- **Prediction (frozen 2026-12-28).** Relative time 0.52–0.84 against
+  the same producer followed by copy_bf16_rows. Include standalone
+  RMSNorm, residual and post-norm, single and dual Gemma branches.
+  Require exact residual and output bytes on replay and >=1.05x per
+  cell across verification widths and GPU generations. Measure the
+  affected sequence, with no speed claim for complete verification.
+
+- **GPU A/B.** Compare the producer followed by copy_bf16_rows against
+  the same producer writing the final buffer. Producers use cc4403641,
+  c7c5f216f and 7db36fca6. Copy is unchanged in 68d44842a. Two graph
+  ABBA passes per board, 12 calls from 64 columns, 24 otherwise. Median
+  of nine samples per arm after warm-up with the residual reset outside
+  measurement. Divide mean A by mean B per cell. Report minimum, median
+  and maximum ratios and median times in us. Synthetic inputs. Exact
+  output, residual, unused temporary and guard bytes checked on replay.
+- **Observed.** 6696/6696 target cells reached 1.05x.
+  Across all nine GPUs, 6696 cases at 1.206–2.484x. Widths 1536, 2048,
+  2560, 2688, 2816, 2880, 3072, 4096, 5120, 5376, 6656 and 8192.
+  Columns 2, 4, 8, 16, 24, 32, 64, 96 and 128. Plain and offset RMSNorm,
+  residual and post-norm, single and dual Gemma branches. Also include
+  dependent launches for both residual families where supported. The
+  strongest launch-bound cases improved more than forecast. One local
+  WSL screening pass measured 0.611x on a 2560 x 4 residual. The same
+  shape measured 1.854x and 1.833x on the dedicated 4070 Ti.
+
+| GPU | Cells | A us | B us | Min | Median | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| GV100 | 648 | 6.06 | 3.81 | 1.206 | 1.554 | 1.979 |
+| 2080 Ti | 648 | 4.61 | 2.89 | 1.229 | 1.595 | 2.330 |
+| 3090 | 648 | 4.01 | 2.39 | 1.280 | 1.686 | 2.376 |
+| 4060 Ti | 648 | 3.06 | 1.79 | 1.224 | 1.718 | 2.148 |
+| 4070 Ti | 648 | 2.96 | 1.69 | 1.250 | 1.738 | 2.204 |
+| 4070 Ti Super | 648 | 3.07 | 1.75 | 1.278 | 1.746 | 2.222 |
+| 4090 | 648 | 3.11 | 1.71 | 1.373 | 1.757 | 2.195 |
+| 5070 Ti | 1080 | 3.41 | 1.89 | 1.273 | 1.772 | 2.433 |
+| 5090 | 1080 | 3.40 | 1.87 | 1.347 | 1.796 | 2.484 |

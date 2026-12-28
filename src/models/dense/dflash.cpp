@@ -813,13 +813,12 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
             auto scope            = work.scope();
             Tensor tapped         = work.alloc(DType::BF16, {features, columns});
             const FeatureTap tap  = feature_tap(tapped);
-            const Tensor normed   = pass_.forward(
+            const Tensor output   = target_hidden.view({c_.hidden_size, columns});
+            pass_.forward(
                 work, verify_ids.view({columns}), verify_positions.view({columns}),
                 {.layers = layers, .batch = b}, session_context(core),
                 {.max_visible_keys = target_envelope.max_visible_keys, .max_tokens = width},
-                Activations::Recorded, &tap);
-            ops::copy_bf16_rows(normed.view({c_.hidden_size, columns}),
-                                target_hidden.view({c_.hidden_size, columns}), s);
+                Activations::Recorded, &tap, &output);
             ops::scatter_bf16_batch(tapped.view({features, width, b}), active_lanes, valid_columns,
                                     pending, s);
         }
