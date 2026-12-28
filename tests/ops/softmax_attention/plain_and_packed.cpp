@@ -275,6 +275,10 @@ int run_softmax_attention_plain_and_packed_tests() {
     std::vector<int> cuts{0};
     for (int i = 0; i < 65; ++i) cuts.push_back(cuts.back() + (i % 13 == 0 ? 65 : 1 + i % 3));
     failures += run_case(cuts, 323u, StorageProfile::InterleavedQkv, PublicEntry::CuSeqlensArena);
+    for (const int length : {15, 31, 63, 65}) {
+        failures += run_case({0, length, 2 * length}, 349u + length, StorageProfile::InterleavedQkv,
+                             PublicEntry::UniformSegments);
+    }
     failures += run_case({0, 4}, 11u, StorageProfile::Contiguous, PublicEntry::Plain);
     failures += run_case({0, 4}, 1u, StorageProfile::Contiguous, PublicEntry::CuSeqlensArena);
     failures += run_case({0, 4, 11}, 7u, StorageProfile::InterleavedQkv,
