@@ -704,16 +704,20 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
         if (h >= heads) continue;
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
-#pragma unroll
-            for (int j = 0; j < 2; ++j) {
-                const int d   = warp * 64 + i * 8 + 2 * t4 + j;
-                const float y = acc[i][half * 2 + j];
-                if (splits == 1) {
-                    out[(static_cast<std::int64_t>(t) * heads + h) * kAttnDim + d] =
-                        __float2bfloat16(n > 0 ? y / sl[h] : 0.0F);
+            const int d   = warp * 64 + i * 8 + 2 * t4;
+            const float x = acc[i][half * 2], y = acc[i][half * 2 + 1];
+            if (splits == 1) {
+                const auto pair =
+                    __floats2bfloat162_rn(n > 0 ? x / sl[h] : 0.f, n > 0 ? y / sl[h] : 0.f);
+                auto* dst = out + (static_cast<std::int64_t>(t) * heads + h) * kAttnDim + d;
+                if ((reinterpret_cast<std::uintptr_t>(out) & 3u) == 0) {
+                    store_vec(dst, pair);
                 } else {
-                    rec[h * (2 + kAttnDim) + 2 + d] = y;
+                    dst[0] = pair.x;
+                    dst[1] = pair.y;
                 }
+            } else {
+                store_vec(rec + h * (2 + kAttnDim) + 2 + d, make_float2(x, y));
             }
         }
     }

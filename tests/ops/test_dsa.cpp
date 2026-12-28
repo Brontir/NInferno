@@ -327,6 +327,13 @@ int main() {
     // Two sequences, one partial key tile and a grid just past the expansion limit.
     run_case(397, 1, 64, 151U, false, 8);
     run_case(4097, 2, 64, 152U, false, 8);
+    // The fourth group of probability rows starts at head 13.
+    run_case(1300, 3, 1024, 72U, false, 12);
+    run_case(1300, 3, 1024, 73U, false, 13);
+    run_case(1300, 3, 1024, 74U, true, 15);
+    // One head in the second half of a tile. Both direct and split writes.
+    run_case(391, 192, 32, 75U, false, 9);
+    run_case(391, 2, 32, 76U, true, 9);
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;
