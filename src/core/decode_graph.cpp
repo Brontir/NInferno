@@ -153,7 +153,19 @@ void split_launch(cudaGraph_t graph) {
             set.height      = 1;
             cudaGraphNode_t mid{};
             CUDA_CHECK(cudaGraphRemoveDependencies(graph, &node, &to[0], &edge[0], 1));
-            CUDA_CHECK(cudaGraphAddMemsetNode(&mid, graph, &node, 1, &set));
+            static const std::string kind = std::getenv("LAB_SPLIT_KIND") ? std::getenv("LAB_SPLIT_KIND") : "memset";
+            if (kind == "empty") {
+                CUDA_CHECK(cudaGraphAddEmptyNode(&mid, graph, &node, 1));
+            } else if (kind == "event") {
+                static cudaEvent_t const event = [] {
+                    cudaEvent_t e{};
+                    CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+                    return e;
+                }();
+                CUDA_CHECK(cudaGraphAddEventRecordNode(&mid, graph, &node, 1, event));
+            } else {
+                CUDA_CHECK(cudaGraphAddMemsetNode(&mid, graph, &node, 1, &set));
+            }
             CUDA_CHECK(cudaGraphAddDependencies(graph, &mid, &to[0], nullptr, 1));
             ++put;
             if (at.second <= 0) { break; }
