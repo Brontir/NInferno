@@ -185,14 +185,14 @@ def main() -> int:
                        struct.pack("<IQIQ", 1, 64, 0, 256 * i))
         return header + bytes(-len(header) % 32) + bytes(256 * len(tensors))
     trunk = ["token_embd.weight", "blk.0.attn_norm.weight"]
-    beside = ["token_embd.weight", "blk.1.attn_norm.weight", "blk.1.nextn.enorm.weight"]
+    mtp_block = ["token_embd.weight", "blk.1.attn_norm.weight", "blk.1.nextn.enorm.weight"]
     hub.add_repo("org/sidecar", {
         "m-Q2_K.gguf": gguf_blocks("qwen35", 1, 0, trunk),
-        "m-Q8_0.gguf": gguf_blocks("qwen35", 2, 1, trunk + beside[1:]),
-        "MTP/mtp-m-Q8_0.gguf": gguf_blocks("qwen35", 2, 1, beside)})
+        "m-Q8_0.gguf": gguf_blocks("qwen35", 2, 1, trunk + mtp_block[1:]),
+        "MTP/mtp-m-Q8_0.gguf": gguf_blocks("qwen35", 2, 1, mtp_block)})
     hub.add_repo("org/sidecar-drafter", {
         "m-Q2_K.gguf": gguf_blocks("nemotron_h_moe", 1, 0, trunk),
-        "mtp-m-Q8_0.gguf": gguf_blocks("nemotron_h_moe", 2, 1, beside)})
+        "mtp-m-Q8_0.gguf": gguf_blocks("nemotron_h_moe", 2, 1, mtp_block)})
     # A small vision projector without a quantization in its name, beside a model.
     hub.add_repo("org/smallproj", {"m-Q4_0.gguf": blob(MIB, 52), "mmproj-model.gguf": blob(MIB, 53)})
     # File roles by name: a model named iMatrix in the middle and one named DFlash2 are models; an
@@ -654,7 +654,7 @@ def main() -> int:
                 result = subprocess.run([str(probe), repo, "--model-header", quant, str(work / cache)],
                                         capture_output=True, text=True, env=environment)
                 return json.loads(result.stdout) if result.returncode == 0 else {"error": result.stderr}
-            both = {"tensors": trunk + beside[1:], "blocks": 2, "mtp_layers": 1}
+            both = {"tensors": trunk + mtp_block[1:], "blocks": 2, "mtp_layers": 1}
             joined = model_header("org/sidecar", "Q2_K")
             fetch("org/sidecar", "--quant", "Q2_K", cache="cache-sidecar-here")
             offline = model_header("org/sidecar", "Q2_K", "cache-sidecar-here", {"HF_HUB_OFFLINE": "1"})
