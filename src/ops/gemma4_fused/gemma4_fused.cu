@@ -651,6 +651,90 @@ bool extents_overlap(const Tensor& a, const Tensor& b) {
     return a0 < b1 && b0 < a1;
 }
 
+// Preserve the pair reduction order of plain RMSNorm, including D=2048
+// where each lane accumulates four terms in sequence.
+template <int Block, int Passes, bool FourTerms>
+__device__ __forceinline__ float rounded_inverse(const __nv_bfloat162 (&values)[Passes], int d,
+                                                 float eps) {
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (i < d / 2) {
+            const auto v = __bfloat1622float2(values[j]);
+            if constexpr (FourTerms)
+                sum = sum + v.x * v.x + v.y * v.y;
+            else
+                sum += v.x * v.x + v.y * v.y;
+        }
+    }
+    __shared__ float sums[Block / kWarpSize];
+    __shared__ float inv;
+    const float total = block_reduce_sum<Block>(sum, sums);
+    if (threadIdx.x == 0) inv = rsqrtf(total / static_cast<float>(d) + eps);
+    __syncthreads();
+    return inv;
+}
+
+template <class Run>
+void rounded_dispatch(int d, Run run) {
+    if (d == 2048)
+        run.template operator()<512, 2, true>();
+    else if (d <= 1024)
+        run.template operator()<256, 2, false>();
+    else if (d <= 1536)
+        run.template operator()<256, 3, false>();
+    else if (d <= 3072)
+        run.template operator()<256, 6, false>();
+    else if (d == 5120)
+        run.template operator()<256, 10, false>();
+    else if (d <= 6144)
+        run.template operator()<512, 6, false>();
+    else
+        run.template operator()<512, 8, false>();
+}
+
+bool rounded_operand(const Tensor& a, int d, int t = 1) {
+    return d >= 512 && d <= 8192 && d % 2 == 0 && t > 0 && a.ne[0] == d && a.ne[1] == t &&
+           a.ne[2] == 1 && a.ne[3] == 1 && a.dtype == DType::BF16 && a.data != nullptr &&
+           a.is_contiguous() && (reinterpret_cast<std::uintptr_t>(a.data) & 3U) == 0;
+}
+
+template <int Block, int Passes, bool FourTerms>
+__device__ __forceinline__ void rounded_output(const __nv_bfloat162 (&values)[Passes],
+                                               const __nv_bfloat162 (&w)[Passes],
+                                               __nv_bfloat162* out, int d, float eps) {
+    const auto base = std::int64_t(blockIdx.x) * (d / 2);
+    const float inv = rounded_inverse<Block, Passes, FourTerms>(values, d, eps);
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (i < d / 2) {
+            const auto v    = __bfloat1622float2(values[j]);
+            const auto gain = __bfloat1622float2(w[j]);
+            out[base + i]   = __floats2bfloat162_rn(v.x * inv * gain.x, v.y * inv * gain.y);
+        }
+    }
+}
+
+template <int Block, int Passes, bool FourTerms>
+__global__ void scale_norm_kernel(__nv_bfloat162* x, float scale, const __nv_bfloat162* weight,
+                                  float eps, __nv_bfloat162* out, int d) {
+    const auto base = std::int64_t(blockIdx.x) * (d / 2);
+    __nv_bfloat162 values[Passes], w[Passes];
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (i < d / 2) {
+            const auto v = __bfloat1622float2(x[base + i]);
+            values[j]    = __floats2bfloat162_rn(v.x * scale, v.y * scale);
+            w[j]         = weight[i];
+            x[base + i]  = values[j];
+        }
+    }
+    rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps);
+}
+
 } // namespace
 
 namespace {
@@ -1132,6 +1216,27 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
         gemma4_residual_norm_kernel<false><<<tokens, kResidualThreads, smem, stream>>>(p);
     }
     CUDA_CHECK(cudaGetLastError());
+}
+
+bool try_gemma4_scale_norm(Tensor& x, float scale, const Tensor& weight, float eps, Tensor& out,
+                           cudaStream_t stream) {
+    const int d = x.ne[0], t = x.ne[1];
+    if (!rounded_operand(x, d, t) || !rounded_operand(weight, d) || !rounded_operand(out, d, t) ||
+        !std::isfinite(scale) || !std::isfinite(eps) || eps <= 0 || extents_overlap(x, weight) ||
+        extents_overlap(out, x) || extents_overlap(out, weight))
+        return false;
+    // A scale-only pass can keep one plane hot. Reserve space in L2 for
+    // both simultaneous writes and one more plane of intervening traffic.
+    const auto cache = device_class().l2_bytes;
+    if (cache && x.bytes() > cache / 3) return false;
+    rounded_dispatch(d, [&]<int Block, int Passes, bool FourTerms>() {
+        scale_norm_kernel<Block, Passes, FourTerms>
+            <<<t, Block, 0, stream>>>(static_cast<__nv_bfloat162*>(x.data), scale,
+                                      static_cast<const __nv_bfloat162*>(weight.data), eps,
+                                      static_cast<__nv_bfloat162*>(out.data), d);
+    });
+    CUDA_CHECK(cudaGetLastError());
+    return true;
 }
 
 } // namespace ninferno::ops

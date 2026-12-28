@@ -202,4 +202,10 @@ inline void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const 
                          stream, join_previous);
 }
 
+/// Scale a BF16 [D,T] residual in place, round, and apply the first RMSNorm
+/// to the represented values. The BF16 [D] gain, residual and output must
+/// not overlap. Returns false without launching if unsupported.
+[[nodiscard]] bool try_gemma4_scale_norm(Tensor& x, float scale, const Tensor& weight, float eps,
+                                         Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops

@@ -2271,3 +2271,51 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFG03. Combine Gemma 4 GGUF input scale and first RMSNorm
+- **Regime.** A preserved quantized token table has no folded square-root
+  scale. The pass needs both its scaled BF16 residual and first normalized
+  input. Text and per-layer-embedding models use this branch. Already scaled
+  rows and externally supplied image embeddings must stay untouched.
+- **Law.** One fused pass reads the gathered plane, rounds the scaled values,
+  writes the scaled residual and computes the first normalized input with the
+  same per-row order. It avoids a launch and one BF16 read per feature.
+- **Frozen prediction.** 1.3–1.8× at T=1–8 against scale_bf16 plus RMSNorm,
+  1.05–1.2× at long prefill. The embedding gather is unchanged.
+- **Acceptance.** Require identical scaled and normalized BF16 outputs for
+  actual width classes 1536,2560,2816,5376 and controls, preserving all
+  rounding. Require ≥1.05× on multiple generations with no repeated losses
+  over 3% on enabled geometries.
+- **After the first sweep.** At D=2816 and T=512, two BF16 planes
+  fill the RTX 2080 Ti L2 and the fused path measured 0.928× and 0.853×.
+  Keep separate scale and normalization where the simultaneous outputs
+  together consume at least the reported L2. Expect parity for those rows.
+  Expand the token grid around the working set transition.
+- **Expanded sweep.** At 5376 × 1536 on RTX 4060 Ti, the output planes
+  fill 98% of L2. Both repeats were 0.893×. Leave cache space for one
+  more input-sized plane when selecting the fusion. Expect parity at
+  the new boundary and gains on smaller grids.
+- **Wide-row pass count.** D=5376 at one token on GV100 measured
+  0.964×. Six pair rounds cover up to D=6144 at 512 threads. Remove the
+  last two unused passes on those wide rows while preserving the original
+  reduction order. Predict 1.0–1.2× at D=5376.
+- **Observed.** Width 2816. Timings include the scaled residual and normalized output, excluding the token gather.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is scale_bf16 plus the selected RMSNorm. Last column
+  is the minimum ratio across all 50 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T=1 (μs) | A/B | T=128 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.704 → 3.656 | 1.013× | 6.630 → 5.632 | 1.177× | 0.984× |
+| RTX 2080 Ti | 3.905 → 3.813 | 1.024× | 6.491 → 5.221 | 1.243× | 0.991× |
+| RTX 3090 | 2.592 → 2.302 | 1.126× | 4.352 → 3.226 | 1.349× | 0.996× |
+| RTX 4060 Ti | 1.936 → 1.716 | 1.128× | 3.848 → 2.560 | 1.503× | 1.001× |
+| RTX 4070 Ti | 1.984 → 1.787 | 1.110× | 3.213 → 2.276 | 1.412× | 1.110× |
+| RTX 4070 Ti SUPER | 1.951 → 1.696 | 1.150× | 3.174 → 2.202 | 1.442× | 1.127× |
+| RTX 4090 | 2.144 → 1.888 | 1.136× | 3.350 → 2.458 | 1.363× | 1.136× |
+| RTX 5070 Ti | 1.887 → 1.660 | 1.136× | 3.166 → 2.138 | 1.481× | 1.132× |
+| RTX 5090 | 1.936 → 1.663 | 1.164× | 2.765 → 2.249 | 1.229× | 1.106× |
+
+- **Decision.** Fuse the scaling pass needed for a preserved, unscaled token table with the first norm. The scaled BF16 residual is still available for the per-layer embedding path. Input embeddings and models with folded scales keep their original path. The scaled BF16 values are the input to the reduction. Retain the original kernels where L2 cannot fit both written planes and a third plane of intervening traffic. The initial 1.3–1.8× short-grid estimate was optimistic for the 2816-wide case. At T=1 the gain was only 1.3% on GV100, 2.4% on RTX 2080 Ti and 11–16% on newer devices. At T=128 every measured GPU gained at least 17%. Checked byte equality of both the scaled residual and normalized output, plus untimed width controls including 514, 3074, 5120 and 8192.
