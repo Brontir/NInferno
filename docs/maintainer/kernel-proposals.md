@@ -4426,6 +4426,81 @@ rotation, excluding the two attention branches and their merge.
 | T1–4 | 5.415 | 1.637 | 3.308× | 2.409× | 1080/1080 |
 | T5–8 | 5.724 | 1.797 | 3.186× | 2.299× | 1080/1080 |
 | T9–16 | 6.453 | 2.048 | 3.151× | 2.295× | 2160/2160 |
+### Scoring and numeric checks, 2026-12-27
+
+Keep the FP32 update order, check every result bitwise and time CUDA graph
+replays in ABBA order. Require at least 1.05x geometric mean throughput on
+two architectures with no repeatable regression beyond 2% in the dispatched
+band. Keep the original launch for unsupported geometry.
+
+| ID | Regime | Counted change | Frozen time relative to current |
+|---|---|---|---|
+| BD07 | Qwen numeric checks H=2048,5120,8192 and padded logits 202048, 1,8,64 columns | Split the H/256-iteration serial scan across 256-word tiles. One vote per warp replaces the CTA barrier, at the same read volume. Check both lengths and all three exponent masks. | 0.1–0.80 at C<=8, 0.35–1.2 at C=64 |
+| BD08 | Qwen, Gemma and dense target logprob, 131072, 202048, 262144 valid rows, C=1,8,32 | Unroll eight updates of the single-CTA online recurrence. Expose eight independent loads and the prefix of maxima, retain exact FP32 accumulation order. Amortize eight loop back edges and avoid 7/8 load waits. | 0.38–0.86 |
+| BD09 | Qwen4 packed GDN gate, 16,32,48,64 heads, T=1,6,48,256,1024 | Map heads and tokens to thread and block coordinates to remove a runtime divide and multiply per pair of gates. Four transcendentals and bytes unchanged. | 0.75–1.03 |
+
+**Transfer after the initial scoring study.** The finite scan confirmed
+underfill at C=1,8 but lost up to 18% on 64 columns at H=8192. Try loading
+four coalesced words per lane before voting. That cuts block and control
+traffic fourfold. Predict 0.4–0.95 when at least four tiles are available.
+For a single tile test 256 threads with one word each up to 16 total columns.
+GDN lost 9% at 48 heads x 1024 tokens. Use the row grid only within 4096
+elements at 16,32,48,64 heads, since above this point the original grid has
+16 or more full blocks. Expect 0.90–1.02 in that band. Recheck boundaries.
+
+**BD10 (scoring, same grid as BD08).** Each lane can compare a tile maximum
+once to the prior maximum. For random inputs the chance of any new record in
+a tile after j equal tiles is 1/(j+1). On a stable tile eliminate seven
+control dependencies and evaluate all eight exponentials independently.
+Retain BD08's exact update loop on changing maxima. Predict an additional
+1.10–1.5x for the 131k–262k vocabs above. Include uniform and strictly
+increasing segments as adversarial controls against baseline. Same acceptance.
+
+**BD10 rejected.** Increasing logits lost 6–9% in early ABBA and random
+cells did not improve over BD08. Recheck BD08 alone on all distributions,
+and four words per lane for BD07 at all column counts including masked
+boundaries. Predict 0.6–0.95 across distributions and 0.3–0.92 for H>=2048.
+
+**BD07/09 integration controls.** For BD07 use device-scope relaxed stores from all
+threads publishing a sticky 1, never a read-modify-write to mapped host
+memory. Check valid, masked and multi-failure words in host-mapped
+storage. Compare BD09 production template to the old gate on both sides
+of 4096 elements and on untouched head counts. Keep previous acceptance
+and predicted time bands.
+
+#### Final measurements against be4cf0f8b
+
+Each cell is one GPU, operation and shape. Times use CUDA events around
+warm graph replays. A leg is the median of nine repetitions, 96
+nodes for finite checks and the gate and three for scoring the full vocabulary.
+A/B/B/A uses the mean for each side. Report the geometric mean across
+distinct cells. BD07 and BD09 use the medians of three independent
+ABBA runs per cell, including the first one. Controls on unchanged paths
+are excluded from this table. Per-GPU columns show throughput ratios,
+not times. CUDA 12.8 on SM70 and 13.4 otherwise.
+
+| ID | Cells | GM before µs | GM after µs | GM speedup | Worst | ≥1.05x | GV100 | 2080 Ti | 3090 | 4060 Ti | 4070 Ti | 4070 Ti SUPER | 4090 | 5070 Ti | 5090 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| BD07 | 405 | 6.844 | 1.797 | 3.809 | 1.013 | 404 | 3.571 | 3.381 | 3.733 | 2.956 | 3.597 | 3.657 | 3.975 | 4.539 | 5.331 |
+| BD08 | 324 | 43.604 | 36.209 | 1.204 | 1.004 | 238 | 1.241 | 1.213 | 1.215 | 1.188 | 1.193 | 1.196 | 1.199 | 1.196 | 1.197 |
+| BD09 | 252 | 1.053 | 0.990 | 1.063 | 1.003 | 187 | 1.059 | 1.099 | 1.071 | 1.064 | 1.075 | 1.064 | 1.063 | 1.040 | 1.035 |
+
+- BD07 includes all three exponent masks with H=2048,3073,5120,8192,
+  202048, C=1,8,64 and two rows. Four words per lane. Verify pending
+  flags on mapped memory after stream sync, including simultaneous bad
+  values and masked tails. The first fixture erroneously poisoned the
+  first instead of the last word of the masked row. It was corrected
+  before any results were used. At 202048x1 the original single block
+  serialized 790 rounds. Its extreme ratio is not representative of
+  ordinary hidden checks.
+- BD08 uses random, flat and increasing segments and 17 padding rows.
+  Every output matches the original bits. Random inputs averaged 1.25x
+  and rising segments only 1.05x. BD10 was rejected.
+- BD09 covers 16,32,48,64 heads including the 4096-element edge.
+  24 heads and larger grids stay on the old algorithm. At 48x85 the
+  first 2080 Ti run measured 0.876x with original legs 1.840/1.316 us.
+  Independent repeats measured 1.048x and 1.042x. The speedup is modest
+  and several cells fall short of the prediction or the 5% target.
 
 ### AL. Top 16 of a logit column for DFlash2's candidate selector (#1617, PR #1625): built before its entry
 - **Regime.** The DFlash2 round of a dense-family target (Muse Glimmer 1.5).
