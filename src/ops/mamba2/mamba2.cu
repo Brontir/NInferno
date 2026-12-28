@@ -223,20 +223,27 @@ __global__ void scan_one_kernel(ScanArgs a) {
 
 template <int EPT, class StateT>
 template <int EPT, class StateT, bool FoldOnly = false>
+enum class ScanPath { General, Replay, SingleTile, FullTiles };
+
+template <int EPT, class StateT, ScanPath Path = ScanPath::General>
 __global__ void scan_kernel(ScanArgs a) {
+    constexpr bool FoldOnly = Path == ScanPath::Replay;
+    constexpr bool Single   = Path == ScanPath::SingleTile;
+    constexpr bool Full     = Single || Path == ScanPath::FullTiles;
     // The gated norm after it may launch now (a programmatic dependent): it loads its gain under
     // this grid's tail and waits before it reads y or z.
     if (threadIdx.x == 0) pdl::trigger_dependents();
     StateT* const states = static_cast<StateT*>(a.states);
     extern __shared__ float shared[];
-    const int state               = FoldOnly ? 128 : a.state;
-    const int threads             = static_cast<int>(blockDim.x);
+    const int state               = (FoldOnly || Full) ? 128 : a.state;
+    const int tile                = Full ? kScanTile : a.tile;
+    const int threads             = Full ? 256 : static_cast<int>(blockDim.x);
     const int tpp                 = state / EPT;
     const int rows                = threads / tpp;
-    float* bs                     = shared;                              // [tile][N]
-    float* cs                     = bs + a.tile * state;                 // [tile][N]
-    float* xs                     = FoldOnly ? cs : cs + a.tile * state; // [tile][rows]
-    float* steps                  = xs + a.tile * rows; // [tile][2]: dt, exp(dt * A)
+    float* bs                     = shared;                            // [tile][N]
+    float* cs                     = bs + tile * state;                 // [tile][N]
+    float* xs                     = FoldOnly ? cs : cs + tile * state; // [tile][rows]
+    float* steps                  = xs + tile * rows;                  // [tile][2]: dt, exp(dt * A)
     const int h                   = static_cast<int>(blockIdx.x);
     const int b                   = static_cast<int>(blockIdx.z);
     const int t                   = static_cast<int>(threadIdx.x);
@@ -247,10 +254,12 @@ __global__ void scan_kernel(ScanArgs a) {
     const int g                   = h / (a.heads / a.groups);
     const int inner               = a.heads * a.head_dim;
     const std::int64_t head_state = static_cast<std::int64_t>(state) * a.head_dim;
-    const int source              = FoldOnly || a.fold ? a.rows[b].source_slot : a.slots[b];
-    const int dest                = FoldOnly || a.fold ? a.rows[b].dest_slot : source;
-    const int tokens              = FoldOnly || a.fold ? a.rows[b].commit : a.row_tokens;
-    const std::int64_t offset     = static_cast<std::int64_t>(p) * state + q;
+    const int source = !Single && (FoldOnly || a.fold) ? a.rows[b].source_slot : a.slots[b];
+    const int dest   = !Single && (FoldOnly || a.fold) ? a.rows[b].dest_slot : source;
+    const int tokens = !Single && (FoldOnly || a.fold) ? a.rows[b].commit
+                       : Single                        ? kScanTile
+                                                       : a.row_tokens;
+    const std::int64_t offset = static_cast<std::int64_t>(p) * state + q;
     const StateT* s =
         states + (static_cast<std::int64_t>(source) * a.heads + h) * head_state + offset;
     float r[EPT];
@@ -296,9 +305,9 @@ __global__ void scan_kernel(ScanArgs a) {
         }
         if (t < n) staged_dt = a.dt[(first + j0 + t) * a.lddt + h];
     };
-    if (tokens > 0) fetch(0, min(a.tile, tokens));
-    for (int j0 = 0; j0 < tokens; j0 += a.tile) {
-        const int n = min(a.tile, tokens - j0);
+    if (tokens > 0) fetch(0, Full ? kScanTile : min(tile, tokens));
+    for (int j0 = 0; j0 < tokens; j0 += tile) {
+        const int n = Full ? kScanTile : min(tile, tokens - j0);
 #pragma unroll
         for (int u = 0; u < kScanStaged; ++u) {
             const int i = t + u * threads;
@@ -319,7 +328,7 @@ __global__ void scan_kernel(ScanArgs a) {
             steps[2 * t + 1] = __expf(dt * A);
         }
         __syncthreads();
-        if (j0 + a.tile < tokens) fetch(j0 + a.tile, min(a.tile, tokens - j0 - a.tile));
+        if (j0 + tile < tokens) fetch(j0 + tile, Full ? kScanTile : min(tile, tokens - j0 - tile));
         // Only r carries from token to token: every token's share of y waits in a register, and
         // the tile's shuffle trees run after the recurrence, the tokens' shuffles side by side.
         // Each tree is the butterfly a token alone would take, so the bytes do not depend on the
@@ -577,6 +586,13 @@ void launch_scan_kernel(void (*kernel)(ScanArgs), const ScanArgs& a, dim3 grid, 
     CUDA_CHECK(pdl::launch({grid, dim3(threads), smem, stream}, a.pdl != 0, false, kernel, a));
 }
 
+template <ScanPath Path>
+auto scan_128_kernel(DType dtype) {
+    return dtype == DType::BF16   ? scan_kernel<16, __nv_bfloat16, Path>
+           : dtype == DType::FP16 ? scan_kernel<16, __half, Path>
+                                  : scan_kernel<16, float, Path>;
+}
+
 // Fills the operands every scan shares and launches B rows.
 void launch_scan(ScanArgs& a, const Mamba2Geometry& g, const Tensor& dt_bias, const Tensor& a_log,
                  const Tensor& d, Tensor& states, std::int32_t batch, cudaStream_t stream) {
@@ -625,11 +641,21 @@ void launch_scan(ScanArgs& a, const Mamba2Geometry& g, const Tensor& dt_bias, co
     // Replaying the accepted prefix updates only the recurrent state. No C tile,
     // dot products, tree reduction or dt recording are needed.
     if (a.fold && g.state == 128) {
-        const auto kernel    = states.dtype == DType::BF16   ? scan_kernel<16, __nv_bfloat16, true>
-                               : states.dtype == DType::FP16 ? scan_kernel<16, __half, true>
-                                                             : scan_kernel<16, float, true>;
+        const auto kernel    = scan_128_kernel<ScanPath::Replay>(states.dtype);
         const auto fold_smem = sizeof(float) * a.tile * (g.state + rows + 2);
         launch_scan_kernel(kernel, a, grid, threads, fold_smem, stream);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    if (!a.fold && g.state == 128 && threads == 256 && a.row_tokens % kScanTile == 0) {
+        // The fixed-tile consumer competes with the producer for resident
+        // CTAs. Keep the stream dependency on the convolution. The following
+        // gated norm can still join the scan through its early release.
+        a.pdl             = 0;
+        const auto kernel = a.row_tokens == kScanTile
+                                ? scan_128_kernel<ScanPath::SingleTile>(states.dtype)
+                                : scan_128_kernel<ScanPath::FullTiles>(states.dtype);
+        launch_scan_kernel(kernel, a, grid, threads, smem, stream);
         CUDA_CHECK(cudaGetLastError());
         return;
     }

@@ -4065,3 +4065,42 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | RTX 5090 | 4.416 → 3.392 | 1.302× | 8.192 → 6.523 | 1.256× | 1.135× |
 
 - **Decision.** The convolution and selective scan consume separate immutable records and update separate pools. Commit the three retained taps in existing scan CTAs after issuing the state loads. Separate history CTAs interfered with the schedule. Interleaving along x fell to 0.827× at H64 W32 on RTX 4090, y stripes reached 0.961× in another cell, and a separate z stripe fell to 0.904× at H32 W16 on RTX 4060 Ti. A local trial mismatched its grid and branch axis and the oracle rejected it. The final implementation leaves the recurrence grid unchanged, retaining the original separate launch for N other than 128. Checked both state buffers byte for byte and the convolution history against an independent CPU oracle with mixed prefix lengths, spare and in-place destinations.
+
+### WFM07. Fix full-width Mamba2 temporal tiles at compile time
+- **Regime.** Multi-token scans at N=128 with 32 head coordinates
+  per CTA. Long prompts consume full tiles of eight positions.
+- **Law.** Resolve memory geometry, per-lane position and eight-lane
+  butterfly bounds at compile time. Leave incomplete work on the
+  original schedule if specialization introduces a crossover.
+- **Frozen prediction.** 1.08–1.3× over scan_kernel<16> for 8–512
+  columns per sequence. Include verify output and packed states.
+- **Acceptance.** Exact outputs, state and dt records, including
+  strided inputs. Require ≥1.05× on multiple generations with no
+  reliable losses above 3%.
+- **Observed.** Nemotron multi-column scan including output and state or verification recording.
+  All active cells across both sweeps have a geometric mean of 1.255×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the WFM06 general scan with the WFM05 dt writer fix. Last column
+  is the minimum ratio across all 33 timed cells including controls for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H64 B1 T256 FP32 (μs) | A/B | H64 B4 T8 BF16 verify (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 252.548 → 172.288 | 1.466× | 29.072 → 20.001 | 1.454× | 1.178× |
+| RTX 2080 Ti | 222.236 → 193.216 | 1.150× | 31.514 → 29.070 | 1.084× | 1.056× |
+| RTX 3090 | 205.056 → 178.432 | 1.149× | 24.000 → 21.632 | 1.109× | 1.086× |
+| RTX 4060 Ti | 284.248 → 247.296 | 1.149× | 36.260 → 33.984 | 1.067× | 1.065× |
+| RTX 4070 Ti | 214.400 → 188.160 | 1.139× | 21.680 → 19.950 | 1.087× | 1.061× |
+| RTX 4070 Ti SUPER | 147.968 → 128.752 | 1.149× | 19.771 → 18.285 | 1.081× | 1.079× |
+| RTX 4090 | 103.040 → 72.960 | 1.412× | 11.936 → 10.784 | 1.107× | 1.107× |
+| RTX 5070 Ti | 188.884 → 123.348 | 1.531× | 30.581 → 17.407 | 1.757× | 1.184× |
+| RTX 5090 | 95.192 → 66.616 | 1.429× | 15.604 → 9.979 | 1.564× | 1.177× |
+
+- **Decision.** Compile full eight-position tiles with fixed N=128 and 256 threads. An explicit single-tile specialization removes prefetch work where no next tile exists. The first dynamic-trip version measured 0.889× on RTX 2080 Ti at T8, and a later multi-tile version slipped to 0.907× on RTX 5070 Ti at H32 T16. The final version preserves the dynamic row source on the multi-tile schedule. Partial tiles retain the general scan. On Blackwell the first full-tile consumer could interfere with a concurrently running convolution. A producer/consumer benchmark at H64 T512 reached only 0.404× with the dependent launch enabled. The final implementation stream-orders the complete-tile scan after its producer, while keeping the early release to the downstream norm. Checked outputs, states and dt records byte for byte, strided xbc and dt, FP16, BF16 and FP32 state storage, ordinary and verification calls.
+
+- **Producer and consumer controls.** The isolated scan uses ordinary stream order on both sides.
+  Both additional controls use the production launch attributes and the same inputs on both sides.
+  These controls measure the same change and are not separate improvements.
+  - Convolution + scan had a geometric mean of 1.208× and a minimum aggregate of 1.038×.
+  - Convolution + scan + gated group RMSNorm had a geometric mean of 1.194× and a minimum aggregate of 1.031×.
