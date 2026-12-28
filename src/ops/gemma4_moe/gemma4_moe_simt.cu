@@ -89,7 +89,6 @@ __device__ __forceinline__ float sum_over_row_lanes(float value) {
 // small-T call reproduces the decode route's logits.
 constexpr int kRouterThreads     = kHidden / 8;
 constexpr int kRouterWarps       = kRouterThreads / 32;
-constexpr int kRouterTokenChunk  = 16;
 constexpr int kRouterBlockTokens = 4;
 static_assert(kRouterThreads % 32 == 0);
 
@@ -97,7 +96,7 @@ __global__ __launch_bounds__(kRouterThreads) void router_simt_kernel(
     const __nv_bfloat16* __restrict__ x, int tokens, const __nv_bfloat16* __restrict__ router,
     const float* __restrict__ router_scale, float* __restrict__ dot_out,
     float* __restrict__ square_out) {
-    __shared__ float partial[kRouterWarps][kRouterTokenChunk][2];
+    __shared__ float partial[kRouterWarps][kRouterBlockTokens][2];
     if (threadIdx.x == 0) { pdl::trigger_dependents(); }
     const int expert = static_cast<int>(blockIdx.x);
     const int tid    = static_cast<int>(threadIdx.x);
@@ -121,36 +120,33 @@ __global__ __launch_bounds__(kRouterThreads) void router_simt_kernel(
     weight[6] *= s1.z;
     weight[7] *= s1.w;
 
-    for (int token0 = first; token0 < last; token0 += kRouterTokenChunk) {
-        const int count = min(kRouterTokenChunk, last - token0);
+    const int count = last - first;
 #pragma unroll
-        for (int item = 0; item < kRouterTokenChunk; ++item) {
-            if (item < count) {
-                float value[8];
-                bf16x8_to_float(
-                    load_vec<uint4>(x + static_cast<std::int64_t>(token0 + item) * kHidden + h),
-                    value);
-                const float dot    = warp_sum(dot8(weight, value));
-                const float square = warp_sum(dot8(value, value));
-                if (lane == 0) {
-                    partial[warp][item][0] = dot;
-                    partial[warp][item][1] = square;
-                }
+    for (int item = 0; item < kRouterBlockTokens; ++item) {
+        if (item < count) {
+            float value[8];
+            bf16x8_to_float(
+                load_vec<uint4>(x + static_cast<std::int64_t>(first + item) * kHidden + h), value);
+            const float dot = warp_sum(dot8(weight, value));
+            // Every expert reads the same token. Only one needs its norm.
+            const float square = expert == 0 ? warp_sum(dot8(value, value)) : 0.0F;
+            if (lane == 0) {
+                partial[warp][item][0] = dot;
+                partial[warp][item][1] = square;
             }
         }
-        __syncthreads();
-        if (tid < count) {
-            float dot    = 0.0F;
-            float square = 0.0F;
+    }
+    __syncthreads();
+    if (tid < count) {
+        float dot    = 0.0F;
+        float square = 0.0F;
 #pragma unroll
-            for (int source = 0; source < kRouterWarps; ++source) {
-                dot += partial[source][tid][0];
-                square += partial[source][tid][1];
-            }
-            dot_out[static_cast<std::int64_t>(token0 + tid) * kExperts + expert] = dot;
-            if (expert == 0) { square_out[token0 + tid] = square; }
+        for (int source = 0; source < kRouterWarps; ++source) {
+            dot += partial[source][tid][0];
+            if (expert == 0) square += partial[source][tid][1];
         }
-        __syncthreads();
+        dot_out[static_cast<std::int64_t>(first + tid) * kExperts + expert] = dot;
+        if (expert == 0) { square_out[first + tid] = square; }
     }
 }
 
