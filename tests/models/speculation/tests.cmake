@@ -22,3 +22,7 @@ set_tests_properties(ninferno_speculation_side_drafts_real_test PROPERTIES SKIP_
 ninferno_add_test(ninferno_speculation_dflash_config_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_dflash_config.cpp"
   LIBRARIES ninferno_speculation)
+
+ninferno_add_op_test(ninferno_speculation_ngram_stage_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_ngram_stage.cpp"
+  LIBRARIES ninferno_speculation)
