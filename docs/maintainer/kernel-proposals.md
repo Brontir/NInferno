@@ -2381,3 +2381,41 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WFG11. Produce Gemma 4 vision coordinates and normalized patch rows together
+- **Regime.** Gemma 4 vision towers with the two learned axial tables.
+  Compare against the direct position grid in 53b0e2023 and the first
+  input RMSNorm, including rectangular raster grids and D=1152.
+- **Law.** A raster CTA knows both table rows and its output position.
+  Keep the rounded patch pairs through RMSNorm, saving one launch and
+  one global read of the entire patch plane. Coordinate output remains
+  available for every subsequent two-axis rotation.
+- **Frozen prediction.** 1.15–1.35× on small grids and 1.05–1.2× at
+  2,304 patches. The larger grids may cross the standalone vector
+  route when the working set leaves L2.
+- **Acceptance.** Byte-exact residual, normalized activations and XY
+  metadata against the complete existing operator sequence. Check an
+  independent numerical oracle and repeated measurements on multiple
+  generations. Require ≥1.05× and no consistent losses above 3% in
+  the released regime.
+- **Observed.** 1.435× geometric mean over
+  486 active cells, 1.507× at patches≤576 and
+  1.275× over 153 displaced-row controls.
+  A uses the 53b0e2023 direct axial grid plus plain RMSNorm. Two ABBA sweeps per cell. Each leg is the
+  median of nine CUDA Graph replays. The table shows medians of
+  leg-pair means across sweeps, with geometric mean and minimum
+  over each GPU's active cells.
+
+| GPU | D1152 24×24 (μs) | A/B | D1152 48×48 (μs) | A/B | Mean | Min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 9.056 → 5.920 | 1.530× | 37.919 → 29.312 | 1.294× | 1.510× | 1.131× |
+| RTX 2080 Ti | 11.872 → 7.173 | 1.655× | 42.426 → 31.967 | 1.327× | 1.519× | 1.066× |
+| RTX 3090 | 6.272 → 4.200 | 1.493× | 24.832 → 20.576 | 1.207× | 1.414× | 1.082× |
+| RTX 4060 Ti | 7.021 → 4.759 | 1.475× | 20.629 → 13.984 | 1.475× | 1.393× | 0.974× |
+| RTX 4070 Ti | 5.504 → 3.616 | 1.522× | 14.144 → 9.984 | 1.417× | 1.394× | 0.983× |
+| RTX 4070 Ti SUPER | 5.120 → 3.456 | 1.481× | 13.312 → 9.977 | 1.334× | 1.416× | 0.982× |
+| RTX 4090 | 4.223 → 2.944 | 1.434× | 9.216 → 7.168 | 1.286× | 1.440× | 1.026× |
+| RTX 5070 Ti | 4.864 → 3.318 | 1.466× | 11.732 → 8.704 | 1.348× | 1.425× | 0.973× |
+| RTX 5090 | 3.813 → 2.285 | 1.669× | 7.169 → 5.636 | 1.272× | 1.407× | 1.048× |
+
+- **Decision.** Use the new route for 768–1,536 features in multiples of 128 and at most 3 Mi values. Larger planes repeatedly lost in the fully displaced 1,536×2,304 control and fell to 0.77× warm at 1,536×5,184 on RTX 4060 Ti. The initial coordinate writer lost about 5% cold on some smaller cases, so the final kernel stages axis rows and writes each coordinate as an int2. The displaced control can be close to parity even where warm inputs gain 40%.

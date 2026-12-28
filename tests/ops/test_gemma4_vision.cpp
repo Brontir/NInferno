@@ -46,7 +46,8 @@ double round_bf16(double value) { return bf16_to_f32(f32_to_bf16(static_cast<flo
 
 // A distinct row for each x and y catches the former corner-major upload:
 // patch p must add rows px and S+py, even on a non-square grid.
-int run_axial(const std::string& label, int hidden, int width, int rows, int offset = 0) {
+int run_axial(const std::string& label, int hidden, int width, int rows, int offset = 0,
+              bool normalize = false) {
     const int patches     = width * rows;
     const int side        = std::max(width, rows) + 1;
     const std::size_t n   = std::size_t(patches) * hidden;
@@ -60,7 +61,17 @@ int run_axial(const std::string& label, int hidden, int width, int rows, int off
     Tensor ids(dp.data(), DType::I32, {2, patches});
     auto* out = static_cast<std::uint16_t*>(dx.data()) + offset;
     Tensor values(out, DType::BF16, {hidden, patches});
-    ops::gemma4_vision_add_position(t, width, ids, values, nullptr);
+    const auto gain = random_bf16_values(hidden, 123u, .25f, 1.5f);
+    auto dg         = upload(bits(gain));
+    GuardedDeviceBuffer dy(n * 2);
+    Tensor w(dg.data(), DType::BF16, {hidden}), y(dy.data(), DType::BF16, {hidden, patches});
+    constexpr float eps = 1.e-6f;
+    if (normalize) {
+        if (ops::try_gemma4_vision_position_norm(t, width, ids, values, w, eps, values, nullptr) ||
+            !ops::try_gemma4_vision_position_norm(t, width, ids, values, w, eps, y, nullptr))
+            return 1;
+    } else
+        ops::gemma4_vision_add_position(t, width, ids, values, nullptr);
     cuda_synchronize();
     std::vector<std::int32_t> coordinates(std::size_t(patches) * 2);
     std::vector<double> reference(n);
@@ -79,6 +90,23 @@ int run_axial(const std::string& label, int hidden, int width, int rows, int off
     }
     int failures = verify_pointwise(label, from_device_bf16(out, n), reference,
                                     PointwiseCriterion{1.0e-5, 3.95e-3});
+    if (normalize) {
+        std::vector<double> expected(n);
+        for (int p = 0; p < patches; ++p) {
+            double sum      = 0;
+            const auto base = std::size_t(p) * hidden;
+            for (int i = 0; i < hidden; ++i) {
+                auto v             = round_bf16(reference[base + i]);
+                expected[base + i] = v;
+                sum += v * v;
+            }
+            const double inv = 1. / std::sqrt(sum / hidden + eps);
+            for (int i = 0; i < hidden; ++i) expected[base + i] *= inv * gain[i];
+        }
+        failures += verify_pointwise(label + " RMSNorm", download_bf16(dy, n), expected,
+                                     PointwiseCriterion{1.e-3, 8.e-3});
+        failures += dy.verify_guards(label + " norm guards");
+    }
     failures += verify_exact((label + " xy").c_str(),
                              from_device<std::int32_t>(dp.data(), coordinates.size()), coordinates);
     failures += verify_exact((label + " table").c_str(),
@@ -241,6 +269,8 @@ int main() {
         return 77;
     }
     int failures = 0;
+    failures += run_axial("axial norm 31B", 1152, 48, 48, 0, true);
+    failures += run_axial("axial norm rectangular", 896, 18, 9, 0, true);
     failures += run_axial("axial 31B tower", 1152, 48, 48);
     failures += run_axial("axial wide", 1024, 72, 48);
     failures += run_axial("axial multiple tiles", 3072, 12, 9);

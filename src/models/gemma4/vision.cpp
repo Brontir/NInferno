@@ -143,7 +143,14 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
 
     Tensor position_ids = layout.positions.bind(workspace);
     const Tensor table = weights_.position_table.reshape({c.hidden_size, 2 * c.table_size});
-    ops::gemma4_vision_add_position(table, image.width, position_ids, x, stream);
+    Tensor normed       = layout.normed.bind(workspace);
+    const bool first_normalized =
+        !weights_.layers.empty() &&
+        ops::try_gemma4_vision_position_norm(table, image.width, position_ids, x,
+                                             weights_.layers.front().input_norm, c.rms_norm_eps,
+                                             normed, stream);
+    if (!first_normalized)
+        ops::gemma4_vision_add_position(table, image.width, position_ids, x, stream);
     // Keep the borrowed host image alive until its upload has completed.
     if (cudaStreamSynchronize(stream) != cudaSuccess) {
         throw std::runtime_error("gemma4 vision: patch preparation failed");
@@ -153,7 +160,6 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
     const float eps       = c.rms_norm_eps;
     const float q_scale   = std::sqrt(static_cast<float>(c.head_dim)); // the tower attends at scale 1
     const float att_scale = 1.0F / q_scale;
-    Tensor normed     = layout.normed.bind(workspace);
     Tensor qkv        = layout.qkv.bind(workspace);
     Tensor q          = layout.q.bind(workspace);
     Tensor k          = layout.k.bind(workspace);
@@ -162,8 +168,9 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
     Tensor projected  = layout.projected.bind(workspace);
     Tensor gate_up    = layout.gate_up.bind(workspace);
     Tensor activation = layout.activation.bind(workspace);
-    for (const VisionLayer& layer : weights_.layers) {
-        ops::rmsnorm(x, layer.input_norm, eps, false, normed, stream);
+    for (std::size_t i = 0; i < weights_.layers.size(); ++i) {
+        const auto& layer = weights_.layers[i];
+        if (i || !first_normalized) ops::rmsnorm(x, layer.input_norm, eps, false, normed, stream);
         Tensor q_src, k_src, v_src;
         if (layer.qkv) {
             project(normed, *layer.qkv, qkv, layout.qkv_scratch);

@@ -1,5 +1,6 @@
 #include "ninferno/ops/gemma4_vision.h"
 #include "ops/common/bf16_vector.cuh"
+#include "ops/common/warp.cuh"
 
 #include <cuda_bf16.h>
 
@@ -84,6 +85,67 @@ __global__ void vision_add_position_kernel(const Value* __restrict__ table, int 
         }
     }
 }
+
+// One raster CTA keeps the exact BF16 residual through the same
+// 256-lane pair reduction as ordinary RMSNorm. Stage all axis rows
+// before issuing the in-place writes, including the partial stripe.
+template <int Passes>
+__global__ void vision_position_norm_kernel(const __nv_bfloat162* __restrict__ table, int side,
+                                            int d, std::int32_t* __restrict__ positions,
+                                            __nv_bfloat162* __restrict__ x,
+                                            const __nv_bfloat162* __restrict__ weight, float eps,
+                                            __nv_bfloat162* __restrict__ out) {
+    constexpr int block = 256;
+    const auto patch    = std::int64_t(blockIdx.y) * gridDim.x + blockIdx.x;
+    const auto columns  = d / 2;
+    const auto off      = patch * columns;
+    const auto a        = std::int64_t(blockIdx.x) * columns;
+    const auto b        = (std::int64_t(side) + blockIdx.y) * columns;
+    __nv_bfloat162 values[Passes], gains[Passes];
+    __nv_bfloat162 patch_values[Passes], ax[Passes], ay[Passes];
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + block * j;
+        if (j + 1 < Passes || i < columns) {
+            patch_values[j] = x[off + i];
+            ax[j]           = table[a + i];
+            ay[j]           = table[b + i];
+            gains[j]        = weight[i];
+        }
+    }
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + block * j;
+        if (j + 1 < Passes || i < columns) {
+            const auto v = __bfloat1622float2(patch_values[j]);
+            const auto u = __bfloat1622float2(ax[j]);
+            const auto w = __bfloat1622float2(ay[j]);
+            values[j]    = __floats2bfloat162_rn(v.x + (u.x + w.x), v.y + (u.y + w.y));
+            x[off + i]   = values[j];
+            const auto y = __bfloat1622float2(values[j]);
+            sum += y.x * y.x + y.y * y.y;
+        }
+    }
+    if (threadIdx.x == 0) {
+        reinterpret_cast<int2*>(positions)[patch] = make_int2(blockIdx.x, blockIdx.y);
+    }
+    __shared__ float sums[block / kWarpSize];
+    __shared__ float inverse;
+    const auto total = block_reduce_sum<block>(sum, sums);
+    if (threadIdx.x == 0) inverse = rsqrtf(total / static_cast<float>(d) + eps);
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + block * j;
+        if (j + 1 < Passes || i < columns) {
+            const auto v = __bfloat1622float2(values[j]);
+            const auto w = __bfloat1622float2(gains[j]);
+            out[off + i] = __floats2bfloat162_rn(v.x * inverse * w.x, v.y * inverse * w.y);
+        }
+    }
+}
+
 
 constexpr int kQkvWarps = 4;
 
@@ -193,13 +255,9 @@ __global__ void __launch_bounds__(kPoolThreads)
     }
 }
 
-} // namespace
-
-void gemma4_vision_add_position(const Tensor& table, std::int32_t width, Tensor& positions,
-                                Tensor& x, cudaStream_t stream) {
-    constexpr const char* op = "gemma4_vision_add_position";
-    const int hidden         = x.ne[0];
-    const int patches        = x.ne[1];
+void require_axial_inputs(const Tensor& table, int width, const Tensor& positions, const Tensor& x,
+                          const char* op) {
+    const int hidden = x.ne[0], patches = x.ne[1];
     require(contiguous_bf16(x) && hidden > 0 && patches > 0 && x.ne[2] == 1 && x.ne[3] == 1,
             std::string(op) + ": x must be contiguous BF16 [H, patches]");
     require(contiguous_bf16(table) && table.ne[0] == hidden && table.ne[1] > 0 &&
@@ -214,6 +272,17 @@ void gemma4_vision_add_position(const Tensor& table, std::int32_t width, Tensor&
             std::string(op) + ": positions must be contiguous I32 [2, patches]");
     require(!overlaps(x, positions) && !overlaps(x, table) && !overlaps(positions, table),
             std::string(op) + ": overlapping tensors");
+}
+
+} // namespace
+
+void gemma4_vision_add_position(const Tensor& table, std::int32_t width, Tensor& positions,
+                                Tensor& x, cudaStream_t stream) {
+    constexpr const char* op = "gemma4_vision_add_position";
+    const int hidden         = x.ne[0];
+    const int patches        = x.ne[1];
+    require_axial_inputs(table, width, positions, x, op);
+    const int side = table.ne[1] / 2;
     const auto addresses =
         reinterpret_cast<std::uintptr_t>(table.data) | reinterpret_cast<std::uintptr_t>(x.data);
     const int rows    = patches / width;
@@ -244,6 +313,38 @@ void gemma4_vision_add_position(const Tensor& table, std::int32_t width, Tensor&
         launch.template operator()<__nv_bfloat16>();
     }
     check_launch(op);
+}
+
+bool try_gemma4_vision_position_norm(const Tensor& table, std::int32_t width, Tensor& positions,
+                                     Tensor& x, const Tensor& gain, float eps, Tensor& normalized,
+                                     cudaStream_t stream) {
+    const int d = x.ne[0], patches = x.ne[1];
+    // Larger residual planes can favor the standalone vector gather.
+    if (d < 768 || d > 1536 || d % 128 || std::int64_t(d) * patches > 3 * (1 << 20) || width < 1 ||
+        width > 65535 || patches / width > 65535)
+        return false;
+    constexpr const char* op = "gemma4_vision_position_norm";
+    require_axial_inputs(table, width, positions, x, op);
+    const auto inputs = reinterpret_cast<std::uintptr_t>(table.data) |
+                        reinterpret_cast<std::uintptr_t>(x.data) |
+                        reinterpret_cast<std::uintptr_t>(gain.data) |
+                        reinterpret_cast<std::uintptr_t>(normalized.data);
+    if ((inputs & 3u) || reinterpret_cast<std::uintptr_t>(positions.data) % 8 ||
+        !std::isfinite(eps) || eps <= 0 || !contiguous_bf16(gain) || gain.ne[0] != d ||
+        gain.numel() != d || !contiguous_bf16(normalized) || normalized.ne[0] != d ||
+        normalized.ne[1] != patches || normalized.ne[2] != 1 || normalized.ne[3] != 1 ||
+        overlaps(gain, x) || overlaps(gain, positions) || overlaps(normalized, x) ||
+        overlaps(normalized, table) || overlaps(normalized, positions) ||
+        overlaps(normalized, gain))
+        return false;
+    auto kernel = d <= 1024 ? vision_position_norm_kernel<2> : vision_position_norm_kernel<3>;
+    kernel<<<dim3(width, patches / width), 256, 0, stream>>>(
+        static_cast<const __nv_bfloat162*>(table.data), table.ne[1] / 2, d,
+        static_cast<std::int32_t*>(positions.data), static_cast<__nv_bfloat162*>(x.data),
+        static_cast<const __nv_bfloat162*>(gain.data), eps,
+        static_cast<__nv_bfloat162*>(normalized.data));
+    check_launch(op);
+    return true;
 }
 
 void gemma4_vision_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& v_src,
