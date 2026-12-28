@@ -2271,3 +2271,55 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### NA16. Fold independent Gemma attention statistics ahead of output loads
+
+- Gap-map regime and counted law. A warp keeps several independent statistics and value paths. Empty suffixes and the dependency on normalizers stall narrow combine grids. Reorder statistic and gate work or specialize small split bounds.
+- Prediction before timing. 1.05–1.3x speedup for skinny Gemma split grids. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Instantiate a smaller form of the existing eight-chain Gemma attention
+combine. A warp keeps four float4 partials. Two warps cover up to eight
+splits. The reduction and chain ordering, PDL waits, grid, KV split plan and
+sink handling are unchanged. Fully unrolled single-warp accumulation
+regressed. Two and four warp variants above eight splits were inconsistent,
+so retain the existing four and eight warp forms there.
+
+Compare against the production four-warp form for 2–8 splits with D64,
+D128, D256 and D512, runtime and fixed groups, sinks, repeated final
+positions and windows. Some combinations force a form in isolation. The
+test times the combine in a graph, without concurrent producers or
+projections. On larger GPUs the smallest grids can be close to parity.
+The bitwise test checks the crossover against the independent reference.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 4032 | 4.178 | 3.214 | 1.300× | 1.006× | 3822 | 0 |
+| 2080ti | 4032 | 3.449 | 2.583 | 1.336× | 1.041× | 4028 | 0 |
+| 3090 | 4032 | 2.995 | 2.338 | 1.281× | 0.985× | 3905 | 8 |
+| 4060ti | 4032 | 3.351 | 2.144 | 1.563× | 1.021× | 4008 | 0 |
+| 4070tis | 4032 | 2.494 | 1.887 | 1.321× | 0.979× | 3892 | 5 |
+| 4070ti | 4032 | 2.501 | 1.837 | 1.362× | 0.979× | 3956 | 9 |
+| 4090 | 4032 | 2.097 | 1.814 | 1.156× | 0.994× | 3533 | 2 |
+| 5070ti | 4032 | 2.221 | 1.777 | 1.250× | 0.954× | 2923 | 118 |
+| 5090 | 4032 | 1.863 | 1.754 | 1.062× | 0.931× | 1350 | 827 |
+| All | 36288 | 2.708 | 2.106 | 1.286× | 0.931× | 31417 | 969 |
+| One token | 6048 | 1.837 | 1.675 | 1.096× | 0.950× | 4449 | 302 |
+| Six or more tokens | 12096 | 3.818 | 2.605 | 1.465× | 0.931× | 11396 | 150 |

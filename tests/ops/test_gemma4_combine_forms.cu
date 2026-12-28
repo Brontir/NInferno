@@ -283,6 +283,12 @@ int main() {
     }
     int failures       = 0;
     std::uint32_t seed = 1;
+    // Two-warps to four-warps transition with live and padded positions.
+    for (int splits : {2, 4, 7, 8, 9}) {
+        failures += check<Gemma4Geometry<64, 8>>({64, 8, 3, 2, splits, 2000, 128}, seed++);
+        failures += check<Gemma4Geometry<128, 4>>({32, 8, 6, 2, splits, 90, 128}, seed++);
+        failures += check<Gemma4Geometry<256, 0>>({24, 8, 3, 3, splits, 11, 0}, seed++);
+    }
     // A sliding layer of 1024 keys, 33 splits: whole, and with fewer live splits near the start.
     for (const Case& c : {Case{16, 8, 1, 1, 33, 5000, 1024}, Case{16, 8, 6, 1, 33, 5000, 1024},
                           Case{16, 8, 4, 8, 33, 5000, 1024}, Case{16, 8, 5, 1, 33, 300, 1024},
