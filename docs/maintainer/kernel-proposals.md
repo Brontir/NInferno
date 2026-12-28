@@ -2271,3 +2271,23 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3S18 (2026-12-28) — exact sparse router merge keys
+
+- **Regime.** Qwen sparse MoE fixed 256-to-8 selection across decode, small-T and
+  prefill. Keep the Gemma 4 merge and projection kernels untouched.
+- **Counted law.** Every token sorts eight candidates per lane, then merges five
+  bitonic runs. The current network reclassifies NaNs on every comparison. Canonical
+  64-bit score/ID keys need only eight classifications per lane. Recover the exact
+  original logit via its winning ID, including signed zeros and NaN payloads.
+- **Frozen gate.** Expect 1.4x on the prefill count kernel and >=1.05x on the
+  fixed selector in isolation. Require exact original IDs, logits, shared gate
+  and selected weights, host order and valid tile-local ranks. Include ties, NaN,
+  signed zero and infinities. Check short and ragged tails separately.
+- **Measured.** Two ABBA passes on nine GPUs from GV100 through Blackwell. Select/count
+  reached 1.05x in 540/540 cells, median 1.194x (1.108–1.355x), below the 1.4x estimate.
+  The isolated device selector gave 1.150x, 540/540 at 1.05x. The single-tile route
+  gave 1.107x, 169/180 at 1.05x, minimum 1.028x. Directly reloading selected logits
+  and gathering them from live lanes were close on the two screening GPUs. The latter
+  keeps the original bits without a second trip to the input. Exact scores, order,
+  weights, shared gate, local rank coverage and single-tile plans passed.

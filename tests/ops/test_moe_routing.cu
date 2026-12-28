@@ -193,6 +193,10 @@ std::vector<float> make_rows(int experts, std::vector<std::string>& names) {
     for (int i = 0; i < 24; ++i) {
         add("five levels", [&](int) { return -1.0F - 0.5F * static_cast<float>(rng() % 5); });
     }
+    if (experts == kQwenExperts) {
+        add("all winners in the same lane",
+            [](int e) { return e % 32 == 31 ? static_cast<float>(e / 32) : -4.0F; });
+    }
     add("+0 against -0", [&](int e) { return (e % 3 == 0) ? -0.0F : (e % 3 == 1 ? 0.0F : -2.0F); });
     return rows;
 }
@@ -287,12 +291,20 @@ int check_qwen() {
     const bool deterministic =
         got_ids == again_ids &&
         std::memcmp(got_alpha.data(), again_alpha.data(), got_alpha.size() * sizeof(float)) == 0;
+    const auto picked     = from_device<float>(selected, static_cast<std::size_t>(rows) * kTopK);
     const auto got_shared = from_device<float>(shared, static_cast<std::size_t>(rows));
     Tally tally;
     for (int r = 0; r < rows; ++r) {
         const float* row = logits.data() + static_cast<std::size_t>(r) * kQwenExperts;
         std::vector<double> weights(kTopK);
         for (int k = 0; k < kTopK; ++k) {
+            const int pos = r * kTopK + k;
+            const int id  = got_ids[pos];
+            if (id < 0 || id >= kQwenExperts ||
+                std::memcmp(row + id, &picked[pos], sizeof(float)) != 0) {
+                std::cerr << "qwen selected logit changed at row " << r << " rank " << k << '\n';
+                ++tally.failures;
+            }
             weights[k] = got_alpha[static_cast<std::size_t>(r) * kTopK + k];
         }
         compare_row("qwen " + names[static_cast<std::size_t>(r)], r, got_ids.data() + r * kTopK,
