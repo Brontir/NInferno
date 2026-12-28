@@ -439,7 +439,7 @@ void gdn(Builder& b, const std::string& p, const std::string& s, const OJson& c)
     // [query | key | value | z] rows: the GGUF's merged in_proj_qkvz (value and z regrouped by
     // value heads), or in_proj_qkv and in_proj_z, the checkpoint's and those of a GGUF that stores
     // the two in two encodings (gguf_model.cpp map_qwen4exp).
-    const bool apart = b.has(l + "in_proj_z.weight");
+    const bool apart = b.has(l + "in_proj_z.weight") || b.has(l + "in_proj_z.weight_packed");
     for (const auto& [role, start, rows] :
          {std::tuple{"query", std::uint64_t{0}, kg}, std::tuple{"key", kg, kg},
           std::tuple{"value", 2 * kg, vg}, std::tuple{"z", 2 * kg + vg, vg}}) {
