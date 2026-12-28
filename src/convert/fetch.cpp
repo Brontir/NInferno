@@ -2691,6 +2691,20 @@ GgufHeader fetch_gguf_header(const std::string& spec, const FetchOptions& option
             .parts      = head.parts};
 }
 
+GgufHeader fetch_gguf_model_header(const std::string& spec, const FetchOptions& options,
+                                   GgufArrays arrays) {
+    GgufHeader out = fetch_gguf_header(spec, options, 0, arrays);
+    std::vector<GgufFile> parts;
+    parts.push_back(std::move(out.file));
+    for (std::size_t part = 1; part < out.parts; ++part) {
+        GgufHeader next = fetch_gguf_header(spec, options, part, arrays);
+        out.file_bytes += next.file_bytes;
+        parts.push_back(std::move(next.file));
+    }
+    out.file = join_gguf_parts(std::move(parts));
+    return out;
+}
+
 std::map<std::string, std::uint64_t>
 safetensors_dtype_bytes(const FetchPlan& plan, const FetchOptions& options,
                         const std::function<bool(const std::string&)>& keep) {

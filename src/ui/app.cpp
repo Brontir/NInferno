@@ -928,7 +928,7 @@ Json App::listing_of(const std::string& repo, const std::string& hub) {
     for (const auto& q : listing.quants) {
         if (q.by_name) { continue; } // no choice of a start (convert::gguf_models)
         // A split GGUF's last part (where a Qwen4 quantization keeps its engram table, which a
-        // start places in host memory: product::with_host_table), as ninferno-serve's plan reads
+        // start places in host memory: product::row_host_table), as ninferno-serve's plan reads
         // it (serve/plan_offline.cpp last_part_bytes).
         std::uint64_t last_part = 0;
         if (q.format == "gguf" && q.files.size() >= 2) {
@@ -3283,17 +3283,13 @@ std::optional<product::GgufTensorTable> App::gguf_table(const std::string& repo,
     if (!options_.hub_cache.empty()) { fetch.cache = options_.hub_cache; }
     const std::string spec = at_commit(repo, commit);
     try {
-        const auto header = convert::fetch_gguf_header(spec, fetch, 0, convert::GgufArrays::Short);
-        // A split part's head: read, no whole table (kept too: its file size stands and the rows
-        // above it are still read), at most its banks' prefill route and its tensors' formats.
+        const auto header =
+            convert::fetch_gguf_model_header(spec, fetch, convert::GgufArrays::Short);
         const product::GgufTensorTable table =
-            product::gguf_tensor_table(product::plan_facts_of_gguf(header.file, header.file_bytes))
-                .value_or(product::GgufTensorTable{});
+            product::table_of_gguf_header(header.file, header.file_bytes);
         std::lock_guard lock(sizes_mutex_);
         gguf_tables_[key] = table;
         gguf_failed_.erase(key);
-        // A table that prices its row: its tensors, or a split part's prefill route (#775) or
-        // formats (#811).
         if (product::table_prices_row(table)) {
             ++tables_generation_[hub_key(repo, hub)];
             if (read != nullptr) { read->stored = true; }
@@ -3443,10 +3439,8 @@ Json App::kv_json(const std::string& repo, const Json& listing, const std::strin
     fetch.quant = quant;
     bool read   = false;
     try {
-        auto facts = product::plan_facts_of_gguf(convert::fetch_gguf_header(at, fetch).file,
+        auto facts = product::plan_facts_of_gguf(convert::fetch_gguf_model_header(at, fetch).file,
                                                  static_cast<std::uint64_t>(smallest));
-        // A split model's head from the part that holds it (as the server's plan reads it).
-        product::complete_split_gguf_head(facts, at, fetch, quant);
         out = kv_summary(&facts);
         std::lock_guard lock(sizes_mutex_);
         if (generation == hub_generation_) { plan_facts_[hub_key(repo, hub)] = std::move(facts); }
