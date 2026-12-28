@@ -5,6 +5,7 @@
 
 #include "models/qwen3_5/execution/mtp.h"
 #include "ninferno/ops/attn_input_proj.h"
+#include "ninferno/ops/rmsnorm_rope.h"
 #include "ops/direct_bf16_weight.h"
 #include "ops/input_projection_test_common.h"
 #include "ops/op_tester.h"
@@ -94,6 +95,41 @@ int run_bf16_moe_projection() {
     check_part("key", key, kv_rows, q_rows);
     check_part("gate", gate, q_rows, q_rows + kv_rows);
     check_part("value", value, kv_rows, 2 * q_rows + kv_rows);
+    // The full generic parent now also produces normalized Q/K in-place
+    // when the MTP caller requests the ordinary one-axis text route.
+    RopeConfig rope;
+    rope.rope_theta = 1.0e7f;
+    rope.rotary_dim = 64;
+    auto ids        = to_device(std::vector<std::int32_t>{0, 137, 262000});
+    auto dw         = to_device(bf16_bits(make_bf16_activation(256, 1, 87U)));
+    auto dk         = to_device(bf16_bits(make_bf16_activation(256, 1, 93U)));
+    Tensor positions(ids.p, DType::I32, {tokens}), w(dw.p, DType::BF16, {256}),
+        z(dk.p, DType::BF16, {256});
+    GuardedBf16Tensor qr(q_rows, tokens), kr(kv_rows, tokens);
+    Tensor qn = qr.tensor().view({256, 16, tokens}), kn = kr.tensor().view({256, 2, tokens});
+    ops::rmsnorm_rope(positions, w, z, q.view({256, 16, tokens}), k.view({256, 2, tokens}), qn, kn,
+                      nullptr);
+    auto gate_bits  = from_device<std::uint16_t>(g.data, g.numel());
+    auto value_bits = from_device<std::uint16_t>(v.data, v.numel());
+    const execution::MtpTextNormalization norm{positions, rope, w, z, 1.e-6f};
+    const bool ready =
+        execution::mtp_projection(x, parameters, config, q, g, k, v, workspace, nullptr, &norm);
+    cuda_synchronize();
+    if (!ready) return failures + 1;
+    failures += verify_exact("MTP normalized Q", from_device<std::uint16_t>(q.data, q.numel()),
+                             from_device<std::uint16_t>(qn.data, qn.numel()));
+    failures += verify_exact("MTP normalized K", from_device<std::uint16_t>(k.data, k.numel()),
+                             from_device<std::uint16_t>(kn.data, kn.numel()));
+    failures += verify_exact("MTP unchanged gate", from_device<std::uint16_t>(g.data, g.numel()),
+                             gate_bits);
+    failures +=
+        verify_exact("MTP unchanged V", from_device<std::uint16_t>(v.data, v.numel()), value_bits);
+    rope.rope_theta = 1.e6f;
+    if (execution::mtp_projection(x, parameters, config, q, g, k, v, workspace, nullptr, &norm))
+        ++failures;
+    cuda_synchronize();
+    check_part("fallback query", query, q_rows, 0);
+    check_part("fallback key", key, kv_rows, q_rows);
     return failures;
 }
 
