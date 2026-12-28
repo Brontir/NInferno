@@ -1,5 +1,6 @@
 #include "core/cyclic_kv_cache.h"
 
+#include "core/ring_slot.h"
 #include "core/device.h"
 
 #include <array>
@@ -118,7 +119,10 @@ void CyclicKVCache::copy_slot_from(const CyclicKVCache& source, std::int32_t sou
     if (destination_slot < 0 || destination_slot >= lane_capacity_) {
         throw std::out_of_range("Cyclic KV destination slot is out of range");
     }
-    if (&source == this && source_slot == destination_slot) { return; }
+    if (&source == this &&
+        (source_slot == destination_slot ||
+         try_ring_slot(k_, v_, {}, {}, destination_slot, source_slot, 0, stream)))
+        return;
     for (std::size_t layer = 0; layer < k_.size(); ++layer) {
         Tensor destination_k = k_[layer].slice(3, destination_slot, 1);
         Tensor destination_v = v_[layer].slice(3, destination_slot, 1);

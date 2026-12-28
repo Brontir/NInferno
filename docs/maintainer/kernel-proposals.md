@@ -2271,3 +2271,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3F10. Operate on a complete slot of model rings with one plane grid
+- **Regime and cost law.** StateImageDevicePool::copy_rings and slot clearing perform 2L separate BF16 or 4L separate FP8-copy or fill commands. Collapse planes across layers in one grid per geometry group. Handle FP8 scales alongside K/V and retain irregular or unaligned planes on the general path. This is a whole-slot fork or reset, independent of prefix copying between attention layers.
+- **Frozen prediction.** 1.15–2.5× for groups of 4–40 layers with short slot planes (up to 256 KiB) and especially FP8 scale planes. Compare full copies and byte fills to the original and a grouped pitched reference. Large slot planes may already saturate DRAM.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.806× geometric mean over 576 GPU and shape pairs. Minimum 0.973×. Before is the faster of per-plane CUDA commands and pitched transfers per cell. For an unscaled copy the pitched control already moves all K and V planes in a single command. For scaled planes it uses four pitches. The same-pool cyclic copy shares the exact unscaled byte geometry.
+- **Method.** CUDA Graph replays. Use 12 sequences per event below 3 million slot bytes times layers, 5 below 16 million and 2 thereafter. Report one result per distinct slot geometry and operation. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | L16 unscaled 130048 B in μs | L16 scaled 261632 B in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 15.765 → 13.652 | 17.920 → 14.592 | 1.784× | 1.021× |
+| RTX 2080 Ti | 16.544 → 15.711 | 18.456 → 15.960 | 1.603× | 1.001× |
+| RTX 3090 | 10.619 → 9.383 | 12.883 → 10.691 | 1.723× | 1.005× |
+| RTX 4060 Ti | 7.298 → 5.205 | 10.240 → 8.397 | 1.610× | 0.973× |
+| RTX 4070 Ti | 4.661 → 3.569 | 7.502 → 5.629 | 1.729× | 0.995× |
+| RTX 4070 Ti SUPER | 4.864 → 3.839 | 7.963 → 5.979 | 1.709× | 0.993× |
+| RTX 4090 | 4.947 → 2.883 | 6.349 → 4.261 | 2.141× | 1.037× |
+| RTX 5070 Ti | 4.740 → 3.547 | 7.686 → 5.662 | 1.725× | 0.995× |
+| RTX 5090 | 4.638 → 2.413 | 5.394 → 3.522 | 2.364× | 1.138× |
+
+- **Decision.** Use the grid only in the short aligned range through 512 KiB, covering unscaled copies and scaled copies or fills. The grid was 8.873× vs the in-tree path alone. The simpler pitched memset matched the unscaled fill grid and beat the prior loop by 4.678× over 162 cases. Those fills are excluded from the grid result. Keep larger planes on the original path, the larger controls included a minimum of 0.950×.

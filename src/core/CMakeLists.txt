@@ -81,6 +81,7 @@ add_library(ninferno_core STATIC
   tune_timer.cu
   host_worker_pool.cpp
   gdn_replay_records.cpp
+  ring_slot.cu
   cyclic_kv_cache.cpp
   host_kv_arena.cpp
   host_memory.cpp

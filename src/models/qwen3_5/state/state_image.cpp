@@ -1,6 +1,7 @@
 #include "models/qwen3_5/state/state_image.h"
 
 #include "core/checked.h"
+#include "core/ring_slot.h"
 #include "core/device.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
@@ -539,6 +540,9 @@ void StateImageDevicePool::copy_rings(std::int32_t source, std::int32_t destinat
     validate_slot(destination, slot_count(), "StateImage ring copy destination is out of range");
     if (source == destination) { return; }
     for (const RingGroup& ring : rings_) {
+        if (try_ring_slot(ring.k, ring.v, ring.k_scale, ring.v_scale, destination, source, 0,
+                          stream))
+            continue;
         for (std::size_t layer = 0; layer < ring.k.size(); ++layer) {
             for (const Tensor* plane : ring.planes(layer)) {
                 const Tensor from = plane->slice(3, source, 1);
@@ -571,6 +575,9 @@ void StateImageDevicePool::fill_slot(std::int32_t slot, unsigned char value, cud
     validate_slot(slot, slot_count(), "StateImage fill slot is out of range");
     if (linear_) { linear_->fill_slot(slot, value, stream); }
     for (const RingGroup& ring : rings_) {
+        if (try_ring_slot(ring.k, ring.v, ring.k_scale, ring.v_scale, slot, std::nullopt, value,
+                          stream))
+            continue;
         for (std::size_t layer = 0; layer < ring.k.size(); ++layer) {
             for (const Tensor* plane : ring.planes(layer)) {
                 const Tensor part = plane->slice(3, slot, 1);

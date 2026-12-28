@@ -263,6 +263,50 @@ void test_host_roundtrip(bool dflash, ninferno::DeviceContext& device, bool dfla
 
 // A pool of sliding-window rings without linear state: every slot operation moves the rings, and
 // the ring planes have the images layout the Gemma 4 attention reads.
+void test_grouped_rings(ninferno::DeviceContext& device) {
+    for (bool fp8 : {false, true}) {
+        for (int capacity : {63, 127}) {
+            q36::StateImageSpec spec{.linear = {.layers = 0, .slot_count = 3},
+                                     .hidden = 7,
+                                     .rings  = {{.layers   = 5,
+                                                 .capacity = static_cast<unsigned>(capacity),
+                                                 .kv_heads = 2,
+                                                 .head_dim = 256,
+                                                 .fp8      = fp8}}};
+            spec.dflash_local = q36::DFlashLocalStateSpec{
+                .layers = 5, .capacity = 127, .kv_heads = 2, .head_dim = 256};
+            ninferno::LayoutBuilder builder;
+            auto layout = q36::plan_state_image_device_pool(builder, spec);
+            ninferno::DeviceArena arena(builder.finish(256));
+            q36::StateImageDevicePool pool({arena.base(), arena.capacity()}, layout);
+            fill_slot(pool, 0, 0x08, device.stream);
+            fill_slot(pool, 1, 0x12, device.stream);
+            fill_slot(pool, 2, 0x19, device.stream);
+            pool.copy_slot(2, 1, device.stream);
+            device.synchronize();
+            expect_slot(pool, 0, 0x08, "grouped ring untouched");
+            expect_slot(pool, 1, 0x19, "grouped ring copy");
+            expect_slot(pool, 2, 0x19, "grouped ring source");
+            pool.zero_slot(2, device.stream);
+            device.synchronize();
+            expect_zero_slot(pool, 2, "grouped ring fill");
+            expect_slot(pool, 1, 0x19, "isolated filled ring");
+            pool.fill_slot(1, 0x71, device.stream);
+            device.synchronize();
+            for (unsigned layer = 0; layer < 5; ++layer) {
+                const auto views = pool.ring_planes(0, layer);
+                expect_bytes(views.k.slice(3, 1, 1), 0x71, "ring K fill");
+                expect_bytes(views.v.slice(3, 1, 1), 0x71, "ring V fill");
+                if (fp8) {
+                    expect_bytes(views.k_scale.slice(3, 1, 1), 0x71, "ring K scale fill");
+                    expect_bytes(views.v_scale.slice(3, 1, 1), 0x71, "ring V scale fill");
+                }
+            }
+            expect_slot(pool, 0, 0x08, "grouped neighbors after fill");
+        }
+    }
+}
+
 void test_rings(ninferno::DeviceContext& device) {
     PlannedPool planned = plan_pool(false, 3, false, true, false);
     ninferno::DeviceArena arena(planned.bytes);
@@ -478,6 +522,7 @@ int main() {
     test_host_roundtrip(true, device);
     test_host_roundtrip(true, device, true);
 
+    test_grouped_rings(device);
     test_rings(device);
     test_host_roundtrip(false, device, false, true, false);
     test_host_roundtrip(true, device, false, true, true);
