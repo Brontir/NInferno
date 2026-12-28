@@ -3694,6 +3694,11 @@ discarded. The short probe shows an unguarded candidate and is excluded from all
 
 - Gap-map regime and counted law. Inkling 2 QKV prepare, 24 query heads, eight KV heads and 16 relative channels. All 64 warps per column execute a generic eight-step predicated loop twice despite 40 rows having four live stripes and the remaining 24 only half a stripe. Resolve the two widths and input gain paths before the reduction, preserving each lane's summation order. Test one or several warps per CTA.
 - Prediction before timing. 1.15–1.80x speedup for T=1–512, both relative position schedules, D128 and Dr16. Compare with
+
+### NA03. Deinterleave split statistics and payloads in the Inkling attention join
+
+- Gap-map regime and counted law. Inkling 2 flash decode. A split has 130 floats. Its payload is two floats off a 16-byte boundary and stride-four scalar loads touch four sectors per eight lanes for each of four coordinates. Use successive split stripes per lane and expose the fixed maximum of 16 splits. Hold each payload's read path separate from its normalization chain, without changing sum order.
+- Prediction before timing. 1.12–2.20x speedup for D128, split counts 2–16 including odd tails, 24 query heads. Compare with
   be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
   where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
   initial checks. The bounds estimate issue and latency savings on the full kernel.
@@ -3712,6 +3717,20 @@ geometry, 1 to 512 columns, both full and local scaling, and positions on
 both sides of the log threshold. Reset the buffers before each leg. Replays
 then operate in place. The prediction holds in aggregate, not at every short
 width. Added FP64 checks for an incomplete block and a generic-width control.
+At D128 each lane reads four unit-stride stripes of each 130-float record.
+Resolve the split count once at dispatch. The maximum stays bounded by the
+existing kAttnMaxSplit. Keep the old kernel for other widths and the sink
+and all split additions in the original order. Price is fifteen small join
+instances. No new temporary storage.
+
+The fixed fan-in alone allowed a multiply-add reordering in an early build.
+Explicit round-to-nearest FMAs restored exact BF16 results. Rejected partial
+unrolls gave at best 1.032× on the initial sweep. The stress sweep forces
+every split count from 2 through 16. The separate routed sweep computes the
+actual split count from the SM count, eight KV heads and the number of columns.
+The forced 12-split GV100 case misses the target. For that card with eight KV
+heads the runtime takes 16 splits at one column and 10 at two. Other geometries
+could still encounter that count. Public tests add short, ragged and paged calls.
 
 #### Measurements
 
@@ -3738,3 +3757,15 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | 24 heads | 756 | 3.332 | 2.134 | 1.562× | 1.022× | 744 | 0 |
 | T ≤ 8 | 1008 | 1.522 | 1.279 | 1.190× | 1.004× | 921 | 0 |
 | T ≥ 128 | 720 | 10.846 | 4.908 | 2.210× | 1.433× | 720 | 0 |
+| gv100 | 136 | 3.442 | 2.490 | 1.383× | 0.974× | 130 | 4 |
+| 2080ti | 130 | 2.528 | 1.576 | 1.604× | 1.335× | 130 | 0 |
+| 3090 | 138 | 2.471 | 1.649 | 1.498× | 1.231× | 138 | 0 |
+| 4060ti | 114 | 1.910 | 1.290 | 1.481× | 1.215× | 114 | 0 |
+| 4070tis | 130 | 1.969 | 1.318 | 1.494× | 1.212× | 130 | 0 |
+| 4070ti | 126 | 1.877 | 1.254 | 1.498× | 1.224× | 126 | 0 |
+| 4090 | 160 | 2.054 | 1.429 | 1.437× | 1.203× | 160 | 0 |
+| 5070ti | 132 | 1.882 | 1.152 | 1.634× | 1.294× | 132 | 0 |
+| 5090 | 182 | 1.921 | 1.182 | 1.626× | 1.297× | 182 | 0 |
+| All | 1248 | 2.179 | 1.436 | 1.517× | 0.974× | 1242 | 4 |
+| Routed, Hkv 8 | 366 | 2.001 | 1.360 | 1.471× | 1.208× | 366 | 0 |
+| Forced fan-in | 882 | 2.258 | 1.469 | 1.537× | 0.974× | 876 | 4 |

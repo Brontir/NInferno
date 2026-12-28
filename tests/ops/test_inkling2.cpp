@@ -545,7 +545,10 @@ int main() {
     failures += attention_case(8, 8, 111u, KvLayout::Ring);   // a ring of window + chunk - 1 slots
     failures += attention_case(0, 128, 121u, KvLayout::Ring); // every distance biased
     failures += attention_case(8, 8, 131u, KvLayout::Images); // two sequences, a ring image each
-    failures += attention_case(0, 64, 141u, KvLayout::Paged); // two sequences in a page pool
+    failures += attention_case(0, 64, 141u, KvLayout::Paged);
+    failures += attention_case(0, 33, 143u, KvLayout::Paged, 1);
+    failures += attention_case(0, 11, 144u, KvLayout::Ring, 7);
+    failures += attention_case(0, 17, 145u, KvLayout::Ring, 13); // two sequences in a page pool
     // 48 queries: enough blocks without key splits (the one-split path writes the output itself).
     failures += attention_case(0, 64, 151u, KvLayout::Ring, 48);
     std::cout << (failures ? "FAIL" : "OK") << " inkling2\n";
