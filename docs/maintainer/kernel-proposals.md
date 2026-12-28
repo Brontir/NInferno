@@ -2314,3 +2314,25 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 3.477 → 2.711 | 28.140 → 8.428 | 2.831× | 1.050× |
 
 - **Decision.** Use the existing recurrent route only, on 2–4 steps and 2 or more tokens. Up to six expanded columns all batches and value widths are eligible. Beyond six columns and below 16 use at least two sequences and at most half the padded depth. This retains the staged path for a single long row or dense value states. The ungated pilot reached 0.804× on those rows. Trying a rolling prefetch lowered the pilot minimum to 0.790×. A fresh sweep exercises all measured active regimes on 8 through 64 heads.
+
+### W3F16. Advance committed GDP state without materializing query products
+- **Regime and cost law.** The recurrent-route GDP commit expands Q/K/V and recomputes all query readouts even though only committed state survives. Use a transition-only state kernel that consumes just K,V and the two gate planes and can read a distinct source slot. Keep state precision, padded value rows and the chunked route unchanged.
+- **Frozen prediction.** 1.1–2.5× for short commit spans, even in-place. Compare against strongest direct GDN and the distinct-state API, independent of any avoided copy. Require exact full-state agreement across all retained rows.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Follow-up prediction.** Single-row verification and longer commits exposed the cost of the dynamic recurrence loop on a few newer GPUs. Issue the next key, value and gates before the current transition. Also try a statically bounded transition-only window for 2–6 steps, where the direct control uses register staging. Expect another 1.05× on latency-limited rows. Exclude any persistently slower group.
+- **Observed.** 1.276× geometric mean over 540 GPU and shape pairs. Minimum 1.062×. Before uses the strongest distinct- or same-state GDN call with a register-resident 2–6 token window (320b16acf). After is the transition-only call. Expansion and any preliminary device copy are excluded from both sides. The reported gain assumes that the old call also reads the source directly.
+- **Method.** CUDA Graph replays of 12 calls per sample when B<4 and four otherwise. State reset outside the timed interval. Test fresh state before timing, including all untouched slots and any output padding. The sweeps use normal stream ordering. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H16 S2 in-place in μs | H32 S4 distinct in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.755 → 3.157 | 7.765 → 5.803 | 1.332× | 1.062× |
+| RTX 2080 Ti | 3.255 → 2.693 | 7.253 → 5.272 | 1.307× | 1.081× |
+| RTX 3090 | 3.072 → 2.731 | 6.272 → 4.459 | 1.299× | 1.076× |
+| RTX 4060 Ti | 2.987 → 2.560 | 7.168 → 4.992 | 1.342× | 1.082× |
+| RTX 4070 Ti | 2.470 → 2.063 | 5.090 → 3.665 | 1.327× | 1.130× |
+| RTX 4070 Ti SUPER | 2.407 → 2.133 | 4.864 → 3.755 | 1.262× | 1.111× |
+| RTX 4090 | 1.899 → 1.707 | 3.450 → 2.709 | 1.215× | 1.070× |
+| RTX 5070 Ti | 2.219 → 2.048 | 4.267 → 3.413 | 1.228× | 1.076× |
+| RTX 5090 | 1.871 → 1.651 | 2.886 → 2.375 | 1.183× | 1.087× |
+
+- **Decision.** Use the specialized state advance for the 2–6 step register window. The simple runtime-length candidate reached 0.865× and an extra prefetch stage reached 0.824× on longer sequences. Keep the general recurrence for those cases. A separate sweep on 8–64 heads confirms the final register window for both source arrangements.

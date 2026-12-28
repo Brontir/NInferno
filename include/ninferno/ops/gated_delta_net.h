@@ -180,4 +180,12 @@ struct GdpPlanes {
 [[nodiscard]] bool try_gdp_verify(const GdpPlanes& in, const Tensor& states, const Tensor& slots,
                                   int steps, int value_dim, Tensor& out, cudaStream_t stream);
 
+// State-only GDP commit. K and V are BF16 [128,H,T], g and beta are
+// FP32 [H,T]. Advance the normalized recurrent state [128,128,H] FP32
+// without evaluating any queries. Input and output states may be
+// identical or disjoint. Unsupported calls leave the destination untouched.
+[[nodiscard]] bool try_gdp_commit(const Tensor& k, const Tensor& v, const Tensor& g,
+                                  const Tensor& beta, const Tensor& source, Tensor& destination,
+                                  cudaStream_t stream);
+
 } // namespace ninferno::ops

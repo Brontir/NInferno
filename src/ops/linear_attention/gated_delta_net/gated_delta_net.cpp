@@ -328,4 +328,21 @@ bool try_gdp_verify(const GdpPlanes& in, const Tensor& states, const Tensor& slo
     return true;
 }
 
+bool try_gdp_commit(const Tensor& k, const Tensor& v, const Tensor& g, const Tensor& beta,
+                    const Tensor& source, Tensor& destination, cudaStream_t stream) {
+    const int h = k.ne[1], t = k.ne[2];
+    if (h <= 0 || t < 2 || t > 6 || !takes_recurrent_path(t) ||
+        !gdp_tensor(k, DType::BF16, 128, h, t) || !aligned_to(k.data, 8) ||
+        !gdp_tensor(v, DType::BF16, 128, h, t) || !gdp_tensor(g, DType::FP32, h, t) ||
+        !gdp_tensor(beta, DType::FP32, h, t) || !gdp_tensor(source, DType::FP32, 128, 128, h) ||
+        !aligned_to(source.data, 16) || !gdp_tensor(destination, DType::FP32, 128, 128, h) ||
+        !aligned_to(destination.data, 16) ||
+        (source.data != destination.data && overlaps(source, destination)) ||
+        overlaps(destination, k) || overlaps(destination, v) || overlaps(destination, g) ||
+        overlaps(destination, beta))
+        return false;
+    detail::gated_delta_net::launch_gdp_commit(k, v, g, beta, source, destination, stream);
+    return true;
+}
+
 } // namespace ninferno::ops
