@@ -369,9 +369,9 @@ std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
         (device_class().compute_capability() < 89 || p.k % 512 != 0)) {
         return std::nullopt;
     }
-    // Nor on Ampere for a gate and an up matrix, on 8 bits either: RTX 3060, 12288x4096, -3 and +4 %
-    // at 24 and 32 tokens, where the plain calls are 7 to 21 % ahead. RTX 3090, Gemma 4 12B at eight
-    // requests: 110.6 tok/s without the tile, 110.2 with it on every matrix, 113.7 so.
+    // Nor on Ampere for a gate and an up matrix, on 8 bits either: RTX 3060, 12288x4096, -3 and +4
+    // % at 24 and 32 tokens, where the plain calls are 7 to 21 % ahead. RTX 3090, Gemma 4 12B at
+    // eight requests: 110.6 tok/s without the tile, 110.2 with it on every matrix, 113.7 so.
     if (p.qtype == QType::NVFP4 && p.epilogue == Epilogue::SwiGlu &&
         device_class().compute_capability() < 89) {
         return std::nullopt;
