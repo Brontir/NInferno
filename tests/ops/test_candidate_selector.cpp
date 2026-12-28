@@ -564,6 +564,7 @@ int run(bool ties = false, bool dependent = false) {
     };
 
     int failures = 0;
+    std::vector<float> first_row_q;
     for (int batch_size = 1; batch_size <= kMaxBatch; ++batch_size) {
         const std::size_t draft_count = static_cast<std::size_t>(batch_size) * kSteps;
         const std::size_t q_count     = draft_count * kCandidates;
@@ -599,6 +600,18 @@ int run(bool ties = false, bool dependent = false) {
                                  std::vector<std::int32_t>(expected.drafts.begin(),
                                                            expected.drafts.begin() + draft_count));
         const std::vector<float> actual_q = from_device<float>(q_device.data(), q_count);
+        // A wider batch can switch the lattice to paired transitions.
+        // Row zero's candidates, predecessor and RNG key do not change.
+        if (kSteps >= 5) {
+            if (batch_size == 1) {
+                first_row_q = actual_q;
+            } else {
+                failures += verify_exact(
+                    (label + " first-row q").c_str(),
+                    std::vector<float>(actual_q.begin(), actual_q.begin() + first_row_q.size()),
+                    first_row_q);
+            }
+        }
         std::vector<double> actual_q_double(actual_q.begin(), actual_q.end());
         failures += verify_pointwise(
             label + " proposal_q", actual_q_double,

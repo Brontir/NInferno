@@ -235,6 +235,22 @@ __global__ __launch_bounds__(512) void selector_prepared_walk_kernel(DeviceArgs 
     }
 }
 
+__device__ __forceinline__ void write_transition(const DeviceArgs& a, float* edges,
+                                                 const float* scores, int batch, int step, int p,
+                                                 int column, int lane) {
+    const auto config = row_config(a, batch);
+    const float edge  = lane < kCandidates ? scores[lane] : -CUDART_INF_F;
+    // The counter depends on step, not on earlier decisions. Only
+    // the realized path will expose this distribution and choice.
+    const int selected = draw_rank(edge, config.temperature, config.seed, a.positions[batch] + step,
+                                   edges + (column * kCandidates + p) * kCandidates);
+    // Position zero has one predecessor. Use its fifteen unused
+    // probability rows for the at-most-fifteen rows of rank choices.
+    if (lane == 0)
+        edges[batch * a.steps * kCandidates * kCandidates + (step + 1) * kCandidates + p] =
+            static_cast<float>(selected);
+}
+
 template <bool Generic, Codec Fixed = Codec::Bf16>
 __global__ __launch_bounds__(512, 2) void selector_lattice_kernel(DeviceArgs a, float* edges) {
     // The anchor owns just one state. Subsequent steps have one
@@ -247,21 +263,64 @@ __global__ __launch_bounds__(512, 2) void selector_lattice_kernel(DeviceArgs a, 
     if (threadIdx.x == 0)
         shared.predecessor = step == 0 ? a.anchors[batch] : a.ids[(column - 1) * kCandidates + p];
     score_row<Generic, Fixed>(a, column, shared);
-    if (threadIdx.x < 32) {
-        const int lane    = threadIdx.x;
-        const auto config = row_config(a, batch);
-        const float edge  = lane < kCandidates ? shared.edge[lane] : -CUDART_INF_F;
-        // The counter depends on step, not on earlier decisions. Only
-        // the realized path will expose this distribution and choice.
-        const int selected =
-            draw_rank(edge, config.temperature, config.seed, a.positions[batch] + step,
-                      edges + (column * kCandidates + p) * kCandidates);
-        // Position zero has one predecessor. Use its fifteen unused
-        // probability rows for the at-most-fifteen rows of rank choices.
-        if (lane == 0)
-            edges[batch * a.steps * kCandidates * kCandidates + (step + 1) * kCandidates + p] =
-                static_cast<float>(selected);
+    if (threadIdx.x < 32)
+        write_transition(a, edges, shared.edge, batch, step, p, column, threadIdx.x);
+}
+
+// One candidate warp reuses its successor across two predecessor
+// products. A separate warp draws each resulting distribution.
+template <int Tile, Codec Fixed>
+__global__ __launch_bounds__(512, 1) void selector_transition_tile_kernel(DeviceArgs a,
+                                                                          float* edges) {
+    constexpr int groups = kCandidates / Tile;
+    const int item = blockIdx.x, batch = blockIdx.y;
+    const int step   = (item + groups - 1) / groups;
+    const int first  = item == 0 ? 0 : ((item - 1) % groups) * Tile;
+    const int count  = item == 0 ? 1 : Tile;
+    const int column = batch * a.steps + step;
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int token   = a.ids[column * kCandidates + warp];
+    const float unary = a.unary[column * kCandidates + warp];
+    float successor[kRank / 32];
+#pragma unroll
+    for (int r = lane; r < kRank; r += 32) {
+        if constexpr (Fixed == Codec::Bf16)
+            successor[r / 32] =
+                __bfloat162float(a.successor[static_cast<std::int64_t>(token) * kRank + r]);
+        else
+            successor[r / 32] = read_codebook<Fixed>(a.successor_args, Fixed, token, r);
     }
+    __shared__ float product[Tile][kRank], scores[Tile][kCandidates];
+#pragma unroll
+    for (int i = tid; i < Tile * kRank; i += 512) {
+        const int p = i / kRank, r = i % kRank;
+        if (p < count) {
+            const int prior =
+                step == 0 ? a.anchors[batch] : a.ids[(column - 1) * kCandidates + first + p];
+            float factor;
+            if constexpr (Fixed == Codec::Bf16)
+                factor =
+                    __bfloat162float(a.predecessor[static_cast<std::int64_t>(prior) * kRank + r]);
+            else
+                factor = read_codebook<Fixed>(a.predecessor_args, Fixed, prior, r);
+            product[p][r] = factor * __bfloat162float(a.hidden[column * kRank + r]);
+        }
+    }
+    __syncthreads();
+#pragma unroll
+    for (int p = 0; p < Tile; ++p) {
+        if (p < count) {
+            float sum = 0;
+#pragma unroll
+            for (int r = lane; r < kRank; r += 32)
+                sum = fmaf(product[p][r], successor[r / 32], sum);
+            sum = warp_reduce_sum(sum);
+            if (lane == 0) scores[p][warp] = unary + sum;
+        }
+    }
+    __syncthreads();
+    if (warp < count)
+        write_transition(a, edges, scores[warp], batch, step, first + warp, column, lane);
 }
 
 __global__ __launch_bounds__(32) void selector_lattice_walk_kernel(DeviceArgs a,
@@ -327,8 +386,20 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
             selector_walk_kernel<Generic, Fixed><<<batch, 512, 0, stream>>>(args);
         } else {
             auto* edges = static_cast<float*>(workspace.edges.data);
-            const dim3 grid(1 + (args.steps - 1) * kCandidates, batch);
-            selector_lattice_kernel<Generic, Fixed><<<grid, 512, 0, stream>>>(args, edges);
+            constexpr int tile   = 2;
+            constexpr int groups = kCandidates / tile;
+            const int pair_tiles = (args.steps - 1) * groups;
+            // Grouping trades active blocks for reuse. Static quantized
+            // books also eliminate a full successor decode per pair.
+            const bool paired =
+                (!Generic || Fixed != Codec::Bf16) && pair_tiles * batch >= (Generic ? 128 : 384);
+            if (paired) {
+                const dim3 grid(1 + pair_tiles, batch);
+                selector_transition_tile_kernel<tile, Fixed><<<grid, 512, 0, stream>>>(args, edges);
+            } else {
+                const dim3 grid(1 + (args.steps - 1) * kCandidates, batch);
+                selector_lattice_kernel<Generic, Fixed><<<grid, 512, 0, stream>>>(args, edges);
+            }
             CUDA_CHECK(cudaGetLastError());
             selector_lattice_walk_kernel<<<batch, 32, 0, stream>>>(args, edges);
         }

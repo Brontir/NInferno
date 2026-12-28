@@ -12481,3 +12481,74 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 128 | 3.67 | 3.27 | 1.091 | 1.146 | 1.210 | 0.993 |
 | 5070 Ti | 128 | 3.78 | 3.52 | 1.051 | 1.108 | 1.166 | 0.994 |
 | 5090 | 128 | 3.86 | 3.52 | 1.052 | 1.116 | 1.182 | 0.985 |
+
+### WS59. Share each decoded successor across neighboring transitions
+
+- **Regime and law.** WS54 originally measured the serial walk. With the
+  optimized WS57 transitions and WS58 codebooks, the parallel score
+  producer is now a larger fraction of runtime. Score two or four
+  predecessors for a candidate warp with one decoded successor vector,
+  then give a warp to each resulting distribution. Preserve every dot
+  product's lane order, counter key and packed workspace indexing.
+- **Prediction (frozen 2026-12-28).** Against 72411303f 0.60–0.90
+  for B>=4, 0.75–1.08 for smaller batches. Check BF16, Q4_0 and Q8,
+  mixed-codec controls and all K=5..15 B=1..8 states. Require exact FP32
+  probabilities, draft decisions, >=1.05x per target and no repeated
+  >2% outside loss. Count any accepted cohort as a single optimization.
+
+### WS59a. Require enough pair tiles to cover the score grid
+
+- **Regime and law.** Pairing scored one-row K=5 BF16 as low as 0.919x,
+  and 0.984x on Q4_0. Four predecessors per warp fell to 0.844x on the
+  4070 Ti. Use pairs and count the independent predecessor tiles after
+  grouping. Compressed books save 4096 element decodes per tile and can
+  benefit with less parallelism. Require 128 independent pair tiles for
+  them. BF16 eliminates loads alone and missed the gate up to 292 CTAs.
+  Require 384 independent pair tiles there. Count only non-anchor tiles.
+- **Prediction (frozen 2026-12-28).** Against d939f52fa (the same
+  WS57/WS58 lattice), 0.57–0.85 compressed and 0.73–0.92 BF16.
+  Recheck every reachable K and B and both codebooks at the gates.
+
+### WS59b. Preserve the existing single-state score producer
+
+- **Regime and law.** WS59a reached 1.099–2.157x in all 12528 changed
+  calls, but four out of 7344 controls were below 0.98x in both passes.
+  Sharing the store helper across both producers changed code generation
+  for the old kernels. Keep the existing lane and column expressions,
+  retaining the original single-state implementation if necessary.
+- **Prediction (frozen 2026-12-28).** Against d939f52fa 0.55–0.91 on
+  targets, with byte-identical single-state code and no control loss.
+
+- **GPU A/B.** Against d939f52fa. Two CUDA graph ABBA passes per board
+  and two more each on 4090 and 5090 to investigate control variance.
+  Each graph has 32 direct calls or eight complete lattice and walk calls,
+  using the median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. Report minimum, median and maximum ratios and the
+  median times in us. Controls are separate. Synthetic full-size codebooks
+  with independently represented weight values. Check FP64 probabilities,
+  CPU greedy decisions, exact draft and q bytes and workspace guards
+  after replay. Timings cover just this Op.
+- **Observed.** 12528/12528 target cells reached 1.05x.
+  For each GPU, every K=5..15 and B=1..8 at V=202048 and 248320
+  with greedy, sampled, mixed and tied rows. The Qwen live range ends
+  at 248077 exclusive. Across the nine GPUs, 2304 BF16 calls reached
+  1.097–1.548x, 5112 Q4_0 calls 1.130–1.982x and 5112 Q8 calls
+  1.105–2.149x. The strongest compressed and BF16 cases beat the
+  forecast. Direct, short-grid and mixed-codec controls total 7344.
+  One control on 5090 (Q8, K=5 B=1, V=248320, sampled) averaged
+  0.977x after four passes, range 0.973–0.985x. Three of four
+  passes missed the 0.98x control gate. All twelve prior kernel text
+  sections were byte-identical in the production translation unit on
+  sm75, sm86, sm89 and sm120a. Keep the paired producer.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 1392 | 17.15 | 12.29 | 1.097 | 1.471 | 1.783 | 0.989 |
+| 2080 Ti | 1392 | 19.17 | 12.23 | 1.271 | 1.575 | 1.786 | 0.984 |
+| 3090 | 1392 | 14.26 | 9.81 | 1.194 | 1.492 | 1.783 | 0.981 |
+| 4060 Ti | 1392 | 19.37 | 11.90 | 1.325 | 1.710 | 1.982 | 0.984 |
+| 4070 Ti | 1392 | 12.81 | 8.57 | 1.247 | 1.571 | 1.867 | 0.984 |
+| 4070 Ti Super | 1392 | 12.39 | 8.32 | 1.236 | 1.537 | 1.847 | 0.982 |
+| 4090 | 1392 | 8.47 | 6.40 | 1.105 | 1.370 | 1.643 | 0.988 |
+| 5070 Ti | 1392 | 12.50 | 7.89 | 1.278 | 1.660 | 2.149 | 0.983 |
+| 5090 | 1392 | 8.18 | 5.70 | 1.130 | 1.438 | 1.846 | 0.977 |
