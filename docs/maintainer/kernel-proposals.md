@@ -2271,3 +2271,80 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### WS69. Gather DFlash context prefixes in contiguous projection planes
+
+- **Regime and law.** The Dense loader tries splitting the drafter's
+  feature projection into one matrix per tapped layer. Its next
+  round gathers ragged prefixes, then copies each tap out of that
+  compact tensor into the same contiguous projection scratch.
+  Gather each plane directly in the order the individual matrix
+  expects. Each CTA writes only its own packet. This removes L
+  launches and 4 * H * W * B * L bytes of transfers for L taps.
+  Count and position metadata remain shared between all planes.
+- **Prediction (frozen 2026-12-28).** Against the existing gather
+  plus WS65c pitched copies, expect 0.18–0.48x elapsed for 3..8
+  taps at short widths, 0.38–0.72x on taller batches. Include
+  2-tap cases, aligned and gapped lane pitches, all-zero, full and
+  partial counts, widths 2..16 and 1..8 requests. Use the same
+  reusable row scratch in the timed reference and materialize
+  every plane separately for the exact byte check. Require 1.05x
+  per target and identical metadata, BF16 words and guards after
+  capture and replay. Check displaced inputs separately.
+- **Observed.** First candidate reached 1.613–9.003x for 6804/6804
+  reused cells. At 5070 Ti W=2 B=1 L=2 three single-call cold
+  comparisons measured 4.096 vs 4.096 us. Several plain-layout
+  controls also read below 0.98x with identical old device code.
+- **WS69b prediction (frozen 2026-12-28).** Keep the original
+  plain-layout signature and move the shared implementation into
+  an inline helper. Only the planar entry needs the new tile
+  argument. Expect unchanged planar speed, with fewer control
+  excursions if the new launch argument explains them. Include
+  an identical-kernel control and rotate independent input and
+  output buffers after 128 MiB displacement to resolve single-call
+  ties. Expect 0.33–0.80x elapsed for the rotated comparison.
+- **Observed.** WS69b reached 1.608–8.981x reused and 1.104–8.689x
+  rotating. One 5090 single cold call tied. Plain controls still
+  reached 0.932x, the identical-kernel comparison 0.880x. Restoring
+  the ABI alone did not remove the excursions. The shared helper
+  changed the plain kernel's instructions on sm120a.
+- **WS69c prediction (frozen 2026-12-28).** Keep the original
+  plain entry and body unchanged. Specialize the planar kernel
+  separately and retain its indexing. Expect identical plain
+  kernel instructions, the same 1.1x or better on rotating
+  planes and a few possible ties for very short cold calls.
+
+- **GPU A/B.** Against be4cf0f8b plus WS65c copies. CPU oracle
+  for every plane and metadata word, eager reference and graph
+  replay, with guard checks. Two CUDA graph ABBA passes per board,
+  nine event samples per arm after warm-up, median per arm. Reuse
+  eight calls per graph through 16 columns and four beyond, then
+  independently rotate 4..16 buffer sets after displacing 128 MiB.
+  Also compare one call after displacement. H=1152..8192, L=2/3/5/8,
+  W=2/8/16, B=1/4/8 with seeded synthetic BF16 patterns. Divide
+  mean A by mean B per cell. Ratios and median times below cover
+  reuse and rotation. Times are in us. Public tests also change
+  both the inputs and lane map on replay.
+- **Observed.** 9072/9072 target cells reached 1.05x.
+  Reused inputs reached 6804/6804 1.612–8.710x, rotated inputs
+  2268/2268 1.102–8.445x. Small cases exceeded the
+  forecast because each avoided copy also removed a launch.
+  The extra single-call cold test reached
+  2266/2268 1.000–4.333x. All misses tied at 4.096 us.
+  Plain-layout controls have 64/567 below 0.98x (min 0.906x).
+  A separate comparison calling the same reference on both arms
+  has 42/567 below 0.98x (min 0.869x). Both medians are
+  1.000x. Original plain signature, body and compiled text on
+  sm75/86/89/120a are unchanged.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 1008 | 9.22 | 2.69 | 1.559 | 2.918 | 8.385 | 0.953 |
+| 2080 Ti | 1008 | 7.20 | 2.02 | 1.467 | 2.901 | 8.710 | 0.953 |
+| 3090 | 1008 | 6.90 | 2.03 | 1.575 | 2.858 | 7.934 | 0.960 |
+| 4060 Ti | 1008 | 6.64 | 2.17 | 1.102 | 2.561 | 8.000 | 0.963 |
+| 4070 Ti | 1008 | 5.76 | 1.79 | 1.147 | 2.696 | 8.000 | 0.973 |
+| 4070 Ti Super | 1008 | 5.89 | 1.86 | 1.199 | 2.704 | 7.367 | 0.954 |
+| 4090 | 1008 | 5.83 | 1.75 | 1.281 | 2.900 | 7.832 | 0.942 |
+| 5070 Ti | 1008 | 5.52 | 1.79 | 1.192 | 2.673 | 7.957 | 0.906 |
+| 5090 | 1008 | 5.36 | 1.60 | 1.583 | 3.000 | 8.060 | 0.926 |

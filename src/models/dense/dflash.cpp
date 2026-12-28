@@ -247,7 +247,8 @@ std::size_t DenseExecution::dflash_context_bytes(std::int32_t width, std::int32_
     if (!split_features_) {
         op = ops::linear_workspace_capacity_bytes(dw.feature_projection, 1, columns);
     } else if (compact_input) {
-        // A round's features through the split projection: a tap's rows at a time.
+        // Also cover an explicit append from interleaved features. Only that path still
+        // needs a tap's worth of contiguous scratch.
         bytes += carved(h * columns);
         op = slice_bytes(dw.feature_slices.front(), columns);
     }
@@ -383,12 +384,18 @@ void DenseExecution::project_features(WorkspaceArena& work, const Tensor& featur
                                       cudaStream_t stream) const {
     const auto& slices         = drafter_->weights().feature_slices;
     const std::int32_t h       = c_.hidden_size;
-    const std::int32_t columns = features.ne[1];
+    const std::int32_t columns = out.ne[1];
+    const bool planar          = features.ne[3] > 1;
     auto scope                 = work.scope();
-    Tensor rows                = work.alloc(DType::BF16, {h, columns});
+    Tensor rows;
+    if (!planar) rows = work.alloc(DType::BF16, {h, columns});
     for (const std::int32_t slot : tap_order_) {
         const Projection& slice = slices[static_cast<std::size_t>(slot)];
-        ops::copy_bf16_rows(features.slice(0, slot * h, h), rows, stream);
+        if (planar) {
+            rows = features.slice(3, slot, 1).view({h, columns});
+        } else {
+            ops::copy_bf16_rows(features.slice(0, slot * h, h), rows, stream);
+        }
         if (slot == tap_order_.front()) {
             project(work, rows, slice, out, stream);
         } else {
@@ -412,9 +419,12 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
     const std::int32_t kv_rows = dc.kv_heads * dc.head_dim;
     nvtx::ScopedRange range(nvtx::Name::DFlashContextAppend, nvtx::Category::DFlash,
                             static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(batch));
+    const bool planar = features.ne[3] > 1;
     if (width <= 0 || batch <= 0 || features.dtype != DType::BF16 ||
-        features.ne[0] != (projected ? c_.hidden_size : traits_.draft_feature_rows) ||
-        (projected && batch != 1) || features.ne[3] != 1 ||
+        features.ne[0] != (projected || planar ? c_.hidden_size : traits_.draft_feature_rows) ||
+        (projected && batch != 1) ||
+        (planar && (projected || !split_features_ || width > dc.sliding_window ||
+                    features.ne[3] != static_cast<std::int32_t>(dc.taps.size()))) ||
         !features.is_contiguous() || positions.dtype != DType::I32 || positions.ne[0] != width ||
         positions.ne[1] != batch || !positions.is_contiguous() ||
         commit_counts.dtype != DType::I32 || commit_counts.ne[0] != batch ||
@@ -447,7 +457,8 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
     const std::int32_t first   = drafter_full_layers_ == 0 ? skipped : 0;
     const std::int32_t kept    = width - first;
     const std::int32_t columns = kept * batch;
-    const Tensor input         = features.slice(1, first, kept).view({features.ne[0], columns});
+    const Tensor input =
+        planar ? features : features.slice(1, first, kept).view({features.ne[0], columns});
     Tensor projection;
     if (projected) {
         projection = input;
@@ -778,7 +789,13 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         // prefill, which appended the whole prompt) join the drafter's context.
         work.reset();
         {
-            Tensor compact = work.alloc(DType::BF16, {features, width, b});
+            // The split projection consumes one [H, width * B] matrix per tap. Gather
+            // in that order while resolving lane ownership and padding the prefix.
+            const auto& dc  = drafter_->config();
+            const auto taps = static_cast<std::int32_t>(dc.taps.size());
+            Tensor compact  = split_features_ && width <= dc.sliding_window
+                                  ? work.alloc(DType::BF16, {c_.hidden_size, width, b, taps})
+                                  : work.alloc(DType::BF16, {features, width, b});
             ops::prepare_ragged_prefix(pending, active_lanes, context_starts, frontiers, compact,
                                        append_positions, append_counts, s);
             append_context(core, state.dflash, compact, append_positions, append_counts,

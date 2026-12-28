@@ -14,6 +14,10 @@ namespace ninferno::ops {
  * positions is contiguous I32 [W,B], and counts is I32 [B]. For N=ends[b]-starts[b], columns j<N
  * copy source[:,j,lanes[b]], use absolute position starts[b]+j, and publish counts[b]=N. The
  * physical tail j>=N is zero-filled and repeats the final live position (or starts[b] when N=0).
+ * Alternatively destination may be contiguous BF16 [H,W,B,L] for D = H * L and H a multiple
+ * of eight. Each destination[:,j,b,l] is the corresponding H-row slice of the compact column
+ * starting at l * H. Positions and counts are identical for both layouts. B and L are at most
+ * 65535, and W * B fits a signed 32-bit index.
  * The caller guarantees 0<=N<=W and 0<=lanes[b]<C. D must be divisible by eight and all BF16
  * column starts must be 16-byte aligned. Physical W is independent of the live prefix N.
  * The three outputs are pairwise non-overlapping and do not overlap any input. Read-only inputs
