@@ -1223,14 +1223,32 @@ __global__ void proposal_remap_token_ids_kernel(std::int32_t* proposal_tokens,
 }
 
 template <class Element>
-__global__ void speculative_place_scatter_hidden_kernel(std::int32_t* ids, Element* hidden,
-                                                        const std::int32_t* accepted,
-                                                        const std::int32_t* last_columns,
-                                                        const std::int32_t* destinations,
-                                                        Element* selected, Element* store, int rows,
-                                                        int cols) {
+struct SpeculativeFeatureLanes {
+    Element* data;
+    const std::int32_t* lanes;
+    std::int64_t stride;
+    int rows;
+    int first_block;
+};
+
+template <class Element, bool Features = false>
+__global__ void speculative_place_scatter_hidden_kernel(
+    std::int32_t* ids, Element* hidden, const std::int32_t* accepted,
+    const std::int32_t* last_columns, const std::int32_t* destinations, Element* selected,
+    Element* store, int rows, int cols, SpeculativeFeatureLanes<Element> features = {}) {
     const int batch = blockIdx.y;
-    const int row   = blockDim.x * blockIdx.x + threadIdx.x;
+    if constexpr (Features) {
+        if (blockIdx.x >= features.first_block) {
+            const int row = (blockIdx.x - features.first_block) * blockDim.x + threadIdx.x;
+            const int to = accepted[batch], from = last_columns[batch];
+            if (row >= features.rows || to == from) return;
+            Element* lane = features.data + features.lanes[batch] * features.stride;
+            lane[static_cast<std::int64_t>(to) * features.rows + row] =
+                lane[static_cast<std::int64_t>(from) * features.rows + row];
+            return;
+        }
+    }
+    const int row = blockDim.x * blockIdx.x + threadIdx.x;
     if (row >= rows) return;
     const int to = accepted[batch], from = last_columns[batch], dest = destinations[batch];
     const std::int64_t first = static_cast<std::int64_t>(batch) * cols;

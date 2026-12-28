@@ -58,6 +58,12 @@ void speculative_place_scatter_hidden_launch(Tensor& verify_ids, Tensor& hidden,
                                              const Tensor& destinations, Tensor& selected,
                                              Tensor& store, cudaStream_t stream);
 
+void speculative_place_scatter_features_launch(Tensor& verify_ids, Tensor& hidden,
+                                               const Tensor& accepted, const Tensor& last_columns,
+                                               const Tensor& destinations, Tensor& selected,
+                                               Tensor& store, Tensor& features, const Tensor& lanes,
+                                               cudaStream_t stream);
+
 void speculative_select_scatter_hidden_launch(const Tensor& hidden, const Tensor& selectors,
                                               const Tensor& destinations, Tensor& selected,
                                               Tensor& store, cudaStream_t stream);

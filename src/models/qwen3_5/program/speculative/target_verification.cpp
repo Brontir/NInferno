@@ -48,14 +48,18 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
     if (frame.side_drafts != nullptr) {
         // An accepted side draft takes its place in the row's text, where the drafter, the
         // continuation and the next rounds read it.
-        ops::speculative_place_scatter_hidden(frame.ids, frame.target_hidden, frame.accepted_drafts,
-                                              frame.side_drafts->last_columns,
-                                              frame.state_destination_slots, frame.selected_hidden,
-                                              continuation_hidden_store, execution.device.stream);
-        if (frame.feature_sink != nullptr) {
-            ops::speculative_place_side_columns(
+        if (frame.feature_sink) {
+            ops::speculative_place_scatter_features(
+                frame.ids, frame.target_hidden, frame.accepted_drafts,
+                frame.side_drafts->last_columns, frame.state_destination_slots,
+                frame.selected_hidden, continuation_hidden_store,
                 *frame.feature_sink->batch_features, *frame.feature_sink->batch_lanes,
-                frame.accepted_drafts, frame.side_drafts->last_columns, execution.device.stream);
+                execution.device.stream);
+        } else {
+            ops::speculative_place_scatter_hidden(
+                frame.ids, frame.target_hidden, frame.accepted_drafts,
+                frame.side_drafts->last_columns, frame.state_destination_slots,
+                frame.selected_hidden, continuation_hidden_store, execution.device.stream);
         }
         card.move_text_keys(frame.kv_table_rows, frame.side_drafts->moved_from,
                             frame.side_drafts->moved_to);
