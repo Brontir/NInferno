@@ -1,7 +1,7 @@
 // causal_kv_move against a host copy of the pools: every KV storage, one layer and more layers
 // than a launch takes, moves inside a page and across its edge, a row that moves nothing. The
 // planes afterwards are the planes before with exactly the rows of from[b] copied to to[b]. Run
-// twice from one graph, the second time with other rows.
+// three times from one graph, changing the rows and finally masking them all.
 #include "ninferno/ops/softmax_attention.h"
 
 #include "core/decode_graph.h"
@@ -42,10 +42,11 @@ struct Plane {
     GuardedDeviceBuffer device;
 };
 
-int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t seed) {
-    const std::string label = "storage " + std::to_string(static_cast<int>(storage)) + ", " +
-                              std::to_string(layer_count) + " layers of " + std::to_string(heads) +
-                              " heads";
+int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t seed,
+             int head_dim = kD256KVCacheHeadDim) {
+    const std::string label =
+        "D" + std::to_string(head_dim) + ", storage " + std::to_string(static_cast<int>(storage)) +
+        ", " + std::to_string(layer_count) + " layers of " + std::to_string(heads) + " heads";
     std::mt19937 rng(seed);
     std::vector<int> physical(kPages);
     std::iota(physical.begin(), physical.end(), 0);
@@ -54,7 +55,7 @@ int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t s
     const std::vector<int> bindings = {2, 0, 3};
     auto device_tables = upload(tables), device_rows = upload(bindings);
 
-    const PagedKVStorageLayout layout = paged_kv_storage_layout(storage, kD256KVCacheHeadDim);
+    const PagedKVStorageLayout layout = paged_kv_storage_layout(storage, head_dim);
     std::vector<std::vector<Plane>> planes(static_cast<std::size_t>(layer_count));
     std::vector<PagedKVBatchLayerView> layers;
     for (auto& layer : planes) {
@@ -77,7 +78,7 @@ int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t s
         view.k_scale_pages = add(layout.key.scale_dtype, layout.key.scale_leading_extent);
         view.v_scale_pages = add(layout.value.scale_dtype, layout.value.scale_leading_extent);
         view.block_tables  = Tensor(device_tables.data(), DType::I32, {kPagesPerRow, kRows});
-        view.head_dim      = kD256KVCacheHeadDim;
+        view.head_dim      = head_dim;
         view.num_kv_heads  = heads;
         view.storage       = storage;
         layers.push_back(view);
@@ -93,9 +94,10 @@ int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t s
     });
     graph.instantiate(definition);
     int failures = 0;
-    for (int pass = 0; pass < 2; ++pass) {
-        const std::vector<int> from =
-            pass == 0 ? std::vector<int>{139, -1, 66} : std::vector<int>{-1, 72, 130};
+    for (int pass = 0; pass < 3; ++pass) {
+        const std::vector<int> from = pass == 2   ? std::vector<int>{-1, -1, -1}
+                                      : pass == 0 ? std::vector<int>{139, -1, 66}
+                                                  : std::vector<int>{-1, 72, 130};
         const std::vector<int> to =
             pass == 0 ? std::vector<int>{127, -1, 63} : std::vector<int>{-1, 69, 129};
         device_from.copy_from_host(from.data(), device_from.bytes());
@@ -178,6 +180,9 @@ int main() {
         failures += run_case(storage, 3, 8, seed++);
         failures += run_case(storage, 115, 1, seed++);
     }
+    failures += run_case(KvCacheStorage::Int8Group64, 2, 3, seed++, 128);
+    failures += run_case(KvCacheStorage::BFloat16, 2, 3, seed++, 128);
+    failures += run_case(KvCacheStorage::BFloat16, 2, 3, seed++, 96);
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " causal_kv_move (" << failures
               << " failures)\n";
     return failures == 0 ? 0 : 1;

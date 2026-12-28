@@ -54,4 +54,27 @@ void mtp_prepare_next_round(const Tensor& verify_ids, const Tensor& next_anchors
                             Tensor& ar_valid_columns, std::int32_t max_context,
                             std::int32_t draft_depth, cudaStream_t stream);
 
+// Optional work alongside a depth-limited MTP transition. The BF16 hidden state
+// is [D,T,B]. Select column selectors[b] into selected[:,b] and store it at
+// store[:,destinations[b]]. A side draft can select a column different from
+// accepted[b]. Indices are contiguous I32 [B], selectors in [0,T), destinations
+// distinct in [0,C). The BF16 [D,B] selected and [D,C] store are contiguous and
+// disjoint from all other inputs and outputs. No workspace.
+struct MtpContinuation {
+    const Tensor& hidden;
+    const Tensor& selectors;
+    const Tensor& destinations;
+    Tensor& selected;
+    Tensor& store;
+};
+
+void mtp_prepare_next_round(const Tensor& verify_ids, const Tensor& next_anchors,
+                            const Tensor& accepted, const Tensor& updated_frontiers,
+                            const Tensor& remaining_budgets, const Tensor& licensed_counts,
+                            const Tensor& rope_deltas, Tensor& alignment_ids, Tensor& next_extents,
+                            Tensor& ar_positions, Tensor& ar_rope_positions,
+                            Tensor& ar_valid_columns, std::int32_t max_context,
+                            std::int32_t draft_depth, const MtpContinuation* continuation,
+                            cudaStream_t stream);
+
 } // namespace ninferno::ops

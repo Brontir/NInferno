@@ -130,18 +130,15 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
     auto scope               = work_.scope();
     // Each column's input is [target embedding of its token; its hidden state].
     Tensor input = work_.alloc(DType::BF16, {2 * b, batch});
-    if (batch == 1) {
-        // One column: its embedding is the input's first half, so it is written where it is
-        // read. The copy was a node of the step's graph with nothing running around it (two
-        // copies: 2.4 us of a step).
-        Tensor embedded(input.data, DType::BF16, {b, 1});
+    const Tensor carry = hidden_in.view({b, batch});
+    if (!ops::try_embedding_with_hidden(tokens, target_.weights().token_embedding, carry,
+                                        target_.config().embedding_scale, input, s)) {
+        Tensor embedded = batch == 1 ? Tensor(input.data, DType::BF16, {b, 1})
+                                     : work_.alloc(DType::BF16, {b, batch});
         target_.embed(tokens, embedded, s);
-    } else {
-        Tensor embedded = work_.alloc(DType::BF16, {b, batch});
-        target_.embed(tokens, embedded, s);
-        ops::copy_bf16_rows(embedded, input.slice(0, 0, b), s);
+        if (batch > 1) ops::copy_bf16_rows(embedded, input.slice(0, 0, b), s);
+        ops::copy_bf16_rows(carry, input.slice(0, b, b), s);
     }
-    ops::copy_bf16_rows(hidden_in.view({b, batch}), input.slice(0, b, b), s);
     Tensor x  = work_.alloc(DType::BF16, {h, batch});
     Tensor hn = work_.alloc(DType::BF16, {h, batch});
     project(input, dw.pre_projection, x, work_, s);

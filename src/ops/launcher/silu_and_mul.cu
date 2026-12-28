@@ -37,7 +37,33 @@ bool can_use_dim0_split_fast_path(const Tensor& gate, const Tensor& up, const Te
 void silu_and_mul_launch(const Tensor& gate, const Tensor& up, Tensor& out, cudaStream_t stream) {
     const std::int64_t n = out.numel();
     constexpr int kBlock = 128;
-    if (!gate.is_contiguous() || !up.is_contiguous()) {
+    const bool flat      = gate.is_contiguous() && up.is_contiguous();
+    const auto aligned =
+        aligned_to(gate.data, 16) && aligned_to(up.data, 16) && aligned_to(out.data, 16);
+    const bool sliced = !flat && can_use_dim0_split_fast_path(gate, up, out) &&
+                        gate.ne[0] % 8 == 0 && gate.nb[1] % 16 == 0 && up.nb[1] % 16 == 0;
+    // Tiny grids do not amortize the eight-wide pack setup.
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 75
+    // NINFERNO-SPECIAL(arch:sm70): pack setup on Volta only pays off when the
+    // three planes have outgrown L2. Recheck with a different pack layout.
+    constexpr int kPackedMinElements = 2 * 1024 * 1024;
+#else
+    constexpr int kPackedMinElements = 256 * kBlock * 8;
+#endif
+    if (n >= kPackedMinElements && aligned && ((flat && n % 8 == 0) || sliced)) {
+        const std::int64_t packs = (flat ? n : gate.ne[0]) / 8;
+        const unsigned blocks    = static_cast<unsigned>(div_up(packs, std::int64_t(kBlock)));
+        for_each_token_slice(flat ? 1 : gate.ne[1], 1, [&](int first, int count) {
+            silu_and_mul_packed_kernel<<<dim3(blocks, count), kBlock, 0, stream>>>(
+                static_cast<const Bf16x8Pack*>(gate.data) + first * (gate.nb[1] / 16),
+                static_cast<const Bf16x8Pack*>(up.data) + first * (up.nb[1] / 16),
+                static_cast<Bf16x8Pack*>(out.data) + first * packs, packs, gate.nb[1] / 16,
+                up.nb[1] / 16);
+            CUDA_CHECK(cudaGetLastError());
+        });
+        return;
+    }
+    if (!flat) {
         if (can_use_dim0_split_fast_path(gate, up, out)) {
             const std::int64_t row_pairs          = gate.ne[0] / 2;
             constexpr std::int64_t kPairsPerBlock = kBlock * kSiluAndMulPairsPerThread;

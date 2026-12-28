@@ -1,0 +1,89 @@
+// Public embedding over the checkpoint codecs supported by the generic projection decoder.
+#include "core/format_facts.h"
+#include "ninferno/ops/embedding.h"
+#include "ops/op_tester.h"
+#include "ops/quantized_weight.h"
+
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace ninferno;
+using namespace ninferno::test;
+
+namespace {
+
+int gather(QType q, int d, int tokens, int leading = 0) {
+    constexpr int vocab = 19;
+    quantized_weight::PatternedWeightOptions options;
+    if (q == QType::NVFP4) {
+        options.weight_scale_divisor = 2.0F;
+        options.input_scale_divisor  = 1.0F;
+    }
+    const auto host = quantized_weight::make_patterned_weight(q, vocab, d, 1207U, options);
+    GuardedDeviceBuffer payload(host.payload.size());
+    payload.copy_from_host(host.payload.data(), host.payload.size());
+    const auto table = host.device_weight(payload.data());
+
+    std::vector<std::int32_t> ids(tokens);
+    std::vector<double> expected(static_cast<std::size_t>(d) * tokens);
+    for (int t = 0; t < tokens; ++t) {
+        ids[t] = (vocab - 1 + 11 * t) % vocab;
+        for (int j = 0; j < d; ++j) {
+            expected[static_cast<std::size_t>(t) * d + j] =
+                quantized_weight::logical_weight_fp64(host, ids[t], j);
+        }
+    }
+
+    GuardedDeviceBuffer indices(ids.size() * sizeof(std::int32_t));
+    indices.copy_from_host(ids.data(), indices.bytes());
+    GuardedDeviceBuffer output((expected.size() + leading) * sizeof(std::uint16_t));
+    output.fill(0x7d);
+    auto* data = static_cast<std::uint16_t*>(output.data()) + leading;
+    Tensor input(indices.data(), DType::I32, {tokens});
+    Tensor result(data, DType::BF16, {d, tokens});
+    ops::embedding(input, table, result, nullptr);
+    cuda_synchronize();
+
+    // Same BF16 final-rounding bound as the other quantized embedding tests.
+    const std::string name = std::string(format_facts(q).name) + " D" + std::to_string(d) + " T" +
+                             std::to_string(tokens);
+    const auto* label = name.c_str();
+    int errors        = verify_pointwise(label, from_device_bf16(data, expected.size()), expected,
+                                         PointwiseCriterion{0x1p-134, 0x1p-8});
+    errors += verify_exact(label, from_device<std::int32_t>(indices.data(), ids.size()), ids);
+    errors += verify_exact(label, from_device<std::uint8_t>(payload.data(), host.payload.size()),
+                           host.payload);
+    if (leading) {
+        errors += verify_exact(label, from_device<std::uint16_t>(output.data(), leading),
+                               std::vector<std::uint16_t>(leading, 0x7d7d));
+    }
+    return errors + indices.verify_guards(label) + payload.verify_guards(label) +
+           output.verify_guards(label);
+}
+
+} // namespace
+
+int main() {
+    if (cuda_unavailable()) {
+        std::cout << "SKIP: no usable CUDA device\n";
+        return 77;
+    }
+    int errors = 0;
+    for (const auto& f : kFormatFacts) {
+        // BF16, Q6, Q8 and row-BF16 FP8 have dedicated embedding routes.
+        if (!f.codec || f.q == QType::BF16 || f.q == QType::Q6_G64_FP16 ||
+            f.q == QType::Q8_G32_FP16 || f.q == QType::FP8_E4M3FN_ROW_BF16)
+            continue;
+        errors += gather(f.q, 768, 1);
+        errors += gather(f.q, 768, 342);
+    }
+    errors += gather(QType::GGML_Q4_K, 5120, 7, 1);
+    errors += gather(QType::GGML_IQ2_XS, 2048, 128, 2);
+    errors += gather(QType::Q3_G64_FP16, 130, 23);
+    errors += gather(QType::Q5_G64_FP16, 319, 3);
+    errors += gather(QType::Q4_G64_FP16, 8, 65536);
+    std::cout << (errors ? "FAIL" : "OK") << " generic embedding\n";
+    return errors ? 1 : 0;
+}

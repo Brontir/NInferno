@@ -241,6 +241,16 @@ int main() {
     failures += continuation_case(5, 3);
     failures += scatter_case(5120, {4, 0, 7, 2}, 9);
     failures += scatter_case(2048, {5, 1, 3}, 7);
+    failures += scatter_case(1032, {3, 2, 0}, 4);
+    failures += scatter_case(1024, {0, 2, 1}, 4);
+    // Exercise partial final packets at the one-tile boundary, and
+    // mapped layers on either side of the column and payload limits.
+    for (int rows : {1024, 1032, 1272, 1280, 2816, 5376}) {
+        for (int columns : {1, 16, 32, 33}) {
+            failures += copy_rows_case(3 * rows, rows, rows, columns);
+        }
+    }
+    for (int rows : {16'384, 16'392}) failures += copy_rows_case(2 * rows, rows, 8, 32);
     failures += copy_rows_case(33'280, 6'656, 13'312, 8);
     failures += copy_rows_case(53'248, 46'592, 6'656, 2);
     failures += copy_rows_case(24, 24, 0, 5);
@@ -254,6 +264,9 @@ int main() {
     failures += regroup_case(128, 16, 3, 1);  // Qwen3.8-27B: 16 key heads, 48 value heads
     failures += regroup_case(128, 16, 3, 23);
     failures += regroup_case(64, 4, 1, 2);
+    failures += regroup_case(128, 19, 3, 7);
+    failures += regroup_case(128, 16, 3, 170);
+    failures += regroup_case(128, 16, 3, 171);
     std::cout << (failures ? "FAIL" : "OK")
               << " scatter, extract_bf16_columns and regroup_bf16_heads\n";
     return failures ? 1 : 0;

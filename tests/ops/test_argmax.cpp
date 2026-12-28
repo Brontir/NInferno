@@ -160,6 +160,20 @@ int nan_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t t
         logits[static_cast<std::size_t>(physical_rows) + valid_rows / 2] = f32_to_bf16(-3.0f);
         expected[1]                                                      = valid_rows / 2;
     }
+    if (tokens >= 5 && valid_rows > 65536) {
+        // Negative zero ties positive zero, including across tiles. Infinity ties by the
+        // full row id. Minus infinity ties every NaN, including those before it.
+        const auto stride          = static_cast<std::size_t>(physical_rows);
+        logits[2 * stride + 511]   = 0x8000U;
+        logits[2 * stride + 512]   = 0x0000U;
+        expected[2]                = 511;
+        logits[3 * stride + 513]   = 0x7f80U;
+        logits[3 * stride + 65536] = 0x7f80U;
+        expected[3]                = 513;
+        logits[4 * stride]         = 0xffc1U;
+        logits[4 * stride + 1]     = 0xff80U;
+        expected[4]                = 0;
+    }
     GuardedDeviceBuffer device_logits(logits.size() * sizeof(std::uint16_t));
     GuardedDeviceBuffer device_output(static_cast<std::size_t>(tokens) * sizeof(std::int32_t));
     device_logits.copy_from_host(logits.data(), logits.size() * sizeof(std::uint16_t));
@@ -207,6 +221,19 @@ int main() {
     failures += run_case(202048, 202048, 9);
     failures += run_case(202048, 202048, 64);
     failures += run_case(200, 200, 3);
+    failures += run_case(16, 16, 9, true);
+    // One, two and four BF16 words per lane. The last vector crosses
+    // valid_rows and has one, two or three live entries.
+    for (const int physical : {131073, 131074, 131076}) {
+        for (const int valid : {131069, 131070, 131071}) {
+            failures += run_case(physical, valid, 9, true);
+        }
+        failures += run_case(physical, 131069, 1, true);
+        failures += nan_case(physical, 131071, 9, true);
+    }
+    // Exactly one tile and the smallest final tile, both with an odd physical stride.
+    failures += run_case(515, 512, 9, true);
+    failures += run_case(515, 513, 9, true);
     failures += nan_case(248320, 248077, 2);
     failures += nan_case(248320, 248077, 64);
     failures += nan_case(200, 200, 3);

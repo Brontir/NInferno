@@ -6,6 +6,7 @@
 // registered full-vocabulary stochastic route uses the sampling partial/group
 // pipeline and caller-owned workspace. Sparse acceptance and emission use one warp per request.
 
+#include "ops/common/speculative_hidden.cuh"
 #include "ops/common/warp.cuh"
 #include "ops/kernel/sampling_device.cuh"
 
@@ -37,6 +38,49 @@ __global__ void speculative_prepare_verify_inputs_kernel(const std::int32_t* anc
             positions[off] = base_positions[row] + (j <= extent ? j : extent);
         }
     }
+}
+
+// A single CTA covers the row. Every live j is already <= k, so only
+// the lower extent clamp is needed for the position value.
+__global__ void speculative_prepare_verify_positions_kernel(
+    const std::int32_t* anchors, const std::int32_t* drafts, const std::int32_t* base_positions,
+    const std::int32_t* current_extents, std::int32_t* verify_ids, std::int32_t* positions,
+    std::int32_t k) {
+    const int row = static_cast<int>(blockIdx.y);
+    const int T   = k + 1;
+    const int j   = static_cast<int>(threadIdx.x);
+    if (j >= T) return;
+    const int anchor = anchors[row];
+    const int base   = base_positions[row];
+    const int extent = current_extents[row];
+    const int off    = row * T + j;
+    verify_ids[off]  = j > 0 && j <= extent ? drafts[row * k + j - 1] : anchor;
+    positions[off]   = base + min(j, max(0, extent));
+}
+
+// One owner per draft, including the tail. Host readback and acceptance
+// consume these same draft slots after this launch.
+__global__ void speculative_prepare_mapped_verify_kernel(
+    const std::int32_t* anchors, std::int32_t* drafts, const std::int32_t* id_map,
+    const std::int32_t* base_positions, const std::int32_t* current_extents,
+    std::int32_t* verify_ids, std::int32_t* positions, int k, int rows) {
+    const int row = static_cast<int>(blockIdx.y);
+    const int i   = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i >= k) return;
+    const auto src   = static_cast<std::int64_t>(row) * k + i;
+    const auto first = static_cast<std::int64_t>(row) * (k + 1);
+    const int local  = drafts[src];
+    const int token  = local >= 0 && local < rows ? id_map[local] : local;
+    const int extent = current_extents[row];
+    const int anchor = anchors[row];
+    const int base   = base_positions[row];
+    drafts[src]      = token;
+    if (i == 0) {
+        verify_ids[first] = anchor;
+        positions[first]  = base;
+    }
+    verify_ids[first + i + 1] = i < extent ? token : anchor;
+    positions[first + i + 1]  = base + min(i + 1, max(0, extent));
 }
 
 template <typename T>
@@ -167,14 +211,21 @@ __device__ __forceinline__ void speculative_sparse_warp_greedy(const int* target
                                                                int* anchors, int* licensed_tokens,
                                                                int* licensed_counts, int* accepted,
                                                                int row, int extent, int k) {
-    const int lane = threadIdx.x & 31;
-    const bool reject =
-        lane < extent && target_tokens[row * (k + 1) + lane] != drafts[row * k + lane];
-    const unsigned mask = __ballot_sync(0xffffffffU, reject);
-    const int a         = mask ? __ffs(mask) - 1 : extent;
-    const int terminal  = target_tokens[row * (k + 1) + a];
-    speculative_sparse_warp_store(drafts, k, row, a, terminal, lengths, anchors, licensed_tokens,
-                                  licensed_counts, accepted);
+    const int lane        = threadIdx.x & 31;
+    const int old_length  = lengths[row];
+    const int at          = row * (k + 1) + lane;
+    const int target      = lane <= extent ? target_tokens[at] : 0;
+    const bool mismatch   = lane < extent && target != drafts[row * k + lane];
+    const unsigned reject = __ballot_sync(0xffffffffu, mismatch);
+    const int n           = reject ? __ffs(reject) - 1 : extent;
+    const int terminal    = __shfl_sync(0xffffffffu, target, n);
+    if (lane <= k) licensed_tokens[at] = lane <= n ? target : 0;
+    if (lane == 0) {
+        licensed_counts[row] = n + 1;
+        accepted[row]        = n;
+        anchors[row]         = terminal;
+        lengths[row]         = old_length + n + 1;
+    }
 }
 
 __global__ __launch_bounds__(256) void speculative_accept_sparse_warp_greedy_kernel(
@@ -258,6 +309,62 @@ __device__ __forceinline__ void speculative_sparse_warp_accept(
     }
     speculative_sparse_warp_store(drafts, k, row, a, terminal, lengths, anchors, licensed_tokens,
                                   licensed_counts, accepted);
+}
+
+// Parallel uses a whole warp. The scalar fallback is called by lane zero alone.
+// Resolve the first disagreement
+// and, where present, the first side column at the same parent and token.
+template <bool Parallel>
+__device__ __forceinline__ void
+speculative_greedy_row(const int* row_targets, const int* row_drafts, int k, int row, int extent,
+                       int* lengths, int* anchors, int* row_tokens, int* licensed_counts,
+                       int* accepted, const SamplingConfig& cfg, const SpeculativeSides sides) {
+    const int lane = threadIdx.x;
+    const int cols = k + 1;
+    if (!Parallel || k >= 32) {
+        if (!Parallel || lane == 0) {
+            int a = 0;
+            while (a < extent && row_targets[a] == row_drafts[a]) ++a;
+            const int terminal = row_targets[a];
+            const int side     = sides.column_of(row_drafts, row, cols, extent, a, terminal);
+            speculative_store_accept_result<true>(row_drafts, k, row, a, terminal, lengths, anchors,
+                                                  row_tokens, licensed_counts, accepted, &cfg,
+                                                  sides, side, side >= 0 ? row_targets[side] : 0);
+        }
+        return;
+    }
+    const int old         = lengths[row];
+    const int target      = lane <= extent ? row_targets[lane] : 0;
+    const unsigned reject = __ballot_sync(0xffffffffu, lane < extent && target != row_drafts[lane]);
+    const int at          = reject ? __ffs(reject) - 1 : extent;
+    int side              = -1;
+    if (sides.valid_columns != nullptr && at < extent) {
+        const int stop   = sides.end(row, cols, extent);
+        const int token  = __shfl_sync(0xffffffffu, target, at);
+        const bool valid = lane > extent && lane < stop && row_drafts[lane - 1] == token &&
+                           sides.parent(row, cols, lane) == at;
+        const unsigned mask = __ballot_sync(0xffffffffu, valid);
+        if (mask) side = __ffs(mask) - 1;
+    }
+    const int n = at + int(side >= 0);
+    // A verified draft already equals its target. The side winner contributes
+    // the token from the extra column just after the rejection token.
+    const int own   = lane == side ? row_targets[lane] : target;
+    const int last  = __shfl_sync(0xffffffffu, own, side >= 0 ? side : at);
+    const int value = lane <= at ? target : lane == n ? last : 0;
+    if (lane <= k) row_tokens[lane] = value;
+    if (lane == 0) {
+        if (sides.last_columns) {
+            sides.last_columns[row] = side >= 0 ? side : at;
+            sides.moved_from[row]   = side >= 0 ? old + side : -1;
+            sides.moved_to[row]     = side >= 0 ? old + at + 1 : -1;
+        }
+        licensed_counts[row] = n + 1;
+        accepted[row]        = n;
+        anchors[row]         = last;
+        lengths[row]         = old + n + 1;
+    }
+    if (lane <= n && cfg.token_counts) atomicAdd(&cfg.token_counts[value], 1);
 }
 
 // Commits the round's accepted tokens plus one correction/bonus token, then
@@ -500,8 +607,7 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
             keys[item] =
                 v < token_domain ? sampling_bf16_tile_sort_key(logits[base + v], tile_index) : 0u;
         }
-        sampling_store_bf16_tile_topk(keys, cap, tile_start, workspace, col, partial,
-                                      topk_storage.bf16);
+        sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.bf16);
         return;
     }
 
@@ -521,34 +627,29 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
         col <= extent
             ? SamplingRoundPrefix{row_drafts, col}
             : SamplingRoundPrefix{row_drafts, sides.parent(row, cols, col), row_drafts[col - 1]};
-#pragma unroll
-    for (int item = 0; item < kSamplerItemsPerThread; ++item) {
-        const int v = tile_start + item * blockDim.x + threadIdx.x;
-        if (v < token_domain) {
-            const __nv_bfloat16 raw = logits[base + v];
-            keys[item]              = sampling_sort_key(
-                sampling_staged_logit(__bfloat162float(raw), v, cfg, stage, tile_start, prefix), v);
-        } else {
-            keys[item] = 0ull;
-        }
-    }
+    sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys, prefix);
     if (greedy) {
         unsigned long long best = keys[0];
 #pragma unroll
         for (int item = 1; item < kSamplerItemsPerThread; ++item) {
             if (keys[item] > best) { best = keys[item]; }
         }
-        best = sampling_block_max_key(best, greedy_warp_keys);
+        best = sampling_tile_max(best, greedy_warp_keys);
         if (threadIdx.x == 0) {
             const int off               = sampling_partial_offset(workspace, col, partial, 0);
             workspace.partial_keys[off] = best;
         }
         return;
     }
-    sampling_store_tile_topk(keys, cap, workspace, col, partial, topk_storage.fp32);
+    // A short FP32 list costs fewer exchanges by the speculative warp ballot path.
+    if (cap <= 32) {
+        sampling_store_tile_topk(keys, cap, workspace, col, partial, topk_storage.small);
+    } else {
+        sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.fp32);
+    }
 }
 
-template <bool SparseProposal>
+template <bool SparseProposal, bool ByColumn = false>
 __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group_finalize_kernel(
     const std::int32_t* target_tokens, const std::int32_t* drafts,
     const std::int32_t* candidate_ids, const float* proposal_q, const std::int32_t* current_extents,
@@ -557,15 +658,25 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     std::int32_t token_domain, std::int32_t cols, std::int32_t partial_blocks,
     std::int32_t group_count, SamplingWorkspace workspace, std::size_t workspace_row_stride,
     const SpeculativeSides sides) {
-    const int row   = static_cast<int>(blockIdx.z);
+    const int row   = static_cast<int>(ByColumn ? blockIdx.y : blockIdx.z);
     const int group = static_cast<int>(blockIdx.x);
-    const int col   = static_cast<int>(blockIdx.y);
+    const int col   = static_cast<int>(ByColumn ? blockIdx.z : blockIdx.y);
     const int tid   = threadIdx.x;
     const int k     = cols - 1;
-    int extent      = current_extents[row];
-    extent          = extent < 0 ? 0 : (extent > k ? k : extent);
-    const int end   = sides.end(row, cols, extent);
-    if (col >= end) { return; }
+// On Blackwell the ordinary side path keeps the earlier extent check and
+// scalar commit to avoid slowing adjusted and positive-temperature sampling.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+    constexpr bool owner = SparseProposal;
+#else
+    constexpr bool owner = true;
+#endif
+    int extent, end;
+    if constexpr (!owner) {
+        extent = current_extents[row];
+        extent = extent < 0 ? 0 : (extent > k ? k : extent);
+        end    = sides.end(row, cols, extent);
+        if (col >= end) return;
+    }
     const SamplingConfig cfg        = configs[row];
     const std::int32_t* row_targets = target_tokens + row * cols;
     const std::int32_t* row_drafts  = drafts + row * k;
@@ -574,31 +685,32 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     const bool greedy   = !(cfg.temperature > 0.0f);
     const bool adjusted = sampling_adjusts(cfg);
 
+    if constexpr (owner) {
+        if (greedy && !adjusted && (col != 0 || group != 0)) return;
+        extent = min(k, max(0, current_extents[row]));
+    }
     if (greedy && !adjusted) {
         if constexpr (SparseProposal) {
-            if (tid < 32 && col == 0 && group == 0)
+            if (tid < 32)
                 speculative_sparse_warp_greedy(target_tokens, drafts, lengths, anchors,
                                                licensed_tokens, licensed_counts, accepted, row,
                                                extent, k);
         } else {
-
-            if (tid == 0 && col == 0 && group == 0) {
-                int a = 0;
-                while (a < extent && row_targets[a] == row_drafts[a]) { ++a; }
-                const int t_star = row_targets[a];
-                const int side   = sides.column_of(row_drafts, row, cols, extent, a, t_star);
-                speculative_store_accept_result<!SparseProposal>(
-                    row_drafts, k, row, a, t_star, lengths, anchors, row_tokens, licensed_counts,
-                    accepted, &cfg, sides, side, side >= 0 ? row_targets[side] : 0);
-            }
+            if (owner ? tid < 32 : tid == 0 && col == 0 && group == 0)
+                speculative_greedy_row<owner>(row_targets, row_drafts, k, row, extent, lengths,
+                                              anchors, row_tokens, licensed_counts, accepted, cfg,
+                                              sides);
         }
         return;
     }
-
+    if constexpr (owner) {
+        end = SparseProposal ? extent + 1 : sides.end(row, cols, extent);
+        if (col >= end) return;
+    }
 
     workspace = speculative_workspace_row(workspace, workspace_row_stride, row);
 
-    __shared__ typename SamplingGroupSort::TempStorage sort_storage;
+    __shared__ SamplingMergeScratch sort_storage;
     __shared__ float cand_val[kSamplerCandidateCap];
     __shared__ int cand_idx[kSamplerCandidateCap];
     __shared__ float prob[kSamplerCandidateCap];
@@ -614,20 +726,9 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     int group_partials    = partial_blocks - group_begin;
     if (group_partials < 0) { group_partials = 0; }
     if (group_partials > kSamplerPartialsPerGroup) { group_partials = kSamplerPartialsPerGroup; }
-    const int group_n = group_partials * cap;
-#pragma unroll
-    for (int item = 0; item < kSamplerGroupItemsPerThread; ++item) {
-        const int p = item * blockDim.x + tid;
-        if (p < group_n) {
-            const int partial = group_begin + p / cap;
-            const int j       = p - (p / cap) * cap;
-            const int off     = sampling_partial_offset(workspace, col, partial, j);
-            keys[item]        = workspace.partial_keys[off];
-        } else {
-            keys[item] = 0ull;
-        }
-    }
-    sampling_store_group_topk(keys, cap, workspace, col, partial_blocks + group, sort_storage);
+    sampling_merge_group<true>(workspace, col, group_begin, group_partials, cap, sort_storage,
+                               keys);
+    sampling_store_group_topk(keys, cap, workspace, col, partial_blocks + group);
     __syncthreads();
 
     if (tid == 0) {
@@ -638,27 +739,15 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     __syncthreads();
     if (!is_last_group) { return; }
 
-    const int final_n = group_count * cap;
+    sampling_merge_group<true>(workspace, col, partial_blocks, group_count, cap, sort_storage,
+                               keys);
 #pragma unroll
     for (int item = 0; item < kSamplerGroupItemsPerThread; ++item) {
-        const int p = item * blockDim.x + tid;
-        if (p < final_n) {
-            const int partial = partial_blocks + p / cap;
-            const int j       = p - (p / cap) * cap;
-            const int off     = sampling_partial_offset(workspace, col, partial, j);
-            keys[item]        = workspace.partial_keys[off];
-        } else {
-            keys[item] = 0ull;
+        const int rank = tid + 32 * item;
+        if (tid < 32 && rank < cap) {
+            cand_val[rank] = sampling_key_float(keys[item]);
+            cand_idx[rank] = sampling_key_index(keys[item]);
         }
-    }
-    sampling_store_group_topk(keys, cap, workspace, col, partial_blocks + group, sort_storage);
-    __syncthreads();
-
-    if (tid < cap) {
-        const int off = sampling_partial_offset(workspace, col, partial_blocks + group, tid);
-        const unsigned long long key = workspace.partial_keys[off];
-        cand_val[tid]                = sampling_key_float(key);
-        cand_idx[tid]                = sampling_key_index(key);
     }
     __syncthreads();
 
@@ -848,30 +937,117 @@ struct SpeculativeDraftColumnsArgs {
     int ranks, k, cols;
 };
 
-// One warp a row. Tree 0 follows the drafter's chain, tree 1 the copy's from the place where they
-// differ (`fork`). A place's choices stand in `chance` with the chain's own first, then the
-// drafter's others by rank, then the other chain's token at the fork, so that the first of equal
-// chances is the earlier place's and there the chain's.
+// One warp prepares each draft. Warp zero selects the row's columns. Tree 0 follows the
+// drafter's chain, tree 1 the copy's from the place where they differ (`fork`). A place's
+// choices stand in `chance` with the chain's own first, then the drafter's others by rank,
+// then the other chain's token at the fork. Equal chances prefer the earlier place and then
+// the draft on that chain.
 __global__
-__launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDraftColumnsArgs a) {
+__launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDraftColumnsArgs a) {
     constexpr int kPlaces = 32, kSlots = 17;
     __shared__ float chance[kPlaces * kSlots];
     __shared__ int token_of[kPlaces * kSlots];
     __shared__ int side_place[2][kPlaces], side_token[2][kPlaces];
-    const int lane = threadIdx.x, row = blockIdx.x, first = row * a.k, ranks = a.ranks;
-    const int extent  = min(a.k, max(0, a.extents[row]));
-    const int columns = min(a.cols - 1, max(0, a.room[row]));
-    const bool whole  = a.whole_chains[row] != 0;
-    const int copied =
-        whole || a.copies == nullptr ? 0 : min(a.cols - 1, max(0, a.copy_counts[row]));
-    const int* copy      = a.copies + (copied > 0 ? row * (a.cols - 1) : 0);
-    const float* miss_of = a.copy_misses + (copied > 0 ? row * (a.cols - 1) : 0);
+    const int lane = threadIdx.x % kWarpSize, row = blockIdx.x, first = row * a.k, ranks = a.ranks;
+    const int warp = threadIdx.x / kWarpSize;
+    // A copy count, when present, is valid for every row and independent of its budget.
+    const int available = a.copies == nullptr ? 0 : min(a.cols - 1, max(0, a.copy_counts[row]));
+    const int extent    = min(a.k, max(0, a.extents[row]));
+    const int columns   = min(a.cols - 1, max(0, a.room[row]));
+    const bool whole    = a.whole_chains[row] != 0;
+    const int copied    = whole || columns == 0 ? 0 : available;
+    // With no copy the first own draft bounds all other chances and wins ties.
+    // If at most one place is available, the clipped chain already gives the answer.
+    const bool choose = !whole && (columns > 1 || (columns > 0 && copied > 0));
+    const int* copy   = copied > 0 ? a.copies + row * (a.cols - 1) : nullptr;
+    auto publish      = [&](int tree, int chain, int sides, int drafted) {
+        const int last   = chain + sides;
+        const int column = min(lane, last);
+        const int place  = column <= chain ? column : side_place[tree][column - chain - 1] + 1;
+        const int token  = lane == 0 || lane > last ? a.anchors[row]
+                                : lane > chain           ? side_token[tree][lane - chain - 1]
+                                : lane <= drafted        ? a.drafts[first + lane - 1]
+                                                         : copy[lane - 1];
+        const int rope   = a.rope_positions[row * a.cols];
+        __syncwarp();
+        if (lane < a.cols) {
+            const int out     = row * a.cols + lane;
+            a.verify_ids[out] = token;
+            if (lane > 0) a.verify_drafts[row * (a.cols - 1) + lane - 1] = token;
+            a.positions[out]      = a.base_positions[row] + column;
+            a.places[out]         = a.base_positions[row] + place;
+            a.rope_positions[out] = rope + place;
+        }
+        if (lane == 0) {
+            a.valid_columns[row] = last + 1;
+            a.chain_extents[row] = chain;
+            a.chain_columns[row] = chain + 1;
+            a.copied_drafts[row] = max(0, chain - drafted);
+        }
+    };
+    if (!choose) {
+        if (warp == 0) publish(0, min(extent, columns), 0, extent);
+        return;
+    }
+    // Warp i prepares the i-th place. Share normalization is independent of every
+    // earlier place and identical in the draft and copy trees.
+    // The operator admits at most 15 drafts and 16 choices per place.
+    __shared__ float part[15][16], own_share[15];
+    __shared__ int choice[15][16], own_rank[15];
+    if (warp < extent) {
+        const int i        = warp;
+        const int at       = (first + i) * ranks + lane;
+        const int token    = lane < ranks ? a.choices[at] : 0;
+        const float p      = lane < ranks ? a.probabilities[at] : 0.0f;
+        const float weight = p > 0.0f ? powf(p, a.sharpness) : 0.0f; // no NaN
+        const float sum    = warp_sum(weight);
+        const float share  = sum > 0.0f ? a.cover * (weight / sum) : 0.0f;
+        const unsigned own_lanes =
+            __ballot_sync(0xffffffffU, lane < ranks && token == a.drafts[first + i]);
+        const int rank = own_lanes ? __ffs(own_lanes) - 1 : 0;
+        if (lane == 0) own_rank[i] = rank;
+        if (lane == rank) own_share[i] = share;
+        if (lane < ranks) {
+            part[i][lane]   = share;
+            choice[i][lane] = token;
+        }
+    }
+    __syncthreads();
+    // No copy leaves ranks consecutive slots per place. Warp i follows the same
+    // left-to-right probability products as the serial chain. Each warp has at
+    // most 14 prior places. Only side slots consume token_of during selection.
+    if (copied == 0) {
+        if (warp < extent && lane < ranks) {
+            const int i    = warp;
+            const int rank = own_rank[i];
+            float reached  = 1.0f;
+#pragma unroll
+            for (int j = 0; j < 14; ++j)
+                if (j < i) reached *= own_share[j];
+            const float held           = reached * own_share[i];
+            const int slot             = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
+            chance[i * ranks + slot]   = lane == rank ? held : fminf(reached * part[i][lane], held);
+            token_of[i * ranks + slot] = choice[i][lane];
+        }
+        __syncthreads();
+    }
+    if (warp != 0) return;
+    const float* miss_of = copied > 0 ? a.copy_misses + row * (a.cols - 1) : nullptr;
     const int both       = min(extent, copied);
-    int fork             = 0;
-#pragma unroll 1
-    while (fork < both && copy[fork] == a.drafts[first + fork]) { ++fork; }
+    // One lane per place covers the full row (<=15 drafts and <=31 copied tokens).
+    // Only the overlapping prefix can have a first mismatch.
+    int fork      = both;
+    int own_token = 0, copy_token = 0;
+    float miss_chance = 1.0f;
+    if (copied > 0) {
+        own_token             = lane < extent ? a.drafts[first + lane] : 0;
+        copy_token            = lane < copied ? copy[lane] : 0;
+        miss_chance           = lane < copied ? miss_of[lane] : 1.0f;
+        const unsigned differ = __ballot_sync(0xffffffffu, lane < both && own_token != copy_token);
+        if (differ) fork = __ffs(differ) - 1;
+    }
     const bool forks = fork < both;
-    const int slots  = ranks + 1;
+    const int slots  = copied > 0 ? ranks + 1 : ranks;
     int chains[2] = {0, 0}, beside[2] = {0, 0};
     float brings[2] = {0.0f, 0.0f};
 #pragma unroll 1
@@ -879,127 +1055,173 @@ __launch_bounds__(32) void speculative_draft_columns_kernel(const SpeculativeDra
         const bool copies = tree != 0;
         const int places  = copies ? copied : forks ? extent : max(extent, copied);
         float held        = 1.0f; // the chance the chain holds up to the place
+        if (copied > 0) {
 #pragma unroll 1
-        for (int i = 0; i < places; ++i) {
-            const float miss = i < copied ? miss_of[i] : 1.0f;
-            if (i >= extent || (copies && i > fork)) { // the copy's alone
-                held *= 1.0f - miss;
+            for (int i = 0; i < places; ++i) {
+                const float miss    = __shfl_sync(0xffffffffu, miss_chance, i);
+                const int copied_id = __shfl_sync(0xffffffffu, copy_token, i);
+                const int own_id    = __shfl_sync(0xffffffffu, own_token, i);
+                if (i >= extent || (copies && i > fork)) { // the copy's alone
+                    held *= 1.0f - miss;
+                    if (lane < slots) {
+                        chance[i * slots + lane]   = lane == 0 ? held : 0.0f;
+                        token_of[i * slots + lane] = copied_id;
+                    }
+                    continue;
+                }
+                const int token   = lane < ranks ? choice[i][lane] : 0;
+                const int rank    = own_rank[i];
+                const float share = lane < ranks ? part[i][lane] : 0.0f;
+                const float draft = __shfl_sync(0xffffffffU, share, rank);
+                // What the copy leaves (`rest`) of the chances the drafter gives its choices. All
+                // of them come out of one expression, so that equal ones stay equal.
+                const float reached = held;
+                const bool here     = forks && i == fork;
+                float rest = 1.0f, copys = 0.0f; // the chance of the copy's token at the fork
+                if (i < fork) {
+                    rest = miss;
+                } else if (here) {
+                    const float left = fmaxf(1.0f - draft, 1e-6f);
+                    const float odds = a.copy_odds * (1.0f - miss) / miss;
+                    const float all  = 1.0f + odds + draft / left;
+                    copys            = reached * (odds / all);
+                    rest             = 1.0f / (all * left);
+                }
+                const float drafts = reached * draft * rest;
+                held               = i < fork         ? reached * (1.0f - (1.0f - draft) * miss)
+                                     : here && copies ? copys
+                                                      : drafts;
                 if (lane < slots) {
-                    chance[i * slots + lane]   = lane == 0 ? held : 0.0f;
-                    token_of[i * slots + lane] = copy[i];
+                    const int slot = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
+                    float value    = fminf(reached * share * rest, here ? 1.0f : held);
+                    int taken      = token;
+                    if (lane == rank) {
+                        value = held;
+                        taken = copies && here ? copied_id : own_id;
+                    } else if (lane == ranks) { // the other chain's token at the fork
+                        value = !here ? 0.0f : copies ? drafts : copys;
+                        taken = copies ? own_id : copied > i ? copied_id : 0;
+                    } else if (here && token == copied_id) {
+                        value = 0.0f;
+                    }
+                    chance[i * slots + slot]   = value;
+                    token_of[i * slots + slot] = taken;
                 }
-                continue;
-            }
-            const int at       = (first + i) * ranks + lane;
-            const int token    = lane < ranks ? a.choices[at] : 0;
-            const float p      = lane < ranks ? a.probabilities[at] : 0.0f;
-            const float weight = p > 0.0f ? powf(p, a.sharpness) : 0.0f; // no NaN
-            const float sum    = warp_sum(weight);
-            const float share  = sum > 0.0f ? a.cover * (weight / sum) : 0.0f;
-            const unsigned own_lanes =
-                __ballot_sync(0xffffffffU, lane < ranks && token == a.drafts[first + i]);
-            const int rank    = own_lanes ? __ffs(own_lanes) - 1 : 0;
-            const float draft = __shfl_sync(0xffffffffU, share, rank);
-            // What the copy leaves (`rest`) of the chances the drafter gives its choices. All of
-            // them come out of one expression, so that equal ones stay equal.
-            const float reached = held;
-            const bool here     = forks && i == fork;
-            float rest = 1.0f, copys = 0.0f; // the chance of the copy's token at the fork
-            if (i < fork) {
-                rest = miss;
-            } else if (here) {
-                const float left = fmaxf(1.0f - draft, 1e-6f);
-                const float odds = a.copy_odds * (1.0f - miss) / miss;
-                const float all  = 1.0f + odds + draft / left;
-                copys            = reached * (odds / all);
-                rest             = 1.0f / (all * left);
-            }
-            const float drafts = reached * draft * rest;
-            held               = i < fork         ? reached * (1.0f - (1.0f - draft) * miss)
-                                 : here && copies ? copys
-                                                  : drafts;
-            if (lane < slots) {
-                const int slot = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
-                float value    = fminf(reached * share * rest, here ? 1.0f : held);
-                int taken      = token;
-                if (lane == rank) {
-                    value = held;
-                    taken = copies && here ? copy[i] : a.drafts[first + i];
-                } else if (lane == ranks) { // the other chain's token at the fork
-                    value = !here ? 0.0f : copies ? drafts : copys;
-                    taken = copies ? a.drafts[first + i] : copied > i ? copy[i] : 0;
-                } else if (here && token == copy[i]) {
-                    value = 0.0f;
-                }
-                chance[i * slots + slot]   = value;
-                token_of[i * slots + slot] = taken;
             }
         }
-        __syncthreads();
+        __syncwarp();
         const int values = places * slots;
         int chain = 0, sides = 0;
         float tokens = 0.0f;
-#pragma unroll 1
-        while (!whole && chain + sides < columns) {
-            float best = 0.0f;
-            int at     = values;
-#pragma unroll 1
-            for (int v = lane; v < values; v += 32) {
-                if (chance[v] > best) {
-                    best = chance[v];
-                    at   = v;
-                }
-            }
-            const float most = warp_max(best);
-            if (!(most > 0.0f)) { break; }
-            at = best == most ? at : values;
+        // Each lane owns its own stripe. Only the winning lane clears a chance,
+        // so subsequent scans need neither shared loads nor a publication barrier.
+        auto select = [&]<int Items>() {
+            float stripe[Items > 0 ? Items : 1];
+            if constexpr (Items > 0) {
 #pragma unroll
-            for (int offset = 16; offset > 0; offset /= 2)
-                at = min(at, __shfl_xor_sync(0xffffffffU, at, offset));
-            const bool own = at % slots == 0;
-            if (lane == 0) {
-                if (!own) {
-                    side_place[tree][sides] = at / slots;
-                    side_token[tree][sides] = token_of[at];
-                }
-                chance[at] = 0.0f;
+                for (int j = 0; j < Items; ++j)
+                    stripe[j] = lane + 32 * j < values ? chance[lane + 32 * j] : 0.0f;
             }
-            tokens += most;
-            chain += own ? 1 : 0;
-            sides += own ? 0 : 1;
-            __syncthreads();
-        }
+#pragma unroll 1
+            while (chain + sides < columns) {
+                float best = 0.0f;
+                int at     = values;
+                if constexpr (Items > 0) {
+#pragma unroll
+                    for (int j = 0; j < Items; ++j) {
+                        if (stripe[j] > best) {
+                            best = stripe[j];
+                            at   = lane + 32 * j;
+                        }
+                    }
+                } else {
+                    // A copied suffix has no side choices, only the first slot of each place.
+                    // One lane per remaining place suffices. Keep the original flat offsets
+                    // so both the tie order and the winner decoding remain unchanged.
+                    const int full   = copies ? fork + 1 : extent;
+                    const int prefix = full * slots;
+#pragma unroll 1
+                    for (int v = lane; v < prefix; v += 32) {
+                        if (chance[v] > best) {
+                            best = chance[v];
+                            at   = v;
+                        }
+                    }
+                    const int tail = prefix + lane * slots;
+                    if (tail < values && chance[tail] > best) {
+                        best = chance[tail];
+                        at   = tail;
+                    }
+                }
+                // best starts at positive zero and only increases. Its unsigned
+                // representation has exactly the order of the positive FP32 chances.
+#if __CUDA_ARCH__ >= 800
+                const float most =
+                    __uint_as_float(__reduce_max_sync(0xffffffffU, __float_as_uint(best)));
+#else
+                const float most = warp_max(best);
+#endif
+                if (!(most > 0.0f)) { break; }
+                at = best == most ? at : values;
+#if __CUDA_ARCH__ >= 800
+                at = __reduce_min_sync(0xffffffffU, at);
+#else
+#    pragma unroll
+                for (int offset = 16; offset > 0; offset /= 2)
+                    at = min(at, __shfl_xor_sync(0xffffffffU, at, offset));
+#endif
+                // At most 32 places with up to 17 slots each. Shifting the
+                // integer index by half a slot keeps the quotient at least 1/34
+                // from either integer boundary, far beyond fast division error.
+#if __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 1000
+                const int place = int(__fdividef(float(at) + 0.5f, float(slots)));
+                const bool own  = at == place * slots;
+#else
+                const bool own = at % slots == 0;
+#endif
+                if (lane == 0) {
+                    if (!own) {
+#if __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 1000
+                        side_place[tree][sides] = place;
+#else
+                        side_place[tree][sides] = at / slots;
+#endif
+                        side_token[tree][sides] = token_of[at];
+                    }
+                    if constexpr (Items == 0) { chance[at] = 0.0f; }
+                }
+                tokens += most;
+                chain += own ? 1 : 0;
+                sides += own ? 0 : 1;
+                if constexpr (Items > 0) {
+#pragma unroll
+                    for (int j = 0; j < Items; ++j) {
+                        if (at == lane + 32 * j) { stripe[j] = 0.0f; }
+                    }
+                } else {
+                    __syncwarp();
+                }
+            }
+        };
+        if (values <= 32)
+            select.template operator()<1>();
+        else if (values <= 64)
+            select.template operator()<2>();
+        else if (values <= 128)
+            select.template operator()<4>();
+        else if (values <= 256)
+            select.template operator()<8>();
+        else
+            select.template operator()<0>();
         chains[tree] = chain, beside[tree] = sides, brings[tree] = tokens;
-        __syncthreads();
+        __syncwarp();
     }
     const int tree  = brings[1] > brings[0] || (brings[1] == brings[0] && chains[1] > chains[0]);
     const int sides = beside[tree];
     const int chain =
         chains[tree] > 0 ? chains[tree] : min(extent, columns); // whole, or no choice has a chance
     const int drafted = tree != 0 ? fork : extent;              // the chain's drafts of the drafter
-    const int last    = chain + sides;
-    const int column  = min(lane, last);
-    const int place   = column <= chain ? column : side_place[tree][column - chain - 1] + 1;
-    const int token   = lane == 0 || lane > last ? a.anchors[row]
-                        : lane > chain           ? side_token[tree][lane - chain - 1]
-                        : lane <= drafted        ? a.drafts[first + lane - 1]
-                                                 : copy[lane - 1];
-    const int rope    = a.rope_positions[row * a.cols];
-    __syncthreads();
-    if (lane < a.cols) {
-        const int out     = row * a.cols + lane;
-        a.verify_ids[out] = token;
-        if (lane > 0) a.verify_drafts[row * (a.cols - 1) + lane - 1] = token;
-        a.positions[out]      = a.base_positions[row] + column;
-        a.places[out]         = a.base_positions[row] + place;
-        a.rope_positions[out] = rope + place;
-    }
-    if (lane == 0) {
-        a.valid_columns[row] = last + 1;
-        a.chain_extents[row] = chain;
-        a.chain_columns[row] = chain + 1;
-        a.copied_drafts[row] = max(0, chain - drafted);
-    }
+    publish(tree, chain, sides, drafted);
 }
 
 __global__ void speculative_place_side_columns_kernel(__nv_bfloat16* columns,
@@ -1023,6 +1245,62 @@ __global__ void proposal_remap_token_ids_kernel(std::int32_t* proposal_tokens,
     if (i >= proposal_count) { return; }
     const int idx = proposal_tokens[i];
     if (idx >= 0 && idx < n) { proposal_tokens[i] = id_map[idx]; }
+}
+
+template <class Element>
+struct SpeculativeFeatureLanes {
+    Element* data;
+    const std::int32_t* lanes;
+    std::int64_t stride;
+    int rows;
+    int first_block;
+};
+
+template <class Element, bool Features = false>
+__global__ void speculative_place_scatter_hidden_kernel(
+    std::int32_t* ids, Element* hidden, const std::int32_t* accepted,
+    const std::int32_t* last_columns, const std::int32_t* destinations, Element* selected,
+    Element* store, int rows, int cols, SpeculativeFeatureLanes<Element> features = {}) {
+    const int batch = blockIdx.y;
+    if constexpr (Features) {
+        if (blockIdx.x >= features.first_block) {
+            const int row = (blockIdx.x - features.first_block) * blockDim.x + threadIdx.x;
+            const int to = accepted[batch], from = last_columns[batch];
+            if (row >= features.rows || to == from) return;
+            Element* lane = features.data + features.lanes[batch] * features.stride;
+            lane[static_cast<std::int64_t>(to) * features.rows + row] =
+                lane[static_cast<std::int64_t>(from) * features.rows + row];
+            return;
+        }
+    }
+    const int row = blockDim.x * blockIdx.x + threadIdx.x;
+    if (row >= rows) return;
+    const int to = accepted[batch], from = last_columns[batch], dest = destinations[batch];
+    const std::int64_t first = static_cast<std::int64_t>(batch) * cols;
+    const std::int64_t slot  = static_cast<std::int64_t>(batch) * rows + row;
+    Element value;
+    if (to >= 0 && to < cols) {
+        const int col = from >= 0 && from < cols ? from : to;
+        value         = hidden[(first + col) * rows + row];
+        if (col != to) {
+            if (row == 0) ids[first + to] = ids[first + col];
+            hidden[(first + to) * rows + row] = value;
+        }
+        selected[slot] = value;
+    } else {
+        value = selected[slot];
+    }
+    store[static_cast<std::int64_t>(dest) * rows + row] = value;
+}
+
+template <class Element>
+__global__ void
+speculative_select_scatter_hidden_kernel(const Element* hidden, const std::int32_t* selectors,
+                                         const std::int32_t* destinations, Element* selected,
+                                         Element* store, int rows, int cols) {
+    const SpeculativeHiddenColumns<Element> columns{hidden, selectors, destinations, selected,
+                                                    store,  rows,      cols};
+    columns.copy(blockIdx.y, blockDim.x * blockIdx.x + threadIdx.x);
 }
 
 } // namespace ninferno::ops

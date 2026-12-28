@@ -66,6 +66,11 @@ struct PlanTargetShape {
     int experts = 0, experts_per_token = 0;
     double active_params        = 0;
     double routed_expert_params = 0;
+    // A looped schedule (Inkling 2: its core's layers several times a token): the layer visits a
+    // token makes beyond one a layer, over the layers. Inkling-2-Mini's 24 layers with 12 of them
+    // three times: 1.0. A token then runs its layers' kernels, reads their weights and computes
+    // over them that much more than once a layer; the output head once. 0: every layer once.
+    double revisit_share = 0;
     // A token's attention over the context: heads x (key + value) summed over the full layers
     // (they attend over every earlier token) and over the sliding ones (over at most the window).
     double full_attention_width = 0, sliding_attention_width = 0;

@@ -625,6 +625,7 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
     // One engine per bound, as wide as the widest concurrency its pool holds; the concurrencies
     // left over get an engine sized for them (spec::measure_load_cells). Each engine captures what
     // a server bounded there does, not every candidate bound's windows at every batch.
+    CoolRuns cool(board_heat(device));
     bool narrowed            = false; // an engine narrowed the prefill chunk: another pass
     const auto measure_bound = [&](std::uint32_t bound) {
         std::vector<std::uint32_t> asked_for;
@@ -704,19 +705,23 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
                 if (held.empty()) { return held; }
                 // Warm the routes and graphs: two prompts per lane at the widest held. An engine
                 // that fails it holds none of them (a narrower one is tried).
+                const auto warm = [&](std::uint32_t c) {
+                    (void)run_cell(*engine, c, bound, std::size_t{2} * c);
+                };
                 try {
-                    (void)run_cell(*engine, held.back(), bound, std::size_t{2} * held.back());
+                    warm(held.back());
                 } catch (const std::exception& error) {
                     std::fprintf(stderr, "spec-tune --load bound %s at C=%u: warm-up failed: %s\n",
                                  name(bound).c_str(), held.back(), error.what());
                     return std::vector<std::uint32_t>{};
                 }
-                // A cell that fails is settled as unheld; the rest still run.
+                // An engine failure leaves a cell unheld. A persistent slowdown stops the tune.
                 for (const std::uint32_t c : held) {
                     try {
                         spec::LoadCell cell{.concurrency = c, .bound = bound};
                         for (std::uint32_t pass = 0; pass < passes; ++pass) {
-                            cell.add_pass(run_cell(*engine, c, bound, 0));
+                            cell.add_pass(cool([&] { return run_cell(*engine, c, bound, 0); },
+                                               [&] { warm(c); }));
                         }
                         state.cells.push_back(cell);
                         std::fprintf(stderr,
@@ -733,6 +738,9 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
                                          ? double(cell.graph_kernels) / double(cell.graph_launches)
                                          : 0.0,
                                      static_cast<unsigned long long>(cell.graph_launches));
+                    } catch (const ThermalSlowdown&) {
+                        // The cell does fit. Leave the last complete checkpoint for --resume.
+                        throw;
                     } catch (const std::exception& error) {
                         mark_unheld(c, bound, std::string("failed: ") + error.what());
                     }
@@ -1150,15 +1158,11 @@ int run_spec_tune(int argc, char** argv) {
             profile.measurements.push_back(m);
         }
     }
-    if (cool.again() + cool.slowed() > 0) {
+    if (cool.rested_seconds() > 0) {
         std::fprintf(stderr,
                      "spec-tune: heat lowered the board's clocks: %d requests taken again after "
-                     "%.0f s of rest, %d kept as they were slowed\n",
-                     cool.again(), cool.rested_seconds(), cool.slowed());
-    }
-    if (cool.slowed() > 0) {
-        profile.settings +=
-            ", " + std::to_string(cool.slowed()) + " requests slowed by the board's heat";
+                     "%.0f s of rest\n",
+                     cool.again(), cool.rested_seconds());
     }
     spec::select(profile);
     profile.tune_seconds = ninferno::seconds_since(started);

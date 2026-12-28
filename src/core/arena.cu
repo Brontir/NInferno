@@ -1,14 +1,21 @@
 #include "core/arena.h"
 #include "core/cuda_error.h"
+#include "core/host_memory.h"
+#include "core/host_pages.h"
 
 #include <cuda_runtime.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <limits>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
 
 namespace ninferno {
@@ -295,8 +302,8 @@ void DeviceArena::reset_peak() noexcept { peak_ = off_; }
 
 namespace {
 
-// What this process pins in PinnedHostBuffers.
-std::atomic<std::size_t> g_pinned_bytes{0};
+// What this process pins in PinnedHostBuffers, and what of it lies in large pages.
+std::atomic<std::size_t> g_pinned_bytes{0}, g_pinned_large_bytes{0};
 
 std::string gib_of(std::size_t bytes) {
     char text[32];
@@ -305,35 +312,145 @@ std::string gib_of(std::size_t bytes) {
     return text;
 }
 
-} // namespace
+void check_pin(cudaError_t err, const char* what, std::size_t bytes) {
+    if (err == cudaSuccess) { return; }
+    // The runtime keeps a refused pin as its last error; a caller that retries smaller must not
+    // see it at its next launch check (cudaGetLastError after a kernel).
+    (void)cudaGetLastError();
+    throw PinnedHostError(cuda_error_message(what, err) + " (pinning " + gib_of(bytes) +
+                              "; this process pins " + gib_of(g_pinned_bytes.load()) + " already)",
+                          bytes);
+}
 
-PinnedHostBuffer::PinnedHostBuffer(std::size_t size_bytes) {
-    if (size_bytes == 0) { throw std::invalid_argument("PinnedHostBuffer size must be nonzero"); }
-
-    void* ptr             = nullptr;
-    const cudaError_t err = cudaMallocHost(&ptr, size_bytes);
-    if (err != cudaSuccess) {
-        // The runtime keeps a refused pin as its last error; a caller that retries smaller must
-        // not see it at its next launch check (cudaGetLastError after a kernel).
-        (void)cudaGetLastError();
-        throw PinnedHostError(cuda_error_message("cudaMallocHost failed", err) + " (pinning " +
-                                  gib_of(size_bytes) + "; this process pins " +
-                                  gib_of(g_pinned_bytes.load()) + " already)",
-                              size_bytes);
+// Says so where a pin of a GiB or more takes much longer than the slowest that ended (2 GiB a
+// second, the driver's own memory where the kernel had to move pages): nothing can stop the
+// driver's call, and a start that says nothing looks dead.
+class PinWatch {
+public:
+    explicit PinWatch(std::size_t bytes) {
+        const std::uint64_t gib = bytes >> 30;
+        if (gib == 0) { return; }
+        try {
+            watch_ = std::thread([this, bytes, patience = std::chrono::seconds(10 + 2 * gib)] {
+                std::unique_lock lock(mutex_);
+                if (over_.wait_for(lock, patience, [&] { return done_; })) { return; }
+                const auto spent = static_cast<std::uint64_t>(patience.count());
+                std::fprintf(stderr, "warning: %s\n", slow_pin_text(bytes, spent).c_str());
+            });
+        } catch (const std::system_error&) {} // no thread to spare: unwatched
     }
 
-    data_ = ptr;
-    size_ = size_bytes;
+    ~PinWatch() {
+        if (!watch_.joinable()) { return; }
+        {
+            const std::lock_guard lock(mutex_);
+            done_ = true;
+        }
+        over_.notify_one();
+        watch_.join();
+    }
+
+    PinWatch(const PinWatch&)            = delete;
+    PinWatch& operator=(const PinWatch&) = delete;
+
+private:
+    std::mutex mutex_;
+    std::condition_variable over_;
+    bool done_ = false;
+    std::thread watch_;
+};
+
+// Refuses a buffer of more than the host has left. Nobody else would: a page is made by writing to
+// it, by our threads or by the driver, and past the host's memory the kernel kills processes (a
+// tier of more than an RTX 4070 Ti's host had took the machine down).
+void check_host_has(std::size_t bytes) {
+    const auto memory = read_host_memory();
+    if (memory && memory->available_bytes < bytes) {
+        throw PinnedHostError("the host has " + gib_of(memory->available_bytes) +
+                                  " of memory left (pinning " + gib_of(bytes) + ")",
+                              bytes);
+    }
+}
+
+// Pins memory that the driver did not make. Whoever holds a buffer gives the GPU and the CPU one
+// address of it, which CUDA promises for the driver's own memory only: where the two differ for
+// this memory, it is not pinned.
+bool pin_in_place(void* memory, std::size_t bytes) {
+    if (cudaHostRegister(memory, bytes, cudaHostRegisterDefault) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return false;
+    }
+    void* device = nullptr;
+    if (cudaHostGetDevicePointer(&device, memory, 0) == cudaSuccess && device == memory) {
+        return true;
+    }
+    (void)cudaGetLastError();
+    log_cuda_error("cudaHostUnregister", cudaHostUnregister(memory));
+    return false;
+}
+
+// Whether it pins memory that it did not make: asked once, of a page.
+bool driver_pins_any_memory() {
+    static const bool answer = [] {
+        const std::unique_ptr<HostPages> page = HostPages::make(kLargePage);
+        if (page == nullptr || !pin_in_place(page->wait(), page->size())) { return false; }
+        log_cuda_error("cudaHostUnregister", cudaHostUnregister(page->wait()));
+        return true;
+    }();
+    return answer;
+}
+
+} // namespace
+
+std::unique_ptr<HostPages> PinnedHostBuffer::begin(std::size_t size_bytes) {
+    return size_bytes >= kLargePage && driver_pins_any_memory() ? HostPages::make(size_bytes)
+                                                                : nullptr;
+}
+
+PinnedHostBuffer::PinnedHostBuffer(std::size_t size_bytes)
+    : PinnedHostBuffer(size_bytes, nullptr) {}
+
+PinnedHostBuffer::PinnedHostBuffer(std::size_t size_bytes, std::unique_ptr<HostPages> begun)
+    : size_(size_bytes), pages_(std::move(begun)) {
+    if (size_bytes == 0) { throw std::invalid_argument("PinnedHostBuffer size must be nonzero"); }
+
+    if (pages_ == nullptr || pages_->size() != size_bytes) {
+        pages_.reset();
+        if (size_bytes >= kLargePage) { check_host_has(size_bytes); }
+        pages_ = begin(size_bytes);
+    }
+    const PinWatch watch(size_bytes);
+    if (pages_ != nullptr) {
+        void* const memory = pages_->wait();
+        if (pin_in_place(memory, size_bytes)) {
+            data_ = memory;
+            g_pinned_large_bytes += pages_->large_bytes();
+        } else {
+            pages_.reset(); // before the driver makes as many
+        }
+    }
+    if (data_ == nullptr) {
+        check_pin(cudaMallocHost(&data_, size_bytes), "cudaMallocHost failed", size_bytes);
+    }
     g_pinned_bytes += size_bytes;
 }
 
-PinnedHostBuffer::~PinnedHostBuffer() {
-    if (data_ != nullptr) { g_pinned_bytes -= size_; }
+PinnedHostBuffer::~PinnedHostBuffer() { release(); }
+
+void PinnedHostBuffer::release() noexcept {
+    if (data_ == nullptr) { return; }
+    g_pinned_bytes -= size_;
+    if (pages_ != nullptr) {
+        g_pinned_large_bytes -= pages_->large_bytes();
+        log_cuda_error("cudaHostUnregister", cudaHostUnregister(data_));
+        pages_.reset();
+        data_ = nullptr;
+    }
     free_pinned(data_);
 }
 
 PinnedHostBuffer::PinnedHostBuffer(PinnedHostBuffer&& other) noexcept
-    : data_(other.data_), size_(other.size_) {
+    : data_(other.data_), size_(other.size_), pages_(std::move(other.pages_)) {
     other.data_ = nullptr;
     other.size_ = 0;
 }
@@ -341,10 +458,10 @@ PinnedHostBuffer::PinnedHostBuffer(PinnedHostBuffer&& other) noexcept
 PinnedHostBuffer& PinnedHostBuffer::operator=(PinnedHostBuffer&& other) noexcept {
     if (this == &other) { return *this; }
 
-    if (data_ != nullptr) { g_pinned_bytes -= size_; }
-    free_pinned(data_);
-    data_ = other.data_;
-    size_ = other.size_;
+    release();
+    data_  = other.data_;
+    size_  = other.size_;
+    pages_ = std::move(other.pages_);
 
     other.data_ = nullptr;
     other.size_ = 0;
@@ -353,8 +470,18 @@ PinnedHostBuffer& PinnedHostBuffer::operator=(PinnedHostBuffer&& other) noexcept
 
 void* PinnedHostBuffer::data() const noexcept { return data_; }
 
+void* PinnedHostBuffer::device() const {
+    void* address = nullptr;
+    if (const cudaError_t err = cudaHostGetDevicePointer(&address, data_, 0); err != cudaSuccess) {
+        throw std::runtime_error(cuda_error_message("cudaHostGetDevicePointer failed", err));
+    }
+    return address;
+}
+
 std::size_t PinnedHostBuffer::size() const noexcept { return size_; }
 
 std::size_t pinned_host_bytes() noexcept { return g_pinned_bytes.load(); }
+
+std::size_t pinned_host_large_bytes() noexcept { return g_pinned_large_bytes.load(); }
 
 } // namespace ninferno

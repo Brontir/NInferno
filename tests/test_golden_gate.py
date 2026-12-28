@@ -160,7 +160,10 @@ class PathMatching(unittest.TestCase):
 NOT_DECIDING = {
     "src/core/arena.cu", "src/core/arena.h", "src/core/cache_file.h", "src/core/checked.h",
     "src/core/cuda_error.h", "src/core/device.cu", "src/core/device.h", "src/core/file_io.h",
-    "src/core/hex.h", "src/core/per_device.h", "src/core/sha256.cpp", "src/core/sha256.h",
+    "src/core/hex.h", "src/core/host_pages.cpp", "src/core/host_pages.h", "src/core/per_device.h",
+    # what the host has left, which a page-locked buffer asks before it takes its pages
+    "src/core/host_memory.cpp", "src/core/host_memory.h", "src/core/parse.h",
+    "src/core/sha256.cpp", "src/core/sha256.h",
     "src/core/per_device.cpp",  # the current device's ordinal (cudaGetDevice) for PerDevice (#620)
     "src/core/device_class_asks.h",  # how often a thread asked for its board, for the tests
     "src/core/sys.cpp", "src/core/sys.h", "src/core/tensor.cpp", "src/core/tensor.h",
@@ -187,6 +190,8 @@ NOT_DECIDING = {
     # selector reads none of its constants
     "src/ops/generic/generic_staged.cuh", "src/ops/generic/generic_tiled.cuh",
     "src/ops/generic/generic_volta_hmma.cuh",  # kernel templates of the listed generic_*.cu files
+    # its decoders of the block formats (codec_traits<C>), and the int8 tiles they were written for
+    "src/ops/generic/generic_w4a8.cuh", "src/ops/generic/generic_w4a8.cu",
     "src/ops/common/e2m1.cuh", "src/ops/common/fp8_e4m3.cuh", "src/ops/common/memory.cuh",
     "src/ops/common/mma.cuh", "src/ops/generic/generic_gemm.cuh", "src/ops/generic/ggml_iq_tables.cuh",
     "src/ops/linear/fp8/fp8_a16_codec.cuh",
@@ -201,6 +206,8 @@ NOT_DECIDING = {
     "src/artifact/schema.cpp", "src/artifact/schema.h",  # file layout, not format facts
     "src/core/ascii.h", "src/ops/common/math.cuh", "src/ops/common/math.h", "src/ops/common/warp.cuh",
     "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_simt.cuh", "src/ops/gdn_input_proj/gdn_conv.cuh",
+    # The ordered input tile materializes the same x values before route resolution.
+    "src/ops/launcher/gather_k.cu", "src/ops/launcher/gather_k.h",
     # the GDN control's kernel split in K: gdn_control_splits chooses between it and the SIMT form, no
     # linear route
     "src/ops/common/rowsplit_mma.cuh", "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cu",
@@ -208,6 +215,8 @@ NOT_DECIDING = {
     "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h",
     "src/ops/gdn_input_proj/gdn_projected_conv.cu", "src/ops/gdn_input_proj/gdn_projected_conv.h",
     "src/ops/generic/segmented_gating.cu",  # kernel
+    # Interleaved post-projection gates compute g and beta only. No linear route reads these.
+    "src/ops/launcher/gdn_gating.h", "src/ops/launcher/gdn_gating.cu", "src/ops/kernel/gdn_gating.cuh",
     # the companion of the decode graphs: a kernel beside them, launched by no route. What it gives a
     # call of the ring tile is the duel's (route_duel.cpp) and the verify rule's, which know the boards
     # that run one by weight_walk_shape.*
@@ -247,6 +256,9 @@ NOT_DECIDING = {
     "src/ops/wrapper/candidate_selector.cpp", "src/ops/wrapper/embedding.cpp",
     "src/ops/wrapper/gdn_input_proj.cpp", "src/ops/wrapper/linear_add.cpp",
     "src/ops/wrapper/linear_swiglu.cpp",
+    # Inkling 2 asks for each original projection's route and combines launches only when both
+    # answers use the same RegisterMma schedule. The selector never calls this consumer.
+    "src/ops/inkling2/control_pair.cpp",
     # plan_facts also restates the MoE W4A8 bank refusal (ExpertRoutes); no selector golden reads it.
     "src/product/plan/plan_facts.cpp", "src/spec/round_cost.cpp",  # plan, spec costs
     # the round's price: it asks the dispatch's rules which route a call takes, it gives none
@@ -366,7 +378,8 @@ EXCLUDED = [
     ("src/core/cyclic_kv_cache.cpp", "KV cache state"), ("src/core/paged_kv_cache.cpp", "KV cache state"),
     ("src/core/host_kv_arena.cpp", "KV cache state"), ("src/core/linear_attention_state.cpp", "state"),
     ("src/core/board_heat.cpp", "the driver's thermal slowdown, for the rests of spec-tune"),
-    ("src/core/host_memory.cpp", "host memory"), ("src/core/host_worker_pool.cpp", "host threads"),
+    ("src/core/host_memory.cpp", "host memory"), ("src/core/host_pages.cpp", "host memory"),
+    ("src/core/host_worker_pool.cpp", "host threads"),
     ("src/core/decode_graph.cpp", "CUDA graph capture"), ("src/core/debug_poison.cpp", "debug"),
     ("src/core/kernel_recording.cpp", "CUDA graph capture, for the kernel warm-up"),
     ("src/core/gdn_replay_records.cpp", "state records"),

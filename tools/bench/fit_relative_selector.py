@@ -5,6 +5,7 @@ Use gzip JSONL archives of rows with query, arch, fit_kernel_sha256 and times_us
 medians), and optionally unstable (routes whose repeated timings disagreed). An archive
 given with --rounds holds calls timed as a round runs them (route_race.py --round): its
 times replace those of the --races ones, and a call of its own is one more race.
+Neither input accepts diagnostic rows measured with --round-before-bytes.
 Supply --host 86=... --host 89=... --host 120=... for matching host builds.
 The margin of the fit is read off races scored with their projection shape held out, and
 the widths it is carried to a board without races off races scored with their board held
@@ -89,12 +90,21 @@ def archive_digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def fit_row(source, line):
+    row = json.loads(line)
+    # Check before a query can replace ordinary timings. Zero is also an explicit override.
+    if "round_before_bytes" in row:
+        raise ValueError(f"{source}: diagnostic row with round_before_bytes cannot enter the fit")
+    return row
+
+
 def round_rows(sources):
     """The calls timed as a round runs them, by query."""
     rows = {}
     for source in sources:
         with gzip.open(source, "rt", encoding="utf-8") as file:
-            for row in map(json.loads, file):
+            for line in file:
+                row = fit_row(source, line)
                 if row.get("protocol") != "round":
                     raise ValueError(f"{source}: a row timed otherwise than as in a round")
                 if rows.setdefault(json.dumps(row["query"], sort_keys=True), row) is not row:
@@ -132,7 +142,7 @@ def rows_of(sources, rounds):
         historical = archive_digest(source) == HISTORICAL_ARCHIVE
         with gzip.open(source, "rt", encoding="utf-8") as file:
             for line in file:
-                row = json.loads(line)
+                row = fit_row(source, line)
                 key = json.dumps(row["query"], sort_keys=True)
                 if key in seen:
                     raise ValueError(f"duplicate query {key}")

@@ -43,4 +43,12 @@ using SlicedR32T32W2S2  = Q5A16SlicedKMmaSchedule<32, 32, 2, 2, Cache::cg, Cache
 using DirectR2T4W4G4B4  = Q5A16DirectSimtSchedule<2, 4, 4, 4, 4>;
 using MmaR32T32K128S2A2 = Q5A16MmaSchedule<32, 32, 128, 16, 16, 2, 2, Q5MmaFragmentPipeline::Serial,
                                            Cache::cg, Cache::cg, Q5ScaleLoad::Pair32, 2>;
+
+// Each 128-bit scale panel spans four complete K128 steps.
+using PanelR32T32 = Q5A16MmaSchedule<32, 32, 128, 16, 16, 2, 2, Q5MmaFragmentPipeline::Serial,
+                                     Cache::cg, Cache::cg, Q5ScaleLoad::Panel128, 2>;
+using PanelR64T64 = Q5A16MmaSchedule<64, 64, 128, 32, 32, 2, 1, Q5MmaFragmentPipeline::Serial,
+                                     Cache::cg, Cache::cg, Q5ScaleLoad::Panel128, 1>;
+using PanelR64T96 = Q5A16MmaSchedule<64, 96, 128, 32, 16, 1, 2, Q5MmaFragmentPipeline::Serial,
+                                     Cache::cg, Cache::cg, Q5ScaleLoad::Panel128, 1>;
 } // namespace ninferno::ops::detail::q5_instances

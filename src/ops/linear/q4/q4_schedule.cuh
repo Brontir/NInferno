@@ -52,7 +52,8 @@ enum class Q4ScaleLoad {
 
 template <int BlockRows, int BlockTokens, int BlockK, int WarpRows, int WarpTokens, int Stages,
           int MinBlocksPerSm, Q4MmaFragmentPipeline FragmentPipeline, Cache WeightCache,
-          Cache ActivationCache, Q4ScaleLoad ScaleLoadMode, int ActivationStages = Stages>
+          Cache ActivationCache, Q4ScaleLoad ScaleLoadMode, int ActivationStages = Stages,
+          bool RegisterWeights = false>
 struct Q4A16MmaSchedule {
     static constexpr int kBlockRows   = BlockRows;
     static constexpr int kBlockTokens = BlockTokens;
@@ -67,6 +68,10 @@ struct Q4A16MmaSchedule {
     static constexpr Cache kActivationCache                  = ActivationCache;
     static constexpr Q4ScaleLoad kScaleLoadMode              = ScaleLoadMode;
     static constexpr int kActivationStages                   = ActivationStages;
+    static constexpr bool kRegisterWeights                   = RegisterWeights;
+    static_assert(!RegisterWeights ||
+                  (BlockK == 64 && BlockTokens == WarpTokens && ActivationStages == Stages &&
+                   ScaleLoadMode == Q4ScaleLoad::Pair32));
 
     static constexpr int kWarpGridRows   = kBlockRows / kWarpRows;
     static constexpr int kWarpGridTokens = kBlockTokens / kWarpTokens;
@@ -80,7 +85,7 @@ struct Q4A16MmaSchedule {
         kScaleLoadMode == Q4ScaleLoad::Pair32 ? 4 : Q4RowSplitStorage::kScaleBytesPerGroup;
 
     static constexpr int kSharedBytes =
-        kBlockRows * kBlockK * static_cast<int>(sizeof(__nv_bfloat16)) +
+        (RegisterWeights ? 0 : kBlockRows * kBlockK * static_cast<int>(sizeof(__nv_bfloat16))) +
         kActivationStages * kBlockTokens * kBlockK * static_cast<int>(sizeof(__nv_bfloat16)) +
         kStages * kBlockRows * kGroupsPerK * Q4RowSplitStorage::kCodeBytesPerGroup +
         kStages * kBlockRows * kGroupsPerK * kScaleBytes;

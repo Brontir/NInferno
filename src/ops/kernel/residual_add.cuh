@@ -31,6 +31,24 @@ __global__ void residual_add_scalar_kernel(const __nv_bfloat16* y, __nv_bfloat16
     }
 }
 
+// A short grid visits each pack once. Avoid a 64-bit grid-stride loop in the
+// launch-limited regime. The streaming route below retains its occupancy.
+__global__ void residual_add_short_kernel(const Bf16x8Pack* y, Bf16x8Pack* x, int packs) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= packs) { return; }
+    const auto yv = load_vec<Bf16x8Pack>(y + i);
+    auto xv       = load_vec<Bf16x8Pack>(x + i);
+#pragma unroll
+    for (int pair = 0; pair < 4; ++pair) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        xv.pair[pair] = __hadd2_rn(xv.pair[pair], yv.pair[pair]);
+#else
+        xv.pair[pair] = residual_add_pair(yv.pair[pair], xv.pair[pair]);
+#endif
+    }
+    store_vec(x + i, xv);
+}
+
 __launch_bounds__(256) __global__
     void residual_add_bf16x8_kernel(const Bf16x8Pack* y, Bf16x8Pack* x, std::int64_t packs) {
     const std::int64_t start  = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;

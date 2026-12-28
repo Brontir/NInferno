@@ -281,8 +281,7 @@ std::vector<int> test_columns() {
 }
 
 int verify_zero_ties(const FixtureWeight& fixture, const Tensor* id_map,
-                     const std::vector<std::int32_t>* host_map) {
-    constexpr int columns = 3;
+                     const std::vector<std::int32_t>* host_map, int columns) {
     DeviceBuffer hidden(static_cast<std::size_t>(kHidden) * columns * 2);
     hidden.fill(0);
     GuardedDeviceBuffer ids(kTopK * columns * 4), scores(kTopK * columns * 4);
@@ -390,7 +389,9 @@ int run_full(QType qtype, const char* profile, const DeviceBuffer& hidden,
                                       expected);
     }
     failures += graph_scratch.verify_guards("graph workspace tail");
-    failures += verify_zero_ties(fixture, nullptr, nullptr);
+    for (int columns : {3, 64, 128}) {
+        failures += verify_zero_ties(fixture, nullptr, nullptr, columns);
+    }
     return failures;
 }
 
@@ -466,12 +467,60 @@ int run_q4(const DeviceBuffer& hidden, const std::vector<double>& base_score) {
                                       base_score, expected);
     }
     failures += graph_scratch.verify_guards("graph workspace tail");
-    failures += verify_zero_ties(fixture, &map_tensor, &host_map);
+    for (int columns : {3, 64, 128}) {
+        failures += verify_zero_ties(fixture, &map_tensor, &host_map, columns);
+    }
     if (from_device<std::int32_t>(map.p, host_map.size()) != host_map) {
         std::cerr << "linear_topk modified id map\n";
         ++failures;
     }
     return failures;
+}
+
+// A projected Q4 subset ties by local row, unlike the specialized 131072 x 5120
+// producer. Reverse the map so ranking by vocabulary id would invert every tie.
+int run_projected_subset(const DeviceBuffer& hidden) {
+    constexpr int rows    = 4096;
+    constexpr int columns = 129;
+    auto fixture          = make_rowsplit(QType::Q4_G64_FP16, rows);
+    for (int row : {1, 1024, 4095}) {
+        patch_rowsplit_row(fixture, fixture.weight.qtype, row, row == 1024 ? 1.0F : 2.0F);
+    }
+    std::vector<std::int32_t> host_map(rows);
+    for (int row = 0; row < rows; ++row) host_map[row] = kValidRows - 1 - row;
+    DeviceBuffer map = to_device(host_map);
+    GuardedDeviceBuffer ids(kTopK * columns * 4), scores(kTopK * columns * 4);
+    Tensor x(hidden.p, DType::BF16, {kHidden, columns});
+    Tensor id_map(map.p, DType::I32, {rows});
+    Tensor out_ids(ids.data(), DType::I32, {kTopK, columns});
+    Tensor out_scores(scores.data(), DType::FP32, {kTopK, columns});
+    WorkspaceArena work(ops::linear_topk_workspace_capacity_bytes(fixture.weight.qtype, rows,
+                                                                  kHidden, columns, columns));
+    cudaStream_t stream = nullptr;
+    cuda_check(cudaStreamCreate(&stream), "projected subset stream");
+    replay_graph_twice(
+        [&](cudaStream_t captured) {
+            ops::linear_topk(x, fixture.weight, id_map, out_ids, out_scores, work, captured);
+        },
+        stream);
+    cuda_check(cudaStreamDestroy(stream), "projected subset destroy stream");
+    const auto got    = from_device<int>(ids.data(), kTopK * columns);
+    const auto values = from_device<float>(scores.data(), kTopK * columns);
+    constexpr int expected[kTopK]{1, 4095, 1024, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    int failures = 0;
+    for (int c = 0; c < columns; ++c) {
+        const int base = c * kTopK;
+        if (values[base] != values[base + 1] || !(values[base + 1] > values[base + 2]) ||
+            !(values[base + 2] > 0.0F))
+            ++failures;
+        for (int i = 0; i < kTopK; ++i) {
+            if (got[base + i] != host_map[expected[i]] || (i >= 3 && values[base + i] != 0))
+                ++failures;
+        }
+    }
+    if (from_device<int>(map.p, rows) != host_map) ++failures;
+    if (failures) std::cerr << "linear_topk projected subset rank or tie failure\n";
+    return failures + ids.verify_guards("projected IDs") + scores.verify_guards("projected scores");
 }
 
 } // namespace
@@ -491,6 +540,7 @@ int main() {
                              base_scores(QType::Q8_G32_FP16, host_hidden));
         failures += run_full(QType::FP8_E4M3FN_ROW_BF16, "fp8-full", hidden,
                              base_scores(QType::FP8_E4M3FN_ROW_BF16, host_hidden));
+        failures += run_projected_subset(hidden);
         failures += run_q4(hidden, base_scores(QType::Q4_G64_FP16, host_hidden));
         std::cout << (failures == 0 ? "OK" : "FAIL") << " linear_topk\n";
         return failures == 0 ? 0 : 1;

@@ -179,7 +179,7 @@ def race(args, calls, digest):
 
 
 def collect(args):
-    census = list(relative_census.calls(relative_census.read(args.census), args.pci_id))
+    census = list(relative_census.calls(args.census, args.pci_id))
     check_board(args.analyzer, census[0])
     calls, digest = menus(args.analyzer, args.pci_id, census)
     without = collections.Counter(c["format"] for c in census)

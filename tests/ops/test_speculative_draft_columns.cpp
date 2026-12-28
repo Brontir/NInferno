@@ -239,7 +239,8 @@ Row make_row(std::mt19937& rng, int ranks, int k, int cols, int kind) {
 
 int g_sides = 0, g_cut = 0, g_copied = 0, g_lost = 0;
 
-int run_columns(int ranks, int k, int cols, int batch, bool copies, std::uint32_t seed) {
+int run_columns(int ranks, int k, int cols, int batch, bool copies, std::uint32_t seed,
+                bool full_copies = false) {
     std::mt19937 rng(seed);
     const std::string label = "ranks " + std::to_string(ranks) + " K " + std::to_string(k) +
                               " columns " + std::to_string(cols) + " batch " +
@@ -256,7 +257,15 @@ int run_columns(int ranks, int k, int cols, int batch, bool copies, std::uint32_
         const auto row = [&] {
             Row made = make_row(rng, ranks, k, cols, kind);
             // A row with no copy stands among the others.
-            if (copies && b % 4 != 3) { add_copy(rng, made, ranks, cols); }
+            if (copies && b % 4 != 3) {
+                add_copy(rng, made, ranks, cols);
+                if (full_copies) {
+                    made.copy.resize(cols - 1);
+                    for (int i = 0; i < cols - 1; ++i) {
+                        made.copy[i] = (b % 2 == 0 && i < k) ? made.drafts[i] : 450000 + i;
+                    }
+                }
+            }
             return made;
         };
         Row r         = row();
@@ -455,6 +464,33 @@ int main() {
             }
         }
     }
+    // A single free column forces the first chain draft only without a competing copy.
+    // Include a non-power-of-two choice count and launch the full fifteen warps.
+    for (bool copies : {false, true}) { failures += run_columns(5, 15, 2, 9, copies, seed++); }
+    // Nine ranks make the winning slot cross warp boundaries between successive places.
+    // The full output width exercises repeated maximum and minimum reductions.
+    for (bool copies : {false, true}) { failures += run_columns(9, 7, 32, 9, copies, seed++); }
+    // Hit the 32-, 64- and 128-entry stripe boundaries, their first overflow
+    // and a 255-entry draft. A longer copy may take the shared scan above 256.
+    for (bool copies : {false, true}) {
+        for (const int k : {2, 4, 8}) {
+            failures += run_columns(15, k, 32, 9, copies, seed++);
+            failures += run_columns(16, k, 32, 9, copies, seed++);
+        }
+        failures += run_columns(16, 15, 32, 9, copies, seed++);
+    }
+    // Place recovery uses ranks, or ranks + 1 with a copy. Include every legal width.
+    for (int ranks = 2; ranks <= 16; ++ranks) {
+        failures += run_columns(ranks, 15, 32, 9, true, seed++);
+        failures += run_columns(ranks, 15, 32, 9, false, seed++);
+    }
+    // Every legal prefix length, including ties and zero-share places.
+    for (int k = 1; k <= 15; ++k) { failures += run_columns(7, k, 32, 9, false, seed++); }
+    // Force more than 256 slots. Test conflicts at place zero and copies that
+    // agree throughout the draft prefix and run beyond its last place.
+    failures += run_columns(16, 15, 17, 9, true, seed++, true);
+    failures += run_columns(8, 4, 32, 9, true, seed++, true);
+    failures += run_columns(9, 1, 32, 9, true, seed++, true);
     for (const int gap : {0, 96}) {
         for (const int rows : {2560, 100}) { failures += run_place(rows, 6, gap, seed++); }
     }

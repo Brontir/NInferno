@@ -50,8 +50,26 @@ __launch_bounds__(BlockSize) __global__
     float local_sum = 0.0f;
     // Requires finite logits (see target_logprobs.h): -inf before any finite value in a
     // thread's subsequence NaN-poisons local_sum through expf(-inf - -inf).
-    for (std::int32_t row = static_cast<std::int32_t>(threadIdx.x); row < valid_rows;
-         row += BlockSize) {
+    // Load eight independent rounds. Form their prefix maxima ahead of
+    // the serial sum, retaining the original lane, update and reduction order.
+    constexpr int width = 8;
+    unsigned row        = threadIdx.x;
+    for (; row + (width - 1) * BlockSize < static_cast<unsigned>(valid_rows);
+         row += width * BlockSize) {
+        float values[width], maxima[width];
+#pragma unroll
+        for (int j = 0; j < width; ++j) {
+            values[j] = __bfloat162float(logits[base + row + j * BlockSize]);
+            maxima[j] = fmaxf(j == 0 ? local_max : maxima[j - 1], values[j]);
+        }
+#pragma unroll
+        for (int j = 0; j < width; ++j) {
+            if (maxima[j] > local_max) { local_sum *= expf(local_max - maxima[j]); }
+            local_max = maxima[j];
+            local_sum += expf(values[j] - local_max);
+        }
+    }
+    for (; row < static_cast<unsigned>(valid_rows); row += BlockSize) {
         const float value   = __bfloat162float(logits[base + row]);
         const float new_max = fmaxf(local_max, value);
         if (new_max > local_max) {

@@ -726,12 +726,14 @@ int run_move(std::uint32_t seed) {
     });
     graph.instantiate(definition);
     int failures = 0;
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 3; ++pass) {
         // Across a page's edge and a ring's wrap, a row that moves nothing, a neighbour.
-        const std::vector<int> from =
-            pass == 0 ? std::vector<int>{139, -1, 66} : std::vector<int>{-1, 72, 130};
-        const std::vector<int> to =
-            pass == 0 ? std::vector<int>{127, -1, 63} : std::vector<int>{-1, 69, 129};
+        const std::vector<int> from = pass == 2   ? std::vector<int>(kBatch, -1)
+                                      : pass == 0 ? std::vector<int>{139, -1, 66}
+                                                  : std::vector<int>{-1, 72, 130};
+        const std::vector<int> to   = pass == 2   ? std::vector<int>(kBatch, -1)
+                                      : pass == 0 ? std::vector<int>{127, -1, 63}
+                                                  : std::vector<int>{-1, 69, 129};
         dfrom.copy_from_host(from.data(), dfrom.bytes());
         dto.copy_from_host(to.data(), dto.bytes());
         graph.launch(context.stream);
@@ -1169,6 +1171,12 @@ int main() {
                 failures += run_attention(g, tokens, contexts, seed++, false, 0, true);
                 failures += run_attention(g, tokens, contexts, seed++, tokens > 1, 2, true);
             }
+            if (g.D == 256) {
+                // Exercise both sides of the physical-tile occupancy fence.
+                failures += run_attention(g, 2, {17, 129, 700}, seed++, false, 3, true);
+                failures += run_attention(g, 2, {17, 129, 700, 1100}, seed++, false, 4, true);
+                failures += run_attention(g, 5, {64, 62, 511, 1021}, seed++, true, 4, true);
+            }
             // The invariant profile's narrow calls: the rows of one launch, off the page grid too.
             const ops::ScopedInvariantRoutes invariant(true);
             for (const int tokens : {1, 6, 16}) {
@@ -1183,7 +1191,7 @@ int main() {
                 std::optional<ops::ScopedInvariantRoutes> profile;
                 if (invariant) { profile.emplace(); }
                 for (const int context : {0, 5, 700, 3001}) {
-                    for (const int tokens : {257, 1000, 2100}) {
+                    for (const int tokens : {257, 383, 1000, 1279, 2100}) {
                         const bool codes = tokens % 2 == context % 2;
                         failures += run_call_rows(g, context, tokens, codes, false, seed++);
                         if (g.D < 128) { continue; } // no block mask there
@@ -1249,6 +1257,20 @@ int main() {
                 failures += run_padded_tail(g, 5, 2, invariant, seed++);
                 failures += run_padded_tail(g, 2, 1, invariant, seed++);
             }
+            if (g.D == 128) {
+                failures += run_padded_tail(g, 3, 2, false, seed++, 0, true);
+                failures += run_padded_tail(g, 5, 4, false, seed++, 0, true);
+            }
+            if (g.D == 128 || g.D == 256) {
+                failures += run_padded_tail(g, 1, 1, false, seed++, 0, true);
+                failures += run_padded_tail(g, 2, 2, false, seed++, 0, true);
+            }
+            // Both the physically padded and the partial final query tile.
+            failures += run_padded_tail(g, 7, 1, false, seed++);
+            failures += run_padded_tail(g, 7, 1, false, seed++, 0, true);
+            // The final page is occupied exactly through its last row.
+            failures += run_padded_tail(g, 4, 3, false, seed++);
+            failures += run_padded_tail(g, 4, 3, false, seed++, 0, true);
             if (g.D < 256) { continue; }
             failures += run_padded_tail(g, 8, 5, false, seed++, 2);
             failures += run_padded_tail(g, 5, 2, false, seed++, 0, true);

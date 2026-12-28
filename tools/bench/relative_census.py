@@ -4,8 +4,8 @@
 The census (tools/bench/data/relative/census.jsonl) lists projection shapes: weight format,
 activation policy, epilogue, N and K. A shape served models run names them under `models`,
 each with its layers: the calls of the shape one round of that model makes, which are the
-model's weights of that shape. A served shape is raced at every width a decode or verify
-round takes; a shape that only spreads the geometry, at fewer.
+model's weights of that shape. A served shape gets the base grid and the widths its
+models ran in recorded rounds. Shapes added for geometry alone get a smaller grid.
 
 A projection record (NINFERNO_PROJECTION_RECORD) says which shapes go through the generic
 decode projection, each once a graph capture however many layers have it. The artifact's
@@ -25,7 +25,8 @@ served with a drafter of its own artifact needs both conversion files.
                                             NINFERNO_GRAPH_RECORD of one server run),
                                             every load counting alike
   relative_census.py calls --pci-id 0x2684  the board's races, the input of
-                                            route_race.py --fit-races
+                                            route_race.py --fit-races. Use --extra-widths
+                                            for just the observations off the base grid
 
 A model's spread over the widths is its speculation profile's and its load's, not the
 board's: at one, two, four and eight sequences an RTX 5090 and an RTX 4090 gave the same
@@ -40,10 +41,12 @@ from pathlib import Path
 import re
 import sys
 
+from route_race import MAX_TOKENS
+
 CENSUS = Path(__file__).resolve().parent / "data/relative/census.jsonl"
 FORMAT_FACTS = Path(__file__).resolve().parents[2] / "src/core/format_facts.h"
 SHAPE = ("format", "policy", "epilogue", "n", "k")
-# Every width of 1..32 a speculative round reaches (rows x (depth + 1)), then the wide bands.
+# The common grid, including shapes with no recorded rounds yet.
 SERVED_WIDTHS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 16, 18, 20, 21, 24, 25, 28, 30, 32,
                  40, 48, 64, 96, 128)
 SPREAD_WIDTHS = (1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48, 64)
@@ -195,11 +198,27 @@ def layers(census, query):
     return max(census.get(shape, {}).values(), default=0)
 
 
-def calls(census, pci_id):
-    """One query a shape and width, in census order."""
-    for shape, served in sorted(census.items()):
-        for tokens in SERVED_WIDTHS if served else SPREAD_WIDTHS:
-            yield dict(zip(SHAPE, shape), pci_id=pci_id, tokens=tokens)
+def calls(path, pci_id, *, extra_widths=False):
+    """Keep the original grid first so completed chunks of a board can be reused."""
+    widths = read_widths(path)
+    extra = []
+    outside = set()
+    for shape, served in sorted(read(path).items()):
+        query = dict(zip(SHAPE, shape), pci_id=pci_id)
+        if not extra_widths:
+            for tokens in SERVED_WIDTHS if served else SPREAD_WIDTHS:
+                yield dict(query, tokens=tokens)
+        observed = {int(t) for name, shares in widths.get(shape, {}).items() if name in served
+                    for t, share in shares.items() if share > 0}
+        for tokens in sorted(observed.difference(SERVED_WIDTHS)):
+            if 1 <= tokens <= MAX_TOKENS:
+                extra.append(dict(query, tokens=tokens))
+            else:
+                outside.add(tokens)
+    if outside:
+        print(f"Skipping recorded widths {sorted(outside)} outside the fit range 1..{MAX_TOKENS}",
+              file=sys.stderr)
+    yield from extra
 
 
 def main():
@@ -218,7 +237,13 @@ def main():
                         help="PROJECTION_RECORD GRAPH_RECORD of each load")
     out = commands.add_parser("calls")
     out.add_argument("--pci-id", type=lambda s: int(s, 0), required=True)
+    out.add_argument("--extra-widths", action="store_true",
+                     help="emit only recorded widths missing from the base grid")
     args = parser.parse_args()
+    if args.command == "calls":
+        for call in calls(args.census, args.pci_id, extra_widths=args.extra_widths):
+            sys.stdout.write(json.dumps(call) + "\n")
+        return
     census = read(args.census)
     widths = read_widths(args.census)
     if args.command == "widths":
@@ -233,11 +258,11 @@ def main():
                 widths[shape][args.model] = shares[shape]
         write(args.census, census, widths)
         missing = [shape for shape in served if shape not in shares]
-        raced = sum(share for shape in served for tokens, share in shares.get(shape, {}).items()
-                    if int(tokens) in SERVED_WIDTHS)
+        base = sum(share for shape in served for tokens, share in shares.get(shape, {}).items()
+                   if int(tokens) in SERVED_WIDTHS)
         print(f"{len(served) - len(missing)} of {len(served)} shapes of {args.model} got widths; "
-              f"{100 * raced / max(len(served) - len(missing), 1):.1f} % of a shape's calls are "
-              "at raced widths")
+              f"{100 * base / max(len(served) - len(missing), 1):.1f} % of a shape's calls are "
+              "on the base grid")
         for shape in sorted(missing):
             print("no round of the loads ran", *shape, ": every width alike")
         return
@@ -257,9 +282,6 @@ def main():
         write(args.census, census, widths)
         print(f"{sum(map(bool, census.values())) - before} shapes became served, "
               f"{len(census)} in the census")
-        return
-    for call in calls(census, args.pci_id):
-        sys.stdout.write(json.dumps(call) + "\n")
 
 
 if __name__ == "__main__":

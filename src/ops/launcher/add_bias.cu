@@ -59,4 +59,40 @@ void add_bias_launch(const Tensor& bias, Tensor& x, cudaStream_t stream) {
     CUDA_CHECK(cudaGetLastError());
 }
 
+namespace {
+
+template <bool Residual, bool Tanh>
+void launch_fused(const Tensor& bias, const Tensor& projected, Tensor& x, cudaStream_t stream) {
+    constexpr int block = 128;
+    const auto columns  = x.numel() / x.ne[0];
+    const unsigned y    = static_cast<unsigned>(std::min<std::int64_t>(columns, 65535));
+    const auto* b       = static_cast<const __nv_bfloat16*>(bias.data);
+    const auto* p       = static_cast<const __nv_bfloat16*>(projected.data);
+    auto* out           = static_cast<__nv_bfloat16*>(x.data);
+    if (x.ne[0] % 8 == 0 && aligned_to(b, 16) && aligned_to(p, 16) && aligned_to(out, 16)) {
+        const int packs = x.ne[0] / 8;
+        add_bias_fused_kernel<Residual, Tanh, true>
+            <<<dim3(div_up(packs, block), y), block, 0, stream>>>(b, p, out, packs, columns);
+    } else {
+        const unsigned blocks = 1u + (x.ne[0] - 1) / block;
+        add_bias_fused_kernel<Residual, Tanh, false>
+            <<<dim3(blocks, y), block, 0, stream>>>(b, p, out, x.ne[0], columns);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace
+
+void add_bias_residual_launch(const Tensor& bias, const Tensor& projected, Tensor& x,
+                              cudaStream_t stream) {
+    launch_fused<true, false>(bias, projected, x, stream);
+}
+
+void add_bias_gelu_launch(const Tensor& bias, Tensor& x, GeluMode mode, cudaStream_t stream) {
+    if (mode == GeluMode::Tanh)
+        launch_fused<false, true>(bias, x, x, stream);
+    else
+        launch_fused<false, false>(bias, x, x, stream);
+}
+
 } // namespace ninferno::ops::detail

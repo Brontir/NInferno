@@ -23,14 +23,18 @@
 #include "ninferno/ops/mamba2.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/rmsnorm.h"
+#include "ninferno/ops/segmented_projection.h"
 
 #include <cuda_bf16.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <optional>
 #include <cmath>
 #include <stdexcept>
+#include <variant>
+#include <type_traits>
 
 namespace ninferno::models::nemotron_h {
 namespace {
@@ -247,7 +251,11 @@ __global__ void relu2_kernel(__nv_bfloat16* __restrict__ x, std::size_t n, float
 // rows 0..), k [128, nh, H, T], v [dv, nh, H, T] (rows after q and k), beta [nh, H, T] logits and
 // decay [H, T] (rows of the projection after the conv channels); out q_e/k_e/v_e [128, H, T*nh]
 // BF16, g_e/beta_e [H, T*nh] FP32.
-__global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::int64_t conv_ld,
+template <bool Record>
+using GdpInput = std::conditional_t<Record, __nv_bfloat16, const __nv_bfloat16>;
+
+template <bool Split, bool Record>
+__global__ void gdp_expand_kernel(GdpInput<Record>* __restrict__ conv, std::int64_t conv_ld,
                                   const __nv_bfloat16* __restrict__ proj, std::int64_t proj_ld,
                                   int beta_row, int decay_row, int heads, int nh, int dv,
                                   int tokens, bool step_major, const float* __restrict__ a_log,
@@ -256,15 +264,23 @@ __global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::i
                                   float* __restrict__ ge, float* __restrict__ be) {
     const int t            = blockIdx.x / heads;
     const int hh           = blockIdx.x % heads;
-    const __nv_bfloat16* c = conv + static_cast<std::int64_t>(t) * conv_ld;
+    auto* c                = conv + static_cast<std::int64_t>(t) * conv_ld;
     const int q_rows       = heads * 128;
     const int k_rows       = heads * nh * 128;
-    for (int j = 0; j < nh; ++j) {
+    for (int j = Split ? int(blockIdx.y) : 0; j < nh; j += Split ? nh : 1) {
         const std::int64_t col = step_major ? static_cast<std::int64_t>(j) * tokens + t
                                             : static_cast<std::int64_t>(t) * nh + j;
         for (int d = threadIdx.x; d < 128; d += blockDim.x) {
             const std::int64_t o = (col * heads + hh) * 128 + d;
             qe[o]                = j == nh - 1 ? c[hh * 128 + d] : __float2bfloat16(0.0F);
+            if constexpr (Record) {
+                // Only this lane reads this q, on the last step. Its slot can
+                // then hold a replay logit, without a barrier across blocks.
+                const int row = hh * 128 + d;
+                if (j == nh - 1 && row < heads * (nh + 1)) {
+                    c[row] = proj[static_cast<std::int64_t>(t) * proj_ld + beta_row + row];
+                }
+            }
             ke[o]                = c[q_rows + (hh * nh + j) * 128 + d];
             ve[o] = d < dv ? c[q_rows + k_rows + (hh * nh + j) * dv + d] : __float2bfloat16(0.0F);
         }
@@ -280,6 +296,24 @@ __global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::i
             ge[col * heads + hh] = g;
         }
     }
+}
+
+// Expose independent steps while the grid is short. Preserve the original
+// loop on longer calls where one block per token and head fills the device.
+bool gdp_split(int blocks, int nh) { return blocks < 256 && nh > 1 && nh <= 65535; }
+
+template <bool Record = false>
+void gdp_expand(GdpInput<Record>* conv, std::int64_t conv_ld, const __nv_bfloat16* proj,
+                std::int64_t proj_ld, int beta_row, int decay_row, int heads, int nh, int dv,
+                int tokens, bool step_major, const float* a_log, const float* dt_bias,
+                __nv_bfloat16* qe, __nv_bfloat16* ke, __nv_bfloat16* ve, float* ge, float* be,
+                cudaStream_t s) {
+    const int blocks = tokens * heads;
+    const bool split = gdp_split(blocks, nh);
+    const dim3 grid(blocks, split ? nh : 1);
+    const auto kernel = split ? gdp_expand_kernel<true, Record> : gdp_expand_kernel<false, Record>;
+    kernel<<<grid, 128, 0, s>>>(conv, conv_ld, proj, proj_ld, beta_row, decay_row, heads, nh, dv,
+                                tokens, step_major, a_log, dt_bias, qe, ke, ve, ge, be);
 }
 
 // The last step's output of each token, its first dv rows: out_e [128, H, T*nh] -> y [dv*H, T].
@@ -309,8 +343,7 @@ __global__ void gdp_logit_record_kernel(const __nv_bfloat16* __restrict__ proj,
 
 // A row's conv window after `n` accepted inputs: the last 3 of {window[source], u[0..n)}; one
 // thread a channel (in place when source is dest). Windows are BF16 [C, 3] a slot.
-__global__ void gdp_conv_commit_kernel(const __nv_bfloat16* __restrict__ source,
-                                       __nv_bfloat16* __restrict__ dest,
+__global__ void gdp_conv_commit_kernel(const __nv_bfloat16* source, __nv_bfloat16* dest,
                                        const __nv_bfloat16* __restrict__ inputs, int channels,
                                        int n) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
@@ -318,7 +351,7 @@ __global__ void gdp_conv_commit_kernel(const __nv_bfloat16* __restrict__ source,
     __nv_bfloat16 out[3];
     for (int i = 0; i < 3; ++i) {
         const int at = n + i; // in {window[0..3), u[0..n)}
-        out[i]       = at < 3 ? source[i * channels + c]
+        out[i]       = at < 3 ? source[at * channels + c]
                               : inputs[static_cast<std::int64_t>(at - 3) * channels + c];
     }
     for (int i = 0; i < 3; ++i) { dest[i * channels + c] = out[i]; }
@@ -329,12 +362,15 @@ __global__ void state_copy_kernel(float* __restrict__ pool, std::int64_t slot_fl
                                   const int* __restrict__ slots, int row, float* __restrict__ tmp,
                                   bool to_tmp) {
     float* s = pool + static_cast<std::int64_t>(slots[row]) * slot_floats;
-    for (std::int64_t i = blockIdx.x * std::int64_t(blockDim.x) + threadIdx.x; i < slot_floats;
+    // 128 x 128 FP32 lanes per head. The arena and every slot start aligned.
+    auto* slot = reinterpret_cast<float4*>(s);
+    auto* buf  = reinterpret_cast<float4*>(tmp);
+    for (std::int64_t i = blockIdx.x * std::int64_t(blockDim.x) + threadIdx.x; i < slot_floats / 4;
          i += std::int64_t(gridDim.x) * blockDim.x) {
         if (to_tmp) {
-            tmp[i] = s[i];
+            buf[i] = slot[i];
         } else {
-            s[i] = tmp[i];
+            slot[i] = buf[i];
         }
     }
 }
@@ -438,19 +474,32 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
     add(std::int64_t(c.moe.latent) * 3 * t, 2); // latent in / out / router logits
     std::size_t op = ops::gated_delta_net_workspace_capacity_bytes(
         g.heads, g.heads, 1, std::max<std::int32_t>(g.householder * tokens, 1));
+    const auto projection = [&](const Projection& p) {
+        op = std::max(op, ops::linear_workspace_capacity_bytes(p, 1, tokens));
+    };
     for (const auto& layer : model.weights().layers) {
         if (layer.shortcut) {
-            op = std::max(op, ops::moe_workspace_bytes(layer.shortcut->moe, c.moe.op, 1, tokens));
-            op =
-                std::max(op, ops::linear_workspace_capacity_bytes(layer.shortcut->gate, 1, tokens));
-            op = std::max(
-                op, ops::linear_workspace_capacity_bytes(layer.shortcut->shared_up, 1, tokens));
+            const auto& m = *layer.shortcut;
+            op            = std::max(op, ops::moe_workspace_bytes(m.moe, c.moe.op, 1, tokens));
+            projection(m.gate);
+            projection(m.latent_down);
+            projection(m.latent_up);
+            projection(m.shared_up);
+            op = std::max(op, ops::linear_add_workspace_capacity_bytes(m.shared_down, 1, tokens));
         }
         if (layer.gdp) {
-            op = std::max(op, ops::linear_workspace_capacity_bytes(layer.gdp->in_proj, 1, tokens));
+            if (const auto* slices =
+                    std::get_if<ops::SegmentedProjectionWeights>(&layer.gdp->in_proj)) {
+                op = std::max(
+                    op, ops::segmented_projection_workspace_capacity_bytes(*slices, 1, tokens));
+            } else {
+                projection(std::get<Projection>(layer.gdp->in_proj));
+            }
+            projection(layer.gdp->out_proj);
         }
         if (layer.mlp) {
-            op = std::max(op, ops::linear_workspace_capacity_bytes(layer.mlp->up, 1, tokens));
+            projection(layer.mlp->up);
+            projection(layer.mlp->down);
         }
     }
     // The routed half's own arena while the mixer runs (kShortcutOverlapRows and narrower), and
@@ -484,7 +533,13 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     Tensor proj           = work.alloc(DType::BF16, {g.in_rows(), t});
     {
         auto ps = work.scope();
-        ops::linear(input, m.in_proj.weight, proj, m.in_proj.policy, work, s);
+        if (const auto* slices = std::get_if<ops::SegmentedProjectionWeights>(&m.in_proj)) {
+            const std::array outputs{ops::ProjectionOutput{&proj, 0, g.in_rows()}};
+            ops::segmented_projection(input, *slices, outputs, work, s);
+        } else {
+            const auto& packed = std::get<Projection>(m.in_proj);
+            ops::linear(input, packed.weight, proj, packed.policy, work, s);
+        }
     }
     // A speculative verify (records): the conv writes its outputs into the value records and its
     // inputs into the conv records, leaving the windows; the GDN runs on copies of the rows'
@@ -522,15 +577,24 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     // Decode (a token a row, at most 8 rows): step j of every row is one contiguous [128, H, 1, B]
     // plane the batch Op updates in place in the slots; otherwise each row's steps in order.
     const bool step_major = !verify && row_tokens == 1 && rows <= 8;
-    gdp_expand_kernel<<<t * H, 128, 0, s>>>(
-        cbf(conv_out), C, cbf(proj), g.in_rows(), C, C + g.beta_rows(), H, nh, g.value_dim, t,
-        step_major, cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke), bf(ve),
-        static_cast<float*>(ge.data), static_cast<float*>(be.data));
+    const auto expand     = [&]<bool Record>() {
+        gdp_expand<Record>(bf(conv_out), C, cbf(proj), g.in_rows(), C, C + g.beta_rows(), H, nh,
+                               g.value_dim, t, step_major, cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke),
+                               bf(ve), static_cast<float*>(ge.data), static_cast<float*>(be.data), s);
+    };
+    const bool record_in_expand = verify && gdp_split(t * H, nh) && nh < 128;
+    if (record_in_expand) {
+        expand.template operator()<true>();
+    } else {
+        expand.template operator()<false>();
+    }
     const float scale              = 1.0F / std::sqrt(128.0F);
     Tensor recurrent               = pool.recurrent;
     const std::int64_t slot_floats = 128LL * 128 * H;
     const DeviceExecutionView exec = device.execution_view();
-    for (std::int32_t j = 0; step_major && j < nh; ++j) {
+    const bool decoded = step_major && ops::try_gdp_decode({qe, ke, ve, ge, be, scale}, recurrent,
+                                                           state.slots, oe, s);
+    for (std::int32_t j = 0; step_major && !decoded && j < nh; ++j) {
         const auto plane = [&](const Tensor& e) {
             return e.slice(2, j * rows, rows).view({128, H, 1, rows});
         };
@@ -548,10 +612,12 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     // Each row's state: copied from its slot (the slot index lives on the device), its
     // row_tokens * nh GDN steps run in place on the copy, written back to the slot.
     const std::int32_t n = row_tokens * nh;
-    for (std::int32_t r = 0; !step_major && r < rows; ++r) {
+    const bool verified  = verify && ops::try_gdp_verify({qe, ke, ve, ge, be, scale}, recurrent,
+                                                         state.slots, nh, g.value_dim, oe, s);
+    for (std::int32_t r = 0; !step_major && !verified && r < rows; ++r) {
         auto rs    = work.scope();
         Tensor tmp = work.alloc(DType::FP32, {128, 128, H});
-        state_copy_kernel<<<grid_for(slot_floats), kThreads, 0, s>>>(
+        state_copy_kernel<<<grid_for(slot_floats / 4), kThreads, 0, s>>>(
             static_cast<float*>(recurrent.data), slot_floats,
             static_cast<const int*>(state.slots.data), r, static_cast<float*>(tmp.data), true);
         WorkspaceArena ws(work.alloc_bytes(
@@ -565,12 +631,12 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
         after_copy.state_loads_early   = false;
         ops::gated_delta_net(q, k, v, gg, bb, scale, true, ws, tmp, o, after_copy);
         if (!verify) {
-            state_copy_kernel<<<grid_for(slot_floats), kThreads, 0, s>>>(
+            state_copy_kernel<<<grid_for(slot_floats / 4), kThreads, 0, s>>>(
                 static_cast<float*>(recurrent.data), slot_floats,
                 static_cast<const int*>(state.slots.data), r, static_cast<float*>(tmp.data), false);
         }
     }
-    if (verify) {
+    if (verify && !record_in_expand) {
         const int logits = g.beta_rows() + H;
         gdp_logit_record_kernel<<<t, 128, 0, s>>>(cbf(proj), g.in_rows(), C, logits, bf(conv_out),
                                                   C);
@@ -617,12 +683,8 @@ void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecord
         Tensor dest_window      = pool.conv_slot(layer, dst);
         gdp_conv_commit_kernel<<<(C + kThreads - 1) / kThreads, kThreads, 0, s>>>(
             cbf(source_window), bf(dest_window), inputs, C, n);
-        Tensor state = pool.recurrent_slot(layer, dst);
-        if (src != dst) {
-            const Tensor from = pool.recurrent_slot(layer, src);
-            CUDA_CHECK(cudaMemcpyAsync(state.data, from.data, 128ULL * 128 * H * 4,
-                                       cudaMemcpyDeviceToDevice, s));
-        }
+        const Tensor source = pool.recurrent_slot(layer, src).view({128, 128, H});
+        Tensor destination  = pool.recurrent_slot(layer, dst).view({128, 128, H});
         DeviceArena arena(scratch);
         const std::int32_t steps = n * nh;
         Tensor qe                = arena.alloc(DType::BF16, {128, H, steps});
@@ -631,14 +693,13 @@ void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecord
         Tensor oe                = arena.alloc(DType::BF16, {128, H, steps});
         Tensor ge                = arena.alloc(DType::FP32, {H, steps});
         Tensor be                = arena.alloc(DType::FP32, {H, steps});
-        gdp_expand_kernel<<<n * H, 128, 0, s>>>(
-            outs, C, outs, C, 0, g.beta_rows(), H, nh, g.value_dim, n, false, cf(m.a_log),
-            cf(m.dt_bias), bf(qe), bf(ke), bf(ve), static_cast<float*>(ge.data),
-            static_cast<float*>(be.data));
+        gdp_expand(outs, C, outs, C, 0, g.beta_rows(), H, nh, g.value_dim, n, false, cf(m.a_log),
+                   cf(m.dt_bias), bf(qe), bf(ke), bf(ve), static_cast<float*>(ge.data),
+                   static_cast<float*>(be.data), s);
+        if (ops::try_gdp_commit(ke, ve, ge, be, source, destination, s)) { continue; }
         WorkspaceArena ws(arena.alloc_bytes(std::max<std::size_t>(
             ops::gated_delta_net_workspace_capacity_bytes(H, H, steps, steps), 256)));
-        Tensor st = state.view({128, 128, H});
-        ops::gated_delta_net(qe, ke, ve, ge, be, scale, true, ws, st, oe, exec);
+        ops::gated_delta_net(qe, ke, ve, ge, be, scale, true, ws, source, destination, oe, exec);
     }
 }
 

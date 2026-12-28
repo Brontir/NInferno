@@ -39,6 +39,23 @@ ninferno_add_refusal_test(ninferno_spec_tune_weight_walk_test ninferno
 ninferno_add_refusal_test(ninferno_spec_tune_start_timing_test ninferno
   "--start-timing must be off, on or retune" spec-tune missing.ninferno --start-timing yes)
 
+# The preceding projection's size belongs only to a lab round. Check refusals before device
+# setup, including values that a permissive integer parser would silently shorten or wrap.
+ninferno_add_refusal_test(ninferno_route_before_sweep_test ninferno-serve
+  "--round-before-bytes requires --measure-only and --round 1"
+  route-tune --shapes shapes --round 1 --round-before-bytes 0)
+ninferno_add_refusal_test(ninferno_route_before_disabled_test ninferno-serve
+  "--round-before-bytes requires --measure-only and --round 1"
+  route-tune --measure-only plan --routes-out out.csv --round 0 --round-before-bytes 1)
+ninferno_add_refusal_test(ninferno_route_before_missing_test ninferno-serve
+  "--round-before-bytes needs a value"
+  route-tune --measure-only plan --routes-out out.csv --round 1 --round-before-bytes)
+foreach(bytes IN ITEMS -1 +1 0x10 123KB 18446744073709551616)
+  ninferno_add_refusal_test(ninferno_route_before_invalid_${bytes}_test ninferno-serve
+    "--round-before-bytes expects an unsigned decimal byte count"
+    route-tune --measure-only plan --routes-out out.csv --round 1 --round-before-bytes ${bytes})
+endforeach()
+
 ninferno_add_refusal_test(ninferno_ui_port_text_test ninferno-ui "invalid port: abc" --port abc)
 ninferno_add_refusal_test(ninferno_ui_port_range_test ninferno-ui
   "--port must be in \\[1,65535\\]" --port 70000)

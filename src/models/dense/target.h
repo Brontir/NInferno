@@ -50,15 +50,18 @@ public:
                                                      std::int32_t head_columns);
 
     // Embeds the T ids already on the device and runs every layer over them at the absolute
-    // positions `pos`; returns final_norm(x), the head's input, carved from `work`.
+    // positions `pos`; returns final_norm(x), the head's input.
+    // An optional final_output is the verifier's dedicated contiguous BF16 [hidden, T] frame,
+    // disjoint from work and the inputs. Only the closing norm writes it. Otherwise the result
+    // lives in work.
     // `session_context` is the context of the session the call belongs to (its max_context),
     // which fixes a LongRoPE group's rotation mode (RopeGroup::long_mode); a model with LongRoPE
     // refuses a call without one (0). With `tap`, each tapped layer's output is copied into its
     // row block of the sink.
     Tensor forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, KvBindings kv,
                    std::int32_t session_context, ops::Gemma4AttentionEnvelope envelope,
-                   Activations activations = Activations::Recorded,
-                   const FeatureTap* tap   = nullptr) const;
+                   Activations activations = Activations::Recorded, const FeatureTap* tap = nullptr,
+                   const Tensor* final_output = nullptr) const;
 
     // The head (soft-capped when the model caps) over the columns of `normed`.
     void head(DeviceArena& work, const Tensor& normed, Tensor& out,

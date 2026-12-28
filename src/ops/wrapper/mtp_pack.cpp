@@ -1,6 +1,7 @@
 #include "ninferno/ops/mtp_pack.h"
 #include "ops/launcher/mtp_pack.h"
 
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -27,6 +28,24 @@ void require_shape(const Tensor& t, std::int32_t n0, std::int32_t n1, const char
 }
 
 } // namespace
+
+bool try_mtp_norm_pack(const Tensor& embedding, const Tensor& hidden, const Tensor& e_gain,
+                       const Tensor& h_gain, float eps, Tensor& out, cudaStream_t stream) {
+    const int d = embedding.ne[0], t = embedding.ne[1];
+    if (d < 1024 || d > 8192 || d % 2 != 0 || t < 1 || t > 1024 || !(eps > 0) ||
+        !std::isfinite(eps))
+        return false;
+    const auto valid = [](const Tensor& x, int rows, int cols) {
+        return x.dtype == DType::BF16 && x.ne[0] == rows && x.ne[1] == cols && x.ne[2] == 1 &&
+               x.ne[3] == 1 && aligned_to(x.data, 4) && x.is_contiguous();
+    };
+    if (!valid(embedding, d, t) || !valid(hidden, d, t) || !valid(e_gain, d, 1) ||
+        !valid(h_gain, d, 1) || !valid(out, 2 * d, t) || overlaps(out, embedding) ||
+        overlaps(out, hidden) || overlaps(out, e_gain) || overlaps(out, h_gain))
+        return false;
+    detail::mtp_norm_pack_launch(embedding, hidden, e_gain, h_gain, eps, out, stream);
+    return true;
+}
 
 void mtp_pack_fc_input(const Tensor& embedding_norm, const Tensor& hidden_norm, Tensor& out,
                        cudaStream_t stream) {

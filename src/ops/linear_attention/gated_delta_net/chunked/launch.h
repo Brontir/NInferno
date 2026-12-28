@@ -77,7 +77,7 @@ inline WorkspaceLayout workspace_layout(int qk_heads, int value_heads, int token
 }
 
 void launch_prepare(const Arguments& args, QkChunk* qk, ControlChunk* control, bool normalize_qk,
-                    cudaStream_t stream);
+                    DeviceExecutionView execution);
 void launch_recurrence(const Arguments& args, const QkChunk* qk, const ControlChunk* control,
                        DeviceExecutionView execution);
 int value_tile(int value_heads, int multiprocessor_count);

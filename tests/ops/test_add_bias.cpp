@@ -1,5 +1,8 @@
 #include "ninferno/ops/add_bias.h"
 #include "ops/op_tester.h"
+#include "ops/oracle.h"
+
+#include <cmath>
 
 #include <cstdint>
 #include <iostream>
@@ -63,6 +66,68 @@ int run_case(const char* label, std::int32_t rows, std::int32_t columns, std::ui
     return failures;
 }
 
+int run_fused(int rows, int columns, int offset) {
+    const std::size_t n = static_cast<std::size_t>(rows) * columns;
+    const auto bias     = random_bf16_values(rows, 413u, -2.0f, 2.0f);
+    const auto y        = random_bf16_values(n, 414u, -4.0f, 4.0f);
+    const auto x        = random_bf16_values(n + offset, 415u, -8.0f, 8.0f);
+    const auto bb = encode_bf16(bias), yb = encode_bf16(y), xb = encode_bf16(x);
+    GuardedDeviceBuffer db(bb.size() * 2), dy(yb.size() * 2), dx(xb.size() * 2);
+    db.copy_from_host(bb.data(), db.bytes());
+    dy.copy_from_host(yb.data(), dy.bytes());
+    Tensor tb(db.data(), DType::BF16, {rows});
+    Tensor ty(dy.data(), DType::BF16, {rows, columns});
+    auto* out = static_cast<std::uint16_t*>(dx.data()) + offset;
+    Tensor tx(out, DType::BF16, {rows, columns});
+
+    // The projected bias sum is itself a represented BF16 activation in
+    // both contracts. Leave the final operation and output comparison in FP64.
+    auto biased = [&](std::size_t i, float value) {
+        return static_cast<double>(bf16_to_f32(f32_to_bf16(value + bias[i % rows])));
+    };
+    int failures = 0;
+    std::vector<double> reference(n);
+    dx.copy_from_host(xb.data(), dx.bytes());
+    ops::add_bias_residual(tb, ty, tx, nullptr);
+    cuda_synchronize();
+    for (std::size_t i = 0; i < n; ++i) {
+        reference[i] = static_cast<double>(x[i + offset]) + biased(i, y[i]);
+    }
+    failures += verify_pointwise("add_bias_residual", from_device_bf16(out, n), reference,
+                                 add_bias_bf16_criterion());
+    failures += verify_exact("projected unchanged", from_device<std::uint16_t>(dy.data(), n), yb);
+    if (offset && from_device<std::uint16_t>(dx.data(), 1)[0] != xb[0]) { ++failures; }
+    for (const auto mode : {ops::GeluMode::Tanh, ops::GeluMode::Exact}) {
+        dx.copy_from_host(xb.data(), dx.bytes());
+        ops::add_bias_gelu(tb, tx, mode, nullptr);
+        cuda_synchronize();
+        for (std::size_t i = 0; i < n; ++i) {
+            const double z = biased(i, x[i + offset]);
+            reference[i]   = mode == ops::GeluMode::Tanh
+                                 ? gelu_tanh_oracle(z)
+                                 : 0.5 * z * (1.0 + std::erf(z / std::sqrt(2.0)));
+        }
+        failures += verify_pointwise("add_bias_gelu", from_device_bf16(out, n), reference,
+                                     PointwiseCriterion{2.0e-6, 4.05e-3});
+        if (offset && from_device<std::uint16_t>(dx.data(), 1)[0] != xb[0]) { ++failures; }
+    }
+    failures +=
+        verify_exact("fused bias unchanged", from_device<std::uint16_t>(db.data(), rows), bb);
+    failures += db.verify_guards("bias");
+    failures += dy.verify_guards("projected");
+    failures += dx.verify_guards("output");
+    try {
+        ops::add_bias_residual(tb, tx, tx, nullptr);
+        ++failures;
+    } catch (const std::invalid_argument&) {}
+    try {
+        Tensor alias(out, DType::BF16, {rows});
+        ops::add_bias_gelu(alias, tx, ops::GeluMode::Exact, nullptr);
+        ++failures;
+    } catch (const std::invalid_argument&) {}
+    return failures;
+}
+
 } // namespace
 
 int main() {
@@ -75,6 +140,12 @@ int main() {
     failures += run_case("add_bias [1152,1]", 1152, 1, 101u);
     failures += run_case("add_bias [3456,64]", 3456, 64, 201u);
     failures += run_case("add_bias [4304,257]", 4304, 257, 301u);
+    failures += run_fused(1152, 64, 0);
+    failures += run_fused(4304, 17, 0);
+    failures += run_fused(4608, 8, 0);
+    failures += run_fused(1032, 11, 1);
+    failures += run_fused(259, 3, 0);
+    failures += run_fused(8, 65536, 0);
     std::cout << (failures ? "FAIL" : "OK") << " add_bias\n";
     return failures ? 1 : 0;
 }

@@ -37,19 +37,36 @@ __device__ __forceinline__ void sparse_moe_order_pair(SparseMoeRankedValue& a,
     b                            = keep ? y : x;
 }
 
-// Sorts a lane's eight candidates descending: Batcher's odd-even merge network, 19 exchanges in six
-// levels, every index fixed at compile time, so no lane takes a data-dependent path. The ranking is
-// a total order over distinct ids, so the order equals any other correct sort's.
+__device__ __forceinline__ SparseMoeRankedValue sparse_moe_keep_better(SparseMoeRankedValue value,
+                                                                       SparseMoeRankedValue mirror,
+                                                                       int partner) {
+    SparseMoeRankedValue other;
+    other.value = __shfl_xor_sync(kFullWarpMask, mirror.value, partner);
+    other.id    = __shfl_xor_sync(kFullWarpMask, mirror.id, partner);
+    return sparse_moe_ranked_better(value, other) ? value : other;
+}
+
+__device__ __forceinline__ std::uint64_t sparse_moe_keep_better(std::uint64_t value,
+                                                                std::uint64_t mirror, int partner) {
+    const auto other = __shfl_xor_sync(kFullWarpMask, mirror, partner);
+    return value > other ? value : other;
+}
+
+__device__ __forceinline__ void sparse_moe_order_pair(std::uint64_t& a, std::uint64_t& b) {
+    const auto x = a, y = b;
+    a = x > y ? x : y;
+    b = x > y ? y : x;
+}
+
+// Sort the packed keys with the same 19-exchange odd-even network.
 __device__ __forceinline__ void
-sparse_moe_sort_eight_descending(SparseMoeRankedValue (&run)[kSparseMoeTopK]) {
+sparse_moe_sort_eight_descending(std::uint64_t (&run)[kSparseMoeTopK]) {
     static_assert(kSparseMoeTopK == 8);
     constexpr int kPairs[19][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6},
                                    {5, 7}, {1, 2}, {5, 6}, {0, 4}, {1, 5}, {2, 6}, {3, 7},
                                    {2, 4}, {3, 5}, {1, 2}, {3, 4}, {5, 6}};
 #pragma unroll
-    for (int pair = 0; pair < 19; ++pair) {
-        sparse_moe_order_pair(run[kPairs[pair][0]], run[kPairs[pair][1]]);
-    }
+    for (int p = 0; p < 19; ++p) sparse_moe_order_pair(run[kPairs[p][0]], run[kPairs[p][1]]);
 }
 
 // Merges the descending run of each lane with the run of its xor partner and keeps the better
@@ -57,18 +74,15 @@ sparse_moe_sort_eight_descending(SparseMoeRankedValue (&run)[kSparseMoeTopK]) {
 // warp-wide top-8 in five merge steps instead of eight dependent reduction rounds. Ranking is a
 // total order over distinct expert ids, so the selected set and its order are the same as the
 // ones any other correct selection produces.
-__device__ __forceinline__ void
-sparse_moe_merge_ranked_runs(SparseMoeRankedValue (&run)[kSparseMoeTopK]) {
+template <class Rank>
+__device__ __forceinline__ void sparse_moe_merge_ranked_runs(Rank (&run)[kSparseMoeTopK]) {
 #pragma unroll
     for (int partner = 1; partner < 32; partner <<= 1) {
-        SparseMoeRankedValue merged[kSparseMoeTopK];
+        Rank merged[kSparseMoeTopK];
 #pragma unroll
         for (int rank = 0; rank < kSparseMoeTopK; ++rank) {
-            const SparseMoeRankedValue mirror = run[kSparseMoeTopK - 1 - rank];
-            SparseMoeRankedValue other;
-            other.value  = __shfl_xor_sync(kFullWarpMask, mirror.value, partner);
-            other.id     = __shfl_xor_sync(kFullWarpMask, mirror.id, partner);
-            merged[rank] = sparse_moe_ranked_better(run[rank], other) ? run[rank] : other;
+            const auto mirror = run[kSparseMoeTopK - 1 - rank];
+            merged[rank]      = sparse_moe_keep_better(run[rank], mirror, partner);
         }
         // The kept half is bitonic; three compare-exchange stages restore descending order.
 #pragma unroll
@@ -84,25 +98,38 @@ sparse_moe_merge_ranked_runs(SparseMoeRankedValue (&run)[kSparseMoeTopK]) {
     }
 }
 
-__device__ __forceinline__ void sparse_moe_select_top8_warp(const float* scores, int* ids,
-                                                            float* alpha, float* shared_scale,
-                                                            float* selected_logits) {
+// The first eight lanes return their selected ID for fused route histograms.
+template <bool PublishShared = true>
+__device__ __forceinline__ int sparse_moe_select_top8_warp(const float* scores, int* ids,
+                                                           float* alpha, float* shared_scale,
+                                                           float* selected_logits) {
     const int lane = static_cast<int>(threadIdx.x) & 31;
-    SparseMoeRankedValue local[kSparseMoeTopK];
+    float input[kSparseMoeTopK];
+    std::uint64_t run[kSparseMoeTopK];
 #pragma unroll
-    for (int item = 0; item < kSparseMoeTopK; ++item) {
-        const int id = lane + item * 32;
-        local[item]  = {scores[id], id};
+    for (int i = 0; i < kSparseMoeTopK; ++i) {
+        const int e = lane + 32 * i;
+        input[i]    = scores[e];
+        run[i]      = score_id_order_key(input[i], e);
     }
-    sparse_moe_sort_eight_descending(local);
-    sparse_moe_merge_ranked_runs(local);
-
-    if (lane == 0) {
+    sparse_moe_sort_eight_descending(run);
+    sparse_moe_merge_ranked_runs(run);
+    int id = 0;
 #pragma unroll
-        for (int rank = 0; rank < kSparseMoeTopK; ++rank) {
-            ids[rank]             = local[rank].id;
-            selected_logits[rank] = local[rank].value;
-        }
+    for (int i = 0; i < kSparseMoeTopK; ++i) {
+        if (lane == i) id = id_from_order_key(run[i]);
+    }
+    // A ranking key folds signed zero and NaNs. Fetch the winner's original
+    // bits, preserving the selected logit used by the softmax.
+    float value = 0.0F;
+#pragma unroll
+    for (int i = 0; i < kSparseMoeTopK; ++i) {
+        const float candidate = __shfl_sync(kFullWarpMask, input[i], id & 31);
+        if ((id >> 5) == i) value = candidate;
+    }
+    if (lane < kSparseMoeTopK) {
+        ids[lane]             = id;
+        selected_logits[lane] = value;
     }
     __syncwarp();
 
@@ -111,7 +138,10 @@ __device__ __forceinline__ void sparse_moe_select_top8_warp(const float* scores,
     float denominator = warp_reduce_sum(exponential);
     denominator       = __shfl_sync(kFullWarpMask, denominator, 0);
     if (lane < kSparseMoeTopK) { alpha[lane] = exponential / denominator; }
-    if (lane == 0) { *shared_scale = sigmoid(scores[kSparseMoeExperts]); }
+    if constexpr (PublishShared) {
+        if (lane == 0) { *shared_scale = sigmoid(scores[kSparseMoeExperts]); }
+    }
+    return id;
 }
 
 } // namespace ninferno::ops::detail

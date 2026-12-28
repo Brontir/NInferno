@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -45,9 +46,11 @@ std::vector<double> rmsnorm_oracle(const std::vector<float>& input,
 
 int run_case(const char* label, const Shape& shape, bool unit_offset, std::uint32_t seed,
              float input_scale = 4.0F, bool bf16x2_unaligned = false, bool replay = false,
-             int width = 0) {
+             int width = 0, int plane_rows = 0) {
     const std::size_t count = shape.elements();
-    std::vector<float> input(count), weight(shape.d);
+    Shape physical          = shape;
+    if (plane_rows) physical.rows = plane_rows;
+    std::vector<float> input(physical.elements()), weight(shape.d);
     fill_uniform(input, seed, -input_scale, input_scale);
     fill_uniform(weight, seed + 1U, -1.5F, 1.5F);
     round_to_bf16(input);
@@ -62,7 +65,8 @@ int run_case(const char* label, const Shape& shape, bool unit_offset, std::uint3
     output.fill(0xff);
     void* output_data = static_cast<std::uint8_t*>(output.data()) + leading;
 
-    Tensor input_tensor = tensor_for(device_input.data, shape);
+    Tensor input_tensor = tensor_for(device_input.data, physical);
+    if (plane_rows) input_tensor = input_tensor.slice(1, 1, shape.rows);
     Tensor weight_tensor(device_weight.data, DType::BF16, {shape.d});
     Tensor output_tensor = tensor_for(output_data, shape);
     if (width) {
@@ -78,6 +82,15 @@ int run_case(const char* label, const Shape& shape, bool unit_offset, std::uint3
         ops::rmsnorm(input_tensor, weight_tensor, kEps, unit_offset, output_tensor, device.stream);
     };
     int failures = 0;
+    if (plane_rows && shape.tokens > 1) {
+        Tensor bad = input_tensor;
+        bad.nb[2]  = 2LL * shape.d * shape.rows - 2;
+        try {
+            ops::rmsnorm(bad, weight_tensor, kEps, false, output_tensor, device.stream);
+            std::cerr << label << " accepted overlapping input planes\n";
+            ++failures;
+        } catch (const std::invalid_argument&) {}
+    }
     for (int phase = 0; phase < (replay ? 2 : 1); ++phase) {
         if (phase) {
             for (auto& value : input) value = -value;
@@ -103,7 +116,17 @@ int run_case(const char* label, const Shape& shape, bool unit_offset, std::uint3
         else
             launch();
         cuda_synchronize(device.stream);
-        const auto reference = rmsnorm_oracle(input, weight, shape, unit_offset);
+        // The oracle sees the logical rows in batch order. Skip the anchor
+        // and any trailing columns outside the proposal window.
+        std::vector<float> packed;
+        if (plane_rows) {
+            for (int b = 0; b < shape.tokens; ++b) {
+                auto first = input.begin() + (b * plane_rows + 1) * shape.d;
+                packed.insert(packed.end(), first, first + shape.rows * shape.d);
+            }
+        }
+        const auto reference =
+            rmsnorm_oracle(plane_rows ? packed : input, weight, shape, unit_offset);
         failures += verify_reduction(label, from_device_bf16(output_data, count), reference,
                                      rmsnorm_bf16_criterion());
         failures += verify_output_storage(std::string(label) + " output", output, bf16x2_unaligned);
@@ -111,6 +134,52 @@ int run_case(const char* label, const Shape& shape, bool unit_offset, std::uint3
         failures += verify_preserved(std::string(label) + " preserves weight", device_weight);
     }
     return failures;
+}
+
+int run_sum(int d, int batch) {
+    constexpr int block = 16, depth = 5;
+    const Shape shape{d, depth, batch};
+    std::vector<float> x(d * block * batch), z(x.size()), w(d), sum;
+    fill_uniform(x, 3091U, -2.f, 2.f);
+    fill_uniform(z, 3092U, -2.f, 2.f);
+    fill_uniform(w, 3093U, -1.5f, 1.5f);
+    round_to_bf16(x);
+    round_to_bf16(z);
+    round_to_bf16(w);
+    for (int b = 0; b < batch; ++b) {
+        const int offset = (b * block + 1) * d;
+        for (int i = 0; i < d * depth; ++i) sum.push_back(x[offset + i] + z[offset + i]);
+    }
+    round_to_bf16(sum);
+    auto a = make_input(x, false), b = make_input(z, false), weight = make_input(w, false);
+    const auto view = [&](void* data) {
+        return Tensor(data, DType::BF16, {d, block, batch}).slice(1, 1, depth);
+    };
+    GuardedDeviceBuffer result(2 * shape.elements());
+    auto out = tensor_for(result.data(), shape);
+    Tensor gain(weight.data, DType::BF16, {d});
+    DeviceContext device;
+    const auto launch = [&](const Tensor& branch) {
+        ops::rmsnorm_sum(view(a.data), branch, gain, kEps, out, device.stream);
+    };
+    auto bad = view(b.data);
+    bad.nb[2] += 4;
+    int failures = 0;
+    try {
+        launch(bad);
+        ++failures;
+    } catch (const std::invalid_argument&) {}
+    cuda_synchronize();
+    DecodeGraphDefinition definition;
+    DecodeGraphExecutable graph;
+    definition.capture(device.stream, [&] { launch(view(b.data)); });
+    graph.instantiate(definition);
+    graph.launch(device.stream);
+    cuda_synchronize(device.stream);
+    failures += verify_reduction("rmsnorm_sum", from_device_bf16(result.data(), shape.elements()),
+                                 rmsnorm_oracle(sum, w, shape, false), rmsnorm_bf16_criterion());
+    return failures + result.verify_guards("rmsnorm_sum") + verify_preserved("residual", a) +
+           verify_preserved("branch", b) + verify_preserved("gain", weight);
 }
 
 } // namespace
@@ -122,6 +191,17 @@ int main() {
     }
 
     int failures = 0;
+    for (int d : {512, 2048, 2880, 4096, 5120, 5376, 6144, 6656, 7168}) {
+        failures += run_sum(d, 1);
+        failures += run_sum(d, 5);
+    }
+    for (int d : {319, 514, 2048, 2816, 4096, 5120, 6656, 8192}) {
+        const auto label = "rmsnorm pitched proposal D=" + std::to_string(d);
+        failures += run_case(label.c_str(), {d, 3, 5}, false, 2112U + d, 4.f, false, true, 0, 16);
+        failures += run_case(label.c_str(), {d, 15, 2}, false, 2212U + d, 4.f, false, true, 0, 16);
+    }
+    failures +=
+        run_case("rmsnorm unaligned planes", {2048, 1, 8}, false, 2101U, 4.f, true, true, 0, 2);
     failures += run_case("rmsnorm offset [5120,1]", {5120, 1}, true, 1101U);
     failures += run_case("rmsnorm offset [5120,128]", {5120, 128}, true, 1102U);
     failures += run_case("rmsnorm offset [5120,1024]", {5120, 1024}, true, 1107U);
@@ -142,6 +222,10 @@ int main() {
     failures += run_case("rmsnorm plain [128,8,128]", {128, 8, 128}, false, 1204U);
     failures += run_case("rmsnorm offset unaligned [128,32]", {128, 32}, true, 1301U, 4.0F, true);
     failures += run_case("rmsnorm plain unaligned [128,8]", {128, 8}, false, 1302U, 4.0F, true);
+    failures += run_case("rmsnorm odd D319", {319, 11}, false, 1310U);
+    failures += run_case("rmsnorm offset D384", {384, 11}, true, 1311U);
+    failures += run_case("rmsnorm unaligned D512", {512, 11}, true, 1312U, 4.0F, true);
+    failures += run_case("rmsnorm odd D513", {513, 11}, false, 1313U);
     failures += run_case("rmsnorm plain near-zero [128,32]", {128, 32}, false, 1303U, 1.0e-5F);
     for (int t = 1; t <= 128; ++t) {
         const bool graph = t == 1 || t == 2 || t == 7 || t == 8 || t == 15 || t == 16 || t == 31 ||

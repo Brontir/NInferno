@@ -26,6 +26,10 @@ struct FeatureTap {
     std::span<const std::int32_t> slots; // one per target layer
     Tensor sink;                         // BF16 [taps*H, T], or project's own [N, T]
     std::function<void(std::int32_t slot, const Tensor& output)> project;
+    // Dense sandwich verification only. The sink is the pending [taps*H, W, capacity]
+    // frame. Place the valid prefix of each request directly into its physical lane.
+    const Tensor* lanes         = nullptr;
+    const Tensor* valid_columns = nullptr;
 };
 
 // The widths a drafter must pair with.

@@ -46,7 +46,7 @@ __device__ __forceinline__ float causal_merge_natural_statistics(float stored_m,
 // sums, the gate and the first two stages of partials (CausalMergeColumns), so a call waits on
 // about two L2 round trips before its split loop, not five.
 template <class Geometry, int DChunk, bool MultiBatch, bool Masked, bool InverseRotation,
-          bool Aligned = false>
+          bool Aligned = false, bool ShortStats = false, bool DirectColumns = false>
 __launch_bounds__(256) __global__
     void causal_natural_merge_kernel(const float* partial_acc, const float* partial_m,
                                      const float* partial_l, const std::int32_t* positions,
@@ -56,7 +56,7 @@ __launch_bounds__(256) __global__
     static_assert(Geometry::kHeadDim == kCausalHeadDim);
     static_assert(DChunk > 0 && DChunk <= kCausalHeadDim);
     static_assert(!InverseRotation || DChunk == kCausalHeadDim);
-    using Columns = CausalMergeColumns<Geometry, DChunk, 256>;
+    using Columns = CausalMergeColumns<Geometry, DChunk, 256, DirectColumns>;
     static_assert(Columns::kStageFloats == kCausalMergeStageFloats); // the chunk law's stage
     const int q_head      = static_cast<int>(blockIdx.x);
     const int d_start     = static_cast<int>(blockIdx.y) * DChunk;
@@ -112,8 +112,11 @@ __launch_bounds__(256) __global__
     Columns columns(partial_acc, q_head, d_start, token, tokens, active_splits);
     __shared__ float weights[256], warp_sums[8], scalars[2];
     __shared__ __align__(16) float stage[Columns::kStageFloats];
-    const float head_l = causal_merge_natural_statistics(stored_m, stored_l, active_splits, weights,
-                                                         warp_sums, scalars);
+    const float head_l =
+        ShortStats
+            ? causal_merge_one_warp_stats<true>(stored_m, stored_l, active_splits, weights, scalars)
+            : causal_merge_natural_statistics(stored_m, stored_l, active_splits, weights, warp_sums,
+                                              scalars);
     const float numerator = columns.numerator(weights, stage);
     if (!owner) return;
 
@@ -127,6 +130,74 @@ __launch_bounds__(256) __global__
     } else {
         const auto index = causal_q_index<Geometry>(q_head, d, output_column);
         out[index]       = causal_gated_output(value, gate != nullptr, gate_value);
+    }
+}
+
+// Small capacities need at most one warp to reduce their statistics. Every
+// stripe repeats that warp tree instead of waiting for a CTA exchange. The
+// block tree would only add seven zero warp totals to the denominator.
+template <class G, int Slots>
+__global__ void causal_short_merge_kernel(CausalPartialView partial, const std::int32_t* positions,
+                                          const std::int32_t* valid_columns, int width,
+                                          CausalKvPartition partition, __nv_bfloat16* out,
+                                          const __nv_bfloat16* gate) {
+    constexpr int Stripe = 64, Items = 2;
+    const int lane    = threadIdx.x;
+    const int batch   = blockIdx.z;
+    const int token   = blockIdx.y;
+    const int head    = blockIdx.x % G::QHeads;
+    const int d0      = (blockIdx.x / G::QHeads) * Stripe;
+    const int column  = batch * width + token;
+    const auto output = causal_q_index<G>(head, d0, column);
+    if (valid_columns && token >= valid_columns[batch]) {
+#pragma unroll
+        for (int i = 0; i < Items; i++) {
+            const auto idx = output + lane * Items + i;
+            out[idx]       = causal_gated_output(0.0f, gate ? gate + idx : nullptr);
+        }
+        return;
+    }
+    const auto stride = static_cast<std::int64_t>(width) * G::QHeads;
+    const auto base   = stride * partition.capacity * batch;
+    const auto stat   = base + causal_stat_index<G>(head, token, lane, width);
+    const float raw_m = lane < partition.capacity ? partial.maximum[stat] : -CUDART_INF_F;
+    const float raw_l = lane < partition.capacity ? partial.sum[stat] : 0.0f;
+    using V           = float2;
+    // Reserve one register pair for each possible partial. No staging, CTA
+    // synchronization or workspace changes. Only live pairs enter the sum.
+    const auto start = partial.acc + base * 256 +
+                       causal_partial_index<G>(head, d0 + lane * Items, token, 0, width);
+    const auto fetch = [&](int s) { return load_vec<V>(start + s * stride * 256); };
+    V first[Slots]{};
+#pragma unroll
+    for (int i = 0; i < Slots; i++)
+        if (i < partition.capacity) first[i] = fetch(i);
+    const int window = positions[batch * width + (partition.aligned ? token : width - 1)] + 1;
+    const int n =
+        partition.aligned ? CausalKvPartition::aligned_active(window) : partition.active(window);
+    const float m      = lane < n ? raw_m : -CUDART_INF_F;
+    const float l      = lane < n ? raw_l : 0.f;
+    const float max_m  = warp_max(m);
+    const float weight = l > 0.f && max_m > -CUDART_INF_F ? expf(m - max_m) : 0.f;
+    const float total  = warp_sum(l * weight);
+    float sums[Items]{};
+    const auto add = [&](int s, V v) {
+        const float w = __shfl_sync(0xffffffffu, weight, s);
+        if (w != 0.f) {
+            sums[0] += v.x * w;
+            sums[1] += v.y * w;
+        }
+    };
+#pragma unroll
+    for (int i = 0; i < Slots; i++)
+        if (i < n) add(i, first[i]);
+#pragma unroll
+    for (float& x : sums) x = total > 0.f ? x / total : 0.f;
+
+#pragma unroll
+    for (int i = 0; i < Items; i++) {
+        const auto idx = output + lane * Items + i;
+        out[idx]       = causal_gated_output(sums[i], gate ? gate + idx : nullptr);
     }
 }
 
@@ -144,13 +215,42 @@ void launch_causal_natural_merge(const CausalAttentionOperands& p,
     if (!aligned_to(partial.acc, 16))
         throw std::invalid_argument("causal merge: the partials need 16-byte alignment");
     const int columns = p.width * p.batch;
+    if constexpr (!InverseRotation) {
+        if (partition.capacity <= 8 && (AlignedCapable || !partition.aligned)) {
+            const dim3 grid(G::QHeads * 4, p.width, p.batch);
+            const auto fold = [&]<int Slots>() {
+                causal_short_merge_kernel<G, Slots><<<grid, 32, 0, stream>>>(
+                    partial, p.positions, Masked ? valid_columns : nullptr, p.width, partition,
+                    p.out, p.gate);
+            };
+            if (partition.capacity <= 4)
+                fold.template operator()<4>();
+            else
+                fold.template operator()<8>();
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
+    }
     // The column chunk by the law of causal_merge_shape.h: the grid, the splits and the SMs.
     const int d_chunk = causal_merge_d_chunk(S::kDChunk, InverseRotation, G::QHeads, columns,
                                              partition.capacity, device_class().sms);
     const auto launch = [&]<bool Aligned, int DChunk>() {
         const dim3 grid(G::QHeads, div_up(G::kHeadDim, DChunk), columns);
-        causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked, InverseRotation, Aligned>
-            <<<grid, S::kThreads, 0, stream>>>(partial.acc, partial.maximum, partial.sum,
+        // One CTA per full 256-column row. Use direct column owners
+        // only for the upper half of the short-statistics capacity.
+        const auto fold = [&]() {
+            if constexpr (DChunk == 256) {
+                if (partition.capacity >= 8 && partition.capacity <= 16)
+                    return causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked,
+                                                       InverseRotation, Aligned, true, true>;
+            }
+            return partition.capacity <= 16
+                       ? causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked, InverseRotation,
+                                                     Aligned, true>
+                       : causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked, InverseRotation,
+                                                     Aligned, false>;
+        }();
+        fold<<<grid, S::kThreads, 0, stream>>>(partial.acc, partial.maximum, partial.sum,
                                                p.positions, valid_columns, p.width, p.batch,
                                                partition, p.out, p.gate);
         CUDA_CHECK(cudaGetLastError());

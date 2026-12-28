@@ -52,6 +52,21 @@ __launch_bounds__(256) __global__
     }
 }
 
+// A short grid fits all token columns along y. The CTA index supplies the
+// column without dividing a 64-bit linear index in every lane.
+__global__ void sigmoid_gate_mul_rows_short_kernel(const Bf16x8Pack* gate, std::int64_t gate_stride,
+                                                   Bf16x8Pack* x, int row_packs) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= row_packs) { return; }
+    const auto g = load_vec<Bf16x8Pack>(gate + blockIdx.y * gate_stride + row);
+    auto* dst    = x + blockIdx.y * row_packs + row;
+    auto v       = load_vec<Bf16x8Pack>(dst);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) { v.pair[j] = sigmoid_gate_mul_pair(g.pair[j], v.pair[j]); }
+    store_vec(dst, v);
+}
+
 // The gate's columns sit `gate_stride` packs apart (its rows a slice of a wider packed
 // projection's output, [q; k; gate; v]); x is contiguous with `row_packs` packs per column.
 __launch_bounds__(256) __global__

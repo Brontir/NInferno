@@ -102,7 +102,7 @@ __device__ __forceinline__ unsigned long long warp_max64(unsigned long long v) {
 // the warp's sum, the picked scores summed in pick order. Every load (logits, selection bias,
 // expert scale) is issued up front: beside a streaming GEMV each dependent L2 round trip waits
 // behind its loads.
-template <int PerLane>
+template <int PerLane, bool Standalone = false>
 __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int token, int lane) {
     const float* logits = a.logits + static_cast<std::int64_t>(token) * a.experts;
     const float NegInf  = -CUDART_INF_F;
@@ -162,25 +162,115 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
                                 : (static_cast<unsigned long long>(key[i]) << 32) |
                                       static_cast<unsigned>(~(lane + 32 * i));
         }
+        // Standalone only. The fused top-2 call at these widths takes route_short.
+        if (Standalone && a.top_k == 2) {
+            unsigned long long first = 0, second = 0;
 #pragma unroll
-        for (int i = 0; i < PerLane; ++i) {
+            for (int i = 0; i < PerLane; ++i) first = c[i] > first ? c[i] : first;
+            first = warp_max64(first);
 #pragma unroll
-            for (int j = PerLane - 1; j > i; --j) {
-                const unsigned long long hi = c[j - 1] > c[j] ? c[j - 1] : c[j];
-                const unsigned long long lo = c[j - 1] > c[j] ? c[j] : c[j - 1];
-                c[j - 1]                    = hi;
+            for (int i = 0; i < PerLane; ++i)
+                second = c[i] != first && c[i] > second ? c[i] : second;
+            second = warp_max64(second);
+            my_id  = static_cast<int>(~static_cast<unsigned>(lane ? second : first));
+        } else {
+            // Sorting networks for two, four or eight packed ranks.
+            const auto order = [&](int i, int j) {
+                const unsigned long long hi = c[i] > c[j] ? c[i] : c[j];
+                const unsigned long long lo = c[i] > c[j] ? c[j] : c[i];
+                c[i]                        = hi;
                 c[j]                        = lo;
+            };
+            if constexpr (PerLane == 2) {
+                order(0, 1);
+            } else if constexpr (PerLane == 4) {
+                order(0, 2);
+                order(1, 3);
+                order(0, 1);
+                order(2, 3);
+                order(1, 2);
+            } else {
+                order(0, 2);
+                order(1, 3);
+                order(4, 6);
+                order(5, 7);
+                order(0, 4);
+                order(1, 5);
+                order(2, 6);
+                order(3, 7);
+                order(0, 1);
+                order(2, 3);
+                order(4, 5);
+                order(6, 7);
+                order(2, 4);
+                order(3, 5);
+                order(1, 4);
+                order(3, 6);
+                order(1, 2);
+                order(3, 4);
+                order(5, 6);
             }
-        }
-        for (int k = 0; k < a.top_k; ++k) {
-            const unsigned long long top = warp_max64(c[0]);
-            if (c[0] == top) {
+            for (int k = 0; k < a.top_k; ++k) {
+                const unsigned long long top = warp_max64(c[0]);
+                if (c[0] == top) {
 #pragma unroll
-                for (int i = 0; i + 1 < PerLane; ++i) c[i] = c[i + 1];
-                c[PerLane - 1] = 0ULL;
+                    for (int i = 0; i + 1 < PerLane; ++i) c[i] = c[i + 1];
+                    c[PerLane - 1] = 0ULL;
+                }
+                if (lane == k) my_id = static_cast<int>(~static_cast<unsigned>(top));
             }
-            if (lane == k) my_id = static_cast<int>(~static_cast<unsigned>(top));
         }
+    } else {
+        for (int k = 0; k < a.top_k; ++k) {
+            // Zero is below every real rank. Reduce independent chains first,
+            // then resolve ties with the smallest index from each matching lane.
+            unsigned maxima[4] = {};
+#pragma unroll
+            for (int i = 0; i < PerLane; ++i) { maxima[i & 3] = max(maxima[i & 3], key[i]); }
+            const unsigned top =
+                warp_max(max(max(maxima[0], maxima[1]), max(maxima[2], maxima[3])));
+            unsigned masks[4] = {};
+#pragma unroll
+            for (int i = 0; i < PerLane; ++i) {
+                if (key[i] == top) { masks[i & 3] |= 1u << i; }
+            }
+            const unsigned mask = (masks[0] | masks[1]) | (masks[2] | masks[3]);
+            const unsigned id   = mask ? lane + 32 * (__ffs(mask) - 1) : 0xffffffffu;
+            const int best_id   = static_cast<int>(~warp_max(~id));
+            // Defer the score lookup when the gather fits sixteen pairs of shuffles.
+            if constexpr (PerLane <= 16) {
+#pragma unroll
+                for (int i = 0; i < PerLane; ++i) {
+                    if (lane + 32 * i == best_id) key[i] = 0;
+                }
+                if (lane == k) my_id = best_id;
+            } else {
+                // The winner's own score (not its selection rank) and expert scale.
+                float s = 0.0F, sc = 1.0F;
+                if ((best_id & 31) == lane) {
+                    const int i = best_id >> 5;
+#pragma unroll
+                    for (int j = 0; j < PerLane; ++j) {
+                        if (j == i) {
+                            key[j] = 0;
+                            s      = score[j];
+                            sc     = escale[j];
+                        }
+                    }
+                }
+                s  = __shfl_sync(0xffffffffU, s, best_id & 31);
+                sc = __shfl_sync(0xffffffffU, sc, best_id & 31);
+                if (!a.sigmoid) s /= z;
+                if (lane == k) {
+                    my_score = s;
+                    my_scale = sc;
+                    my_id    = best_id;
+                }
+                picked_sum += s;
+            }
+        }
+    }
+    if constexpr (PerLane <= 16) {
         // Lane k's pick's score and expert scale from the lane that holds it, then the sum in
         // pick order (lane 0's first), as the scan added them.
         const int owner = my_id & 31, at = my_id >> 5;
@@ -198,46 +288,6 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
         my_score = s;
         my_scale = sc;
         for (int k = 0; k < a.top_k; ++k) picked_sum += __shfl_sync(0xffffffffU, my_score, k);
-    } else {
-        unsigned taken = 0;
-        for (int k = 0; k < a.top_k; ++k) {
-            // The lane's best untaken expert: the highest key, the lowest id among equal ones.
-            unsigned best = 0U;
-            int best_i    = -1;
-#pragma unroll
-            for (int i = 0; i < PerLane; ++i) {
-                if (!((taken >> i) & 1U) && key[i] != 0U && (best_i < 0 || key[i] > best)) {
-                    best   = key[i];
-                    best_i = i;
-                }
-            }
-            const unsigned id =
-                best_i < 0 ? 0xffffffffU : static_cast<unsigned>(lane + 32 * best_i);
-            const unsigned top = warp_max(best);
-            const int best_id  = static_cast<int>(~warp_max(best == top && best_i >= 0 ? ~id : 0U));
-            // The winner's own score (not its selection rank) and expert scale.
-            float s = 0.0F, sc = 1.0F;
-            if ((best_id & 31) == lane) {
-                const int i = best_id >> 5;
-                taken |= 1U << i;
-#pragma unroll
-                for (int j = 0; j < PerLane; ++j) {
-                    if (j == i) {
-                        s  = score[j];
-                        sc = escale[j];
-                    }
-                }
-            }
-            s  = __shfl_sync(0xffffffffU, s, best_id & 31);
-            sc = __shfl_sync(0xffffffffU, sc, best_id & 31);
-            if (!a.sigmoid) s /= z;
-            if (lane == k) {
-                my_score = s;
-                my_scale = sc;
-                my_id    = best_id;
-            }
-            picked_sum += s;
-        }
     }
     if (lane < a.top_k) {
         float w = a.renormalize ? my_score / picked_sum : my_score;
@@ -251,13 +301,94 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
 // The lanes' arrays sized to the call's experts (a bound of 32 a lane kept them in registers but
 // cost twice the time at 256 experts).
 __device__ __forceinline__ void select_token(const SelectArgs& a, int token, int lane) {
-    if (a.experts <= 128) {
+    if (a.experts <= 64) {
+        select_token_lanes<2>(a, token, lane);
+    } else if (a.experts <= 128) {
         select_token_lanes<4>(a, token, lane);
     } else if (a.experts <= 256) {
         select_token_lanes<8>(a, token, lane);
+    } else if (a.experts <= 512) {
+        select_token_lanes<16>(a, token, lane);
     } else {
         select_token_lanes<kPerLane>(a, token, lane);
     }
+}
+
+// One or two adjacent experts per thread. Keep each expert's two totals in registers
+// until it can publish the offsets, with one full-width prefix per warp in shared memory.
+template <int Warps, int Experts>
+__device__ __forceinline__ void plan_experts(const PlanArgs& a, int* base, int* offsets,
+                                             int* job_offsets, int tid) {
+    static_assert(Warps <= 32);
+    const int E    = a.experts;
+    const int lane = tid & 31, warp = tid >> 5;
+    int count[Experts] = {}, jobs[Experts] = {};
+    int slots = 0, njobs = 0;
+#pragma unroll
+    for (int i = 0; i < Experts; ++i) {
+        const int e = tid * Experts + i;
+        if (e < E) {
+            int running = 0;
+#pragma unroll
+            for (int w = 0; w < Warps; ++w) {
+                const int c     = base[w * E + e];
+                base[w * E + e] = running;
+                running += c;
+            }
+            count[i] = running;
+            jobs[i]  = (running + a.job_columns - 1) / a.job_columns;
+            slots += count[i];
+            njobs += jobs[i];
+        }
+    }
+    int start = slots, job = njobs;
+#pragma unroll
+    for (int o = 1; o < 32; o <<= 1) {
+        const int x = __shfl_up_sync(0xffffffffu, start, o);
+        const int y = __shfl_up_sync(0xffffffffu, job, o);
+        if (lane >= o) {
+            start += x;
+            job += y;
+        }
+    }
+    const int active = (E + 32 * Experts - 1) / (32 * Experts);
+    int before = 0, prior = 0;
+    if (E > 32) {
+        if (lane == 31 && warp < active) {
+            offsets[warp]     = start;
+            job_offsets[warp] = job;
+        }
+        __syncthreads();
+        // Reduce totals of the earlier warps. Wait until all reads finish before
+        // reusing the slots array for final per-expert offsets.
+        before = lane < warp && lane < active ? offsets[lane] : 0;
+        prior  = lane < warp && lane < active ? job_offsets[lane] : 0;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        before = __reduce_add_sync(0xffffffffu, before);
+        prior  = __reduce_add_sync(0xffffffffu, prior);
+#else
+#    pragma unroll
+        for (int d = 16; d > 0; d >>= 1) {
+            before += __shfl_xor_sync(0xffffffffu, before, d);
+            prior += __shfl_xor_sync(0xffffffffu, prior, d);
+        }
+#endif
+        __syncthreads();
+    }
+    if (lane == 31 && warp == active - 1) *a.job_total = prior + job;
+    start += before - slots;
+    job += prior - njobs;
+#pragma unroll
+    for (int i = 0; i < Experts; ++i) {
+        const int e = tid * Experts + i;
+        if (e < E) {
+            offsets[e]     = start;
+            job_offsets[e] = job;
+            start += count[i];
+            job += jobs[i];
+        }
+    }
+    __syncthreads();
 }
 
 // The plan does not depend on the warp count: an expert's slots follow the assignment order
@@ -266,7 +397,7 @@ __device__ __forceinline__ void select_token(const SelectArgs& a, int token, int
 // expert); (2) each expert's slots start at offsets[e] and warp w's share of them at offsets[e] +
 // base[w][e]; (3) every warp walks its range in order and hands out slots, so an expert's slots
 // follow the assignment order.
-template <int Warps>
+template <int Warps, bool Distributed = false>
 __device__ __forceinline__ void plan_body(const PlanArgs& a, int* plan_smem) {
     const int E      = a.experts;
     int* base        = plan_smem;             // [Warps][E]
@@ -286,48 +417,56 @@ __device__ __forceinline__ void plan_body(const PlanArgs& a, int* plan_smem) {
     __syncthreads();
     for (int x = lo + lane; x < hi; x += 32) atomicAdd(&base[warp * E + a.ids[x]], 1);
     __syncthreads();
-    for (int e = tid; e < E; e += blockDim.x) {
-        int running = 0;
-        for (int w = 0; w < Warps; ++w) {
-            const int c     = base[w * E + e];
-            base[w * E + e] = running;
-            running += c;
-        }
-        offsets[e]     = running;                                       // the total until the scan
-        job_offsets[e] = (running + a.job_columns - 1) / a.job_columns; // jobs, likewise
-    }
-    __syncthreads();
-    // Exclusive scans over the experts, by warp 0: lane l owns a contiguous run of experts.
-    if (warp == 0) {
-        const int per = (E + 31) / 32;
-        const int b   = min(E, lane * per);
-        const int end = min(E, b + per);
-        int slots = 0, jobs = 0;
-        for (int e = b; e < end; ++e) {
-            slots += offsets[e];
-            jobs += job_offsets[e];
-        }
-        int slot_prefix = slots, job_prefix = jobs;
-        for (int o = 1; o < 32; o <<= 1) {
-            const int s = __shfl_up_sync(0xffffffffU, slot_prefix, o);
-            const int j = __shfl_up_sync(0xffffffffU, job_prefix, o);
-            if (lane >= o) {
-                slot_prefix += s;
-                job_prefix += j;
+    if constexpr (!Distributed) {
+        for (int e = tid; e < E; e += blockDim.x) {
+            int running = 0;
+            for (int w = 0; w < Warps; ++w) {
+                const int c     = base[w * E + e];
+                base[w * E + e] = running;
+                running += c;
             }
+            offsets[e]     = running; // the total until the scan
+            job_offsets[e] = (running + a.job_columns - 1) / a.job_columns; // jobs, likewise
         }
-        int slot_at = slot_prefix - slots;
-        int job_at  = job_prefix - jobs;
-        for (int e = b; e < end; ++e) {
-            const int s = offsets[e], j = job_offsets[e];
-            offsets[e]     = slot_at;
-            job_offsets[e] = job_at;
-            slot_at += s;
-            job_at += j;
+        __syncthreads();
+        // Exclusive scans over the experts, by warp 0: lane l owns a contiguous run of experts.
+        if (warp == 0) {
+            const int per = (E + 31) / 32;
+            const int b   = min(E, lane * per);
+            const int end = min(E, b + per);
+            int slots = 0, jobs = 0;
+            for (int e = b; e < end; ++e) {
+                slots += offsets[e];
+                jobs += job_offsets[e];
+            }
+            int slot_prefix = slots, job_prefix = jobs;
+            for (int o = 1; o < 32; o <<= 1) {
+                const int s = __shfl_up_sync(0xffffffffU, slot_prefix, o);
+                const int j = __shfl_up_sync(0xffffffffU, job_prefix, o);
+                if (lane >= o) {
+                    slot_prefix += s;
+                    job_prefix += j;
+                }
+            }
+            int slot_at = slot_prefix - slots;
+            int job_at  = job_prefix - jobs;
+            for (int e = b; e < end; ++e) {
+                const int s = offsets[e], j = job_offsets[e];
+                offsets[e]     = slot_at;
+                job_offsets[e] = job_at;
+                slot_at += s;
+                job_at += j;
+            }
+            if (lane == 31) *a.job_total = job_prefix;
         }
-        if (lane == 31) *a.job_total = job_prefix;
+        __syncthreads();
+    } else {
+        static_assert(kMaxExperts <= Warps * 64);
+        if (E <= Warps * 32)
+            plan_experts<Warps, 1>(a, base, offsets, job_offsets, tid);
+        else
+            plan_experts<Warps, 2>(a, base, offsets, job_offsets, tid);
     }
-    __syncthreads();
     // The job list: expert e's slots cut into runs of job_columns.
     const int width = a.job_columns;
     for (int e = tid; e < E; e += blockDim.x) {

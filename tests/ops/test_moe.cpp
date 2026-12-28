@@ -806,6 +806,14 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
             ++failures;
         }
     };
+    // Even one-slot jobs can belong to distinct tokens. A forced
+    // width-one plan must not specialize them as single-token decode.
+    if (!shared) {
+        auto single_job        = forced(2, 0, 0);
+        single_job.job_columns = 1;
+        const Run run          = run_op(c, l, x, 0, 2, residual, &single_job);
+        same_bytes(run, reference, both, 0, c.label + " R8 width-one jobs");
+    }
     for (const std::int32_t t : widths) {
         if (t > both) {
             std::cerr << c.label << ": width " << t << " past the SIMT router's " << both << '\n';
@@ -1617,6 +1625,75 @@ const char* qname(QType q) {
     }
 }
 
+// Cover both static fan-ins and adjacent dynamic values. The last CTA has
+// just one live vector. Expert slots are deliberately out of order.
+int check_combine_order() {
+    if (filtering()) return 0;
+    namespace moe = ops::detail::moe;
+    DeviceContext context;
+    constexpr int tokens = 3, hidden = 520;
+    for (const int k : {1, 2, 3, 4, 6, 8, 12}) {
+        const int slots = tokens * k;
+        std::vector<std::uint16_t> y(slots * hidden), out(tokens * hidden), expected(out.size());
+        std::vector<std::uint16_t> shared(out.size()), gate(tokens, to_bf16(0.0));
+        std::vector<int> index(slots);
+        std::vector<float> weights(slots);
+        for (int i = 0; i < slots; ++i) {
+            index[i]   = slots - i - 1;
+            weights[i] = float(i + 1) / 37.0f;
+            for (int c = 0; c < hidden; ++c) {
+                y[i * hidden + c] = to_bf16(((13 * i + 19 * c) % 47 - 23) * 0.125);
+            }
+        }
+        const auto upload = [&](const auto& values) {
+            DeviceBuffer b(values.size() * sizeof(values[0]));
+            check(cudaMemcpyAsync(b.p, values.data(), b.bytes, cudaMemcpyHostToDevice,
+                                  context.stream),
+                  "combine input");
+            return b;
+        };
+        auto dy = upload(y), di = upload(index), dw = upload(weights), dg = upload(gate);
+        for (int flags = 0; flags < 4; ++flags) {
+            for (int i = 0; i < tokens * hidden; ++i) {
+                shared[i] = to_bf16((i % 5 - 2) * 0.25);
+                out[i]    = to_bf16((i % 11 - 5) * 0.03125);
+                float sum = 0.0f;
+                for (int j = 0; j < k; ++j) {
+                    const int at = (i / hidden) * k + j;
+                    const float x =
+                        static_cast<float>(from_bf16(y[index[at] * hidden + i % hidden]));
+                    sum = std::fma(weights[at], x, sum);
+                }
+                if (flags & 2) sum = std::fma(0.5f, static_cast<float>(from_bf16(shared[i])), sum);
+                if (flags & 1) sum += static_cast<float>(from_bf16(out[i]));
+                expected[i] = to_bf16(sum);
+            }
+            auto ds = upload(shared), result = upload(out);
+            const moe::CombineArgs args{dy.p,
+                                        static_cast<const int*>(di.p),
+                                        static_cast<const float*>(dw.p),
+                                        flags & 2 ? ds.p : nullptr,
+                                        flags & 2 ? dg.p : nullptr,
+                                        result.p,
+                                        hidden,
+                                        k,
+                                        tokens,
+                                        flags & 1,
+                                        0};
+            moe::launch_combine(args, context.stream);
+            check(cudaMemcpyAsync(out.data(), result.p, result.bytes, cudaMemcpyDeviceToHost,
+                                  context.stream),
+                  "combine");
+            context.synchronize();
+            if (out != expected) {
+                std::cerr << "slot combine mismatch at k=" << k << " flags=" << flags << '\n';
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 // The load-time tuner (ops::tune_moe): its plans are in place after it runs and moe() takes them
@@ -1784,7 +1861,10 @@ int check_short_plan() {
         for (const int top_k : {1, 2, 4, 6, 8}) {
             if (top_k > experts) continue;
             for (int tokens = 1; tokens <= kMaxT && tokens * top_k <= kMaxA; ++tokens) {
-                for (const int columns : {mo::kJobColumns, 2, 1}) {
+                for (const int columns : {mo::kJobColumns, 8, 2, 1}) {
+                    // T=8, k=4 is exactly one warp and one job per expert. T=9
+                    // crosses the job boundary, even when k=2 fits in a warp.
+                    if (columns == 8 && tokens != 8 && tokens != 9) continue;
                     for (const int scoring : {0, 1, 2})
                         for (const char* kind : {"plain", "ties", "special"}) {
                             std::vector<float> host(static_cast<std::size_t>(tokens) * experts);
@@ -2903,7 +2983,7 @@ int main(int argc, char** argv) {
         g_mx8        = true;
         int failures = 0;
         try {
-            failures += check_w4a8(oss_like(), 111U, {17, 70, 130});
+            failures += check_w4a8(oss_like(), 111U, {17, 70, 130, 256, 257});
             failures += check_w4a8(oss_like(), 118U, {33, 200, 300});
         } catch (const std::exception& e) {
             std::cerr << "mx8: " << e.what() << '\n';
@@ -2928,6 +3008,7 @@ int main(int argc, char** argv) {
     try {
         if (runs("layers")) failures += check_expected_bytes();
         if (runs("layers")) failures += check_told_bytes();
+        if (runs("layers")) failures += check_combine_order();
         if (runs("layers")) failures += check_short_plan();
         if (runs("layers")) failures += check_router_route();
         // 1. Random geometries in every expert format.
@@ -3204,7 +3285,7 @@ int main(int argc, char** argv) {
                                   " F" + std::to_string(c.inter) + " act" +
                                   std::to_string(static_cast<int>(c.config.activation)) +
                                   (rep ? " interleaved" : "");
-                        failures += check_r8(c, 97U + static_cast<std::uint32_t>(index), {1, 3});
+                        failures += check_r8(c, 97U + static_cast<std::uint32_t>(index), {1, 2, 3});
                         failures +=
                             check_invariant_profile(c, 140U + static_cast<std::uint32_t>(index));
                         Case a8          = c;
@@ -3265,7 +3346,7 @@ int main(int argc, char** argv) {
             //     relu^2 Q5_0 with F 224 (the Up stage and a padded down K), IQ4_NL interleaved
             //     with biases.
             {
-                failures += check_w4a8(oss_like(), 111U, {17, 70, 130});
+                failures += check_w4a8(oss_like(), 111U, {17, 70, 130, 256, 257});
                 // Block scales of 2^-2 .. 2^5 (and 2^7; gpt-oss-20b has blocks up to 2^9, 3.7 % of
                 // them at 4 or more), where the default draws stay at 2^-9 .. 2^-2: a decode that
                 // folds a factor into the f16 group scale (Volta HMMA MXFP4, moe_volta_hmma.cu:

@@ -4,6 +4,7 @@
 // every represented value is exactly E2M1(code) * E4M3(scale) for its contiguous G16 group.
 
 #include "ops/common/e2m1.cuh"
+#include "ops/common/memory.cuh"
 #include "ops/kernel/paged_kv_address.cuh"
 #include "ops/linear/nvfp4/nvfp4_codec.cuh"
 
@@ -76,6 +77,120 @@ kv_cache_nvfp4_quantize_group16(const float* source) {
     }
     detail::pack_nvfp4_e2m1x16(values, result.codes_lo, result.codes_hi);
     return result;
+}
+
+#if NINFERNO_HAS_E2M1_CVT
+// A plain reciprocal multiply can turn a halfway case into the next FP4 code.
+// Correct the initial quotient with its FMA residual. Near every E2M1 midpoint
+// the error after correction is below an FP32 rounding step. For tiny inputs
+// the magnitude rounds to FP4 zero regardless, so restore the original sign.
+__device__ __forceinline__ float kv_cache_nvfp4_normalize(float x, float scale, float inverse) {
+    const float q = __fmul_rn(x, inverse);
+    if (!isfinite(q)) return q;
+    const float residual = __fmaf_rn(-scale, q, x);
+    return copysignf(__fmaf_rn(inverse, residual, q), x);
+}
+#else
+// The scale and every midpoint use at most four significant bits each. Their
+// product is exact. Adjacent FP32 inputs differ by more than half an ulp of
+// the midpoint after division, so the same comparisons and even ties apply.
+__device__ __forceinline__ unsigned kv_cache_nvfp4_round_scaled(float x, float s,
+                                                                float negative_zero_limit) {
+    const float m       = fabsf(x);
+    const unsigned low  = m >= 0.75F * s ? 2U : static_cast<unsigned>(m > 0.25F * s);
+    const unsigned mid  = m >= 1.75F * s ? 4U + static_cast<unsigned>(m > 2.5F * s) : 3U;
+    const unsigned high = 6U + static_cast<unsigned>(m > 5.0F * s);
+    const unsigned code = m >= 3.5F * s ? high : (m > 1.25F * s ? mid : low);
+    return code | (x < negative_zero_limit ? 8U : 0U);
+}
+#endif
+
+__device__ __forceinline__ std::uint32_t
+kv_cache_nvfp4_pack_scaled(float2 (&pairs)[4], float represented, [[maybe_unused]] float largest) {
+#if NINFERNO_HAS_E2M1_CVT
+    const float inverse = __frcp_rn(represented);
+#    pragma unroll
+    for (auto& pair : pairs) {
+        pair.x = kv_cache_nvfp4_normalize(pair.x, represented, inverse);
+        pair.y = kv_cache_nvfp4_normalize(pair.y, represented, inverse);
+    }
+    return detail::pack_nvfp4_e2m1x8(pairs);
+#else
+    // At very large magnitudes both final distances in the reference may
+    // round to the same float, as for infinity. Keep those comparisons.
+    if (largest >= 0x1p24F * represented) {
+#    pragma unroll
+        for (auto& pair : pairs) {
+            pair.x = __fdiv_rn(pair.x, represented);
+            pair.y = __fdiv_rn(pair.y, represented);
+        }
+        return detail::pack_nvfp4_e2m1x8(pairs);
+    }
+    // A quotient rounding to negative zero fails the original x < 0 test.
+    // Measure the half-step threshold in units of the smallest subnormal.
+    const float negative_zero_limit = -__uint_as_float(static_cast<unsigned>(0.5F * represented));
+    std::uint32_t word              = 0;
+#    pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        word |= kv_cache_nvfp4_round_scaled(pairs[j].x, represented, negative_zero_limit)
+                << (8 * j);
+        word |= kv_cache_nvfp4_round_scaled(pairs[j].y, represented, negative_zero_limit)
+                << (8 * j + 4);
+    }
+    return word;
+#endif
+}
+
+// One lane holds a consecutive eight-element packet. Its neighbor owns the
+// other half of the same G16 scale group.
+template <typename Geometry>
+__device__ __forceinline__ void
+kv_cache_store_packet_nvfp4(float2 (&pairs)[4], float largest, std::uint8_t* codes,
+                            std::uint8_t* scales, int physical_page, int kv_head, int page_offset,
+                            int lane) {
+    largest            = fmaxf(largest, __shfl_xor_sync(0xffffffffu, largest, 1));
+    std::uint8_t scale = 0;
+    std::uint32_t word = 0;
+    if (largest != 0.0F) {
+        const float raw = __fdiv_rn(largest, kKVCacheNvfp4MaxFinite);
+        const float bounded =
+            fminf(kKVCacheNvfp4ScaleMaximum, fmaxf(kKVCacheNvfp4ScaleMinimum, raw));
+        scale                   = __nv_cvt_float_to_fp8(bounded, __NV_SATFINITE, __NV_E4M3);
+        const float represented = detail::decode_nvfp4_e4m3(scale);
+        word                    = kv_cache_nvfp4_pack_scaled(pairs, represented, largest);
+    }
+    const auto offset =
+        kv_cache_nvfp4_code_index<Geometry>(physical_page, kv_head, lane * 8, page_offset);
+    store_vec(codes + offset, word);
+    if ((lane & 1) == 0) {
+        scales[kv_cache_nvfp4_scale_index<Geometry>(physical_page, kv_head, lane / 2,
+                                                    page_offset)] = scale;
+    }
+}
+
+// Consecutive lanes own the two halves of one contiguous G16 group.
+// XOR the row into its column so the 32 lanes reading element j of 32
+// successive eight-value spans address 32 different shared-memory banks.
+template <typename Geometry>
+__device__ __forceinline__ void
+kv_cache_store_rotated_nvfp4(const float (&values)[8], float* scratch, std::uint8_t* codes,
+                             std::uint8_t* scales, int physical_page, int kv_head, int page_offset,
+                             int lane) {
+#pragma unroll
+    for (int r = 0; r < 8; ++r) scratch[32 * r + (lane ^ r)] = values[r];
+    __syncwarp();
+    float2 pairs[4];
+    float largest = 0.0F;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int d   = 8 * lane + 2 * j;
+        const float x = scratch[d ^ (lane >> 2)];
+        const float y = scratch[(d + 1) ^ (lane >> 2)];
+        pairs[j]      = make_float2(x, y);
+        largest       = fmaxf(largest, fmaxf(fabsf(x), fabsf(y)));
+    }
+    kv_cache_store_packet_nvfp4<Geometry>(pairs, largest, codes, scales, physical_page, kv_head,
+                                          page_offset, lane);
 }
 
 __device__ __forceinline__ int4 kv_cache_nvfp4_dequant_f16x8(const std::uint8_t* codes,

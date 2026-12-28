@@ -29,9 +29,6 @@ struct Qwen4RuntimeState {
     std::int32_t conv_rows    = 0;
     std::int32_t trunk_layers = 0; // trunk QSA layers (the MTP block's tail follows them)
     Tensor token_history;
-    // I32 [32, 8]: parent t - 1 of row t (-1 for row 0) for every sequence, the linear chains of
-    // a verify round.
-    Tensor chain_parents;
     // I32 [32]: ones (every row of a plain decode commits).
     Tensor ones;
     DeviceBuffer storage;
@@ -46,11 +43,9 @@ struct Qwen4RuntimeState {
     std::size_t tail_layer_bytes = 0;
     std::int32_t tail_rows       = 0;
     // A verify round's state its commit reads after the acceptance: the QSA layers' raw indexer
-    // keys BF16 [128, columns, layers], the PLE convolution inputs FP32 [S*H, columns], and the
-    // rows a sequence commits I32 [8].
+    // keys BF16 [128, columns, layers], and the PLE convolution inputs FP32 [S*H, columns].
     Tensor round_index_keys;
     Tensor round_ple_inputs;
-    Tensor round_committed;
     DeviceBuffer round_storage;
     // --host-table disk: the engram table's rows the host stages before every call
     // (ProgramImpl::engram_stage); null where the table is in Device or pinned memory.
@@ -95,13 +90,6 @@ void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t st
 // stored); out BF16 [2H, S, T].
 void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor& enorm,
                     const Tensor& hnorm, float eps, Tensor& out, cudaStream_t stream);
-
-// parents[t, b] = t - 1: the linear draft chain of every sequence (device I32 [W, B]).
-void qwen4_fill_chain_parents(Tensor& parents, cudaStream_t stream);
-
-// committed[b] = accepted[b] + 1: the rows of a verify round that commit (the anchor and its
-// accepted drafts).
-void qwen4_round_committed(const Tensor& accepted, Tensor& committed, cudaStream_t stream);
 
 // Before a call that writes sequence b's PLE state at destination[b] from source[b]: copies the
 // convolution and token history of each sequence whose slots differ. Device I32 [B] slots.

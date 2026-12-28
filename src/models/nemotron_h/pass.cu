@@ -191,21 +191,29 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
     Tensor selected, selected_count;
     if (indexer != nullptr && index != nullptr) {
         const std::int32_t ih = c.indexer_heads, id = c.indexer_dim, top_k = c.indexer_top_k;
-        {
+        const auto prepare = [&](Tensor* normed) {
             auto key_scope = work.scope();
             Tensor raw     = work.alloc(DType::BF16, {id, t});
             project(input, indexer->key, raw);
+            if (normed &&
+                ops::try_dsa_prepare_index(
+                    raw, indexer->key_norm, indexer->key_norm_bias, c.indexer_eps, pos, batch,
+                    *index,
+                    {input, indexer->query_input_norm, indexer->query_input_norm_bias, *normed}, s))
+                return;
             ops::dsa_index_keys(raw, indexer->key_norm, indexer->key_norm_bias, c.indexer_eps, pos,
                                 batch, *index, s);
-        }
+            if (normed)
+                ops::layer_norm(input, indexer->query_input_norm, indexer->query_input_norm_bias,
+                                c.indexer_eps, *normed, s);
+        };
         const auto max_keys = static_cast<std::int32_t>(envelope.max_visible_keys);
         if (max_keys > top_k) {
             selected          = work.alloc(DType::I32, {top_k, t});
             selected_count    = work.alloc(DType::I32, {t});
             auto select_scope = work.scope();
             Tensor normed     = work.alloc(DType::BF16, {input.ne[0], t});
-            ops::layer_norm(input, indexer->query_input_norm, indexer->query_input_norm_bias,
-                            c.indexer_eps, normed, s);
+            prepare(&normed);
             Tensor query   = work.alloc(DType::BF16, {id * ih, t});
             Tensor weights = work.alloc(DType::BF16, {ih, t});
             project(normed, indexer->query, query);
@@ -214,6 +222,8 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
             const float scale = 1.0F / std::sqrt(static_cast<float>(id) * static_cast<float>(ih));
             ops::dsa_select(query.view({id, ih, t}), weights, scale, pos, batch, *index, top_k,
                             max_keys, scratch, selected, selected_count, s);
+        } else {
+            prepare(nullptr);
         }
     }
     // NoPE, no q/k norm: the prepare only lays the queries out and appends the keys and values.
@@ -271,8 +281,11 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, co
     const auto& w = model_.weights();
     Tensor x      = work.alloc(DType::BF16, {c_.hidden_size, t});
     Tensor h      = work.alloc(DType::BF16, {c_.hidden_size, t});
-    ops::embedding(ids, w.token_embedding, x, s);
-    ops::rmsnorm(x, w.layers.front().norm, c_.rms_norm_eps, false, h, s);
+    if (!ops::try_embedding_norm(ids, w.token_embedding, 1.f, w.layers.front().norm,
+                                 c_.rms_norm_eps, x, h, s)) {
+        ops::embedding(ids, w.token_embedding, x, s);
+        ops::rmsnorm(x, w.layers.front().norm, c_.rms_norm_eps, false, h, s);
+    }
     for (std::int32_t i = 0; i < c_.layers; ++i) {
         const auto& layer = w.layers[i];
         auto scope        = work.scope();
@@ -374,23 +387,24 @@ void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden
     }
     const float eps = mtp_.rms_norm_eps; // the drafter's own
     auto scope      = work.scope();
-    // [norm(e); norm(h)] as one [2H, T] input of the fusion projection (the norms write
-    // contiguous planes; one strided copy interleaves them per column).
+    // [norm(e); norm(h)] as a single [2H, T] input of the fusion projection.
     Tensor fused = work.alloc(DType::BF16, {2 * H, t});
     {
         auto embed_scope = work.scope();
         Tensor e         = work.alloc(DType::BF16, {H, t});
-        Tensor e_normed  = work.alloc(DType::BF16, {H, t});
-        Tensor h_normed  = work.alloc(DType::BF16, {H, t});
         ops::embedding(ids, target_.weights().token_embedding, e, s);
-        ops::rmsnorm(e, mtp_.enorm, eps, false, e_normed, s);
-        ops::rmsnorm(hidden, mtp_.hnorm, eps, false, h_normed, s);
-        const std::size_t row = sizeof(std::uint16_t) * static_cast<std::size_t>(H);
-        auto* base            = static_cast<std::uint8_t*>(fused.data);
-        CUDA_CHECK(cudaMemcpy2DAsync(base, 2 * row, e_normed.data, row, row, t,
-                                     cudaMemcpyDeviceToDevice, s));
-        CUDA_CHECK(cudaMemcpy2DAsync(base + row, 2 * row, h_normed.data, row, row, t,
-                                     cudaMemcpyDeviceToDevice, s));
+        if (!ops::try_rmsnorm_concat(e, mtp_.enorm, hidden, mtp_.hnorm, eps, fused, s)) {
+            Tensor e_normed = work.alloc(DType::BF16, {H, t});
+            Tensor h_normed = work.alloc(DType::BF16, {H, t});
+            ops::rmsnorm(e, mtp_.enorm, eps, false, e_normed, s);
+            ops::rmsnorm(hidden, mtp_.hnorm, eps, false, h_normed, s);
+            const std::size_t row = sizeof(std::uint16_t) * static_cast<std::size_t>(H);
+            auto* base            = static_cast<std::uint8_t*>(fused.data);
+            CUDA_CHECK(cudaMemcpy2DAsync(base, 2 * row, e_normed.data, row, row, t,
+                                         cudaMemcpyDeviceToDevice, s));
+            CUDA_CHECK(cudaMemcpy2DAsync(base + row, 2 * row, h_normed.data, row, row, t,
+                                         cudaMemcpyDeviceToDevice, s));
+        }
     }
     {
         auto p = work.scope();
@@ -403,16 +417,20 @@ void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden
         const auto& sc   = *mtp_.shortcut;
         Tensor routed_in = work.alloc(DType::BF16, {H, t});
         Tensor normed    = work.alloc(DType::BF16, {H, t});
-        ops::rmsnorm(out, sc.norm, eps, false, routed_in, s);
-        ops::rmsnorm(out, mtp_.attn_norm, eps, false, normed, s);
+        if (!ops::try_rmsnorm_dual(out, sc.norm, mtp_.attn_norm, eps, routed_in, normed, s)) {
+            ops::rmsnorm(out, sc.norm, eps, false, routed_in, s);
+            ops::rmsnorm(out, mtp_.attn_norm, eps, false, normed, s);
+        }
         attention_block(work, c_, mtp_.attention, normed, pos, kv, batch, envelope, out, s);
         ops::rmsnorm(out, mtp_.ffn_norm, eps, false, normed, s);
         Tensor u = work.alloc(DType::BF16, {H, t});
         shortcut_moe(work, c_, sc, routed_in, normed, u, s, false);
-        add_inplace(out, u, s);
-        ops::rmsnorm(out, mtp_.final_norm, eps, false, normed, s);
-        CUDA_CHECK(
-            cudaMemcpyAsync(out.data, normed.data, normed.bytes(), cudaMemcpyDeviceToDevice, s));
+        if (!ops::try_rmsnorm_add_inplace(out, u, mtp_.final_norm, eps, s)) {
+            add_inplace(out, u, s);
+            ops::rmsnorm(out, mtp_.final_norm, eps, false, normed, s);
+            CUDA_CHECK(cudaMemcpyAsync(out.data, normed.data, normed.bytes(),
+                                       cudaMemcpyDeviceToDevice, s));
+        }
         return;
     }
     Tensor normed = work.alloc(DType::BF16, {H, t});
@@ -437,14 +455,23 @@ void MtpPass::propose(DeviceArena& work, const Tensor& u, Tensor& logits, Tensor
     const cudaStream_t s = device_.stream;
     const std::int32_t b = u.ne[1];
     auto scope           = work.scope();
-    Tensor bias          = work.alloc(DType::BF16, {c_.hidden_size});
-    CUDA_CHECK(cudaMemsetAsync(bias.data, 0, bias.bytes(), s));
-    Tensor normed = work.alloc(DType::BF16, {c_.hidden_size, b});
+    // The shortcut head already produced the normalized hidden. All
+    // normal callers use separate scratch logits. Retain the old copy
+    // when an overlapping destination would invalidate the projection.
+    Tensor normed = u;
     if (mtp_.shortcut) {
-        // NemoChonk: forward() already normed u.
-        CUDA_CHECK(cudaMemcpyAsync(normed.data, u.data, u.bytes(), cudaMemcpyDeviceToDevice, s));
+        if (overlaps(u, logits)) {
+            normed = work.alloc(DType::BF16, {c_.hidden_size, b});
+            CUDA_CHECK(
+                cudaMemcpyAsync(normed.data, u.data, u.bytes(), cudaMemcpyDeviceToDevice, s));
+        }
     } else {
-        ops::layer_norm(u, mtp_.final_norm, bias, mtp_.layer_norm_eps, normed, s);
+        normed = work.alloc(DType::BF16, {c_.hidden_size, b});
+        if (!ops::try_layer_norm_unshifted(u, mtp_.final_norm, mtp_.layer_norm_eps, normed, s)) {
+            Tensor bias = work.alloc(DType::BF16, {c_.hidden_size});
+            CUDA_CHECK(cudaMemsetAsync(bias.data, 0, bias.bytes(), s));
+            ops::layer_norm(u, mtp_.final_norm, bias, mtp_.layer_norm_eps, normed, s);
+        }
     }
     {
         auto p          = work.scope();

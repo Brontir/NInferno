@@ -1,6 +1,5 @@
 #pragma once
-// The two fused steps of Gemma 4's vision tower (models/gemma4/vision): the inputs of one
-// attention call over an image's patches, and the image's soft tokens from its encoded patches.
+// Fused steps of Gemma 4's vision tower (models/gemma4/vision).
 #include "core/tensor.h"
 
 #include <cuda_runtime.h>
@@ -8,6 +7,27 @@
 #include <cstdint>
 
 namespace ninferno::ops {
+
+/**
+ * Add axial positions to contiguous BF16 patches [H,P] and emit the contiguous
+ * I32 positions [2,P] consumed by gemma4_vision_qkv_prepare. For raster patch p
+ * the coordinates are (px,py) = (p % width, p / width). The contiguous BF16
+ * table [H,2*S] contains S x rows followed by S y rows. The ideal output is
+ * x[d,p] + table[d,px] + table[d,S+py]. Both grid axes must fit S, P must
+ * be a positive multiple of width and the three tensors must be disjoint.
+ * The reference evaluates the sum in FP64 from represented inputs. The Op
+ * rounds once when writing x and uses no workspace.
+ */
+void gemma4_vision_add_position(const Tensor& table, std::int32_t width, Tensor& positions,
+                                Tensor& x, cudaStream_t stream);
+
+/// Also write RMSNorm(x, gain, eps) after the position update's BF16
+/// rounding. gain is BF16 [H], normalized BF16 [H,P], both contiguous
+/// and disjoint from the other outputs. Returns false without launching
+/// when the original two operations are preferable.
+bool try_gemma4_vision_position_norm(const Tensor& table, std::int32_t width, Tensor& positions,
+                                     Tensor& x, const Tensor& gain, float eps, Tensor& normalized,
+                                     cudaStream_t stream);
 
 /**
  * Q/K/V of one vision attention call. With D = head_dim and x_hat(x) = x / sqrt(mean_d(x^2) + eps):

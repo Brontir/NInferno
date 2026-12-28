@@ -56,9 +56,7 @@ bool install_in_place(DecodeGraphFamily& family, std::size_t i) {
 
 // Instantiates the family's executables, one for every shape of a batch's graphs, `planned` of them
 // in the plan's memory.
-template <class Prepare>
-void instantiate_graph_family(DecodeGraphFamily& family, const char* label, std::size_t planned,
-                              DeviceContext& device, Prepare&& prepare) {
+void instantiate_graph_family(DecodeGraphFamily& family, const char* label, std::size_t planned) {
     if (family.profiles.empty()) {
         throw std::logic_error(std::string(label) + " CUDA Graph family has no profiles");
     }
@@ -94,9 +92,10 @@ void instantiate_graph_family(DecodeGraphFamily& family, const char* label, std:
     }
     check_plan();
 
-    // Each executable is left with its first profile, uploaded and then launched. No other profile
-    // is uploaded: an upload its executable's launch does not follow slows every kernel of the
-    // process (DecodeGraphExecutable::upload), and a replay launches the profile it installs.
+    // Each executable is left with its first profile, but not on the device: its first replay
+    // uploads it. An upload its executable's launch does not follow slows every kernel of the
+    // process (DecodeGraphExecutable::upload). Instantiating has taken all the device memory and
+    // the stack the graphs will need.
     for (DecodeGraphTopology& topology : family.topologies) {
         const auto first = std::find_if(
             family.profiles.begin(), family.profiles.end(), [&](const DecodeGraphProfile& profile) {
@@ -110,11 +109,6 @@ void instantiate_graph_family(DecodeGraphFamily& family, const char* label, std:
             topology.executable.update(first->definition);
             topology.installed_profile = first_index;
         }
-        prepare(first->min_execution_frontier, first->batch_size); // may throw: before the upload
-        topology.executable.upload(device.stream);
-        device.synchronize();
-        topology.executable.launch(device.stream);
-        device.synchronize();
     }
 }
 
@@ -378,11 +372,6 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
                                         qwen4_state.get(),
                                         weight_walk.get()};
     };
-    const auto representative_for = [&](std::uint32_t drafts, std::uint32_t sides = 0) {
-        return [&, drafts, sides](std::uint32_t frontier, std::uint32_t batch_size) {
-            prepare_representative(frontier, batch_size, drafts, sides);
-        };
-    };
 
     const auto profiles_of = [&](const CapturedRound& round, const char* label) {
         auto planned = graph_profiles(graph_rules, round);
@@ -397,14 +386,6 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
         *ordinary_host_ingress,
         *ordinary_host_egress,
         state_images->continuation_hidden_store()};
-    // The step outside a graph: it loads the kernels' code.
-    const auto warm_ordinary = [&] {
-        const GraphExecutionProfile first = ordinary_profiles.front();
-        prepare_representative(first.min, 1, draft_window);
-        device.synchronize();
-        model.ordinary_decode_batch(ordinary_state, 1, {first.min + 1, first.max + 1}, nullptr);
-        device.synchronize();
-    };
     const auto capture_ordinary = [&](std::uint32_t batch_size,
                                       const GraphExecutionProfile& planned,
                                       DecodeGraphDefinition& definition) {
@@ -459,25 +440,6 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
             1, static_cast<std::uint32_t>(std::min<std::uint64_t>(
                    capacity, static_cast<std::uint64_t>(frontier) + drafts + 1ULL))};
     };
-    const auto warm_window = [&](LaunchWindow& window) {
-        const std::uint32_t k             = window.drafts;
-        const GraphExecutionProfile first = window_profiles(window, 1).front();
-        prepare_representative(first.min, 1, k, representative_sides(window));
-        device.synchronize();
-        if (speculative_backend == SpeculativeBackend::Mtp) {
-            auto state = mtp_state(window);
-            model.mtp_decode_batch(
-                state, 1, k, mtp_causal_attention_envelopes(first.max, k, window.depth, capacity),
-                nullptr);
-        } else {
-            // The round drafts `chain` tokens and verifies `k`.
-            const std::uint32_t chain = window_chain(window);
-            auto state                = dflash_state(window);
-            model.dflash_decode_batch(state, 1, chain, dflash_envelopes(first.max, window.append),
-                                      dflash_target_envelope(first.max, k), nullptr);
-        }
-        device.synchronize();
-    };
     const auto capture_window = [&](LaunchWindow& window, std::uint32_t batch_size,
                                     const GraphExecutionProfile& planned,
                                     DecodeGraphDefinition& definition) {
@@ -531,7 +493,6 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
     } else {
         // Plain decode graphs in every generation engine: a speculative engine decodes a request
         // whose acceptance watchdog tripped with them, beside its speculative launch.
-        warm_ordinary();
         const auto add_profile = [](DecodeGraphFamily& family, std::uint32_t batch_size,
                                     const GraphExecutionProfile& planned) -> DecodeGraphProfile& {
             DecodeGraphProfile& profile    = family.profiles.emplace_back();
@@ -556,7 +517,6 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
         for (std::size_t w = 0; w < launch_windows.size(); ++w) {
             LaunchWindow& window = launch_windows[w];
             if (window.batches == 0 || !speculates) { continue; } // no batch runs it
-            warm_window(window);
             for (std::uint32_t batch_size = window.min_batch; batch_size <= speculative_batch_limit;
                  ++batch_size) {
                 if (!window_runs_batch(window.batches, batch_size)) { continue; }
@@ -573,15 +533,12 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
             graph_shapes += family.topologies.size();
             graph_shapes_planned += planned;
         };
-        instantiate_graph_family(ordinary_graphs, "ordinary", ordinary_planned, device,
-                                 representative_for(draft_window));
+        instantiate_graph_family(ordinary_graphs, "ordinary", ordinary_planned);
         count(ordinary_graphs, ordinary_planned);
         for (std::size_t w = 0; w < launch_windows.size(); ++w) {
             LaunchWindow& window = launch_windows[w];
             if (window.graphs.profiles.empty()) { continue; } // no batch runs this window
-            instantiate_graph_family(
-                window.graphs, speculative_label, windows_planned[w], device,
-                representative_for(window.drafts, representative_sides(window)));
+            instantiate_graph_family(window.graphs, speculative_label, windows_planned[w]);
             count(window.graphs, windows_planned[w]);
         }
     }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/arena.h"
 #include "ninferno/types.h"
 
 namespace ninferno::runtime {
@@ -51,6 +52,8 @@ template <class Instance>
     out.stack_limit_source                = warm_up.stack_limit_source;
     out.host_pin_device_bytes             = warm_up.host_pin_device_bytes;
     out.graph_returned_bytes              = warm_up.graph_returned_bytes;
+    out.pinned_host_bytes                         = pinned_host_bytes();
+    out.pinned_host_large_bytes                   = pinned_host_large_bytes();
     out.plan                              = instance.plan;
     return out;
 }

@@ -159,14 +159,27 @@ void launch_profile(const Tensor& q, const Tensor& query_k, const Tensor& query_
         const auto reduce = [&]<int ReduceWarps>() {
             constexpr int Rows = Geo::Hq * Tokens;
             const dim3 grid((Rows + ReduceWarps - 1) / ReduceWarps, 1, q.ne[3]);
-            sliding_window_attention_reduce_kernel<Geo, Tokens, KeyBlock, ReduceWarps>
-                <<<grid, ReduceWarps * 32, 0, stream>>>(
-                    static_cast<const float*>(partial_acc.data),
-                    static_cast<const float*>(partial_m.data),
-                    static_cast<const float*>(partial_l.data),
-                    static_cast<const std::int32_t*>(positions.data),
-                    static_cast<const std::int32_t*>(valid_columns.data), plan.window - 1,
-                    plan.max_context, plan.split_capacity, static_cast<__nv_bfloat16*>(out.data));
+            static_assert(kSlidingWindowMaxSplits <= 32);
+            const auto fold = [&]<bool Packed>() {
+                sliding_window_attention_reduce_kernel<Geo, Tokens, KeyBlock, ReduceWarps, Packed>
+                    <<<grid, ReduceWarps * 32, 0, stream>>>(
+                        static_cast<const float*>(partial_acc.data),
+                        static_cast<const float*>(partial_m.data),
+                        static_cast<const float*>(partial_l.data),
+                        static_cast<const std::int32_t*>(positions.data),
+                        static_cast<const std::int32_t*>(valid_columns.data), plan.window - 1,
+                        plan.max_context, plan.split_capacity,
+                        static_cast<__nv_bfloat16*>(out.data));
+            };
+            // The one-pass fold trades independent split loads for shorter
+            // trips through the loop. Use it for small D128 grids only.
+            if constexpr (Geo::D == 128) {
+                if (Rows * q.ne[3] <= 512)
+                    fold.template operator()<true>();
+                else
+                    fold.template operator()<false>();
+            } else
+                fold.template operator()<false>();
             CUDA_CHECK(cudaGetLastError());
         };
         if (plan.reduce_warps == 4)

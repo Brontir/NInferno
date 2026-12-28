@@ -48,12 +48,14 @@ struct Bf16Codec {
     // Issues the tile's copies (cp.async); the caller commits and waits.
     __device__ __forceinline__ void issue(Shared&, __nv_bfloat16* k_s, __half* v_s,
                                           const int* block_s, const int* page_s, int kvh, int tid,
-                                          int threads) const {
+                                          int threads, int last_rank) const {
         for (int c = tid; c < kCodecTileKeys * (kCodecHeadDim / 8); c += threads) {
             const int key = c >> 5, d = (c & 31) * 8, blk = key >> 2;
             const int off = tile_offset(key, d);
             const int j   = block_s[blk];
-            if (j < 0) {
+            // A row group's last pool may extend past the live rows. Unwritten values, including
+            // NaNs left by an earlier owner, must never enter PV even at zero probability.
+            if (j < 0 || j * 4 + (key & 3) > last_rank) {
                 store_vec(k_s + off, make_int4(0, 0, 0, 0));
                 store_vec(v_s + off, make_int4(0, 0, 0, 0));
                 continue;

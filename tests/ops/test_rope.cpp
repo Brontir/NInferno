@@ -1,4 +1,5 @@
 #include "core/device.h"
+#include "ninferno/ops/add_bias.h"
 #include "ninferno/ops/rope.h"
 #include "ops/op_tester.h"
 
@@ -78,7 +79,8 @@ std::vector<int> make_positions(int axes, int tokens, int first_position) {
 // reproduce output storage rounding, production staging, coefficient tables, range reduction,
 // kernel split, or reduction order.
 std::vector<double> rope_oracle(const std::vector<float>& input, const std::vector<int>& positions,
-                                const Geometry& geometry, int heads) {
+                                const Geometry& geometry, int heads,
+                                const std::vector<float>& frequencies = {}, double scale = 1.0) {
     std::vector<double> output(input.begin(), input.end());
     const int half = geometry.rotary_dim / 2;
     for (int token = 0; token < geometry.tokens; ++token) {
@@ -95,13 +97,15 @@ std::vector<double> rope_oracle(const std::vector<float>& input, const std::vect
                     axis     = geometry.axes == 3 ? pair % 3 : 0;
                     exponent = -2.0 * static_cast<double>(pair) / geometry.rotary_dim;
                 }
-                const double frequency = std::pow(static_cast<double>(geometry.theta), exponent);
+                const double frequency =
+                    frequencies.empty() ? std::pow(static_cast<double>(geometry.theta), exponent)
+                                        : static_cast<double>(frequencies[pair]);
                 const double phase =
                     static_cast<double>(
                         positions[static_cast<std::size_t>(axis) * geometry.tokens + token]) *
                     frequency;
-                const double cosine  = std::cos(phase);
-                const double sine    = std::sin(phase);
+                const double cosine  = scale * std::cos(phase);
+                const double sine    = scale * std::sin(phase);
                 const std::size_t lo = dense_index(geometry.head_dim, heads, token, head, pair);
                 const std::size_t hi =
                     dense_index(geometry.head_dim, heads, token, head, pair + half);
@@ -327,7 +331,7 @@ int run_pair_case(DeviceExecutionView execution, const Geometry& geometry, int q
 }
 
 int run_single_case(DeviceExecutionView execution, const Geometry& geometry, int heads,
-                    int first_position, int padding = 0) {
+                    int first_position, int padding = 0, float scale = 1.0F) {
     constexpr std::uint16_t kPadding = 0x3f81U;
     const int dense_per_token        = geometry.head_dim * heads;
     const int token_stride           = dense_per_token + padding;
@@ -337,7 +341,13 @@ int run_single_case(DeviceExecutionView execution, const Geometry& geometry, int
     const auto storage =
         make_strided_storage(before, dense_per_token, token_stride, geometry.tokens, kPadding);
     const auto positions = make_positions(geometry.axes, geometry.tokens, first_position);
-    const auto expected  = rope_oracle(input, positions, geometry, heads);
+    std::vector<float> frequencies;
+    if (scale != 1.0F) {
+        for (int pair = 0; pair < geometry.rotary_dim / 2; ++pair) {
+            frequencies.push_back(0.5F / static_cast<float>(pair + 1));
+        }
+    }
+    const auto expected = rope_oracle(input, positions, geometry, heads, frequencies, scale);
 
     GuardedDeviceBuffer device(storage.size() * sizeof(std::uint16_t));
     GuardedDeviceBuffer position_device(positions.size() * sizeof(int));
@@ -347,8 +357,17 @@ int run_single_case(DeviceExecutionView execution, const Geometry& geometry, int
     Tensor position_tensor(position_device.data(), DType::I32, {geometry.tokens, geometry.axes});
     Tensor tensor(device.data(), DType::BF16, {geometry.head_dim, heads, geometry.tokens});
     tensor.nb[2] = static_cast<std::int64_t>(token_stride) * sizeof(std::uint16_t);
-    ops::rope(position_tensor, geometry.rotary_dim, geometry.theta, tensor, execution);
-    cuda_synchronize();
+    if (frequencies.empty()) {
+        ops::rope(position_tensor, geometry.rotary_dim, geometry.theta, tensor, execution);
+        cuda_synchronize();
+    } else {
+        GuardedDeviceBuffer frequency_device(frequencies.size() * sizeof(float));
+        frequency_device.copy_from_host(frequencies.data(), frequency_device.bytes());
+        Tensor freq(frequency_device.data(), DType::FP32, {geometry.rotary_dim / 2});
+        ops::rope_scaled(position_tensor, geometry.rotary_dim, freq, scale, tensor, execution);
+        cuda_synchronize();
+        if (frequency_device.verify_guards("scaled frequency guards")) return 1;
+    }
 
     const auto got          = from_device<std::uint16_t>(device.data(), storage.size());
     const std::string label = std::string(geometry.label) + " single";
@@ -440,6 +459,23 @@ int run_vision_packed_case(DeviceExecutionView execution, int kHeadDim, int kHea
     }
     failures += verify_exact("vision packed positions",
                              from_device<int>(position_device.data(), positions.size()), positions);
+    const auto bias_bits = to_bf16_bits(make_bf16_input(kStride, 0x4010U));
+    GuardedDeviceBuffer bias_device(kStride * 2), fused_device(packed.size() * 2);
+    bias_device.copy_from_host(bias_bits.data(), bias_bits.size() * 2);
+    fused_device.copy_from_host(packed.data(), packed.size() * 2);
+    packed_device.copy_from_host(packed.data(), packed.size() * 2);
+    Tensor bias(bias_device.data(), DType::BF16, {kStride});
+    Tensor raw(packed_device.data(), DType::BF16, {kStride, kTokens});
+    Tensor fused(fused_device.data(), DType::BF16, {kStride, kTokens});
+    ops::add_bias(bias, raw, execution.stream);
+    ops::rope(position_tensor, kHeadDim, kVisionTheta, q_tensor, k_tensor, execution);
+    if (!ops::try_vision_bias_rope(position_tensor, bias, kHeadDim, fused, execution.stream))
+        return 1;
+    cuda_synchronize();
+    if (from_device<std::uint16_t>(fused.data, packed.size()) !=
+        from_device<std::uint16_t>(raw.data, packed.size()))
+        return 1;
+    failures += fused_device.verify_guards("vision fused qkv guards");
     failures += packed_device.verify_guards("vision packed qkv guards");
     failures += position_device.verify_guards("vision packed position guards");
     return failures;
@@ -493,6 +529,25 @@ int main() {
     failures +=
         run_single_case(execution, {"35b mtp k text", 256, 64, 1, 5, kTextTheta}, 2, 16384, 8);
 
+    for (const int tokens : {128, 129}) {
+        const Geometry vision{"vision D72 boundary", 72, 72, 2, tokens, kVisionTheta};
+        failures += run_pair_case(execution, vision, 16, 16, 13);
+        failures += run_single_case(execution, vision, 16, 13);
+    }
+    // Both aligned halves are required for packed generic rotary pairs.
+    failures +=
+        run_pair_case(execution, {"generic D128", 128, 128, 1, 7, 500000.0F}, 12, 4, 73, 4, 8);
+    failures += run_pair_case(execution, {"generic odd K stride", 128, 128, 1, 7, 500000.0F}, 12, 4,
+                              73, 4, 1);
+    failures += run_single_case(execution, {"generic D256", 256, 256, 1, 7, kTextTheta}, 11, 73);
+    failures +=
+        run_single_case(execution, {"generic partial pairs", 256, 132, 1, 7, kTextTheta}, 11, 73);
+    failures +=
+        run_single_case(execution, {"generic scalar tail", 256, 130, 1, 7, kTextTheta}, 11, 73);
+    for (const int width : {128, 192, 256}) {
+        failures += run_single_case(execution, {"explicit scale", 256, width, 1, 13, kTextTheta}, 7,
+                                    37, 4, 1.125F);
+    }
     failures += run_vision_packed_case(execution, 72, 16);
     failures += run_vision_packed_case(execution, 64, 12);
     failures += run_vision_packed_case(execution, 64, 16);

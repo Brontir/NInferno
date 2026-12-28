@@ -606,6 +606,53 @@ int filtered_distribution_contract() {
            verify_distribution("sample top-k/top-p/min-p", result.tokens, oracle);
 }
 
+// Equal weights make the top-p boundary exactly representable. One float step above half
+// retains rank 33, while equality retains just 32. Exercise both public sampling paths.
+int support_boundary_contract() {
+    int failures = 0;
+    for (int vocab : {64, 16401}) {
+        std::vector<float> column(vocab, -32.0f);
+        for (int i = 0; i < 64; ++i) { column[vocab - 1 - i] = 0.0f; }
+        for (float threshold : {0.5f, std::nextafter(0.5f, 1.0f)}) {
+            ops::SamplingConfig config;
+            config.temperature = 1.0f;
+            config.top_k       = 64;
+            config.top_p       = threshold;
+            config.min_p       = 1.0f;
+            config.seed        = 50319;
+            const auto oracle  = distribution_oracle(column, vocab, config);
+            const auto result =
+                run_repeated(column, vocab, 4096, 8, config, 25, ops::kSamplePurposeDecode);
+            failures += result.integrity_failures;
+            failures += verify_distribution("sample exact support boundary", result.tokens, oracle);
+        }
+    }
+    return failures;
+}
+
+// The 33rd retained key crosses a warp. A second partial, an incomplete tile and a masked
+// physical tail must not change the tie break, including across signed zero.
+int tied_shortlist_contract() {
+    constexpr int vocab = 521;
+    std::vector<float> column(vocab + 3, -15.0f);
+    for (int i = 0; i < 70; ++i) { column[7 * i] = i % 2 ? -0.0f : 0.0f; }
+    column[vocab - 1] = 1.0f;
+    column[vocab]     = 99.0f;
+    int failures      = 0;
+    for (int cap : {31, 33, kMaximumTopK}) {
+        ops::SamplingConfig config;
+        config.temperature = 1.0f;
+        config.top_k       = cap;
+        config.seed        = 987321;
+        const auto oracle  = distribution_oracle(column, vocab, config);
+        const auto result =
+            run_repeated(column, vocab, 8192, 8, config, 17, ops::kSamplePurposeDecode);
+        failures += result.integrity_failures;
+        failures += verify_distribution("sample tied shortlist", result.tokens, oracle);
+    }
+    return failures;
+}
+
 int capped_distribution_contract() {
     // The widest public top_k over a few more candidates than it keeps.
     constexpr int columns = kMaximumTopK + 8;
@@ -661,6 +708,31 @@ int many_lanes_distribution_contract() {
             run_repeated(column, vocab, samples, lanes, config, 1300, ops::kSamplePurposeDecode);
         const std::string name =
             "sample " + std::to_string(lanes) + " lanes keep the top-64 domain";
+        failures +=
+            result.integrity_failures + verify_distribution(name.c_str(), result.tokens, oracle);
+    }
+    return failures;
+}
+
+// A wide list with its winners interleaved across two full groups and a one-token final group.
+// Invalid ranks in the final partial must not contribute, including when cap is odd.
+int uneven_groups_contract() {
+    constexpr int vocab = 32769;
+    std::vector<float> column(vocab + 1, -32.0f);
+    for (int i = 0; i < 64; ++i) { column[512 * i] = 0.125f * (i % 5); }
+    column[vocab - 1] = 1.0f;
+    column[vocab]     = 100.0f;
+    ops::SamplingConfig config;
+    config.temperature = 0.75f;
+    config.top_p       = 0.91f;
+    config.seed        = 644811;
+    int failures       = 0;
+    for (const int cap : {31, 32, 33, 63}) {
+        config.top_k      = cap;
+        const auto oracle = distribution_oracle(column, vocab, config);
+        const auto result =
+            run_repeated(column, vocab, 8192, 8, config, 701, ops::kSamplePurposeDecode);
+        const std::string name = "sample uneven groups K=" + std::to_string(cap);
         failures +=
             result.integrity_failures + verify_distribution(name.c_str(), result.tokens, oracle);
     }
@@ -736,6 +808,18 @@ int rng_key_contract() {
     return failures;
 }
 
+// All partials live at the multiblock upper bound. Only the last one owns the winning id.
+int last_greedy_partial_contract() {
+    constexpr int vocab = 524288;
+    std::vector<float> column(vocab + 1, -1.0f);
+    column[vocab - 1] = 1.0f;
+    column[vocab]     = 100.0f;
+    const auto result = run_homogeneous_batch(column, vocab + 1, vocab, 1, ops::SamplingConfig{},
+                                              37, ops::kSamplePurposeDecode);
+    return result.integrity_failures +
+           verify_exact("sample greedy last partial", result.tokens, {vocab - 1});
+}
+
 int workspace_route_boundary_contract() {
     constexpr int token_domain = 257;
     constexpr int batch        = 8;
@@ -772,10 +856,10 @@ int increment_counts_contract() {
 
 // token_logprobs: an FP64 log_softmax over the BF16 logits and the top list by (logit descending,
 // id ascending), NaN as -inf. Row 1 asks for nothing and must stay untouched; row 2 has many
-// equal logits, so the id order decides the list.
-int token_logprobs_contract(int physical_rows, int token_domain) {
-    constexpr int batch = 3;
-    const std::vector<int> wanted{5, -1, ops::kMaximumTopLogprobs};
+// equal logits, so the id order decides the list. Row 3 requests only the sampled token.
+int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_winners = false) {
+    constexpr int batch = 4;
+    const std::vector<int> wanted{5, -1, ops::kMaximumTopLogprobs, 0};
     std::vector<float> logits(static_cast<std::size_t>(physical_rows) * batch, 0.0f);
     std::uint64_t state = 0x9e3779b97f4a7c15ull ^ static_cast<std::uint64_t>(token_domain);
     const auto next = [&state] {
@@ -789,11 +873,18 @@ int token_logprobs_contract(int physical_rows, int token_domain) {
                                         : static_cast<float>(next() * 16.0 - 8.0);
         }
     }
+    if (boundary_winners) {
+        // Equal winners straddle 4096-id boundaries. The fifth rank must include the last
+        // valid id, even if it is the only token in the final interval.
+        for (int id : {0, 4095, 4096, 8191, token_domain - 1}) { logits[id] = 12.0f; }
+        if (physical_rows > token_domain) { logits[token_domain] = 99.0f; }
+    }
     logits[static_cast<std::size_t>(physical_rows) * 2 + 7] =
         std::numeric_limits<float>::quiet_NaN();
     round_to_bf16(logits);
-    const std::vector<std::int32_t> sampled{std::min(token_domain - 1, 3), std::min(token_domain - 1, 4),
-                                            std::min(token_domain - 1, 7)};
+    const std::vector<std::int32_t> sampled{std::min(token_domain - 1, 3),
+                                            std::min(token_domain - 1, 4),
+                                            std::min(token_domain - 1, 7), token_domain - 1};
 
     std::vector<ops::SamplingConfig> configs(batch);
     for (int row = 0; row < batch; ++row) { configs[static_cast<std::size_t>(row)].logprobs = wanted[row]; }
@@ -1369,14 +1460,19 @@ int main() {
     failures += deterministic_stochastic_contract();
     failures += heterogeneous_batch_contract();
     failures += filtered_distribution_contract();
+    failures += support_boundary_contract();
+    failures += tied_shortlist_contract();
     failures += capped_distribution_contract();
     failures += many_lanes_distribution_contract();
+    failures += uneven_groups_contract();
     failures += real_shape_distribution_contract();
     failures += rng_key_contract();
+    failures += last_greedy_partial_contract();
     failures += workspace_route_boundary_contract();
     failures += increment_counts_contract();
     failures += token_logprobs_contract(248320, 248077);
     failures += token_logprobs_contract(262144, 262144);
+    failures += token_logprobs_contract(8195, 8193, true);
     failures += token_logprobs_contract(260, 200);
     failures += token_logprobs_contract(8, 3); // fewer tokens than asked
     failures += masked_greedy_contract(248320, 248077);

@@ -160,16 +160,28 @@ __launch_bounds__(Block) __global__
                               rmsnorm_epilogue<Epilogue>(x1.y, inv, w1.y, z1.y));
 }
 
+// A plain two-plane norm consumes the rounded BF16 sum. No residual
+// is published when only the normalized rows are live.
+template <bool Add>
+__device__ __forceinline__ __nv_bfloat162 rms_input(const __nv_bfloat162* x,
+                                                    const __nv_bfloat162* branch,
+                                                    std::int64_t index) {
+    if constexpr (!Add) return x[index];
+    const auto a = __bfloat1622float2(x[index]);
+    const auto b = __bfloat1622float2(branch[index]);
+    return __floats2bfloat162_rn(a.x + b.x, a.y + b.y);
+}
+
 // Fast geometry for wide rows. One CTA owns one row and keeps up to MaxPairsPerThread BF16x2
 // values per lane. Ragged: the pairs are not a multiple of Block (Gemma 4 26B's 2816, gpt-oss's
 // 2880, Nemotron's 2688) and the last pass is bounds-checked per lane; it is a separate
 // instantiation because the check costs registers that the even widths' occupancy needs.
 template <RmsEpilogue Epilogue, int Block, int MaxPairsPerThread, bool Prefetch, int FixedD = 0,
-          bool Ragged = false>
+          bool Ragged = false, bool Pitched = false, bool Add = false, bool FinalCheck = false>
 __launch_bounds__(Block) __global__
     void rmsnorm_cta_bf16x2_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
                                    const __nv_bfloat162* z, __nv_bfloat162* out,
-                                   std::int32_t input_d, std::int64_t rows, float eps) {
+                                   std::int32_t input_d, std::int64_t rows_or_pitch, float eps) {
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
     if (threadIdx.x == 0) pdl::trigger_dependents();
@@ -180,11 +192,21 @@ __launch_bounds__(Block) __global__
     const int d = FixedD ? FixedD : input_d;
     static_assert(Block % kWarpSize == 0);
     const std::int64_t row = static_cast<std::int64_t>(blockIdx.x);
-    if (row >= rows) { return; }
+    if constexpr (Pitched) {
+        static_assert(Epilogue == RmsEpilogue::Plain);
+        // One independent plane per grid row. Only the input has gaps.
+        x += blockIdx.y * rows_or_pitch;
+        if constexpr (Add) z += blockIdx.y * rows_or_pitch;
+        out += static_cast<std::int64_t>(blockIdx.y) * gridDim.x * (d / 2);
+    } else if (row >= rows_or_pitch) {
+        return;
+    }
 
     const int pairs             = d / 2;
     const int pairs_per_thread  = pairs / Block;
     const std::int64_t row_base = row * static_cast<std::int64_t>(pairs);
+    // With an exact pass count only the final pair per thread may be absent.
+    static_assert(!Add || Pitched);
     __nv_bfloat162 values[MaxPairsPerThread];
     // Neither the weight nor the gate depends on the sum of squares, so under Prefetch both
     // are issued in the same pass as x and the two trips to memory overlap instead of running
@@ -197,8 +219,9 @@ __launch_bounds__(Block) __global__
 #pragma unroll
     for (int k = 0; k < MaxPairsPerThread; ++k) {
         const int pair = static_cast<int>(threadIdx.x) + k * Block;
-        if (Ragged ? pair < pairs : k < pairs_per_thread) {
-            values[k] = x[row_base + pair];
+        if (FinalCheck ? k + 1 < MaxPairsPerThread || pair < pairs
+                       : (Ragged ? pair < pairs : k < pairs_per_thread)) {
+            values[k] = rms_input<Add>(x, z, row_base + pair);
             if constexpr (Prefetch) {
                 weights[k] = weight[pair];
                 if constexpr (rms_gated(Epilogue)) { gates[k] = z[row_base + pair]; }
@@ -218,7 +241,8 @@ __launch_bounds__(Block) __global__
 #pragma unroll
     for (int k = 0; k < MaxPairsPerThread; ++k) {
         const int pair = static_cast<int>(threadIdx.x) + k * Block;
-        if (Ragged ? pair < pairs : k < pairs_per_thread) {
+        if (FinalCheck ? k + 1 < MaxPairsPerThread || pair < pairs
+                       : (Ragged ? pair < pairs : k < pairs_per_thread)) {
             const float2 xf = __bfloat1622float2(values[k]);
             __nv_bfloat162 w_pair;
             __nv_bfloat162 z_pair{};
@@ -240,23 +264,31 @@ __launch_bounds__(Block) __global__
 }
 
 // Implements: include/ninferno/ops/rmsnorm.h
-// Match: aligned contiguous BF16, plain epilogue, D=2048, sm_120a.
+// Match: aligned BF16 planes, plain epilogue, D=2048.
 // Algorithm assumptions: exactly two BF16x2 values per thread; one 512-thread CTA owns one row.
-template <RmsEpilogue Epilogue>
+template <RmsEpilogue Epilogue, bool Pitched = false, bool Add = false>
 __launch_bounds__(512) __global__
     void rmsnorm_d2048_bf16x2_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
                                      const __nv_bfloat162* z, __nv_bfloat162* out,
-                                     std::int64_t rows, float eps) {
+                                     std::int64_t rows_or_pitch, float eps) {
     constexpr int kBlock       = 512;
     constexpr int kPairsPerRow = 1024;
     const std::int64_t row     = static_cast<std::int64_t>(blockIdx.x);
-    if (row >= rows) { return; }
+    if constexpr (Pitched) {
+        static_assert(Epilogue == RmsEpilogue::Plain);
+        // One independent plane per grid row. Only the input has gaps.
+        x += blockIdx.y * rows_or_pitch;
+        if constexpr (Add) z += blockIdx.y * rows_or_pitch;
+        out += static_cast<std::int64_t>(blockIdx.y) * gridDim.x * kPairsPerRow;
+    } else if (row >= rows_or_pitch) {
+        return;
+    }
 
     const std::int64_t row_base = row * kPairsPerRow;
     const int pair0             = static_cast<int>(threadIdx.x);
     const int pair1             = pair0 + kBlock;
-    const __nv_bfloat162 value0 = x[row_base + pair0];
-    const __nv_bfloat162 value1 = x[row_base + pair1];
+    const __nv_bfloat162 value0 = rms_input<Add>(x, z, row_base + pair0);
+    const __nv_bfloat162 value1 = rms_input<Add>(x, z, row_base + pair1);
     const float2 x0             = __bfloat1622float2(value0);
     const float2 x1             = __bfloat1622float2(value1);
     const float local_sum       = x0.x * x0.x + x0.y * x0.y + x1.x * x1.x + x1.y * x1.y;
@@ -282,6 +314,61 @@ __launch_bounds__(512) __global__
     out[row_base + pair1] =
         __floats2bfloat162_rn(rmsnorm_epilogue<Epilogue>(x1.x, inv, w1.x, z1.x),
                               rmsnorm_epilogue<Epilogue>(x1.y, inv, w1.y, z1.y));
+}
+
+// Scalar rows up to two elements per thread. Keep x and its gain across the reduction.
+template <RmsEpilogue Epilogue>
+__launch_bounds__(256) __global__
+    void rmsnorm_narrow_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
+                               const __nv_bfloat16* z, __nv_bfloat16* out, std::int32_t d,
+                               std::int64_t rows, float eps) {
+    // A programmatic dependent (a decode projection of the output) may launch now: it waits for
+    // this kernel before it reads, and streams its weights meanwhile.
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    // Launched as a programmatic dependent itself where the launcher says so: its CTAs are then
+    // resident when the producer of x finishes instead of being dispatched after it. A no-op for
+    // a stream-ordered launch.
+    pdl::wait_for_dependencies();
+    const std::int64_t row = static_cast<std::int64_t>(blockIdx.x);
+    if (row >= rows) { return; }
+
+    const std::int64_t base = row * static_cast<std::int64_t>(d);
+    float values[2], weights[2];
+    float sum = 0.0F;
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int col = threadIdx.x + 256 * i;
+        if (col < d) {
+            values[i]  = __bfloat162float(x[base + col]);
+            weights[i] = __bfloat162float(weight[col]);
+            sum += values[i] * values[i];
+        }
+    }
+
+    __shared__ float scratch[256];
+    scratch[threadIdx.x] = sum;
+    __syncthreads();
+    for (int stride = blockDim.x / 2; stride >= kWarpSize; stride >>= 1) {
+        if (threadIdx.x < stride) { scratch[threadIdx.x] += scratch[threadIdx.x + stride]; }
+        __syncthreads();
+    }
+
+    if (threadIdx.x < kWarpSize) {
+        const float total = warp_reduce_sum(scratch[threadIdx.x]);
+        if (threadIdx.x == 0) scratch[0] = total;
+    }
+    __syncthreads();
+    const float inv = rsqrtf(scratch[0] / static_cast<float>(d) + eps);
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int col = threadIdx.x + 256 * i;
+        if (col < d) {
+            float gate = 0.0F;
+            if constexpr (rms_gated(Epilogue)) gate = __bfloat162float(z[base + col]);
+            out[base + col] =
+                __float2bfloat16_rn(rmsnorm_epilogue<Epilogue>(values[i], inv, weights[i], gate));
+        }
+    }
 }
 
 // Functional fallback outside the aligned fast domains. It intentionally favors a simple complete
@@ -325,6 +412,91 @@ __launch_bounds__(256) __global__
         if constexpr (rms_gated(Epilogue)) { zv = __bfloat162float(z[index]); }
         out[index] = __float2bfloat16_rn(rmsnorm_epilogue<Epilogue>(xv, inv, wv, zv));
     }
+}
+
+// Preserve the plain RMSNorm row geometry and accumulation order, including
+// the four-term reduction for 2048. One CTA owns one source row.
+template <bool Concat, bool Dual, bool Add, int Block, int Passes, bool FourTerms = false,
+          bool Prefetch = true>
+__device__ __forceinline__ void
+rmsnorm_transform_row(const __nv_bfloat162* x, const __nv_bfloat162* weight,
+                      const __nv_bfloat162* other, const __nv_bfloat162* gain, __nv_bfloat162* out,
+                      __nv_bfloat162* second, int d, float eps) {
+    const int pairs         = d / 2;
+    const std::int64_t row  = blockIdx.x;
+    const std::int64_t base = row * pairs;
+    const std::int64_t dst  = Concat ? (2 * row + blockIdx.y) * pairs : base;
+    if constexpr (Concat) {
+        if (blockIdx.y != 0) {
+            x      = other;
+            weight = gain;
+        }
+    }
+    __nv_bfloat162 values[Passes], weights[Passes];
+    __nv_bfloat162 extra[Passes];
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + j * Block;
+        if (i < pairs) {
+            values[j]  = x[base + i];
+            weights[j] = weight[i];
+            if constexpr (Dual && Prefetch) { extra[j] = gain[i]; }
+            if constexpr (Add) {
+                const float2 a = __bfloat1622float2(values[j]);
+                const float2 b = __bfloat1622float2(other[base + i]);
+                values[j]      = __floats2bfloat162_rn(a.x + b.x, a.y + b.y);
+            }
+            const float2 v = __bfloat1622float2(values[j]);
+            if constexpr (FourTerms) {
+                sum = sum + v.x * v.x + v.y * v.y;
+            } else {
+                sum += v.x * v.x + v.y * v.y;
+            }
+        }
+    }
+    __shared__ float warp_sums[Block / kWarpSize];
+    __shared__ float inv;
+    const float total = block_reduce_sum<Block>(sum, warp_sums);
+    if (threadIdx.x == 0) { inv = rsqrtf(total / static_cast<float>(d) + eps); }
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + j * Block;
+        if (i < pairs) {
+            const float2 v = __bfloat1622float2(values[j]);
+            const float2 w = __bfloat1622float2(weights[j]);
+            out[dst + i]   = __floats2bfloat162_rn(v.x * inv * w.x, v.y * inv * w.y);
+            if constexpr (Dual) {
+                const float2 q   = __bfloat1622float2(Prefetch ? extra[j] : gain[i]);
+                second[base + i] = __floats2bfloat162_rn(v.x * inv * q.x, v.y * inv * q.y);
+            }
+        }
+    }
+}
+
+template <auto Mode, int Block, int Passes, bool FourTerms = false, bool Prefetch = true>
+__global__ void rmsnorm_transform_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
+                                         const __nv_bfloat162* other, const __nv_bfloat162* gain,
+                                         __nv_bfloat162* out, __nv_bfloat162* second, int d,
+                                         float eps) {
+    rmsnorm_transform_row<Mode == decltype(Mode)::Concat, Mode == decltype(Mode)::Dual,
+                          Mode == decltype(Mode)::Add, Block, Passes, FourTerms, Prefetch>(
+        x, weight, other, gain, out, second, d, eps);
+}
+
+struct RmsPlane {
+    const __nv_bfloat162* x;
+    const __nv_bfloat162* weight;
+    __nv_bfloat162* out;
+};
+
+template <int Block, int Passes, bool FourTerms>
+__global__ void rmsnorm_three_kernel(RmsPlane first, RmsPlane second, RmsPlane third, int d,
+                                     float eps) {
+    const RmsPlane p = blockIdx.y == 0 ? first : blockIdx.y == 1 ? second : third;
+    rmsnorm_transform_row<false, false, false, Block, Passes, FourTerms>(
+        p.x, p.weight, nullptr, nullptr, p.out, nullptr, d, eps);
 }
 
 } // namespace ninferno::ops

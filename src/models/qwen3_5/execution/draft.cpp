@@ -23,7 +23,6 @@
 #include "ninferno/ops/linear_pair.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/linear_swiglu.h"
-#include "ninferno/ops/prepare_masked_block.h"
 #include "ninferno/ops/prepare_ragged_prefix.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/rope.h"
@@ -292,6 +291,44 @@ void append_context_impl(Context& state, const Tensor& features, const Tensor& p
                 ops::linear_pair(layer_context, weight.context_key.weight,
                                  weight.context_value.weight, key_flat, value_flat,
                                  state.execution.device.stream);
+                // For short G64 prefixes the producer normalizes and rounds K, optionally
+                // rotates it, then encodes K and V in the cache layout. FOLD full layers
+                // keep unrotated keys. DFlash2 has its own materialization above.
+                if (layer_columns <= 128 && config.attention.head_dim == 128 &&
+                    config.attention.num_key_value_heads == 8 && config.rope_theta == 1.e7F) {
+                    const auto index = config.compact_layer_index(layer);
+                    const bool quantized =
+                        local_layer ? dflash_state(state).local_layer(index).int8
+                                    : dflash_state(state).full_batch_layer(index).storage ==
+                                          KvCacheStorage::Int8Group64;
+                    if (quantized) {
+                        using Transform = ops::KVCachePrefixProjection::Transform;
+                        const ops::KVCachePrefixProjection source{
+                            key_flat,
+                            value_flat,
+                            {},
+                            {},
+                            weight.key_norm,
+                            {},
+                            config.rms_norm_eps,
+                            1.f,
+                            local_layer || config.fold_window == 0 ? Transform::DraftRope
+                                                                   : Transform::DraftFold};
+                        const Tensor p = layer_positions.view({layer_width, batch});
+                        if (local_layer) {
+                            ops::kv_cache_append_prefix(source, p, local_counts, lanes,
+                                                        local_envelope,
+                                                        dflash_state(state).local_layer(index),
+                                                        state.execution.device.stream);
+                        } else {
+                            ops::kv_cache_append_prefix(source, p, commit_counts, table_rows,
+                                                        envelope,
+                                                        dflash_state(state).full_batch_layer(index),
+                                                        state.execution.device.stream);
+                        }
+                        continue;
+                    }
+                }
                 Tensor key = layer_roots.key.view({dimension(config.attention.head_dim),
                                                    dimension(config.attention.num_key_value_heads),
                                                    layer_columns});
@@ -375,13 +412,12 @@ void propose_dflash2_batch(DFlashBatchContext& state, qwen3_5::DFlashDecodeState
         Tensor ids                     = frame.proposal_ids.slice(1, 0, batch);
         Tensor positions               = frame.proposal_positions.slice(1, 0, batch);
         work.reset();
-        ops::prepare_masked_block(anchors, frontiers, valid_columns,
-                                  dimension(config.mask_token_id), ids, positions, stream);
         Tensor residual = work.alloc(DType::BF16, {dimension(target.hidden_size), width, batch});
         Tensor flat_residual = residual.view({dimension(target.hidden_size), columns});
-        ops::embedding(ids.view({columns}),
-                       qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding,
-                       flat_residual, stream);
+        ops::masked_embedding(
+            anchors, frontiers, valid_columns, dimension(config.mask_token_id),
+            qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding, ids, positions,
+            flat_residual, stream);
         for (std::size_t layer_index = 0; layer_index < weights.layers.size(); ++layer_index) {
             const auto& layer = weights.layers[layer_index];
             nvtx::ScopedRange layer_range(nvtx::Name::DFlashLayer, nvtx::Category::DFlash,
@@ -492,8 +528,11 @@ void propose_dflash2_batch(DFlashBatchContext& state, qwen3_5::DFlashDecodeState
     }
 }
 
-void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& frame,
-                        std::int32_t batch_size, std::uint32_t k, DFlashEnvelopes envelopes) {
+// A nonempty result is the local-to-global map still owed by a single-choice
+// proposal. The caller consumes it before exposing any draft to the host.
+Tensor propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& frame,
+                          std::int32_t batch_size, std::uint32_t k, DFlashEnvelopes envelopes) {
+    Tensor pending_map;
     if (qwen3_5::detail::qwen_parameters(state.execution).model.config().draft->dflash2) {
         nvtx::ScopedRange proposal_range(nvtx::Name::DFlashProposal, nvtx::Category::DFlash,
                                          static_cast<std::uint64_t>(k + 1U) * batch_size);
@@ -516,14 +555,12 @@ void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& f
         Tensor drafts             = frame.draft_tokens.slice(1, 0, batch_size);
 
         state.execution.work.reset();
-        ops::prepare_masked_block(anchors, frontiers, valid_columns,
-                                  dimension(config.mask_token_id), ids, positions,
-                                  state.execution.device.stream);
         Tensor residual =
             state.execution.work.alloc(DType::BF16, {dimension(target.hidden_size), columns});
-        ops::embedding(ids.view({columns}),
-                       qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding,
-                       residual, state.execution.device.stream);
+        ops::masked_embedding(
+            anchors, frontiers, valid_columns, dimension(config.mask_token_id),
+            qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding, ids, positions,
+            residual, state.execution.device.stream);
 
         for (int layer = 0; layer < dimension(config.num_hidden_layers); ++layer) {
             nvtx::ScopedRange layer_range(nvtx::Name::DFlashLayer, nvtx::Category::DFlash,
@@ -642,25 +679,14 @@ void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& f
             }
         }
 
-        Tensor packed =
-            state.execution.work.alloc(DType::BF16, {dimension(target.hidden_size),
-                                                     static_cast<std::int32_t>(k) * batch_size});
-        const std::size_t element_bytes = dtype_size(DType::BF16);
-        const std::size_t row_bytes     = static_cast<std::size_t>(dimension(target.hidden_size)) *
-                                      static_cast<std::size_t>(k) * element_bytes;
-        const std::size_t source_pitch =
-            static_cast<std::size_t>(dimension(target.hidden_size)) * width * element_bytes;
-        const auto* source =
-            static_cast<const std::byte*>(residual.data) +
-            static_cast<std::size_t>(dimension(target.hidden_size)) * element_bytes;
-        CUDA_CHECK(cudaMemcpy2DAsync(packed.data, row_bytes, source, source_pitch, row_bytes,
-                                     static_cast<std::size_t>(batch_size), cudaMemcpyDeviceToDevice,
-                                     state.execution.device.stream));
+        const auto hidden = dimension(target.hidden_size);
+        const auto steps  = static_cast<std::int32_t>(k);
+        const Tensor tail = residual.view({hidden, width, batch_size}).slice(1, 1, steps);
         Tensor proposal_hidden =
-            state.execution.work.alloc(DType::BF16, {dimension(target.hidden_size),
-                                                     static_cast<std::int32_t>(k) * batch_size});
-        ops::rmsnorm(packed, qwen3_5::detail::qwen_parameters(state.execution).draft->final_norm,
+            state.execution.work.alloc(DType::BF16, {hidden, steps, batch_size});
+        ops::rmsnorm(tail, qwen3_5::detail::qwen_parameters(state.execution).draft->final_norm,
                      config.rms_norm_eps, false, proposal_hidden, state.execution.device.stream);
+        proposal_hidden    = proposal_hidden.view({hidden, steps * batch_size});
         Tensor flat_drafts = drafts.view({static_cast<std::int32_t>(k) * batch_size});
         if (state.execution.proposal_head == ProposalHead::Full) {
             Tensor logits = state.execution.work.alloc(
@@ -690,13 +716,14 @@ void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& f
                                             .model.resources()
                                             .public_token_count),
                         state.execution.device.stream);
-            if (proposal.token_ids)
-                ops::proposal_remap_token_ids(
-                    flat_drafts, static_cast<const std::int32_t*>(proposal.token_ids->data),
-                    dimension(proposal.rows), state.execution.device.stream);
+            if (proposal.token_ids) {
+                // A drafter may use only a prefix of a shared proposal head.
+                pending_map = proposal.token_ids->slice(0, 0, dimension(proposal.rows));
+            }
         }
         state.execution.work.reset();
     }
+    return pending_map;
 }
 
 auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size, std::uint32_t k,
@@ -763,7 +790,8 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         // than drawn drafts do (Qwen3.8 27B, 7 drafts at temperature 0.7: 3.23 tokens a round
         // against 3.02). Its accept needs no proposal distribution then. A copy alone needs none
         // either: its drafts are the host's.
-        if (!state.alone) { propose_batch_impl(state, frame, batch_size, k, envelopes); }
+        const Tensor pending_map =
+            state.alone ? Tensor{} : propose_batch_impl(state, frame, batch_size, k, envelopes);
         const ops::SpeculativeSideDrafts sides{
             .valid_columns = frame.verified_columns.slice(0, 0, batch_size),
             .places        = frame.verify_places.slice(1, 0, batch_size),
@@ -774,6 +802,12 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         const Tensor chain_extents = frame.chain_extents.slice(0, 0, batch_size);
         const Tensor chain_columns = frame.chain_columns.slice(0, 0, batch_size);
         if (side_drafts) {
+            if (pending_map.data) {
+                auto flat = drafts.view({static_cast<std::int32_t>(k) * batch_size});
+                ops::proposal_remap_token_ids(flat,
+                                              static_cast<const std::int32_t*>(pending_map.data),
+                                              pending_map.ne[0], state.execution.device.stream);
+            }
             ops::SpeculativeDraftColumns columns{.verify_ids     = verify_ids,
                                                  .verify_drafts  = verify_drafts,
                                                  .positions      = target_positions,
@@ -796,6 +830,10 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                                                    {.sharpness = qwen3_5::detail::kChoiceSharpness,
                                                     .cover     = qwen3_5::detail::kChoiceCover},
                                                    columns, state.execution.device.stream, &copies);
+        } else if (pending_map.data) {
+            ops::speculative_prepare_mapped_verify_inputs(anchors, drafts, pending_map, frontiers,
+                                                          extents, verify_ids, target_positions,
+                                                          state.execution.device.stream);
         } else {
             ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
                                                    target_positions, state.execution.device.stream);

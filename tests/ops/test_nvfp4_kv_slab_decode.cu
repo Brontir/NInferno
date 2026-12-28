@@ -35,6 +35,7 @@ bool cuda_available() {
 }
 
 struct Failures {
+    unsigned encode;
     unsigned decode;
     unsigned scale;
     unsigned mma;
@@ -50,6 +51,37 @@ __device__ std::uint32_t hash32(std::uint32_t x) {
     x *= 0x846ca68bU;
     x ^= x >> 16;
     return x;
+}
+
+// The append encoder shares a scale between two packets. Compare with
+// independent divisions near every midpoint and at exceptional magnitudes.
+__global__ void encode_all(Failures* failures) {
+    const float scale            = decode_nvfp4_e4m3(static_cast<std::uint8_t>(blockIdx.x + 1));
+    const unsigned sample        = threadIdx.x;
+    constexpr float midpoints[]  = {0.25F, 0.75F, 1.25F, 1.75F, 2.5F, 3.5F, 5.0F, 0.0F};
+    constexpr unsigned special[] = {0U,          1U,          0x7f800000U, 0x7fffffffU,
+                                    0x7fc00000U, 0x7f7fffffU, 0x007fffffU, 0x00800000U};
+    float2 values[4], reference[4];
+    float largest = 0.0F;
+    for (int i = 0; i < 8; ++i) {
+        unsigned bits;
+        if (sample < 16) {
+            bits = i == 7 ? 0U : __float_as_uint(midpoints[i] * scale) + sample % 8 - 4U;
+            if (sample >= 8) bits |= 0x80000000U;
+        } else if (sample < 18) {
+            bits = special[i] | ((sample & 1U) << 31);
+        } else if (sample < 50) {
+            bits = 0x80000000U | ((sample - 18) * 8 + i);
+        } else {
+            bits = hash32(sample * 97U + blockIdx.x * 257U + i);
+        }
+        const float x                                       = __uint_as_float(bits);
+        largest                                             = fmaxf(largest, fabsf(x));
+        ((i & 1) ? values[i / 2].y : values[i / 2].x)       = x;
+        ((i & 1) ? reference[i / 2].y : reference[i / 2].x) = __fdiv_rn(x, scale);
+    }
+    if (kv_cache_nvfp4_pack_scaled(values, scale, largest) != pack_nvfp4_e2m1x8(reference))
+        atomicAdd(&failures->encode, 1U);
 }
 
 __device__ float half_low(std::uint32_t bits) {
@@ -199,6 +231,7 @@ int main() {
         cudaMalloc(&device, sizeof(Failures)) != cudaSuccess ||
         cudaMemsetAsync(device, 0, sizeof(Failures), stream) != cudaSuccess)
         return 1;
+    encode_all<<<kScales - 1, 256, 0, stream>>>(device);
     decode_all<<<kScales, 256, 0, stream>>>(device);
     mma_fold<<<kMmaRuns, 32, 0, stream>>>(device);
     transpose<<<1, 32, 0, stream>>>(device);
@@ -211,6 +244,7 @@ int main() {
     }
     cudaFree(device);
     cudaStreamDestroy(stream);
+    if (host.encode != 0) std::printf("FAIL packet normalization: %u words\n", host.encode);
     if (host.decode != 0)
         std::printf("FAIL decode: %u values; first word 0x%08x scale 0x%02x nibble %u slab "
                     "0x%08x\n",
@@ -222,7 +256,7 @@ int main() {
                     host.mma, host.first_mma[0], host.first_mma[1], host.first_mma[2],
                     host.first_mma[3]);
     if (host.transpose != 0) std::printf("FAIL movmatrix: %u lanes\n", host.transpose);
-    if (host.decode || host.scale || host.mma || host.transpose) return 1;
+    if (host.encode || host.decode || host.scale || host.mma || host.transpose) return 1;
     std::printf("PASS: %d scales x 512 words, %d folded MMAs, the transpose\n", kScales, kMmaRuns);
     return 0;
 }

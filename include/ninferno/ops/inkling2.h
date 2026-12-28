@@ -4,12 +4,15 @@
 // per token column; the oracles in tests/ops/test_inkling2_*.cpp evaluate it in FP64 from the
 // represented inputs. n(x) = x / sqrt(mean(x^2) + 1e-6) over a column.
 
+#include "core/arena.h"
 #include "core/tensor.h"
+#include "core/weight.h"
 #include "ninferno/ops/gemma4_attention.h"
 
 #include <cuda_runtime.h>
 
 #include <array>
+#include <span>
 #include <cstddef>
 #include <cstdint>
 
@@ -68,6 +71,8 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
  * per head and token; C % heads == 0). The state of batch row b is the FP32 [C, 3] plane at
  * state.data + slot_b * state.slot_stride, slot_b = state.slots[b] (device I32 [B]; null: b),
  * read and replaced; the rows' planes are distinct. T >= 1.
+ * With a residual (static taps only), round y to BF16 before adding the
+ * contiguous BF16 [C,T,B] residual and rounding the output again.
  */
 struct Inkling2ConvState {
     float* data               = nullptr;
@@ -76,7 +81,16 @@ struct Inkling2ConvState {
 };
 
 void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, std::int32_t heads,
-                   const Inkling2ConvState& state, Tensor& out, cudaStream_t stream);
+                   const Inkling2ConvState& state, Tensor& out, cudaStream_t stream,
+                   const Tensor* residual = nullptr);
+
+// Two in-place convolutions with the same shape and tap mode. The K and V
+// planes, including their histories, must be disjoint.
+void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key_taps,
+                        const Inkling2ConvState& key_state, Tensor& value,
+                        const Tensor& value_weight, const Tensor& value_taps,
+                        const Inkling2ConvState& value_state, std::int32_t heads,
+                        cudaStream_t stream);
 
 /**
  * Op: loop controller update (graph::control), the elementwise half after the low-rank pair.
@@ -94,6 +108,30 @@ void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& ga
  * a, b contiguous BF16 [H, T]; out contiguous BF16 [2H, T].
  */
 void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStream_t stream);
+
+// Combine two A16 gain/forget projections only when they cover one BF16
+// weight parent and use the same register MMA schedule. Returns false when
+// the caller should issue the two ordinary projections instead.
+[[nodiscard]] bool try_inkling2_control_pair(const Tensor& x, const Weight& a, const Weight& b,
+                                             const Weight& pair, Tensor& gain, Tensor& forget,
+                                             DeviceArena& work, cudaStream_t stream);
+
+// A rounded controller update followed by an ordinary weighted RMSNorm.
+// Each output must be fresh. Returns false without launching if the geometry,
+// alignment or disjointness of one FFN or three attention planes does not fit.
+struct Inkling2ControlInput {
+    Tensor current, message, gain, forget, weight;
+};
+
+[[nodiscard]] bool try_inkling2_control_norm(std::span<const Inkling2ControlInput> inputs,
+                                             std::span<Tensor> outputs, float eps,
+                                             cudaStream_t stream);
+
+// The three Q/K/V controller inputs [n(cur); n(message)] for a loop visit.
+// Inputs are contiguous BF16 [H,T]. Each output is a distinct BF16 [2H,T]
+// plane disjoint from all inputs. The fourth message is reserved for the FFN.
+void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tensor (&out)[3],
+                            cudaStream_t stream);
 
 /**
  * Op: the attention inputs of one layer visit (the clips, the value norm, the log scaling).

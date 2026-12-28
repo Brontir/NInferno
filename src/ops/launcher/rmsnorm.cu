@@ -1,7 +1,9 @@
 // ninferno::ops - RMSNorm launcher: finite semantic dispatch over general row geometries.
 #include "ops/launcher/rmsnorm.h"
+#include "ninferno/ops/rmsnorm.h"
 
 #include "core/pdl.cuh"
+#include "ops/common/arch_limits.h"
 #include "ops/kernel/rmsnorm.cuh"
 #include "core/device.h"
 
@@ -159,6 +161,9 @@ void launch_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor* z, Tens
             rmsnorm_cta_bf16x2_kernel<Epilogue, 512, 8, true, 0, true>
                 <<<grid, 512, 0, stream>>>(xv, wv, zv, ov, d, rows, eps);
         }
+    } else if (d <= 512) {
+        rmsnorm_narrow_kernel<Epilogue><<<static_cast<unsigned int>(rows), 256, 0, stream>>>(
+            x_bf16, w_bf16, z_bf16, out_bf16, d, rows, eps);
     } else {
         // Odd widths, narrow widths off the warp route, rows wider than 8192 and unaligned rows.
         rmsnorm_generic_kernel<Epilogue><<<static_cast<unsigned int>(rows), 256, 0, stream>>>(
@@ -166,7 +171,69 @@ void launch_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor* z, Tens
     }
 }
 
+// A sliced batch of contiguous [D, K] planes. Keep the same reduction
+// order as a packed call, including both fixed-width specializations.
+template <bool Add>
+void launch_pitched(const Tensor& x, const Tensor& weight, float eps, Tensor& out, bool aligned,
+                    cudaStream_t stream, const Tensor* branch = nullptr) {
+    constexpr auto plain = RmsEpilogue::Plain;
+    const int d          = x.ne[0];
+    if (!aligned || d < 512 || d > (Add ? kRmsnormSumMaxWidth : 8192) || d % 2 || x.nb[2] % 4 ||
+        x.ne[2] > kMaxGridYZ) {
+        if constexpr (Add) {
+            throw std::invalid_argument("rmsnorm_sum: expected pair-aligned wide planes");
+        } else {
+            for (int b = 0; b < x.ne[2]; ++b) {
+                Tensor dest = out.slice(2, b, 1);
+                rmsnorm_launch(x.slice(2, b, 1), weight, eps, false, nullptr, dest, 0, x.ne[1], 0,
+                               stream);
+            }
+            return;
+        }
+    }
+    const auto* add          = Add ? static_cast<const __nv_bfloat162*>(branch->data) : nullptr;
+    const auto* src          = static_cast<const __nv_bfloat162*>(x.data);
+    const auto* gains        = static_cast<const __nv_bfloat162*>(weight.data);
+    auto* dst                = static_cast<__nv_bfloat162*>(out.data);
+    const std::int64_t pitch = x.nb[2] / sizeof(__nv_bfloat162);
+    const dim3 grid(x.ne[1], x.ne[2]);
+    if constexpr (Add) {
+        if (d > 5120) {
+            // The public op bounds the sum at seven passes. Only the
+            // final pass needs a per-thread check.
+            const auto wide = [&]<int Passes>() {
+                rmsnorm_cta_bf16x2_kernel<plain, 512, Passes, true, 0, true, true, true, true>
+                    <<<grid, 512, 0, stream>>>(src, gains, add, dst, d, pitch, eps);
+            };
+            const int passes = (d + 1023) / 1024;
+            if (passes == 6)
+                wide.template operator()<6>();
+            else
+                wide.template operator()<7>();
+            return;
+        }
+    }
+    if (d == 2048) {
+        rmsnorm_d2048_bf16x2_kernel<plain, true, Add>
+            <<<grid, 512, 0, stream>>>(src, gains, add, dst, pitch, eps);
+    } else if (d == 5120) {
+        rmsnorm_cta_bf16x2_kernel<plain, 256, 10, true, 5120, false, true, Add>
+            <<<grid, 256, 0, stream>>>(src, gains, add, dst, d, pitch, eps);
+    } else if (d <= 3072) {
+        rmsnorm_cta_bf16x2_kernel<plain, 256, 6, true, 0, true, true, Add>
+            <<<grid, 256, 0, stream>>>(src, gains, add, dst, d, pitch, eps);
+    } else {
+        rmsnorm_cta_bf16x2_kernel<plain, 512, 8, true, 0, true, true, Add>
+            <<<grid, 512, 0, stream>>>(src, gains, add, dst, d, pitch, eps);
+    }
+}
+
 } // namespace
+
+void rmsnorm_sum_launch(const Tensor& x, const Tensor& branch, const Tensor& weight, float eps,
+                        Tensor& out, cudaStream_t stream) {
+    launch_pitched<true>(x, weight, eps, out, true, stream, &branch);
+}
 
 void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
                     const Tensor* z, Tensor& out, std::int32_t multiprocessor_count,
@@ -186,7 +253,9 @@ void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_
     const bool aligned2 =
         ((x_addr | w_addr | z_addr | o_addr) & (alignof(__nv_bfloat162) - 1)) == 0;
 
-    if (z != nullptr && sigmoid_gate) {
+    if (!x.is_contiguous()) {
+        launch_pitched<false>(x, weight, eps, out, aligned2, stream);
+    } else if (z != nullptr && sigmoid_gate) {
         launch_rmsnorm<RmsEpilogue::GatedSigmoid>(x, weight, z, out, d, rows, eps, aligned2,
                                                   multiprocessor_count, heads, groups, stream);
     } else if (z != nullptr) {
@@ -198,6 +267,82 @@ void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_
     } else {
         launch_rmsnorm<RmsEpilogue::Plain>(x, weight, nullptr, out, d, rows, eps, aligned2,
                                            multiprocessor_count, heads, groups, stream);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+namespace {
+template <class F>
+void dispatch_transform(int d, F run) {
+    if (d == 2048)
+        run.template operator()<512, 2, true>();
+    else if (d <= 3072)
+        run.template operator()<256, 6, false>();
+    else if (d == 5120)
+        run.template operator()<256, 10, false>();
+    else
+        run.template operator()<512, 8, false>();
+}
+} // namespace
+
+void rmsnorm_three_launch(const Tensor (&x)[3], const Tensor (&weight)[3], float eps,
+                          Tensor (&out)[3], cudaStream_t stream) {
+    const int d = x[0].ne[0];
+    // On long shared inputs the three independent grids reuse the same
+    // cache lines. Interleaving planes occasionally evicts them too early.
+    if (x[0].ne[1] > kRmsPrefetchBlocks && x[0].data == x[1].data && x[0].data == x[2].data) {
+        for (int i = 0; i < 3; ++i)
+            rmsnorm_launch(x[i], weight[i], eps, false, nullptr, out[i], 0, x[i].ne[1], 0, stream,
+                           false);
+        return;
+    }
+    const dim3 grid(x[0].ne[1], 3);
+    const auto plane = [&](int i) {
+        return RmsPlane{static_cast<const __nv_bfloat162*>(x[i].data),
+                        static_cast<const __nv_bfloat162*>(weight[i].data),
+                        static_cast<__nv_bfloat162*>(out[i].data)};
+    };
+    dispatch_transform(d, [&]<int Block, int Passes, bool FourTerms>() {
+        const auto kernel = rmsnorm_three_kernel<Block, Passes, FourTerms>;
+        kernel<<<grid, Block, 0, stream>>>(plane(0), plane(1), plane(2), d, eps);
+    });
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void rmsnorm_transform_launch(RmsTransform mode, const Tensor& x, const Tensor& weight,
+                              const Tensor* other, const Tensor* gain, Tensor& out, Tensor* second,
+                              float eps, cudaStream_t stream) {
+    const dim3 grid(x.ne[1], mode == RmsTransform::Concat ? 2 : 1);
+    const int d      = x.ne[0];
+    const auto pairs = [](const Tensor* t) {
+        return t == nullptr ? nullptr : static_cast<const __nv_bfloat162*>(t->data);
+    };
+    const auto run = [&](auto kernel, int threads) {
+        kernel<<<grid, threads, 0, stream>>>(
+            pairs(&x), pairs(&weight), pairs(other), pairs(gain),
+            static_cast<__nv_bfloat162*>(out.data),
+            second == nullptr ? nullptr : static_cast<__nv_bfloat162*>(second->data), d, eps);
+    };
+    const auto dispatch = [&]<RmsTransform Kind, bool Prefetch = true>() {
+        dispatch_transform(d, [&]<int Block, int Passes, bool FourTerms>() {
+            run(rmsnorm_transform_kernel<Kind, Block, Passes, FourTerms, Prefetch>, Block);
+        });
+    };
+    switch (mode) {
+    case RmsTransform::Concat:
+        dispatch.template operator()<RmsTransform::Concat>();
+        break;
+    case RmsTransform::Dual: // On wider grids, defer the second gain instead of holding both across
+                             // the reduction.
+        if (x.ne[1] > kRmsPrefetchBlocks) {
+            dispatch.template operator()<RmsTransform::Dual, false>();
+        } else {
+            dispatch.template operator()<RmsTransform::Dual>();
+        }
+        break;
+    case RmsTransform::Add:
+        dispatch.template operator()<RmsTransform::Add>();
+        break;
     }
     CUDA_CHECK(cudaGetLastError());
 }

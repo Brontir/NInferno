@@ -77,10 +77,18 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
                                    static_cast<std::size_t>(c.width) * mixer::kStageBytes, stream};
     // Where the device has PDL the state loads go out under the projection's tail.
     const bool early = device_class().features.pdl;
-    CUDA_CHECK(pdl::launch(config, early, false,
-                           r.sides != nullptr ? gdn_mix_record_kernel<Gate, true, StateT>
-                                              : gdn_mix_record_kernel<Gate, false, StateT>,
-                           c));
+    auto kernel      = gdn_mix_record_kernel<Gate, false, StateT>;
+    if (r.sides != nullptr) {
+        // One parent word per lane suffices through 32 columns. Smaller
+        // trees do not consistently amortize constructing even one mask.
+        if (c.width < 12)
+            kernel = gdn_mix_record_kernel<Gate, true, StateT>;
+        else if (c.width <= kWarpSize)
+            kernel = gdn_mix_record_kernel<Gate, true, StateT, 1>;
+        else
+            kernel = gdn_mix_record_kernel<Gate, true, StateT, 2>;
+    }
+    CUDA_CHECK(pdl::launch(config, early, false, kernel, c));
 }
 
 template <RmsEpilogue Gate>

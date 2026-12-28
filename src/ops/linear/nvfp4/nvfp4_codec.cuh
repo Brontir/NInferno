@@ -99,19 +99,15 @@ static_assert(alignof(Nvfp4QuantizedK16) == 8);
 #endif
 
 __device__ __forceinline__ std::uint8_t round_e2m1_device(float value) {
-    const float magnitude          = fabsf(value);
-    constexpr float kMagnitudes[8] = {0.0F, 0.5F, 1.0F, 1.5F, 2.0F, 3.0F, 4.0F, 6.0F};
-    std::uint8_t best              = 0;
-    float best_distance            = magnitude;
-#pragma unroll
-    for (std::uint8_t i = 1; i < 8; ++i) {
-        const float distance = fabsf(magnitude - kMagnitudes[i]);
-        if (distance < best_distance || (distance == best_distance && (i & 1) == 0)) {
-            best_distance = distance;
-            best          = i;
-        }
-    }
-    return static_cast<std::uint8_t>((value < 0.0F ? 0x8U : 0x0U) | best);
+    // Compare with exact midpoints. A half-way value chooses the even code.
+    // Keep the last distance comparison: at very large finite magnitudes
+    // both subtractions can round to the same float, as they do for infinity.
+    const float m         = fabsf(value);
+    const unsigned low    = m >= 0.75F ? 2U : static_cast<unsigned>(m > 0.25F);
+    const unsigned middle = m >= 1.75F ? 4U + static_cast<unsigned>(m > 2.5F) : 3U;
+    const unsigned high   = 6U + static_cast<unsigned>(fabsf(m - 6.0F) < fabsf(m - 4.0F));
+    const unsigned code   = m >= 3.5F ? high : (m > 1.25F ? middle : low);
+    return static_cast<std::uint8_t>(code | (value < 0.0F ? 8U : 0U));
 }
 __device__ __forceinline__ void
 pack_nvfp4_e2m1x16(const float2 (&values)[8], std::uint32_t& codes_lo, std::uint32_t& codes_hi) {

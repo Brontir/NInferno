@@ -29,6 +29,8 @@ the measurements then said.
 6. **Decision.** Record it on the entry: kept (with its price in the cost model), narrowed to the
    cells where it held, or removed. The entry stays, with its numbers, either way.
 
+The entries of the merged drafts of December 2026 are on [their own page](kernel-proposals-2026-12.md).
+
 ## Entry template
 
 ```
@@ -137,6 +139,116 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (`fp8_row.cuh`).
 - Prototype: `gemma4_attention_bench` on the 3060 at 24K, then `mdecl.sh`.
 - Decision: open. It is a B1 byte class, so the choice must be a fact of the arch.
+
+### GV01. Direct axial position lookup for Gemma 4 vision
+
+- **Regime.** The tower adds row px and row S+py of its position table to
+  each projected patch, then consumes the same (px,py) IDs at every layer.
+  The existing host controls use corner-major storage where the interpolation
+  Op consumes patch-major [4,P]. For a 2x2 image this gives patch 0 the four
+  x rows and patch 3 no contribution at all. The correct baseline interleaves
+  the two active controls per patch and zeros the other two.
+- **Law.** A direct lookup reads two table rows instead of four and does
+  no multiplies. Two table reads plus patch read/write are 8 B per feature,
+  down from 12 B. For 1152x2304 this saves 10.1 MiB of logical reads. The
+  same launch writes the exact I32 IDs. Retiring four indices and weights
+  saves 32 B/patch of device scratch and three control uploads. Keep the
+  existing stream synchronization protecting the borrowed host image.
+- **Prediction and acceptance frozen 2026-12-27.** At H=1152 on 12x9,
+  24x24, 48x48 and 72x48 grids, predict 0.50–0.85 times the corrected
+  interpolation kernel. Require >=1.05x geomean on 4070 Ti and one other
+  chip using paired ABBA events and CUDA graphs on warm inputs, excluding
+  old host uploads. Compare every BF16 output with the corrected route and
+  an independent FP64 ideal. Verify I32 IDs, tail, odd, rectangular and
+  out-of-table cases. Count the old host-layout error separately.
+
+### GV02. Unroll the spatial pool window
+
+- **Regime.** The k=3 image pool of the same tower. Its inputs are raster
+  ordered BF16 patches and a pooled row is standardized before normalization.
+- **Law.** With fixed 3x3 offsets, each live lane can issue the nine patch
+  loads before waiting for a dependent sum. At H=1152,P=2304 the same
+  2,654,208 source values are read. Only loop control and address dependencies
+  can fall. Preserve FP32 sum order and both BF16 rounding boundaries.
+- **Prediction and acceptance.** GV01 method. Predict 0.65–0.90 times the
+  original k=3 pool at H=1152, T=64,256,384 soft tokens. Check H=72 and
+  1536 plus k=1,2 controls. Preserve original outputs and verify FP64.
+- **First local screen.** GV01 passes all correctness checks, but at H=1152
+  and 2304/3456 patches the pair route only achieves 0.856/0.828x on
+  4070 Ti. The old 1152 route uses one CTA per patch, five times fewer.
+  GV02 gives 1.47–2.43x for 64–384 soft tokens. For GV01 halve the number
+  of lanes twice with aligned 16-byte access. At H=1152 this reduces the
+  grid from five CTAs to two. Predict 1.15–1.60x on the long patch grids.
+- **Second screen.** GV01 16-byte loads alone remain at 0.944/0.921x.
+  One whole 32-lane warp per 256 features, up to 256 threads/CTA, removes
+  the almost vacant second tile at H=1152 (160 instead of 256 issued lanes).
+  Predict 1.05–1.25x and check all four widths on the same grids.
+- **Third screen.** CTA sizing gives 0.929/0.904x. The ID store uses
+  one active lane and a partial sector per patch. Write all positions in
+  each raster row from its first CTA. At W=48 this gives two active warps
+  per row instead of 48 for the ID write. Predict 1.10–1.40x at long T.
+- **First transfer.** All eight CUDA 13.4 GPUs beat the
+  corrected axial baseline on average. RTX 5070 Ti still loses 7–10% for
+  long 1152 rows. Tiny H=72 uses just nine active lanes, down to 0.81x.
+  GV02 misses Blackwell (0.90–0.93x). GV100 requires an explicit pair type
+  in the lab driver's shape list with CUDA 12.8.
+- **Second transfer plan.** For GV01 give the compiler disjoint inputs
+  and use scalar lanes for H<256. Remove runtime loops on grid axes that
+  fit the launch limits. Predict 1.05–1.25x for the two long H=1152
+  shapes. For GV02 unroll four feature tiles inside the 3x3 variant,
+  allowing independent patch reads across up to 1024 features in parallel.
+  Expect 1.10–1.40x on Blackwell, 1.30–2.50x on Ampere/Ada.
+- **Second transfer.** Four hidden-tile unrolling reverses the Blackwell
+  pool loss, and GV01 increases above 1.11x at H=1152 on both Blackwell
+  GPUs. The scalar H=72 control still loses up to 27%. Try the same fast
+  2D addressing with one BF16 pair per thread below one full vector warp,
+  covering 72 channels in 64 lanes instead of 96 scalar lanes. Predict
+  1.03–1.20x on this control, unchanged throughput at H>=256.
+- **Narrow controls.** Pair addressing helps short H=72 but the 4090
+  and 5090 still lose 11–17% at >=2304 patches. Four adjacent narrow
+  patches per CTA amortize block issue and the integer address setup.
+  Predict 1.05–1.25x there, unchanged wide vector loads. H=72 is a
+  synthetic control; the 31B tower actually has H=16*72=1152.
+- **Volta transfer.** All other GPUs cleared the target. At 48x48x1152
+  Volta repeatedly measures ~0.67x, while the nearby larger 72x48 run
+  gives 1.09x. The original 1152 CTA streams one pair/lane across each
+  patch, with a much smaller per-lane set of live BF16 conversions. On
+  SM70 try the same 128-thread topology with a strided loop of pair loads
+  per patch instead of an eight-element vector per lane. Predict 1.05–1.40x
+  at 48x48 without any grid- or model-specific rule.
+
+### GV01–02. Final results (2026-12-27)
+
+- The previous host indexing changes 2,650,781 out of 2,654,208 BF16 values
+  on the seeded 48x48x1152 tensor on each GPU. The fixed output is bitwise
+  identical to the correctly interleaved original Op. Both candidate Ops pass
+  independent full FP64 comparisons. This is a tensor-level negative control,
+  without a claim about a particular image's output tokens or accuracy.
+- Geometric means of paired microseconds on Quadro GV100, RTX 2080 Ti,
+  3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090:
+
+| H=1152 target | Cases | Original us | Proposed us | Speedup | Per-GPU means |
+|---|---:|---:|---:|---:|---:|
+| GV01 axial IDs + table sum, 108/576/2304/3456 patches | 36 | 6.360 | 4.699 | 1.354x | 1.133–1.487x |
+| GV02 3x3 pool, 64/256/384 soft tokens | 27 | 9.267 | 5.110 | 1.814x | 1.620–2.135x |
+
+- Across H=72,1024,1152,1536, 286 of 288 active timing cases reach 1.05x.
+  The two exceptions are the long H=1152 axial grids on 4060 Ti at
+  1.042x and 1.047x respectively. All 18 k=1,2 controls retain the original
+  arithmetic. The slowest control measures 0.996x. Volta 48x48x1152 recovers to 1.313x with the
+  pair loop. The other GPUs keep the vector route.
+- The lab package compares 7cb3dbc3d (identical original kernels in
+  be4cf0f8b) and candidate launch sources, seeded tensors and no transfers
+  in timed intervals. Each ABBA leg uses the median of nine warm CUDA
+  graph replays with 96 calls below 400,000 input elements and 32 otherwise.
+  Restore the input before each replay. Verify one logical call separately.
+  Run its `make.py` from the candidate checkout and compile `gv.cu` with
+  `nvcc -std=c++20 -O3 -arch=sm_${SM} -DNINFERNO_BUILD_ARCH=${SM} gv.cu -o gv`.
+  Run `./gv 12`. The table uses one final suite (gv6) on all nine devices,
+  compiled with CUDA 12.8 on SM70 and 13.4 elsewhere.
+  The standalone production test_gemma4_vision also passes on 4070 Ti,
+  including odd and unaligned inputs, overlap, invalid axes and grids
+  exceeding 65,535 positions in either direction.
 
 ### E. Narrow-T (17-64) register-MMA load chain: a deeper ring or split loads (#619 step 12)
 - Regime: the register MMA at T 17-64. On four cards the winner is latency-bound at 2-4 warps per
@@ -2271,3 +2383,28 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+### AQ. Volta's HMMA tile for every block format, up to 128 columns (DECISIONS 217)
+- **Regime.** Dense calls of 1 to 128 columns on Volta, whose tensor cores multiply f16 by f16 alone
+  (`mma.m8n8k4`): the rounds of one to eight requests with drafts.
+- **Weight.** Qwen3.8 27B UD-IQ2_XXS on a Quadro GV100, three drafts: 37 ms a round at one request, 450 at
+  eight. In the second, 135 ms are the tiled route's (weights written out as f16, then CUTLASS) on a sixth
+  of the file, IQ1_S.
+- **Law.** A sub-core issues one instruction a clock and holds 512 registers a lane. A warp's superblock is
+  350 to 650 instructions at eight columns, and one that is alone waits about 1300 clocks for it. So a grid
+  of few CTAs an SM lasts as long as a lone warp's waits, and one of many as its instructions.
+- **Variant.** One tile, `volta_hmma_kernel<codec, epilogue, column groups, halves, sides, own>`: codes go
+  into their MMA fragments without passing through a value; the activation is converted once a call into
+  that order; up to eight columns one team of four warps or two that halve K, and x converted by a launch
+  or by the CTAs, by a law of the CTAs an SM and the kernels' own registers and instructions
+  (`volta_hmma_form.cpp`); at 32 columns a team a side of a SwiGLU where the registers do not hold both; a
+  wider call in launches of 32.
+- **Prediction** (25.12, before the last three formats): 70 to 80 ms for the round of eight requests.
+- **Acceptance.** A token's bytes the same at every width, cut and form (`linear_generic_test`, windows of
+  1 to 71 of 128 columns, every format); no cell of 1 to 8 requests slower than before.
+- **Measured.** Rounds with three drafts, ms, before and after, from a board of 60 °C: Qwen3.8 27B
+  UD-IQ2_XXS 36.8 → 32.1 for one request, 66.9 → 34.1 for two, 121 → 45.2 for four, 451 → 73.0 for eight;
+  Qwen3.5 9B Q4_K_M 15.7 → 15.5, 20.4 → 17.4, 30.7 → 21.6, 49.3 → 32.6. Plain decode of the 27B 25.0 → 21.8
+  and 68.3 → 35.9 for one and eight.
+- **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
+  allows them.
+- **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.

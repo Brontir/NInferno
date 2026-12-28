@@ -827,7 +827,7 @@ class StaticSchedule(unittest.TestCase):
 class MergeCopies(unittest.TestCase):
     """merge_counts.py: an instance compiled into several files' code comes once a copy."""
 
-    NAME = "_ZN8ninferno27causal_natural_merge_kernelINS_14CausalGeometryILi256ELi16ELi4EEELi64ELb0ELb0ELb0ELb0EEEvv"
+    NAME = "_ZN8ninferno27causal_natural_merge_kernelINS_14CausalGeometryILi256ELi16ELi4EEELi64ELb0ELb0ELb0ELb0ELb0ELb0EEEvv"
 
     def copy(self, before):
         load, bar = "LDG.E.128 R4, desc[UR8][R2.64] ;", "BAR.SYNC.DEFER_BLOCKING 0x0 ;"

@@ -15,7 +15,7 @@
 
 namespace ninferno::ops::detail {
 
-template <class Cfg, bool FullTiles>
+template <class Cfg, bool FullTiles, bool PairedTiles = false>
 __global__
 __launch_bounds__(Cfg::THREADS, Cfg::MIN_BLOCKS) void q4_linear_swiglu_mma_split_half_pair_kernel(
     const __nv_bfloat16* __restrict__ x, const std::uint8_t* __restrict__ codes,
@@ -48,8 +48,12 @@ __launch_bounds__(Cfg::THREADS, Cfg::MIN_BLOCKS) void q4_linear_swiglu_mma_split
     const int wn   = warp;
     const int gid  = lane >> 2;
     const int lid  = lane & 3;
-    const int m0   = static_cast<int>(blockIdx.x) * PM;
-    const int t0   = static_cast<int>(blockIdx.y) * BN;
+    const int m0   = static_cast<int>(PairedTiles ? blockIdx.y : blockIdx.x) * PM;
+    const int t0   = static_cast<int>(PairedTiles ? blockIdx.z * 2 + blockIdx.x : blockIdx.y) * BN;
+    if constexpr (PairedTiles) {
+        static_assert(BN == 128 && Cfg::CG_LOAD);
+        if (t0 >= t) return;
+    }
 
     float acc[MT][NT][4];
 #pragma unroll
@@ -81,6 +85,10 @@ __launch_bounds__(Cfg::THREADS, Cfg::MIN_BLOCKS) void q4_linear_swiglu_mma_split
             __nv_bfloat16* dst = &Bs[stage][tl * BK + gemm_swz64(tl, kl)];
             if constexpr (FullTiles) {
                 gemm_cp_async<16, Cfg>(dst, &x[static_cast<std::int64_t>(col) * k + kk]);
+            } else if constexpr (PairedTiles) {
+                const bool valid = col < t;
+                cp_async_zfill<16, Cache::cg>(
+                    dst, &x[static_cast<std::int64_t>(valid ? col : 0) * k + kk], valid ? 16 : 0);
             } else if (col < t && kk + 8 <= k) {
                 gemm_cp_async<16, Cfg>(dst, &x[static_cast<std::int64_t>(col) * k + kk]);
             } else {
@@ -99,7 +107,7 @@ __launch_bounds__(Cfg::THREADS, Cfg::MIN_BLOCKS) void q4_linear_swiglu_mma_split
             const int half = c & 1;
             const int grow = global_row(row);
             auto* dst      = &Cr[stage][row * 32 + half * 16];
-            if constexpr (FullTiles) {
+            if constexpr (FullTiles || PairedTiles) {
                 const std::int64_t gi = static_cast<std::int64_t>(grow) * kg + g;
                 gemm_cp_async<16, Cfg>(dst, &codes[gi * 32 + half * 16]);
             } else if (m0 + (row & (PM - 1)) < intermediate) {
@@ -113,11 +121,11 @@ __launch_bounds__(Cfg::THREADS, Cfg::MIN_BLOCKS) void q4_linear_swiglu_mma_split
         for (int row = tid; row < BM; row += Cfg::THREADS) {
             const int grow = global_row(row);
             auto* dst      = &Sr[stage][row * SB];
-            if constexpr (FullTiles) {
+            if constexpr (FullTiles || PairedTiles) {
                 const int aligned_g           = g & ~1;
                 const std::int64_t gi         = static_cast<std::int64_t>(grow) * kg + g;
                 const std::int64_t aligned_gi = static_cast<std::int64_t>(grow) * kg + aligned_g;
-                if (aligned_g + 1 < kg) {
+                if (PairedTiles || aligned_g + 1 < kg) {
                     gemm_cp_async<4, Cfg>(dst, &scales[aligned_gi * 2]);
                 } else {
                     *reinterpret_cast<std::uint16_t*>(dst) =
@@ -148,11 +156,32 @@ __launch_bounds__(Cfg::THREADS, Cfg::MIN_BLOCKS) void q4_linear_swiglu_mma_split
 
     auto dequant_to_As = [&](int stage, int kt) {
         const int scale_off = ((kt * BK >> 6) & 1) * 2;
-        for (int row = warp; row < BM; row += Cfg::WARPS) {
-            const __nv_bfloat162 w = Q4MmaDecodeAtom::decode_pair(
-                Cr[stage], &Sr[stage][row * SB + scale_off], row, lane);
-            const int sc = gemm_swz64(row, 2 * lane);
-            store_vec(&As[row * BK + sc], w);
+        if constexpr (PairedTiles) {
+            // An aligned four-byte word holds eight consecutive weights with one FP16 scale.
+            // The XOR permutation moves complete eight-value chunks and preserves this order.
+#pragma unroll
+            for (int item = tid; item < BM * 8; item += Cfg::THREADS) {
+                const int row = item / 8;
+                const int sc  = gemm_swz64(row, (item % 8) * 8);
+                const float scale =
+                    __half2float(load_vec<__half>(&Sr[stage][row * SB + scale_off]));
+                const unsigned packed = load_vec<unsigned>(&Cr[stage][item * 4]);
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const int q0 = static_cast<int>(packed << (28 - j * 8)) >> 28;
+                    const int q1 = static_cast<int>(packed << (24 - j * 8)) >> 28;
+                    store_vec(&As[row * BK + sc + j * 2],
+                              __floats2bfloat162_rn(static_cast<float>(q0) * scale,
+                                                    static_cast<float>(q1) * scale));
+                }
+            }
+        } else {
+            for (int row = warp; row < BM; row += Cfg::WARPS) {
+                const __nv_bfloat162 w = Q4MmaDecodeAtom::decode_pair(
+                    Cr[stage], &Sr[stage][row * SB + scale_off], row, lane);
+                const int sc = gemm_swz64(row, 2 * lane);
+                store_vec(&As[row * BK + sc], w);
+            }
         }
     };
 
@@ -167,10 +196,32 @@ __launch_bounds__(Cfg::THREADS, Cfg::MIN_BLOCKS) void q4_linear_swiglu_mma_split
         ninferno::ops::cp_wait<S - 1>();
         __syncthreads();
         dequant_to_As(stage, it);
+        auto load_b = [&](int ki, unsigned (&bf)[NT][2]) {
+            const int ks = ki * 16;
+#pragma unroll
+            for (int ni = 0; ni < NT; ++ni) {
+                const int brow = wn * WN + ni * 8 + b_rin;
+                ldmatrix_x2(bf[ni][0], bf[ni][1],
+                            smem_addr(&Bs[stage][brow * BK + gemm_swz64(brow, ks + b_koff)]));
+            }
+        };
+        auto refill = [&]() {
+            const int next = it + S;
+            if (next < NKT) stage_load(stage, next);
+            ninferno::ops::cp_commit();
+        };
+
+        // Read B before the dequantization barrier. All consumers of Cr, Sr and Bs
+        // then release this stage together, so its next copy can overlap the dot.
+        unsigned saved[KSUB][NT][2];
+        if constexpr (PairedTiles) {
+#pragma unroll
+            for (int ki = 0; ki < KSUB; ++ki) load_b(ki, saved[ki]);
+        }
         __syncthreads();
+        if constexpr (PairedTiles) refill();
 
         unsigned af[MT][4];
-        unsigned bf[NT][2];
 #pragma unroll
         for (int ki = 0; ki < KSUB; ++ki) {
             const int ks = ki * 16;
@@ -180,12 +231,8 @@ __launch_bounds__(Cfg::THREADS, Cfg::MIN_BLOCKS) void q4_linear_swiglu_mma_split
                 ldmatrix_x4(af[mi][0], af[mi][1], af[mi][2], af[mi][3],
                             smem_addr(&As[arow * BK + gemm_swz64(arow, ks + a_coloff)]));
             }
-#pragma unroll
-            for (int ni = 0; ni < NT; ++ni) {
-                const int brow = wn * WN + ni * 8 + b_rin;
-                ldmatrix_x2(bf[ni][0], bf[ni][1],
-                            smem_addr(&Bs[stage][brow * BK + gemm_swz64(brow, ks + b_koff)]));
-            }
+            auto& bf = saved[ki];
+            if constexpr (!PairedTiles) load_b(ki, bf);
 #pragma unroll
             for (int mi = 0; mi < MT; ++mi) {
 #pragma unroll
@@ -196,10 +243,10 @@ __launch_bounds__(Cfg::THREADS, Cfg::MIN_BLOCKS) void q4_linear_swiglu_mma_split
             }
         }
 
-        __syncthreads();
-        const int next = it + S;
-        if (next < NKT) { stage_load(stage, next); }
-        ninferno::ops::cp_commit();
+        if constexpr (!PairedTiles) {
+            __syncthreads();
+            refill();
+        }
     }
 
 #pragma unroll

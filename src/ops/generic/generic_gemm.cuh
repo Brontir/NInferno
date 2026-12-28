@@ -3838,34 +3838,4 @@ __launch_bounds__(Schedule::kThreads,
     }
 }
 
-// Scalar fallback: one warp per (row, token), lanes over K. Correct for every K, slow.
-template <Epilogue E>
-__global__ __launch_bounds__(256) void scalar_kernel(GemmArgs a, WeightCodec codec) {
-    const int lane  = static_cast<int>(threadIdx.x) & 31;
-    const std::int64_t warp =
-        static_cast<std::int64_t>(blockIdx.x) * 8 + (static_cast<int>(threadIdx.x) >> 5);
-    const std::int64_t total = static_cast<std::int64_t>(a.rows) * a.tokens;
-    if (warp >= total) return;
-    const int l            = static_cast<int>(warp % a.rows);
-    const int token        = static_cast<int>(warp / a.rows);
-    const auto* x          = static_cast<const __nv_bfloat16*>(a.x) + static_cast<std::int64_t>(token) * a.ldx;
-    constexpr int kSets    = E == Epilogue::SwiGlu ? 2 : 1;
-    float result[2]        = {0.0F, 0.0F};
-#pragma unroll
-    for (int s = 0; s < kSets; ++s) {
-        const int row = a.row_begin + l + (s == 1 ? a.up_offset : 0);
-        float sum     = 0.0F;
-        for (int k = lane; k < a.k; k += 32) {
-            sum = fmaf(decode_element(a, codec, row, k), __bfloat162float(x[k]), sum);
-        }
-#pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffU, sum, o);
-        result[s] = sum;
-    }
-    if (lane != 0) return;
-    float value = result[0];
-    if constexpr (E == Epilogue::SwiGlu) value = generic_gate(a, value) * result[1];
-    store_output<E>(a, l, token, value);
-}
-
 } // namespace ninferno::ops::detail::generic

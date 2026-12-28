@@ -65,6 +65,7 @@ add_library(ninferno_ops_host_objects OBJECT
   "${CMAKE_CURRENT_LIST_DIR}/generic_wide.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_workspace.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_volta_cutlass_sizes.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/volta_hmma_form.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/route_query.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/route_authorities.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/../prefill_routes.cpp"

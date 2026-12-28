@@ -87,6 +87,7 @@ reference; the others own narrower contracts:
 | [GPU facts table](maintainer/gpu-facts.md) | the PCI-ID reference table: fields, the reference clock, how facts are derived, adding a SKU |
 | [Gap map](maintainer/gap-map.md) | measured kernel times against the counted DRAM and tensor laws: what `tools/bench/gap_map.py` computes and what it finds |
 | [Kernel proposals](maintainer/kernel-proposals.md) | the register of proposed kernels: regime, counted law, the prediction frozen before the build, the A/B and the decision |
+| [Kernel proposals of December 2026](maintainer/kernel-proposals-2026-12.md) | the entries of the drafts merged that month, on a page of their own |
 | [Engine architecture](maintainer/engine-architecture.md) | model/config/weight ownership, loading-to-execution flow, requests, scheduling, transactions and graphs |
 | [Making a release](maintainer/release.md) | the pinned build machine (Ubuntu 24.04, CUDA 13.4.92 and 12.8.93), the checklist from the tag to the release server and the GitHub release |
 | [Serving a router from behind NAT](connect.md) | experimental, built from source only, not in the release: `ninferno-connect` dials a router of your own (not published), which sends its requests back over that connection |

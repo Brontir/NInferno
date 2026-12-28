@@ -330,20 +330,23 @@ private:
         if (extent == 1) { return; }
         Tensor positions = core.work.alloc(DType::I32, {1});
         ops::set_i32_scalar(positions, position, s);
-        Tensor carry = core.work.alloc(DType::BF16, {c_.hidden_size, 1});
-        Tensor next  = core.work.alloc(DType::BF16, {c_.hidden_size, 1});
-        CUDA_CHECK(cudaMemcpyAsync(carry.data, u.data, carry.bytes(), cudaMemcpyDeviceToDevice, s));
+        // The prefill result is a read-only first input. Alternate the two
+        // scratch outputs so the next head step can consume the previous one
+        // directly, without copying it back or writing through u.
+        const Tensor scratch[] = {core.work.alloc(DType::BF16, {c_.hidden_size, 1}),
+                                  core.work.alloc(DType::BF16, {c_.hidden_size, 1})};
+        Tensor carry           = u;
         for (std::uint32_t i = 1; i < extent; ++i) {
             const auto step    = static_cast<std::int32_t>(i);
             const Tensor input = drafts.slice(0, step - 1, 1);
             Tensor draft       = drafts.slice(0, step, 1);
+            Tensor next        = scratch[(i - 1) % 2];
             mtp_pass_->forward(core.work, input, carry, positions, kv, 1,
                                {.max_visible_keys = static_cast<std::uint32_t>(position + step),
                                 .max_tokens       = 1},
                                next);
             mtp_pass_->propose(core.work, next, logits, draft, traits_.public_tokens);
-            CUDA_CHECK(cudaMemcpyAsync(carry.data, next.data, carry.bytes(),
-                                       cudaMemcpyDeviceToDevice, s));
+            carry = next;
             ops::increment_i32_scalar(positions, s);
         }
     }
@@ -419,18 +422,17 @@ private:
                     b, {.max_visible_keys = envelopes.batch.max_visible_keys, .max_tokens = width},
                     aligned);
             }
-            ops::speculative_select_accepted_hidden(fb.alignment_hidden, fb.accepted_drafts,
-                                                    fb.ar_hidden, s);
-
-            // The next round's drafts: the first from the fb.accepted_drafts column's head output,
-            // each next by one head step on the previous draft at the following position.
-            Tensor draft0 = fb.next_drafts.slice(1, 0, 1).view({b});
-            mtp_pass_->propose(core.work, fb.ar_hidden, fb.proposal_logits, draft0,
-                               traits_.public_tokens);
-            // Each step reads one hidden buffer and writes the other, then they trade places;
-            // the last step's hidden ends in fb.ar_hidden (copied once when it lands in the other).
+            // The first proposal uses the selected alignment directly.
+            // Each of the remaining k-1 steps swaps the buffers. Orient
+            // the first write so the last hidden always lands in ar_hidden.
             Tensor current = fb.ar_hidden;
             Tensor spare   = fb.next_hidden;
+            if (k % 2 == 0) { std::swap(current, spare); }
+            ops::speculative_select_accepted_hidden(fb.alignment_hidden, fb.accepted_drafts,
+                                                    current, s);
+            Tensor draft0 = fb.next_drafts.slice(1, 0, 1).view({b});
+            mtp_pass_->propose(core.work, current, fb.proposal_logits, draft0,
+                               traits_.public_tokens);
             for (std::uint32_t step = 0; step + 1 < k; ++step) {
                 const auto i          = static_cast<std::int32_t>(step);
                 const Tensor previous = fb.next_drafts.slice(1, i, 1).view({b});
@@ -445,10 +447,6 @@ private:
                 mtp_pass_->propose(core.work, spare, fb.proposal_logits, next,
                                    traits_.public_tokens);
                 std::swap(current, spare);
-            }
-            if (current.data != fb.ar_hidden.data) {
-                CUDA_CHECK(cudaMemcpyAsync(fb.ar_hidden.data, current.data, fb.ar_hidden.bytes(),
-                                           cudaMemcpyDeviceToDevice, s));
             }
             ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
                                      qwen3_5::kMtpDecodeChainEgressBytes, s);

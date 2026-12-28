@@ -6,6 +6,22 @@
 
 namespace ninferno::ops {
 
+// The layer features may have a pitch at either end of the copy.
+// Parallelize 16-byte packets within a column and across columns.
+inline constexpr std::int32_t kPacketThreads = 128;
+
+inline constexpr bool split_row_copy(int vectors, int columns) {
+    return vectors >= kPacketThreads + 32 && columns <= 32 &&
+           static_cast<std::int64_t>(vectors) * columns <= 65536;
+}
+
+__global__ void column_packets(const uint4* src, uint4* dst, std::int64_t src_stride,
+                               std::int64_t dst_stride, int vectors) {
+    const auto c = static_cast<int>(blockIdx.y * blockDim.x + threadIdx.x);
+    if (c >= vectors) return;
+    dst[blockIdx.x * dst_stride + c] = src[blockIdx.x * src_stride + c];
+}
+
 // The vectors of a column that a CTA of copy_bf16_rows_kernel copies.
 inline constexpr std::int32_t kCopyRowsTile = 1024;
 
@@ -90,6 +106,25 @@ __launch_bounds__(kScatterBatchThreads) __global__
                 destination[destination_base + vector] = source[source_base + vector];
         }
     }
+}
+
+// Destination [key head, group] reads [group, key head]. Use the launch
+// coordinates to avoid dividing the flattened tensor offset by runtime strides.
+__global__ void regroup_head_tiles(const uint4* src, uint4* dst, int per, int groups) {
+    const int j = blockIdx.z * blockDim.y + threadIdx.y;
+    if (j >= per) return;
+    const int g     = blockIdx.y;
+    const auto base = static_cast<std::int64_t>(blockIdx.x) * per * groups;
+    dst[(base + j * groups + g) * blockDim.x + threadIdx.x] =
+        src[(base + g * per + j) * blockDim.x + threadIdx.x];
+}
+
+__global__ void scatter_vector_tiles(const uint4* src, const std::int32_t* indices, uint4* dst,
+                                     int vectors) {
+    const int j = blockIdx.y * blockDim.x + threadIdx.x;
+    if (j >= vectors) return;
+    const auto t = static_cast<std::int64_t>(blockIdx.x);
+    dst[static_cast<std::int64_t>(indices[t]) * vectors + j] = src[t * vectors + j];
 }
 
 } // namespace ninferno::ops

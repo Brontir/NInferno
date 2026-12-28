@@ -75,6 +75,13 @@ __device__ __forceinline__ void q8_a16_sliced_k_mma(Q8LinearOperands operands, O
                                                     Epilogue epilogue, RowPolicy row_policy = {},
                                                     int token_begin            = 0,
                                                     ColumnPolicy column_policy = {}) {
+    constexpr bool kPrivate = FullWeights && requires { typename Schedule::WarpPrivate; };
+    const auto stage_fence  = []() {
+        if constexpr (kPrivate)
+            __syncwarp();
+        else
+            __syncthreads();
+    };
     constexpr int ActiveCols        = Schedule::kTokenCapacity;
     const auto* __restrict__ x      = operands.x;
     const auto* __restrict__ codes  = operands.codes;
@@ -159,7 +166,7 @@ __device__ __forceinline__ void q8_a16_sliced_k_mma(Q8LinearOperands operands, O
         }
     };
 
-    const auto stage_codes = [&](int slot, int group_k0) {
+    const auto stage_rows = [&](int slot, int group_k0) {
         auto& code_shared  = shared.staging[slot].codes;
         auto& scale_shared = shared.staging[slot].scales;
 #pragma unroll
@@ -210,6 +217,26 @@ __device__ __forceinline__ void q8_a16_sliced_k_mma(Q8LinearOperands operands, O
             }
         }
     };
+    const auto stage_codes = [&](int slot, int group_k0) {
+        if constexpr (kPrivate) {
+            auto& code_shared = shared.staging[slot].codes;
+            // Each warp stages all sixteen rows of its own 64-byte
+            // stripe. The row XOR is a bijection even across stripes.
+            static_assert(kTileK == 64 && kMmaRows == 16);
+#pragma unroll
+            for (int item = lane; item < kMmaRows * 4; item += 32) {
+                const int row        = item / 4;
+                const int chunk      = warp * 4 + (item % 4);
+                const int weight_row = row_policy.weight_row(cta_row0, row);
+                auto* dst            = &code_shared[row][(chunk ^ (row & 7)) * 16];
+                cp_async<16, Schedule::kWeightCache>(
+                    dst, codes + static_cast<std::int64_t>(weight_row) * padded_k + group_k0 +
+                             chunk * 16);
+            }
+        } else {
+            stage_rows(slot, group_k0);
+        }
+    };
 
     const int b_rin     = lane & 7;
     const int b_koff    = ((lane >> 3) & 1) << 3;
@@ -227,7 +254,7 @@ __device__ __forceinline__ void q8_a16_sliced_k_mma(Q8LinearOperands operands, O
     stage_x(0, 0);
     cp_commit();
     cp_wait<0>();
-    __syncthreads();
+    stage_fence();
 
     constexpr int kGroupUnroll =
         Schedule::kStaticK > 0 && Schedule::kStaticK <= 6144 ? Schedule::kStaticK / kGroupK : 12;
@@ -246,23 +273,37 @@ __device__ __forceinline__ void q8_a16_sliced_k_mma(Q8LinearOperands operands, O
             }
         }
 
-        unsigned lane_scale_pair = 0;
-        if (lid < 2) {
-            if constexpr (Schedule::kScaleAccess == Q8ScaleAccess::Shared) {
-                const int scale_row = gid + lid * 8;
-                lane_scale_pair =
-                    *reinterpret_cast<const unsigned*>(&scale_shared[scale_row][warp_koff / 16]);
-            } else {
-                const int scale_row = row_policy.weight_row(cta_row0, gid + lid * 8);
-                if (FullWeights || (scale_row < operands.rows && group_k0 + warp_koff < padded_k))
-                    lane_scale_pair = load_ldg<unsigned>(
-                        scales + static_cast<std::int64_t>(scale_row) * (padded_k / 16) +
-                        (group_k0 + warp_koff) / 16);
+        unsigned top_scale_pair, bot_scale_pair;
+        if constexpr (kPrivate) {
+            // Broadcast within each group of four lanes directly from
+            // the read-only cache, avoiding the CTA-wide scale plane.
+            const auto scale_at = [&](int row) {
+                const int scale_row = row_policy.weight_row(cta_row0, row);
+                return load_ldg<unsigned>(scales +
+                                          static_cast<std::int64_t>(scale_row) * (padded_k / 16) +
+                                          (group_k0 + warp_koff) / 16);
+            };
+            top_scale_pair = scale_at(gid);
+            bot_scale_pair = scale_at(gid + 8);
+        } else {
+            unsigned lane_scale_pair = 0;
+            if (lid < 2) {
+                if constexpr (Schedule::kScaleAccess == Q8ScaleAccess::Shared) {
+                    const int scale_row = gid + lid * 8;
+                    lane_scale_pair     = *reinterpret_cast<const unsigned*>(
+                        &scale_shared[scale_row][warp_koff / 16]);
+                } else {
+                    const int scale_row = row_policy.weight_row(cta_row0, gid + lid * 8);
+                    if (FullWeights ||
+                        (scale_row < operands.rows && group_k0 + warp_koff < padded_k))
+                        lane_scale_pair = load_ldg<unsigned>(
+                            scales + static_cast<std::int64_t>(scale_row) * (padded_k / 16) +
+                            (group_k0 + warp_koff) / 16);
+                }
             }
+            top_scale_pair = __shfl_sync(kMask, lane_scale_pair, lane & ~3);
+            bot_scale_pair = __shfl_sync(kMask, lane_scale_pair, (lane & ~3) + 1);
         }
-        const unsigned top_scale_pair = __shfl_sync(kMask, lane_scale_pair, lane & ~3);
-        const unsigned bot_scale_pair = __shfl_sync(kMask, lane_scale_pair, (lane & ~3) + 1);
-
 #pragma unroll
         for (int group = 0; group < 2; ++group) {
             float group_acc[kNt][4];
@@ -317,14 +358,14 @@ __device__ __forceinline__ void q8_a16_sliced_k_mma(Q8LinearOperands operands, O
         }
 
         if (group_index + 1 < kGroups) {
-            __syncthreads();
+            stage_fence();
             if constexpr (Schedule::kStages == 1) {
                 stage_codes(0, group_k0 + kGroupK);
                 stage_x(0, group_k0 + kGroupK);
                 cp_commit();
             }
             cp_wait<0>();
-            __syncthreads();
+            stage_fence();
         }
     }
 

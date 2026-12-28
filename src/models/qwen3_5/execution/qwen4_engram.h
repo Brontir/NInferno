@@ -8,7 +8,8 @@
 // it to the table rows (ops::qwen4_ple_hash_rows, the device Ops' reference) and gathers those rows
 // into a pinned staging table through a RAM row cache (artifact::TableRowReader: the rows read
 // before from RAM, the others from the file). The call then copies the staged rows to a Device
-// table of the same encoding and gathers them by row index (ops::qwen4_ple_gather): row h + heads
+// table of the same encoding and decodes them in order (ops::qwen4_ple_gather_staged).
+// Row h + heads
 // * j of the staged table is column j's head h. The copy is graph-capturable (fixed addresses); a
 // verify round's graph copies its columns' rows, which the host staged before the launch.
 //
@@ -40,6 +41,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <thread>
 #include <vector>
@@ -80,11 +82,8 @@ public:
     // (the next staging into the table waits for it).
     void copy(std::int32_t columns, cudaStream_t stream, int table);
 
-    // The Device table (rows max_columns x heads) and the row index of column j's head h,
-    // h + heads * j, I32 [heads, columns].
+    // The Device table (rows max_columns x heads).
     [[nodiscard]] const Weight& table() const noexcept { return table_; }
-
-    [[nodiscard]] Tensor rows(std::int32_t columns) const;
 
     [[nodiscard]] std::int32_t heads() const noexcept { return heads_; }
 
@@ -99,7 +98,7 @@ public:
 
     [[nodiscard]] std::uint64_t cache_bytes() const noexcept { return reader_.cache_bytes(); }
 
-    // The Device bytes it holds (the table and the row index), for the plan.
+    // The Device bytes it holds (the staged table), for the plan.
     [[nodiscard]] static std::uint64_t device_bytes(const WeightGeometry& table, std::int32_t heads,
                                                     std::uint32_t max_columns);
 
@@ -115,7 +114,7 @@ private:
     std::uint32_t max_columns_ = 0;
     WeightGeometry geometry_; // the staging tables' (max_columns x heads rows)
     std::vector<Plane> planes_;
-    DeviceBuffer device_; // the Device table, then the row index
+    DeviceBuffer device_; // the Device table
 
     struct Job {
         std::vector<std::int32_t> contexts;
@@ -138,13 +137,12 @@ private:
     static void CUDART_CB wait_for_rows(void* wait);
     void rethrow_failure();
 
-    std::array<void*, 3> pinned_{};
+    std::array<std::optional<PinnedHostBuffer>, 3> pinned_;
     std::array<cudaEvent_t, 3> copied_{};
     std::array<bool, 3> pending_{};
     int prefill_table_ = 2; // the prefill table last staged (1 or 2)
     WeightParent parent_;
     Weight table_;
-    Tensor row_index_;
     std::array<std::vector<std::int32_t>, 3> rows_host_;
     std::uint64_t calls_ = 0;
     mutable std::mutex reader_mutex_; // reader_, rows_host_ and calls_

@@ -38,11 +38,42 @@ template <RopeKernelMode Mode, int QHeads, int KHeads>
 void launch_fixed_block(const Tensor& positions, Tensor* q, Tensor* k, int block,
                         cudaStream_t stream) {
     const int tokens = positions.ne[0];
-    rope_fixed_kernel<Mode, QHeads, KHeads><<<tokens, block, 0, stream>>>(
-        static_cast<const std::int32_t*>(positions.data),
-        q == nullptr ? nullptr : static_cast<__nv_bfloat16*>(q->data),
-        k == nullptr ? nullptr : static_cast<__nv_bfloat16*>(k->data), tokens, token_stride(q),
-        token_stride(k));
+    // The two-head single-tensor route would leave the whole CTA with only one warp.
+    if constexpr ((Mode == RopeKernelMode::Text1D || Mode == RopeKernelMode::TextMrope) &&
+                  QHeads + KHeads > 2) {
+        constexpr int largest = (QHeads + KHeads) > 32 ? 1024 : (QHeads + KHeads) * 32;
+        const auto launch     = [&]<int N>() {
+            rope_text_kernel<Mode, QHeads, KHeads, N>
+                <<<tokens, N, 0, stream>>>(static_cast<const std::int32_t*>(positions.data),
+                                           q ? static_cast<__nv_bfloat16*>(q->data) : nullptr,
+                                           k ? static_cast<__nv_bfloat16*>(k->data) : nullptr,
+                                               tokens, token_stride(q), token_stride(k));
+        };
+        if (block == largest)
+            launch.template operator()<((QHeads + KHeads + 1) / 2) * 32>();
+        else if (block == kLargeBlock)
+            launch.template operator()<kLargeBlock>();
+        else if (block == kFullChunkBlock)
+            launch.template operator()<kFullChunkBlock>();
+        else
+            launch.template operator()<kSmallBlock>();
+        return;
+    }
+    const auto launch = [&]<bool Flatten>() {
+        rope_fixed_kernel<Mode, QHeads, KHeads, Flatten><<<tokens, block, 0, stream>>>(
+            static_cast<const std::int32_t*>(positions.data),
+            q == nullptr ? nullptr : static_cast<__nv_bfloat16*>(q->data),
+            k == nullptr ? nullptr : static_cast<__nv_bfloat16*>(k->data), tokens, token_stride(q),
+            token_stride(k));
+    };
+    if constexpr (Mode == RopeKernelMode::Vision2D) {
+        // At larger grids occupancy already hides idle lanes. Avoid division by 18 there.
+        if (tokens <= 128) {
+            launch.template operator()<true>();
+            return;
+        }
+    }
+    launch.template operator()<false>();
 }
 
 template <RopeKernelMode Mode, int QHeads, int KHeads>
@@ -183,12 +214,22 @@ void launch_generic(const Tensor& positions, int rotary_dim, float theta, Tensor
     constexpr int block = 128;
     Tensor& sample      = q != nullptr ? *q : *k;
     const int tokens    = sample.ne[2];
-    rope_generic_kernel<<<tokens, block, 0, stream>>>(
-        static_cast<const std::int32_t*>(positions.data), positions.ne[1],
-        q == nullptr ? nullptr : static_cast<__nv_bfloat16*>(q->data),
-        k == nullptr ? nullptr : static_cast<__nv_bfloat16*>(k->data), sample.ne[0], rotary_dim,
-        theta, q == nullptr ? 0 : q->ne[1], k == nullptr ? 0 : k->ne[1], tokens, token_stride(q),
-        token_stride(k), inverse_frequencies, coefficient_scale);
+    // Two full scalar warp turns per packed turn. Partial turns can lose
+    // throughput when the second half of a warp has no pairs to process.
+    const bool packed = positions.ne[1] == 1 && rotary_dim % 128 == 0 && sample.ne[0] % 2 == 0 &&
+                        (!q || bf16x2_aligned(*q)) && (!k || bf16x2_aligned(*k));
+    const auto launch = [&]<bool Packed>() {
+        rope_generic_kernel<Packed><<<tokens, block, 0, stream>>>(
+            static_cast<const std::int32_t*>(positions.data), positions.ne[1],
+            q == nullptr ? nullptr : static_cast<__nv_bfloat16*>(q->data),
+            k == nullptr ? nullptr : static_cast<__nv_bfloat16*>(k->data), sample.ne[0], rotary_dim,
+            theta, q == nullptr ? 0 : q->ne[1], k == nullptr ? 0 : k->ne[1], tokens,
+            token_stride(q), token_stride(k), inverse_frequencies, coefficient_scale);
+    };
+    if (packed)
+        launch.template operator()<true>();
+    else
+        launch.template operator()<false>();
 }
 
 } // namespace
@@ -213,6 +254,32 @@ void rope_scaled_launch(const Tensor& positions, int rotary_dim, const Tensor& i
                         float attention_scale, Tensor* q, Tensor* k, cudaStream_t stream) {
     launch_generic(positions, rotary_dim, 1.0F, q, k, stream,
                    static_cast<const float*>(inverse_frequencies.data), attention_scale);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void vision_bias_rope_launch(const Tensor& positions, const Tensor& bias, int d, Tensor& packed,
+                             cudaStream_t stream) {
+    const int t    = packed.ne[1];
+    const auto run = [&](auto kernel, int block) {
+        kernel<<<t, block, 0, stream>>>(static_cast<const std::int32_t*>(positions.data),
+                                        static_cast<const __nv_bfloat162*>(bias.data),
+                                        static_cast<__nv_bfloat162*>(packed.data), t,
+                                        packed.ne[0] / 6, 10000.f);
+    };
+    switch (d) {
+    case 64:
+        run(vision_bias_rope_kernel<64>, 256);
+        break;
+    case 72:
+        run(vision_bias_rope_kernel<72>, 192);
+        break;
+    case 96:
+        run(vision_bias_rope_kernel<96>, 256);
+        break;
+    case 128:
+        run(vision_bias_rope_kernel<128>, 256);
+        break;
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

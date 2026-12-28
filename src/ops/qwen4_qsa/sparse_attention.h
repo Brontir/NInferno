@@ -1,7 +1,7 @@
 #pragma once
 
 // The union-sparse attention over an already appended cache, shared by qwen4_qsa_sparse_attention
-// and the quantized-KV path of qwen4_qsa_masked_attention (16-row column chunks).
+// and qwen4_qsa_masked_attention.
 
 #include "ops/qwen4_qsa/rows.h"
 
@@ -11,6 +11,12 @@
 #include <cstdint>
 
 namespace ninferno::ops::detail::qsa {
+
+// A long prompt over BF16 KV, 16 query heads. A CTA holds both rows and writes the result
+// directly, without partials or workspace. The caller applies the gate after rounding to BF16.
+void bf16_pair_attention_cached(const Tensor& q, RowsView rows, SelectionView selection,
+                                const PagedKVBatchLayerView& cache, Tensor& out,
+                                cudaStream_t stream);
 
 // q, gate (may be null) and out are BF16 [256, 16, r.width, r.batch] (views of a wider call when
 // r.column0 > 0); row_blocks is the selection's bitmap of the same rows, `words` words a row.

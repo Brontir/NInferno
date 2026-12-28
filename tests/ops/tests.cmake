@@ -12,6 +12,7 @@ set(ninferno_op_tests
   residual_add
   sigmoid_mul
   rmsnorm
+  rmsnorm_fused
   rmsnorm_pack_tail
   gated_rmsnorm
   l2norm
@@ -19,6 +20,7 @@ set(ninferno_op_tests
   causal_conv1d_silu
   layer_norm
   embedding
+  generic_embedding
   argmax
   logits_top16
   draft_choices
@@ -61,6 +63,10 @@ ninferno_add_op_test(ninferno_expert_fetch_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_expert_fetch.cpp"
   LIBRARIES ninferno_model_common ninferno_ops)
 target_include_directories(ninferno_expert_fetch_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
+ninferno_add_op_test(ninferno_moe_route_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_route.cpp"
+  LIBRARIES ninferno_ops)
 
 # Four runs of one executable (test_moe.cpp --part): the random formats in three shares and the
 # shipped layers, plans and refusals took 125 s in one process on the RTX 5090; the runs are
@@ -253,6 +259,10 @@ set_tests_properties(
 
 ninferno_add_op_test(ninferno_prepare_masked_block_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_prepare_masked_block.cpp"
+  LIBRARIES ninferno_ops)
+
+ninferno_add_op_test(ninferno_moe_staging_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_staging.cpp"
   LIBRARIES ninferno_ops)
 
 ninferno_add_op_test(ninferno_gemma4_moe_test

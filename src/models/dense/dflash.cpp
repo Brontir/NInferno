@@ -20,7 +20,6 @@
 #include "ninferno/ops/linear_add.h"
 #include "ninferno/ops/logits_top16.h"
 #include "ninferno/ops/prefill_routes.h"
-#include "ninferno/ops/prepare_masked_block.h"
 #include "ninferno/ops/prepare_ragged_prefix.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/scalar.h"
@@ -31,6 +30,7 @@
 #include "ninferno/ops/speculative_round.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -47,6 +47,11 @@ using speculation::DFlashWeights;
 using speculation::Projection;
 
 constexpr std::size_t kAlign = 256;
+
+// A sandwich layer closes with both norms. Its rounded residual is still in registers.
+bool place_taps(const Config& c, int columns) {
+    return c.pre_norms() && c.post_norms() && columns <= 128;
+}
 
 // An arena allocation of `elements` values of `bytes` each, with its alignment.
 std::size_t carved(std::int64_t elements, std::size_t bytes = 2) {
@@ -211,7 +216,8 @@ void DenseExecution::dflash_workspace(const SequencePlanImpl& plan, WorkspacePla
         if (window == 0) { continue; }
         const std::int32_t columns = (window + 1) * batch;
         const std::size_t verify =
-            carved(std::int64_t(traits_.draft_feature_rows) * columns) +
+            (place_taps(c_, columns) ? 0
+                                     : carved(std::int64_t(traits_.draft_feature_rows) * columns)) +
             DensePass::workspace_bytes(model_, context, columns, columns);
         // DFlash2 accepts against the selector's proposal distribution (the sparse form).
         const std::size_t accept =
@@ -247,7 +253,8 @@ std::size_t DenseExecution::dflash_context_bytes(std::int32_t width, std::int32_
     if (!split_features_) {
         op = ops::linear_workspace_capacity_bytes(dw.feature_projection, 1, columns);
     } else if (compact_input) {
-        // A round's features through the split projection: a tap's rows at a time.
+        // Also cover an explicit append from interleaved features. Only that path still
+        // needs a tap's worth of contiguous scratch.
         bytes += carved(h * columns);
         op = slice_bytes(dw.feature_slices.front(), columns);
     }
@@ -383,12 +390,18 @@ void DenseExecution::project_features(WorkspaceArena& work, const Tensor& featur
                                       cudaStream_t stream) const {
     const auto& slices         = drafter_->weights().feature_slices;
     const std::int32_t h       = c_.hidden_size;
-    const std::int32_t columns = features.ne[1];
+    const std::int32_t columns = out.ne[1];
+    const bool planar          = features.ne[3] > 1;
     auto scope                 = work.scope();
-    Tensor rows                = work.alloc(DType::BF16, {h, columns});
+    Tensor rows;
+    if (!planar) rows = work.alloc(DType::BF16, {h, columns});
     for (const std::int32_t slot : tap_order_) {
         const Projection& slice = slices[static_cast<std::size_t>(slot)];
-        ops::copy_bf16_rows(features.slice(0, slot * h, h), rows, stream);
+        if (planar) {
+            rows = features.slice(3, slot, 1).view({h, columns});
+        } else {
+            ops::copy_bf16_rows(features.slice(0, slot * h, h), rows, stream);
+        }
         if (slot == tap_order_.front()) {
             project(work, rows, slice, out, stream);
         } else {
@@ -412,9 +425,12 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
     const std::int32_t kv_rows = dc.kv_heads * dc.head_dim;
     nvtx::ScopedRange range(nvtx::Name::DFlashContextAppend, nvtx::Category::DFlash,
                             static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(batch));
+    const bool planar = features.ne[3] > 1;
     if (width <= 0 || batch <= 0 || features.dtype != DType::BF16 ||
-        features.ne[0] != (projected ? c_.hidden_size : traits_.draft_feature_rows) ||
-        (projected && batch != 1) || features.ne[3] != 1 ||
+        features.ne[0] != (projected || planar ? c_.hidden_size : traits_.draft_feature_rows) ||
+        (projected && batch != 1) ||
+        (planar && (projected || !split_features_ || width > dc.sliding_window ||
+                    features.ne[3] != static_cast<std::int32_t>(dc.taps.size()))) ||
         !features.is_contiguous() || positions.dtype != DType::I32 || positions.ne[0] != width ||
         positions.ne[1] != batch || !positions.is_contiguous() ||
         commit_counts.dtype != DType::I32 || commit_counts.ne[0] != batch ||
@@ -447,7 +463,8 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
     const std::int32_t first   = drafter_full_layers_ == 0 ? skipped : 0;
     const std::int32_t kept    = width - first;
     const std::int32_t columns = kept * batch;
-    const Tensor input         = features.slice(1, first, kept).view({features.ne[0], columns});
+    const Tensor input =
+        planar ? features : features.slice(1, first, kept).view({features.ne[0], columns});
     Tensor projection;
     if (projected) {
         projection = input;
@@ -467,6 +484,40 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
     if (dw.context_kv) {
         packed = work.alloc(DType::BF16, {2 * kv_rows * dc.layers, columns});
         project(work, context, *dw.context_kv, packed, s);
+        // A packed projection makes every layer available at once. Oversized
+        // appends do not share positions or counts between local and full layers.
+        if (!oversized && columns <= 128 && dc.layers >= 2 &&
+            dc.layers <= ops::kMaxProjectedPrefixLayers) {
+            std::array<ops::KVCachePrefixLayer, ops::kMaxProjectedPrefixLayers> layers;
+            bool bf16 = true;
+            for (int i = 0; i < dc.layers; ++i) {
+                const auto& w    = dw.layers[i];
+                auto& layer      = layers[i];
+                layer.source     = {packed.slice(0, 2 * i * kv_rows, kv_rows),
+                                    packed.slice(0, (2 * i + 1) * kv_rows, kv_rows),
+                                    w.key_bias,
+                                    w.value_bias,
+                                    w.key_norm,
+                                    dw.rope_inv_freq,
+                                    dc.rms_norm_eps,
+                                    dc.rope_attention_scaling};
+                const auto index = drafter_index_[i];
+                if (dc.windows[i] != 0) {
+                    const auto ring = dflash.local_layer(index);
+                    bf16 &= !ring.int8;
+                    layer.cache = ring;
+                } else {
+                    const auto paged = dflash.full_batch_layer(index);
+                    bf16 &= paged.storage == KvCacheStorage::BFloat16;
+                    layer.cache = paged;
+                }
+            }
+            if (bf16) {
+                ops::kv_cache_append_prefix(std::span(layers).first(dc.layers), positions,
+                                            commit_counts, lanes, table_rows, envelope, s);
+                return;
+            }
+        }
     }
     for (std::int32_t layer = 0; layer < dc.layers; ++layer) {
         auto scope          = work.scope();
@@ -476,8 +527,6 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
         const std::int32_t offset        = local ? skipped : 0;
         const std::int32_t layer_width   = width - offset;
         const std::int32_t layer_columns = layer_width * batch;
-        Tensor value = work.alloc(DType::BF16, {dc.head_dim, dc.kv_heads, layer_width, batch});
-        Tensor key   = work.alloc(DType::BF16, {dc.head_dim, dc.kv_heads, layer_width, batch});
         // The projected keys and values: row slices of the packed projection, or their own.
         Tensor key_src, value_src;
         if (dw.context_kv) {
@@ -493,10 +542,29 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
         }
         // Bias, the per-head key norm and the rotation, in one pass (no queries).
         const Tensor layer_positions = positions.slice(0, offset, layer_width);
+        const std::uint32_t index    = drafter_index_[static_cast<std::size_t>(layer)];
+        // The short BF16 prefix writer transforms each committed head in registers.
+        // Longer prefills and quantized caches retain their two-stage paths.
+        if (layer_columns <= 128 &&
+            (local ? !dflash.local_layer(index).int8
+                   : dflash.full_batch_layer(index).storage == KvCacheStorage::BFloat16)) {
+            const ops::KVCachePrefixProjection source{
+                key_src,          value_src,        weights.key_bias, weights.value_bias,
+                weights.key_norm, dw.rope_inv_freq, dc.rms_norm_eps,  dc.rope_attention_scaling};
+            if (local) {
+                ops::kv_cache_append_prefix(source, layer_positions, local_counts, lanes,
+                                            local_envelope, dflash.local_layer(index), s);
+            } else {
+                ops::kv_cache_append_prefix(source, layer_positions, commit_counts, table_rows,
+                                            envelope, dflash.full_batch_layer(index), s);
+            }
+            continue;
+        }
+        Tensor value = work.alloc(DType::BF16, {dc.head_dim, dc.kv_heads, layer_width, batch});
+        Tensor key   = work.alloc(DType::BF16, {dc.head_dim, dc.kv_heads, layer_width, batch});
         prepare_keys_values(weights, key_src, value_src, layer_positions.view({layer_columns}),
                             key.view({dc.head_dim, dc.kv_heads, layer_columns}),
                             value.view({dc.head_dim, dc.kv_heads, layer_columns}), s);
-        const std::uint32_t index = drafter_index_[static_cast<std::size_t>(layer)];
         if (local) {
             ops::kv_cache_append_prefix(key, value, layer_positions, local_counts, lanes,
                                         local_envelope, dflash.local_layer(index), s);
@@ -538,19 +606,21 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     work.reset();
     // The anchor, then block - 1 mask tokens, at the row's frontier and on; the round verifies the
     // first k drafts.
-    Tensor valid = work.alloc(DType::I32, {batch_size});
-    ops::fill_i32(valid, block, s);
+    Tensor valid     = work.alloc(DType::I32, {batch_size});
     Tensor ids       = work.alloc(DType::I32, {block, batch_size});
     Tensor positions = work.alloc(DType::I32, {block, batch_size});
-    ops::prepare_masked_block(anchors, frontiers, valid, dc.mask_token, ids, positions, s);
     Tensor residual = work.alloc(DType::BF16, {h, columns});
     // The target's table as the drafter reads it: its own rows, before any embedding norm the
     // target applies after it (Target::draft_embedding).
-    ops::embedding(ids.view({columns}), model_.weights().token_embedding, residual, s);
+    ops::full_masked_embedding(anchors, frontiers, valid, dc.mask_token,
+                               model_.weights().token_embedding, ids, positions, residual, s);
     // The normed input of the next sublayer: each residual update writes it (residual_norm).
     Tensor hn = work.alloc(DType::BF16, {h, columns});
     ops::rmsnorm(residual, dw.layers.front().input_norm, eps, false, hn, s);
 
+    const auto depth    = static_cast<std::int32_t>(k);
+    const bool sum_tail = !dc.dflash2 && h >= 512 && h <= ops::kRmsnormSumMaxWidth && h % 8 == 0;
+    Tensor normed;
     const ops::AttentionHeadGeometry geometry{d, dc.query_heads, dc.kv_heads};
     const float scale = 1.0F / std::sqrt(static_cast<float>(d));
     for (std::int32_t layer = 0; layer < dc.layers; ++layer) {
@@ -673,6 +743,16 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
             project(work, product, weights.down, branch, s);
             // residual += branch; hn = the next layer's input_norm(residual).
             const bool last = layer + 1 == dc.layers;
+            if (last && sum_tail) {
+                // Only draft columns are live. Read both tails before the
+                // branch scope ends and reuse hn for the packed final norm.
+                const auto tail = [&](const Tensor& x) {
+                    return x.view({h, block, batch_size}).slice(1, 1, depth);
+                };
+                normed = hn.slice(1, 0, drafted).view({h, depth, batch_size});
+                ops::rmsnorm_sum(tail(residual), tail(branch), dw.final_norm, eps, normed, s);
+                continue;
+            }
             ops::residual_norm(
                 {.x      = residual,
                  .branch = branch,
@@ -687,12 +767,12 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     // Columns 1..k of each row's block are its drafts (column 0 re-reads the anchor): the drafter's
     // final norm, then the target's head, whose argmax is the draft (its logit multiplier and soft
     // cap are monotonic).
-    Tensor tail = work.alloc(DType::BF16, {h, drafted});
-    ops::copy_bf16_rows(
-        residual.view({h * block, batch_size}).slice(0, h, h * static_cast<std::int32_t>(k)),
-        tail.view({h * static_cast<std::int32_t>(k), batch_size}), s);
-    Tensor normed = work.alloc(DType::BF16, {h, drafted});
-    ops::rmsnorm(tail, dw.final_norm, eps, false, normed, s);
+    if (!sum_tail) {
+        const Tensor tail = residual.view({h, block, batch_size}).slice(1, 1, depth);
+        normed            = work.alloc(DType::BF16, {h, depth, batch_size});
+        ops::rmsnorm(tail, dw.final_norm, eps, false, normed, s);
+    }
+    normed        = normed.view({h, drafted});
     Tensor logits = work.alloc(DType::BF16, {c_.vocab_size, drafted});
     pass_.uncapped_head(work, normed, logits, Activations::Recorded);
     Tensor drafts = frame.draft_tokens.slice(1, 0, batch_size).view({drafted});
@@ -708,8 +788,7 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     // The candidates and the distribution each draft was drawn from stay in the round's frame: the
     // verify accepts a draft d with probability min(1, p(d)/q(d)) over them (a one-hot proposal
     // would accept with p(d) only).
-    const std::int32_t rank  = dc.dflash2->selector_rank;
-    const std::int32_t depth = static_cast<std::int32_t>(k);
+    const std::int32_t rank = dc.dflash2->selector_rank;
     if (frame.candidate_ids.data == nullptr || frame.proposal_q.data == nullptr) {
         throw std::logic_error("dflash2: the round frame has no candidate or proposal buffers");
     }
@@ -778,7 +857,13 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         // prefill, which appended the whole prompt) join the drafter's context.
         work.reset();
         {
-            Tensor compact = work.alloc(DType::BF16, {features, width, b});
+            // The split projection consumes one [H, width * B] matrix per tap. Gather
+            // in that order while resolving lane ownership and padding the prefix.
+            const auto& dc  = drafter_->config();
+            const auto taps = static_cast<std::int32_t>(dc.taps.size());
+            Tensor compact  = split_features_ && width <= dc.sliding_window
+                                  ? work.alloc(DType::BF16, {c_.hidden_size, width, b, taps})
+                                  : work.alloc(DType::BF16, {features, width, b});
             ops::prepare_ragged_prefix(pending, active_lanes, context_starts, frontiers, compact,
                                        append_positions, append_counts, s);
             append_context(core, state.dflash, compact, append_positions, append_counts,
@@ -811,17 +896,23 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
                          state.text_cache.batch_layer_view(0).block_tables, text_rows,
                          destinations, valid_columns);
             auto scope            = work.scope();
-            Tensor tapped         = work.alloc(DType::BF16, {features, columns});
-            const FeatureTap tap  = feature_tap(tapped);
-            const Tensor normed   = pass_.forward(
+            const bool direct     = place_taps(c_, columns);
+            Tensor tapped         = direct ? pending : work.alloc(DType::BF16, {features, columns});
+            FeatureTap tap        = feature_tap(tapped);
+            if (direct) {
+                tap.lanes         = &active_lanes;
+                tap.valid_columns = &valid_columns;
+            }
+            const Tensor output = target_hidden.view({c_.hidden_size, columns});
+            pass_.forward(
                 work, verify_ids.view({columns}), verify_positions.view({columns}),
                 {.layers = layers, .batch = b}, session_context(core),
                 {.max_visible_keys = target_envelope.max_visible_keys, .max_tokens = width},
-                Activations::Recorded, &tap);
-            ops::copy_bf16_rows(normed.view({c_.hidden_size, columns}),
-                                target_hidden.view({c_.hidden_size, columns}), s);
-            ops::scatter_bf16_batch(tapped.view({features, width, b}), active_lanes, valid_columns,
-                                    pending, s);
+                Activations::Recorded, &tap, &output);
+            if (!direct) {
+                ops::scatter_bf16_batch(tapped.view({features, width, b}), active_lanes,
+                                        valid_columns, pending, s);
+            }
         }
         {
             auto scope    = work.scope();
@@ -845,8 +936,8 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
                     frame.sampling, work, s);
             }
         }
-        ops::speculative_select_accepted_hidden(target_hidden, accepted, selected_hidden, s);
-        ops::scatter(selected_hidden, destinations, state.continuation_hidden_store, s);
+        ops::speculative_select_scatter_hidden(target_hidden, accepted, destinations,
+                                               selected_hidden, state.continuation_hidden_store, s);
         ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
                                  qwen3_5::kDFlashDecodeRoundEgressBytes, s);
     };

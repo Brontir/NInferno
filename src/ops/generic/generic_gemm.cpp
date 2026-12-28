@@ -4,6 +4,7 @@
 #include "ops/generic/format_requires.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/common/native_nvfp4.h"
+#include "ops/launcher/gather_k.h"
 
 #include "core/decode_graph.h"
 #include "core/device_class.h"
@@ -908,8 +909,19 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         scope.emplace(workspace->scope());
         const int tokens = call.x->ne[1];
         gathered         = workspace->alloc(DType::BF16, {w.k, tokens});
-        launch_gather_k(call.x->data, call.x->ne[0], w.k_order, w.k, tokens, gathered.data,
-                        stream);
+        // One block per row needs enough independent tokens. Only stage complete,
+        // aligned packets. The existing scalar gather handles every other layout.
+        const auto& board = device_class();
+        // Very large permutations can move both planes to DRAM, where the
+        // scalar gather is cheaper for an already ordered or local map.
+        const auto planes = 2 * sizeof(std::uint16_t) * w.k * static_cast<std::size_t>(tokens);
+        if (w.k >= 1024 && w.k <= kGatherMaxColumns && w.k % 4 == 0 && tokens >= 4 * board.sms &&
+            planes <= class_l2_bytes(board) && aligned_to(call.x->data, 8) &&
+            aligned_to(gathered.data, 8) && aligned_to(w.k_order, 16))
+            gather_k_rows_launch(call.x->data, w.k_order, w.k, tokens, gathered.data, stream);
+        else
+            launch_gather_k(call.x->data, call.x->ne[0], w.k_order, w.k, tokens, gathered.data,
+                            stream);
         call.x = &gathered;
     }
     GemmArgs args                = make_args(call);
@@ -1050,7 +1062,15 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         args.lane_local = invariant_routes_active() ? 0 : 1;
         args.add_sums   = rmma_add_sums() ? 1 : 0;
         if (!current_features().mma_tensor && volta_hmma_takes(codec, args)) {
-            launch_volta_hmma(codec, call.epilogue, args, stream);
+            // The activation as the kernel stages it, where the workspace has room for it.
+            const std::size_t bytes = volta_hmma_room_bytes(w.k, args.tokens);
+            std::optional<WorkspaceArena::Scope> room_scope;
+            void* room = nullptr;
+            if (workspace_free(workspace).value_or(0) >= bytes) {
+                room_scope.emplace(workspace->scope());
+                room = workspace->alloc_bytes(bytes, 256).data;
+            }
+            launch_volta_hmma(codec, call.epilogue, args, room, stream);
             return;
         }
         if (!current_features().mma_tensor && volta_gemv_takes(codec, args)) {

@@ -31,16 +31,18 @@ constexpr int kCombineThreads = 64;
 // Experts whose runs a thread has in flight before it sums them.
 constexpr int kCombineBatch = 8;
 
+template <int PerLane>
 __global__ __launch_bounds__(kSelectWarps * 32) void select_kernel(SelectArgs a) {
     const int lane  = static_cast<int>(threadIdx.x) & 31;
     const int token = static_cast<int>(blockIdx.x) * kSelectWarps + (static_cast<int>(threadIdx.x) >> 5);
     if (token >= a.tokens) return;
-    select_token(a, token, lane);
+    select_token_lanes<PerLane, true>(a, token, lane);
 }
 
+template <bool Distributed>
 __global__ __launch_bounds__(kPlanWarps * 32) void plan_kernel(PlanArgs a) {
     extern __shared__ int plan_smem[];
-    plan_body<kPlanWarps>(a, plan_smem);
+    plan_body<kPlanWarps, Distributed>(a, plan_smem);
 }
 
 // A call of at most kPlanWarps tokens selects and plans in one CTA, one launch fewer: warp t
@@ -63,12 +65,12 @@ __global__ __launch_bounds__(kPlanWarps * 32) void select_plan_kernel(SelectArgs
 }
 
 // The same for at most 32 C experts and top-k 8 (moe_route_short.cuh).
-template <int C>
+template <int C, bool Single>
 __global__ __launch_bounds__(kPlanWarps * 32) void route_short_kernel(SelectArgs s, PlanArgs p) {
     extern __shared__ __align__(16) unsigned char route_smem[];
     pdl::wait_for_dependencies();
-    route_short<C, kPlanShortWarps, false>(s, p, static_cast<int>(threadIdx.x) >> 5,
-                                           static_cast<int>(threadIdx.x) & 31, route_smem);
+    route_short<C, kPlanShortWarps, false, Single>(s, p, static_cast<int>(threadIdx.x) >> 5,
+                                                   static_cast<int>(threadIdx.x) & 31, route_smem);
 }
 
 template <int C>
@@ -77,8 +79,10 @@ void launch_route_short(const SelectArgs& select, const PlanArgs& plan, cudaStre
     static_assert(route_short_smem_bytes<C, kPlanShortWarps>(kPlanWarps) <=
                   kStaticSharedBytesPerBlock);
     const std::size_t smem = route_short_smem_bytes<C, kPlanShortWarps>(select.tokens);
-    CUDA_CHECK(pdl::launch({dim3(1), dim3(kPlanWarps * 32), smem, stream}, pdl, true,
-                           route_short_kernel<C>, select, plan));
+    const bool single      = plan.assignments <= 32 && plan.job_columns >= select.tokens;
+    const auto kernel      = single ? route_short_kernel<C, true> : route_short_kernel<C, false>;
+    CUDA_CHECK(pdl::launch({dim3(1), dim3(kPlanWarps * 32), smem, stream}, pdl, true, kernel,
+                           select, plan));
 }
 
 // Grid (token, run of 64 * 8 features); each thread owns one run of eight features. It issues
@@ -86,7 +90,9 @@ void launch_route_short(const SelectArgs& select, const PlanArgs& plan, cudaStre
 // loop that loaded one run at a time, the same bytes (one CTA per token with a load per k waited
 // on L2 eight times; Qwen3.6-35B 1.86 -> 1.40 us, Nemotron 2.48 -> 1.36 us, Gemma 4 26B 2.31 ->
 // 1.22 us in a graph, RTX 5090).
+template <int FixedK>
 __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a) {
+    const int top_k = FixedK != 0 ? FixedK : a.top_k;
     // CombineArgs::pdl: y comes from the down stage.
     pdl::wait_for_dependencies();
     if (threadIdx.x == 0) pdl::trigger_dependents();
@@ -96,8 +102,8 @@ __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a)
     if (h >= a.hidden) return;
     const auto* y    = static_cast<const __nv_bfloat16*>(a.y);
     auto* out        = static_cast<__nv_bfloat16*>(a.out) + static_cast<std::int64_t>(t) * a.hidden;
-    const int* slots = a.slot_of + static_cast<std::int64_t>(t) * a.top_k;
-    const float* weights = a.weights + static_cast<std::int64_t>(t) * a.top_k;
+    const int* slots     = a.slot_of + static_cast<std::int64_t>(t) * top_k;
+    const float* weights = a.weights + static_cast<std::int64_t>(t) * top_k;
     uint4 shared{};
     uint4 residual{};
     if (a.shared != nullptr) {
@@ -111,12 +117,12 @@ __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a)
         gate          = 1.0F / (1.0F + expf(-l));
     }
     float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    for (int k0 = 0; k0 < a.top_k; k0 += kCombineBatch) {
+    for (int k0 = 0; k0 < top_k; k0 += kCombineBatch) {
         uint4 raw[kCombineBatch];
         float w[kCombineBatch];
 #pragma unroll
         for (int i = 0; i < kCombineBatch; ++i) {
-            if (k0 + i < a.top_k) {
+            if (k0 + i < top_k) {
                 w[i]   = weights[k0 + i];
                 raw[i] = *reinterpret_cast<const uint4*>(
                     y + static_cast<std::int64_t>(slots[k0 + i]) * a.hidden + h);
@@ -124,7 +130,7 @@ __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a)
         }
 #pragma unroll
         for (int i = 0; i < kCombineBatch; ++i) {
-            if (k0 + i < a.top_k) {
+            if (k0 + i < top_k) {
                 const auto* v = reinterpret_cast<const __nv_bfloat162*>(&raw[i]);
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
@@ -160,11 +166,30 @@ __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a)
     *reinterpret_cast<uint4*>(out + h) = packed;
 }
 
+template <int K>
+void launch_combine_k(const CombineArgs& args, cudaStream_t stream) {
+    const dim3 grid(
+        static_cast<unsigned>(args.tokens),
+        static_cast<unsigned>((args.hidden / 8 + kCombineThreads - 1) / kCombineThreads));
+    if (args.pdl != 0) {
+        CUDA_CHECK(pdl::launch_dependent({grid, dim3(kCombineThreads), 0, stream},
+                                         combine_kernel<K>, args));
+        return;
+    }
+    combine_kernel<K><<<grid, kCombineThreads, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace
 
 void launch_select(const SelectArgs& args, cudaStream_t stream) {
     const unsigned blocks = static_cast<unsigned>((args.tokens + kSelectWarps - 1) / kSelectWarps);
-    select_kernel<<<blocks, kSelectWarps * 32, 0, stream>>>(args);
+    const auto kernel     = args.experts <= 64    ? select_kernel<2>
+                            : args.experts <= 128 ? select_kernel<4>
+                            : args.experts <= 256 ? select_kernel<8>
+                            : args.experts <= 512 ? select_kernel<16>
+                                                  : select_kernel<kPerLane>;
+    kernel<<<blocks, kSelectWarps * 32, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -190,8 +215,15 @@ std::size_t plan_shared_bytes(int experts) {
 void launch_plan(const PlanArgs& args, cudaStream_t stream) {
     const std::size_t smem = plan_shared_bytes(args.experts);
     static ::ninferno::PerDevice<bool> attribute;
-    ::ninferno::allow_dynamic_smem(attribute, plan_kernel, static_cast<int>(kPlanSharedCeiling));
-    plan_kernel<<<1, kPlanWarps * 32, smem, stream>>>(args);
+    // Eight full warps of experts amortize the cross-warp scan. Smaller plans
+    // fit the default shared-memory limit and retain the one-warp scan.
+    if (args.experts >= 256) {
+        ::ninferno::allow_dynamic_smem(attribute, plan_kernel<true>,
+                                       static_cast<int>(kPlanSharedCeiling));
+        plan_kernel<true><<<1, kPlanWarps * 32, smem, stream>>>(args);
+    } else {
+        plan_kernel<false><<<1, kPlanWarps * 32, smem, stream>>>(args);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -220,16 +252,14 @@ void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStre
 }
 
 void launch_combine(const CombineArgs& args, cudaStream_t stream) {
-    const dim3 grid(
-        static_cast<unsigned>(args.tokens),
-        static_cast<unsigned>((args.hidden / 8 + kCombineThreads - 1) / kCombineThreads));
-    if (args.pdl != 0) {
-        CUDA_CHECK(
-            pdl::launch_dependent({grid, dim3(kCombineThreads), 0, stream}, combine_kernel, args));
-        return;
+    switch (args.top_k) {
+    case 2:
+        return launch_combine_k<2>(args, stream);
+    case 4:
+        return launch_combine_k<4>(args, stream);
+    default:
+        return launch_combine_k<0>(args, stream);
     }
-    combine_kernel<<<grid, kCombineThreads, 0, stream>>>(args);
-    CUDA_CHECK(cudaGetLastError());
 }
 
 } // namespace ninferno::ops::detail::moe

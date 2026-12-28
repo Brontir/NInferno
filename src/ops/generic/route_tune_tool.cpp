@@ -11,7 +11,7 @@
 //                     [--route-dir DIR]
 //                     [--graph 1]
 //   ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv [--samples N] [--graph 1]
-//                     [--fit-races 1] [--round 1] [--signals 0|1]
+//                     [--fit-races 1] [--round 1 [--round-before-bytes N]] [--signals 0|1]
 //
 // The lab's PLAN contains "format policy epilogue n k T route" lines. It times exactly those
 // named decode calls, rejecting unsupported or demoted launches, and never writes a route table.
@@ -113,6 +113,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -130,6 +131,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -254,6 +256,21 @@ int route_tune_main(int argc, char** argv) {
         const bool measure_only =
             opt.count("--measure-only") ||
             (argc % 2 == 0 && std::string(argv[argc - 1]) == "--measure-only");
+        const bool round = measure_only && opt.count("--round") && opt["--round"] == "1";
+        std::optional<std::size_t> round_before_bytes;
+        if (argc % 2 == 0 && std::string_view(argv[argc - 1]) == "--round-before-bytes")
+            throw std::invalid_argument("--round-before-bytes needs a value");
+        if (const auto it = opt.find("--round-before-bytes"); it != opt.end()) {
+            if (!round)
+                throw std::invalid_argument("--round-before-bytes requires --measure-only and "
+                                            "--round 1");
+            const auto& text     = it->second;
+            const auto* end      = text.data() + text.size();
+            const auto [ptr, ec] = std::from_chars(text.data(), end, round_before_bytes.emplace());
+            if (ec != std::errc{} || ptr != end)
+                throw std::invalid_argument("--round-before-bytes expects an unsigned decimal "
+                                            "byte count");
+        }
         const bool fit_races                 = opt.count("--fit-races") != 0;
         const std::int32_t copies_max_tokens = fit_races ? kFitRaceMaxTokens : kCopiesMaxTokens;
         if (fit_races && (!measure_only || opt.at("--fit-races") != "1" || !opt.count("--graph") ||
@@ -267,7 +284,7 @@ int route_tune_main(int argc, char** argv) {
             for (const auto& [name, value] : opt) {
                 if (name != "--measure-only" && name != "--routes-out" && name != "--samples" &&
                     name != "--graph" && name != "--rotate" && name != "--fit-races" &&
-                    name != "--round" && name != "--signals")
+                    name != "--round" && name != "--round-before-bytes" && name != "--signals")
                     throw std::invalid_argument("unsupported with --measure-only: " + name);
                 if ((name == "--graph" || name == "--rotate" || name == "--round" ||
                      name == "--signals") &&
@@ -291,7 +308,8 @@ int route_tune_main(int argc, char** argv) {
                    "[--route-policy relative|evidence|legacy|shortlist] [--route-dir DIR] [--graph "
                    "1]\n"
                    "       ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv "
-                   "[--samples N] [--graph 1] [--fit-races 1] [--round 1]\n";
+                   "[--samples N] [--graph 1] [--fit-races 1] "
+                   "[--round 1 [--round-before-bytes N]]\n";
             return 2;
         }
 
@@ -324,8 +342,7 @@ int route_tune_main(int argc, char** argv) {
         if (prefill_only && decode_only) {
             throw std::invalid_argument("--prefill-only 1 and --decode-only 1 exclude each other");
         }
-        const bool rotate       = !(opt.count("--rotate") && opt["--rotate"] == "0");
-        const bool round        = measure_only && opt.count("--round") && opt["--round"] == "1";
+        const bool rotate = !(opt.count("--rotate") && opt["--rotate"] == "0");
         if (opt.count("--group-sums-plane") && opt["--group-sums-plane"] == "1") {
             generic::set_group_sums_plane_enabled(true);
         }
@@ -416,6 +433,7 @@ int route_tune_main(int argc, char** argv) {
             if (fit_races) routes_csv << ",fit_arch,fit_kernel_sha256";
             // How far the slowest of a route's turns lies past its fastest, as a share.
             if (round) routes_csv << ",spread";
+            if (round_before_bytes) routes_csv << ",round_before_bytes";
             routes_csv << '\n';
         }
         // The route the production path runs at each band point (#301): select_route's choice
@@ -701,9 +719,10 @@ int route_tune_main(int argc, char** argv) {
                     timed.call.segment_rows[0] = p.n;
                     timed.out_values[0]        = p.n;
                     timed.weights              = {w.weight};
-                    // No round says what comes before the call: a projection of its size.
-                    timed.before_bytes         = w.weight.payload_bytes;
-                    const int launches         = generic::round_launches(w.weight.payload_bytes);
+                    // Without a recorded predecessor the ordinary race uses the call's own
+                    // weight size. An explicit zero keeps the filler but omits its weight read.
+                    timed.before_bytes = round_before_bytes.value_or(w.weight.payload_bytes);
+                    const int launches = generic::round_launches(w.weight.payload_bytes);
                     generic::RoundRace race(*round_timer, timed, launches);
                     const auto space = generic::workspace_capacity_bytes(gp, &w.weight, t, t);
                     for (const auto r : menu) {
@@ -726,7 +745,9 @@ int route_tune_main(int argc, char** argv) {
                         std::sort(turns.begin(), turns.end());
                         write_row(menu[i], t, turns[turns.size() / 2], "round",
                                   static_cast<std::size_t>(launches), space);
-                        routes_csv << ',' << turns.back() / turns.front() - 1 << '\n';
+                        routes_csv << ',' << turns.back() / turns.front() - 1;
+                        if (round_before_bytes) routes_csv << ',' << timed.before_bytes;
+                        routes_csv << '\n';
                     }
                 }
                 continue;

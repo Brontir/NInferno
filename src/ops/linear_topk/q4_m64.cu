@@ -6,9 +6,9 @@
 #include "ops/common/mma.cuh"
 #include "ops/common/score_id_order.cuh"
 #include "ops/linear_topk/linear_topk_workspace.h"
+#include "ops/linear_topk/m64_topk.cuh"
 #include "ops/common/arch_limits.h"
 
-#include <cub/warp/warp_merge_sort.cuh>
 #include <cuda_bf16.h>
 
 #include <cstdint>
@@ -20,7 +20,6 @@ namespace {
 constexpr int kGroupsPerRow = kLinearTopKHidden / 64;
 constexpr int kCodeRowBytes = kLinearTopKHidden / 2;
 
-using M64WarpSort              = cub::WarpMergeSort<std::uint64_t, 2, 32>;
 constexpr int kRowsPerProducer = 64;
 
 template <int TileColumns, int kBlockK = 128>
@@ -50,7 +49,8 @@ template <int TileColumns, int kBlockK = 128>
 struct Q4M64ReductionStorage {
     static constexpr int kBlockRows = 64;
     float scores[TileColumns][kBlockRows];
-    typename M64WarpSort::TempStorage sort[M64Schedule<TileColumns, kBlockK>::kWarps];
+    typename M64WarpTopK<TileColumns, kBlockK>::TempStorage
+        sort[M64Schedule<TileColumns, kBlockK>::kWarps];
 };
 
 template <int TileColumns, int kBlockK = 128>
@@ -68,7 +68,7 @@ __launch_bounds__(M64Schedule<TileColumns, kBlockK>::kThreads, 2) void q4_m64_li
     std::int32_t producer_groups, std::int32_t columns) {
     constexpr int kKTiles       = kLinearTopKHidden / kBlockK;
     constexpr int kBlockRows    = 64;
-    constexpr int kSortItems    = 2;
+    using TopK                  = M64WarpTopK<TileColumns, kBlockK>;
     constexpr int kWarps        = M64Schedule<TileColumns, kBlockK>::kWarps;
     constexpr int kThreads      = M64Schedule<TileColumns, kBlockK>::kThreads;
     constexpr int kColumnWarps  = M64Schedule<TileColumns, kBlockK>::kColumnWarps;
@@ -249,7 +249,7 @@ __launch_bounds__(M64Schedule<TileColumns, kBlockK>::kThreads, 2) void q4_m64_li
     const int reducer_warp = tid >> 5;
     const int reducer_lane = tid & 31;
     for (int column = reducer_warp; column < live_columns; column += kWarps) {
-        std::uint64_t keys[kSortItems] = {};
+        std::uint64_t keys[TopK::kInput] = {};
 #pragma unroll
         for (int item = 0; item < 2; ++item) {
             const int local_row = reducer_lane * 2 + item;
@@ -258,10 +258,10 @@ __launch_bounds__(M64Schedule<TileColumns, kBlockK>::kThreads, 2) void q4_m64_li
                 keys[item] = score_id_order_key(reusable.reduction.scores[column][local_row],
                                                 row_to_global_ids[row]);
         }
-        M64WarpSort(reusable.reduction.sort[reducer_warp]).Sort(keys, ScoreIdOrderGreater{});
+        TopK::select(keys, reusable.reduction.sort[reducer_warp]);
 #pragma unroll
-        for (int item = 0; item < kSortItems; ++item) {
-            const int rank = reducer_lane * kSortItems + item;
+        for (int item = 0; item < TopK::kOutput; ++item) {
+            const int rank = reducer_lane * TopK::kOutput + item;
             if (rank < kLinearTopK) {
                 if (column < live_columns) {
                     const auto dst =

@@ -12,7 +12,7 @@ the rule to the build's own binary, so a compiler bump or a kernel edit that mov
 what the header prices fails a test instead of passing unseen. Only speed is at stake, never bits.
 
 The instances: causal_natural_merge_kernel<CausalGeometry<256, 16, 4>, D, false, false, false,
-false> at D = 64 and 256 (the decode-token form). In each, with the 128-bit global loads (LDG...128)
+false, false, false> at D = 64 and 256 (the decode-token form). In each, with the 128-bit global loads (LDG...128)
 numbered from one:
 - fixed: the instructions from the entry to the twelfth load (the end of the first stage's
   refetch), plus those from the last barrier to the final EXIT;
@@ -47,9 +47,9 @@ HEADER = os.path.join(ROOT, "src", "ops", "softmax_attention", "common", "causal
 STAGE_TOLERANCE = 0.10
 # The instance by its mangled name (the demanglers spell template arguments differently: cu++filt
 # writes (int)256 and (bool)0): causal_natural_merge_kernel<CausalGeometry<256, 16, 4>, D, false,
-# false, false, false>.
+# false, false, false, false, false>.
 INSTANCE = re.compile(r"causal_natural_merge_kernelI\w*?CausalGeometryILi256ELi16ELi4EEELi(\d+)"
-                      r"ELb0ELb0ELb0ELb0EE")
+                      r"ELb0ELb0ELb0ELb0ELb0ELb0EE")
 WIDTHS = (64, 256)
 
 
@@ -113,7 +113,7 @@ def check(a):
     for d in WIDTHS:
         if d not in found:
             bad.append(f"D = {d}: no causal_natural_merge_kernel<CausalGeometry<256, 16, 4>, {d}, "
-                       f"false, false, false, false> in the {image} image")
+                       f"false, false, false, false, false, false> in the {image} image")
         for c in found.get(d, []):
             print(f"{image} merge D = {d}: fixed {c['fixed']} (header {fixed_max}), stage "
                   f"{c['stage']} (header {stage})")

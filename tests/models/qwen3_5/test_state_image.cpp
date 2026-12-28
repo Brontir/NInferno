@@ -193,6 +193,49 @@ void expect_zero_slot(q36::StateImageDevicePool& pool, std::int32_t slot, std::s
     }
 }
 
+void test_linear_rows(ninferno::DeviceContext& device) {
+    for (const std::uint32_t layers : {1U, 8U}) {
+        auto plan = [&](int slots) {
+            q36::StateImageSpec spec{.linear = {.layers          = layers,
+                                                .conv_channels   = 65,
+                                                .conv_width      = 3,
+                                                .value_heads     = 1,
+                                                .value_head_dim  = 1,
+                                                .key_head_dim    = 1,
+                                                .slot_count      = slots,
+                                                .conv_dtype      = ninferno::DType::FP32,
+                                                .recurrent_dtype = ninferno::DType::BF16},
+                                     .hidden = 9};
+            ninferno::LayoutBuilder builder;
+            auto layout = q36::plan_state_image_device_pool(builder, spec);
+            return PlannedPool{std::move(layout), builder.finish(256)};
+        };
+        auto from = plan(3), to = plan(5);
+        ninferno::DeviceArena a(from.bytes), b(to.bytes);
+        q36::StateImageDevicePool first({a.base(), a.capacity()}, from.layout);
+        q36::StateImageDevicePool second({b.base(), b.capacity()}, to.layout);
+        q36::HostStatePool host(from.layout.host, 1);
+        const auto key = host.allocate().value();
+        fill_slot(first, 2, 17, device.stream);
+        fill_slot(first, 1, 93, device.stream);
+        first.copy_to_host(2, host.writable_view(key), device.stream);
+        first.zero_slot(2, device.stream);
+        first.copy_from_host(host.view(key), 0, device.stream);
+        second.linear().fill_slot(3, 43, device.stream);
+        second.linear().copy_slot_from(first.linear(), 0, 4, device.stream);
+        device.synchronize();
+        expect_slot(first, 0, 17, "packed linear host round trip");
+        expect_slot(first, 1, 93, "neighbor of restored linear slot");
+        expect_zero_slot(first, 2, "cleared linear source slot");
+        for (std::uint32_t i = 0; i < layers; ++i) {
+            expect_bytes(second.linear().conv_slot(i, 4), 17 + i, "forked convolution row");
+            expect_bytes(second.linear().recurrent_slot(i, 4), 33 + i, "forked recurrent row");
+            expect_bytes(second.linear().conv_slot(i, 3), 43, "neighboring convolution row");
+            expect_bytes(second.linear().recurrent_slot(i, 3), 43, "neighboring recurrent row");
+        }
+    }
+}
+
 void test_host_roundtrip(bool dflash, ninferno::DeviceContext& device, bool dflash2 = false,
                          bool rings = false, bool linear = true, bool fp8_rings = false) {
     PlannedPool planned = plan_pool(dflash, 2, dflash2, rings, linear, fp8_rings);
@@ -490,6 +533,7 @@ int main() {
     expect_zero_slot(pool, 1, "StateImage zero complete destination");
     expect_slot(pool, 0, 0x11, "StateImage zero source isolation");
 
+    test_linear_rows(device);
     test_host_roundtrip(false, device);
     test_host_roundtrip(true, device);
     test_host_roundtrip(true, device, true);

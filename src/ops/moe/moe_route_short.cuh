@@ -397,12 +397,46 @@ __device__ __forceinline__ void await_logits(float* row, int experts, int lane, 
     }
 }
 
+// One warp holds all assignments. No token visits an expert twice, so when a
+// job can hold every token the first lane for each expert publishes its only job.
+template <int C>
+__device__ __forceinline__ void plan_one_job(const PlanArgs& a, int lane, const int* words) {
+    const bool valid    = lane < a.assignments;
+    const int word      = valid ? words[lane] : 0;
+    const int e         = word & 0xffff;
+    const unsigned live = __ballot_sync(0xffffffffU, valid);
+    unsigned lower      = 0;
+#pragma unroll
+    for (int b = 0; b < (C == 4 ? 7 : 8); ++b) {
+        const bool bit     = (e >> b) & 1;
+        const unsigned set = __ballot_sync(0xffffffffU, bit);
+        lower              = bit ? (lower | ~set) : (lower & ~set);
+    }
+    lower &= live;
+    const unsigned same    = __match_any_sync(0xffffffffU, e) & live;
+    const unsigned earlier = same & ((1U << lane) - 1U);
+    const unsigned heads   = __ballot_sync(0xffffffffU, valid && !earlier);
+    if (lane == 0) *a.job_total = __popc(heads);
+    if (valid) {
+        const int slot       = __popc(lower) + __popc(earlier);
+        a.packed_token[slot] = word >> 16;
+        a.slot_of[lane]      = slot;
+        if (!earlier) {
+            const int job     = __popc(heads & lower);
+            a.job_expert[job] = e;
+            a.job_begin[job]  = slot;
+            a.job_count[job]  = __popc(same);
+        }
+    }
+}
+
 // The route of a call of at most 32 C experts and top-k 8 on one CTA: warp t selects token t, the
 // first W plan. Every thread comes here. Awaited: SelectArgs::logits are left by other CTAs of the
 // same grid as this one waits for them (await_logits), and a rehearsal fills the wait.
-template <int C, int W, bool Awaited>
+template <int C, int W, bool Awaited, bool Single = false>
 __device__ __forceinline__ void route_short(const SelectArgs& s, const PlanArgs& p, int warp,
                                             int lane, unsigned char* smem) {
+    static_assert(!Awaited || !Single, "the SIMT router replays the general plan");
     auto* words = reinterpret_cast<int*>(smem);
     auto* sm    = reinterpret_cast<unsigned*>(words + 32 * W);
     auto* scale = reinterpret_cast<float*>(sm + 16 * W);
@@ -437,7 +471,12 @@ __device__ __forceinline__ void route_short(const SelectArgs& s, const PlanArgs&
             select_short<C>(s, warp, lane, x, token[warp], scale, words, false);
         }
         __syncthreads();
-        plan_short<W>(p, warp, lane, words, sm);
+        if constexpr (Single) {
+            for (int i = warp * 32 + lane; i < p.zero_count; i += blockDim.x) p.zero_tickets[i] = 0;
+            if (warp == 0) plan_one_job<C>(p, lane, words);
+        } else {
+            plan_short<W>(p, warp, lane, words, sm);
+        }
     }
 }
 

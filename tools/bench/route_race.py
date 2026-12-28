@@ -125,7 +125,7 @@ def token(value):
 MAX_TOKENS = 128
 
 
-def read_queries(path):
+def read_queries(path, *, fitting=False):
     queries = {}
     devices = set()
     with path.open(encoding='utf-8-sig') as file:
@@ -152,7 +152,7 @@ def read_queries(path):
                 raise ValueError(f'line {i}: duplicate projection')
             queries[key] = row.get('shortlist')
             if 'shortlist' in row:
-                validate_names(row['shortlist'], key)
+                validate_names(row['shortlist'], key, fitting=fitting)
     if len(devices) != 1:
         raise ValueError('expected nonempty input for one PCI device id')
     return devices.pop(), queries
@@ -166,6 +166,9 @@ def eligible(key, name, *, comparison=False):
         return False
     if family in ('staged', 'tiled', 'nvfp4t', 'w4a8', 'w4a8ws', 'w4a4', 'i8'):
         return t >= 17
+    if family == 'ring':
+        # planned_width in route_tune_tool.cpp: one A8 pass, any width for A16.
+        return name == 'ring.exact' or (name in ('ring', 'ring.rows') and policy == 'a8' and t <= 64)
     if family == 'r8':
         return t <= 8
     if family == 'ggml_vec':
@@ -177,11 +180,13 @@ def eligible(key, name, *, comparison=False):
     return family == 'rmma'
 
 
-def validate_names(names, key):
+def validate_names(names, key, *, fitting=False):
     if (not isinstance(names, list) or not names or not all(map(token, names))
             or len(names) != len(set(names))):
         raise ValueError(f'{key}: expected a nonempty list of distinct route names')
-    if any(not eligible(key, name) for name in names):
+    # For fit races prepare_fit checks even frozen names against the native menu.
+    # A Python list of known families would reject the first race of a new kernel.
+    if not fitting and any(not eligible(key, name) for name in names):
         raise ValueError(f'{key}: unsupported route family, policy or token band')
 
 
@@ -290,7 +295,7 @@ def prepare_fit(args, pci, queries):
         # menu to race. The fitter leaves a race of one out by the same reply.
         if names == [] and frozen is None and answer.get('relative_abstain') == 'profile':
             continue
-        validate_names(names, key)
+        validate_names(names, key, fitting=True)
         if not 2 <= len(names) <= 256:
             raise ValueError(f'{key}: a fit race requires 2 to 256 launch-admitted candidates')
         if frozen is not None and args.round:
@@ -344,6 +349,8 @@ class Lab:
             cmd += ['--fit-races', '1']
         if args.round:
             cmd += ['--round', '1']
+            if args.round_before_bytes is not None:
+                cmd += ['--round-before-bytes', str(args.round_before_bytes)]
         subprocess.run(cmd, check=True)
         prices = {k: {} for k in plan}
         runs = set()
@@ -364,6 +371,13 @@ class Lab:
                         raise ValueError(f'{phase}: measurement and fit analyzer differ for {key}')
                     if protocol not in (('round',) if args.round else ('graph', 'flushed')):
                         raise ValueError(f'{phase}: unexpected timing protocol for {key}')
+                    # An older tuner may ignore an unfamiliar option. Check every
+                    # measurement, including any repeated outliers.
+                    if args.round_before_bytes is None:
+                        if 'round_before_bytes' in row:
+                            raise ValueError(f'{phase}: unexpected predecessor size for {key}')
+                    elif row.get('round_before_bytes') != str(args.round_before_bytes):
+                        raise ValueError(f'{phase}: missing or wrong predecessor size for {key}')
                     self.measured_fit = observed
                 if args.round:
                     # Work beside the race can lengthen the rows without the call past those with.
@@ -521,6 +535,8 @@ def collect_fit(args, lab, plans, pci):
                        protocol=protocol, calls=calls, samples=args.samples, device=lab.device,
                        times_us={name: ns / 1000 for name, ns in held.items()},
                        unstable=sorted(unresolved[key]))
+            if args.round_before_bytes is not None:
+                row['round_before_bytes'] = args.round_before_bytes
             print(json.dumps(row, allow_nan=False, sort_keys=True), file=file)
     return dict(cases=len(plans), device=lab.device, fit_probes=probes,
                 unstable_routes=sum(map(len, unresolved.values())),
@@ -529,8 +545,13 @@ def collect_fit(args, lab, plans, pci):
 
 
 def run(args):
-    pci, queries = read_queries(args.input)
     fitting = getattr(args, 'fit_races', False)
+    if args.round_before_bytes is not None:
+        if not (args.round and fitting):
+            raise ValueError('--round-before-bytes requires --fit-races --round')
+        if type(args.round_before_bytes) is not int or not 0 <= args.round_before_bytes < 2**64:
+            raise ValueError('--round-before-bytes must be an unsigned 64-bit integer')
+    pci, queries = read_queries(args.input, fitting=fitting)
     if fitting:
         plans, expected_fit = prepare_fit(args, pci, queries)
     else:
@@ -542,6 +563,8 @@ def run(args):
     write_rows(args.output / 'shortlist.jsonl', frozen.values())
     # The calls of a fit input that have no menu to race.
     kept = {'without_menu': len(queries) - len(plans)} if fitting else {}
+    if args.round_before_bytes is not None:
+        kept['round_before_bytes'] = args.round_before_bytes
     if args.plan_only:
         return {'cases': len(plans), 'plan_only': True, **kept}
     lab = Lab(args, pci, expected_fit)
@@ -617,6 +640,9 @@ def main():
     parser.add_argument('--stable', action='store_true',
                         help='repeat every pass in reverse order, recheck disagreements and report instability')
     parser.add_argument('--launch', choices=('graph', 'stream'), default='graph')
+    parser.add_argument('--round-before-bytes', type=int, metavar='N',
+                        help='with --fit-races --round: request N bytes for the simulated '
+                             'preceding projection instead of using the current weight size')
     parser.add_argument('--samples', type=int, default=7)
     parser.add_argument('-k', type=int, default=6, help='list size before optional exploration')
     args = parser.parse_args()

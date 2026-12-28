@@ -238,6 +238,12 @@ int main() {
                          make_shift_logits(257, 257, 31, 0.0f));
     failures += run_case("target_logprobs shifted logits", 257, 257, 31,
                          make_shift_logits(257, 257, 31, 32.0f));
+    for (int rows : {2047, 2048, 2049, 4097}) {
+        failures += run_case("target_logprobs tile edge", rows + 7, rows, 5,
+                             make_random_logits(rows + 7, rows, 5));
+        failures += run_case("target_logprobs tile extremes", rows + 7, rows, 5,
+                             make_extreme_logits(rows + 7, rows, 5));
+    }
     failures += run_validation_cases();
 
     std::cout << (failures ? "FAIL" : "OK") << " target_logprobs\n";
