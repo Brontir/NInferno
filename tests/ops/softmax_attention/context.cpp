@@ -615,6 +615,10 @@ int run_profile_cases() {
     failures += run_case(9, 200, InputProfile::Random, -1, MappingPattern::Offset);
     failures += run_case(12, 70, InputProfile::Random, 70000, MappingPattern::Fragmented, 10, true);
     failures += run_case(1, 4096, InputProfile::Random, -1, MappingPattern::Fragmented);
+    for (const int len : {1023, 1024, 1025, 2048}) {
+        failures +=
+            run_case(4, len, InputProfile::Random, 262144, MappingPattern::Fragmented, 3, true);
+    }
     failures += run_case(4, 0, InputProfile::QueryVisibility);
     failures += run_case(8, 0, InputProfile::Random, 0, MappingPattern::Identity, 0);
     failures += run_case(8, 65, InputProfile::Random, 65, MappingPattern::Fragmented, 0);

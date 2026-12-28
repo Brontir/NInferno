@@ -738,6 +738,43 @@ context_query_reduce_body(const __nv_bfloat16* __restrict__ partial_acc,
 
     const int context_tiles = (context_count + KeyBlock - 1) / KeyBlock;
     const int active_splits = context_tiles > 0 ? min(context_tiles, split_capacity) : 1;
+    // The plan uses at most two panels. Pair split i with i+32 before
+    // the warp tree, matching the original denominator addition order.
+    // The numerator FMAs still visit splits in ascending order.
+    if (active_splits <= 64) {
+        __shared__ float weights[64];
+        __shared__ float den;
+        if (tid < 32) {
+            const int lane       = tid & 31;
+            const auto lo        = context_query_stat_index<Tokens, Geo>(q_head, token, lane);
+            const auto hi        = lo + 32 * Geo::Hq * Tokens;
+            const float ml       = lane < active_splits ? partial_m[lo] : -CUDART_INF_F;
+            const float mh       = lane + 32 < active_splits ? partial_m[hi] : -CUDART_INF_F;
+            const float ll       = lane < active_splits ? partial_l[lo] : 0.f;
+            const float lh       = lane + 32 < active_splits ? partial_l[hi] : 0.f;
+            const float global_m = warp_max(fmaxf(ml, mh));
+            const float wl       = expf(ml - global_m);
+            const float wh       = expf(mh - global_m);
+            const float global_l = warp_sum(__fmul_rn(ll, wl) + __fmul_rn(lh, wh));
+            weights[lane]        = wl;
+            weights[lane + 32]   = wh;
+            if (!tid) den = global_l;
+        }
+        __syncthreads();
+        if (tid >= Geo::D) return;
+        const float global_l = den;
+        float numerator      = 0.f;
+#pragma unroll 8
+        for (int split = 0; split < active_splits; ++split) {
+            numerator += __bfloat162float(partial_acc[context_query_partial_index<Tokens, Geo>(
+                             q_head, tid, token, split)]) *
+                         weights[split];
+        }
+        const float value = global_l > 0.0f ? numerator / global_l : 0.0f;
+        out[context_query_q_index<Geo>(q_head, tid, token)] = __float2bfloat16(value);
+        return;
+    }
+    // Preserve the strided reduction for larger future plans.
     __shared__ float reduce[128];
 
     float local_m = -CUDART_INF_F;
