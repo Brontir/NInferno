@@ -11799,7 +11799,7 @@ The texts stay the same: ten answers of Gemma 4 12B at temperature 0, one reques
 
 **Cause.** The rounds of the two files ran at different precisions. In the default mode a GGUF's round encodes its activations in 8 bits for the ring tile; NVFP4 had no ring tile, so its rounds kept 16 bits on the register MMA, although the artifact allows 4 and a prompt on sm_120a runs on 4.
 
-**Decision.** The ring tile reads NVFP4: a group is 16 values, so a block of 32 takes two products, and a scale is decoded with the divisor of its row. A round takes the int8 tile from 9 tokens on where the call has the work for it, from 17 on Ampere, which has no instruction for an E4M3 value; at 8 and below the start's duel decides. Under `--activations exact` the 16-bit tile is taken only where it leads: from Ada on, and for a K of whole pairs of superblocks. No prompt takes the tile: its longer calls run on 4 or 16 bits, and the bytes of a prompt's end would follow the size of its chunks.
+**Decision.** The ring tile reads NVFP4: a group is 16 values, so a block of 32 takes two products, and a scale is decoded with the divisor of its row. A round takes the int8 tile from 9 tokens on where the call has the work for it, from 17 on Ampere, which has no instruction for an E4M3 value, and not for a gate and an up matrix there; at 8 and below the start's duel decides. Under `--activations exact` the 16-bit tile is taken only where it leads: from Ada on, and for a K of whole pairs of superblocks. No prompt takes the tile: its longer calls run on 4 or 16 bits, and the bytes of a prompt's end would follow the size of its chunks.
 
 **Accuracy.** Muse Glimmer 1.5 NVFP4 on an RTX 5090, 250,718 tokens against exact activations:
 
@@ -11814,14 +11814,16 @@ The texts stay the same: ten answers of Gemma 4 12B at temperature 0, one reques
 
 | board | model | 1 request | 4 requests | 8 requests |
 |---|---|---:|---:|---:|
-| RTX 5090 | Muse Glimmer 1.5 30B | 212 -> 254 | 145 -> 182 | 108 -> 133 |
-| RTX 5070 Ti | Gemma 4 12B | 208 -> 301 | 183 -> 245 | 143 -> 182 |
-| RTX 4090 | Gemma 4 12B | 276 -> 341 | 207 -> 278 | 160 -> 215 |
+| RTX 5090 | Muse Glimmer 1.5 30B | 212 -> 252 | 142 -> 179 | 108 -> 131 |
+| RTX 5070 Ti | Gemma 4 12B | 206 -> 300 | 184 -> 243 | 142 -> 181 |
+| RTX 4090 | Gemma 4 12B | 277 -> 343 | 207 -> 270 | 161 -> 204 |
 | RTX 4090 | Gemma 4 26B | 466 -> 469 | 254 -> 255 | 185 -> 187 |
 | RTX 4090 | Qwen3.8 27B (NVIDIA) | 166 -> 183 | 114 -> 134 | 76 -> 87 |
-| RTX 4070 Ti SUPER | Gemma 4 12B | 199 -> 232 | 145 -> 181 | 113 -> 141 |
-| RTX 3090 | Gemma 4 12B | 241 -> 241 | 143 -> 146 | 111 -> 114 |
-| RTX 3060 | Qwen3.5 9B |  | 74 -> 74 | 53 -> 57 |
+| RTX 4070 Ti SUPER | Gemma 4 12B | 199 -> 231 | 144 -> 177 | 113 -> 136 |
+| RTX 3090 | Gemma 4 12B | 242 -> 242 | 143 -> 142 | 110 -> 113 |
+| RTX 3060 | Qwen3.5 9B | 117 -> 116 | 74 -> 74 | 53 -> 55 |
+
+The time to the first answer after a start is the same (RTX 5090 6.5 s and 6.5, on an idle machine). A prompt of one short call was 2.6 % of the whole faster on the tile (RTX 4090, Gemma 4 12B, four requests: 277 against 270): that is the price of one answer whatever the chunks.
 
 Under exact activations: RTX 5090 Glimmer at four requests 112 -> 112, RTX 4090 Gemma 4 12B at four 201 -> 201 and 26B at eight 154 -> 154.
 
