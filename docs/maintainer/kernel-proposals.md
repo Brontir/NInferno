@@ -149,6 +149,111 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   3060 at T 24 and 32.
 - Decision: prototype after A; adopt only with the law.
 
+### WL677–683. Refill one-stage Q5 sliced-K before the dot
+
+The four-warp R32 T32 and two-warp R32 T64 Q5 sliced-K
+routes have one shared stage. Each warp waits until after
+all group dot products and FP32 scale applications before
+starting its next activation and weight copies. Lift the
+packed words, scales and 8-code activation fragments into
+registers together. Refill the single stage after those
+loads, while the independent MMA work still remains.
+Compare a private staging layout that copies each warp's
+64-code group independently. Forecast 1.15–1.40× if the
+extra register lifetime fits. Check for occupancy losses
+on wider tiles. Require identical bytes on every output,
+1.05× over the best same-order schedule and no persistent
+loss >2%, including the residual epilogue.
+
+### WL695–704. Balance register residency for Q5 prereads
+
+Private high-bit and scale loads erased the hoped-for reuse,
+as low as 0.65× at K17408. Keeping CTA-wide staging and
+prefetching from registers improved R32 T32 at long K by
+31–38%, with short rows near parity. Probe launch bounds
+for 3–4 CTAs, L1 bypass for the activation stream, and the
+same handoff on the two-stage alternatives. Compare all
+W4 and W2 candidates only within their own dot order.
+Predict 1.10–1.25× on long K and 1.02–1.10× on short K.
+Original numerical and transfer gates apply.
+
+### WL705. Transfer one-stage prefetch across Q5 projections
+
+The local shorter-K variant benefits from a three-CTA register
+budget, while longer K leaves more reuse distance and needs
+the original two-CTA budget. Probe both on all five families of
+fully aligned one-stage projection shapes. Check the original
+two-stage and alternate-width siblings and both residual shapes.
+Expect 5–10% for W2 and 5–25% for W4, lower on compact grids.
+Reject any shape-wide rule with significant repeatable losses.
+
+### WL719. Test wave-aware preread on Q5 LinearAdd
+
+The W2 path and the broad W4 linear path both lost on several
+boards. The W4 single-stage residual projection retained a
+larger benefit. The unbounded preread used 186 registers per
+thread on SM89, reducing predicted CTA residency from three
+to two. A three-CTA launch bound held the same kernel at 168.
+Choose two when it reduces the product of resident CTAs and
+the number of waves needed to retire the whole grid. Ties
+keep the denser schedule. Test all 48 admitted widths, including
+full columns, against original S1, S2 and narrower W4 schedules.
+Expect 1.05–1.14× and require original transfer gates.
+
+### WL725–730. Shorten Q5 grouped-register lifetimes
+
+The initial occupancy rule improved most residual widths. The
+full last column and the single-wave case were weaker, down to
+0.979× against two-stage on one device. Test prereading only
+the final half of the MMA activations before releasing the slot.
+That saves 16 live registers at the cost of less copy/compute
+overlap. Compare to keeping the full preread with mixed scale
+precision in registers. Preserve FP32 scaling and only move
+where FP16 becomes FP32. Same transfer and correctness gates.
+
+### WL731. Masked Q5 residual preread across waves
+
+The half-height preread lost much of the long-K gain on
+the local screen. Adopt the full preread experiment for
+single-stage W4 residual calls with a partial token tile
+and more than one two-CTA wave. A full grid needs no
+activation masks, and in a single wave a second shared stage
+is already competitive (0.979× for the preread at T49).
+Try the existing three-versus-two residency rule across
+all 48 widths, including unchanged dispatches. Check
+all W4 linear-order siblings at the boundaries and the
+R32 T32 two-stage and R32 T16 alternatives throughout.
+Predict 1.05–1.14× and require exact output plus tail
+guards. Recheck with cycling weights and nonzero strides.
+
+**WL731 result.** Land only the masked multi-wave W4 S1
+LinearAdd path. The current registry reaches it at N5120,
+K17408, T49–96, also after a wide prefix. Two CUDA Graph
+ABBA runs per cell on 3090, 4060 Ti, 4070 Ti, 4070 Ti Super,
+4090, 5070 Ti and 5090, all 48 widths. Each leg uses the
+median of ten warm event samples. Form the ratio of the two
+A and two B leg means, then geometric means across runs and
+cells. Exact bytes including stride holes and guard regions.
+
+- 307 changed cells, 1.123× over registered (min 0.995×).
+  Against the fastest matched W4 comparison, 1.072×,
+  min 0.985× and 161/307 at least 1.05×. The 4060 Ti
+  at T49–63 stayed near parity, 0.999× vs registered.
+- R32 T32 S1/S2 and R32 T16 S2 controls on each width.
+  R16 T32/T24/T16 S2 also at 49, 63, 65 and 95.
+  29 unchanged dispatcher controls, 1.000×. At five
+  sampled widths with +13 residual stride, the 33 changed
+  cases gave 1.116× warm and 1.092× cycling three weight
+  buffers vs registered. This measures the kernel alone.
+- At T95 on a 4070 Ti the registered pair fell from 434.2
+  to 340.1 µs. A separate Nsight Compute sample at +13
+  stride recorded 65.14→64.96M instructions, 21.64→15.53%
+  active warps and 143.1→107.8 MB DRAM reads. The gain
+  survived lower occupancy. No claim that occupancy rose.
+- Local SM89 Linear and LinearAdd Q5 tests passed, including
+  direct and graph calls. Compute Sanitizer memcheck,
+  racecheck and synccheck passed on a reduced K2048 fixture.
+
 ### F. Gated gate/up twin at T = 3-4 (vec kernel)
 - Regime: gated launches at C = 4. The 3060 still loses 3-4 % there; the 5060 Ti is at parity.
 - Law: the vec kernel's bounded twin excludes gated launches (`kVecHasBoundedTwin`): they spill

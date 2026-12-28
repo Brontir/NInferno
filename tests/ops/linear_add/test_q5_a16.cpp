@@ -28,6 +28,12 @@ int q5_a16_conformance() {
             "Q5_A16 LinearAdd", WeightFormat::Q5G64F16S,
             ShapeCase{5120, k, 401U, no_starts, full, {}, true, 0});
     }
+    // Exercise partial and full refill tiles directly and in a composite tail.
+    constexpr std::array<std::int32_t, 12> refill{49,  63,  64,  65,  95,  96,
+                                                  561, 575, 576, 577, 607, 608};
+    failures += ninferno::test::linear_add::run_shape(
+        "Q5_A16 LinearAdd refill", WeightFormat::Q5G64F16S,
+        ShapeCase{5120, 17408, 409U, no_starts, refill, refill, false, 0});
     return failures;
 }
 

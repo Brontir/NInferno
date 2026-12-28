@@ -1,4 +1,5 @@
 #include "ops/linear_add/q5/q5_linear_add_kernels.h"
+#include "core/device_class.h"
 #include "ops/linear/q5/q5_instances.cuh"
 #include "ops/linear/q5/q5_sliced_k_launch.cuh"
 
@@ -13,6 +14,10 @@ void launch_sliced(const Tensor& x, const Weight& w, Tensor& residual, cudaStrea
                                          LinearBf16StridedOutput{data, stride, 0},
                                          LinearResidualAddEpilogue{{data, stride, 0}}, stream);
 }
+
+template <int Blocks>
+using ResidualRefill = Q5A16SlicedKMmaSchedule<32, 32, 4, 1, Cache::cg, Cache::ca, Blocks, 0, 32,
+                                               Q5SlicedKReduction::Linear, true>;
 } // namespace
 
 void q5_linear_add_sliced_r16_t8_launch(const Tensor& x, const Weight& w, Tensor& residual,
@@ -52,6 +57,22 @@ void q5_linear_add_sliced_r32_t24_pairwise_launch(const Tensor& x, const Weight&
 
 void q5_linear_add_sliced_r32_t32_w4_s1_launch(const Tensor& x, const Weight& w, Tensor& residual,
                                                cudaStream_t stream) {
+    if (x.ne[1] % 32 != 0 && w.n % 32 == 0 && w.k == w.padded_shape[1] && w.k % 256 == 0 &&
+        aligned_to(w.scales, 8)) {
+        const auto& device = device_class();
+        const auto grid    = static_cast<std::int64_t>(w.n / 32) * div_up(x.ne[1], 32);
+        if (device.features.mma_bf16_native && device.sms > 0 && grid > device.wave(2)) {
+            // Moving activations to registers can reduce residency from three
+            // CTAs to two. Relax the register cap only if the resulting waves
+            // need fewer CTA slots per SM, including the incomplete last wave.
+            const auto slots = [&](int blocks) {
+                return blocks * div_up(grid, device.wave(blocks));
+            };
+            if (slots(2) < slots(3))
+                return launch_sliced<ResidualRefill<2>>(x, w, residual, stream);
+            return launch_sliced<ResidualRefill<3>>(x, w, residual, stream);
+        }
+    }
     launch_sliced<q5_instances::SlicedR32T32W4S1>(x, w, residual, stream);
 }
 

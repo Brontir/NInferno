@@ -113,7 +113,7 @@ enum class Q5SlicedKReduction {
 template <int BlockRows, int BlockTokens, int KWarps, int Stages, Cache WeightCache,
           Cache ActivationCache, int MinBlocksPerSm, int StaticK = 0,
           int TokenCapacity            = BlockTokens,
-          Q5SlicedKReduction Reduction = Q5SlicedKReduction::Linear>
+          Q5SlicedKReduction Reduction = Q5SlicedKReduction::Linear, bool EarlyRefill = false>
 struct Q5A16SlicedKMmaSchedule {
     static_assert(BlockRows == 16 || BlockRows == 32);
     static_assert(BlockTokens >= 8 && BlockTokens <= 64 && BlockTokens % 8 == 0);
@@ -124,8 +124,10 @@ struct Q5A16SlicedKMmaSchedule {
     static constexpr int kBlockTokens = BlockTokens;
     static_assert(StaticK == 0 || (StaticK > 0 && StaticK % 128 == 0));
     static_assert(TokenCapacity > 0 && TokenCapacity <= BlockTokens);
-    // Static K specializes a padding-free geometry, including physical row strides.
+    static constexpr bool kEarlyRefill = EarlyRefill;
+    static_assert(!EarlyRefill || (Stages == 1 && TokenCapacity == BlockTokens));
     static constexpr auto kReduction        = Reduction;
+    // Static K specializes a padding-free geometry, including physical row strides.
     static constexpr int kStaticK           = StaticK;
     static constexpr int kTokenCapacity     = TokenCapacity;
     static constexpr int kKWarps            = KWarps;

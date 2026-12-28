@@ -63,6 +63,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q5_a16_sli
     constexpr int S  = Schedule::kStages;
     constexpr int MT = Schedule::kMmaRows;
     constexpr int NT = Schedule::kMmaTokens;
+    constexpr bool kEarly = Schedule::kEarlyRefill && Full && !FullTokens;
 
     // Code rows: the W warps' 32-byte groups and a 32-byte pad, so a half-warp's 64-bit loads over
     // four rows fall on different banks; high-bit rows likewise padded by 16 bytes.
@@ -189,6 +190,35 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q5_a16_sli
             bottom_high[mi] = *reinterpret_cast<const std::uint16_t*>(
                 &shared.staging.high[slot][r0 + 8][warp * 8 + 2 * lid]);
         }
+        // A single-stage refill may overwrite every shared operand. Keep the
+        // scales and both activation halves in registers before releasing it.
+        float factors[MT][2];
+        uint4 activations[2][NT];
+        if constexpr (kEarly) {
+#pragma unroll
+            for (int mi = 0; mi < MT; ++mi) {
+#pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    const int row = mi * 16 + gid + 8 * i;
+                    factors[mi][i] =
+                        __half2float(__ushort_as_half(shared.staging.scales[slot][row][warp]));
+                }
+            }
+#pragma unroll
+            for (int half = 0; half < 2; ++half) {
+#pragma unroll
+                for (int ni = 0; ni < NT; ++ni) {
+                    const int token       = ni * 8 + gid;
+                    activations[half][ni] = load_vec<uint4>(
+                        &shared.staging.x[slot][warp][token]
+                                         [q5_sliced_k_swizzle(token, 16 * lid + 8 * half)]);
+                }
+            }
+            if (tile + 1 < tiles) {
+                __syncthreads();
+                stage_inputs(slot, tile + 1);
+            }
+        }
 #pragma unroll
         for (int half = 0; half < 2; ++half) {
             unsigned a_top[MT][4], a_bottom[MT][4];
@@ -202,9 +232,11 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q5_a16_sli
 #pragma unroll
             for (int ni = 0; ni < NT; ++ni) {
                 const int token = ni * 8 + gid;
-                const uint4 b   = load_vec<uint4>(
-                    &shared.staging
-                         .x[slot][warp][token][q5_sliced_k_swizzle(token, 16 * lid + 8 * half)]);
+                const uint4 b =
+                    kEarly
+                        ? activations[half][ni]
+                        : load_vec<uint4>(&shared.staging.x[slot][warp][token][q5_sliced_k_swizzle(
+                              token, 16 * lid + 8 * half)]);
 #pragma unroll
                 for (int mi = 0; mi < MT; ++mi) {
                     float (&g)[4] = group_acc[mi][ni];
@@ -218,13 +250,15 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q5_a16_sli
 #pragma unroll
         for (int mi = 0; mi < MT; ++mi) {
             const bool valid_group = Full || tile * W + warp < groups;
-            const float top        = !valid_group ? 0.0f
-                                                  : __half2float(__ushort_as_half(
-                                                 shared.staging.scales[slot][mi * 16 + gid][warp]));
-            const float bottom     = !valid_group
-                                         ? 0.0f
-                                         : __half2float(__ushort_as_half(
-                                           shared.staging.scales[slot][mi * 16 + gid + 8][warp]));
+            const auto scale       = [&](int half) {
+                if constexpr (kEarly) return factors[mi][half];
+                const int row = mi * 16 + gid + 8 * half;
+                return valid_group
+                                 ? __half2float(__ushort_as_half(shared.staging.scales[slot][row][warp]))
+                                 : 0.0f;
+            };
+            const float top    = scale(0);
+            const float bottom = scale(1);
 #pragma unroll
             for (int ni = 0; ni < NT; ++ni) {
                 acc[mi][ni][0] = fmaf(group_acc[mi][ni][0], top, acc[mi][ni][0]);
@@ -233,7 +267,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q5_a16_sli
                 acc[mi][ni][3] = fmaf(group_acc[mi][ni][3], bottom, acc[mi][ni][3]);
             }
         }
-        if (tile + S < tiles) {
+        if (!kEarly && tile + S < tiles) {
             // Only a reused stage needs a barrier here. The final reduction
             // barrier covers the drained stages without an extra CTA stall.
             __syncthreads();
