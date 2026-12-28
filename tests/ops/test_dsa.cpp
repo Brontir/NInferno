@@ -21,7 +21,7 @@ using namespace ninferno::test;
 
 namespace {
 
-constexpr int kIx = 128, kD = 256, kHq = 16, kHix = 4;
+constexpr int kIx = 128, kD = 256, kHix = 4;
 int failures = 0;
 
 void check(bool ok, const char* what, int a = 0, int b = 0) {
