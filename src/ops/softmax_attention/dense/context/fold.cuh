@@ -72,6 +72,11 @@ struct FoldFarPolicy : ContextAttentionPolicy<Geometry> {
     static constexpr bool kQueryKeys = false;
     int far_end                      = 0; // the first window entry: entries [0, far_end) are far
 
+    template <int KeyBlock>
+    __device__ __forceinline__ int visible_tiles() const {
+        return far_end / KeyBlock + (far_end % KeyBlock != 0);
+    }
+
     __device__ __forceinline__ bool allow_context(int, int key) const { return key < far_end; }
 };
 

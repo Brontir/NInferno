@@ -4491,6 +4491,40 @@ claim.
 | RTX 5090 | 4.148 | 3.498 | 1.186× | 0.996× | 254/256 |
 | Active | 4.920 | 4.137 | 1.189× | 0.992× | 2286/2304 |
 | Control | 3.973 | 3.971 | 1.000× | 0.958× | 9/3096 |
+### CW421. Trim fully masked tile suffixes from FOLD far-memory splits
+
+Stacked on CW395. Count the visible tiles only after assigning the original split bounds. Stop
+before the first fully masked key tile. If the entire split belongs to the local window, write
+its empty FP32 statistics and zero BF16 accumulator directly. An adjacent partially visible tile
+still uses the original mask. This preserves the partition of live inputs, including the
+assignment of the final partial row.
+
+All partial outputs checked bit for bit before timing, including inactive split sentinels. Added
+mixed public calls across the window boundary and beyond 32 tiles. Long contexts with a small
+window can be neutral or slower. The worst RTX 2080 Ti comparison is 0.792× at T4 B8, W64 and
+nominal length 257 with BF16 pages. A separate 64-key pilot with 65603 and 131069 tokens
+recovered little time, so 64-key calls retain the original path. No extrapolation to throughput.
+
+Two A/B/B/A CUDA Graph sweeps on generated D128 Q32 K8 inputs with BF16/FP16 and G64 INT8 pages.
+Median of seven replays per leg of the complete far partial kernel. Sliding windows of 64, 256,
+1024 and 2048. Batches 1, 2 and 8. Physical pages reused for long logical tables. The 32-key
+path is identical to the parent for the other attention policies.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 108.377 | 23.887 | 4.537× | 0.962× | 2564/3072 |
+| RTX 2080 Ti | 54.227 | 15.077 | 3.597× | 0.792× | 2455/3072 |
+| RTX 3090 | 18.805 | 8.416 | 2.234× | 0.962× | 2633/3072 |
+| RTX 4060 Ti | 19.703 | 8.474 | 2.325× | 0.960× | 2680/3072 |
+| RTX 4070 Ti | 15.457 | 6.748 | 2.291× | 0.938× | 2679/3072 |
+| RTX 4070 Ti SUPER | 14.960 | 6.856 | 2.182× | 0.969× | 2560/3072 |
+| RTX 4090 | 11.833 | 5.711 | 2.072× | 0.967× | 2471/3072 |
+| RTX 5070 Ti | 12.073 | 5.919 | 2.040× | 0.976× | 2519/3072 |
+| RTX 5090 | 9.082 | 4.674 | 1.943× | 0.954× | 2539/3072 |
+| All targets | 20.549 | 8.304 | 2.475× | 0.792× | 23100/27648 |
+| Length ≤ window | 8.807 | 2.172 | 4.056× | 1.482× | 15552/15552 |
+| Length up to four windows | 25.022 | 12.553 | 1.993× | 0.805× | 2918/3456 |
+| Length over four windows | 87.275 | 78.714 | 1.109× | 0.792× | 4630/8640 |
 
 ### AP. Qwen4's hyper-connection mix on int8 tiles in two passes (DECISIONS 162)
 - **Regime.** The mix of a prompt's call, 1 to 4 096 tokens, and since DECISIONS 194 of a round's under

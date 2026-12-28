@@ -372,7 +372,33 @@ __device__ __forceinline__ void context_query_split_partial_body(
         static_cast<int>((static_cast<std::int64_t>(context_tiles) * (split + 1)) / active_splits);
     const bool owns_query =
         context_policy_query_keys<ContextPolicy>() && split == active_splits - 1;
-    const int context_tile_count = tile_end - tile_begin;
+    // Retain the original split partition. Only a suffix of fully
+    // masked far tiles can be removed without regrouping the live rows.
+    int context_tile_count = tile_end - tile_begin;
+    if constexpr (KeyBlock == 32 && requires { policy.template visible_tiles<KeyBlock>(); }) {
+        static_assert(!context_policy_query_keys<ContextPolicy>() && !DirectOutput);
+        const int stop = policy.template visible_tiles<KeyBlock>();
+        if (tile_begin >= stop) {
+            // The merge still visits this split, including its accumulator.
+            static_assert(std::is_same_v<Partial, __nv_bfloat16>);
+            constexpr int Vecs = D / 8;
+            for (int i = tid; i < Tokens * Geo::Group * Vecs; i += Threads) {
+                const int row   = i / Vecs;
+                const int qh    = kv_head * Geo::Group + row % Geo::Group;
+                const int token = row / Geo::Group;
+                const int col   = (i % Vecs) * 8;
+                const auto dst  = context_query_partial_index<Tokens, Geo>(qh, col, token, split);
+                store_vec(partial_acc + dst, make_int4(0, 0, 0, 0));
+                if (!col) {
+                    const auto idx = context_query_stat_index<Tokens, Geo>(qh, token, split);
+                    partial_m[idx] = -CUDART_INF_F;
+                    partial_l[idx] = 0.f;
+                }
+            }
+            return;
+        }
+        context_tile_count = min(tile_end, stop) - tile_begin;
+    }
     const int iterations         = context_tile_count + (owns_query ? 1 : 0);
 
     policy.template prime<Tokens, KeyBlock>(context_tile_count, context_start, tile_begin, lane);

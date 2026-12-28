@@ -1387,6 +1387,10 @@ int run_fold_cases() {
     failures += run_fold_case(1, {{300, 1}, {300, 1}}, 64, 2.0F, false);
     failures += run_fold_case(1, {{300, 1}, {300, 1}, {300, 1}}, 64, 2.0F, false);
     failures += run_fold_case(1, {{100, 1}, {100, 1}}, 64, 2.0F, false);
+    for (bool quantized : {false, true}) {
+        failures += run_fold_case(4, {{65, 4}, {64, 3}, {63, 1}}, 64, 2.0F, false, quantized);
+        failures += run_fold_case(7, {{2081, 7}, {128, 3}}, 1024, 2.0F, false, quantized);
+    }
     // The drafter's int8 pool: both branches dequantize before the keys turn.
     failures += run_fold_case(1, {{50, 1}}, 64, 2.0F, false, true);
     failures += run_fold_case(4, {{300, 4}, {40, 4}}, 64, 2.0F, false, true);
