@@ -109,16 +109,41 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a16_
         }
     };
     const auto widen_codes = [&]() {
-        const int half = lane >> 4, half_lane = lane & 15;
-        for (int pair = warp * 2; pair < BM; pair += Schedule::kWarps * 2) {
-            const int row = pair + half;
+        // Map a complete scale group to one thread only if every round
+        // is full. Each aligned eight-BF16 pack survives the XOR swizzle.
+        constexpr int groups = BM * (BK / 16);
+        if constexpr (groups % THREADS == 0) {
 #pragma unroll
-            for (int col32 = 0; col32 < BK; col32 += 32) {
-                const int col = col32 + half_lane * 2;
-                const unsigned widened =
-                    nvfp4_scaled_pair_bf16(code_shared[row * (BK / 2) + col / 2],
-                                           scale_shared[row * (BK / 16) + col / 16]);
-                store_vec(weight_shared + row * BK + nvfp4_a16_shared_col_64(row, col), widened);
+            for (int item = tid; item < groups; item += THREADS) {
+                const int row    = item / (BK / 16);
+                const int col    = (item % (BK / 16)) * 16;
+                const auto code  = load_vec<uint2>(code_shared + item * 8);
+                const auto scale = scale_shared[item];
+#pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    const unsigned word = i == 0 ? code.x : code.y;
+                    const uint4 widened = {
+                        nvfp4_scaled_pair_bf16(static_cast<std::uint8_t>(word), scale),
+                        nvfp4_scaled_pair_bf16(static_cast<std::uint8_t>(word >> 8), scale),
+                        nvfp4_scaled_pair_bf16(static_cast<std::uint8_t>(word >> 16), scale),
+                        nvfp4_scaled_pair_bf16(static_cast<std::uint8_t>(word >> 24), scale)};
+                    store_vec(weight_shared + row * BK + nvfp4_a16_shared_col_64(row, col + i * 8),
+                              widened);
+                }
+            }
+        } else {
+            const int half = lane >> 4, half_lane = lane & 15;
+            for (int pair = warp * 2; pair < BM; pair += Schedule::kWarps * 2) {
+                const int row = pair + half;
+#pragma unroll
+                for (int col32 = 0; col32 < BK; col32 += 32) {
+                    const int col = col32 + half_lane * 2;
+                    const unsigned widened =
+                        nvfp4_scaled_pair_bf16(code_shared[row * (BK / 2) + col / 2],
+                                               scale_shared[row * (BK / 16) + col / 16]);
+                    store_vec(weight_shared + row * BK + nvfp4_a16_shared_col_64(row, col),
+                              widened);
+                }
             }
         }
     };

@@ -4846,6 +4846,43 @@ uses individual ABBA comparisons. No throughput claim for a whole model.
 | At most 16 rows | 1.545 | 1.130 | 1.368× | 1.110× | 432/432 |
 | Over 16 rows | 11.162 | 4.447 | 2.510× | 1.218× | 792/792 |
 | All | 5.554 | 2.742 | 2.026× | 1.110× | 1224/1224 |
+### W3L024. Widen NVFP4 tiles by aligned vector instead of pair
+
+In the A16 shared-memory MMA, one thread currently
+reads one code byte and one E4M3 scale to produce a
+32-bit shared store. The XOR swizzle preserves each
+group of eight BF16 elements. Assign one such group
+per thread, consume the aligned four-byte code word
+and one scale, and store the vector in one transaction.
+Two-code and full-scale chunks are controls. Each
+64-column row strip occupies exactly eight threads.
+Keep packed storage, MMA order, widening primitives,
+the row policy and the epilogue. Predict 1.10–1.35×
+in the shared stage on native FP4 hardware. Require
+whole-kernel speed ≥1.05× on a group, no repeated
+loss over 2%, and exact bytes with tail guards.
+
+Pilot: packing two, four or eight adjacent code bytes
+accelerated the balanced schedules. All three lost time
+on the six-warp CTA where 512 scale groups do not
+divide evenly among 192 threads. Keep pair ownership
+if there is a partial round of G16 groups. On balanced
+tiles use one whole G16 scale per thread, with two
+eight-element writes, preserving the original swizzle.
+Verify all dense schedule shapes and the residual and
+segmented outputs before accepting.
+
+Decision: retain complete-scale ownership on balanced
+tiles. For all five dense schedules, both residual
+geometries and both segmented stores, 176 active
+GPU/shape/layout pairs on SM120a averaged 1.104×.
+The 5070 Ti averaged 1.116× and 5090 averaged 1.093×.
+Worst 0.983×. The 24 incomplete-round controls averaged
+1.000×. Two ABBA runs of nine warmed graph medians
+per leg, CUDA 13.4, finite synthetic values and full
+output/guard byte checks. The public NVFP4 A16 linear
+test passed on 5070 Ti with the five dense shape objects
+rebuilt. The A4 and generic routes are unaffected.
 
 ### AE. MoE router top-k select on four warps at small widths (#1359, PR #1403): built before its entry
 - **Regime.** The generic MoE's SIMT router (`router_simt_kernel`) at T 1-4 (and the fused
