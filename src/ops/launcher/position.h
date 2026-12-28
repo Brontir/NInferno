@@ -29,4 +29,7 @@ void offset_i32_immediate_launch(const Tensor& source, int delta, Tensor& destin
 void mtp_final_ids_launch(const Tensor& current, const Tensor& bonus, Tensor& shifted,
                           cudaStream_t stream);
 
+void prime_session_launch(Tensor& position, Tensor& step, int first, const Tensor* pending,
+                          Tensor* emitted, cudaStream_t stream);
+
 } // namespace ninferno::ops::detail

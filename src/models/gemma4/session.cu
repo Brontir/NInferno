@@ -408,8 +408,7 @@ std::vector<std::int32_t> Session::decode(std::int32_t count) {
     const cudaStream_t s = m.device.stream;
     Tensor pos           = m.device_i32(m.position, 1);
     Tensor step          = m.device_i32(m.step, 1);
-    ops::set_i32_scalar(pos, position_, s);
-    ops::set_i32_scalar(step, 0, s);
+    ops::prime_session(pos, step, position_, nullptr, nullptr, s);
     m.capture_decode_graph(); // on first use, unless warm_up() captured it
     for (std::int32_t i = 0; i < count; ++i) { m.decode_graph.launch(s); }
     std::vector<std::int32_t> out(count);

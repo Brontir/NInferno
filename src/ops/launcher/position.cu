@@ -75,4 +75,13 @@ void mtp_final_ids_launch(const Tensor& current, const Tensor& bonus, Tensor& sh
     CUDA_CHECK(cudaGetLastError());
 }
 
+void prime_session_launch(Tensor& position, Tensor& step, int first, const Tensor* pending,
+                          Tensor* emitted, cudaStream_t stream) {
+    prime_session_kernel<<<1, 1, 0, stream>>>(
+        static_cast<int*>(position.data), static_cast<int*>(step.data), first,
+        pending ? static_cast<const int*>(pending->data) : nullptr,
+        emitted ? static_cast<int*>(emitted->data) : nullptr);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail

@@ -142,4 +142,22 @@ void mtp_final_ids(const Tensor& current, const Tensor& bonus, Tensor& shifted,
     detail::mtp_final_ids_launch(current, bonus, shifted, stream);
 }
 
+void prime_session(Tensor& position, Tensor& step, int first, const Tensor* pending,
+                   Tensor* emitted, cudaStream_t stream) {
+    require_i32_scalar(position, "session position");
+    require_i32_scalar(step, "session step");
+    if (first < 0 || overlaps(position, step) || (pending == nullptr) != (emitted == nullptr))
+        throw std::invalid_argument("invalid session seed");
+    if (pending) {
+        require_i32_scalar(*pending, "session pending");
+        require_i32_scalar(*emitted, "session output");
+        if (overlaps(*pending, *emitted))
+            throw std::invalid_argument("session pending overlaps output");
+        for (auto* t : {&position, &step})
+            if (overlaps(*t, *pending) || overlaps(*t, *emitted))
+                throw std::invalid_argument("session counter overlaps token");
+    }
+    detail::prime_session_launch(position, step, first, pending, emitted, stream);
+}
+
 } // namespace ninferno::ops

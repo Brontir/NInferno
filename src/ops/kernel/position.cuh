@@ -64,4 +64,11 @@ __global__ void mtp_final_ids_kernel(const int* current, const int* bonus, int* 
     if (i < count) shifted[i] = i + 1 < count ? current[i + 1] : bonus[0];
 }
 
+__global__ void prime_session_kernel(int* position, int* step, int first, const int* pending,
+                                     int* emitted) {
+    position[0] = first;
+    step[0]     = pending ? 1 : 0;
+    if (pending) emitted[0] = pending[0];
+}
+
 } // namespace ninferno::ops

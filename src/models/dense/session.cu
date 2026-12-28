@@ -358,8 +358,7 @@ std::vector<std::int32_t> Session::decode(std::int32_t count) {
     const cudaStream_t s = m.device.stream;
     Tensor pos           = m.i32(m.position, 1);
     Tensor step          = m.i32(m.step, 1);
-    ops::set_i32_scalar(pos, position_, s);
-    ops::set_i32_scalar(step, 0, s);
+    ops::prime_session(pos, step, position_, nullptr, nullptr, s);
     if (m.options.eager_decode) {
         m.device.synchronize();
         for (std::int32_t i = 0; i < count; ++i) {

@@ -274,6 +274,26 @@ int test_f4() {
     return bad;
 }
 
+int test_f5() {
+    int bad = 0;
+    for (bool spec : {false, true}) {
+        auto buf = to_device(std::vector<int>{7, 4, 9137, -17});
+        Tensor x(buf.p, DType::I32, {4});
+        auto p = x.slice(0, 0, 1), step = x.slice(0, 1, 1), pending = x.slice(0, 2, 1),
+             first = x.slice(0, 3, 1);
+        ops::prime_session(p, step, 9432, spec ? &pending : nullptr, spec ? &first : nullptr,
+                           nullptr);
+        cuda_synchronize();
+        bad += verify_exact("session counters", from_device<int>(buf.p, 4),
+                            std::vector<int>{9432, int(spec), 9137, spec ? 9137 : -17});
+        try {
+            ops::prime_session(p, step, 2, &pending, &step, nullptr);
+            ++bad;
+        } catch (const std::invalid_argument&) {}
+    }
+    return bad;
+}
+
 } // namespace
 
 int main() {
@@ -292,6 +312,7 @@ int main() {
     failures += test_f2();
     failures += test_f3();
     failures += test_f4();
+    failures += test_f5();
     failures += fill_case(1, 0);
     failures += fill_case(6, 262144);
     failures += fill_case(1024, 131072);

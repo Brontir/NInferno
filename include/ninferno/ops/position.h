@@ -102,4 +102,11 @@ void offset_i32_immediate(const Tensor& source, int delta, Tensor& destination,
 void mtp_final_ids(const Tensor& current, const Tensor& bonus, Tensor& shifted,
                    cudaStream_t stream);
 
+
+// Start a decode call at first, with zero emitted tokens or the pending
+// speculative token emitted at slot zero. Every tensor is a distinct
+// I32 scalar. Pass both optional ports together.
+void prime_session(Tensor& position, Tensor& step, int first, const Tensor* pending,
+                   Tensor* emitted, cudaStream_t stream);
+
 } // namespace ninferno::ops

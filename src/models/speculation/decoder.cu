@@ -1,7 +1,7 @@
 #include "models/speculation/decoder.h"
 
 #include "ninferno/ops/argmax.h"
-#include "ninferno/ops/scalar.h"
+#include "ninferno/ops/position.h"
 
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
@@ -192,11 +192,9 @@ std::vector<std::int32_t> Decoder::speculate(std::int32_t rounds, std::int32_t& 
     const cudaStream_t s = device_.stream;
     Tensor pos(state_.position, DType::I32, {1});
     Tensor step(state_.step, DType::I32, {1});
-    ops::set_i32_scalar(pos, position, s);
-    // The pending token (drawn by the prefill or the previous round) is emitted first.
-    CUDA_CHECK(cudaMemcpyAsync(state_.out_tokens, state_.token, sizeof(std::int32_t),
-                               cudaMemcpyDeviceToDevice, s));
-    ops::set_i32_scalar(step, 1, s);
+    Tensor seed_token(state_.token, DType::I32, {1});
+    Tensor first(state_.out_tokens, DType::I32, {1});
+    ops::prime_session(pos, step, position, &seed_token, &first, s);
     // The round is captured before the first one runs, not in the middle of a sequence.
     auto& graph = round_graph(deepest_, profile && trace != nullptr);
     if (trace != nullptr) {
@@ -235,10 +233,9 @@ std::vector<std::int32_t> Decoder::verify_drafts(NgramRound& lookup,
     lookup.stage(drafts);
     Tensor pos(state_.position, DType::I32, {1});
     Tensor step(state_.step, DType::I32, {1});
-    ops::set_i32_scalar(pos, position, s);
-    CUDA_CHECK(cudaMemcpyAsync(state_.out_tokens, state_.token, sizeof(std::int32_t),
-                               cudaMemcpyDeviceToDevice, s));
-    ops::set_i32_scalar(step, 1, s);
+    Tensor seed_token(state_.token, DType::I32, {1});
+    Tensor first(state_.out_tokens, DType::I32, {1});
+    ops::prime_session(pos, step, position, &seed_token, &first, s);
     graph.launch(s);
     auto out = collect(position);
     pending  = out.back();

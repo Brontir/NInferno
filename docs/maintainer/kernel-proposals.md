@@ -2347,3 +2347,22 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 2.273 → 0.868 | 2.454 → 1.147 | 2.413× | 2.139× |
 
 - **Decision.** Only the final alignment window with at least two IDs uses the new kernel. Distinct alignment spans, a one-column suffix and intermediate chunks keep their existing transfer paths.
+
+### W3F05. Prime session decode counters and the pending speculative token together
+- **Regime and cost law.** Dense and Gemma 4 session decode and standalone speculative decode. The same setup currently launches two scalar writers and, with speculation, copies the pending token between them. Initialize both counters and optionally snapshot the pending token in a single launch.
+- **Frozen prediction.** 1.4–2.6×, one-token device seed with and without a pending token. Exclude round work. Check multiple invocations preserve the pending token.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 2.452× geometric mean over 14 GPU and shape pairs. Minimum 1.963×. Compare against both individual scalar writes and the additional D2D pending-token copy on speculative calls. Exclude all forward and sampling work.
+- **Method.** Direct stream submissions, including launch costs. Use 64 repetitions below 64 columns, 20 below 256 and 8 otherwise. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | Ordinary in μs | Speculative in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 3090 | 2.923 → 1.466 | 4.471 → 1.599 | 2.362× | 1.994× |
+| RTX 4060 Ti | 2.287 → 1.153 | 3.525 → 1.259 | 2.357× | 1.983× |
+| RTX 4070 Ti | 2.219 → 1.122 | 3.459 → 1.224 | 2.364× | 1.978× |
+| RTX 4070 Ti SUPER | 3.333 → 1.684 | 5.372 → 1.651 | 2.537× | 1.979× |
+| RTX 4090 | 2.394 → 1.211 | 3.721 → 1.321 | 2.360× | 1.978× |
+| RTX 5070 Ti | 1.690 → 0.861 | 2.906 → 0.850 | 2.590× | 1.963× |
+| RTX 5090 | 1.719 → 0.869 | 2.987 → 0.868 | 2.609× | 1.979× |
+
+- **Decision.** Keep one setup launch outside graph replay. A plain session leaves the token ports absent, a speculative call supplies both. The state advanced by the captured rounds is unchanged.
