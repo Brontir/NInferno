@@ -215,7 +215,9 @@ public:
         last_targets_evaluated_ = targets_evaluated;
         if (!incumbent) { return std::nullopt; }
         std::optional<CapturePressurePlan> pressure = session.seal(std::move(*incumbent->assessed));
-        if (!pressure) { throw std::logic_error("selected capture target could not be sealed"); }
+        if (!pressure) {
+            throw std::logic_error("selected capture target could not be sealed");
+        }
         return Result{
             .pressure                = std::move(*pressure),
             .owner_outcomes          = std::move(incumbent->owner_outcomes),
@@ -464,8 +466,8 @@ private:
         add_threshold(portfolio.private_transition_loss);
         add_threshold(immediate);
         std::uint64_t target_value = portfolio.target_public_value;
-        if (portfolio.private_transition_gain >
-            std::numeric_limits<std::uint64_t>::max() - target_value) {
+        if (portfolio.private_transition_gain > std::numeric_limits<std::uint64_t>::max() -
+                                                    target_value) {
             target_value = std::numeric_limits<std::uint64_t>::max();
             saturated    = true;
         } else {
