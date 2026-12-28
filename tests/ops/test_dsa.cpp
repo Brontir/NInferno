@@ -245,6 +245,9 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
 
 int main() {
     if (cuda_unavailable()) return 0;
+    run_case(4096, 3, 2048, 151U);
+    run_case(8192, 2, 2048, 157U);
+    run_case(8193, 2, 2048, 163U, false, true);
     run_case(40, 3, 64, 11U);                  // every column sees at most top_k keys: all of them
     run_case(65, 1, 64, 13U);                  // one key beyond the selection threshold
     run_case(1025, 2, 1, 17U);                 // a single winner across tiles

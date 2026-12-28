@@ -2350,3 +2350,25 @@ five tiles. No end-to-end inference measurements.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3F20. Retain the working score row across DSA histogram passes
+- **Regime and cost law.** Each query block currently runs up to five global passes over a score row. Cache order keys in registers, pack the four shifts around this shared data and retain stable positions. Use the existing histogram and cutoff and compare to the strongest W2 selector. Also test whether closing an exact prefix improves the cached path.
+- **Frozen prediction.** 1.15–1.6× for score rows of 2K–16K keys, where 2–16 values fit per thread. Keep the existing selector for larger rows or register pressure. Include equal scores, coarse buckets, broad exponents and ordinary floating scores.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Follow-up prediction.** A much shorter occupied prefix than the host envelope left unused comparisons and too few resident CTAs in the 16-word version. Select bounded four- or eight-word windows from the row length, test a 2049-key prefix under the larger envelopes again. Expect at least 1.10× below 8192 occupied keys without harming long generic calls.
+- **Observed.** 1.177× geometric mean over 648 GPU and shape pairs. Minimum 0.997×. Before is the complete published selector at 147dff5a5. After keeps its exact set and order contracts. The columns use n, n−1, … visible keys, K=2048. Score generation and subsequent sparse attention are excluded.
+- **Method.** CUDA Graph replays with six calls per sample in the active range. Four generated score families include random normal, identical, quantized and broad-exponent inputs. Every active envelope, batch and distribution has one counted result. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | 4096 keys T1 normal in μs | 8192 keys T32 flat in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 12.203 → 10.199 | 36.011 → 34.729 | 1.136× | 1.016× |
+| RTX 2080 Ti | 8.987 → 7.640 | 26.257 → 25.899 | 1.119× | 0.997× |
+| RTX 3090 | 8.360 → 6.691 | 13.141 → 10.203 | 1.203× | 1.105× |
+| RTX 4060 Ti | 6.229 → 5.033 | 9.895 → 7.912 | 1.199× | 1.080× |
+| RTX 4070 Ti | 6.304 → 4.980 | 9.836 → 7.595 | 1.209× | 1.110× |
+| RTX 4070 Ti SUPER | 6.315 → 5.067 | 9.984 → 7.680 | 1.201× | 1.103× |
+| RTX 4090 | 6.296 → 5.013 | 9.728 → 7.467 | 1.193× | 1.094× |
+| RTX 5070 Ti | 5.061 → 4.355 | 8.984 → 7.144 | 1.176× | 1.051× |
+| RTX 5090 | 5.167 → 4.483 | 9.256 → 7.217 | 1.165× | 1.057× |
+
+- **Decision.** Apply with K≥2048 and K < max_keys ≤ 8192. The two-tile minimum and row-based staging avoid the unused register windows that slowed small K under overestimated envelopes. Declined controls, including pre-gate trials at 1025 keys, reached 0.926× in the final suite. An earlier fixed 16-word version fell to 0.528× on a much shorter occupied prefix, so it was dropped.
