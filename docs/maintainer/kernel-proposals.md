@@ -13796,3 +13796,31 @@ smoke prompts. This does not resolve the distribution shift.
   A tree at every width fell to 0.71x on narrow controls. Deferred score gathering
   hurt top-2 beyond 512 experts, so only 16 or fewer slots defer it. All finite,
   tied, non-finite, bias, scale, job, ticket and stable-order checks passed.
+
+### W3S16 (2026-12-28) — distributed generic MoE job planning
+
+- **Regime.** Generic MoE plan with large expert domains. Preserve full 32-bit job
+  and assignment offsets independently for long prefill calls.
+- **Counted law.** Warp 0 reads each per-expert count twice for its two scans. Spread
+  the contiguous expert intervals over the whole CTA, keep counts in registers and
+  publish each expert's jobs alongside its exclusive offsets.
+- **Frozen gate.** Expect 1.3x for 256+ experts, >=1.05x group median there and no
+  repeated >2% control loss at smaller expert counts. Require exact ordered job and
+  assignment tables including tail widths and partially filled jobs.
+- **Follow-up before retest.** Full warp reductions were slower on small domains
+  in control runs. Try direct exclusive accumulation across at most four active
+  warps, retaining the distributed scan on larger domains. Keep full-width sums.
+- Four-warp accumulation retained small-domain losses. Keep the existing plan for
+  up to four experts per lane in warp zero, distributed prefixes beyond that.
+- A device branch around the old scan changes its generated instructions. Keep
+  the current plan in a separate specialization for small and fused controls.
+- Selection of the distributed plan at five to seven active warps gave five
+  repeatable losses at 192 experts on Turing. Narrow dispatch to the original
+  >=256 expert target, eight full warps, and recheck adjacent controls.
+- **Measured.** Four ABBA runs on nine GPUs from GV100 through Blackwell. For standalone
+  plans with 256+ experts, 2164/2440 cells reached 1.05x, median 1.122x (1.004–2.538x),
+  short of the 1.3x estimate. All 2304 small or fused controls had a 1.000x median
+  (range 0.965–1.037x), with no >2% loss sustained across four runs. On host, verified
+  every inverse slot, token, job, ticket and tail in assignment order, including over
+  65,535 assignments. Publishing the jobs before the shared-memory barrier serialized
+  long, skewed runs and fell to 0.83x. Keeping the separate job loop solved that issue.

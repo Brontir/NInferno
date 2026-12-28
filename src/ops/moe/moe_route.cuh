@@ -314,13 +314,90 @@ __device__ __forceinline__ void select_token(const SelectArgs& a, int token, int
     }
 }
 
+// One or two adjacent experts per thread. Keep each expert's two totals in registers
+// until it can publish the offsets, with one full-width prefix per warp in shared memory.
+template <int Warps, int Experts>
+__device__ __forceinline__ void plan_experts(const PlanArgs& a, int* base, int* offsets,
+                                             int* job_offsets, int tid) {
+    static_assert(Warps <= 32);
+    const int E    = a.experts;
+    const int lane = tid & 31, warp = tid >> 5;
+    int count[Experts] = {}, jobs[Experts] = {};
+    int slots = 0, njobs = 0;
+#pragma unroll
+    for (int i = 0; i < Experts; ++i) {
+        const int e = tid * Experts + i;
+        if (e < E) {
+            int running = 0;
+#pragma unroll
+            for (int w = 0; w < Warps; ++w) {
+                const int c     = base[w * E + e];
+                base[w * E + e] = running;
+                running += c;
+            }
+            count[i] = running;
+            jobs[i]  = (running + a.job_columns - 1) / a.job_columns;
+            slots += count[i];
+            njobs += jobs[i];
+        }
+    }
+    int start = slots, job = njobs;
+#pragma unroll
+    for (int o = 1; o < 32; o <<= 1) {
+        const int x = __shfl_up_sync(0xffffffffu, start, o);
+        const int y = __shfl_up_sync(0xffffffffu, job, o);
+        if (lane >= o) {
+            start += x;
+            job += y;
+        }
+    }
+    const int active = (E + 32 * Experts - 1) / (32 * Experts);
+    int before = 0, prior = 0;
+    if (E > 32) {
+        if (lane == 31 && warp < active) {
+            offsets[warp]     = start;
+            job_offsets[warp] = job;
+        }
+        __syncthreads();
+        // Reduce totals of the earlier warps. Wait until all reads finish before
+        // reusing the slots array for final per-expert offsets.
+        before = lane < warp && lane < active ? offsets[lane] : 0;
+        prior  = lane < warp && lane < active ? job_offsets[lane] : 0;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        before = __reduce_add_sync(0xffffffffu, before);
+        prior  = __reduce_add_sync(0xffffffffu, prior);
+#else
+#    pragma unroll
+        for (int d = 16; d > 0; d >>= 1) {
+            before += __shfl_xor_sync(0xffffffffu, before, d);
+            prior += __shfl_xor_sync(0xffffffffu, prior, d);
+        }
+#endif
+        __syncthreads();
+    }
+    if (lane == 31 && warp == active - 1) *a.job_total = prior + job;
+    start += before - slots;
+    job += prior - njobs;
+#pragma unroll
+    for (int i = 0; i < Experts; ++i) {
+        const int e = tid * Experts + i;
+        if (e < E) {
+            offsets[e]     = start;
+            job_offsets[e] = job;
+            start += count[i];
+            job += jobs[i];
+        }
+    }
+    __syncthreads();
+}
+
 // The plan does not depend on the warp count: an expert's slots follow the assignment order
 // whatever range each warp walks.
 // One CTA of Warps warps. Warp w owns a contiguous range of assignments. (1) counts per (warp,
 // expert); (2) each expert's slots start at offsets[e] and warp w's share of them at offsets[e] +
 // base[w][e]; (3) every warp walks its range in order and hands out slots, so an expert's slots
 // follow the assignment order.
-template <int Warps>
+template <int Warps, bool Distributed = false>
 __device__ __forceinline__ void plan_body(const PlanArgs& a, int* plan_smem) {
     const int E      = a.experts;
     int* base        = plan_smem;             // [Warps][E]
@@ -340,48 +417,56 @@ __device__ __forceinline__ void plan_body(const PlanArgs& a, int* plan_smem) {
     __syncthreads();
     for (int x = lo + lane; x < hi; x += 32) atomicAdd(&base[warp * E + a.ids[x]], 1);
     __syncthreads();
-    for (int e = tid; e < E; e += blockDim.x) {
-        int running = 0;
-        for (int w = 0; w < Warps; ++w) {
-            const int c     = base[w * E + e];
-            base[w * E + e] = running;
-            running += c;
-        }
-        offsets[e]     = running;                                       // the total until the scan
-        job_offsets[e] = (running + a.job_columns - 1) / a.job_columns; // jobs, likewise
-    }
-    __syncthreads();
-    // Exclusive scans over the experts, by warp 0: lane l owns a contiguous run of experts.
-    if (warp == 0) {
-        const int per = (E + 31) / 32;
-        const int b   = min(E, lane * per);
-        const int end = min(E, b + per);
-        int slots = 0, jobs = 0;
-        for (int e = b; e < end; ++e) {
-            slots += offsets[e];
-            jobs += job_offsets[e];
-        }
-        int slot_prefix = slots, job_prefix = jobs;
-        for (int o = 1; o < 32; o <<= 1) {
-            const int s = __shfl_up_sync(0xffffffffU, slot_prefix, o);
-            const int j = __shfl_up_sync(0xffffffffU, job_prefix, o);
-            if (lane >= o) {
-                slot_prefix += s;
-                job_prefix += j;
+    if constexpr (!Distributed) {
+        for (int e = tid; e < E; e += blockDim.x) {
+            int running = 0;
+            for (int w = 0; w < Warps; ++w) {
+                const int c     = base[w * E + e];
+                base[w * E + e] = running;
+                running += c;
             }
+            offsets[e]     = running; // the total until the scan
+            job_offsets[e] = (running + a.job_columns - 1) / a.job_columns; // jobs, likewise
         }
-        int slot_at = slot_prefix - slots;
-        int job_at  = job_prefix - jobs;
-        for (int e = b; e < end; ++e) {
-            const int s = offsets[e], j = job_offsets[e];
-            offsets[e]     = slot_at;
-            job_offsets[e] = job_at;
-            slot_at += s;
-            job_at += j;
+        __syncthreads();
+        // Exclusive scans over the experts, by warp 0: lane l owns a contiguous run of experts.
+        if (warp == 0) {
+            const int per = (E + 31) / 32;
+            const int b   = min(E, lane * per);
+            const int end = min(E, b + per);
+            int slots = 0, jobs = 0;
+            for (int e = b; e < end; ++e) {
+                slots += offsets[e];
+                jobs += job_offsets[e];
+            }
+            int slot_prefix = slots, job_prefix = jobs;
+            for (int o = 1; o < 32; o <<= 1) {
+                const int s = __shfl_up_sync(0xffffffffU, slot_prefix, o);
+                const int j = __shfl_up_sync(0xffffffffU, job_prefix, o);
+                if (lane >= o) {
+                    slot_prefix += s;
+                    job_prefix += j;
+                }
+            }
+            int slot_at = slot_prefix - slots;
+            int job_at  = job_prefix - jobs;
+            for (int e = b; e < end; ++e) {
+                const int s = offsets[e], j = job_offsets[e];
+                offsets[e]     = slot_at;
+                job_offsets[e] = job_at;
+                slot_at += s;
+                job_at += j;
+            }
+            if (lane == 31) *a.job_total = job_prefix;
         }
-        if (lane == 31) *a.job_total = job_prefix;
+        __syncthreads();
+    } else {
+        static_assert(kMaxExperts <= Warps * 64);
+        if (E <= Warps * 32)
+            plan_experts<Warps, 1>(a, base, offsets, job_offsets, tid);
+        else
+            plan_experts<Warps, 2>(a, base, offsets, job_offsets, tid);
     }
-    __syncthreads();
     // The job list: expert e's slots cut into runs of job_columns.
     const int width = a.job_columns;
     for (int e = tid; e < E; e += blockDim.x) {

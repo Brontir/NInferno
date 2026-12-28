@@ -70,12 +70,71 @@ void check_select(DeviceContext& device, int experts, int k, bool sigmoid) {
     }
 }
 
+void check_plan(DeviceContext& device, int experts, int tokens) {
+    constexpr int k = 8, width = 7;
+    const int n    = tokens * k;
+    const int jobs = moe::max_jobs(n, experts, width);
+    std::vector<std::vector<int>> by_expert(experts);
+    std::vector<int> ids(n);
+    for (int i = 0; i < n; ++i) {
+        // Concentrate half of the assignments, with tail experts and partial jobs.
+        const int t = i / k;
+        const int e = ((t % 2 == 0 ? 0 : t * 13) + i % k) % experts;
+        ids[i]      = e;
+        by_expert[e].push_back(i);
+    }
+    std::vector<int> slots(n), packed(n), job_expert(jobs, -1), job_begin(jobs, -1),
+        job_count(jobs, -1);
+    int slot = 0, total = 0;
+    for (int e = 0; e < experts; ++e) {
+        const auto& orders = by_expert[e];
+        const int size     = static_cast<int>(orders.size());
+        for (int j = 0; j < size; j += width) {
+            job_expert[total]  = e;
+            job_begin[total]   = slot + j;
+            job_count[total++] = std::min(width, size - j);
+        }
+        for (const int x : orders) {
+            slots[x]       = slot;
+            packed[slot++] = x / k;
+        }
+    }
+    auto input = to_device(ids);
+    DeviceBuffer output((2 * n + 3 * jobs + 1) * sizeof(int));
+    output.fill(0xff);
+    moe::PlanArgs p;
+    p.ids          = static_cast<int*>(input.p);
+    p.assignments  = n;
+    p.top_k        = k;
+    p.experts      = experts;
+    p.job_columns  = width;
+    p.slot_of      = static_cast<int*>(output.p);
+    p.packed_token = p.slot_of + n;
+    p.job_expert   = p.packed_token + n;
+    p.job_begin    = p.job_expert + jobs;
+    p.job_count    = p.job_begin + jobs;
+    p.job_total    = p.job_count + jobs;
+    moe::launch_plan(p, device.stream);
+    CUDA_CHECK(cudaStreamSynchronize(device.stream));
+    if (from_device<int>(p.slot_of, n) != slots || from_device<int>(p.packed_token, n) != packed ||
+        from_device<int>(p.job_expert, jobs) != job_expert ||
+        from_device<int>(p.job_begin, jobs) != job_begin ||
+        from_device<int>(p.job_count, jobs) != job_count ||
+        from_device<int>(p.job_total, 1)[0] != total) {
+        throw std::runtime_error("incorrect MoE job or stable slot map");
+    }
+}
+
 } // namespace
 
 int main() {
     try {
         if (cuda_unavailable()) return 77;
         DeviceContext device;
+        for (int e : {255, 256, 257, 512, 513, 640}) {
+            check_plan(device, e, 19);
+            check_plan(device, e, 8193);
+        }
         for (int e : {32, 64, 65, 128, 129, 256, 257, 384, 512, 513, 1024}) {
             for (int k : {1, 2, 8, 32}) {
                 check_select(device, e, k, false);

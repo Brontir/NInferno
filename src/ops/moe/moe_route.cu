@@ -39,9 +39,10 @@ __global__ __launch_bounds__(kSelectWarps * 32) void select_kernel(SelectArgs a)
     select_token_lanes<PerLane, true>(a, token, lane);
 }
 
+template <bool Distributed>
 __global__ __launch_bounds__(kPlanWarps * 32) void plan_kernel(PlanArgs a) {
     extern __shared__ int plan_smem[];
-    plan_body<kPlanWarps>(a, plan_smem);
+    plan_body<kPlanWarps, Distributed>(a, plan_smem);
 }
 
 // A call of at most kPlanWarps tokens selects and plans in one CTA, one launch fewer: warp t
@@ -212,8 +213,15 @@ std::size_t plan_shared_bytes(int experts) {
 void launch_plan(const PlanArgs& args, cudaStream_t stream) {
     const std::size_t smem = plan_shared_bytes(args.experts);
     static ::ninferno::PerDevice<bool> attribute;
-    ::ninferno::allow_dynamic_smem(attribute, plan_kernel, static_cast<int>(kPlanSharedCeiling));
-    plan_kernel<<<1, kPlanWarps * 32, smem, stream>>>(args);
+    // Eight full warps of experts amortize the cross-warp scan. Smaller plans
+    // fit the default shared-memory limit and retain the one-warp scan.
+    if (args.experts >= 256) {
+        ::ninferno::allow_dynamic_smem(attribute, plan_kernel<true>,
+                                       static_cast<int>(kPlanSharedCeiling));
+        plan_kernel<true><<<1, kPlanWarps * 32, smem, stream>>>(args);
+    } else {
+        plan_kernel<false><<<1, kPlanWarps * 32, smem, stream>>>(args);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
