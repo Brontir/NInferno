@@ -13,3 +13,7 @@
 86 a9e2d3338fc84a9b9808229aa7fa212800e00e41ef5a93041b3fbded7013656a  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
 89 edec4ca82f7fef1277eea9b2e8fca3b1bbbcc846e564b9a89cfe0a461a12c52f  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
 120 ba009b655171ce2d841b1333e67c19890a7d6ff36b5564a1d1e1c799208f13ce  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
+75 9c82d5e40e551e0be0868c0d8c5fdfa319095288a8d1dd4e872fd70de6e8adcf  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
+86 3d252ad75b07fb516d30ba3f7e1d2d66412ad7b1f046d0fa4b05f542a548c5ff  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
+89 0aca00b4716e0e6940a677e2f0e68eff6730d4db999d2d95df2bd4e34fdbbaeb  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
+120 43f113b0dddeacfd1bc9ee2bff007d6206d497aa42b6372c093f0984aff2bb4d  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.

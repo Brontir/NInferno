@@ -403,6 +403,13 @@ int full_append_case(int kv_heads, KvCacheStorage storage, int tokens = 3) {
         host_k[full_input_index(i, 0, 0, kv_heads)]              = 0.0f;
         host_v[full_input_index(kFullGroup + i, 0, 0, kv_heads)] = 0.0f;
     }
+    if (storage == KvCacheStorage::Nvfp4Group16) {
+        // An impulse transforms to constant groups. Alternating signs exercise
+        // both signs of the same represented magnitude.
+        for (int d = 0; d < kFullHeadDim; ++d) {
+            host_k[full_input_index(d, 1, 0, kv_heads)] = d == 1 ? 24.0f : 0.0f;
+        }
+    }
     if (storage == KvCacheStorage::Fp8E4M3Row256) {
         for (int d = 0; d < kFullHeadDim; ++d) {
             host_k[full_input_index(d, 0, 0, kv_heads)] = 0.0f;
