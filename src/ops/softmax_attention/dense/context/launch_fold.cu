@@ -62,7 +62,7 @@ void context_fold_launch(const Tensor& q, const Tensor& query_k, const Tensor& q
                               stream);
     dispatch_tokens<ContextQueryD128>(q.ne[2], kOp, [&]<int Tokens, int>() {
         using Geo = ContextQueryD128;
-        context_fold_query_kernel<Geo, Tokens><<<dim3(Tokens, q.ne[3]), 256, 0, stream>>>(
+        context_fold_query_kernel<Geo, Tokens><<<dim3(Tokens, q.ne[3], 4), 64, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(q.data),
             static_cast<const std::int32_t*>(context_lengths.data),
             static_cast<const std::int32_t*>(valid_columns.data), fold.window,

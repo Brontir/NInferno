@@ -68,7 +68,8 @@ struct FoldFarPolicy : ContextAttentionPolicy<Geometry> {
 };
 
 // The far memory's queries: each query row (rotated at its position p) turned by -shared, so it
-// reads an unrotated key at distance p - shared. One CTA a (token, batch), a thread a (head, pair).
+// reads an unrotated key at distance p - shared. One CTA owns eight heads of one query row.
+// The two warps compute one phase per coordinate pair and reuse it across those heads.
 template <class Geo, int Tokens>
 __global__ void context_fold_query_kernel(const __nv_bfloat16* __restrict__ q,
                                           const std::int32_t* __restrict__ context_length,
@@ -81,16 +82,26 @@ __global__ void context_fold_query_kernel(const __nv_bfloat16* __restrict__ q,
         (static_cast<std::int64_t>(batch) * Tokens + token) * Geo::Hq * Geo::D;
     const double shared =
         static_cast<double>(context_length[batch] - window - valid_columns[batch]);
-    for (int item = static_cast<int>(threadIdx.x); item < Geo::Hq * Half; item += blockDim.x) {
-        const int head = item / Half;
-        const int pair = item - head * Half;
-        float s, c;
-        rope_angle_sincos(-shared * kDflashRopeInvFrequency[pair], &s, &c);
-        const std::int64_t at = base_index + static_cast<std::int64_t>(head) * Geo::D + pair;
+    static_assert(Half == 64 && Geo::Hq == 32);
+    constexpr int heads      = 8;
+    const int pair           = threadIdx.x;
+    const int first          = blockIdx.z * heads;
+    const std::int64_t start = base_index + first * Geo::D + pair;
+    float s, c;
+    rope_angle_sincos(-shared * kDflashRopeInvFrequency[pair], &s, &c);
+#pragma unroll
+    for (int j = 0; j < heads; ++j) {
+        const auto at         = start + j * Geo::D;
         const float x         = __bfloat162float(q[at]);
         const float y         = __bfloat162float(q[at + Half]);
+        // Match the native multiply-add contraction of the original loop.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+        const float rotated = __fmaf_rn(y, c, __fmul_rn(x, s));
+#else
+        const float rotated = __fmaf_rn(x, s, __fmul_rn(y, c));
+#endif
         q_far[at]             = __float2bfloat16(x * c - y * s);
-        q_far[at + Half]      = __float2bfloat16(y * c + x * s);
+        q_far[at + Half]      = __float2bfloat16(rotated);
     }
 }
 
