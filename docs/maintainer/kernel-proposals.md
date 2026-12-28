@@ -3922,6 +3922,72 @@ KV, FP64 key normalization, selection and attention. No inference speed claim.
 | RTX 5090 | 26.336 | 14.108 | 1.867× | 1.340× | 240/240 |
 | Active | 44.632 | 22.074 | 2.022× | 1.311× | 2160/2160 |
 | Control | 1.176 | 1.102 | 1.067× | 0.967× | 267/720 |
+### AU. Share the rotary coefficients between the two halves of a D256 head
+- **Regime.** Fused text Q/K RMSNorm and RoPE, D = 256, R = 64, one-dimensional positions,
+  theta 1e7 and epsilon 1e-6. Qwen's 24+4 and 16+2 heads, T = 1 to 256 on RTX 5090,
+  5070 Ti and 3090. The dispatch and the three separate calls past its bound stay as they are.
+- **Weight.** One warp a head in each full attention layer. The RTX 5090 sweep in
+  `src/models/qwen3_5/execution/attention.cpp` puts the fused Op 22 to 52 % ahead to 256
+  tokens and up to 22 % behind at 1024. This proposal concerns the fused Op alone.
+- **Law.** A head reads and writes 1024 bytes besides the shared gain vector. In a warm graph
+  the two lanes that rotate one pair of BF16x2 values each take both angles. That is 64
+  `sincosf` evaluations for 32 angles, two constant reads of 16 distinct addresses apiece.
+  The baseline `be4cf0f8b` (CUDA 13.1, sm_120a and sm_86, 24+4, `cuobjdump -sass`) has two
+  separate range reductions, with the second constant read after the first reduction's join.
+  Of about 220 warp instructions on the short reduction path, about 30 to 40 are the second
+  reduction and polynomials. Issue and this dependency chain are the opportunity. The launch,
+  norm and loads stay, and a narrow grid spends most of its time on them.
+- **Variant.** Load a pair of frequencies together. The low lane computes sine and cosine of
+  the first, the high lane of the second. Two warp exchanges give both lanes all four values.
+  Same frequencies, `sincosf`, RMS reduction, BF16 rounding and rotation. No CTA barrier.
+- **Prediction (frozen 2026-12-27).** Fused graph time over baseline at both geometries on each
+  board, allowing for the fixed part of the call and two extra exchanges. T = 1, 4 and 16
+  0.94–1.01, T = 64 0.89–1.01, T = 128 and 256 0.82–0.98. No change to D128 or split time.
+- **Prototype.** ABBA on the same toolchain, `ninferno_rmsnorm_rope_bench --crossover
+  --geometries 16+2,24+4 --tokens 1,4,16,64,128,256 --graph-reps 64 --warmup 20 --repeat 100`.
+  Compare `fused_us` and report each cell, including the split control.
+- **Cost.** Two shuffles, no additional kernel or scratch. Check registers and spills.
+- **Acceptance / refutation (frozen).** Require at least 1.05x on the geometric mean of the
+  T = 128 and 256 cells of the two target geometries on at least one board, at least half the
+  minimum forecast gain in each of those cells there, and no repeatable regression over 2 %
+  on any board. Require FP64 agreement and byte equality against the split calls in
+  `ninferno_rmsnorm_rope_test`, including graph replay and the other head counts.
+- **Method.** RTX cards, Release, CUDA 13.4, ABBA vs `be4cf0f8b`. Each time is the mean
+  of two runs per build. Each run takes the minimum of three graph timings.
+- **A/B.** Fused call in us per geometry, including launch. The geometric mean
+  of split control speedups by board was 1.003, 1.004, 0.999 and 0.999.
+
+| GPU | Shape | 1 | 4 | 16 | 64 | 128 | 256 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 3090 | 16+2 | 2.17 → 1.90 | 2.05 → 1.86 | 2.35 → 2.11 | 3.05 → 2.67 | 4.05 → 3.26 | 5.78 → 4.83 |
+| 3090 | 24+4 | 2.09 → 1.89 | 2.10 → 1.90 | 2.42 → 2.18 | 3.62 → 3.13 | 4.89 → 3.93 | 10.22 → 9.41 |
+| 4060 Ti | 16+2 | 1.58 → 1.38 | 1.59 → 1.39 | 1.91 → 1.66 | 3.08 → 2.42 | 4.65 → 3.84 | 7.45 → 5.98 |
+| 4060 Ti | 24+4 | 1.53 → 1.39 | 1.63 → 1.47 | 2.09 → 1.86 | 4.04 → 3.35 | 6.30 → 5.08 | 11.06 → 8.70 |
+| 5070 Ti | 16+2 | 1.50 → 1.37 | 1.50 → 1.37 | 1.61 → 1.43 | 2.04 → 1.82 | 2.87 → 2.36 | 4.33 → 3.79 |
+| 5070 Ti | 24+4 | 1.53 → 1.40 | 1.53 → 1.37 | 1.76 → 1.53 | 2.65 → 2.23 | 4.54 → 3.46 | 5.82 → 5.29 |
+| 5090 | 16+2 | 1.52 → 1.38 | 1.57 → 1.41 | 1.54 → 1.40 | 1.85 → 1.64 | 2.09 → 1.81 | 2.88 → 2.34 |
+| 5090 | 24+4 | 1.57 → 1.41 | 1.60 → 1.44 | 1.67 → 1.41 | 2.15 → 1.80 | 2.60 → 2.28 | 3.62 → 3.14 |
+
+
+Split control (same geometry, positions and token counts), us.
+
+| GPU | Shape | 1 | 4 | 16 | 64 | 128 | 256 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 3090 | 16+2 | 4.03 → 4.03 | 4.08 → 4.08 | 4.66 → 4.66 | 5.12 → 5.12 | 5.69 → 5.66 | 6.53 → 6.51 |
+| 3090 | 24+4 | 4.13 → 4.11 | 4.20 → 4.18 | 5.03 → 5.01 | 5.69 → 5.66 | 6.37 → 6.34 | 11.78 → 11.79 |
+| 4060 Ti | 16+2 | 3.17 → 3.06 | 3.18 → 3.07 | 3.46 → 3.47 | 3.98 → 3.98 | 4.92 → 4.93 | 7.20 → 7.21 |
+| 4060 Ti | 24+4 | 3.10 → 3.10 | 3.11 → 3.12 | 3.72 → 3.73 | 4.53 → 4.53 | 5.68 → 5.70 | 8.88 → 8.89 |
+| 5070 Ti | 16+2 | 3.00 → 3.02 | 3.05 → 3.06 | 3.49 → 3.49 | 3.80 → 3.80 | 4.20 → 4.22 | 5.29 → 5.28 |
+| 5070 Ti | 24+4 | 3.06 → 3.05 | 3.10 → 3.10 | 3.81 → 3.78 | 4.20 → 4.22 | 4.83 → 4.83 | 6.22 → 6.25 |
+| 5090 | 16+2 | 2.99 → 3.01 | 3.11 → 3.11 | 3.62 → 3.62 | 3.97 → 3.97 | 4.15 → 4.13 | 4.66 → 4.68 |
+| 5090 | 24+4 | 3.07 → 3.08 | 3.19 → 3.17 | 3.89 → 3.90 | 4.32 → 4.29 | 4.63 → 4.64 | 5.38 → 5.44 |
+
+- **Decision.** Keep. Geometric mean speedups over the four T=128 and 256 cells
+  were 1.190, 1.242, 1.190 and 1.170. The small calls gained more than predicted.
+  The original estimate charged too much fixed cost. The code also avoids a redundant frequency fetch.
+  The independent and byte
+  checks passed. Nsight Systems confirmed the fused calls on Qwen4 35B (16+2)
+  and Qwen3.8 27B (24+4).
 
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
