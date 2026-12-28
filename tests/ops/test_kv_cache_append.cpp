@@ -1648,6 +1648,8 @@ int main(int argc, char** argv) {
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 128);
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 129);
     failures += full_append_case(2, KvCacheStorage::Nvfp4Group16, 129);
+    failures += full_append_case(2, KvCacheStorage::Fp8KeyNvfp4Value, 127);
+    failures += full_append_case(2, KvCacheStorage::Fp8KeyNvfp4Value, 128);
     failures += full_append_case(2, KvCacheStorage::Fp8KeyNvfp4Value, 129);
     failures += run_case(1, 0, 0, false, {0, 1, 2});
     failures += run_case(1, 1, 63, false, {2, 3, 4});

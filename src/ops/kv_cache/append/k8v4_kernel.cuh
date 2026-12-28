@@ -54,17 +54,8 @@ __device__ __forceinline__ void kv_cache_append_full_k8v4_row(
         values[r]   = __bfloat162float(v[kv_cache_nvfp4_src_index<Geometry>(kv_head, d, token)]);
     }
     normalized_hadamard_d256_inplace(values, lane);
-#pragma unroll
-    for (int r = 0; r < 8; ++r) scratch[lane + 32 * r] = values[r];
-    __syncwarp();
-    if (lane < kKVCacheNvfp4Groups) {
-        const auto quantized = kv_cache_nvfp4_quantize_group16(scratch + lane * kKVCacheNvfp4Group);
-        const std::int64_t code_offset = kv_cache_nvfp4_code_index<Geometry>(
-            physical_page, kv_head, lane * kKVCacheNvfp4Group, page_offset);
-        store_vec(cache_v + code_offset, make_uint2(quantized.codes_lo, quantized.codes_hi));
-        scale_v[kv_cache_nvfp4_scale_index<Geometry>(physical_page, kv_head, lane, page_offset)] =
-            quantized.scale;
-    }
+    kv_cache_store_rotated_nvfp4<Geometry>(values, scratch, cache_v, scale_v, physical_page,
+                                           kv_head, page_offset, lane);
 }
 
 template <typename Geometry, typename Metadata, bool MultiBatch = false>

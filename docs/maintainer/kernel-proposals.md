@@ -723,6 +723,58 @@ at stride max(1,n/65536). This measures isolated kernel time on warm tensors.
   grouped append chunks, and width-2 chunks at G = 4, fit in 8 rows and so also take the slab; the
   identity test covers them.
 
+### CW07. Share NVFP4 KV group encoding across two lanes
+
+After the Hadamard transform, the original code gave one 16-element group to a lane and left
+half the warp idle. Give each lane eight values, share a maximum with the neighbor and use two
+32-bit writes. XOR the shared row index into its column so the 32 lanes read 32 different banks.
+Keep exact FP32 divisions and the existing E2M1 and E4M3 packing. Scratch size is unchanged.
+
+Expect 0.58–0.91 times the old duration. Compare against CW01 as the incremental baseline.
+Frozen 2026-12-27. Require exact bytes, independent operator checks, at least 1.05× geometric
+mean throughput in the target regime on two architectures and no repeatable loss over 2% on
+changed paths.
+
+D=256, two or four KV heads. Direct widths 1, 4, 8, 32, 127, 128, 129, 512 and 2048.
+Four-request masked widths 1, 3, 64 and 129.
+
+Synthetic CUDA graph ABBA on nine devices, two sweeps with different seeds, page offsets and
+reverse suite order. Each arm uses the median of seven replays after warmup. A replay has 32
+launches through T128 and eight above it. Speedup is (A1+A2)/(B1+B2) for the isolated kernel.
+All output planes, untouched slots and scale bytes matched the original implementation. The
+combined KV changes passed the operation oracle on all nine cards.
+
+Against CW01 (software encoder) on the changed path, 912 of 936 comparisons reached 1.05×. The
+geometric mean was 1.185× and the minimum 0.978×. No active case lost over 2% on both sweeps.
+
+All nine boards use the new distribution. No new byte layout or scale convention. Include both
+NVFP4 and asymmetric K8V4. The incremental mean is smaller than the most optimistic prediction.
+A separate comparison to master is in the review data.
+
+Times are geometric means across the affected sizes and both runs per GPU. Ratios use unrounded
+times. No model-level timing is inferred.
+
+| GPU | Path | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | NVFP4 | 7.365 | 5.819 | 1.266× | 1.167× | 52/52 |
+| Quadro GV100 | K8V4 | 7.164 | 6.479 | 1.106× | 1.052× | 52/52 |
+| RTX 2080 Ti | NVFP4 | 5.794 | 4.533 | 1.278× | 1.208× | 52/52 |
+| RTX 2080 Ti | K8V4 | 5.977 | 5.317 | 1.124× | 1.083× | 52/52 |
+| RTX 3090 | NVFP4 | 5.461 | 4.278 | 1.277× | 1.226× | 52/52 |
+| RTX 3090 | K8V4 | 5.340 | 4.766 | 1.120× | 1.103× | 52/52 |
+| RTX 4060 Ti | NVFP4 | 4.529 | 3.505 | 1.292× | 1.177× | 52/52 |
+| RTX 4060 Ti | K8V4 | 3.730 | 3.183 | 1.172× | 1.128× | 52/52 |
+| RTX 4070 Ti | NVFP4 | 4.261 | 3.313 | 1.286× | 1.210× | 52/52 |
+| RTX 4070 Ti | K8V4 | 3.444 | 2.927 | 1.177× | 1.122× | 52/52 |
+| RTX 4070 Ti SUPER | NVFP4 | 4.047 | 3.145 | 1.287× | 1.233× | 52/52 |
+| RTX 4070 Ti SUPER | K8V4 | 3.280 | 2.798 | 1.172× | 1.127× | 52/52 |
+| RTX 4090 | NVFP4 | 3.937 | 3.086 | 1.276× | 1.206× | 52/52 |
+| RTX 4090 | K8V4 | 3.217 | 2.751 | 1.169× | 1.111× | 52/52 |
+| RTX 5070 Ti | NVFP4 | 2.935 | 2.675 | 1.097× | 0.999× | 47/52 |
+| RTX 5070 Ti | K8V4 | 2.608 | 2.402 | 1.086× | 1.001× | 43/52 |
+| RTX 5090 | NVFP4 | 2.756 | 2.505 | 1.100× | 0.978× | 49/52 |
+| RTX 5090 | K8V4 | 2.449 | 2.253 | 1.087× | 1.016× | 45/52 |
+
 ### M. MMQ column widths per arch and format (#619 step 13, DECISIONS 74)
 - Regime: MMQ on short prompts. Ada and Turing are done (#597, #717). Q2_K and the IQ formats still
   keep the fewest tiles.
