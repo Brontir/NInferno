@@ -363,6 +363,50 @@ int prepare_case(bool full, std::uint32_t seed, int hq = 24, int hkv = 8, int dr
            verify_pointwise("inkling2_prepare r", from_device_bf16(drr, r.size()), er, kBf16Out);
 }
 
+// Compare every BF16 slot, including unused holes and an entirely
+// suppressed row, on both sides of the short-call boundary.
+int append_columns_case(int tokens) {
+    const int d = 128, heads = 8, batch = 2, capacity = 79;
+    const auto n = static_cast<std::size_t>(d) * heads * tokens * batch;
+    const auto m = static_cast<std::size_t>(d) * heads * capacity * batch;
+    auto k = bf16_values(n, 67u, -1, 1), v = bf16_values(n, 68u, -2, 2);
+    auto dk = to_device_bf16(k), dv = to_device_bf16(v);
+    std::vector<float> empty(m, 0.0F);
+    auto ck = to_device_bf16(empty), cv = to_device_bf16(empty);
+    std::vector<int> positions(static_cast<std::size_t>(tokens) * batch);
+    for (int i = 0; i < tokens * batch; ++i) { positions[i] = 77 + i % tokens; }
+    auto pos    = to_device_i32(positions);
+    auto rows   = to_device_i32(std::vector<int>{1, 0});
+    auto counts = to_device_i32(std::vector<int>{tokens - 1, 0});
+    ops::Gemma4KvLayer layer{};
+    layer.k      = Tensor(ck.p, DType::BF16, {d, capacity, heads, batch});
+    layer.v      = Tensor(cv.p, DType::BF16, {d, capacity, heads, batch});
+    layer.rows   = Tensor(rows.p, DType::I32, {batch});
+    layer.stored = Tensor(counts.p, DType::I32, {batch});
+    layer.window = 8;
+    ops::gemma4_kv_append(Tensor(dk.p, DType::BF16, {d, heads, tokens, batch}),
+                          Tensor(dv.p, DType::BF16, {d, heads, tokens, batch}),
+                          Tensor(pos.p, DType::I32, {tokens, batch}), layer, nullptr);
+    cuda_synchronize();
+    auto ek = empty, ev = empty;
+    for (int t = 0; t < tokens - 1; ++t) {
+        for (int h = 0; h < heads; ++h) {
+            const auto src = (t * heads + h) * d;
+            const auto dst = ((heads + h) * capacity + (77 + t) % capacity) * d;
+            std::copy_n(k.begin() + src, d, ek.begin() + dst);
+            std::copy_n(v.begin() + src, d, ev.begin() + dst);
+        }
+    }
+    const auto actual_k = from_device_bf16(ck, m);
+    const auto actual_v = from_device_bf16(cv, m);
+    if (!std::equal(ek.begin(), ek.end(), actual_k.begin()) ||
+        !std::equal(ev.begin(), ev.end(), actual_v.begin())) {
+        std::cerr << "BF16 KV append wrote a wrong slot at T=" << tokens << '\n';
+        return 1;
+    }
+    return 0;
+}
+
 enum class KvLayout { Ring, Images, Paged };
 
 // Per batch row b: keys 0..last_b appended in calls of `chunk` (gemma4_kv_append through the row's
@@ -549,6 +593,8 @@ int main() {
     failures += prepare_case(true, 83u, 15, 6);      // two unused warps in the final CTA
     failures += prepare_case(false, 84u, 12, 4, 17); // generic relative width
     failures += prepare_case(false, 91u);
+    failures += append_columns_case(64);
+    failures += append_columns_case(65);
     failures += attention_case(0, 16, 101u, KvLayout::Ring);  // the bias ends below the context
     failures += attention_case(8, 8, 111u, KvLayout::Ring);   // a ring of window + chunk - 1 slots
     failures += attention_case(0, 128, 121u, KvLayout::Ring); // every distance biased

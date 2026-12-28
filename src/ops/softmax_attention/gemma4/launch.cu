@@ -823,6 +823,15 @@ void gemma4_kv_append_launch(const Tensor& k, const Tensor& v, const Tensor& pos
                     static_cast<std::uint8_t*>(cache.v.data),
                     static_cast<float*>(cache.k_scale.data), static_cast<float*>(cache.v_scale.data),
                     static_cast<std::int32_t>(columns), kv_heads, tokens, binding.address);
+        } else if (const auto threads = static_cast<std::int64_t>(kv_heads) * (D / 8);
+                   D <= 128 && columns <= 128 && threads >= 32 && threads <= 256) {
+            gemma4_kv_column_kernel<D>
+                <<<dim3(tokens, binding.batch), static_cast<unsigned>(threads), 0, stream>>>(
+                    static_cast<const __nv_bfloat16*>(k.data),
+                    static_cast<const __nv_bfloat16*>(v.data),
+                    static_cast<const std::int32_t*>(positions.data),
+                    static_cast<__nv_bfloat16*>(cache.k.data),
+                    static_cast<__nv_bfloat16*>(cache.v.data), tokens, binding.address);
         } else {
             gemma4_kv_append_kernel<D><<<blocks, 256, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(k.data),

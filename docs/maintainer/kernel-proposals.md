@@ -5522,6 +5522,11 @@ path is identical to the parent for the other attention policies.
 
 - Gap-map regime and counted law. Inkling 2 attention with three queries per KV head. For each of the four warps, all three accumulators write four FP32 channels per lane. The scalar [4*lane+j] writes and reads step over four banks per lane on all listed GPUs. Store lane-major stripes, retaining neighbor pairs for input and output and eliminating the dead width checks of a full D128 head.
 - Prediction before timing. 1.08–1.40x speedup for D128, G3, short decode and sliding or paged longer windows, single and multiple splits. Compare with
+
+### NA01. Map BF16 KV writes to an image, column and head without row division
+
+- Gap-map regime and counted law. Inkling 2 attention, append [128,8,T,B]. The linear CTA index in the BF16 writer takes a runtime 64-bit quotient by head count and a second quotient by row width before the first binding lookup. At 128 channels and eight heads one column is exactly four warps of 16-byte chunks per plane. A CTA per column with a separate batch axis removes both quotients and allows early K and V reads.
+- Prediction before timing. 1.12–1.65x speedup for T=1–512, image and paged, B=1–4, D64/128 and multiple head counts where a column fits one block. Compare with
   be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
   where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
   initial checks. The bounds estimate issue and latency savings on the full kernel.
@@ -5567,6 +5572,18 @@ predicted shared-memory conflict was not the main cost. Reorienting the
 scratch stripes did not improve the full-width variant (1.566× versus
 1.568× on 4070 Ti SUPER). The much larger saving comes from resolving the
 head width itself. Retain the original scratch layout and ring arithmetic.
+Inkling 2 calls gemma4_kv_append for its prepared BF16 key and value rows.
+One CTA per token with the batch row on grid.y removes both runtime index
+divisions. Read through the original binding and respect the stored count
+before reading either input plane. No change to FP8 or the fused Gemma 4 writer.
+
+Test D64 and 128, Hkv 4, 8, 12 and 16, batches 1, 2, 4 and 8. Both image
+and shuffled page tables include partial and fully suppressed rows. The
+initial 512-column sweep fell as low as 0.772×. One CTA per head was worse,
+down to 0.151×. Restrict the optimization to at most 128 total columns, with
+32 to 256 threads per column. Larger calls keep the flat writer. The geometric
+mean is within the prediction, with a few cells below target. Added a public
+test of all slots on both sides of the boundary, including ring wrap.
 
 #### Measurements
 
@@ -6736,3 +6753,16 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
   dynamic in the one-stripe case and regressed to 0.81x at 768 tokens on RTX 2080 Ti.
   Making that stripe statically zero removed the loss. All job lists, counts, offsets and
   tile bases matched a serial host scan. Pre-Ampere runs only cover this isolated kernel.
+| gv100 | 1312 | 2.255 | 1.873 | 1.204× | 1.074× | 1312 | 0 |
+| 2080ti | 1312 | 1.725 | 1.422 | 1.213× | 1.085× | 1312 | 0 |
+| 3090 | 1312 | 1.713 | 1.454 | 1.178× | 1.060× | 1312 | 0 |
+| 4060ti | 1312 | 1.326 | 1.154 | 1.149× | 1.057× | 1312 | 0 |
+| 4070tis | 1312 | 1.329 | 1.160 | 1.146× | 1.033× | 1310 | 0 |
+| 4070ti | 1312 | 1.297 | 1.114 | 1.164× | 1.063× | 1312 | 0 |
+| 4090 | 1312 | 1.376 | 1.200 | 1.147× | 0.958× | 1311 | 1 |
+| 5070ti | 1312 | 1.374 | 1.175 | 1.169× | 1.013× | 1294 | 0 |
+| 5090 | 1312 | 1.400 | 1.205 | 1.161× | 1.000× | 1307 | 0 |
+| All | 11808 | 1.508 | 1.289 | 1.170× | 0.958× | 11782 | 1 |
+| Ring images | 5904 | 1.475 | 1.255 | 1.175× | 1.008× | 5893 | 0 |
+| Paged | 5904 | 1.542 | 1.324 | 1.165× | 0.958× | 5889 | 1 |
+| D128 H8 | 1476 | 1.512 | 1.289 | 1.173× | 1.025× | 1473 | 0 |
