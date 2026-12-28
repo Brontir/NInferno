@@ -846,6 +846,17 @@ void apply_qwen4_recipe(std::string_view name, Model& model, Recipe& recipe,
                       parameter.encoded_source(base, encoded_matrix_format(site.format)));
         recipe.set_policy(index, kept_policy(site));
     }
+    // The MoE op reads a bank, and the shared expert's gate over its up, as one stacked plane with
+    // a divisor a matrix, which the automatic packing would keep apart.
+    for (const auto& names : model.packing_groups) {
+        if (std::all_of(names.begin(), names.end(), [&](std::size_t i) {
+                const auto it = encoded.find(i);
+                return it != encoded.end() && it->second.format == QType::NVFP4 &&
+                       model.parameters[i].name.find("/moe/") != std::string::npos;
+            })) {
+            recipe.explicit_groups.push_back(names);
+        }
+    }
     qwen_drafter_recipe(model, recipe);
     for (std::size_t i = 0; i < model.parameters.size(); ++i) {
         const auto& n = model.parameters[i].name;
