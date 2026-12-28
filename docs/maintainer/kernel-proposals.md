@@ -191,6 +191,82 @@ instruction encodings on SM86, SM89 and SM120a.
 - Prototype: `moe_bench` (`r8vs.sh`) and nsys on the 5090 and 5070 Ti at C = 4 and 8.
 - Decision: law first, then decide.
 
+### WL490–508. BF16 TMA transfer and release in the long selector projection
+
+N256 K5120 T>1280 selects R64 T64 K128 with a two-slot 64 KiB
+TMA ring. This fixes one block per SM where shared memory is
+100 KiB. Check if a K64 three-slot panel can run two CTAs per SM
+without increasing transaction pressure enough to erase its gain.
+For each ring the producer currently waits for an empty stage
+even on first use and every consumer warp releases the stage
+even on last use. No refill can use a released stage on the final
+S iterations. Compare ring depths, 64×64 and rectangular panels,
+then unroll the ring at its own depth and omit the first-use
+and last-use handshakes. Keep all full-stage arrivals and protect
+every actual reuse with the original async-proxy fence and warp
+release. Predict 1.10–1.40× when dropping one or more CTA waves
+and 1.01–1.06× for the handshake change alone. Compare published
+TMA siblings, require byte agreement and >=1.05× aggregate with
+no persistent >2% regressions. Native TMA targets only.
+
+### WL534–553. TMA projection when the original panel underfills a wave
+
+WL490–508 dropped first and last handshakes with little effect
+alone. A 32×64 K64 S4 tile (WL504) achieved 1.17–1.20× over
+the strongest tested sibling at T1281–1344 on 170 SMs, then
+fell to 0.86× when its grid exceeded one block per SM. Check
+the compact TMA grid when one CTA per SM is enough. Compare
+against WL284's compact projection for short widths, original
+K128/K256 cp.async and applicable native TMA alternatives for
+both SM120 GPUs. Try 16×16, 16×32 and 32×16 warp partitions at
+several TMA depths. Predict 1.05–1.20× in the occupancy window.
+Do not promote a single-board win, require geometric acceptance
+and identical bytes for both GPUs. Replace the first failed screen
+which had a 64 MiB input at T8192 requiring 80 MiB. All subsequent
+screens check shape capacity before launch.
+
+### WL572. Native TMA selector in a fully occupied short grid
+
+WL539 (the original TMA handshakes) reached 1.09–1.28× over
+the strongest registered sibling with R32 T64 K64 S4. The
+first/last fence changes were neutral or negative and are
+discarded. For a 32-row projection the square 32×32 tile
+requires a second CTA on each SM when its grid exceeds the
+SM count. Double the token panel to halve the grid without
+sacrificing all available SMs, and halve K to keep a four-stage
+pipeline under 49 KiB. Try if the new grid is above half the
+SM count and at most one block per SM. Freeze this test only
+on the native TMA path, with the previous projection selector
+and all of its measured alternatives in the comparison. Expect
+1.08–1.22×. Require byte equality, >=1.05× over the strongest
+matched alternative in aggregate, no repeatable losses over 2%.
+
+**Outcome.** CUDA-event timing of warmed two-call graphs,
+median of ten replays per leg, two ABBA passes per combination.
+Measure all qualifying widths against the actual parent route
+(b95458cd6) and each of eight candidate schedules. The comparison
+includes both compact WL284 kernels, K128 and K256 32×32 cp.async,
+and the existing TMA schedules 64×32 K64, 64×64 K64, 64×64 K128
+and 64×128 K64. Only the new 32×64 K64 four-stage TMA instance
+is added. The strongest comparison takes the smallest matched
+ratio per width.
+
+| GPU | Widths | Parent GM / min | Strongest GM / min | Example before → after (µs) |
+| --- | --- | --- | --- | --- |
+| RTX 5070 Ti | T257–512 | 1.2283 / 1.1000 | 1.1548 / 1.0446 | T320 22.08 → 17.37 |
+| RTX 5090 | T641–1344 | 1.2556 / 1.0985 | 1.1539 / 1.0875 | T960 30.65 → 22.47 |
+
+The 960 changed widths exceed 1.05× against the parent (1.2483×
+GM, minimum 1.0985×). Against the strongest comparison the
+forecast holds in aggregate, 1.1541× GM and 928/960 above 1.05×.
+The remaining 32 are RTX 5070 Ti widths. The 88 unchanged controls
+give 1.0006× GM, minimum 0.9852×. Every comparison matches
+exactly. The expanded BF16 A16 Linear test passes locally on
+SM89, where the original non-TMA schedule remains selected.
+Results concern kernel replay on the real projection dimensions
+with synthetic BF16 tensors. TMA descriptor construction on the
+host is outside the timing.
+
 ### C. Turing int8 tile: dense `w4a8_kernel` and MoE `moe_w4a8` (#619 steps 7-8)
 - Regime: int8 prefill on sm_75: 30-34 SM clocks per K, against 12 on Ada. MMQ Q4_K reaches 22 % of
   peak there, against 37 % on Ada.

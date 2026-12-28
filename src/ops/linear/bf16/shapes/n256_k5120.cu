@@ -68,6 +68,16 @@ Bf16Launch select_bf16_n256_k5120(std::int32_t tokens) {
     if (tokens <= 160)
         return launch_bf16_sliced_k_mma<
             Bf16ScheduleInstance<Bf16A16SlicedKMmaSchedule<16, 16, 8>, 5120>>;
+    // TMA can stage twice as many token columns while keeping 32-row
+    // tiles. Keep the 64-column grid above half a wave and within one
+    // CTA per SM. A second wave or an underfilled GPU favors the originals.
+    using Panel = Bf16ScheduleInstance<Bf16A16TmaMmaSchedule<32, 64, 64, 16, 16, 4>, 5120>;
+    if (build_features().tma) {
+        const auto& d    = device_class();
+        const int blocks = (256 / Panel::kBlockRows) * div_up(tokens, Panel::kBlockTokens);
+        if (d.features.tma && blocks > d.sms / 2 && blocks <= d.sms)
+            return launch_bf16_tma_mma<Panel>;
+    }
     if (tokens <= 640) return launch_selector_mma;
     if (tokens <= 1024) return launch_tall_panel<launch_bf16_mma<FullPair>>;
     if (tokens <= 1280)
