@@ -1907,11 +1907,11 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
     const auto gathered = static_cast<std::int32_t>(config_.qwen4->ple->gathered_width());
     Tensor emb          = work_.alloc(DType::BF16, {gathered, T});
     if (Qwen4EngramStage* stage = q4_state_ != nullptr ? q4_state_->engram : nullptr) {
-        // The rows the host staged for this call's columns, copied in and gathered by index: a
+        // The rows the host staged for this call's columns, copied in and decoded in order: a
         // prefill chunk's (the context form) from its prefill table, a round's from table 0.
         const int table = call.tokens.context != nullptr ? stage->prefill_table() : 0;
         stage->copy(T, s, table);
-        ops::qwen4_ple_gather(stage->rows(T), stage->table(), q.ple_table_scale, emb, s);
+        ops::qwen4_ple_gather_staged(stage->table(), stage->heads(), q.ple_table_scale, emb, s);
     } else {
         ops::qwen4_ple_embed(q.ple_hash, call.tokens, T, *q.ple_table, q.ple_table_scale, emb, s);
     }

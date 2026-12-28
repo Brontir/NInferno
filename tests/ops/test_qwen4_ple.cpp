@@ -991,6 +991,7 @@ int main(int argc, char** argv) {
     kDim      = 160;
     for (QType q : {QType::GGML_IQ4_NL, QType::Q8_G32_FP16, QType::BF16}) {
         failures += gather_case(q, 5, false, 151u);
+        failures += gather_case(q, 17, false, 152u);
     }
     failures += gather_case(QType::GGML_IQ4_NL, 8, true, 157u);
     failures += post_chain_case({1, 1, 3, 8}, 1, false, false, 161u);
