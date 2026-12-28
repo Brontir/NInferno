@@ -1325,6 +1325,51 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   163.8 / 166.9 -> 360.9 / 365.4 tok/s (+120 %). Accepted under the frozen gate.
 - **Decision.** Kept (PR #1274, merged).
 
+### CW180. Transpose Gated DeltaNet state inside each owning warp
+
+For a warp that owns all 128 keys of a value stripe, turn two accumulator elements into the
+transposed pair for the next chunk using two shuffles. The odd keys swap which shuffle carries
+each element. Use four warps and keep state private through prediction, readout and update.
+Reuse shared memory only for the stages and delta, synchronizing the participating warp before
+each reuse of its own delta columns. The next chunk still waits at the block barrier. Keep the
+existing tile picker, the 8/16-wide kernels, the synchronous-copy fallback and the 32-wide
+schedule when the grid fits in one SM wave. In a single wave with at most two chunks keep the
+former 64-wide launch too, as the initial pipeline fill has no later chunks to hide it. That
+case lost up to 5.6% with FP16 state in an earlier run.
+
+Compare all BF16 outputs and state bytes against the original before every timed pair. Use
+distinct result buffers and a fixed input state. Include FP32, BF16 and FP16 state, uneven
+tails, raw state initialization, additional head counts and the original dispatch for controls.
+The operator test adds an independent rounded-state comparison with 40 value heads and three
+calls. The initial prototype with only one float as shared padding misaligned float2 accesses
+and was discarded. Four floats keep the alignment. Unconditional warp ownership lost throughput
+with synchronous copies. Changing barriers alone gave about one percent.
+
+Time only chunk_recurrence_kernel against be4cf0f8b at the production value tile. Feed both
+versions the same represented packets computed by #1944 from generated BF16 data. Use Qwen head
+counts 16/32 and 16/48 at T=1,16,17,31,32,33,48,64,127,256,513,1024,2048 and transfers at eight
+query heads with V=8,16,24,40,56,64. Two seeded sweeps, reverse primary length order, A/B/B/A
+CUDA Graph legs, seven-replay medians. Seven calls through T128, three through 512 and one
+above. Ratios compare paired means. Control rows are outside the changed dispatch. Time the
+final dispatch on seven asynchronous-copy GPUs. The pre-SM80 binaries keep the synchronous path.
+No gain claimed for the exact activation profile.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| RTX 3090 | 33.528 | 28.447 | 1.179× | 1.048× | 208/210 |
+| RTX 4060 Ti | 34.754 | 27.265 | 1.275× | 1.034× | 268/270 |
+| RTX 4070 Ti | 24.602 | 20.030 | 1.228× | 1.042× | 261/264 |
+| RTX 4070 Ti SUPER | 25.131 | 21.139 | 1.189× | 1.041× | 210/216 |
+| RTX 4090 | 25.539 | 23.421 | 1.090× | 1.004× | 78/102 |
+| RTX 5070 Ti | 20.438 | 17.142 | 1.192× | 1.028× | 196/216 |
+| RTX 5090 | 20.258 | 18.879 | 1.073× | 0.994× | 58/84 |
+| All targets | 26.678 | 22.295 | 1.197× | 0.994× | 1279/1362 |
+| FP32 state | 25.926 | 21.447 | 1.209× | 1.043× | 260/262 |
+| BF16 state | 27.407 | 22.691 | 1.208× | 1.007× | 250/262 |
+| FP16 state | 28.174 | 24.041 | 1.172× | 1.001× | 237/262 |
+| Other head counts | 26.042 | 21.752 | 1.197× | 0.994× | 532/576 |
+| Unchanged controls | 7.966 | 7.959 | 1.001× | 0.951× | 0/738 |
+
 ### Z. Volta BF16 KV prefill attention on mma.m8n8k4 (#1255)
 - **Regime.** Prefill attention over a BF16 cache on Volta (GV100), head dim 256, causal, the full
   layers of the Qwen 3.5 / 3.6 / 3.8 hybrids. C1 comparison: prefill 2.1-2.8x behind llama.cpp

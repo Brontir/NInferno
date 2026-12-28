@@ -1124,6 +1124,8 @@ int main() {
     for (const DType dtype : {DType::FP16, DType::BF16}) {
         failures +=
             rounded_state_oracle_case({"27b", 16, 48, 0, true}, 17101U, {1024, 1024, 17}, dtype);
+        failures += rounded_state_oracle_case({"warp transpose", 8, 40, 0, true}, 17713U,
+                                              {32, 137, 17}, dtype);
         failures += rounded_state_oracle_case({"35b-a3b", 16, 32, 0, true}, 17102U, {2048}, dtype);
         failures += rounded_state_oracle_case({"35b-a3b raw", 16, 32, 0, false}, 17103U,
                                               {15, 17, 7, 100, 33}, dtype);
