@@ -774,7 +774,10 @@ struct FusedForm {
 int run_segmented_control_case(const Geometry& geometry, QType format, bool one_parent,
                                std::uint32_t seed, cudaStream_t stream) {
     constexpr float kEps         = 1.0e-6F;
-    constexpr std::int32_t kMaxT = 64;
+    // A complete pass followed by one token uses both fold schedules when the
+    // working set fits in L2. Compare the prefix with the narrower split calls.
+    const std::int32_t kMaxT =
+        geometry.hidden == 1024 && !one_parent ? ops::detail::gdn_split::kPassTokens + 1 : 64;
     const bool q8                = format == QType::Q8_G32_FP16;
     const std::string base_label = std::string("segmented ") + (q8 ? "q8 " : "bf16 ") +
                                    geometry.label + " [" +

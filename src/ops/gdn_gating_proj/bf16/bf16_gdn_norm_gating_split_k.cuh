@@ -10,7 +10,8 @@
 // the dots up and write the gates. Splits and norms wait for nobody. A fold waits for all of them,
 // and they started before it, so the grid ends whatever else holds the device, with a single place
 // for a CTA on it. This counts on CTAs starting in the order of their index, which CUDA does not
-// promise, and on nothing past it.
+// promise, and on nothing past it. On a full pass fitting in L2, the folds run as an ordered
+// second kernel instead. No polling, producer fences, ticket or completion order is needed.
 //
 // A wide call, a prompt's, is the same sums in tiles of 64 tokens, a pass of 1,024 at a time: a CTA
 // takes every sixteenth split of a tile, one after another, in the order a fold adds them.
@@ -241,7 +242,7 @@ __device__ __forceinline__ void gdn_split_dots(const GdnSplitCall& c, unsigned c
 
 // Split CTA of a wide call: the splits of a chain for a tile of tokens, one after another, the next
 // one's operands on their way meanwhile. A sum starts at minus zero, which changes no addend.
-template <bool kQ8>
+template <bool kQ8, bool SeparateFold = false>
 __device__ __forceinline__ void gdn_split_chain(const GdnSplitCall& c, unsigned char* smem,
                                                 int index) {
     using namespace gdn_split;
@@ -280,12 +281,12 @@ __device__ __forceinline__ void gdn_split_chain(const GdnSplitCall& c, unsigned 
             gdn_split_leave(c, sum[i], chain, chains, lines_of(c.H), threadIdx.x & 31, row_of(i),
                             first + token_of(i));
     }
-    c.count();
+    if constexpr (!SeparateFold) c.count();
 }
 
 // Norm CTA: the RMS scales and rows of h of kTokens tokens. The squares add up in the order of the
 // SIMT form, whose 512 threads are two sums of each of these.
-template <bool kWide>
+template <bool kWide, bool SeparateFold = false>
 __device__ __forceinline__ void gdn_split_norms(const GdnSplitCall& c, unsigned char* smem,
                                                 int first) {
     using namespace gdn_split;
@@ -329,7 +330,10 @@ __device__ __forceinline__ void gdn_split_norms(const GdnSplitCall& c, unsigned 
         inverse[tid] = rsqrtf(sum / c.D + c.eps);
         if (first + tid < c.tokens) c.scales<kWide>()[first + tid] = inverse[tid];
     }
-    c.count();
+    if constexpr (SeparateFold)
+        __syncthreads(); // inverse is shared by all warps
+    else
+        c.count();
 #pragma unroll
     for (int j = 0; j < kTokens; ++j) {
         const float scale = inverse[j];
@@ -351,7 +355,7 @@ __device__ __forceinline__ void gdn_split_norms(const GdnSplitCall& c, unsigned 
 // Fold CTA: a line of outputs for each half of its warps (kLines), once every part is there; kPairs
 // such pairs of lines at once. A load takes four rows of a split, a warp's load four splits; those
 // kChains after them follow in kLoads (a wide call's chains have added them already).
-template <bool kWide>
+template <bool kWide, bool SeparateFold = false>
 __device__ __forceinline__ void gdn_split_folds(const GdnSplitCall& c, unsigned char* smem,
                                                 int fold) {
     using namespace gdn_split;
@@ -367,11 +371,19 @@ __device__ __forceinline__ void gdn_split_folds(const GdnSplitCall& c, unsigned 
     bool on[kPairs];
 #pragma unroll
     for (int p = 0; p < kPairs; ++p) on[p] = line[p] < lines * c.tokens;
-    if (tid == 0) {
-        while (c.counted() < c.grid.parts()) {}
+    if constexpr (!SeparateFold) {
+        if (tid == 0) {
+            while (c.counted() < c.grid.parts()) {}
+        }
+        __syncthreads();
+        c.count();
     }
-    __syncthreads();
-    c.count();
+    const auto read = [](const auto* ptr) {
+        if constexpr (SeparateFold)
+            return *ptr;
+        else
+            return __ldcg(ptr);
+    };
     float4 v[kPairs][kLoads];
     float scale[kPairs];
 #pragma unroll
@@ -383,9 +395,9 @@ __device__ __forceinline__ void gdn_split_folds(const GdnSplitCall& c, unsigned 
         for (int i = 0; i < kLoads; ++i) {
             v[p][i] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
             if (on[p] && part + i * kChains < c.kept<kWide>())
-                v[p][i] = __ldcg(parts + i * kChains * 8);
+                v[p][i] = read(parts + i * kChains * 8);
         }
-        scale[p] = on[p] ? __ldcg(c.scales<kWide>() + line[p] / lines) : 0.0f;
+        scale[p] = on[p] ? read(c.scales<kWide>() + line[p] / lines) : 0.0f;
     }
     auto* dots = reinterpret_cast<float*>(smem); // [kPairs][kWarps][32]
 #pragma unroll
@@ -417,6 +429,25 @@ __device__ __forceinline__ void gdn_split_folds(const GdnSplitCall& c, unsigned 
             c.beta[out + row - c.H] = sigmoid(dot);
         }
     }
+}
+
+template <bool kQ8>
+__global__ __launch_bounds__(gdn_split::kThreads,
+                             2) void gdn_control_parts_kernel(const GdnSplitCall c) {
+    using namespace gdn_split;
+    extern __shared__ __align__(16) unsigned char smem[];
+    const int index = blockIdx.x;
+    if (index < c.grid.splits)
+        gdn_split_chain<kQ8, true>(c, smem, index);
+    else
+        gdn_split_norms<true, true>(c, smem, (index - c.grid.splits) * kWideNormTokens);
+}
+
+__global__
+__launch_bounds__(gdn_split::kThreads) void gdn_control_fold_kernel(const GdnSplitCall c) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    extern __shared__ __align__(16) unsigned char smem[];
+    gdn_split_folds<true, true>(c, smem, blockIdx.x);
 }
 
 // Four CTAs an SM, so that a board of 32 SMs holds a call of the 27B at once; two of a wide call's,
