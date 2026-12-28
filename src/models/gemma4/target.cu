@@ -581,6 +581,7 @@ Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& p
     const auto& w        = model_.weights();
     Tensor x             = work.alloc(DType::BF16, {c_.hidden_size, t});
     Tensor h             = work.alloc(DType::BF16, {c_.hidden_size, t});
+    bool normalized      = false;
     if (embeddings != nullptr) {
         // An image's soft tokens enter as they are: the reference scatters them over the scaled
         // text embeddings, unscaled.
@@ -592,6 +593,12 @@ Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& p
         }
         CUDA_CHECK(cudaMemcpyAsync(x.data, embeddings->data, x.bytes(), cudaMemcpyDeviceToDevice,
                                    device_.stream));
+    } else if (c_.embedding_scale != 1.f) {
+        // A preserved token table has not absorbed the embedding scale.
+        ops::embedding(ids, w.token_embedding, x, device_.stream);
+        normalized = ops::try_gemma4_scale_norm(x, c_.embedding_scale, w.layers.front().input_norm,
+                                                c_.rms_norm_eps, h, device_.stream);
+        if (!normalized) ops::scale_bf16(x, c_.embedding_scale, device_.stream);
     } else {
         model_.embed(ids, x, device_.stream);
     }
@@ -607,7 +614,8 @@ Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& p
         ops::gemma4_ple_inputs(ple, rows, w.ple_norm, c_.rms_norm_eps, c_.ple_projection_scale,
                                c_.ple_embedding_scale, c_.ple_input_scale, ple, device_.stream);
     }
-    ops::rmsnorm(x, w.layers.front().input_norm, c_.rms_norm_eps, false, h, device_.stream);
+    if (!normalized)
+        ops::rmsnorm(x, w.layers.front().input_norm, c_.rms_norm_eps, false, h, device_.stream);
     layers(work, x, h, pos, kv, envelope, activations, tap, c_.ple() ? &ple : nullptr);
     return h;
 }

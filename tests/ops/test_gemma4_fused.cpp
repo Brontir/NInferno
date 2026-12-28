@@ -1,5 +1,6 @@
 #include "core/device.h"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
 #include "ops/oracle.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
@@ -894,6 +895,30 @@ int run_residual_norm(const std::string& label, int width, int tokens, bool two_
     return failures;
 }
 
+int check_scale_norm(int d, int tokens) {
+    const auto n    = std::size_t(d) * tokens;
+    const auto seed = bits(random_bf16_values(n, 241 + d, -3.f, 3.f));
+    auto x = upload(seed), expected = upload(seed);
+    auto w = upload(bits(random_bf16_values(d, 311 + d, .5f, 1.5f)));
+    GuardedDeviceBuffer y(n * 2), ref(n * 2);
+    Tensor tx(x.data(), DType::BF16, {d, tokens}), te(expected.data(), DType::BF16, {d, tokens});
+    Tensor ty(y.data(), DType::BF16, {d, tokens}), tr(ref.data(), DType::BF16, {d, tokens});
+    Tensor tw(w.data(), DType::BF16, {d});
+    constexpr float eps = 1.e-6f;
+    const auto scale    = bf16_to_f32(f32_to_bf16(std::sqrt(float(d))));
+    if (ops::try_gemma4_scale_norm(tx, scale, tw, eps, tx, nullptr)) return 1;
+    ops::scale_bf16(te, scale, nullptr);
+    ops::rmsnorm(te, tw, eps, false, tr, nullptr);
+    if (!ops::try_gemma4_scale_norm(tx, scale, tw, eps, ty, nullptr)) return 1;
+    cuda_synchronize();
+    if (from_device<std::uint16_t>(x.data(), n) != from_device<std::uint16_t>(expected.data(), n) ||
+        from_device<std::uint16_t>(y.data(), n) != from_device<std::uint16_t>(ref.data(), n)) {
+        std::cerr << "scale + norm mismatch at width " << d << '\n';
+        return 1;
+    }
+    return x.verify_guards("scaled residual") + y.verify_guards("scaled norm");
+}
+
 } // namespace
 
 int main() {
@@ -902,6 +927,8 @@ int main() {
         return 77;
     }
     int failures = 0;
+    for (int d : {514, 1536, 2048, 2560, 2816, 4096, 5120, 5376, 8192})
+        failures += check_scale_norm(d, 5);
     // The four shipped geometries: 26B sliding/full, 31B sliding/full.
     failures += run_qkv({"26B sliding D256 16/8", 256, 16, 8, 5, 0, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B full D512 16/2 k=v", 512, 16, 2, 5, 3000, 1.0e6, 64, true}, true);
