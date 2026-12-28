@@ -19,6 +19,7 @@ set(ninferno_op_tests
   causal_conv1d_silu
   layer_norm
   embedding
+  generic_embedding
   argmax
   logits_top16
   draft_choices

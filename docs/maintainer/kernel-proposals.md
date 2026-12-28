@@ -1984,6 +1984,136 @@ buffers. Generated inputs. Reference be4cf0f8b.
 | Decode | 1.964 | 1.763 | 1.114× | 1.086× | 4/4 |
 | SmallT | 3.988 | 3.656 | 1.091× | 1.024× | 43/60 |
 | Forced wider control | 8.711 | 7.782 | 1.119× | 1.002× | 64/80 |
+### BG01. Factor the generic embedding index into token and feature
+
+- Regime outside the linear gap map, gathering the embedding rows of
+  GGUF and row/group-quantized checkpoints, including Qwen and Gemma.
+  The original kernel divides a signed 64-bit offset by runtime K once
+  per lane per iteration. A grid of 128-feature CTAs along x and tokens
+  along y removes that divide. A token stride along y retains T > 65535.
+  The token ID is uniform over each CTA. The dependent read is unchanged.
+- Frozen 2026-12-27. Expect time ratio 0.63–0.90 at T1–16 and 0.75–1.01
+  at T128–2048, D2048–6656. ABBA (old, candidate, candidate, old)
+  event timings on warm CUDA graphs against be4cf0f8b, same compiler
+  and target for both builds. Check every output against the baseline
+  and the public Op tests independently. Keep a variant at ≥1.05x
+  geometric mean with no repeatable losses over 2% in the changed
+  path, transferring from Ada to Volta, Turing, Ampere and Blackwell.
+  Count mechanisms separately from codecs and measured cells.
+
+### BG02. Specialize the generic embedding by weight codec
+
+- The table codec is constant for every call. The existing switch in
+  decode_element covers 37 formats. Resolve it once on the host. The
+  GPU uses the same decoder with a constant enum, so it only compiles
+  one branch per kernel. Keep BG01 geometry and compare with BG01.
+  The compiled kernel count and binary size increase.
+- Frozen 2026-12-27. Expect ratio 0.60–0.85 of baseline and 0.85–1.0 of
+  BG01 on small grids, 0.5–0.90 and 0.70–1.02 at prefill. As BG01.
+
+### BG03. Store adjacent BF16 pairs in the generic embedding
+
+- Two neighboring values generally share metadata (group scale, code
+  byte or codebook entry). Decode both in one lane, exposing reuse to
+  the compiler, pack a single four-byte store and cut thread count by
+  two. Use only if the destination allows this alignment.
+- Frozen 2026-12-27. Expect ratio 0.52–0.90 at T1–16 and 0.34–0.78 at
+  T128–2048 vs baseline. Compare with BG02 to assess the lost parallelism.
+  Same protocol as BG01.
+
+### BG04. Decode one codebook word per lane
+
+- GGML IQ1/IQ2/IQ3 decode four consecutive values from a common grid
+  lookup. Each lane can consume four values and store eight bytes,
+  replacing up to four dependent index/table chains with one. Q3,
+  Q4 and zero-point groups can reuse the same scales. A warp covers
+  128 values and one CTA covers two 256-value blocks at 128 threads.
+- Frozen 2026-12-27. Expect ratio 0.44–0.85 vs baseline for IQ at
+  T128–2048 and 0.55–0.95 at T1–16. Compare all codecs as BG01.
+
+### BG05. Reuse 32-lane packed planes of GGML superblocks
+
+- In Q2_K/Q3_K and Q6_K pairs of values 32 or 64 places apart share
+  high or low code bytes. In Q4_K/Q5_K the high nibble is 32 places
+  apart. Traverse corresponding positions in four 32-wide stripes
+  from each 128-value half-block. One warp writes four complete lines
+  with no extra alignment contract. Keep the existing decoder arithmetic.
+- Frozen 2026-12-27. Expect ratio 0.40–0.79 at prefill and 0.53–1.00
+  at short T for K-quants. Test all codecs as BG01.
+
+### BG06. One row per grid ordinate with two parallelism regimes
+
+- BG01 regressed at prefill, BG02 ran more CTAs than the baseline and
+  regressed on Blackwell. BG03 and BG04 won on long calls, but four
+  values per lane cost up to 36% on short calls. A paired CTA of 128
+  threads has the original 256 outputs, with two values per lane. Once
+  a four-value CTA grid has at least 512 CTAs, use four values, otherwise
+  two. Remove the per-CTA token stride and loop branch by launching
+  exactly T grid ordinates and preserve the original general path beyond
+  the grid limit or if the output cannot hold paired stores.
+- Frozen 2026-12-27. Expect time ratio 0.65–0.99 for 2-wide and
+  0.25–0.73 for 4-wide stores. Exercise all 33 public generic formats
+  at D2048–6656, plus partial tiles, alignment and grid limits.
+  Same protocol as BG01.
+
+### BG07. Keep the five-trits-per-byte codec scalar
+
+- BG06 lost up to 10% on TQ1_0. Its unpacking uses different base-3
+  digit indices across 32-, 16- and 4-value planes. Grouping adjacent
+  features is not consistently beneficial here.
+- Frozen 2026-12-27. Preserve the existing TQ1_0 launch, expect
+  a time ratio of 0.98–1.02 for unchanged controls, 0.65–0.99 for
+  two values and 0.25–0.73 for four. Repeat the BG06 matrix.
+
+### BG07 transfer check. Broader lookup working sets
+
+- Frozen 2026-12-27 after the 256-row run. Keep the candidate unchanged.
+  Measure all 33 codecs with random indices in 65,536 rows and repeated
+  indices in 16 rows. Hold out D6144 T8 and T4096, D3584 T64, D4096 T1024.
+  Expect less gain near the memory bandwidth limit. Test for a geometric
+  mean above 1.05x in both patterns, byte agreement and the same controls.
+
+### BG01–07 measurements, 2026-12-27
+
+One family with two store widths, tested on GV100, 2080 Ti, 3090,
+4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti and 5090. The number
+of codecs and the number of cases measure coverage.
+
+- Against the original scalar fallback, the five exploratory kernels
+  measured 0.796x, 1.287x, 1.526x, 1.627x and 1.496x geometric mean
+  speedup respectively (1,485 cases each). All five had individual
+  losses exceeding 2%. BG06 reached 1.798x overall but regressed on
+  TQ1_0. Only BG07 is enabled.
+- Final warm CUDA graph comparisons use the existing scalar kernel
+  and new dispatch from the same translation unit. Each A or B value
+  is the median of ten event measurements, with one warm replay per
+  measurement. Divide the sum of the two A medians by the sum of the
+  two B medians. A replay has 32 calls below 1 Mi output elements,
+  eight otherwise and two above 8 Mi on the transfer test. Each call
+  reuses its synthetic token IDs. This measures GPU execution alone.
+- The initial 256-row matrix has 12 shapes per codec, plus partial
+  widths, store offsets and T65536. The transfer check uses the four
+  held-out shapes above. No output bytes differed in 6,138 comparisons.
+  The public generic embedding test also checks 33 codecs against
+  independently decoded weights, input bytes and allocation guards.
+
+| Final BG07 path or check | Cases | Geometric mean | Minimum |
+| --- | ---: | ---: | ---: |
+| 256 rows, two values | 2,115 | 1.410x | 1.056x |
+| 256 rows, four values | 1,440 | 2.706x | 1.142x |
+| Random among 65,536, both widths | 1,152 | 2.045x | 1.062x |
+| Repeated among 16, both widths | 1,152 | 2.116x | 1.089x |
+| All changed calls, 32 codecs | 5,859 | 1.929x | 1.056x |
+| Unchanged path, including TQ1_0 | 279 | 1.002x | 0.977x |
+
+All changed cases cleared 1.05x in this run. Per-board geometric
+means ranged from 1.643x on 5090 to 2.204x on 4060 Ti. The four-wide
+minimum missed the predicted time bound (1 / 1.142 = 0.876).
+One unchanged case also missed the 2% noise band. On 4090, Q4_K D5120
+T8 went from 1.504 to 1.288 microseconds and T1024 from 28.800 to
+9.984. These are isolated gathers. The same addresses recur in graph
+replays even in the large-vocabulary check. Neither cold-cache timings
+nor end-to-end inference gains follow from them.
 
 ### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
 - **Process breach, stated first.** The tile was built and timed before this entry existed (codex
