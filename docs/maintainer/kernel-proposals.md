@@ -5904,6 +5904,134 @@ ratios are geometric means across both runs. The minimum uses a single ABBA comp
   board is based on paired time measurements. Keep the partial
   tile implementation, with existing shape routes and W1 kernels
   unchanged.
+### W3L029. Remove one-slot expert job metadata traffic
+
+When the R8 launch promises NT=1, each job's single
+slot has the job's own ordinal. Both routing scans
+assign slot and job prefixes in expert order. Preserve
+the job_total guard because a width-one plan can
+overlaunch, but derive begin and count directly after
+that guard. Test prefilled and relocated banks with
+realistic K widths, including short calls. Expect
+1.05–1.15× if the dependency chain matters in decode.
+Demand ≥1.05× on a group, exact bytes and guards, and
+no repeated loss over 2%.
+
+Pilot: direct slot ownership alone gave borderline
+gains. The shipped one-token route has exactly top_k
+jobs: top_k distinct expert IDs and top_k ≤ experts.
+Optionally pass that host-known case through the
+existing tokens field and skip the total read as
+well. Keep a safe fallback for custom widths and
+overlaunch. Compare gate/up and down separately,
+including relocated planes and short-activation
+work. The lane-geometry experiment was too small.
+
+The pilot favored the fully static single-token
+variant. Reserve NT=1 for T=1 explicitly at the
+host calls, including a custom job_columns=1 plan,
+so a multi-token call retains the general guard
+and token lookup. Do not remove any checks when
+the grid might contain extra jobs. Test direct
+and relocated gate/down kernels plus the stronger
+published short-down path.
+
+A full schedule pilot produced modest gate/up gains
+and a repeated loss on a 5070 Ti gate. Limit the
+metadata change to the down projection. A 3090
+short-down comparison was a one-event tick loss at
+eight replays. Resolve it at higher timing precision,
+including the separate four-lane short packer.
+The general route still serves multiple tokens,
+including custom one-column jobs.
+
+Increasing replay counts confirmed a 2.5% loss
+on one relocated Q4_K short pack. Check whether
+retaining the total guard for all relocated banks
+prevents it. If not, leave those banks entirely
+unchanged. No codec or device-specific selection.
+
+Keeping only the relocated total check did not fix the
+3090 case. Reserve the shortcut for direct down banks
+across the original device set. Retest against both
+the existing and the faster published short pack.
+
+The standalone path wins. The down kernel also has
+a second mode for banks without a shared expert, when
+the ticket grid fits. Test all direct down cases with
+the real fused final-CTA sum and ticket reset, including
+the stronger short pack, before accepting.
+
+The fused pilot revealed repeat losses on Q4_0,
+including short activation packs on Ada. This mode
+still reloads job_total after the ticket atomic. Use
+the exact same single-token grid guarantee for the
+ticket target. Preserve all ticket ordering and reset
+semantics. If the loss remains, leave the affected
+family on its original route.
+
+GridDim did not cure the fused short single-block
+codec losses. Keep the original tail and constrain
+the metadata shortcut to codecs that issue multiple
+blocks in a single load, i.e. kSpan > 1. This covers
+the K-quant branch, including Q3_K and the Q4_K
+fragment layout. Recheck all five layouts in both
+the standalone and fused modes with controls for
+single-block codecs, relocated banks and gate/up.
+
+Result. The direct multi-block down shortcut won
+1.086× over stock across 630 GPU/shape pairs. The
+standalone and fused groups averaged 1.089× and
+1.083×. For K ≤ 512, also fold the W3L010 activation
+packer into both sides. Under this stronger comparison
+the overall gain is 1.074×, minimum 0.989×, and
+every GPU's mean is at least 1.054×. No active pair
+lost more than 2% twice. The stock comparison has
+one 0.978× low. The 468 controls average 1.000×.
+The low 0.976× Q4_0 control on a 2080 Ti had
+identical machine instructions on both sides.
+
+Tested Q3_K, Q4_K, Q4_K fragments, Q5_K and Q6_K,
+K 256/512/768/1024/1536/2048/3072. Eight jobs
+of one slot and 2048 output rows, four one-row
+warps per CTA. Tested separate outputs and fused
+ticket-combine outputs. Controls include relocated
+banks, gate/up and the single-block Q4_0 and IQ4_NL
+paths. Two ABBA runs of warm CUDA Graph replays,
+nine samples per leg, on GV100, 2080 Ti, 3090,
+4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti,
+5090. Byte identity and 64-byte end guards in all
+1,278 pairs. Isolated kernel results only.
+
+### W3L030. Resolve the expert lane geometry once
+
+R8 uses row groups of 8, 16 or 32 lanes. Replace two
+runtime integer divisions by a single bit position
+and shifts, and use the same policy for an explicit
+8/16/32 butterfly whose last three rounds are always
+present. Keep the addition and store ordering. Compare
+the individual and combined changes across weight
+formats and slot counts. Predict 1.05–1.2× in short
+expert projections. Require ≥1.05× for a GPU group,
+byte equality, no repeated loss over 2%, and transfer
+to the existing short down-projection optimization.
+
+Result. Neither variant cleared the group gate.
+
+### W3L031. Separate independent R8 integer accumulators
+
+A single-scale R8 weight block performs eight dp4a
+instructions against one dependent accumulator.
+Compare two integer chains of four words with four
+chains of two. Start the conversion bias exactly once
+and join in integers before scaling. Even signed
+eight-bit products of 32 values fit the available
+range. No FP reordering. Predict ≥1.05× for long
+single-scale projections if the dependency chain
+dominates. Require exact bytes and guards, group
+speed ≥1.05× and no repeated loss over 2%.
+
+Result. Independent chains were flat. Rejected.
 
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
