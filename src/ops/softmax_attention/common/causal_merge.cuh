@@ -46,7 +46,7 @@ __device__ __forceinline__ float causal_merge_natural_statistics(float stored_m,
 // sums, the gate and the first two stages of partials (CausalMergeColumns), so a call waits on
 // about two L2 round trips before its split loop, not five.
 template <class Geometry, int DChunk, bool MultiBatch, bool Masked, bool InverseRotation,
-          bool Aligned = false, bool ShortStats = false>
+          bool Aligned = false, bool ShortStats = false, bool DirectColumns = false>
 __launch_bounds__(256) __global__
     void causal_natural_merge_kernel(const float* partial_acc, const float* partial_m,
                                      const float* partial_l, const std::int32_t* positions,
@@ -56,7 +56,7 @@ __launch_bounds__(256) __global__
     static_assert(Geometry::kHeadDim == kCausalHeadDim);
     static_assert(DChunk > 0 && DChunk <= kCausalHeadDim);
     static_assert(!InverseRotation || DChunk == kCausalHeadDim);
-    using Columns = CausalMergeColumns<Geometry, DChunk, 256>;
+    using Columns = CausalMergeColumns<Geometry, DChunk, 256, DirectColumns>;
     static_assert(Columns::kStageFloats == kCausalMergeStageFloats); // the chunk law's stage
     const int q_head      = static_cast<int>(blockIdx.x);
     const int d_start     = static_cast<int>(blockIdx.y) * DChunk;
@@ -236,11 +236,20 @@ void launch_causal_natural_merge(const CausalAttentionOperands& p,
                                              partition.capacity, device_class().sms);
     const auto launch = [&]<bool Aligned, int DChunk>() {
         const dim3 grid(G::QHeads, div_up(G::kHeadDim, DChunk), columns);
-        const auto fold = partition.capacity <= 16
-                              ? causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked,
-                                                            InverseRotation, Aligned, true>
-                              : causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked,
-                                                            InverseRotation, Aligned, false>;
+        // One CTA per full 256-column row. Use direct column owners
+        // only for the upper half of the short-statistics capacity.
+        const auto fold = [&]() {
+            if constexpr (DChunk == 256) {
+                if (partition.capacity >= 8 && partition.capacity <= 16)
+                    return causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked,
+                                                       InverseRotation, Aligned, true, true>;
+            }
+            return partition.capacity <= 16
+                       ? causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked, InverseRotation,
+                                                     Aligned, true>
+                       : causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked, InverseRotation,
+                                                     Aligned, false>;
+        }();
         fold<<<grid, S::kThreads, 0, stream>>>(partial.acc, partial.maximum, partial.sum,
                                                p.positions, valid_columns, p.width, p.batch,
                                                partition, p.out, p.gate);
