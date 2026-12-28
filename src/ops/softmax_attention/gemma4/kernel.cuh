@@ -1538,6 +1538,31 @@ __launch_bounds__(256) __global__
     store_vec(cache_v + dst, load_vec<int4>(v + chunk * 8));
 }
 
+// BF16 short calls with one column per block.
+template <int D>
+__launch_bounds__(256) __global__
+    void gemma4_kv_column_kernel(const __nv_bfloat16* __restrict__ k,
+                                 const __nv_bfloat16* __restrict__ v,
+                                 const std::int32_t* __restrict__ positions,
+                                 __nv_bfloat16* __restrict__ cache_k,
+                                 __nv_bfloat16* __restrict__ cache_v, std::int32_t row_tokens,
+                                 detail::Gemma4KvAddress kv) {
+    constexpr int RowChunks = D / 8;
+    // A CTA is exactly one column. No inputs are touched past stored.
+    const int batch_row = blockIdx.y;
+    const int token     = batch_row * row_tokens + blockIdx.x;
+    const int head      = threadIdx.x / RowChunks;
+    const int col       = threadIdx.x % RowChunks;
+    const auto chunk    = static_cast<std::int64_t>(token) * blockDim.x + threadIdx.x;
+    if (!detail::gemma4_kv_stores(kv, batch_row, static_cast<int>(blockIdx.x))) { return; }
+    const int binding      = detail::gemma4_kv_binding(kv, batch_row);
+    const int slot         = detail::gemma4_kv_slot(kv, binding, positions[token]);
+    const std::int64_t dst = detail::gemma4_kv_plane_offset(kv, binding) +
+                             (static_cast<std::int64_t>(head) * kv.capacity + slot) * D + col * 8;
+    store_vec(cache_k + dst, load_vec<int4>(k + chunk * 8));
+    store_vec(cache_v + dst, load_vec<int4>(v + chunk * 8));
+}
+
 // FP8 planes: one warp per row (one column of one KV head), which quantizes it with the row codec
 // of fp8_row.cuh. Column c of the call belongs to batch row c / row_tokens; a column past the
 // row's stored count writes nothing.
