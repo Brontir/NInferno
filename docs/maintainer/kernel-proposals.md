@@ -2271,3 +2271,56 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### NA05. Pack D256 tiled merge fragments, including inverse rotation
+
+- Gap-map regime and counted law. Tiled FP8 and rotated K8V4 attention issue eight FP32 loads per lane per split and eight output stores. Group four adjacent dimensions per access and compute the low Hadamard butterfly stages locally before lane exchange.
+- Prediction before timing. 1.08–1.6x speedup for tiled prompts of at least two splits. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Assign four adjacent dimensions per half to each lane, including the two low
+rotation stages. Keep the 256-point Hadamard butterfly order. Issue both
+statistics from the reserved capacity and select only live entries. Preserve
+scalar BF16 stores for offset output views. The test covers four geometries,
+widths 81 through 512, the device plan for an 8192-key envelope, all live split
+counts up to that target and three validity modes. Check offset and aligned
+outputs. Time only aligned outputs. B in the CSV is KV heads.
+
+The scalar-store pilot failed. The packed-store version improved K8V4, with
+smaller gains on Volta and Turing. Keep FP8 unchanged. Grids above 4096 rows
+can exceed 32 MiB of partials and reached 0.84x in the broader sweep, so keep
+their existing kernel too. The smaller grids also have individual losses.
+The table reports the isolated merge, including forced standalone coverage
+where the complete codec is unavailable. The public K8V4 oracle adds the
+first tiled width and both sides of the dispatch threshold.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 870 | 10.123 | 9.674 | 1.046× | 0.930× | 396 | 106 |
+| 2080ti | 870 | 9.820 | 9.595 | 1.023× | 0.918× | 171 | 141 |
+| 3090 | 870 | 7.452 | 6.756 | 1.103× | 1.004× | 750 | 0 |
+| 4060ti | 564 | 6.919 | 6.145 | 1.126× | 1.009× | 510 | 0 |
+| 4070tis | 852 | 4.825 | 4.350 | 1.109× | 1.003× | 761 | 0 |
+| 4070ti | 1134 | 5.340 | 4.782 | 1.117× | 1.021× | 1101 | 0 |
+| 4090 | 1116 | 3.922 | 3.496 | 1.122× | 1.000× | 986 | 0 |
+| 5070ti | 870 | 4.430 | 4.035 | 1.098× | 0.983× | 603 | 55 |
+| 5090 | 1224 | 3.782 | 3.392 | 1.115× | 0.930× | 913 | 62 |
+| All | 8370 | 5.673 | 5.176 | 1.096× | 0.918× | 6191 | 364 |
+| Two or more splits | 6804 | 6.151 | 5.616 | 1.095× | 0.918× | 5035 | 290 |
