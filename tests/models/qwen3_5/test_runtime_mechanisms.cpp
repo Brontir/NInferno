@@ -408,6 +408,63 @@ void test_prefix_identity() {
            "truncated multimodal continuation identity");
 }
 
+// All a token brings, its id, its type and its three positions, counts in both lanes of the digest
+// from the token on and in none before it, and two of them that change by as much against each
+// other do not make up for it.
+void test_shortlist_digests_tell_every_field() {
+    constexpr std::size_t fields = 5;
+    const auto digests_of        = [](const q36::PreparedPromptData& prompt) {
+        q36::detail::PrefixShortlistDigests digests;
+        digests.assign(prompt);
+        return digests;
+    };
+    const q36::PreparedPromptData prompt = identity_prompt();
+    const std::size_t tokens             = prompt.token_ids.size();
+    const auto plain                     = digests_of(prompt);
+    const auto change = [&](q36::PreparedPromptData& of, std::size_t token, std::size_t field,
+                            int by) {
+        switch (field) {
+        case 0:
+            of.token_ids[token] += by;
+            break;
+        case 1:
+            of.token_types[token] = static_cast<std::uint8_t>(of.token_types[token] + by);
+            break;
+        default:
+            of.positions[(field - 2) * tokens + token] += by;
+        }
+    };
+    const auto told = [&](const q36::PreparedPromptData& changed, std::size_t token) {
+        const auto other = digests_of(changed);
+        for (std::size_t frontier = 0; frontier <= tokens; ++frontier) {
+            for (std::size_t lane = 0; lane < 2; ++lane) {
+                if ((plain.at(frontier)[lane] == other.at(frontier)[lane]) != (frontier <= token)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    for (std::size_t token = 0; token < tokens; ++token) {
+        for (std::size_t field = 0; field < fields; ++field) {
+            const std::string at =
+                "token " + std::to_string(token) + ", field " + std::to_string(field);
+            q36::PreparedPromptData one = prompt;
+            change(one, token, field, 1);
+            expect(told(one, token), "a shortlist digest does not tell " + at);
+            for (std::size_t other = 0; other < fields; ++other) {
+                if (other == field) { continue; }
+                q36::PreparedPromptData two = one;
+                change(two, token, other, -1);
+                expect(told(two, token), "a shortlist digest takes " + at + " and field " +
+                                             std::to_string(other) + " for one another");
+            }
+        }
+    }
+    // An image counts from its last token on: the item covers the second and the third.
+    expect(told(identity_prompt(2), 2), "a shortlist digest does not tell one image from another");
+}
+
 void test_rebuild_work_prompt_frontier_boundary() {
     constexpr std::uint32_t prompt_tokens = 100;
     constexpr std::uint32_t prefill_chunk = 2048;
@@ -1048,6 +1105,7 @@ int main() {
     test_mtp_alignment();
     test_vision_control();
     test_prefix_identity();
+    test_shortlist_digests_tell_every_field();
     test_rebuild_work_prompt_frontier_boundary();
     test_staged_prefill_unit_end();
     test_joined_prefill_calls();
