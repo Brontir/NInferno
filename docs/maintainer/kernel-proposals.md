@@ -110,6 +110,81 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   separates it from the RTX 5090's refuted cells. The plane comes back with a law for the narrow
   tiles' load chain (step 6 prices it), and a new A/B.
 
+### WL406. Warp-private Q8 activation refill for DFlash2 SwiGLU
+
+**Gap and forecast.** On the 34816×5120 Q8 gate/up pair, K128
+single-stage tiles with eight warp columns give each warp exclusive
+ownership of its activation panel. The existing schedule waits for a
+CTA barrier at the end of each of 40 K tiles before reloading that
+panel. One 32-value K slice per warp is 8 × 32 × 2 bytes, exactly
+one 16-byte copy per lane. Refill each slice once a warp fence has
+released its second ldmatrix load. Retain the next iteration's
+copy wait and CTA barrier for weight and activation visibility.
+
+WL310–361 wider K64 panels gained 1.41× over the registered K64
+route at T129–160 but only 1.02× against the K128 sibling. WL362–373
+screened the other tile mappings. WL374–379 direct register loads
+lost up to 11%. WL380–388 compared 32- and 64-value refill slices,
+copy unrolling and complete paired rows. The initial local C96 harness
+omitted dynamic shared allocation above 48 KiB. That run was discarded
+and repeated after fixing the harness.
+
+WL389 applies the 32-value refill to C80 and C96 when the shorter
+tile can cover the call without increasing CTA count. Predict
+1.05–1.2× against the existing K128 tiles and 1.15–1.5× where these
+replace K64. Require exact bytes and no repeatable losses over 2%.
+Check the stronger sibling and preserve the original companion path.
+
+**Revision and transfer check.** The first WL389 version beat the
+registered kernel, but reached only 0.9301× against C96 at T129 on
+RTX 4090. A C88 replacement (WL393) fell to 0.9274× against C80 on
+RTX 5090. WL398–405 tested ordering of the token blocks and scale
+copies. WL406 freezes token blocks first in grid.x and gives the
+scale copies to lanes with fewer code loads. A Turing transfer probe
+at T81 repeatedly lost (0.9031×). Limit the change to native BF16
+MMA with complete weight rows and scale caches. An attempted transfer
+to segmented QKV (WL407–410) fell to 0.8052× on RTX 5090. Leave
+that projection unchanged.
+
+**WL406 measurements.** Compare be4cf0f8b and the refill kernel
+in the same executable. Use CUDA events around a two-call graph
+replay on the same 180.625 MiB gate/up weights. Take the median of
+ten warmed samples per leg, then the geometric mean of two ABBA
+ratios for every board and width. Measure every changed T at
+N=17408 K=5120. Compare with the other C80 and C96 K128 schedules
+when they have the same number of row traversals, and with C128
+K64. The strongest comparison takes the smallest matched ratio per
+case. The kernel produces identical bytes in all 4,634 ABBA records.
+
+| GPU | Registered GM / min | Strongest GM / min | T192 before → after (µs) |
+| --- | --- | --- | --- |
+| RTX 3090 | 1.3437 / 1.0927 | 1.1060 / 1.0584 | 1663.81 → 1186.69 |
+| RTX 4060 Ti | 1.3085 / 1.0578 | 1.1155 / 1.0578 | 2597.31 → 1907.01 |
+| RTX 4070 Ti | 1.4530 / 1.0886 | 1.1375 / 1.0886 | 1623.42 → 1046.78 |
+| RTX 4070 Ti Super | 1.3784 / 1.0902 | 1.1171 / 1.0902 | 1427.07 → 990.14 |
+| RTX 4090 | 1.4887 / 1.0218 | 1.1550 / 1.0078 | 863.36 → 537.47 |
+| RTX 5070 Ti | 1.2550 / 1.0618 | 1.0981 / 1.0618 | 1146.35 → 888.58 |
+| RTX 5090 | 1.2016 / 1.0486 | 1.0771 / 1.0486 | 553.45 → 447.10 |
+
+T65–96 (224 cases) gain 1.0923× over the registered schedule.
+T129–192 and T257–288 (672 cases) gain 1.4396× over the registered
+schedule and 1.1230× over the strongest comparison, minimum 1.0555×.
+All 896 cases gain 1.3436× and 1.1149× respectively, with 881 and
+877 reaching 1.05×. The 77 unchanged DFlash2 and companion controls
+give 1.0004×, minimum 0.9824×. On RTX 4070 Ti the T80 barrier stall
+share falls from 24.33% to 15.03%. T257 DRAM traffic falls from
+586.52 to 192.59 MB as consecutive blocks share weight panels.
+
+On RTX 4070 Ti, Qwen3.8-27B DFlash2 layer 0 BF16 gate/up weights
+converted with the project's grouped Q8 quantizer and synthetic
+BF16 activations give 1.4577×, minimum 1.0932× across all 128
+changed widths. Every output byte matches the old kernel. CPU
+FP64 dot products and SiLU on 64 sampled rows at the first,
+middle and last token give worst relative L2 0.002179. The
+production Q8 A16 LinearSwiGLU test passed alone and with WL126.
+Compute Sanitizer memcheck, racecheck and synccheck report no
+errors on reduced N32 K512 cases at T79, 96, 145 and 257.
+
 ### B. Blackwell MoE expert kernel at 4-8 rows (#619 step 11)
 - Regime: the routed experts on GB20x at 4 and 8 rows. They run at 0.74 and 0.63 of the DRAM-bound
   speed, against Ada's 0.91 and 0.81 (DECISIONS 65). The 5070 Ti IQ3_XXS estimate is 7-13 % slow

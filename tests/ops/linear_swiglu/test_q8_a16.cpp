@@ -12,9 +12,10 @@ int dflash2_conformance() {
     using namespace ninferno::test::linear_swiglu;
     std::vector<std::int32_t> tokens;
     for (int t = 1; t <= 128; ++t) tokens.push_back(t);
-    for (int t : {129, 256, 1024}) tokens.push_back(t);
-    constexpr std::array graphs{1,  16, 32, 40, 41, 51, 52, 63,  64,
-                                65, 80, 81, 88, 89, 96, 97, 128, 129};
+    for (int t : {129, 159, 160, 161, 191, 192, 193, 256, 257, 287, 288, 289, 1024})
+        tokens.push_back(t);
+    constexpr std::array graphs{1,  16, 32, 40,  41,  51,  52,  63,  64,  65,  80,  81, 88,
+                                89, 96, 97, 128, 129, 160, 161, 192, 193, 257, 288, 289};
     return run_profile("LinearSwiGLU Q8_A16 DFlash2",
                        {QType::Q8_G32_FP16, 34816, 5120, 17408, 1603U, ActivationCompute::A16},
                        tokens, graphs);

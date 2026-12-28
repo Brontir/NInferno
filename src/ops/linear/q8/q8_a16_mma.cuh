@@ -95,8 +95,9 @@ __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mm
     const int gid  = lane >> 2;
     const int lid  = lane & 3;
 
-    const int m0 = static_cast<int>(blockIdx.x) * kOutputRowsPerCta;
-    const int n0 = token_begin + static_cast<int>(blockIdx.y) * BN;
+    constexpr bool token_first = requires { typename Cfg::WarpActivation; };
+    const int m0 = static_cast<int>(token_first ? blockIdx.y : blockIdx.x) * kOutputRowsPerCta;
+    const int n0 = token_begin + static_cast<int>(token_first ? blockIdx.x : blockIdx.y) * BN;
     const int kg = padded_k / 32;
 
     float acc[MT][NT][4];
@@ -117,6 +118,10 @@ __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mm
     const int a_coloff = (a_mat >> 1) << 3;
     const int b_rin    = lane & 7;
     const int b_koff   = ((lane >> 3) & 1) << 3;
+
+    constexpr bool warp_refill = FullK && token_first;
+    static_assert(!warp_refill ||
+                  (Cfg::kActivationStages == 1 && WM == BM && WN == 8 && BK % 32 == 0));
 
     auto stage_x = [&](int stage, int kt) {
         const int k0 = kt * BK;
@@ -151,7 +156,7 @@ __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mm
             const int chunk = item - row * (BK / 16);
             const int grow  = row_policy.weight_row(m0, row, m);
             auto* dst       = &Cr[row * BK + chunk * 16];
-            if constexpr (Full) {
+            if constexpr (Full || warp_refill) {
                 const std::int64_t gi = static_cast<std::int64_t>(grow) * kg + g0;
                 cp_async<16, Cfg::kWeightCache>(dst, &codes[gi * 32 + chunk * 16]);
             } else {
@@ -162,10 +167,13 @@ __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mm
             }
         }
         if ((kt % SCALE_CACHE_TILES) == 0) {
-            for (int row = tid; row < BM; row += Cfg::kThreads) {
+            // Assign scale copies to the opposite end of the CTA from the threads
+            // that handle an extra chunk of codes and decoded values.
+            const int first = warp_refill ? Cfg::kThreads - 1 - tid : tid;
+            for (int row = first; row < BM; row += Cfg::kThreads) {
                 const int grow = row_policy.weight_row(m0, row, m);
                 auto* dst      = &Sr[row * Cfg::kScaleCacheBytes];
-                if constexpr (Full) {
+                if constexpr (Full || warp_refill) {
                     const std::int64_t gi = static_cast<std::int64_t>(grow) * kg + g0;
                     cp_async<16, Cfg::kWeightCache>(dst, &scales[gi * 2]);
                 } else if (kg % 8 == 0) {
@@ -266,6 +274,25 @@ __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mm
                             smem_addr(&Bs[Cfg::kActivationStages == 1 ? 0 : stage]
                                          [br * BK + q8_g32_swz64(br, bc)]));
             }
+            if constexpr (warp_refill) {
+                // This warp is the sole reader of eight columns. After both 16-wide
+                // fragments have been read, the warp can replace their shared slice
+                // while the following MMA instructions consume the register copies.
+                if (next < nkt && (ks & 1)) {
+                    __syncwarp();
+                    const int col     = wn * WN + lane / 4;
+                    const int token   = n0 + col;
+                    const int local_k = (ks - 1) * 16 + (lane % 4) * 8;
+                    auto* dst         = &Bs[0][col * BK + q8_g32_swz64(col, local_k)];
+                    const bool valid  = Full || token < n;
+                    const auto* src =
+                        &x[static_cast<std::int64_t>(valid ? token : 0) * k + next * BK + local_k];
+                    if constexpr (Full)
+                        cp_async<16, Cfg::kActivationCache>(dst, src);
+                    else
+                        cp_async_zfill<16, Cfg::kPredicatedCache>(dst, src, valid ? 16 : 0);
+                }
+            }
         };
 
         if constexpr (Cfg::kFragmentPipeline == Q8MmaFragmentPipeline::PingPong)
@@ -290,7 +317,9 @@ __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mm
             }
         }
 
-        if constexpr (Cfg::kActivationStages == 1) {
+        if constexpr (warp_refill) {
+            if (next < nkt) ninferno::ops::cp_commit();
+        } else if constexpr (Cfg::kActivationStages == 1) {
             if (next < nkt) {
                 __syncthreads();
                 stage_x(0, next);
