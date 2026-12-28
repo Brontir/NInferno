@@ -47,22 +47,36 @@ __global__ void packed_attention_prepare_tiles_kernel(const std::int32_t* cu_seq
                                                       std::int32_t segments,
                                                       PackedAttentionTile* tiles,
                                                       std::int32_t max_tiles, std::int32_t tokens) {
-    for (int tile = static_cast<int>(threadIdx.x); tile < max_tiles;
-         tile += static_cast<int>(blockDim.x)) {
-        tiles[tile] = {-1, 0, 0, 0};
-    }
-    __syncthreads();
-    if (threadIdx.x != 0) { return; }
-
-    int next = 0;
-    for (int segment = 0; segment < segments; ++segment) {
-        const int begin = cu_seqlens[segment];
-        const int end   = cu_seqlens[segment + 1];
-        if (begin < 0 || end <= begin || end > tokens) { continue; }
-        for (int q0 = begin; q0 < end && next < max_tiles; q0 += kPackedAttentionBr) {
-            tiles[next++] = {q0, begin, end, 0};
+    // A lane describes a segment. Four warps repeat the inclusive scan,
+    // then stripe each segment's tiles between them. The 32 counts fit
+    // in unsigned even if the device supplied overlapping spans.
+    const int lane  = threadIdx.x & 31;
+    const int warp  = threadIdx.x >> 5;
+    const int warps = blockDim.x >> 5;
+    int next        = 0;
+    for (std::int64_t base = 0; base < segments; base += 32) {
+        const auto seg  = base + lane;
+        const int begin = seg < segments ? cu_seqlens[seg] : 0;
+        const int end   = seg < segments ? cu_seqlens[seg + 1] : 0;
+        const int count = begin >= 0 && end > begin && end <= tokens
+                              ? (end - begin - 1) / kPackedAttentionBr + 1
+                              : 0;
+        unsigned total  = count;
+#pragma unroll
+        for (int step = 1; step < 32; step *= 2) {
+            const unsigned prev = __shfl_up_sync(0xffffffffu, total, step);
+            if (lane >= step) total += prev;
         }
+        const unsigned room   = max_tiles - next;
+        const unsigned offset = min(total - count, room);
+        for (unsigned j = warp; j < min((unsigned)count, room - offset); j += warps) {
+            tiles[next + offset + j] = {begin + int(j) * kPackedAttentionBr, begin, end, 0};
+        }
+        next += min(__shfl_sync(0xffffffffu, total, 31), room);
     }
+    // The scan yields the written extent. Clear just the unused suffix.
+    for (int j = threadIdx.x; j < max_tiles - next; j += blockDim.x)
+        tiles[next + j] = {-1, 0, 0, 0};
 }
 
 template <int D, int Br, int Threads>

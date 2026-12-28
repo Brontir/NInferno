@@ -59,7 +59,7 @@ void packed_attention_launch(const Tensor& q, const Tensor& k, const Tensor& v,
     const int max_tiles =
         packed_segments ? tiles->ne[1] : (q.ne[2] + kPackedAttentionBr - 1) / kPackedAttentionBr;
     if (packed_segments) {
-        packed_attention_prepare_tiles_kernel<<<1, 256, 0, stream>>>(
+        packed_attention_prepare_tiles_kernel<<<1, 128, 0, stream>>>(
             static_cast<const std::int32_t*>(cu_seqlens.data), cu_seqlens.ne[0] - 1,
             static_cast<PackedAttentionTile*>(tiles->data), max_tiles, q.ne[2]);
         CUDA_CHECK(cudaGetLastError());
