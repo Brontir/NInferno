@@ -105,6 +105,10 @@ struct Ask {
     [[nodiscard]] bool prefill() const noexcept { return profile == Profile::Prefill; }
 };
 
+// An NVFP4 call of 17 tokens or more that is no round's: it keeps a prefill's one summation order,
+// so neither the ring tile nor the ranking takes it from its shape's own kernel.
+[[nodiscard]] bool wide_outside_round(const Ask& ask, QType qtype);
+
 // The ring tile where its verify rule has the call (ring_verify_route), a round's or a narrow one.
 [[nodiscard]] std::optional<Route> ring_verify_answer(const Ask& ask, const Problem& problem,
                                                       const Weight& weight);

@@ -273,13 +273,13 @@ std::optional<RouteAnswer> nvfp4_half_l2(const Ask& ask, const Problem& problem,
 
 } // namespace
 
+bool wide_outside_round(const Ask& ask, QType qtype) {
+    return ask.lanes == 0 && qtype == QType::NVFP4 && ask.tokens >= kPrefillBandMinTokens;
+}
+
 std::optional<Route> ring_verify_answer(const Ask& ask, const Problem& problem,
                                         const Weight& weight) {
-    if (ask.prefill()) return std::nullopt;
-    // Outside a round a wide NVFP4 call keeps a prefill's one summation order.
-    if (ask.lanes == 0 && problem.qtype == QType::NVFP4 && ask.tokens >= kPrefillBandMinTokens) {
-        return std::nullopt;
-    }
+    if (ask.prefill() || wide_outside_round(ask, problem.qtype)) return std::nullopt;
     return ring_verify_route(problem, weight, ask.tokens, ask.followed);
 }
 
