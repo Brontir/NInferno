@@ -228,14 +228,19 @@ void validate_fold_states(const GdnReplayRecords& records,
     require_tensor(states.recurrent_layer0, state.recurrent_dtype,
                    {kStateDim, kStateDim, record.value_heads, state.slot_count}, 256, kOp,
                    "recurrent state layer 0");
-    if (states.conv_layer_stride_bytes <= 0 || states.recurrent_layer_stride_bytes <= 0 ||
-        states.conv_layer_stride_bytes % static_cast<std::int64_t>(sizeof(std::uint16_t)) != 0 ||
-        states.recurrent_layer_stride_bytes %
-                static_cast<std::int64_t>(dtype_size(state.recurrent_dtype)) !=
-            0 ||
-        static_cast<std::uint64_t>(states.conv_layer_stride_bytes) < states.conv_layer0.bytes() ||
-        static_cast<std::uint64_t>(states.recurrent_layer_stride_bytes) <
-            states.recurrent_layer0.bytes()) {
+    // LinearAttentionStatePool returns two zero strides for a single layer.
+    // No second layer will be addressed. The range checks below still apply.
+    const bool single = record.layers == 1 && states.conv_layer_stride_bytes == 0 &&
+                        states.recurrent_layer_stride_bytes == 0;
+    if (!single &&
+        (states.conv_layer_stride_bytes <= 0 || states.recurrent_layer_stride_bytes <= 0 ||
+         states.conv_layer_stride_bytes % static_cast<std::int64_t>(sizeof(std::uint16_t)) != 0 ||
+         states.recurrent_layer_stride_bytes %
+                 static_cast<std::int64_t>(dtype_size(state.recurrent_dtype)) !=
+             0 ||
+         static_cast<std::uint64_t>(states.conv_layer_stride_bytes) < states.conv_layer0.bytes() ||
+         static_cast<std::uint64_t>(states.recurrent_layer_stride_bytes) <
+             states.recurrent_layer0.bytes())) {
         throw std::invalid_argument(std::string(kOp) + ": invalid state layer stride");
     }
 

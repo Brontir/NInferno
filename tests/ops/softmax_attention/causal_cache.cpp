@@ -2679,6 +2679,22 @@ int run_graph_envelope_cases(DeviceExecutionView execution, KvCacheStorage stora
 int run_quantized_causal_cases(DeviceExecutionView execution, KvCacheStorage storage) {
     int failures = 0;
     for (const Geometry& geometry : kGeometries) {
+        // An early row in the second key tile can see none of its keys.
+        if (storage == KvCacheStorage::Fp8E4M3Row256 ||
+            storage == KvCacheStorage::Fp8KeyNvfp4Value) {
+            failures += run_a1_case(execution, geometry, storage, {7, 124, 192, 2717u},
+                                    MappingPattern::Offset);
+            failures += run_a3_case(execution, geometry, storage, {4, 126, 192, 2718u},
+                                    MappingPattern::Fragmented);
+        }
+        // Odd query tiles with a rounded final row group across a page.
+        if (storage == KvCacheStorage::Fp8E4M3Row256 ||
+            storage == KvCacheStorage::Fp8KeyNvfp4Value) {
+            failures += run_a1_case(execution, geometry, storage, {3, 63, 128, 2517u},
+                                    MappingPattern::Fragmented);
+            failures += run_a3_case(execution, geometry, storage, {5, 62, 128, 2518u},
+                                    MappingPattern::Fragmented);
+        }
         // Grouped/parallel and decode/prefill width boundaries remain independent
         // of context length, for both public entries.
         constexpr int grouped_limit = 8;
@@ -2854,6 +2870,14 @@ int run_nvfp4_slab_cases(DeviceExecutionView execution) {
 
 int run_k8v4_cases(DeviceExecutionView execution) {
     int failures = 0;
+    // The first tiled width and the last compact grid plus one token.
+    for (const Geometry& g : kGeometries) {
+        for (int width : {81, 4096 / g.q_heads, 4096 / g.q_heads + 1}) {
+            const std::array<int, 3> rows{0, width / 2, width - 1};
+            failures += run_a3_case(execution, g, KvCacheStorage::Fp8KeyNvfp4Value,
+                                    {width, 1535, 4096, 856u}, MappingPattern::Fragmented, rows);
+        }
+    }
     for (const Geometry& geometry : kGeometries) {
         failures += run_a1_case(execution, geometry, KvCacheStorage::Fp8KeyNvfp4Value,
                                 {1, 0, 1, 801u}, MappingPattern::Identity);
@@ -3593,6 +3617,21 @@ int run_prompt_schedule_cases(KvCacheStorage storage) {
             ShapedCaches caches(geometry, storage, context);
             const auto wide = shaped_request_output(geometry, storage, context,
                                                     {.width = 1024, .valid = 1024}, caches);
+            if (blocks >= 16) {
+                const int limit = 256 / geometry.q_heads;
+                for (int width : {limit, limit + 1}) {
+                    failures += verify_shape_prefix(
+                        name + "prompt merge boundary W=" + std::to_string(width),
+                        shaped_request_output(geometry, storage, context,
+                                              {.width   = width,
+                                               .valid   = width,
+                                               .scratch = ops::causal_prompt_partial_bytes(
+                                                   geometry.q_heads, width, blocks),
+                                               .multiprocessors = kMultiprocessors},
+                                              caches),
+                        wide);
+                }
+            }
             for (std::size_t kind = 0; kind < kinds.size(); ++kind) {
                 // Half-height CTAs only end a wave that full ones would leave idle.
                 if (widest[kind].width == 0 && kind != 4) {
@@ -3646,6 +3685,13 @@ int run_storage_cases(DeviceExecutionView execution, KvCacheStorage storage) {
     if (storage != KvCacheStorage::BFloat16) {
         failures += run_quantized_causal_cases(execution, storage);
     } else {
+        // Complete cache tiles, a mixed append tile, and a page tail.
+        for (const auto& g : kGeometries) {
+            failures +=
+                run_a1_case(execution, g, storage, {3, 127, 192, 751u}, MappingPattern::Fragmented);
+            failures +=
+                run_a3_case(execution, g, storage, {4, 126, 192, 752u}, MappingPattern::Offset);
+        }
         const std::array<int, 7> queries{0, 63, 64, 127, 128, 511, 1023};
         for (const auto& geometry : kGeometries)
             failures += run_a1_case(execution, geometry, storage, {1024, 8192, 9216, 951u},

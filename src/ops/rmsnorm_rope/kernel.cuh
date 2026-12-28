@@ -78,12 +78,17 @@ __global__ __launch_bounds__(HeadsPerBlock * 32) void rmsnorm_rope_d256_text_ker
 #pragma unroll
     for (int k = 1; k < 4; ++k) { output[base + lane + k * 32] = normalized.pair[k]; }
 
-    const int coefficient_pair = (lane & (kHalfPair - 1)) * 2;
-    float s0 = 0.0F, c0 = 0.0F, s1 = 0.0F, c1 = 0.0F;
-    fixed_sincos<RopeKernelMode::Text1D>(positions, tokens, token, coefficient_pair, &s0, &c0);
-    fixed_sincos<RopeKernelMode::Text1D>(positions, tokens, token, coefficient_pair + 1, &s1, &c1);
+    // Lanes l and l+16 rotate the same two channel pairs. Each computes one angle, then
+    // sends its coefficients to the other.
+    const bool low = lane < kHalfPair;
+    const int pair = (lane & (kHalfPair - 1)) * 2 + (low ? 0 : 1);
+    float s, c;
+    fixed_sincos<RopeKernelMode::Text1D>(positions, tokens, token, pair, &s, &c);
+    const float other_s = __shfl_xor_sync(kFullWarpMask, s, kHalfPair);
+    const float other_c = __shfl_xor_sync(kFullWarpMask, c, kHalfPair);
     output[base + lane] =
-        detail::rmsnorm_rope_d256_rotate(normalized.pair[0], c0, c1, s0, s1, lane);
+        detail::rmsnorm_rope_d256_rotate(normalized.pair[0], low ? c : other_c, low ? other_c : c,
+                                         low ? s : other_s, low ? other_s : s, lane);
 }
 
 } // namespace ninferno::ops

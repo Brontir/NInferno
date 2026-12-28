@@ -38,6 +38,21 @@ struct LinearAttentionStateAllLayersView {
     LinearAttentionStatePoolSpec spec;
 };
 
+// A single slot in all layers. Each row is contiguous and the pitch
+// includes other slots, the other state component, and alignment gaps.
+struct LinearAttentionSlotRows {
+    void* data;
+    std::size_t width;
+    std::size_t pitch;
+    std::uint32_t layers;
+
+    void copy_to(void* destination, std::size_t stride, cudaMemcpyKind kind,
+                 cudaStream_t stream) const;
+    void copy_from(const void* source, std::size_t stride, cudaMemcpyKind kind,
+                   cudaStream_t stream) const;
+    void fill(unsigned char value, cudaStream_t stream) const;
+};
+
 struct LinearAttentionStateLayerView {
     Tensor conv;
     Tensor recurrent;
@@ -71,6 +86,9 @@ public:
     [[nodiscard]] Tensor conv_slot(std::uint32_t layer, std::int32_t slot) const;
     [[nodiscard]] Tensor recurrent_slot(std::uint32_t layer, std::int32_t slot) const;
 
+    [[nodiscard]] LinearAttentionSlotRows conv_rows(std::int32_t slot) const;
+    [[nodiscard]] LinearAttentionSlotRows recurrent_rows(std::int32_t slot) const;
+
     void copy_slot(std::int32_t src, std::int32_t dst, cudaStream_t stream);
     // Slot `src` of another pool of the same geometry into slot `dst` of this one.
     void copy_slot_from(const LinearAttentionStatePool& source, std::int32_t src, std::int32_t dst,
@@ -84,6 +102,8 @@ private:
     std::vector<Tensor> conv_;
     std::vector<Tensor> recurrent_;
     LinearAttentionStatePoolSpec spec_;
+    std::size_t conv_stride_      = 0;
+    std::size_t recurrent_stride_ = 0;
 };
 
 } // namespace ninferno

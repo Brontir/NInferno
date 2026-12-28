@@ -73,12 +73,15 @@ public:
     TargetPass(const Model& model, DeviceContext& device);
 
     // Embeds the T ids already on the device and runs every layer over them at the absolute
-    // positions `pos`; returns final_norm(x), the head's input, carved from `work`. `embeddings`
+    // positions `pos`; returns final_norm(x), the head's input. `embeddings`
     // (BF16 [hidden, T]) replaces the ids' embedding rows: an image's soft tokens.
+    // An optional final_output is the verifier's dedicated contiguous BF16 [hidden, T] frame,
+    // disjoint from work and the inputs. Only the closing norm writes it. Otherwise the result
+    // lives in work.
     Tensor forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, KvBindings kv,
                    ops::Gemma4AttentionEnvelope envelope,
-                   Activations activations = Activations::Recorded,
-                   const FeatureTap* tap = nullptr, const Tensor* embeddings = nullptr) const;
+                   Activations activations = Activations::Recorded, const FeatureTap* tap = nullptr,
+                   const Tensor* embeddings = nullptr, const Tensor* final_output = nullptr) const;
 
     // Soft-capped head over the columns of `normed`, which already carries final_norm.
     void head(DeviceArena& work, const Tensor& normed, Tensor& out) const;
@@ -92,7 +95,7 @@ public:
 private:
     void layers(DeviceArena& work, Tensor& x, Tensor& h, const Tensor& pos, KvBindings kv,
                 ops::Gemma4AttentionEnvelope envelope, Activations activations,
-                const FeatureTap* tap, const Tensor* ple) const;
+                const FeatureTap* tap, const Tensor* ple, const Tensor* final_output) const;
 
     const Model& model_;
     const Config& c_;

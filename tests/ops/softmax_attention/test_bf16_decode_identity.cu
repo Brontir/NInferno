@@ -1,7 +1,7 @@
 // The BF16 KV width-1 decode (the GroupedDecode instance, #856) bit for bit against the instance it
 // replaced. Both compile into this binary: one D warp at width 1 is the former kernel (Q in
-// registers, both MMA rows kept), and the shipped schedule splits D over two warps and keeps Q in
-// shared memory (kBf16KvLowRowsOnly). The same decode runs through both, for every listed
+// registers, both MMA rows kept), and the shipped schedule splits D over two warps and keeps just
+// eight Q rows (kBf16KvLowRowsOnly). The same decode runs through both, for every listed
 // geometry, B = 1 and B = 8, append and cached, with and without the valid-column mask, at
 // contexts on both sides of the split and page boundaries. The output, every split's partials
 // (O, the log2 maximum, the sum; unwritten entries included) and, for append, the cache must
@@ -440,6 +440,8 @@ int main(int argc, char** argv) {
     // target from 32768 keys. Eight rows: ragged contexts in one envelope, and equal ones.
     const std::vector<Case> cases = {
         {{1}},
+        {{7, 17, 127, 128, 129, 511, 512, 513}},
+        {{2047, 2048, 2049, 4095, 4096, 4097, 8192, 8193}},
         {{31}},
         {{32}},
         {{33}},

@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
-#include <regex>
 #include <set>
 #include <stdexcept>
 
@@ -333,7 +332,7 @@ void count_gguf_matrices(const GgufFile& file, SupportFacts& out) {
 void read_gguf_facts(const fs::path& path, SupportFacts& out) {
     out.gguf = true;
     try {
-        const GgufFile file = read_gguf_header(path, GgufArrays::Short);
+        const GgufFile file = read_gguf_model_header(path, GgufArrays::Short);
         const auto* arch    = file.find("general.architecture");
         out.gguf_architecture =
             arch && arch->is_string() ? arch->get<std::string>() : std::string();
@@ -350,34 +349,13 @@ void read_gguf_facts(const fs::path& path, SupportFacts& out) {
     } catch (const std::exception& error) { out.gguf_error = error.what(); }
 }
 
-// The other parts of a split GGUF model beside `first` (<stem>-00001-of-0000M.gguf): their headers'
-// matrices count too. A part that cannot be read leaves the counts as they are.
-void count_split_parts(const fs::path& first, SupportFacts& out) {
-    static const std::regex split(R"(^(.*)-00001-of-(\d{5})\.gguf$)", std::regex::icase);
-    std::smatch match;
-    const std::string name = first.filename().string();
-    if (!std::regex_match(name, match, split)) { return; }
-    const int parts = std::stoi(match[2].str());
-    for (int i = 2; i <= parts; ++i) {
-        char suffix[32];
-        std::snprintf(suffix, sizeof suffix, "-%05d-of-%05d.gguf", i, parts);
-        const fs::path part = first.parent_path() / (match[1].str() + suffix);
-        try {
-            count_gguf_matrices(read_gguf_header(part, GgufArrays::Short), out);
-        } catch (const std::exception&) {}
-    }
-}
-
 } // namespace
 
 SupportFacts local_support_facts(const fs::path& path) {
     SupportFacts out;
     std::error_code ec;
     if (!fs::is_directory(path, ec)) {
-        if (ascii_lower(path.extension().string()) == ".gguf") {
-            read_gguf_facts(path, out);
-            if (out.gguf_error.empty()) { count_split_parts(path, out); }
-        }
+        if (ascii_lower(path.extension().string()) == ".gguf") { read_gguf_facts(path, out); }
         return out;
     }
     if (std::ifstream in(path / "config.json"); in) {
@@ -440,27 +418,27 @@ std::optional<SupportFacts> hub_support_facts(const std::string& spec,
         out.config = Json();
         out.library.clear();
         out.weight_dtypes.clear();
-        // The start's own model, and the parts of one that is split.
-        FetchOptions one      = options;
-        const auto first_part = [&] {
+        // The start's own model.
+        const auto model = [&] {
             try {
-                return fetch_gguf_header(spec, one, 0, GgufArrays::Short);
+                return fetch_gguf_model_header(spec, options, GgufArrays::Short);
             } catch (const GgufUnreadable&) {
                 // One file of a format this build does not read says nothing of the others.
                 if (!options.quant.empty() || !options.include.empty()) { throw; }
-                int tries = 0;
+                int tries        = 0;
+                FetchOptions one = options;
                 for (const RepoQuant& q : list_quants(spec, options).quants) {
                     if (q.format != "gguf" || q.drafter || q.by_name || ++tries > 4) { continue; }
                     one.quant = q.quant;
                     try {
-                        return fetch_gguf_header(spec, one, 0, GgufArrays::Short);
+                        return fetch_gguf_model_header(spec, one, GgufArrays::Short);
                     } catch (const GgufUnreadable&) {}
                 }
                 throw;
             }
         };
         try {
-            const GgufHeader header = first_part();
+            const GgufHeader header = model();
             const auto* arch        = header.file.find("general.architecture");
             out.gguf_architecture =
                 arch && arch->is_string() ? arch->get<std::string>() : std::string();
@@ -471,11 +449,6 @@ std::optional<SupportFacts> hub_support_facts(const std::string& spec,
             out.chat_template = header.file.has("tokenizer.chat_template") || has_template;
             if (!*out.chat_template && gguf_metadata_base_repository(header.file.metadata)) {
                 out.chat_template.reset();
-            }
-            // A split model's other parts: their matrices count too.
-            for (std::size_t part = 1; part < header.parts; ++part) {
-                count_gguf_matrices(fetch_gguf_header(spec, one, part, GgufArrays::Short).file,
-                                    out);
             }
         } catch (const std::exception& error) {
             if (is_gated) {

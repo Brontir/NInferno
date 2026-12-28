@@ -1345,9 +1345,9 @@ void vec_launch(const VecArgs& args, int columns, cudaStream_t stream) {
     }
 }
 
-// One warp per 32 values of a column: amax by shuffles, ggml's q8_1 rounding, and the block's sum
-// of its codes (d * sum q, as ggml_mmq.cu's quantizer: the offset term of a format with one must see
-// the activation the dot sees), held to binary16's range.
+// One warp per 32 values of a column: the warp's amax, ggml's q8_1 rounding and the sum
+// of its codes (d * sum q, as ggml_mmq.cu's quantizer: the offset term of a format with one must
+// see the activation the dot sees), held to binary16's range.
 __global__ void vec_quantize_kernel(const __nv_bfloat16* __restrict__ x, int ldx, int k,
                                     std::int8_t* __restrict__ qs, half2* __restrict__ ds) {
     const int column = blockIdx.y;
@@ -1361,20 +1361,32 @@ __global__ void vec_quantize_kernel(const __nv_bfloat16* __restrict__ x, int ldx
     if (threadIdx.x == 0) pdl::trigger_dependents();
     const std::int64_t at = std::int64_t(column) * k + 32 * slice + lane;
     const float v = __bfloat162float(x[std::int64_t(column) * ldx + 32 * slice + lane]);
+#if __CUDA_ARCH__ >= 800
+    // Absolute float bit patterns order as unsigned integers. Reserve zero
+    // for NaNs, so fmaxf ignores them unless the entire warp is NaNs.
+    const unsigned key = isnan(v) ? 0U : __float_as_uint(fabsf(v)) + 1;
+    const float amax   = __uint_as_float(__reduce_max_sync(0xffffffffU, key) - 1);
+#else
     float amax    = fabsf(v);
-#pragma unroll
+#    pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
         amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, o));
     }
+#endif
     // An all-zero group stores zero codes and a zero scale (ggml divides by amax).
     const float d_inv  = amax > 0.0f ? 127.0f / amax : 0.0f;
     const std::int8_t q = static_cast<std::int8_t>(roundf(v * d_inv));
     qs[at]             = q;
+#if __CUDA_ARCH__ >= 800
+    // The integer sum lies in [-4096,4064] and is exact in FP32.
+    const float sum = static_cast<float>(__reduce_add_sync(0xffffffffU, static_cast<int>(q)));
+#else
     float sum          = static_cast<float>(q);
-#pragma unroll
+#    pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
         sum += __shfl_xor_sync(0xFFFFFFFFu, sum, o);
     }
+#endif
     constexpr float kHalfMax = 65504.0f;
     const float d            = amax / 127.0f;
     if (lane == 0) {

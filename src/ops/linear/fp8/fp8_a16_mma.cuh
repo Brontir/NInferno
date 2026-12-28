@@ -91,32 +91,76 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
         }
     };
 
+    // With several 16-byte code packets per lane, keep the next tile
+    // in registers during the current MMA. Only its BF16 expansion
+    // needs to be visible to neighbouring warps. Eight BF16 values
+    // fit one unsplit swizzle segment.
+    constexpr int kVectors = BM * (BK / 16);
+    constexpr int kCopies  = (kVectors + THREADS - 1) / THREADS;
+    uint4 packet[Schedule::kRegisterCodes ? kCopies : 1];
     const auto stage_codes = [&](int k_tile) {
-        const int k_begin = k_tile * BK;
+        if constexpr (Schedule::kRegisterCodes) {
+#pragma unroll
+            for (int copy = 0; copy < kCopies; ++copy) {
+                const int item = tid + copy * THREADS;
+                if (item < kVectors) {
+                    const int row    = item / (BK / 16);
+                    const int col    = item % (BK / 16) * 16;
+                    const int parent = row_policy.weight_row(row_begin, row, M);
+                    packet[copy]     = load_vec<uint4>(
+                        weight_codes + static_cast<std::int64_t>(parent) * K + k_tile * BK + col);
+                }
+            }
+        } else {
+            const int k_begin = k_tile * BK;
 #pragma unroll 1
-        for (int item = tid; item < BM * (BK / 16); item += THREADS) {
-            const int local_row = item / (BK / 16);
-            const int chunk     = item - local_row * (BK / 16);
-            cp_async<16, Schedule::kWeightCache>(
-                &code_shared[local_row * BK + chunk * 16],
-                weight_codes +
-                    static_cast<std::int64_t>(row_policy.weight_row(row_begin, local_row, M)) * K +
-                    k_begin + chunk * 16);
+            for (int item = tid; item < BM * (BK / 16); item += THREADS) {
+                const int local_row = item / (BK / 16);
+                const int chunk     = item - local_row * (BK / 16);
+                cp_async<16, Schedule::kWeightCache>(
+                    &code_shared[local_row * BK + chunk * 16],
+                    weight_codes +
+                        static_cast<std::int64_t>(row_policy.weight_row(row_begin, local_row, M)) *
+                            K +
+                        k_begin + chunk * 16);
+            }
         }
     };
-
     const auto widen_codes = [&]() {
-        const int half      = lane >> 4;
-        const int half_lane = lane & 15;
-        for (int row_pair = warp * 2; row_pair < BM; row_pair += Schedule::kWarps * 2) {
-            const int row = row_pair + half;
+        if constexpr (Schedule::kRegisterCodes) {
 #pragma unroll
-            for (int col32 = 0; col32 < BK; col32 += 32) {
-                const int col         = col32 + half_lane * 2;
-                const unsigned packed = static_cast<unsigned>(
-                    *reinterpret_cast<const std::uint16_t*>(&code_shared[row * BK + col]));
-                const unsigned widened = fp8_e4m3x2_to_bf16x2_bits(packed);
-                store_vec(&weight_shared[row * BK + fp8_a16_shared_col_64(row, col)], widened);
+            for (int copy = 0; copy < kCopies; ++copy) {
+                const int item = tid + copy * THREADS;
+                if (item < kVectors) {
+                    const int row = item / (BK / 16);
+                    const int col = item % (BK / 16) * 16;
+                    const auto p  = packet[copy];
+#pragma unroll
+                    for (int j = 0; j < 2; ++j) {
+                        const unsigned x0 = j == 0 ? p.x : p.z;
+                        const unsigned x1 = j == 0 ? p.y : p.w;
+                        const uint4 v     = {fp8_e4m3x2_to_bf16x2_bits(x0 & 65535),
+                                             fp8_e4m3x2_to_bf16x2_bits(x0 >> 16),
+                                             fp8_e4m3x2_to_bf16x2_bits(x1 & 65535),
+                                             fp8_e4m3x2_to_bf16x2_bits(x1 >> 16)};
+                        store_vec(
+                            &weight_shared[row * BK + fp8_a16_shared_col_64(row, col + j * 8)], v);
+                    }
+                }
+            }
+        } else {
+            const int half      = lane >> 4;
+            const int half_lane = lane & 15;
+            for (int row_pair = warp * 2; row_pair < BM; row_pair += Schedule::kWarps * 2) {
+                const int row = row_pair + half;
+#pragma unroll
+                for (int col32 = 0; col32 < BK; col32 += 32) {
+                    const int col         = col32 + half_lane * 2;
+                    const unsigned packed = static_cast<unsigned>(
+                        *reinterpret_cast<const std::uint16_t*>(&code_shared[row * BK + col]));
+                    const unsigned widened = fp8_e4m3x2_to_bf16x2_bits(packed);
+                    store_vec(&weight_shared[row * BK + fp8_a16_shared_col_64(row, col)], widened);
+                }
             }
         }
     };

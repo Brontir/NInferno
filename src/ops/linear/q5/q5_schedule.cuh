@@ -50,6 +50,7 @@ enum class Q5MmaFragmentPipeline {
 enum class Q5ScaleLoad {
     Scalar16,
     Pair32,
+    Panel128,
 };
 
 template <int BlockRows, int BlockTokens, int BlockK, int WarpRows, int WarpTokens, int Stages,
@@ -78,8 +79,12 @@ struct Q5A16MmaSchedule {
     static constexpr int kMmaTokens      = kWarpTokens / 8;
     static constexpr int kMmaKSteps      = kBlockK / 16;
     static constexpr int kGroupsPerK     = kBlockK / Q5RowSplitStorage::kGroupK;
-    static constexpr int kScaleBytes =
-        kScaleLoadMode == Q5ScaleLoad::Pair32 ? 4 : Q5RowSplitStorage::kScaleBytesPerGroup;
+    static constexpr int kScaleBytes     = kScaleLoadMode == Q5ScaleLoad::Panel128 ? 8
+                                           : kScaleLoadMode == Q5ScaleLoad::Pair32
+                                               ? 4
+                                               : Q5RowSplitStorage::kScaleBytesPerGroup;
+    static_assert(kScaleLoadMode != Q5ScaleLoad::Panel128 ||
+                  (kGroupsPerK == 2 && kStages <= 2 && kThreads >= kBlockRows));
 
     static constexpr int kSharedBytes =
         kBlockRows * kBlockK * static_cast<int>(sizeof(__nv_bfloat16)) +

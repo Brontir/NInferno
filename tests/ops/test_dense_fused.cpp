@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -619,19 +620,19 @@ int run_residual(const std::string& label, int width, int tokens, bool bias, boo
     Tensor to(d_o.data(), DType::BF16, {width, tokens});
     const double eps = 1e-6;
     const double branch_eps = post_eps > 0 ? post_eps : eps;
-    ops::residual_norm(
-        {.x               = tx,
-         .branch          = tb,
-         .bias            = bias ? tbb : Tensor{},
-         .post_weight     = post ? twp : Tensor{},
-         .scale           = scale,
-         .eps             = float(eps),
-         .post_eps        = post_eps > 0 ? std::optional<float>(float(post_eps)) : std::nullopt,
-         .unit_offset     = unit_offset,
-         .out_weight      = emit ? two : Tensor{},
-         .out             = emit ? to : Tensor{},
-         .out_unit_offset = out_offset < 0 ? std::nullopt : std::optional<bool>(out_unit)},
-        nullptr);
+    ops::ResidualNorm args{
+        .x               = tx,
+        .branch          = tb,
+        .bias            = bias ? tbb : Tensor{},
+        .post_weight     = post ? twp : Tensor{},
+        .scale           = scale,
+        .eps             = float(eps),
+        .post_eps        = post_eps > 0 ? std::optional<float>(float(post_eps)) : std::nullopt,
+        .unit_offset     = unit_offset,
+        .out_weight      = emit ? two : Tensor{},
+        .out             = emit ? to : Tensor{},
+        .out_unit_offset = out_offset < 0 ? std::nullopt : std::optional<bool>(out_unit)};
+    ops::residual_norm(args, nullptr);
     cuda_synchronize();
     std::vector<double> ref_x, ref_o, unscaled_x;
     for (int t = 0; t < tokens; ++t) {
@@ -666,6 +667,59 @@ int run_residual(const std::string& label, int width, int tokens, bool bias, boo
                std::vector<std::uint8_t>(d_o.bytes(), 0xa5)) {
         std::cerr << label << ": out written although not requested\n";
         ++failures;
+    }
+    // Compare the tapped path to both ordinary outputs already checked against FP64.
+    if (post && emit && tokens == 12) {
+        constexpr int window   = 4;
+        constexpr int pitch    = window + 2;
+        constexpr int capacity = 5;
+        const int features     = 3 * width;
+        const std::vector<std::int32_t> lane{4, 1, 3}, valid{4, 1, 0};
+        auto d_lane = upload(lane), d_valid = upload(valid);
+        Tensor lanes(d_lane.data(), DType::I32, {3});
+        Tensor counts(d_valid.data(), DType::I32, {3});
+        GuardedDeviceBuffer d_frame(std::size_t(features) * pitch * capacity * 2);
+        Tensor frame(d_frame.data(), DType::BF16, {features, pitch, capacity});
+        ops::ResidualTap tap{frame.slice(0, width, width).slice(1, 0, window), lanes, counts};
+        const auto ref_x_bits = from_device<std::uint16_t>(d_x.data(), x.size());
+        const auto ref_o_bits = from_device<std::uint16_t>(d_o.data(), x.size());
+        std::vector<std::uint16_t> expected(d_frame.bytes() / 2, 0xa5a5);
+        for (int row = 0; row < 3; ++row) {
+            for (int c = 0; c < valid[row]; ++c) {
+                std::copy_n(ref_x_bits.begin() + (row * window + c) * width, width,
+                            expected.begin() + (lane[row] * pitch + c) * features + width);
+            }
+        }
+        args.tap         = &tap;
+        const auto reset = bits(x);
+        d_x.copy_from_host(reset.data(), d_x.bytes());
+        d_o.fill(0x5a);
+        ops::residual_norm(args, nullptr);
+        cuda_synchronize();
+        if (from_device<std::uint16_t>(d_frame.data(), expected.size()) != expected ||
+            from_device<std::uint16_t>(d_x.data(), x.size()) != ref_x_bits ||
+            from_device<std::uint16_t>(d_o.data(), x.size()) != ref_o_bits) {
+            std::cerr << label << ": mapped tap or normalization differs\n";
+            ++failures;
+        }
+        failures += d_frame.verify_guards(label + " tap guards");
+        const auto reject = [&](ops::ResidualTap invalid) {
+            auto bad = args;
+            bad.tap  = &invalid;
+            try {
+                ops::residual_norm(bad, nullptr);
+            } catch (const std::invalid_argument&) { return; }
+            std::cerr << label << ": invalid tap accepted\n";
+            ++failures;
+        };
+        auto invalid             = tap;
+        invalid.destination.data = tx.data;
+        reject(invalid);
+        invalid.destination       = tap.destination;
+        invalid.destination.nb[2] = invalid.destination.nb[1];
+        reject(invalid);
+        Tensor short_counts = counts.slice(0, 0, 2);
+        reject({tap.destination, lanes, short_counts});
     }
     failures += d_o.verify_guards(label + " guards");
     if (scale != 1.0f) {
@@ -708,6 +762,8 @@ int main() {
     // Partial rotary (a quarter of the head), biases, no norm.
     failures += run_qkv({"partial rotary D128 8/2", 128, 8, 2, 3, 700, ops::QkNorm::None, 32, 1e4,
                          1.0f, true, 0.0f, 0});
+    failures += run_qkv({"NoPE D128, no transforms", 128, 32, 8, 36, 200000, ops::QkNorm::None, 0,
+                         1e4, 1.0f, false, 0.0f, 0});
     // D256, NoPE layer, and the Mistral 3 query temperature across several periods.
     failures += run_qkv({"nope D256 8/4 temperature", 256, 8, 4, 9, 30, ops::QkNorm::None, 0, 1e4,
                          1.0f, false, 0.1f, 4});
@@ -734,6 +790,9 @@ int main() {
                      128, 1e6, 1.0f, false, 0.0f, 0};
         muse.columns = true;
         failures += run_qkv(muse);
+        muse.no_queries = true;
+        muse.label      = "dflash D128 full rotary context columns";
+        failures += run_qkv(muse);
     }
     // Gemma 3: per-head q/k norm with the unit-offset gain, D256, one KV head (1B) and two (4B).
     {
@@ -755,6 +814,8 @@ int main() {
         c.unit_offset = unit_offset;
         return c;
     };
+    failures += run_qkv(rows({"NoPE D128, row codec", 128, 32, 8, 9, 4094, ops::QkNorm::None, 0,
+                              1e4, 1.0f, false, 0.0f, 0}));
     failures += run_qkv(rows({"gpt-oss D64 64/8 rows", 64, 64, 8, 1, 131000, ops::QkNorm::None, 64,
                               1.5e5, 1.3466f, true, 0.0f, 0}));
     failures += run_qkv(rows({"gpt-oss D64 64/8 prefill rows", 64, 64, 8, 33, 70, ops::QkNorm::None,
@@ -772,9 +833,14 @@ int main() {
     failures += run_qkv_bound("bound pages, head norm", ops::QkNorm::Head, false, true);
     failures += run_qkv_bound("bound pages, projection norm", ops::QkNorm::Projection, false,
                               true);
+    failures += run_residual("residual plain partial tile", 6656, 8, false, false, 1.0f, false);
+    failures += run_residual("residual plain bias and scale", 4096, 16, true, false, 0.22f, false);
     failures += run_residual("residual pre-norm 4096", 4096, 3, false, false, 1.0f, true);
     failures += run_residual("residual post-norm 3072", 3072, 17, false, true, 1.0f, false);
     failures += run_residual("residual granite scale 2048", 2048, 2, true, true, 0.22f, true);
+    failures += run_residual("residual single-vector tail", 2056, 8, true, true, 0.22f, true);
+    failures +=
+        run_residual("residual after single-vector cutoff", 4104, 8, false, false, 1.0f, true);
     failures += run_residual("residual decode 8192", 8192, 1, false, false, 0.5f, true);
     // Gemma 3's sandwich: post-norm of the branch and the next pre-norm, both gains 1 + w.
     failures += run_residual("residual sandwich 1+w 1152", 1152, 5, false, true, 1.0f, true, true);
@@ -786,6 +852,10 @@ int main() {
                              true, true, 1e-8, 0);
     failures += run_residual("residual muse post eps, 1+w next 6656", 6656, 1, false, true, 1.0f,
                              true, true, 1e-8, 1);
+    for (int h : {2048, 2816, 6656}) {
+        failures += run_residual("residual mapped tap " + std::to_string(h), h, 12, false, true,
+                                 1.0f, true, true, 1e-8, h == 6656 ? 0 : 1);
+    }
     if (failures != 0) {
         std::cerr << "dense_fused: " << failures << " checks failed\n";
         return 1;

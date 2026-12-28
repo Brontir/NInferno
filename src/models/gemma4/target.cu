@@ -11,7 +11,6 @@
 #include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/sampling.h"
-#include "ninferno/ops/scatter.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ops/linear/linear_registry.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
@@ -264,7 +263,8 @@ std::size_t Target::workspace_bytes(const Model& model, std::int32_t max_context
 // FUSION-SITE: gemma4_target_geglu
 void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& pos, KvBindings kv,
                         ops::Gemma4AttentionEnvelope envelope, Activations activations,
-                        const FeatureTap* tap, const Tensor* ple) const {
+                        const FeatureTap* tap, const Tensor* ple,
+                        const Tensor* final_output) const {
     const cudaStream_t s     = device_.stream;
     const std::int32_t t     = x.ne[1];
     const std::int32_t batch = kv.batch;
@@ -527,11 +527,26 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 }
             }
 
+            // A feature tap sees the rounded, scaled stream after the last
+            // update, including the per-layer embedding block where present.
+            Tensor feature;
+            const Tensor* destination = nullptr;
+            if (tap != nullptr && tap->slots[i] >= 0) {
+                if (tap->project) {
+                    throw std::logic_error("Gemma 4 taps features into the sink only "
+                                           "(FeatureTap::project is the dense decoder's)");
+                }
+                feature     = tap->sink.slice(0, tap->slots[i] * c_.hidden_size, c_.hidden_size);
+                destination = &feature;
+            }
+
             // The feed-forward branch: the dense MLP, joined on the MoE model by the experts.
             const ops::ResidualBranch joined =
                 layer.has_moe() ? ops::ResidualBranch{branch, &layer.post_mlp_norm, &experts,
                                                       &layer.post_moe_norm}
                                 : ops::ResidualBranch{branch};
+            // The final layer has consumed h. Its closing norm serves the verifier directly.
+            if (i + 1 == c_.layers && final_output != nullptr) h = *final_output;
             if (ple != nullptr) {
                 // The per-layer embedding block reads the stream after the feed-forward update,
                 // and the layer scalar applies after it:
@@ -544,25 +559,14 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 ops::gelu_tanh_mul(gate, ple->slice(0, i * pw, pw), gated, s);
                 project(gated, layer.ple_output, branch, work_, s, activations);
                 ops::gemma4_residual_norm(x, {branch}, layer.post_ple_norm, eps, layer.output_scale,
-                                          {{next_norm, h}}, s);
+                                          {{next_norm, h}}, s, false, destination);
             } else {
                 // A programmatic dependent of the down projection (and, through the join, of the
                 // experts): its weights load under them; it waits before it reads either branch.
                 ops::gemma4_residual_norm(x, joined, layer.post_ffn_norm, eps, layer.output_scale,
-                                          {{next_norm, h}}, s, !dump);
+                                          {{next_norm, h}}, s, !dump, destination);
             }
             if (dump) { dump_tensor(x, t, p0, i, "x"); }
-            // x is now this layer's output (the layer scalar applied): a tapped layer copies it
-            // into its row block of the sink.
-            if (tap != nullptr && tap->slots[i] >= 0) {
-                if (tap->project) {
-                    throw std::logic_error("Gemma 4 taps features into the sink only "
-                                           "(FeatureTap::project is the dense decoder's)");
-                }
-                ops::copy_bf16_rows(
-                    x.view({c_.hidden_size, t}),
-                    tap->sink.slice(0, tap->slots[i] * c_.hidden_size, c_.hidden_size), s);
-            }
         } catch (const std::exception&) {
             rethrow_with_context("text/layers/" + std::to_string(i) + " T=" + std::to_string(t));
         }
@@ -576,11 +580,13 @@ void Model::embed(const Tensor& ids, Tensor& out, cudaStream_t stream) const {
 
 Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, KvBindings kv,
                            ops::Gemma4AttentionEnvelope envelope, Activations activations,
-                           const FeatureTap* tap, const Tensor* embeddings) const {
+                           const FeatureTap* tap, const Tensor* embeddings,
+                           const Tensor* final_output) const {
     const std::int32_t t = ids.ne[0];
     const auto& w        = model_.weights();
     Tensor x             = work.alloc(DType::BF16, {c_.hidden_size, t});
     Tensor h             = work.alloc(DType::BF16, {c_.hidden_size, t});
+    bool normalized      = false;
     if (embeddings != nullptr) {
         // An image's soft tokens enter as they are: the reference scatters them over the scaled
         // text embeddings, unscaled.
@@ -592,6 +598,16 @@ Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& p
         }
         CUDA_CHECK(cudaMemcpyAsync(x.data, embeddings->data, x.bytes(), cudaMemcpyDeviceToDevice,
                                    device_.stream));
+    } else if (ops::try_embedding_norm(ids, w.token_embedding, c_.embedding_scale,
+                                       w.layers.front().input_norm, c_.rms_norm_eps, x, h,
+                                       device_.stream)) {
+        normalized = true;
+    } else if (c_.embedding_scale != 1.f) {
+        // A preserved token table has not absorbed the embedding scale.
+        ops::embedding(ids, w.token_embedding, x, device_.stream);
+        normalized = ops::try_gemma4_scale_norm(x, c_.embedding_scale, w.layers.front().input_norm,
+                                                c_.rms_norm_eps, h, device_.stream);
+        if (!normalized) ops::scale_bf16(x, c_.embedding_scale, device_.stream);
     } else {
         model_.embed(ids, x, device_.stream);
     }
@@ -601,14 +617,20 @@ Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& p
     if (c_.ple()) {
         ple = work.alloc(DType::BF16, {c_.layers * c_.ple_width, t});
         project(x, w.ple_projection, ple, work, device_.stream, activations);
-        auto scope  = work.scope();
-        Tensor rows = work.alloc(DType::BF16, {c_.layers * c_.ple_width, t});
-        ops::embedding(ids, w.ple_table, rows, device_.stream);
-        ops::gemma4_ple_inputs(ple, rows, w.ple_norm, c_.rms_norm_eps, c_.ple_projection_scale,
-                               c_.ple_embedding_scale, c_.ple_input_scale, ple, device_.stream);
+        if (!ops::try_gemma4_ple_lookup(ids, w.ple_table, w.ple_norm, c_.rms_norm_eps,
+                                        c_.ple_projection_scale, c_.ple_embedding_scale,
+                                        c_.ple_input_scale, ple, device_.stream)) {
+            auto scope  = work.scope();
+            Tensor rows = work.alloc(DType::BF16, {c_.layers * c_.ple_width, t});
+            ops::embedding(ids, w.ple_table, rows, device_.stream);
+            ops::gemma4_ple_inputs(ple, rows, w.ple_norm, c_.rms_norm_eps, c_.ple_projection_scale,
+                                   c_.ple_embedding_scale, c_.ple_input_scale, ple, device_.stream);
+        }
     }
-    ops::rmsnorm(x, w.layers.front().input_norm, c_.rms_norm_eps, false, h, device_.stream);
-    layers(work, x, h, pos, kv, envelope, activations, tap, c_.ple() ? &ple : nullptr);
+    if (!normalized)
+        ops::rmsnorm(x, w.layers.front().input_norm, c_.rms_norm_eps, false, h, device_.stream);
+    layers(work, x, h, pos, kv, envelope, activations, tap, c_.ple() ? &ple : nullptr,
+           final_output);
     return h;
 }
 

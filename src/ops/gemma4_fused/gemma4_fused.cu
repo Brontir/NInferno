@@ -2,12 +2,15 @@
 // and the join of the two feed-forward branches. Contracts in ninferno/ops/gemma4_fused.h.
 #include "core/pdl.cuh"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/scatter.h"
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
+#include "ops/common/bf16_vector.cuh"
 #include "ops/common/dflash_rope.cuh"
 #include "ops/common/qkv_blocks.h"
 #include "ops/common/warp.cuh"
+#include "ops/launcher/embed_gather.h"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
@@ -18,6 +21,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace ninferno::ops {
@@ -116,16 +120,26 @@ __device__ __forceinline__ void store_features(__nv_bfloat16* out, const float (
     }
 }
 
-template <int D>
+template <int D, bool Packed = false>
 __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvParams p) {
     constexpr int E = D / 32;
     __shared__ float cosines[D / 2];
     __shared__ float sines[D / 2];
 
+    // D512 keeps sixteen angles per lane. The original arrays make
+    // sixteen different addresses contend for two banks per component.
+    // XOR the row into its column on both sides of the barrier. A row is
+    // sixteen float2 entries, so each low/high pair shares one address
+    // and the sixteen different addresses span all thirty-two banks.
+    __shared__ float2 angles[D / 2];
     const int t      = blockIdx.x;
     const double pos = static_cast<double>(p.places[t]);
     for (int i = threadIdx.x; i < D / 2; i += kQkvThreads) {
-        if (i < p.rotary_pairs) {
+        if constexpr (D == 512) {
+            float2 a = make_float2(1.0f, 0.0f);
+            if (i < p.rotary_pairs) { rope_angle_sincos(pos * p.inverse_frequency[i], &a.y, &a.x); }
+            angles[i ^ (i / E)] = a;
+        } else if (i < p.rotary_pairs) {
             rope_angle_sincos(pos * p.inverse_frequency[i], &sines[i], &cosines[i]);
         } else {
             cosines[i] = 1.0f;
@@ -185,6 +199,10 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
         load_features<E>(src + lane * E, x);
         // Warp-uniform: every lane of the warp works on the same row.
         if (rotate || p.v_norm) {
+            float gain[E];
+            if constexpr (Packed) {
+                if (weight) load_features<E>(weight + lane * E, gain);
+            }
             float squares = 0.0f;
 #pragma unroll
             for (int j = 0; j < E; ++j) { squares += x[j] * x[j]; }
@@ -193,7 +211,9 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
 #pragma unroll
             for (int j = 0; j < E; ++j) {
                 x[j] *= inv;
-                if (weight != nullptr) { x[j] *= __bfloat162float(weight[lane * E + j]); }
+                if (weight != nullptr) {
+                    x[j] *= Packed ? gain[j] : __bfloat162float(weight[lane * E + j]);
+                }
             }
         }
         if (rotate) {
@@ -201,8 +221,15 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
             for (int j = 0; j < E; ++j) {
                 const float partner = __shfl_xor_sync(kFullWarpMask, x[j], 16);
                 const int pair      = (lane & 15) * E + j;
-                const float c       = cosines[pair];
-                const float s       = sines[pair];
+                float c, s;
+                if constexpr (D == 512) {
+                    const float2 a = angles[pair ^ (lane & 15)];
+                    c              = a.x;
+                    s              = a.y;
+                } else {
+                    c = cosines[pair];
+                    s = sines[pair];
+                }
                 x[j] = high ? fmaf(x[j], c, partner * s) : fmaf(x[j], c, -partner * s);
             }
             if (p.turned) { detail::gemma4_turn_row<E>(x, lane); }
@@ -219,26 +246,6 @@ __device__ __forceinline__ float gelu_tanh(float z) {
     constexpr float kAlpha = 0.7978845608028654f; // sqrt(2/pi)
     const float inner      = kAlpha * fmaf(0.044715f * z, z * z, z);
     return 0.5f * z * (1.0f + tanhf(inner));
-}
-
-__global__ void gelu_tanh_mul_kernel(const __nv_bfloat16* __restrict__ gate_up,
-                                     __nv_bfloat16* __restrict__ out, int width,
-                                     std::int64_t pairs) {
-    // Two features per thread; width is even, so a pair never straddles a column.
-    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
-    for (std::int64_t index = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         index < pairs; index += stride) {
-        const std::int64_t element = 2 * index;
-        const std::int64_t column  = element / width;
-        const int row              = static_cast<int>(element - column * width);
-        const __nv_bfloat16* base  = gate_up + column * 2 * width;
-        const float2 gate =
-            __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(base + row));
-        const float2 up =
-            __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(base + width + row));
-        *reinterpret_cast<__nv_bfloat162*>(out + element) =
-            __floats2bfloat162_rn(gelu_tanh(gate.x) * up.x, gelu_tanh(gate.y) * up.y);
-    }
 }
 
 // GeGLU over separate gate and multiplier planes; `up` may be a row slice with a padded token
@@ -261,6 +268,66 @@ __global__ void gelu_tanh_mul2_kernel(const __nv_bfloat16* __restrict__ gate,
         *reinterpret_cast<__nv_bfloat162*>(out + element) =
             __floats2bfloat162_rn(gelu_tanh(g.x) * u.x, gelu_tanh(g.y) * u.y);
     }
+}
+
+// A block owns a tile of one token column. A pair never straddles a column.
+// Strides in paired elements support packed gate/up and the padded PLE multiplier.
+template <int Pairs>
+__global__ void
+gelu_tanh_mul_kernel(const Bf16PairPack<Pairs>* __restrict__ gate, std::int64_t gate_stride,
+                     const Bf16PairPack<Pairs>* __restrict__ up, std::int64_t up_stride,
+                     Bf16PairPack<Pairs>* __restrict__ out, int width, int columns) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= width) return;
+    for (std::int64_t col = blockIdx.y; col < columns; col += gridDim.y) {
+        const auto g = gate[col * gate_stride + row];
+        const auto u = up[col * up_stride + row];
+        Bf16PairPack<Pairs> result;
+#pragma unroll
+        for (int j = 0; j < Pairs; ++j) {
+            const float2 a = __bfloat1622float2(g.pair[j]);
+            const float2 b = __bfloat1622float2(u.pair[j]);
+            result.pair[j] = __floats2bfloat162_rn(gelu_tanh(a.x) * b.x, gelu_tanh(a.y) * b.y);
+        }
+        out[col * width + row] = result;
+    }
+}
+
+void launch_gelu_tanh_mul(const void* gate, std::int64_t gate_stride, const void* up,
+                          std::int64_t up_stride, Tensor& out, cudaStream_t stream) {
+    const int row_pairs = out.ne[0] / 2;
+    const int tokens    = out.ne[1];
+    if (tokens == 0) return;
+    constexpr int threads = 128;
+    const int blocks_y    = tokens < 65535 ? tokens : 65535;
+    const auto addresses  = reinterpret_cast<std::uintptr_t>(gate) |
+                           reinterpret_cast<std::uintptr_t>(up) |
+                           reinterpret_cast<std::uintptr_t>(out.data);
+    bool packed = (addresses & 7) == 0 && (row_pairs | up_stride | gate_stride) % 2 == 0 &&
+                  row_pairs >= threads * 2;
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 75
+    // NINFERNO-SPECIAL(arch:sm70): one pair per thread sustains more bandwidth
+    // on Volta outside L2. Recheck if the load width or math changes.
+    packed = packed && out.numel() < 2 * 1024 * 1024;
+#elif defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 80
+    // NINFERNO-SPECIAL(arch:sm75): Turing benefits from more independent
+    // lanes on short grids. Recheck if the load width or math changes.
+    packed = packed && out.numel() >= 128 * 1024;
+#endif
+    if (packed) {
+        const dim3 grid((row_pairs / 2 + threads - 1) / threads, blocks_y);
+        gelu_tanh_mul_kernel<2><<<grid, threads, 0, stream>>>(
+            static_cast<const Bf16x4Pack*>(gate), gate_stride / 2,
+            static_cast<const Bf16x4Pack*>(up), up_stride / 2, static_cast<Bf16x4Pack*>(out.data),
+            row_pairs / 2, tokens);
+    } else {
+        const dim3 grid((row_pairs + threads - 1) / threads, blocks_y);
+        gelu_tanh_mul_kernel<1><<<grid, threads, 0, stream>>>(
+            static_cast<const Bf16PairPack<1>*>(gate), gate_stride,
+            static_cast<const Bf16PairPack<1>*>(up), up_stride,
+            static_cast<Bf16PairPack<1>*>(out.data), row_pairs, tokens);
+    }
+    CUDA_CHECK(cudaGetLastError());
 }
 
 __global__ void scale_bf16_kernel(__nv_bfloat162* __restrict__ x, float scale,
@@ -297,9 +364,7 @@ __global__ void __launch_bounds__(kPleThreads) gemma4_ple_inputs_kernel(PleParam
                               (threadIdx.x >> 5);
     const std::int64_t warps  = p.tokens * p.slices;
     if (warp >= warps) { return; }
-    const std::int64_t column = warp / p.slices;
-    const int slice           = static_cast<int>(warp - column * p.slices);
-    const std::int64_t base   = column * p.slices * p.width + static_cast<std::int64_t>(slice) * p.width;
+    const std::int64_t base = warp * p.width;
     float sum = 0.0f;
     for (int i = 2 * lane; i < p.width; i += 64) {
         const float2 v = __bfloat1622float2(
@@ -325,6 +390,84 @@ __global__ void __launch_bounds__(kPleThreads) gemma4_ple_inputs_kernel(PleParam
     }
 }
 
+enum class PleLookup { None, Dense, Q8 };
+
+struct PleTable {
+    const std::int32_t* ids = nullptr;
+    const __half* scales    = nullptr;
+};
+
+// A lane keeps the BF16-rounded projection through the reduction. Pair
+// order and each scale/round boundary match the variable-width path.
+template <int Pairs, PleLookup Lookup = PleLookup::None>
+__global__ void ple_register_kernel(PleParams p, PleTable table) {
+    const int lane   = threadIdx.x & 31;
+    const auto slice = std::int64_t(blockIdx.x) * (blockDim.x / 32) + threadIdx.x / 32;
+    auto warp        = slice;
+    auto row         = slice;
+    if constexpr (Lookup == PleLookup::None) {
+        if (warp >= p.tokens * p.slices) return;
+    } else {
+        if (slice >= p.slices) return;
+        warp += std::int64_t(blockIdx.y) * p.slices;
+        row += std::int64_t(table.ids[blockIdx.y]) * p.slices;
+    }
+    const auto base       = warp * Pairs * 32 + lane;
+    const auto embed_base = row * Pairs * 32 + lane;
+    unsigned words[(Pairs + 1) / 2];
+    float q8_scale[Pairs];
+    if constexpr (Lookup == PleLookup::Q8) {
+        const auto scales = reinterpret_cast<const __half2*>(table.scales);
+        const auto values = reinterpret_cast<const unsigned*>(p.table_rows);
+#pragma unroll
+        for (int j = 0; j < Pairs; ++j) {
+            const auto group = row * Pairs + j;
+            const auto scale = scales[group];
+            q8_scale[j]      = __half2float(lane < 16 ? scale.x : scale.y);
+        }
+        // Each warp requests a contiguous 128-byte span of codes,
+        // then shuffles adjacent pairs back into projection lane order.
+        static_assert(Pairs >= 4);
+#pragma unroll
+        for (int j = 0; j < Pairs / 2; ++j) words[j] = values[row * Pairs * 16 + 32 * j + lane];
+    }
+    __nv_bfloat162 scaled[Pairs], gain[Pairs], embed[Pairs];
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Pairs; ++j) {
+        const auto i = base + 32 * j;
+        auto v       = __bfloat1622float2(reinterpret_cast<const __nv_bfloat162*>(p.projection)[i]);
+        scaled[j]    = __floats2bfloat162_rn(v.x * p.projection_scale, v.y * p.projection_scale);
+        const auto a = __bfloat1622float2(scaled[j]);
+        sum += a.x * a.x + a.y * a.y;
+        const auto k = embed_base + 32 * j;
+        if constexpr (Lookup == PleLookup::Q8) {
+            const auto word   = __shfl_sync(0xffffffffu, words[j / 2], 16 * (j & 1) + lane / 2);
+            const auto pair   = word >> (16 * (lane & 1));
+            const int x       = int((pair & 255u) ^ 128u) - 128;
+            const int y       = int(((pair >> 8) & 255u) ^ 128u) - 128;
+            const float scale = q8_scale[j];
+            embed[j]          = __floats2bfloat162_rn(float(x) * scale, float(y) * scale);
+        } else {
+            embed[j] = reinterpret_cast<const __nv_bfloat162*>(p.table_rows)[k];
+        }
+        gain[j] = reinterpret_cast<const __nv_bfloat162*>(p.weight)[lane + 32 * j];
+    }
+    const float inverse = rsqrtf(warp_sum(sum) / (Pairs * 64) + p.eps);
+#pragma unroll
+    for (int j = 0; j < Pairs; ++j) {
+        const auto a   = __bfloat1622float2(scaled[j]);
+        const auto e   = __bfloat1622float2(embed[j]);
+        const auto w   = __bfloat1622float2(gain[j]);
+        const float n0 = bf16_round(a.x * inverse * w.x);
+        const float n1 = bf16_round(a.y * inverse * w.y);
+        const float s0 = bf16_round(n0 + bf16_round(e.x * p.embedding_scale));
+        const float s1 = bf16_round(n1 + bf16_round(e.y * p.embedding_scale));
+        reinterpret_cast<__nv_bfloat162*>(p.out)[base + 32 * j] =
+            __floats2bfloat162_rn(s0 * p.input_scale, s1 * p.input_scale);
+    }
+}
+
 struct ResidualNormParams {
     __nv_bfloat16* x;
     const __nv_bfloat16* a;
@@ -341,6 +484,11 @@ struct ResidualNormParams {
     int width;
     float eps;
     float scale;
+};
+
+struct FeatureNormParams : ResidualNormParams {
+    uint4* feature;
+    std::int64_t feature_stride;
 };
 
 constexpr int kResidualThreads  = 512;
@@ -450,9 +598,9 @@ __device__ __forceinline__ void unpack8(const uint4& raw, float* out) {
 // single rounding of x; only the reduction order differs.
 constexpr int kResidualVectors = kResidualMaxWidth / 8 / kResidualThreads; // per thread, max
 
-template <bool kTwoBranches>
-__global__ void __launch_bounds__(kResidualThreads)
-    gemma4_residual_norm_vector_kernel(ResidualNormParams p) {
+template <bool kTwoBranches, int Vectors = kResidualVectors, int Outputs = -1,
+          class Params = ResidualNormParams>
+__global__ void __launch_bounds__(kResidualThreads) gemma4_residual_norm_vector_kernel(Params p) {
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
     if (threadIdx.x == 0) pdl::trigger_dependents();
@@ -460,22 +608,22 @@ __global__ void __launch_bounds__(kResidualThreads)
     __shared__ float scratch[kResidualThreads / 32];
     const int vectors       = p.width / 8;
     const std::int64_t base = static_cast<std::int64_t>(blockIdx.x) * p.width;
-    const bool second       = p.out_weight2 != nullptr;
-    const bool third        = p.out_weight3 != nullptr;
+    const bool second       = Outputs < 0 ? p.out_weight2 != nullptr : Outputs >= 2;
+    const bool third        = Outputs < 0 ? p.out_weight3 != nullptr : Outputs >= 3;
     const auto load         = [](const __nv_bfloat16* src, int v) {
         return *reinterpret_cast<const uint4*>(src + static_cast<std::int64_t>(v) * 8);
     };
-    uint4 ra[kResidualVectors], rb[kResidualVectors], rx[kResidualVectors];
-    uint4 wa[kResidualVectors], wb[kResidualVectors], wp[kResidualVectors];
-    uint4 w1[kResidualVectors], w2[kResidualVectors], w3[kResidualVectors];
+    uint4 ra[Vectors], rb[Vectors], rx[Vectors];
+    uint4 wa[Vectors], wb[Vectors], wp[Vectors];
+    uint4 w1[Vectors], w2[Vectors], w3[Vectors];
     // The weights first: under a programmatic launch (gemma4_residual_norm's join_previous) they
     // load under the previous kernel, and x and the branch, its output, after the wait.
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
+    for (int c = 0; c < Vectors; ++c) {
         const int v = threadIdx.x + c * kResidualThreads;
         if (v < vectors) {
             wp[c] = load(p.post_weight, v);
-            if (p.out1 != nullptr) { w1[c] = load(p.out_weight1, v); }
+            if (Outputs < 0 ? p.out1 != nullptr : Outputs >= 1) { w1[c] = load(p.out_weight1, v); }
             if constexpr (kTwoBranches) {
                 wa[c] = load(p.a_weight, v);
                 wb[c] = load(p.b_weight, v);
@@ -486,7 +634,7 @@ __global__ void __launch_bounds__(kResidualThreads)
     }
     pdl::wait_for_dependencies();
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
+    for (int c = 0; c < Vectors; ++c) {
         const int v = threadIdx.x + c * kResidualThreads;
         if (v < vectors) {
             ra[c] = load(p.a + base, v);
@@ -495,13 +643,13 @@ __global__ void __launch_bounds__(kResidualThreads)
         }
     }
 
-    float t[kResidualVectors][8];
+    float t[Vectors][8];
     float st = 0.0f;
     if constexpr (kTwoBranches) {
         float2 s = make_float2(0.0f, 0.0f);
-        float fb[kResidualVectors][8];
+        float fb[Vectors][8];
 #pragma unroll
-        for (int c = 0; c < kResidualVectors; ++c) {
+        for (int c = 0; c < Vectors; ++c) {
             if (threadIdx.x + c * kResidualThreads < vectors) {
                 unpack8(ra[c], t[c]);
                 unpack8(rb[c], fb[c]);
@@ -516,7 +664,7 @@ __global__ void __launch_bounds__(kResidualThreads)
         const float ia = rsqrtf(s.x / p.width + p.eps);
         const float ib = rsqrtf(s.y / p.width + p.eps);
 #pragma unroll
-        for (int c = 0; c < kResidualVectors; ++c) {
+        for (int c = 0; c < Vectors; ++c) {
             if (threadIdx.x + c * kResidualThreads < vectors) {
                 float fa[8], fwb[8];
                 unpack8(wa[c], fa);
@@ -530,7 +678,7 @@ __global__ void __launch_bounds__(kResidualThreads)
         }
     } else {
 #pragma unroll
-        for (int c = 0; c < kResidualVectors; ++c) {
+        for (int c = 0; c < Vectors; ++c) {
             if (threadIdx.x + c * kResidualThreads < vectors) {
                 unpack8(ra[c], t[c]);
 #pragma unroll
@@ -542,7 +690,7 @@ __global__ void __launch_bounds__(kResidualThreads)
 
     float sx = 0.0f;
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
+    for (int c = 0; c < Vectors; ++c) {
         const int v = threadIdx.x + c * kResidualThreads;
         if (v < vectors) {
             float fx[8], fp[8];
@@ -562,12 +710,17 @@ __global__ void __launch_bounds__(kResidualThreads)
                 sx += r.x * r.x + r.y * r.y;
             }
             *reinterpret_cast<uint4*>(p.x + base + static_cast<std::int64_t>(v) * 8) = stored;
+            if constexpr (std::is_same_v<Params, FeatureNormParams>) {
+                p.feature[blockIdx.x * p.feature_stride + v] = stored;
+            }
         }
     }
-    if (p.out1 == nullptr) { return; } // update only: nothing reads a normalized x
+    if (Outputs < 0 ? p.out1 == nullptr : Outputs == 0) {
+        return;
+    } // update only: nothing reads a normalized x
     const float x_inverse = rsqrtf(block_sum<kResidualThreads>(sx, scratch) / p.width + p.eps);
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
+    for (int c = 0; c < Vectors; ++c) {
         const int v = threadIdx.x + c * kResidualThreads;
         if (v < vectors) {
             float f1[8];
@@ -649,6 +802,177 @@ bool extents_overlap(const Tensor& a, const Tensor& b) {
     const auto a1  = a0 + (a.ne[1] - 1) * a.nb[1] + a.ne[0] * a.nb[0];
     const auto b1  = b0 + (b.ne[1] - 1) * b.nb[1] + b.ne[0] * b.nb[0];
     return a0 < b1 && b0 < a1;
+}
+
+// Preserve the pair reduction order of plain RMSNorm, including D=2048
+// where each lane accumulates four terms in sequence.
+template <int Block, int Passes, bool FourTerms>
+__device__ __forceinline__ float rounded_inverse(const __nv_bfloat162 (&values)[Passes], int d,
+                                                 float eps) {
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (i < d / 2) {
+            const auto v = __bfloat1622float2(values[j]);
+            if constexpr (FourTerms)
+                sum = sum + v.x * v.x + v.y * v.y;
+            else
+                sum += v.x * v.x + v.y * v.y;
+        }
+    }
+    __shared__ float sums[Block / kWarpSize];
+    __shared__ float inv;
+    const float total = block_reduce_sum<Block>(sum, sums);
+    if (threadIdx.x == 0) inv = rsqrtf(total / static_cast<float>(d) + eps);
+    __syncthreads();
+    return inv;
+}
+
+template <class Run>
+void rounded_dispatch(int d, Run run) {
+    if (d == 2048)
+        run.template operator()<512, 2, true>();
+    else if (d <= 1024)
+        run.template operator()<256, 2, false>();
+    else if (d <= 1536)
+        run.template operator()<256, 3, false>();
+    else if (d <= 3072)
+        run.template operator()<256, 6, false>();
+    else if (d == 5120)
+        run.template operator()<256, 10, false>();
+    else if (d <= 6144)
+        run.template operator()<512, 6, false>();
+    else
+        run.template operator()<512, 8, false>();
+}
+
+bool rounded_operand(const Tensor& a, int d, int t = 1) {
+    return d >= 512 && d <= 8192 && d % 2 == 0 && t > 0 && a.ne[0] == d && a.ne[1] == t &&
+           a.ne[2] == 1 && a.ne[3] == 1 && a.dtype == DType::BF16 && a.data != nullptr &&
+           a.is_contiguous() && (reinterpret_cast<std::uintptr_t>(a.data) & 3U) == 0;
+}
+
+template <int Block, int Passes, bool FourTerms>
+__device__ __forceinline__ void rounded_output(const __nv_bfloat162 (&values)[Passes],
+                                               const __nv_bfloat162 (&w)[Passes],
+                                               __nv_bfloat162* out, int d, float eps) {
+    const auto base = std::int64_t(blockIdx.x) * (d / 2);
+    const float inv = rounded_inverse<Block, Passes, FourTerms>(values, d, eps);
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (i < d / 2) {
+            const auto v    = __bfloat1622float2(values[j]);
+            const auto gain = __bfloat1622float2(w[j]);
+            out[base + i]   = __floats2bfloat162_rn(v.x * inv * gain.x, v.y * inv * gain.y);
+        }
+    }
+}
+
+template <int Block, int Passes, bool FourTerms, bool Quantized, bool Scaled = false>
+__global__ void token_norm_kernel(const std::int32_t* __restrict__ ids,
+                                  const void* __restrict__ table, const __half* __restrict__ scales,
+                                  float scale, const __nv_bfloat162* __restrict__ weight, float eps,
+                                  __nv_bfloat162* __restrict__ x, __nv_bfloat162* __restrict__ out,
+                                  int input_d) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    // rounded_dispatch reserves ten passes for the fixed 5120-wide row.
+    const int d    = Passes == 10 ? 5120 : input_d;
+    const auto src = std::int64_t(ids[blockIdx.x]) * (d / 2);
+    const auto dst = std::int64_t(blockIdx.x) * (d / 2);
+    __nv_bfloat162 values[Passes], w[Passes];
+    // Fetch every full stripe before decoding. Only the last one
+    // can be partial. Separate loads hide the scale-plane latency.
+    char2 codes[Passes];
+    __half gains[Passes];
+#pragma unroll
+    for (int j = 0; j < Passes; j++) {
+        const int i = threadIdx.x + Block * j;
+        if ((j + 1 < Passes || i < d / 2) && Quantized) {
+            codes[j] = static_cast<const char2*>(table)[src + i];
+            gains[j] = scales[(src + i) / 16];
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (j + 1 < Passes || i < d / 2) {
+            w[j] = weight[i];
+            if constexpr (Quantized) {
+                const auto code = codes[j];
+                const float f   = __half2float(gains[j]);
+                // Match the BF16 table gather even when a preserved
+                // table needs a second rounding for the embedding scale.
+                auto pair = __floats2bfloat162_rn(float(code.x) * f, float(code.y) * f);
+                if constexpr (Scaled) {
+                    const auto v = __bfloat1622float2(pair);
+                    pair         = __floats2bfloat162_rn(v.x * scale, v.y * scale);
+                }
+                values[j] = pair;
+            } else {
+                values[j] = static_cast<const __nv_bfloat162*>(table)[src + i];
+            }
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < Passes; j++) {
+        const int i = threadIdx.x + Block * j;
+        if (j + 1 < Passes || i < d / 2) x[dst + i] = values[j];
+    }
+    rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps);
+}
+
+template <int Block, int Passes, bool FourTerms>
+__global__ void scale_norm_kernel(__nv_bfloat162* x, float scale, const __nv_bfloat162* weight,
+                                  float eps, __nv_bfloat162* out, int d) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const auto base = std::int64_t(blockIdx.x) * (d / 2);
+    __nv_bfloat162 values[Passes], w[Passes];
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (i < d / 2) {
+            const auto v = __bfloat1622float2(x[base + i]);
+            values[j]    = __floats2bfloat162_rn(v.x * scale, v.y * scale);
+            w[j]         = weight[i];
+            x[base + i]  = values[j];
+        }
+    }
+    rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps);
+}
+
+template <int Block, int Passes, bool FourTerms, bool Normalize>
+__global__ void vision_norm_kernel(__nv_bfloat162* x, const __nv_bfloat162* branch,
+                                   const __nv_bfloat162* post, const __nv_bfloat162* next,
+                                   float eps, __nv_bfloat162* out, int d) {
+    const auto base = std::int64_t(blockIdx.x) * (d / 2);
+    __nv_bfloat162 v[Passes], w[Passes], residual[Passes], gain[Passes];
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (i < d / 2) {
+            v[j]        = branch[base + i];
+            w[j]        = post[i];
+            residual[j] = x[base + i];
+            if constexpr (Normalize) gain[j] = next[i];
+        }
+    }
+    const float inv = rounded_inverse<Block, Passes, FourTerms>(v, d, eps);
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (i < d / 2) {
+            const auto a = __bfloat1622float2(v[j]);
+            const auto b = __bfloat1622float2(w[j]);
+            const auto y =
+                __bfloat1622float2(__floats2bfloat162_rn(a.x * inv * b.x, a.y * inv * b.y));
+            const auto r = __bfloat1622float2(residual[j]);
+            residual[j]  = __floats2bfloat162_rn(y.x + r.x, y.y + r.y);
+            x[base + i]  = residual[j];
+        }
+    }
+    if constexpr (Normalize) rounded_output<Block, Passes, FourTerms>(residual, gain, out, d, eps);
 }
 
 } // namespace
@@ -821,9 +1145,17 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
     case 256:
         launch(gemma4_qkv_prepare_kernel<256>);
         break;
-    case 512:
-        launch(gemma4_qkv_prepare_kernel<512>);
+    case 512: {
+        // Each lane consumes two aligned 16-byte vectors of learned gain.
+        // A sliced weight can start at any BF16 address.
+        const auto address = reinterpret_cast<std::uintptr_t>(p.q_weight) |
+                             reinterpret_cast<std::uintptr_t>(p.k_weight);
+        if ((address & 15U) == 0)
+            launch(gemma4_qkv_prepare_kernel<512, true>);
+        else
+            launch(gemma4_qkv_prepare_kernel<512>);
         break;
+    }
     default:
         check(false, "unsupported head_dim");
     }
@@ -947,14 +1279,9 @@ void gelu_tanh_mul(const Tensor& gate_up, Tensor& out, cudaStream_t stream) {
     require_bf16_matrix(out, width, tokens, op, "out");
     require_bf16_matrix(gate_up, 2 * width, tokens, op, "gate_up");
     require(!extents_overlap(gate_up, out), "gelu_tanh_mul: out must not overlap gate_up");
-    const std::int64_t pairs = static_cast<std::int64_t>(width) * tokens / 2;
-    const int threads        = 256;
-    const std::int64_t want  = (pairs + threads - 1) / threads;
-    const int blocks         = static_cast<int>(want < 4096 ? want : 4096);
-    gelu_tanh_mul_kernel<<<blocks, threads, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(gate_up.data), static_cast<__nv_bfloat16*>(out.data),
-        width, pairs);
-    CUDA_CHECK(cudaGetLastError());
+    launch_gelu_tanh_mul(gate_up.data, width,
+                         static_cast<const __nv_bfloat16*>(gate_up.data) + width, width, out,
+                         stream);
 }
 
 void gelu_tanh_mul(const Tensor& gate, const Tensor& up, Tensor& out, cudaStream_t stream) {
@@ -970,6 +1297,12 @@ void gelu_tanh_mul(const Tensor& gate, const Tensor& up, Tensor& out, cudaStream
                     reinterpret_cast<std::uintptr_t>(t->data) % 4 == 0,
                 "gelu_tanh_mul: gate and up must be BF16 [I,T] with 4-byte aligned columns");
         require(!extents_overlap(*t, out), "gelu_tanh_mul: out must not overlap its inputs");
+    }
+    // A long thin or partially occupied column benefits from streaming
+    // across token boundaries. Short full tiles avoid per-lane division.
+    if (width >= 512 || (width % 256 == 0 && tokens <= 64)) {
+        launch_gelu_tanh_mul(gate.data, gate.nb[1] / 4, up.data, up.nb[1] / 4, out, stream);
+        return;
     }
     const std::int64_t pairs = static_cast<std::int64_t>(width) * tokens / 2;
     const int threads        = 256;
@@ -996,6 +1329,58 @@ void scale_bf16(Tensor& x, float scale, cudaStream_t stream) {
     if (blocks == 0) { return; }
     scale_bf16_kernel<<<blocks, threads, 0, stream>>>(static_cast<__nv_bfloat162*>(x.data), scale,
                                                       pairs);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void detail::gemma4_ple_lookup_launch(const Tensor& ids, const Weight& table, const Tensor& weight,
+                                      float eps, float projection_scale, float embedding_scale,
+                                      float input_scale, Tensor& projection, cudaStream_t stream) {
+    constexpr const char* op = "gemma4_ple_lookup";
+    const auto width         = weight.ne[0];
+    const auto rows          = projection.ne[0];
+    const auto tokens        = ids.ne[0];
+    require_bf16_vector(weight, width, op, "weight");
+    require_bf16_matrix(projection, rows, tokens, op, "projection");
+    require(!extents_overlap(projection, ids) && !extents_overlap(projection, weight),
+            "gemma4_ple_lookup: projection overlaps ids or weight");
+    require(std::isfinite(eps) && eps > 0 && std::isfinite(projection_scale) &&
+                std::isfinite(embedding_scale) && std::isfinite(input_scale),
+            "gemma4_ple_lookup: eps must be positive and the scales finite");
+    auto* x = static_cast<__nv_bfloat16*>(projection.data);
+    PleParams p{x,
+                static_cast<const __nv_bfloat16*>(table.qdata),
+                static_cast<const __nv_bfloat16*>(weight.data),
+                x,
+                width,
+                rows / width,
+                tokens,
+                eps,
+                projection_scale,
+                embedding_scale,
+                input_scale};
+    PleTable lookup{static_cast<const std::int32_t*>(ids.data),
+                    static_cast<const __half*>(table.scales)};
+    const dim3 grid((p.slices + 1) / 2, tokens);
+    const auto run = [&]<int Pairs>() {
+        if (table.qtype == QType::BF16)
+            ple_register_kernel<Pairs, PleLookup::Dense><<<grid, 64, 0, stream>>>(p, lookup);
+        else if constexpr (Pairs >= 4)
+            ple_register_kernel<Pairs, PleLookup::Q8><<<grid, 64, 0, stream>>>(p, lookup);
+    };
+    switch (width) {
+    case 64:
+        run.template operator()<1>();
+        break;
+    case 128:
+        run.template operator()<2>();
+        break;
+    case 256:
+        run.template operator()<4>();
+        break;
+    case 512:
+        run.template operator()<8>();
+        break;
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -1033,13 +1418,31 @@ void gemma4_ple_inputs(const Tensor& projection, const Tensor& table_rows, const
     const std::int64_t warps = p.tokens * p.slices;
     const std::int64_t blocks = (warps + kPleThreads / 32 - 1) / (kPleThreads / 32);
     if (blocks == 0) { return; }
-    gemma4_ple_inputs_kernel<<<static_cast<unsigned>(blocks), kPleThreads, 0, stream>>>(p);
+    const auto run = [&](auto kernel) {
+        kernel<<<static_cast<unsigned>(blocks), kPleThreads, 0, stream>>>(p, PleTable{});
+    };
+    switch (width) {
+    case 64:
+        run(ple_register_kernel<1>);
+        break;
+    case 128:
+        run(ple_register_kernel<2>);
+        break;
+    case 256:
+        run(ple_register_kernel<4>);
+        break;
+    case 512:
+        run(ple_register_kernel<8>);
+        break;
+    default:
+        gemma4_ple_inputs_kernel<<<static_cast<unsigned>(blocks), kPleThreads, 0, stream>>>(p);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
 void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
                           float eps, float scale, std::span<const ResidualNormOutput> outputs,
-                          cudaStream_t stream, bool join_previous) {
+                          cudaStream_t stream, bool join_previous, const Tensor* feature) {
     constexpr const char* op  = "gemma4_residual_norm";
     const std::int32_t width  = x.ne[0];
     const std::int32_t tokens = x.ne[1];
@@ -1078,6 +1481,26 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
     require(std::isfinite(eps) && eps > 0 && std::isfinite(scale),
             "gemma4_residual_norm: eps must be positive and scale finite");
 
+    if (feature) {
+        require(outputs.size() == 1 && feature->dtype == DType::BF16 && feature->data &&
+                    feature->ne[0] == width && feature->ne[1] == tokens && feature->ne[2] == 1 &&
+                    feature->ne[3] == 1 && feature->nb[0] == 2 && feature->nb[1] >= 2LL * width &&
+                    feature->nb[1] % 2 == 0 &&
+                    feature->nb[1] <= std::numeric_limits<std::int64_t>::max() / tokens,
+                "gemma4_residual_norm: expected one output and a BF16 feature plane");
+        const auto span  = (tokens - 1) * feature->nb[1] + 2LL * width;
+        const auto check = [&](const Tensor* other) {
+            require(!other || !overlaps(feature->data, span, other->data, other->bytes()),
+                    "gemma4_residual_norm: feature overlaps another tensor");
+        };
+        for (const auto* t : written) check(t);
+        for (const auto* t : read) check(t);
+        check(&post_weight);
+        check(&outputs[0].weight);
+        check(branch.a_weight);
+        check(branch.b_weight);
+    }
+
     const auto bf16 = [](const Tensor* t) {
         return t != nullptr ? static_cast<__nv_bfloat16*>(t->data) : nullptr;
     };
@@ -1113,25 +1536,154 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
                              aligned(p.out_weight2) && aligned(p.out2) && aligned(p.out_weight3) &&
                              aligned(p.out3);
     if (vector_path) {
-        auto* kernel = two ? gemma4_residual_norm_vector_kernel<true>
-                           : gemma4_residual_norm_vector_kernel<false>;
-        if (join_previous && device_class().features.pdl) {
-            CUDA_CHECK(pdl::launch_dependent(
-                {dim3(static_cast<unsigned>(tokens)), dim3(kResidualThreads), 0, stream}, kernel,
-                p));
+        const bool dependent = join_previous && device_class().features.pdl;
+        // A PDL grid fitting in one wave can overlap successive grids early.
+        // On medium single-wave joins that contention costs more than the
+        // smaller register set saves. Keep their previous residency.
+        const bool compact = width <= 8 * kResidualThreads &&
+                             (!dependent || tokens <= 8 || tokens > device_class().sms);
+        const auto launch = [&](auto kernel, auto params) {
+            if (dependent) {
+                CUDA_CHECK(pdl::launch_dependent(
+                    {dim3(static_cast<unsigned>(tokens)), dim3(kResidualThreads), 0, stream},
+                    kernel, params));
+            } else {
+                kernel<<<tokens, kResidualThreads, 0, stream>>>(params);
+                CUDA_CHECK(cudaGetLastError());
+            }
+        };
+        // A short DFlash verification call saves the copy launch. Keep long
+        // prefill writes contiguous instead of interleaving three destinations.
+        if (feature && tokens <= 32 && aligned(feature->data) && feature->nb[1] % 16 == 0) {
+            const auto tapped = [&]<bool Two>() {
+                if (compact)
+                    return gemma4_residual_norm_vector_kernel<Two, 1, 1, FeatureNormParams>;
+                return gemma4_residual_norm_vector_kernel<Two, kResidualVectors, -1,
+                                                          FeatureNormParams>;
+            };
+            auto* kernel =
+                two ? tapped.template operator()<true>() : tapped.template operator()<false>();
+            launch(kernel,
+                   FeatureNormParams{p, static_cast<uint4*>(feature->data), feature->nb[1] / 16});
             return;
         }
-        kernel<<<tokens, kResidualThreads, 0, stream>>>(p);
-        CUDA_CHECK(cudaGetLastError());
-        return;
-    }
-    const std::size_t smem = static_cast<std::size_t>(width) * sizeof(float);
-    if (two) {
-        gemma4_residual_norm_kernel<true><<<tokens, kResidualThreads, smem, stream>>>(p);
+        const auto variant = [&]<bool Two>() {
+            if (compact) {
+                switch (outputs.size()) {
+                case 0:
+                    return gemma4_residual_norm_vector_kernel<Two, 1, 0>;
+                case 1:
+                    return gemma4_residual_norm_vector_kernel<Two, 1, 1>;
+                case 2:
+                    return gemma4_residual_norm_vector_kernel<Two, 1, 2>;
+                case 3:
+                    // Three gains at full occupancy lose more to live values
+                    // than they save. Keep this variant to <=3/4 active lanes.
+                    if (width <= 6 * kResidualThreads)
+                        return gemma4_residual_norm_vector_kernel<Two, 1, 3>;
+                    break;
+                }
+            }
+            return gemma4_residual_norm_vector_kernel<Two>;
+        };
+        auto* kernel =
+            two ? variant.template operator()<true>() : variant.template operator()<false>();
+        launch(kernel, p);
     } else {
-        gemma4_residual_norm_kernel<false><<<tokens, kResidualThreads, smem, stream>>>(p);
+        const std::size_t smem = static_cast<std::size_t>(width) * sizeof(float);
+        if (two) {
+            gemma4_residual_norm_kernel<true><<<tokens, kResidualThreads, smem, stream>>>(p);
+        } else {
+            gemma4_residual_norm_kernel<false><<<tokens, kResidualThreads, smem, stream>>>(p);
+        }
+        CUDA_CHECK(cudaGetLastError());
     }
+    if (feature) copy_bf16_rows(x, *feature, stream);
+}
+
+bool detail::embedding_norm_launch(const Tensor& ids, const Weight& table, float scale,
+                                   const Tensor& weight, float eps, Tensor& x, Tensor& out,
+                                   cudaStream_t stream) {
+    const int d = x.ne[0], t = x.ne[1];
+    if (!rounded_operand(x, d, t) || !rounded_operand(weight, d) || !rounded_operand(out, d, t) ||
+        !std::isfinite(scale) || !std::isfinite(eps) || eps <= 0 || extents_overlap(x, weight) ||
+        extents_overlap(out, x) || extents_overlap(out, weight) || extents_overlap(ids, x) ||
+        extents_overlap(ids, out))
+        return false;
+    rounded_dispatch(d, [&]<int Block, int MaxPasses, bool FourTerms>() {
+        const auto launch = [&]<int Passes>() {
+            const auto run = [&](auto kernel) {
+                kernel<<<t, Block, 0, stream>>>(static_cast<const std::int32_t*>(ids.data),
+                                                table.qdata,
+                                                static_cast<const __half*>(table.scales), scale,
+                                                static_cast<const __nv_bfloat162*>(weight.data),
+                                                eps, static_cast<__nv_bfloat162*>(x.data),
+                                                static_cast<__nv_bfloat162*>(out.data), d);
+            };
+            if (table.qtype == QType::BF16)
+                run(token_norm_kernel<Block, Passes, FourTerms, false>);
+            else if (scale == 1.f)
+                run(token_norm_kernel<Block, Passes, FourTerms, true>);
+            else
+                run(token_norm_kernel<Block, Passes, FourTerms, true, true>);
+        };
+        if constexpr (MaxPasses == 6) {
+            if (d <= 8 * Block)
+                launch.template operator()<4>();
+            else if (d <= 10 * Block)
+                launch.template operator()<5>();
+            else
+                launch.template operator()<6>();
+        } else
+            launch.template operator()<MaxPasses>();
+    });
     CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
+bool try_gemma4_scale_norm(Tensor& x, float scale, const Tensor& weight, float eps, Tensor& out,
+                           cudaStream_t stream) {
+    const int d = x.ne[0], t = x.ne[1];
+    if (!rounded_operand(x, d, t) || !rounded_operand(weight, d) || !rounded_operand(out, d, t) ||
+        !std::isfinite(scale) || !std::isfinite(eps) || eps <= 0 || extents_overlap(x, weight) ||
+        extents_overlap(out, x) || extents_overlap(out, weight))
+        return false;
+    // A scale-only pass can keep one plane hot. Reserve space in L2 for
+    // both simultaneous writes and one more plane of intervening traffic.
+    const auto cache = device_class().l2_bytes;
+    if (cache && x.bytes() > cache / 3) return false;
+    rounded_dispatch(d, [&]<int Block, int Passes, bool FourTerms>() {
+        scale_norm_kernel<Block, Passes, FourTerms>
+            <<<t, Block, 0, stream>>>(static_cast<__nv_bfloat162*>(x.data), scale,
+                                      static_cast<const __nv_bfloat162*>(weight.data), eps,
+                                      static_cast<__nv_bfloat162*>(out.data), d);
+    });
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
+bool try_gemma4_vision_norm(Tensor& x, const Tensor& branch, const Tensor& post, const Tensor* next,
+                            float eps, Tensor& out, cudaStream_t stream) {
+    const int d = x.ne[0], t = x.ne[1];
+    if (!rounded_operand(x, d, t) || !rounded_operand(branch, d, t) || !rounded_operand(post, d) ||
+        !std::isfinite(eps) || eps <= 0 || extents_overlap(x, branch) || extents_overlap(x, post))
+        return false;
+    if (next &&
+        (!rounded_operand(*next, d) || !rounded_operand(out, d, t) || extents_overlap(x, *next) ||
+         extents_overlap(out, x) || extents_overlap(out, *next) || extents_overlap(out, branch) ||
+         extents_overlap(out, post)))
+        return false;
+    rounded_dispatch(d, [&]<int Block, int Passes, bool FourTerms>() {
+        const auto kernel = next ? vision_norm_kernel<Block, Passes, FourTerms, true>
+                                 : vision_norm_kernel<Block, Passes, FourTerms, false>;
+        kernel<<<t, Block, 0, stream>>>(
+            static_cast<__nv_bfloat162*>(x.data), static_cast<const __nv_bfloat162*>(branch.data),
+            static_cast<const __nv_bfloat162*>(post.data),
+            next ? static_cast<const __nv_bfloat162*>(next->data) : nullptr, eps,
+            next ? static_cast<__nv_bfloat162*>(out.data) : nullptr, d);
+    });
+    CUDA_CHECK(cudaGetLastError());
+    return true;
 }
 
 } // namespace ninferno::ops

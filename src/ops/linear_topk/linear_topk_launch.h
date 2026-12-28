@@ -25,6 +25,7 @@ void linear_topk_q4_m64_launch(const Tensor& hidden, const Weight& head,
 void linear_topk_projected_launch(const Tensor& logits, std::int32_t valid_rows,
                                   const LinearTopKWorkspace& workspace, cudaStream_t stream);
 void linear_topk_merge_launch(const LinearTopKWorkspace& workspace, Tensor& candidate_ids,
-                              Tensor& candidate_scores, cudaStream_t stream);
+                              Tensor& candidate_scores, cudaStream_t stream,
+                              const Tensor* id_map = nullptr);
 
 } // namespace ninferno::ops::detail

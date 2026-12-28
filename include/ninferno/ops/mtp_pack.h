@@ -6,6 +6,14 @@
 
 namespace ninferno::ops {
 
+// On success, pack the unit-offset RMSNorm of embedding and hidden
+// directly into the two halves of out. All tensors are contiguous
+// BF16. Inputs [D,T], gains [D], output [2D,T]. Requires fresh output
+// storage. False leaves out untouched and requests staged execution.
+[[nodiscard]] bool try_mtp_norm_pack(const Tensor& embedding, const Tensor& hidden,
+                                     const Tensor& e_gain, const Tensor& h_gain, float eps,
+                                     Tensor& out, cudaStream_t stream);
+
 /**
  * Op: mtp_pack_fc_input
  *

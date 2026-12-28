@@ -563,7 +563,8 @@ private:
 
 template <typename Table>
 int run_quantized_case(const char* label, Table& table, const std::vector<std::int32_t>& ids,
-                       std::int32_t d, bool replay = false, std::size_t output_offset = 0) {
+                       std::int32_t d, bool replay = false, std::size_t output_offset = 0,
+                       bool reverse_rows = false) {
     GuardedDeviceBuffer device_ids(ids.size() * sizeof(std::int32_t));
     GuardedDeviceBuffer output(static_cast<std::size_t>(d) * ids.size() * 2 + output_offset);
     Tensor input(device_ids.data(), DType::I32, {static_cast<std::int32_t>(ids.size())});
@@ -576,7 +577,13 @@ int run_quantized_case(const char* label, Table& table, const std::vector<std::i
     const auto launch = [&] { ops::embedding(input, weight, result, device.stream); };
     int failures      = 0;
     for (int phase = 0; phase < (replay ? 2 : 1); ++phase) {
-        const auto selected = phase == 0 ? ids : dflash2_ids(ids.size(), true);
+        auto selected = ids;
+        if (phase != 0) {
+            if (reverse_rows)
+                std::reverse(selected.begin(), selected.end());
+            else
+                selected = dflash2_ids(ids.size(), true);
+        }
         device_ids.copy_from_host(selected.data(), selected.size() * 4);
         output.fill(0x7d);
         cuda_synchronize();
@@ -597,6 +604,100 @@ int run_quantized_case(const char* label, Table& table, const std::vector<std::i
             output.copy_to_host(prefix.data(), prefix.size());
             failures += verify_exact(label, prefix, std::vector<std::uint8_t>(output_offset, 0x7d));
         }
+    }
+    return failures;
+}
+
+int check_assistant_input(const Weight& table, const Tensor& ids, int d,
+                          const std::vector<std::uint16_t>& embedded) {
+    const int batch = ids.ne[0];
+    const int count = d * batch;
+    std::vector<std::uint16_t> carry(count), expected(2 * count);
+    for (int i = 0; i < count; ++i) carry[i] = static_cast<std::uint16_t>(i * 31);
+    carry.push_back(0x5a5a);
+    auto src = to_device(carry);
+    const Tensor hidden(src.p, DType::BF16, {d, batch});
+    GuardedDeviceBuffer dst(2 * count * sizeof(std::uint16_t));
+    Tensor out(dst.data(), DType::BF16, {2 * d, batch});
+    int failures = 0;
+    for (float gain : {1.0F, std::sqrt(static_cast<float>(d))}) {
+        for (int i = 0; i < count; ++i) {
+            const int pos     = i + (i / d) * d;
+            expected[pos]     = f32_to_bf16(bf16_to_f32(embedded[i]) * gain);
+            expected[pos + d] = carry[i];
+        }
+        if (!ops::try_embedding_with_hidden(ids, table, hidden, gain, out, nullptr)) {
+            std::cerr << "assistant input refused aligned rows\n";
+            return failures + 1;
+        }
+        cuda_synchronize();
+        failures += verify_exact("assistant input", guarded_to_host<std::uint16_t>(dst, 2 * count),
+                                 expected);
+        failures += dst.verify_guards("assistant input");
+    }
+    const Tensor shifted(static_cast<std::uint16_t*>(src.p) + 1, DType::BF16, {d, batch});
+    if (ops::try_embedding_with_hidden(ids, table, shifted, 1.f, out, nullptr)) ++failures;
+    failures += verify_exact("assistant preserved carry",
+                             from_device<std::uint16_t>(src, count + 1), carry);
+    return failures;
+}
+
+template <typename Table>
+int masked_quantized_case(Table& table, int d, int anchor, int mask) {
+    constexpr int batch = 3;
+    int failures        = 0;
+    for (int width : {1, 4, 5, 7, 16}) {
+        const int columns                       = width * batch;
+        const std::vector<std::int32_t> anchors = {0, anchor, anchor}, lengths = {15, 63, 1024},
+                                        valid = {1, width, (width + 1) / 2};
+        std::vector<std::int32_t> expected_ids(columns, mask), expected_positions(columns);
+        for (int r = 0; r < batch; ++r) {
+            expected_ids[r * width] = anchors[r];
+            for (int j = 0; j < width; ++j)
+                expected_positions[r * width + j] = lengths[r] + std::min(j, valid[r] - 1);
+        }
+        auto aa = to_device(anchors), ll = to_device(lengths), vv = to_device(valid);
+        GuardedDeviceBuffer ii(columns * 4), pp(columns * 4), yy(d * columns * 2);
+        Tensor ids(ii.data(), DType::I32, {width, batch}),
+            pos(pp.data(), DType::I32, {width, batch});
+        Tensor out(yy.data(), DType::BF16, {d, columns});
+        ops::masked_embedding(Tensor(aa.p, DType::I32, {batch}), Tensor(ll.p, DType::I32, {batch}),
+                              Tensor(vv.p, DType::I32, {batch}), mask, table.weight(), ids, pos,
+                              out, nullptr);
+        cuda_synchronize();
+        failures += verify_quantized("masked quantized rows", yy, table.oracle(expected_ids));
+        failures +=
+            verify_exact("masked ids", guarded_to_host<std::int32_t>(ii, columns), expected_ids);
+        failures += verify_exact("masked positions", guarded_to_host<std::int32_t>(pp, columns),
+                                 expected_positions);
+        failures +=
+            ii.verify_guards("ids") + pp.verify_guards("positions") + yy.verify_guards("rows");
+        // A full block ignores poisoned old extents and supplies the
+        // live-column counts for the following attention operators.
+        Tensor extent(vv.p, DType::I32, {batch});
+        vv.fill(0xFF);
+        ops::full_masked_embedding(Tensor(aa.p, DType::I32, {batch}),
+                                   Tensor(ll.p, DType::I32, {batch}), extent, mask, table.weight(),
+                                   ids, pos, out, nullptr);
+        cuda_synchronize();
+        for (int i = 0; i < columns; ++i) expected_positions[i] = lengths[i / width] + i % width;
+        failures += verify_exact("full extents", from_device<std::int32_t>(vv, batch),
+                                 std::vector<std::int32_t>(batch, width));
+        failures += verify_quantized("full quantized rows", yy, table.oracle(expected_ids));
+        failures += verify_exact("full positions", guarded_to_host<std::int32_t>(pp, columns),
+                                 expected_positions);
+        failures +=
+            verify_exact("full ids", guarded_to_host<std::int32_t>(ii, columns), expected_ids);
+        failures += ii.verify_guards("full ids") + pp.verify_guards("full positions") +
+                    yy.verify_guards("full rows");
+        if (width == 1) {
+            std::vector<std::uint16_t> embedded;
+            for (double value : table.oracle(anchors))
+                embedded.push_back(f32_to_bf16(static_cast<float>(value)));
+            failures += check_assistant_input(table.weight(), Tensor(aa.p, DType::I32, {batch}), d,
+                                              embedded);
+        }
+        failures += table.verify_unchanged("masked table");
     }
     return failures;
 }
@@ -623,10 +724,15 @@ int qualify_dflash2(const char* format, Table& table, std::size_t aligned_offset
 int test_q6() {
     Q6Table table;
     int failures = 0;
+    failures +=
+        run_quantized_case("embedding Q6 offset output", table, repeated_ids(17), kQ6D, false, 2);
+    failures +=
+        run_quantized_case("embedding Q6 graph", table, repeated_ids(33), kQ6D, true, 0, true);
     failures += run_quantized_case("embedding Q6 [248320,5120] T=1", table, repeated_ids(1), kQ6D);
     failures += run_quantized_case("embedding Q6 [248320,5120] T=7", table, repeated_ids(7), kQ6D);
     failures +=
         run_quantized_case("embedding Q6 [248320,5120] T=128", table, repeated_ids(128), kQ6D);
+    failures += masked_quantized_case(table, kQ6D, kVocab - 1, kMaskToken);
     return failures;
 }
 
@@ -634,6 +740,8 @@ int test_q8() {
     int failures = 0;
     for (const std::int32_t d : {kQ8VisionD, kQ8TextD}) {
         Q8Table table(d);
+        failures +=
+            masked_quantized_case(table, d, kVocab - 1, d == 5120 ? kDFlash2MaskToken : kMaskToken);
         if (d == 5120) {
             failures += qualify_dflash2("Q8 [248320,5120]", table, 2);
             continue;
@@ -665,11 +773,14 @@ int test_q8_gemma4() {
     int failures = 0;
     for (const std::int32_t d : {2816, 5376}) {
         Q8Table table(d, kGemma4Vocab, gemma4_ids(10));
+        failures += masked_quantized_case(table, d, kGemma4Vocab - 1, 255999);
         for (const std::size_t t : {1u, 6u, 7u, 16u, 129u, 1024u}) {
             const std::string label = "embedding Q8 [262144," + std::to_string(d) +
                                       "] T=" + std::to_string(static_cast<unsigned long long>(t));
             failures += run_quantized_case(label.c_str(), table, gemma4_ids(t), d);
         }
+        failures += run_quantized_case("embedding Q8 Gemma 4 graph", table, gemma4_ids(19), d, true,
+                                       0, true);
         // An odd output offset keeps the scalar reader honest about two-byte alignment.
         failures += run_quantized_case("embedding Q8 Gemma 4 offset output", table, gemma4_ids(5),
                                        d, false, 2);
@@ -680,6 +791,7 @@ int test_q8_gemma4() {
 int test_fp8() {
     Fp8Table table;
     int failures = 0;
+    failures += masked_quantized_case(table, kFp8D, kVocab - 1, kDFlash2MaskToken);
     failures += qualify_dflash2("FP8 [248320,5120]", table, 4);
     const std::vector<std::int32_t> ids = {0};
     GuardedDeviceBuffer device_ids(sizeof(std::int32_t));
@@ -742,10 +854,24 @@ int test_dense() {
     int failures = verify_exact("embedding BF16 [2304,1152]",
                                 guarded_to_host<std::uint16_t>(output, expected.size()), expected);
     failures += output.verify_guards("embedding BF16 output");
+    // A view starting one BF16 after the allocation cannot use a vector store.
+    GuardedDeviceBuffer shifted((expected.size() + 1) * sizeof(std::uint16_t));
+    shifted.fill(0x7d);
+    Tensor view(static_cast<std::uint16_t*>(shifted.data()) + 1, DType::BF16,
+                {kDenseD, static_cast<std::int32_t>(ids.size())});
+    ops::embedding(input, weight, view, nullptr);
+    cuda_synchronize();
+    auto with_prefix = expected;
+    with_prefix.insert(with_prefix.begin(), 0x7d7d);
+    failures +=
+        verify_exact("unaligned dense output",
+                     guarded_to_host<std::uint16_t>(shifted, with_prefix.size()), with_prefix);
+    failures += shifted.verify_guards("unaligned dense output");
     failures += verify_input("embedding BF16 ids", device_ids, ids);
     failures += device_table.verify_guards("embedding BF16 table");
     failures += verify_exact("embedding BF16 table",
                              guarded_to_host<std::uint16_t>(device_table, table.size()), table);
+    failures += check_assistant_input(weight, input, kDenseD, expected);
     // A table format no path reads names itself (here a number no QType holds), so the load error
     // says what to fix.
     weight.qtype = static_cast<QType>(250);

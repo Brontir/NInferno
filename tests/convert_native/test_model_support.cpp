@@ -658,6 +658,15 @@ int main(int argc, char** argv) {
             offered("SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF",
                     {{"Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated-00001-of-00002.gguf", 12800}}),
             "", "a split without its second part");
+        // The builds' n-gram table at other widths, each a file of ten gigabytes with a label.
+        expect_offered(offered("dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF",
+                               {{"Qwen4-35B-A3B-IQ2_XXS.gguf", 21370},
+                                {"Qwen4-35B-A3B-Q4_K_M.gguf", 35717},
+                                {"engram/Qwen4-35B-A3B-engram-BF16.gguf", 39065},
+                                {"engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf", 10987},
+                                {"engram/Qwen4-35B-A3B-engram-Q5_1.gguf", 14653}}),
+                       "Qwen4-35B-A3B-IQ2_XXS.gguf | Qwen4-35B-A3B-Q4_K_M.gguf",
+                       "an n-gram table is no quantization of the model it belongs to");
         // One n-gram table for every build, which the card has the user link as each one's second
         // part: the listing gives it to them, the Q8_0 one.
         {

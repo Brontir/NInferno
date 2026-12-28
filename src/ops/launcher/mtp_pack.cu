@@ -10,6 +10,27 @@
 
 namespace ninferno::ops::detail {
 
+void mtp_norm_pack_launch(const Tensor& embedding, const Tensor& hidden, const Tensor& e_gain,
+                          const Tensor& h_gain, float eps, Tensor& out, cudaStream_t stream) {
+    const int d    = embedding.ne[0];
+    const auto run = [&]<int Block, int Passes>() {
+        mtp_norm_pack_kernel<Block, Passes><<<2u * embedding.ne[1], Block, 0, stream>>>(
+            static_cast<const __nv_bfloat162*>(embedding.data),
+            static_cast<const __nv_bfloat162*>(hidden.data),
+            static_cast<const __nv_bfloat162*>(e_gain.data),
+            static_cast<const __nv_bfloat162*>(h_gain.data), static_cast<__nv_bfloat162*>(out.data),
+            d, eps);
+    };
+    if (d == 5120)
+        run.template operator()<256, 10>();
+    else if (d <= 3072)
+        run.template operator()<256, 6>();
+    else
+        run.template operator()<512, 8>();
+    CUDA_CHECK(cudaGetLastError());
+}
+
+
 void mtp_pack_fc_input_launch(const Tensor& embedding_norm, const Tensor& hidden_norm, Tensor& out,
                               cudaStream_t stream) {
     constexpr int kBlock = 256;
@@ -17,6 +38,19 @@ void mtp_pack_fc_input_launch(const Tensor& embedding_norm, const Tensor& hidden
         const Tensor embedding_slice = embedding_norm.slice(1, token_offset, token_count);
         const Tensor hidden_slice    = hidden_norm.slice(1, token_offset, token_count);
         Tensor out_slice             = out.slice(1, token_offset, token_count);
+        const int rows               = embedding_norm.ne[0];
+        const auto address           = reinterpret_cast<std::uintptr_t>(embedding_slice.data) |
+                             reinterpret_cast<std::uintptr_t>(hidden_slice.data) |
+                             reinterpret_cast<std::uintptr_t>(out_slice.data);
+        if (rows % 8 == 0 && address % alignof(uint4) == 0) {
+            const dim3 grid(div_up(rows / 8, 128), token_count);
+            mtp_pack_vectors<<<grid, 128, 0, stream>>>(
+                static_cast<const uint4*>(embedding_slice.data),
+                static_cast<const uint4*>(hidden_slice.data), static_cast<uint4*>(out_slice.data),
+                rows / 8);
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
         const dim3 grid(static_cast<unsigned int>(div_up(embedding_norm.ne[0], kBlock)),
                         static_cast<unsigned int>(token_count));
         mtp_pack_fc_input_kernel<<<grid, kBlock, 0, stream>>>(
@@ -27,9 +61,49 @@ void mtp_pack_fc_input_launch(const Tensor& embedding_norm, const Tensor& hidden
     });
 }
 
+template <int Block>
+void mtp_split_tile_launch(const Tensor& attn_in, Tensor& q, Tensor& k, Tensor& gate, Tensor& v,
+                           cudaStream_t stream) {
+    const int qp  = q.ne[0] * q.ne[1] / 4;
+    const int kvp = k.ne[0] * k.ne[1] / 4;
+    const dim3 grid((qp + kvp) / Block, 2, attn_in.ne[1]);
+    mtp_split_tile_kernel<Block><<<grid, Block, 0, stream>>>(
+        static_cast<const uint2*>(attn_in.data), static_cast<uint2*>(q.data),
+        static_cast<uint2*>(k.data), static_cast<uint2*>(gate.data), static_cast<uint2*>(v.data),
+        qp, kvp);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+
 void mtp_split_attn_in_launch(const Tensor& attn_in, Tensor& q, Tensor& k, Tensor& gate, Tensor& v,
                               cudaStream_t stream) {
+    const auto query_width = std::int64_t(q.ne[0]) * q.ne[1];
+    const auto key_width   = std::int64_t(k.ne[0]) * k.ne[1];
+    // Bound the row offsets and working set together. The original
+    // scalar stream catches up above the tested cache-sized grids.
+    if (query_width % 512 == 0 && key_width % 512 == 0 && attn_in.ne[1] <= 1024 &&
+        attn_in.numel() <= 12LL * 1024 * 1024 && aligned_to(attn_in.data, 8) &&
+        aligned_to(q.data, 8) && aligned_to(k.data, 8) && aligned_to(gate.data, 8) &&
+        aligned_to(v.data, 8)) {
+        mtp_split_tile_launch<128>(attn_in, q, k, gate, v, stream);
+        return;
+    }
     constexpr int kBlock = 256;
+    const int nq         = q.ne[0] * q.ne[1];
+    const int nk         = k.ne[0] * k.ne[1];
+    const auto address =
+        reinterpret_cast<std::uintptr_t>(attn_in.data) | reinterpret_cast<std::uintptr_t>(q.data) |
+        reinterpret_cast<std::uintptr_t>(k.data) | reinterpret_cast<std::uintptr_t>(gate.data) |
+        reinterpret_cast<std::uintptr_t>(v.data);
+    if ((nq | nk) % 8 == 0 && address % alignof(uint4) == 0 && attn_in.ne[1] <= kCudaGridYLimit) {
+        const dim3 launch(div_up(attn_in.ne[0] / 8, 128), attn_in.ne[1]);
+        mtp_split_vectors<<<launch, 128, 0, stream>>>(
+            static_cast<const uint4*>(attn_in.data), static_cast<uint4*>(q.data),
+            static_cast<uint4*>(k.data), static_cast<uint4*>(gate.data),
+            static_cast<uint4*>(v.data), nq / 8, nk / 8);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const std::int64_t n = static_cast<std::int64_t>(attn_in.ne[0]) * attn_in.ne[1];
     const int grid =
         static_cast<int>(std::max<std::int64_t>(1, div_up(n, static_cast<std::int64_t>(kBlock))));

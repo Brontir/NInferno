@@ -182,8 +182,9 @@ qwen4_qsa_sparse_attention_workspace_bytes(KvCacheStorage storage, std::int32_t 
 
 /**
  * Op: the same attention for any W, prefill included. Same inputs, append and result as
- * causal_softmax_attention restricted to J(r); envelope as there. BFloat16 storage runs the dense
- * causal kernels with selection.row_blocks as a key mask (not under the invariant route profile).
+ * causal_softmax_attention restricted to J(r); envelope as there. For 16 heads BFloat16 storage
+ * runs the dense causal kernels with selection.row_blocks as a key mask or, for long prompts
+ * on sm_80+, takes the union of each pair of rows (outside the invariant route profile).
  * Int8Group64 runs the kernel of qwen4_qsa_sparse_attention. Fp8E4M3Row256 (sm_80+) runs the dense
  * prompt kernel with the same key mask, or the union-sparse one over groups of 8 rows; the choice
  * is a fixed rule of the call's shape (docs/maintainer/qwen4-qsa.md section 7), never of the data.
@@ -204,14 +205,18 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     KvCacheStorage storage, CausalAttentionExecutionEnvelope envelope, std::int32_t width,
     std::int32_t batch, std::int32_t heads, DeviceExecutionView execution);
 
+enum class Qwen4QsaCount { Rows, Drafts };
+
 /**
  * Op: commit after acceptance, every QSA layer in one launch. committed is device I32 [B], the
- * number c_b <= V_b of the call's rows that become committed (L'_b = L_b + c_b, L_b the call's
- * first rank). For each layer and sequence the tail becomes that of L'_b (Qwen4QsaIndexCache), the
- * keys of ranks >= L_b from index_k[layer], the layer's BF16 [128, W, B] raw keys of the call. A
- * sequence with c_b = 0 keeps the tail it has.
+ * number c_b <= V_b of the call's rows that become committed. Rows gives c_b directly. Drafts
+ * excludes the anchor and gives c_b - 1 (including -1 when no row commits).
+ * L'_b = L_b + c_b where L_b is the call's first rank. For each layer and sequence the tail becomes
+ * that of L'_b (Qwen4QsaIndexCache), the keys of ranks >= L_b from index_k[layer], the layer's BF16
+ * [128, W, B] raw keys of the call. A sequence with c_b = 0 keeps the tail it has.
  */
 void qwen4_qsa_commit(std::span<const Tensor> index_k, std::span<const Qwen4QsaIndexCache> caches,
-                      const Qwen4QsaRows& rows, const Tensor& committed, cudaStream_t stream);
+                      const Qwen4QsaRows& rows, const Tensor& committed, cudaStream_t stream,
+                      Qwen4QsaCount count = Qwen4QsaCount::Rows);
 
 } // namespace ninferno::ops

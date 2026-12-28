@@ -1,62 +1,47 @@
 #pragma once
 
 // Implements: include/ninferno/ops/argmax.h
-// Match: contiguous BF16 [physical_rows,C], valid_rows <= physical_rows, with
-// tuned routes qualified for the 248077-row and 131072-row vocabularies.
-// Algorithm assumptions: one CTA reduces each blockDim.x-row tile and an atomic
-// winner selects the exact value/lower-id maximum per column.
+// Match: contiguous BF16 [physical_rows,C], valid_rows <= physical_rows.
+// One CTA reduces a tile. With several tiles an atomic winner selects the exact
+// value/lower-id maximum per column.
 
 #include "ops/common/score_id_order.cuh"
 
+#include <cuda/atomic>
 #include <cuda_bf16.h>
 #include <cstdint>
-#include <climits>
-#include <math_constants.h>
 
 namespace ninferno::ops {
 
-// Small-column execution uses 512 threads to reduce atomic contenders. Aggregate
-// execution dispatches registered vocab profiles to a smaller block so the much
-// larger 2-D grid exposes enough resident CTAs without oversized reductions.
-inline constexpr int kArgmaxBlock          = 512;
-inline constexpr int kArgmaxItemsPerThread = 1;
+// Keep the number of contenders per output independent of the number of columns.
+inline constexpr int kArgmaxBlock = 512;
 
-// NaN ranks as -inf (rank_score), so every route selects the same id of a row with NaN logits.
-__device__ __forceinline__ bool argmax_better(float value, std::int32_t index, float best_value,
-                                              std::int32_t best_index) {
-    value      = rank_score(value);
-    best_value = rank_score(best_value);
-    return value > best_value || (value == best_value && index < best_index);
+// A ranked BF16 is distinguished by the high half alone: float conversion appends 16 zeros,
+// and the order transform inverts them only for negative values. Even -inf beats the sentinel.
+__device__ __forceinline__ unsigned argmax_score(__nv_bfloat16 value) {
+    return ordered_score_bits(__bfloat162float(value)) & 0xffff0000U;
 }
 
-__device__ __forceinline__ void argmax_warp_reduce(float& value, std::int32_t& index) {
-    constexpr unsigned int kMask = 0xffffffffu;
-    for (int offset = 16; offset > 0; offset >>= 1) {
-        const float other_value        = __shfl_down_sync(kMask, value, offset);
-        const std::int32_t other_index = __shfl_down_sync(kMask, index, offset);
-        if (argmax_better(other_value, other_index, value, index)) {
-            value = other_value;
-            index = other_index;
-        }
-    }
+__device__ __forceinline__ unsigned argmax_warp_max(unsigned key) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return __reduce_max_sync(0xffffffffU, key);
+#else
+    for (int offset = 16; offset > 0; offset >>= 1)
+        key = max(key, __shfl_down_sync(0xffffffffU, key, offset));
+    return key;
+#endif
 }
 
-__device__ __forceinline__ void argmax_block_reduce(float& value, std::int32_t& index) {
-    __shared__ float warp_values[16];
-    __shared__ std::int32_t warp_indices[16];
-
+template <int Threads>
+__device__ __forceinline__ unsigned argmax_block_max(unsigned key) {
+    __shared__ unsigned winners[Threads / 32];
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
-    argmax_warp_reduce(value, index);
-    if (lane == 0) {
-        warp_values[warp]  = value;
-        warp_indices[warp] = index;
-    }
+    key            = argmax_warp_max(key);
+    if (lane == 0) winners[warp] = key;
     __syncthreads();
-
-    value = (lane < (blockDim.x >> 5)) ? warp_values[lane] : -CUDART_INF_F;
-    index = (lane < (blockDim.x >> 5)) ? warp_indices[lane] : INT32_MAX;
-    if (warp == 0) { argmax_warp_reduce(value, index); }
+    if (warp != 0) return 0;
+    return argmax_warp_max(lane < Threads / 32 ? winners[lane] : 0U);
 }
 
 __launch_bounds__(kArgmaxBlock) __global__
@@ -65,75 +50,73 @@ __launch_bounds__(kArgmaxBlock) __global__
     const std::int32_t t    = static_cast<std::int32_t>(blockIdx.x);
     const std::int64_t base = static_cast<std::int64_t>(t) * physical_rows;
 
-    float best_value        = __bfloat162float(logits[base]);
-    std::int32_t best_index = 0;
-    for (std::int32_t v = static_cast<std::int32_t>(threadIdx.x); v < valid_rows; v += blockDim.x) {
-        const float value = __bfloat162float(logits[base + v]);
-        if (argmax_better(value, v, best_value, best_index)) {
-            best_value = value;
-            best_index = v;
-        }
-    }
-
-    __shared__ float values[kArgmaxBlock];
-    __shared__ std::int32_t indices[kArgmaxBlock];
-    values[threadIdx.x]  = best_value;
-    indices[threadIdx.x] = best_index;
-    __syncthreads();
-
-    for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
-        if (threadIdx.x < stride) {
-            const float other_value        = values[threadIdx.x + stride];
-            const std::int32_t other_index = indices[threadIdx.x + stride];
-            if (argmax_better(other_value, other_index, values[threadIdx.x],
-                              indices[threadIdx.x])) {
-                values[threadIdx.x]  = other_value;
-                indices[threadIdx.x] = other_index;
-            }
-        }
-        __syncthreads();
-    }
-
-    if (threadIdx.x == 0) { out[t] = indices[0]; }
+    const auto row = static_cast<std::int32_t>(threadIdx.x);
+    const auto key = argmax_block_max<kArgmaxBlock>(
+        row < valid_rows ? argmax_score(logits[base + row]) | (0xffffU - row) : 0U);
+    if (threadIdx.x == 0) out[t] = static_cast<std::int32_t>(~key & 0xffffU);
 }
 
-__launch_bounds__(kArgmaxBlock) __global__
+template <int Items>
+struct alignas(2 * Items) ArgmaxPack {
+    __nv_bfloat16 values[Items];
+};
+
+template <int Items, bool Striped = false>
+__launch_bounds__(kArgmaxBlock / Items) __global__
     void argmax_tiled_atomic_kernel(const __nv_bfloat16* logits, std::int32_t* out,
                                     std::int32_t valid_rows, std::int32_t physical_rows) {
-    const std::int32_t t    = static_cast<std::int32_t>(blockIdx.y);
-    const std::int64_t base = static_cast<std::int64_t>(t) * physical_rows;
-    const std::int32_t tile_start =
-        static_cast<std::int32_t>(blockIdx.x) * blockDim.x * kArgmaxItemsPerThread;
+    const std::int32_t t          = static_cast<std::int32_t>(blockIdx.y);
+    const std::int64_t base       = static_cast<std::int64_t>(t) * physical_rows;
+    const std::int32_t tile_start = static_cast<std::int32_t>(blockIdx.x) * kArgmaxBlock;
 
-    float best_value        = -CUDART_INF_F;
-    std::int32_t best_index = INT32_MAX;
+    // Issue the incumbent load before reducing the tile. A newer winner
+    // either already beats this tile or is observed by compare_exchange.
+    cuda::atomic_ref<int, cuda::thread_scope_device> winner(out[t]);
+    int current = threadIdx.x == 0 ? winner.load(cuda::memory_order_relaxed) : 0;
+
+    // Inside a tile, an inverted offset in the low half breaks ties by the lowest id.
+    static_assert(kArgmaxBlock <= 65536);
+    const int offset = Items * threadIdx.x;
+    const int v      = tile_start + offset;
+    unsigned packed  = 0;
+    if constexpr (Striped) {
+        // Adjacent lanes read adjacent BF16 elements in each round. The
+        // physical column stride and start address need no vector alignment.
 #pragma unroll
-    for (int item = 0; item < kArgmaxItemsPerThread; ++item) {
-        const std::int32_t v = tile_start + threadIdx.x + item * blockDim.x;
-        if (v < valid_rows) {
-            const float value = __bfloat162float(logits[base + v]);
-            if (argmax_better(value, v, best_value, best_index)) {
-                best_value = value;
-                best_index = v;
+        for (int i = 0; i < Items; ++i) {
+            const int pos = threadIdx.x + i * (kArgmaxBlock / Items);
+            if (tile_start + pos < valid_rows) {
+                packed =
+                    max(packed, argmax_score(logits[base + tile_start + pos]) | (0xffffU - pos));
             }
         }
+    } else if (v + (Items - 1) < valid_rows) {
+        const auto pack = *reinterpret_cast<const ArgmaxPack<Items>*>(logits + base + v);
+#pragma unroll
+        for (int i = 0; i < Items; ++i) {
+            packed = max(packed, argmax_score(pack.values[i]) | (0xffffU - offset - i));
+        }
+    } else {
+#pragma unroll
+        for (int i = 0; i < Items - 1; ++i) {
+            if (v + i < valid_rows)
+                packed = max(packed, argmax_score(logits[base + v + i]) | (0xffffU - offset - i));
+        }
     }
-
-    argmax_block_reduce(best_value, best_index);
-    if (threadIdx.x != 0 || best_index == INT32_MAX) { return; }
+    const unsigned key = argmax_block_max<kArgmaxBlock / Items>(packed);
+    if (threadIdx.x != 0 || key == 0) return;
+    const unsigned best_score     = key & 0xffff0000U;
+    const std::int32_t best_index = tile_start + static_cast<int>(~key & 0xffffU);
 
     // The cell is not cleared before the launch. What it holds is one more candidate when it is a
     // row of this head (the winner is the same: no row beats its own tile's) and none when it is
     // not (an id of another head, the bytes of a fresh buffer): the first winner replaces it.
-    int current = out[t];
     while (true) {
-        const bool row            = current >= 0 && current < valid_rows;
-        const float current_value = row ? __bfloat162float(logits[base + current]) : -CUDART_INF_F;
-        const std::int32_t current_index = row ? current : INT32_MAX;
-        if (!argmax_better(best_value, best_index, current_value, current_index)) { break; }
-        const int observed = atomicCAS(reinterpret_cast<int*>(out + t), current, best_index);
-        if (observed == current) { break; }
-        current = observed;
+        if (current >= 0 && current < valid_rows) {
+            const unsigned score = argmax_score(logits[base + current]);
+            if (score > best_score || (score == best_score && current <= best_index)) break;
+        }
+        if (winner.compare_exchange_weak(current, best_index, cuda::memory_order_relaxed)) break;
     }
 }
 

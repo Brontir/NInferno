@@ -774,7 +774,11 @@ struct FusedForm {
 int run_segmented_control_case(const Geometry& geometry, QType format, bool one_parent,
                                std::uint32_t seed, cudaStream_t stream) {
     constexpr float kEps         = 1.0e-6F;
-    constexpr std::int32_t kMaxT = 64;
+    // A complete pass followed by one token uses both fold schedules when the
+    // working set fits in L2. Compare the prefix with the narrower split calls.
+    const std::int32_t kMaxT     = (geometry.hidden <= 1024 || geometry.heads == 24) && !one_parent
+                                       ? ops::detail::gdn_split::kPassTokens + 1
+                                       : 64;
     const bool q8                = format == QType::Q8_G32_FP16;
     const std::string base_label = std::string("segmented ") + (q8 ? "q8 " : "bf16 ") +
                                    geometry.label + " [" +
@@ -1169,6 +1173,8 @@ int main() {
     // Direct complete norm/control oracles across variable widths and the existing 35B profile.
     failures += run_norm_projection_case(kQwen27, 1, 0x3001u, norm_execution);
     failures += run_norm_projection_case(kQwen27, 9, 0x3009u, norm_execution);
+    for (int n : {2, 3, 14, 15, 28, 29, 42, 43})
+        failures += run_norm_projection_case(kQwen27, n, 0x6200u + n, norm_execution);
     failures += run_norm_projection_case(kQwen27, 64, 0x3040u, norm_execution);
     for (int tokens = 1; tokens <= 128; ++tokens)
         failures +=
@@ -1206,9 +1212,9 @@ int main() {
     // every geometry; their BF16 a/b take the registered kernels).
     std::uint32_t segmented_seed = 0xa000u;
     for (const QType format : {QType::BF16, QType::Q8_G32_FP16}) {
-        std::vector<Geometry> geometries{Geometry{"qwen3_5_9b", 4096, 32, false},
-                                         Geometry{"qwen3_5_4b", 2560, 32, false},
-                                         Geometry{"qwen3_5_0_8b", 1024, 16, false}};
+        std::vector<Geometry> geometries{
+            Geometry{"qwen3_5_9b", 4096, 32, false}, Geometry{"qwen3_5_4b", 2560, 32, false},
+            Geometry{"control-24", 2048, 24, false}, Geometry{"qwen3_5_0_8b", 1024, 16, false}};
         if (format == QType::Q8_G32_FP16) {
             geometries.push_back(kQwen27Published);
             geometries.push_back(kQwen35Published);

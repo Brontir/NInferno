@@ -362,7 +362,8 @@ void Target::draft_embedding(const Tensor& ids, Tensor& out) {
 // FUSION-SITE: dense_out_residual_norm
 Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& pos, KvBindings kv,
                           std::int32_t session_context, ops::Gemma4AttentionEnvelope envelope,
-                          Activations activations, const FeatureTap* tap) const {
+                          Activations activations, const FeatureTap* tap,
+                          const Tensor* final_output) const {
     const cudaStream_t s     = device_.stream;
     const std::int32_t t     = ids.ne[0];
     const std::int32_t batch = kv.batch;
@@ -376,8 +377,14 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                                         "session's context, which this call was not given");
         }
     }
+    const bool mapped = tap && tap->lanes;
+    if ((tap && tap->valid_columns && !mapped) ||
+        (mapped && (!tap->valid_columns || tap->lanes->ne[0] != batch || tap->project ||
+                    !c_.pre_norms() || !c_.post_norms()))) {
+        throw std::invalid_argument("dense forward: invalid mapped feature tap");
+    }
     if (tap != nullptr && (static_cast<std::int32_t>(tap->slots.size()) != c_.layers ||
-                           tap->sink.ne[1] != t)) {
+                           tap->sink.ne[1] != (mapped ? t / batch : t))) {
         throw std::invalid_argument("dense forward: the feature tap does not match the layers or T");
     }
     // A batched call runs attention over [.., T/B, B]; every other step is per column.
@@ -391,7 +398,10 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
     const bool pre       = c_.pre_norms();
     Tensor x             = work_.alloc(DType::BF16, {c_.hidden_size, t});
     Tensor h             = work_.alloc(DType::BF16, {c_.hidden_size, t});
-    ops::embedding(ids, w.token_embedding, x, s);
+    const bool normalized         = pre && !c_.embedding_norm && !c_.norm_unit_offset &&
+                            ops::try_embedding_norm(ids, w.token_embedding, 1.f,
+                                                    w.layers.front().attention_norm, eps, x, h, s);
+    if (!normalized) ops::embedding(ids, w.token_embedding, x, s);
     if (c_.embedding_norm) {
         // RMS-normalized without weight (gain 1); h holds it, then the two swap roles.
         ops::rmsnorm(x, w.unit_gain_hidden, eps, false, h, s);
@@ -403,7 +413,7 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
     // and feed-forward outputs into x in the producing kernel's epilogue (the output projection's,
     // the down projection's, the MoE combine's), and the following norm reads x alone: the update
     // residual_norm makes, without the branch plane.
-    if (pre) { ops::rmsnorm(x, w.layers.front().attention_norm, eps, offset, h, s); }
+    if (pre && !normalized) { ops::rmsnorm(x, w.layers.front().attention_norm, eps, offset, h, s); }
     std::optional<DumpCall> dump_call;
     last_dump_prefix.clear();
     if (batch == 1 && dumping(s)) {
@@ -624,6 +634,12 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                                          fold, !dump_call);
             }
             if (dump_call) { dump(*dump_call, branch, i, "mlp"); }
+            std::optional<ops::ResidualTap> placement;
+            if (mapped && tap->slots[i] >= 0) {
+                placement.emplace(ops::ResidualTap{
+                    tap->sink.slice(0, tap->slots[i] * c_.hidden_size, c_.hidden_size), *tap->lanes,
+                    *tap->valid_columns});
+            }
             // The closing update writes the next reader's normalized input: the next layer's
             // pre-attention norm, the final norm after the last layer, or nothing between
             // post-norm layers (they read x itself).
@@ -631,6 +647,8 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
             const Tensor* next     = last  ? &w.final_norm
                                      : pre ? &w.layers[i + 1].attention_norm
                                            : nullptr;
+            // Wait until h is dead as an input. An embedding norm may have swapped x and h.
+            if (last && final_output != nullptr) h = *final_output;
             if (added) {
                 if (next) {
                     ops::rmsnorm(x, *next, eps, last ? c_.final_norm_unit_offset : offset, h, s);
@@ -646,13 +664,14 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                                     .out_weight  = next ? *next : Tensor{},
                                     .out         = next ? h : Tensor{},
                                     .out_unit_offset = last ? c_.final_norm_unit_offset : offset,
-                                    .join_previous   = mlp_released},
+                                    .join_previous   = mlp_released,
+                                    .tap             = placement ? &*placement : nullptr},
                                    s);
             }
             if (dump_call) { dump(*dump_call, x, i, "x"); }
             // x is now this layer's output: a tapped layer copies it into its row block of the
             // sink, or hands it to the tap's projection once its own buffers are free again.
-            if (tap != nullptr && tap->slots[i] >= 0) {
+            if (tap != nullptr && !mapped && tap->slots[i] >= 0) {
                 if (tap->project) {
                     { const auto released = std::move(scope); }
                     tap->project(tap->slots[i], x);

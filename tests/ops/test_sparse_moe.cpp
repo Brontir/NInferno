@@ -1129,6 +1129,14 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
     SparseMoeFixture fixture(profile);
     int failures        = 0;
     std::size_t witness = 0;
+    if (profile.routed_gate_up == QType::Q8_G32_FP16) {
+        // Both sides of the short router grid limit on this device.
+        const int boundary = execution.multiprocessor_count / 17 * 32;
+        if (boundary >= 32 && boundary <= 4096) {
+            failures += fixture.run(execution, boundary, 0, true);
+            failures += fixture.run(execution, boundary + 1, 0, true);
+        }
+    }
     for (std::size_t index = 0; index < profile.token_cases.size(); ++index) {
         const std::int32_t tokens = profile.token_cases[index];
         witness =
@@ -1139,13 +1147,27 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
         failures +=
             fixture.run(execution, tokens, index == 0 ? 1 : 0, profile.verify_graph_replay && index <= 1);
     }
+    if (profile.routed_down == QType::Q5_G64_FP16 || profile.routed_down == QType::Q6_G64_FP16) {
+        // Interior small-T width with several cycles of the sparse input fixture.
+        failures += fixture.run(execution, 17, 0, true);
+    }
+    if (profile.routed_gate_up == QType::NVFP4) {
+        // Both sides of the fused SIMT router limit, including an odd tail.
+        for (int t : {15, 16, 17}) failures += fixture.run(execution, t, 0, true);
+    }
     const std::size_t interval = ops::sparse_moe_workspace_capacity_bytes(
         profile.routed_gate_up, profile.routed_down, 1, profile.token_cases.back());
     if (interval != witness) {
         std::cerr << profile.name << ": interval workspace capacity missed a route witness\n";
         ++failures;
     }
+    if (profile.routed_down == QType::Q5_G64_FP16) {
+        // Cross each boundary where one more segment first reads a partial tile.
+        for (int t : {128, 129, 512, 513}) failures += fixture.run(execution, t, 0, false);
+    }
     if (streams) {
+        // Repeat D1 with a different shared gate and no top-8 boundary tie.
+        failures += fixture.run(execution, 1, 0, true);
         failures += fixture.run_streams(execution, 1, 1); // D1 beside D1
         failures += fixture.run_streams(execution, 2, 4); // S1 beside S1
     }
@@ -1164,14 +1186,16 @@ int main() {
     // These are public-behavior cases, not route assertions. They exercise decode (T=1), the
     // Small-T supported-domain edges, each profile's first prefill T, the wide-prefill boundary,
     // and one call crossing the 4096-token internal slice without observing any private plan.
-    constexpr std::array<std::int32_t, 6> kQ4Q5Tokens{{1, 2, 46, 47, 768, 4097}};
-    constexpr std::array<std::int32_t, 5> kQ4Q6Tokens{{1, 2, 46, 47, 768}};
+    constexpr std::array<std::int32_t, 8> kQ4Q5Tokens{{1, 2, 8, 9, 46, 47, 768, 4097}};
+    constexpr std::array<std::int32_t, 7> kQ4Q6Tokens{{1, 2, 46, 47, 127, 257, 768}};
     // 4097 ends on a one-token slice, which is the only way a profile whose prefill starts at
     // twenty reaches the route's small-token branch.
-    constexpr std::array<std::int32_t, 6> kQ8Q8Tokens{{1, 2, 19, 20, 768, 4097}};
+    constexpr std::array<std::int32_t, 11> kQ8Q8Tokens{
+        {1, 2, 5, 6, 19, 20, 63, 65, 257, 768, 4097}};
     // NVFP4 walks both frontiers: its Small-T edge and first prefill T, where the activation stops
     // being represented, and then the prefill tile boundary and the internal slice.
-    constexpr std::array<std::int32_t, 7> kNvfp4Tokens{{1, 2, 12, 13, 64, 768, 4097}};
+    constexpr std::array<std::int32_t, 11> kNvfp4Tokens{
+        {1, 2, 3, 12, 13, 32, 33, 64, 65, 768, 4097}};
     const std::array<CodecProfile, 4> profiles{{
         {"sparse_moe q4+q5 a16", QType::Q4_G64_FP16, QType::Q5_G64_FP16, QType::Q8_G32_FP16,
          &kSparseMoeA16Tolerance, 0, kQ4Q5Tokens, true},

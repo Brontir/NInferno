@@ -579,6 +579,15 @@ therefore time a launch behind
    there, which reads the memory to its last moment, and before a Store or SwiGLU projection
    the layer's norm, which lets the launch start under it.
 
+In the lab, `ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv --round 1`
+uses each measured weight's size for the preceding projection. Add `--round-before-bytes N`
+to try the same preceding read for every call in the plan. Give an unsigned decimal byte
+count. The projection reads whole turns up to half the timer's buffer. The eviction reads
+the rest. Zero keeps the producer and its activation writes but gives it no weight to read.
+Only runs with the option append `round_before_bytes` to the CSV, recording the requested
+count before rounding. Keep these diagnostic rows separate from ordinary fit races. The
+option has no effect on a model's startup duels.
+
 The row is timed once more without the launch, in the same turn, and the difference is the
 launch's time: what the launch hides under the kernel before it is not counted, what it
 waits for is. The second point matters where a launch may start under the one before it
@@ -674,9 +683,9 @@ It checks the source tree and archive again before writing. These comparisons de
 recorded measurement provenance. Collect fresh timings when the measured kernels change.
 
 The projections a fit is raced on are the [census](../../tools/bench/data/relative/census.jsonl):
-weight format, activation policy, epilogue, N and K, one line a shape. A shape recorded from
-a served model is raced at every width a decode or verify round takes, a shape that only
-spreads the geometry at fewer. A served shape names its models, each with its layers: the
+weight format, activation policy, epilogue, N and K, one line a shape. A served shape gets
+the common grid of widths even before any rounds are recorded. Shapes added for geometry
+alone get a smaller grid. A served shape names its models, each with its layers: the
 weights of that shape in the model, which is how many calls of it one round makes. The
 record alone cannot say that, since it names a shape once a graph capture. To bring a model
 in, run it once with `NINFERNO_PROJECTION_RECORD` and merge its generic decode shapes with
@@ -698,8 +707,8 @@ python3 tools/bench/relative_board.py --pci-id 0x2684 --run fit-run-01 \
 It asks the host for the menu of every census call on that board, races them 250 at a time
 and ends with `tools/bench/data/relative/races/<arch>-<chip>-<pci>.jsonl.gz` and its SHA-256.
 That file is the contribution: it names the chip and its SM count, never the GPU's UUID. An
-archive of the board that is already there is not written over. A full census is 67 chunks,
-many hours on one GPU, and a chunk's races are written when it ends: after an interruption
+archive of the board that is already there is not written over. A full census can take
+many hours on one GPU. Each chunk's races are written when it ends. After an interruption
 the same command keeps the finished chunks and goes on with the next one. Calls the
 frozen `train.jsonl.gz` holds of the board are left out, since a fit takes a query once.
 
@@ -730,6 +739,21 @@ out. The run checks the identity reported by the measuring tuner against the ana
 writes the medians, protocol, sample and call counts, and identity to
 `fit-races.jsonl.gz` in its output directory. Each run covers one GPU. A fit takes any number of
 archives with distinct queries and a matching feature exporter for each architecture.
+
+To test sensitivity to the preceding projection, run the **same calls** a second time
+in a separate directory. For example, append `--round-before-bytes 8388608` to the
+`--fit-races --round` command for an 8 MiB request. The usual request is the size
+of the weight being timed. A smaller request moves part of the read from the
+projection to the earlier eviction. The projection uses at most half the timer
+buffer and reads whole turns of 32 KiB per SM (`filler_step`, `TuneTimer::filler`).
+Zero still launches the producer and keeps the eviction. An explicit size is
+recorded as `round_before_bytes` in the summary and each race. The collector
+checks the tuner's response on every pass.
+
+Use this as a sensitivity check. The fitter refuses these diagnostic rows in both
+`--races` and `--rounds`. The same geometry can follow a normalization or a much
+smaller projection in a captured graph. When the measured order flips, time the
+actual round before promoting either schedule.
 
 The [reproduction data](../../tools/bench/data/relative/README.md) hold the archives whose
 SHA-256 digests head `src/ops/generic/relative_model.inc`: the frozen `train.jsonl.gz` of
@@ -790,6 +814,18 @@ python3 tools/bench/relative_census.py widths --model unsloth/Qwen3.8-27B-GGUF:U
   projections-c1.txt graphs-c1.txt projections-c8.txt graphs-c8.txt
 ```
 
+Both `relative_census.py calls` and `relative_board.py` append the recorded widths missing
+from the grid. A positive share in any model of the shape adds one query for that shape and
+width. The fit accepts 1 through 128 tokens. Widths outside that range are reported on stderr
+and skipped. The original grid stays first so the collector can reuse complete chunks of an
+earlier run. The host still checks admission and the collector skips frozen queries. New
+queries only contribute to a fit once their timings are collected.
+
+To time just the recorded widths missing from the base grid, generate the input for
+`route_race.py --fit-races` with
+`python3 tools/bench/relative_census.py calls --pci-id 0x2684 --extra-widths > extra.jsonl`.
+This filters by width alone. Check for duplicate queries before combining timing archives.
+
 Every load counts alike. The shares are the speculation profile's and the load's, not the
 board's: at one, two, four and eight sequences an RTX 5090 and an RTX 4090 agreed to 3 % of
 the calls (Qwen3.8-27B UD-Q4_K_S, Gemma 4 12B Q4_K_M), while one sequence puts 87 % of the
@@ -806,14 +842,28 @@ independent medians. The lab replay uses the first two for selection and the thi
 candidate of every held case, calls outside the serving scope of its day included. These figures do
 not measure service throughput.
 
-With `--host` the replay leaves out the calls a build serves by a kernel these sweeps never timed:
-the ring tile takes 2,675 of the 4,000. On the other 1,325 the stored fit serves a route that loses
-1.96% on average, Evidence 6.71%. It holds races of the RTX 5090 and the RTX 5070 Ti, two of the
-replay's five boards. On the three it never raced it loses 1.47% (RTX 3080, Evidence 8.51%), 2.78%
-(RTX 3070, 4.91%) and 1.03% (RTX 4060 Ti, 2.78%). The fit of DECISIONS 122 lost 1.32%, 2.60% and
-0.95% there. Its races were rows of one kernel's launches like the replay's, and the stored fit's
-are [launches as a round runs them](#a-launch-as-a-round-runs-it): the replay is a check, and
-nothing to tune a fit to.
+With `--host`, read `coverage` before the losses in `groups`. A served route without an old
+timing counts in `total` and `untimed` for its board, format and width, even on a board with
+zero scored calls. `untimed_routes` counts them by schedule. `--require-complete` makes any such
+gap a nonzero exit after the report. At be4cf0f8b, 2,488 of 4,000 calls use untimed ring
+schedules. On the remaining 1,512 the route served loses 1.85% on average, Evidence 6.91%.
+Two boards, RTX 5090 and RTX 5070 Ti, contributed races to the fit. On the others the scored
+counts out of 800 each and mean losses are 296 and 1.37% (3080), 283 and 2.66% (3070), 278 and
+1.04% (4060 Ti). A change in the scored subset can change these numbers on its own.
+
+Add `--missing-dir gaps` to the host replay to write a new directory of inputs by PCI device ID.
+For example, to check the plan on an RTX 4060 Ti build:
+
+```sh
+python3 tools/bench/route_race.py --fit-races --round --input gaps/2805.jsonl \
+    --analyzer build/tests/ninferno_route_analyzer_host --output plan-2805 --plan-only
+```
+
+A fit race takes the launch-admitted menu from the native analyzer, including new families.
+Frozen lists must still match that menu (a subset for a round). The tuner checks the actual
+launch and the collector checks the build identity. Keep any new [round timings](#a-launch-as-a-round-runs-it)
+separate from the original three passes. A fresh comparison needs all contenders under the same
+protocol. Keep these examination queries out of the fit.
 
 The stored order predates the cluster features. Preserve it as a control.
 The cluster-aware fit of #1610 used 217,466 candidates from the same training groups.
@@ -829,6 +879,110 @@ can use its existing geometry descriptor when its launch and decoder semantics a
 Hold out entire GPUs and shape groups, keep the same reference set for every policy, and
 report both the mean per-case loss and the ratio of summed times. Record changes to greedy
 outputs and check end-to-end workloads separately.
+
+### Which calls cost one model the most
+
+Use [relative_trace.py](../../tools/bench/relative_trace.py) with the exact model and
+quantization whose width shares you recorded. This replays the current host without fitting
+anything. The first command restricts collection to that model's observed calls.
+
+```sh
+model=unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_S
+host=build/tests/ninferno_route_analyzer_host
+python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --calls > calls.jsonl
+python3 tools/bench/route_race.py --input calls.jsonl --output measured \
+  --fit-races --round --samples 15 --analyzer "$host" --tuner build/bench/ninferno_route_tune
+python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --analyzer "$host" \
+  --races measured/fit-races.jsonl.gz > loss.json
+```
+
+Pass `--census FILE` to both trace commands for a local profile. To reuse an incomplete
+collection, run the report with `--missing-input missing.jsonl`, race that file if nonempty
+and repeat the report with a second `--races`. Use disjoint round archives of the same board
+and kernel build. The initial call list uses only width shares. The report asks the host
+about all in-range calls, including absent races. A profile that reserves a call for its own
+kernel leaves no fit menu. Such calls count as `no_menu` and stay out of the retry file.
+The host must match the recorded architecture, fit digest and timed menu.
+Keep the source revision with the data. The fit digest excludes the ring tile, so a change
+to that kernel can require fresh timing even when the digest matches. Replace an incomplete
+race for a given call before including a new one for that same call.
+
+Each call weighs its layer count times its observed width share. Coverage divides the
+scored weight by all known weight, including widths beyond the tuner's range. Shapes without
+shares are listed separately. Missing times never count as wins. The report shows the scored
+slice and the subset with no unstable routes. Within each, `within_3pct` is the share of
+weight within 3% of the fastest timed candidate. Regret divides total weighted lost time by
+total weighted best time.
+
+Read `ranked` in descending weighted microseconds lost. `inside_us` is what choosing perfectly
+among the initial route and the analyzer's static duel menu could save. `outside_us` is the
+remaining loss to the fastest candidate. These are isolated projection times before startup.
+A server can also time whole rounds, skip comparisons or reuse cached choices. Verify changes
+on a live workload before drawing conclusions about throughput.
+
+#### Does the preceding projection change the winner?
+
+The report's `round_before_bytes` labels the [preceding projection](#a-launch-as-a-round-runs-it).
+A null value means the archive omitted the override and used the usual weight size.
+An explicit zero is a separate context. To check a second collection, for example one
+made with `--round-before-bytes 0`, reuse the same host decisions:
+
+```sh
+python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --analyzer "$host" \
+  --races measured/fit-races.jsonl.gz --control-races control/fit-races.jsonl.gz
+```
+
+Repeat either archive option for disjoint calls in that context. Both sets must name the
+same device and kernel build. The primary ranking, retry file and any capture costs use
+only `--races`. In the host report, `contexts` compares complete menus on both sides.
+`missing` gives each side's reason for exclusion (null for a complete side). Coverage uses
+all known profile weight. `stable` excludes a pair if either menu has an unstable route.
+
+In `scored` and `stable`, each side's `excess_us` sums weighted time lost by the host
+choice against that side's fastest route. `other_winner_excess_us` instead prices the other
+side's winner. Exact ties favour the cheapest transfer. `different_winners` counts calls
+without a shared winner. `reversals_over_3pct` counts those where the other winner costs
+over 3% more **in both directions**. See `pairs` for the individual times in microseconds.
+
+#### Which routes actually ran
+
+For each load and each build, start the server with fresh paths for
+`NINFERNO_PROJECTION_RECORD` and `NINFERNO_GRAPH_RECORD`. The files append and graph
+numbers restart in every process. Keep model, board, kernels, settings and prompts fixed.
+Record the cache state and the timing and companion settings alongside each run. These
+files identify the executed route, including decisions made at startup, but carry no
+board, model or build identity and do not say why that route won.
+
+Pass one pair of files per load, in the same order on both sides. A single set of
+`--capture` arguments also works. The reader counts every graph replay in each supplied
+file. For a serving-only experiment, save the measured window's start and stop with
+`time.monotonic_ns()` on the Linux server. After clean shutdown, filter the graph file by
+its first column in nanoseconds to exclude startup trials and warm-up. For example, with
+two matched loads and a common census and race archive:
+
+```sh
+python3 tools/bench/relative_trace.py --model "$model" --pci-id 0x2684 --analyzer "$host" \
+  --census live.jsonl --races measured/fit-races.jsonl.gz \
+  --capture a/1/projections a/1/graphs --capture a/4/projections a/4/graphs \
+  --compare b/1/projections b/1/graphs --compare b/4/projections b/4/graphs
+```
+
+With captures, `host` holds the offline prediction and menu analysis. The separate
+`captured.before` and optional `captured.after` use generic decode routes in replayed
+graphs only. The reader divides each fixed shape and width weight among its observations
+by replay frequency. Each replay contributes the reciprocal of its load's replay count,
+as in `relative_census.py widths`. The record lists distinct launches, so layer counts
+still come from the census. A fused pair, ambiguous routes within one graph, unknown
+lanes and untimed choices retain their share in `missing_by_reason`. Replayed calls
+with no profile weight appear in `outside_profile`.
+
+`captured.common` compares the smaller scored weight on each side at each matching
+load, shape, width and recorded lane count. Within that weight each side retains its
+observed route frequencies. Check coverage and the weight unique to each side before
+reading `scored.saved_pct`, the reduction relative to the first arm. No overlap gives
+a null percentage. `changes` lists gains and losses by absolute weighted microseconds.
+These costs come from the same isolated projection races. They cannot price overlap,
+companion prefetch or whole-round effects. Measure throughput separately.
 
 ### Held field measurements
 

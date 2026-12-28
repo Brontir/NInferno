@@ -1,9 +1,11 @@
 #pragma once
 
 #include "core/device.h"
+#include "core/device_class.h"
 #include "ops/common/math.h"
 #include "ops/common/token_slices.h"
 #include "ops/linear/common/epilogue.cuh"
+#include "ops/linear/q6/q6_instances.cuh"
 #include "ops/linear/q6/q6_operands.h"
 #include "ops/linear/q6/q6_a16_sliced_k_mma.cuh"
 
@@ -52,24 +54,48 @@ void launch_q6_a16_sliced_k_mma(const Q6LinearOperands& operands, Output output,
         const dim3 grid(static_cast<unsigned>(div_up(operands.rows, Schedule::kBlockRows)),
                         static_cast<unsigned>(div_up(count, Schedule::kBlockTokens)));
         const auto* x = operands.x + static_cast<std::int64_t>(offset) * operands.k;
-        // The full kernel copies all warp scales together; the masked kernel
-        // copies four-byte scale pairs and supports the minimum input alignment.
-        const bool full = operands.rows % Schedule::kBlockRows == 0 &&
-                          count % Schedule::kBlockTokens == 0 && operands.k == operands.padded_k &&
-                          operands.k % Schedule::kBlockK == 0 &&
-                          reinterpret_cast<std::uintptr_t>(operands.scales) %
-                                  (Schedule::kKWarps * sizeof(__half)) ==
-                              0;
-        if (full) {
-            q6_a16_sliced_k_mma_kernel<Schedule, true><<<grid, Schedule::kThreads, 0, stream>>>(
-                x, operands.codes, operands.high, operands.scales, output, epilogue, operands.rows,
-                operands.k, count, operands.padded_k, offset);
-        } else {
-            q6_a16_sliced_k_mma_kernel<Schedule, false><<<grid, Schedule::kThreads, 0, stream>>>(
-                x, operands.codes, operands.high, operands.scales, output, epilogue, operands.rows,
-                operands.k, count, operands.padded_k, offset);
+        // A complete weight tile can copy the entire scale group at once,
+        // even when a partial token column still needs zero filling.
+        const bool weights = operands.rows % Schedule::kBlockRows == 0 &&
+                             operands.k == operands.padded_k &&
+                             operands.k % Schedule::kBlockK == 0 &&
+                             aligned_to(operands.scales, Schedule::kKWarps * sizeof(__half));
+        const bool full = weights && count % Schedule::kBlockTokens == 0;
+        const auto run  = [&]<class Tile, bool Full, bool Banked>(dim3 blocks) {
+            q6_a16_sliced_k_mma_kernel<Tile, Full, Output, Epilogue, Banked>
+                <<<blocks, Tile::kThreads, 0, stream>>>(
+                    x, operands.codes, operands.high, operands.scales, output, epilogue,
+                    operands.rows, operands.k, count, operands.padded_k, offset);
+            CUDA_CHECK(cudaGetLastError());
+        };
+        if constexpr (Schedule::kKWarps == 4 && Schedule::kBlockTokens != 16) {
+            if (weights && device_class().features.mma_bf16_native) {
+                if constexpr (Schedule::kBlockRows == 16 && Schedule::kBlockTokens == 32) {
+                    // Trim unused accumulator columns without increasing
+                    // the number of CTAs or changing the reduction.
+                    using Trim = q6_instances::SlicedR16T24W4S2;
+                    if (div_up(count, Trim::kBlockTokens) == static_cast<int>(grid.y)) {
+                        if (count % Trim::kBlockTokens == 0)
+                            return run.template operator()<Trim, true, true>(grid);
+                        return run.template operator()<Trim, false, true>(grid);
+                    }
+                    // Pair row tiles when the resulting grid fills at least
+                    // three quarters of one wave. Both use the same dot order.
+                    const auto pairs = static_cast<std::int64_t>(grid.x / 2) * grid.y;
+                    const auto sms   = device_class().sms;
+                    if (grid.x % 2 == 0 && pairs * 4 >= 3 * sms && pairs <= sms) {
+                        using Pair = q6_instances::SlicedR32T32W4S2;
+                        const dim3 paired(grid.x / 2, grid.y);
+                        if (full) return run.template operator()<Pair, true, true>(paired);
+                        return run.template operator()<Pair, false, true>(paired);
+                    }
+                }
+                if (full) return run.template operator()<Schedule, true, true>(grid);
+                return run.template operator()<Schedule, false, true>(grid);
+            }
         }
-        CUDA_CHECK(cudaGetLastError());
+        if (full) return run.template operator()<Schedule, true, false>(grid);
+        return run.template operator()<Schedule, false, false>(grid);
     });
 }
 

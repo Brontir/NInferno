@@ -11,6 +11,7 @@
 #include "ops/gdn_input_proj/gdn_projected_conv.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/segmented_gating.h"
+#include "ops/launcher/gdn_gating.h"
 #include "ops/linear/linear_registry.h"
 
 #include <algorithm>
@@ -436,13 +437,13 @@ void segmented_gdn_norm_gating_proj(const Tensor& x, const Tensor& norm_weight, 
     require(g.ne[0] == heads && beta.ne[0] == heads && A_log.ne[0] == heads &&
                 dt_bias.ne[0] == heads,
             "segmented GDN control: head count differs");
-    // BF16 or Q8 a/b (a GGUF model's Q8_0 control): the norm, both projections and the gates in one
-    // kernel. A decode or verify call takes the form that suits it and the board
-    // (gdn_control_splits), a prefill's the one split in K whatever its width, for a token's bytes
-    // there are the same in a call of any. The composed form below costs four dependent launches.
-    // Q8 rows are read at 16-bit activations (the composed form's routes may quantize h to int8).
-    // The fused forms sum K in orders of their own, so they stay out of the invariant route
-    // profile.
+    // BF16 or Q8 a/b (a GGUF model's Q8_0 control): the norm, both projections and the gates
+    // together (a full prefill pass can launch the final fold separately). A decode or verify call
+    // takes the form that suits it and the board (gdn_control_splits), a prefill's the one split in
+    // K whatever its width, for a token's bytes there are the same in a call of any. The composed
+    // form below costs four dependent launches. Q8 rows are read at 16-bit activations (the
+    // composed form's routes may quantize h to int8). The fused forms sum K in orders of their own,
+    // so they stay out of the invariant route profile.
     const std::int32_t d = x.ne[0];
     const bool prompt    = prefill_routes_active();
     if (tokens <= segmented_fused_control_max_tokens() && d % 8 == 0 && weights.columns() == d &&
@@ -483,7 +484,10 @@ void segmented_gdn_norm_gating_proj(const Tensor& x, const Tensor& norm_weight, 
     }
     Tensor g_matrix    = as_matrix(g);
     Tensor beta_matrix = as_matrix(beta);
-    generic::launch_gdn_gating_runtime(ab, A_log, dt_bias, g_matrix, beta_matrix, stream);
+    if (heads <= 64 && heads % 8 == 0)
+        detail::gdn_interleaved_launch(ab, A_log, dt_bias, g_matrix, beta_matrix, stream);
+    else
+        generic::launch_gdn_gating_runtime(ab, A_log, dt_bias, g_matrix, beta_matrix, stream);
 }
 
 bool project_side_by_side(const Tensor& x, std::span<const SideBySideProjection> projections,

@@ -615,6 +615,10 @@ int run_profile_cases() {
     failures += run_case(9, 200, InputProfile::Random, -1, MappingPattern::Offset);
     failures += run_case(12, 70, InputProfile::Random, 70000, MappingPattern::Fragmented, 10, true);
     failures += run_case(1, 4096, InputProfile::Random, -1, MappingPattern::Fragmented);
+    for (const int len : {1023, 1024, 1025, 2048}) {
+        failures +=
+            run_case(4, len, InputProfile::Random, 262144, MappingPattern::Fragmented, 3, true);
+    }
     failures += run_case(4, 0, InputProfile::QueryVisibility);
     failures += run_case(8, 0, InputProfile::Random, 0, MappingPattern::Identity, 0);
     failures += run_case(8, 65, InputProfile::Random, 65, MappingPattern::Fragmented, 0);
@@ -1370,12 +1374,23 @@ int run_fold_cases() {
     failures += run_fold_case(8, {{333, 8}, {129, 3}}, 64, 2.0F, false); // inert columns, mixed L
     failures += run_fold_case(4, {{500, 4}, {70, 4}}, 64, 2.0F, false);  // one row far, one barely
     failures += run_fold_case(8, {{1000, 8}}, 128, 2.0F, false);
+    failures += run_fold_case(7, {{302, 7}, {153, 4}}, 64, 2.0F, false);
+    for (const int tokens : {1, 5, 9, 13}) {
+        failures += run_fold_case(tokens, {{257, tokens}, {63, 1}}, 128, 2.0F, false, true);
+        failures += run_fold_case(tokens, {{193, tokens}}, 64, 2.0F, false);
+    }
+    failures += run_fold_case(4, {{255, 4}, {256, 3}, {257, 4}}, 64, 2.0F, false);
+    failures += run_fold_case(8, {{1025, 8}, {1023, 5}}, 256, 2.0F, false, true);
     failures += run_fold_case(4, {{300, 4}, {300, 4}}, 64, 2.0F, false); // two equal rows
     failures += run_fold_case(4, {{300, 4}, {40, 4}}, 64, 2.0F, false);  // a far row beside a window row
     failures += run_fold_case(4, {{40, 4}, {300, 4}}, 64, 2.0F, false);
     failures += run_fold_case(1, {{300, 1}, {300, 1}}, 64, 2.0F, false);
     failures += run_fold_case(1, {{300, 1}, {300, 1}, {300, 1}}, 64, 2.0F, false);
     failures += run_fold_case(1, {{100, 1}, {100, 1}}, 64, 2.0F, false);
+    for (bool quantized : {false, true}) {
+        failures += run_fold_case(4, {{65, 4}, {64, 3}, {63, 1}}, 64, 2.0F, false, quantized);
+        failures += run_fold_case(7, {{2081, 7}, {128, 3}}, 1024, 2.0F, false, quantized);
+    }
     // The drafter's int8 pool: both branches dequantize before the keys turn.
     failures += run_fold_case(1, {{50, 1}}, 64, 2.0F, false, true);
     failures += run_fold_case(4, {{300, 4}, {40, 4}}, 64, 2.0F, false, true);

@@ -32,12 +32,46 @@ std::size_t gdn_norm_gating_split_k_workspace_bytes(std::int32_t d, std::int32_t
 
 namespace {
 
+// A warp owns 16 rows per MMA, and both control projections contribute H rows.
+// Bound simultaneous operands and accumulators by the number of row pairs
+// needed for this grid. The last row tile keeps its existing bounds checks.
+template <bool SeparateFold>
+auto control_kernel(const GdnSplitCall& call) {
+    auto pick = [&]<int Rows>() {
+        if constexpr (SeparateFold)
+            return call.a_scales ? gdn_control_parts_kernel<true, Rows>
+                                 : gdn_control_parts_kernel<false, Rows>;
+        else
+            return call.a_scales ? gdn_norm_gating_split_k_kernel<true, true, Rows>
+                                 : gdn_norm_gating_split_k_kernel<false, true, Rows>;
+    };
+    if (2 * call.H <= 32) return pick.template operator()<32>();
+    if (2 * call.H <= 64) return pick.template operator()<64>();
+    return pick.template operator()<gdn_split::kMostRows>();
+}
+
 // A call of one tile of tokens, or a wide call's pass.
 void launch_pass(GdnSplitCall call, WorkspaceArena& workspace, cudaStream_t stream) {
     auto scope   = workspace.scope();
     call.grid    = gdn_split::grid_of(call.D, call.H, call.tokens);
     call.partial = static_cast<float*>(
         workspace.alloc_bytes(gdn_split::partial_bytes(call.D, call.H, call.tokens)).data);
+    // A full pass has enough fold CTAs to amortize a launch. Keep the two grids
+    // adjacent while x, h, partials and both control matrices fit together in L2.
+    // Charge both BF16 and Q8 the larger BF16 footprint.
+    if (call.tokens == gdn_split::kPassTokens) {
+        using namespace gdn_split;
+        const std::size_t working = partial_bytes(call.D, call.H, call.tokens) +
+                                    2 * sizeof(__nv_bfloat16) * call.D * (call.tokens + call.H);
+        if (working <= class_l2_bytes(device_class())) {
+            const auto parts = control_kernel<true>(call);
+            parts<<<call.grid.parts(), kThreads, shared_bytes(call.H, call.tokens), stream>>>(call);
+            CUDA_CHECK(cudaGetLastError());
+            gdn_control_fold_kernel<<<call.grid.folds, kThreads, 0, stream>>>(call);
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
+    }
     int* ticket = workspace.ticket_page();
     if (ticket != nullptr) {
         ticket += arena_tickets::kGdnControl;
@@ -47,11 +81,9 @@ void launch_pass(GdnSplitCall call, WorkspaceArena& workspace, cudaStream_t stre
     }
     call.ticket       = reinterpret_cast<unsigned*>(ticket);
     const bool wide   = gdn_split::wide(call.tokens);
-    const auto kernel = call.a_scales != nullptr
-                            ? (wide ? gdn_norm_gating_split_k_kernel<true, true>
-                                    : gdn_norm_gating_split_k_kernel<true, false>)
-                            : (wide ? gdn_norm_gating_split_k_kernel<false, true>
-                                    : gdn_norm_gating_split_k_kernel<false, false>);
+    const auto kernel = wide            ? control_kernel<false>(call)
+                        : call.a_scales ? gdn_norm_gating_split_k_kernel<true, false>
+                                        : gdn_norm_gating_split_k_kernel<false, false>;
     kernel<<<static_cast<unsigned>(call.grid.ctas()), gdn_split::kThreads,
              static_cast<std::size_t>(gdn_split::shared_bytes(call.H, call.tokens)), stream>>>(
         call);

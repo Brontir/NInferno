@@ -564,6 +564,10 @@ int main() {
     }
     failures += run_text_case(16, 2, 4, 0, 0x3101U, true);
     failures += run_text_case(24, 4, 16, 262'000, 0x4101U, true);
+    // At the last fused width, check the two halves of every rotary pair against the split
+    // calls and the oracle, including the final CTA with only one live head at 24+4.
+    failures += run_text_case(16, 2, 256, 131'072, 0x3102U, true);
+    failures += run_text_case(24, 4, 256, 262'000, 0x4102U, true);
     // Past the widths the FP64 oracle can afford, and past any ceiling of our own: a prefill
     // chunk is only required to be a positive multiple of 128.
     failures += run_text_wide_case(16, 2, 8320, 0x5001U);

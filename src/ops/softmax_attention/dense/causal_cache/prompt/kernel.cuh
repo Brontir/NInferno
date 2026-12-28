@@ -676,7 +676,7 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
 // The rows of a parallel launch: a warp folds one row's `blocks` partials in order, as a sweep's
 // CTA does, into the state the launch before left in partial `state` (`first`: none did), and
 // leaves it there again or writes the row out (`last`).
-template <class G>
+template <class G, bool Scan = false>
 __global__ __launch_bounds__(256) void causal_prompt_merge_kernel(
     CausalPromptPartials partial, CausalPromptMetadata metadata, std::int32_t width,
     std::int32_t blocks, std::int32_t state, bool first, bool last, float scale,
@@ -717,29 +717,88 @@ __global__ __launch_bounds__(256) void causal_prompt_merge_kernel(
         const auto stat     = causal_stat_index<G>(head, token, from + lane, width);
         const float2 own    = from + lane < blocks ? load_vec<float2>(&partial.stats[stat])
                                                    : make_float2(-CUDART_INF_F, 0.0f);
-        const float lanes_m = own.x;
-        const float lanes_l = own.y;
-        for (int i = 0; i < 32 && from + i < blocks; i += kAhead) {
-            uint4 part[kAhead];
+        if constexpr (Scan) {
+            // A maximum depends on the preceding maxima but not on the running sum.
+            // Scan them in the warp and calculate both rescalings before folding the values.
+            const unsigned live = __ballot_sync(0xffffffffu, own.x != -CUDART_INF_F);
+            const int end       = 32 - __clz(live);
+            if (!end) continue;
+            float prefix = fmaxf(maximum, own.x);
 #pragma unroll
-            for (int j = 0; j < kAhead; ++j) {
-                part[j] = from + i + j < blocks ? load_vec<uint4>(pairs_of(from + i + j))
-                                                : make_uint4(0U, 0U, 0U, 0U);
+            for (int step = 1; step < 32; step *= 2) {
+                const float m = __shfl_up_sync(0xffffffffu, prefix, step);
+                if (lane >= step) prefix = fmaxf(m, prefix);
             }
+            const float peer   = __shfl_up_sync(0xffffffffu, prefix, 1);
+            const float prev   = lane == 0 ? maximum : peer;
+            const float scaled = __fmul_rn(prefix, scale_l2);
+            const float keep =
+                prev == -CUDART_INF_F ? 0.0f : causal_prompt_rescale(prev, scaled, scale_l2);
+            const float take =
+                prev == -CUDART_INF_F
+                    ? own.y
+                    : __fmul_rn(own.y, causal_prompt_rescale(own.x, scaled, scale_l2));
+            const int initial = maximum == -CUDART_INF_F ? __ffs(live) - 1 : -1;
+            maximum           = __shfl_sync(0xffffffffu, prefix, 31);
+            for (int i = 0; i < end; i += kAhead) {
+                // Keep the full panel free of per-block predicates. The tail may contain holes.
+                const auto fold_panel = [&]<bool Full>() {
+                    uint4 tiles[kAhead];
 #pragma unroll
-            for (int j = 0; j < kAhead; ++j) {
-                const float block_maximum = __shfl_sync(0xffffffffu, lanes_m, i + j);
-                const float block_sum     = __shfl_sync(0xffffffffu, lanes_l, i + j);
-                if (block_maximum == -CUDART_INF_F) { continue; } // past the row's last key
-                const auto fold =
-                    causal_prompt_fold(maximum, sum, block_maximum, block_sum, scale_l2);
-                maximum = fold.maximum;
-                sum     = fold.sum;
-                float block[8];
-                unpack(part[j], block);
+                    for (int j = 0; j < kAhead; j++)
+                        if (Full || i + j < end) tiles[j] = load_vec<uint4>(pairs_of(from + i + j));
 #pragma unroll
-                for (int k = 0; k < 8; ++k) { values[k] = fold(values[k], block[k]); }
-                unpack(pack(), values); // causal_prompt_halves
+                    for (int j = 0; j < kAhead; j++) {
+                        if (!Full && !(live & (1u << (i + j)))) continue;
+                        const float kept    = __fmul_rn(sum, __shfl_sync(0xffffffffu, keep, i + j));
+                        const float taken   = __shfl_sync(0xffffffffu, take, i + j);
+                        sum                 = kept + taken;
+                        const float inverse = sum > 0.0f ? __frcp_rn(sum) : 0.0f;
+                        const CausalPromptFold fold{maximum, sum, __fmul_rn(kept, inverse),
+                                                    i + j == initial ? 1.0f
+                                                                     : __fmul_rn(taken, inverse)};
+                        float block[8];
+                        unpack(tiles[j], block);
+#pragma unroll
+                        for (int l = 0; l < 8; l += 2) {
+                            const auto v  = causal_prompt_halves(make_float2(
+                                fold(values[l], block[l]), fold(values[l + 1], block[l + 1])));
+                            values[l]     = v.x;
+                            values[l + 1] = v.y;
+                        }
+                    }
+                };
+                constexpr unsigned mask = (1u << kAhead) - 1;
+                if (((live >> i) & mask) == mask)
+                    fold_panel.template operator()<true>();
+                else
+                    fold_panel.template operator()<false>();
+            }
+        } else {
+            const float lanes_m = own.x;
+            const float lanes_l = own.y;
+            for (int i = 0; i < 32 && from + i < blocks; i += kAhead) {
+                uint4 part[kAhead];
+#pragma unroll
+                for (int j = 0; j < kAhead; ++j) {
+                    part[j] = from + i + j < blocks ? load_vec<uint4>(pairs_of(from + i + j))
+                                                    : make_uint4(0U, 0U, 0U, 0U);
+                }
+#pragma unroll
+                for (int j = 0; j < kAhead; ++j) {
+                    const float block_maximum = __shfl_sync(0xffffffffu, lanes_m, i + j);
+                    const float block_sum     = __shfl_sync(0xffffffffu, lanes_l, i + j);
+                    if (block_maximum == -CUDART_INF_F) { continue; } // past the row's last key
+                    const auto fold =
+                        causal_prompt_fold(maximum, sum, block_maximum, block_sum, scale_l2);
+                    maximum = fold.maximum;
+                    sum     = fold.sum;
+                    float block[8];
+                    unpack(part[j], block);
+#pragma unroll
+                    for (int k = 0; k < 8; ++k) { values[k] = fold(values[k], block[k]); }
+                    unpack(pack(), values); // causal_prompt_halves
+                }
             }
         }
     }

@@ -17,10 +17,9 @@
 // Those facts leave out the family's state shape and the speculation, vision and workspace-query
 // shares, so this plan sizes the rungs by the approximate estimate (estimate_basis approximate),
 // not by the family planner serve's own plan uses: near the edge the two differ by tenths of a GiB.
-// A split Qwen4 GGUF's facts also carry host_table_bytes, its engram in the last part
-// (product::with_host_table, as read_hub reads it): the dry run places that table on the Device or
-// in pinned host memory (runtime::dry_run_plan); without it the plan counts the table as Device
-// weights. Absent: 0, every other model.
+// A Qwen4 GGUF's facts also carry host_table_bytes, its engram: the dry run places that table on
+// the Device or in pinned host memory (runtime::dry_run_plan); without it the plan counts the table
+// as Device weights. Absent: 0, every other model.
 //
 // A row that does not fit is a failure unless it is a known exception below (each names why);
 // an exception that fits now fails too, so the list only shrinks. CPU, no network, no GPU.
@@ -298,11 +297,11 @@ int main() {
 
         // A looped schedule from its stored facts to the speed a plan shows
         // (PlanTargetShape::revisit_share, choice::ModelFacts::revisit_share): Inkling-2-Mini
-        // UD-Q4_K_M at one stream on the RTX 4090 measured 115.1 tok/s (the mix of forty
-        // ordinary requests, 2026-12-25). The stored facts hold no tensor table, so the banks'
-        // bytes are their parameters' share of the file and the plan says 126.8 (116.8 from the
-        // file's own header); priced by its layers once it said over 300. No exam holds a
-        // looped schedule's error, so the estimate is a transferred one.
+        // UD-Q4_K_M at one stream on the RTX 4090 measured 131.8 tok/s (the mix of forty
+        // ordinary requests, 2026-12-28; 115.8 before the fused norms and message pairs). The
+        // stored facts hold no tensor table, so the banks' bytes are their parameters' share of
+        // the file and the plan says 137.3; priced by its layers once it said over 300. No exam
+        // holds a looped schedule's error, so the estimate is a transferred one.
         if (s.gpu == "NVIDIA GeForce RTX 4090" &&
             s.recipe == "unsloth/Inkling-2-Mini-GGUF --quant UD-Q4_K_M" &&
             s.flags == "--max-context 32768 --max-concurrency 1" && !drafts) {
@@ -315,8 +314,8 @@ int main() {
             if (chosen) {
                 const auto& speed = served->choice.scored[*served->choice.chosen].speed;
                 std::cout << "       planned " << speed.decode_per_stream
-                          << " tok/s at one stream against 115.1 measured\n";
-                check(std::abs(speed.decode_per_stream / 115.1 - 1) < 0.15,
+                          << " tok/s at one stream against 131.8 measured\n";
+                check(std::abs(speed.decode_per_stream / 131.8 - 1) < 0.15,
                       s.label() + ": a looped schedule's step within 15 % of the measured");
                 check(speed.transferred,
                       s.label() + ": a looped schedule's estimate is a transferred one");

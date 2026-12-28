@@ -680,6 +680,10 @@ int qualify() {
         failures += run_case(legacy, 2, 2, 8194, 8194, Prefix::Mixed, true);
         failures += run_case(legacy, 8, 1, 65, 96, Prefix::Zero, true);
         failures += run_case(legacy, 8, 1, 4096, 4096, Prefix::Zero, true);
+        // Below, at and above 512 output rows on a 32-head ring.
+        for (int width : {7, 8, 9})
+            for (int live : {127, 255, 256, 257, 991, 1023, 1024})
+                failures += run_case(legacy, width, 2, live, 4096, Prefix::Full, true);
         failures += legacy.verify();
         Cache edge(4096, true);
         failures += run_case(edge, 2, 1, 4096, 4096, Prefix::Full, true);
@@ -697,12 +701,20 @@ int qualify() {
                 failures += run_case(ring, width, batch, 4103, 262144, Prefix::Mixed, true);
         failures += ring.verify();
         Cache wide(4096, false, true);
+        for (int width : {1, 5, 12, 16}) {
+            failures += run_case(wide, width, 3, 4097, 8192, Prefix::Mixed, true);
+        }
         failures += run_case(wide, 8, 1, 96, 4096, Prefix::Full, true);
         failures += run_case(wide, 16, 2, 8194, 8194, Prefix::Mixed, true);
         failures += wide.verify();
         Cache edge(2048, true, true);
         failures += run_case(edge, 3, 8, 2048, 2048, Prefix::Full, true);
         failures += edge.verify();
+        // Same physical wrap on both sides of the short-prefix limit.
+        for (const int width : {31, 32, 33}) {
+            failures += append_int8_case(2048, width, 4, 2040);
+            failures += append_int8_case(4096, width, 4, 4088);
+        }
         failures += append_int8_case(2048, 16, 3, 2040);
         failures += append_int8_case(4096, 7, 8, 0);
         failures += append_int8_case(2048, 1, 2, 5);
@@ -739,6 +751,16 @@ int qualify() {
         for (int width = 1; width <= 16; ++width)
             failures += run_case(ring, width, width % 8 + 1, -1, width % 2 ? 96 : 2048,
                                  Prefix::Mixed, width == 1 || width == 8 || width == 16);
+        // Two warps of query rows at width four. The fifth uses staged Q.
+        for (int width : {4, 5}) {
+            failures += run_case(ring, width, 3, 97, 97, Prefix::Mixed, true);
+            failures += run_case(ring, width, 3, 4103, 8192, Prefix::Full, true);
+        }
+        // Direct query tails consume one 16-key operand, even at width 16.
+        for (int width : {1, 8, 9, 16}) {
+            failures += run_case(ring, width, 1, 0, 96, Prefix::Full, true);
+            failures += run_case(ring, width, 2, 63, 96, Prefix::Mixed, true);
+        }
         for (int width : {8, 9, 16})
             for (int batch : {1, 4, 8}) {
                 failures += run_case(ring, width, batch, 2048, 2048, Prefix::Mixed, false);

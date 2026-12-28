@@ -1,4 +1,7 @@
 #include "ops/linear/linear_test_common.h"
+#include "ops/linear/nvfp4/nvfp4_a4_plan.h"
+
+#include <cmath>
 
 #include <vector>
 #include <exception>
@@ -9,6 +12,54 @@ namespace {
 using namespace ninferno;
 using namespace ninferno::test::linear;
 
+// Each group spans the seven E2M1 rounding boundaries and both
+// endpoints. Their products with an E4M3 scale are exactly BF16.
+int check_a4_midpoints() {
+    using namespace ninferno::test;
+    constexpr int k          = 2112;
+    constexpr float points[] = {0.25F, 0.75F, 1.25F, 1.75F, 2.5F, 3.5F, 5.0F, 6.0F};
+    const auto scale         = [](int group) {
+        const int bits = group % 126 + 1;
+        const int e    = bits >> 3;
+        return std::ldexp(static_cast<float>((bits & 7) + (e ? 8 : 0)), (e ? e : 1) - 10);
+    };
+    std::vector<float> x(k);
+    for (int g = 0; g < k / 16; ++g) {
+        for (int p = 0; p < 8; ++p) {
+            x[16 * g + 2 * p]     = points[p] * scale(g);
+            x[16 * g + 2 * p + 1] = -x[16 * g + 2 * p];
+        }
+    }
+    auto input = to_device_bf16(x);
+    Tensor activation(input.p, DType::BF16, {k, 1});
+    DeviceBuffer codes(k / 2), scales(k / 16);
+    const ops::detail::Nvfp4A4Workspace workspace{static_cast<std::uint8_t*>(codes.p),
+                                                  static_cast<std::uint8_t*>(scales.p), k / 16};
+    for (float multiplier : {std::nextafter(1.0F, 0.0F), 1.0F, std::nextafter(1.0F, 2.0F)}) {
+        Weight w{};
+        w.k                   = k;
+        w.input_scale_divisor = multiplier;
+        ops::detail::launch_nvfp4_a4_quantize(activation, w, workspace,
+                                              ops::detail::Nvfp4ScaleLayout::RowMajor, nullptr);
+        cuda_synchronize();
+        const auto packed  = from_device<std::uint8_t>(codes, k / 2);
+        const auto encoded = from_device<std::uint8_t>(scales, k / 16);
+        for (int g = 0; g < k / 16; ++g) {
+            for (int p = 0; p < 8; ++p) {
+                const float value = (x[16 * g + 2 * p] * multiplier) / scale(g);
+                const int code =
+                    p + (p < 7 && (value > points[p] || (value == points[p] && (p & 1))));
+                const int expected = code | ((code | 8) << 4);
+                if (encoded[g] != g % 126 + 1 || packed[8 * g + p] != expected) {
+                    std::cerr << "NVFP4 A4 midpoint mismatch, group " << g << " pair " << p << '\n';
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int run_nvfp4_a4() {
     std::vector<Invocation> invocations;
     for (int t :
@@ -18,7 +69,7 @@ int run_nvfp4_a4() {
     }
     for (int t : {63, 97, 193, 385, 1023, 1024})
         invocations.push_back({t, CallForm::Policy, ops::LinearPolicy::AllowA4, true});
-    int failures = 0;
+    int failures = check_a4_midpoints();
     failures += run_shape("NVFP4_A4", ActivationCompute::A4, make_nvfp4_weight,
                           {14336, 5120, 719U, Comparison::Sampled, true, invocations});
     failures += run_shape("NVFP4_A4", ActivationCompute::A4, make_nvfp4_weight,

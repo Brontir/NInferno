@@ -55,6 +55,17 @@ void speculative_prepare_verify_inputs(const Tensor& anchors, const Tensor& draf
                                        Tensor& verify_ids, Tensor& positions, cudaStream_t stream);
 
 /**
+ * Map every in-range row of the writable drafts tensor through a contiguous
+ * I32 vocabulary map [N], then prepare verification as above. Out-of-range
+ * values pass through unchanged. All K draft slots are updated, even past
+ * each current extent. Tensors must be disjoint. No workspace is needed.
+ */
+void speculative_prepare_mapped_verify_inputs(const Tensor& anchors, Tensor& drafts,
+                                              const Tensor& id_map, const Tensor& base_positions,
+                                              const Tensor& current_extents, Tensor& verify_ids,
+                                              Tensor& positions, cudaStream_t stream);
+
+/**
  * Prepare only the target verification ids when the caller already owns the matching position
  * matrix. Shapes and id semantics are identical to speculative_prepare_verify_inputs; the
  * existing positions remain untouched.
@@ -352,5 +363,49 @@ void speculative_place_side_columns(Tensor& columns, const Tensor& lanes,
  */
 void proposal_remap_token_ids(Tensor& proposal_tokens, const std::int32_t* id_map,
                               std::int32_t count, cudaStream_t stream);
+
+/**
+ * Op: speculative_place_scatter_hidden
+ *
+ * Place the accepted side draft's ID and hidden column as in
+ * speculative_place_side_drafts. Select the resulting column at accepted[b]
+ * into selected[:,b] and store[:,destinations[b]]. Contiguous I32 verify_ids
+ * [T,B] and accepted, last_columns, destinations [B]. Both column indices are
+ * in [0,T), destination slots in [0,C) are distinct. Disjoint contiguous BF16
+ * hidden [D,T,B], selected [D,B] and store [D,C]. Other columns, IDs and slots
+ * remain unchanged. No workspace.
+ */
+void speculative_place_scatter_hidden(Tensor& verify_ids, Tensor& hidden, const Tensor& accepted,
+                                      const Tensor& last_columns, const Tensor& destinations,
+                                      Tensor& selected, Tensor& store, cudaStream_t stream);
+
+/**
+ * Op: speculative_place_scatter_features
+ *
+ * As speculative_place_scatter_hidden, plus the same side move in each
+ * request's pending feature lane. The separate BF16 features [F,T,L] are
+ * contiguous within each lane, with a lane stride of at least F*T elements.
+ * The contiguous I32 lanes [B] are distinct indices in [0,L). Only column
+ * accepted[b] of lane lanes[b] can change. No workspace.
+ */
+void speculative_place_scatter_features(Tensor& verify_ids, Tensor& hidden, const Tensor& accepted,
+                                        const Tensor& last_columns, const Tensor& destinations,
+                                        Tensor& selected, Tensor& store, Tensor& features,
+                                        const Tensor& lanes, cudaStream_t stream);
+
+/**
+ * Op: speculative_select_scatter_hidden
+ *
+ * selected[:,b] = hidden[:,selectors[b],b]
+ * store[:,destinations[b]] = selected[:,b]
+ *
+ * Exact BF16 copies. Hidden [D,T,B], selected [D,B] and store [D,C] are contiguous
+ * and disjoint. Both indices are contiguous I32 [B]. Selectors are in [0,T), and
+ * the destination slots in [0,C) are distinct. All other slots remain unchanged.
+ * No workspace.
+ */
+void speculative_select_scatter_hidden(const Tensor& hidden, const Tensor& selectors,
+                                       const Tensor& destinations, Tensor& selected, Tensor& store,
+                                       cudaStream_t stream);
 
 } // namespace ninferno::ops

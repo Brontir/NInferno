@@ -1,7 +1,6 @@
 #include "models/qwen3_5/program/internal.h"
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "models/qwen3_5/program/context.h"
-#include "ninferno/ops/scatter.h"
 #include "ninferno/ops/speculative_round.h"
 
 namespace ninferno::models::qwen3_5::execution {
@@ -49,13 +48,18 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
     if (frame.side_drafts != nullptr) {
         // An accepted side draft takes its place in the row's text, where the drafter, the
         // continuation and the next rounds read it.
-        ops::speculative_place_side_drafts(frame.ids, frame.target_hidden, frame.accepted_drafts,
-                                           frame.side_drafts->last_columns,
-                                           execution.device.stream);
-        if (frame.feature_sink != nullptr) {
-            ops::speculative_place_side_columns(
+        if (frame.feature_sink) {
+            ops::speculative_place_scatter_features(
+                frame.ids, frame.target_hidden, frame.accepted_drafts,
+                frame.side_drafts->last_columns, frame.state_destination_slots,
+                frame.selected_hidden, continuation_hidden_store,
                 *frame.feature_sink->batch_features, *frame.feature_sink->batch_lanes,
-                frame.accepted_drafts, frame.side_drafts->last_columns, execution.device.stream);
+                execution.device.stream);
+        } else {
+            ops::speculative_place_scatter_hidden(
+                frame.ids, frame.target_hidden, frame.accepted_drafts,
+                frame.side_drafts->last_columns, frame.state_destination_slots,
+                frame.selected_hidden, continuation_hidden_store, execution.device.stream);
         }
         card.move_text_keys(frame.kv_table_rows, frame.side_drafts->moved_from,
                             frame.side_drafts->moved_to);
@@ -66,10 +70,11 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
                                 frame.valid_columns, frame.kv_table_rows, frame.state_source_slots,
                                 frame.state_destination_slots, frame.accepted_drafts);
     }
-    ops::speculative_select_accepted_hidden(frame.target_hidden, frame.accepted_drafts,
-                                            frame.selected_hidden, execution.device.stream);
-    ops::scatter(frame.selected_hidden, frame.state_destination_slots, continuation_hidden_store,
-                 execution.device.stream);
+    if (!frame.side_drafts) {
+        ops::speculative_select_scatter_hidden(frame.target_hidden, frame.accepted_drafts,
+                                               frame.state_destination_slots, frame.selected_hidden,
+                                               continuation_hidden_store, execution.device.stream);
+    }
 }
 
 } // namespace ninferno::models::qwen3_5::execution

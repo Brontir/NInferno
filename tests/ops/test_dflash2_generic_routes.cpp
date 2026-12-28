@@ -603,6 +603,9 @@ int main() {
             return 77;
         }
         int failures = 0;
+        // The last of 33 producer groups has five valid logits and eleven padding
+        // slots. A second level must merge that group with the other 32.
+        failures += test_projected_topk(33792, 32773, 3);
         failures += test_projected_topk(4096, 4096, 9);
         failures += test_projected_topk(5000, 4777, 18);
         failures += test_projected_topk(1024, 999, 130); // two column chunks
@@ -614,12 +617,14 @@ int main() {
         failures += test_qkv_bank(32); // four lanes
         // Width 2048: the attention output (C 2048) and the MLP (C 6144) of Qwen4's drafter.
         for (const bool q8 : {false, true}) {
+            failures += test_conv_prepare_w2048(5, 3, q8);
             failures += test_conv_prepare_w2048(2, 1, q8);
             failures += test_conv_prepare_w2048(8, 3, q8);
             failures += test_conv_prepare_w2048(16, 2, q8);
             failures += test_conv_add_w2048(2048, 8, 3, q8);
             failures += test_conv_add_w2048(6144, 16, 1, q8);
             failures += test_conv_add_w2048(2048, 2, 8, q8);
+            failures += test_conv_add_w2048(6144, 9, 3, q8);
         }
         std::cout << (failures == 0 ? "OK" : "FAIL") << " dflash / dflash2 generic routes\n";
         return failures == 0 ? 0 : 1;

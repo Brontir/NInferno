@@ -1,14 +1,17 @@
 // ninferno::ops - embedding wrapper: public api validation and qtype dispatch.
 #include "ninferno/ops/embedding.h"
+#include "ninferno/ops/scalar.h"
 
 #include "ops/common/math.h"
 #include "ops/common/tensor_checks.h"
 #include "ops/generic/route_table.h" // qtype_name
 #include "ops/linear/fp8/fp8_format.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/launcher/prepare_masked_block.h"
 #include "ops/launcher/embed_gather.h" // detail::embed_gather_*_launch
 #include "core/weight_view.h"
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -176,6 +179,41 @@ void require_non_empty_tensors(const Tensor& ids, const Tensor& out) {
 
 } // namespace
 
+bool try_gemma4_ple_lookup(const Tensor& ids, const Weight& table, const Tensor& weight, float eps,
+                           float projection_scale, float embedding_scale, float input_scale,
+                           Tensor& projection, cudaStream_t stream) {
+    const auto width  = weight.ne[0];
+    const auto rows   = projection.ne[0];
+    const auto tokens = ids.ne[0];
+    const bool dense  = table.qtype == QType::BF16;
+    // Longer gathers can saturate the mapped link. For narrow Q8 slices
+    // the separate scale-plane transactions dominate the saved launch.
+    if ((!dense && (table.qtype != QType::Q8_G32_FP16 || width < 256)) ||
+        (width != 64 && width != 128 && width != 256 && width != 512) || rows < 3072 ||
+        rows % width || rows % 128 || tokens < 1 || tokens > 3 ||
+        std::int64_t(tokens) * rows > 32768)
+        return false;
+    require_ids_shape(ids);
+    require_out_shape(ids, projection);
+    require_non_empty_tensors(ids, projection);
+    if (ids.dtype != DType::I32 || !table.qdata) {
+        throw std::invalid_argument("gemma4_ple_lookup: expected I32 ids and a non-null table");
+    }
+    if (dense)
+        require_dense_metadata(table, projection);
+    else
+        require_q8_metadata(table, projection);
+    const auto alignment = reinterpret_cast<std::uintptr_t>(table.qdata) |
+                           reinterpret_cast<std::uintptr_t>(projection.data) |
+                           reinterpret_cast<std::uintptr_t>(ids.data) |
+                           reinterpret_cast<std::uintptr_t>(weight.data) |
+                           (dense ? 0 : reinterpret_cast<std::uintptr_t>(table.scales));
+    if (alignment % 4) return false;
+    detail::gemma4_ple_lookup_launch(ids, table, weight, eps, projection_scale, embedding_scale,
+                                     input_scale, projection, stream);
+    return true;
+}
+
 void embedding(const Tensor& ids, const Weight& table, Tensor& out, cudaStream_t stream) {
     if (ids.dtype != DType::I32) { throw std::invalid_argument("embedding: ids must be I32"); }
     if (out.dtype != DType::BF16) { throw std::invalid_argument("embedding: out must be BF16"); }
@@ -260,6 +298,137 @@ void embedding(const Tensor& ids, const Weight& table, Tensor& out, cudaStream_t
         require_non_empty_tensors(ids, out);
         detail::embed_gather_generic_launch(ids, table, out, stream);
     }
+}
+
+bool try_embedding_norm(const Tensor& ids, const Weight& table, float scale, const Tensor& weight,
+                        float eps, Tensor& x, Tensor& out, cudaStream_t stream) {
+    const auto d     = x.ne[0];
+    const auto t     = ids.ne[0];
+    const bool dense = table.qtype == QType::BF16;
+    if ((dense ? scale != 1.f : table.qtype != QType::Q8_G32_FP16) || d < 1536 || d > 6144 ||
+        d % 128 || t < 1 || t > 1024)
+        return false;
+    // A dense lookup reads a full activation plane and writes two.
+    // Once this traffic dominates launch cost, the separate vector
+    // gather wins some displaced-row cases.
+    if (dense && std::int64_t(d) * t > (1 << 20)) return false;
+    require_ids_shape(ids);
+    require_out_shape(ids, x);
+    require_non_empty_tensors(ids, x);
+    if (ids.dtype != DType::I32 || !table.qdata) {
+        throw std::invalid_argument("embedding_norm: expected I32 ids and a non-null table");
+    }
+    if (dense)
+        require_dense_metadata(table, x);
+    else
+        require_q8_metadata(table, x);
+    if (reinterpret_cast<std::uintptr_t>(ids.data) % 4 ||
+        reinterpret_cast<std::uintptr_t>(table.qdata) % (dense ? 4 : 2) ||
+        (!dense && reinterpret_cast<std::uintptr_t>(table.scales) % 2))
+        return false;
+    return detail::embedding_norm_launch(ids, table, scale, weight, eps, x, out, stream);
+}
+
+namespace {
+
+void build_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor valid_columns,
+                            std::int32_t mask_id, const Weight& table, Tensor& ids,
+                            Tensor& positions, Tensor& out, bool full, cudaStream_t stream) {
+    detail::validate_masked_block(anchors, lengths, valid_columns, mask_id, ids, positions);
+    if (full && (overlaps(valid_columns, anchors) || overlaps(valid_columns, lengths))) {
+        throw std::invalid_argument("full_masked_embedding: extent overlaps input");
+    }
+    const Tensor flat_ids = ids.view({ids.ne[0] * ids.ne[1]});
+    require_out_shape(flat_ids, out);
+    require_non_empty_tensors(flat_ids, out);
+    if (out.dtype != DType::BF16 || out.ne[0] <= 0 || overlaps(out, ids) ||
+        overlaps(out, positions) || overlaps(out, anchors) || overlaps(out, lengths) ||
+        overlaps(out, valid_columns)) {
+        throw std::invalid_argument("masked_embedding: invalid or overlapping output");
+    }
+    const auto bases =
+        reinterpret_cast<std::uintptr_t>(out.data) | reinterpret_cast<std::uintptr_t>(table.qdata);
+    if (table.qtype == QType::BF16 && out.ne[0] % 8 == 0 && bases % 16 == 0) {
+        require_dense_metadata(table, out);
+        if (!table.qdata) throw std::invalid_argument("masked_embedding: null table");
+        detail::masked_embedding_dense_launch(anchors, lengths, valid_columns, mask_id, table, ids,
+                                              positions, out, full, stream);
+        return;
+    }
+    const bool q6  = table.qtype == QType::Q6_G64_FP16;
+    const bool q8  = table.qtype == QType::Q8_G32_FP16;
+    const bool fp8 = table.qtype == QType::FP8_E4M3FN_ROW_BF16;
+    // Q6 reads a halfword of nibbles per quartet. Q8 and FP8 read full words.
+    if ((q6 || q8 || fp8) && out.ne[0] >= 2048 && out.ne[0] % 4 == 0 &&
+        reinterpret_cast<std::uintptr_t>(out.data) % 8 == 0 &&
+        reinterpret_cast<std::uintptr_t>(table.qdata) % (q6 ? 2 : 4) == 0) {
+        if (q6)
+            require_q6_metadata(table, out);
+        else if (q8)
+            require_q8_metadata(table, out);
+        else
+            require_fp8_metadata(table, out);
+        detail::masked_embedding_quant_launch(anchors, lengths, valid_columns, mask_id, table, ids,
+                                              positions, out, full, stream);
+        return;
+    }
+    if (full) fill_i32(valid_columns, ids.ne[0], stream);
+    detail::prepare_masked_block_launch(anchors, lengths, valid_columns, mask_id, ids, positions,
+                                        ids.ne[0], stream);
+    embedding(flat_ids, table, out, stream);
+}
+
+} // namespace
+
+void masked_embedding(const Tensor& anchors, const Tensor& lengths, const Tensor& valid_columns,
+                      std::int32_t mask_id, const Weight& table, Tensor& ids, Tensor& positions,
+                      Tensor& out, cudaStream_t stream) {
+    build_masked_embedding(anchors, lengths, valid_columns, mask_id, table, ids, positions, out,
+                           false, stream);
+}
+
+void full_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor& valid_columns,
+                           std::int32_t mask_id, const Weight& table, Tensor& ids,
+                           Tensor& positions, Tensor& out, cudaStream_t stream) {
+    build_masked_embedding(anchors, lengths, valid_columns, mask_id, table, ids, positions, out,
+                           true, stream);
+}
+
+bool try_embedding_with_hidden(const Tensor& ids, const Weight& table, const Tensor& hidden,
+                               float scale, Tensor& out, cudaStream_t stream) {
+    require_ids_shape(ids);
+    require_out_shape(ids, hidden);
+    require_out_shape(ids, out);
+    const int d = hidden.ne[0];
+    if (ids.dtype != DType::I32 || hidden.dtype != DType::BF16 || out.dtype != DType::BF16 ||
+        d <= 0 || out.ne[0] != 2LL * d || !std::isfinite(scale)) {
+        throw std::invalid_argument("embedding with hidden: invalid shape, type or scale");
+    }
+    const bool dense = table.qtype == QType::BF16;
+    const bool q6    = table.qtype == QType::Q6_G64_FP16;
+    const bool q8    = table.qtype == QType::Q8_G32_FP16;
+    const bool fp8   = table.qtype == QType::FP8_E4M3FN_ROW_BF16;
+    if (!(dense || q6 || q8 || fp8) || ids.ne[0] < 1 || ids.ne[0] > 8 || d % 4 != 0 ||
+        !ids.is_contiguous() || !hidden.is_contiguous() || !out.is_contiguous() ||
+        !aligned_to(hidden.data, 8) || !aligned_to(out.data, 8) ||
+        !aligned_to(table.qdata, dense ? 8
+                                 : q6  ? 2
+                                       : 4))
+        return false;
+    require_non_empty_tensors(ids, hidden);
+    if (overlaps(out, hidden) || overlaps(out, ids)) {
+        throw std::invalid_argument("embedding with hidden: output overlaps input");
+    }
+    if (dense)
+        require_dense_metadata(table, hidden);
+    else if (q6)
+        require_q6_metadata(table, hidden);
+    else if (q8)
+        require_q8_metadata(table, hidden);
+    else
+        require_fp8_metadata(table, hidden);
+    detail::embed_with_hidden_launch(ids, table, hidden, scale, out, stream);
+    return true;
 }
 
 } // namespace ninferno::ops

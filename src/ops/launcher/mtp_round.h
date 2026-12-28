@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/tensor.h"
+#include "ninferno/ops/mtp_round.h"
 
 #include <cuda_runtime.h>
 
@@ -13,6 +13,6 @@ void mtp_prepare_next_round_launch(const Tensor& verify_ids, const Tensor& next_
                                    Tensor& next_extents, Tensor& ar_positions,
                                    Tensor& ar_rope_positions, Tensor& ar_valid_columns,
                                    std::int32_t max_context, std::int32_t draft_depth,
-                                   cudaStream_t stream);
+                                   const MtpContinuation* continuation, cudaStream_t stream);
 
 } // namespace ninferno::ops::detail

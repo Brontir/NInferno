@@ -292,6 +292,11 @@ int main() {
                   "exact concurrent plain: the request speculated or its tokens differ");
             check(shallow_result.speculative.wide_rounds != 0,
                   "exact concurrent code K=3 never shared a wider launch");
+            // Reuse the same verification frame at a smaller width and batch. Only the new
+            // prefix contains valid normalized columns, even after a wider replay.
+            const auto alone = engine.generate(engine.prepare_tokens(code), request(3, false));
+            check(alone.generated_token_ids == plain_code.generated_token_ids,
+                  "exact code after concurrent verify: stale columns in the hidden frame");
             // The sampling accept: the first token is the prefill's draw, as plain decode's; the
             // same seed repeats the output (the second from the cached prefix).
             const GenerationResult sampled =

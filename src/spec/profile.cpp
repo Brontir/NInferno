@@ -491,7 +491,23 @@ Profile profile_from_json(const Json& doc) {
     p.artifact        = doc.value("artifact", std::string());
     p.created         = doc.value("created", std::string());
     p.settings        = doc.value("settings", std::string());
-    p.tune_seconds    = doc.value("tune_seconds", 0.0);
+    // Older spec-tune builds kept the last slowed try. The only record of that
+    // fact is this suffix, which would be lost on publication by spec-reselect.
+    constexpr std::string_view suffix = " requests slowed by the board's heat";
+    if (p.settings.ends_with(suffix)) {
+        const auto prefix =
+            std::string_view(p.settings).substr(0, p.settings.size() - suffix.size());
+        const auto comma = prefix.rfind(", ");
+        if (comma != std::string_view::npos) {
+            const auto count = prefix.substr(comma + 2);
+            if (!count.empty() && count.front() != '0' &&
+                count.find_first_not_of("0123456789") == std::string_view::npos) {
+                throw std::runtime_error("spec profile: thermal slowdown in saved timings, "
+                                         "run spec-tune again after the board cools");
+            }
+        }
+    }
+    p.tune_seconds = doc.value("tune_seconds", 0.0);
     if (const auto it = doc.find("proposal_rows"); it != doc.end()) {
         for (const auto& [mode, n] : it->items()) {
             if (!n.is_number_unsigned() || n.get<std::uint64_t>() == 0) {

@@ -318,8 +318,29 @@ TransferWork state_image_transfer_work(const StateImageHostLayout& layout) {
             payload, checked_mul(component_bytes, 2U, "StateImage transfer payload overflow"),
             "StateImage transfer payload overflow");
     }
+    // The device plan interleaves a convolution and recurrent plane
+    // per layer. Count two DMA commands unless the layer stride exceeds
+    // the 2-D transfer limit. Host plane rows have no alignment gaps.
+    const std::uint64_t linear_commands = [&]() -> std::uint64_t {
+        if (layout.spec.linear.layers == 0) { return 0; }
+        const auto padded = [&](std::size_t row) {
+            const auto bytes =
+                checked_mul(row, static_cast<std::size_t>(layout.spec.linear.slot_count),
+                            "StateImage linear pitch overflow");
+            return checked_add(bytes, kStateImageAlignment - 1,
+                               "StateImage linear pitch overflow") &
+                   ~(kStateImageAlignment - 1);
+        };
+        const auto pitch = checked_add(padded(layout.linear_conv_layer_bytes),
+                                       padded(layout.linear_recurrent_layer_bytes),
+                                       "StateImage linear pitch overflow");
+        if (pitch > std::numeric_limits<std::int32_t>::max()) {
+            return 2ULL * layout.spec.linear.layers;
+        }
+        return 2;
+    }();
     std::uint64_t operations =
-        2ULL * layout.spec.linear.layers + 1ULL +
+        linear_commands + 1ULL +
         (layout.spec.dflash_local ? 2ULL * layout.spec.dflash_local->layers : 0ULL);
     if (layout.history) {
         payload =
@@ -689,18 +710,13 @@ void StateImageDevicePool::copy_to_host(std::int32_t source, HostStateImageView 
                                         std::optional<std::uint64_t> frontier) const {
     validate_slot(source, slot_count(), "StateImage copy-to-host source is out of range");
     validate_host_layout(destination.layout, destination.data);
-    const std::uint32_t linear_layers = linear_ ? linear_->layer_count() : 0;
-    for (std::uint32_t layer = 0; layer < linear_layers; ++layer) {
-        const Tensor conv = linear_->conv_slot(layer, source);
-        CUDA_CHECK(cudaMemcpyAsync(
-            byte_offset(destination.data, host_layout_.linear_conv.offset +
-                                              layer * host_layout_.linear_conv_layer_bytes),
-            conv.data, conv.bytes(), cudaMemcpyDeviceToHost, stream));
-        const Tensor recurrent = linear_->recurrent_slot(layer, source);
-        CUDA_CHECK(cudaMemcpyAsync(
-            byte_offset(destination.data, host_layout_.linear_recurrent.offset +
-                                              layer * host_layout_.linear_recurrent_layer_bytes),
-            recurrent.data, recurrent.bytes(), cudaMemcpyDeviceToHost, stream));
+    if (linear_) {
+        linear_->conv_rows(source).copy_to(
+            byte_offset(destination.data, host_layout_.linear_conv.offset),
+            host_layout_.linear_conv_layer_bytes, cudaMemcpyDeviceToHost, stream);
+        linear_->recurrent_rows(source).copy_to(
+            byte_offset(destination.data, host_layout_.linear_recurrent.offset),
+            host_layout_.linear_recurrent_layer_bytes, cudaMemcpyDeviceToHost, stream);
     }
     const Tensor hidden = continuation_hidden_slot(source);
     CUDA_CHECK(
@@ -757,20 +773,13 @@ void StateImageDevicePool::copy_from_host(HostStateImageConstView source, std::i
     validate_slot(destination, slot_count(),
                   "StateImage copy-from-host destination is out of range");
     validate_host_layout(source.layout, source.data);
-    const std::uint32_t linear_layers = linear_ ? linear_->layer_count() : 0;
-    for (std::uint32_t layer = 0; layer < linear_layers; ++layer) {
-        const Tensor conv = linear_->conv_slot(layer, destination);
-        CUDA_CHECK(cudaMemcpyAsync(
-            conv.data,
-            byte_offset(source.data, host_layout_.linear_conv.offset +
-                                         layer * host_layout_.linear_conv_layer_bytes),
-            conv.bytes(), cudaMemcpyHostToDevice, stream));
-        const Tensor recurrent = linear_->recurrent_slot(layer, destination);
-        CUDA_CHECK(cudaMemcpyAsync(
-            recurrent.data,
-            byte_offset(source.data, host_layout_.linear_recurrent.offset +
-                                         layer * host_layout_.linear_recurrent_layer_bytes),
-            recurrent.bytes(), cudaMemcpyHostToDevice, stream));
+    if (linear_) {
+        linear_->conv_rows(destination)
+            .copy_from(byte_offset(source.data, host_layout_.linear_conv.offset),
+                       host_layout_.linear_conv_layer_bytes, cudaMemcpyHostToDevice, stream);
+        linear_->recurrent_rows(destination)
+            .copy_from(byte_offset(source.data, host_layout_.linear_recurrent.offset),
+                       host_layout_.linear_recurrent_layer_bytes, cudaMemcpyHostToDevice, stream);
     }
     const Tensor hidden = continuation_hidden_slot(destination);
     CUDA_CHECK(cudaMemcpyAsync(hidden.data,

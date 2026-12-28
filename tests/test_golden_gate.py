@@ -206,6 +206,8 @@ NOT_DECIDING = {
     "src/artifact/schema.cpp", "src/artifact/schema.h",  # file layout, not format facts
     "src/core/ascii.h", "src/ops/common/math.cuh", "src/ops/common/math.h", "src/ops/common/warp.cuh",
     "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_simt.cuh", "src/ops/gdn_input_proj/gdn_conv.cuh",
+    # The ordered input tile materializes the same x values before route resolution.
+    "src/ops/launcher/gather_k.cu", "src/ops/launcher/gather_k.h",
     # the GDN control's kernel split in K: gdn_control_splits chooses between it and the SIMT form, no
     # linear route
     "src/ops/common/rowsplit_mma.cuh", "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cu",
@@ -213,6 +215,8 @@ NOT_DECIDING = {
     "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h",
     "src/ops/gdn_input_proj/gdn_projected_conv.cu", "src/ops/gdn_input_proj/gdn_projected_conv.h",
     "src/ops/generic/segmented_gating.cu",  # kernel
+    # Interleaved post-projection gates compute g and beta only. No linear route reads these.
+    "src/ops/launcher/gdn_gating.h", "src/ops/launcher/gdn_gating.cu", "src/ops/kernel/gdn_gating.cuh",
     # the companion of the decode graphs: a kernel beside them, launched by no route. What it gives a
     # call of the ring tile is the duel's (route_duel.cpp) and the verify rule's, which know the boards
     # that run one by weight_walk_shape.*
@@ -252,6 +256,9 @@ NOT_DECIDING = {
     "src/ops/wrapper/candidate_selector.cpp", "src/ops/wrapper/embedding.cpp",
     "src/ops/wrapper/gdn_input_proj.cpp", "src/ops/wrapper/linear_add.cpp",
     "src/ops/wrapper/linear_swiglu.cpp",
+    # Inkling 2 asks for each original projection's route and combines launches only when both
+    # answers use the same RegisterMma schedule. The selector never calls this consumer.
+    "src/ops/inkling2/control_pair.cpp",
     # plan_facts also restates the MoE W4A8 bank refusal (ExpertRoutes); no selector golden reads it.
     "src/product/plan/plan_facts.cpp", "src/spec/round_cost.cpp",  # plan, spec costs
     # the round's price: it asks the dispatch's rules which route a call takes, it gives none

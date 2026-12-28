@@ -604,6 +604,12 @@ int main() {
     replay({16, 32, 9, 3, 0, f16, 0, false}, seed += 1000);
     replay({16, 48, 16, 2, 16, f32, 4, false}, seed += 1000);
     replay({16, 48, 64, 1, 16, b16, 3, false}, seed += 1000);
+    // Side columns on both sides of the warp boundary, including the
+    // case where many children share one parent.
+    compare({16, 32, 12, 4, 0, f16, 7, false}, seed += 10);
+    compare({16, 48, 39, 1, 16, b16, 33, false, ops::GateActivation::Sigmoid}, seed += 10);
+    compare({16, 32, 31, 1, 16, f32, 5, false}, seed += 1000);
+    replay({16, 48, 48, 1, 16, b16, 7, false}, seed += 1000);
     check_refusals();
     std::cout << (failures == 0 ? "OK" : "FAIL") << " gated delta net mix record\n";
     return failures == 0 ? 0 : 1;

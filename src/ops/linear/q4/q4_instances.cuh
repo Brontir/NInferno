@@ -84,6 +84,9 @@ using SlicedR32T32W4S1     = Q4A16SlicedKMmaSchedule<32, 32, 4, 1, Cache::cg, Ca
 using SlicedR32T32W4S2     = Q4A16SlicedKMmaSchedule<32, 32, 4, 2, Cache::cg, Cache::ca, 2>;
 using SlicedR32T32W2S2     = Q4A16SlicedKMmaSchedule<32, 32, 2, 2, Cache::cg, Cache::ca, 2>;
 using SlicedR32T64W2S1     = Q4A16SlicedKMmaSchedule<32, 64, 2, 1, Cache::cg, Cache::ca, 2>;
+using MmaR64T32K64Register =
+    Q4A16MmaSchedule<64, 32, 64, 16, 32, 2, 2, Q4MmaFragmentPipeline::Serial, Cache::cg, Cache::cg,
+                     Q4ScaleLoad::Pair32, 2, true>;
 using MmaR32T32K128S2A2 = Q4A16MmaSchedule<32, 32, 128, 16, 16, 2, 2, Q4MmaFragmentPipeline::Serial,
                                            Cache::cg, Cache::cg, Q4ScaleLoad::Pair32, 2>;
 using MmaR64T64K128S2A1 = Q4A16MmaSchedule<64, 64, 128, 16, 32, 2, 2, Q4MmaFragmentPipeline::Serial,

@@ -44,6 +44,80 @@ std::vector<double> download_bf16(const GuardedDeviceBuffer& device, std::size_t
 
 double round_bf16(double value) { return bf16_to_f32(f32_to_bf16(static_cast<float>(value))); }
 
+// A distinct row for each x and y catches the former corner-major upload:
+// patch p must add rows px and S+py, even on a non-square grid.
+int run_axial(const std::string& label, int hidden, int width, int rows, int offset = 0,
+              bool normalize = false) {
+    const int patches     = width * rows;
+    const int side        = std::max(width, rows) + 1;
+    const std::size_t n   = std::size_t(patches) * hidden;
+    const auto table      = random_bf16_values(std::size_t(2) * side * hidden, 103u, -2.0f, 2.0f);
+    const auto x          = random_bf16_values(n + offset, 104u, -4.0f, 4.0f);
+    const auto table_bits = bits(table);
+    const auto xb         = bits(x);
+    auto dt = upload(table_bits), dx = upload(xb);
+    GuardedDeviceBuffer dp(2 * std::size_t(patches) * sizeof(std::int32_t));
+    Tensor t(dt.data(), DType::BF16, {hidden, 2 * side});
+    Tensor ids(dp.data(), DType::I32, {2, patches});
+    auto* out = static_cast<std::uint16_t*>(dx.data()) + offset;
+    Tensor values(out, DType::BF16, {hidden, patches});
+    const auto gain = random_bf16_values(hidden, 123u, .25f, 1.5f);
+    auto dg         = upload(bits(gain));
+    GuardedDeviceBuffer dy(n * 2);
+    Tensor w(dg.data(), DType::BF16, {hidden}), y(dy.data(), DType::BF16, {hidden, patches});
+    constexpr float eps = 1.e-6f;
+    if (normalize) {
+        if (ops::try_gemma4_vision_position_norm(t, width, ids, values, w, eps, values, nullptr) ||
+            !ops::try_gemma4_vision_position_norm(t, width, ids, values, w, eps, y, nullptr))
+            return 1;
+    } else
+        ops::gemma4_vision_add_position(t, width, ids, values, nullptr);
+    cuda_synchronize();
+    std::vector<std::int32_t> coordinates(std::size_t(patches) * 2);
+    std::vector<double> reference(n);
+    for (int py = 0; py < rows; ++py) {
+        for (int px = 0; px < width; ++px) {
+            const auto patch           = std::size_t(py) * width + px;
+            coordinates[2 * patch]     = px;
+            coordinates[2 * patch + 1] = py;
+            for (int d = 0; d < hidden; ++d) {
+                const auto i = patch * hidden + d;
+                reference[i] = static_cast<double>(x[offset + i]) +
+                               table[std::size_t(px) * hidden + d] +
+                               table[std::size_t(side + py) * hidden + d];
+            }
+        }
+    }
+    int failures = verify_pointwise(label, from_device_bf16(out, n), reference,
+                                    PointwiseCriterion{1.0e-5, 3.95e-3});
+    if (normalize) {
+        std::vector<double> expected(n);
+        for (int p = 0; p < patches; ++p) {
+            double sum      = 0;
+            const auto base = std::size_t(p) * hidden;
+            for (int i = 0; i < hidden; ++i) {
+                auto v             = round_bf16(reference[base + i]);
+                expected[base + i] = v;
+                sum += v * v;
+            }
+            const double inv = 1. / std::sqrt(sum / hidden + eps);
+            for (int i = 0; i < hidden; ++i) expected[base + i] *= inv * gain[i];
+        }
+        failures += verify_pointwise(label + " RMSNorm", download_bf16(dy, n), expected,
+                                     PointwiseCriterion{1.e-3, 8.e-3});
+        failures += dy.verify_guards(label + " norm guards");
+    }
+    failures += verify_exact((label + " xy").c_str(),
+                             from_device<std::int32_t>(dp.data(), coordinates.size()), coordinates);
+    failures += verify_exact((label + " table").c_str(),
+                             from_device<std::uint16_t>(dt.data(), table_bits.size()), table_bits);
+    if (offset && from_device<std::uint16_t>(dx.data(), 1)[0] != xb[0]) { ++failures; }
+    failures += dt.verify_guards(label + " table guards");
+    failures += dp.verify_guards(label + " positions guards");
+    failures += dx.verify_guards(label + " patches guards");
+    return failures;
+}
+
 // The tower's 31B geometry (D72, 16 heads) and a small one, on one packed [q; k; v] projection
 // output whose token stride is the three planes; positions on a patch grid.
 int run_qkv(const std::string& label, int d, int heads, int tokens, int grid_width,
@@ -195,15 +269,55 @@ int main() {
         return 77;
     }
     int failures = 0;
+    failures += run_axial("axial norm 31B", 1152, 48, 48, 0, true);
+    failures += run_axial("axial norm rectangular", 896, 18, 9, 0, true);
+    failures += run_axial("axial 31B tower", 1152, 48, 48);
+    failures += run_axial("axial wide", 1024, 72, 48);
+    failures += run_axial("axial multiple tiles", 3072, 12, 9);
+    failures += run_axial("axial partial tile", 1032, 3, 5);
+    failures += run_axial("axial odd", 17, 7, 3);
+    failures += run_axial("axial pair tile", 72, 11, 3);
+    failures += run_axial("axial even unpaired pack", 1026, 9, 3);
+    failures += run_axial("axial misaligned", 72, 11, 3, 1);
+    failures += run_axial("axial long row", 1, 65536, 1);
+    failures += run_axial("axial tall column", 1, 1, 65536);
+    failures += run_qkv("qkv D64 tail head", 64, 5, 121, 11, 8.f);
+    failures += run_qkv("qkv D72 patch grid", 72, 16, 576, 24, std::sqrt(72.f));
+    failures += run_qkv("qkv D80", 80, 13, 121, 11, 1.f);
+    failures += run_qkv("qkv D96", 96, 9, 121, 11, 1.f);
+    failures += run_qkv("qkv D128", 128, 12, 121, 11, 1.f);
+    failures += run_qkv("qkv D68 nonuniform tail", 68, 13, 121, 11, std::sqrt(68.f));
+    failures += run_qkv("qkv D256", 256, 3, 121, 11, 16.f);
     failures += run_qkv("qkv 31B tower D72 16 heads", 72, 16, 37, 9, std::sqrt(72.0f));
     failures += run_qkv("qkv D72 one token", 72, 16, 1, 1, 1.0f);
     failures += run_qkv("qkv D64 4 heads", 64, 4, 130, 13, 1.0f);
     failures += run_pool("pool 31B 1152 12x9", 1152, 12, 9, 3);
     failures += run_pool("pool 1152 48x48", 1152, 48, 48, 3);
+    failures += run_pool("pool final lane 769", 769, 15, 12, 3);
+    failures += run_pool("pool four full stripes", 1024, 15, 12, 3);
+    failures += run_pool("pool final lane 1025", 1025, 24, 12, 3);
+    failures += run_pool("pool final lane 1281", 1281, 36, 12, 3);
+    failures += run_pool("pool six full stripes", 1536, 36, 12, 3);
+    failures += run_pool("pool wider fallback", 1537, 15, 12, 3);
+    failures += run_pool("pool window fallback", 1152, 16, 12, 2);
     failures += run_pool("pool odd width 33x6 k3", 72, 33, 6, 3);
+    failures += run_pool("pool k2", 1152, 18, 12, 2);
     failures += run_pool("pool k1", 64, 4, 2, 1);
     {
         GuardedDeviceBuffer buf(1 << 16);
+        GuardedDeviceBuffer db(4096);
+        Tensor table(buf.data(), DType::BF16, {8, 8});
+        Tensor image(db.data(), DType::BF16, {8, 6});
+        Tensor coords(static_cast<unsigned char*>(db.data()) + 256, DType::I32, {2, 6});
+        for (int width : {0, 1, 4, 6}) {
+            failures += expect_invalid("invalid raster grid", [&] {
+                ops::gemma4_vision_add_position(table, width, coords, image, nullptr);
+            });
+        }
+        Tensor aliased(image.data, DType::I32, {2, 6});
+        failures += expect_invalid("positions overlap patches", [&] {
+            ops::gemma4_vision_add_position(table, 3, aliased, image, nullptr);
+        });
         Tensor x(buf.data(), DType::BF16, {72, 9});
         Tensor o(buf.data(), DType::BF16, {72, 1});
         failures += expect_invalid("pool width not a multiple of k", [&] {

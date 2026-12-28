@@ -13,6 +13,7 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace ninferno::models {
@@ -32,6 +33,7 @@ using Projection = ops::SingleProjectionWeight;
 // forget = up_f z.
 struct Controller {
     Projection down, gain, forget;
+    std::optional<Projection> packed;
 };
 
 struct Layer {

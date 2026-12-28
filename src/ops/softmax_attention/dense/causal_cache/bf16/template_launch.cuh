@@ -126,8 +126,19 @@ void launch_bf16_kv_merge(const CausalAttentionOperands& p, Bf16KvCacheView<Writ
                                              partition.capacity, device_class().sms);
     const auto launch = [&]<bool Aligned, class Schedule>() {
         const dim3 grid(G::QHeads, div_up(G::kHeadDim, Schedule::kDChunk), columns);
-        bf16_kv_merge_kernel<G, Schedule, MultiBatch, Masked, Aligned>
-            <<<grid, Schedule::kThreads, 0, stream>>>(partials.acc, partials.maximum, partials.sum,
+        // One CTA per full 256-column row. Use direct column owners
+        // only for the upper half of the short-statistics capacity.
+        const auto fold = [&]() {
+            if constexpr (Schedule::kDChunk == 256) {
+                if (partition.capacity >= 8 && partition.capacity <= 16)
+                    return bf16_kv_merge_kernel<G, Schedule, MultiBatch, Masked, Aligned, true,
+                                                true>;
+            }
+            return partition.capacity <= 16
+                       ? bf16_kv_merge_kernel<G, Schedule, MultiBatch, Masked, Aligned, true>
+                       : bf16_kv_merge_kernel<G, Schedule, MultiBatch, Masked, Aligned, false>;
+        }();
+        fold<<<grid, Schedule::kThreads, 0, stream>>>(partials.acc, partials.maximum, partials.sum,
                                                       p.positions, cache.valid_columns, p.width,
                                                       p.batch, partition, p.out, p.gate);
         CUDA_CHECK(cudaGetLastError());

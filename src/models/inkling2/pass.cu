@@ -105,14 +105,21 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             {static_cast<std::int32_t>(ops::inkling2_depth_mix_scratch_bytes(H, n) / 4)});
         ops::inkling2_depth_mix(in, q, H, n, out, scratch, s);
     };
-    const auto control = [&](const Tensor& cur, const Tensor& msg, const Controller& ctrl) {
-        Tensor pair = tmp(2 * H);
-        ops::inkling2_norm_pair(cur, msg, pair, s);
-        Tensor z = tmp(c_.gate_rank), gain = tmp(H), forget = tmp(H), out = tmp(H);
+    const auto control = [&](const Tensor& cur, const Tensor& msg, const Controller& ctrl,
+                             const Tensor& pair, const Tensor& weight) {
+        Tensor z = tmp(c_.gate_rank), gain = tmp(H), forget = tmp(H);
         project(pair, ctrl.down, z, work, s);
-        project(z, ctrl.gain, gain, work, s);
-        project(z, ctrl.forget, forget, work, s);
-        ops::inkling2_control(cur, msg, gain, forget, out, s);
+        if (!ctrl.packed ||
+            !ops::try_inkling2_control_pair(z, ctrl.gain.weight, ctrl.forget.weight,
+                                            ctrl.packed->weight, gain, forget, work, s)) {
+            project(z, ctrl.gain, gain, work, s);
+            project(z, ctrl.forget, forget, work, s);
+        }
+        return ops::Inkling2ControlInput{cur, msg, gain, forget, weight};
+    };
+    const auto rounded = [&](const ops::Inkling2ControlInput& c) {
+        Tensor out = tmp(H);
+        ops::inkling2_control(c.current, c.message, c.gain, c.forget, out, s);
         return out;
     };
     const auto rms = [&](const Tensor& x, const Tensor& w) {
@@ -140,8 +147,11 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     {
         auto scope = work.scope();
         Tensor raw = tmp(H);
-        ops::embedding(tokens, W.token_embedding.weight, raw, s);
-        ops::rmsnorm(raw, W.embedding_norm, c_.rms_norm_eps, false, cur, s);
+        if (!ops::try_embedding_norm(tokens, W.token_embedding.weight, 1.f, W.embedding_norm,
+                                     c_.rms_norm_eps, raw, cur, s)) {
+            ops::embedding(tokens, W.token_embedding.weight, raw, s);
+            ops::rmsnorm(raw, W.embedding_norm, c_.rms_norm_eps, false, cur, s);
+        }
     }
     see("node_12", cur);
 
@@ -188,17 +198,31 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             mix(blocks, cur, L.attention_query, std::span<Tensor>(mixed, std::size_t(m)));
             for (int j = 0; j < 3; ++j) { in[j] = mixed[full ? j : 0]; }
         }
-        if (messages) {
-            for (int j = 0; j < 3; ++j) {
-                in[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)]);
-            }
-        }
         Tensor hq, hk, hv;
-        if (full) {
-            hq = rms(in[0], L.q_norm), hk = rms(in[1], L.k_norm), hv = rms(in[2], L.v_norm);
-        } else if (messages) {
-            hq = rms(in[0], L.input_norm), hk = rms(in[1], L.input_norm),
-            hv = rms(in[2], L.input_norm);
+        if (full || messages) {
+            const Tensor weights[3] = {full ? L.q_norm : L.input_norm,
+                                       full ? L.k_norm : L.input_norm,
+                                       full ? L.v_norm : L.input_norm};
+            Tensor normalized[3] = {tmp(H), tmp(H), tmp(H)};
+            bool done            = false;
+            if (messages) {
+                Tensor pairs[3] = {tmp(2 * H), tmp(2 * H), tmp(2 * H)};
+                ops::inkling2_message_pairs(in, msg, pairs, s);
+                ops::Inkling2ControlInput inputs[3];
+                for (int j = 0; j < 3; ++j)
+                    inputs[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)],
+                                        pairs[j], weights[j]);
+                done = ops::try_inkling2_control_norm(inputs, normalized, c_.rms_norm_eps, s);
+                if (!done)
+                    for (int j = 0; j < 3; ++j) in[j] = rounded(inputs[j]);
+            }
+            if (!done && !ops::try_rmsnorm_three(in, weights, c_.rms_norm_eps, normalized, s)) {
+                for (int j = 0; j < 3; ++j)
+                    ops::rmsnorm(in[j], weights[j], c_.rms_norm_eps, false, normalized[j], s);
+            }
+            hq = normalized[0];
+            hk = normalized[1];
+            hv = normalized[2];
         } else {
             hq = hk = hv = rms(in[0], L.input_norm);
         }
@@ -226,8 +250,8 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             Tensor k_rows = k.view({KV, T, B}), v_rows = vv.view({KV, T, B});
             const Tensor kt = full ? ktaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
             const Tensor vt = full ? vtaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
-            ops::inkling2_conv(k_rows, L.key_conv, kt, Hkv, conv_at(v.slot, 0), k_rows, s);
-            ops::inkling2_conv(v_rows, L.value_conv, vt, Hkv, conv_at(v.slot, KV), v_rows, s);
+            ops::inkling2_conv_pair(k_rows, L.key_conv, kt, conv_at(v.slot, 0), v_rows,
+                                    L.value_conv, vt, conv_at(v.slot, KV), Hkv, s);
         }
         Tensor q3(q.data, DType::BF16, {D, Hq, n}), k3(k.data, DType::BF16, {D, Hkv, n});
         Tensor v3(vv.data, DType::BF16, {D, Hkv, n}), r3(r.data, DType::BF16, {Dr, Hq, n});
@@ -260,29 +284,42 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         Tensor attn = P(kAttn);
         project(context, L.output, attn, work, s);
         see("node_84", attn);
+        const bool start = v.layer % c_.block_size == 0;
+        Tensor x         = start ? attn : P(kX);
         {
-            Tensor a_rows = attn.view({H, T, B});
-            ops::inkling2_conv(a_rows, L.output_conv, Tensor(), 1, conv_at(v.slot, 2 * KV), a_rows,
-                               s);
+            Tensor a_rows   = attn.view({H, T, B});
+            Tensor residual = cur.view({H, T, B});
+            const bool add  = !start && !observe;
+            Tensor to       = add ? x.view({H, T, B}) : a_rows;
+            ops::inkling2_conv(a_rows, L.output_conv, Tensor(), 1, conv_at(v.slot, 2 * KV), to, s,
+                               add ? &residual : nullptr);
         }
         see("ffn_inp-0", attn);
 
-        // The first layer of each block starts a new residual stream; the earlier one joins the
-        // blocks.
-        Tensor x;
-        if (v.layer % c_.block_size == 0) {
+        // A block starts a new stream. Outside a block boundary the filter
+        // writes the rounded sum directly, unless an observer needs the branch.
+        if (start) {
             blocks.push_back(copy(cur, P(kBlocks + static_cast<std::int32_t>(blocks.size()))));
-            x = attn;
-        } else {
-            x = copy(cur, P(kX));
+        } else if (observe) {
+            copy(cur, x);
             ops::residual_add(attn, x, s);
         }
 
         // MoE.
         Tensor f = tmp(H);
         mix(blocks, x, L.ffn_query, std::span<Tensor>(&f, 1));
-        if (messages) { f = control(f, msg[3], L.control[3]); }
-        Tensor fn = rms(f, L.ffn_norm);
+        Tensor fn;
+        if (messages) {
+            Tensor pair = tmp(2 * H);
+            ops::inkling2_norm_pair(f, msg[3], pair, s);
+            const auto c = control(f, msg[3], L.control[3], pair, L.ffn_norm);
+            fn           = tmp(H);
+            if (!ops::try_inkling2_control_norm({&c, 1}, {&fn, 1}, c_.rms_norm_eps, s)) {
+                f = rounded(c);
+                ops::rmsnorm(f, L.ffn_norm, c_.rms_norm_eps, false, fn, s);
+            }
+        } else
+            fn = rms(f, L.ffn_norm);
         see("node_108", fn);
         Tensor y = tmp(H);
         {
@@ -292,15 +329,15 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             ops::moe(fn, L.moe, L.moe_config, ops::MoeEpilogue::Store, y, scratch, s);
         }
         see("ffn_moe_out-0", y);
-        {
-            Tensor y_rows = y.view({H, T, B});
-            ops::inkling2_conv(y_rows, L.ffn_conv, Tensor(), 1, conv_at(v.slot, 2 * KV + H), y_rows,
-                               s);
-        }
-        // The stream's next plane: the one it is not in (the prelude, a block plane or the other).
+        // The next plane never aliases the current residual.
         stream     = cur.data == P(kCur0).data ? kCur1 : kCur0;
-        Tensor out = copy(x, P(stream));
-        ops::residual_add(y, out, s);
+        Tensor out = P(stream);
+        {
+            Tensor y_rows = y.view({H, T, B}), residual = x.view({H, T, B}),
+                   to = out.view({H, T, B});
+            ops::inkling2_conv(y_rows, L.ffn_conv, Tensor(), 1, conv_at(v.slot, 2 * KV + H), to, s,
+                               &residual);
+        }
         cur = out;
         if (observe) {
             check(cudaStreamSynchronize(s), "observe");

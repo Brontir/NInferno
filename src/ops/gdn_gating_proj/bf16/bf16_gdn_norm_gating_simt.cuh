@@ -100,6 +100,12 @@ __launch_bounds__(Threads, (kGdnSimtCtas<Tile, Threads, kD != 0>)) void gdn_norm
     const auto pair = [](const int4& v, int p) {
         return bf16x2_bits_to_float2(reinterpret_cast<const unsigned*>(&v)[p]);
     };
+    constexpr bool kWarpTail = kD > 0 && kH > 0 && kD <= 32 * 8 * kH && Threads >= 64 && Tile <= 32;
+    float log_scale = 0.f, offset = 0.f;
+    if constexpr (kWarpTail) {
+        log_scale = alog[head];
+        offset    = bias[head];
+    }
     float aa[Tile]{}, bb[Tile]{}, ss[Tile]{};
     for (int base = tid * 8; base < D; base += Threads * 8) {
         GdnControlRow8<kQ8> a_row, b_row;
@@ -125,39 +131,82 @@ __launch_bounds__(Threads, (kGdnSimtCtas<Tile, Threads, kD != 0>)) void gdn_norm
             }
         }
     }
-    __shared__ float partial[3][Tile][Warps], inverse[Tile];
+    float invs[Tile];
+    __shared__ float inverse[Tile];
+    if constexpr (kWarpTail) {
+        // The entire normalized slice fits in warp zero. Warp one emits
+        // the gates in parallel, in exactly the original order of sums.
+        __shared__ float4 terms[Tile][Warps];
 #pragma unroll
-    for (int t = 0; t < Tile; ++t) {
-        aa[t] = warp_reduce_sum(aa[t]);
-        bb[t] = warp_reduce_sum(bb[t]);
-        ss[t] = warp_reduce_sum(ss[t]);
-        if (lane == 0) {
-            partial[0][t][warp] = aa[t];
-            partial[1][t][warp] = bb[t];
-            partial[2][t][warp] = ss[t];
+        for (int t = 0; t < Tile; ++t) {
+            aa[t] = warp_reduce_sum(aa[t]);
+            bb[t] = warp_reduce_sum(bb[t]);
+            ss[t] = warp_reduce_sum(ss[t]);
+            if (lane == 0) { terms[t][warp] = {aa[t], bb[t], ss[t], 0.0F}; }
         }
-    }
-    __syncthreads();
-    if (tid < Tile) {
-        float a = 0, b = 0, s = 0;
+        __syncthreads();
+        if (warp == 1) {
+            if (lane >= Tile) return;
+            float a = 0, b = 0, s = 0;
 #pragma unroll
-        for (int w = 0; w < Warps; ++w) {
-            a += partial[0][tid][w];
-            b += partial[1][tid][w];
-            s += partial[2][tid][w];
+            for (int w = 0; w < Warps; ++w) {
+                a += terms[lane][w].x;
+                b += terms[lane][w].y;
+                s += terms[lane][w].z;
+            }
+            const float inv = rsqrtf(s / D + eps);
+
+            if (first + lane < tokens) {
+                const auto i = std::int64_t(first + lane) * H + head;
+                g[i]         = -expf(log_scale) * softplus(a * inv + offset);
+                beta[i]      = sigmoid(b * inv);
+            }
         }
-        const float inv = rsqrtf(s / D + eps);
-        inverse[tid]    = inv;
-        if (first + tid < tokens) {
-            const auto i = std::int64_t(first + tid) * H + head;
-            g[i]         = -expf(alog[head]) * softplus(a * inv + bias[head]);
-            beta[i]      = sigmoid(b * inv);
+        if (warp != 0) return;
+        float s = 0;
+        if (lane < Tile) {
+#pragma unroll
+            for (int w = 0; w < Warps; ++w) s += terms[lane][w].z;
+            s = rsqrtf(s / D + eps);
         }
+
+#pragma unroll
+        for (int t = 0; t < Tile; ++t) invs[t] = __shfl_sync(0xffffffffu, s, t);
+    } else {
+        __shared__ float partial[3][Tile][Warps];
+#pragma unroll
+        for (int t = 0; t < Tile; ++t) {
+            aa[t] = warp_reduce_sum(aa[t]);
+            bb[t] = warp_reduce_sum(bb[t]);
+            ss[t] = warp_reduce_sum(ss[t]);
+            if (lane == 0) {
+                partial[0][t][warp] = aa[t];
+                partial[1][t][warp] = bb[t];
+                partial[2][t][warp] = ss[t];
+            }
+        }
+        __syncthreads();
+        if (tid < Tile) {
+            float a = 0, b = 0, s = 0;
+#pragma unroll
+            for (int w = 0; w < Warps; ++w) {
+                a += partial[0][tid][w];
+                b += partial[1][tid][w];
+                s += partial[2][tid][w];
+            }
+            const float inv = rsqrtf(s / D + eps);
+            inverse[tid]    = inv;
+            if (first + tid < tokens) {
+                const auto i = std::int64_t(first + tid) * H + head;
+                g[i]         = -expf(alog[head]) * softplus(a * inv + bias[head]);
+                beta[i]      = sigmoid(b * inv);
+            }
+        }
+        __syncthreads();
     }
-    __syncthreads();
     // Disjoint h slices of 16-byte vectors across the heads avoid a separate norm kernel.
     const int vectors = (D / 8 + H - 1) / H;
-    for (int v = tid; v < vectors; v += Threads) {
+    for (int v = tid; v < vectors; v += (kWarpTail ? 32 : Threads)) {
         const int k = 8 * (head * vectors + v);
         if (k >= D) break;
         const int4 nv = load_vec<int4>(nw + k);
@@ -167,12 +216,13 @@ __launch_bounds__(Threads, (kGdnSimtCtas<Tile, Threads, kD != 0>)) void gdn_norm
 #pragma unroll
         for (int t = 0; t < Tile; ++t) {
             if (first + t >= tokens) continue;
+            const float inv = kWarpTail ? invs[t] : inverse[t];
             int4 out;
 #pragma unroll
             for (int p = 0; p < 4; ++p) {
                 const float2 n = pair(nv, p), f = pair(xv[t], p);
-                reinterpret_cast<__nv_bfloat162*>(&out)[p] = __floats2bfloat162_rn(
-                    f.x * inverse[t] * (1 + n.x), f.y * inverse[t] * (1 + n.y));
+                reinterpret_cast<__nv_bfloat162*>(&out)[p] =
+                    __floats2bfloat162_rn(f.x * inv * (1 + n.x), f.y * inv * (1 + n.y));
             }
             *reinterpret_cast<int4*>(h + std::int64_t(first + t) * D + k) = out;
         }

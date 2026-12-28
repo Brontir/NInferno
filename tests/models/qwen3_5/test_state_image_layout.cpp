@@ -49,7 +49,7 @@ int main() {
                                             common.host.linear_recurrent.bytes +
                                             common.host.continuation_hidden.bytes,
            "common StateImage work payload includes layout padding");
-    expect(common_work.copy_operations == 2 * common.host.spec.linear.layers + 1,
+    expect(common_work.copy_operations == 2U + 1U,
            "common StateImage work does not match physical CUDA copies");
 
     const q36::StateImageDeviceLayout dflash = plan(true);

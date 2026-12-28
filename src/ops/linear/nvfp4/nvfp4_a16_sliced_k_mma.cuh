@@ -95,21 +95,24 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a16_
     constexpr int kCodeChunks  = kBlockK / 32;
     constexpr int kCodeSwizzle = kCodeChunks < 8 ? kCodeChunks - 1 : 7;
     const auto stage_codes     = [&](int stage, int group_k0) {
-#pragma unroll
-        for (int ri = 0; ri < Schedule::kRowsPerLoaderWarp; ++ri) {
-            const int row    = warp * Schedule::kRowsPerLoaderWarp + ri;
-            const int parent = row_policy.weight_row(row0, row, operands.rows);
-            for (int chunk = lane; chunk < kCodeChunks; chunk += 32) {
-                cp_async<16, Schedule::kWeightCache>(
-                    &code_shared[stage][row][(chunk ^ (row & kCodeSwizzle)) * 16],
-                    weight_codes + static_cast<std::int64_t>(parent) * (kHidden / 2) +
-                        group_k0 / 2 + chunk * 16);
-            }
-            for (int tile = lane; tile < kBlockK / 64; tile += 32) {
-                cp_async<4>(&scale_shared[stage][row][tile * 4],
-                            weight_scales +
-                                nvfp4_scale_byte_offset(parent, group_k0 / 16 + tile * 4, kHidden));
-            }
+        // Each warp adds 64 columns, so one 16-byte code chunk per
+        // thread covers all 16 rows. Group scales by tile first so
+        // adjacent lanes read successive rows in the K16M128x4 layout.
+        static_assert(kBlockRows * kCodeChunks == Schedule::kThreads);
+        const int row    = tid / kCodeChunks;
+        const int chunk  = tid % kCodeChunks;
+        const int parent = row_policy.weight_row(row0, row, operands.rows);
+        cp_async<16, Schedule::kWeightCache>(
+            &code_shared[stage][row][(chunk ^ (row & kCodeSwizzle)) * 16],
+            weight_codes + static_cast<std::int64_t>(parent) * (kHidden / 2) + group_k0 / 2 +
+                chunk * 16);
+        if (tid < Schedule::kThreads / 2) {
+            const int scale_row    = tid % kBlockRows;
+            const int tile         = tid / kBlockRows;
+            const int scale_parent = row_policy.weight_row(row0, scale_row, operands.rows);
+            cp_async<4>(&scale_shared[stage][scale_row][tile * 4],
+                            weight_scales + nvfp4_scale_byte_offset(scale_parent,
+                                                                    group_k0 / 16 + tile * 4, kHidden));
         }
     };
 

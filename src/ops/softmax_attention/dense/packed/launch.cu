@@ -19,7 +19,7 @@ void launch_flash_d(const Tensor& q, const Tensor& k, const Tensor& v,
                     std::int32_t query_tiles, float scale, Tensor& out, cudaStream_t stream) {
     constexpr int kThreads = Br * 2;
     constexpr int kSmemBytes =
-        (Br + 2 * Bc) * kPackedAttentionPaddedD * static_cast<int>(sizeof(__nv_bfloat16));
+        (Br + 2 * Bc) * kPackedAttentionPaddedD<D> * static_cast<int>(sizeof(__nv_bfloat16));
     const dim3 grid(static_cast<unsigned>(query_tiles), static_cast<unsigned>(q.ne[1]), 1u);
     packed_attention_flash_kernel<D, Br, Bc><<<grid, kThreads, kSmemBytes, stream>>>(
         static_cast<const __nv_bfloat16*>(q.data), static_cast<const __nv_bfloat16*>(k.data),
@@ -59,7 +59,7 @@ void packed_attention_launch(const Tensor& q, const Tensor& k, const Tensor& v,
     const int max_tiles =
         packed_segments ? tiles->ne[1] : (q.ne[2] + kPackedAttentionBr - 1) / kPackedAttentionBr;
     if (packed_segments) {
-        packed_attention_prepare_tiles_kernel<<<1, 256, 0, stream>>>(
+        packed_attention_prepare_tiles_kernel<<<1, 128, 0, stream>>>(
             static_cast<const std::int32_t*>(cu_seqlens.data), cu_seqlens.ne[0] - 1,
             static_cast<PackedAttentionTile*>(tiles->data), max_tiles, q.ne[2]);
         CUDA_CHECK(cudaGetLastError());

@@ -12,6 +12,9 @@ void speculative_prepare_verify_inputs_launch(const Tensor& anchors, const Tenso
                                               const Tensor& base_positions,
                                               const Tensor& current_extents, Tensor& verify_ids,
                                               Tensor& positions, cudaStream_t stream);
+void speculative_prepare_mapped_verify_inputs_launch(
+    const Tensor& anchors, Tensor& drafts, const Tensor& id_map, const Tensor& base_positions,
+    const Tensor& current_extents, Tensor& verify_ids, Tensor& positions, cudaStream_t stream);
 void speculative_prepare_verify_ids_launch(const Tensor& anchors, const Tensor& drafts,
                                            const Tensor& current_extents, Tensor& verify_ids,
                                            cudaStream_t stream);
@@ -52,5 +55,20 @@ void speculative_place_side_columns_launch(Tensor& columns, const Tensor& lanes,
 
 void proposal_remap_token_ids_launch(Tensor& proposal_tokens, const std::int32_t* id_map,
                                      std::int32_t n, cudaStream_t stream);
+
+void speculative_place_scatter_hidden_launch(Tensor& verify_ids, Tensor& hidden,
+                                             const Tensor& accepted, const Tensor& last_columns,
+                                             const Tensor& destinations, Tensor& selected,
+                                             Tensor& store, cudaStream_t stream);
+
+void speculative_place_scatter_features_launch(Tensor& verify_ids, Tensor& hidden,
+                                               const Tensor& accepted, const Tensor& last_columns,
+                                               const Tensor& destinations, Tensor& selected,
+                                               Tensor& store, Tensor& features, const Tensor& lanes,
+                                               cudaStream_t stream);
+
+void speculative_select_scatter_hidden_launch(const Tensor& hidden, const Tensor& selectors,
+                                              const Tensor& destinations, Tensor& selected,
+                                              Tensor& store, cudaStream_t stream);
 
 } // namespace ninferno::ops::detail

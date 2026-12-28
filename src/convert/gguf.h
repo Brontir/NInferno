@@ -103,6 +103,10 @@ inline constexpr std::uint64_t kShortArray = 4096; // items, at most
                                        std::uint64_t file_size, const std::string& label,
                                        GgufArrays arrays = GgufArrays::All);
 
+// The parts of a split model as one: the first part's metadata, which counts no split where all of
+// them are here, and the tensors of each. For what a model holds: an offset stays its own part's.
+[[nodiscard]] GgufFile join_gguf_parts(std::vector<GgufFile> parts);
+
 // Whether a GGUF's matrices are stored as W * D * H (prism.hadamard.*, PrismML's ternary models): D
 // signs of the input's columns, H a Walsh-Hadamard transform in blocks. The input has to be
 // multiplied by the same before every product, and a token's row by its inverse; read as they lie
@@ -164,7 +168,8 @@ struct GgufTruncated : std::runtime_error {
 [[nodiscard]] bool gguf_auxiliary_file(const std::string& file_name);
 
 // Qwen4's n-gram table without the rest of its model: ngram/Qwen4-35B-A3B-ngram-BF16.gguf, which
-// ISTA-DASLab keeps once for eight builds. By file name, case ignored.
+// ISTA-DASLab keeps once for eight builds, or engram/Qwen4-35B-A3B-engram-Q5_1.gguf, dealignai's
+// other widths of the table its builds hold. By file name, case ignored.
 [[nodiscard]] bool gguf_ngram_table(const std::string& file_name);
 
 // The binary32 value `value` as the double of its shortest round-trip decimal.

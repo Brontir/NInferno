@@ -58,6 +58,26 @@ int run_case(const char* label, std::int32_t rows, std::int32_t columns, std::ui
     return failures;
 }
 
+int run_rounding_case() {
+    // BF16 bit patterns cover signed zero, cancellation, subnormal boundaries
+    // and both half-way tie directions.
+    const std::vector<std::uint16_t> x{0x8000, 0x3f80, 0x0001, 0x007f,
+                                       0x0080, 0x3f80, 0x3f81, 0x7f7f};
+    const std::vector<std::uint16_t> y{0x8000, 0xbf80, 0x0001, 0x0001,
+                                       0x8001, 0x3b80, 0x3b80, 0x0001};
+    const std::vector<std::uint16_t> expected{0x8000, 0,      0x0002, 0x0080,
+                                              0x007f, 0x3f80, 0x3f82, 0x7f7f};
+    GuardedDeviceBuffer dx(x.size() * sizeof(std::uint16_t)), dy(y.size() * sizeof(std::uint16_t));
+    dx.copy_from_host(x.data(), dx.bytes());
+    dy.copy_from_host(y.data(), dy.bytes());
+    Tensor tx(dx.data(), DType::BF16, {8}), ty(dy.data(), DType::BF16, {8});
+    ops::residual_add(ty, tx, nullptr);
+    cuda_synchronize();
+    return verify_exact("residual_add ties", from_device<std::uint16_t>(dx.data(), x.size()),
+                        expected) +
+           dx.verify_guards("residual_add ties x") + dy.verify_guards("residual_add ties y");
+}
+
 int run_cancellation_case() {
     std::vector<float> y{8.0f, -8.0f, 1.0f, -1.0f, 0.0f, 3.5f, -3.5f};
     std::vector<float> x{-8.0f, 8.0f, -1.0f, 1.0f, -0.0f, -3.5f, 3.5f};
@@ -101,6 +121,9 @@ int main() {
     failures += run_case("residual_add [2048,17]", 2048, 17, 201u);
     failures += run_case("residual_add [2048,48]", 2048, 48, 202u);
     failures += run_case("residual_add [1152,128]", 1152, 128, 301u);
+    failures += run_rounding_case();
+    failures += run_case("residual_add [8192,16]", 8192, 16, 402u);
+    failures += run_case("residual_add [8192,17]", 8192, 17, 403u);
     failures += run_cancellation_case();
     std::cout << (failures ? "FAIL" : "OK") << " residual_add\n";
     return failures ? 1 : 0;

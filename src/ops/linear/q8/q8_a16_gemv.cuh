@@ -10,15 +10,16 @@
 #include <cstdint>
 
 namespace ninferno::ops::detail {
-template <class Schedule, bool FullRows, class Output, class Epilogue>
+template <class Schedule, bool FullRows, class Output, class Epilogue, bool Paired = false>
 __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q8_a16_gemv_kernel(
     Q8LinearOperands operands, Output output, Epilogue epilogue) {
     constexpr int R = Schedule::kBlockRows, W = Schedule::kWarpsPerRow;
     constexpr int T = Schedule::kBlockTokens, V = Schedule::kValuesPerLane;
     constexpr int kPhaseValues = Schedule::kPhaseValues;
-    const int k        = Schedule::kStaticK > 0 ? Schedule::kStaticK : operands.k;
-    const int padded_k = Schedule::kStaticK > 0 ? Schedule::kStaticK : operands.padded_k;
-    const int tokens   = T == 1 ? 1 : operands.tokens;
+    const int k                = Schedule::kStaticK > 0 ? Schedule::kStaticK : operands.k;
+    const int padded_k         = Schedule::kStaticK > 0 ? Schedule::kStaticK : operands.padded_k;
+    static_assert(!Paired || (T == 2 && V == 8 && Schedule::kStaticK > 0));
+    const int tokens = T == 1 || Paired ? T : operands.tokens;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int local_row = warp / W, split = warp % W;
     const int row = blockIdx.x * R + local_row;
@@ -29,7 +30,9 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
     // (about 64 bytes per lane, the NVFP4 and FP8 GEMVs' ring depth) while the previous kernel
     // finishes; x and whatever the epilogue reads are its. After the wait the next kernel may
     // launch: it waits for this one before it reads what this one writes.
-    if (FullRows || row < operands.rows) {
+    // A full pair without a dependency can issue both activation loads alongside
+    // the code load. A separate speculative request just competes for bandwidth.
+    if (!Paired && (FullRows || row < operands.rows)) {
         const auto* code_row          = operands.codes + static_cast<std::int64_t>(row) * padded_k;
         constexpr int kPrefetchPhases = 64 / V;
 #pragma unroll
@@ -46,12 +49,17 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
             operands.scales + static_cast<std::int64_t>(row) * (padded_k / 32) * 2;
 #pragma unroll Schedule::kUnroll
         for (int phase = split; phase < (k + kPhaseValues - 1) / kPhaseValues; phase += W) {
-            // A phase spans V G32 groups: lane g loads group g's scale, lane l reads it from the
-            // lane that loaded the group its codes fall in.
             unsigned bits = 0;
-            if (lane < V && (Schedule::kStaticK > 0 || phase * kPhaseValues + lane * 32 < k))
-                bits = load_ldg<std::uint16_t>(scale_row + (phase * V + lane) * 2);
-            bits              = __shfl_sync(0xffffffffu, bits, lane * V / 32);
+            if constexpr (T == 1 && Schedule::kStaticK % (W * kPhaseValues) != 0) {
+                // In the last round only some warps own a phase. A static phase is always
+                // complete. Let the two or four consumers of each G32 scale ask for its
+                // half together, without a lane predicate and a shuffle on each visit.
+                bits = load_ldg<std::uint16_t>(scale_row + (phase * V + lane * V / 32) * 2);
+            } else {
+                if (lane < V && (Schedule::kStaticK > 0 || phase * kPhaseValues + lane * 32 < k))
+                    bits = load_ldg<std::uint16_t>(scale_row + (phase * V + lane) * 2);
+                bits = __shfl_sync(0xffffffffu, bits, lane * V / 32);
+            }
             const float scale = __half2float(__ushort_as_half(bits));
             const int kk      = phase * kPhaseValues + lane * V;
             if (Schedule::kStaticK > 0 || kk < k) {
@@ -71,7 +79,7 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
                         scale;
 #pragma unroll
                 for (int t = 0; t < T; ++t) {
-                    if (T == 1 || t < tokens) {
+                    if (t < tokens) {
                         const auto* xt = operands.x + static_cast<std::int64_t>(t) * k + kk;
 #pragma unroll
                         for (int chunk = 0; chunk < V / 8; ++chunk) {

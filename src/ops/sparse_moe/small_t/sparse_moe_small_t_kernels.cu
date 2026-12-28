@@ -28,13 +28,16 @@ constexpr int kS1SelectMax = 8;
 // through L2, since in S1's last block other blocks of the same grid wrote them.
 __device__ __forceinline__ float token_router_score(const float* partial_scores, int token,
                                                     int row) {
-    float sum = 0.0f;
-#pragma unroll
-    for (int partition = 0; partition < kRouterPartitions; ++partition) {
-        sum += __ldcg(partial_scores +
-                      (static_cast<std::int64_t>(token) * kRouterRows + row) * kRouterPartitions +
-                      partition);
-    }
+    // The aligned scratch plane is [token,row,4]. Retain the L2 load used
+    // by the last-block consumer and the original partition addition order.
+    static_assert(kRouterPartitions == 4);
+    const auto* base = reinterpret_cast<const float4*>(partial_scores);
+    const float4 v   = __ldcg(base + static_cast<std::int64_t>(token) * kRouterRows + row);
+    float sum        = 0.0F;
+    sum += v.x;
+    sum += v.y;
+    sum += v.z;
+    sum += v.w;
     return sum;
 }
 

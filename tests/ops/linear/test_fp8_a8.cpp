@@ -39,6 +39,8 @@ int run_fp8_a8() {
         Invocation{512, CallForm::Policy, ops::LinearPolicy::AllowA8},
         Invocation{513, CallForm::Policy, ops::LinearPolicy::AllowA8},
         Invocation{1025, CallForm::Policy, ops::LinearPolicy::AllowA8, true},
+        Invocation{256, CallForm::Policy, ops::LinearPolicy::AllowA8},
+        Invocation{257, CallForm::Policy, ops::LinearPolicy::AllowA8},
     };
     failures += run_shape("FP8_A8", ActivationCompute::A8, make_fp8_weight,
                           {14336, 5120, 833U, Comparison::Sampled, true, attn_bulk_invocations});
@@ -129,6 +131,7 @@ int run_fp8_a8() {
         Invocation{513, CallForm::Policy, ops::LinearPolicy::AllowA8, true},
         Invocation{768, CallForm::Policy, ops::LinearPolicy::AllowA8},
         Invocation{769, CallForm::Policy, ops::LinearPolicy::AllowA8},
+        Invocation{897, CallForm::Policy, ops::LinearPolicy::AllowA8},
         Invocation{1024, CallForm::Policy, ops::LinearPolicy::AllowA8},
         Invocation{1025, CallForm::Policy, ops::LinearPolicy::AllowA8, true},
     };
@@ -147,6 +150,8 @@ int run_fp8_a8() {
         Invocation{48, CallForm::Policy, ops::LinearPolicy::AllowA4},
         Invocation{64, CallForm::Policy, ops::LinearPolicy::AllowA8},
         Invocation{65, CallForm::Policy, ops::LinearPolicy::AllowA8, true},
+        Invocation{120, CallForm::Policy, ops::LinearPolicy::AllowA8},
+        Invocation{121, CallForm::Policy, ops::LinearPolicy::AllowA8},
         Invocation{128, CallForm::Policy, ops::LinearPolicy::AllowA8},
         Invocation{129, CallForm::Policy, ops::LinearPolicy::AllowA8, true},
         Invocation{256, CallForm::Policy, ops::LinearPolicy::AllowA8},

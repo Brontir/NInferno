@@ -100,11 +100,12 @@ void segmented_gdn_input_proj_conv_snapshot(
 // Composed (the norm, the generic projection, the gates), a and b are rounded to BF16 before the
 // gate, as in gdn_gating. A call of at most segmented_fused_control_max_tokens() columns whose a
 // and b are each one row block of one format, BF16 or Q8_G32_FP16 row-split with unpadded K (a
-// GGUF model's Q8_0, then read at 16-bit activations), runs instead as one kernel: the 27B's fused
+// GGUF model's Q8_0, then read at 16-bit activations), takes a fused path: the 27B's fused
 // kernel (gdn_norm_gating_proj) or one whose grid splits K, as the call's width and the board's SMs
 // decide (gdn_control_splits, ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.h). Both take a
 // and b from the unrounded normalized input, in FP32. A token's g and beta follow the form in their
-// last bits, and never the other columns of the call; its h is the same in both.
+// last bits, and never the other columns of the call; its h is the same in both. The split path
+// may finish a full prefill pass with a separate fold kernel, in the same arithmetic order.
 //
 // The widest such call: every verify of eight rows and three drafts (32 columns). Under the prefill
 // route profile any, and always the one split in K: a prompt's token has the same bytes in a call

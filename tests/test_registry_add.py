@@ -389,6 +389,14 @@ class PairTest(unittest.TestCase):
                              {"kind": "dflash", "repo": "z-lab/Qwen3.5-9B-DFlash",
                               "revision": "5fc3b3d4", "status": "embedded"}]}
 
+    def test_slowed_tune_cannot_enter_the_registry(self):
+        for count in (1, 12):
+            tune = dict(self.tune, settings=f"context 4096, {count} requests slowed by the board's heat")
+            with self.assertRaisesRegex(SystemExit, "thermal slowdown"):
+                registry_add.pair_of(tune, self.manifest, "org/m@abc", "Q4_K_M", ["a" * 64])
+        clean = dict(self.tune, settings="context 4096, 0 requests slowed by the board's heat")
+        registry_add.pair_of(clean, self.manifest, "org/m@abc", "Q4_K_M", ["a" * 64])
+
     def test_pair_of_a_tune(self):
         pair = registry_add.pair_of(self.tune, self.manifest, "org/m@abc", "UD-Q4_K_XL",
                                     ["B" * 64, "a" * 64])

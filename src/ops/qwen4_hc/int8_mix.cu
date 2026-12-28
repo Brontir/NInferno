@@ -466,8 +466,7 @@ __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
 // had its own.
 template <int Rows, int N>
 __device__ __forceinline__ void add_slices(const Params& a, const float* from, long long stride,
-                                           float (&sums)[N][Rows]) {
-    const int splits = a.splits();
+                                           float (&sums)[N][Rows], int splits) {
     for (int j = 0; j < splits; j += 4) {
         float v[N][4][Rows] = {};
 #pragma unroll
@@ -493,9 +492,10 @@ __device__ __forceinline__ void add_slices(const Params& a, const float* from, l
 }
 
 // 1 / rms of a stream of a column.
-__device__ __forceinline__ float column_rstd(const Params& a, int column, int stream) {
+__device__ __forceinline__ float column_rstd(const Params& a, int column, int stream, int splits) {
     float sum[1][1] = {};
-    add_slices(a, a.squares + (static_cast<long long>(column) * S + stream) * a.splits(), 1, sum);
+    add_slices(a, a.squares + (static_cast<long long>(column) * S + stream) * splits, 1, sum,
+               splits);
     return rsqrtf(sum[0][0] * a.per_value + a.mix.eps);
 }
 
@@ -506,10 +506,10 @@ struct Mean {
     float dots[S][Rows] = {};
     float y[Rows]       = {};
 
-    __device__ __forceinline__ void load(const Params& a, int column, int row) {
+    __device__ __forceinline__ void load(const Params& a, int column, int row, int splits) {
         const long long rows = a.mix.rows;
-        add_slices(a, a.part + static_cast<long long>(column) * S * a.splits() * rows + row, rows,
-                   dots);
+        add_slices(a, a.part + static_cast<long long>(column) * S * splits * rows + row, rows, dots,
+                   splits);
     }
 
     __device__ __forceinline__ void add(const float* rstd) {
@@ -535,9 +535,17 @@ struct LoCodes {
             y[i] *= sigmoid_approx(y[i]);
             scale = fmaxf(scale, fabsf(y[i]));
         }
+// The maximum is over nonnegative magnitudes, whose unsigned
+// float representations have the same ordering.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        if constexpr (Rows == 1)
+            scale = __uint_as_float(__reduce_max_sync(0xffffffffU, __float_as_uint(scale)));
+        else
+#endif
+        {
 #pragma unroll
-        for (int o = 16 / Rows; o > 0; o >>= 1) {
-            scale = fmaxf(scale, __shfl_xor_sync(0xffffffffU, scale, o));
+            for (int o = 16 / Rows; o > 0; o >>= 1)
+                scale = fmaxf(scale, __shfl_xor_sync(0xffffffffU, scale, o));
         }
         const float inv = code_scale(scale, kLoCodes);
         int codes       = 0;
@@ -549,9 +557,15 @@ struct LoCodes {
             codes += code;
         }
         if constexpr (Sum) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+            if constexpr (Rows == 1)
+                codes = __reduce_add_sync(0xffffffffU, codes);
+            else
+#endif
+            {
 #pragma unroll
-            for (int o = 16 / Rows; o > 0; o >>= 1) {
-                codes += __shfl_xor_sync(0xffffffffU, codes, o);
+                for (int o = 16 / Rows; o > 0; o >>= 1)
+                    codes += __shfl_xor_sync(0xffffffffU, codes, o);
             }
             sum = scale * static_cast<float>(codes);
         }
@@ -559,7 +573,11 @@ struct LoCodes {
 };
 
 // A warp a group of 32 of lo, and one for the inject rows.
+// The normal 2048-wide stream has one four-slice turn or four
+// independent dots. Retain the dynamic reduction for larger streams.
+template <int Splits, bool Sum>
 __global__ void __launch_bounds__(kReducers) reduce_kernel(Params a) {
+    const int splits = Splits ? Splits : a.splits();
     const Int8Mix& m = a.mix;
     __shared__ float rstd[S];
     pdl::trigger_dependents();
@@ -568,23 +586,24 @@ __global__ void __launch_bounds__(kReducers) reduce_kernel(Params a) {
     Column& out = a.columns[t];
     Mean<1> row;
     if (tid < S) {
-        rstd[tid]     = column_rstd(a, t, tid);
+        rstd[tid]     = column_rstd(a, t, tid, splits);
         out.rstd[tid] = rstd[tid];
     }
-    if (tid < m.rows) { row.load(a, t, tid); }
+    if (tid < m.rows) { row.load(a, t, tid, splits); }
     __syncthreads();
     row.add(rstd);
-    const float mean = row.y[0];
-    const LoCodes<1, true> lo(row.y); // in the inject rows' warp too: a shuffle there is no call
+
     if (tid >= L) {
-        if (tid < m.rows) { m.inject_out[t * S + (tid - L)] = mean; }
+        if (tid < m.rows) { m.inject_out[t * S + (tid - L)] = row.y[0]; }
         return;
     }
+    // Only the affine weight formats read the group sum.
+    const LoCodes<1, Sum> lo(row.y);
     out.lo[0][tid] = lo.high[0];
     out.lo[1][tid] = lo.low[0];
     if (tid % 32 == 0) {
         out.scale[tid / 32] = lo.scale;
-        out.sum[tid / 32]   = lo.sum;
+        if constexpr (Sum) out.sum[tid / 32] = lo.sum;
     }
 }
 
@@ -636,17 +655,20 @@ struct UpStage {
 
 // The reduce kernel's part for up to kReducedColumns columns, by an up CTA for itself; the first
 // CTA leaves the inject rows too.
-template <Fmt F, class Stage>
+template <Fmt F, int Splits, class Stage>
 __device__ __forceinline__ void reduce_columns(const Params& a, Stage& stage) {
     constexpr int kThreads = L / 2; // a column's
+    const int splits       = Splits ? Splits : a.splits();
     const Int8Mix& m       = a.mix;
     const int tid = threadIdx.x, column = tid / kThreads, row = 2 * (tid % kThreads);
     const bool live    = column < m.tokens;
     const bool injects = tid < S / 2 * m.tokens && blockIdx.x == 0 && m.rows > L;
     Mean<2> two, apart;
-    if (live) { two.load(a, column, row); }
-    if (injects) { apart.load(a, tid / (S / 2), L + 2 * (tid % (S / 2))); }
-    if (tid < S * m.tokens) { stage.rstd[tid / S][tid % S] = column_rstd(a, tid / S, tid % S); }
+    if (live) { two.load(a, column, row, splits); }
+    if (injects) { apart.load(a, tid / (S / 2), L + 2 * (tid % (S / 2)), splits); }
+    if (tid < S * m.tokens) {
+        stage.rstd[tid / S][tid % S] = column_rstd(a, tid / S, tid % S, splits);
+    }
     __syncthreads();
     two.add(stage.rstd[column]);
     if (injects) {
@@ -666,9 +688,11 @@ __device__ __forceinline__ void reduce_columns(const Params& a, Stage& stage) {
     }
 }
 
-// Reduces: a call of up to kReducedColumns columns, without the reduce kernel.
-template <Fmt F, int NT, Qwen4HcEntry E, bool Reduces>
+// Reduction: -1 consumes the reduced columns, 0 handles arbitrary
+// partial counts in CTA, 4 specializes the common short stream.
+template <Fmt F, int NT, Qwen4HcEntry E, int Reduction>
 __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
+    constexpr bool Reduces = Reduction >= 0;
     using Stage      = UpStage<F, 8 * NT>;
     using Run        = Entry<E>;
     constexpr int NB = 8 * NT, kPieces = S * kChannels / kPart; // a column's
@@ -734,7 +758,7 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
     };
     load();
     if constexpr (Reduces) {
-        reduce_columns<F>(a, stage);
+        reduce_columns<F, Reduction>(a, stage);
         if (stages()) { rs = stage.rstd[t][stream]; }
     }
 #pragma unroll 1
@@ -847,10 +871,20 @@ void launch(Params a, int bands, cudaStream_t stream) {
             kernel, a));
     };
     if constexpr (NT == 1 && kReducedColumns > 0) {
-        if (tokens <= kReducedColumns) { return up(std::true_type{}); }
+        if (tokens <= kReducedColumns) {
+            // Without K-quant unpacking, Init and Plain spend more time on
+            // this reduction with fixed splits. Keep those two layouts dynamic.
+            if constexpr (F != Fmt::Q8 || E == Qwen4HcEntry::Combine || E == Qwen4HcEntry::Widen) {
+                if (a.splits() == 4) return up(std::integral_constant<int, 4>{});
+            }
+            return up(std::integral_constant<int, 0>{});
+        }
     }
-    CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kReducers), 0, stream}, reduce_kernel, a));
-    up(std::false_type{});
+    const auto reduce = a.splits() == 1   ? reduce_kernel<1, kHasMin<F>>
+                        : a.splits() == 4 ? reduce_kernel<4, kHasMin<F>>
+                                          : reduce_kernel<0, kHasMin<F>>;
+    CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kReducers), 0, stream}, reduce, a));
+    up(std::integral_constant<int, -1>{});
 }
 
 template <Fmt F, int NT>

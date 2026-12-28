@@ -7,6 +7,8 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <span>
+#include <variant>
 
 namespace ninferno::ops {
 
@@ -102,5 +104,60 @@ void kv_cache_append_prefix(const Tensor& k, const Tensor& v, const Tensor& posi
                             const Tensor& counts, const Tensor& lanes,
                             KVCacheAppendPrefixExecutionEnvelope envelope,
                             CyclicKVCacheLayerView cache, cudaStream_t stream);
+
+/**
+ * Unprepared columns for an eight-head BF16 prefix (D = 64 or 128) or Int8Group64
+ * prefix (D = 128).
+ * k/v are BF16 [8*D,T*B], dense within each column with aligned 16-byte pitches.
+ * k_norm is BF16 [D]. Dense uses BF16 cache storage, optional BF16 [8*D] biases
+ * and FP32 inv_freq [D/2].
+ * For each live column, add the biases, apply per-head RMSNorm to K with gain k_norm,
+ * then rotate its two halves as in dense_qkv_prepare at the supplied position. Both
+ * outputs round to BF16 before the ordinary prefix append (including V's saturating
+ * conversion to FP16 for BF16 storage).
+ *
+ * Int8Group64 uses the D128 draft transforms with no biases or inv_freq, a pair-aligned
+ * k_norm and rotary_scale = 1. Round K immediately after RMSNorm. DraftRope then applies
+ * full-head theta=1e7 RoPE and rounds K to BF16 again. DraftFold leaves K unrotated.
+ * Encode both streams with the represented FP16 scales and signed codes defined above.
+ * Layout, count, aliasing and frontier contracts are as above.
+ */
+struct KVCachePrefixProjection {
+    enum class Transform { Dense, DraftRope, DraftFold };
+    Tensor k, v;
+    Tensor k_bias, v_bias;
+    Tensor k_norm, inv_freq;
+    float eps;
+    float rotary_scale;
+    Transform transform = Transform::Dense;
+};
+
+void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor& positions,
+                            const Tensor& counts, const Tensor& table_rows,
+                            KVCacheAppendPrefixExecutionEnvelope envelope,
+                            PagedKVBatchLayerView cache, cudaStream_t stream);
+
+void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor& positions,
+                            const Tensor& counts, const Tensor& lanes,
+                            KVCacheAppendPrefixExecutionEnvelope envelope,
+                            CyclicKVCacheLayerView cache, cudaStream_t stream);
+
+/**
+ * Submit 2..8 disjoint BF16 layer destinations sharing head width,
+ * positions and commit counts. Ring layers read lanes and paged layers read table_rows.
+ * Only selectors used by the group are required. The host descriptors are consumed
+ * during the call, including during graph capture. Cross-layer reads may be shared,
+ * but no layer may write a region used by another layer.
+ */
+inline constexpr int kMaxProjectedPrefixLayers = 8;
+
+struct KVCachePrefixLayer {
+    KVCachePrefixProjection source;
+    std::variant<CyclicKVCacheLayerView, PagedKVBatchLayerView> cache;
+};
+
+void kv_cache_append_prefix(std::span<const KVCachePrefixLayer> layers, const Tensor& positions,
+                            const Tensor& counts, const Tensor& lanes, const Tensor& table_rows,
+                            KVCacheAppendPrefixExecutionEnvelope envelope, cudaStream_t stream);
 
 } // namespace ninferno::ops

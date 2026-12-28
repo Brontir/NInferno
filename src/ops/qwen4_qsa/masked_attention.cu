@@ -1,5 +1,5 @@
-// ninferno::ops - Qwen4 QSA attention through the dense BF16 causal kernels with the selection's
-// per-row block bitmap as a key mask (M2a): any width, prefill included.
+// ninferno::ops - Qwen4 QSA attention through the dense kernels with the selection's per-row
+// block bitmap as a key mask, or through the sparse kernels over the selected blocks only.
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/qwen4_qsa.h"
 #include "ninferno/ops/sigmoid_mul.h"
@@ -214,7 +214,7 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     }
     if (invariant_routes_active())
         throw std::invalid_argument(std::string(op) + ": not under the invariant route profile");
-    (void)rows_view(rows, width, batch, op);
+    const auto r = rows_view(rows, width, batch, op);
     const auto s = selection_view(selection, width, batch, op);
     if (static_cast<std::int64_t>(envelope.max_visible_keys) > selection.max_keys)
         throw std::invalid_argument(std::string(op) +
@@ -236,6 +236,20 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     const cudaStream_t stream = execution.stream;
     kv_cache_append_batch_launch(k, v, rows.positions, rows.valid_columns, rows.table_rows, cache,
                                  stream);
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    // AQ: two rows' union takes at most twice a row's blocks. Four warps repeat QK and
+    // divide PV, at most five rows' worth of products. Leave room for scattered page reads
+    // and for enough pairs (two CTAs each) to fill the board.
+    constexpr int kKeysPerRow = (kTopPools + 1) * kPool;
+    if (batch == 1 && width >= 512 &&
+        std::int64_t(envelope.max_visible_keys) * 2 - width >= 48 * kKeysPerRow) {
+        bf16_pair_attention_cached(q, r, s, cache, out, stream);
+        if (gate) sigmoid_mul(*gate, out, stream);
+        return;
+    }
+#else
+    (void)r;
+#endif
     const CausalKeyBlockMask mask{s.row_blocks, s.words};
     const auto plan =
         make_bf16_kv_causal_plan(16, 2, width, batch, envelope, execution.multiprocessor_count);

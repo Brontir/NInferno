@@ -65,29 +65,31 @@ int q5_a16_conformance() {
     failures += run_shape("Q5_A16", ActivationCompute::A16, make_q5_g64_fp16_weight,
                           {7168, 5120, 163U, Comparison::Sampled, false, kN7168K5120});
 
-    constexpr std::array kN5120K6144Full{graph(1),  graph(4),  graph(7),  graph(13),  graph(24),
-                                         graph(40), graph(56), graph(80), graph(144), graph(193)};
+    constexpr std::array kN5120K6144Full{graph(1),   graph(4),   graph(7),   graph(13),
+                                         graph(24),  graph(40),  graph(56),  graph(80),
+                                         graph(144), graph(191), graph(192), graph(193)};
     failures += run_shape("Q5_A16", ActivationCompute::A16, make_q5_g64_fp16_weight,
                           {5120, 6144, 169U, Comparison::Full, true, kN5120K6144Full});
 
-    constexpr std::array kN5120K6144{a16(2),   a16(3),   a16(5),   a16(8),    a16(9),   a16(15),
-                                     a16(16),  a16(17),  a16(31),  a16(32),   a16(33),  a16(47),
-                                     a16(48),  a16(49),  a16(63),  a16(64),   a16(65),  a16(127),
-                                     a16(128), a16(129), a16(159), a16(160),  a16(161), a16(255),
-                                     a16(256), a16(257), a16(512), a16(1024), a16(2048)};
+    constexpr std::array kN5120K6144{
+        a16(2),   a16(3),   a16(5),   a16(8),   a16(9),   a16(15),   a16(16),  a16(17),
+        a16(31),  a16(32),  a16(33),  a16(47),  a16(48),  a16(49),   a16(63),  a16(64),
+        a16(65),  a16(127), a16(128), a16(129), a16(159), a16(160),  a16(161), a16(191),
+        a16(192), a16(255), a16(256), a16(257), a16(512), a16(1024), a16(2048)};
     failures += run_shape("Q5_A16", ActivationCompute::A16, make_q5_g64_fp16_weight,
                           {5120, 6144, 169U, Comparison::Sampled, false, kN5120K6144});
 
-    constexpr std::array kN5120K17408Full{graph(1),  graph(4),  graph(7),  graph(13),  graph(20),
-                                          graph(28), graph(40), graph(80), graph(144), graph(193)};
+    constexpr std::array kN5120K17408Full{graph(1),   graph(4),   graph(7),   graph(13),
+                                          graph(20),  graph(28),  graph(40),  graph(80),
+                                          graph(144), graph(191), graph(192), graph(193)};
     failures += run_shape("Q5_A16", ActivationCompute::A16, make_q5_g64_fp16_weight,
                           {5120, 17408, 175U, Comparison::Full, true, kN5120K17408Full});
 
-    constexpr std::array kN5120K17408{a16(2),   a16(3),   a16(5),   a16(8),    a16(9),   a16(15),
-                                      a16(16),  a16(17),  a16(23),  a16(24),   a16(25),  a16(31),
-                                      a16(32),  a16(33),  a16(47),  a16(48),   a16(49),  a16(127),
-                                      a16(128), a16(129), a16(159), a16(160),  a16(161), a16(255),
-                                      a16(256), a16(257), a16(512), a16(1024), a16(2048)};
+    constexpr std::array kN5120K17408{
+        a16(2),   a16(3),   a16(5),   a16(8),   a16(9),   a16(15),   a16(16),  a16(17),
+        a16(23),  a16(24),  a16(25),  a16(31),  a16(32),  a16(33),   a16(47),  a16(48),
+        a16(49),  a16(127), a16(128), a16(129), a16(159), a16(160),  a16(161), a16(191),
+        a16(192), a16(255), a16(256), a16(257), a16(512), a16(1024), a16(2048)};
     failures += run_shape("Q5_A16", ActivationCompute::A16, make_q5_g64_fp16_weight,
                           {5120, 17408, 175U, Comparison::Sampled, false, kN5120K17408});
 

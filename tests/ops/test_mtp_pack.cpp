@@ -1,4 +1,5 @@
 #include "ninferno/ops/mtp_pack.h"
+#include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
 
 #include <cstddef>
@@ -20,6 +21,38 @@ std::vector<std::uint16_t> bit_pattern(std::size_t count, std::uint32_t seed) {
         values[i] = static_cast<std::uint16_t>((state >> 16) ^ static_cast<std::uint32_t>(i));
     }
     return values;
+}
+
+int norm_pack_case(int d, int t) {
+    constexpr float eps = 1.e-6f;
+    const auto n        = std::size_t(d) * t;
+    std::vector<float> x(n), y(n), w(d), g(d);
+    fill_uniform(x, 667, -1.f, 1.f);
+    fill_uniform(y, 669, -1.f, 1.f);
+    fill_uniform(w, 671, -1.f, 1.f);
+    fill_uniform(g, 673, -1.f, 1.f);
+    auto dx = to_device_bf16(x), dy = to_device_bf16(y);
+    auto dw = to_device_bf16(w), dg = to_device_bf16(g);
+    GuardedDeviceBuffer scratch(4 * n), reference(4 * n), output(4 * n);
+    output.fill(0xcd);
+    Tensor emb(dx.p, DType::BF16, {d, t}), hidden(dy.p, DType::BF16, {d, t});
+    Tensor eg(dw.p, DType::BF16, {d}), hg(dg.p, DType::BF16, {d});
+    Tensor both(scratch.data(), DType::BF16, {d, 2 * t});
+    Tensor e = both.slice(1, 0, t), h = both.slice(1, t, t);
+    Tensor out(output.data(), DType::BF16, {2 * d, t}),
+        ref(reference.data(), DType::BF16, {2 * d, t});
+    Tensor alias = both.view({2 * d, t});
+    if (ops::try_mtp_norm_pack(emb, hidden, eg, hg, 0.f, out, nullptr)) return 1;
+    if (ops::try_mtp_norm_pack(e, h, eg, hg, eps, alias, nullptr)) return 1;
+    ops::rmsnorm(emb, eg, eps, true, e, nullptr);
+    ops::rmsnorm(hidden, hg, eps, true, h, nullptr);
+    ops::mtp_pack_fc_input(e, h, ref, nullptr);
+    if (!ops::try_mtp_norm_pack(emb, hidden, eg, hg, eps, out, nullptr)) return 1;
+    cuda_synchronize();
+    const auto label = "mtp_norm_pack D=" + std::to_string(d) + " T=" + std::to_string(t);
+    return verify_exact(label.c_str(), from_device<std::uint16_t>(output.data(), 2 * n),
+                        from_device<std::uint16_t>(reference.data(), 2 * n)) +
+           output.verify_guards(label.c_str());
 }
 
 int pack_case(std::int32_t hidden, std::int32_t tokens) {
@@ -68,10 +101,10 @@ int pack_case(std::int32_t hidden, std::int32_t tokens) {
     return failures;
 }
 
-int split_case(std::int32_t tokens) {
-    constexpr std::int32_t kInputRows = 14336;
-    constexpr std::int32_t kQueryRows = 6144;
-    constexpr std::int32_t kKvRows    = 1024;
+int split_case(std::int32_t tokens, int dim = 256, int q_heads = 24, int kv_heads = 4) {
+    const int kQueryRows = dim * q_heads;
+    const int kKvRows    = dim * kv_heads;
+    const int kInputRows = 2 * (kQueryRows + kKvRows);
     const auto input = bit_pattern(static_cast<std::size_t>(kInputRows) * tokens, 0x2468'ace0u);
     std::vector<std::uint16_t> expected_query(static_cast<std::size_t>(kQueryRows) * tokens);
     std::vector<std::uint16_t> expected_key(static_cast<std::size_t>(kKvRows) * tokens);
@@ -105,15 +138,16 @@ int split_case(std::int32_t tokens) {
     device_value.fill(0xcd);
 
     Tensor input_tensor(device_input.data(), DType::BF16, {kInputRows, tokens});
-    Tensor query_tensor(device_query.data(), DType::BF16, {256, 24, tokens});
-    Tensor key_tensor(device_key.data(), DType::BF16, {256, 4, tokens});
-    Tensor gate_tensor(device_gate.data(), DType::BF16, {256, 24, tokens});
-    Tensor value_tensor(device_value.data(), DType::BF16, {256, 4, tokens});
+    Tensor query_tensor(device_query.data(), DType::BF16, {dim, q_heads, tokens});
+    Tensor key_tensor(device_key.data(), DType::BF16, {dim, kv_heads, tokens});
+    Tensor gate_tensor(device_gate.data(), DType::BF16, {dim, q_heads, tokens});
+    Tensor value_tensor(device_value.data(), DType::BF16, {dim, kv_heads, tokens});
     ops::mtp_split_attn_in(input_tensor, query_tensor, key_tensor, gate_tensor, value_tensor,
                            nullptr);
     cuda_synchronize();
 
-    const std::string label = "mtp_split_attn_in T=" + std::to_string(tokens);
+    const std::string label = "mtp_split_attn_in Q=" + std::to_string(q_heads) +
+                              " K=" + std::to_string(kv_heads) + " T=" + std::to_string(tokens);
     int failures            = 0;
     failures += verify_exact((label + " query").c_str(),
                              from_device<std::uint16_t>(device_query.data(), expected_query.size()),
@@ -146,15 +180,30 @@ int main() {
     }
 
     int failures = 0;
+    for (int d : {1024, 2048, 2304, 3072, 4096, 5120, 6144, 8192}) {
+        failures += norm_pack_case(d, 1);
+        failures += norm_pack_case(d, 17);
+    }
     failures += pack_case(5120, 1);
     failures += pack_case(5120, 6);
     failures += pack_case(5120, 48);
     failures += pack_case(2048, 1);
     failures += pack_case(2048, 6);
     failures += pack_case(2048, 48);
+    failures += split_case(1, 256, 16, 2);
+    failures += split_case(37, 256, 16, 2);
+    failures += split_case(73, 256, 32, 8);
+    failures += split_case(3, 256, 7, 3); // scalar fallback
     failures += split_case(1);
     failures += split_case(6);
     failures += split_case(48);
+    failures += split_case(7, 128, 32, 4);
+    failures += split_case(3, 24, 5, 1);    // partial last vector tile
+    failures += split_case(2, 15, 3, 1);    // unaligned segment boundaries
+    failures += split_case(65536, 8, 1, 1); // exceeds grid.y
+    failures += pack_case(2049, 3);
+    failures += pack_case(1032, 9);
+    failures += pack_case(8, 65536);
     std::cout << (failures ? "FAIL" : "OK") << " mtp_pack\n";
     return failures ? 1 : 0;
 }

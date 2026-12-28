@@ -269,8 +269,80 @@ void gated_delta_net(const Tensor& q, const Tensor& k, const Tensor& v, const Te
                                   q.ne[2],
                                   scale,
                                   ssm_state_out.dtype};
-    chunked::launch_prepare(args, qk, control, normalize_qk, execution.stream);
+    chunked::launch_prepare(args, qk, control, normalize_qk, execution);
     chunked::launch_recurrence(args, qk, control, execution);
+}
+
+namespace {
+
+bool gdp_tensor(const Tensor& x, DType dtype, int d, int n = 1, int t = 1, int b = 1) {
+    return x.dtype == dtype && x.data && x.ne[0] == d && x.ne[1] == n && x.ne[2] == t &&
+           x.ne[3] == b && x.is_contiguous();
+}
+
+bool valid_gdp_planes(const GdpPlanes& in, const Tensor& states, const Tensor& slots,
+                      const Tensor& out) {
+    const int h = in.q.ne[1], t = in.q.ne[2], b = slots.ne[0];
+    if (h <= 0 || t <= 0 || b < 1 || b > 8 || t % b != 0 || states.ne[3] <= 0 ||
+        !std::isfinite(in.scale) || !(in.scale > 0))
+        return false;
+    if (!gdp_tensor(in.g, DType::FP32, h, t) || !gdp_tensor(in.beta, DType::FP32, h, t) ||
+        !gdp_tensor(slots, DType::I32, b) ||
+        !gdp_tensor(states, DType::FP32, 128, 128, h, states.ne[3]) ||
+        !aligned_to(states.data, 16) || !gdp_tensor(out, DType::BF16, 128, h, t) ||
+        overlaps(states, out) || overlaps(slots, out) || overlaps(in.g, out) ||
+        overlaps(in.beta, out) || overlaps(slots, states) || overlaps(in.g, states) ||
+        overlaps(in.beta, states))
+        return false;
+    for (const Tensor* x : {&in.q, &in.k, &in.v}) {
+        if (!gdp_tensor(*x, DType::BF16, 128, h, t) || !aligned_to(x->data, 8) ||
+            overlaps(*x, out) || overlaps(*x, states))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool try_gdp_decode(const GdpPlanes& in, Tensor& states, const Tensor& slots, Tensor& out,
+                    cudaStream_t stream) {
+    if (!valid_gdp_planes(in, states, slots, out)) return false;
+    const int steps = in.q.ne[2] / slots.ne[0];
+    if (steps < 2 || steps > 8) return false;
+    detail::gated_delta_net::launch_gdp_decode(in, states, slots, out, stream);
+    return true;
+}
+
+bool try_gdp_verify(const GdpPlanes& in, const Tensor& states, const Tensor& slots, int steps,
+                    int value_dim, Tensor& out, cudaStream_t stream) {
+    if (!valid_gdp_planes(in, states, slots, out)) return false;
+    const int batch = slots.ne[0], n = in.q.ne[2] / batch;
+    // The full recurrence switches to its staged or wave-parallel
+    // kernel beyond six columns. Only compete there when multiple
+    // sequences and at least half the padded state can be skipped.
+    if (steps < 2 || steps > 4 || n % steps != 0 || n < 2 * steps || n >= 16 || value_dim < 8 ||
+        value_dim > 128 || value_dim % 8 != 0 || !takes_recurrent_path(n) ||
+        (n > 6 && (batch == 1 || value_dim > 64)))
+        return false;
+    detail::gated_delta_net::launch_gdp_verify(in, states, slots, steps, value_dim, out, stream);
+    return true;
+}
+
+bool try_gdp_commit(const Tensor& k, const Tensor& v, const Tensor& g, const Tensor& beta,
+                    const Tensor& source, Tensor& destination, cudaStream_t stream) {
+    const int h = k.ne[1], t = k.ne[2];
+    if (h <= 0 || t < 2 || t > 6 || !takes_recurrent_path(t) ||
+        !gdp_tensor(k, DType::BF16, 128, h, t) || !aligned_to(k.data, 8) ||
+        !gdp_tensor(v, DType::BF16, 128, h, t) || !gdp_tensor(g, DType::FP32, h, t) ||
+        !gdp_tensor(beta, DType::FP32, h, t) || !gdp_tensor(source, DType::FP32, 128, 128, h) ||
+        !aligned_to(source.data, 16) || !gdp_tensor(destination, DType::FP32, 128, 128, h) ||
+        !aligned_to(destination.data, 16) ||
+        (source.data != destination.data && overlaps(source, destination)) ||
+        overlaps(destination, k) || overlaps(destination, v) || overlaps(destination, g) ||
+        overlaps(destination, beta))
+        return false;
+    detail::gated_delta_net::launch_gdp_commit(k, v, g, beta, source, destination, stream);
+    return true;
 }
 
 } // namespace ninferno::ops

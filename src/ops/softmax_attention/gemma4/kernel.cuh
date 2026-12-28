@@ -181,7 +181,8 @@ inline constexpr bool kGemma4VoltaHmma = gemma4_arch_facts(kGemma4BuildArch).vol
 
 // One tile of geometry Geo, WR warp rows and Bc keys, as the build of architecture `Arch` compiles
 // it (the kernels: the build's own).
-template <class Geo, int WR, int Bc, bool Fp8 = false, int Arch = kGemma4BuildArch>
+template <class Geo, int WR, int Bc, bool Fp8 = false, int Arch = kGemma4BuildArch,
+          bool Compact = false>
 struct Gemma4Tile {
     static constexpr Gemma4ArchFacts ArchFacts = gemma4_arch_facts(Arch);
     static constexpr int Warps      = WR * Geo::WC;
@@ -189,7 +190,10 @@ struct Gemma4Tile {
     static constexpr int Br         = 16 * WR;
     // FP8 rows at D = 512 reach both MMAs straight from their codes (the kernel's KDirect and
     // VDirect): the tile holds the codes alone, half the bytes of a BF16 tile.
-    static constexpr bool CodesOnly = Fp8 && ArchFacts.fp8_hardware && Geo::D >= 512;
+    // With a single warp row the D256 partial uses both direct readers.
+    // The full tile remains the planner's basis, including its split count.
+    static constexpr bool CodesOnly =
+        Fp8 && ArchFacts.fp8_hardware && (Geo::D >= 512 || (Compact && WR == 1 && Geo::D == 256));
     static constexpr int PlaneBytes = Bc * Geo::D * (CodesOnly ? 1 : 2); // one K or V tile
     static constexpr int CodeOffset = CodesOnly ? 0 : PlaneBytes / 2;    // FP8 codes in a plane
     // Slice-partial score exchange; a 128-wide head (one warp column) needs none.
@@ -369,10 +373,12 @@ inline constexpr int kGemma4ChainMinTiles = 64;
 
 // thin_decode.cu compiles the kernel a second time, under a name and a register bound of its own.
 #if defined(NINFERNO_GEMMA4_THIN_DECODE)
-template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false>
+template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false,
+          bool Compact = false>
 __global__ __maxnreg__(208) void gemma4_attention_thin_kernel(const Gemma4AttentionArgs args) {
 #else
-template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false>
+template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false,
+          bool Compact = false>
 __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     void gemma4_attention_kernel(const Gemma4AttentionArgs args) {
 #endif
@@ -380,7 +386,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     constexpr bool Beside = Partial && Geo::D >= detail::kGemma4PlacesHeadDim;
     const Gemma4BatchRow row_ =
         gemma4_batch_row(args, Partial ? static_cast<int>(blockIdx.z) / args.kv_heads : 0, Geo::D);
-    using Tile               = Gemma4Tile<Geo, WR, Bc, Fp8>;
+    using Tile               = Gemma4Tile<Geo, WR, Bc, Fp8, kGemma4BuildArch, Compact>;
     constexpr int D          = Geo::D;
     constexpr int WC         = Geo::WC;
     constexpr int Threads    = Tile::Threads;
@@ -398,12 +404,17 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // widens its own copy there, which the wide rows pay for (RTX 5090, T=2048 at 32K: 26B full
     // 21.2 -> 19.5 ms, 31B full 39.9 -> 37.2, sliding 272 -> 262 us), while D = 64 (gpt-oss)
     // lost 6 % and keeps the shared-memory widening.
-    constexpr bool KDirect = Fp8 && kGemma4Fp8Hardware && D >= 256;
+    constexpr bool KDirect =
+        Fp8 && kGemma4Fp8Hardware && (D >= 256 || (Partial && WR == 1 && D == 128));
+    // A single warp row reuses no V expansion across rows of warps.
+    // Decode its D128 and D256 operands in registers as well. Keep the
+    // original planner arithmetic so launch plans remain identical.
     // V likewise (value_tile) at D = 512: each pair of output n-tiles takes the even and the odd
     // head dims of a 16-dim chunk, so the epilogue writes four adjacent dims per lane (26B full
     // 19.7 -> 19.0 ms, 31B full 37.2 -> 36.2); the D = 256 sliding layers lost 6 % and keep it.
-    constexpr bool VDirect = Fp8 && kGemma4Fp8Hardware && D >= 512;
-    static_assert(Tile::CodesOnly == (KDirect && VDirect),
+    constexpr bool VDirect =
+        Fp8 && kGemma4Fp8Hardware && (D >= 512 || (Partial && WR == 1 && D >= 128));
+    static_assert(!Tile::CodesOnly || (KDirect && VDirect),
                   "a codes-only tile is read only directly");
     constexpr bool Volta = Tile::Volta;
     static_assert(!Volta || (!KDirect && !VDirect));
@@ -544,14 +555,14 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         const bool valid         = row >= 0 && row < row_end;
         const int token          = group.token(row);
         const int head           = kv_head * G + group.member(row);
-        // FP8 K tiles reach the MMA as each lane's four consecutive head dims 4 * tig .. + 3 of a
-        // 16-dim step (one 32-bit word of codes), so the contraction runs over the step's dims in
-        // the order (4t, 4t+1 | 4t+2, 4t+3) instead of (2t, 2t+1 | 2t+8, 2t+9): Q takes the same
-        // order, and every product of the dot product is the same.
+        // Direct FP8 K tiles at D >= 256 reach the MMA as each lane's four consecutive head dims 4
+        // * tig .. + 3 of a 16-dim step (one 32-bit word of codes), so the contraction runs over
+        // the step's dims in the order (4t, 4t+1 | 4t+2, 4t+3) instead of (2t, 2t+1 | 2t+8, 2t+9):
+        // Q takes the same order, and every product of the dot product is the same.
         const __nv_bfloat16* src = row_.q +
                                    (static_cast<std::int64_t>(token) * args.q_heads + head) * D +
-                                   wc * Geo::Slice + (KDirect ? 4 : 2) * tig;
-        constexpr int kHi = KDirect ? 2 : 8;
+                                   wc * Geo::Slice + (KDirect && D >= 256 ? 4 : 2) * tig;
+        constexpr int kHi = KDirect && D >= 256 ? 2 : 8;
 #pragma unroll
         for (int ks = 0; ks < KS; ++ks) {
             qf[ks][r] =
@@ -655,11 +666,23 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         const int valid_rows = min(Bc, range_hi - k0);
         // The tile's rows from this one on are the call's own, in their own storage.
         const int own_from  = !Partial && args.call_k != nullptr ? p0 - k0 : Bc;
-        const int slot0     = k0 % capacity;
+        // A decode tile spans at most two pages. Resolve its two
+        // origins once, without indexing a page past the live end.
+        int slot0 = k0 % capacity, tail = 0;
+        constexpr int Page       = 1 << detail::kGemma4PageTokensLog2;
+        const int first          = Page - (k0 & (Page - 1));
+        constexpr bool TilePages = Partial && Bc <= Page;
+        if (TilePages && table != nullptr) {
+            slot0 = detail::gemma4_kv_page_slot(table, k0);
+            if (first < valid_rows) tail = detail::gemma4_kv_page_slot(table, k0 + first) - first;
+        }
         const int own_slot0 = own_from < Bc ? k0 % args.call_capacity : 0;
         // Where a row lies: its slot there, as rows from the start of the KV head's plane.
         const auto slot_of = [&](int row) {
-            if (table != nullptr) { return detail::gemma4_kv_page_slot(table, k0 + row); }
+            if (table != nullptr) {
+                return TilePages ? row + (row < first ? slot0 : tail)
+                                                         : detail::gemma4_kv_page_slot(table, k0 + row);
+            }
             const int rows = row >= own_from ? args.call_capacity : capacity;
             const int slot = (row >= own_from ? own_slot0 : slot0) + row;
             return slot >= rows ? slot - rows : slot;
@@ -683,7 +706,11 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 const int row    = chunk / RowChunks;
                 const int col    = chunk - row * RowChunks;
                 __nv_bfloat16* d = dst + row * D + ((col ^ (row & 7)) << 3);
-                if (row < valid_rows && row >= dead_rows) {
+                if constexpr (Partial && NINFERNO_HAS_CP_ASYNC) {
+                    const bool live    = row < valid_rows && row >= dead_rows;
+                    const auto* source = row_at(ring, own, live ? row : 0, D) + col * 8;
+                    cp_async_zfill<16, Cache::cg>(d, source, live ? 16 : 0);
+                } else if (row < valid_rows && row >= dead_rows) {
                     const __nv_bfloat16* source = row_at(ring, own, row, D) + col * 8;
                     if constexpr (Volta || kStagedF16) {
                         // Rounded to f16 once here, for every warp's MMA that reads it (Volta's
@@ -717,7 +744,11 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 unsigned char* d =
                     dst + row * D +
                     ((value_plane ? VDirect : KDirect) ? code_swizzle(row, col) : col) * 16;
-                if (row < valid_rows && row >= dead_rows) {
+                if constexpr (Partial && NINFERNO_HAS_CP_ASYNC) {
+                    const bool live = row < valid_rows && row >= dead_rows;
+                    cp_async_zfill<16, Cache::cg>(
+                        d, row_at(ring, own, live ? row : 0, D) + col * 16, live ? 16 : 0);
+                } else if (row < valid_rows && row >= dead_rows) {
                     cp_async<16, Cache::cg>(d, row_at(ring, own, row, D) + col * 16);
                 } else {
                     store_vec(d, make_int4(0, 0, 0, 0));
@@ -903,6 +934,22 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                         ldmatrix_x4(w0, w1, w2, w3,
                                     code_lane + static_cast<unsigned>(key * D +
                                                                       code_swizzle(key, col) * 16));
+                        // D128 formerly widened K in shared memory. Keep the
+                        // original dimension order inside each MMA, including
+                        // its reduction tree. Each four-lane group has words
+                        // [0..3], [4..7], [8..11], [12..15]. Lane t needs
+                        // pairs starting at 2t and 8+2t.
+                        if constexpr (D == 128) {
+                            const auto recode = [&](unsigned q) {
+                                const unsigned a = __shfl_sync(0xffffffffu, q, tig >> 1, 4);
+                                const unsigned b = __shfl_sync(0xffffffffu, q, 2 + (tig >> 1), 4);
+                                return __byte_perm(a, b, (tig & 1) ? 0x7632 : 0x5410);
+                            };
+                            w0 = recode(w0);
+                            w1 = recode(w1);
+                            w2 = recode(w2);
+                            w3 = recode(w3);
+                        }
                         const uint2 a = detail::gemma4_fp8x4_to_bf16(w0, kscale[2 * nt2]);
                         const uint2 b = detail::gemma4_fp8x4_to_bf16(w1, kscale[2 * nt2 + 1]);
                         const uint2 c = detail::gemma4_fp8x4_to_bf16(w2, kscale[2 * nt2]);
@@ -1331,8 +1378,15 @@ struct Gemma4CombineForm {
 };
 
 inline constexpr Gemma4CombineForm kGemma4CombineForms[] = {
-    {4, 12, 88}, {4, 16, 104}, {8, 16, 104}, {8, 24, 128}};
-inline constexpr int kGemma4CombineFormCount = 4;
+    // A compact merge carries the same eight chains on two warps. Four
+    // feature vectors per warp suffice for the entire small grid.
+    {2, 4, 80},
+    {4, 12, 88},
+    {4, 16, 104},
+    {8, 16, 104},
+    {8, 24, 128}};
+inline constexpr int kGemma4CombineFormCount =
+    static_cast<int>(sizeof(kGemma4CombineForms) / sizeof(kGemma4CombineForms[0]));
 inline constexpr int kGemma4CombineMostSplits =
     kGemma4CombineForms[kGemma4CombineFormCount - 1].splits();
 
@@ -1530,6 +1584,31 @@ __launch_bounds__(256) __global__
     const int head         = static_cast<int>(row - static_cast<std::int64_t>(token) * kv_heads);
     const int batch_row    = token / row_tokens;
     if (!detail::gemma4_kv_stores(kv, batch_row, token - batch_row * row_tokens)) { return; }
+    const int binding      = detail::gemma4_kv_binding(kv, batch_row);
+    const int slot         = detail::gemma4_kv_slot(kv, binding, positions[token]);
+    const std::int64_t dst = detail::gemma4_kv_plane_offset(kv, binding) +
+                             (static_cast<std::int64_t>(head) * kv.capacity + slot) * D + col * 8;
+    store_vec(cache_k + dst, load_vec<int4>(k + chunk * 8));
+    store_vec(cache_v + dst, load_vec<int4>(v + chunk * 8));
+}
+
+// BF16 short calls with one column per block.
+template <int D>
+__launch_bounds__(256) __global__
+    void gemma4_kv_column_kernel(const __nv_bfloat16* __restrict__ k,
+                                 const __nv_bfloat16* __restrict__ v,
+                                 const std::int32_t* __restrict__ positions,
+                                 __nv_bfloat16* __restrict__ cache_k,
+                                 __nv_bfloat16* __restrict__ cache_v, std::int32_t row_tokens,
+                                 detail::Gemma4KvAddress kv) {
+    constexpr int RowChunks = D / 8;
+    // A CTA is exactly one column. No inputs are touched past stored.
+    const int batch_row = blockIdx.y;
+    const int token     = batch_row * row_tokens + blockIdx.x;
+    const int head      = threadIdx.x / RowChunks;
+    const int col       = threadIdx.x % RowChunks;
+    const auto chunk    = static_cast<std::int64_t>(token) * blockDim.x + threadIdx.x;
+    if (!detail::gemma4_kv_stores(kv, batch_row, static_cast<int>(blockIdx.x))) { return; }
     const int binding      = detail::gemma4_kv_binding(kv, batch_row);
     const int slot         = detail::gemma4_kv_slot(kv, binding, positions[token]);
     const std::int64_t dst = detail::gemma4_kv_plane_offset(kv, binding) +

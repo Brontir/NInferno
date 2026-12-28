@@ -35,6 +35,7 @@
 #include <cuda_fp16.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -1474,6 +1475,9 @@ __device__ __forceinline__ float entry_value(const EntryNormParams& p, int t, in
 
 // R' (written unless Plain), the 1/rms of each stream, BF16 gamma * R' / rms: a CTA a stream a
 // column.
+// Cache the residual where a lane's complete tile fits in eight registers.
+// Keep the original streaming loop for wider inputs.
+template <int Rounds, int Entry>
 __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParams p) {
     // A CTA a (stream, column), four consecutive channels a thread a pass.
     __shared__ float part[kNormThreads / 32];
@@ -1482,11 +1486,21 @@ __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParam
     pdl::wait_for_dependencies();
     const int s = blockIdx.x, t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const long long base = static_cast<long long>(t) * S * p.hidden + s * p.hidden;
-    float ss             = 0.0F;
-    for (int c = 4 * tid; c < p.hidden; c += 4 * kNormThreads) {
+    if constexpr (Entry >= 0) p.entry = Entry;
+    float ss = 0.0F;
+    float4 retained[Rounds ? Rounds : 1], weights[Rounds ? Rounds : 1];
+
+    for (int c = 4 * tid, i = 0; Rounds ? i < Rounds : c < p.hidden; c += 4 * kNormThreads, ++i) {
+        if constexpr (Rounds > 0) {
+            if (c >= p.hidden) continue;
+        }
         float r[4];
 #pragma unroll
         for (int j = 0; j < 4; ++j) { r[j] = entry_value(p, t, s, c + j); }
+        if constexpr (Rounds > 0) {
+            weights[i]  = *reinterpret_cast<const float4*>(p.gamma + s * p.hidden + c);
+            retained[i] = make_float4(r[0], r[1], r[2], r[3]);
+        }
         if (p.res_out != nullptr) {
             *reinterpret_cast<float4*>(p.res_out + base + c) = make_float4(r[0], r[1], r[2], r[3]);
         }
@@ -1505,17 +1519,61 @@ __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParam
     __syncthreads();
     const float* res = p.res_out != nullptr ? p.res_out : p.res_in;
     const float rs   = rstd_s;
-    for (int c = 4 * tid; c < p.hidden; c += 4 * kNormThreads) {
-        const float4 r    = *reinterpret_cast<const float4*>(res + base + c);
-        const float4 g    = *reinterpret_cast<const float4*>(p.gamma + s * p.hidden + c);
+    for (int c = 4 * tid, i = 0; Rounds ? i < Rounds : c < p.hidden; c += 4 * kNormThreads, ++i) {
+        if constexpr (Rounds > 0) {
+            if (c >= p.hidden) continue;
+        }
+        const float4 r = Rounds ? retained[i] : *reinterpret_cast<const float4*>(res + base + c);
+        const float4 g =
+            Rounds ? weights[i] : *reinterpret_cast<const float4*>(p.gamma + s * p.hidden + c);
         const unsigned w0 = bf16_pair(r.x * rs * g.x, r.y * rs * g.y);
         const unsigned w1 = bf16_pair(r.z * rs * g.z, r.w * rs * g.w);
         *reinterpret_cast<uint2*>(p.xn + base + c) = make_uint2(w0, w1);
     }
 }
 
+template <int Rounds>
+auto fixed_entry(int entry) {
+    switch (static_cast<Qwen4HcEntry>(entry)) {
+    case Qwen4HcEntry::Combine:
+        return entry_norm_kernel<Rounds, static_cast<int>(Qwen4HcEntry::Combine)>;
+    case Qwen4HcEntry::Init:
+        return entry_norm_kernel<Rounds, static_cast<int>(Qwen4HcEntry::Init)>;
+    case Qwen4HcEntry::Widen:
+        return entry_norm_kernel<Rounds, static_cast<int>(Qwen4HcEntry::Widen)>;
+    default:
+        return entry_norm_kernel<Rounds, static_cast<int>(Qwen4HcEntry::Plain)>;
+    }
+}
+
+void launch_entry(EntryNormParams p, int tokens, cudaStream_t stream) {
+    // Cache across the reduction only on small grids, where the extra
+    // registers do not constrain the number of resident blocks.
+    const auto kernel = tokens > 16 || tokens * S > device_class().sms ? entry_norm_kernel<0, -1>
+                        : p.hidden <= 4 * kNormThreads                 ? fixed_entry<1>(p.entry)
+                        : p.hidden <= 8 * kNormThreads                 ? fixed_entry<2>(p.entry)
+                                                                       : entry_norm_kernel<0, -1>;
+    CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream}, kernel, p));
+}
+
 // lo = silu(y / 4) (BF16), inject = y / 4 (FP32) from the down projection's BF16 [N, T]: its
 // first `rank` rows are the low rank, the rest (if any) the inject rows.
+template <bool Joined>
+__global__ void lo_contiguous_kernel(const __nv_bfloat16* y, int n, int rank, int tokens,
+                                     __nv_bfloat16* lo, float* inject) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const long long i  = blockIdx.x;
+    const long long at = Joined ? i * n + threadIdx.x : i * blockDim.x + threadIdx.x;
+    if (Joined ? threadIdx.x >= n : at >= static_cast<long long>(rank) * tokens) return;
+    const float v = __bfloat162float(y[at]) * (1.0F / S);
+    if (Joined && threadIdx.x >= rank) {
+        inject[i * S + threadIdx.x - rank] = v;
+    } else {
+        lo[Joined ? i * rank + threadIdx.x : at] = __float2bfloat16(v * sigmoidf_(v));
+    }
+}
+
 __global__ void lo_inject_kernel(const __nv_bfloat16* y, int n, int rank, int tokens,
                                  __nv_bfloat16* lo, float* inject) {
     pdl::trigger_dependents();
@@ -1587,6 +1645,22 @@ __global__ void combine_kernel(const float* res, const __nv_bfloat16* block, con
     out[idx]      = fmaf(2.0F * sigmoidf_(inject[t * S + s]), b, res[idx]);
 }
 
+// Only the carried BF16 channels survive this combine.
+__global__ void combine_bf16_kernel(const float* res, const __nv_bfloat16* block,
+                                    const float* inject, int hidden, int tokens,
+                                    __nv_bfloat16* out) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= hidden) return;
+    for (long long t = blockIdx.y; t < tokens; t += gridDim.y) {
+        const float b = __bfloat162float(block[t * hidden + c]);
+#pragma unroll
+        for (int s = 0; s < S; ++s) {
+            const auto i = t * S + s, at = i * hidden + c;
+            out[at] = __float2bfloat16_rn(fmaf(2.0F * sigmoidf_(inject[i]), b, res[at]));
+        }
+    }
+}
+
 __global__ void stream_mean_kernel(const float* res, int hidden, long long count,
                                    __nv_bfloat16* out) {
     const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -1597,6 +1671,40 @@ __global__ void stream_mean_kernel(const float* res, int hidden, long long count
 #pragma unroll
     for (int s = 1; s < S; ++s) { acc += x[static_cast<long long>(s) * hidden]; }
     out[idx] = __float2bfloat16(acc * (1.0F / S));
+}
+
+struct MeanOutput {
+    __nv_bfloat16* data;
+    std::int64_t column_stride;
+    std::int64_t lane_stride;
+    const std::int32_t* lanes;
+    const std::int32_t* valid;
+};
+
+// A Qwen4 feature tap reads only the mean. Grid Y selects the
+// column in a request, Z the request within a verification batch.
+template <bool Scatter>
+__global__ void combine_mean_kernel(const float* res, const __nv_bfloat16* block,
+                                    const float* inject, int hidden, int tokens, MeanOutput out) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= hidden) return;
+    for (long long t = blockIdx.y; t < tokens; t += gridDim.y) {
+        long long source = t, dest = t * out.column_stride + c;
+        if constexpr (Scatter) {
+            if (t >= out.valid[blockIdx.z]) return;
+            source += blockIdx.z * static_cast<long long>(tokens);
+            dest += out.lanes[blockIdx.z] * out.lane_stride;
+        }
+        const float b = __bfloat162float(block[source * hidden + c]);
+        float acc     = 0;
+#pragma unroll
+        for (int s = 0; s < S; ++s) {
+            const auto i  = source * S + s;
+            const float v = fmaf(2.0F * sigmoidf_(inject[i]), b, res[i * hidden + c]);
+            acc           = s == 0 ? v : acc + v;
+        }
+        out.data[dest] = __float2bfloat16(acc * (1.0F / S));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2230,14 +2338,20 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     e.gamma   = gamma;
     e.xn      = static_cast<__nv_bfloat16*>(xn.data);
     e.rstd    = rstd;
-    CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
-                                     entry_norm_kernel, e));
+    launch_entry(e, tokens, stream);
     linear(xn, weights.down, y, policy, workspace, stream);
     const long long ny = static_cast<long long>(weights.down.n) * tokens;
+    const bool joined =
+        weights.down.n != rank && weights.down.n <= 512 && tokens <= 2 * device_class().sms;
+    const auto lo_kernel  = weights.down.n == rank ? lo_contiguous_kernel<false>
+                            : joined               ? lo_contiguous_kernel<true>
+                                                   : lo_inject_kernel;
+    const auto lo_blocks  = joined ? unsigned(tokens) : unsigned((ny + 255) / 256);
+    const auto lo_threads = joined ? (weights.down.n + 31) / 32 * 32 : 256;
     CUDA_CHECK(
-        pdl::launch_dependent({dim3(static_cast<unsigned>((ny + 255) / 256)), dim3(256), 0, stream},
-                              lo_inject_kernel, static_cast<const __nv_bfloat16*>(y.data),
-                              weights.down.n, rank, tokens, static_cast<__nv_bfloat16*>(lo.data),
+        pdl::launch_dependent({dim3(lo_blocks), dim3(lo_threads), 0, stream}, lo_kernel,
+                              static_cast<const __nv_bfloat16*>(y.data), weights.down.n, rank,
+                              tokens, static_cast<__nv_bfloat16*>(lo.data),
                               inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr));
     if (weights.inject.data != nullptr) {
         CUDA_CHECK(pdl::launch_dependent(
@@ -2346,6 +2460,26 @@ void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Ten
     CUDA_CHECK(cudaGetLastError());
 }
 
+void qwen4_hc_combine_bf16(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
+                           Tensor& out, cudaStream_t stream) {
+    const char* op = "qwen4_hc_combine_bf16";
+    need(is_bf16(block_out) && block_out.ne[2] == 1 && block_out.ne[3] == 1, op,
+         "block_out must be BF16 [H, T]");
+    const int hidden = block_out.ne[0], tokens = block_out.ne[1];
+    const long long count = static_cast<long long>(S) * hidden * tokens;
+    need(is_f32(residual) && residual.numel() == count, op, "residual must be FP32 [4H, T]");
+    need(is_f32(inject) && inject.numel() == static_cast<long long>(S) * tokens, op,
+         "inject must be FP32 [4, T]");
+    need(is_bf16(out) && out.numel() == count, op, "out must be BF16 [4H, T]");
+    need(!overlaps(out, residual) && !overlaps(out, block_out) && !overlaps(out, inject), op,
+         "out must be disjoint from all inputs");
+    combine_bf16_kernel<<<dim3((hidden + 255u) / 256, std::min(tokens, 65535)), 256, 0, stream>>>(
+        static_cast<const float*>(residual.data), static_cast<const __nv_bfloat16*>(block_out.data),
+        static_cast<const float*>(inject.data), hidden, tokens,
+        static_cast<__nv_bfloat16*>(out.data));
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void qwen4_hc_stream_mean(const Tensor& residual, Tensor& out, cudaStream_t stream) {
     const char* op = "qwen4_hc_stream_mean";
     need(is_bf16(out) && out.ne[2] == 1 && out.ne[3] == 1, op, "out must be BF16 [H, T]");
@@ -2356,6 +2490,56 @@ void qwen4_hc_stream_mean(const Tensor& residual, Tensor& out, cudaStream_t stre
     stream_mean_kernel<<<static_cast<unsigned>((count + 255) / 256), 256, 0, stream>>>(
         static_cast<const float*>(residual.data), hidden, count,
         static_cast<__nv_bfloat16*>(out.data));
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void qwen4_hc_combine_mean(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
+                           Tensor& out, cudaStream_t stream, const Tensor* lanes,
+                           const Tensor* valid_columns) {
+    const char* op = "qwen4_hc_combine_mean";
+    need(is_bf16(block_out) && block_out.ne[2] == 1 && block_out.ne[3] == 1, op,
+         "block_out must be BF16 [H, T]");
+    const int hidden = block_out.ne[0], tokens = block_out.ne[1];
+    need(is_f32(residual) && residual.numel() == static_cast<long long>(S) * hidden * tokens, op,
+         "residual must be FP32 [4H, T]");
+    need(is_f32(inject) && inject.numel() == static_cast<long long>(S) * tokens, op,
+         "inject must be FP32 [4, T]");
+    const int width = out.ne[1], capacity = out.ne[2];
+    constexpr auto max = std::numeric_limits<std::int64_t>::max();
+    need(out.dtype == DType::BF16 && out.data != nullptr && out.ne[0] == hidden && width > 0 &&
+             capacity > 0 && out.ne[3] == 1 && out.nb[0] == 2 && out.nb[1] >= 2LL * hidden &&
+             out.nb[1] % 2 == 0 && out.nb[1] <= max / width && out.nb[2] >= width * out.nb[1] &&
+             out.nb[2] % 2 == 0 && out.nb[2] <= max / capacity,
+         op, "out must have non-overlapping BF16 columns of height H");
+    // Active windows can be slices along both the layer and width axes.
+    const std::size_t span = (capacity - 1) * out.nb[2] + (width - 1) * out.nb[1] + 2LL * hidden;
+    auto disjoint = [&](const Tensor& x) { return !overlaps(out.data, span, x.data, x.bytes()); };
+    need(disjoint(residual) && disjoint(block_out) && disjoint(inject), op,
+         "out must be disjoint from the inputs");
+    MeanOutput dst{static_cast<__nv_bfloat16*>(out.data), out.nb[1] / 2, out.nb[2] / 2, nullptr,
+                   nullptr};
+    const auto* res   = static_cast<const float*>(residual.data);
+    const auto* block = static_cast<const __nv_bfloat16*>(block_out.data);
+    const auto* gates = static_cast<const float*>(inject.data);
+    const auto tiles  = (hidden + 255u) / 256;
+    if (lanes || valid_columns) {
+        const int batch = tokens / width;
+        const auto row  = [&](const Tensor* x) {
+            return x && x->data && x->dtype == DType::I32 && x->ne[0] == batch &&
+                   x->numel() == batch && x->is_contiguous() && disjoint(*x);
+        };
+        need(batch > 0 && batch <= capacity && batch <= 65535 && batch * width == tokens &&
+                 row(lanes) && row(valid_columns),
+             op, "batch requires I32 lanes and valid_columns, one per row");
+        dst.lanes = static_cast<const std::int32_t*>(lanes->data);
+        dst.valid = static_cast<const std::int32_t*>(valid_columns->data);
+        combine_mean_kernel<true><<<dim3(tiles, std::min(width, 65535), batch), 256, 0, stream>>>(
+            res, block, gates, hidden, width, dst);
+    } else {
+        need(width == tokens && capacity == 1, op, "out must be BF16 [H, T]");
+        combine_mean_kernel<false><<<dim3(tiles, std::min(tokens, 65535)), 256, 0, stream>>>(
+            res, block, gates, hidden, tokens, dst);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -2375,8 +2559,7 @@ void qwen4_hc_group_rmsnorm(const Tensor& residual, const Tensor& weight, float 
     e.res_in = static_cast<const float*>(residual.data);
     e.gamma  = static_cast<const float*>(weight.data);
     e.xn     = static_cast<__nv_bfloat16*>(out.data);
-    CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
-                                     entry_norm_kernel, e));
+    launch_entry(e, tokens, stream);
 }
 
 } // namespace ninferno::ops

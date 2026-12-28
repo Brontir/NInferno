@@ -40,4 +40,43 @@ void layer_norm_launch(const Tensor& x, const Tensor& weight, const Tensor& bias
     CUDA_CHECK(cudaGetLastError());
 }
 
+void layer_norm_unshifted_launch(const Tensor& x, const Tensor& weight, float eps, Tensor& out,
+                                 cudaStream_t stream) {
+    constexpr int block = 256;
+    auto kernel         = x.ne[0] % block == 0 ? layer_norm_unshifted_kernel<block, false>
+                                               : layer_norm_unshifted_kernel<block, true>;
+    kernel<<<x.ne[1], block, 0, stream>>>(static_cast<const __nv_bfloat16*>(x.data),
+                                          static_cast<const __nv_bfloat16*>(weight.data),
+                                          static_cast<__nv_bfloat16*>(out.data), x.ne[0], eps);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void bias_residual_layer_norm_launch(Tensor& x, const Tensor& projected, const Tensor& branch_bias,
+                                     const Tensor& weight, const Tensor& bias, float eps,
+                                     Tensor& out, cudaStream_t stream) {
+    const auto run = [&]<int D, int Block>() {
+        constexpr int per = D == 1152 ? Block / 32 : 1;
+        const auto t      = x.ne[1];
+        const auto grid   = 1 + (t - 1) / per;
+        const auto input  = [](const Tensor& a) {
+            return static_cast<const __nv_bfloat16*>(a.data);
+        };
+        bias_residual_layer_norm_kernel<D, Block><<<grid, Block, 0, stream>>>(
+            static_cast<__nv_bfloat16*>(x.data), input(projected), input(branch_bias),
+            input(weight), input(bias), eps, static_cast<__nv_bfloat16*>(out.data), t);
+    };
+    switch (x.ne[0]) {
+    case 768:
+        run.template operator()<768, 256>();
+        break;
+    case 1024:
+        run.template operator()<1024, 256>();
+        break;
+    case 1152:
+        run.template operator()<1152, 64>();
+        break;
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail

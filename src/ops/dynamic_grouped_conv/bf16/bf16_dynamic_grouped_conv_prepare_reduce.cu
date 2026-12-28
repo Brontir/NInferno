@@ -4,51 +4,67 @@
 
 namespace ninferno::ops::detail {
 namespace {
-template <int Capacity>
-__global__ __launch_bounds__(Capacity * 16, 4) void dynamic_grouped_conv_prepare_reduce_kernel(
-    const __nv_bfloat16* base, const float* partial, __nv_bfloat16* prepared, __nv_bfloat16* finish,
-    int width, int batch_size, int splits) {
-    __shared__ float projected[4][Capacity];
-    __shared__ float normalized[Capacity][16];
-    const int tid = threadIdx.x, group = blockIdx.x, batch = blockIdx.y;
+// A tile covers four adjacent groups. Its coefficient reads cover
+// four consecutive FP32 values. Every normalized pair is staged
+// before any in-place writes, including the previous position's taps.
+constexpr int kTile = 4;
+
+template <int Capacity, int Splits>
+__global__ void
+dynamic_grouped_conv_prepare_reduce_kernel(const __nv_bfloat16* base, const float* partial,
+                                           __nv_bfloat16* prepared, __nv_bfloat16* finish,
+                                           int width, int batch_size) {
+    __shared__ float taps[2][Capacity][kTile];
+    __shared__ __nv_bfloat162 normalized[Capacity][kTile * 8];
+    const int tid    = threadIdx.x;
+    const int group0 = blockIdx.x * kTile;
+    const int col0   = blockIdx.y * width;
     const int tokens = width * batch_size;
-    if (tid < 4 * Capacity && tid % Capacity < width) {
-        const int coefficient = tid / Capacity, position = tid % Capacity,
-                  row = coefficient * 320 + group;
-        float sum     = 0;
-        for (int split = 0; split < splits; ++split)
-            sum += partial[(static_cast<std::int64_t>(split) * tokens + batch * width + position) *
-                               1280 +
-                           row];
-        projected[coefficient][position] = sum;
+    const int pos = tid / (8 * kTile), channel = tid % (8 * kTile);
+    const int h   = group0 * 8 + channel;
+    const int idx = (col0 + pos) * 2560 + h;
+    if (pos < width) normalized[pos][channel] = reinterpret_cast<__nv_bfloat162*>(prepared)[idx];
+    const int c = tid / (Capacity * kTile), p = tid / kTile % Capacity, g = tid % kTile;
+    if (c < 4 && p < width) {
+        float sum = 0;
+#pragma unroll
+        for (int s = 0; s < Splits; ++s)
+            sum += partial[((s * tokens + col0 + p) * 4 + c) * 320 + group0 + g];
+        if (c < 2)
+            taps[c][p][g] = sum;
+        else
+            finish[((col0 + p) * 2 + c - 2) * 320 + group0 + g] = __float2bfloat16_rn(sum);
     }
-    const int position = tid / 16, channel = tid % 16, hidden = group * 16 + channel;
-    const std::int64_t offset = static_cast<std::int64_t>(batch * width + position) * 5120 + hidden;
-    if (position < width) { normalized[position][channel] = __bfloat162float(prepared[offset]); }
     __syncthreads();
-    if (tid < 2 * Capacity && tid % Capacity < width) {
-        const int tap = tid / Capacity, pos = tid % Capacity;
-        finish[((batch * width + pos) * 2 + tap) * 320 + group] =
-            __float2bfloat16_rn(projected[2 + tap][pos]);
+    if (pos >= width) return;
+    const auto pair = [&](int i) {
+        return __bfloat1622float2(reinterpret_cast<const __nv_bfloat162*>(base)[i]);
+    };
+    const auto a = __bfloat1622float2(normalized[pos][channel]);
+    const auto b = pair(h);
+    const auto w = taps[0][pos][channel / 8];
+    float x = (b.x + w) * a.x, y = (b.y + w) * a.y;
+    if (pos > 0) {
+        const auto prev = __bfloat1622float2(normalized[pos - 1][channel]);
+        const auto z    = pair(h + 2560);
+        const auto v    = taps[1][pos][channel / 8];
+        x               = fmaf(z.x + v, prev.x, x);
+        y               = fmaf(z.y + v, prev.y, y);
     }
-    if (position < width) {
-        float value = (__bfloat162float(base[hidden]) + projected[0][position]) *
-                      normalized[position][channel];
-        if (position > 0)
-            value = fmaf(__bfloat162float(base[5120 + hidden]) + projected[1][position],
-                         normalized[position - 1][channel], value);
-        prepared[offset] = __float2bfloat16_rn(value);
-    }
+    reinterpret_cast<__nv_bfloat162*>(prepared)[idx] = __floats2bfloat162_rn(x, y);
 }
 
 template <int Capacity>
 void launch(DynamicConvPrepareRoute route, const Tensor& base, const float* partial,
             Tensor& prepared, Tensor& finish, cudaStream_t stream) {
-    const dim3 grid(320, prepared.ne[2]);
-    dynamic_grouped_conv_prepare_reduce_kernel<Capacity><<<grid, Capacity * 16, 0, stream>>>(
+    const dim3 grid(320 / kTile, prepared.ne[2]);
+    const auto kernel = route.split_k == 4
+                            ? dynamic_grouped_conv_prepare_reduce_kernel<Capacity, 4>
+                            : dynamic_grouped_conv_prepare_reduce_kernel<Capacity, 8>;
+    kernel<<<grid, Capacity * kTile * 8, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(base.data), partial,
         static_cast<__nv_bfloat16*>(prepared.data), static_cast<__nv_bfloat16*>(finish.data),
-        prepared.ne[1], prepared.ne[2], route.split_k);
+        prepared.ne[1], prepared.ne[2]);
     CUDA_CHECK(cudaGetLastError());
 }
 } // namespace

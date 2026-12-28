@@ -455,6 +455,9 @@ def pair_chip(pair: dict) -> str:
 
 def pair_of(tune: dict, manifest: dict, target: str, quant: str, weights: list[str]) -> dict:
     """The registry's pair for one tune (src/spec/pairs.h MeasuredPair)."""
+    # The same legacy suffix as spec::profile_from_json. --pair reads the tune directly.
+    if re.search(r", [1-9][0-9]* requests slowed by the board's heat\Z", tune.get("settings", "")):
+        raise SystemExit("thermal slowdown in saved timings, run spec-tune again after the board cools")
     shas = sorted(w.strip().lower() for w in weights if w.strip())
     if not shas or any(len(s) != 64 or any(c not in "0123456789abcdef" for c in s) for s in shas):
         raise SystemExit("--weights: the SHA-256 (64 hex) of every weight file")

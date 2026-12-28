@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
@@ -162,9 +163,13 @@ bool gguf_auxiliary_file(const std::string& file_name) {
 
 bool gguf_ngram_table(const std::string& file_name) {
     const std::string name = ascii_lower(file_name.substr(file_name.find_last_of('/') + 1));
-    return name.ends_with(".gguf") &&
-           (name.starts_with("ngram-") || name.starts_with("ngram.") ||
-            name.find("-ngram-") != std::string::npos || name.ends_with("-ngram.gguf"));
+    if (!name.ends_with(".gguf")) { return false; }
+    const auto named = [&](const std::string& word) {
+        return name.starts_with(word + "-") || name.starts_with(word + ".") ||
+               name.find("-" + word + "-") != std::string::npos ||
+               name.ends_with("-" + word + ".gguf");
+    };
+    return named("ngram") || named("engram");
 }
 
 namespace {
@@ -315,6 +320,18 @@ GgufFile parse(const std::byte* data, std::size_t size, std::uint64_t file_size,
 }
 
 } // namespace
+
+GgufFile join_gguf_parts(std::vector<GgufFile> parts) {
+    if (parts.empty()) { return {}; }
+    GgufFile out = std::move(parts.front());
+    for (std::size_t i = 1; i < parts.size(); ++i) {
+        out.tensors.insert(out.tensors.end(), std::make_move_iterator(parts[i].tensors.begin()),
+                           std::make_move_iterator(parts[i].tensors.end()));
+    }
+    const auto count = out.metadata.find("split.count");
+    if (count != out.metadata.end() && *count == parts.size()) { *count = 1; }
+    return out;
+}
 
 bool gguf_rotated(const GgufFile& file) {
     for (const auto& [key, value] : file.metadata.items()) {

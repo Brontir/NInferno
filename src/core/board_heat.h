@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -30,10 +31,18 @@ public:
 // The driver's, of a CUDA ordinal. Without NVML, or a card it does not know: never slowed.
 [[nodiscard]] std::unique_ptr<HeatSource> board_heat(int device);
 
+// A timing failure, distinct from an engine that cannot hold a given workload.
+class ThermalSlowdown final : public std::runtime_error {
+public:
+    ThermalSlowdown()
+        : std::runtime_error("GPU thermal slowdown persisted through the retry or rest limit. "
+                             "Let the board cool and retry the tune.") {}
+};
+
 // Takes a measurement again when heat slowed it, after a rest of ten seconds that doubles with
 // each slowed one in a row. What runs first after a rest is not kept: a board comes back from its
 // idle clocks in 80 to 300 ms (tools/bench/board_wake). Four tries a measurement and five minutes
-// of rest in all: a board that never cools is measured as it is, and slowed() says how often.
+// of rest across all measurements. Exhausting either limit stops the tune before selection.
 class CoolRuns {
 public:
     using Milliseconds                   = std::chrono::milliseconds;
@@ -47,47 +56,49 @@ public:
             [](Milliseconds t) { std::this_thread::sleep_for(t); })
         : heat_(std::move(heat)), sleep_(std::move(sleep)) {}
 
-    // The result of the last try.
-    template <class Run>
-    auto operator()(Run&& run) {
+    // A long measurement can wake the board with a shorter version of the same workload.
+    template <class Run, class Wake>
+    auto operator()(Run&& run, Wake&& wake) {
         Milliseconds rest = kRest;
-        if (heat_->slowed() && cool(rest)) { (void)run(); }
+        if (heat_->slowed()) {
+            cool(rest);
+            (void)wake();
+        }
         for (int tried = 1;; ++tried) {
+            const bool hot    = heat_->slowed();
             const auto before = heat_->seconds();
             auto result       = run();
-            if (!heat_->slowed() && heat_->seconds() == before) { return result; }
-            if (tried == kTries || !cool(rest)) {
-                ++slowed_;
-                return result;
-            }
-            (void)run();
+            if (!hot && !heat_->slowed() && heat_->seconds() == before) { return result; }
+            if (tried == kTries) { throw ThermalSlowdown(); }
+            cool(rest);
+            (void)wake();
             ++again_;
             rest *= 2;
         }
     }
 
-    [[nodiscard]] int again() const noexcept { return again_; } // measurements taken again
+    template <class Run>
+    auto operator()(Run&& run) {
+        return (*this)(run, run);
+    }
 
-    [[nodiscard]] int slowed() const noexcept { return slowed_; } // and kept slowed
+    [[nodiscard]] int again() const noexcept { return again_; } // measurements taken again
 
     [[nodiscard]] double rested_seconds() const noexcept {
         return std::chrono::duration<double>(rested_).count();
     }
 
 private:
-    // Rests, unless that takes it past kInAll.
-    bool cool(Milliseconds rest) {
-        if (rested_ + rest > kInAll) { return false; }
+    void cool(Milliseconds rest) {
+        if (rested_ + rest > kInAll) { throw ThermalSlowdown(); }
         sleep_(rest);
         rested_ += rest;
-        return true;
     }
 
     std::unique_ptr<HeatSource> heat_;
     std::function<void(Milliseconds)> sleep_;
     Milliseconds rested_{0};
-    int again_  = 0;
-    int slowed_ = 0;
+    int again_ = 0;
 };
 
 } // namespace ninferno

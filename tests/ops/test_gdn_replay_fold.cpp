@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -348,6 +349,20 @@ int run_case(const FoldProfile profile, std::int32_t width, std::int32_t rows,
             commits[static_cast<std::size_t>(row)]};
     }
     const ops::GdnReplayFoldPlan fold_plan(records, state_pool.all_layers_view());
+    if (profile.layers == 2) {
+        auto malformed                         = state_pool.all_layers_view();
+        malformed.conv_layer_stride_bytes      = 0;
+        malformed.recurrent_layer_stride_bytes = 0;
+        bool rejected                          = false;
+        try {
+            const ops::GdnReplayFoldPlan invalid(records, malformed);
+            (void)invalid;
+        } catch (const std::invalid_argument&) { rejected = true; }
+        if (!rejected) {
+            std::cerr << "fold accepted overlapping layer addresses\n";
+            return 1;
+        }
+    }
     if (width == 16 && rows == 8) {
         cuda_synchronize();
         DeviceBuffer original(state_bytes);
@@ -523,6 +538,9 @@ int main() {
     failures += run_case({48, 48, 10240}, 16, 8, {0, 1, 2, 3, 7, 13, 15, 16}, 1825U, true);
     failures += run_case({48, 48, 10240}, 16, 1, {16}, 1827U, true);
     failures += run_case({48, 48, 10240}, 16, 1, {0}, 1829U, true);
+    failures += run_case({1, 16, 6144}, 4, 1, {1}, 18611U);
+    failures += run_case({1, 32, 8192}, 4, 1, {2}, 18612U, true);
+    failures += run_case({2, 16, 6144}, 4, 2, {0, 3}, 18613U);
     failures += run_case({30, 32, 8192}, 2, 1, {2}, 1831U);
     failures += run_case({30, 32, 8192}, 6, 1, {6}, 1841U);
     failures += run_case({30, 32, 8192}, 6, 2, {2, 5}, 1851U);
