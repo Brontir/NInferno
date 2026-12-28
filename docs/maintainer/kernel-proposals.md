@@ -5544,3 +5544,34 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | RTX 5090 | 1.871 → 1.651 | 2.886 → 2.375 | 1.183× | 1.087× |
 
 - **Decision.** Use the specialized state advance for the 2–6 step register window. The simple runtime-length candidate reached 0.865× and an extra prefetch stage reached 0.824× on longer sequences. Keep the general recurrence for those cases. A separate sweep on 8–64 heads confirms the final register window for both source arrangements.
+
+### WFG01. Keep scaled Gemma 4 PLE rows live through the reduction
+- **Regime.** Gemma 4 per-layer inputs over 256-wide slices of a token.
+- **Law.** A warp revisits every projection pair twice, scales and rounds it
+  twice and computes a dynamic slice quotient. Four resident BF16 pairs per
+  lane avoid those repeats. The input plane may alias the output.
+- **Frozen prediction.** 1.15–1.55× versus be4cf0f8b at T=1–128. Keep
+  pair order, scales and every intermediate BF16 rounding unchanged.
+- **Acceptance.** Compare bitwise across alias modes, tail slices and token
+  counts. Require ≥1.05× on multiple GPU generations with no repeatable
+  loss over 3% in active use.
+- **Observed.** Width 256 with in-place normalization, T=1.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the projection-scaling PLE kernel from be4cf0f8b. Last column
+  is the minimum ratio across all 48 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | 35 slices (μs) | A/B | 42 slices (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.856 → 2.800 | 1.377× | 3.872 → 2.800 | 1.383× | 1.075× |
+| RTX 2080 Ti | 2.920 → 2.158 | 1.353× | 2.928 → 2.158 | 1.357× | 1.105× |
+| RTX 3090 | 2.048 → 1.368 | 1.497× | 2.095 → 1.380 | 1.518× | 1.069× |
+| RTX 4060 Ti | 1.552 → 1.040 | 1.492× | 1.552 → 1.040 | 1.492× | 1.076× |
+| RTX 4070 Ti | 1.648 → 1.115 | 1.478× | 1.624 → 1.112 | 1.460× | 1.104× |
+| RTX 4070 Ti SUPER | 1.656 → 1.096 | 1.511× | 1.688 → 1.088 | 1.551× | 1.074× |
+| RTX 4090 | 1.661 → 1.112 | 1.494× | 1.656 → 1.112 | 1.489× | 1.008× |
+| RTX 5070 Ti | 1.824 → 1.120 | 1.629× | 1.792 → 1.120 | 1.600× | 1.220× |
+| RTX 5090 | 1.824 → 1.118 | 1.632× | 1.853 → 1.120 | 1.655× | 1.051× |
+
+- **Decision.** Each lane keeps the scaled BF16 pairs in registers across the warp reduction. At widths 64, 128, 256 and 512 this eliminates a reread, rescale and duplicate rounding. Other widths keep the variable-width path. Computing the slice offset from the flattened warp index also removes a runtime division. The in-place and distinct-output cases use identical arithmetic. Checked every BF16 output, including projection aliases, both slice counts and the untimed variable-width controls 18, 66, 192, 320 and 768.
