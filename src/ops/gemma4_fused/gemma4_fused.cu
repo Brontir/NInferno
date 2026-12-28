@@ -2,6 +2,7 @@
 // and the join of the two feed-forward branches. Contracts in ninferno/ops/gemma4_fused.h.
 #include "core/pdl.cuh"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/scatter.h"
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
@@ -19,6 +20,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace ninferno::ops {
@@ -423,6 +425,11 @@ struct ResidualNormParams {
     float scale;
 };
 
+struct FeatureNormParams : ResidualNormParams {
+    uint4* feature;
+    std::int64_t feature_stride;
+};
+
 constexpr int kResidualThreads  = 512;
 constexpr int kResidualMaxWidth = 8192;
 
@@ -530,9 +537,9 @@ __device__ __forceinline__ void unpack8(const uint4& raw, float* out) {
 // single rounding of x; only the reduction order differs.
 constexpr int kResidualVectors = kResidualMaxWidth / 8 / kResidualThreads; // per thread, max
 
-template <bool kTwoBranches, int Vectors = kResidualVectors, int Outputs = -1>
-__global__ void __launch_bounds__(kResidualThreads)
-    gemma4_residual_norm_vector_kernel(ResidualNormParams p) {
+template <bool kTwoBranches, int Vectors = kResidualVectors, int Outputs = -1,
+          class Params = ResidualNormParams>
+__global__ void __launch_bounds__(kResidualThreads) gemma4_residual_norm_vector_kernel(Params p) {
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
     if (threadIdx.x == 0) pdl::trigger_dependents();
@@ -642,6 +649,9 @@ __global__ void __launch_bounds__(kResidualThreads)
                 sx += r.x * r.x + r.y * r.y;
             }
             *reinterpret_cast<uint4*>(p.x + base + static_cast<std::int64_t>(v) * 8) = stored;
+            if constexpr (std::is_same_v<Params, FeatureNormParams>) {
+                p.feature[blockIdx.x * p.feature_stride + v] = stored;
+            }
         }
     }
     if (Outputs < 0 ? p.out1 == nullptr : Outputs == 0) {
@@ -1265,7 +1275,7 @@ void gemma4_ple_inputs(const Tensor& projection, const Tensor& table_rows, const
 
 void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
                           float eps, float scale, std::span<const ResidualNormOutput> outputs,
-                          cudaStream_t stream, bool join_previous) {
+                          cudaStream_t stream, bool join_previous, const Tensor* feature) {
     constexpr const char* op  = "gemma4_residual_norm";
     const std::int32_t width  = x.ne[0];
     const std::int32_t tokens = x.ne[1];
@@ -1303,6 +1313,26 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
     }
     require(std::isfinite(eps) && eps > 0 && std::isfinite(scale),
             "gemma4_residual_norm: eps must be positive and scale finite");
+
+    if (feature) {
+        require(outputs.size() == 1 && feature->dtype == DType::BF16 && feature->data &&
+                    feature->ne[0] == width && feature->ne[1] == tokens && feature->ne[2] == 1 &&
+                    feature->ne[3] == 1 && feature->nb[0] == 2 && feature->nb[1] >= 2LL * width &&
+                    feature->nb[1] % 2 == 0 &&
+                    feature->nb[1] <= std::numeric_limits<std::int64_t>::max() / tokens,
+                "gemma4_residual_norm: expected one output and a BF16 feature plane");
+        const auto span  = (tokens - 1) * feature->nb[1] + 2LL * width;
+        const auto check = [&](const Tensor* other) {
+            require(!other || !overlaps(feature->data, span, other->data, other->bytes()),
+                    "gemma4_residual_norm: feature overlaps another tensor");
+        };
+        for (const auto* t : written) check(t);
+        for (const auto* t : read) check(t);
+        check(&post_weight);
+        check(&outputs[0].weight);
+        check(branch.a_weight);
+        check(branch.b_weight);
+    }
 
     const auto bf16 = [](const Tensor* t) {
         return t != nullptr ? static_cast<__nv_bfloat16*>(t->data) : nullptr;
@@ -1345,6 +1375,31 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
         // smaller register set saves. Keep their previous residency.
         const bool compact = width <= 8 * kResidualThreads &&
                              (!dependent || tokens <= 8 || tokens > device_class().sms);
+        const auto launch = [&](auto kernel, auto params) {
+            if (dependent) {
+                CUDA_CHECK(pdl::launch_dependent(
+                    {dim3(static_cast<unsigned>(tokens)), dim3(kResidualThreads), 0, stream},
+                    kernel, params));
+            } else {
+                kernel<<<tokens, kResidualThreads, 0, stream>>>(params);
+                CUDA_CHECK(cudaGetLastError());
+            }
+        };
+        // A short DFlash verification call saves the copy launch. Keep long
+        // prefill writes contiguous instead of interleaving three destinations.
+        if (feature && tokens <= 32 && aligned(feature->data) && feature->nb[1] % 16 == 0) {
+            const auto tapped = [&]<bool Two>() {
+                if (compact)
+                    return gemma4_residual_norm_vector_kernel<Two, 1, 1, FeatureNormParams>;
+                return gemma4_residual_norm_vector_kernel<Two, kResidualVectors, -1,
+                                                          FeatureNormParams>;
+            };
+            auto* kernel =
+                two ? tapped.template operator()<true>() : tapped.template operator()<false>();
+            launch(kernel,
+                   FeatureNormParams{p, static_cast<uint4*>(feature->data), feature->nb[1] / 16});
+            return;
+        }
         const auto variant = [&]<bool Two>() {
             if (compact) {
                 switch (outputs.size()) {
@@ -1366,23 +1421,17 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
         };
         auto* kernel =
             two ? variant.template operator()<true>() : variant.template operator()<false>();
-        if (dependent) {
-            CUDA_CHECK(pdl::launch_dependent(
-                {dim3(static_cast<unsigned>(tokens)), dim3(kResidualThreads), 0, stream}, kernel,
-                p));
-            return;
-        }
-        kernel<<<tokens, kResidualThreads, 0, stream>>>(p);
-        CUDA_CHECK(cudaGetLastError());
-        return;
-    }
-    const std::size_t smem = static_cast<std::size_t>(width) * sizeof(float);
-    if (two) {
-        gemma4_residual_norm_kernel<true><<<tokens, kResidualThreads, smem, stream>>>(p);
+        launch(kernel, p);
     } else {
-        gemma4_residual_norm_kernel<false><<<tokens, kResidualThreads, smem, stream>>>(p);
+        const std::size_t smem = static_cast<std::size_t>(width) * sizeof(float);
+        if (two) {
+            gemma4_residual_norm_kernel<true><<<tokens, kResidualThreads, smem, stream>>>(p);
+        } else {
+            gemma4_residual_norm_kernel<false><<<tokens, kResidualThreads, smem, stream>>>(p);
+        }
+        CUDA_CHECK(cudaGetLastError());
     }
-    CUDA_CHECK(cudaGetLastError());
+    if (feature) copy_bf16_rows(x, *feature, stream);
 }
 
 bool try_gemma4_scale_norm(Tensor& x, float scale, const Tensor& weight, float eps, Tensor& out,

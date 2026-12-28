@@ -11,7 +11,6 @@
 #include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/sampling.h"
-#include "ninferno/ops/scatter.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ops/linear/linear_registry.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
@@ -528,6 +527,19 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 }
             }
 
+            // A feature tap sees the rounded, scaled stream after the last
+            // update, including the per-layer embedding block where present.
+            Tensor feature;
+            const Tensor* destination = nullptr;
+            if (tap != nullptr && tap->slots[i] >= 0) {
+                if (tap->project) {
+                    throw std::logic_error("Gemma 4 taps features into the sink only "
+                                           "(FeatureTap::project is the dense decoder's)");
+                }
+                feature     = tap->sink.slice(0, tap->slots[i] * c_.hidden_size, c_.hidden_size);
+                destination = &feature;
+            }
+
             // The feed-forward branch: the dense MLP, joined on the MoE model by the experts.
             const ops::ResidualBranch joined =
                 layer.has_moe() ? ops::ResidualBranch{branch, &layer.post_mlp_norm, &experts,
@@ -547,25 +559,14 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 ops::gelu_tanh_mul(gate, ple->slice(0, i * pw, pw), gated, s);
                 project(gated, layer.ple_output, branch, work_, s, activations);
                 ops::gemma4_residual_norm(x, {branch}, layer.post_ple_norm, eps, layer.output_scale,
-                                          {{next_norm, h}}, s);
+                                          {{next_norm, h}}, s, false, destination);
             } else {
                 // A programmatic dependent of the down projection (and, through the join, of the
                 // experts): its weights load under them; it waits before it reads either branch.
                 ops::gemma4_residual_norm(x, joined, layer.post_ffn_norm, eps, layer.output_scale,
-                                          {{next_norm, h}}, s, !dump);
+                                          {{next_norm, h}}, s, !dump, destination);
             }
             if (dump) { dump_tensor(x, t, p0, i, "x"); }
-            // x is now this layer's output (the layer scalar applied): a tapped layer copies it
-            // into its row block of the sink.
-            if (tap != nullptr && tap->slots[i] >= 0) {
-                if (tap->project) {
-                    throw std::logic_error("Gemma 4 taps features into the sink only "
-                                           "(FeatureTap::project is the dense decoder's)");
-                }
-                ops::copy_bf16_rows(
-                    x.view({c_.hidden_size, t}),
-                    tap->sink.slice(0, tap->slots[i] * c_.hidden_size, c_.hidden_size), s);
-            }
         } catch (const std::exception&) {
             rethrow_with_context("text/layers/" + std::to_string(i) + " T=" + std::to_string(t));
         }

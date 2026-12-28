@@ -827,11 +827,35 @@ int run_residual_norm(const std::string& label, int width, int tokens, bool two_
         tj2(d_j2.data(), DType::BF16, {width, tokens}),
         tj3(d_j3.data(), DType::BF16, {width, tokens});
     const ops::ResidualNormOutput joined_outputs[] = {{tw1, tj1}, {tw2, tj2}, {tw3, tj3}};
+    // Place a middle layer without changing the joined update, including
+    // cases that take the original scalar or wide fallback.
+    int failures               = 0;
+    const std::size_t features = 3ULL * width * tokens;
+    GuardedDeviceBuffer d_tap(features * 2);
+    d_tap.fill(0x55);
+    Tensor tap = Tensor(d_tap.data(), DType::BF16, {3 * width, tokens}).slice(0, width, width);
     ops::gemma4_residual_norm(tx, branch, twp, float(eps), scale, std::span(outputs, used),
                               nullptr);
     ops::gemma4_residual_norm(tjx, branch, twp, float(eps), scale, std::span(joined_outputs, used),
-                              nullptr, true);
+                              nullptr, true, used == 1 ? &tap : nullptr);
     cuda_synchronize();
+
+    if (used == 1) {
+        std::vector<std::uint16_t> expected(features, 0x5555);
+        const auto raw = from_device<std::uint16_t>(d_x.data(), std::size_t(width) * tokens);
+        for (int c = 0; c < tokens; ++c) {
+            std::copy_n(raw.begin() + c * width, width, expected.begin() + (3 * c + 1) * width);
+        }
+        failures += verify_exact((label + " tapped stream").c_str(),
+                                 from_device<std::uint16_t>(d_tap.data(), features), expected);
+        failures += d_tap.verify_guards(label + " tap guards");
+        try {
+            ops::gemma4_residual_norm(tx, branch, twp, float(eps), scale, std::span(outputs, used),
+                                      nullptr, false, &tx);
+            std::cerr << label << " accepted overlapping feature storage\n";
+            ++failures;
+        } catch (const std::invalid_argument&) {}
+    }
 
     std::vector<double> ref_x, ref_o1, ref_o2, ref_o3, stale_o1;
     for (int t = 0; t < tokens; ++t) {
@@ -865,7 +889,7 @@ int run_residual_norm(const std::string& label, int width, int tokens, bool two_
     }
     const auto got_x  = download_bf16(d_x, ref_x.size());
     const auto got_o1 = download_bf16(d_o1, ref_o1.size());
-    int failures      = verify_pointwise(label + " x", got_x, ref_x, kCriterion);
+    failures += verify_pointwise(label + " x", got_x, ref_x, kCriterion);
     if (update_only) {
         // No normalized output was asked for: out1 keeps the allocation's 0xa5 fill.
         const auto untouched = from_device<std::uint16_t>(d_o1.data(), ref_o1.size());
@@ -1016,6 +1040,9 @@ int main() {
     failures += run_residual_norm("residual_norm scalar width router norm", 2820, 3, false, 1.0f,
                                   true, false, true);
     failures += run_residual_norm("residual_norm 26B MoE join", 2816, 3, true, 0.0703125f, false);
+    failures += run_residual_norm("residual_norm tap boundary", 2816, 32, true, 0.5f, false);
+    failures += run_residual_norm("residual_norm wide tap", 2816, 33, false, 0.5f, false);
+    failures += run_residual_norm("residual_norm scalar tap", 2820, 3, true, 0.5f, false);
     failures += run_residual_norm("residual_norm 31B dense join", 5376, 2, false, 0.8125f, false);
     failures += run_residual_norm("residual_norm decode column", 2816, 1, true, 0.5f, true);
     // A width that is not whole 16-byte vectors takes the scalar schedule.

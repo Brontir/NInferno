@@ -6039,3 +6039,60 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | RTX 5090 | 2.913 → 2.829 | 1.030× | 20.364 → 14.908 | 1.366× | 0.998× |
 
 - **Decision.** The role-specialization hypothesis missed the target. An immutable-parameter baseline performed similarly to production, fixing the Q-only and BF16 roles gave only about 1.04× locally, and early source loading fell to 0.952×. None of those changes are included. Instead each D512 lane can fetch its sixteen contiguous learned gains with two existing 16-byte feature loads before the original ordered reduction. Norm, rotation, PDL, cache binding, turning and codec semantics stay unchanged. Sliced gains with BF16-only alignment, D128 and D256 retain the original loads. The initial wider trial lost 8% at D128 and mostly broke even at D256. The D512 average is below the initial 1.15× prediction. Checked all Q, K, V, coded row and scale buffers including unused rows and surrounding guards, long positions distinct from placement indices, tied and separate K/V inputs, unrotated values, turned rows, and query-only calls.
+
+### WS67. Publish the rounded Gemma 4 layer output during its residual update
+
+- **Regime and law.** A DFlash tap consumes exactly the BF16 stream
+  produced after the final feed-forward or per-layer update. Store
+  that packet into the current feature plane while it remains live.
+  This removes one short copy launch and 2 * h * tokens read bytes.
+  Leave the stream store and normalized output unchanged.
+- **Prediction (frozen 2026-12-28).** Against 7db36fca6 plus the
+  faster WS65c copy, expect 0.50–0.80x elapsed for 1..16 tokens
+  with one or two branches and 0.75–0.95x near 64. Include plain
+  and programmatic joins when supported, H=1536..5376, multiple
+  layer pitches, reused and displaced operands. Require exact stream,
+  feature slice, guard and norm bytes, independent FP64 checks and
+  >=1.05x per target. Keep large prefills out if memory bound.
+- **Local screen.** All 220 reused cells passed (1.113–1.602x).
+  Displacing 128 MiB and rotating through distinct buffers exposed
+  28 misses at 128–512 tokens. The worst was 0.936x on [5120,512].
+  Removing an L2 read saves little when interleaved writes to the
+  full feature stack and two streams dominate external bandwidth.
+- **WS67b prediction (frozen 2026-12-28).** Limit the fused write
+  to short calls of at most 32 tokens, the same launch-bound band
+  as WS65c. Predict 0.60–0.91x elapsed there. Require all active
+  cells >=1.05x in both the reused and rotated check. Include
+  longer controls which keep the split copy, and PDL joins on
+  supporting devices.
+
+- **GPU A/B.** Against 7db36fca6 plus the WS65c copy. Two CUDA
+  graph ABBA passes per board, median of eleven event samples
+  after warm-up, 32 calls through 64 tokens and eight above.
+  The rotating check displaces 128 MiB before a graph of 4–24
+  independent input/output sets. Divide mean A by mean B per cell.
+  Min, median, max speedups and median times in us. Synthetic data,
+  H=1536..6144 and T=1..128. Ordinary launches, and programmatic
+  joins on the two Blackwell cards. Each branch type has a single
+  normalized output. Check against the FP64 oracle and exact stream,
+  feature slice, guard and norm bytes after capture and replay.
+- **Observed.** 5764/5764 target cells reached 1.05x.
+  Reused inputs reached 1.146–1.955x for 4840 cases, rotating
+  inputs 1.076–1.877x for 924 cases. The join can save more than
+  forecast when the split copy had serialized neighboring calls.
+  Two of 990 controls fell below 0.98x, to 0.976x on 5070 Ti and
+  0.977x on 4090, both arms using identical code. Each of the ten
+  original vector residual kernel text sections was byte-identical
+  before and after the patch on sm75/86/89/120a.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 524 | 5.89 | 4.71 | 1.147 | 1.261 | 1.474 | 0.989 |
+| 2080 Ti | 524 | 4.86 | 3.60 | 1.193 | 1.345 | 1.588 | 0.991 |
+| 3090 | 524 | 3.62 | 2.74 | 1.152 | 1.335 | 1.528 | 0.981 |
+| 4060 Ti | 524 | 2.76 | 2.08 | 1.076 | 1.339 | 1.573 | 0.989 |
+| 4070 Ti | 524 | 2.69 | 2.04 | 1.112 | 1.341 | 1.551 | 0.987 |
+| 4070 Ti Super | 524 | 2.77 | 2.09 | 1.095 | 1.345 | 1.527 | 0.985 |
+| 4090 | 524 | 2.88 | 2.14 | 1.151 | 1.367 | 1.546 | 0.977 |
+| 5070 Ti | 1048 | 2.94 | 2.05 | 1.148 | 1.436 | 1.948 | 0.976 |
+| 5090 | 1048 | 3.00 | 2.04 | 1.146 | 1.458 | 1.955 | 0.981 |
