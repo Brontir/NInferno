@@ -1139,6 +1139,10 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
         failures +=
             fixture.run(execution, tokens, index == 0 ? 1 : 0, profile.verify_graph_replay && index <= 1);
     }
+    if (profile.routed_gate_up == QType::NVFP4) {
+        // Both sides of the fused SIMT router limit, including an odd tail.
+        for (int t : {15, 16, 17}) failures += fixture.run(execution, t, 0, true);
+    }
     const std::size_t interval = ops::sparse_moe_workspace_capacity_bytes(
         profile.routed_gate_up, profile.routed_down, 1, profile.token_cases.back());
     if (interval != witness) {
