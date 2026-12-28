@@ -27,3 +27,8 @@
 86 16d9829adcca92e0aa26f8fb1d67f56569b13820273a53aeb7aedc257354a365  #1808 Vector menu re-races scheduled. Refit before release.
 89 6162916b3a7f57180513c976dfe98ef47815abaaea3229cb5df64d016f2cdab5  #1808 Vector menu re-races scheduled. Refit before release.
 120 58577c17b53b3a792da1fed12f8f330dc4c18ed2206afee562e622a98a626279  #1808 Vector menu re-races scheduled. Refit before release.
+
+75 3aa3b4b8e000954968bbffcfc059fde17ed26d703137699b8f8484f348bdc531  #1815 Fitted single-segment stores do not use the multi-segment scatter.
+86 2b9bc52542724e8ad2bf6ff3fafd018835344d95fb8d4ad35376002a5e650b1e  #1815 Fitted single-segment stores do not use the multi-segment scatter.
+89 ebb5d20e6d85a2e9b9c7be7a54aeeddcbbdce25cb5462186f4649c1a92fda031  #1815 Fitted single-segment stores do not use the multi-segment scatter.
+120 44179ae54388040791393ef54924465bd5922c3c1dc4c03c2a67faaa864a1c27  #1815 Fitted single-segment stores do not use the multi-segment scatter.

@@ -5604,6 +5604,54 @@ partial kernel with generated query, cache and page table data. T1,4,5,8,9,12,13
 | BF16, nominal length ≥17 | 36.626 | 24.118 | 1.519× | 0.939× | 11250/12096 |
 | G64, nominal length ≥17 | 41.756 | 28.637 | 1.458× | 0.957× | 11164/12096 |
 | Nominal length 1, both formats | 9.906 | 10.046 | 0.986× | 0.860× | 11/3456 |
+### WL07. Compile the segments of the separate MMQ output scatter
+
+- Gap: Family::GgmlMmq multi-output linear calls, including a Q/K/V
+  projection. The kernel walks the segment list per lane, indexes
+  the resulting pointer and stride at runtime and carries gate and
+  residual branches, even for an ungated store. The fused store
+  experiment in origin/feat/617i-mmq-epilogue still requires a
+  separate epilogue for segmented calls.
+- A fixed segment count lets the compiler select output locations
+  from constant offsets in the launch parameters. Eliminate token
+  strides for slices within grid Y and schedule two or four elements
+  per lane at 128 threads. Keep PDL and the existing arithmetic.
+- Frozen 2026-12-27. Expect time ratio 0.6–0.9 vs the existing separate
+  epilogue at 2–4 segments, T17–512. Compare equal padded and tight
+  segment pitches, uneven Q/K/V splits and whole BF16 outputs against
+  be4cf0f8b in warm ABBA graphs. Require >=1.05x geometric mean,
+  bit agreement and no repeatable losses over 2%.
+
+### WL08. Short segmented MMQ stores
+
+- The WL07 kernels lost on larger bandwidth-limited calls, including
+  a 0.874x minimum for four-value stores with 256 threads. Keep that
+  store geometry only where the actual grid has at most 128 CTAs:
+  the original also has up to 128 CTAs there, and segment lookup
+  latency dominates on short grids. No device or model names.
+- Frozen 2026-12-27. Predict 0.75–0.9 of be4cf0f8b time for this
+  short regime. Test verified-token widths T5–16, slice tails down
+  to T1, and prefill sizes up to the exact grid boundary and beyond.
+  Include held-out splits, unequal token strides, 2–4 segments;
+  exact output and >=1.05x geometric mean, no repeatable losses >2%.
+- Result 2026-12-27. The unrestricted WL07 variants averaged 1.092x
+  (128 threads, four values), 0.951x (128, two) and 1.101x (256,
+  four) on eight boards. All regressed at some large shapes.
+- The short regime ran on GV100, 2080 Ti, 3090, 4060 Ti, 4070 Ti,
+  4070 Ti Super, 4090, 5070 Ti and 5090. Each GPU ran 244 changed
+  cases and 116 unchanged controls twice. Warm synthetic plane,
+  ten CUDA graph times per median, 32 calls per graph for the
+  changed path. All 4,392 changed comparisons and every individual
+  pair exceeded 1.05x, geometric mean 1.236x (time ratio 0.809),
+  minimum 1.077x. Outputs and pitch padding matched byte for byte.
+  The first 5090 run at T8 with a 4096/1024/1024 split went from
+  1.088 to 0.830 microseconds.
+- The 2,088 unchanged controls averaged 1.006x with a 0.974x
+  minimum. 124 unchanged comparisons exceeded 1.05x, so the
+  threshold alone can hide noise. The production test computes
+  BF16 output words independently and checks padding and guards.
+  The measurements isolate the separate epilogue and do not price
+  the product, its fixup or the cost of host dispatch.
 
 ### AO. A Gated DeltaNet's control over a prompt's call: K split among CTAs (DECISIONS 152): built before its entry
 - **Regime.** The norm, two matrices of a row a head (32 x 4096, 48 x 5120, BF16 or Q8_0) and the two

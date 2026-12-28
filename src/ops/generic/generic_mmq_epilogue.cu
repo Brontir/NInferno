@@ -2,6 +2,7 @@
 // to the call's BF16 segments, with the residual add, the gated product or relu^2 of the call.
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/common/arch_limits.h"
+#include "ops/common/memory.cuh"
 
 #include "core/device.h"
 #include "core/pdl.cuh"
@@ -87,6 +88,33 @@ __global__ void mmq_epilogue_kernel(GemmArgs a, Epilogue epilogue, const float* 
     }
 }
 
+// Multi-output stores have no residual or gate. Resolve the number of segments
+// once so each output base and stride is read from a fixed kernel argument.
+template <int Segments>
+__global__ void store_segments_kernel(GemmArgs a, const float* __restrict__ plane, int plane_rows) {
+    pdl::wait_for_dependencies();
+    const int row = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
+    if (row >= a.rows) return;
+    const auto t = static_cast<std::int64_t>(blockIdx.y);
+    int begin    = 0;
+    auto* out    = static_cast<__nv_bfloat16*>(a.out[0]);
+    int ld       = a.ld[0];
+#pragma unroll
+    for (int s = 1; s < Segments; ++s) {
+        if (row >= a.segment_end[s - 1]) {
+            begin = a.segment_end[s - 1];
+            out   = static_cast<__nv_bfloat16*>(a.out[s]);
+            ld    = a.ld[s];
+        }
+    }
+    out += t * ld + (row - begin);
+    const auto* src                = plane + t * plane_rows + row;
+    const auto v                   = *reinterpret_cast<const float4*>(src);
+    const auto lo                  = __floats2bfloat162_rn(v.x, v.y);
+    const auto hi                  = __floats2bfloat162_rn(v.z, v.w);
+    *reinterpret_cast<uint2*>(out) = make_uint2(load_vec<unsigned>(&lo), load_vec<unsigned>(&hi));
+}
+
 // Every segment holds whole aligned four-row words: the four-row kernel's condition.
 bool four_rows(const GemmArgs& a, int plane_rows) {
     if ((a.rows % 4) != 0 || (plane_rows % 4) != 0) return false;
@@ -108,6 +136,24 @@ void launch_mmq_epilogue(Epilogue epilogue, const GemmArgs& args, const float* p
                       (reinterpret_cast<std::uintptr_t>(plane) % 16) == 0;
     const int per_block    = kThreads * (four ? 4 : 1);
     const dim3 grid((args.rows + per_block - 1) / per_block, std::min(args.tokens, kMaxGridYZ));
+    // The short-grid scatter is for independent linear projections only.
+    // Keep the original kernel for larger, bandwidth-bound stores.
+    if (four && epilogue == Epilogue::Store && args.relu2 == 0 &&
+        static_cast<std::int64_t>(grid.x) * args.tokens <= 128) {
+        const auto launch = [&]<int Segments>() {
+            CUDA_CHECK(pdl::launch_dependent({grid, dim3(kThreads), 0, stream},
+                                             store_segments_kernel<Segments>, args, plane,
+                                             plane_rows));
+        };
+        switch (args.segments) {
+        case 2:
+            return launch.template operator()<2>();
+        case 3:
+            return launch.template operator()<3>();
+        case 4:
+            return launch.template operator()<4>();
+        }
+    }
     if (four) {
         CUDA_CHECK(pdl::launch_dependent({grid, dim3(kThreads), 0, stream},
                                          mmq_epilogue_kernel<4>, args, epilogue, plane,
