@@ -13417,3 +13417,22 @@ smoke prompts. This does not resolve the distribution shift.
   0.966x on unchanged RTX 4090 prestaging. No repeated loss over 2% across four
   passes. Exact CPU fields, sequence, raw activation and table checks passed. The host
   mailbox was mapped. No CPU worker or weight copy was timed.
+
+### W3F06. Read staged prompt lookup drafts while opening the verification grid
+- **Regime and cost law.** Standalone N-gram speculation. Read the existing mapped pinned draft span in the same warp that writes verification coordinates and the anchor. Avoid a separate host transfer node.
+- **Frozen prediction.** 1.15–2.2× at K=1–32 with coalesced host reads. Compare to pinned cudaMemcpyAsync and validate replays after changing host IDs.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.739× geometric mean over 49 GPU and shape pairs. Minimum 1.598×. The baseline launches the coordinate and anchor kernel and submits a pinned H2D transfer as a second graph node. Stage contents are fixed for timings. A separate public test changes IDs between launches of one graph.
+- **Method.** Captured graph replays. Use 64 repetitions below 64 columns, 20 below 256 and 8 otherwise. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | K1 in μs | K32 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 3090 | 2.980 → 1.731 | 2.984 → 1.715 | 1.731× | 1.722× |
+| RTX 4060 Ti | 2.491 → 1.375 | 2.539 → 1.411 | 1.808× | 1.794× |
+| RTX 4070 Ti | 2.414 → 1.416 | 2.480 → 1.440 | 1.715× | 1.705× |
+| RTX 4070 Ti SUPER | 2.683 → 1.515 | 2.864 → 1.616 | 1.817× | 1.771× |
+| RTX 4090 | 2.632 → 1.502 | 2.706 → 1.529 | 1.762× | 1.751× |
+| RTX 5070 Ti | 2.438 → 1.465 | 2.753 → 1.498 | 1.706× | 1.664× |
+| RTX 5090 | 2.358 → 1.476 | 2.618 → 1.508 | 1.643× | 1.598× |
+
+- **Decision.** Use the mapped reader through depth 32. Keep explicit transfer for larger requests or unavailable host mapping.
