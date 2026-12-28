@@ -780,7 +780,7 @@ int check_prefill_token_invariance(const Fixture& fixture, ops::Gemma4MoeActivat
     };
     const auto widest = run(kWidest, activations);
     int failures      = 0;
-    std::vector<int> widths{g4::kPrefillMin, 31, 33, 64, 100, 160, 256, 300, 513, 1000};
+    std::vector<int> widths{g4::kPrefillMin, 31, 33, 64, 100, 160, 256, 300, 513, 1000, 1016, 1017};
     if (invariant) { widths.insert(widths.begin(), {1, 2, 3, 4, 8, 15, 16}); }
     for (const int tokens : widths) {
         const auto got      = run(tokens, activations);
