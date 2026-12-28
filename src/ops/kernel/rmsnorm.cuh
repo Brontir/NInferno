@@ -329,17 +329,17 @@ __launch_bounds__(256) __global__
 
 // Preserve the plain RMSNorm row geometry and accumulation order, including
 // the four-term reduction for 2048. One CTA owns one source row.
-template <auto Mode, int Block, int Passes, bool FourTerms = false, bool Prefetch = true>
-__global__ void rmsnorm_transform_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
-                                         const __nv_bfloat162* other, const __nv_bfloat162* gain,
-                                         __nv_bfloat162* out, __nv_bfloat162* second, int d,
-                                         float eps) {
-    constexpr bool concat   = Mode == decltype(Mode)::Concat;
+template <bool Concat, bool Dual, bool Add, int Block, int Passes, bool FourTerms = false,
+          bool Prefetch = true>
+__device__ __forceinline__ void
+rmsnorm_transform_row(const __nv_bfloat162* x, const __nv_bfloat162* weight,
+                      const __nv_bfloat162* other, const __nv_bfloat162* gain, __nv_bfloat162* out,
+                      __nv_bfloat162* second, int d, float eps) {
     const int pairs         = d / 2;
     const std::int64_t row  = blockIdx.x;
     const std::int64_t base = row * pairs;
-    const std::int64_t dst  = concat ? (2 * row + blockIdx.y) * pairs : base;
-    if constexpr (concat) {
+    const std::int64_t dst  = Concat ? (2 * row + blockIdx.y) * pairs : base;
+    if constexpr (Concat) {
         if (blockIdx.y != 0) {
             x      = other;
             weight = gain;
@@ -354,8 +354,8 @@ __global__ void rmsnorm_transform_kernel(const __nv_bfloat162* x, const __nv_bfl
         if (i < pairs) {
             values[j]  = x[base + i];
             weights[j] = weight[i];
-            if constexpr (Mode == decltype(Mode)::Dual && Prefetch) { extra[j] = gain[i]; }
-            if constexpr (Mode == decltype(Mode)::Add) {
+            if constexpr (Dual && Prefetch) { extra[j] = gain[i]; }
+            if constexpr (Add) {
                 const float2 a = __bfloat1622float2(values[j]);
                 const float2 b = __bfloat1622float2(other[base + i]);
                 values[j]      = __floats2bfloat162_rn(a.x + b.x, a.y + b.y);
@@ -380,12 +380,36 @@ __global__ void rmsnorm_transform_kernel(const __nv_bfloat162* x, const __nv_bfl
             const float2 v = __bfloat1622float2(values[j]);
             const float2 w = __bfloat1622float2(weights[j]);
             out[dst + i]   = __floats2bfloat162_rn(v.x * inv * w.x, v.y * inv * w.y);
-            if constexpr (Mode == decltype(Mode)::Dual) {
+            if constexpr (Dual) {
                 const float2 q   = __bfloat1622float2(Prefetch ? extra[j] : gain[i]);
                 second[base + i] = __floats2bfloat162_rn(v.x * inv * q.x, v.y * inv * q.y);
             }
         }
     }
+}
+
+template <auto Mode, int Block, int Passes, bool FourTerms = false, bool Prefetch = true>
+__global__ void rmsnorm_transform_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
+                                         const __nv_bfloat162* other, const __nv_bfloat162* gain,
+                                         __nv_bfloat162* out, __nv_bfloat162* second, int d,
+                                         float eps) {
+    rmsnorm_transform_row<Mode == decltype(Mode)::Concat, Mode == decltype(Mode)::Dual,
+                          Mode == decltype(Mode)::Add, Block, Passes, FourTerms, Prefetch>(
+        x, weight, other, gain, out, second, d, eps);
+}
+
+struct RmsPlane {
+    const __nv_bfloat162* x;
+    const __nv_bfloat162* weight;
+    __nv_bfloat162* out;
+};
+
+template <int Block, int Passes, bool FourTerms>
+__global__ void rmsnorm_three_kernel(RmsPlane first, RmsPlane second, RmsPlane third, int d,
+                                     float eps) {
+    const RmsPlane p = blockIdx.y == 0 ? first : blockIdx.y == 1 ? second : third;
+    rmsnorm_transform_row<false, false, false, Block, Passes, FourTerms>(
+        p.x, p.weight, nullptr, nullptr, p.out, nullptr, d, eps);
 }
 
 } // namespace ninferno::ops

@@ -176,4 +176,21 @@ bool try_rmsnorm_add_inplace(Tensor& x, const Tensor& branch, const Tensor& weig
     return true;
 }
 
+bool try_rmsnorm_three(const Tensor (&x)[3], const Tensor (&weight)[3], float eps, Tensor (&out)[3],
+                       cudaStream_t stream) {
+    const int d = x[0].ne[0], t = x[0].ne[1];
+    for (int i = 0; i < 3; ++i) {
+        if (!fused_row(x[i], weight[i], eps) || x[i].ne[0] != d || x[i].ne[1] != t ||
+            !fused_operand(out[i], d, t))
+            return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j)
+            if (!apart(out[i], {&x[j], &weight[j]}) || (j < i && overlaps(out[i], out[j])))
+                return false;
+    }
+    detail::rmsnorm_three_launch(x, weight, eps, out, stream);
+    return true;
+}
+
 } // namespace ninferno::ops
