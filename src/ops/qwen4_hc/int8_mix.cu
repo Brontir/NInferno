@@ -655,18 +655,19 @@ struct UpStage {
 
 // The reduce kernel's part for up to kReducedColumns columns, by an up CTA for itself; the first
 // CTA leaves the inject rows too.
-template <Fmt F, class Stage>
+template <Fmt F, int Splits, class Stage>
 __device__ __forceinline__ void reduce_columns(const Params& a, Stage& stage) {
     constexpr int kThreads = L / 2; // a column's
+    const int splits       = Splits ? Splits : a.splits();
     const Int8Mix& m       = a.mix;
     const int tid = threadIdx.x, column = tid / kThreads, row = 2 * (tid % kThreads);
     const bool live    = column < m.tokens;
     const bool injects = tid < S / 2 * m.tokens && blockIdx.x == 0 && m.rows > L;
     Mean<2> two, apart;
-    if (live) { two.load(a, column, row, a.splits()); }
-    if (injects) { apart.load(a, tid / (S / 2), L + 2 * (tid % (S / 2)), a.splits()); }
+    if (live) { two.load(a, column, row, splits); }
+    if (injects) { apart.load(a, tid / (S / 2), L + 2 * (tid % (S / 2)), splits); }
     if (tid < S * m.tokens) {
-        stage.rstd[tid / S][tid % S] = column_rstd(a, tid / S, tid % S, a.splits());
+        stage.rstd[tid / S][tid % S] = column_rstd(a, tid / S, tid % S, splits);
     }
     __syncthreads();
     two.add(stage.rstd[column]);
@@ -687,9 +688,11 @@ __device__ __forceinline__ void reduce_columns(const Params& a, Stage& stage) {
     }
 }
 
-// Reduces: a call of up to kReducedColumns columns, without the reduce kernel.
-template <Fmt F, int NT, Qwen4HcEntry E, bool Reduces>
+// Reduction: -1 consumes the reduced columns, 0 handles arbitrary
+// partial counts in CTA, 4 specializes the common short stream.
+template <Fmt F, int NT, Qwen4HcEntry E, int Reduction>
 __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
+    constexpr bool Reduces = Reduction >= 0;
     using Stage      = UpStage<F, 8 * NT>;
     using Run        = Entry<E>;
     constexpr int NB = 8 * NT, kPieces = S * kChannels / kPart; // a column's
@@ -755,7 +758,7 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
     };
     load();
     if constexpr (Reduces) {
-        reduce_columns<F>(a, stage);
+        reduce_columns<F, Reduction>(a, stage);
         if (stages()) { rs = stage.rstd[t][stream]; }
     }
 #pragma unroll 1
@@ -868,13 +871,20 @@ void launch(Params a, int bands, cudaStream_t stream) {
             kernel, a));
     };
     if constexpr (NT == 1 && kReducedColumns > 0) {
-        if (tokens <= kReducedColumns) { return up(std::true_type{}); }
+        if (tokens <= kReducedColumns) {
+            // Without K-quant unpacking, Init and Plain spend more time on
+            // this reduction with fixed splits. Keep those two layouts dynamic.
+            if constexpr (F != Fmt::Q8 || E == Qwen4HcEntry::Combine || E == Qwen4HcEntry::Widen) {
+                if (a.splits() == 4) return up(std::integral_constant<int, 4>{});
+            }
+            return up(std::integral_constant<int, 0>{});
+        }
     }
     const auto reduce = a.splits() == 1   ? reduce_kernel<1, kHasMin<F>>
                         : a.splits() == 4 ? reduce_kernel<4, kHasMin<F>>
                                           : reduce_kernel<0, kHasMin<F>>;
     CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(kReducers), 0, stream}, reduce, a));
-    up(std::false_type{});
+    up(std::integral_constant<int, -1>{});
 }
 
 template <Fmt F, int NT>
