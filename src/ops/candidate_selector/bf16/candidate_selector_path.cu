@@ -385,7 +385,7 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
         if (route == SelectorRoute::Direct) {
             selector_walk_kernel<Generic, Fixed><<<batch, 512, 0, stream>>>(args);
         } else {
-            auto* edges = static_cast<float*>(workspace.edges.data);
+            auto* edges          = static_cast<float*>(workspace.edges.data);
             constexpr int tile   = 2;
             constexpr int groups = kCandidates / tile;
             const int pair_tiles = (args.steps - 1) * groups;

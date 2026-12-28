@@ -52,8 +52,8 @@ __global__ __launch_bounds__(kMergeThreads, 2) void linear_topk_merge_kernel(
         sorted ? merge_lists<true>(src, count, scratch) : merge_lists<false>(src, count, scratch);
     if (tid >= kLinearTopK) return;
     if constexpr (Finalize) {
-        const auto index        = column * kLinearTopK + tid;
-        auto id                 = id_from_order_key(key);
+        const auto index = column * kLinearTopK + tid;
+        auto id          = id_from_order_key(key);
         if constexpr (Remap) {
             // Projected shortlist keys break ties by local row. Translate
             // only the final winners, never an intermediate list.

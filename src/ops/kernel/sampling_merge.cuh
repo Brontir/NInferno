@@ -11,7 +11,7 @@ static_assert(kSamplerCandidateCap == 64);
 // Sort one bitonic run in descending order. Lane i owns rank i, and also i+32 for a wide list.
 template <int Width = 64, class Key>
 __device__ __forceinline__ void sampling_order_run(Key& a, Key& b) {
-    const int lane  = threadIdx.x & 31;
+    const int lane = threadIdx.x & 31;
     static_assert(Width == 32 || Width == 64);
     if constexpr (Width == 64) {
         const Key first = max(a, b);

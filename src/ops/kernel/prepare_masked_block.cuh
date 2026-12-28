@@ -33,8 +33,8 @@ struct MaskedBlockRows {
 
     template <bool Full>
     __device__ __forceinline__ void emit(int b, int column, int id) const {
-        const int offset  = b * width + column;
-        ids[offset]       = id;
+        const int offset = b * width + column;
+        ids[offset]      = id;
         if constexpr (Full) {
             // Column zero has one writer. No other lane reads this output.
             if (column == 0) valid[b] = width;

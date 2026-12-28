@@ -13,22 +13,3 @@
 86 a9e2d3338fc84a9b9808229aa7fa212800e00e41ef5a93041b3fbded7013656a  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
 89 edec4ca82f7fef1277eea9b2e8fca3b1bbbcc846e564b9a89cfe0a461a12c52f  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
 120 ba009b655171ce2d841b1333e67c19890a7d6ff36b5564a1d1e1c799208f13ce  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
-75 9c82d5e40e551e0be0868c0d8c5fdfa319095288a8d1dd4e872fd70de6e8adcf  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
-86 3d252ad75b07fb516d30ba3f7e1d2d66412ad7b1f046d0fa4b05f542a548c5ff  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
-89 0aca00b4716e0e6940a677e2f0e68eff6730d4db999d2d95df2bd4e34fdbbaeb  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
-120 43f113b0dddeacfd1bc9ee2bff007d6206d497aa42b6372c093f0984aff2bb4d  #1817 changes software E2M1 encoding only. Ranked dense projections decode the weights.
-
-75 ffce8477174d39e059c0a1141d91af3e2cf03822253f875f5060345cb2b1f32f  #1807 Scalar fallback is outside the ranked route menu.
-86 d926d5a58b0b5c33c161f448dd39ae9c77d4713b012783b5373d3754bc8b52e9  #1807 Scalar fallback is outside the ranked route menu.
-89 d52f9a157aefd1b2f1d5e7c72ce0c64de71ebb0a06677d4f37526ea8fc309049  #1807 Scalar fallback is outside the ranked route menu.
-120 d2cba8e9fd3be4b4bcc6339b5dffb826ac376fa544b7d4e19851bf9223d79927  #1807 Scalar fallback is outside the ranked route menu.
-
-75 409a3d1b2ce4ae5ab54d50220e03fe82b9f7d9feea204a494fa368b9fbd5398f  #1808 The vector reduction change requires SM80 or later.
-86 16d9829adcca92e0aa26f8fb1d67f56569b13820273a53aeb7aedc257354a365  #1808 Vector menu re-races scheduled. Refit before release.
-89 6162916b3a7f57180513c976dfe98ef47815abaaea3229cb5df64d016f2cdab5  #1808 Vector menu re-races scheduled. Refit before release.
-120 58577c17b53b3a792da1fed12f8f330dc4c18ed2206afee562e622a98a626279  #1808 Vector menu re-races scheduled. Refit before release.
-
-75 3aa3b4b8e000954968bbffcfc059fde17ed26d703137699b8f8484f348bdc531  #1815 Fitted single-segment stores do not use the multi-segment scatter.
-86 2b9bc52542724e8ad2bf6ff3fafd018835344d95fb8d4ad35376002a5e650b1e  #1815 Fitted single-segment stores do not use the multi-segment scatter.
-89 ebb5d20e6d85a2e9b9c7be7a54aeeddcbbdce25cb5462186f4649c1a92fda031  #1815 Fitted single-segment stores do not use the multi-segment scatter.
-120 44179ae54388040791393ef54924465bd5922c3c1dc4c03c2a67faaa864a1c27  #1815 Fitted single-segment stores do not use the multi-segment scatter.

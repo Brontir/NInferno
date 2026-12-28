@@ -238,11 +238,11 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
                 }
                 // This slot is protected for the rest of the walk. Its table writes
                 // can run beside the writes for all other victims after the barrier.
-                victim_of[j]        = victim;
-                std::uint8_t* slot  = c.slot_base + static_cast<std::size_t>(victim) * c.slot_bytes;
-                c.ref[victim]       = 2;
-                s_dst[j]            = slot;
-                s_miss[j]           = m++;
+                victim_of[j]       = victim;
+                std::uint8_t* slot = c.slot_base + static_cast<std::size_t>(victim) * c.slot_bytes;
+                c.ref[victim]      = 2;
+                s_dst[j]           = slot;
+                s_miss[j]          = m++;
             }
             if (walk) { *c.hand = hand; }
         }

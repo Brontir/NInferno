@@ -462,7 +462,6 @@ __global__ void controller_norm_kernel(ControllerNorm first, ControllerNorm seco
     }
 }
 
-
 struct ControllerPairs {
     const __nv_bfloat16* cur[3];
     const __nv_bfloat16* msg[3];

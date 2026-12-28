@@ -190,10 +190,10 @@ int main() {
     failures += pack_case(2048, 1);
     failures += pack_case(2048, 6);
     failures += pack_case(2048, 48);
-    failures += split_case(1, 16, 2);
-    failures += split_case(37, 16, 2);
-    failures += split_case(73, 32, 8);
-    failures += split_case(3, 7, 3); // scalar fallback
+    failures += split_case(1, 256, 16, 2);
+    failures += split_case(37, 256, 16, 2);
+    failures += split_case(73, 256, 32, 8);
+    failures += split_case(3, 256, 7, 3); // scalar fallback
     failures += split_case(1);
     failures += split_case(6);
     failures += split_case(48);
