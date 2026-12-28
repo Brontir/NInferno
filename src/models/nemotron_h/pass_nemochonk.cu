@@ -31,6 +31,7 @@
 #include <optional>
 #include <cmath>
 #include <stdexcept>
+#include <type_traits>
 
 namespace ninferno::models::nemotron_h {
 namespace {
@@ -247,8 +248,11 @@ __global__ void relu2_kernel(__nv_bfloat16* __restrict__ x, std::size_t n, float
 // rows 0..), k [128, nh, H, T], v [dv, nh, H, T] (rows after q and k), beta [nh, H, T] logits and
 // decay [H, T] (rows of the projection after the conv channels); out q_e/k_e/v_e [128, H, T*nh]
 // BF16, g_e/beta_e [H, T*nh] FP32.
-template <bool Split>
-__global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::int64_t conv_ld,
+template <bool Record>
+using GdpInput = std::conditional_t<Record, __nv_bfloat16, const __nv_bfloat16>;
+
+template <bool Split, bool Record>
+__global__ void gdp_expand_kernel(GdpInput<Record>* __restrict__ conv, std::int64_t conv_ld,
                                   const __nv_bfloat16* __restrict__ proj, std::int64_t proj_ld,
                                   int beta_row, int decay_row, int heads, int nh, int dv,
                                   int tokens, bool step_major, const float* __restrict__ a_log,
@@ -257,7 +261,7 @@ __global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::i
                                   float* __restrict__ ge, float* __restrict__ be) {
     const int t            = blockIdx.x / heads;
     const int hh           = blockIdx.x % heads;
-    const __nv_bfloat16* c = conv + static_cast<std::int64_t>(t) * conv_ld;
+    auto* c                = conv + static_cast<std::int64_t>(t) * conv_ld;
     const int q_rows       = heads * 128;
     const int k_rows       = heads * nh * 128;
     for (int j = Split ? int(blockIdx.y) : 0; j < nh; j += Split ? nh : 1) {
@@ -266,6 +270,14 @@ __global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::i
         for (int d = threadIdx.x; d < 128; d += blockDim.x) {
             const std::int64_t o = (col * heads + hh) * 128 + d;
             qe[o]                = j == nh - 1 ? c[hh * 128 + d] : __float2bfloat16(0.0F);
+            if constexpr (Record) {
+                // Only this lane reads this q, on the last step. Its slot can
+                // then hold a replay logit, without a barrier across blocks.
+                const int row = hh * 128 + d;
+                if (j == nh - 1 && row < heads * (nh + 1)) {
+                    c[row] = proj[static_cast<std::int64_t>(t) * proj_ld + beta_row + row];
+                }
+            }
             ke[o]                = c[q_rows + (hh * nh + j) * 128 + d];
             ve[o] = d < dv ? c[q_rows + k_rows + (hh * nh + j) * dv + d] : __float2bfloat16(0.0F);
         }
@@ -285,15 +297,18 @@ __global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::i
 
 // Expose independent steps while the grid is short. Preserve the original
 // loop on longer calls where one block per token and head fills the device.
-void gdp_expand(const __nv_bfloat16* conv, std::int64_t conv_ld, const __nv_bfloat16* proj,
+bool gdp_split(int blocks, int nh) { return blocks < 256 && nh > 1 && nh <= 65535; }
+
+template <bool Record = false>
+void gdp_expand(GdpInput<Record>* conv, std::int64_t conv_ld, const __nv_bfloat16* proj,
                 std::int64_t proj_ld, int beta_row, int decay_row, int heads, int nh, int dv,
                 int tokens, bool step_major, const float* a_log, const float* dt_bias,
                 __nv_bfloat16* qe, __nv_bfloat16* ke, __nv_bfloat16* ve, float* ge, float* be,
                 cudaStream_t s) {
     const int blocks = tokens * heads;
-    const bool split = blocks < 256 && nh > 1 && nh <= 65535;
+    const bool split = gdp_split(blocks, nh);
     const dim3 grid(blocks, split ? nh : 1);
-    const auto kernel = split ? gdp_expand_kernel<true> : gdp_expand_kernel<false>;
+    const auto kernel = split ? gdp_expand_kernel<true, Record> : gdp_expand_kernel<false, Record>;
     kernel<<<grid, 128, 0, s>>>(conv, conv_ld, proj, proj_ld, beta_row, decay_row, heads, nh, dv,
                                 tokens, step_major, a_log, dt_bias, qe, ke, ve, ge, be);
 }
@@ -538,9 +553,17 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     // Decode (a token a row, at most 8 rows): step j of every row is one contiguous [128, H, 1, B]
     // plane the batch Op updates in place in the slots; otherwise each row's steps in order.
     const bool step_major = !verify && row_tokens == 1 && rows <= 8;
-    gdp_expand(cbf(conv_out), C, cbf(proj), g.in_rows(), C, C + g.beta_rows(), H, nh, g.value_dim,
-               t, step_major, cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke), bf(ve),
-               static_cast<float*>(ge.data), static_cast<float*>(be.data), s);
+    const auto expand     = [&]<bool Record>() {
+        gdp_expand<Record>(bf(conv_out), C, cbf(proj), g.in_rows(), C, C + g.beta_rows(), H, nh,
+                               g.value_dim, t, step_major, cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke),
+                               bf(ve), static_cast<float*>(ge.data), static_cast<float*>(be.data), s);
+    };
+    const bool record_in_expand = verify && gdp_split(t * H, nh) && nh < 128;
+    if (record_in_expand) {
+        expand.template operator()<true>();
+    } else {
+        expand.template operator()<false>();
+    }
     const float scale              = 1.0F / std::sqrt(128.0F);
     Tensor recurrent               = pool.recurrent;
     const std::int64_t slot_floats = 128LL * 128 * H;
@@ -585,7 +608,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
                 static_cast<const int*>(state.slots.data), r, static_cast<float*>(tmp.data), false);
         }
     }
-    if (verify) {
+    if (verify && !record_in_expand) {
         const int logits = g.beta_rows() + H;
         gdp_logit_record_kernel<<<t, 128, 0, s>>>(cbf(proj), g.in_rows(), C, logits, bf(conv_out),
                                                   C);

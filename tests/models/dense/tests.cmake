@@ -78,3 +78,8 @@ ninferno_add_test(ninferno_dense_dflash_real_test LABELS real gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_dflash_real.cpp"
   LIBRARIES ninferno_engine)
 set_tests_properties(ninferno_dense_dflash_real_test PROPERTIES SKIP_RETURN_CODE 77)
+
+ninferno_add_test(ninferno_nemochonk_gdp_record_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_nemochonk_gdp_record.cpp"
+  LIBRARIES ninferno_nemotron_h ninferno_ops ninferno_core)
+target_include_directories(ninferno_nemochonk_gdp_record_test PRIVATE ${PROJECT_SOURCE_DIR}/src)

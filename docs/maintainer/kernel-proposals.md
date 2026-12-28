@@ -2303,3 +2303,37 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 2.181 → 1.381 | 1.579× | 2.212 → 1.380 | 1.603× | 1.001× |
 
 - **Decision.** Below 256 token-heads, expose each independent Householder step as a block. Wider calls keep the old loop. The decay remains on step zero and the query on the last step. Verify-fold still consumes committed columns in the original order. Checked host-generated q/k/v, FP64 beta and decay, step-major, token-major, recorded folds, value widths 8/64/72/128 and one to four steps.
+
+### WFN11. Record GDP replay logits while expanding the final step
+- **Regime.** NemoChonk speculative verification, 1–8 tokens, 24 heads,
+  3 steps per token and 64 active value channels per head.
+- **Law.** Only the last step reads q. Each lane can save the replay logit
+  at its own q address immediately after consuming the original value.
+  Recording 96 BF16 values otherwise costs an additional 128-thread CTA
+  per token and a separate launch. No cross-block communication is needed.
+- **Frozen prediction.** A 1.18–1.6× gain over WFN04 plus a standalone
+  record launch for short grids. Larger grids may already hide that cost.
+- **Acceptance.** Keep faster regions ≥1.05× on multiple GPU generations
+  with no repeatable losses over 3%. Require exact expanded steps and replay
+  records, including q above the overwritten prefix and all k/v values.
+- **Follow-up after initial SM89 timing.** The first SM89 run lost 10–17% at 128 verification tokens and improved short grids by 20–40%. Fuse recording only when the expansion already splits individual steps (less than 256 token-heads). Keep the original standalone record otherwise. Predict 1.15–1.4× in split grids.
+- **Observed.** H=24, nh=3, dv=64. Each short-grid comparison includes the WFN04 expansion and logit record launches in A. The larger unsplit grids retain the original two launches.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is WFN04 (a5133c1e9). Last column
+  is the minimum ratio across all 24 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T=1 (μs) | A/B | T=8 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.256 → 2.256 | 1.443× | 4.180 → 3.160 | 1.323× | 0.998× |
+| RTX 2080 Ti | 3.422 → 2.279 | 1.501× | 4.442 → 3.492 | 1.272× | 0.995× |
+| RTX 3090 | 2.552 → 1.824 | 1.399× | 3.095 → 2.432 | 1.273× | 0.998× |
+| RTX 4060 Ti | 2.024 → 1.443 | 1.403× | 3.076 → 2.643 | 1.164× | 0.998× |
+| RTX 4070 Ti | 2.000 → 1.424 | 1.405× | 2.495 → 2.004 | 1.245× | 0.995× |
+| RTX 4070 Ti SUPER | 1.988 → 1.448 | 1.373× | 2.411 → 1.956 | 1.233× | 1.000× |
+| RTX 4090 | 2.272 → 1.584 | 1.434× | 2.608 → 1.935 | 1.347× | 0.999× |
+| RTX 5070 Ti | 1.920 → 1.472 | 1.304× | 2.208 → 1.824 | 1.211× | 1.000× |
+| RTX 5090 | 1.952 → 1.472 | 1.326× | 2.112 → 1.600 | 1.320× | 0.997× |
+
+- **Decision.** Only the last step reads q. Once a lane has consumed its value it owns the corresponding replay row, so it can copy the beta or decay logit to the record independently. This is restricted to split verification grids with a prefix fitting in the q region. Ordinary expansion and later replay folding are separate operations. This change builds on WFN04. Checked exact expanded q, k, v, beta, decay, record prefix and untouched suffix, with CPU layout and FP64 gate oracles.
