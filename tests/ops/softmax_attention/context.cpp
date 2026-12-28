@@ -1375,6 +1375,10 @@ int run_fold_cases() {
     failures += run_fold_case(4, {{500, 4}, {70, 4}}, 64, 2.0F, false);  // one row far, one barely
     failures += run_fold_case(8, {{1000, 8}}, 128, 2.0F, false);
     failures += run_fold_case(7, {{302, 7}, {153, 4}}, 64, 2.0F, false);
+    for (const int tokens : {1, 5, 9, 13}) {
+        failures += run_fold_case(tokens, {{257, tokens}, {63, 1}}, 128, 2.0F, false, true);
+        failures += run_fold_case(tokens, {{193, tokens}}, 64, 2.0F, false);
+    }
     failures += run_fold_case(4, {{255, 4}, {256, 3}, {257, 4}}, 64, 2.0F, false);
     failures += run_fold_case(8, {{1025, 8}, {1023, 5}}, 256, 2.0F, false, true);
     failures += run_fold_case(4, {{300, 4}, {300, 4}}, 64, 2.0F, false); // two equal rows
