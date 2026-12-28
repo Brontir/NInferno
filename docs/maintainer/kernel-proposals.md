@@ -2554,6 +2554,15 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   four-value packets to adjacent threads, specializing the 128- and 160-wide row strides and
   bypassing token-form work. Predict 1.15–1.6× at width 160, 1.04–1.2× at 128, BF16 output,
   T=64,256 (1–6 and 2–15 μs on Ada). Retain the general variant for other widths and output types.
+
+## WFP03 — Qwen4 PLE post aggregation
+
+- **Frozen regime and law.** Each 256-channel block recomputes up to four ordered stream
+  reductions, each over H/256 partial sums and 4H/256 value shares. At H=2048,2560 that is 8+32 or
+  10+40 serial additions per row before a gate. Unroll groups of eight inputs to overlap
+  independent loads without changing sum order. Keep the existing cooperative launch and history
+  ownership. Predict 1.25–2.5× at T=1,8,64,256 (3–15 μs below 9 columns, 10–220 μs otherwise on
+  Ada).
   Inputs follow the Qwen4 and Qwen3.8-Flash-Next geometry in tests/ops/test_qwen4_ple.cpp
   and src/models/qwen3_5/execution/text.cpp. No isolated gap-map price yet. Brackets from
   src/ops/qwen4_ple/qwen4_ple.cu and the 34–128 SM Ada range in src/core/data/gpu_facts.json.
@@ -2633,3 +2642,34 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.360 → 1.085 | 1.253× | 1.934 → 1.206 | 1.605× | 1.231× |
 
 - **Decision.** The host disk stage already arranges requested rows in output order. Treat its device copy as a stream of 32-value blocks, with a separate address calculation for padded Q8. This deletes the identity index, its upload and its memory budget. The general indexed gather and host-mapped path stay unchanged. All measured numbers here are staged device decodes, excluding disk I/O, host preprocessing and H2D copies. Checked independent FP64 decoding, guard words, all four table encodings, dimensions 32 through 512 and padded Q8 rows.
+- **Revision.** Unrolling eight partial loads gave 0.953–1.014× on RTX 4070 Ti.
+  The row sum is repeated more often than needed. Compute each stream's gate
+  once per token, store it in the consumed x/y fields of the first partial,
+  keep every shared w read-only, then reuse the pair after a grid barrier.
+  Expect 1.5–4× beyond 64 columns, parity to 1.2× at 1,8. Retain the same
+  scratch size, cooperative capacity contract and bit-exact ordered reductions.
+- **Narrowing.** Reuse gained 1.15–1.39× at T=256 but a grid barrier costs more
+  than repeated reductions on short calls (0.826×, RTX 4090, T=8, B=3, tree).
+  Keep the original kernel where there are fewer than 4096 independent 256-channel
+  chunks. That is at least four waves even with 170 SMs and six resident blocks
+  per SM. Check T=128 and 512 as well and require at least 1.05× on long calls.
+- **Observed.** Single sequence, T=256. Short calls and verify trees are included in the minimum.
+  Two A/B/B/A sweeps per GPU, six on RTX 4070 Ti after single-leg spikes.
+  Each leg uses the median of nine CUDA graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is be4cf0f8b. Last column
+  is the minimum ratio across all 24 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H=2048 (μs) | A/B | H=2560 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 156.288 → 125.056 | 1.250× | 206.656 → 150.722 | 1.371× | 0.993× |
+| RTX 2080 Ti | 140.038 → 120.556 | 1.162× | 189.076 → 149.394 | 1.266× | 0.996× |
+| RTX 3090 | 109.056 → 88.320 | 1.235× | 144.576 → 106.240 | 1.361× | 0.987× |
+| RTX 4060 Ti | 169.462 → 132.464 | 1.279× | 228.480 → 164.074 | 1.393× | 0.996× |
+| RTX 4070 Ti | 99.264 → 78.144 | 1.270× | 132.032 → 97.396 | 1.356× | 0.998× |
+| RTX 4070 Ti SUPER | 95.806 → 76.286 | 1.256× | 127.424 → 91.648 | 1.390× | 0.996× |
+| RTX 4090 | 54.778 → 48.632 | 1.126× | 72.316 → 56.576 | 1.278× | 0.987× |
+| RTX 5070 Ti | 104.960 → 83.968 | 1.250× | 142.336 → 102.912 | 1.383× | 0.995× |
+| RTX 5090 | 51.840 → 45.568 | 1.138× | 68.800 → 55.296 | 1.244× | 0.999× |
+
+- **Decision.** One lane per stream computes the ordered gate reduction and records both factors in consumed scratch. Other streams only read the fourth component, which stays immutable. A grid barrier publishes the factors for convolution and history writes. Dispatch retains the original schedule below 4096 channel chunks. Scratch size is unchanged. The cooperative launch checks residency of the selected specialization. Checked byte-exact FP32 residuals and state, permuted slots, aliased and distinct outputs, tree parents, normalized values and unchanged verify histories.
