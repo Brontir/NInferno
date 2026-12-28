@@ -2337,3 +2337,37 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.952 → 1.472 | 1.326× | 2.112 → 1.600 | 1.320× | 0.997× |
 
 - **Decision.** Only the last step reads q. Once a lane has consumed its value it owns the corresponding replay row, so it can copy the beta or decay logit to the record independently. This is restricted to split verification grids with a prefix fitting in the q region. Ordinary expansion and later replay folding are separate operations. This change builds on WFN04. Checked exact expanded q, k, v, beta, decay, record prefix and untouched suffix, with CPU layout and FP64 gate oracles.
+
+### WFN12. Move GDP commit history in packed channel groups
+- **Regime.** A NemoChonk verify commit consumes n≥1 accepted columns and
+  retains the last three history columns. Test same-slot and disjoint slots.
+- **Law.** At H=24, nh=3, dv=64 the window is 16896 × 3 BF16 values.
+  Each thread can carry two or four channels at once, cutting the number
+  of address calculations and store instructions. The three reads still
+  precede the stores to preserve in-place operation.
+- **Frozen prediction.** 1.10–1.4× on H≥24 at n=1–4 over the corrected
+  WFN00 kernel. Short grids can lose parallelism.
+- **Acceptance.** Require exact whole-column history and source preservation
+  for disjoint slots. Retain only regimes ≥1.05× on multiple GPU generations,
+  excluding repeatable losses over 3%. Sweep odd input alignments.
+- **Follow-up after initial SM89 timing.** The two-channel commit alone saved about 1–3% on SM89 at H=24, too small. Instead have a dedicated set of CTAs in the replay expansion perform the commit in the same grid. Compare the entire two-kernel baseline, including WFN04 step splitting and WFN00 corrected history, with a single launch. Expect 1.20–1.55× for rows of 1–8 accepted columns. This changes neither verification recording nor final-plane extraction.
+- **Observed.** H=24, nh=3, dv=64. One accepted column updates the source in place and the four-column example targets a distinct slot. Each comparison includes both the corrected WFN00 commit and replay expansion on top of WFN11.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is WFN11 plus WFN00 (9b9b127b2). Last column
+  is the minimum ratio across all 60 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | One column (μs) | A/B | Four columns (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.472 → 2.192 | 1.584× | 3.740 → 2.448 | 1.528× | 1.325× |
+| RTX 2080 Ti | 2.919 → 1.820 | 1.604× | 3.061 → 1.920 | 1.595× | 1.366× |
+| RTX 3090 | 2.659 → 1.712 | 1.553× | 2.848 → 1.904 | 1.496× | 1.292× |
+| RTX 4060 Ti | 2.116 → 1.326 | 1.595× | 2.432 → 1.760 | 1.382× | 1.206× |
+| RTX 4070 Ti | 2.071 → 1.319 | 1.570× | 2.272 → 1.511 | 1.504× | 1.258× |
+| RTX 4070 Ti SUPER | 2.127 → 1.328 | 1.602× | 2.332 → 1.511 | 1.543× | 1.279× |
+| RTX 4090 | 2.240 → 1.387 | 1.615× | 2.491 → 1.592 | 1.565× | 1.390× |
+| RTX 5070 Ti | 2.016 → 1.344 | 1.500× | 2.144 → 1.408 | 1.523× | 1.163× |
+| RTX 5090 | 2.080 → 1.344 | 1.548× | 2.143 → 1.440 | 1.488× | 1.182× |
+
+- **Decision.** A tail of independent CTAs commits one channel per lane while the main CTAs expand the replay data for the recurrent step. The commit reads only the stored convolution inputs and the old slot, then writes the destination slot. The expansion reads the value record, a separate allocation. All three history reads precede any in-place write. This change builds on WFN11 and the WFN00 history correction. No gather or normalization is timed here. Checked the entire three-column history, untouched source on a disjoint move, in-place update, shifted inputs and identical expanded replay vectors and gates.

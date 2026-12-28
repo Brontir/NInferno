@@ -13,7 +13,7 @@ using namespace ninferno::test;
 
 int main() {
     DeviceContext device;
-    constexpr int heads = 24, width = 4;
+    constexpr int heads = 24, width = 8;
     Config c{};
     c.gdp              = {heads, 128, 64, 3};
     const int channels = c.gdp.conv_channels();

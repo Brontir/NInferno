@@ -244,6 +244,27 @@ __global__ void relu2_kernel(__nv_bfloat16* __restrict__ x, std::size_t n, float
     }
 }
 
+// A row's conv window after `n` accepted inputs: the last 3 of {window[source], u[0..n)}; one
+// thread a channel (in place when source is dest). Windows are BF16 [C, 3] a slot.
+struct GdpCommit {
+    const __nv_bfloat16* source;
+    __nv_bfloat16* dest;
+    const __nv_bfloat16* inputs;
+    int channels;
+};
+
+__device__ void gdp_commit(GdpCommit window, int n, int c) {
+    const auto [source, dest, inputs, channels] = window;
+    if (c >= channels) { return; }
+    __nv_bfloat16 out[3];
+    for (int i = 0; i < 3; ++i) {
+        const int at = n + i; // in {window[0..3), u[0..n)}
+        out[i]       = at < 3 ? source[at * channels + c]
+                              : inputs[static_cast<std::int64_t>(at - 3) * channels + c];
+    }
+    for (int i = 0; i < 3; ++i) { dest[i * channels + c] = out[i]; }
+}
+
 // GDP -> GDN steps. Columns (t, j) of the expanded call are t * nh + j. q [128, H, T] (conv out
 // rows 0..), k [128, nh, H, T], v [dv, nh, H, T] (rows after q and k), beta [nh, H, T] logits and
 // decay [H, T] (rows of the projection after the conv channels); out q_e/k_e/v_e [128, H, T*nh]
@@ -251,14 +272,24 @@ __global__ void relu2_kernel(__nv_bfloat16* __restrict__ x, std::size_t n, float
 template <bool Record>
 using GdpInput = std::conditional_t<Record, __nv_bfloat16, const __nv_bfloat16>;
 
-template <bool Split, bool Record>
+template <bool Split, bool Record, bool Fold = false>
 __global__ void gdp_expand_kernel(GdpInput<Record>* __restrict__ conv, std::int64_t conv_ld,
                                   const __nv_bfloat16* __restrict__ proj, std::int64_t proj_ld,
                                   int beta_row, int decay_row, int heads, int nh, int dv,
                                   int tokens, bool step_major, const float* __restrict__ a_log,
                                   const float* __restrict__ dt_bias, __nv_bfloat16* __restrict__ qe,
                                   __nv_bfloat16* __restrict__ ke, __nv_bfloat16* __restrict__ ve,
-                                  float* __restrict__ ge, float* __restrict__ be) {
+                                  float* __restrict__ ge, float* __restrict__ be,
+                                  GdpCommit window) {
+    if constexpr (Fold) {
+        // Extra blocks commit the convolution window while the main grid
+        // expands the replay record. The two jobs have disjoint outputs.
+        const int extra = int(blockIdx.x) - tokens * heads;
+        if (extra >= 0) {
+            gdp_commit(window, tokens, (extra * gridDim.y + blockIdx.y) * blockDim.x + threadIdx.x);
+            return;
+        }
+    }
     const int t            = blockIdx.x / heads;
     const int hh           = blockIdx.x % heads;
     auto* c                = conv + static_cast<std::int64_t>(t) * conv_ld;
@@ -304,13 +335,15 @@ void gdp_expand(GdpInput<Record>* conv, std::int64_t conv_ld, const __nv_bfloat1
                 std::int64_t proj_ld, int beta_row, int decay_row, int heads, int nh, int dv,
                 int tokens, bool step_major, const float* a_log, const float* dt_bias,
                 __nv_bfloat16* qe, __nv_bfloat16* ke, __nv_bfloat16* ve, float* ge, float* be,
-                cudaStream_t s) {
+                cudaStream_t s, GdpCommit window = {}) {
     const int blocks = tokens * heads;
     const bool split = gdp_split(blocks, nh);
-    const dim3 grid(blocks, split ? nh : 1);
+    const int steps  = split ? nh : 1;
+    const int extra  = Fold ? 1 + (window.channels - 1) / (steps * 128) : 0;
+    const dim3 grid(blocks + extra, steps);
     const auto kernel = split ? gdp_expand_kernel<true, Record> : gdp_expand_kernel<false, Record>;
     kernel<<<grid, 128, 0, s>>>(conv, conv_ld, proj, proj_ld, beta_row, decay_row, heads, nh, dv,
-                                tokens, step_major, a_log, dt_bias, qe, ke, ve, ge, be);
+                                tokens, step_major, a_log, dt_bias, qe, ke, ve, ge, be, window);
 }
 
 // The last step's output of each token, its first dv rows: out_e [128, H, T*nh] -> y [dv*H, T].
@@ -336,22 +369,6 @@ __global__ void gdp_logit_record_kernel(const __nv_bfloat16* __restrict__ proj,
     for (int r = threadIdx.x; r < n; r += blockDim.x) {
         record[t * record_ld + r] = proj[t * proj_ld + from + r];
     }
-}
-
-// A row's conv window after `n` accepted inputs: the last 3 of {window[source], u[0..n)}; one
-// thread a channel (in place when source is dest). Windows are BF16 [C, 3] a slot.
-__global__ void gdp_conv_commit_kernel(const __nv_bfloat16* source, __nv_bfloat16* dest,
-                                       const __nv_bfloat16* __restrict__ inputs, int channels,
-                                       int n) {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= channels) { return; }
-    __nv_bfloat16 out[3];
-    for (int i = 0; i < 3; ++i) {
-        const int at = n + i; // in {window[0..3), u[0..n)}
-        out[i]       = at < 3 ? source[at * channels + c]
-                              : inputs[static_cast<std::int64_t>(at - 3) * channels + c];
-    }
-    for (int i = 0; i < 3; ++i) { dest[i * channels + c] = out[i]; }
 }
 
 // One slot's recurrent state to / from a contiguous buffer (the slot read from the device).
@@ -652,8 +669,7 @@ void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecord
         const auto* outs        = cbf(rec.value) + col0 * C;
         Tensor source_window    = pool.conv_slot(layer, src);
         Tensor dest_window      = pool.conv_slot(layer, dst);
-        gdp_conv_commit_kernel<<<(C + kThreads - 1) / kThreads, kThreads, 0, s>>>(
-            cbf(source_window), bf(dest_window), inputs, C, n);
+        const GdpCommit window{cbf(source_window), bf(dest_window), inputs, C};
         Tensor state = pool.recurrent_slot(layer, dst);
         if (src != dst) {
             const Tensor from = pool.recurrent_slot(layer, src);
@@ -668,9 +684,10 @@ void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecord
         Tensor oe                = arena.alloc(DType::BF16, {128, H, steps});
         Tensor ge                = arena.alloc(DType::FP32, {H, steps});
         Tensor be                = arena.alloc(DType::FP32, {H, steps});
-        gdp_expand(outs, C, outs, C, 0, g.beta_rows(), H, nh, g.value_dim, n, false, cf(m.a_log),
-                   cf(m.dt_bias), bf(qe), bf(ke), bf(ve), static_cast<float*>(ge.data),
-                   static_cast<float*>(be.data), s);
+        gdp_expand<false, true>(outs, C, outs, C, 0, g.beta_rows(), H, nh, g.value_dim, n, false,
+                                cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke), bf(ve),
+                                static_cast<float*>(ge.data), static_cast<float*>(be.data), s,
+                                window);
         WorkspaceArena ws(arena.alloc_bytes(std::max<std::size_t>(
             ops::gated_delta_net_workspace_capacity_bytes(H, H, steps, steps), 256)));
         Tensor st = state.view({128, 128, H});
