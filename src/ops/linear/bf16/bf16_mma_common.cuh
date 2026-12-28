@@ -93,12 +93,22 @@ bf16_mma_compute_stage(const __nv_bfloat16* As, const __nv_bfloat16* Bs,
             ldmatrix_x4(a_frag[mi][0], a_frag[mi][1], a_frag[mi][2], a_frag[mi][3],
                         smem_addr(&As[row * BK + bf16_mma_shared_col<Schedule>(row, col)]));
         }
-#pragma unroll
-        for (int ni = 0; ni < NT; ++ni) {
-            const int row = wn * WN + ni * 8 + b_inner_row;
+        if constexpr (requires { typename Schedule::PairedTokens; }) {
+            // One x4 supplies both eight-token fragments. Lanes 16..31 address
+            // the upper eight tokens, keeping the K halves in the same order.
+            static_assert(NT == 2);
+            const int row = wn * WN + b_inner_row + (lane >> 4) * 8;
             const int col = k_step * 16 + b_k_offset;
-            ldmatrix_x2(b_frag[ni][0], b_frag[ni][1],
+            ldmatrix_x4(b_frag[0][0], b_frag[0][1], b_frag[1][0], b_frag[1][1],
                         smem_addr(&Bs[row * BK + bf16_mma_shared_col<Schedule>(row, col)]));
+        } else {
+#pragma unroll
+            for (int ni = 0; ni < NT; ++ni) {
+                const int row = wn * WN + ni * 8 + b_inner_row;
+                const int col = k_step * 16 + b_k_offset;
+                ldmatrix_x2(b_frag[ni][0], b_frag[ni][1],
+                            smem_addr(&Bs[row * BK + bf16_mma_shared_col<Schedule>(row, col)]));
+            }
         }
     };
 

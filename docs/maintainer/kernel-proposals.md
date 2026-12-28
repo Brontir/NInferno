@@ -110,6 +110,78 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   separates it from the RTX 5090's refuted cells. The plane comes back with a law for the narrow
   tiles' load chain (step 6 prices it), and a new A/B.
 
+### WL482. Paired BF16 activation loads for tall selector panels
+
+**Gap and forecast.** The BF16 selector projection at N256 K5120
+T641–1024 reloads each activation panel in eight 32-row CTAs.
+A 64-row CTA halves this count, but gives up parallelism when
+the new grid fits in a single block per SM. A 16-token warp
+can load the two activations of an MMA pair with one ldmatrix.x4.
+The high half of the warp addresses the second eight token rows.
+Use 16×16 warps with K64 and four shared stages, so a 64×32 CTA
+still occupies 48 KiB. Unroll the four stages and the asymmetric
+counts of activation and weight copies. Preserve the FP32 dot order.
+
+The initial WL411–424 attempt to use one panel for a 140 MiB BF16
+Qwen attention projection reached only 1.04×. WL425–441 compared
+rectangular tiles for the smaller selector. WL442–459 rejected
+128-row and square 64×64 panels after wave rounding. WL460–475
+paired the activation loads and tested unroll factors. The transfer
+screen (WL476–481) found up to 1.46× over the registered schedule
+on Ada, but 0.80× for an underfilled grid on RTX 4090 and 0.83×
+against a native TMA sibling on RTX 5070 Ti. Restrict this trial to
+native BF16 without TMA and enough 64×32 blocks to exceed one
+block per SM. Include the T1025–1280 adjacent schedule where its
+cp.async fallback already uses 64×32. Predict 1.05–1.25× over the
+best available alternative. Require exact bytes, no repeated loss
+over 2% and at least 1.05× geometric mean against that alternative.
+
+**Outcome.** The baseline is the selector after WL284
+(2a4976588). T641–1024 compares against 32×32 K128 S3, while
+T1025–1280 compares against the 64×32 K64 S3 cp.async fallback.
+For every changed width also test the other of these two kernels.
+At each 32-wide boundary, the following masked tile and the
+midpoint, include 32×32 K256 S3 and 64×64 K128 S2. Use the
+smallest matched ratio of the schedules measured at each width
+for the strongest comparison. Record the median of ten warmed
+CUDA Graph replays per leg, four calls per graph, two ABBA
+passes. Compute the geometric mean of the paired ratios.
+
+| GPU | Widths | Registered GM / min | Strongest GM / min | T1280 before → after (µs) |
+| --- | ---: | --- | --- | --- |
+| RTX 3090 | 640 | 1.1964 / 1.0131 | 1.0462 / 1.0131 | 80.32 → 77.09 |
+| RTX 4060 Ti | 640 | 1.1352 / 0.9964 | 1.0445 / 0.9964 | 129.92 → 124.42 |
+| RTX 4070 Ti | 640 | 1.2126 / 1.0423 | 1.0732 / 0.9868 | 84.51 → 73.70 |
+| RTX 4070 Ti Super | 640 | 1.2262 / 0.9948 | 1.0436 / 0.9910 | 85.57 → 75.10 |
+| RTX 4090 | 256 | 1.0521 / 1.0397 | 1.0521 / 1.0397 | 43.90 → 40.61 |
+
+Across 2,816 changed board/width cases, the registered ratio is
+1.1786× and the strongest comparison 1.0518×. The 1.05× threshold
+is reached in 2,147 and 1,244 cases respectively. T641–1024 achieves
+1.2760× and 1.0483×, T1025–1280 achieves 1.0716× and 1.0561×.
+The forecast holds in aggregate, with several boards below 1.05×
+against the stronger sibling. No case lost more than 2%. Another
+44 cases cycling 52 weight matrices (130 MiB) achieve 1.1797×
+over registered, minimum 0.9931×. The 44 unchanged controls give
+1.0000×, minimum 0.9813×. All output bytes match.
+
+On RTX 4070 Ti at T960, global load sectors fall from 4,915,200
+to 3,686,400 and warp instructions from 14.34 M to 9.68 M. At
+T1280 both kernels read the same number of sectors. Active warps
+rise from 14.59% to 27.82% and instructions fall from 13.96 M to
+12.91 M, despite barrier stalls rising from 4.80% to 19.89%.
+
+With Qwen3.8-27B DFlash2 candidate selector hidden projection
+BF16 weights and synthetic BF16 activations on RTX 4070 Ti,
+all 640 widths match byte for byte. The measured registered ratio
+is 1.2126×, minimum 1.0419×. T960 takes 61.18 → 45.66 µs.
+Independent CPU FP64 dots over the complete outputs give worst
+relative L2 0.001663 or better. The expanded production BF16
+Linear test passes including graph replay. Compute Sanitizer
+memcheck, synccheck and racecheck are clean on reduced N64 K512
+T31, 32 and 65. Twelve control instantiations retain identical
+instruction encodings on SM86, SM89 and SM120a.
+
 ### B. Blackwell MoE expert kernel at 4-8 rows (#619 step 11)
 - Regime: the routed experts on GB20x at 4 and 8 rows. They run at 0.74 and 0.63 of the DRAM-bound
   speed, against Ada's 0.91 and 0.81 (DECISIONS 65). The 5070 Ti IQ3_XXS estimate is 7-13 % slow

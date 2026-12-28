@@ -41,17 +41,20 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void bf16_a16_m
     float accum[MT][NT][4] = {};
 
     constexpr bool overlap     = requires { typename Schedule::EarlyRefill; };
-    constexpr int copy_unroll  = overlap ? BM * (BK / 8) / THREADS : 1;
-    constexpr int stage_unroll = overlap ? S : 1;
+    constexpr bool unroll           = overlap || requires { typename Schedule::PairedTokens; };
+    constexpr int weight_unroll     = unroll ? BM * (BK / 8) / THREADS : 1;
+    constexpr int activation_unroll = unroll ? BN * (BK / 8) / THREADS : 1;
+    constexpr int stage_unroll      = unroll ? S : 1;
     constexpr int depth        = overlap ? S - 1 : S;
-    static_assert(!overlap || (BM == BN && (BM * (BK / 8)) % THREADS == 0));
+    static_assert(!overlap || BM == BN);
+    static_assert(!unroll || ((BM * (BK / 8)) % THREADS == 0 && (BN * (BK / 8)) % THREADS == 0));
 
     auto stage_inputs = [&](int stage, int k_tile) {
         const int k0  = split_begin + k_tile * BK;
         auto* a_stage = As + stage * BM * BK;
         auto* b_stage = Bs + stage * BN * BK;
 
-#pragma unroll copy_unroll
+#pragma unroll weight_unroll
         for (int item = tid; item < BM * (BK / 8); item += THREADS) {
             const int row = item / (BK / 8);
             const int k8  = item - row * (BK / 8);
@@ -61,7 +64,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void bf16_a16_m
                 &weight[static_cast<std::int64_t>(m0 + row) * K + k0 + kk]);
         }
 
-#pragma unroll copy_unroll
+#pragma unroll activation_unroll
         for (int item = tid; item < BN * (BK / 8); item += THREADS) {
             const int col   = item / (BK / 8);
             const int k8    = item - col * (BK / 8);

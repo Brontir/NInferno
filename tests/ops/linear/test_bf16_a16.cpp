@@ -241,7 +241,7 @@ int run_selector_linear() {
         if (replay) input.copy_from_host(bits.data(), input.bytes);
     };
     // Exercise both full and masked tiles across the selector's grid boundaries.
-    for (int tokens = 192; tokens <= 608; tokens += 32) {
+    for (int tokens = 192; tokens <= 1280; tokens += 32) {
         run(tokens, true);
         run(tokens + 1, true);
     }

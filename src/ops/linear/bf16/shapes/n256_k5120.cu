@@ -35,6 +35,31 @@ void launch_selector_mma(const Tensor& x, const Weight& w, Tensor& out, cudaStre
     }
     launch_bf16_mma<Wide>(x, w, out, stream);
 }
+
+// Each CTA reuses its token panel across twice as many rows as FullPair
+// with the same 48 KiB footprint. The two token fragments share a load.
+struct TallPanel : Bf16A16MmaSchedule<64, 32, 64, 16, 16, 4, 1, Cache::cg, Cache::cg,
+                                      Bf16MmaFragmentPipeline::PingPong, Bf16MmaRaster::TokenFast> {
+    using PairedTokens = void;
+};
+
+using Tall = Bf16ScheduleInstance<TallPanel, 5120>;
+
+template <Bf16Launch Original>
+void launch_tall_panel(const Tensor& x, const Weight& w, Tensor& out, cudaStream_t stream) {
+    if constexpr (shared_slots<Tall> >= 2) {
+        const auto tokens = x.ne[1];
+        if (tokens > 640 && tokens <= 1280) {
+            const auto& d = device_class();
+            const int blocks =
+                (w.n / Tall::kBlockRows) * div_up(static_cast<int>(tokens), Tall::kBlockTokens);
+            // Keep the original route on underfilled grids and native TMA devices.
+            if (d.features.mma_bf16_native && !d.features.tma && d.sms > 0 && blocks > d.sms)
+                return launch_bf16_mma<Tall>(x, w, out, stream);
+        }
+    }
+    Original(x, w, out, stream);
+}
 } // namespace
 Bf16Launch select_bf16_n256_k5120(std::int32_t tokens) {
     if (tokens <= 76)
@@ -44,9 +69,10 @@ Bf16Launch select_bf16_n256_k5120(std::int32_t tokens) {
         return launch_bf16_sliced_k_mma<
             Bf16ScheduleInstance<Bf16A16SlicedKMmaSchedule<16, 16, 8>, 5120>>;
     if (tokens <= 640) return launch_selector_mma;
-    if (tokens <= 1024) return launch_bf16_mma<FullPair>;
+    if (tokens <= 1024) return launch_tall_panel<launch_bf16_mma<FullPair>>;
     if (tokens <= 1280)
-        return launch_bf16_tma_mma<Bf16ScheduleInstance<Bf16A16TmaR64T32K64S3, 5120>>;
+        return launch_tall_panel<
+            launch_bf16_tma_mma<Bf16ScheduleInstance<Bf16A16TmaR64T32K64S3, 5120>>>;
     return launch_bf16_tma_mma<Bf16ScheduleInstance<Bf16A16TmaR64T64K128S2, 5120>>;
 }
 } // namespace ninferno::ops::detail
