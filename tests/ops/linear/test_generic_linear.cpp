@@ -3607,6 +3607,10 @@ int main() {
         }
     }
 
+    // Whole CTA rows and a partial final packet group in the act-order gather.
+    failures += check_case(format_of(QType::U4_G128_ZP_FP16), Op::Linear, 128, 2176, 1025,
+                           ops::LinearPolicy::A16Only, 177U, nullptr, ActivationCompute::A16, true);
+
     // 3b. Act-order u4 weights (RowGroupZpOrdered): the public entry points and every route family
     // gather the input into the stored column order first.
     for (const Format& f : kFormats) {

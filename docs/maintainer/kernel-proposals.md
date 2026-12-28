@@ -2271,3 +2271,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3F29. Stage act-order K permutations per token
+- **Regime and cost law.** A random GPTQ activation-order permutation makes each warp touch many sectors and uses each source only once. Stage one or more complete source rows in shared memory and permute there, using coalesced global loads and stores. Preserve arbitrary ldx, duplicates and output order.
+- **Frozen prediction.** 1.25× for random permutations at K=2048–8192 with several full CTA waves. Check identity and partially ordered controls before admission.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.971× geometric mean over 1074 GPU and shape pairs. Minimum 1.001×. Before is launch_gather_k. After is the row-staging kernel over the identical K permutation. Geometric speedups by map are 2.879× for random, 1.624× for shuffles within 128 columns and 1.637× for identity.
+- **Method.** CUDA Graph replays with six calls below T1024, three calls at T1024 and T2048 and one call at T4096. Only the gather is timed. Entries marked fallback use the original path and are excluded from the count. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | K1024 T1024 random in μs | K1152 T1024 local in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 8.533 → 6.243 | 9.899 → 6.144 | 1.630× | 1.208× |
+| RTX 2080 Ti | 10.573 → 9.315 | 10.381 → 8.837 | 1.329× | 1.019× |
+| RTX 3090 | 5.973 → 5.571 | 6.309 → 5.507 | 1.356× | 1.001× |
+| RTX 4060 Ti | 8.504 → 7.472 | 8.872 → 7.253 | 1.980× | 1.030× |
+| RTX 4070 Ti | 5.779 → 5.067 | 5.909 → 4.840 | 1.982× | 1.059× |
+| RTX 4070 Ti SUPER | 5.461 → 4.779 | 5.803 → 4.749 | 2.055× | 1.078× |
+| RTX 4090 | 4.277 → 3.413 | 4.437 → 3.413 | 1.907× | 1.125× |
+| RTX 5070 Ti | 5.349 → 3.987 | 6.016 → 3.971 | 2.157× | 1.136× |
+| RTX 5090 | 3.517 → 2.856 | 3.640 → 2.944 | 2.193× | 1.200× |
+
+- **Decision.** Stage aligned complete packets of four columns at K1024 through K8192, with at least four tokens per SM and input plus output fitting in L2. Other shapes and unaligned buffers take the existing gather. Out-of-policy controls averaged 1.447× with a 0.805× minimum. Ordered or local maps on oversized matrices can be faster on the scalar path.
