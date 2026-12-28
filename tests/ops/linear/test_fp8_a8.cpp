@@ -131,6 +131,7 @@ int run_fp8_a8() {
         Invocation{513, CallForm::Policy, ops::LinearPolicy::AllowA8, true},
         Invocation{768, CallForm::Policy, ops::LinearPolicy::AllowA8},
         Invocation{769, CallForm::Policy, ops::LinearPolicy::AllowA8},
+        Invocation{897, CallForm::Policy, ops::LinearPolicy::AllowA8},
         Invocation{1024, CallForm::Policy, ops::LinearPolicy::AllowA8},
         Invocation{1025, CallForm::Policy, ops::LinearPolicy::AllowA8, true},
     };

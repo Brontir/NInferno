@@ -262,13 +262,24 @@ __global__ void fp8_a8_tma_split_k_reduce(Fp8A8Operands p, const float* partials
         const int row         = row_begin + output_row;
         if (token < token_offset + count) {
             const auto sum_pair = [&](int local_row) {
+                // The split planner caps each tail at kMaxParts.
+                // Issue all live loads before summing in the same part order.
+                float2 held[Schedule::kMaxParts];
+#pragma unroll
+                for (int part = 0; part < Schedule::kMaxParts; ++part) {
+                    if (part < parts) {
+                        held[part] = *reinterpret_cast<const float2*>(
+                            partials + std::size_t(first + part) * BT * BR + token_local * BR +
+                            local_row);
+                    }
+                }
                 float2 sum{};
-                for (int part = 0; part < parts; ++part) {
-                    const auto value = *reinterpret_cast<const float2*>(
-                        partials + std::size_t(first + part) * BT * BR + token_local * BR +
-                        local_row);
-                    sum.x += value.x;
-                    sum.y += value.y;
+#pragma unroll
+                for (int part = 0; part < Schedule::kMaxParts; ++part) {
+                    if (part < parts) {
+                        sum.x += held[part].x;
+                        sum.y += held[part].y;
+                    }
                 }
                 const int parent  = row_policy.weight_row(row_begin, local_row, p.rows);
                 const float scale = p.x_scales[token];
