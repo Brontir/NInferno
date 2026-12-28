@@ -62,4 +62,24 @@ void layer_norm(const Tensor& x, const Tensor& weight, const Tensor& bias, float
     detail::layer_norm_launch(x, weight, bias, eps, out, stream);
 }
 
+bool try_layer_norm_unshifted(const Tensor& x, const Tensor& weight, float eps, Tensor& out,
+                              cudaStream_t stream) {
+    const auto d = x.ne[0], rows = x.ne[1];
+    if (d < 2048 || d > 8192 || d % 128 != 0 || rows < 1 || rows > 16 || !std::isfinite(eps) ||
+        !(eps > 0)) {
+        return false;
+    }
+    const auto valid = [&](const Tensor& tensor, int count) {
+        return tensor.dtype == DType::BF16 && tensor.data && tensor.ne[0] == d &&
+               tensor.ne[1] == count && tensor.ne[2] == 1 && tensor.ne[3] == 1 &&
+               tensor.is_contiguous();
+    };
+    if (!valid(x, rows) || !valid(weight, 1) || !valid(out, rows) || overlaps(x, out) ||
+        overlaps(weight, out)) {
+        return false;
+    }
+    detail::layer_norm_unshifted_launch(x, weight, eps, out, stream);
+    return true;
+}
+
 } // namespace ninferno::ops

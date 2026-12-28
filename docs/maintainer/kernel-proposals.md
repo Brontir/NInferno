@@ -2271,3 +2271,25 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3F13. Prepare a Nemotron MTP output head with no synthetic bias
+- **Regime and cost law.** The draft head zeroes and reloads one BF16 shift vector on every call. Use a bias-free LayerNorm with a fixed equal-work reduction topology preserving the previous per-lane Welford order, or forward already-normalized shortcut activations directly. No temporary bias, zero fill, or identity copy. Compare with the faster published LayerNorm path.
+- **Frozen prediction.** 1.15–1.6× for non-shortcut projection preparation at widths that divide into 256 lanes and small decode batches. Keep other widths on the existing path. Verify byte parity, signed zeros and ragged columns. Exclude the shortcut's copy elimination from the measured gain.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Follow-up prediction.** The 2688-wide Nemotron 30B-A3B shape has one extra sample in the first half of each block. Evaluate one unequal-count merge and keep the remaining seven equal-count joins for all 128-aligned widths. Expect at least 1.10× including the 2688 and 4608 production widths.
+- **Observed.** 1.189× geometric mean over 1611 GPU and shape pairs. Minimum 1.084×. Before is the stream's zero fill followed by the faster published LayerNorm (cc4403641). After is one shift-free normalization. Projection, argmax and the shortcut are excluded.
+- **Method.** CUDA Graph replays with 64 sequences per event. Full width sweep in steps of 128, batches 1, 8 and 16, plus 3 on the main and unequal-count sweeps. The 4608 overlap uses the mean paired times of the two sweeps. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H2688 B1 in μs | H4608 B8 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 8.672 → 6.884 | 11.392 → 9.216 | 1.211× | 1.125× |
+| RTX 2080 Ti | 6.432 → 5.014 | 8.719 → 7.152 | 1.214× | 1.130× |
+| RTX 3090 | 6.207 → 4.968 | 8.332 → 6.904 | 1.199× | 1.127× |
+| RTX 4060 Ti | 4.660 → 3.704 | 6.256 → 5.200 | 1.198× | 1.124× |
+| RTX 4070 Ti | 4.714 → 3.819 | 6.405 → 5.353 | 1.189× | 1.121× |
+| RTX 4070 Ti SUPER | 4.631 → 3.712 | 6.720 → 5.676 | 1.184× | 1.112× |
+| RTX 4090 | 5.027 → 4.032 | 6.719 → 5.566 | 1.196× | 1.121× |
+| RTX 5070 Ti | 5.123 → 4.332 | 7.298 → 6.271 | 1.155× | 1.084× |
+| RTX 5090 | 5.087 → 4.225 | 7.650 → 6.595 | 1.154× | 1.086× |
+
+- **Decision.** Apply for 1–16 rows and all tested 128-aligned widths. Uniform-count rows averaged 1.207× and rows with one unequal merge averaged 1.173×. The follow-up sweep extends the original 256-aligned idea to include the 2688-wide production head.

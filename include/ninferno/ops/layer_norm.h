@@ -23,4 +23,10 @@ namespace ninferno::ops {
 void layer_norm(const Tensor& x, const Tensor& weight, const Tensor& bias, float eps, Tensor& out,
                 cudaStream_t stream);
 
+// Equivalent to layer_norm with an all-zero bias, for a 2-D MTP
+// activation. Returns false without touching out on unsupported shapes,
+// noncontiguous storage, invalid epsilon or overlap with the destination.
+[[nodiscard]] bool try_layer_norm_unshifted(const Tensor& x, const Tensor& weight, float eps,
+                                            Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops
