@@ -260,21 +260,24 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         Tensor attn = P(kAttn);
         project(context, L.output, attn, work, s);
         see("node_84", attn);
+        const bool start = v.layer % c_.block_size == 0;
+        Tensor x         = start ? attn : P(kX);
         {
-            Tensor a_rows = attn.view({H, T, B});
-            ops::inkling2_conv(a_rows, L.output_conv, Tensor(), 1, conv_at(v.slot, 2 * KV), a_rows,
-                               s);
+            Tensor a_rows   = attn.view({H, T, B});
+            Tensor residual = cur.view({H, T, B});
+            const bool add  = !start && !observe;
+            Tensor to       = add ? x.view({H, T, B}) : a_rows;
+            ops::inkling2_conv(a_rows, L.output_conv, Tensor(), 1, conv_at(v.slot, 2 * KV), to, s,
+                               add ? &residual : nullptr);
         }
         see("ffn_inp-0", attn);
 
-        // The first layer of each block starts a new residual stream; the earlier one joins the
-        // blocks.
-        Tensor x;
-        if (v.layer % c_.block_size == 0) {
+        // A block starts a new stream. Outside a block boundary the filter
+        // writes the rounded sum directly, unless an observer needs the branch.
+        if (start) {
             blocks.push_back(copy(cur, P(kBlocks + static_cast<std::int32_t>(blocks.size()))));
-            x = attn;
-        } else {
-            x = copy(cur, P(kX));
+        } else if (observe) {
+            copy(cur, x);
             ops::residual_add(attn, x, s);
         }
 
@@ -292,15 +295,15 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             ops::moe(fn, L.moe, L.moe_config, ops::MoeEpilogue::Store, y, scratch, s);
         }
         see("ffn_moe_out-0", y);
-        {
-            Tensor y_rows = y.view({H, T, B});
-            ops::inkling2_conv(y_rows, L.ffn_conv, Tensor(), 1, conv_at(v.slot, 2 * KV + H), y_rows,
-                               s);
-        }
-        // The stream's next plane: the one it is not in (the prelude, a block plane or the other).
+        // The next plane never aliases the current residual.
         stream     = cur.data == P(kCur0).data ? kCur1 : kCur0;
-        Tensor out = copy(x, P(stream));
-        ops::residual_add(y, out, s);
+        Tensor out = P(stream);
+        {
+            Tensor y_rows = y.view({H, T, B}), residual = x.view({H, T, B}),
+                   to = out.view({H, T, B});
+            ops::inkling2_conv(y_rows, L.ffn_conv, Tensor(), 1, conv_at(v.slot, 2 * KV + H), to, s,
+                               &residual);
+        }
         cur = out;
         if (observe) {
             check(cudaStreamSynchronize(s), "observe");

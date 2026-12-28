@@ -2886,3 +2886,37 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.881 → 1.555 | 1.210× | 1.817 → 1.530 | 1.187× | 1.068× |
 
 - **Decision.** Transfer one aligned float4 per thread. The state pool and scratch arena both have 256-byte alignment, and every slot consists of complete 128×128 FP32 planes. The device slot lookup remains on the stream. This change only touches the GDP state staging around verify and prefill. Checked a host copy oracle, a nonzero device-selected slot, untouched slots and both copy directions from 8 to 64 heads.
+### WFI06. Emit Inkling 2 convolution residuals directly
+- **Regime.** Inkling 2 FFN and intermediate attention output, C=2304,
+  one or several tokens per sequence. No dynamic coefficients at these sites.
+- **Law.** In-place convolution, copy of the old stream and residual addition
+  cost three operations and 14 bytes per value outside weights and history.
+  A direct store loads the raw input and residual once, rounds the convolution
+  to BF16, adds the residual, and writes the new stream (six bytes per value).
+- **Frozen prediction.** At T=1–8 expect 1.6–2.4× versus WFI03, a plain
+  device copy and the optimized pack-eight residual in 37ef88e3e. Also compare
+  to convolution and add without charging the copy.
+- **Acceptance.** Compare all output and state bits with the established
+  kernels, including slot permutations and aliasing. Require ≥1.05× on
+  multiple generations with no repeated loss beyond 3% on enabled shapes.
+- **Follow-up after SM89 timing.** A serial residual load reduced throughput at T≥8 (0.44–1.00× against a copy-free control, C=2304). Load the residual with each raw input. For distinct x and out use independent four-token tiles with three input columns of halo. Only tile zero reads and publishes history. Retain the serial path for in-place callers. Expect 1.5–3× over the copy-free control at T≥8.
+- **Observed.** C=2304 and B=1. The table uses the stronger copy-free control, writing the convolution directly to its destination and adding the residual with the optimized packed kernel.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is WFI03 (ecf9f3d3a) plus the packed residual (37ef88e3e). Last column
+  is the minimum ratio across all 72 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | T=1 (μs) | A/B | T=128 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.436 → 1.856 | 1.851× | 22.669 → 4.403 | 5.148× | 1.354× |
+| RTX 2080 Ti | 2.634 → 1.375 | 1.915× | 14.938 → 3.754 | 3.979× | 1.511× |
+| RTX 3090 | 2.228 → 1.328 | 1.678× | 12.403 → 2.714 | 4.571× | 1.458× |
+| RTX 4060 Ti | 1.687 → 1.024 | 1.647× | 9.626 → 3.021 | 3.186× | 1.251× |
+| RTX 4070 Ti | 1.712 → 1.028 | 1.665× | 9.485 → 2.470 | 3.839× | 1.450× |
+| RTX 4070 Ti SUPER | 1.712 → 1.040 | 1.647× | 9.625 → 2.355 | 4.087× | 1.309× |
+| RTX 4090 | 1.824 → 1.104 | 1.652× | 9.370 → 1.945 | 4.818× | 1.555× |
+| RTX 5070 Ti | 1.816 → 1.056 | 1.720× | 9.216 → 2.150 | 4.286× | 1.350× |
+| RTX 5090 | 1.856 → 1.120 | 1.657× | 9.216 → 1.736 | 5.309× | 1.449× |
+
+- **Decision.** Keep the convolution's BF16 rounding before adding its residual. Select the destination plane before filtering. The attention observer still gets an unmodified branch. FFN visits and unobserved, noninitial attention visits write directly to the destination. For disjoint input and output on longer sequences, tile the sequence in groups of four. The first tile owns the history and each other tile reads its halo from the input. This change builds on WFI03. Checked whole BF16 outputs against both the existing path and a stronger control, untouched inputs and guard regions, exact FP32 history including permuted slots, and in-place static convolution.
