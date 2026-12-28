@@ -3151,6 +3151,45 @@ discarded. The short probe shows an unguarded candidate and is excluded from all
 | Side tree up to 32 | 36.518 | 27.377 | 1.334× | 0.996× | 2548/2592 |
 | Side tree over 32 | 79.469 | 49.856 | 1.594× | 1.055× | 1152/1152 |
 | Excluded 9 to 11 | 28.139 | 23.528 | 1.196× | 0.942× | 1914/2160 |
+### CW44. Share Qwen4 decode pool scores across head groups
+
+Frozen 2026-12-27. Share each pool over its four heads. A lane owns one head dot, four per-pool
+clamped FP32 partials written to shared memory, then sum in exactly the original order. Greater
+parallelism at T1/2 with small context. Predict 0.65–0.93 on short grids. Require exact results
+and at least 1.05× geometric speedup on two or more generations.
+
+Only at one or two queries and a small grid, split a pool across the four heads and stage their
+individual FP32 dot products. One lane still does the clamping, weighting and addition in the
+original head order. At one query and 33–64 blocks use two heads per lane. Above 64 blocks or
+above 32 for T2, use the parent variant. The unbounded four-way split lost up to 17.5% at T1,
+and the two-way variant at T2 also lost. The T2 baseline is the faster row-distributed path.
+
+Qwen4 QSA scores. Two paired CUDA graph ABBA sweeps per GPU against CW41. Each letter is the
+median of seven replays after warmup. Speedup is (A1+A2)/(B1+B2) for the isolated scoring
+kernel, excluding host overhead. Per-board rows cover active calls. Geometric means include both
+sweeps. Minimum ratios are single comparisons. Compare every FP32 score and untouched padding
+byte to the original code. Generated FP32 queries, BF16 pooled keys and shuffled pages.
+513–32980 pools, 1, 2, 4 and 8 requests and 1–16 new tokens including invalid rows. Each replay
+uses 24 calls through 200000 pool-row pairs and six above.
+
+The combined build passed the extended ninferno_qwen4_qsa_test on nine GPUs, including FP64
+reference, partial commits and short score tiles. No inference speed claim.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 8.048 | 5.138 | 1.566× | 1.317× | 72/72 |
+| RTX 2080 Ti | 5.408 | 3.944 | 1.371× | 1.139× | 72/72 |
+| RTX 3090 | 3.750 | 3.077 | 1.219× | 1.117× | 72/72 |
+| RTX 4060 Ti | 2.794 | 2.375 | 1.176× | 1.060× | 72/72 |
+| RTX 4070 Ti | 2.820 | 2.320 | 1.215× | 1.076× | 72/72 |
+| RTX 4070 Ti SUPER | 2.903 | 2.375 | 1.222× | 1.095× | 72/72 |
+| RTX 4090 | 2.938 | 2.401 | 1.224× | 1.096× | 72/72 |
+| RTX 5070 Ti | 3.786 | 2.603 | 1.454× | 1.269× | 72/72 |
+| RTX 5090 | 3.951 | 2.715 | 1.455× | 1.267× | 72/72 |
+| Active | 3.797 | 2.885 | 1.316× | 1.060× | 648/648 |
+| Control | 6.869 | 6.868 | 1.000× | 0.933× | 0/4248 |
+| Active T1 | 3.977 | 2.858 | 1.391× | 1.085× | 432/432 |
+| Active T2 | 3.462 | 2.940 | 1.177× | 1.060× | 216/216 |
 
 ### AG. MoE expert offload: prefill prestaging beside the next layer's attention (#1578, PR #1580)
 - **Regime.** Generic MoE under `--expert-offload`, a prefill-width call (at least 8 assignments an

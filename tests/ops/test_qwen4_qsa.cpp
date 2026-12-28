@@ -1225,6 +1225,16 @@ int main(int argc, char** argv) {
             h.seed     = 2050 + width;
             cases.push_back(h);
         }
+        // Decode scores across the two-way and four-way head split.
+        for (const int context : {3000, 10020}) {
+            Case h;
+            h.name     = "head_score_grid_" + std::to_string(context);
+            h.width    = 1;
+            h.contexts = {context};
+            h.heads    = 24;
+            h.seed     = 870 + context;
+            cases.push_back(h);
+        }
         // Below the dense context (2051 keys) every block is selected: Flash-Next runs these
         // through the union-sparse kernel too (the dense causal kernels have no 24/2 instance).
         for (const int width : {1, 8, 45}) {
