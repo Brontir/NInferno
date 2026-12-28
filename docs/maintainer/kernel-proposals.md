@@ -6314,3 +6314,55 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | RTX 5090 | 2.336 → 1.632 | 1.431× | 5.904 → 3.257 | 1.813× | 1.607× | 1.250× |
 
 - **Decision.** The initial cold Q8 trial on SM120 lost 6% at D2816. Unconditional reads into inactive lanes made it worse, down to 0.69×. Selecting the number of stripes at launch and guarding only the tail removed that dependency. Restrict D to 1,536–6,144 in multiples of 128 and T to 1,024. The dense table path stops at 1,048,576 values because a wider displaced-table grid lost 8% on RTX 4060 Ti, and 15% with warm rows. The same guard excludes the D6144 T256 dense crossover on RTX 2080 Ti. The Q8 case keeps the larger tested envelope.
+
+### WS70. Transform Dense context K/V in the prefix writer
+
+- **Regime and law.** Every Dense DFlash committed context layer
+  first transforms K/V into two BF16 scratch planes, then appends
+  a device-selected prefix to a ring or paged cache. Only eight
+  KV heads, D=64/128, no query, head RMSNorm and full rotation.
+  Keep a head's BF16 packets in its warp while resolving its cache
+  destination. Avoid one launch and 8 * 8 * D bytes of temporary
+  writes and reads per live column, plus all work on the rejected
+  suffix. Round V through BF16 before the existing saturating F16
+  conversion. No relaxation of the key reduction or angle path.
+- **Prediction (frozen 2026-12-28).** Against d9b2d665d full rotary
+  plus 978c2dfbd paged or the existing cyclic prefix writer,
+  expect 0.48–0.78x elapsed for 1..16 columns and 0.64–0.91x
+  near 128 at full count. Shorter prefixes should gain more.
+  Check both D values, bias and gain choices, packed and separate
+  source projections, pitched rings, page crossings and rotating
+  selectors. Require >=1.05x per target, exact cache bytes across
+  launches and graph replay plus a direct host calculation.
+
+- **GPU A/B.** Compare full-head d9b2d665d column outputs plus
+  the 978c2dfbd paged or existing cyclic append, using the
+  actual SM-based grid selector. Two CUDA graph ABBA passes per
+  board, median of nine event samples per arm after warm-up.
+  Graphs contain 24 calls through 16 columns and eight above.
+  Divide mean A by mean B per cell. Ratios and median times in us.
+  D=64/128, B=1/4/8, W=1/2/8/16/128 up to 128 total columns. Full,
+  partial, one and empty prefixes, independent biases and packed
+  or separate inputs. Check both complete cache planes and guards,
+  change selectors and tables on replay, sample a row per case
+  against FP64 keys and exact saturated values.
+- **Observed.** 7488/7488 target cells reached 1.05x.
+  Paged 2880/2880 1.296–4.828x, 2048 rings
+  2880/2880 1.320–4.693x, 4096 rings 1728/1728 1.325–4.796x.
+  Full prefixes alone reached 2304/2304 1.296–2.000x.
+  The largest gains came when counts were zero and all input
+  transformations could be skipped. Use this path through 128
+  columns. Other storage formats and longer prefills stay on
+  their existing paths.
+
+| GPU | Cells | A us | B us | Min | Median | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| GV100 | 832 | 4.81 | 2.76 | 1.400 | 1.750 | 4.272 |
+| 2080 Ti | 832 | 3.98 | 2.19 | 1.456 | 1.803 | 4.828 |
+| 3090 | 832 | 3.74 | 2.20 | 1.481 | 1.675 | 3.922 |
+| 4060 Ti | 832 | 2.83 | 1.66 | 1.296 | 1.662 | 3.871 |
+| 4070 Ti | 832 | 2.77 | 1.65 | 1.416 | 1.656 | 3.714 |
+| 4070 Ti Super | 832 | 2.88 | 1.75 | 1.381 | 1.646 | 3.369 |
+| 4090 | 832 | 2.94 | 1.78 | 1.416 | 1.654 | 3.188 |
+| 5070 Ti | 832 | 2.97 | 1.94 | 1.344 | 1.541 | 3.395 |
+| 5090 | 832 | 3.00 | 1.97 | 1.325 | 1.542 | 3.247 |

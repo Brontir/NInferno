@@ -3,6 +3,7 @@
 #include "core/device.h"
 #include "ops/common/math.h"
 #include "ops/kv_cache/append/kernel.cuh"
+#include "ops/kv_cache/append/projected_prefix.cuh"
 
 #include <cstdint>
 #include <stdexcept>
@@ -366,6 +367,50 @@ void kv_cache_append_prefix_launch(const Tensor& k, const Tensor& v, const Tenso
                                    CyclicKVCacheLayerView cache,
                                    const KVCacheAppendPrefixPlan& plan, cudaStream_t stream) {
     launch_cyclic(k, v, positions, counts, lanes, cache, plan, stream);
+}
+
+void append_projected_prefix_launch(const KVCachePrefixProjection& source, const Tensor& positions,
+                                    const Tensor& counts, const Tensor& selectors,
+                                    const Tensor& keys, const Tensor& values, const Tensor* tables,
+                                    int capacity, int pitch, const KVCacheAppendPrefixPlan& plan,
+                                    cudaStream_t stream) {
+    if (plan.max_count == 0) return;
+    const auto bf16 = [](const Tensor& t) { return static_cast<const __nv_bfloat16*>(t.data); };
+    const auto i32  = [](const Tensor& t) { return static_cast<const std::int32_t*>(t.data); };
+    const ProjectedPrefix p{bf16(source.k),
+                            bf16(source.v),
+                            bf16(source.k_bias),
+                            bf16(source.v_bias),
+                            bf16(source.k_norm),
+                            static_cast<const float*>(source.inv_freq.data),
+                            i32(positions),
+                            i32(counts),
+                            i32(selectors),
+                            tables ? i32(*tables) : nullptr,
+                            static_cast<__nv_bfloat16*>(keys.data),
+                            static_cast<__half*>(values.data),
+                            source.k.nb[1] / 2,
+                            source.v.nb[1] / 2,
+                            plan.tokens,
+                            plan.min_count,
+                            plan.max_count,
+                            capacity,
+                            pitch,
+                            source.eps,
+                            source.rotary_scale};
+    const dim3 grid(plan.max_count, positions.ne[1]);
+    const auto launch = [&]<int D>() {
+        if (tables) {
+            append_projected_prefix_kernel<D, true><<<grid, 256, 0, stream>>>(p);
+        } else {
+            append_projected_prefix_kernel<D, false><<<grid, 256, 0, stream>>>(p);
+        }
+    };
+    if (source.k_norm.ne[0] == 128)
+        launch.template operator()<128>();
+    else
+        launch.template operator()<64>();
+    CUDA_CHECK(cudaGetLastError());
 }
 
 } // namespace ninferno::ops::detail

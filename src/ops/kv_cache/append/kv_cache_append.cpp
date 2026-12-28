@@ -4,6 +4,7 @@
 #include "ops/common/tensor_checks.h"
 #include "ops/kv_cache/append/launch.h"
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -82,6 +83,28 @@ void require_vector_aligned(const Tensor& tensor, const char* name) {
     }
 }
 
+detail::KVCacheAppendPrefixPlan validate_metadata(const Tensor& positions, const Tensor& counts,
+                                                  const Tensor& selectors,
+                                                  KVCacheAppendPrefixExecutionEnvelope envelope,
+                                                  int tokens, int batch) {
+    if (positions.dtype != DType::I32 || counts.dtype != DType::I32 ||
+        selectors.dtype != DType::I32) {
+        throw std::invalid_argument(
+            "kv_cache_append_prefix: positions/counts/selectors must be I32");
+    }
+    if (tokens < 1) { throw std::invalid_argument("kv_cache_append_prefix: T must be positive"); }
+    if (batch < 1 || batch > 8) {
+        throw std::invalid_argument("kv_cache_append_prefix: B must be 1..8");
+    }
+    require_shape(positions, tokens, batch, 1, 1, kPrefixAppendOp, "positions");
+    require_shape(counts, batch, 1, 1, 1, kPrefixAppendOp, "counts");
+    require_shape(selectors, batch, 1, 1, 1, kPrefixAppendOp, "selectors");
+    require_contiguous_nonnull(positions, kPrefixAppendOp, "positions");
+    require_contiguous_nonnull(counts, kPrefixAppendOp, "counts");
+    require_contiguous_nonnull(selectors, kPrefixAppendOp, "selectors");
+    return detail::kv_cache_append_prefix_resolve_plan(tokens, envelope);
+}
+
 detail::KVCacheAppendPrefixPlan
 validate_inputs(const Tensor& k, const Tensor& v, const Tensor& positions, const Tensor& counts,
                 const Tensor& selectors, KVCacheAppendPrefixExecutionEnvelope envelope,
@@ -89,28 +112,49 @@ validate_inputs(const Tensor& k, const Tensor& v, const Tensor& positions, const
     if (k.dtype != DType::BF16 || v.dtype != DType::BF16) {
         throw std::invalid_argument("kv_cache_append_prefix: k/v must be BF16");
     }
-    if (positions.dtype != DType::I32 || counts.dtype != DType::I32 ||
-        selectors.dtype != DType::I32) {
-        throw std::invalid_argument(
-            "kv_cache_append_prefix: positions/counts/selectors must be I32");
-    }
     const std::int32_t tokens = k.ne[2];
     const std::int32_t batch  = k.ne[3];
-    if (tokens < 1) { throw std::invalid_argument("kv_cache_append_prefix: T must be positive"); }
-    if (batch < 1 || batch > 8) {
-        throw std::invalid_argument("kv_cache_append_prefix: B must be 1..8");
-    }
     require_shape(k, head_dim, kv_heads, tokens, batch, kPrefixAppendOp, "k");
     require_shape(v, head_dim, kv_heads, tokens, batch, kPrefixAppendOp, "v");
-    require_shape(positions, tokens, batch, 1, 1, kPrefixAppendOp, "positions");
-    require_shape(counts, batch, 1, 1, 1, kPrefixAppendOp, "counts");
-    require_shape(selectors, batch, 1, 1, 1, kPrefixAppendOp, "selectors");
     require_vector_aligned(k, "k");
     require_vector_aligned(v, "v");
-    require_contiguous_nonnull(positions, kPrefixAppendOp, "positions");
-    require_contiguous_nonnull(counts, kPrefixAppendOp, "counts");
-    require_contiguous_nonnull(selectors, kPrefixAppendOp, "selectors");
-    return detail::kv_cache_append_prefix_resolve_plan(tokens, envelope);
+    return validate_metadata(positions, counts, selectors, envelope, tokens, batch);
+}
+
+detail::KVCacheAppendPrefixPlan validate_projected(const KVCachePrefixProjection& src,
+                                                   const Tensor& positions, const Tensor& counts,
+                                                   const Tensor& selectors,
+                                                   KVCacheAppendPrefixExecutionEnvelope envelope,
+                                                   int d) {
+    const auto plan =
+        validate_metadata(positions, counts, selectors, envelope, positions.ne[0], positions.ne[1]);
+    const auto columns = static_cast<std::int64_t>(positions.ne[0]) * positions.ne[1];
+    if (columns > std::numeric_limits<std::int32_t>::max() || !std::isfinite(src.eps) ||
+        src.eps <= 0 || !std::isfinite(src.rotary_scale) || src.rotary_scale <= 0) {
+        throw std::invalid_argument(
+            "kv_cache_append_prefix: invalid projection dimensions or gains");
+    }
+    for (const Tensor* x : {&src.k, &src.v}) {
+        require_shape(*x, kKVHeads * d, static_cast<int>(columns), 1, 1, kPrefixAppendOp,
+                      "projection");
+        if (x->dtype != DType::BF16 || !aligned_to(x->data, 16) || x->nb[0] != 2 ||
+            x->nb[1] < 2 * kKVHeads * d || x->nb[1] % 16 != 0 ||
+            x->nb[1] > std::numeric_limits<std::int64_t>::max() / columns) {
+            throw std::invalid_argument("kv_cache_append_prefix: invalid projected K/V columns");
+        }
+    }
+    const auto vector = [](const Tensor& x, int length, DType type) {
+        require_shape(x, length, 1, 1, 1, kPrefixAppendOp, "projection weight");
+        require_contiguous_nonnull(x, kPrefixAppendOp, "projection weight");
+        if (x.dtype != type || !aligned_to(x.data, dtype_size(type))) {
+            throw std::invalid_argument("kv_cache_append_prefix: invalid projection weight");
+        }
+    };
+    if (src.k_bias.data) vector(src.k_bias, kKVHeads * d, DType::BF16);
+    if (src.v_bias.data) vector(src.v_bias, kKVHeads * d, DType::BF16);
+    vector(src.k_norm, d, DType::BF16);
+    vector(src.inv_freq, d / 2, DType::FP32);
+    return plan;
 }
 
 void validate_paged_cache(const PagedKVBatchLayerView& cache,
@@ -249,6 +293,36 @@ void kv_cache_append_prefix(const Tensor& k, const Tensor& v, const Tensor& posi
     const auto plan = validate_inputs(k, v, positions, counts, lanes, envelope, cache.head_dim,
                                       cache.num_kv_heads);
     detail::kv_cache_append_prefix_launch(k, v, positions, counts, lanes, cache, plan, stream);
+}
+
+void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor& positions,
+                            const Tensor& counts, const Tensor& table_rows,
+                            KVCacheAppendPrefixExecutionEnvelope envelope,
+                            PagedKVBatchLayerView cache, cudaStream_t stream) {
+    validate_paged_cache(cache, envelope);
+    if (cache.storage != KvCacheStorage::BFloat16) {
+        throw std::invalid_argument("kv_cache_append_prefix: projected input needs a BF16 cache");
+    }
+    const auto plan =
+        validate_projected(source, positions, counts, table_rows, envelope, cache.head_dim);
+    detail::append_projected_prefix_launch(
+        source, positions, counts, table_rows, cache.k_pages, cache.v_pages, &cache.block_tables,
+        cache.block_tables.ne[0], cache.k_pages.ne[2], plan, stream);
+}
+
+void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor& positions,
+                            const Tensor& counts, const Tensor& lanes,
+                            KVCacheAppendPrefixExecutionEnvelope envelope,
+                            CyclicKVCacheLayerView cache, cudaStream_t stream) {
+    validate_cyclic_cache(cache, envelope);
+    if (cache.int8 || cache.num_kv_heads != kKVHeads) {
+        throw std::invalid_argument("kv_cache_append_prefix: expected eight BF16 KV heads");
+    }
+    const auto plan =
+        validate_projected(source, positions, counts, lanes, envelope, cache.head_dim);
+    detail::append_projected_prefix_launch(source, positions, counts, lanes, cache.k, cache.v,
+                                           nullptr, static_cast<int>(cache.capacity),
+                                           static_cast<int>(cache.padded_capacity), plan, stream);
 }
 
 } // namespace ninferno::ops
