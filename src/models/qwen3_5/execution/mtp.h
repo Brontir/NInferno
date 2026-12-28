@@ -31,9 +31,11 @@ bool mtp_projection(const Tensor& hidden, const MtpProjectionParameters& paramet
                     const AttentionConfig& config, Tensor& query, Tensor& gate, Tensor& key,
                     Tensor& value, WorkspaceArena& workspace, cudaStream_t stream,
                     const MtpTextNormalization* norm = nullptr);
-void mtp_kv_projection(const Tensor& hidden, const MtpProjectionParameters& parameters,
+// True if the requested K normalization and rotation have run.
+bool mtp_kv_projection(const Tensor& hidden, const MtpProjectionParameters& parameters,
                        const AttentionConfig& config, Tensor& key, Tensor& value,
-                       WorkspaceArena& workspace, cudaStream_t stream);
+                       WorkspaceArena& workspace, cudaStream_t stream,
+                       const MtpTextNormalization* norm = nullptr);
 void mtp_query_gate_projection(const Tensor& hidden, const MtpProjectionParameters& parameters,
                                const AttentionConfig& config, Tensor& query, Tensor& gate,
                                WorkspaceArena& workspace, cudaStream_t stream);

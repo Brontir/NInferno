@@ -619,16 +619,21 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
 
         Tensor k_flat = work_.alloc(DType::BF16, {dimension(config_.attention->key_width()), T});
         Tensor v_flat = work_.alloc(DType::BF16, {dimension(config_.attention->key_width()), T});
-        mtp_kv_projection(ah, mtp_->projection, *config_.attention, k_flat, v_flat, work_, s);
+        const MtpTextNormalization norm{rope_positions, *config_.rope_parameters, mtp_->query_norm,
+                                        mtp_->key_norm, config_.rms_norm_eps};
+        const bool normalized = mtp_kv_projection(ah, mtp_->projection, *config_.attention, k_flat,
+                                                  v_flat, work_, s, &norm);
         Tensor k = k_flat.view({dimension(config_.attention->head_dim),
                                 dimension(config_.attention->num_key_value_heads), T});
         Tensor v = v_flat.view({dimension(config_.attention->head_dim),
                                 dimension(config_.attention->num_key_value_heads), T});
-        Tensor kn =
-            work_.alloc(DType::BF16, {dimension(config_.attention->head_dim),
-                                      dimension(config_.attention->num_key_value_heads), T});
-        text_plane_norm_rope(rope_positions, *config_.rope_parameters, config_.rms_norm_eps,
-                             mtp_->key_norm, k, kn, ctx_.execution_view());
+        Tensor kn             = k;
+        if (!normalized) {
+            kn = work_.alloc(DType::BF16, {dimension(config_.attention->head_dim),
+                                           dimension(config_.attention->num_key_value_heads), T});
+            text_plane_norm_rope(rope_positions, *config_.rope_parameters, config_.rms_norm_eps,
+                                 mtp_->key_norm, k, kn, ctx_.execution_view());
+        }
         ops::kv_cache_append(kn, v, positions, mtp_kv_.layer_view(0), s);
 
         if (final_chunk) {

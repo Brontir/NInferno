@@ -129,7 +129,61 @@ int run_bf16_moe_projection() {
         ++failures;
     cuda_synchronize();
     check_part("fallback query", query, q_rows, 0);
+    const auto raw_key = from_device<std::uint16_t>(k.data, k.numel());
     check_part("fallback key", key, kv_rows, q_rows);
+    // Bulk prefill consumes only normalized K and raw V. Compare the
+    // real BF16 parent to the one-plane transform on staged K.
+    rope.rope_theta = 1.0e7f;
+    for (int i = 0; i < 32; ++i) rope.pair_axes.push_back(i % 3);
+    const auto pos3 =
+        to_device(std::vector<std::int32_t>{0, 137, 262000, 1, 123, 253004, 5, 111, 290012});
+    const Tensor axes(pos3.p, DType::I32, {tokens, 3});
+    if (!ops::try_mtp_plane_rope(axes, z, k.view({256, 2, tokens}), kn, nullptr))
+        return failures + 1;
+    const execution::MtpTextNormalization kv_norm{axes, rope, w, z, 1.e-6f};
+    WorkspaceArena kv_work(execution::mtp_kv_workspace_bytes(parameters, config, tokens, tokens));
+    if (!execution::mtp_kv_projection(x, parameters, config, k, v, kv_work, nullptr, &kv_norm))
+        return failures + 1;
+    cuda_synchronize();
+    failures += verify_exact("MTP prefill key", from_device<std::uint16_t>(k.data, k.numel()),
+                             from_device<std::uint16_t>(kn.data, kn.numel()));
+    failures +=
+        verify_exact("MTP prefill V", from_device<std::uint16_t>(v.data, v.numel()), value_bits);
+    // A second sequence reuses scratch with distinct position planes and
+    // fresh outputs. The first sequence's K/V must remain untouched.
+    auto pos_next = to_device(std::vector<std::int32_t>{7001, 73, 2301, 5, 199, 760, 93, 65, 123});
+    const Tensor axes_next(pos_next.p, DType::I32, {tokens, 3});
+    const execution::MtpTextNormalization next_norm{axes_next, rope, w, z, 1.e-6f};
+    GuardedBf16Tensor key_next(kv_rows, tokens), value_next(kv_rows, tokens);
+    Tensor k_next = key_next.tensor(), v_next = value_next.tensor();
+    const auto bits = [](const Tensor& t) { return from_device<std::uint16_t>(t.data, t.numel()); };
+    const auto first_key = bits(k);
+    if (!execution::mtp_kv_projection(x, parameters, config, k_next, v_next, kv_work, nullptr,
+                                      &next_norm))
+        return failures + 1;
+    cuda_synchronize();
+    if (first_key == bits(k_next)) ++failures;
+    failures += verify_exact("MTP first sequence K", bits(k), first_key);
+    failures += verify_exact("MTP first sequence V", bits(v), value_bits);
+    failures += verify_exact("MTP second sequence V", bits(v_next), value_bits);
+    rope.rope_theta = 1.e6f;
+    if (execution::mtp_kv_projection(x, parameters, config, k, v, kv_work, nullptr, &kv_norm))
+        ++failures;
+    cuda_synchronize();
+    failures +=
+        verify_exact("MTP fallback key", from_device<std::uint16_t>(k.data, k.numel()), raw_key);
+    if (!ops::try_mtp_plane_rope(axes_next, z, k.view({256, 2, tokens}), kn, nullptr))
+        return failures + 1;
+    cuda_synchronize();
+    failures += verify_exact("MTP second sequence K", bits(k_next), bits(kn));
+    rope.rope_theta   = 1.e7f;
+    rope.pair_axes[1] = 0;
+    bool refused      = false;
+    try {
+        (void)execution::mtp_kv_projection(x, parameters, config, k, v, kv_work, nullptr, &kv_norm);
+    } catch (const std::invalid_argument&) { refused = true; }
+    cuda_synchronize();
+    if (!refused) ++failures;
     return failures;
 }
 

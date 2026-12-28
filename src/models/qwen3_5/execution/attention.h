@@ -32,6 +32,9 @@ void text_rope(const Tensor& positions, const RopeConfig& config, Tensor& query,
                                            const AttentionConfig& attention, float rms_norm_eps,
                                            std::int32_t tokens);
 
+[[nodiscard]] bool supports_text_plane_rope(const Tensor& positions, const RopeConfig& rope,
+                                            float eps);
+
 void text_plane_norm_rope(const Tensor& positions, const RopeConfig& rope, float eps,
                           const Tensor& gain, const Tensor& input, Tensor& out,
                           DeviceExecutionView execution);

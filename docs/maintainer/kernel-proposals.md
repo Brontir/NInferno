@@ -2342,3 +2342,39 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 2.066 → 1.476 | 1.400× | 2.829 → 1.837 | 1.540× | 1.702× | 1.255× |
 
 - **Decision.** Enable for one- and three-axis D256 R64 text with the matching theta and epsilon and an even head count from 2 through 32. Bound total heads to 4096 for narrow planes of up to four heads per token and 2048 otherwise. Larger grids saw repeatable slowdowns. The alternate head counts use generic RoPE's runtime power and upper-half FMA order. Reusing the fixed frequency table there initially caused mismatches, and the final two-control sweep verifies all cases byte-for-byte.
+
+### WFX16. Read only K/V for generic packed MTP prefill
+- **Regime.** Qwen MTP prefill bulk. Row-sliced and fused projection
+  producers stay intact. Generic packed parents have already produced
+  [Q|K|Gate|V] but the consumer needs only normalized K and raw V.
+- **Law.** Read and rotate K in its pitched location and stream V from
+  the paired slice. Compared with WFX12 split + WFX14 on K, eliminate
+  a launch and 8 Q T + 4 KV T bytes. Compare also with two pitched
+  copies + WFX14 and, for one-axis text, WFX13 on the full output.
+- **Frozen prediction.** 1.05–1.2× at T=1–16 vs one-launch WFX13,
+  1.6–2.2× vs WFX12+14. Expect ≥1.5× above T=128. Narrow KV may
+  underfill the GPU for short chunks so retain the fallback if needed.
+- **Acceptance.** Bit-exact K and V with staged output, one and three
+  position axes, and positive incremental gain over the strongest
+  equivalent control. Exclude repeatable losses larger than 3%.
+- **Observed.** 1.887× geometric mean over
+  684 active cells, 1.461× at T≤16 and
+  2.126× over 90 T=256 cells.
+  A uses the fastest applicable staged or full-head control. Two ABBA sweeps per cell per baseline. Each leg is the
+  median of nine CUDA Graph replays. The table shows medians of
+  leg-pair means across sweeps, with geometric mean and minimum
+  over each GPU's active cells.
+
+| GPU | Q16 K2 T128 1D (μs) | A/B | Q24 K4 T256 3D (μs) | A/B | Mean | Min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 6.221 → 3.405 | 1.827× | 9.760 → 4.352 | 2.243× | 1.776× | 1.014× |
+| RTX 2080 Ti | 4.558 → 2.235 | 2.039× | 6.290 → 2.992 | 2.102× | 1.840× | 1.126× |
+| RTX 3090 | 3.635 → 2.099 | 1.732× | 6.266 → 2.889 | 2.169× | 1.849× | 1.094× |
+| RTX 4060 Ti | 3.772 → 1.638 | 2.302× | 5.888 → 2.816 | 2.091× | 1.969× | 1.131× |
+| RTX 4070 Ti | 3.024 → 1.536 | 1.969× | 4.947 → 2.308 | 2.143× | 1.844× | 1.056× |
+| RTX 4070 Ti SUPER | 3.083 → 1.576 | 1.956× | 4.952 → 2.231 | 2.220× | 1.894× | 1.057× |
+| RTX 4090 | 2.765 → 1.638 | 1.688× | 5.116 → 2.038 | 2.510× | 1.991× | 1.036× |
+| RTX 5070 Ti | 3.052 → 1.416 | 2.155× | 4.558 → 2.002 | 2.277× | 1.908× | 1.049× |
+| RTX 5090 | 2.267 → 1.439 | 1.576× | 4.167 → 1.805 | 2.309× | 1.925× | 1.011× |
+
+- **Decision.** Keep the fused linear and row-sliced parents unchanged. Use the packed reader on registered D256 R64 head pairs with at most 4,096 K heads across all positions, epsilon 1e-6, theta 1e7, no YaRN and standard one-axis or interleaved three-axis positions. The one-axis T=1,4 gains over WFX13 fell short of prediction (roughly 1.01× and 1.02× on average, down to 0.969×). Keep one-axis T<16 on the full consumer when available. Other layouts keep the established projection and postprocessing. Against WFX12 + WFX14 alone the geometric mean was 3.671× (684 cells), against two pitched copies + WFX14 it was 2.222× (684), and against WFX13 it was 1.910× (180). The summary below counts each active GPU and shape once.

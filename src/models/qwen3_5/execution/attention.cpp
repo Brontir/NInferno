@@ -184,12 +184,16 @@ void text_rope(const Tensor& positions, const RopeConfig& config, Tensor& query,
     ops::rope(positions, dimension(config.rotary_dim), config.rope_theta, query, key, execution);
 }
 
+bool supports_text_plane_rope(const Tensor& positions, const RopeConfig& rope, float eps) {
+    require_rope_axes(positions, rope);
+    return !rope.yarn() && rope.rope_theta == kFusedTextRopeTheta && eps == kFusedTextRmsEpsilon &&
+           rope.rotary_dim == 64;
+}
+
 void text_plane_norm_rope(const Tensor& positions, const RopeConfig& rope, float eps,
                           const Tensor& gain, const Tensor& input, Tensor& out,
                           DeviceExecutionView execution) {
-    require_rope_axes(positions, rope);
-    if (!rope.yarn() && rope.rope_theta == kFusedTextRopeTheta && eps == kFusedTextRmsEpsilon &&
-        rope.rotary_dim == 64 &&
+    if (supports_text_plane_rope(positions, rope, eps) &&
         ops::try_mtp_plane_rope(positions, gain, input, out, execution.stream))
         return;
     ops::rmsnorm(input, gain, eps, true, out, execution.stream);

@@ -543,6 +543,63 @@ int run_mtp_plane_case(int heads, int tokens, int axes) {
            result.verify_guards(label + " guards");
 }
 
+int run_mtp_kv_case(int heads, int tokens, int axes) {
+    const int width = 256 * heads, query = 256 * (heads == 2 ? 16 : 24), rows = 2 * (query + width);
+    const auto n         = std::size_t(width) * tokens;
+    const auto key_bits  = bf16_bits(make_bf16_values(n, 0x7654U + heads + axes, -4.0f, 4.0f));
+    const auto gain_bits = bf16_bits(make_bf16_values(256, 0x7653U, -2.0f, 2.0f));
+    auto value_bits      = key_bits;
+    for (auto& x : value_bits) x ^= 0x5a5a;
+    std::vector<std::uint16_t> packed(std::size_t(rows) * tokens, 0x7fff);
+    for (int t = 0; t < tokens; ++t) {
+        std::copy_n(key_bits.data() + t * width, width, packed.data() + t * rows + query);
+        std::copy_n(value_bits.data() + t * width, width, packed.data() + (t + 1) * rows - width);
+    }
+    std::vector<std::int32_t> pos(axes * tokens);
+    for (int i = 0; i < axes * tokens; ++i) pos[i] = (i * 7193 + 472) % 999983;
+    auto input = to_device(packed), keys = to_device(key_bits), gain = to_device(gain_bits),
+         positions = to_device(pos);
+    GuardedDeviceBuffer result(2 * n), reference(2 * n), value(2 * n);
+    Tensor parent(input.p, DType::BF16, {rows, tokens});
+    Tensor x(keys.p, DType::BF16, {256, heads, tokens});
+    Tensor w(gain.p, DType::BF16, {256});
+    Tensor p(positions.p, DType::I32, {tokens, axes});
+    Tensor out(result.data(), DType::BF16, {256, heads, tokens});
+    Tensor v(value.data(), DType::BF16, {256, heads, tokens});
+    Tensor ref(reference.data(), DType::BF16, {256, heads, tokens});
+    // Aliases must fail before either output is written, including
+    // partial overlap with the packed input and between both outputs.
+    const auto rejects = [&](Tensor key, Tensor val) {
+        try {
+            (void)ops::try_mtp_unpack_kv(p, w, parent, key, val, nullptr);
+        } catch (const std::invalid_argument&) { return true; }
+        return false;
+    };
+    Tensor inside(static_cast<std::uint16_t*>(input.p) + 4, DType::BF16, {256, heads, tokens});
+    Tensor partial(static_cast<std::uint16_t*>(out.data) + 4, DType::BF16, {256, heads, tokens});
+    if (!rejects(out, out) || !rejects(out, partial) || !rejects(inside, v) ||
+        !rejects(out, inside))
+        return 1;
+    Tensor shifted(static_cast<std::uint16_t*>(v.data) + 1, DType::BF16, {256, heads, tokens});
+    if (ops::try_mtp_unpack_kv(p, w, parent, out, shifted, nullptr)) return 1;
+    if (!ops::try_mtp_plane_rope(p, w, x, ref, nullptr)) return 1;
+    cuda_synchronize();
+    execute(
+        [&](cudaStream_t stream) {
+            if (!ops::try_mtp_unpack_kv(p, w, parent, out, v, stream))
+                throw std::runtime_error("MTP KV rejected expected shape");
+        },
+        [](cudaStream_t) {}, tokens == 17);
+    cuda_synchronize();
+    const auto label = "MTP KV heads=" + std::to_string(heads) + " T=" + std::to_string(tokens) +
+                       " axes=" + std::to_string(axes);
+    return verify_exact(label.c_str(), from_device<std::uint16_t>(result.data(), n),
+                        from_device<std::uint16_t>(reference.data(), n)) +
+           verify_exact((label + " V").c_str(), from_device<std::uint16_t>(value.data(), n),
+                        value_bits) +
+           result.verify_guards(label + " guards") + value.verify_guards(label + " V guards");
+}
+
 // A prefill chunk may be any positive multiple of 128, so the Op has to take widths far past the
 // ones the oracle can afford to check. Here the reference is the split route only: the FP64 oracle
 // already covers the arithmetic at the widths above, and what is at stake here is dispatch.
@@ -626,6 +683,11 @@ int main() {
         for (int axes : {1, 3}) {
             failures += run_mtp_plane_case(h, 1, axes);
             failures += run_mtp_plane_case(h, 37, axes);
+        }
+    for (int h : {2, 4})
+        for (int axes : {1, 3}) {
+            failures += run_mtp_kv_case(h, 17, axes);
+            failures += run_mtp_kv_case(h, 256, axes);
         }
     failures += run_single_case(1, 0, 0x2001U, true);
     failures += run_single_case(2048, 260000, 0x2002U, true);

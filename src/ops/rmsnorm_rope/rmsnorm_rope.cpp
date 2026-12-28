@@ -268,4 +268,25 @@ bool try_mtp_plane_rope(const Tensor& positions, const Tensor& gain, const Tenso
     return true;
 }
 
+bool try_mtp_unpack_kv(const Tensor& positions, const Tensor& gain, const Tensor& packed,
+                       Tensor& key, Tensor& value, cudaStream_t stream) {
+    const int kh = key.ne[1], t = key.ne[2], axes = positions.ne[1];
+    // In short one-axis grids the full packed consumer already
+    // handles all heads in one launch with comparable latency.
+    if (key.ne[0] != 256 || (kh != 2 && kh != 4) || t < 1 || std::int64_t(kh) * t > 4096 ||
+        (axes != 1 && axes != 3) || (axes == 1 && t < 16) || packed.ne[0] < 512 ||
+        packed.ne[0] % 512 != 0 || !rmsnorm_rope_text_heads(packed.ne[0] / 512 - kh, kh) ||
+        !aligned_to(packed.data, 8) || !aligned_to(value.data, 8) || !aligned_to(key.data, 4) ||
+        !aligned_to(gain.data, 4))
+        return false;
+    require_tensor(packed, DType::BF16, {packed.ne[0], t, 1, 1}, "MTP KV parent");
+    require_tensor(positions, DType::I32, {t, axes, 1, 1}, "MTP KV positions");
+    require_tensor(gain, DType::BF16, {kTextHeadDim, 1, 1, 1}, "MTP KV gain");
+    require_tensor(key, DType::BF16, {kTextHeadDim, kh, t, 1}, "MTP key");
+    require_tensor(value, DType::BF16, {kTextHeadDim, kh, t, 1}, "MTP value");
+    require_text_nonoverlap(positions, gain, gain, packed, packed, key, value);
+    detail::mtp_unpack_kv_launch(positions, gain, packed, key, value, stream);
+    return true;
+}
+
 } // namespace ninferno::ops

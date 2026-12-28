@@ -88,6 +88,39 @@ std::size_t mtp_query_gate_workspace_bytes(const MtpProjectionParameters& parame
     return layout.peak_bytes(1);
 }
 
+namespace {
+bool generic_projection(const Tensor& hidden, const ops::SingleProjectionWeight& p,
+                        const AttentionConfig& config, Tensor& query, Tensor& gate, Tensor& key,
+                        Tensor& value, WorkspaceArena& workspace, cudaStream_t stream,
+                        const MtpTextNormalization* norm, bool kv_only) {
+    auto scope         = workspace.scope();
+    const auto columns = hidden.ne[1];
+    Tensor packed      = workspace.alloc(DType::BF16, {p.weight.n, columns});
+    ops::linear(hidden, p.weight, packed, p.policy, workspace, stream);
+    Tensor q =
+        query.view({dimension(config.head_dim), dimension(config.num_attention_heads), columns});
+    Tensor k =
+        key.view({dimension(config.head_dim), dimension(config.num_key_value_heads), columns});
+    Tensor g =
+        gate.view({dimension(config.head_dim), dimension(config.num_attention_heads), columns});
+    Tensor v =
+        value.view({dimension(config.head_dim), dimension(config.num_key_value_heads), columns});
+    if (kv_only && norm != nullptr &&
+        packed.ne[0] == 2LL * (q.ne[1] + std::int64_t(k.ne[1])) * q.ne[0] &&
+        supports_text_plane_rope(norm->positions, norm->rope, norm->eps) &&
+        ops::try_mtp_unpack_kv(norm->positions, norm->key_gain, packed, k, v, stream))
+        return true;
+    if (norm != nullptr &&
+        fused_text_qk_norm_rope(norm->positions, norm->rope, config, norm->eps, columns) &&
+        ops::try_mtp_unpack_rope(norm->positions, norm->query_gain, norm->key_gain, packed, q, k, g,
+                                 v, stream)) {
+        return true;
+    }
+    ops::mtp_split_attn_in(packed, q, k, g, v, stream);
+    return false;
+}
+} // namespace
+
 bool mtp_projection(const Tensor& hidden, const MtpProjectionParameters& parameters,
                     const AttentionConfig& config, Tensor& query, Tensor& gate, Tensor& key,
                     Tensor& value, WorkspaceArena& workspace, cudaStream_t stream,
@@ -103,40 +136,28 @@ bool mtp_projection(const Tensor& hidden, const MtpProjectionParameters& paramet
                              stream);
         return false;
     }
-    auto scope         = workspace.scope();
-    const auto columns = hidden.ne[1];
-    Tensor packed      = workspace.alloc(DType::BF16, {p.weight.n, columns});
-    ops::linear(hidden, p.weight, packed, p.policy, workspace, stream);
-    Tensor q =
-        query.view({dimension(config.head_dim), dimension(config.num_attention_heads), columns});
-    Tensor k =
-        key.view({dimension(config.head_dim), dimension(config.num_key_value_heads), columns});
-    Tensor g =
-        gate.view({dimension(config.head_dim), dimension(config.num_attention_heads), columns});
-    Tensor v =
-        value.view({dimension(config.head_dim), dimension(config.num_key_value_heads), columns});
-    if (norm != nullptr &&
-        fused_text_qk_norm_rope(norm->positions, norm->rope, config, norm->eps, columns) &&
-        ops::try_mtp_unpack_rope(norm->positions, norm->query_gain, norm->key_gain, packed, q, k, g,
-                                 v, stream)) {
-        return true;
-    }
-    ops::mtp_split_attn_in(packed, q, k, g, v, stream);
-    return false;
+    return generic_projection(hidden, p, config, query, gate, key, value, workspace, stream, norm,
+                              false);
 }
 
-void mtp_kv_projection(const Tensor& hidden, const MtpProjectionParameters& parameters,
+bool mtp_kv_projection(const Tensor& hidden, const MtpProjectionParameters& parameters,
                        const AttentionConfig& config, Tensor& key, Tensor& value,
-                       WorkspaceArena& workspace, cudaStream_t stream) {
+                       WorkspaceArena& workspace, cudaStream_t stream,
+                       const MtpTextNormalization* norm) {
     if (parameters.rows) {
         ops::linear_pair(hidden, (*parameters.rows)[1].weight, (*parameters.rows)[3].weight, key,
                          value, stream);
-        return;
+        return false;
     }
     auto scope   = workspace.scope();
     Tensor query = workspace.alloc(DType::BF16, {dimension(config.query_width()), hidden.ne[1]});
     Tensor gate  = workspace.alloc(DType::BF16, {dimension(config.query_width()), hidden.ne[1]});
+    if (norm != nullptr && parameters.packed && !fused(parameters, config)) {
+        return generic_projection(hidden, *parameters.packed, config, query, gate, key, value,
+                                  workspace, stream, norm, true);
+    }
     mtp_projection(hidden, parameters, config, query, gate, key, value, workspace, stream);
+    return false;
 }
 
 void mtp_query_gate_projection(const Tensor& hidden, const MtpProjectionParameters& parameters,

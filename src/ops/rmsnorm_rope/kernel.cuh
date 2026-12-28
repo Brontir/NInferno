@@ -182,5 +182,27 @@ __global__ void mtp_plane_rope_kernel(const std::int32_t* __restrict__ positions
                                         theta);
 }
 
+// The packed parent has Q/K in its first half and gate/V in
+// its second. A key warp reads the corresponding tail of each half.
+template <RopeKernelMode Mode>
+__global__ void mtp_unpack_kv_kernel(const std::int32_t* __restrict__ positions,
+                                     const __nv_bfloat162* __restrict__ gain,
+                                     const __nv_bfloat162* __restrict__ packed,
+                                     __nv_bfloat162* __restrict__ key, uint2* __restrict__ value,
+                                     int half_pairs, int tokens) {
+    const int token  = blockIdx.y;
+    const int lane   = threadIdx.x & 31;
+    const int head   = blockIdx.x * 2 + threadIdx.x / 32;
+    const int heads  = gridDim.x * 2;
+    const int src    = (2 * token + 1) * half_pairs - (heads - head) * 128;
+    const int base   = (token * heads + head) * 128;
+    const auto* side = reinterpret_cast<const uint2*>(packed + src + half_pairs);
+    const auto a = side[lane], b = side[lane + 32];
+    const auto normalized       = detail::rmsnorm_rope_d256_normalize(packed, gain, src, lane);
+    value[base / 2 + lane]      = a;
+    value[base / 2 + lane + 32] = b;
+    store_text_rope_head<Mode>(positions, tokens, token, normalized, key, base, lane);
+}
+
 
 } // namespace ninferno::ops

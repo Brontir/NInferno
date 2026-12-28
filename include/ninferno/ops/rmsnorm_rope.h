@@ -113,4 +113,12 @@ void rmsnorm_rope(const Tensor& positions, const Tensor& q_norm_weight, const Te
 [[nodiscard]] bool try_mtp_plane_rope(const Tensor& positions, const Tensor& gain,
                                       const Tensor& input, Tensor& out, cudaStream_t stream);
 
+// Same K/V result as extracting [Q|K|Gate|V] and applying
+// try_mtp_plane_rope to K, without reading Q or gate. Packed input
+// [512*(QHeads+KHeads),T], fresh outputs [256,KHeads,T]. False
+// requests the ordinary split without writing.
+[[nodiscard]] bool try_mtp_unpack_kv(const Tensor& positions, const Tensor& gain,
+                                     const Tensor& packed, Tensor& key, Tensor& value,
+                                     cudaStream_t stream);
+
 } // namespace ninferno::ops
