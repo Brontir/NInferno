@@ -868,7 +868,7 @@ int run_board(const generic::FactsBoard& b, const std::set<std::string_view>& na
                                         profile == 2 ? generic::Profile::Invariant
                                         : prefill    ? generic::Profile::Prefill
                                                      : generic::Profile::Speed;
-                                    for (const int lanes : {1, 4}) {
+                                    for (const int lanes : {0, 1, 4}) {
                                         check_direct(
                                             generic::Ask{ask_profile, t, lanes}, problem, w, names,
                                             where + " direct lanes " + std::to_string(lanes));
@@ -922,7 +922,7 @@ int run_board(const generic::FactsBoard& b, const std::set<std::string_view>& na
                     const generic::Profile ask_profile = profile == 2 ? generic::Profile::Invariant
                                                          : prefill    ? generic::Profile::Prefill
                                                                       : generic::Profile::Speed;
-                    for (const int lanes : {1, 4}) {
+                    for (const int lanes : {0, 1, 4}) {
                         check_direct(generic::Ask{ask_profile, t, lanes}, problem, bf16, names,
                                      where + " direct lanes " + std::to_string(lanes));
                     }

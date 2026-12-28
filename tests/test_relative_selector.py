@@ -254,14 +254,11 @@ class RelativeSelector(unittest.TestCase):
         for n, k in ((5120, 5120), (43008, 5376), (248320, 5120)):
             for tokens in (17, 24, 32):
                 call = dict(base, n=n, k=k, tokens=tokens)
-                outside, one, eight = self.query([call, dict(call, lanes=1), dict(call, lanes=8)])
-                for answer in (one, eight):
+                for answer in self.query([dict(call, lanes=1), dict(call, lanes=8)]):
                     self.assertNotEqual(answer["relative_abstain"], "profile", call)
                     self.assertNotEqual(answer["authority"], "nvfp4-half-l2", call)
                     if answer["fit_tokens"] >= tokens and answer["relative_abstain"] == "none":
                         self.assertEqual(answer["authority"], "relative", call)
-                self.assertIn(outside["authority"] == "nvfp4-half-l2" or
-                              outside["relative_abstain"] == "profile", (True,), call)
 
     def test_opt_in_and_row_isolation(self):
         base = projection(self.pci)
