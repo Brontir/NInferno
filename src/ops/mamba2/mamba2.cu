@@ -334,13 +334,13 @@ __global__ void conv_fold_kernel(ConvFoldArgs a) {
     const Mamba2FoldRow row = a.rows[b];
     const __nv_bfloat16* src =
         a.states + static_cast<std::int64_t>(row.source_slot) * 3 * a.channels + c;
-    __nv_bfloat16 u0 = src[0], u1 = src[a.channels], u2 = src[2 * a.channels];
-    const __nv_bfloat16* rec = a.record + static_cast<std::int64_t>(b) * a.width * a.channels + c;
-    for (int j = 0; j < row.commit; ++j) {
-        u0 = u1;
-        u1 = u2;
-        u2 = rec[static_cast<std::int64_t>(j) * a.channels];
-    }
+    const auto* rec = a.record + static_cast<std::int64_t>(b) * a.width * a.channels + c;
+    // The last three columns of (old ++ committed). Read before storing even in place.
+    const auto tap = [&](int i) {
+        const auto j = std::int64_t(row.commit) + i;
+        return j < 3 ? src[j * a.channels] : rec[(j - 3) * a.channels];
+    };
+    const __nv_bfloat16 u0 = tap(0), u1 = tap(1), u2 = tap(2);
     __nv_bfloat16* dst = a.states + static_cast<std::int64_t>(row.dest_slot) * 3 * a.channels + c;
     dst[0]              = u0;
     dst[a.channels]     = u1;
