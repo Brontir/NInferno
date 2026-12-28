@@ -199,26 +199,13 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void sampling_group_finalize_sa
     if (group_partials > kSamplerPartialsPerGroup) { group_partials = kSamplerPartialsPerGroup; }
 
     if (greedy) {
+        // sampler_multiblock_ok bounds a row to at most 32 groups of 32 partials.
+        // The preceding launch published every partial, so no inter-group ticket is needed.
+        static_assert(kSamplerPartialsPerGroup * kSamplerPartialsPerGroup <= kSamplerGroupBlock);
+        if (group != 0) { return; }
         unsigned long long best = 0ull;
-        for (int p = tid; p < group_partials; p += blockDim.x) {
-            const int off = sampling_partial_offset(workspace, col, group_begin + p, 0);
-            if (workspace.partial_keys[off] > best) { best = workspace.partial_keys[off]; }
-        }
-        best = sampling_block_max_key(best, greedy_warp_keys);
-        if (tid == 0) {
-            const int out_off = sampling_partial_offset(workspace, col, partial_blocks + group, 0);
-            workspace.partial_keys[out_off] = best;
-            __threadfence();
-            const int done = atomicAdd(&workspace.group_done[col], 1) + 1;
-            is_last        = (done == group_count) ? 1 : 0;
-        }
-        __syncthreads();
-        if (!is_last) { return; }
-
-        best = 0ull;
-        for (int p = tid; p < group_count; p += blockDim.x) {
-            const int off = sampling_partial_offset(workspace, col, partial_blocks + p, 0);
-            if (workspace.partial_keys[off] > best) { best = workspace.partial_keys[off]; }
+        if (tid < partial_blocks) {
+            best = workspace.partial_keys[sampling_partial_offset(workspace, col, tid, 0)];
         }
         best = sampling_block_max_key(best, greedy_warp_keys);
         if (tid == 0) {

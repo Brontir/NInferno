@@ -736,6 +736,18 @@ int rng_key_contract() {
     return failures;
 }
 
+// All partials live at the multiblock upper bound. Only the last one owns the winning id.
+int last_greedy_partial_contract() {
+    constexpr int vocab = 524288;
+    std::vector<float> column(vocab + 1, -1.0f);
+    column[vocab - 1] = 1.0f;
+    column[vocab]     = 100.0f;
+    const auto result = run_homogeneous_batch(column, vocab + 1, vocab, 1, ops::SamplingConfig{},
+                                              37, ops::kSamplePurposeDecode);
+    return result.integrity_failures +
+           verify_exact("sample greedy last partial", result.tokens, {vocab - 1});
+}
+
 int workspace_route_boundary_contract() {
     constexpr int token_domain = 257;
     constexpr int batch        = 8;
@@ -1373,6 +1385,7 @@ int main() {
     failures += many_lanes_distribution_contract();
     failures += real_shape_distribution_contract();
     failures += rng_key_contract();
+    failures += last_greedy_partial_contract();
     failures += workspace_route_boundary_contract();
     failures += increment_counts_contract();
     failures += token_logprobs_contract(248320, 248077);
