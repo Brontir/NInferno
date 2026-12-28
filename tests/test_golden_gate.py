@@ -206,6 +206,8 @@ NOT_DECIDING = {
     "src/artifact/schema.cpp", "src/artifact/schema.h",  # file layout, not format facts
     "src/core/ascii.h", "src/ops/common/math.cuh", "src/ops/common/math.h", "src/ops/common/warp.cuh",
     "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_simt.cuh", "src/ops/gdn_input_proj/gdn_conv.cuh",
+    # The ordered input tile materializes the same x values before route resolution.
+    "src/ops/launcher/gather_k.cu", "src/ops/launcher/gather_k.h",
     # the GDN control's kernel split in K: gdn_control_splits chooses between it and the SIMT form, no
     # linear route
     "src/ops/common/rowsplit_mma.cuh", "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cu",

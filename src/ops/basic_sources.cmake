@@ -44,6 +44,7 @@ ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/launcher/embed_gather.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/embed_gather_generic.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/finite_check.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/launcher/gather_k.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/gdn_gating.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/gelu.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/l2norm.cu"
