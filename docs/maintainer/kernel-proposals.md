@@ -2920,3 +2920,35 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.856 → 1.120 | 1.657× | 9.216 → 1.736 | 5.309× | 1.449× |
 
 - **Decision.** Keep the convolution's BF16 rounding before adding its residual. Select the destination plane before filtering. The attention observer still gets an unmodified branch. FFN visits and unobserved, noninitial attention visits write directly to the destination. For disjoint input and output on longer sequences, tile the sequence in groups of four. The first tile owns the history and each other tile reads its halo from the input. This change builds on WFI03. Checked whole BF16 outputs against both the existing path and a stronger control, untouched inputs and guard regions, exact FP32 history including permuted slots, and in-place static convolution.
+
+### WFI07. Run Inkling 2 key and value temporal filters in one grid
+- **Regime.** Every Inkling 2 visit convolves two disjoint KV planes,
+  C=1024, both with dynamic taps in full layers and neither in local layers.
+- **Law.** At batch one the two launches expose just four blocks each.
+  An extra grid dimension lets one launch run all eight blocks, preserving
+  each plane's own taps, in-place update and permuted state history.
+- **Frozen prediction.** 1.45–1.95× at T=1–8 over two WFI03 convolutions.
+  Long sequences or batched visits may saturate the GPU before pairing.
+- **Acceptance.** Require identical K/V results and untouched slot regions for
+  both dynamic and static taps. Target ≥1.05× on multiple generations,
+  no repeatable losses over 3% in active use.
+- **Observed.** C=1024, T=1, B=1. Each comparison includes both K and V histories and planes.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the independent WFI06 convolutions. Last column
+  is the minimum ratio across all 72 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | Static (μs) | A/B | Dynamic (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.600 → 1.904 | 1.891× | 3.852 → 1.988 | 1.938× | 0.976× |
+| RTX 2080 Ti | 2.719 → 1.415 | 1.922× | 2.930 → 1.517 | 1.931× | 1.180× |
+| RTX 3090 | 2.324 → 1.248 | 1.862× | 2.640 → 1.412 | 1.870× | 1.227× |
+| RTX 4060 Ti | 1.746 → 0.946 | 1.845× | 1.964 → 1.072 | 1.832× | 1.181× |
+| RTX 4070 Ti | 1.752 → 0.976 | 1.795× | 1.975 → 1.088 | 1.816× | 1.425× |
+| RTX 4070 Ti SUPER | 1.808 → 0.976 | 1.853× | 2.032 → 1.099 | 1.849× | 1.422× |
+| RTX 4090 | 1.887 → 1.024 | 1.843× | 2.112 → 1.152 | 1.833× | 1.665× |
+| RTX 5070 Ti | 2.032 → 1.056 | 1.924× | 2.048 → 1.088 | 1.882× | 1.483× |
+| RTX 5090 | 2.080 → 1.120 | 1.857× | 2.112 → 1.184 | 1.784× | 1.784× |
+
+- **Decision.** Use a second plane in the convolution grid for the two disjoint in-place temporal filters. Each plane keeps its own weights, taps, slot mapping and three-column history. Full and local layers share the same arithmetic with the serial convolution. This change builds on WFI06. The heaviest static control C=4096, T=256, B=4 measured 0.976× on Quadro GV100. The other eight GPUs improved for this cell. This single repeatable loss is below the predeclared 3% threshold. Checked both in-place BF16 planes and the complete FP32 history, including reversed slot indices, guard regions, short and long sequences, with and without dynamic taps.

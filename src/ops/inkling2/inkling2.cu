@@ -175,9 +175,10 @@ __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
 constexpr int kConvThreads = 256;
 
 template <int kStep, bool Dynamic, bool Add = false, bool Tile = false>
-__global__ void conv_kernel(const __nv_bfloat16* x, const float* w, const __nv_bfloat16* taps,
-                            int heads, Inkling2ConvState st, __nv_bfloat16* out, int channels,
-                            int tokens, float scale, const __nv_bfloat16* residual) {
+__device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* w,
+                                           const __nv_bfloat16* taps, int heads,
+                                           Inkling2ConvState st, __nv_bfloat16* out, int channels,
+                                           int tokens, float scale, const __nv_bfloat16* residual) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x, b = blockIdx.y;
     if (c >= channels) { return; }
     const int head = Dynamic ? c / (channels / heads) : 0;
@@ -250,6 +251,29 @@ __global__ void conv_kernel(const __nv_bfloat16* x, const float* w, const __nv_b
     state[c * 3 + 0] = u0;
     state[c * 3 + 1] = u1;
     state[c * 3 + 2] = u2;
+}
+
+template <int kStep, bool Dynamic, bool Add = false, bool Tile = false>
+__global__ void conv_kernel(const __nv_bfloat16* x, const float* w, const __nv_bfloat16* taps,
+                            int heads, Inkling2ConvState st, __nv_bfloat16* out, int channels,
+                            int tokens, float scale, const __nv_bfloat16* residual) {
+    apply_conv<kStep, Dynamic, Add, Tile>(x, w, taps, heads, st, out, channels, tokens, scale,
+                                          residual);
+}
+
+struct ConvPlane {
+    __nv_bfloat16* data;
+    const float* weight;
+    const __nv_bfloat16* taps;
+    Inkling2ConvState state;
+};
+
+template <int Step, bool Dynamic>
+__global__ void conv_pair_kernel(ConvPlane key, ConvPlane value, int channels, int tokens,
+                                 int heads, float scale) {
+    const auto p = blockIdx.z == 0 ? key : value;
+    apply_conv<Step, Dynamic, false>(p.data, p.weight, p.taps, heads, p.state, p.data, channels,
+                                     tokens, scale, nullptr);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -618,9 +642,9 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
     CUDA_CHECK(cudaGetLastError());
 }
 
-void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, std::int32_t heads,
-                   const Inkling2ConvState& state, Tensor& out, cudaStream_t stream,
-                   const Tensor* residual) {
+namespace {
+void check_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, int heads,
+                const Inkling2ConvState& state, const Tensor& out, const Tensor* residual) {
     const char* op = "inkling2_conv";
     need_bf16(x, op, "x");
     need_bf16(out, op, "out");
@@ -644,6 +668,15 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
                  residual->ne[2] == batch && residual->ne[3] == 1,
              op, "static taps and residual [C,T,B]");
     }
+}
+} // namespace
+
+void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, std::int32_t heads,
+                   const Inkling2ConvState& state, Tensor& out, cudaStream_t stream,
+                   const Tensor* residual) {
+    check_conv(x, weight, taps, heads, state, out, residual);
+    const int channels = x.ne[0], tokens = x.ne[1], batch = x.ne[2];
+    const bool dynamic = taps.data != nullptr;
     const float scale = 1.0F / std::sqrt(4.0F * (dynamic ? 2.0F : 1.0F) + 1.0F);
     const auto launch = [&](auto kernel, int tiles = 1) {
         kernel<<<dim3((channels + kConvThreads - 1) / kConvThreads, batch, tiles), kConvThreads, 0,
@@ -668,6 +701,39 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
     } else {
         launch(conv_kernel<8, false>);
     }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key_taps,
+                        const Inkling2ConvState& key_state, Tensor& value,
+                        const Tensor& value_weight, const Tensor& value_taps,
+                        const Inkling2ConvState& value_state, std::int32_t heads,
+                        cudaStream_t stream) {
+    const auto plane = [&](Tensor& x, const Tensor& w, const Tensor& taps,
+                           const Inkling2ConvState& st) {
+        check_conv(x, w, taps, heads, st, x, nullptr);
+        return ConvPlane{static_cast<__nv_bfloat16*>(x.data), static_cast<const float*>(w.data),
+                         static_cast<const __nv_bfloat16*>(taps.data), st};
+    };
+    const auto k       = plane(key, key_weight, key_taps, key_state);
+    const auto v       = plane(value, value_weight, value_taps, value_state);
+    const int channels = key.ne[0], tokens = key.ne[1], batch = key.ne[2];
+    const bool dynamic = k.taps != nullptr;
+    need(value.ne[0] == channels && value.ne[1] == tokens && value.ne[2] == batch &&
+             dynamic == (v.taps != nullptr) && !overlaps(key, value) &&
+             key_state.data != value_state.data,
+         "inkling2_conv_pair", "equal shapes, matching tap modes and disjoint planes");
+    const float scale = 1.f / std::sqrt(4.f * (dynamic ? 2.f : 1.f) + 1.f);
+    const dim3 grid((channels + kConvThreads - 1) / kConvThreads, batch, 2);
+    const auto launch = [&](auto kernel) {
+        kernel<<<grid, kConvThreads, 0, stream>>>(k, v, channels, tokens, heads, scale);
+    };
+    if (dynamic)
+        launch(conv_pair_kernel<1, true>);
+    else if (tokens < 8)
+        launch(conv_pair_kernel<1, false>);
+    else
+        launch(conv_pair_kernel<8, false>);
     CUDA_CHECK(cudaGetLastError());
 }
 

@@ -231,6 +231,41 @@ int conv_add_case(int tokens, bool in_place) {
            from_device<float>(sa, history.size()) != from_device<float>(sb, history.size());
 }
 
+int conv_pair_case(int tokens, bool dynamic) {
+    constexpr int channels = 1024, heads = 8, batch = 3;
+    const int n = tokens * channels * batch;
+    auto x = bf16_values(n, 130u, -1.f, 1.f), y = bf16_values(n, 131u, -1.f, 1.f);
+    auto k = to_device_bf16(x), v = to_device_bf16(y), kr = to_device_bf16(x),
+         vr   = to_device_bf16(y);
+    auto taps = to_device_bf16(bf16_values(8 * heads * tokens * batch, 132u, -1.f, 1.f));
+    std::vector<float> gains(8 * channels), history(6 * batch * channels);
+    fill_uniform(gains, 133u, -0.5f, 0.5f);
+    fill_uniform(history, 134u, -1.f, 1.f);
+    auto w = to_device_f32(gains), sa = to_device_f32(history), sb = to_device_f32(history);
+    auto slots = to_device_i32({2, 0, 1});
+    auto plane = [&](auto& buf) { return Tensor(buf.p, DType::BF16, {channels, tokens, batch}); };
+    auto state = [&](auto& buf, int offset) {
+        return ops::Inkling2ConvState{static_cast<float*>(buf.p) + offset * 3 * channels,
+                                      6 * channels, static_cast<int*>(slots.p)};
+    };
+    auto ka = plane(kr), va = plane(vr), kb = plane(k), vb = plane(v);
+    Tensor kw(w.p, DType::FP32, {4, channels});
+    Tensor vw(static_cast<float*>(w.p) + 4 * channels, DType::FP32, {4, channels});
+    Tensor kt, vt;
+    if (dynamic) {
+        kt = Tensor(taps.p, DType::BF16, {4 * heads, tokens, batch});
+        vt = Tensor(static_cast<std::uint16_t*>(taps.p) + kt.numel(), DType::BF16,
+                    {4 * heads, tokens, batch});
+    }
+    ops::inkling2_conv(ka, kw, kt, heads, state(sa, 0), ka, nullptr);
+    ops::inkling2_conv(va, vw, vt, heads, state(sa, 1), va, nullptr);
+    ops::inkling2_conv_pair(kb, kw, kt, state(sb, 0), vb, vw, vt, state(sb, 1), heads, nullptr);
+    cuda_synchronize();
+    return from_device<std::uint16_t>(k, n) != from_device<std::uint16_t>(kr, n) ||
+           from_device<std::uint16_t>(v, n) != from_device<std::uint16_t>(vr, n) ||
+           from_device<float>(sa, history.size()) != from_device<float>(sb, history.size());
+}
+
 int control_case(int hidden, int tokens, std::uint32_t seed) {
     const std::size_t n = std::size_t(hidden) * tokens;
     auto cur = bf16_values(n, seed, -3, 3), msg = bf16_values(n, seed + 1, -3, 3);
@@ -498,6 +533,8 @@ int main() {
     for (int t : {1, 4, 8, 9, 21, 128}) {
         failures += conv_add_case(t, false);
         failures += conv_add_case(t, true);
+        failures += conv_pair_case(t, true);
+        failures += conv_pair_case(t, false);
     }
     failures += control_case(2304, 3, 71u);
     failures += prepare_case(true, 81u);
