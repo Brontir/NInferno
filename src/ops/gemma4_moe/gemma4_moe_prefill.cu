@@ -292,6 +292,12 @@ __global__ __launch_bounds__(kExperts* stripes) void scan_kernel(
     }
 }
 
+constexpr int kIndexThreads = 256;
+
+__device__ __forceinline__ int packed_slot(int token, int expert, int rank, const int* tile_bases) {
+    return tile_bases[static_cast<std::int64_t>(token / kRouteTile) * kExperts + expert] + rank;
+}
+
 __global__ void index_kernel(const int* __restrict__ ids, const int* __restrict__ local_rank,
                              const int* __restrict__ tile_bases, int assignments,
                              int* __restrict__ packed_index, int* __restrict__ packed_token,
@@ -299,11 +305,9 @@ __global__ void index_kernel(const int* __restrict__ ids, const int* __restrict_
     const int assignment =
         static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
     if (assignment >= assignments) { return; }
-    const int token  = assignment / kTopK;
-    const int expert = ids[assignment];
-    const int tile   = token / kRouteTile;
-    const int packed =
-        tile_bases[static_cast<std::int64_t>(tile) * kExperts + expert] + local_rank[assignment];
+    const int token          = assignment / kTopK;
+    const int expert         = ids[assignment];
+    const int packed         = packed_slot(token, expert, local_rank[assignment], tile_bases);
     packed_index[assignment] = packed;
     packed_token[packed]     = token;
     packed_expert[packed]    = expert;
@@ -346,6 +350,29 @@ __global__ __launch_bounds__(256) void quantize_per_expert_kernel(
     store_vec(codes + static_cast<std::int64_t>(packed) * (kHidden / 2) + group * 8,
               make_uint2(quantized.codes_lo, quantized.codes_hi));
     scales[static_cast<std::int64_t>(packed) * kGroups + group] = quantized.scale;
+}
+
+// One CTA owns an assignment in token order. Read its input without waiting for
+// the expert-major slot. The slot is only needed when the CTA publishes its bytes.
+__global__ __launch_bounds__(kHidden / 16) void index_quantize_per_expert_kernel(
+    const __nv_bfloat16* __restrict__ x, const int* __restrict__ ids,
+    const int* __restrict__ local_rank, const int* __restrict__ tile_bases,
+    const float* __restrict__ divisors, int* __restrict__ packed_index,
+    int* __restrict__ packed_token, int* __restrict__ packed_expert,
+    std::uint8_t* __restrict__ codes, std::uint8_t* __restrict__ scales) {
+    const int assignment = blockIdx.x, group = threadIdx.x;
+    const int token = assignment / kTopK, expert = ids[assignment];
+    const int packed = packed_slot(token, expert, local_rank[assignment], tile_bases);
+    const Nvfp4QuantizedK16 quantized = quantize_nvfp4_k16(
+        x + static_cast<std::int64_t>(token) * kHidden + group * 16, divisors[expert]);
+    store_vec(codes + static_cast<std::int64_t>(packed) * (kHidden / 2) + group * 8,
+              make_uint2(quantized.codes_lo, quantized.codes_hi));
+    scales[static_cast<std::int64_t>(packed) * (kHidden / 16) + group] = quantized.scale;
+    if (group == 0) {
+        packed_index[assignment] = packed;
+        packed_token[packed]     = token;
+        packed_expert[packed]    = expert;
+    }
 }
 
 // Per token: one encoding of each token, against a divisor taken from its own
@@ -910,9 +937,16 @@ void launch_slice(const __nv_bfloat16* router_input, const __nv_bfloat16* expert
         scan(std::integral_constant<int, 1>{});
     }
     CUDA_CHECK(cudaGetLastError());
-    index_kernel<<<(assignments + 255) / 256, 256, 0, stream>>>(
-        ids, local_rank, tile_bases, assignments, packed_index, packed_token, packed_expert);
-    CUDA_CHECK(cudaGetLastError());
+    // Test the live slice, including short prompt tails. While the separate index
+    // grid has a single CTA, the encoder can publish it in parallel across assignments.
+    const bool pack_index = options.route == Route::PrefillA4 &&
+                            options.input == A4Input::PerExpert && assignments <= kIndexThreads;
+    if (!pack_index) {
+        index_kernel<<<(assignments + kIndexThreads - 1) / kIndexThreads, kIndexThreads, 0,
+                       stream>>>(ids, local_rank, tile_bases, assignments, packed_index,
+                                 packed_token, packed_expert);
+        CUDA_CHECK(cudaGetLastError());
+    }
 
     const Jobs jobs{job_experts, job_columns, job_count};
     if (options.route == Route::PrefillA16) {
@@ -957,6 +991,10 @@ void launch_slice(const __nv_bfloat16* router_input, const __nv_bfloat16* expert
         if (per_token) {
             quantize_per_token_kernel<<<tokens, kQuantizeTokenThreads, 0, stream>>>(
                 expert_input, input_codes, input_scales, token_divisor);
+        } else if (pack_index) {
+            index_quantize_per_expert_kernel<<<assignments, kHidden / 16, 0, stream>>>(
+                expert_input, ids, local_rank, tile_bases, gate_up_inputs, packed_index,
+                packed_token, packed_expert, input_codes, input_scales);
         } else {
             const int tasks = assignments * (kHidden / 16);
             quantize_per_expert_kernel<<<(tasks + 255) / 256, 256, 0, stream>>>(

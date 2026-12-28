@@ -2408,3 +2408,27 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+### AU. Gemma 4 A4, pack a routed assignment while publishing its index
+- **Regime.** Gemma 4 MoE, 2816 input channels, 8 experts per token, native A4 PerExpert
+  after SmallT at T=17–32. The index grid then has one block. The quantizer follows it,
+  reads the packed token and expert back and launches 94–176 blocks. There is no separate
+  gap-map row for this pair. The baseline is the pair on 2206ee76a.
+- **Law.** Use one 176-lane CTA per assignment. Its lanes know the input token directly,
+  fetch the expert divisor and packed offset in parallel and retain the same 16-value
+  codec. Lane zero publishes all three original index arrays. This costs 136–256 CTAs,
+  saves one launch node and removes packed-token and packed-expert reads.
+- **Prediction** (28.12, before implementation). The SM120a launch.node_ns and
+  l2_latency_ns_w8 in isa_facts.json are 390 and 122 ns. Budget one extra L2 latency
+  either way for the additional CTAs or the removed dependent loads. Predicted saving
+  on the 5090 and 5070 Ti at 17, 24 and 32 tokens is 0.27–0.51 us per pair. This
+  assumes the wider grid fits alongside the quantizer's existing work.
+- **Acceptance.** Real index plus per-expert quantizer against the single launch,
+  ABBA with distributed and concentrated top-eight assignments. All three index planes
+  and both encoded planes must be identical. Require at least 5% faster on multiple
+  boards, no new spill, no repeatable MoE loss over 1% and the Gemma MoE oracle.
+  Investigate any cell below half the predicted saving or above the upper edge.
+  Keep PerToken, A16 and larger index grids on their existing paths.
+- **Coverage.** A prompt tail of one to sixteen columns also uses this route when
+  prefill is scoped. Exercise the same bound on assignments there, including a partial
+  slice after 4096 columns. Ordinary decode and SmallT keep their own kernels.
