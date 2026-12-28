@@ -1925,6 +1925,45 @@ capped at 65536 tokens per call. Times exclude host code.
   - an ABBA against the two-pass form, to price the step in the decode law;
   - a T 9-64 cell, for verify widths at C>1.
 
+### CW349. Stage only the fragments consumed by packed vision attention
+
+Use the same Q/K/V staging schedule. Four passes stage 64 values per row and one extra pass
+handles the D72 tail with its eight required zeros. D64 shared storage drops from 48 to 24 KiB
+on a 64-row tile. D72 retains the original XOR addressing without copying unused packets. Padded
+queries have no stores and their maxima are independent of real rows, so test only key validity
+inside the score loop.
+
+Compared every BF16 output byte with the parent on contiguous and interleaved QKV, plain and
+uniform segments, including odd lengths and padded final query rows. Extended the public oracle
+test for 15/31/63/65. A tighter 80-element D72 pitch and keeping all queries in registers were
+inconsistent. Some short uniform launches are slower, including D64 with 32-row tiles on Volta.
+Forced tile sizes include controls that the normal tile picker might not choose. No model
+throughput claim.
+
+Two warmed CUDA Graph A/B/B/A sweeps, median of seven replays per leg against the existing
+packed attention kernel. Generated activations, 12 and 16 heads, one to 2304 tokens per segment.
+Timing excludes segment preparation changed separately in CW323. The 16- and 32-row cases are
+uniform. The 64-row cases include both ordinary and uniform attention.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 125.153 | 103.444 | 1.210× | 0.915× | 1153/1184 |
+| RTX 2080 Ti | 98.852 | 66.281 | 1.491× | 1.017× | 1171/1184 |
+| RTX 3090 | 17.891 | 14.622 | 1.224× | 1.003× | 1152/1184 |
+| RTX 4060 Ti | 21.596 | 17.586 | 1.228× | 1.015× | 1161/1184 |
+| RTX 4070 Ti | 15.248 | 12.508 | 1.219× | 0.990× | 1128/1184 |
+| RTX 4070 Ti SUPER | 14.742 | 12.087 | 1.220× | 1.000× | 1134/1184 |
+| RTX 4090 | 10.662 | 9.108 | 1.171× | 0.928× | 1052/1184 |
+| RTX 5070 Ti | 12.348 | 10.335 | 1.195× | 0.993× | 1007/1184 |
+| RTX 5090 | 7.872 | 7.010 | 1.123× | 0.914× | 901/1184 |
+| All targets | 21.803 | 17.761 | 1.228× | 0.914× | 9859/10656 |
+| D64, tile 16 | 16.475 | 10.787 | 1.527× | 1.000× | 1074/1080 |
+| D64, tile 32 | 17.144 | 12.164 | 1.409× | 0.915× | 1028/1080 |
+| D64, tile 64 | 23.436 | 18.791 | 1.247× | 0.998× | 3093/3168 |
+| D72, tile 16 | 18.952 | 16.021 | 1.183× | 0.972× | 871/1080 |
+| D72, tile 32 | 19.562 | 17.328 | 1.129× | 0.928× | 910/1080 |
+| D72, tile 64 | 26.367 | 23.645 | 1.115× | 0.914× | 2883/3168 |
+
 ### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
   start capped the context at 2048). Per attention layer and query column, as Mistral 5 runs it:
