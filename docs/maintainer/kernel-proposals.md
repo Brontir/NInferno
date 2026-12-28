@@ -1721,29 +1721,29 @@ bandwidth and do not give a material gain. No generation-level claim.
 
 Two warmed A/B/B/A CUDA Graph sweeps on generated records with FP32, BF16 and FP16 state. Median
 of seven replays per leg, 2 to 32 calls. The table covers one and two rows with distinct
-destinations at 1, 8 and 24 layers. The rejected row shows the unguarded candidate and is
-excluded from all target rows. Separate probes on eight GPUs exercised in-place state at 1, 8,
-24, 30 and 48 layers. Selected cases reached 1.236× (minimum 0.970×, 388 measurements). Bypassed
-experiments reached 1.031× (minimum 0.939×, 572 measurements). An additional forked-slot probe
+destinations at 2, 8 and 24 layers. The rejected row shows the unguarded candidate and is
+excluded from all target rows. Separate probes on eight GPUs exercised in-place state at 2, 8,
+24, 30 and 48 layers. Selected cases reached 1.204× (minimum 0.969×, 360 measurements). Bypassed
+experiments reached 1.039× (minimum 0.955×, 600 measurements). An additional forked-slot probe
 used 30 layers with 32 heads and 48 layers with 48 heads. All of these exceeded the capacity
 limit and retain the prior kernel. Bypassed experiments reached 1.024× (minimum 0.976×, 192
 measurements).
 
 | GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
 |---|---:|---:|---:|---:|---:|
-| Quadro GV100 | 5.973 | 4.352 | 1.372× | 1.163× | 36/36 |
-| RTX 2080 Ti | 4.200 | 3.298 | 1.274× | 1.136× | 28/28 |
-| RTX 3090 | 3.625 | 2.713 | 1.336× | 1.141× | 36/36 |
-| RTX 4060 Ti | 6.697 | 5.344 | 1.253× | 1.004× | 96/100 |
-| RTX 4070 Ti | 5.803 | 4.574 | 1.269× | 1.055× | 116/116 |
-| RTX 4070 Ti SUPER | 5.959 | 4.698 | 1.268× | 1.074× | 116/116 |
-| RTX 4090 | 5.086 | 3.982 | 1.277× | 1.087× | 132/132 |
-| RTX 5070 Ti | 5.273 | 4.122 | 1.279× | 1.060× | 116/116 |
-| RTX 5090 | 5.450 | 4.273 | 1.275× | 1.029× | 159/164 |
-| All targets | 5.493 | 4.298 | 1.278× | 1.004× | 835/844 |
-| One column | 5.338 | 3.944 | 1.354× | 1.087× | 422/422 |
-| Two columns | 5.653 | 4.683 | 1.207× | 1.004× | 413/422 |
-| Rejected over budget | 69.697 | 65.978 | 1.056× | 0.965× | 410/1100 |
+| Quadro GV100 | 5.785 | 4.234 | 1.366× | 1.274× | 8/8 |
+| RTX 2080 Ti | 4.756 | 3.831 | 1.241× | 1.139× | 8/8 |
+| RTX 3090 | 3.785 | 2.920 | 1.296× | 1.178× | 8/8 |
+| RTX 4060 Ti | 9.194 | 7.468 | 1.231× | 1.000× | 92/96 |
+| RTX 4070 Ti | 7.507 | 6.071 | 1.236× | 1.064× | 116/116 |
+| RTX 4070 Ti SUPER | 7.569 | 6.176 | 1.226× | 1.085× | 116/116 |
+| RTX 4090 | 6.181 | 5.063 | 1.221× | 1.082× | 132/132 |
+| RTX 5070 Ti | 6.811 | 5.471 | 1.245× | 1.046× | 113/116 |
+| RTX 5090 | 6.164 | 4.988 | 1.236× | 1.009× | 153/164 |
+| All targets | 6.939 | 5.621 | 1.234× | 1.000× | 746/764 |
+| One column | 6.741 | 5.167 | 1.305× | 1.099× | 382/382 |
+| Two columns | 7.144 | 6.116 | 1.168× | 1.000× | 364/382 |
+| Rejected over budget | 65.241 | 61.570 | 1.060× | 0.953× | 471/1180 |
 
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device

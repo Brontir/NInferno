@@ -516,10 +516,10 @@ int main() {
     }
 
     int failures = 0;
-    failures += run_case({1, 16, 6144}, 4, 1, {1}, 18260U);
-    failures += run_case({1, 16, 6144}, 4, 1, {2}, 18261U, true);
-    failures += run_case({1, 32, 8192}, 4, 2, {2, 2}, 18262U);
-    failures += run_case({1, 48, 10240}, 4, 2, {0, 2}, 18263U);
+    failures += run_case({2, 16, 6144}, 4, 1, {1}, 18260U);
+    failures += run_case({2, 16, 6144}, 4, 1, {2}, 18261U, true);
+    failures += run_case({2, 32, 8192}, 4, 2, {2, 2}, 18262U);
+    failures += run_case({2, 48, 10240}, 4, 2, {0, 2}, 18263U);
     failures += run_case({48, 48, 10240}, 2, 1, {2}, 1801U, true);
     failures += run_case({48, 48, 10240}, 3, 4, {0, 1, 2, 3}, 1811U);
     failures += run_case({48, 48, 10240}, 6, 8, {0, 1, 2, 3, 6, 4, 1, 5}, 1821U);
