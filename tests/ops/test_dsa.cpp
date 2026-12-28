@@ -257,6 +257,9 @@ int main() {
     run_case(1023, 2, 64, 90U);
     run_case(1024, 2, 64, 91U);
     run_case(1025, 2, 64, 92U);
+    // First selected row on the next 32-entry gather tile.
+    run_case(891, 5, 545, 61U);
+    run_case(891, 5, 545, 71U, true);
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;

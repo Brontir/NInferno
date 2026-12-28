@@ -3,6 +3,7 @@
 #include "ninferno/ops/dsa.h"
 
 #include "core/device.h"
+#include "ops/common/memory.cuh"
 #include "ops/common/mma.cuh"
 #include "ops/common/warp.cuh"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
@@ -442,23 +443,12 @@ __global__ __launch_bounds__(kSelectThreads) void select_kernel(const std::int32
 
 // ---- attention --------------------------------------------------------------------------------
 
-// Eight values of position p's row (lane's eighth of D) as BF16, from BF16 planes or one-byte row
-// codes times the row's scale (gemma4_attention.h: the build's row codec).
-template <bool Fp8>
-__device__ __forceinline__ uint4 load_row8(const void* plane, const float* scales,
-                                           const Gemma4KvAddress& a, int binding, int p, int lane) {
-    const std::int64_t row = gemma4_kv_plane_offset(a, binding) +
-                             static_cast<std::int64_t>(gemma4_kv_slot(a, binding, p)) * kAttnDim;
-    if constexpr (Fp8) {
-        const uint2 w  = *reinterpret_cast<const uint2*>(static_cast<const std::uint8_t*>(plane) +
-                                                         row + lane * 8);
-        const float sc = scales[row / kAttnDim];
-        const uint2 lo = gemma4_fp8x4_to_bf16(w.x, sc), hi = gemma4_fp8x4_to_bf16(w.y, sc);
-        return make_uint4(lo.x, lo.y, hi.x, hi.y);
-    } else {
-        return *reinterpret_cast<const uint4*>(static_cast<const __nv_bfloat16*>(plane) + row +
-                                               lane * 8);
-    }
+// Synchronous BF16 gather on targets without async copy.
+__device__ __forceinline__ uint4 load_bf16_row8(const void* plane, const Gemma4KvAddress& a,
+                                                int binding, int p, int lane) {
+    const auto row = gemma4_kv_plane_offset(a, binding) +
+                     static_cast<std::int64_t>(gemma4_kv_slot(a, binding, p)) * kAttnDim;
+    return load_vec<uint4>(static_cast<const __nv_bfloat16*>(plane) + row + lane * 8);
 }
 
 // A part of one column a block (grid (splits, T)), four warps, the column's query heads as one
@@ -516,16 +506,56 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
     for (int base = begin; base < n; base += kAttnTile) {
         const int tile = min(kAttnTile, n - base);
         __syncthreads(); // the previous tile's keys, values and P are read
-        // The tile's keys and values: a warp a row at a time (32 lanes x 8 values).
-        for (int r = warp; r < kAttnTile; r += kAttnThreads / 32) {
-            uint4 kp = make_uint4(0, 0, 0, 0), vp = make_uint4(0, 0, 0, 0);
-            if (r < tile) {
-                const int p = set[base + r];
-                kp          = load_row8<Fp8>(k, k_scale, a, binding, p, lane);
-                vp          = load_row8<Fp8>(v, v_scale, a, binding, p, lane);
+        if constexpr (!Fp8 && !NINFERNO_HAS_CP_ASYNC) {
+            // The tile's keys and values: a warp a row at a time (32 lanes x 8 values).
+            for (int r = warp; r < kAttnTile; r += kAttnThreads / 32) {
+                uint4 kp = make_uint4(0, 0, 0, 0), vp = make_uint4(0, 0, 0, 0);
+                if (r < tile) {
+                    const int p = set[base + r];
+                    kp          = load_bf16_row8(k, a, binding, p, lane);
+                    vp          = load_bf16_row8(v, a, binding, p, lane);
+                }
+                *reinterpret_cast<uint4*>(sk + r * kAttnStride + lane * 8) = kp;
+                *reinterpret_cast<uint4*>(sv + r * kAttnStride + lane * 8) = vp;
             }
-            *reinterpret_cast<uint4*>(sk + r * kAttnStride + lane * 8) = kp;
-            *reinterpret_cast<uint4*>(sv + r * kAttnStride + lane * 8) = vp;
+        } else {
+            // Resolve all 32 slot addresses together, one key per lane.
+            const int pos    = lane < tile ? set[base + lane] : 0;
+            const int own    = lane < tile ? gemma4_kv_slot(a, binding, pos) : 0;
+            const auto start = gemma4_kv_plane_offset(a, binding);
+#pragma unroll
+            for (int r = warp; r < kAttnTile; r += kAttnThreads / 32) {
+                uint4 kp = make_uint4(0, 0, 0, 0), vp = make_uint4(0, 0, 0, 0);
+                const int slot = __shfl_sync(0xffffffffu, own, r);
+                const auto idx = start + static_cast<std::int64_t>(slot) * kAttnDim + lane * 8;
+                if constexpr (!Fp8) {
+                    cp_async_zfill<16>(sk + r * kAttnStride + lane * 8,
+                                       static_cast<const __nv_bfloat16*>(k) + idx,
+                                       r < tile ? 16 : 0);
+                    cp_async_zfill<16>(sv + r * kAttnStride + lane * 8,
+                                       static_cast<const __nv_bfloat16*>(v) + idx,
+                                       r < tile ? 16 : 0);
+                } else {
+                    if (r < tile) {
+                        const auto widen = [&](const void* plane, const float* scales) {
+                            const auto codes = static_cast<const std::uint8_t*>(plane);
+                            const uint2 w    = load_vec<uint2>(codes + idx);
+                            const float sc   = scales[start / kAttnDim + slot];
+                            const uint2 lo   = gemma4_fp8x4_to_bf16(w.x, sc),
+                                        hi   = gemma4_fp8x4_to_bf16(w.y, sc);
+                            return make_uint4(lo.x, lo.y, hi.x, hi.y);
+                        };
+                        kp = widen(k, k_scale);
+                        vp = widen(v, v_scale);
+                    }
+                    store_vec(sk + r * kAttnStride + lane * 8, kp);
+                    store_vec(sv + r * kAttnStride + lane * 8, vp);
+                }
+            }
+            if constexpr (!Fp8) {
+                cp_commit();
+                cp_wait<0>();
+            }
         }
         __syncthreads();
         // Logits of keys 8w..8w+7 for the 16 heads.
