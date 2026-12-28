@@ -15026,3 +15026,69 @@ smoke prompts. This does not resolve the distribution shift.
 | 4090 | 432 | 18.94 | 12.54 | 1.195 | 1.466 | 1.792 |
 | 5070 Ti | 864 | 18.68 | 13.29 | 1.088 | 1.450 | 1.960 |
 | 5090 | 864 | 17.97 | 12.45 | 1.149 | 1.478 | 1.861 |
+
+### WS73. Normalize the live sum of the two final draft planes
+
+- **Regime and law.** Ordinary Dense DFlash writes the entire final
+  residual including the anchor and padding. Only columns 1..K of
+  each block reach its final norm. Add and round their two inputs
+  in the pitched RMSNorm, bypassing one grid and the intermediate
+  full-block writes and reads. Reuse the now-dead input norm buffer.
+  Leave convolutional DFlash2 and linear-add epilogues unchanged.
+- **Prediction (frozen 2026-12-28).** Against c7c5f216f residual-add
+  plus c25c19387 norm, expect 0.43–0.78x elapsed at <=32 draft
+  columns and 0.58–0.91x at 64..120 columns. Compare also to
+  residual_norm with output gain then packed gather, which changes
+  the reduction tree. Require >=1.05x per target, exact BF16 vs
+  production, FP64 checks, untouched inputs and guard words.
+- **Screen.** Across nine boards 8120/8154 primary comparisons
+  passed (0.924–3.322x). All 34 misses involved large widths on
+  GV100 and 2080 Ti. The alternative emit-plus-gather baseline
+  gave 8154/8154 at 1.163–4.030x. Avoid any such regression.
+- **WS73b (frozen before build).** A 512-thread pass covers
+  1024 features. Specialize the pass count above five passes and
+  bounds-check only the final pair per thread. Preserve accumulation
+  order. Expect 5–20% less time for wide rows on hardware emulating
+  the BF16 intermediate rounding. Require the same gates.
+- **WS73c (frozen before build).** A single-sequence DFlashRound
+  has the same two live final inputs and a contiguous tail of
+  B-1 columns. Its baseline is 37ef88e3e residual_add and plain
+  RMSNorm. Expect 0.53–0.91x elapsed for block sizes 2..16.
+  Test separately with the same byte and host checks. The eighth
+  1024-channel pass missed on both pre-Ampere boards, so retain
+  the original route beyond seven passes on all hardware.
+- **Final bounds.** Six and seven passes reached 1134/1134 at
+  1.0556–3.253x. The eighth pass only reached 546/567 at
+  0.9784–3.470x. Keep the original stages above 7168 channels
+  on every architecture. Production uses even vector groups
+  (D divisible by 8) and the existing draft block geometry.
+- **Method.** Synthetic graph calls, ABBA twice on each GPU.
+  Reset residual before each timed graph, outside the events.
+  Median of nine GPU events per arm, 24 calls through 63 live
+  columns or 12 above, ratio of mean A to mean B. Dense uses
+  c7c5f216f residual update plus c25c19387 norm. Session uses
+  37ef88e3e residual add plus plain norm, K=1..15 and B=1.
+  The Dense sweep covers K=1..15, B=1..8, cropped or padded
+  blocks, with the full K/B product at 2048, 2880 and 4096.
+  Check graph output bits, both source buffers, weights, guard
+  regions and FP64 norms from the rounded residuals.
+- **Observed.** Dense 8721/8721 at 1.0556–3.253x. Session
+  1890/1890 at 1.0706–1.710x with the same operator. Combined
+  10611/10611 at 1.0556–3.253x. A separate Dense timing
+  against c7c5f216f emit plus 263fefa57 gather reached
+  8721/8721 at 1.1776–3.999x. Original 32 CTA and D2048
+  kernels unchanged byte for byte on sm75/86/89/120a. All
+  six new production kernels matched the relevant benchmark
+  binaries there. Median times in us.
+
+| GPU | Cells | A us | B us | Min | Median | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| GV100 | 1179 | 4.82 | 3.87 | 1.056 | 1.258 | 1.821 |
+| 2080 Ti | 1179 | 3.86 | 3.00 | 1.065 | 1.287 | 2.014 |
+| 3090 | 1179 | 3.07 | 2.09 | 1.273 | 1.606 | 2.207 |
+| 4060 Ti | 1179 | 2.46 | 1.54 | 1.331 | 1.632 | 3.253 |
+| 4070 Ti | 1179 | 2.30 | 1.49 | 1.308 | 1.624 | 2.601 |
+| 4070 Ti Super | 1179 | 2.35 | 1.55 | 1.285 | 1.619 | 2.421 |
+| 4090 | 1179 | 2.41 | 1.54 | 1.320 | 1.636 | 1.944 |
+| 5070 Ti | 1179 | 2.47 | 1.55 | 1.172 | 1.545 | 2.193 |
+| 5090 | 1179 | 2.47 | 1.61 | 1.265 | 1.506 | 1.844 |

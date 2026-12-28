@@ -160,12 +160,24 @@ __launch_bounds__(Block) __global__
                               rmsnorm_epilogue<Epilogue>(x1.y, inv, w1.y, z1.y));
 }
 
+// A plain two-plane norm consumes the rounded BF16 sum. No residual
+// is published when only the normalized rows are live.
+template <bool Add>
+__device__ __forceinline__ __nv_bfloat162 rms_input(const __nv_bfloat162* x,
+                                                    const __nv_bfloat162* branch,
+                                                    std::int64_t index) {
+    if constexpr (!Add) return x[index];
+    const auto a = __bfloat1622float2(x[index]);
+    const auto b = __bfloat1622float2(branch[index]);
+    return __floats2bfloat162_rn(a.x + b.x, a.y + b.y);
+}
+
 // Fast geometry for wide rows. One CTA owns one row and keeps up to MaxPairsPerThread BF16x2
 // values per lane. Ragged: the pairs are not a multiple of Block (Gemma 4 26B's 2816, gpt-oss's
 // 2880, Nemotron's 2688) and the last pass is bounds-checked per lane; it is a separate
 // instantiation because the check costs registers that the even widths' occupancy needs.
 template <RmsEpilogue Epilogue, int Block, int MaxPairsPerThread, bool Prefetch, int FixedD = 0,
-          bool Ragged = false, bool Pitched = false>
+          bool Ragged = false, bool Pitched = false, bool Add = false, bool FinalCheck = false>
 __launch_bounds__(Block) __global__
     void rmsnorm_cta_bf16x2_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
                                    const __nv_bfloat162* z, __nv_bfloat162* out,
@@ -184,6 +196,7 @@ __launch_bounds__(Block) __global__
         static_assert(Epilogue == RmsEpilogue::Plain);
         // One independent plane per grid row. Only the input has gaps.
         x += blockIdx.y * rows_or_pitch;
+        if constexpr (Add) z += blockIdx.y * rows_or_pitch;
         out += static_cast<std::int64_t>(blockIdx.y) * gridDim.x * (d / 2);
     } else if (row >= rows_or_pitch) {
         return;
@@ -192,6 +205,8 @@ __launch_bounds__(Block) __global__
     const int pairs             = d / 2;
     const int pairs_per_thread  = pairs / Block;
     const std::int64_t row_base = row * static_cast<std::int64_t>(pairs);
+    // With an exact pass count only the final pair per thread may be absent.
+    static_assert(!Add || Pitched);
     __nv_bfloat162 values[MaxPairsPerThread];
     // Neither the weight nor the gate depends on the sum of squares, so under Prefetch both
     // are issued in the same pass as x and the two trips to memory overlap instead of running
@@ -204,8 +219,9 @@ __launch_bounds__(Block) __global__
 #pragma unroll
     for (int k = 0; k < MaxPairsPerThread; ++k) {
         const int pair = static_cast<int>(threadIdx.x) + k * Block;
-        if (Ragged ? pair < pairs : k < pairs_per_thread) {
-            values[k] = x[row_base + pair];
+        if (FinalCheck ? k + 1 < MaxPairsPerThread || pair < pairs
+                       : (Ragged ? pair < pairs : k < pairs_per_thread)) {
+            values[k] = rms_input<Add>(x, z, row_base + pair);
             if constexpr (Prefetch) {
                 weights[k] = weight[pair];
                 if constexpr (rms_gated(Epilogue)) { gates[k] = z[row_base + pair]; }
@@ -225,7 +241,8 @@ __launch_bounds__(Block) __global__
 #pragma unroll
     for (int k = 0; k < MaxPairsPerThread; ++k) {
         const int pair = static_cast<int>(threadIdx.x) + k * Block;
-        if (Ragged ? pair < pairs : k < pairs_per_thread) {
+        if (FinalCheck ? k + 1 < MaxPairsPerThread || pair < pairs
+                       : (Ragged ? pair < pairs : k < pairs_per_thread)) {
             const float2 xf = __bfloat1622float2(values[k]);
             __nv_bfloat162 w_pair;
             __nv_bfloat162 z_pair{};
@@ -249,7 +266,7 @@ __launch_bounds__(Block) __global__
 // Implements: include/ninferno/ops/rmsnorm.h
 // Match: aligned BF16 planes, plain epilogue, D=2048.
 // Algorithm assumptions: exactly two BF16x2 values per thread; one 512-thread CTA owns one row.
-template <RmsEpilogue Epilogue, bool Pitched = false>
+template <RmsEpilogue Epilogue, bool Pitched = false, bool Add = false>
 __launch_bounds__(512) __global__
     void rmsnorm_d2048_bf16x2_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
                                      const __nv_bfloat162* z, __nv_bfloat162* out,
@@ -261,6 +278,7 @@ __launch_bounds__(512) __global__
         static_assert(Epilogue == RmsEpilogue::Plain);
         // One independent plane per grid row. Only the input has gaps.
         x += blockIdx.y * rows_or_pitch;
+        if constexpr (Add) z += blockIdx.y * rows_or_pitch;
         out += static_cast<std::int64_t>(blockIdx.y) * gridDim.x * kPairsPerRow;
     } else if (row >= rows_or_pitch) {
         return;
@@ -269,8 +287,8 @@ __launch_bounds__(512) __global__
     const std::int64_t row_base = row * kPairsPerRow;
     const int pair0             = static_cast<int>(threadIdx.x);
     const int pair1             = pair0 + kBlock;
-    const __nv_bfloat162 value0 = x[row_base + pair0];
-    const __nv_bfloat162 value1 = x[row_base + pair1];
+    const __nv_bfloat162 value0 = rms_input<Add>(x, z, row_base + pair0);
+    const __nv_bfloat162 value1 = rms_input<Add>(x, z, row_base + pair1);
     const float2 x0             = __bfloat1622float2(value0);
     const float2 x1             = __bfloat1622float2(value1);
     const float local_sum       = x0.x * x0.x + x0.y * x0.y + x1.x * x1.x + x1.y * x1.y;

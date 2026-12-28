@@ -618,6 +618,9 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     Tensor hn = work.alloc(DType::BF16, {h, columns});
     ops::rmsnorm(residual, dw.layers.front().input_norm, eps, false, hn, s);
 
+    const auto depth    = static_cast<std::int32_t>(k);
+    const bool sum_tail = !dc.dflash2 && h >= 512 && h <= ops::kRmsnormSumMaxWidth && h % 8 == 0;
+    Tensor normed;
     const ops::AttentionHeadGeometry geometry{d, dc.query_heads, dc.kv_heads};
     const float scale = 1.0F / std::sqrt(static_cast<float>(d));
     for (std::int32_t layer = 0; layer < dc.layers; ++layer) {
@@ -740,6 +743,16 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
             project(work, product, weights.down, branch, s);
             // residual += branch; hn = the next layer's input_norm(residual).
             const bool last = layer + 1 == dc.layers;
+            if (last && sum_tail) {
+                // Only draft columns are live. Read both tails before the
+                // branch scope ends and reuse hn for the packed final norm.
+                const auto tail = [&](const Tensor& x) {
+                    return x.view({h, block, batch_size}).slice(1, 1, depth);
+                };
+                normed = hn.slice(1, 0, drafted).view({h, depth, batch_size});
+                ops::rmsnorm_sum(tail(residual), tail(branch), dw.final_norm, eps, normed, s);
+                continue;
+            }
             ops::residual_norm(
                 {.x      = residual,
                  .branch = branch,
@@ -754,10 +767,11 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     // Columns 1..k of each row's block are its drafts (column 0 re-reads the anchor): the drafter's
     // final norm, then the target's head, whose argmax is the draft (its logit multiplier and soft
     // cap are monotonic).
-    const auto depth  = static_cast<std::int32_t>(k);
-    const Tensor tail = residual.view({h, block, batch_size}).slice(1, 1, depth);
-    Tensor normed     = work.alloc(DType::BF16, {h, depth, batch_size});
-    ops::rmsnorm(tail, dw.final_norm, eps, false, normed, s);
+    if (!sum_tail) {
+        const Tensor tail = residual.view({h, block, batch_size}).slice(1, 1, depth);
+        normed            = work.alloc(DType::BF16, {h, depth, batch_size});
+        ops::rmsnorm(tail, dw.final_norm, eps, false, normed, s);
+    }
     normed        = normed.view({h, drafted});
     Tensor logits = work.alloc(DType::BF16, {c_.vocab_size, drafted});
     pass_.uncapped_head(work, normed, logits, Activations::Recorded);

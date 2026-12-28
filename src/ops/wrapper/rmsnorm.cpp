@@ -2,6 +2,7 @@
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/gated_rmsnorm.h"
 
+#include "ops/common/arch_limits.h"
 #include "ops/common/tensor_checks.h"
 #include "ops/launcher/rmsnorm.h" // detail::rmsnorm_launch
 
@@ -87,6 +88,42 @@ void rmsnorm_impl(const Tensor& x, const Tensor& weight, float eps, bool unit_of
 void rmsnorm(const Tensor& x, const Tensor& weight, float eps, bool unit_offset, Tensor& out,
              cudaStream_t stream) {
     rmsnorm_impl(x, weight, eps, unit_offset, nullptr, out, 0, stream);
+}
+
+void rmsnorm_sum(const Tensor& x, const Tensor& branch, const Tensor& weight, float eps,
+                 Tensor& out, cudaStream_t stream) {
+    constexpr auto op = "rmsnorm_sum";
+    const auto d      = x.ne[0];
+    if (d < 512 || d > kRmsnormSumMaxWidth || d % 2 || x.ne[1] <= 0 || x.ne[2] <= 0 ||
+        x.ne[2] > kMaxGridYZ || x.ne[3] != 1 || !(eps > 0) || !std::isfinite(eps)) {
+        throw std::invalid_argument("rmsnorm_sum: invalid dimensions or epsilon");
+    }
+    require_same_shape(x, branch, "branch");
+    require_same_shape(x, out, "out");
+    require_shape(weight, d, 1, 1, 1, op, "weight");
+    require_contiguous_nonnull(weight, op, "weight");
+    require_contiguous_nonnull(out, op, "out");
+    const Tensor* operands[] = {&x, &branch, &weight, &out};
+    for (const auto* t : operands) {
+        if (t->dtype != DType::BF16 || !t->data || reinterpret_cast<std::uintptr_t>(t->data) % 4) {
+            throw std::invalid_argument("rmsnorm_sum: expected pair-aligned BF16 tensors");
+        }
+    }
+    const auto plane = 2LL * d * x.ne[1];
+    if (x.nb[0] != 2 || branch.nb[0] != 2 || x.nb[1] != 2LL * d || branch.nb[1] != 2LL * d ||
+        x.nb[2] != branch.nb[2] || x.nb[2] < plane || x.nb[2] % 4 ||
+        (x.ne[2] > 1 &&
+         x.nb[2] > (std::numeric_limits<std::int64_t>::max() - plane) / (x.ne[2] - 1))) {
+        throw std::invalid_argument("rmsnorm_sum: invalid plane layout");
+    }
+    const auto bytes            = static_cast<std::size_t>(plane + (x.ne[2] - 1) * x.nb[2]);
+    const OperandRange ranges[] = {{x.data, bytes, "x"},
+                                   {branch.data, bytes, "branch"},
+                                   {weight.data, weight.bytes(), "weight"},
+                                   {out.data, out.bytes(), "out"}};
+    constexpr std::pair<std::size_t, std::size_t> read_only[] = {{0, 1}, {0, 2}, {1, 2}};
+    require_disjoint(ranges, op, read_only);
+    detail::rmsnorm_sum_launch(x, branch, weight, eps, out, stream);
 }
 
 void gated_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor& z, float eps, Tensor& out,

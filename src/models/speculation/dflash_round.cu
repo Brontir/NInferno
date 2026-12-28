@@ -250,6 +250,9 @@ void DFlashRound::block_pass() {
     target_.draft_embedding(ids, x);
     const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context_), b};
     const float scale = 1.0F / std::sqrt(static_cast<float>(d));
+    const bool sum_tail =
+        hidden >= 512 && hidden <= ops::kRmsnormSumMaxWidth && hidden % 8 == 0 && b >= 2 && b <= 16;
+    Tensor normed;
     for (std::int32_t l = 0; l < dc.layers; ++l) {
         const auto& layer = dw.layers[l];
         auto layer_scope  = work_.scope();
@@ -312,12 +315,20 @@ void DFlashRound::block_pass() {
         Tensor product = work_.alloc(DType::BF16, {inter, b});
         ops::silu_mul(gate, up, product, s);
         project(product, layer.down, branch, work_, s);
-        ops::residual_add(branch, x, s);
+        if (sum_tail && l + 1 == dc.layers) {
+            // Column zero is the already pending token. The block's last
+            // input norm has expired, so its prefix can hold the drafts.
+            normed = hn.slice(1, 0, b - 1);
+            ops::rmsnorm_sum(x.slice(1, 1, b - 1), branch.slice(1, 1, b - 1), dw.final_norm, eps,
+                             normed, s);
+        } else {
+            ops::residual_add(branch, x, s);
+        }
     }
-    // Column 0 re-reads the pending token; columns 1.. are the drafts.
-    Tensor tail   = x.slice(1, 1, b - 1);
-    Tensor normed = work_.alloc(DType::BF16, {hidden, b - 1});
-    ops::rmsnorm(tail, dw.final_norm, eps, false, normed, s);
+    if (!sum_tail) {
+        normed = work_.alloc(DType::BF16, {hidden, b - 1});
+        ops::rmsnorm(x.slice(1, 1, b - 1), dw.final_norm, eps, false, normed, s);
+    }
     Tensor logits = work_.alloc(DType::BF16, {shape_.vocab_size, b - 1});
     target_.greedy_logits(normed, logits, /*verify=*/false);
     Tensor drafts(static_cast<std::int32_t*>(draft_ids_.p) + 1, DType::I32, {b - 1});

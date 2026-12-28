@@ -56,4 +56,17 @@ void rmsnorm(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
 [[nodiscard]] bool try_rmsnorm_three(const Tensor (&x)[3], const Tensor (&weight)[3], float eps,
                                      Tensor (&out)[3], cudaStream_t stream);
 
+// A wide two-input CTA covers up to seven full 1024-channel passes.
+inline constexpr int kRmsnormSumMaxWidth = 7 * 1024;
+
+/**
+ * Plain RMSNorm of the BF16-rounded sum of two read-only BF16 [D,K,B] views.
+ * Each has packed [D,K] planes and the same byte pitch between planes. D is even
+ * in [512,7168], K positive and B in [1,65535]. All operands and pitches are
+ * four-byte aligned. Weight is contiguous BF16 [D]. The only result is a packed
+ * BF16 [D,K,B] tensor. Its storage must be disjoint from all inputs.
+ */
+void rmsnorm_sum(const Tensor& x, const Tensor& branch, const Tensor& weight, float eps,
+                 Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops

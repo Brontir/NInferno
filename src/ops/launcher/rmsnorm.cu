@@ -1,5 +1,6 @@
 // ninferno::ops - RMSNorm launcher: finite semantic dispatch over general row geometries.
 #include "ops/launcher/rmsnorm.h"
+#include "ninferno/ops/rmsnorm.h"
 
 #include "core/pdl.cuh"
 #include "ops/common/arch_limits.h"
@@ -172,39 +173,67 @@ void launch_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor* z, Tens
 
 // A sliced batch of contiguous [D, K] planes. Keep the same reduction
 // order as a packed call, including both fixed-width specializations.
+template <bool Add>
 void launch_pitched(const Tensor& x, const Tensor& weight, float eps, Tensor& out, bool aligned,
-                    cudaStream_t stream) {
+                    cudaStream_t stream, const Tensor* branch = nullptr) {
     constexpr auto plain = RmsEpilogue::Plain;
     const int d          = x.ne[0];
-    if (!aligned || d < 512 || d > 8192 || d % 2 || x.nb[2] % 4 || x.ne[2] > kMaxGridYZ) {
-        for (int b = 0; b < x.ne[2]; ++b) {
-            Tensor dest = out.slice(2, b, 1);
-            rmsnorm_launch(x.slice(2, b, 1), weight, eps, false, nullptr, dest, 0, x.ne[1], 0,
-                           stream);
+    if (!aligned || d < 512 || d > (Add ? kRmsnormSumMaxWidth : 8192) || d % 2 || x.nb[2] % 4 ||
+        x.ne[2] > kMaxGridYZ) {
+        if constexpr (Add) {
+            throw std::invalid_argument("rmsnorm_sum: expected pair-aligned wide planes");
+        } else {
+            for (int b = 0; b < x.ne[2]; ++b) {
+                Tensor dest = out.slice(2, b, 1);
+                rmsnorm_launch(x.slice(2, b, 1), weight, eps, false, nullptr, dest, 0, x.ne[1], 0,
+                               stream);
+            }
+            return;
         }
-        return;
     }
+    const auto* add          = Add ? static_cast<const __nv_bfloat162*>(branch->data) : nullptr;
     const auto* src          = static_cast<const __nv_bfloat162*>(x.data);
     const auto* gains        = static_cast<const __nv_bfloat162*>(weight.data);
     auto* dst                = static_cast<__nv_bfloat162*>(out.data);
     const std::int64_t pitch = x.nb[2] / sizeof(__nv_bfloat162);
     const dim3 grid(x.ne[1], x.ne[2]);
+    if constexpr (Add) {
+        if (d > 5120) {
+            // The public op bounds the sum at seven passes. Only the
+            // final pass needs a per-thread check.
+            const auto wide = [&]<int Passes>() {
+                rmsnorm_cta_bf16x2_kernel<plain, 512, Passes, true, 0, true, true, true, true>
+                    <<<grid, 512, 0, stream>>>(src, gains, add, dst, d, pitch, eps);
+            };
+            const int passes = (d + 1023) / 1024;
+            if (passes == 6)
+                wide.template operator()<6>();
+            else
+                wide.template operator()<7>();
+            return;
+        }
+    }
     if (d == 2048) {
-        rmsnorm_d2048_bf16x2_kernel<plain, true>
-            <<<grid, 512, 0, stream>>>(src, gains, nullptr, dst, pitch, eps);
+        rmsnorm_d2048_bf16x2_kernel<plain, true, Add>
+            <<<grid, 512, 0, stream>>>(src, gains, add, dst, pitch, eps);
     } else if (d == 5120) {
-        rmsnorm_cta_bf16x2_kernel<plain, 256, 10, true, 5120, false, true>
-            <<<grid, 256, 0, stream>>>(src, gains, nullptr, dst, d, pitch, eps);
+        rmsnorm_cta_bf16x2_kernel<plain, 256, 10, true, 5120, false, true, Add>
+            <<<grid, 256, 0, stream>>>(src, gains, add, dst, d, pitch, eps);
     } else if (d <= 3072) {
-        rmsnorm_cta_bf16x2_kernel<plain, 256, 6, true, 0, true, true>
-            <<<grid, 256, 0, stream>>>(src, gains, nullptr, dst, d, pitch, eps);
+        rmsnorm_cta_bf16x2_kernel<plain, 256, 6, true, 0, true, true, Add>
+            <<<grid, 256, 0, stream>>>(src, gains, add, dst, d, pitch, eps);
     } else {
-        rmsnorm_cta_bf16x2_kernel<plain, 512, 8, true, 0, true, true>
-            <<<grid, 512, 0, stream>>>(src, gains, nullptr, dst, d, pitch, eps);
+        rmsnorm_cta_bf16x2_kernel<plain, 512, 8, true, 0, true, true, Add>
+            <<<grid, 512, 0, stream>>>(src, gains, add, dst, d, pitch, eps);
     }
 }
 
 } // namespace
+
+void rmsnorm_sum_launch(const Tensor& x, const Tensor& branch, const Tensor& weight, float eps,
+                        Tensor& out, cudaStream_t stream) {
+    launch_pitched<true>(x, weight, eps, out, true, stream, &branch);
+}
 
 void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
                     const Tensor* z, Tensor& out, std::int32_t multiprocessor_count,
@@ -225,7 +254,7 @@ void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_
         ((x_addr | w_addr | z_addr | o_addr) & (alignof(__nv_bfloat162) - 1)) == 0;
 
     if (!x.is_contiguous()) {
-        launch_pitched(x, weight, eps, out, aligned2, stream);
+        launch_pitched<false>(x, weight, eps, out, aligned2, stream);
     } else if (z != nullptr && sigmoid_gate) {
         launch_rmsnorm<RmsEpilogue::GatedSigmoid>(x, weight, z, out, d, rows, eps, aligned2,
                                                   multiprocessor_count, heads, groups, stream);
