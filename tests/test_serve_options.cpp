@@ -847,10 +847,13 @@ int main() {
     const auto non_thinking = resolve_prompt_semantics(request, thinking_budget);
     failures += check(!non_thinking.reasoning_effort,
                       "disabled thinking retained an effective reasoning effort");
-    failures += check(!to_request_options(request, thinking_budget, non_thinking,
-                                          thinking_budget.allow_prefix_reuse)
-                           .execution.thinking.budget,
-                      "non-thinking request inherited the server thinking budget");
+    // A template without a switch thinks all the same: the prompt decides, once it is written
+    // (GenerationService drops the budget where it does not think).
+    const auto undecided = to_request_options(request, thinking_budget, non_thinking,
+                                              thinking_budget.allow_prefix_reuse);
+    failures += check(undecided.execution.thinking.budget == 37 &&
+                          undecided.execution.thinking.answer_room == thinking_budget.answer_room,
+                      "a request without thinking lost the budget before its prompt was written");
     request.enable_thinking.reset();
     request.reasoning_effort   = ninferno::ReasoningEffort::Low;
     const auto explicit_effort = resolve_prompt_semantics(request, defaults);

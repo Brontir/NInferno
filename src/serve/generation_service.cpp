@@ -1298,6 +1298,7 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
             check_preparation_control(prepared.lifetime->deadline, is_cancelled);
         }
         prepared.enable_thinking = prompt.summary().thinking();
+        prepared.effort_taken    = prompt.summary().effort_taken;
         // A token the prompt bans (the tool-call opener under tool_choice none) is a -100 bias
         // that wins over the request's own entry for it.
         for (const ninferno::TokenId banned : prompt.summary().banned_tokens) {

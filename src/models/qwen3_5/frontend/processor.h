@@ -104,6 +104,7 @@ struct ProcessedInput {
     bool starts_in_reasoning    = false;
     bool reasoning_open_allowed = false;
     bool reasoning_declined     = false;
+    std::optional<ReasoningEffort> effort_taken;
     std::vector<int> input_ids;
     std::vector<std::uint8_t> token_types;
     // Axis-major [3, input_ids.size()] in temporal, height, width order.

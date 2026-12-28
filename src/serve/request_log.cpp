@@ -212,6 +212,7 @@ Json request_json(const RequestLogContext& context) {
                 {"thinking_budget", std::move(thinking_budget)},
                 {"requested_reasoning_effort",
                  requested_reasoning_effort_json(context.requested_reasoning_effort)},
+                {"effort_taken", requested_reasoning_effort_json(context.effort_taken)},
                 {"preserve_thinking",
                  context.preserve_thinking ? Json(*context.preserve_thinking) : Json(nullptr)},
                 {"preserve_thinking_semantic_change", context.preserve_thinking_semantic_change},
