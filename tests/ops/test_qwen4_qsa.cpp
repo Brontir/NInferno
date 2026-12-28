@@ -1174,6 +1174,18 @@ int main(int argc, char** argv) {
                 h.seed    = seed++;
                 cases.push_back(h);
             }
+        // A complete set of 512 pools and a partial final word, plus a short row.
+        // Cross the last accepted capacity in the same fixture.
+        for (const int total : {2048, 2051, 2052}) {
+            Case h;
+            h.name     = "h24_pool_boundary_" + std::to_string(total);
+            h.width    = 5;
+            h.contexts = {total - h.width, 127};
+            h.valid    = {h.width, 2};
+            h.heads    = 24;
+            h.seed     = 5050 + total;
+            cases.push_back(h);
+        }
         // Below the dense context (2051 keys) every block is selected: Flash-Next runs these
         // through the union-sparse kernel too (the dense causal kernels have no 24/2 instance).
         for (const int width : {1, 8, 45}) {

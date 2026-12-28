@@ -1801,6 +1801,52 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: it lets a model start that did not. Open: the readers' wake latency and
   prefetch of the next layer's likely misses, and the copy engine for the bounce (#1585).
 
+### CW30. Write the Qwen4 QSA all-pools bitmap directly
+
+Frozen 2026-12-27. When all pools fit, no row can enter radix selection. Replace a score grid
+returning immediately plus one 1024-thread CTA per row and 16 KiB shared memory with a direct
+store of 1–17 words per row. One warp a row, four rows per CTA, zero invalid rows. Expect
+0.1–0.7 of elapsed time. Compare to the selection kernel alone as a stricter lower bound. Keep
+the existing path if the capacity exceeds 512 pools. Require exact results and at least 1.05×
+geometric speedup on two or more generations.
+
+No selection can discard a pool when the full key envelope contains at most 512 complete pools.
+One warp writes a row directly, including the partial final pool, padding bits and inactive
+rows. This also skips the empty score launch. The reference measures the old mask kernel alone,
+so no credit is taken for the skipped score kernel. This regime is used for short Flash-Next
+calls, including 24-head attention. No change to longer prefixes.
+
+Qwen4 QSA. Synthetic row positions, valid lengths and scores on nine GPUs. Two paired CUDA graph
+ABBA sweeps per GPU against be4cf0f8b and #1799 (identical all-pool path). Each letter is the
+median of seven replays after warmup. Speedup is (A1+A2)/(B1+B2) for the isolated mask kernel,
+excluding host overhead. Per-board rows cover active calls. Geometric means include both sweeps.
+Minimum ratios are single comparisons. All words match both the predecessor and the CPU top-512
+with a lower-index tie break. 0–512 pools. One and eight requests, 1–512 rows. 96 launches per
+replay.
+
+The combined build passed the extended ninferno_qwen4_qsa_test on nine GPUs. It includes the
+FP64 reference, a partial commit, invalid tail rows and the mask transitions. No inference speed
+claim.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 2.824 | 1.545 | 1.828× | 1.144× | 144/144 |
+| RTX 2080 Ti | 2.588 | 1.289 | 2.007× | 1.245× | 144/144 |
+| RTX 3090 | 2.186 | 1.179 | 1.854× | 1.159× | 144/144 |
+| RTX 4060 Ti | 2.133 | 0.914 | 2.334× | 1.140× | 144/144 |
+| RTX 4070 Ti | 1.783 | 0.898 | 1.985× | 1.137× | 144/144 |
+| RTX 4070 Ti SUPER | 1.720 | 0.928 | 1.854× | 1.125× | 144/144 |
+| RTX 4090 | 1.555 | 1.001 | 1.554× | 1.124× | 144/144 |
+| RTX 5070 Ti | 1.973 | 0.867 | 2.275× | 1.246× | 144/144 |
+| RTX 5090 | 1.659 | 0.888 | 1.868× | 1.268× | 144/144 |
+| Active | 2.008 | 1.036 | 1.938× | 1.124× | 1296/1296 |
+| T1 | 1.226 | 0.996 | 1.231× | 1.124× | 288/288 |
+| T3 | 1.241 | 0.999 | 1.243× | 1.128× | 288/288 |
+| T8 | 1.312 | 0.999 | 1.313× | 1.162× | 216/216 |
+| T47 | 2.335 | 1.037 | 2.252× | 1.213× | 216/216 |
+| T128 | 4.248 | 1.070 | 3.968× | 1.279× | 180/180 |
+| T512 | 13.467 | 1.294 | 10.405× | 2.616× | 108/108 |
+
 ### AI. The Qwen4 kernels at Qwen3.8-Flash-Next's geometry (#1590, PR #1592): built before its entry
 - **Regime.** Qwen3.8-Flash-Next (`qwen4exp`) on every card. It has hidden 2560, 24 query heads
   over 2 KV heads (group 12), HC low rank 320 with the inject rows apart (F32 [streams, hc]),
