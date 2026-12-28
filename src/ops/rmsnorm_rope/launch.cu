@@ -134,5 +134,23 @@ void mtp_unpack_rope_launch(const Tensor& positions, const Tensor& q_norm, const
     CUDA_CHECK(cudaGetLastError());
 }
 
+void mtp_plane_rope_launch(const Tensor& positions, const Tensor& gain, const Tensor& input,
+                           Tensor& out, cudaStream_t stream) {
+    const int t        = positions.ne[0];
+    const auto h       = input.ne[1];
+    const bool generic = h != 2 && h != 4 && h != 16 && h != 24;
+    const auto kernel  = positions.ne[1] == 1
+                             ? (generic ? mtp_plane_rope_kernel<RopeKernelMode::Text1D, true>
+                                        : mtp_plane_rope_kernel<RopeKernelMode::Text1D, false>)
+                             : (generic ? mtp_plane_rope_kernel<RopeKernelMode::TextMrope, true>
+                                        : mtp_plane_rope_kernel<RopeKernelMode::TextMrope, false>);
+    kernel<<<dim3(input.ne[1] / 2, t), 64, 0, stream>>>(
+        static_cast<const std::int32_t*>(positions.data),
+        static_cast<const __nv_bfloat162*>(gain.data),
+        static_cast<const __nv_bfloat162*>(input.data), static_cast<__nv_bfloat162*>(out.data), t,
+        1.0e7f);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 
 } // namespace ninferno::ops::detail

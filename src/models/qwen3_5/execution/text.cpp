@@ -627,8 +627,8 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
         Tensor kn =
             work_.alloc(DType::BF16, {dimension(config_.attention->head_dim),
                                       dimension(config_.attention->num_key_value_heads), T});
-        ops::rmsnorm(k, mtp_->key_norm, config_.rms_norm_eps, true, kn, s);
-        text_rope(rope_positions, *config_.rope_parameters, kn, ctx_.execution_view());
+        text_plane_norm_rope(rope_positions, *config_.rope_parameters, config_.rms_norm_eps,
+                             mtp_->key_norm, k, kn, ctx_.execution_view());
         ops::kv_cache_append(kn, v, positions, mtp_kv_.layer_view(0), s);
 
         if (final_chunk) {
@@ -658,7 +658,6 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
         Tensor qn =
             work_.alloc(DType::BF16, {dimension(config_.attention->head_dim),
                                       dimension(config_.attention->num_attention_heads), 1});
-        ops::rmsnorm(q, mtp_->query_norm, config_.rms_norm_eps, true, qn, s);
         Tensor last_position = positions.slice(0, T - 1, 1);
         Tensor last_rope_position;
         if (rope_positions.ne[1] == 1) {
@@ -673,7 +672,8 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
                     cudaMemcpyAsync(dst, src, sizeof(std::int32_t), cudaMemcpyDeviceToDevice, s));
             }
         }
-        text_rope(last_rope_position, *config_.rope_parameters, qn, ctx_.execution_view());
+        text_plane_norm_rope(last_rope_position, *config_.rope_parameters, config_.rms_norm_eps,
+                             mtp_->query_norm, q, qn, ctx_.execution_view());
 
         Tensor a = work_.alloc(DType::BF16, {dimension(config_.attention->head_dim),
                                              dimension(config_.attention->num_attention_heads), 1});
@@ -1739,8 +1739,8 @@ void TextContext::qwen4_mtp_append(const Tensor& ids, const Tensor& hidden,
         Tensor k_flat = k.view({dimension(heads.key_width()), T});
         Tensor v_flat = v.view({dimension(heads.key_width()), T});
         attention_kv_projection(mixed, attention, heads, k_flat, v_flat, work_, s);
-        ops::rmsnorm(k, attention.key_norm, eps, true, kn, s);
-        text_rope(rope_positions, *config_.rope_parameters, kn, ctx_.execution_view());
+        text_plane_norm_rope(rope_positions, *config_.rope_parameters, eps, attention.key_norm, k,
+                             kn, ctx_.execution_view());
         ops::kv_cache_append(kn, v, positions, mtp_kv_.layer_view(0), s);
     }
     const Qwen4IndexerParameters* indexer = qwen4_indexer(true);

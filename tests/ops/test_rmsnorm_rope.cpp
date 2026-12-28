@@ -511,6 +511,38 @@ int run_text_case(int query_heads, int key_heads, int tokens, int first_position
     return failures;
 }
 
+int run_mtp_plane_case(int heads, int tokens, int axes) {
+    const auto n          = std::size_t(kTextHeadDim) * heads * tokens;
+    const auto input_bits = bf16_bits(make_bf16_values(n, 0x7654U + heads + axes, -4.0f, 4.0f));
+    const auto gain_bits  = bf16_bits(make_bf16_values(kTextHeadDim, 0x7653U, -2.0f, 2.0f));
+    std::vector<std::int32_t> pos(axes * tokens);
+    for (int i = 0; i < axes * tokens; ++i) pos[i] = (i * 7193 + 472) % 999983;
+    auto input = to_device(input_bits), gain = to_device(gain_bits), positions = to_device(pos);
+    GuardedDeviceBuffer result(2 * n), reference(2 * n);
+    Tensor x(input.p, DType::BF16, {kTextHeadDim, heads, tokens});
+    Tensor w(gain.p, DType::BF16, {kTextHeadDim});
+    Tensor p(positions.p, DType::I32, {tokens, axes});
+    Tensor out(result.data(), DType::BF16, {kTextHeadDim, heads, tokens});
+    Tensor ref(reference.data(), DType::BF16, {kTextHeadDim, heads, tokens});
+    if (ops::try_mtp_plane_rope(p, w, x, x, nullptr)) return 1;
+    ops::rmsnorm(x, w, static_cast<float>(kEpsilon), true, ref, nullptr);
+    ops::rope(p, kTextRotaryDim, static_cast<float>(kTheta), ref,
+              DeviceContext().execution_view().on_stream(nullptr));
+    cuda_synchronize();
+    execute(
+        [&](cudaStream_t stream) {
+            if (!ops::try_mtp_plane_rope(p, w, x, out, stream))
+                throw std::runtime_error("MTP plane rejected expected shape");
+        },
+        [](cudaStream_t) {}, tokens == 1);
+    cuda_synchronize();
+    const auto label = "MTP one-plane heads=" + std::to_string(heads) +
+                       " T=" + std::to_string(tokens) + " axes=" + std::to_string(axes);
+    return verify_exact(label.c_str(), from_device<std::uint16_t>(result.data(), n),
+                        from_device<std::uint16_t>(reference.data(), n)) +
+           result.verify_guards(label + " guards");
+}
+
 // A prefill chunk may be any positive multiple of 128, so the Op has to take widths far past the
 // ones the oracle can afford to check. Here the reference is the split route only: the FP64 oracle
 // already covers the arithmetic at the widths above, and what is at stake here is dispatch.
@@ -590,6 +622,11 @@ int main() {
     failures += expect_pair_refused(16, 8);
     failures += expect_pair_refused(32, 2);
     failures += expect_pair_refused(24, 4);
+    for (int h : {2, 4, 6, 8, 12, 16, 24, 32})
+        for (int axes : {1, 3}) {
+            failures += run_mtp_plane_case(h, 1, axes);
+            failures += run_mtp_plane_case(h, 37, axes);
+        }
     failures += run_single_case(1, 0, 0x2001U, true);
     failures += run_single_case(2048, 260000, 0x2002U, true);
     failures += run_single_case(1, 0, 0x2001U);

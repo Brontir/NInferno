@@ -71,4 +71,7 @@ void mtp_unpack_rope_launch(const Tensor& positions, const Tensor& q_norm, const
                             const Tensor& packed, Tensor& q, Tensor& k, Tensor& gate, Tensor& value,
                             cudaStream_t stream);
 
+void mtp_plane_rope_launch(const Tensor& positions, const Tensor& gain, const Tensor& input,
+                           Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops::detail

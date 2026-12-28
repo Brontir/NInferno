@@ -2306,3 +2306,39 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 2.165 → 1.374 | 1.576× | 4.594 → 2.887 | 1.591× | 1.631× | 1.393× |
 
 - **Decision.** Enable for the existing one-axis D256 R64 fixed-epsilon text route on packed MTP fallback projections through T=256, with aligned fresh output. Other callers retain the ordinary split and rotation. No model-specific or hardware-specific dispatch. The workspace plan stays conservative for fallback.
+
+### WFX14. Normalize and rotate one projected text plane in MTP prefill
+- **Regime.** Qwen MTP prefill produces K for every column and Q only
+  for the last column. Include Qwen4 MTP key-only append. Support
+  D=256, R=64, theta=1e7, epsilon=1e-6 including three-axis positions.
+- **Law.** One warp per head keeps four rounded BF16 pairs in registers
+  through the rotation. Remove a dispatch and the 64-channel partial
+  read/write (256 bytes per head). This is separate from packed WFX13
+  because no packed QKV tensor or split is present at these consumers.
+- **Frozen prediction.** 1.35–1.65× at T=1–16 and 1.1–1.35× at T=256
+  vs the best of master and cc4403641 offset RMSNorm then single RoPE.
+- **Acceptance.** Match staged results bitwise across one and three axes,
+  including long positions. Keep misaligned and unsupported shapes on
+  the staged path. Require ≥1.05× on multiple generations. Exclude
+  repeatable losses over 3% at wider grids.
+- **Observed.** 1.594× geometric mean over
+  846 active cells, 1.741× at T≤16 and
+  1.422× over 72 T=256 cells.
+  A uses the faster of master and cc4403641 offset RMSNorm then single RoPE. Two ABBA sweeps per cell per baseline. Each leg is the
+  median of nine CUDA Graph replays. The table shows medians of
+  leg-pair means across sweeps, with geometric mean and minimum
+  over each GPU's active cells.
+
+| GPU | H16 T1 1D (μs) | A/B | H4 T256 3D (μs) | A/B | Mean | Min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.288 → 3.200 | 1.340× | 6.142 → 4.479 | 1.371× | 1.512× | 1.007× |
+| RTX 2080 Ti | 3.103 → 2.115 | 1.468× | 3.910 → 2.781 | 1.406× | 1.576× | 1.045× |
+| RTX 3090 | 2.695 → 1.880 | 1.433× | 3.702 → 2.815 | 1.315× | 1.590× | 1.072× |
+| RTX 4060 Ti | 2.032 → 1.346 | 1.509× | 2.970 → 2.539 | 1.170× | 1.513× | 0.993× |
+| RTX 4070 Ti | 2.071 → 1.406 | 1.473× | 2.904 → 2.280 | 1.274× | 1.557× | 1.097× |
+| RTX 4070 Ti SUPER | 2.039 → 1.451 | 1.405× | 2.816 → 2.176 | 1.294× | 1.588× | 1.187× |
+| RTX 4090 | 2.179 → 1.498 | 1.455× | 2.883 → 2.042 | 1.412× | 1.649× | 1.289× |
+| RTX 5070 Ti | 2.104 → 1.433 | 1.469× | 2.767 → 2.001 | 1.383× | 1.669× | 1.216× |
+| RTX 5090 | 2.066 → 1.476 | 1.400× | 2.829 → 1.837 | 1.540× | 1.702× | 1.255× |
+
+- **Decision.** Enable for one- and three-axis D256 R64 text with the matching theta and epsilon and an even head count from 2 through 32. Bound total heads to 4096 for narrow planes of up to four heads per token and 2048 otherwise. Larger grids saw repeatable slowdowns. The alternate head counts use generic RoPE's runtime power and upper-half FMA order. Reusing the fixed frequency table there initially caused mismatches, and the final two-control sweep verifies all cases byte-for-byte.

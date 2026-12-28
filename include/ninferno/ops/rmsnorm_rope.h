@@ -106,4 +106,11 @@ void rmsnorm_rope(const Tensor& positions, const Tensor& q_norm_weight, const Te
                                        const Tensor& k_norm, const Tensor& packed, Tensor& q,
                                        Tensor& k, Tensor& gate, Tensor& value, cudaStream_t stream);
 
+// Single-plane unit-offset RMSNorm followed by text RoPE. BF16
+// [256,heads,T] -> fresh BF16 of the same shape. Gain BF16 [256],
+// positions I32 [T] or [T,3] with pair axis i%3. Epsilon 1e-6,
+// theta 1e7, rotary width 64. False leaves out untouched.
+[[nodiscard]] bool try_mtp_plane_rope(const Tensor& positions, const Tensor& gain,
+                                      const Tensor& input, Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops

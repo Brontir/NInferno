@@ -251,4 +251,21 @@ bool try_mtp_unpack_rope(const Tensor& positions, const Tensor& q_norm, const Te
     return true;
 }
 
+bool try_mtp_plane_rope(const Tensor& positions, const Tensor& gain, const Tensor& input,
+                        Tensor& out, cudaStream_t stream) {
+    const int h = input.ne[1], t = input.ne[2], axes = positions.ne[1];
+    if (input.ne[0] != 256 || h < 2 || h > 32 || h % 2 != 0 || t < 1 ||
+        std::int64_t(h) * t > (h <= 4 ? 4096 : 2048) || (axes != 1 && axes != 3) ||
+        !aligned_to(input.data, 4) || !aligned_to(out.data, 4) || !aligned_to(gain.data, 4) ||
+        !aligned_to(positions.data, 4))
+        return false;
+    require_tensor(positions, DType::I32, {t, axes, 1, 1}, "MTP plane positions");
+    require_tensor(gain, DType::BF16, {kTextHeadDim, 1, 1, 1}, "MTP plane gain");
+    require_tensor(input, DType::BF16, {kTextHeadDim, h, t, 1}, "MTP plane input");
+    require_tensor(out, DType::BF16, {kTextHeadDim, h, t, 1}, "MTP plane output");
+    if (overlaps(out, input) || overlaps(out, gain) || overlaps(out, positions)) return false;
+    detail::mtp_plane_rope_launch(positions, gain, input, out, stream);
+    return true;
+}
+
 } // namespace ninferno::ops

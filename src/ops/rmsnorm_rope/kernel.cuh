@@ -88,11 +88,11 @@ __global__ __launch_bounds__(HeadsPerBlock * 32) void rmsnorm_rope_d256_text_ker
 
 // Shared coefficients from d1fc3bb28 for packed text heads. The two
 // halves of the warp each compute one sine/cosine pair for both.
-__device__ __forceinline__ void store_text_rope_head(const std::int32_t* positions, int tokens,
-                                                     int token,
-                                                     const detail::RmsnormRopeD256Head& normalized,
-                                                     __nv_bfloat162* output, std::int64_t base,
-                                                     int lane) {
+template <RopeKernelMode Mode = RopeKernelMode::Text1D, bool Generic = false>
+__device__ __forceinline__ void
+store_text_rope_head(const std::int32_t* positions, int tokens, int token,
+                     const detail::RmsnormRopeD256Head& normalized, __nv_bfloat162* output,
+                     std::int64_t base, int lane, float theta = 1.e7f) {
     constexpr int kHalfPair = 16;
 #pragma unroll
     for (int k = 1; k < 4; ++k) { output[base + lane + k * 32] = normalized.pair[k]; }
@@ -102,12 +102,37 @@ __device__ __forceinline__ void store_text_rope_head(const std::int32_t* positio
     const bool low = lane < kHalfPair;
     const int pair = (lane & (kHalfPair - 1)) * 2 + (low ? 0 : 1);
     float s, c;
-    fixed_sincos<RopeKernelMode::Text1D>(positions, tokens, token, pair, &s, &c);
+    // Single-plane RoPE uses runtime frequencies for head counts
+    // outside the text specializations. Keep its original evaluation.
+    if constexpr (Generic) {
+        int axis;
+        float exponent;
+        generic_axis_frequency(Mode == RopeKernelMode::Text1D ? 1 : 3, 256, 64, pair, &axis,
+                               &exponent);
+        const float frequency = powf(theta, exponent);
+        const float angle     = float(positions[axis * tokens + token]) * frequency;
+        sincosf(angle, &s, &c);
+    } else
+        fixed_sincos<Mode>(positions, tokens, token, pair, &s, &c);
     const float other_s = __shfl_xor_sync(kFullWarpMask, s, kHalfPair);
     const float other_c = __shfl_xor_sync(kFullWarpMask, c, kHalfPair);
-    output[base + lane] =
-        detail::rmsnorm_rope_d256_rotate(normalized.pair[0], low ? c : other_c, low ? other_c : c,
-                                         low ? s : other_s, low ? other_s : s, lane);
+    // Generic RoPE rounds the sine product first in the upper
+    // half. Preserve this BF16 boundary explicitly across compilers.
+    if constexpr (Generic) {
+        const auto local = __bfloat1622float2(normalized.pair[0]);
+        const auto remote =
+            __bfloat1622float2(__shfl_xor_sync(kFullWarpMask, normalized.pair[0], kHalfPair));
+        if (low)
+            output[base + lane] = __floats2bfloat162_rn(local.x * c - remote.x * s,
+                                                        local.y * other_c - remote.y * other_s);
+        else
+            output[base + lane] =
+                __floats2bfloat162_rn(__fmaf_rn(local.x, other_c, __fmul_rn(remote.x, other_s)),
+                                      __fmaf_rn(local.y, c, __fmul_rn(remote.y, s)));
+    } else
+        output[base + lane] = detail::rmsnorm_rope_d256_rotate(
+            normalized.pair[0], low ? c : other_c, low ? other_c : c, low ? s : other_s,
+            low ? other_s : s, lane);
 }
 
 // One warp transfers a gate or V head and normalizes its Q or K
@@ -141,5 +166,21 @@ __global__ __launch_bounds__(HeadsPerBlock * 32) void mtp_unpack_rope_kernel(
     aux[base / 2 + lane + 32] = b;
     store_text_rope_head(positions, tokens, token, normalized, out, base, lane);
 }
+
+template <RopeKernelMode Mode, bool Generic>
+__global__ void mtp_plane_rope_kernel(const std::int32_t* __restrict__ positions,
+                                      const __nv_bfloat162* __restrict__ gain,
+                                      const __nv_bfloat162* __restrict__ input,
+                                      __nv_bfloat162* __restrict__ output, int tokens,
+                                      float theta) {
+    const int token       = blockIdx.y;
+    const int lane        = threadIdx.x & 31;
+    const int head        = (token * gridDim.x + blockIdx.x) * 2 + threadIdx.x / 32;
+    const int base        = 128 * head;
+    const auto normalized = detail::rmsnorm_rope_d256_normalize(input, gain, base, lane);
+    store_text_rope_head<Mode, Generic>(positions, tokens, token, normalized, output, base, lane,
+                                        theta);
+}
+
 
 } // namespace ninferno::ops
