@@ -777,6 +777,9 @@ int main() {
     failures += run_residual("residual pre-norm 4096", 4096, 3, false, false, 1.0f, true);
     failures += run_residual("residual post-norm 3072", 3072, 17, false, true, 1.0f, false);
     failures += run_residual("residual granite scale 2048", 2048, 2, true, true, 0.22f, true);
+    failures += run_residual("residual single-vector tail", 2056, 8, true, true, 0.22f, true);
+    failures +=
+        run_residual("residual after single-vector cutoff", 4104, 8, false, false, 1.0f, true);
     failures += run_residual("residual decode 8192", 8192, 1, false, false, 0.5f, true);
     // Gemma 3's sandwich: post-norm of the branch and the next pre-norm, both gains 1 + w.
     failures += run_residual("residual sandwich 1+w 1152", 1152, 5, false, true, 1.0f, true, true);

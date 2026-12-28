@@ -314,9 +314,9 @@ __device__ __forceinline__ void unpack8(const uint4& raw, float* out) {
 }
 
 // One block per column; every vector a thread needs is requested in one burst into registers.
-template <bool kPost, bool kOut>
-__global__ void __launch_bounds__(kResidualThreads) residual_norm_kernel(ResidualParams p) {
-    __shared__ float scratch[kResidualThreads / 32];
+template <bool kPost, bool kOut, int Threads = kResidualThreads, int Vectors = kResidualVectors>
+__global__ void __launch_bounds__(Threads) residual_norm_kernel(ResidualParams p) {
+    __shared__ float scratch[Threads / 32];
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
     if (threadIdx.x == 0) pdl::trigger_dependents();
@@ -327,11 +327,11 @@ __global__ void __launch_bounds__(kResidualThreads) residual_norm_kernel(Residua
     const auto load         = [](const __nv_bfloat16* src, int v) {
         return *reinterpret_cast<const uint4*>(src + static_cast<std::int64_t>(v) * 8);
     };
-    uint4 rb[kResidualVectors], rx[kResidualVectors], rbias[kResidualVectors];
-    uint4 wp[kResidualVectors], wo[kResidualVectors];
+    uint4 rb[Vectors], rx[Vectors], rbias[Vectors];
+    uint4 wp[Vectors], wo[Vectors];
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
-        const int v = threadIdx.x + c * kResidualThreads;
+    for (int c = 0; c < Vectors; ++c) {
+        const int v = threadIdx.x + c * Threads;
         if (v < vectors) {
             rb[c] = load(p.branch + base, v);
             rx[c] = load(p.x + base, v);
@@ -340,11 +340,11 @@ __global__ void __launch_bounds__(kResidualThreads) residual_norm_kernel(Residua
             if constexpr (kOut) { wo[c] = load(p.out_weight, v); }
         }
     }
-    float b[kResidualVectors][8];
+    float b[Vectors][8];
     float sb = 0.0f;
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
-        if (threadIdx.x + c * kResidualThreads < p.width / 8) {
+    for (int c = 0; c < Vectors; ++c) {
+        if (threadIdx.x + c * Threads < p.width / 8) {
             unpack8(rb[c], b[c]);
             if (p.bias != nullptr) {
                 float fb[8];
@@ -358,12 +358,12 @@ __global__ void __launch_bounds__(kResidualThreads) residual_norm_kernel(Residua
     }
     float branch_factor = p.scale;
     if constexpr (kPost) {
-        branch_factor *= rsqrtf(block_sum<kResidualThreads>(sb, scratch) / p.width + p.post_eps);
+        branch_factor *= rsqrtf(block_sum<Threads>(sb, scratch) / p.width + p.post_eps);
     }
     float sx = 0.0f;
 #pragma unroll
-    for (int c = 0; c < kResidualVectors; ++c) {
-        const int v = threadIdx.x + c * kResidualThreads;
+    for (int c = 0; c < Vectors; ++c) {
+        const int v = threadIdx.x + c * Threads;
         if (v < vectors) {
             float fx[8], fp[8];
             unpack8(rx[c], fx);
@@ -394,10 +394,10 @@ __global__ void __launch_bounds__(kResidualThreads) residual_norm_kernel(Residua
         }
     }
     if constexpr (kOut) {
-        const float inv = rsqrtf(block_sum<kResidualThreads>(sx, scratch) / p.width + p.eps);
+        const float inv = rsqrtf(block_sum<Threads>(sx, scratch) / p.width + p.eps);
 #pragma unroll
-        for (int c = 0; c < kResidualVectors; ++c) {
-            const int v = threadIdx.x + c * kResidualThreads;
+        for (int c = 0; c < Vectors; ++c) {
+            const int v = threadIdx.x + c * Threads;
             if (v < vectors) {
                 float fo[8];
                 unpack8(wo[c], fo);
@@ -700,21 +700,34 @@ void residual_norm(const ResidualNorm& a, cudaStream_t stream) {
     p.scale           = a.scale;
     p.unit_offset     = a.unit_offset;
     p.out_unit_offset = a.out_unit_offset.value_or(a.unit_offset);
-    const auto launch = [&](auto kernel) {
+    const auto launch = [&](auto kernel, int threads = kResidualThreads) {
         if (a.join_previous) {
-            CUDA_CHECK(pdl::launch_dependent(
-                {dim3(static_cast<unsigned>(tokens)), dim3(kResidualThreads), 0, stream}, kernel,
-                p));
+            CUDA_CHECK(pdl::launch_dependent({dim3(tokens), dim3(threads), 0, stream}, kernel, p));
         } else {
-            kernel<<<tokens, kResidualThreads, 0, stream>>>(p);
+            kernel<<<tokens, threads, 0, stream>>>(p);
         }
     };
+    // Omit the second set of register vectors when one vector
+    // per lane covers the column. The missing tail warps previously
+    // contributed only zeros to the reduction.
+    const auto select = [&]<bool Post, bool Emit>() {
+        // A dependent grid can overlap its producer, changing the
+        // scheduling tradeoff of the compact block.
+        const bool independent = !(a.join_previous && pdl::supported());
+        const bool short_grid  = independent && tokens <= 128;
+        if (width <= 2048 && (Post ? independent : short_grid && p.bias == nullptr))
+            launch(residual_norm_kernel<Post, Emit, 256, 1>, 256);
+        else if (Post && width <= 3072 && short_grid)
+            launch(residual_norm_kernel<Post, Emit, 384, 1>, 384);
+        else
+            launch(residual_norm_kernel<Post, Emit>);
+    };
     if (post && emit) {
-        launch(residual_norm_kernel<true, true>);
+        select.template operator()<true, true>();
     } else if (post) {
-        launch(residual_norm_kernel<true, false>);
+        select.template operator()<true, false>();
     } else if (emit) {
-        launch(residual_norm_kernel<false, true>);
+        select.template operator()<false, true>();
     } else {
         // Larger grids already have enough independent columns. A dependent
         // launch keeps the producer's original block schedule.

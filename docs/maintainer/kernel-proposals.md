@@ -2309,3 +2309,50 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.151 → 0.960 | 1.199× | 1.376 → 0.960 | 1.433× | 0.988× |
 
 - **Decision.** The last DFlash MLP branch can require only an in-place residual add. Stripe the row across CTAs of 128 lanes each, preserving a bias and residual multiplier when supplied. Rows narrower than 3072, windows longer than 16 tokens and actual programmatic dependent launches keep the original schedule. Checked the complete rounded residual and the untouched output buffer bitwise, with and without branch bias.
+
+### WFE04. Compact Dense residual normalization for a single vector
+- **Regime.** Dense target and DFlash residual normalization with
+  width <=4096, including post-only, output-only and both norms.
+- **Law.** One BF16 vector per lane suffices, so avoid reserving a
+  second set of branch, residual, bias and gain registers. A smaller
+  block at narrower widths keeps the nonzero warp order identical.
+- **Frozen prediction.** 1.1–1.5× over residual_norm_kernel from
+  be4cf0f8b for common 2048–4096 widths.
+- **Acceptance.** Exact BF16 residuals and outputs, preserve PDL and
+  optional gains. At least 1.05× across generations without repeated
+  regression above 3%.
+- **Revision.** A 512-thread single-vector CTA alone gained little
+  near width 3072. Try a 384-thread CTA to avoid four fully idle
+  warps. Predict 1.08–1.2× at the same width.
+- **Revision.** Long output-only grids at width 3072 lost 4.7%.
+  Dependent SM120 replays also regressed up to 12.5% at T=128.
+  Keep the original kernel under PDL and for output-only widths
+  above 2048. Reserve the 384-thread CTA for post-normalized rows,
+  retaining the wide fallback beyond 3072.
+- **Revision.** The 384-thread CTA lost 4.9% in both 512-token,
+  3072-wide RTX 4090 replays with both norms. Limit this block to
+  windows through 128 tokens. The biased output-only route also
+  lost around 4% at T=16–32 on GV100, so keep its existing path.
+- **Revision.** Repeated 2048-wide output-only runs at T=512 on
+  RTX 4090 reached 0.964×. Beyond 128 tokens only retain the compact
+  post-normalized path, with 256 lanes for widths through 2048.
+- **Observed.** Double normalization at eight tokens and output-only normalization at 128 tokens. No bias and unit scale.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is residual_norm_kernel in be4cf0f8b. Last column
+  is the minimum ratio across all 168 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H2048 · T8 (μs) | A/B | H2048 · T128 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.280 → 2.944 | 1.114× | 4.416 → 4.352 | 1.015× | 0.997× |
+| RTX 2080 Ti | 2.591 → 2.244 | 1.155× | 3.231 → 3.238 | 0.998× | 0.985× |
+| RTX 3090 | 2.080 → 1.823 | 1.141× | 2.765 → 2.560 | 1.080× | 0.990× |
+| RTX 4060 Ti | 1.520 → 1.350 | 1.126× | 2.509 → 2.099 | 1.195× | 0.993× |
+| RTX 4070 Ti | 1.576 → 1.408 | 1.119× | 2.328 → 2.010 | 1.159× | 0.957× |
+| RTX 4070 Ti SUPER | 1.568 → 1.391 | 1.127× | 1.894 → 1.762 | 1.075× | 0.991× |
+| RTX 4090 | 1.616 → 1.434 | 1.127× | 1.943 → 1.792 | 1.084× | 0.994× |
+| RTX 5070 Ti | 1.728 → 1.568 | 1.102× | 1.843 → 1.741 | 1.059× | 0.981× |
+| RTX 5090 | 1.792 → 1.631 | 1.099× | 1.942 → 1.836 | 1.058× | 0.988× |
+
+- **Decision.** Specialize the live register vector count for widths that fit a single vector per lane, with the block sized to cover the required warps. Warp sums remain in their original order, dropping only zero terms. With a post norm the compact path covers widths up to 2048 at all token counts and through 3072 up to 128 tokens. Without a post norm it handles unbiased output normalization through 2048 features and 128 tokens. Keep actual programmatic dependent launches on the existing kernel. The slowest ratio of 0.957× belongs to the unchanged fallback at H=2056, T=512 on RTX 4070 Ti. Stacks on WFE03, which only activates when neither norm is present. Checked the complete rounded residual and the optional normalized output bitwise for post-only, output-only and both norms.
