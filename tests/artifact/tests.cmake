@@ -11,8 +11,10 @@ ninferno_add_test(ninferno_artifact_materialization_test LABELS gpu STATIC_LINK
 target_link_options(ninferno_artifact_materialization_test PRIVATE
   "LINKER:--wrap=cudaMalloc"
   "LINKER:--wrap=cudaMallocHost"
+  "LINKER:--wrap=cudaHostRegister"
   "LINKER:--wrap=cudaFree"
   "LINKER:--wrap=cudaFreeHost"
+  "LINKER:--wrap=cudaHostUnregister"
   "LINKER:--wrap=cudaEventCreateWithFlags"
   "LINKER:--wrap=cudaEventRecord"
   "LINKER:--wrap=cudaMemcpyAsync"

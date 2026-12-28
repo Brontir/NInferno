@@ -358,6 +358,8 @@ struct StartupEvent {
 struct StartupObserver {
     // Startup diagnostics never participate in Engine control flow. Callback exceptions are
     // ignored by the publishing boundary so a logging failure cannot invalidate model startup.
+    // Called for one event at a time, but the weights' come from a thread of their own, between
+    // those of other phases.
     std::function<void(const StartupEvent& event)> callback;
 };
 

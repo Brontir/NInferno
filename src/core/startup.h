@@ -4,13 +4,16 @@
 
 #include <chrono>
 #include <cstdint>
+#include <mutex>
 
 namespace ninferno {
 
 inline void publish_startup_event(const StartupObserver& observer,
                                   const StartupEvent& event) noexcept {
     if (!observer.callback) { return; }
+    static std::mutex turn; // the weights' upload publishes from a thread of its own
     try {
+        const std::lock_guard one(turn);
         observer.callback(event);
     } catch (...) {}
 }
