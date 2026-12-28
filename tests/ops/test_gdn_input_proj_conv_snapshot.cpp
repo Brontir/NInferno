@@ -730,6 +730,13 @@ int run_q4_q5() {
         const ops::ScopedInvariantRoutes invariant(true);
         failures += run_q4_q5_case(query_key, value_z_weight, 5, 1, true);
     }
+    // The source is in a later tile's output range, including the final
+    // partial tile. The first three state columns must still be the originals.
+    {
+        const ops::ScopedInvariantRoutes invariant(true);
+        for (int slot : {5, 9})
+            failures += run_q4_q5_case(query_key, value_z_weight, 9, slot, true);
+    }
     // Every PDL-chained width, 10^4 NaN-filled replays each.
     for (const std::int32_t tokens : {1, 2, 3, 4, 5, 6}) {
         failures += run_q4_q5_pdl_replays(query_key, value_z_weight, tokens, 10000);
