@@ -2854,6 +2854,14 @@ int run_nvfp4_slab_cases(DeviceExecutionView execution) {
 
 int run_k8v4_cases(DeviceExecutionView execution) {
     int failures = 0;
+    // The first tiled width and the last compact grid plus one token.
+    for (const Geometry& g : kGeometries) {
+        for (int width : {81, 4096 / g.q_heads, 4096 / g.q_heads + 1}) {
+            const std::array<int, 3> rows{0, width / 2, width - 1};
+            failures += run_a3_case(execution, g, KvCacheStorage::Fp8KeyNvfp4Value,
+                                    {width, 1535, 4096, 856u}, MappingPattern::Fragmented, rows);
+        }
+    }
     for (const Geometry& geometry : kGeometries) {
         failures += run_a1_case(execution, geometry, KvCacheStorage::Fp8KeyNvfp4Value,
                                 {1, 0, 1, 801u}, MappingPattern::Identity);

@@ -5619,6 +5619,11 @@ path is identical to the parent for the other attention policies.
 
 - Gap-map regime and counted law. Inkling 2 attention, append [128,8,T,B]. The linear CTA index in the BF16 writer takes a runtime 64-bit quotient by head count and a second quotient by row width before the first binding lookup. At 128 channels and eight heads one column is exactly four warps of 16-byte chunks per plane. A CTA per column with a separate batch axis removes both quotients and allows early K and V reads.
 - Prediction before timing. 1.12–1.65x speedup for T=1–512, image and paged, B=1–4, D64/128 and multiple head counts where a column fits one block. Compare with
+
+### NA05. Pack D256 tiled merge fragments, including inverse rotation
+
+- Gap-map regime and counted law. Tiled FP8 and rotated K8V4 attention issue eight FP32 loads per lane per split and eight output stores. Group four adjacent dimensions per access and compute the low Hadamard butterfly stages locally before lane exchange.
+- Prediction before timing. 1.08–1.6x speedup for tiled prompts of at least two splits. Compare with
   be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
   where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
   initial checks. The bounds estimate issue and latency savings on the full kernel.
@@ -5676,6 +5681,23 @@ down to 0.151×. Restrict the optimization to at most 128 total columns, with
 32 to 256 threads per column. Larger calls keep the flat writer. The geometric
 mean is within the prediction, with a few cells below target. Added a public
 test of all slots on both sides of the boundary, including ring wrap.
+## Scope
+
+Assign four adjacent dimensions per half to each lane, including the two low
+rotation stages. Keep the 256-point Hadamard butterfly order. Issue both
+statistics from the reserved capacity and select only live entries. Preserve
+scalar BF16 stores for offset output views. The test covers four geometries,
+widths 81 through 512, the device plan for an 8192-key envelope, all live split
+counts up to that target and three validity modes. Check offset and aligned
+outputs. Time only aligned outputs. B in the CSV is KV heads.
+
+The scalar-store pilot failed. The packed-store version improved K8V4, with
+smaller gains on Volta and Turing. Keep FP8 unchanged. Grids above 4096 rows
+can exceed 32 MiB of partials and reached 0.84x in the broader sweep, so keep
+their existing kernel too. The smaller grids also have individual losses.
+The table reports the isolated merge, including forced standalone coverage
+where the complete codec is unavailable. The public K8V4 oracle adds the
+first tiled width and both sides of the dispatch threshold.
 
 #### Measurements
 
@@ -6858,3 +6880,14 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Ring images | 5904 | 1.475 | 1.255 | 1.175× | 1.008× | 5893 | 0 |
 | Paged | 5904 | 1.542 | 1.324 | 1.165× | 0.958× | 5889 | 1 |
 | D128 H8 | 1476 | 1.512 | 1.289 | 1.173× | 1.025× | 1473 | 0 |
+| gv100 | 870 | 10.123 | 9.674 | 1.046× | 0.930× | 396 | 106 |
+| 2080ti | 870 | 9.820 | 9.595 | 1.023× | 0.918× | 171 | 141 |
+| 3090 | 870 | 7.452 | 6.756 | 1.103× | 1.004× | 750 | 0 |
+| 4060ti | 564 | 6.919 | 6.145 | 1.126× | 1.009× | 510 | 0 |
+| 4070tis | 852 | 4.825 | 4.350 | 1.109× | 1.003× | 761 | 0 |
+| 4070ti | 1134 | 5.340 | 4.782 | 1.117× | 1.021× | 1101 | 0 |
+| 4090 | 1116 | 3.922 | 3.496 | 1.122× | 1.000× | 986 | 0 |
+| 5070ti | 870 | 4.430 | 4.035 | 1.098× | 0.983× | 603 | 55 |
+| 5090 | 1224 | 3.782 | 3.392 | 1.115× | 0.930× | 913 | 62 |
+| All | 8370 | 5.673 | 5.176 | 1.096× | 0.918× | 6191 | 364 |
+| Two or more splits | 6804 | 6.151 | 5.616 | 1.095× | 0.918× | 5035 | 290 |
