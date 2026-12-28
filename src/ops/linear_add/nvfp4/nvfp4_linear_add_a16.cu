@@ -32,7 +32,7 @@ void launch_matrix(const Tensor& x, const Weight& weight, Tensor& residual, cuda
         }
         if (tokens <= 32) {
             launch_nvfp4_a16_sliced_k_mma<
-                Nvfp4ScheduleInstance<Nvfp4SlicedInstance<32, 4, 2>, 6144>>(p, output, epilogue,
+                Nvfp4ScheduleInstance<Nvfp4SlicedInstance<32, 4, 1>, 6144>>(p, output, epilogue,
                                                                             stream);
             return;
         }
@@ -70,18 +70,6 @@ void launch_matrix(const Tensor& x, const Weight& weight, Tensor& residual, cuda
         if (tokens <= 16) {
             launch_nvfp4_a16_sliced_k_mma<
                 Nvfp4ScheduleInstance<Nvfp4SlicedInstance<16, 4, 2>, 17408>>(p, output, epilogue,
-                                                                             stream);
-            return;
-        }
-        if (tokens <= 24) {
-            launch_nvfp4_a16_sliced_k_mma<
-                Nvfp4ScheduleInstance<Nvfp4SlicedInstance<32, 4, 2>, 17408>>(p, output, epilogue,
-                                                                             stream);
-            return;
-        }
-        if (tokens <= 32) {
-            launch_nvfp4_a16_sliced_k_mma<
-                Nvfp4ScheduleInstance<Nvfp4SlicedInstance<32, 4, 1>, 17408>>(p, output, epilogue,
                                                                              stream);
             return;
         }
