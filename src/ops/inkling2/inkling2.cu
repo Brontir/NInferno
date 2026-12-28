@@ -217,6 +217,35 @@ __global__ void control_kernel(const __nv_bfloat16* cur, const __nv_bfloat16* ms
     out[i] = __float2bfloat16(c - tanhf(bf(forget, i)) * c + tanhf(bf(gain, i)) * bf(msg, i));
 }
 
+// Keep each lane's strided values in registers through the reduction. Both the
+// per-lane and the block sum use the same order as the streaming path.
+constexpr int kNormThreads = 256;
+
+template <int kNormItems>
+__global__ void norm_pair_resident_kernel(const __nv_bfloat16* a, const __nv_bfloat16* b,
+                                          __nv_bfloat16* out, int hidden) {
+    __shared__ float scratch[kNormThreads / 32];
+    const std::int64_t t = blockIdx.y;
+    const int half       = blockIdx.x;
+    const auto* x        = (half ? b : a) + t * hidden;
+    float values[kNormItems];
+    float sq = 0;
+#pragma unroll
+    for (int i = 0; i < kNormItems; ++i) {
+        const int h = threadIdx.x + i * kNormThreads;
+        values[i]   = h < hidden ? bf(x, h) : 0.0F;
+        sq += values[i] * values[i];
+    }
+    const float inv = rsqrtf(block_sum(sq, scratch) / hidden + 1e-6F);
+#pragma unroll
+    for (int i = 0; i < kNormItems; ++i) {
+        const int h = threadIdx.x + i * kNormThreads;
+        if (h < hidden) {
+            out[t * 2 * hidden + half * hidden + h] = __float2bfloat16(values[i] * inv);
+        }
+    }
+}
+
 // One block a half (cur, message) of a token: the two norms in parallel.
 __global__ void norm_pair_kernel(const __nv_bfloat16* a, const __nv_bfloat16* b, __nv_bfloat16* out,
                                  int hidden) {
@@ -583,6 +612,19 @@ void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStrea
     need(a.ne[0] == b.ne[0] && a.ne[1] == b.ne[1] && out.ne[0] == 2 * a.ne[0] &&
              out.ne[1] == a.ne[1],
          op, "a, b [H, T] and out [2H, T]");
+    if (a.ne[0] >= kNormThreads * 4 && a.ne[0] <= kNormThreads * 16) {
+        const auto* x = static_cast<const __nv_bfloat16*>(a.data);
+        const auto* y = static_cast<const __nv_bfloat16*>(b.data);
+        auto* z       = static_cast<__nv_bfloat16*>(out.data);
+        const dim3 grid(2, a.ne[1]);
+        if (a.ne[0] <= kNormThreads * 8) {
+            norm_pair_resident_kernel<8><<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
+        } else {
+            norm_pair_resident_kernel<16><<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
+        }
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     norm_pair_kernel<<<dim3(2, a.ne[1]), 256, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(a.data), static_cast<const __nv_bfloat16*>(b.data),
         static_cast<__nv_bfloat16*>(out.data), a.ne[0]);

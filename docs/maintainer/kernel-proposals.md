@@ -2406,3 +2406,43 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+## WFI02 — Inkling 2 controller input pair
+
+- **Regime and cost, frozen before A/B.** Two 256-thread blocks per column at H=2304. The running
+  square sum serializes nine iterations, each value is named twice across the barrier. Issue those
+  nine loads together into a bounded register array and preserve both reduction orders. Predict
+  1.25–3x from breaking the serial load chain, 1–4 us at T=1,8, 1–9 us at T=64,256 on Ada. Keep a
+  streaming path above the register bound.
+  Shapes and weights of use follow [the Inkling 2 pass](inkling2-model.md) and
+  `src/models/inkling2/pass.cu`. No isolated price in the gap map yet. The bracket
+  uses the issue count in `src/ops/inkling2/inkling2.cu` at be4cf0f8b and the
+  34–128 SM, 32–72 MiB L2 Ada boards in `src/core/data/gpu_facts.json`.
+- **Acceptance.** Against be4cf0f8b, paired CUDA graph ABBA on RTX 4060 Ti, then
+  repeat on other available Volta through Blackwell boards. Require byte-exact
+  results, >=1.05x in the target regime on multiple boards, and investigate
+  repeatable losses over 3% elsewhere. Reject if the gain disappears across boards.
+- **Extension after the first RTX 4060 Ti run.** The 16-value register tile cost 2.056 us at
+  H=1032, T=64 versus 1.941 us streaming (0.944x). It issues eleven inactive steps.
+  Trial an eight-value tile across H=1024..2048, leave narrower columns streaming.
+  Expect 1.05–1.5x in this band at T=64. The same 3% loss limit applies.
+- **Observed.** H=2304. The minimum includes H=1024, 1032, 1536, 2048, 2056, 3072, 4096 and 4104 controls at T=64.
+  Two independent A/B/B/A sweeps on each board. A and B are the means of each side's
+  four leg medians in microseconds (nine CUDA graph replays per leg). A is be4cf0f8b.
+  The last column is the minimum ratio of means across all 12 timed cells
+  for that GPU, including the other shapes. Repeated buffers, isolated kernels,
+  deterministic generated inputs, no model-level throughput claim.
+
+| GPU | T=1 (μs) | A/B | T=256 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.797 → 2.459 | 1.544× | 8.432 → 6.912 | 1.220× | 1.000× |
+| RTX 2080 Ti | 3.618 → 2.327 | 1.554× | 9.537 → 6.826 | 1.397× | 0.998× |
+| RTX 3090 | 2.832 → 1.504 | 1.883× | 6.320 → 4.302 | 1.469× | 1.001× |
+| RTX 4060 Ti | 2.122 → 1.130 | 1.878× | 7.632 → 5.481 | 1.393× | 1.000× |
+| RTX 4070 Ti | 2.141 → 1.114 | 1.921× | 5.223 → 3.660 | 1.427× | 1.000× |
+| RTX 4070 Ti SUPER | 2.245 → 1.168 | 1.923× | 5.237 → 3.507 | 1.493× | 0.999× |
+| RTX 4090 | 2.403 → 1.269 | 1.893× | 3.719 → 2.448 | 1.519× | 1.000× |
+| RTX 5070 Ti | 2.213 → 1.163 | 1.903× | 4.691 → 3.232 | 1.452× | 1.000× |
+| RTX 5090 | 2.243 → 1.159 | 1.936× | 3.108 → 2.028 | 1.533× | 1.001× |
+
+- **Decision.** A lane loads 8 or 16 strided values. The previous block reduction and rounding boundaries are unchanged. Widths outside 1024–4096 stream as before. Exact A/B checks passed. The harness also checked FP64 norms, non-multiple widths, register tile transitions and streaming fallback.
