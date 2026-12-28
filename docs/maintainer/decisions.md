@@ -11818,7 +11818,7 @@ The texts stay the same: ten answers of Gemma 4 12B at temperature 0, one reques
 | RTX 5070 Ti | Gemma 4 12B | 208 -> 301 | 183 -> 245 | 143 -> 182 |
 | RTX 4090 | Gemma 4 12B | 276 -> 341 | 207 -> 278 | 160 -> 215 |
 | RTX 4090 | Gemma 4 26B | 466 -> 469 | 254 -> 255 | 185 -> 187 |
-| RTX 4090 | Qwen3.8 27B (NVIDIA) |  | 114 -> 134 | 76 -> 87 |
+| RTX 4090 | Qwen3.8 27B (NVIDIA) | 166 -> 183 | 114 -> 134 | 76 -> 87 |
 | RTX 4070 Ti SUPER | Gemma 4 12B | 199 -> 232 | 145 -> 181 | 113 -> 141 |
 | RTX 3090 | Gemma 4 12B | 241 -> 241 | 143 -> 146 | 111 -> 114 |
 | RTX 3060 | Qwen3.5 9B |  | 74 -> 74 | 53 -> 57 |
