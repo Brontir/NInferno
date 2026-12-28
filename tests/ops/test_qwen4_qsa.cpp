@@ -1237,6 +1237,21 @@ int main(int argc, char** argv) {
                 cases.push_back(e);
             }
     }
+    for (int heads : {16, 24})
+        for (int width : {1, 4})
+            for (int context : {126, 1010, 2046, 2051}) {
+                Case c;
+                c.name = "live_merge_H" + std::to_string(heads) + "_T" + std::to_string(width) +
+                         "_L" + std::to_string(context);
+                c.width    = width;
+                c.contexts = {context, context / 2};
+                if (width > 1) c.valid = {width, width - 1};
+                c.storage = KvCacheStorage::Int8Group64;
+                c.gate    = context != 126;
+                c.heads   = heads;
+                c.seed    = 7101 + seed++;
+                cases.push_back(c);
+            }
     int failures = 0;
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)

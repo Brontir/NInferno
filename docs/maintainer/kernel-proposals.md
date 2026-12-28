@@ -2271,3 +2271,57 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### NA09. Visit occupied INT8 QSA partials in bitmap order
+
+- Gap-map regime and counted law. A Qwen4 row merge streams all 17 D256 vectors even for unoccupied partitions. Use the maximum plane as a 17-bit directory, never read omitted values or sums and pipeline the live entries in order.
+- Prediction before timing. 1.2–2.0x speedup for one through eight populated INT8 row partitions, with and without gating. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+The INT8 row attention producer marks an empty split only in the maximum
+plane. Derive a bit mask from those entries. Read four occupied partials per
+panel with vector loads and prefetch the BF16 output gate. Keep the online
+fold, division and output rounding in their original order. This targets
+row_attention.cuh, a different producer, state and fold from the union-sparse
+attention merge. No selection policy change.
+
+An ungated full row regressed in a forced pilot. Use the new path for gated
+calls and for selection buffers of up to eight words. Each word covers at
+most one split. The benchmark uses 16 and 24 heads, 1 to 64 rows, 0 to 17
+live partitions and extra holes with poisoned sums. For ungated launches it
+models envelopes up to eight words. The real dispatch needs SM80+. Results
+on the two older boards exercise the isolated fold only. Include a nonzero
+first-group offset and compare every BF16 byte including untouched margins.
+The public FP64 oracle adds gated, ungated and ragged cases.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 1024 | 10.655 | 4.542 | 2.346× | 1.013× | 1022 | 0 |
+| 2080ti | 1024 | 9.187 | 3.434 | 2.675× | 1.042× | 1020 | 0 |
+| 3090 | 1024 | 6.700 | 3.106 | 2.157× | 1.038× | 1022 | 0 |
+| 4060ti | 1024 | 4.847 | 2.517 | 1.926× | 1.005× | 1022 | 0 |
+| 4070tis | 1024 | 3.943 | 2.308 | 1.708× | 1.036× | 1022 | 0 |
+| 4070ti | 1024 | 3.929 | 2.228 | 1.763× | 1.037× | 1023 | 0 |
+| 4090 | 1024 | 3.468 | 2.215 | 1.565× | 1.040× | 1022 | 0 |
+| 5070ti | 1024 | 6.544 | 2.240 | 2.921× | 1.497× | 1024 | 0 |
+| 5090 | 1024 | 5.337 | 2.163 | 2.467× | 1.479× | 1024 | 0 |
+| All | 9216 | 5.660 | 2.663 | 2.126× | 1.005× | 9201 | 0 |
+| SM80+ gated, no holes | 2240 | 5.576 | 2.996 | 1.861× | 1.005× | 2234 | 0 |
+| SM80+ ungated, short | 1344 | 3.915 | 1.989 | 1.968× | 1.036× | 1341 | 0 |
