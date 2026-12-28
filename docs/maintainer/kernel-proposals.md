@@ -1479,6 +1479,64 @@ times. No model-level timing is inferred.
     BF16 kernel has neither: it widens Q to FP32 once and starts its keys. Recorded, not fitted.
 - Decision: kept on sm_70 (the slope acceptance, at least 0.75x INT8's, is met).
 
+### CW13. Split short INT8 prefix encoding into eight-lane groups
+
+A lane used 16 contiguous BF16 values and serialized 16 encodes. Assign eight values per lane,
+with one extra shuffle per G64 maximum. All lanes in a warp own the same prefix position so
+invalid tokens can return together. Keep the original path beyond 128 slots across requests. The
+storage layout, represented scales, window wrap and lane selectors are unchanged.
+
+Expect 0.60–0.93 times the old duration within the short envelope. Frozen 2026-12-27. Require
+exact bytes, independent operator checks, at least 1.05× geometric mean throughput in the target
+regime on two architectures and no repeatable loss over 2% on changed paths.
+
+Eight KV heads. Single-request widths 1, 3, 7, 32, 64, 127, 128, 129, 256, 512, 1024 and 2048.
+Four-request widths 3, 17, 32, 33, 128 and 513. The envelope counts all requests.
+
+Synthetic CUDA graph ABBA on nine devices, two sweeps with different seeds, page offsets and
+reverse suite order. Each arm uses the median of seven replays after warmup. A replay has 32
+launches through T128 and eight above it. Speedup is (A1+A2)/(B1+B2) for the isolated kernel.
+All output planes, untouched slots and scale bytes matched the original implementation. The
+combined KV changes passed the operation oracle on all nine cards.
+
+Against be4cf0f8b on the changed path, 346 of 360 comparisons reached 1.05×. The geometric mean
+was 1.171× and the minimum 1.026×. No active case lost over 2% on both sweeps. On 288 controls
+the geometric mean was 0.999× with a minimum of 0.851×. 4 control cases were below 0.98× in both
+sweeps. The first sweep pair used different output addresses for the arms. A follow-up using the
+same timed output addresses on both arms after a disjoint byte check gave 1.171× geometrically
+across 360 active comparisons, minimum 1.001×. In 0 cases both follow-ups were below 0.98×. A
+follow-up using the same timed output addresses on both arms after a disjoint byte check gave
+1.001× geometrically across 288 control comparisons, minimum 0.967×. In 0 cases both follow-ups
+were below 0.98×.
+
+The unrestricted eight-value version lost time on long prefixes. Reordering two loads within a
+group did not fix that. Check the original and new paths around 128 slots with 31, 32 and 33
+tokens at batch four in both ring capacities. The short and wide forms add template instances.
+
+Times are geometric means across the affected sizes and both runs per GPU. Ratios use unrounded
+times. No model-level timing is inferred.
+
+| GPU | Path | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | paged INT8 | 3.563 | 2.985 | 1.194× | 1.138× | 20/20 |
+| Quadro GV100 | cyclic INT8 | 3.245 | 2.580 | 1.258× | 1.181× | 20/20 |
+| RTX 2080 Ti | paged INT8 | 3.148 | 2.600 | 1.211× | 1.115× | 20/20 |
+| RTX 2080 Ti | cyclic INT8 | 2.763 | 2.235 | 1.236× | 1.158× | 20/20 |
+| RTX 3090 | paged INT8 | 2.724 | 2.302 | 1.183× | 1.113× | 20/20 |
+| RTX 3090 | cyclic INT8 | 2.420 | 2.015 | 1.201× | 1.150× | 20/20 |
+| RTX 4060 Ti | paged INT8 | 1.991 | 1.765 | 1.128× | 1.068× | 20/20 |
+| RTX 4060 Ti | cyclic INT8 | 1.769 | 1.540 | 1.149× | 1.105× | 20/20 |
+| RTX 4070 Ti | paged INT8 | 2.057 | 1.769 | 1.163× | 1.113× | 20/20 |
+| RTX 4070 Ti | cyclic INT8 | 1.816 | 1.538 | 1.181× | 1.130× | 20/20 |
+| RTX 4070 Ti SUPER | paged INT8 | 2.129 | 1.842 | 1.155× | 1.116× | 20/20 |
+| RTX 4070 Ti SUPER | cyclic INT8 | 1.896 | 1.614 | 1.174× | 1.121× | 20/20 |
+| RTX 4090 | paged INT8 | 2.247 | 1.935 | 1.161× | 1.091× | 20/20 |
+| RTX 4090 | cyclic INT8 | 1.988 | 1.688 | 1.178× | 1.141× | 20/20 |
+| RTX 5070 Ti | paged INT8 | 1.861 | 1.761 | 1.057× | 1.026× | 14/20 |
+| RTX 5070 Ti | cyclic INT8 | 1.838 | 1.524 | 1.206× | 1.135× | 20/20 |
+| RTX 5090 | paged INT8 | 1.906 | 1.807 | 1.055× | 1.028× | 12/20 |
+| RTX 5090 | cyclic INT8 | 1.865 | 1.546 | 1.206× | 1.138× | 20/20 |
+
 ### R. Q6_K W4A8 halves weighed in the integer domain (#1116, #1126): removed
 - Regime: generic W4A8 prefill, Q6_K, T 32-512, every dense W4A8 tile (classic `w4a8_kernel` and producer-warp
   `w4a8ws.128x64.p4`). Boards: RTX 3090, 3060, 4070 Ti, 4060 Ti, 4090, 5090. #1116 shows the producer-warp kernel
