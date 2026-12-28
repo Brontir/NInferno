@@ -6001,3 +6001,41 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | 4090 | 648 | 3.11 | 1.71 | 1.373 | 1.757 | 2.195 |
 | 5070 Ti | 1080 | 3.41 | 1.89 | 1.273 | 1.772 | 2.433 |
 | 5090 | 1080 | 3.40 | 1.87 | 1.347 | 1.796 | 2.484 |
+
+### WFG08. Resolve Gemma 4 text QKV output roles at launch
+- **Regime.** Gemma 4 sliding and full text layers, query-only MTP
+  and shared-KV layers. BF16 query-only and BF16 output modes do
+  not need the per-head row codec or all possible cache branches.
+- **Law.** Fix the output role and rotation layout where known.
+  Hoist immutable frequency and tensor metadata out of the thread's
+  private storage. Compare separately with immutable metadata alone
+  as a control, since WFG06 already used that technique in vision.
+- **Frozen prediction.** At least 1.15× on 256- and 512-wide heads
+  over the production kernel, 1.05–1.25× over an experimental
+  immutable-parameter control. Include short and prefill grids,
+  separate and tied K/V projections, query-only and cache outputs.
+- **Acceptance.** Byte-exact query, K and V outputs, cache rows
+  and guards. Do not count the shared parameter annotation as a
+  separate finding. Require 1.05× on multiple generations without
+  reliable losses above 3% in active modes.
+- **Observed.** Gemma 4 text QKV preparation at head width 512.
+  All active cells across both sweeps have a geometric mean of 1.132×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the existing generic QKV kernel in be4cf0f8b. Last column
+  is the minimum ratio across all 78 active cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | Q16 K2 T36 (μs) | A/B | Q32 K4 T512 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 7.200 → 6.592 | 1.092× | 112.512 → 109.312 | 1.029× | 1.017× |
+| RTX 2080 Ti | 10.653 → 8.943 | 1.191× | 139.456 → 108.532 | 1.285× | 1.022× |
+| RTX 3090 | 5.077 → 4.565 | 1.112× | 65.624 → 56.832 | 1.155× | 1.018× |
+| RTX 4060 Ti | 6.869 → 5.710 | 1.203× | 144.064 → 143.816 | 1.002× | 1.000× |
+| RTX 4070 Ti | 4.373 → 3.712 | 1.178× | 56.792 → 43.704 | 1.299× | 1.055× |
+| RTX 4070 Ti SUPER | 4.565 → 3.849 | 1.186× | 51.396 → 39.888 | 1.289× | 1.061× |
+| RTX 4090 | 3.257 → 3.087 | 1.055× | 27.728 → 22.480 | 1.233× | 1.002× |
+| RTX 5070 Ti | 3.652 → 3.259 | 1.120× | 36.660 → 26.404 | 1.388× | 0.998× |
+| RTX 5090 | 2.913 → 2.829 | 1.030× | 20.364 → 14.908 | 1.366× | 0.998× |
+
+- **Decision.** The role-specialization hypothesis missed the target. An immutable-parameter baseline performed similarly to production, fixing the Q-only and BF16 roles gave only about 1.04× locally, and early source loading fell to 0.952×. None of those changes are included. Instead each D512 lane can fetch its sixteen contiguous learned gains with two existing 16-byte feature loads before the original ordered reduction. Norm, rotation, PDL, cache binding, turning and codec semantics stay unchanged. Sliced gains with BF16-only alignment, D128 and D256 retain the original loads. The initial wider trial lost 8% at D128 and mostly broke even at D256. The D512 average is below the initial 1.15× prediction. Checked all Q, K, V, coded row and scale buffers including unused rows and surrounding guards, long positions distinct from placement indices, tied and separate K/V inputs, unrotated values, turned rows, and query-only calls.

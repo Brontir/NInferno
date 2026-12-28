@@ -392,6 +392,28 @@ int run_qkv(const QkvCase& c, bool report_controls) {
     const auto got_k = download_bf16(d_k, ref_k.size());
     const auto got_v = download_bf16(d_v, ref_v.size());
     int failures     = 0;
+    if (d == 512 && t_count <= 17) {
+        // The public contract allows BF16 offsets on either gain. They must
+        // use scalar reads and produce the same rounded rows as aligned gains.
+        auto q_bits = bits(q_weight), k_bits = bits(k_weight);
+        q_bits.insert(q_bits.begin(), 0);
+        k_bits.insert(k_bits.begin(), 0);
+        auto q_shifted = upload(q_bits), k_shifted = upload(k_bits);
+        Tensor qs(static_cast<std::uint16_t*>(q_shifted.data()) + 1, DType::BF16, {d});
+        Tensor ks(static_cast<std::uint16_t*>(k_shifted.data()) + 1, DType::BF16, {d});
+        for (bool offset_query : {false, true}) {
+            ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, offset_query ? qs : q_w,
+                                    offset_query ? k_w : ks, float(eps), pos, float(c.theta),
+                                    c.rotary_pairs, q_out, k_out, v_out, nullptr);
+            cuda_synchronize();
+            if (download_bf16(d_q, ref_q.size()) != got_q ||
+                download_bf16(d_k, ref_k.size()) != got_k ||
+                download_bf16(d_v, ref_v.size()) != got_v) {
+                std::cerr << c.label << ": shifted gain mismatch\n";
+                ++failures;
+            }
+        }
+    }
     {
         // The query-only form runs the same rows through the same kernel, so it must reproduce
         // the query half bit for bit.
