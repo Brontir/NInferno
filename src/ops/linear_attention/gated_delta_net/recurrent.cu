@@ -320,4 +320,66 @@ void launch_gdp_verify(const GdpPlanes& in, const Tensor& states, const Tensor& 
     CUDA_CHECK(cudaGetLastError());
 }
 
+namespace {
+// A committed transition publishes the complete state, but no
+// expanded query or token readout feeds the committed state.
+template <int Steps>
+__global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
+    gdp_commit_window_kernel(DirectAccess<float> access) {
+    const auto coord = access.coordinates();
+    __align__(16) float state[kDvPerWarp][kQkPerLane];
+    load_state_tile(state, access.state_read_base(coord), coord);
+    RawGatePair gate[Steps];
+    RawQkLane key[Steps];
+    RawValueLane value[Steps];
+#pragma unroll
+    for (int t = 0; t < Steps; ++t) {
+        gate[t]  = access.load_gate(coord, t);
+        key[t]   = load_raw_qk_lane(access.key_ptr(coord, t), coord.dqk_base);
+        value[t] = load_value_lane(access.value_ptr(coord, t), coord.lane, coord.dv_base);
+    }
+#pragma unroll
+    for (int t = 0; t < Steps; ++t) {
+        apply_gdn_transition<true>(state, key[t].value, value[t].value, gate[t].g, gate[t].beta);
+    }
+    store_state_tile(state, access.state_write_base(coord), coord);
+}
+
+
+} // namespace
+
+void launch_gdp_commit(const Tensor& k, const Tensor& v, const Tensor& g, const Tensor& beta,
+                       const Tensor& source, Tensor& destination, cudaStream_t stream) {
+    const int h = k.ne[1], t = k.ne[2];
+    const DirectAccess<float> access{nullptr,
+                                     static_cast<const __nv_bfloat16*>(k.data),
+                                     static_cast<const __nv_bfloat16*>(v.data),
+                                     static_cast<const float*>(g.data),
+                                     static_cast<const float*>(beta.data),
+                                     static_cast<const float*>(source.data),
+                                     static_cast<float*>(destination.data),
+                                     nullptr,
+                                     head_map::of(h, h),
+                                     t,
+                                     0.0F};
+    const dim3 grid(h, 1, kStateDim / kBlockDv), block(kWarpSize, kNumWarps);
+    auto kernel = gdp_commit_window_kernel<2>;
+    switch (t) {
+    case 3:
+        kernel = gdp_commit_window_kernel<3>;
+        break;
+    case 4:
+        kernel = gdp_commit_window_kernel<4>;
+        break;
+    case 5:
+        kernel = gdp_commit_window_kernel<5>;
+        break;
+    case 6:
+        kernel = gdp_commit_window_kernel<6>;
+        break;
+    }
+    kernel<<<grid, block, 0, stream>>>(access);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail::gated_delta_net

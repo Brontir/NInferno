@@ -683,12 +683,8 @@ void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecord
         Tensor dest_window      = pool.conv_slot(layer, dst);
         gdp_conv_commit_kernel<<<(C + kThreads - 1) / kThreads, kThreads, 0, s>>>(
             cbf(source_window), bf(dest_window), inputs, C, n);
-        Tensor state = pool.recurrent_slot(layer, dst);
-        if (src != dst) {
-            const Tensor from = pool.recurrent_slot(layer, src);
-            CUDA_CHECK(cudaMemcpyAsync(state.data, from.data, 128ULL * 128 * H * 4,
-                                       cudaMemcpyDeviceToDevice, s));
-        }
+        const Tensor source = pool.recurrent_slot(layer, src).view({128, 128, H});
+        Tensor destination  = pool.recurrent_slot(layer, dst).view({128, 128, H});
         DeviceArena arena(scratch);
         const std::int32_t steps = n * nh;
         Tensor qe                = arena.alloc(DType::BF16, {128, H, steps});
@@ -700,10 +696,10 @@ void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecord
         gdp_expand(outs, C, outs, C, 0, g.beta_rows(), H, nh, g.value_dim, n, false, cf(m.a_log),
                    cf(m.dt_bias), bf(qe), bf(ke), bf(ve), static_cast<float*>(ge.data),
                    static_cast<float*>(be.data), s);
+        if (ops::try_gdp_commit(ke, ve, ge, be, source, destination, s)) { continue; }
         WorkspaceArena ws(arena.alloc_bytes(std::max<std::size_t>(
             ops::gated_delta_net_workspace_capacity_bytes(H, H, steps, steps), 256)));
-        Tensor st = state.view({128, 128, H});
-        ops::gated_delta_net(qe, ke, ve, ge, be, scale, true, ws, st, oe, exec);
+        ops::gated_delta_net(qe, ke, ve, ge, be, scale, true, ws, source, destination, oe, exec);
     }
 }
 

@@ -1114,6 +1114,27 @@ int gdp_verify_case(int batch, int tokens, int steps, int value_dim, bool active
                         false);
 }
 
+int gdp_commit_case(int t, bool in_place) {
+    constexpr int h = 3, d = 128;
+    const auto input    = make_inputs({"GDP commit", h, h, t, true}, 62884U + t);
+    const auto expected = gdn_ref::evaluate(input, 1.0 / std::sqrt(double(d)), true);
+    DeviceInputs x(input);
+    auto state = to_device(input.state);
+    GuardedDeviceBuffer result(input.state.size() * sizeof(float));
+    Tensor k(x.k.p, DType::BF16, {d, h, t}), v(x.v.p, DType::BF16, {d, h, t});
+    Tensor g(x.g.p, DType::FP32, {h, t}), beta(x.beta.p, DType::FP32, {h, t});
+    Tensor source(state.p, DType::FP32, {d, d, h});
+    Tensor destination(in_place ? state.p : result.data(), DType::FP32, {d, d, h});
+    const bool ok = ops::try_gdp_commit(k, v, g, beta, source, destination, nullptr);
+    if (t < 2 || t > 6) return ok ? 1 : 0;
+    if (!ok) return 1;
+    cuda_synchronize();
+    if (!in_place && from_device<float>(state, input.state.size()) != input.state) return 1;
+    return verify_heads("GDP committed state",
+                        doubles(from_device<float>(destination.data, input.state.size())),
+                        expected.final_state, h, 1, PrecisionProfile::Recurrent, true);
+}
+
 } // namespace
 
 int main() {
@@ -1130,6 +1151,11 @@ int main() {
     failures += gdp_verify_case(3, 3, 4, 64, true);
     failures += gdp_verify_case(2, 2, 3, 56, true);
     failures += gdp_verify_case(1, 4, 4, 64, false);
+
+    for (int t = 1; t <= 7; ++t) {
+        failures += gdp_commit_case(t, true);
+        failures += gdp_commit_case(t, false);
+    }
 
     const std::size_t interval = ops::gated_delta_net_workspace_capacity_bytes(16, 48, 15, 17);
     const std::size_t witness  = ops::gated_delta_net_workspace_capacity_bytes(16, 48, 17, 17);
