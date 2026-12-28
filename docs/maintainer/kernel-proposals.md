@@ -3885,6 +3885,44 @@ aggregate.
 | Sparse, batch > 1 | 3.163 | 2.064 | 1.533× | 1.039× | 1619/1620 |
 | No active binding | 1.097 | 1.017 | 1.078× | 0.930× | 1054/1944 |
 
+### CW23. Partition DSA score keys across warps for a single query panel
+
+Frozen 2026-12-27. For at most sixteen live query rows, let four warps own sixteen keys each,
+reusing one query panel. Reduce each CTA's MMA count and accumulators to one quarter. Expect
+0.4–0.85 times CW22. Require exact results and at least 1.05× geometric speedup on two or more
+generations.
+
+For up to 16 live query rows per sequence and a visible-key bound above top_k, load a single
+16-row panel. Let each warp score 16 distinct keys with the same MMA and sum order as its
+predecessor. Skip unused positions during the bound reduction. Keeping the original position
+scan produced a small repeated loss in a padded control. H1 and H2 compare against dynamic
+counts. H4 and H8 compare against the fixed-head kernel.
+
+Mistral 5 NemoChonk DSA, D128. Generated BF16 inputs with ring and shuffled paged storage, two
+paired CUDA graph ABBA sweeps per GPU against CW22. Each letter is the median of seven replays
+after warmup. Speedup is (A1+A2)/(B1+B2) for the isolated kernel, excluding host overhead.
+Per-board rows cover active calls. Geometric means include both sweeps. Minimum ratios are
+single comparisons. Each replay uses 32 calls. Compare every FP32 score byte including untouched
+stride padding and whole inactive columns. K2048, H1/2/4/8 with a 2017-key padded control.
+Tested 1–16 columns through 65535 keys, including cutoff-crossing calls.
+
+The combined build passed the extended ninferno_dsa_test on nine GPUs. It checks BF16 and coded
+KV, FP64 key normalization, selection and attention. No inference speed claim.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 178.985 | 66.197 | 2.704× | 2.200× | 240/240 |
+| RTX 2080 Ti | 123.106 | 34.526 | 3.566× | 2.530× | 240/240 |
+| RTX 3090 | 44.018 | 26.845 | 1.640× | 1.311× | 240/240 |
+| RTX 4060 Ti | 33.476 | 17.852 | 1.875× | 1.467× | 240/240 |
+| RTX 4070 Ti | 33.826 | 17.828 | 1.897× | 1.458× | 240/240 |
+| RTX 4070 Ti SUPER | 30.532 | 18.141 | 1.683× | 1.446× | 240/240 |
+| RTX 4090 | 29.587 | 17.711 | 1.671× | 1.454× | 240/240 |
+| RTX 5070 Ti | 26.897 | 14.056 | 1.914× | 1.354× | 240/240 |
+| RTX 5090 | 26.336 | 14.108 | 1.867× | 1.340× | 240/240 |
+| Active | 44.632 | 22.074 | 2.022× | 1.311× | 2160/2160 |
+| Control | 1.176 | 1.102 | 1.067× | 0.967× | 267/720 |
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.

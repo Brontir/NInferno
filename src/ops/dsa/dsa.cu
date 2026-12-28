@@ -263,19 +263,21 @@ constexpr int kMmaKeys     = 64;
 constexpr int kMmaKeyTiles = 8;
 constexpr int kMmaStride   = kDim + 8; // BF16 values a staged row: 68 words, conflict-free reads
 
-template <int FixedHeads>
+template <int FixedHeads, bool Short>
 __global__ __launch_bounds__(128) void score_mma_kernel(
     const __nv_bfloat16* q, const __nv_bfloat16* head_weights, float weight_scale, int head_count,
     const std::int32_t* positions, int width, int column0, int row_columns, int groups,
     Gemma4KvAddress a, const __nv_bfloat16* keys, int top_k, float* scores, int stride) {
     const int heads = FixedHeads ? FixedHeads : head_count;
-    __shared__ __align__(16) __nv_bfloat16 sa[kMmaRows * kMmaStride];
+    constexpr int Rows = Short ? 16 : kMmaRows;
+    constexpr int Keys = Short ? kMmaKeys / 4 : kMmaKeys;
+    __shared__ __align__(16) __nv_bfloat16 sa[Rows * kMmaStride];
     __shared__ __align__(16) __nv_bfloat16 sb[kMmaKeys * kMmaStride];
     __shared__ float sw[kMmaRows];
     __shared__ int s_n[kMmaRows];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int g = lane >> 2, t4 = lane & 3;
-    const int per_group = kMmaRows / heads; // columns a block
+    const int per_group = Rows / heads; // columns a block
     const int r = blockIdx.y / groups, grp = blockIdx.y % groups;
     const int first = column0 + r * width + grp * per_group;
     const int cols  = min(per_group, row_columns - grp * per_group);
@@ -295,7 +297,7 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     const int b       = first / width;
     const int binding = gemma4_kv_binding(a, b);
     // The queries (rows c * H + h) and their weights; rows of absent columns are zero.
-    for (int i = tid; i < kMmaRows * (kDim / 8); i += blockDim.x) {
+    for (int i = tid; i < Rows * (kDim / 8); i += blockDim.x) {
         const int row = i / (kDim / 8), part = i % (kDim / 8);
         const int c = row / heads;
         uint4 v     = make_uint4(0, 0, 0, 0);
@@ -306,7 +308,7 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
         }
         *reinterpret_cast<uint4*>(sa + row * kMmaStride + part * 8) = v;
     }
-    if (tid < kMmaRows) {
+    if (tid < Rows) {
         const int c = tid / heads;
         sw[tid] =
             c < cols
@@ -314,7 +316,8 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
                       __bfloat162float(head_weights[static_cast<std::int64_t>(first) * heads + tid])
                 : 0.0F;
     }
-    const int row0 = warp * 16;
+    const int row0 = Short ? 0 : warp * 16;
+    const int key0 = Short ? warp * Keys : 0;
     for (int tile = 0; tile < kMmaKeyTiles; ++tile) {
         const int s0 = s_begin + tile * kMmaKeys;
         if (s0 >= reach) break;
@@ -329,9 +332,9 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
             *reinterpret_cast<uint4*>(sb + row * kMmaStride + part * 8) = v;
         }
         __syncthreads();
-        float acc[kMmaKeys / 8][4];
+        float acc[Keys / 8][4];
 #pragma unroll
-        for (int n = 0; n < kMmaKeys / 8; ++n) acc[n][0] = acc[n][1] = acc[n][2] = acc[n][3] = 0.0F;
+        for (int n = 0; n < Keys / 8; ++n) acc[n][0] = acc[n][1] = acc[n][2] = acc[n][3] = 0.0F;
 #pragma unroll
         for (int k = 0; k < kDim; k += 16) {
             const auto ld = [&](const __nv_bfloat16* base, int row, int col) {
@@ -342,9 +345,9 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
             const unsigned a2 = ld(sa, row0 + g, k + 2 * t4 + 8);
             const unsigned a3 = ld(sa, row0 + g + 8, k + 2 * t4 + 8);
 #pragma unroll
-            for (int n = 0; n < kMmaKeys / 8; ++n) {
-                const unsigned b0 = ld(sb, n * 8 + g, k + 2 * t4);
-                const unsigned b1 = ld(sb, n * 8 + g, k + 2 * t4 + 8);
+            for (int n = 0; n < Keys / 8; ++n) {
+                const unsigned b0 = ld(sb, key0 + n * 8 + g, k + 2 * t4);
+                const unsigned b1 = ld(sb, key0 + n * 8 + g, k + 2 * t4 + 8);
                 mma_bf16(acc[n][0], acc[n][1], acc[n][2], acc[n][3], a0, a1, a2, a3, b0, b1);
             }
         }
@@ -356,14 +359,14 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
             const float w = sw[row];
             const int c   = row / heads;
 #pragma unroll
-            for (int n = 0; n < kMmaKeys / 8; ++n) {
+            for (int n = 0; n < Keys / 8; ++n) {
 #pragma unroll
                 for (int j = 0; j < 2; ++j) {
                     float v = w * fmaxf(acc[n][half * 2 + j], 0.0F);
                     for (int o = 4; o < 4 * heads && o < 32; o <<= 1) {
                         v += __shfl_xor_sync(0xFFFFFFFFU, v, o);
                     }
-                    const int s = s0 + n * 8 + 2 * t4 + j;
+                    const int s = s0 + key0 + n * 8 + 2 * t4 + j;
                     if (row % heads == 0 && c < cols && s < s_n[c]) {
                         scores[static_cast<std::int64_t>(first + c - column0) * stride + s] = v;
                     }
@@ -855,9 +858,16 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
             const dim3 grid((max_keys + kMmaKeys * kMmaKeyTiles - 1) / (kMmaKeys * kMmaKeyTiles),
                             rows * groups);
             // Only H4 and H8 amortize a fixed reduction across the measured range.
-            const auto score = heads == 4   ? score_mma_kernel<4>
-                               : heads == 8 ? score_mma_kernel<8>
-                                            : score_mma_kernel<0>;
+            auto score = heads == 4   ? score_mma_kernel<4, false>
+                         : heads == 8 ? score_mma_kernel<8, false>
+                                      : score_mma_kernel<0, false>;
+            // A single 16-row query panel fits. Partition the keys among warps.
+            if (max_keys > top_k && row_columns <= 16 / heads) {
+                score = heads == 1   ? score_mma_kernel<1, true>
+                        : heads == 2 ? score_mma_kernel<2, true>
+                        : heads == 4 ? score_mma_kernel<4, true>
+                                     : score_mma_kernel<8, true>;
+            }
             score<<<grid, 128, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(q.data),
                 static_cast<const __nv_bfloat16*>(head_weights.data), weight_scale, heads,
