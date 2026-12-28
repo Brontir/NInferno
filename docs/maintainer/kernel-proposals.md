@@ -1277,6 +1277,41 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept on its A/B (+7.6-8.4 % ABBA on both chips, no regressed cell); the latency
   term is counted and its variant is #1273's.
 
+### CW77. Prefetch complete GDN projection tiles before the causal updates
+
+Load the four independent BF16 inputs into registers before computing the serial dependence
+chain. Unroll the four updates and predicate tail writes. No change to the tile grid, the local
+order of the four FMAs, the history publication or the existing fallback. Unrolling alone was
+nearly flat on the pilot boards.
+
+Compare every output byte and every snapshot slot with the parent on freshly initialized
+buffers. Include disjoint history, in-place first, middle and last state, and untimed zero live
+columns or a half-full request. Test the final tile with two and three valid columns against the
+complete FP64 reference in the public test. A speculative extension to several requests lost up
+to 30% against CW72 and stays disabled.
+
+Paired CUDA Graph ABBA on nine devices with 8192 and 10240 channels, one request, widths 8 to
+512. Two sweeps with different seeds and reverse width order. Each leg is the median of seven
+replays. Use 32 calls per graph below 32 columns, 12 below 256 and four above. Timed runs reuse
+state. The ratio is (A1+A2)/(B1+B2) for the isolated materialized convolution against CW73. The
+last row is a separate rejected experiment. No full model speedup inferred.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 8.023 | 7.490 | 1.071× | 1.013× | 151/208 |
+| RTX 2080 Ti | 8.739 | 8.015 | 1.090× | 0.969× | 182/208 |
+| RTX 3090 | 5.507 | 4.752 | 1.159× | 1.020× | 189/208 |
+| RTX 4060 Ti | 5.984 | 5.553 | 1.078× | 1.001× | 144/208 |
+| RTX 4070 Ti | 4.287 | 3.793 | 1.130× | 0.983× | 178/208 |
+| RTX 4070 Ti SUPER | 4.199 | 3.669 | 1.144× | 0.992× | 180/208 |
+| RTX 4090 | 3.630 | 3.111 | 1.167× | 1.011× | 175/208 |
+| RTX 5070 Ti | 3.733 | 3.123 | 1.195× | 0.944× | 193/208 |
+| RTX 5090 | 3.117 | 2.487 | 1.253× | 1.009× | 186/208 |
+| All active | 4.941 | 4.328 | 1.142× | 0.944× | 1578/1872 |
+| Active W ≤ 16 | 2.869 | 2.385 | 1.203× | 1.013× | 842/864 |
+| Active W ≥ 17 | 7.874 | 7.213 | 1.092× | 0.944× | 736/1008 |
+| Rejected batch > 1 vs CW72 | 5.492 | 4.535 | 1.211× | 0.699× | 144/216 |
+
 ### Y. Volta HMMA kernel at 32 columns (#1260)
 - **Regime.** Volta (GV100) speculative verify at T 17-32 of the formats the HMMA kernel reads
   (Q4_K / Q5_K / Q6_K, Q8 G32, NVFP4): MTP3 at C = 8 and DFlash7 at C = 4 verify 32 columns. C1
