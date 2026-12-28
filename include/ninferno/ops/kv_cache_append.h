@@ -104,20 +104,30 @@ void kv_cache_append_prefix(const Tensor& k, const Tensor& v, const Tensor& posi
                             CyclicKVCacheLayerView cache, cudaStream_t stream);
 
 /**
- * Unprepared columns for an eight-head BF16 prefix, D = 64 or 128.
+ * Unprepared columns for an eight-head BF16 prefix (D = 64 or 128) or Int8Group64
+ * prefix (D = 128).
  * k/v are BF16 [8*D,T*B], dense within each column with aligned 16-byte pitches.
- * Optional biases are BF16 [8*D], k_norm is BF16 [D], inv_freq is FP32 [D/2].
+ * k_norm is BF16 [D]. Dense uses BF16 cache storage, optional BF16 [8*D] biases
+ * and FP32 inv_freq [D/2].
  * For each live column, add the biases, apply per-head RMSNorm to K with gain k_norm,
  * then rotate its two halves as in dense_qkv_prepare at the supplied position. Both
  * outputs round to BF16 before the ordinary prefix append (including V's saturating
- * conversion to FP16). Layout, count, aliasing and frontier contracts are as above.
+ * conversion to FP16 for BF16 storage).
+ *
+ * Int8Group64 uses the D128 draft transforms with no biases or inv_freq, a pair-aligned
+ * k_norm and rotary_scale = 1. Round K immediately after RMSNorm. DraftRope then applies
+ * full-head theta=1e7 RoPE and rounds K to BF16 again. DraftFold leaves K unrotated.
+ * Encode both streams with the represented FP16 scales and signed codes defined above.
+ * Layout, count, aliasing and frontier contracts are as above.
  */
 struct KVCachePrefixProjection {
+    enum class Transform { Dense, DraftRope, DraftFold };
     Tensor k, v;
     Tensor k_bias, v_bias;
     Tensor k_norm, inv_freq;
     float eps;
     float rotary_scale;
+    Transform transform = Transform::Dense;
 };
 
 void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor& positions,

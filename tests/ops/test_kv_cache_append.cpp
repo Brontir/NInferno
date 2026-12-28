@@ -918,6 +918,116 @@ int run_projected_prefix(int d, bool cyclic) {
     return failures;
 }
 
+// Unit-magnitude keys and exact gain leave the normalized BF16 bits unchanged.
+// Check FOLD and rotating keys plus zero and underflow scales in both layouts.
+int run_projected_int8(bool cyclic, bool rotate) {
+    constexpr int d = 128, h = 8 * d, width = 3, padded = kDFlash2Window + 8;
+    constexpr int row_bytes = cyclic_kv_int8_row_bytes(d);
+    const int pitch         = cyclic ? padded : kPhysicalPages;
+    const int rows          = kKVHeads * pitch * (cyclic ? 1 : kPage);
+    const int bytes         = rows * row_bytes * (cyclic ? 2 : 1);
+    const int start         = cyclic ? kDFlash2Window - 1 : kPage - 1;
+    const std::vector<std::int32_t> pages{0, 1, 2, 4, 3, 5};
+    auto table = to_device(pages);
+    auto pos   = to_device<std::int32_t>({start, start + 1, start + 2});
+    auto n = to_device<std::int32_t>({2}), lane = to_device<std::int32_t>({1});
+    std::vector<std::uint16_t> x(h * width), v(h * width);
+    for (int i = 0; i < h * width; ++i) {
+        x[i]                  = f32_to_bf16((i % 3) ? 1.f : -1.f);
+        const float amplitude = (i / 64) % 5 == 0 ? 0.f : (i / 64) % 5 == 1 ? 1.e-12f : 1.f;
+        v[i]                  = f32_to_bf16(amplitude * float((i * 3) % 79 - 39) / 16.f);
+    }
+    auto key = to_device(x), value = to_device(v);
+    auto gain       = to_device(std::vector<std::uint16_t>(d, f32_to_bf16(1.f)));
+    using Transform = ops::KVCachePrefixProjection::Transform;
+    const ops::KVCachePrefixProjection src{Tensor(key.p, DType::BF16, {h, width}),
+                                           Tensor(value.p, DType::BF16, {h, width}),
+                                           {},
+                                           {},
+                                           Tensor(gain.p, DType::BF16, {d}),
+                                           {},
+                                           1.e-6f,
+                                           1.f,
+                                           rotate ? Transform::DraftRope : Transform::DraftFold};
+    const Tensor positions(pos.p, DType::I32, {width}), counts(n.p, DType::I32, {1}),
+        selectors(lane.p, DType::I32, {1});
+    GuardedDeviceBuffer kc(bytes), vc(bytes);
+    if (cyclic) {
+        CyclicKVCacheLayerView cache{
+            .k               = Tensor(kc.data(), DType::I8, {row_bytes, pitch, kKVHeads, 2}),
+            .v               = Tensor(vc.data(), DType::I8, {row_bytes, pitch, kKVHeads, 2}),
+            .capacity        = kDFlash2Window,
+            .padded_capacity = padded,
+            .num_kv_heads    = kKVHeads,
+            .head_dim        = d,
+            .lane_capacity   = 2,
+            .int8            = true};
+        ops::kv_cache_append_prefix(src, positions, counts, selectors, {0, width}, cache, nullptr);
+    } else {
+        const auto scales = [&](GuardedDeviceBuffer& codes) {
+            return Tensor(static_cast<std::uint8_t*>(codes.data()) + rows * d, DType::FP16,
+                          {2, kPage, pitch, kKVHeads});
+        };
+        PagedKVBatchLayerView cache{
+            .k_pages       = Tensor(kc.data(), DType::I8, {d, kPage, pitch, kKVHeads}),
+            .v_pages       = Tensor(vc.data(), DType::I8, {d, kPage, pitch, kKVHeads}),
+            .k_scale_pages = scales(kc),
+            .v_scale_pages = scales(vc),
+            .block_tables  = Tensor(table.p, DType::I32, {kLogicalPages, 2}),
+            .head_dim      = d,
+            .num_kv_heads  = kKVHeads,
+            .storage       = KvCacheStorage::Int8Group64};
+        ops::kv_cache_append_prefix(src, positions, counts, selectors, {0, width}, cache, nullptr);
+    }
+    cuda_synchronize();
+    // RMSNorm of +/-1 with unit gain rounds back to +/-1 before RoPE.
+    if (rotate) {
+        for (int t = 0; t < 2; ++t) {
+            for (int head = 0; head < kKVHeads; ++head) {
+                for (int j = 0; j < 64; ++j) {
+                    const int i    = t * h + head * d + j;
+                    const double a = bf16_to_f32(x[i]), b = bf16_to_f32(x[i + 64]);
+                    const double angle = (start + t) * std::pow(1.e7, -double(j) / 64.);
+                    x[i]      = f32_to_bf16(float(a * std::cos(angle) - b * std::sin(angle)));
+                    x[i + 64] = f32_to_bf16(float(b * std::cos(angle) + a * std::sin(angle)));
+                }
+            }
+        }
+    }
+    const auto check = [&](const std::vector<std::uint16_t>& data, GuardedDeviceBuffer& device,
+                           const char* label) {
+        std::vector<std::uint8_t> expected(bytes, 0xa5);
+        const int base = cyclic ? rows * row_bytes : 0;
+        for (int t = 0; t < 2; ++t)
+            for (int head = 0; head < kKVHeads; ++head) {
+                const int p = start + t;
+                const int row =
+                    cyclic ? head * pitch + p % kDFlash2Window
+                           : (head * pitch + pages[kLogicalPages + p / kPage]) * kPage + p % kPage;
+                for (int g = 0; g < 2; ++g) {
+                    const int src_base = t * h + head * d + g * 64;
+                    float top          = 0;
+                    for (int j = 0; j < 64; ++j)
+                        top = std::max(top, std::abs(bf16_to_f32(data[src_base + j])));
+                    const auto bits   = f32_to_f16_bits(top / 127.f);
+                    const float scale = f16_bits_to_f32(bits);
+                    std::memcpy(expected.data() + base + rows * d + (2 * row + g) * 2, &bits, 2);
+                    for (int j = 0; j < 64; ++j) {
+                        const float y = bf16_to_f32(data[src_base + j]);
+                        const int code =
+                            scale == 0
+                                ? 0
+                                : std::clamp(round_even_to_i32(y * (1.f / scale)), -127, 127);
+                        expected[base + row * d + g * 64 + j] = static_cast<std::uint8_t>(code);
+                    }
+                }
+            }
+        return verify_exact(label, from_device<std::uint8_t>(device.data(), bytes), expected) +
+               device.verify_guards(label);
+    };
+    return check(x, kc, "projected int8 K") + check(v, vc, "projected int8 V");
+}
+
 int run_case(int tokens, int commit_count, int first_position, bool cyclic,
              std::vector<std::int32_t> mapping = {}, int min_count = 0,
              int cyclic_capacity = kDFlashWindow) {
@@ -1768,6 +1878,9 @@ int main(int argc, char** argv) {
         failures += run_projected_prefix(d, true);
         failures += run_projected_prefix(d, false);
     }
+    failures += run_projected_int8(false, false);
+    failures += run_projected_int8(false, true);
+    failures += run_projected_int8(true, true);
     failures += run_case(1, 0, kDFlashWindow - 1, true);
     failures += run_case(1, 1, 2 * kDFlashWindow - 1, true);
     failures += run_case(16, 7, 2 * kDFlashWindow - 2, true);
