@@ -65,37 +65,36 @@ __global__ __launch_bounds__(kRouterSimtThreads, 4) void sparse_moe_prefill_rout
     const int lane       = tid & 31;
     const int warp       = tid >> 5;
     const auto* w        = weight + static_cast<std::int64_t>(row) * kHidden;
-    __shared__ float partial[kWarps];
-
+    // One vector per lane. Hold the decoded weights across columns, then
+    // publish all warp sums in one CTA handoff to independent token owners.
+    static_assert(kHidden == kRouterSimtThreads * 8);
+    __shared__ float partial[kWarps][kRouterSimtMaxTokens];
+    const uint4 wv = load_vec<uint4>(w + tid * 8);
+    const float2 a[4]{bf16x2_bits_to_float2(wv.x), bf16x2_bits_to_float2(wv.y),
+                      bf16x2_bits_to_float2(wv.z), bf16x2_bits_to_float2(wv.w)};
+#pragma unroll 2
     for (int token = 0; token < tokens; ++token) {
-        const auto* xt = x + static_cast<std::int64_t>(token) * kHidden;
-        float acc      = 0.0F;
-        for (int i = tid * 8; i < kHidden; i += kRouterSimtThreads * 8) {
-            const uint4 wv = load_vec<uint4>(w + i);
-            const uint4 xv = load_vec<uint4>(xt + i);
-            const std::uint32_t wb[4]{wv.x, wv.y, wv.z, wv.w};
-            const std::uint32_t xb[4]{xv.x, xv.y, xv.z, xv.w};
+        const uint4 xv = load_vec<uint4>(x + static_cast<std::int64_t>(token) * kHidden + tid * 8);
+        const std::uint32_t xb[4]{xv.x, xv.y, xv.z, xv.w};
+        float acc = 0.0F;
 #pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                const float2 a = bf16x2_bits_to_float2(wb[j]);
-                const float2 b = bf16x2_bits_to_float2(xb[j]);
-                acc            = fmaf(a.x, b.x, acc);
-                acc            = fmaf(a.y, b.y, acc);
-            }
+        for (int j = 0; j < 4; ++j) {
+            const float2 b = bf16x2_bits_to_float2(xb[j]);
+            acc            = fmaf(a[j].x, b.x, acc);
+            acc            = fmaf(a[j].y, b.y, acc);
         }
 #pragma unroll
         for (int offset = 16; offset > 0; offset >>= 1) {
             acc += __shfl_xor_sync(0xffffffffU, acc, offset);
         }
-        if (lane == 0) { partial[warp] = acc; }
-        __syncthreads();
-        if (tid == 0) {
-            float total = 0.0F;
+        if (lane == 0) partial[warp][token] = acc;
+    }
+    __syncthreads();
+    if (tid < tokens) {
+        float total = 0.0F;
 #pragma unroll
-            for (int i = 0; i < kWarps; ++i) { total += partial[i]; }
-            scores[static_cast<std::int64_t>(token) * kSparseMoeRouterScoreRows + row] = total;
-        }
-        __syncthreads();
+        for (int i = 0; i < kWarps; ++i) total += partial[i][tid];
+        scores[static_cast<std::int64_t>(tid) * kSparseMoeRouterScoreRows + row] = total;
     }
 
     // The NVFP4 route needs this same input as an encoded plane. It is the tensor this kernel has

@@ -14141,3 +14141,35 @@ smoke prompts. This does not resolve the distribution shift.
   control on 4070 Ti SUPER triggered two extra passes there. No control stayed
   below 0.98x on every pass. Four waves lost at 128 tokens in screening (0.958x)
   and slowed smaller sizes. Kept two waves and the untouched long scanner.
+
+### W3S27 (2026-12-28) — interleave sparse SIMT router tokens
+
+- **Regime.** The short NVFP4 prefill SIMT router and its fused input quantizer.
+- **Counted law.** Each token currently pays two CTA barriers and a serial reduction
+  in thread zero. Stage warp partials for every token, retaining the per-thread weight
+  vector, then have one lane per token perform the final ordered sum after one barrier.
+- **Frozen gate.** Expect 1.5x for the 13–16 token production range and >=1.05x in
+  that group on Blackwell. Require exact scores, activation codes and scales, and no
+  repeated >2% loss on short ragged calls. Verify arithmetic on older builds as controls.
+- Two and four unrolled tokens outperform a serial pass on the screen. Check
+  a bounded unrolled loop and test one pair per iteration as a portable option
+  for ragged columns. Keep one path if possible.
+- **Measured.** Two ABBA passes per device with reused and rotating buffers.
+  Native 13–16 tokens measured 1.228x (1.190–1.301x), 16/16 above 1.05x,
+  below the 1.5x prediction. Native 1–12 tokens reached 1.100x (40/48), minimum
+  0.997x. Four-token unrolling regressed at two tokens, so keep two. Exact
+  scores including padding, codes and scales on all nine devices. The seven
+  older arithmetic-only controls showed 14 repeated losses at one or two tokens,
+  worst 0.794x. These builds cannot dispatch NVFP4 expert weights.
+
+### W3S28 (2026-12-28) — distribute the sparse input codec alongside the SIMT router
+
+- **Regime.** The same short SIMT router, measured incrementally after W3S27.
+- **Counted law.** Between one and eight CTA tails encode the whole plane after
+  the final row sum. Assign one warp per output slice across the grid, or mask
+  one row owner per token and quantize while activation cache lines are live.
+- **Frozen gate.** Expect 1.10x for 13–16 tokens after W3S27. Require >=1.05x
+  and exact scores, codes and scales with no repeated short-tail loss above 2%.
+- **Rejected.** On the two Blackwell cards one to seven encoding warps per CTA
+  measured about 1.00x. Moving the quantizer into the dot-product loop measured
+  0.85–0.86x at 13–16 tokens. Moving it before the dot loop hurt that group too.

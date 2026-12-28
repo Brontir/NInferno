@@ -1143,6 +1143,10 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
         // Interior small-T width with several cycles of the sparse input fixture.
         failures += fixture.run(execution, 17, 0, true);
     }
+    if (profile.routed_gate_up == QType::NVFP4) {
+        // Both sides of the fused SIMT router limit, including an odd tail.
+        for (int t : {15, 16, 17}) failures += fixture.run(execution, t, 0, true);
+    }
     const std::size_t interval = ops::sparse_moe_workspace_capacity_bytes(
         profile.routed_gate_up, profile.routed_down, 1, profile.token_cases.back());
     if (interval != witness) {
