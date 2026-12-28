@@ -5,6 +5,7 @@
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
+#include "ops/common/bf16_vector.cuh"
 #include "ops/common/dflash_rope.cuh"
 #include "ops/common/qkv_blocks.h"
 #include "ops/common/warp.cuh"
@@ -221,26 +222,6 @@ __device__ __forceinline__ float gelu_tanh(float z) {
     return 0.5f * z * (1.0f + tanhf(inner));
 }
 
-__global__ void gelu_tanh_mul_kernel(const __nv_bfloat16* __restrict__ gate_up,
-                                     __nv_bfloat16* __restrict__ out, int width,
-                                     std::int64_t pairs) {
-    // Two features per thread; width is even, so a pair never straddles a column.
-    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
-    for (std::int64_t index = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         index < pairs; index += stride) {
-        const std::int64_t element = 2 * index;
-        const std::int64_t column  = element / width;
-        const int row              = static_cast<int>(element - column * width);
-        const __nv_bfloat16* base  = gate_up + column * 2 * width;
-        const float2 gate =
-            __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(base + row));
-        const float2 up =
-            __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(base + width + row));
-        *reinterpret_cast<__nv_bfloat162*>(out + element) =
-            __floats2bfloat162_rn(gelu_tanh(gate.x) * up.x, gelu_tanh(gate.y) * up.y);
-    }
-}
-
 // GeGLU over separate gate and multiplier planes; `up` may be a row slice with a padded token
 // stride (a layer's rows of the per-layer inputs). Strides are in elements.
 __global__ void gelu_tanh_mul2_kernel(const __nv_bfloat16* __restrict__ gate,
@@ -261,6 +242,66 @@ __global__ void gelu_tanh_mul2_kernel(const __nv_bfloat16* __restrict__ gate,
         *reinterpret_cast<__nv_bfloat162*>(out + element) =
             __floats2bfloat162_rn(gelu_tanh(g.x) * u.x, gelu_tanh(g.y) * u.y);
     }
+}
+
+// A block owns a tile of one token column. A pair never straddles a column.
+// Strides in paired elements support packed gate/up and the padded PLE multiplier.
+template <int Pairs>
+__global__ void
+gelu_tanh_mul_kernel(const Bf16PairPack<Pairs>* __restrict__ gate, std::int64_t gate_stride,
+                     const Bf16PairPack<Pairs>* __restrict__ up, std::int64_t up_stride,
+                     Bf16PairPack<Pairs>* __restrict__ out, int width, int columns) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= width) return;
+    for (std::int64_t col = blockIdx.y; col < columns; col += gridDim.y) {
+        const auto g = gate[col * gate_stride + row];
+        const auto u = up[col * up_stride + row];
+        Bf16PairPack<Pairs> result;
+#pragma unroll
+        for (int j = 0; j < Pairs; ++j) {
+            const float2 a = __bfloat1622float2(g.pair[j]);
+            const float2 b = __bfloat1622float2(u.pair[j]);
+            result.pair[j] = __floats2bfloat162_rn(gelu_tanh(a.x) * b.x, gelu_tanh(a.y) * b.y);
+        }
+        out[col * width + row] = result;
+    }
+}
+
+void launch_gelu_tanh_mul(const void* gate, std::int64_t gate_stride, const void* up,
+                          std::int64_t up_stride, Tensor& out, cudaStream_t stream) {
+    const int row_pairs = out.ne[0] / 2;
+    const int tokens    = out.ne[1];
+    if (tokens == 0) return;
+    constexpr int threads = 128;
+    const int blocks_y    = tokens < 65535 ? tokens : 65535;
+    const auto addresses  = reinterpret_cast<std::uintptr_t>(gate) |
+                           reinterpret_cast<std::uintptr_t>(up) |
+                           reinterpret_cast<std::uintptr_t>(out.data);
+    bool packed = (addresses & 7) == 0 && (row_pairs | up_stride | gate_stride) % 2 == 0 &&
+                  row_pairs >= threads * 2;
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 75
+    // NINFERNO-SPECIAL(arch:sm70): one pair per thread sustains more bandwidth
+    // on Volta outside L2. Recheck if the load width or math changes.
+    packed = packed && out.numel() < 2 * 1024 * 1024;
+#elif defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 80
+    // NINFERNO-SPECIAL(arch:sm75): Turing benefits from more independent
+    // lanes on short grids. Recheck if the load width or math changes.
+    packed = packed && out.numel() >= 128 * 1024;
+#endif
+    if (packed) {
+        const dim3 grid((row_pairs / 2 + threads - 1) / threads, blocks_y);
+        gelu_tanh_mul_kernel<2><<<grid, threads, 0, stream>>>(
+            static_cast<const Bf16x4Pack*>(gate), gate_stride / 2,
+            static_cast<const Bf16x4Pack*>(up), up_stride / 2, static_cast<Bf16x4Pack*>(out.data),
+            row_pairs / 2, tokens);
+    } else {
+        const dim3 grid((row_pairs + threads - 1) / threads, blocks_y);
+        gelu_tanh_mul_kernel<1><<<grid, threads, 0, stream>>>(
+            static_cast<const Bf16PairPack<1>*>(gate), gate_stride,
+            static_cast<const Bf16PairPack<1>*>(up), up_stride,
+            static_cast<Bf16PairPack<1>*>(out.data), row_pairs, tokens);
+    }
+    CUDA_CHECK(cudaGetLastError());
 }
 
 __global__ void scale_bf16_kernel(__nv_bfloat162* __restrict__ x, float scale,
@@ -947,14 +988,9 @@ void gelu_tanh_mul(const Tensor& gate_up, Tensor& out, cudaStream_t stream) {
     require_bf16_matrix(out, width, tokens, op, "out");
     require_bf16_matrix(gate_up, 2 * width, tokens, op, "gate_up");
     require(!extents_overlap(gate_up, out), "gelu_tanh_mul: out must not overlap gate_up");
-    const std::int64_t pairs = static_cast<std::int64_t>(width) * tokens / 2;
-    const int threads        = 256;
-    const std::int64_t want  = (pairs + threads - 1) / threads;
-    const int blocks         = static_cast<int>(want < 4096 ? want : 4096);
-    gelu_tanh_mul_kernel<<<blocks, threads, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(gate_up.data), static_cast<__nv_bfloat16*>(out.data),
-        width, pairs);
-    CUDA_CHECK(cudaGetLastError());
+    launch_gelu_tanh_mul(gate_up.data, width,
+                         static_cast<const __nv_bfloat16*>(gate_up.data) + width, width, out,
+                         stream);
 }
 
 void gelu_tanh_mul(const Tensor& gate, const Tensor& up, Tensor& out, cudaStream_t stream) {
@@ -970,6 +1006,12 @@ void gelu_tanh_mul(const Tensor& gate, const Tensor& up, Tensor& out, cudaStream
                     reinterpret_cast<std::uintptr_t>(t->data) % 4 == 0,
                 "gelu_tanh_mul: gate and up must be BF16 [I,T] with 4-byte aligned columns");
         require(!extents_overlap(*t, out), "gelu_tanh_mul: out must not overlap its inputs");
+    }
+    // A long thin or partially occupied column benefits from streaming
+    // across token boundaries. Short full tiles avoid per-lane division.
+    if (width >= 512 || (width % 256 == 0 && tokens <= 64)) {
+        launch_gelu_tanh_mul(gate.data, gate.nb[1] / 4, up.data, up.nb[1] / 4, out, stream);
+        return;
     }
     const std::int64_t pairs = static_cast<std::int64_t>(width) * tokens / 2;
     const int threads        = 256;

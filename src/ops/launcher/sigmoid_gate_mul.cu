@@ -30,6 +30,16 @@ void sigmoid_gate_mul_rows_launch(const Tensor& gate, Tensor& x, cudaStream_t st
         throw std::invalid_argument("sigmoid_mul: a strided gate needs 16-byte aligned rows");
     }
     const std::int64_t packs = x.numel() / 8;
+    // Require a full warp per column and a short grid.
+    if (gate.ne[0] >= 256 && gate.ne[1] <= 64 && packs <= 65536) {
+        constexpr int threads = 128;
+        const dim3 grid(div_up(gate.ne[0] / 8, threads), gate.ne[1]);
+        sigmoid_gate_mul_rows_short_kernel<<<grid, threads, 0, stream>>>(
+            static_cast<const Bf16x8Pack*>(gate.data), gate.nb[1] / 16,
+            static_cast<Bf16x8Pack*>(x.data), gate.ne[0] / 8);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     constexpr int kBlock     = 256;
     constexpr int kMaxGrid   = 4096;
     const int grid           = static_cast<int>(std::min<std::int64_t>(

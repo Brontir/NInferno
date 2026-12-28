@@ -5,6 +5,7 @@
 // Vectorized over bf16 pairs; included only by its launcher. See
 // docs/op-development.md §6 (no math approximation).
 
+#include "ops/common/bf16_vector.cuh"
 #include "ops/common/math.cuh"
 
 #include <cuda_bf16.h>
@@ -19,6 +20,21 @@ __device__ __forceinline__ __nv_bfloat162 silu_mul_pair(__nv_bfloat162 g, __nv_b
     const float r0 = silu(__low2float(g)) * __low2float(u);
     const float r1 = silu(__high2float(g)) * __high2float(u);
     return __floats2bfloat162_rn(r0, r1);
+}
+
+// Each thread takes one aligned 16-byte stripe in each plane. A column
+// stays within one row of the grid, even for packed gate/up projections.
+__global__ void silu_and_mul_packed_kernel(const Bf16x8Pack* gate, const Bf16x8Pack* up,
+                                           Bf16x8Pack* out, std::int64_t packs,
+                                           std::int64_t gate_stride, std::int64_t up_stride) {
+    const std::int64_t i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= packs) return;
+    const auto g = load_vec<Bf16x8Pack>(gate + blockIdx.y * gate_stride + i);
+    const auto u = load_vec<Bf16x8Pack>(up + blockIdx.y * up_stride + i);
+    Bf16x8Pack v;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) v.pair[j] = silu_mul_pair(g.pair[j], u.pair[j]);
+    store_vec(out + blockIdx.y * packs + i, v);
 }
 
 __global__ void silu_and_mul_scalar_kernel(const __nv_bfloat16* gate, const __nv_bfloat16* up,

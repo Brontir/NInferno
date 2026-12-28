@@ -1,13 +1,16 @@
 #include "ninferno/ops/vision_pos_embed.h"
 
 #include "ops/launcher/vision_pos_embed.h"
+#include "ops/common/tensor_checks.h"
 
 #include <stdexcept>
 
 namespace ninferno::ops {
 
-void vision_pos_embed_add(const Tensor& table, const Tensor& indices, const Tensor& weights,
-                          Tensor& x, cudaStream_t stream) {
+namespace {
+
+bool validate_position_inputs(const Tensor& table, const Tensor& indices, const Tensor& weights,
+                              const Tensor& x) {
     if (table.dtype != DType::BF16 || x.dtype != DType::BF16 || indices.dtype != DType::I32 ||
         weights.dtype != DType::FP32) {
         throw std::invalid_argument(
@@ -23,7 +26,7 @@ void vision_pos_embed_add(const Tensor& table, const Tensor& indices, const Tens
     if (x.ne[0] < 0 || x.ne[1] < 0 || table.ne[1] <= 0) {
         throw std::invalid_argument("vision_pos_embed_add: invalid dimensions");
     }
-    if (x.ne[0] == 0 || x.ne[1] == 0) { return; }
+    if (x.ne[0] == 0 || x.ne[1] == 0) { return false; }
     if (!table.is_contiguous() || !indices.is_contiguous() || !weights.is_contiguous() ||
         !x.is_contiguous()) {
         throw std::invalid_argument("vision_pos_embed_add: tensors must be contiguous");
@@ -32,7 +35,31 @@ void vision_pos_embed_add(const Tensor& table, const Tensor& indices, const Tens
         x.data == nullptr) {
         throw std::invalid_argument("vision_pos_embed_add: tensor data must be non-null");
     }
-    detail::vision_pos_embed_add_launch(table, indices, weights, x, stream);
+    return true;
+}
+
+} // namespace
+
+void vision_pos_embed_add(const Tensor& table, const Tensor& indices, const Tensor& weights,
+                          Tensor& x, cudaStream_t stream) {
+    if (validate_position_inputs(table, indices, weights, x)) {
+        detail::vision_pos_embed_add_launch(table, indices, weights, x, stream);
+    }
+}
+
+void vision_pos_embed_add_bias(const Tensor& table, const Tensor& indices, const Tensor& weights,
+                               const Tensor& bias, Tensor& x, cudaStream_t stream) {
+    constexpr auto op = "vision_pos_embed_add_bias";
+    require_shape(bias, x.ne[0], 1, 1, 1, op, "bias");
+    if (bias.dtype != DType::BF16) {
+        throw std::invalid_argument("vision_pos_embed_add_bias: bias must be BF16");
+    }
+    if (!validate_position_inputs(table, indices, weights, x)) { return; }
+    require_contiguous_nonnull(bias, op, "bias");
+    if (overlaps(x, bias) || overlaps(x, table) || overlaps(x, indices) || overlaps(x, weights)) {
+        throw std::invalid_argument("vision_pos_embed_add_bias: overlapping output");
+    }
+    detail::vision_pos_embed_add_bias_launch(table, indices, weights, bias, x, stream);
 }
 
 } // namespace ninferno::ops

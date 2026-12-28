@@ -1,6 +1,7 @@
 #include "ops/launcher/vision_pos_embed.h"
 
 #include "ops/common/math.h"
+#include "ops/launcher/add_bias.h"
 #include "ops/kernel/vision_pos_embed.cuh"
 #include "core/device.h"
 
@@ -57,6 +58,28 @@ void vision_pos_embed_add_launch(const Tensor& table, const Tensor& indices, con
         static_cast<const __nv_bfloat16*>(table.data),
         static_cast<const std::int32_t*>(indices.data), static_cast<const float*>(weights.data),
         static_cast<__nv_bfloat16*>(x.data), x.ne[0], x.ne[1], table.ne[1], n);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void vision_pos_embed_add_bias_launch(const Tensor& table, const Tensor& indices,
+                                      const Tensor& weights, const Tensor& bias, Tensor& x,
+                                      cudaStream_t stream) {
+    const auto addresses = reinterpret_cast<std::uintptr_t>(table.data) |
+                           reinterpret_cast<std::uintptr_t>(bias.data) |
+                           reinterpret_cast<std::uintptr_t>(x.data);
+    if ((x.ne[0] & 1) != 0 || (addresses & (alignof(__nv_bfloat162) - 1)) != 0) {
+        add_bias_launch(bias, x, stream);
+        vision_pos_embed_add_launch(table, indices, weights, x, stream);
+        return;
+    }
+    constexpr int block = 128;
+    const int pairs     = x.ne[0] / 2;
+    const dim3 grid(div_up(pairs, block), std::min(x.ne[1], 65535));
+    vision_pos_embed_add_bias_kernel<<<grid, block, 0, stream>>>(
+        static_cast<const __nv_bfloat162*>(table.data),
+        static_cast<const std::int32_t*>(indices.data), static_cast<const float*>(weights.data),
+        static_cast<const __nv_bfloat162*>(bias.data), static_cast<__nv_bfloat162*>(x.data), pairs,
+        x.ne[1]);
     CUDA_CHECK(cudaGetLastError());
 }
 
