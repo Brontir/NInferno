@@ -2286,6 +2286,62 @@ nor end-to-end inference gains follow from them.
 | RTX 4090 | 1.137× | 1.021× |
 | RTX 5070 Ti | 1.059× | 1.006× |
 | RTX 5090 | 1.051× | 1.013× |
+### WL47 through WL53. E4M3 pairs for FP32 dot products before SM80
+
+- **Regime.** FP8 rows with BF16 activations on Volta and Turing,
+  including Qwen3.8 dense projections. The SIMT and GEMV innermost
+  loops consume FP32 pairs. Without BF16 arithmetic the old path
+  builds an exact FP16 pair, widens it to FP32, rounds to software
+  BF16 and expands those bits back to FP32. Every finite E4M3 code
+  is exactly representable in FP16 and FP32, including subnormals
+  and signed zeros. Return the first FP32 pair directly. Preserve
+  the GEMV load ring, FMA order, row scales and epilogues.
+- **Discovery, frozen 27 Dec 2026.** WL47 predicted 0.60–0.90
+  of GEMV time before SM80 and a smaller effect on newer hardware.
+  Across four linear geometries and four same-K holdouts, repeated
+  and cycling weights, 1.649× on GV100 and 1.277× on RTX 2080 Ti.
+  On the seven newer devices the range was 0.997–1.020×.
+  WL48–52 tested exact token widths, deeper unrolling, a GEMV
+  substitution and the pair change on the plain and fused N34816
+  K5120 SIMT routes. Exact widths alone gave 1.138× on GV100
+  and 1.062× on RTX 2080 Ti. With the new pair widening, 1.718×
+  and 1.431×. The pair change alone did better at 1.758× and
+  1.459×. Retain the original schedule.
+- **WL53, frozen before fresh confirmation.** Change the shared
+  SIMT and GEMV pair conversion only below SM80. Predict 0.55–0.85
+  of time there. Keep at 1.05× aggregate with exact output bytes,
+  an intact guard and no repeatable regression over 2%. Check the
+  seven unchanged devices as controls. Against `be4cf0f8b`,
+  **1.4726×** over 50 changed cases, minimum 1.1765×. The 175
+  controls gave 1.0000×, minimum 0.9916×. This includes a real
+  difference between runs. On RTX 2080 Ti the first N14336 K5120
+  GEMV gave 1.543× and 1.117×. The minimum single-run ratio over
+  all changed cases was 1.110×.
+
+| Operator | Cases per GPU | GV100 | RTX 2080 Ti |
+| --- | ---: | ---: | ---: |
+| Linear, four GEMV and four SIMT | 8 | 1.602× | 1.353× |
+| Residual add | 5 | 1.619× | 1.289× |
+| Attention Q, K, gate, V | 1 | 1.491× | 1.363× |
+| GDN input | 4 | 1.555× | 1.435× |
+| GDN convolution and snapshot | 3 | 1.412× | 1.293× |
+| SwiGLU | 4 | 1.756× | 1.457× |
+
+- **Protocol.** Two isolated CUDA graph ABBA runs with ten samples
+  per arm, each preceded by an untimed replay. Within a run divide
+  the mean of the two baseline medians by the mean of the two new
+  medians. Aggregate ratios geometrically. Cycle matrices covering
+  at least 128 MiB of codes. A single gate/up matrix is larger
+  than that. All projected BF16 outputs and snapshot histories
+  matched. For fused SwiGLU T4, GV100 went from 514.05 to 286.59 us
+  and RTX 2080 Ti from 462.97 to 315.41 us. Counter profiles for
+  these older boards are unavailable.
+- **Decision.** Keep the pre-SM80 conversion inside the dot-product
+  decoder. The generic GEMM conversion and native BF16 routes are
+  unchanged. The production widening test compares both FP32 bit
+  patterns against CUDA's published FP16 pair conversion expanded
+  to FP32. All 64,516 finite pairs passed on GV100, RTX 2080 Ti
+  and RTX 4070 Ti. The converter excludes E4M3 NaN codes.
 
 ### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
 - **Process breach, stated first.** The tile was built and timed before this entry existed (codex

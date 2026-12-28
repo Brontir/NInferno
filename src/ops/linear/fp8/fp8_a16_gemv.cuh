@@ -75,7 +75,13 @@ __device__ __forceinline__ Fp8CodePack<Values> load_fp8_codes(const std::uint8_t
 }
 
 __device__ __forceinline__ float2 decode_fp8_e4m3x2(std::uint16_t storage) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    // Every finite E4M3 value is exact in FP16. The dot product
+    // needs FP32, so avoid a software round trip through BF16.
+    return __half22float2(e4m3x2_to_half2_bits(storage));
+#else
     return fp8_e4m3x2_to_float2(storage);
+#endif
 }
 
 template <int Values, int Rows, int AccumulatorChains>
