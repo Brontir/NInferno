@@ -80,7 +80,7 @@ CodedRows coded_rows(std::size_t rows, std::uint32_t seed) {
 // One case: B rows of `keys` positions each; W query columns a row at the last W positions.
 // coded: the attention reads one-byte row codes (--kv-dtype fp8).
 void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = false,
-              int heads = kHq) {
+              int heads = kHq, bool flat = false) {
     constexpr int kBatch = 2;
     const int t          = width * kBatch;
     const int capacity   = keys;
@@ -122,7 +122,8 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
     }
     // Selection.
     const auto q  = randoms(std::size_t(kIx) * kHix * t, seed + 3, -1.0F, 1.0F);
-    const auto hw = randoms(std::size_t(kHix) * t, seed + 4, -1.0F, 1.0F);
+    auto hw       = randoms(std::size_t(kHix) * t, seed + 4, -1.0F, 1.0F);
+    if (flat) std::fill(hw.begin(), hw.end(), 0.0F);
     std::vector<int> pos(t);
     for (int c = 0; c < t; ++c) pos[c] = keys - width + c % width;
     DeviceBuffer d_q = to_device_bf16(q), d_hw = to_device_bf16(hw), d_pos = to_device_i32(pos);
@@ -160,6 +161,7 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
         for (int i = 0; i < top_k; ++i) {
             const int s = sel[std::size_t(c) * top_k + i];
             if (i < want_count) {
+                if (flat) check(s == i, "lowest tied positions", c, s);
                 check(s > prev && s < n, "set order", c, s);
                 if (s >= 0 && s < n) in[s] = 1;
                 prev = s;
@@ -292,6 +294,7 @@ int main() {
     test_paired_index();
     run_case(40, 3, 64, 11U);       // every column sees at most top_k keys: all of them
     run_case(65, 1, 64, 13U);       // one key beyond the selection threshold
+    run_case(4097, 2, 2049, 29U, false, kHq, true); // ties spanning five tiles
     run_case(1025, 2, 1, 17U);      // a single winner across tiles
     run_case(700, 3, 64, 21U);      // top 64 of 698..700
     run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
