@@ -165,7 +165,8 @@ struct QkvParams {
 };
 
 // One warp per (token, head, q|k|v) vector; each lane holds pairs (i, i + D/2).
-__global__ void __launch_bounds__(kQkvWarps * 32) vision_qkv_kernel(QkvParams p) {
+__global__ void __launch_bounds__(kQkvWarps * 32)
+    vision_qkv_kernel(const __grid_constant__ QkvParams p) {
     const int warp = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
     const int lane = static_cast<int>(threadIdx.x & 31);
     if (warp >= p.tokens * p.heads * 3) { return; }
@@ -176,9 +177,13 @@ __global__ void __launch_bounds__(kQkvWarps * 32) vision_qkv_kernel(QkvParams p)
     const int d     = p.head_dim;
     const int half  = d / 2;
     const int quart = d / 4;
-    const __nv_bfloat16* x =
-        p.src[which] + static_cast<std::int64_t>(t) * p.src_stride[which] +
-        static_cast<std::int64_t>(h) * d;
+    const __nv_bfloat16* x = (which == 0   ? p.src[0]
+                              : which == 1 ? p.src[1]
+                                           : p.src[2]) +
+                             static_cast<std::int64_t>(t) * (which == 0   ? p.src_stride[0]
+                                                             : which == 1 ? p.src_stride[1]
+                                                                          : p.src_stride[2]) +
+                             static_cast<std::int64_t>(h) * d;
     float ss = 0.0F;
     for (int i = lane; i < d; i += 32) {
         const float v = __bfloat162float(x[i]);
@@ -187,12 +192,15 @@ __global__ void __launch_bounds__(kQkvWarps * 32) vision_qkv_kernel(QkvParams p)
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) { ss += __shfl_xor_sync(0xffffffffU, ss, o); }
     const float inv = rsqrtf(ss / static_cast<float>(d) + p.eps);
-    __nv_bfloat16* y = p.out[which] + (static_cast<std::int64_t>(t) * p.heads + h) * d;
+    __nv_bfloat16* y = (which == 0   ? p.out[0]
+                        : which == 1 ? p.out[1]
+                                     : p.out[2]) +
+                       (static_cast<std::int64_t>(t) * p.heads + h) * d;
     if (which == 2) {
         for (int i = lane; i < d; i += 32) { y[i] = __float2bfloat16(__bfloat162float(x[i]) * inv); }
         return;
     }
-    const __nv_bfloat16* w = p.weight[which];
+    const __nv_bfloat16* w = which == 0 ? p.weight[0] : p.weight[1];
     const float scale      = which == 0 ? p.q_scale : 1.0F;
     for (int i = lane; i < half; i += 32) {
         const float a    = __bfloat162float(x[i]) * inv * __bfloat162float(w[i]);
@@ -205,6 +213,63 @@ __global__ void __launch_bounds__(kQkvWarps * 32) vision_qkv_kernel(QkvParams p)
         sincosf(pos * freq, &s, &c);
         y[i]        = __float2bfloat16((a * c - b * s) * scale);
         y[i + half] = __float2bfloat16((b * c + a * s) * scale);
+    }
+}
+
+// Four adjacent heads share one set of Q/K rotations. The norm still
+// visits the original per-lane sequence, including the partial last warp.
+constexpr int kTileHeads = 4;
+
+template <int D>
+__global__ void vision_head_tile(const __grid_constant__ QkvParams p) {
+    constexpr int half = D / 2, quart = D / 4;
+    const int lane  = threadIdx.x & 31;
+    const int t     = blockIdx.x;
+    const int h     = blockIdx.y * kTileHeads + threadIdx.x / 96;
+    const int which = (threadIdx.x / 32) % 3;
+    __shared__ float2 rotation[half];
+    if (threadIdx.x < half) {
+        const int i      = threadIdx.x;
+        const int axis   = i < quart ? 0 : 1;
+        const int j      = i < quart ? i : i - quart;
+        const float pos  = static_cast<float>(p.positions[2 * t + axis]);
+        const float freq = powf(p.theta, -4.f * static_cast<float>(j) / static_cast<float>(D));
+        float s, c;
+        sincosf(pos * freq, &s, &c);
+        rotation[i] = make_float2(s, c);
+    }
+    const auto* x = p.src[which] + std::int64_t(t) * p.src_stride[which] +
+                    std::int64_t(h < p.heads ? h : 0) * D;
+    float ss = 0;
+    if (h < p.heads) {
+#pragma unroll
+        for (int i = lane; i < D; i += 32) {
+            const float v = __bfloat162float(x[i]);
+            ss += v * v;
+        }
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffU, ss, o);
+    const float inv = rsqrtf(ss / static_cast<float>(D) + p.eps);
+    __syncthreads();
+    if (h >= p.heads) return;
+    auto* y = p.out[which] + (std::int64_t(t) * p.heads + h) * D;
+    if (which == 2) {
+#pragma unroll
+        for (int i = lane; i < D; i += 32) y[i] = __float2bfloat16(__bfloat162float(x[i]) * inv);
+        return;
+    }
+    const auto* w     = p.weight[which];
+    const float scale = which == 0 ? p.q_scale : 1.f;
+#pragma unroll
+    for (int i = lane; i < half; i += 32) {
+        const float a  = __bfloat162float(x[i]) * inv * __bfloat162float(w[i]);
+        const float b  = __bfloat162float(x[i + half]) * inv * __bfloat162float(w[i + half]);
+        const float2 r = rotation[i];
+        // Match the generic kernel: round the sine term before
+        // the cosine FMA. An unconstrained sum can swap that order.
+        y[i]        = __float2bfloat16(__fmaf_rn(a, r.y, -__fmul_rn(b, r.x)) * scale);
+        y[i + half] = __float2bfloat16(__fmaf_rn(b, r.y, __fmul_rn(a, r.x)) * scale);
     }
 }
 
@@ -411,6 +476,29 @@ void gemma4_vision_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const T
     p.eps       = eps;
     p.theta     = theta;
     p.q_scale   = q_scale;
+    const auto tile = [&](auto kernel) {
+        const dim3 grid(tokens, (heads + kTileHeads - 1) / kTileHeads);
+        kernel<<<grid, kTileHeads * 96, 0, stream>>>(p);
+    };
+    if (heads <= 65535 * kTileHeads) {
+        switch (head_dim) {
+        case 64:
+            tile(vision_head_tile<64>);
+            return check_launch(op);
+        case 72:
+            tile(vision_head_tile<72>);
+            return check_launch(op);
+        case 80:
+            tile(vision_head_tile<80>);
+            return check_launch(op);
+        case 96:
+            tile(vision_head_tile<96>);
+            return check_launch(op);
+        case 128:
+            tile(vision_head_tile<128>);
+            return check_launch(op);
+        }
+    }
     const std::int64_t warps = std::int64_t(tokens) * heads * 3;
     const auto blocks        = static_cast<unsigned>((warps + kQkvWarps - 1) / kQkvWarps);
     vision_qkv_kernel<<<blocks, kQkvWarps * 32, 0, stream>>>(p);

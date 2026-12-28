@@ -8414,3 +8414,91 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Up to eight rows | 3840 | 18.793 | 14.636 | 1.284× | 0.993× | 3791 | 2 |
 | Four rows, eight KV heads | 384 | 13.640 | 10.962 | 1.244× | 1.004× | 372 | 0 |
 | Exactly 32 groups | 1920 | 18.103 | 14.313 | 1.265× | 0.956× | 1838 | 21 |
+
+### WFG06. Avoid per-thread parameter copies for Gemma 4 vision QKV
+- **Regime.** The general vision preparation kernel receives the three
+  strided pointers and lengths by value and selects one of them per warp.
+- **Law.** Taking the address of a dynamically indexed by-value parameter
+  can force each thread to materialize a local copy. Explicitly immutable
+  grid parameters let every warp read the same argument storage. No new
+  launch geometry or arithmetic, including on unusual dimensions.
+- **Frozen prediction.** The tiled WFG05 experiment moved from 1.02× to
+  7× with the parameter change. Predict 2–6× for the original warp kernel
+  alone at D=72 and 2304 patches. Compare WFG05 separately to this kernel.
+- **Acceptance.** Byte-for-byte Q/K/V on standard and unusual dimensions,
+  separate and packed projections, ≥1.05× on multiple generations without
+  repeatable losses above 3%.
+- **Extension.** Dense and Nemotron QKV have the same dynamically indexed
+  parameter arrays. Test this same qualifier without changing any position,
+  cache or normalization logic against the selected launch geometry of
+  be4cf0f8b. Predict 1.15–2.0× from launches over multiple rows, preserving
+  the represented cache payloads and scales. Include it here only if
+  supported by the same performance and exactness criteria.
+- **Single-patch control.** The qualifier alone at D=256, T=1 lost
+  7–8% on SM120. Select the Q/K/V parameter members with constant indices
+  in each branch to avoid indirect indexing as well. Expect 1.0–1.2×
+  at one patch, retaining large gains for full grids.
+- **Observed.** D=72, 16 heads, packed QKV. Both columns include all three outputs.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the original vision QKV warp kernel from be4cf0f8b. Last column
+  is the minimum ratio across all 88 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | 108 patches (μs) | A/B | 2304 patches (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 43.494 → 9.574 | 4.543× | 911.552 → 159.553 | 5.713× | 1.026× |
+| RTX 2080 Ti | 52.670 → 8.722 | 6.039× | 1134.462 → 156.915 | 7.230× | 1.042× |
+| RTX 3090 | 30.170 → 6.306 | 4.784× | 628.760 → 99.966 | 6.290× | 1.038× |
+| RTX 4060 Ti | 22.373 → 9.224 | 2.425× | 429.030 → 165.629 | 2.590× | 1.040× |
+| RTX 4070 Ti | 15.060 → 5.884 | 2.559× | 274.170 → 95.187 | 2.880× | 1.038× |
+| RTX 4070 Ti SUPER | 15.459 → 5.581 | 2.770× | 285.049 → 87.866 | 3.244× | 1.035× |
+| RTX 4090 | 10.854 → 3.891 | 2.789× | 183.886 → 46.219 | 3.979× | 1.036× |
+| RTX 5070 Ti | 12.537 → 4.993 | 2.511× | 221.146 → 79.690 | 2.775× | 1.051× |
+| RTX 5090 | 7.184 → 2.696 | 2.665× | 113.246 → 34.042 | 3.327× | 1.049× |
+
+- **Decision.** Mark the by-value plane arrays as immutable grid parameters. Select each source, stride, output and weight using constant member indices. This avoids materializing a private parameter copy for each thread. The arithmetic and grid stay unchanged for every supported head width. The same qualifier in dense QKV yielded only 0.975–1.003× over 75 local controls and was dropped. Checked both separate and packed projections, including D=32,68,256 and 13-head controls.
+
+### WFG05. Reuse 2-D rotation coefficients in Gemma 4 vision QKV
+- **Regime.** The 31B tower uses D=72 with 16 heads and packed QKV or
+  separate projections. Other variants may use D=64, 80, 96 or 128.
+- **Law.** The original warp computes power and trig once per Q or K
+  head, often twice per lane for D>64. Reuse a computed coefficient
+  across at least Q and K. Keep the 32-lane norm partition and original
+  FP32 frequency and rotation order.
+- **Frozen prediction.** 1.4–2.2× at D=72 over be4cf0f8b on pictures
+  above 100 patches, including 53b0e2023's corrected position order.
+- **Acceptance.** Match all three outputs bitwise on both separate and
+  packed projection strides, including nonstandard positions and grids.
+  Require ≥1.05× on multiple generations without repeated losses above
+  3% on enabled cases.
+- **First attempt.** Coefficient sharing alone reached only 1.022× on
+  2304 patches and lost 4% for one patch on RTX 4070 Ti. Dynamic indexing
+  into the by-value plane array may force per-lane copies. Try immutable
+  grid parameters and compare against an equally qualified generic kernel.
+  Predict 1.2–2.0× from avoiding copies, then 1.1–1.5× from sharing.
+- **Correction.** On SM120 the first tile changed the second rotation
+  output by up to 5 BF16 bit-pattern steps near cancellation. Disassembly
+  showed the tile fused the sine instead of the cosine term. Pin both
+  sums to the reference's sine multiplication followed by cosine FMA.
+  Expect unchanged performance and exact matches.
+- **Observed.** D=72, 16 heads, packed QKV. Both columns include all three outputs.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the optimized generic vision QKV warp kernel from WFG06. Last column
+  is the minimum ratio across all 70 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | 108 patches (μs) | A/B | 2304 patches (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 9.574 → 5.441 | 1.760× | 159.901 → 82.943 | 1.928× | 1.248× |
+| RTX 2080 Ti | 9.058 → 6.395 | 1.416× | 161.581 → 124.620 | 1.297× | 1.190× |
+| RTX 3090 | 6.621 → 4.004 | 1.654× | 100.096 → 55.680 | 1.798× | 1.216× |
+| RTX 4060 Ti | 9.327 → 4.807 | 1.940× | 165.600 → 76.690 | 2.159× | 1.008× |
+| RTX 4070 Ti | 5.880 → 3.072 | 1.914× | 95.061 → 44.143 | 2.153× | 1.015× |
+| RTX 4070 Ti SUPER | 5.566 → 3.123 | 1.782× | 87.750 → 41.081 | 2.136× | 1.147× |
+| RTX 4090 | 3.901 → 2.253 | 1.732× | 46.197 → 22.255 | 2.076× | 1.240× |
+| RTX 5070 Ti | 4.991 → 2.949 | 1.693× | 79.557 → 39.882 | 1.995× | 1.216× |
+| RTX 5090 | 2.730 → 2.256 | 1.210× | 34.084 → 17.695 | 1.926× | 1.105× |
+
+- **Decision.** Each tile handles four adjacent heads at a single position. Its warps reuse one set of sine and cosine values across both Q and K. The original reduction and normalization still run once per head. The generic WFG06 kernel handles other widths or head counts exceeding the Y grid. Explicit cosine FMA after the rounded sine product corrects the SM120 mismatch observed during development. This measures only the incremental gain above WFG06. Checked all three planes for separate and packed projections, including D=64,72,80,96,128 and untimed tail heads and large position IDs.
