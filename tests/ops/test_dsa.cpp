@@ -247,6 +247,9 @@ int main() {
     run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
     run_case(3000, 2, 2048, 51U, true); // --kv-dtype fp8: the build's one-byte row codes
+    // First selected row on the next 32-entry gather tile.
+    run_case(891, 5, 545, 61U);
+    run_case(891, 5, 545, 71U, true);
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;

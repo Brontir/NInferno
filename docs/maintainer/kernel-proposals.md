@@ -2271,3 +2271,58 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### NA15. Route sparse DSA gathers by live tile occupancy
+
+- Gap-map regime and counted law. Each sparse DSA row has a bounded front of matching keys. The launch duplicates control work and reissues selected metadata and scale lookups per tile. Jointly preload and reuse live descriptors or specialize the known extent.
+- Prediction before timing. 1.08–1.35x speedup for multi-tile DSA sparse attention. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Resolve the sparse tile's selected indices and page translations in parallel,
+broadcast each needed row within the warp and share that address between K
+and V. Transfer BF16 directly to padded shared rows with zero fill where
+async copy exists. FP8 keeps the same ordered scale and conversion.
+On synchronous targets the BF16 path retains the original load schedule
+because paged tails lost throughput with the tested alternatives.
+
+Exercise the same split policy as the public op, 1–384 columns, 4/8/12/16
+heads, both storage formats and 33–2048 selected keys. Include physical
+slot order, shuffled page tables and ragged pages with empty columns.
+Verify every split record including neutral records and final direct outputs.
+The short paged cases can still lose, especially when only a few lanes
+hold live indices. The table includes the unchanged BF16 control.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 960 | 102.761 | 101.067 | 1.017× | 0.957× | 132 | 166 |
+| 2080ti | 960 | 75.270 | 72.766 | 1.034× | 0.947× | 369 | 291 |
+| 3090 | 960 | 32.052 | 28.197 | 1.137× | 0.914× | 767 | 87 |
+| 4060ti | 960 | 33.784 | 29.766 | 1.135× | 0.918× | 775 | 74 |
+| 4070tis | 960 | 24.319 | 21.655 | 1.123× | 0.889× | 748 | 87 |
+| 4070ti | 960 | 27.663 | 24.302 | 1.138× | 0.901× | 774 | 91 |
+| 4090 | 960 | 18.106 | 16.477 | 1.099× | 0.913× | 645 | 120 |
+| 5070ti | 960 | 27.321 | 20.592 | 1.327× | 0.836× | 870 | 50 |
+| 5090 | 960 | 20.098 | 15.462 | 1.300× | 0.795× | 851 | 57 |
+| All | 8640 | 33.697 | 29.524 | 1.141× | 0.795× | 5931 | 1023 |
+| Multiple tiles per split | 6048 | 65.280 | 55.998 | 1.166× | 0.795× | 4576 | 456 |
+| One tile or less | 2592 | 7.202 | 6.630 | 1.086× | 0.878× | 1355 | 567 |
+| Page table | 5760 | 30.043 | 27.326 | 1.099× | 0.795× | 3569 | 847 |
+| Coded rows | 4320 | 36.115 | 32.523 | 1.110× | 0.899× | 3233 | 314 |
+| BF16 sync control | 960 | 80.737 | 80.746 | 1.000× | 0.947× | 3 | 389 |
