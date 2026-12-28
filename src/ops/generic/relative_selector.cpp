@@ -104,6 +104,8 @@ std::vector<RelativeCandidate> rank(const DeviceClass& d, const Problem& p, cons
                                     int tokens, int k_warps) {
     std::vector<RelativeCandidate> candidates;
     admitted(p, w, tokens, k_warps, [&](Route r) {
+        // No race holds the kernel of 4-bit activations, and no round takes it (w4a4_rule).
+        if (r.family == Family::W4a4Mma) return;
         const auto score = relative_score(d, p, tokens, r);
         if (score && std::isfinite(*score)) candidates.push_back({r, *score});
     });
