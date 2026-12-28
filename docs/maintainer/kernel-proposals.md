@@ -2375,3 +2375,37 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.924 → 1.540 | 1.249× | 3.620 → 2.401 | 1.508× | 1.229× |
 
 - **Decision.** Load the trunk tails and working token history from each immutable source slot while other CTAs copy the persistent plane to the destination. Same-slot copies return immediately. Preserve the existing requirement that a destination cannot overwrite a different sequence's source. Configurations with more than 65535 - 16 trunk layers use separate launches to respect the grid limit. Verify and speculative commit retain their own paths. An earlier stand-alone attempt to resize only the copy grid lost on same-slot calls and was discarded. Checked the entire persistent plane and working token, key and position buffers against a CPU layout oracle, same-slot, mixed and fully moved sequences, with and without tails.
+
+### WFX08. Bind prefill state metadata by value
+- **Regime.** The prefill branch knows the single sequence slot and
+  last two token IDs on the host. It launches a scalar setter before
+  state restore and a tiny H2D transfer before state storage.
+- **Law.** Pass the slot and token pair as CUDA kernel parameters.
+  Remove the setter, its workspace and the separate token upload.
+- **Frozen prediction.** 1.2–1.7× for the pair of restore and store
+  kernels including metadata transfers, at 0–16 QSA layers. Use a
+  pinned H2D control to avoid credit for pageable-host overhead.
+- **Acceptance.** Byte-identical token history, state plane and working
+  tails, at least 1.05× on multiple generations without reliable
+  losses above 3%.
+- **Observed.** Prefill state setup and storage, including metadata operations.
+  All active cells across both sweeps have a geometric mean of 3.057×.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the device scalar setter, #1855 state kernels and a pinned H2D copy. Last column
+  is the minimum ratio across all 10 timed cells including controls for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | 10 layers A1 (μs) | A/B | 16 layers A3 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 14.948 → 3.664 | 4.080× | 14.988 → 3.700 | 4.051× | 4.049× |
+| RTX 2080 Ti | 14.381 → 3.083 | 4.664× | 14.376 → 3.085 | 4.661× | 4.661× |
+| RTX 3090 | 5.807 → 2.809 | 2.067× | 5.755 → 2.815 | 2.045× | 2.044× |
+| RTX 4060 Ti | 4.732 → 2.176 | 2.175× | 4.734 → 2.178 | 2.173× | 2.173× |
+| RTX 4070 Ti | 13.107 → 2.149 | 6.097× | 13.314 → 2.158 | 6.171× | 5.972× |
+| RTX 4070 Ti SUPER | 4.932 → 2.208 | 2.234× | 5.028 → 2.256 | 2.229× | 2.219× |
+| RTX 4090 | 5.113 → 2.351 | 2.175× | 5.092 → 2.351 | 2.166× | 2.166× |
+| RTX 5070 Ti | 6.169 → 2.425 | 2.544× | 6.172 → 2.425 | 2.545× | 2.544× |
+| RTX 5090 | 6.180 → 2.405 | 2.570× | 6.179 → 2.437 | 2.536× | 2.535× |
+
+- **Decision.** Prefill already knows its slot and the last two context IDs on the host. Pass these values as launch parameters and remove the scalar setter, temporary device slot and small H2D upload. The timing includes the setter, restore, pinned eight-byte H2D copy and store in A, and the two state kernels in B. H2D overhead is platform dependent, particularly on the local RTX 4070 Ti under WSL. These are isolated metadata operations with no intervening model work. No end-to-end speedup is implied. Checked the entire persistent plane and working token, key and position buffers against a CPU layout oracle, both RoPE layouts and zero, one and several layers.

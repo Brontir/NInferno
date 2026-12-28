@@ -2149,7 +2149,6 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
     int t0          = 0;
     // Qwen4: host values the chunk's copies read (kept until the closing synchronize).
     std::vector<std::int32_t> ple_context_host;
-    std::int32_t ple_token_tail[2]  = {-1, -1};
     std::int32_t ple_committed_host = 0;
     for (; t0 < T;) {
         int len = std::min(chunk, T - t0);
@@ -2314,7 +2313,6 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 const std::int64_t stride = static_cast<std::int64_t>(q4state.conv_history.ne[0]) *
                                             q4state.conv_history.ne[1];
                 auto* conv = static_cast<float*>(q4state.conv_history.data);
-                auto* hist = static_cast<std::int32_t*>(q4state.token_history.data);
                 if (linear_state_source_slot_ != linear_state_destination_slot_) {
                     CUDA_CHECK(cudaMemcpyAsync(conv + stride * linear_state_destination_slot_,
                                                conv + stride * linear_state_source_slot_,
@@ -2323,11 +2321,9 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 }
                 // The sequence's token history and QSA tails from its slot (a restored or
                 // continued state brings its own), back after the chunk's commit.
-                Tensor state_slot = work_.alloc(DType::I32, {1});
-                ops::set_i32_scalar(state_slot, linear_state_destination_slot_, s);
                 const auto state_rows = qwen4_qsa_rows(len);
-                const auto* slot_ptr  = static_cast<const std::int32_t*>(state_slot.data);
-                qwen4_state_load(q4_state(), slot_ptr, state_rows.rows.table_rows, 1, s);
+                qwen4_prefill_state_load(q4state, linear_state_destination_slot_,
+                                         state_rows.rows.table_rows, s);
                 Qwen4PleCall call;
                 call.tokens.context    = static_cast<const std::int32_t*>(context.data);
                 call.state.data        = conv + stride * linear_state_destination_slot_;
@@ -2339,13 +2335,10 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 copy_from_host(&ple_committed_host, committed, s);
                 qwen4_forward(x, Phase::Prefill, tap, call, xh, &xf, &committed);
                 const std::size_t last = static_cast<std::size_t>(ngram) * (len - 1);
-                ple_token_tail[0]      = ple_context_host[last];
-                ple_token_tail[1]      = ngram > 1 ? ple_context_host[last + 1] : -1;
-                CUDA_CHECK(cudaMemcpyAsync(hist + 2 * linear_state_destination_slot_,
-                                           ple_token_tail, sizeof(ple_token_tail),
-                                           cudaMemcpyHostToDevice, s));
-                qwen4_state_store(q4_state(), slot_ptr, state_rows.rows.table_rows, 1,
-                                  state_rows.rows.rope_positions.ne[2], s);
+                qwen4_prefill_state_store(
+                    q4state, linear_state_destination_slot_, state_rows.rows.table_rows,
+                    state_rows.rows.rope_positions.ne[2], ple_context_host[last],
+                    ngram > 1 ? ple_context_host[last + 1] : -1, s);
             } else {
                 run_layers(x, Phase::Prefill, tap);
             }

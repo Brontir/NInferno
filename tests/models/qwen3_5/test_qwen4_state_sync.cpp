@@ -93,6 +93,16 @@ bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp, bool 
             }
         }
     }
+    if (!mtp) {
+        const auto row = to_device_i32({4});
+        Tensor table(row.p, DType::I32, {1});
+        ex::qwen4_prefill_state_store(state, 3, table, axes, 123, -1, device.stream);
+        CUDA_CHECK(cudaMemsetAsync(state.token_history.data, 0, tokens.size() * 4, device.stream));
+        ex::qwen4_prefill_state_load(state, 3, table, device.stream);
+        device.synchronize();
+        const auto prefill = from_device<std::int32_t>(state.token_history.data, tokens.size());
+        if (prefill[6] != 123 || prefill[7] != -1) return false;
+    }
     return true;
 }
 } // namespace

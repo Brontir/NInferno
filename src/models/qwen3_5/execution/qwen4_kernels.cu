@@ -38,12 +38,18 @@ struct SyncArgs {
     bool tokens_too;
     const std::int32_t* decode_tokens;
     const std::int32_t* source_slots;
+    int prefill_slot, last, prev;
 };
 
-template <bool Store, bool Split, bool Decode = false, bool Move = false>
+enum class SlotMode { Regular, Decode, Prefill };
+
+template <bool Store, bool Split, SlotMode Mode>
 __global__ void state_sync_kernel(SyncArgs a) {
-    const int b    = blockIdx.x;
-    const int slot = a.slots[b];
+    constexpr bool Prefill = Mode == SlotMode::Prefill;
+    constexpr bool Move    = !Store && Mode == SlotMode::Decode;
+    constexpr bool Advance = Store && Mode != SlotMode::Regular;
+    const int b            = blockIdx.x;
+    const int slot         = Prefill ? a.prefill_slot : a.slots[b];
     const int row  = a.rows[b];
     if (slot < 0) return;
     const int source = Move ? a.source_slots[b] : slot;
@@ -66,12 +72,12 @@ __global__ void state_sync_kernel(SyncArgs a) {
     auto* aux =
         reinterpret_cast<std::byte*>(a.plane + std::int64_t(source) * a.slot_stride + a.aux_offset);
     auto* aux_tokens = reinterpret_cast<std::int32_t*>(aux);
-    if constexpr (Decode) {
+    if constexpr (Advance) {
         // A single thread owns the old newest token and both stores, including
         // the working history of sequences whose cache row is inactive.
         if (blockIdx.y == 0 && threadIdx.x == 0) {
             auto* h         = a.tokens + 2 * slot;
-            const auto prev = h[0], last = a.decode_tokens[b];
+            const auto prev = Prefill ? a.prev : h[0], last = Prefill ? a.last : a.decode_tokens[b];
             h[0] = last;
             h[1] = prev;
             if (row >= 0) {
@@ -81,7 +87,7 @@ __global__ void state_sync_kernel(SyncArgs a) {
         }
     }
     if (row < 0) return;
-    if (!Decode && a.tokens_too && (!Split || blockIdx.y == 0) && threadIdx.x < 2) {
+    if (!Advance && a.tokens_too && (!Split || blockIdx.y == 0) && threadIdx.x < 2) {
         if constexpr (Store) {
             aux_tokens[threadIdx.x] = a.tokens[2 * slot + threadIdx.x];
         } else {
@@ -365,11 +371,10 @@ void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_
 
 namespace {
 
-template <bool Store, bool Decode = false, bool Move = false>
+template <bool Store, SlotMode Mode = SlotMode::Regular>
 void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
                 std::int32_t sequences, std::int32_t axes, bool mtp, cudaStream_t stream,
-                const std::int32_t* decode_tokens = nullptr,
-                const std::int32_t* source_slots  = nullptr) {
+                SyncArgs a = {}) {
     if (state.conv_history.data == nullptr || state.token_history.data == nullptr) {
         throw std::logic_error("Qwen4 state is unbound");
     }
@@ -378,9 +383,6 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
         throw std::invalid_argument("qwen4 state sync: I32 [B] rows and 1 or 3 axes expected");
     }
     const std::int32_t rows_n = state.tail_rows;
-    SyncArgs a{};
-    a.source_slots  = source_slots;
-    a.decode_tokens = decode_tokens;
     a.plane        = static_cast<float*>(state.conv_history.data);
     a.slot_stride  = std::int64_t(state.conv_history.ne[0]) * state.conv_history.ne[1];
     a.aux_offset   = std::int64_t(state.conv_history.ne[0]) * state.conv_rows;
@@ -399,13 +401,12 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
     // Distinct layers occupy disjoint key and position ranges. Block
     // zero also handles the token history, even without any tails.
     const int layers = std::clamp(a.layer_end - a.layer_begin, 1, 65535);
-    if constexpr (Move) {
-        state_sync_kernel<false, true, false, true>
-            <<<dim3(sequences, layers + 16), 256, 0, stream>>>(a);
+    if constexpr (!Store && Mode == SlotMode::Decode) {
+        state_sync_kernel<Store, true, Mode><<<dim3(sequences, layers + 16), 256, 0, stream>>>(a);
     } else if (layers > 1) {
-        state_sync_kernel<Store, true, Decode><<<dim3(sequences, layers), 256, 0, stream>>>(a);
+        state_sync_kernel<Store, true, Mode><<<dim3(sequences, layers), 256, 0, stream>>>(a);
     } else {
-        state_sync_kernel<Store, false, Decode><<<sequences, 256, 0, stream>>>(a);
+        state_sync_kernel<Store, false, Mode><<<sequences, 256, 0, stream>>>(a);
     }
     CUDA_CHECK(cudaGetLastError());
 }
@@ -452,6 +453,19 @@ void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
     CUDA_CHECK(cudaGetLastError());
 }
 
+void qwen4_prefill_state_load(Qwen4RuntimeState& state, std::int32_t slot, const Tensor& rows,
+                              cudaStream_t stream) {
+    state_sync<false, SlotMode::Prefill>(state, nullptr, rows, 1, 3, false, stream,
+                                         {.prefill_slot = slot});
+}
+
+void qwen4_prefill_state_store(Qwen4RuntimeState& state, std::int32_t slot, const Tensor& rows,
+                               std::int32_t axes, std::int32_t last, std::int32_t prev,
+                               cudaStream_t stream) {
+    state_sync<true, SlotMode::Prefill>(state, nullptr, rows, 1, axes, false, stream,
+                                        {.prefill_slot = slot, .last = last, .prev = prev});
+}
+
 void qwen4_decode_state_load(Qwen4RuntimeState& state, const std::int32_t* source,
                              const std::int32_t* destination, const Tensor& rows,
                              std::int32_t sequences, cudaStream_t stream) {
@@ -462,14 +476,15 @@ void qwen4_decode_state_load(Qwen4RuntimeState& state, const std::int32_t* sourc
         qwen4_state_load(state, destination, rows, sequences, stream);
         return;
     }
-    state_sync<false, false, true>(state, destination, rows, sequences, 3, false, stream, nullptr,
-                                   source);
+    state_sync<false, SlotMode::Decode>(state, destination, rows, sequences, 3, false, stream,
+                                        {.source_slots = source});
 }
 
 void qwen4_decode_state_store(Qwen4RuntimeState& state, const std::int32_t* slots,
                               const Tensor& rows, std::int32_t sequences, std::int32_t axes,
                               const std::int32_t* tokens, cudaStream_t stream) {
-    state_sync<true, true>(state, slots, rows, sequences, axes, false, stream, tokens);
+    state_sync<true, SlotMode::Decode>(state, slots, rows, sequences, axes, false, stream,
+                                       {.decode_tokens = tokens});
 }
 
 } // namespace ninferno::models::qwen3_5::execution
