@@ -332,10 +332,9 @@ void speculative_place_side_drafts(Tensor& verify_ids, Tensor& hidden,
                                                  stream);
 }
 
-void speculative_place_side_columns(Tensor& columns, const Tensor& lanes,
-                                    const Tensor& accepted_drafts, const Tensor& last_columns,
-                                    cudaStream_t stream) {
-    constexpr const char* op = "speculative_place_side_columns";
+namespace {
+
+void require_feature_lanes(const Tensor& columns, const Tensor& lanes, const char* op) {
     if (columns.data == nullptr || columns.dtype != DType::BF16 || columns.ne[0] <= 0 ||
         columns.ne[1] <= 0 || columns.ne[2] <= 0 || columns.ne[3] != 1 ||
         columns.nb[0] != static_cast<std::int64_t>(sizeof(std::uint16_t)) ||
@@ -349,6 +348,16 @@ void speculative_place_side_columns(Tensor& columns, const Tensor& lanes,
     if (batch > columns.ne[2]) {
         throw std::invalid_argument("speculative_place_side_columns: more rows than lanes");
     }
+}
+
+} // namespace
+
+void speculative_place_side_columns(Tensor& columns, const Tensor& lanes,
+                                    const Tensor& accepted_drafts, const Tensor& last_columns,
+                                    cudaStream_t stream) {
+    constexpr const char* op = "speculative_place_side_columns";
+    require_feature_lanes(columns, lanes, op);
+    const auto batch = lanes.ne[0];
     require_vector(accepted_drafts, DType::I32, batch, op, "accepted_drafts");
     require_vector(last_columns, DType::I32, batch, op, "last_columns");
     detail::speculative_place_side_columns_launch(columns, lanes, accepted_drafts, last_columns,
@@ -370,10 +379,11 @@ void proposal_remap_token_ids(Tensor& proposal_tokens, const std::int32_t* id_ma
     detail::proposal_remap_token_ids_launch(proposal_tokens, id_map, n, stream);
 }
 
-void speculative_place_scatter_hidden(Tensor& verify_ids, Tensor& hidden, const Tensor& accepted,
-                                      const Tensor& last_columns, const Tensor& destinations,
-                                      Tensor& selected, Tensor& store, cudaStream_t stream) {
-    constexpr const char* op = "speculative_place_scatter_hidden";
+namespace {
+
+void require_continuation(const Tensor& verify_ids, const Tensor& hidden, const Tensor& accepted,
+                          const Tensor& last_columns, const Tensor& destinations,
+                          const Tensor& selected, const Tensor& store, const char* op) {
     const auto rows = hidden.ne[0], cols = hidden.ne[1], batch = hidden.ne[2];
     require_matrix(verify_ids, DType::I32, cols, batch, op, "verify_ids");
     require_tensor3(hidden, DType::BF16, rows, cols, batch, op, "hidden");
@@ -382,8 +392,36 @@ void speculative_place_scatter_hidden(Tensor& verify_ids, Tensor& hidden, const 
     require_vector(destinations, DType::I32, batch, op, "destinations");
     require_matrix(selected, DType::BF16, rows, batch, op, "selected");
     require_matrix(store, DType::BF16, rows, store.ne[1], op, "store");
+}
+
+} // namespace
+
+void speculative_place_scatter_hidden(Tensor& verify_ids, Tensor& hidden, const Tensor& accepted,
+                                      const Tensor& last_columns, const Tensor& destinations,
+                                      Tensor& selected, Tensor& store, cudaStream_t stream) {
+    constexpr const char* op = "speculative_place_scatter_hidden";
+    require_continuation(verify_ids, hidden, accepted, last_columns, destinations, selected, store,
+                         op);
     detail::speculative_place_scatter_hidden_launch(verify_ids, hidden, accepted, last_columns,
                                                     destinations, selected, store, stream);
+}
+
+void speculative_place_scatter_features(Tensor& verify_ids, Tensor& hidden, const Tensor& accepted,
+                                        const Tensor& last_columns, const Tensor& destinations,
+                                        Tensor& selected, Tensor& store, Tensor& features,
+                                        const Tensor& lanes, cudaStream_t stream) {
+    constexpr const char* op = "speculative_place_scatter_features";
+    require_continuation(verify_ids, hidden, accepted, last_columns, destinations, selected, store,
+                         op);
+    require_feature_lanes(features, lanes, op);
+    if (features.ne[1] < hidden.ne[1] || lanes.ne[0] != hidden.ne[2] ||
+        features.nb[2] % sizeof(std::uint16_t) != 0) {
+        throw std::invalid_argument(
+            "speculative_place_scatter_features: incompatible feature lanes");
+    }
+    detail::speculative_place_scatter_features_launch(verify_ids, hidden, accepted, last_columns,
+                                                      destinations, selected, store, features,
+                                                      lanes, stream);
 }
 
 void speculative_select_scatter_hidden(const Tensor& hidden, const Tensor& selectors,

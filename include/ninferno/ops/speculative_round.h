@@ -369,6 +369,20 @@ void speculative_place_scatter_hidden(Tensor& verify_ids, Tensor& hidden, const 
                                       Tensor& selected, Tensor& store, cudaStream_t stream);
 
 /**
+ * Op: speculative_place_scatter_features
+ *
+ * As speculative_place_scatter_hidden, plus the same side move in each
+ * request's pending feature lane. The separate BF16 features [F,T,L] are
+ * contiguous within each lane, with a lane stride of at least F*T elements.
+ * The contiguous I32 lanes [B] are distinct indices in [0,L). Only column
+ * accepted[b] of lane lanes[b] can change. No workspace.
+ */
+void speculative_place_scatter_features(Tensor& verify_ids, Tensor& hidden, const Tensor& accepted,
+                                        const Tensor& last_columns, const Tensor& destinations,
+                                        Tensor& selected, Tensor& store, Tensor& features,
+                                        const Tensor& lanes, cudaStream_t stream);
+
+/**
  * Op: speculative_select_scatter_hidden
  *
  * selected[:,b] = hidden[:,selectors[b],b]

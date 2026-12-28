@@ -286,6 +286,40 @@ void speculative_place_scatter_hidden_launch(Tensor& verify_ids, Tensor& hidden,
     });
 }
 
+void speculative_place_scatter_features_launch(Tensor& verify_ids, Tensor& hidden,
+                                               const Tensor& accepted, const Tensor& last_columns,
+                                               const Tensor& destinations, Tensor& selected,
+                                               Tensor& store, Tensor& features, const Tensor& lanes,
+                                               cudaStream_t stream) {
+    const auto bases = reinterpret_cast<std::uintptr_t>(hidden.data) |
+                       reinterpret_cast<std::uintptr_t>(selected.data) |
+                       reinterpret_cast<std::uintptr_t>(store.data) |
+                       reinterpret_cast<std::uintptr_t>(features.data);
+    constexpr int pack = sizeof(uint4) / sizeof(__nv_bfloat16);
+    if (bases % alignof(uint4) != 0 || hidden.ne[0] % pack || features.ne[0] % pack ||
+        features.nb[2] % alignof(uint4) != 0) {
+        speculative_place_scatter_hidden_launch(verify_ids, hidden, accepted, last_columns,
+                                                destinations, selected, store, stream);
+        speculative_place_side_columns_launch(features, lanes, accepted, last_columns, stream);
+        return;
+    }
+    constexpr int block = 128;
+    const int width     = hidden.ne[0] / pack;
+    // The feature pitch can span more columns than this verification window.
+    const std::int64_t pitch = features.nb[2] / static_cast<std::int64_t>(sizeof(uint4));
+    const SpeculativeFeatureLanes<uint4> extra{static_cast<uint4*>(features.data),
+                                               static_cast<const std::int32_t*>(lanes.data), pitch,
+                                               features.ne[0] / pack, div_up(width, block)};
+    const dim3 grid(extra.first_block + div_up(extra.rows, block), hidden.ne[2]);
+    speculative_place_scatter_hidden_kernel<uint4, true><<<grid, block, 0, stream>>>(
+        static_cast<std::int32_t*>(verify_ids.data), static_cast<uint4*>(hidden.data),
+        static_cast<const std::int32_t*>(accepted.data),
+        static_cast<const std::int32_t*>(last_columns.data),
+        static_cast<const std::int32_t*>(destinations.data), static_cast<uint4*>(selected.data),
+        static_cast<uint4*>(store.data), width, hidden.ne[1], extra);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void speculative_select_scatter_hidden_launch(const Tensor& hidden, const Tensor& selectors,
                                               const Tensor& destinations, Tensor& selected,
                                               Tensor& store, cudaStream_t stream) {

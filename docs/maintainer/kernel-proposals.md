@@ -2348,3 +2348,43 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 156 | 2.05 | 1.15 | 1.543 | 1.792 | 1.938 | 1.321 |
 | 5070 Ti | 156 | 1.85 | 1.11 | 1.361 | 1.661 | 1.753 | 1.203 |
 | 5090 | 156 | 1.89 | 1.16 | 1.371 | 1.636 | 1.738 | 1.263 |
+
+### WS46. Relocate a DFlash2 side feature inside the continuation grid
+
+- **Regime and law.** Qwen DFlash2 side acceptance writes a verify ID, hidden
+  and continuation buffers and then moves an independent BF16 feature column.
+  The second source uses request-to-lane indirection and a padded lane pitch.
+  When all views admit 16-byte copies, assign additional x tiles of the same
+  launch to the feature lane. Keep the two original launches on incompatible
+  alignments. Qwen MTP has no feature sink and stays on WS45.
+- **Prediction (frozen 2026-12-28).** Against WS45 plus WS18's side column kernel,
+  0.40–0.85 at D=1024–8192, F=1–6 times D, B=1–8 and T=4–16. Require >=1.05x per
+  target. Include repeated and differing selections across requests, pitched
+  lanes and nonidentity indices. Exact feature contents, hidden columns, IDs,
+  stored and selected continuations and guards. Misaligned and odd cases are
+  controls with no consistent >2% outside loss.
+
+- **GPU A/B.** WS45 plus WS18 feature copy vs fused. Two CUDA graph ABBA runs per board, 64
+  pairs or fused launches per graph, median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Seeded, synthetic BF16 bit
+  patterns. The CPU oracle checks IDs, source and destination columns, selected
+  and stored buffers, all indices and surrounding guards. These timings isolate
+  the two operations and do not measure end-to-end inference.
+- **Observed.** 1944/1944 target cells reached 1.05x.
+  Each board has 216 targets with D=1024–8192, F=1,3,6 times D, B=1,4,8 and
+  T=4,8,16. Full, unchanged and mixed lists, reverse lane indices and a nine-column
+  pitch gap for B=4. Also 25 controls with misaligned bases, pitch, odd widths and
+  larger batches. Verify feature lanes, pitch gaps and their guard regions.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 216 | 3.42 | 1.82 | 1.564 | 1.874 | 2.450 | 0.995 |
+| 2080 Ti | 216 | 2.72 | 1.32 | 1.776 | 2.043 | 2.425 | 0.997 |
+| 3090 | 216 | 2.62 | 1.39 | 1.432 | 1.863 | 2.172 | 0.998 |
+| 4060 Ti | 216 | 2.02 | 1.07 | 1.337 | 1.879 | 2.296 | 0.997 |
+| 4070 Ti | 216 | 1.98 | 1.04 | 1.437 | 1.891 | 2.246 | 0.997 |
+| 4070 Ti Super | 216 | 2.08 | 1.09 | 1.561 | 1.887 | 2.236 | 0.999 |
+| 4090 | 216 | 2.21 | 1.17 | 1.500 | 1.901 | 2.077 | 0.999 |
+| 5070 Ti | 216 | 2.04 | 1.11 | 1.463 | 1.782 | 2.140 | 0.995 |
+| 5090 | 216 | 2.12 | 1.16 | 1.412 | 1.788 | 1.911 | 0.998 |
