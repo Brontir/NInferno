@@ -20,7 +20,7 @@ using Byte          = std::uint8_t;
 using Entry         = const Byte*;
 constexpr int kSlot = 64;
 
-void check(DeviceContext& device, int experts, bool pre) {
+void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
     const int slots = experts / 3;
     std::vector<Byte> source(kSlot * experts);
     for (std::size_t i = 0; i < source.size(); ++i) { source[i] = (i * 13 + i / kSlot) & 255; }
@@ -58,6 +58,26 @@ void check(DeviceContext& device, int experts, bool pre) {
         a.tables[b] = static_cast<const Entry*>(table.p) + 3 * b * experts;
         a.out[b]    = static_cast<Entry*>(output.p) + 3 * b * experts;
     }
+    DeviceBuffer refs, locations;
+    std::vector<Byte> expected_refs(experts);
+    if (cached) {
+        // An existing cache can stage a wide call without admitting new residents.
+        std::vector<int> location(experts, -1);
+        for (int e = 0; e < experts; e += 3) {
+            location[e] = e;
+            if (count[e]) { expected_refs[e] = 1; }
+        }
+        refs = DeviceBuffer(experts);
+        refs.fill();
+        locations        = to_device_i32(location);
+        a.cache.slots    = experts;
+        a.cache.slot_of  = static_cast<int*>(locations.p);
+        a.cache.ref      = static_cast<Byte*>(refs.p);
+        a.cache.bank[0]  = static_cast<Entry>(bank.p);
+        a.cache.bank[3]  = a.cache.bank[0] + 32;
+        a.cache.plane[0] = a.cache.plane[3] = kSlot;
+        a.cache.admit_assignments           = 0;
+    }
     if (pre) {
         moe::launch_prestage(a, static_cast<int*>(map.p), 4, device.stream);
     } else {
@@ -65,6 +85,9 @@ void check(DeviceContext& device, int experts, bool pre) {
     }
     device.synchronize();
 
+    if (cached && from_device<Byte>(refs, experts) != expected_refs) {
+        throw std::runtime_error("incorrect reference state after wide call");
+    }
     std::vector<int> misses, slot(experts, -1);
     for (int e = 0; e < experts; ++e) {
         if (e % 3 != 0 && (pre || count[e])) { misses.push_back(e); }
@@ -112,6 +135,7 @@ int main() {
         DeviceContext device;
         for (int e : {31, 128, 255, 256, 257, 384, 513, 1024}) {
             check(device, e, false);
+            check(device, e, false, true);
             check(device, e, true);
         }
     } catch (const std::exception& e) {

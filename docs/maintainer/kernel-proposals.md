@@ -2288,3 +2288,26 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   was only 1.036x on the combined target. Across all 4455 cells median was 1.041x
   (0.991–1.267x, 17 below parity, none repeatedly below 0.98x). Host plan checks
   passed. The protected scope is the plan kernel alone, without the following weight copy.
+
+### W3S08 (2026-12-28) — MoE parallel staging priority
+
+- **Regime.** Offloaded MoE, many distinct routed misses. Selection order determines
+  which experts enter scarce staging slots and how the CPU share divides.
+- **Counted law.** A single thread insertion-sorts all M misses, up to M(M-1)/2 ordered
+  comparisons and shifts. Evaluate the stable priority rank per distinct expert in
+  parallel, preserving descending assignment count then increasing ID and ignoring hits.
+- **Frozen gate.** Expect >2x at 32+ misses. Require >=1.05x group median there, no
+  repeated >2% control losses below threshold, exact staging destinations and weights
+  against a serial plan. Compare after compact prefix.
+- **Second freeze.** Parallel ranking followed by serial placement lost as much as 29%
+  with evenly routed 1024 experts. Remove that second walk where every miss can be
+  assigned independently (no CPU diversion or CLOCK admission). Each winning thread
+  publishes its own rank as the staging destination. Preserve the existing serial
+  algorithm elsewhere. Predict >=2x at 32+ independent misses with the same gates.
+- **Measured.** Four CUDA graph ABBA passes against W3S07 on nine GPUs. At 32+ independent
+  misses, all 765 cells exceeded 1.05x, median 4.394x. All 2484 independent plans reached
+  1.061–94.189x (median 1.724x). The outlier was 582.37 to 6.18 us on RTX 5090 when
+  serial insertion sorted 254 uneven misses. Even frequencies at 32+ misses gave 4.116x
+  median. Unchanged CPU and prestage controls measured 0.973–1.029x. Seven controls lost
+  >2% twice, none across all four passes. The host plan, counters, ordered slots and
+  output pointers matched exactly. No weight transfer or end-to-end speedup implied.
