@@ -205,6 +205,8 @@ __launch_bounds__(Block) __global__
     const int pairs             = d / 2;
     const int pairs_per_thread  = pairs / Block;
     const std::int64_t row_base = row * static_cast<std::int64_t>(pairs);
+    // With an exact pass count only the final pair per thread may be absent.
+    static_assert(!Add || Pitched);
     __nv_bfloat162 values[MaxPairsPerThread];
     // Neither the weight nor the gate depends on the sum of squares, so under Prefetch both
     // are issued in the same pass as x and the two trips to memory overlap instead of running
@@ -217,7 +219,8 @@ __launch_bounds__(Block) __global__
 #pragma unroll
     for (int k = 0; k < MaxPairsPerThread; ++k) {
         const int pair = static_cast<int>(threadIdx.x) + k * Block;
-        if (FinalCheck ? k+1 < MaxPairsPerThread || pair < pairs : (Ragged ? pair < pairs : k < pairs_per_thread)) {
+        if (FinalCheck ? k + 1 < MaxPairsPerThread || pair < pairs
+                       : (Ragged ? pair < pairs : k < pairs_per_thread)) {
             values[k] = rms_input<Add>(x, z, row_base + pair);
             if constexpr (Prefetch) {
                 weights[k] = weight[pair];
@@ -238,7 +241,8 @@ __launch_bounds__(Block) __global__
 #pragma unroll
     for (int k = 0; k < MaxPairsPerThread; ++k) {
         const int pair = static_cast<int>(threadIdx.x) + k * Block;
-        if (FinalCheck ? k+1 < MaxPairsPerThread || pair < pairs : (Ragged ? pair < pairs : k < pairs_per_thread)) {
+        if (FinalCheck ? k + 1 < MaxPairsPerThread || pair < pairs
+                       : (Ragged ? pair < pairs : k < pairs_per_thread)) {
             const float2 xf = __bfloat1622float2(values[k]);
             __nv_bfloat162 w_pair;
             __nv_bfloat162 z_pair{};

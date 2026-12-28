@@ -191,7 +191,7 @@ int main() {
     }
 
     int failures = 0;
-    for (int d : {512, 2048, 2880, 4096, 5120, 6656, 8192}) {
+    for (int d : {512, 2048, 2880, 4096, 5120, 5376, 6144, 6656, 7168}) {
         failures += run_sum(d, 1);
         failures += run_sum(d, 5);
     }

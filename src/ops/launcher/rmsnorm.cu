@@ -1,5 +1,6 @@
 // ninferno::ops - RMSNorm launcher: finite semantic dispatch over general row geometries.
 #include "ops/launcher/rmsnorm.h"
+#include "ninferno/ops/rmsnorm.h"
 
 #include "core/pdl.cuh"
 #include "ops/common/arch_limits.h"
@@ -174,7 +175,8 @@ void launch_pitched(const Tensor& x, const Tensor& weight, float eps, Tensor& ou
                     cudaStream_t stream, const Tensor* branch = nullptr) {
     constexpr auto plain = RmsEpilogue::Plain;
     const int d          = x.ne[0];
-    if (!aligned || d < 512 || d > 8192 || d % 2 || x.nb[2] % 4 || x.ne[2] > kMaxGridYZ) {
+    if (!aligned || d < 512 || d > (Add ? kRmsnormSumMaxWidth : 8192) || d % 2 || x.nb[2] % 4 ||
+        x.ne[2] > kMaxGridYZ) {
         if constexpr (Add) {
             throw std::invalid_argument("rmsnorm_sum: expected pair-aligned wide planes");
         } else {
@@ -194,14 +196,17 @@ void launch_pitched(const Tensor& x, const Tensor& weight, float eps, Tensor& ou
     const dim3 grid(x.ne[1], x.ne[2]);
     if constexpr (Add) {
         if (d > 5120) {
+            // The public op bounds the sum at seven passes. Only the
+            // final pass needs a per-thread check.
             const auto wide = [&]<int Passes>() {
                 rmsnorm_cta_bf16x2_kernel<plain, 512, Passes, true, 0, true, true, true, true>
                     <<<grid, 512, 0, stream>>>(src, gains, add, dst, d, pitch, eps);
             };
             const int passes = (d + 1023) / 1024;
-            if (passes == 6) wide.template operator()<6>();
-            else if (passes == 7) wide.template operator()<7>();
-            else wide.template operator()<8>();
+            if (passes == 6)
+                wide.template operator()<6>();
+            else
+                wide.template operator()<7>();
             return;
         }
     }

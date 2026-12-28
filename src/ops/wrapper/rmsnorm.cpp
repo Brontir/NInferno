@@ -93,8 +93,8 @@ void rmsnorm_sum(const Tensor& x, const Tensor& branch, const Tensor& weight, fl
                  Tensor& out, cudaStream_t stream) {
     constexpr auto op = "rmsnorm_sum";
     const auto d      = x.ne[0];
-    if (d < 512 || d > 8192 || d % 2 || x.ne[1] <= 0 || x.ne[2] <= 0 || x.ne[2] > kMaxGridYZ ||
-        x.ne[3] != 1 || !(eps > 0) || !std::isfinite(eps)) {
+    if (d < 512 || d > kRmsnormSumMaxWidth || d % 2 || x.ne[1] <= 0 || x.ne[2] <= 0 ||
+        x.ne[2] > kMaxGridYZ || x.ne[3] != 1 || !(eps > 0) || !std::isfinite(eps)) {
         throw std::invalid_argument("rmsnorm_sum: invalid dimensions or epsilon");
     }
     require_same_shape(x, branch, "branch");

@@ -552,7 +552,7 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     ops::rmsnorm(residual, dw.layers.front().input_norm, eps, false, hn, s);
 
     const auto depth    = static_cast<std::int32_t>(k);
-    const bool sum_tail = !dc.dflash2 && h >= 512 && h <= 8192 && h % 8 == 0;
+    const bool sum_tail = !dc.dflash2 && h >= 512 && h <= ops::kRmsnormSumMaxWidth && h % 8 == 0;
     Tensor normed;
     const ops::AttentionHeadGeometry geometry{d, dc.query_heads, dc.kv_heads};
     const float scale = 1.0F / std::sqrt(static_cast<float>(d));
