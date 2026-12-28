@@ -1249,6 +1249,9 @@ int main() {
                 failures += run_padded_tail(g, 5, 2, invariant, seed++);
                 failures += run_padded_tail(g, 2, 1, invariant, seed++);
             }
+            // Both the physically padded and the partial final query tile.
+            failures += run_padded_tail(g, 7, 1, false, seed++);
+            failures += run_padded_tail(g, 7, 1, false, seed++, 0, true);
             // The final page is occupied exactly through its last row.
             failures += run_padded_tail(g, 4, 3, false, seed++);
             failures += run_padded_tail(g, 4, 3, false, seed++, 0, true);

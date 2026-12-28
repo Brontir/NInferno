@@ -695,7 +695,11 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 const int row    = chunk / RowChunks;
                 const int col    = chunk - row * RowChunks;
                 __nv_bfloat16* d = dst + row * D + ((col ^ (row & 7)) << 3);
-                if (row < valid_rows && row >= dead_rows) {
+                if constexpr (Partial && NINFERNO_HAS_CP_ASYNC) {
+                    const bool live    = row < valid_rows && row >= dead_rows;
+                    const auto* source = row_at(ring, own, live ? row : 0, D) + col * 8;
+                    cp_async_zfill<16, Cache::cg>(d, source, live ? 16 : 0);
+                } else if (row < valid_rows && row >= dead_rows) {
                     const __nv_bfloat16* source = row_at(ring, own, row, D) + col * 8;
                     if constexpr (Volta || kStagedF16) {
                         // Rounded to f16 once here, for every warp's MMA that reads it (Volta's
@@ -729,7 +733,11 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 unsigned char* d =
                     dst + row * D +
                     ((value_plane ? VDirect : KDirect) ? code_swizzle(row, col) : col) * 16;
-                if (row < valid_rows && row >= dead_rows) {
+                if constexpr (Partial && NINFERNO_HAS_CP_ASYNC) {
+                    const bool live = row < valid_rows && row >= dead_rows;
+                    cp_async_zfill<16, Cache::cg>(
+                        d, row_at(ring, own, live ? row : 0, D) + col * 16, live ? 16 : 0);
+                } else if (row < valid_rows && row >= dead_rows) {
                     cp_async<16, Cache::cg>(d, row_at(ring, own, row, D) + col * 16);
                 } else {
                     store_vec(d, make_int4(0, 0, 0, 0));
