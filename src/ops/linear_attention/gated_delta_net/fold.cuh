@@ -270,6 +270,33 @@ __device__ __forceinline__ float fold_sum(const float (&value)[kLaneRows], int l
     return one;
 }
 
+// With a common short extent, each warp can issue the complete record
+// before applying any transition. Each state row still rounds only once.
+template <class StateT, class Geometry, int T>
+__global__ void __launch_bounds__(kWarpSize* kNumWarps)
+    recurrent_short_fold_kernel(const __grid_constant__ FoldAccess<StateT, Geometry> access) {
+    static_assert(T == 1 || T == 2);
+    const RecurrentCoordinates coord = access.coordinates();
+    __align__(16) float state[kDvPerWarp][kQkPerLane];
+    load_state_tile(state, access.state_read_base(coord), coord);
+    const auto destination = access.state_write_base(coord);
+    RawQkLane keys[T];
+    RawGatePair gates[T];
+    Bf16x4Pack values[T];
+#pragma unroll
+    for (int t = 0; t < T; t++) {
+        keys[t]   = load_raw_qk_lane(access.key_ptr(coord, t), coord.dqk_base);
+        values[t] = load_vec<Bf16x4Pack>(access.value_ptr(coord, t) + coord.dv_base);
+        gates[t]  = access.load_gate(coord, t);
+    }
+    access.publish_final_conv_history(coord, T);
+#pragma unroll
+    for (int t = 0; t < T; t++) {
+        apply_gdn_transition<true>(state, keys[t].value, values[t], gates[t].g, gates[t].beta);
+    }
+    store_state_tile(state, destination, coord);
+}
+
 // Shared memory: the most accepted columns of a row times kFoldStageBytes.
 template <class StateT, class Geometry>
 __global__ void __launch_bounds__(kWarpSize* kNumWarps)

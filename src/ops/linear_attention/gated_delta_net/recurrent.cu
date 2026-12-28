@@ -201,6 +201,27 @@ void launch_replay_fold_with(const GdnReplayRecords& records,
     for (std::int32_t row = 0; row < active_rows; ++row) {
         columns = std::max(columns, static_cast<int>(rows.row[row].commit_columns));
     }
+    if (active_rows > 0 && (columns == 1 || columns == 2)) {
+        bool uniform = true;
+        int slots    = active_rows;
+        for (int i = 0; i < active_rows; ++i) {
+            const auto& r = rows.row[i];
+            uniform &= r.commit_columns == columns;
+            slots += r.source_state_slot != r.destination_state_slot;
+        }
+        // Budget half the cache for the active state. A large streaming
+        // working set erases the saving from removing the record stage.
+        const std::size_t head_bytes = kStateDim * kStateDim * sizeof(StateT);
+        const std::size_t capacity   = device_class().l2_bytes / (2 * head_bytes);
+        if (uniform && static_cast<std::size_t>(records.spec.layers) <=
+                           capacity / records.spec.value_heads / slots) {
+            const auto kernel = columns == 1 ? recurrent_short_fold_kernel<StateT, Geometry, 1>
+                                             : recurrent_short_fold_kernel<StateT, Geometry, 2>;
+            kernel<<<grid, block, 0, stream>>>(access);
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
+    }
     const std::size_t shared = static_cast<std::size_t>(columns) * kFoldStageBytes;
     recurrent_fold_kernel<StateT, Geometry><<<grid, block, shared, stream>>>(access);
     CUDA_CHECK(cudaGetLastError());

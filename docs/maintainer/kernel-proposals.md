@@ -1705,6 +1705,46 @@ producer.
 - **Superseded (24.12).** `select_warps` is gone: a short call routes by counting, in code an SM
   holds when the kernel starts (`moe_route_short.cuh`, DECISIONS 148).
 
+### CW260. Read uniform one- and two-column GDN replay records directly
+
+When the rows accept the same one or two columns, prefetch the keys, gate pairs and entire BF16
+value quartets per warp. Keep the final side-column mapping, slot bindings and convolution
+history. Use the same FP32 transition as direct recurrence. Limit this to an active source and
+destination state footprint within half of L2. This is a capacity estimate. Larger streaming
+states, mixed commit lengths, inactive rows and longer records keep the shared staging path.
+
+Byte checks cover every state and history buffer, including unused slots and distinct
+destinations. For two columns the second sweep reads the side column at the end of the record.
+The public test adds in-place, fork, identical-count and mixed-count rows. A trial at six and
+eight columns lost performance and was excluded. Large real layer counts often saturate memory
+bandwidth and do not give a material gain. No generation-level claim.
+
+Two warmed A/B/B/A CUDA Graph sweeps on generated records with FP32, BF16 and FP16 state. Median
+of seven replays per leg, 2 to 32 calls. The table covers one and two rows with distinct
+destinations at 1, 8 and 24 layers. The rejected row shows the unguarded candidate and is
+excluded from all target rows. Separate probes on eight GPUs exercised in-place state at 1, 8,
+24, 30 and 48 layers. Selected cases reached 1.236× (minimum 0.970×, 388 measurements). Bypassed
+experiments reached 1.031× (minimum 0.939×, 572 measurements). An additional forked-slot probe
+used 30 layers with 32 heads and 48 layers with 48 heads. All of these exceeded the capacity
+limit and retain the prior kernel. Bypassed experiments reached 1.024× (minimum 0.976×, 192
+measurements).
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 5.973 | 4.352 | 1.372× | 1.163× | 36/36 |
+| RTX 2080 Ti | 4.200 | 3.298 | 1.274× | 1.136× | 28/28 |
+| RTX 3090 | 3.625 | 2.713 | 1.336× | 1.141× | 36/36 |
+| RTX 4060 Ti | 6.697 | 5.344 | 1.253× | 1.004× | 96/100 |
+| RTX 4070 Ti | 5.803 | 4.574 | 1.269× | 1.055× | 116/116 |
+| RTX 4070 Ti SUPER | 5.959 | 4.698 | 1.268× | 1.074× | 116/116 |
+| RTX 4090 | 5.086 | 3.982 | 1.277× | 1.087× | 132/132 |
+| RTX 5070 Ti | 5.273 | 4.122 | 1.279× | 1.060× | 116/116 |
+| RTX 5090 | 5.450 | 4.273 | 1.275× | 1.029× | 159/164 |
+| All targets | 5.493 | 4.298 | 1.278× | 1.004× | 835/844 |
+| One column | 5.338 | 3.944 | 1.354× | 1.087× | 422/422 |
+| Two columns | 5.653 | 4.683 | 1.207× | 1.004× | 413/422 |
+| Rejected over budget | 69.697 | 65.978 | 1.056× | 0.965× | 410/1100 |
+
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
   (Qwen4-35B-A3B UD-Q4_K_M, 19.7 GiB of experts, on 12 GB cards; UD-IQ3_XXS, 13.6 GiB, on 24-32
