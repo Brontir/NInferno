@@ -35,9 +35,27 @@ void argmax_launch(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
         // step's graph with nothing running.
         const dim3 grid(static_cast<unsigned int>(tiled_blocks),
                         static_cast<unsigned int>(token_count));
-        argmax_tiled_atomic_kernel<<<grid, kArgmaxBlock, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(logits_slice.data),
-            static_cast<std::int32_t*>(out_slice.data), valid_rows, physical_rows);
+        const auto* src = static_cast<const __nv_bfloat16*>(logits_slice.data);
+        auto* dst       = static_cast<std::int32_t*>(out_slice.data);
+        // Fewer warps per tile improve throughput but lengthen a single tile's
+        // critical path. Keep the scalar reduction below 1,024 four-wide warps.
+        const bool wide    = static_cast<std::int64_t>(tiled_blocks) * token_count >= 256;
+        const auto address = reinterpret_cast<std::uintptr_t>(src);
+        // A single column has no next column to misalign.
+        const int stride = token_count == 1 ? 0 : physical_rows;
+        if (wide && stride % 4 == 0 && address % 8 == 0) {
+            argmax_tiled_atomic_kernel<4>
+                <<<grid, kArgmaxBlock / 4, 0, stream>>>(src, dst, valid_rows, physical_rows);
+        } else if (wide && stride % 2 == 0 && address % 4 == 0) {
+            argmax_tiled_atomic_kernel<2>
+                <<<grid, kArgmaxBlock / 2, 0, stream>>>(src, dst, valid_rows, physical_rows);
+        } else if (wide) {
+            argmax_tiled_atomic_kernel<4, true>
+                <<<grid, kArgmaxBlock / 4, 0, stream>>>(src, dst, valid_rows, physical_rows);
+        } else {
+            argmax_tiled_atomic_kernel<1, true>
+                <<<grid, kArgmaxBlock, 0, stream>>>(src, dst, valid_rows, physical_rows);
+        }
         CUDA_CHECK(cudaGetLastError());
     });
 }

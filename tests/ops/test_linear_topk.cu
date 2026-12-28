@@ -281,8 +281,7 @@ std::vector<int> test_columns() {
 }
 
 int verify_zero_ties(const FixtureWeight& fixture, const Tensor* id_map,
-                     const std::vector<std::int32_t>* host_map) {
-    constexpr int columns = 3;
+                     const std::vector<std::int32_t>* host_map, int columns) {
     DeviceBuffer hidden(static_cast<std::size_t>(kHidden) * columns * 2);
     hidden.fill(0);
     GuardedDeviceBuffer ids(kTopK * columns * 4), scores(kTopK * columns * 4);
@@ -390,7 +389,9 @@ int run_full(QType qtype, const char* profile, const DeviceBuffer& hidden,
                                       expected);
     }
     failures += graph_scratch.verify_guards("graph workspace tail");
-    failures += verify_zero_ties(fixture, nullptr, nullptr);
+    for (int columns : {3, 64, 128}) {
+        failures += verify_zero_ties(fixture, nullptr, nullptr, columns);
+    }
     return failures;
 }
 
@@ -466,7 +467,9 @@ int run_q4(const DeviceBuffer& hidden, const std::vector<double>& base_score) {
                                       base_score, expected);
     }
     failures += graph_scratch.verify_guards("graph workspace tail");
-    failures += verify_zero_ties(fixture, &map_tensor, &host_map);
+    for (int columns : {3, 64, 128}) {
+        failures += verify_zero_ties(fixture, &map_tensor, &host_map, columns);
+    }
     if (from_device<std::int32_t>(map.p, host_map.size()) != host_map) {
         std::cerr << "linear_topk modified id map\n";
         ++failures;

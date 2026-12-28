@@ -603,6 +603,9 @@ int main() {
             return 77;
         }
         int failures = 0;
+        // The last of 33 producer groups has five valid logits and eleven padding
+        // slots. A second level must merge that group with the other 32.
+        failures += test_projected_topk(33792, 32773, 3);
         failures += test_projected_topk(4096, 4096, 9);
         failures += test_projected_topk(5000, 4777, 18);
         failures += test_projected_topk(1024, 999, 130); // two column chunks

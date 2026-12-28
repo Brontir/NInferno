@@ -4838,6 +4838,387 @@ One sample on the 3090 during AY flagged software thermal slowdown at 55 C.
 No sample flagged hardware thermal slowdown. The shuffle fallback below sm_80
 has not been timed.
 
+### BT01. Narrow the projected head's 1,024-way local top sixteen
+
+- **Regime.** Qwen speculative top sixteen after a BF16 projection (linear_topk's
+  projected route, draft.cpp). No projection-gap-map row for the selection. One
+  CTA of 256 lanes for each 1,024 logits. The DFlash2 block uses 7–15 columns.
+- **Law.** In 7cb3dbc3d CUB BlockMergeSort sorts all 1,024 64-bit keys to keep 16.
+  Eight levels cross threads, each level handling all the discarded keys. A local
+  ID takes ten bits and the score takes sixteen. A lane can sort four 16-lane
+  lists in parallel and discard half of each pair after comparing against a
+  reversed list. Ten shuffle rounds for the lists plus two bitonic merges of
+  four rounds each and four more shared-memory levels of four rounds. At the
+  26–31 clocks a shuffle in isa_facts.json, this gives 884–1054 shuffle clocks
+  before overlap, plus four barriers. Shared scratch below 2 KiB. No new launch.
+- **Prediction, frozen 2026-12-27.** At 202048 or 248320 rows and 8–15
+  columns expect 0.30–0.80 times the original producer duration on the
+  GA10x, AD10x and GB20x boards. The launch dominates 16 and 1,024 row controls.
+- **Gate.** ABBA graph replays against 7cb3dbc3d, require at least 1.05x per target
+  geometry and board and no repeatable regression over 2% elsewhere. Require exact
+  64-bit keys against CPU ranking, including NaNs, signed zero, padding and ties.
+  Report only the local producer and the reduction after projection.
+
+### BT02. Merge the head's sorted candidate lists without a full sort
+
+- **Regime.** The Qwen speculative selector merges groups of 32 lists of 16 scores.
+  Q4 sliced-K writes an unordered list, other producers and merges write sorted ones.
+  No linear gap-map row covers the shared selection epilogue.
+- **Law.** The original 256-thread CUB block merge-sort sorts 512 keys on every
+  pass and again on the final CTA, even with 2 live lists. Given two descending lists,
+  the best sixteen are the pairwise maxima against the second in reverse order.
+  Sort the bitonic result with four 16-lane exchanges, then merge up to four more
+  levels. Each level drops half the keys. A 64-bit exchange needs two shuffles,
+  20 pairs of them on the critical path, versus eight full-block rounds that
+  include rank searches. For unordered input add ten comparison rounds in parallel
+  per list. The last CTA takes the groups' sorted lists and can skip empty levels.
+  No new memory outside the CTA, unchanged ticket and launch count.
+- **Prediction, frozen 2026-12-27.** Relative to 7cb3dbc3d at 8 and 15 columns
+  on GA10x, AD10x and GB20x, expect 0.30–0.80 times the original merge time for
+  sorted inputs at 128/198/243, 1,940 and 3,880 lists, and 0.45–0.95 for
+  unordered inputs at 8,192 lists. Include the ticket reset in both.
+- **Gate.** As BT01, over the complete merge, exact FP32 values and ids against an
+  independent partial sort. Test unsorted Q4, partial groups, and zero-filled tails.
+
+### BT03. Rescan only colliding stripes of a DFlash2 logit column
+
+- **Regime.** logits_top16 over Muse Glimmer's 202048 rows at 7–15 columns
+  (proposal AL, #1626) and 248077 live rows over 248320 at T=3.
+- **Law.** AL's variant 6 costs 116 instructions a row and 147 us at 202048 × 15.
+  Instead take one winner and one upper bound per 512-way stripe. At most 15
+  stripes can have a second row ahead of the sixteenth winner. With distinct
+  uniformly distributed rows the expected number of collisions is at most
+  120/512. Even the worst case rereads at most 15/512 of the rows. One warp
+  assigned to each of 16 stripe winners can recover the sixteen best of the
+  colliding stripe in order. A block-wide bitonic reduction finishes the call.
+  Allow 15–40 instructions per row for two maxima and address generation, plus
+  the two reductions and rescans. No extra launch or arena allocation.
+- **Prediction, frozen 2026-12-27.** Warm graph runs, GA10x, AD10x and GB20x.
+  Expect 0.20–0.70 of 7cb3dbc3d at the two long shapes (30–103 us for AL's 5090
+  fixture). At 16 to 1,024 rows, expect 0.15–0.60 of the 16 × 8 barrier selection.
+- **Gate.** ABBA as BT01. At least 1.05x on long shapes and no repeatable loss
+  above 2% on 16, 997, 4000, 131072 or adversarial peaks at stride 512. Require
+  exact ids and returned score bits against a CPU ranking. Include signed zeros,
+  infinity, all ties, padding and unaligned columns. No serving speed claim.
+
+### BT04. Direct argmax within one tile
+
+- **Regime.** Up to 512 BF16 rows, including reduced candidate heads. This is
+  the direct route left unchanged in AY. No claim that every head reaches it.
+- **Law.** Ten CTA barriers over two 512-element shared arrays reduce a single
+  full tile even for short columns. Use AY's one packed key, two warp reductions
+  and one barrier. Sixteen shared words replace 1,024. The removed nine barriers
+  cost at least 9 × 512 / 16 = 288 clocks at 16 threads per SM clock, before the
+  dependent loads and comparisons. Expect 0.45–0.90 of 7cb3dbc3d at 16, 128 and
+  512 rows on GA10x, AD10x and GB20x (frozen 2026-12-27).
+- **Gate.** As BT01, for the direct kernel at one and 16 columns. Exact ids
+  against CPU ordering and unchanged route above 512.
+
+### BT05. Finish top-k on the stream, without a ticket
+
+- **Regime.** The same partial lists as BT02. Launch the reduction to one list
+  with one more kernel in place of the ticket reset, keeping graph node count.
+  Save the ticket allocation, fences, atomic and broadcast on the tail CTA.
+- **Law.** BT02's smallest tested case still needs a memset node, a device
+  fence from each writing warp and an atomic round trip on the winning CTA.
+  For up to 32 lists no intermediate store is needed. Above this, the last
+  level reads the same number of lists as BT02 and the graph still has one
+  dependent node. A fourth merge level can be needed for more than 32,768
+  producer groups. Use the existing two buffers alternately.
+- **Prediction, frozen 2026-12-27.** At 128/198/243 groups expect 0.6–0.95
+  times BT02's time, 0.8–1.05 at 1940/3880/8192 on all five architectures.
+  Require BT02's original gate and at least 1.05x vs BT02 on the geometric
+  mean at 128/198/243 groups without a repeatable regression over 2%.
+  Compare all IDs and scores to the host partial sort, ABBA, T=8 and 15.
+
+### BT06. Compress a stripe's best two scores
+
+- **Regime.** BT03's BF16 scan. The Turing strided fixture kept only a 5%
+  gain versus AL. Ties are common in this fixture.
+- **Law.** The 64-bit max/min/max chain takes at least two compare and two
+  select instructions per operation. Within one stripe of 512-way interleaving,
+  16-bit offsets cover columns up to 33,554,432 rows. Pack a BF16 score and
+  the inverted offset into one unsigned word, reconstruct the full ID only
+  before the first top-sixteen merge. Keep the wide scan beyond this range.
+- **Prediction, frozen 2026-12-27.** ABBA vs BT03 at 202048 × 15 (random,
+  strided) and 248077 × 3. Expect 0.60–0.90 of its time on sm_70 to sm_89,
+  0.80–1.02 on sm_120. Require at least 5% gain at the former architectures
+  on the geometric mean of these three calls and no repeatable regression
+  over 2% elsewhere. BT03's controls and byte tests still apply.
+
+### BT07. Two logits per lane for the tiled argmax
+
+- **Regime.** AY's 512-row BF16 tile. The score transform and tie rule stay.
+  Pack aligned pairs of consecutive rows for columns with an even physical
+  stride. Keep the scalar single-tail load, and AY for unaligned columns.
+- **Law.** Half as many warps consume the same bytes and only one of every two
+  values reaches the warp max. One load per two logits cuts the load and
+  address issue in half, but data conversion still processes both and the
+  grid has the same number of CTA winners. No new scratch or launches.
+- **Prediction, frozen 2026-12-27.** ABBA vs AY, rows 131072, 202048 and
+  248077/248320. At C=1,2 expect 0.90–1.15 of AY, at C=8,16 and 128
+  0.75–0.98. Require exact ID on ties and tails, 1.05x or better on the
+  latter widths and no repeatable loss over 2% on either head, GA10x,
+  AD10x and GB20x. Reject the rule if the smaller grid loses the short case.
+
+### BT08. Fold the single-stripe top sixteen into the same reduction
+
+- **Regime.** Up to 512 rows, where BT06 loses up to 9% of BT03. Each lane
+  has at most one key. There can be no collision.
+- **Law.** Bypass the second maximum, the two shared arrays for runners and
+  finalists, and the two block barriers for detecting collisions. The same
+  sort and five half-warp merges suffice. Above one stripe keep BT06.
+- **Prediction, frozen 2026-12-27.** At 16, 128 and 512 rows by T=1 and 16,
+  expect 0.80–0.98 times BT06 on Volta through Blackwell. Require a geometric
+  mean speedup of 1.05x over BT06 on the six cases and no repeatable regression
+  over 2% on long heads. Exact scores and IDs, ABBA as BT03.
+
+### BT09. Four consecutive logits per lane for tiled argmax
+
+- **Regime.** BT07's even, aligned BF16 columns, where the head stride
+  allows a single 8-byte load. At C=1, latency can dominate issue rate.
+- **Law.** Halve the warp count and load instructions again. Four logits
+  still need four score transforms, and halving the block to four warps can
+  expose load latency. Keep the two-wide route as a control.
+- **Prediction, frozen 2026-12-27.** At C=8–128, 0.70–0.95 times BT07 on
+  GA10x, AD10x and GB20x. At C=1–2, 0.90–1.25. Require at least 1.05x over
+  BT07 on the wide cases and no repeatable loss over 2% at C=1–2 to
+  replace the latter there. ABBA, exact IDs, same three heads as BT07.
+
+### BT10. Direct argmax with only active warps
+
+- **Regime.** BT04's single tile up to 512 rows. With 16 rows, 15 of the
+  16 warps contribute only the empty key.
+- **Law.** With at most 32 logits, one warp max suffices. Through 128 logits,
+  four warps suffice. This saves the whole barrier on the first path and
+  three quarters of its warp issue on the second.
+- **Prediction, frozen 2026-12-27.** At C=1,16 expect 0.70–0.95 of BT04 at
+  16 rows, 0.85–1.0 at 128 and unchanged at 512, Volta through Blackwell.
+  Require a 1.05x geometric mean speedup on the changed cases and no
+  repeatable loss over 2%. Exact IDs and ABBA as BT04.
+
+### BT11. An aligned 16-byte argmax load
+
+- **Regime.** BT09's four-wide CTA can issue half as many loads with
+  eight-wide vectors, leaving two warps per tile. The physical stride
+  must be divisible by eight BF16 elements. The scalar tail stays.
+- **Law.** A 128-bit load fills a cache line with eight threads. Only
+  two warps reduce 512 scores, against four in BT09. The extra local
+  comparisons can lengthen the path of a single column.
+- **Prediction, frozen 2026-12-27.** At C=8–128, 0.80–1.05 times BT09 on
+  GA10x, AD10x and GB20x. At C=1–2, 0.95–1.30. Keep only with 1.05x
+  over BT09 on the wide cases and no repeatable regression over 2%.
+  ABBA and bitwise ID checks as BT09.
+
+### BT12. Striped tiled argmax without an alignment requirement
+
+- **Regime.** The odd physical stride control fell up to 12% behind AY when
+  lowering to one item with an atomic initial load. Pair and quad loads need
+  alignment. Four rounds with 128 threads cover the same 512 rows regardless
+  of the base address and column stride. Neighboring lanes read neighbors.
+- **Law.** A single tile issues four times as many warp loads as BT09 but
+  reduces the same number of warp winners. At fewer than 256 tiles retain
+  the scalar route. At one column keep the shorter two-wide reduction on
+  aligned heads because BT09 lost 3–5% on some one-column heads.
+- **Prediction, frozen 2026-12-27.** At 131069 live rows over 131073,
+  T=3–16, expect 0.60–0.90 of AY. Require 1.05x or better and exact IDs.
+  Check the 1–2 column controls and the 8–128 column cases of BT09 by ABBA.
+
+### BT13–15. M64 producer reductions
+
+- **Regime.** BT13 Q4 with a row-to-global-ID map, BT14 Q8 including its
+  two 64-row passes over 128 rows, BT15 row-scale FP8. Each producer warp
+  reduces 64 floats from the shared score tile, with up to 16 previous
+  winners in the Q8 case. Compare against 7cb3dbc3d, excluding the merge.
+- **Law.** Per warp, form four independent lists of 16 keys and reduce with
+  two bitonic merges followed by one optional merge with the previous
+  winners. About 10 + 4 + 5 (+ 4) compare rounds versus full warp sorting.
+  Removing the sort scratch shrinks the shared union only when its reduction
+  storage dominates. At K=5120 a short epilogue may not move the full time.
+- **Prediction, frozen 2026-12-27.** Q4, Q8 and FP8 at T=32,64,96,128,
+  AD10x and GB20x. Expect 0.88–1.02 times baseline per whole producer.
+  Require the geometric mean at least 1.05x on each changed type and no
+  repeatable loss over 2%. Check every partial key, including mapped IDs,
+  ties and masked rows, with paired graph timings. Reject arithmetic-only
+  savings if the full producer misses this gate.
+
+### BT16. Select the epilogue for M64 from tile geometry
+
+- **Regime.** BT13–15 lost up to 17% at Q8's 112 × 64 schedule and 3–4%
+  in the many-warp, small-column schedules. Keep the existing CUB epilogue
+  with a BF16 activation tile smaller than 16 KiB, or a two-pass producer.
+  Above that boundary, 64 or more columns share eight reducer warps. Issue
+  one pair of adjacent scores per lane and publish from sixteen lanes.
+- **Law.** With at least eight output columns per reducer warp, the cost of
+  sorting instead of pruning repeats eight or more times. Avoid extending the
+  already long critical path of small tiles. Use the same rule for all formats
+  and all architectures. The key and scratch type are selected at compile time.
+- **Prediction, frozen 2026-12-27.** At T=64,80,96,128 and T=88 (FP8) expect
+  0.80–0.99 times baseline on Ampere/Ada, 0.89–1.02 on Blackwell. Require
+  1.05x per changed format on the geometric mean across devices and no
+  repeatable loss over 2%. ABBA as BT13, with unchanged schedules as controls.
+
+### BT17. Overlap the atomic incumbent read with the tile reduction
+
+- **Regime.** BT12's low-grid control and one-column comparisons still
+  vary by 2–8% around AY. The final warp waits for the incumbent cell
+  after its block has already finished the maximum.
+- **Law.** Read the incumbent from lane zero before the local maximum.
+  One relaxed atomic load per block as before. A compare-exchange validates
+  the incumbent or returns a newer winner. The intervening tile reads and
+  warp reductions can overlap that first round trip. A stale incumbent can
+  cause an extra compare-exchange on the first launch.
+- **Prediction, frozen 2026-12-27.** At 997 × 3, 4000 × 8 and long heads
+  with one column, expect 0.80–1.02 times AY. Require exact IDs with stale
+  cells, at least 1.05x on long single-column heads and no repeatable loss
+  over 2% elsewhere against AY. Same ABBA controls as BT12.
+
+### BT18. Reuse Q4's mapped row IDs across reducer columns
+
+- **Regime.** BT16's Q4 at 80 columns lost 3.4% on a 5070 Ti, in line
+  with BT13. The short head has exactly 131072 rows, a multiple of 64.
+  Each reducer warp consumes the same two IDs per lane for every column.
+- **Law.** Read two consecutive warp spans of mapped IDs once before the
+  loop. With 8–16 columns per warp this saves 14–30 loads if the compiler
+  did not hoist the bounds-checked reads and eliminates the row predicate.
+  Apply only to the single-pass tiled reduction from BT16.
+- **Prediction, frozen 2026-12-27.** At T=64,80,96,128 expect 0.85–1.02
+  times the original Q4 producer on Ampere/Ada/Blackwell. Require BT16's
+  gate on this producer, including no repeatable regression over 2%.
+
+### BT19. Restrict BT16 to complete 32-column groups
+
+- **Regime.** BT18 left a repeatable 3% loss in Q4 at 80 columns. The
+  80-column schedule has ten lists per reducer warp, between groups of
+  four. Retain the old sort on partial groups for all formats, and on
+  architectures without native BF16 MMA, where BT16 averaged 1–3%.
+- **Law.** Keep BT16 where each reducer warp has two to four complete
+  groups of four lists. This restriction is an empirical guard from the
+  schedule sweep, not a causal account of the regression. Keep the
+  original Q4 addressing. No runtime host or model name is consulted.
+- **Prediction, frozen 2026-12-27.** At T=64,96,128 (88 instead of 96
+  for FP8's 96 × 128 schedule), expect 0.80–0.99 times baseline on native
+  BF16 MMA. Require 1.05x per changed format on the geometric mean across
+  devices and no repeatable loss over 2%. Check BT16 controls unchanged.
+
+### BT20. Scalar control for an unpaired single column
+
+- **Regime.** BT17 lost 8% on an odd-stride alternating single column
+  and 12% at 202048 × 1 on a V100, both repeated. With multiple columns
+  both the vector path and striped scan were substantially faster.
+- **Law.** A dependent local comparison plus the software warp max leaves
+  little room to hide the extra atomic retries. For one column use the
+  paired load only with a hardware warp max and an even physical stride.
+  Otherwise use the scalar route with the earlier read.
+- **Prediction, frozen 2026-12-27.** At 131069, 131072, 202048 and 248077
+  rows with one column, expect 0.85–1.02 times AY. Require no repeatable
+  loss over 2% in the controls, exact IDs on changing winners, and BT17's
+  speedup on long multi-column heads.
+
+### BT21. Test one-column quad loads with overlapped incumbent reads
+
+- **Regime.** BT20's scalar fallback still lost 4–9% against AY on
+  unpaired heads. A single column has no next column to misalign.
+- **Law.** BT09's four-wide control at one column predated the relaxed
+  atomic read overlap. BT17 may hide its longer dependency chain. Select
+  solely on the start pointer, the spacing between columns if any, and
+  the grid size. No generation test.
+- **Prediction, frozen 2026-12-27.** At one column expect 0.75–1.05
+  times AY on 131069, 131072, 202048, 248077. Require exact IDs with both
+  stable and changing winners and no repeatable regression over 2%.
+
+### BT01–21. A/B and decisions, 2026-12-27
+
+**Method.** Same GPU, same process and stream, baseline 7cb3dbc3d including
+AY. Compile the two production CUDA kernel and launcher bodies into separate
+namespaces. A small tensor adapter supplies the device addresses and extents
+for the isolated calls. ABBA, CUDA events, one warm graph replay per arm,
+then the median of seven replays of 12 calls each. For M64 the corresponding
+counts were five and two. Speedup is the sum of the two A medians divided
+by the sum of the two B medians. Inputs are synthetic at production dimensions.
+Each reported cell is a GPU, fixture and shape, not a separate optimization.
+
+**What survived.**
+
+- BT01 averaged 5.27× on the long 8–15-column fixtures, faster than the
+  1.25–3.33× forecast. Shared scratch is exactly 2 KiB. Each final key was
+  checked against an independent host partial sort.
+- BT02 averaged 2.45× on the 12 merge fixtures. BT05 added 1.36× over BT02
+  at 128–243 lists, including four cells below 1.05×. Keep BT05 and remove
+  the ticket, its reset and the workspace counter. At 32,769 groups the
+  old two-level limit cannot represent every finalist. Test the new path
+  against the CPU sort alone there, including a partial final list.
+- BT03 averaged 3.33× on heads with 202048 or more live rows. Its strided
+  2080 Ti case was only 1.051×. BT06 improved long scans but regressed
+  below 513 rows. BT08 restored that regime, averaging 1.135× over BT06.
+  Retain the wide scan beyond 33,554,432 rows, where a 16-bit stripe offset
+  no longer suffices. Test the 16 largest scores at the end of a 33,554,592-row column.
+- BT04 averaged 1.61×. At eight or more columns on long heads, BT07
+  averaged 1.69× over AY and BT09 added 1.40× over BT07. Keep the two-wide
+  path for a 4-byte alignment, the four-wide path for an 8-byte alignment,
+  BT12's striped loads otherwise. Keep the scalar path for fewer than 256
+  CTAs. BT10 gained only 4.2% on the short head geometric mean. BT11 lost
+  5.6% at 131072 × 1 on Ada. Both removed.
+- BT17 overlaps a relaxed atomic read with the reduction. A test alternating
+  the winning row on every launch exposed an 11% loss on GV100 at 202048 × 1
+  with two-wide loads. BT20's late-read scalar fallback still lost up to 9%.
+  BT21 removes the generation test: when there is no second column the stride
+  cannot misalign it. Include both stable and alternating inputs in the table.
+- BT13–15 removed full sorts but cost up to 17% on an entire Q8 producer.
+  BT16 removed the small tile regression. BT18 failed to fix Q4 at 80
+  columns on the 5070 Ti (0.970× and 0.973×). Reject BT18. BT19 changes
+  only native BF16 MMA, single-pass schedules with complete 32-column
+  groups and at least 16 KiB of BF16 activation tile. Keep the original
+  sort elsewhere, including the two-pass 128-row Q8 schedule. This is a
+  measured boundary. The 80-column regression has no proven cause.
+
+**Final speedups.** Geometric mean of individual comparisons per card.
+Projected is the 1,024-way selector after projection. Merge includes all
+levels, including the baseline reset. Logits is the entire DFlash2
+`logits_top16` kernel. Direct and tiled max are separate `argmax` regimes.
+Q4, Q8 and FP8 are the entire 5120-wide M64 producers, excluding the
+subsequent merge. Their changed schedules are 64, 96 and 128 columns
+(88 columns in the 96 × 128 FP8 schedule). A dash denotes no measured
+change in that cell.
+
+| GPU | Projected | Merge | Logits | Direct max | Tiled max | Q4 | Q8 | FP8 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Quadro GV100 | 3.52 | 2.77 | 4.36 | 1.56 | 1.40 | — | — | — |
+| 2080 Ti | 6.02 | 2.92 | 4.49 | 1.58 | 2.09 | — | — | — |
+| 3090 | 3.94 | 3.00 | 4.83 | 1.67 | 1.67 | 1.15 | 1.13 | 1.15 |
+| 4060 Ti | 4.19 | 3.25 | 4.77 | 1.65 | 1.91 | 1.13 | 1.10 | 1.11 |
+| 4070 Ti | 4.06 | 3.10 | 4.88 | 1.64 | 1.69 | 1.13 | 1.18 | 1.14 |
+| 4070 Ti SUPER | 3.92 | 3.06 | 4.59 | 1.63 | 1.67 | 1.13 | 1.19 | 1.16 |
+| 4090 | 3.63 | 2.79 | 4.77 | 1.58 | 1.38 | 1.15 | 1.17 | 1.15 |
+| 5070 Ti | 4.16 | 3.54 | 12.86 | 1.52 | 2.00 | 1.05 | 1.07 | 1.05 |
+| 5090 | 3.73 | 3.37 | 12.89 | 1.62 | 1.39 | 1.06 | 1.08 | 1.06 |
+
+**Examples on RTX 5090, microseconds per call.** The 202048 × 15 random
+BF16 fixtures took 39.535 → 7.864 for projected selection, 276.951 → 18.099
+for logits top sixteen and 8.368 → 4.123 for tiled argmax. At 128 columns
+the mapped Q4 producer took 1206.832 → 1118.752, Q8 2164.176 → 2013.664 and
+FP8 2059.752 → 1886.760. These scopes overlap: do not add them or infer
+end-to-end generation speed.
+
+Of 1,179 paired comparisons, 1,160 reached 1.05×. The projected selector
+passed 270/270, merge 108/108, logits 270/270, direct argmax 54/54 and
+tiled argmax 400/414. The latter includes 155/162 when the winning row
+changes at every replayed node. M64 passed 20/21 for Q4, 20/21 for Q8
+and 18/21 for FP8. All 63 changed M64 cells were faster. The two measured
+losses over 2% were the 4090's odd 131069-row head at one column, 0.978×
+stable and 0.975× alternating. A separate ABBA repeat returned 1.000×
+and 0.983×. The table keeps the first run. Treat this case as unresolved
+below the 5% improvement threshold.
+
+**Checks.** CPU partial sorting covers NaNs ranking with negative infinity,
+signed zero, tied IDs, padding, a single winning stripe, odd column strides,
+the 513-row boundary, sorted and unsorted partial lists, and tails. The M64
+timing harness compares all partial keys to the previous implementation.
+The correctness tests use the separate host oracles in `ninferno_argmax_test`,
+`ninferno_logits_top16_test`, `ninferno_dflash2_generic_routes_test` and
+`ninferno_linear_topk_test`. The latter also checks zero ties over 3, 64
+and 128 columns including mapped Q4 IDs. No timings are taken at dispatch.
+
 ### AM. The ring tile: a verify's weight read once, by every SM, to the end (PR B): built before its entry
 - **Regime.** A dense projection of a speculative round: 5 to 64 tokens (streams × (drafts + 1)), GGUF
   block formats, boards with `mma.sync` on int8 (sm_80 on).

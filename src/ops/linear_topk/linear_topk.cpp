@@ -128,8 +128,12 @@ void require_no_weight_overlap(const Weight& head, const Tensor& hidden,
                                const Tensor* logits = nullptr) {
     if (logits != nullptr) {
         // Projected: the whole stored matrix, whatever its planes.
-        const Tensor* tensors[]{&hidden, &candidate_ids, &candidate_scores, &scratch.partial_keys,
-                                &scratch.group_keys, &scratch.secondary_keys, &scratch.group_done,
+        const Tensor* tensors[]{&hidden,
+                                &candidate_ids,
+                                &candidate_scores,
+                                &scratch.partial_keys,
+                                &scratch.group_keys,
+                                &scratch.secondary_keys,
                                 logits};
         for (const Tensor* tensor : tensors) {
             if (overlaps(head.payload, head.payload_bytes, tensor->data, tensor->bytes())) {
@@ -153,7 +157,6 @@ void require_no_weight_overlap(const Weight& head, const Tensor& hidden,
                             &scratch.partial_keys,
                             &scratch.group_keys,
                             &scratch.secondary_keys,
-                            &scratch.group_done,
                             id_map};
     for (const Tensor* tensor : tensors) {
         if (tensor == nullptr) { continue; }
@@ -168,8 +171,7 @@ void require_scratch_nonoverlap(const Tensor& hidden, const Tensor& candidate_id
                                 const Tensor& candidate_scores, const Tensor* id_map,
                                 const detail::LinearTopKWorkspace& scratch) {
     const Tensor* live[]{&hidden, &candidate_ids, &candidate_scores, id_map};
-    const Tensor* work[]{&scratch.partial_keys, &scratch.group_keys, &scratch.secondary_keys,
-                         &scratch.group_done};
+    const Tensor* work[]{&scratch.partial_keys, &scratch.group_keys, &scratch.secondary_keys};
     for (const Tensor* lhs : live) {
         if (lhs == nullptr) { continue; }
         for (const Tensor* rhs : work) {

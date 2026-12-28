@@ -221,6 +221,16 @@ int main() {
     failures += run_case(202048, 202048, 9);
     failures += run_case(202048, 202048, 64);
     failures += run_case(200, 200, 3);
+    failures += run_case(16, 16, 9, true);
+    // One, two and four BF16 words per lane. The last vector crosses
+    // valid_rows and has one, two or three live entries.
+    for (const int physical : {131073, 131074, 131076}) {
+        for (const int valid : {131069, 131070, 131071}) {
+            failures += run_case(physical, valid, 9, true);
+        }
+        failures += run_case(physical, 131069, 1, true);
+        failures += nan_case(physical, 131071, 9, true);
+    }
     // Exactly one tile and the smallest final tile, both with an odd physical stride.
     failures += run_case(515, 512, 9, true);
     failures += run_case(515, 513, 9, true);
