@@ -923,6 +923,10 @@ int main() {
     failures += run_geglu_planes("geglu narrow slice", 384, 3, 1, 257);
     failures += run_geglu_planes("geglu pair-aligned slice", 514, 3, 1, 23);
     failures += run_geglu_planes("geglu packed slice", 1024, 3, 1, 23);
+    failures += run_residual_norm("residual_norm full single-vector boundary", 4096, 8, false, 1.f,
+                                  true, false, true);
+    failures +=
+        run_residual_norm("residual_norm two-branch update", 2560, 4, true, .25f, false, true);
     failures += run_residual_norm("residual_norm 26B after attention", 2816, 5, false, 1.0f, true);
     failures += run_residual_norm("residual_norm 26B GGUF router norm", 2816, 5, false, 1.0f, true,
                                   false, true);
