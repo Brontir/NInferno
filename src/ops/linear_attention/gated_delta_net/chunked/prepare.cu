@@ -113,21 +113,20 @@ __launch_bounds__(256, 2) void prepare_kernel(Arguments args, QkChunk* __restric
         }
     }
     __syncthreads();
-    if (tid < 32) {
-        const int c = lane & 15;
+    if (tid < kChunkSize) {
+        const int c = tid;
+        // Each lane owns its column. Only the unscaled values feed later rows.
+        float column[kChunkSize];
 #pragma unroll
         for (int r = 0; r < kChunkSize; ++r) {
             float value = r == c ? 1.0F : 0.0F;
 #pragma unroll
             for (int j = 0; j < r; ++j)
-                value = fmaf(-sm.lower[r * kChunkSize + j], sm.control.solve[square_index(j, c)],
-                             value);
-            if (lane < 16) sm.control.solve[square_index(r, c)] = value;
-            __syncwarp();
+                value = fmaf(-sm.lower[r * kChunkSize + j], column[j], value);
+            column[r]                            = value;
+            sm.control.solve[square_index(r, c)] = value * sm.beta[c];
         }
     }
-    __syncthreads();
-    sm.control.solve[square_index(row, tid & 15)] *= sm.beta[tid & 15];
     __syncthreads();
 
     const int chunks = chunk_count(args.tokens);
