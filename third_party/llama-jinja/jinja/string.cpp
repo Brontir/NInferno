@@ -27,6 +27,37 @@ std::size_t string::byte_size() const {
     return result;
 }
 
+bool string::empty() const {
+    return std::all_of(parts.begin(), parts.end(),
+                       [](const string_part& part) { return part.val.empty(); });
+}
+
+// The same bytes, wherever the two are cut into parts.
+bool string::equals(const string& other) const {
+    if (parts.size() == 1 && other.parts.size() == 1) return parts[0].val == other.parts[0].val;
+    std::size_t part = 0, offset = 0; // of the other string, where the comparison stands
+    for (const auto& left : parts) {
+        std::string_view text(left.val);
+        while (!text.empty()) {
+            while (part < other.parts.size() && offset == other.parts[part].val.size()) {
+                ++part;
+                offset = 0;
+            }
+            if (part == other.parts.size()) return false;
+            const std::string_view right = std::string_view(other.parts[part].val).substr(offset);
+            const auto count             = std::min(text.size(), right.size());
+            if (text.substr(0, count) != right.substr(0, count)) return false;
+            text.remove_prefix(count);
+            offset += count;
+        }
+    }
+    while (part < other.parts.size() && offset == other.parts[part].val.size()) {
+        ++part;
+        offset = 0;
+    }
+    return part == other.parts.size();
+}
+
 std::size_t string::length() const { return unicode::length(str()); }
 
 void string::hash_update(hasher& hash) const noexcept {

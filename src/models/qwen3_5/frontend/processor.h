@@ -142,14 +142,17 @@ struct EncodedChat {
 [[nodiscard]] std::size_t vision_patch_features(VisionStyle style) noexcept;
 [[nodiscard]] std::uint32_t vision_merge(VisionStyle style) noexcept;
 
+// kept: the runs of earlier prompts (EncodeOptions::kept).
 EncodedChat
 encode_rendered_chat(const text::TokenCodec& tokenizer, const RenderedChat& rendered,
-                     std::size_t maximum_tokens = std::numeric_limits<std::size_t>::max());
+                     std::size_t maximum_tokens = std::numeric_limits<std::size_t>::max(),
+                     text::EncodedRuns* kept    = nullptr);
 
 class Processor {
 public:
     Processor(const text::TokenCodec& tokenizer, const CompiledChatTemplate& chat_template,
-              ProcessorOptions options, std::shared_ptr<MediaPreprocessCache> media_cache);
+              ProcessorOptions options, std::shared_ptr<MediaPreprocessCache> media_cache,
+              text::EncodedRuns* kept = nullptr);
 
     [[nodiscard]] std::size_t count_tokens(std::vector<ChatMessage> messages,
                                            ChatRenderOptions render_options  = {},
@@ -165,6 +168,7 @@ private:
     const CompiledChatTemplate& chat_template_;
     ProcessorOptions options_;
     std::shared_ptr<MediaPreprocessCache> media_cache_;
+    text::EncodedRuns* kept_;
 };
 
 } // namespace ninferno::models::qwen3_5::frontend
