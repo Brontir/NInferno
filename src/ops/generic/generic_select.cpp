@@ -365,6 +365,13 @@ std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
     // its reading alone: not on Ampere (RTX 3060: +9 to +48 % at 12 to 32 tokens), and not on a K
     // of an odd count of superblocks, the last of whose pairs is half empty (RTX 4090, 8192x2816:
     // +2 to +11 %, where 2816x8192 is 2 to 20 % ahead).
+    // Nor on Ampere for a gate and an up matrix, on 8 bits either: twice the scales for one activation
+    // (RTX 3060, 12288x4096: +1 and +4 % at 24 and 32 tokens, where the plain calls are 9 to 21 %
+    // ahead; RTX 3090, Gemma 4 12B at eight requests: 1.8 % slower with them).
+    if (p.qtype == QType::NVFP4 && p.epilogue == Epilogue::SwiGlu &&
+        device_class().compute_capability() < 89) {
+        return std::nullopt;
+    }
     if (p.qtype == QType::NVFP4 && schedule == kRingExact &&
         (device_class().compute_capability() < 89 || p.k % 512 != 0)) {
         return std::nullopt;
