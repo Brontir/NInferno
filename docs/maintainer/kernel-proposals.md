@@ -3886,6 +3886,42 @@ profile uses a different kernel.
 | Three value heads per block | 24.611 | 17.674 | 1.393× | 0.997× | 126/138 |
 | Other active head counts | 16.256 | 11.563 | 1.406× | 1.054× | 184/184 |
 | Single-head controls | 5.381 | 5.376 | 1.001× | 0.957× | 4/836 |
+### W3L018. Correct a shared NVFP4 group reciprocal with an FMA residual
+
+Sixteen E2M1 input values divide by the same decoded
+E4M3 scale. Share its rounded reciprocal, estimate the
+quotient by multiplication, then correct the residual
+with two fused multiply-adds. Keep signed underflow
+and saturation results outside the decision interval.
+No algebraic replacement by an uncorrected reciprocal:
+it can change a midpoint code. Preserve the existing
+input divisor multiplication and group-scale encoding.
+Predict 1.15–1.5× on short and medium A4 packs, less on
+bandwidth-bound prompts. Test both SM120a boards, tile
+padding, every legal positive scale, every BF16 input
+pattern and FP32 neighbors of every E2M1 midpoint with
+both signs. Require exact codes, scales and guards and
+a group speedup ≥1.05× with no repeated loss over 2%.
+
+The first native tests gave 1.309× and 1.281× on
+the 5070 Ti and 5090. Keep the existing common
+decoder and packer and limit the change to the dense
+activation pack, leaving all other quantizers alone.
+Add an independent direct host oracle for every E4M3
+scale with positive and negative midpoint inputs and
+two adjacent FP32 multipliers. Expand the timing sweep
+to the ten registered widths and both TMA layouts.
+Include a separate nonfinite and extreme input pass.
+
+The native packer measured 1.295× across 728 active
+pairs on 5070 Ti and 5090 (lowest 0.996×) in two ABBA
+runs, median of nine CUDA Graph event samples per leg.
+All ten widths, all three scale layouts and sixteen
+additional extreme-input matrices matched byte for byte
+with guards. Each run also checked 8315748 combinations
+of scale and value, including 33 FP32 neighbors at each
+signed threshold, with no error. The new direct host
+oracle and the NVFP4 A4 linear test passed on 5070 Ti.
 
 ### AA. R8's pre-quantized activation laid group-major (#1248, PR #1348): built before its entry
 - **Regime.** R8 (the W4A8 / k-quant dp4a decode kernel) at verify widths T 2-8, where it reads
