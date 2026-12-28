@@ -2558,3 +2558,222 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | 4090 | 88 | 8.76 | 6.71 | 1.180 | 1.374 | 1.593 | 0.986 |
 | 5070 Ti | 0 | – | – | – | – | – | 0.987 |
 | 5090 | 0 | – | – | – | – | – | 0.979 |
+
+### WS39. Resolve greedy side drafts and token counts on one warp
+
+- **Regime and law.** The non-sparse greedy acceptance path scans the draft chain,
+  looks up a possible side token, clears the output and commits a prefix on one
+  thread. For at most 31 drafts, determine the first failed position and first
+  matching side with two ballots. Commit one token per lane and keep atomic updates
+  for repeated tokens. Longer K retains the original scalar algorithm.
+- **Prediction (frozen 2026-12-28).** Against WS25e and WS23d, 0.30–0.91 on raw
+  greedy rows with 4–31 drafts, K=1–3 as controls. Target both small-vocabulary
+  single-block and grouped launches. Exact padding, token counts, anchors, accepted
+  lengths, moved-from/to positions and last columns, including duplicate sides.
+  Require >=1.05x per target. Include longer rows and adjusted or sampled controls
+  with no consistent >2% outside loss.
+
+### WS37. Emit sparse greedy acceptance from already verified targets
+
+- **Regime and law.** Sparse speculative acceptance admits K=1–15 and B=1–8.
+  Every target before the first disagreement equals its draft. Read live targets
+  up through the terminal lane, ballot the first mismatch, shuffle its token to
+  the anchor lane, and publish the target prefix directly. Avoid the second target
+  lookup and second draft lookup. Preserve zero padding and extent clamping.
+- **Prediction (frozen 2026-12-28).** Against be4cf0f8b, 0.65–0.91 on raw greedy rows
+  with positive extents from one to fifteen. Require >=1.05x per target. Exact ids,
+  counts, lengths, accepted counts and anchors. Empty and invalid extents plus
+  the mixed-mode group route are controls, no consistent >2% outside loss.
+
+### WS37a. Verify shared greedy emission in the grouped fallback
+
+- **Regime and law.** WS37 measured 1.184–1.335x on 72 local direct acceptance
+  targets. The same warp routine can run in a mixed-mode speculative group. Compare
+  both forms from the same translation unit, including the latest WS25e and WS23d
+  group changes in both builds.
+- **Prediction (frozen 2026-12-28).** Same WS37 gates. Add both 202048 and 248077
+  token domains with raw, adjusted and positive-temperature groups. Treat all grouped
+  paths as controls. Check exact workspace and acceptance outputs.
+
+### WS37b. Limit target reuse to the direct acceptance kernel
+
+- **Regime and law.** Changing the shared helper gave 1.181–1.336x on all direct
+  4070 Ti targets but cost one grouped 248077-token raw greedy call 2.8% in both
+  trials. Inline the verified-prefix write only in the dedicated 1–8 warp launch
+  and retain the original grouped helper. Check both group layouts.
+- **Prediction (frozen 2026-12-28).** Same WS37 and WS37a gates. Require >=1.05x
+  throughout the 72 direct targets and no consistent >2% outside loss.
+
+### WS40. Simplify the full-vocabulary greedy group exit
+
+- **Regime and law.** WS39 sped up a small-vocabulary helper, but the grouped
+  verification kernels only improved in a subset of shapes and missed their gates.
+  Dense and Qwen DFlash pass a dynamic execution envelope, so even raw sparse rows
+  go through these grouped kernels. Fetch the row config before the extent gate.
+  A raw row only needs group zero of column zero. Defer side bounds and active-column
+  loads for other paths until after the raw exit.
+- **Prediction (frozen 2026-12-28).** Against WS25e and WS23d, 0.60–0.91 on raw
+  full-vocabulary groups at K>=4 and <=31, sparse or ordinary. Require >=1.05x per
+  target, exact acceptance and side metadata with repeated tokens, no consistent
+  >2% outside loss including positive and adjusted controls. Recheck actual callers.
+
+### WS40a. Resolve side acceptance on the raw group owner
+
+- **Regime and law.** WS40 improved sparse grouped calls by 1.215–1.429x on the 4070 Ti.
+  The side and duplicate-side cases on one-request launches still took 0.96–0.98 of
+  baseline. Let warp zero of the raw group owner use WS39's verified prefix and side
+  ballots. Leave the separate small-vocabulary and raw sparse-only envelope unchanged.
+- **Prediction (frozen 2026-12-28).** Same WS40 gates. Test both 248077 and 202048
+  grouped domains, many-row side lists, empty and full prefixes, token counts,
+  non-power-of-two batches and wider positive-temperature controls.
+
+### WS40b. Check intermediate batches and clipped side lists
+
+- **Regime and law.** WS40a reached 1.306–2.135x on 40 local ordinary grouped
+  targets and 1.214–1.427x on four grouped sparse targets. Include intermediate
+  batch sizes and clipped side lists, plus K=31/32 boundary checks.
+- **Prediction (frozen 2026-12-28).** Same WS40 gates. Keep both grouped route
+  comparisons paired with the original WS25e and WS23d dispatch.
+
+### WS40c. Keep the active extent independent of the early exit
+
+- **Regime and law.** WS40b reached 1.05x in 610/612 primary cells. Two sparse
+  Blackwell cells missed and seven positive or adjusted controls repeated below
+  0.98x on the 5090. Issue the extent load alongside the config. Also apply the
+  WS37 target-prefix reuse to grouped sparse acceptance now that idle CTAs exit
+  before the owner processes the request.
+- **Prediction (frozen 2026-12-28).** Same WS40b gates. Separate ordinary, sparse
+  and positive controls in the report. Compare the direct sparse path separately.
+
+### WS40d. Avoid loading side metadata in the sparse path
+
+- **Regime and law.** Fetching the extent for every ordinary CTA halved the
+  throughput of some positive GV100 workloads. Sparse proposals cannot have a
+  side list, so their end is exactly one past the extent. Eliminate the possible
+  dependent read of valid columns for sparse rows and restore the deferred load
+  on idle CTAs. Keep WS40c's direct verified target reuse.
+- **Prediction (frozen 2026-12-28).** Same WS40b gates and domains. Expect 0.60–0.91
+  of WS25e and WS23d on raw grouped rows. Include adjusted greedy ahead of top-K
+  and positive-temperature controls for both layouts. No per-card selection.
+
+### WS40e. Defer the ordinary extent to one consuming warp
+
+- **Regime and law.** WS40d restored the GV100 gains and reached every active
+  target on the eight initial boards, but the 5070 Ti at 202048 tokens, five
+  columns and K=64 regressed to 0.976x over four trials. Exit idle warps alongside
+  idle CTAs and place the owner-only extent load after that exit. Eliminate the
+  second raw branch and keep side bounds on the regular path.
+- **Prediction (frozen 2026-12-28).** Same WS40d gates. Recheck both Blackwell
+  cards and the GV100 for throughput of adjusted and positive-temperature rows.
+
+### WS40f. Read side bounds only for side columns and completion
+
+- **Regime and law.** WS40e slowed ordinary and sparse Blackwell controls as low as
+  0.964x. Recover WS40d's block-wide deferred extent. A column in the chain can
+  merge before we know the end of the side list. Only a group owning completion
+  needs the full end value. A side column checks its bound before reading scratch.
+- **Prediction (frozen 2026-12-28).** Same WS40d gates, including the previous
+  positive-temperature misses and sparse control domains.
+
+### WS40g. Stage the ordinary extent separately on Blackwell
+
+- **Regime and law.** WS40f restored throughput on the 4070 Ti but the 5090
+  repeated three adjusted or positive controls below 0.98x. Only the ordinary
+  path needs to check both the extent and a potential side array. WS40c's early
+  extent removed these repeated ordinary misses on Blackwell but hurt GV100.
+  Keep the WS40d deferred extent on sparse rows and on earlier generations.
+- **Prediction (frozen 2026-12-28).** Same WS40d gates and comparisons. Check
+  Blackwell ordinary and sparse separately. No individual board or shape gates.
+
+### WS40h. Keep ordinary sampling on the fall-through path
+
+- **Regime and law.** WS40g's architecture split did not resolve shifted
+  Blackwell controls. Three of four 5070 Ti adjusted trials at T=16 missed
+  0.98x (aggregate 0.976x). WS40d was cleaner with only one repeated ordinary
+  0.976x control at T=5. Start from it, prioritize the positive path in both
+  raw-exit tests and check the emitted code before another hardware trial.
+- **Prediction (frozen 2026-12-28).** Same WS40d gates, including the 5070 Ti
+  T=5 and T=16 misses. Keep only a statistically stable change.
+
+### WS40i. Return completion directly from the CTA barrier
+
+- **Regime and law.** WS40h gave identical sm120a code to WS40d. In the regular
+  merge, each lane reloads a shared last-group flag set by thread zero just before
+  a barrier. Return that flag through a CTA-wide vote on the same barrier instead.
+  Preserve the pre-fence barrier, atomic counter and finalizer ownership. Pair
+  with WS40d's raw exit without an architecture branch.
+- **Prediction (frozen 2026-12-28).** Same WS40d gates, including the 5070 Ti
+  T=5 and T=16 misses. Expect a small positive shift in controls, 0.97–1.00 of
+  WS25e and WS23d for full positive rows.
+
+### WS40j. Keep the prior ordinary path on Blackwell
+
+- **Regime and law.** Changing the barrier did not resolve ordinary control losses.
+  The 5090 repeated the 248077-token T=16 K=40 loss at 0.970x. Keep WS40d on
+  sparse rows and on earlier ordinary groups. The original Blackwell ordinary
+  path remains unchanged including its scalar commit. No shape or board tuning.
+- **Prediction (frozen 2026-12-28).** WS40d gates on 492 remaining targets, plus
+  the 120 excluded ordinary cells as controls. Verify byte-identical Blackwell
+  ordinary device instructions. Report all repeat measurements.
+
+### WS40k. Tie the ordinary route to the WS25e merge network
+
+- **Regime and law.** WS40j differed from the ordinary sm120a reference only
+  in two exchanged operands of one instruction (two bytes in 77,184). Preserve
+  the precise predicate order and directly reuse the merge network's architecture
+  boundary. WS25e compiles the full-width-only network on Blackwell (sm100+).
+  On that schedule, keep the ordinary greedy path unchanged. Sparse calls stay
+  eligible on every board.
+- **Prediction (frozen 2026-12-28).** WS40j gates. Verify the ordinary binary and
+  avoid expanding the generic change to untested Blackwell variants.
+
+### WS40l. Keep a single lane-zero test in the scalar fallback
+
+- **Regime and law.** Changing the outer predicate order in WS40k still permuted
+  three equivalent source operands. The inlined fallback retained a second lane
+  check even though the caller issues the scalar operation on lane zero only.
+- **Prediction (frozen 2026-12-28).** Same WS40k gates. Check the original
+  instruction bytes first, including the guard for column and group ownership.
+
+- **GPU A/B.** WS25e (446de471f) including WS23d vs WS40l. WS03 on both sides.
+  Two CUDA graph ABBA runs per board, 64 launches per graph for raw greedy,
+  eight for adjusted or sampled rows. Median of eleven event samples after warm-up. Divide mean A
+  by mean B per cell. The table gives minimum, median and maximum ratios across the target
+  cells and the median times in us. Controls are separate. Each trial checks 280 extra
+  ordinary cases covering all K=1–35. A CPU oracle independently checks token
+  histories, moved-from/to positions, final column, counters, all emitted tokens
+  and guards. Sparse and positive cases compare keys with CPU rank order where
+  applicable, and tokens, distributions and counters with the previous kernel.
+  Seeded synthetic inputs. These timings isolate grouped finalization.
+- **Observed.** 492/492 target cells reached 1.05x.
+  Ordinary cases test K=4,7,15,31, B=1,3,8, full/early/middle acceptance and side
+  or duplicate-side matches. Sparse covers T=5,8,12,16 and V=202048,248077. All
+  boards run ordinary and sparse tests. The 120 Blackwell ordinary rows count
+  only as controls. Other controls include clipped, mixed and empty extents, K=1
+  or 32, greedy with bias, and positive-temperature support sizes 8,20,40,64.
+
+| GPU | Cells | A us | B us | Min | Median | Max | Min control |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GV100 | 68 | 4.66 | 3.17 | 1.318 | 1.467 | 2.345 | 0.999 |
+| 2080 Ti | 68 | 4.49 | 2.94 | 1.304 | 1.532 | 2.096 | 0.996 |
+| 3090 | 68 | 3.33 | 2.09 | 1.252 | 1.429 | 2.463 | 0.997 |
+| 4060 Ti | 68 | 4.14 | 2.97 | 1.364 | 1.484 | 1.731 | 0.995 |
+| 4070 Ti | 68 | 3.12 | 2.08 | 1.262 | 1.463 | 2.191 | 0.996 |
+| 4070 Ti Super | 68 | 2.90 | 1.95 | 1.280 | 1.441 | 2.230 | 0.994 |
+| 4090 | 68 | 2.46 | 1.75 | 1.224 | 1.343 | 2.470 | 0.991 |
+| 5070 Ti | 8 | 1.56 | 1.15 | 1.316 | 1.381 | 1.403 | 0.987 |
+| 5090 | 8 | 1.46 | 1.14 | 1.216 | 1.294 | 1.327 | 0.983 |
+
+
+- **Decision.** Keep one change for grouped ownership. The independent small-vocab
+  and sparse-only envelope proposals did not establish a separate gain on active
+  model paths. The dynamic envelope uses grouped launches for both Dense and Qwen
+  DFlash, including their raw greedy rows. WS37's verified prefix is shared with
+  the sparse-only envelope but its direct timing is excluded here.
+- The full-width-only Blackwell merge schedule stays on the earlier ordinary
+  path after repeated positive-control misses. Both ordinary sm120a group kernels
+  matched the reference instructions in both the paired build (77,184 bytes each)
+  and the production launcher with relocatable device code (76,544 each).
+  Sparse groups have no side array. Keep their narrower early exit on all nine
+  GPUs. The strongest ordinary gains exceed the forecast on short launches with
+  a side hit, where sequential metadata traversal was also removed.

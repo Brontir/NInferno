@@ -167,14 +167,21 @@ __device__ __forceinline__ void speculative_sparse_warp_greedy(const int* target
                                                                int* anchors, int* licensed_tokens,
                                                                int* licensed_counts, int* accepted,
                                                                int row, int extent, int k) {
-    const int lane = threadIdx.x & 31;
-    const bool reject =
-        lane < extent && target_tokens[row * (k + 1) + lane] != drafts[row * k + lane];
-    const unsigned mask = __ballot_sync(0xffffffffU, reject);
-    const int a         = mask ? __ffs(mask) - 1 : extent;
-    const int terminal  = target_tokens[row * (k + 1) + a];
-    speculative_sparse_warp_store(drafts, k, row, a, terminal, lengths, anchors, licensed_tokens,
-                                  licensed_counts, accepted);
+    const int lane        = threadIdx.x & 31;
+    const int old_length  = lengths[row];
+    const int at          = row * (k + 1) + lane;
+    const int target      = lane <= extent ? target_tokens[at] : 0;
+    const bool mismatch   = lane < extent && target != drafts[row * k + lane];
+    const unsigned reject = __ballot_sync(0xffffffffu, mismatch);
+    const int n           = reject ? __ffs(reject) - 1 : extent;
+    const int terminal    = __shfl_sync(0xffffffffu, target, n);
+    if (lane <= k) licensed_tokens[at] = lane <= n ? target : 0;
+    if (lane == 0) {
+        licensed_counts[row] = n + 1;
+        accepted[row]        = n;
+        anchors[row]         = terminal;
+        lengths[row]         = old_length + n + 1;
+    }
 }
 
 __global__ __launch_bounds__(256) void speculative_accept_sparse_warp_greedy_kernel(
@@ -258,6 +265,62 @@ __device__ __forceinline__ void speculative_sparse_warp_accept(
     }
     speculative_sparse_warp_store(drafts, k, row, a, terminal, lengths, anchors, licensed_tokens,
                                   licensed_counts, accepted);
+}
+
+// Parallel uses a whole warp. The scalar fallback is called by lane zero alone.
+// Resolve the first disagreement
+// and, where present, the first side column at the same parent and token.
+template <bool Parallel>
+__device__ __forceinline__ void
+speculative_greedy_row(const int* row_targets, const int* row_drafts, int k, int row, int extent,
+                       int* lengths, int* anchors, int* row_tokens, int* licensed_counts,
+                       int* accepted, const SamplingConfig& cfg, const SpeculativeSides sides) {
+    const int lane = threadIdx.x;
+    const int cols = k + 1;
+    if (!Parallel || k >= 32) {
+        if (!Parallel || lane == 0) {
+            int a = 0;
+            while (a < extent && row_targets[a] == row_drafts[a]) ++a;
+            const int terminal = row_targets[a];
+            const int side     = sides.column_of(row_drafts, row, cols, extent, a, terminal);
+            speculative_store_accept_result<true>(row_drafts, k, row, a, terminal, lengths, anchors,
+                                                  row_tokens, licensed_counts, accepted, &cfg,
+                                                  sides, side, side >= 0 ? row_targets[side] : 0);
+        }
+        return;
+    }
+    const int old         = lengths[row];
+    const int target      = lane <= extent ? row_targets[lane] : 0;
+    const unsigned reject = __ballot_sync(0xffffffffu, lane < extent && target != row_drafts[lane]);
+    const int at          = reject ? __ffs(reject) - 1 : extent;
+    int side              = -1;
+    if (sides.valid_columns != nullptr && at < extent) {
+        const int stop   = sides.end(row, cols, extent);
+        const int token  = __shfl_sync(0xffffffffu, target, at);
+        const bool valid = lane > extent && lane < stop && row_drafts[lane - 1] == token &&
+                           sides.parent(row, cols, lane) == at;
+        const unsigned mask = __ballot_sync(0xffffffffu, valid);
+        if (mask) side = __ffs(mask) - 1;
+    }
+    const int n = at + int(side >= 0);
+    // A verified draft already equals its target. The side winner contributes
+    // the token from the extra column just after the rejection token.
+    const int own   = lane == side ? row_targets[lane] : target;
+    const int last  = __shfl_sync(0xffffffffu, own, side >= 0 ? side : at);
+    const int value = lane <= at ? target : lane == n ? last : 0;
+    if (lane <= k) row_tokens[lane] = value;
+    if (lane == 0) {
+        if (sides.last_columns) {
+            sides.last_columns[row] = side >= 0 ? side : at;
+            sides.moved_from[row]   = side >= 0 ? old + side : -1;
+            sides.moved_to[row]     = side >= 0 ? old + at + 1 : -1;
+        }
+        licensed_counts[row] = n + 1;
+        accepted[row]        = n;
+        anchors[row]         = last;
+        lengths[row]         = old + n + 1;
+    }
+    if (lane <= n && cfg.token_counts) atomicAdd(&cfg.token_counts[value], 1);
 }
 
 // Commits the round's accepted tokens plus one correction/bonus token, then
@@ -562,10 +625,20 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     const int col   = static_cast<int>(ByColumn ? blockIdx.z : blockIdx.y);
     const int tid   = threadIdx.x;
     const int k     = cols - 1;
-    int extent      = current_extents[row];
-    extent          = extent < 0 ? 0 : (extent > k ? k : extent);
-    const int end   = sides.end(row, cols, extent);
-    if (col >= end) { return; }
+// On Blackwell the ordinary side path keeps the earlier extent check and
+// scalar commit to avoid slowing adjusted and positive-temperature sampling.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
+    constexpr bool owner = SparseProposal;
+#else
+    constexpr bool owner = true;
+#endif
+    int extent, end;
+    if constexpr (!owner) {
+        extent = current_extents[row];
+        extent = extent < 0 ? 0 : (extent > k ? k : extent);
+        end    = sides.end(row, cols, extent);
+        if (col >= end) return;
+    }
     const SamplingConfig cfg        = configs[row];
     const std::int32_t* row_targets = target_tokens + row * cols;
     const std::int32_t* row_drafts  = drafts + row * k;
@@ -574,27 +647,28 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     const bool greedy   = !(cfg.temperature > 0.0f);
     const bool adjusted = sampling_adjusts(cfg);
 
+    if constexpr (owner) {
+        if (greedy && !adjusted && (col != 0 || group != 0)) return;
+        extent = min(k, max(0, current_extents[row]));
+    }
     if (greedy && !adjusted) {
         if constexpr (SparseProposal) {
-            if (tid < 32 && col == 0 && group == 0)
+            if (tid < 32)
                 speculative_sparse_warp_greedy(target_tokens, drafts, lengths, anchors,
                                                licensed_tokens, licensed_counts, accepted, row,
                                                extent, k);
         } else {
-
-            if (tid == 0 && col == 0 && group == 0) {
-                int a = 0;
-                while (a < extent && row_targets[a] == row_drafts[a]) { ++a; }
-                const int t_star = row_targets[a];
-                const int side   = sides.column_of(row_drafts, row, cols, extent, a, t_star);
-                speculative_store_accept_result<!SparseProposal>(
-                    row_drafts, k, row, a, t_star, lengths, anchors, row_tokens, licensed_counts,
-                    accepted, &cfg, sides, side, side >= 0 ? row_targets[side] : 0);
-            }
+            if (owner ? tid < 32 : tid == 0 && col == 0 && group == 0)
+                speculative_greedy_row<owner>(row_targets, row_drafts, k, row, extent, lengths,
+                                              anchors, row_tokens, licensed_counts, accepted, cfg,
+                                              sides);
         }
         return;
     }
-
+    if constexpr (owner) {
+        end = SparseProposal ? extent + 1 : sides.end(row, cols, extent);
+        if (col >= end) return;
+    }
 
     workspace = speculative_workspace_row(workspace, workspace_row_stride, row);
 

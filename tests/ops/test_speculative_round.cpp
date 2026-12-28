@@ -581,11 +581,12 @@ struct SparseAcceptSuite {
         std::vector<ops::SamplingConfig> configs(kSparseBatch);
         std::vector<int> history(kSparseTokenDomain * kSparseBatch, 3);
         for (int row = 0; row < kSparseBatch; ++row) {
-            const int kind   = (row + pattern) % 7;
+            const int kind   = (row + pattern) % 8;
             extents[row]     = kind == 0   ? kSparseDrafts
                                : kind == 1 ? 0
                                : kind == 5 ? -2
                                : kind == 6 ? kSparseDrafts + 3
+                               : kind == 7 ? kSparseDrafts / 2
                                            : kSparseDrafts;
             const int extent = std::clamp(extents[row], 0, kSparseDrafts);
             const int reject = kind == 2   ? 0
@@ -1414,7 +1415,7 @@ int main(int argc, char** argv) {
             failures += suite.generated_general_case();
             sparse_peak = std::max(sparse_peak, suite.observed_workspace);
             if (batch == 1)
-                for (int pattern = 1; pattern < 7; ++pattern)
+                for (int pattern = 1; pattern < 8; ++pattern)
                     failures += suite.sparse_greedy_direct_case(pattern);
         }
     }
