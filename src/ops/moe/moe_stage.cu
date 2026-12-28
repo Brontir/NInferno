@@ -507,6 +507,10 @@ __global__ __launch_bounds__(kStageThreads) void stage_copy_kernel(StageArgs a) 
     }
 }
 
+constexpr int kMergeThreads = 256;
+constexpr int kSumsPerLane  = 4;
+constexpr int kSumsPerBlock = kMergeThreads * kSumsPerLane;
+
 // Waits for the pool's done word to reach this call's sequence (state[1]; 0: no CPU experts),
 // then adds the pool's sums into out. Every CTA's thread 0 waits; ~10 s without an answer traps
 // (a pool that died would otherwise hang the stream).
@@ -531,11 +535,29 @@ __global__ void cpu_merge_kernel(const void* mailbox, std::size_t y_offset, cons
     }
     __syncthreads();
     (void)ok;
-    const volatile float* y =
-        reinterpret_cast<const volatile float*>(static_cast<const char*>(mailbox) + y_offset);
-    for (int v = blockIdx.x * blockDim.x + threadIdx.x; v < count; v += gridDim.x * blockDim.x) {
-        const float sum = __bfloat162float(__ushort_as_bfloat16(out[v])) + y[v];
-        out[v]          = __bfloat16_as_ushort(__float2bfloat16(sum));
+    const auto* y   = reinterpret_cast<const float*>(static_cast<const char*>(mailbox) + y_offset);
+    const int first = (blockIdx.x * blockDim.x + threadIdx.x) * kSumsPerLane;
+    for (int v = first; v < count; v += gridDim.x * kSumsPerBlock) {
+        float sums[kSumsPerLane];
+        if (v + kSumsPerLane <= count && (reinterpret_cast<std::uintptr_t>(y) & 15U) == 0) {
+            // The pool aligns its mapped plane to 256 bytes. Preserve volatile
+            // reads after the system fence while issuing one packet per lane.
+            asm volatile("ld.volatile.global.v4.f32 {%0,%1,%2,%3},[%4];"
+                         : "=f"(sums[0]), "=f"(sums[1]), "=f"(sums[2]), "=f"(sums[3])
+                         : "l"(y + v)
+                         : "memory");
+#pragma unroll
+            for (int i = 0; i < kSumsPerLane; ++i) {
+                const float sum = __bfloat162float(__ushort_as_bfloat16(out[v + i])) + sums[i];
+                out[v + i]      = __bfloat16_as_ushort(__float2bfloat16(sum));
+            }
+        } else {
+            const volatile float* tail = y;
+            for (int i = v; i < min(count, v + kSumsPerLane); ++i) {
+                const float sum = __bfloat162float(__ushort_as_bfloat16(out[i])) + tail[i];
+                out[i]          = __bfloat16_as_ushort(__float2bfloat16(sum));
+            }
+        }
     }
 }
 
@@ -596,9 +618,12 @@ void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t
 
 void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state,
                       std::uint16_t* out, int tokens, int hidden, cudaStream_t stream) {
+    // Keep at most 8192 values in flight. One PCIe completion poll and
+    // system fence now serve four times as many adds.
+    constexpr int kBlocks = 8192 / kSumsPerBlock;
     const int count = tokens * hidden;
-    cpu_merge_kernel<<<std::max(1, std::min(32, (count + 255) / 256)), 256, 0, stream>>>(
-        mailbox, y_offset, state, out, count);
+    const int grid        = std::clamp((count + kSumsPerBlock - 1) / kSumsPerBlock, 1, kBlocks);
+    cpu_merge_kernel<<<grid, kMergeThreads, 0, stream>>>(mailbox, y_offset, state, out, count);
     CUDA_CHECK(cudaGetLastError());
 }
 
