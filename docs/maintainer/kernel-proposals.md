@@ -3255,6 +3255,59 @@ discarded. The short probe shows an unguarded candidate and is excluded from all
   - an ABBA against the two-pass form, to price the step in the decode law;
   - a T 9-64 cell, for verify widths at C>1.
 
+### CW14. Static plane strides for an accepted side draft
+
+- Prediction frozen 2026-12-27 against be4cf0f8b. In a layer's move each
+  participating thread divides its word index by a dynamic plane width and
+  takes the remainder, for as many as four planes per batch row. A static
+  plane stride folds these into shifts and masks. Count the same loads,
+  stores, batches, heads and CTAs. Expect 0.6–0.9 times the original time
+  for D256 (all current storage layouts) and D128 (BF16 and I8), keeping
+  other layouts on the original loop. Preserve row order even when two
+  batches have intersecting maps.
+- Warm ABBA on the same buffers after a separate CPU copy check, seven
+  replays per letter, two runs in reverse order. Include one and multiple
+  batch rows, skipped rows, pages crossed and within-page copies, partial
+  warps and more than a page of heads' worth of work. Require byte equality
+  including guards. Aim for 1.05x geometric mean on at least two generations
+  with no repeatable regression over 2% in the changed range.
+- Follow-up frozen before a second trial. A fully suppressed row (one
+  layer, one batch entry) had repeatable losses on several devices. Move
+  the first negative check ahead of the layer index and skip the leading
+  run of masked rows. Expect the same time or better on empty batches and
+  preserve the original acceptance on active batches. Test all-masked
+  batches of four and single entries on both small and wider layer sets.
+- One more correction before validation. The generic D96 control measured
+  a 3% loss at B1 after the second change. Restore that path exactly and
+  keep the early exit on fixed widths alone. Expect unit ratio there.
+
+The first prototype slowed down fully suppressed rows, and moving the early exit to the generic
+case lost 3% on D96. The final version avoids both regressions. On nine GPUs the CPU oracle
+matched every byte, including untargeted rows and guards, and the public operation tests passed
+in a focused CUDA build. Tests include 115 layers, repeated graph replay, skipped rows, BF16 D96
+and D128, and D128 I8. Each timed replay contains 96 launches. Individual short cases on
+Blackwell gain less than 5%.
+
+Synthetic CUDA graph ABBA against be4cf0f8b. Each letter is the median of seven replays after
+warmup. Two runs reverse the order of the layouts or fan-ins. Speedup is (A1+A2)/(B1+B2) for the
+isolated kernel, excluding host overhead. Per-board rows cover the active regime. Times and
+ratios are geometric means across both runs. The minimum uses a single ABBA comparison.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 6.482 | 5.016 | 1.292× | 1.146× | 154/154 |
+| RTX 2080 Ti | 5.011 | 3.833 | 1.307× | 1.161× | 154/154 |
+| RTX 3090 | 4.872 | 3.755 | 1.298× | 1.130× | 154/154 |
+| RTX 4060 Ti | 3.648 | 2.840 | 1.284× | 1.123× | 154/154 |
+| RTX 4070 Ti | 3.607 | 2.807 | 1.285× | 1.128× | 154/154 |
+| RTX 4070 Ti SUPER | 3.795 | 2.981 | 1.273× | 1.118× | 154/154 |
+| RTX 4090 | 3.781 | 2.977 | 1.270× | 1.122× | 154/154 |
+| RTX 5070 Ti | 3.394 | 3.094 | 1.097× | 1.014× | 127/154 |
+| RTX 5090 | 3.520 | 3.222 | 1.092× | 1.013× | 125/154 |
+| Active rows | 4.140 | 3.334 | 1.242× | 1.013× | 1330/1386 |
+| Fully masked | 0.875 | 0.849 | 1.029× | 1.004× | 34/378 |
+| Generic D96 | 2.478 | 2.478 | 1.000× | 0.992× | 0/252 |
+
 ### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
   start capped the context at 2048). Per attention layer and query column, as Mistral 5 runs it:
