@@ -708,6 +708,8 @@ int main() {
     // Partial rotary (a quarter of the head), biases, no norm.
     failures += run_qkv({"partial rotary D128 8/2", 128, 8, 2, 3, 700, ops::QkNorm::None, 32, 1e4,
                          1.0f, true, 0.0f, 0});
+    failures += run_qkv({"NoPE D128, no transforms", 128, 32, 8, 36, 200000, ops::QkNorm::None, 0,
+                         1e4, 1.0f, false, 0.0f, 0});
     // D256, NoPE layer, and the Mistral 3 query temperature across several periods.
     failures += run_qkv({"nope D256 8/4 temperature", 256, 8, 4, 9, 30, ops::QkNorm::None, 0, 1e4,
                          1.0f, false, 0.1f, 4});
@@ -755,6 +757,8 @@ int main() {
         c.unit_offset = unit_offset;
         return c;
     };
+    failures += run_qkv(rows({"NoPE D128, row codec", 128, 32, 8, 9, 4094, ops::QkNorm::None, 0,
+                              1e4, 1.0f, false, 0.0f, 0}));
     failures += run_qkv(rows({"gpt-oss D64 64/8 rows", 64, 64, 8, 1, 131000, ops::QkNorm::None, 64,
                               1.5e5, 1.3466f, true, 0.0f, 0}));
     failures += run_qkv(rows({"gpt-oss D64 64/8 prefill rows", 64, 64, 8, 33, 70, ops::QkNorm::None,

@@ -138,7 +138,7 @@ __device__ __forceinline__ RowRef row_ref(int r, int q_heads, int kv_heads) {
 // whose statistic needs every row of the token in one block). Lane l of a warp holds the E = D/32
 // contiguous features [l*E, (l+1)*E) of one row; the rotation reads the partner feature from the
 // warp's staged row, so any rotary width works.
-template <int D>
+template <int D, bool Plain = false>
 __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParams p) {
     constexpr int E = D / 32;
     __shared__ float cosines[D / 2];
@@ -155,7 +155,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
     const int warp    = threadIdx.x >> 5;
     const int pos     = p.positions[t];
     const int half    = p.rotary_dim / 2;
-    const bool rotary = p.inv_freq != nullptr;
+    const bool rotary = !Plain && p.inv_freq != nullptr;
     if (rotary) {
         for (int i = threadIdx.x; i < half; i += kQkvThreads) {
             float s, c;
@@ -166,7 +166,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
         }
     }
     float query_factor = 1.0f;
-    if (p.query_period > 0) {
+    if (!Plain && p.query_period > 0) {
         query_factor = static_cast<float>(
             1.0 + static_cast<double>(p.query_beta) *
                       log(1.0 + floor(static_cast<double>(pos) / p.query_period)));
@@ -175,7 +175,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
     const int rows = p.q_heads + 2 * p.kv_heads;
     // A projection-wide norm: the sum of squares of every query and every key feature first.
     float inverse[2] = {0.0f, 0.0f};
-    if (p.norm_scope == static_cast<int>(QkNorm::Projection)) {
+    if (!Plain && p.norm_scope == static_cast<int>(QkNorm::Projection)) {
         float sums[2] = {0.0f, 0.0f};
         for (int r = warp; r < p.q_heads + p.kv_heads; r += kQkvWarps) {
             const RowRef ref = row_ref(r, p.q_heads, p.kv_heads);
@@ -183,7 +183,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
             load_features<E>(p.src[ref.kind] + t * p.stride[ref.kind] +
                                  static_cast<std::int64_t>(ref.head) * D + lane * E,
                              x);
-            if (p.bias[ref.kind] != nullptr) {
+            if (!Plain && p.bias[ref.kind] != nullptr) {
 #pragma unroll
                 for (int j = 0; j < E; ++j) {
                     x[j] += __bfloat162float(p.bias[ref.kind][ref.head * D + lane * E + j]);
@@ -198,7 +198,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
         const float k_total = block_sum<kQkvThreads>(sums[1], scratch);
         inverse[0]          = rsqrtf(q_total / (p.q_heads * D) + p.eps);
         inverse[1]          = rsqrtf(k_total / (p.kv_heads * D) + p.eps);
-    } else {
+    } else if constexpr (!Plain) {
         __syncthreads(); // the angle table
     }
 
@@ -208,13 +208,13 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
         load_features<E>(p.src[ref.kind] + t * p.stride[ref.kind] +
                              static_cast<std::int64_t>(ref.head) * D + lane * E,
                          x);
-        if (p.bias[ref.kind] != nullptr) {
+        if (!Plain && p.bias[ref.kind] != nullptr) {
 #pragma unroll
             for (int j = 0; j < E; ++j) {
                 x[j] += __bfloat162float(p.bias[ref.kind][ref.head * D + lane * E + j]);
             }
         }
-        if (ref.kind < 2) {
+        if (!Plain && ref.kind < 2) {
             // Warp-uniform: every lane of the warp works on the same row.
             if (p.norm_scope == static_cast<int>(QkNorm::Head)) {
                 float squares = 0.0f;
@@ -225,7 +225,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
                 for (int j = 0; j < E; ++j) {
                     x[j] *= inv * norm_gain(p.norm[ref.kind][lane * E + j], p.norm_unit_offset);
                 }
-            } else if (p.norm_scope == static_cast<int>(QkNorm::Projection)) {
+            } else if (!Plain && p.norm_scope == static_cast<int>(QkNorm::Projection)) {
                 const float inv = inverse[ref.kind];
 #pragma unroll
                 for (int j = 0; j < E; ++j) {
@@ -622,13 +622,20 @@ void dense_qkv_prepare(const DenseQkvPrepare& a, cudaStream_t stream) {
             kernel<<<grid, kQkvThreads, 0, stream>>>(p);
         }
     };
-    if (d == 64) {
-        launch(dense_qkv_prepare_kernel<64>);
-    } else if (d == 128) {
-        launch(dense_qkv_prepare_kernel<128>);
-    } else {
-        launch(dense_qkv_prepare_kernel<256>);
-    }
+    const bool plain = p.query_period == 0 && p.inv_freq == nullptr && a.qk_norm == QkNorm::None &&
+                       p.bias[0] == nullptr && p.bias[1] == nullptr && p.bias[2] == nullptr;
+    const auto select = [&]<int D>() {
+        if (plain)
+            launch(dense_qkv_prepare_kernel<D, true>);
+        else
+            launch(dense_qkv_prepare_kernel<D>);
+    };
+    if (d == 64)
+        select.template operator()<64>();
+    else if (d == 128)
+        select.template operator()<128>();
+    else
+        select.template operator()<256>();
     CUDA_CHECK(cudaGetLastError());
 }
 

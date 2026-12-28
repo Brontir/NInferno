@@ -11969,3 +11969,36 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 3.478 → 2.348 | 1.481× | 15.031 → 8.960 | 1.678× | 1.481× |
 
 - **Decision.** Add the Q/K biases with BF16 rounding immediately before each rotation, and bias V in the same pass. The 72-wide 16-head path retains the fixed-frequency table and the other widths retain the generic exponent formula. Other widths, partial aliases and unsupported strides fall back without launching. Qwen vision uses the combined operation for its packed projections. Checked the full packed BF16 plane after all three biases and both rotations, including large positions and the two-axis layout.
+
+### WFE01. Plain QKV rows for Nemotron NoPE
+- **Regime.** The NoPE QKV prepare in Nemotron H and any other
+  Dense caller with no rotary, no bias, no query scaling and no
+  normalization. All head sizes, both cache formats and column outputs.
+- **Law.** Without these transforms every warp only loads and stores
+  rows. Avoid the angle barrier and staging arrays, dynamically indexed
+  parameter copy and unused normalization paths. Preserve the existing
+  binding, storage bounds, row codec and dependent launch contract.
+- **Frozen prediction.** 1.15–1.6× over dense_qkv_prepare_kernel in
+  be4cf0f8b at batches of 36–512 tokens.
+- **Acceptance.** Bytewise Q/K/V and scales, at least 1.05× on multiple
+  generations without repeatable losses above 3%.
+- **Observed.** NoPE with 32 query and eight KV heads. One BF16 slot-storage case and one byte-coded row case.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is dense_qkv_prepare_kernel in be4cf0f8b. Last column
+  is the minimum ratio across all 45 timed cells for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | D128 BF16 · T36 (μs) | A/B | D128 codec · T128 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.036 → 2.504 | 1.213× | 8.806 → 7.577 | 1.162× | 1.017× |
+| RTX 2080 Ti | 3.040 → 2.622 | 1.160× | 5.720 → 4.629 | 1.236× | 1.012× |
+| RTX 3090 | 1.966 → 1.672 | 1.176× | 4.685 → 4.093 | 1.145× | 0.982× |
+| RTX 4060 Ti | 2.141 → 1.920 | 1.115× | 4.352 → 3.840 | 1.133× | 1.030× |
+| RTX 4070 Ti | 1.711 → 1.586 | 1.079× | 3.737 → 3.343 | 1.118× | 0.997× |
+| RTX 4070 Ti SUPER | 1.744 → 1.631 | 1.069× | 3.530 → 3.184 | 1.109× | 1.026× |
+| RTX 4090 | 1.487 → 1.485 | 1.001× | 2.354 → 2.200 | 1.070× | 0.971× |
+| RTX 5070 Ti | 1.733 → 1.561 | 1.111× | 3.999 → 3.909 | 1.023× | 1.000× |
+| RTX 5090 | 1.490 → 1.317 | 1.132× | 2.270 → 2.044 | 1.111× | 1.000× |
+
+- **Decision.** Specialize away the angle barrier, normalization logic, bias and temperature reads when the current arguments require no transforms. Nemotron H uses this route. Keep the existing per-token row layout, cache store bounds, codec and dependent launch contract. Calls with a temperature, bias, norm or rotary table keep the previous path. Checked all Q/K/V planes and row scales bitwise, plus untimed projection norm, partial rotary, query temperature and full-width rotary controls.
