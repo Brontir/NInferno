@@ -297,9 +297,7 @@ __global__ void __launch_bounds__(kPleThreads) gemma4_ple_inputs_kernel(PleParam
                               (threadIdx.x >> 5);
     const std::int64_t warps  = p.tokens * p.slices;
     if (warp >= warps) { return; }
-    const std::int64_t column = warp / p.slices;
-    const int slice           = static_cast<int>(warp - column * p.slices);
-    const std::int64_t base   = column * p.slices * p.width + static_cast<std::int64_t>(slice) * p.width;
+    const std::int64_t base = warp * p.width;
     float sum = 0.0f;
     for (int i = 2 * lane; i < p.width; i += 64) {
         const float2 v = __bfloat1622float2(
@@ -321,6 +319,41 @@ __global__ void __launch_bounds__(kPleThreads) gemma4_ple_inputs_kernel(PleParam
         const float s0 = bf16_round(n0 + bf16_round(e.x * p.embedding_scale));
         const float s1 = bf16_round(n1 + bf16_round(e.y * p.embedding_scale));
         *reinterpret_cast<__nv_bfloat162*>(p.out + base + i) =
+            __floats2bfloat162_rn(s0 * p.input_scale, s1 * p.input_scale);
+    }
+}
+
+// A lane keeps the BF16-rounded projection through the reduction. Pair
+// order and each scale/round boundary match the variable-width path.
+template <int Pairs>
+__global__ void ple_register_kernel(PleParams p) {
+    const int lane  = threadIdx.x & 31;
+    const auto warp = std::int64_t(blockIdx.x) * (blockDim.x / 32) + threadIdx.x / 32;
+    if (warp >= p.tokens * p.slices) return;
+    const auto base = warp * Pairs * 32 + lane;
+    __nv_bfloat162 scaled[Pairs], gain[Pairs], embed[Pairs];
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Pairs; ++j) {
+        const auto i = base + 32 * j;
+        auto v       = __bfloat1622float2(reinterpret_cast<const __nv_bfloat162*>(p.projection)[i]);
+        scaled[j]    = __floats2bfloat162_rn(v.x * p.projection_scale, v.y * p.projection_scale);
+        const auto a = __bfloat1622float2(scaled[j]);
+        sum += a.x * a.x + a.y * a.y;
+        embed[j] = reinterpret_cast<const __nv_bfloat162*>(p.table_rows)[i];
+        gain[j]  = reinterpret_cast<const __nv_bfloat162*>(p.weight)[lane + 32 * j];
+    }
+    const float inverse = rsqrtf(warp_sum(sum) / (Pairs * 64) + p.eps);
+#pragma unroll
+    for (int j = 0; j < Pairs; ++j) {
+        const auto a   = __bfloat1622float2(scaled[j]);
+        const auto e   = __bfloat1622float2(embed[j]);
+        const auto w   = __bfloat1622float2(gain[j]);
+        const float n0 = bf16_round(a.x * inverse * w.x);
+        const float n1 = bf16_round(a.y * inverse * w.y);
+        const float s0 = bf16_round(n0 + bf16_round(e.x * p.embedding_scale));
+        const float s1 = bf16_round(n1 + bf16_round(e.y * p.embedding_scale));
+        reinterpret_cast<__nv_bfloat162*>(p.out)[base + 32 * j] =
             __floats2bfloat162_rn(s0 * p.input_scale, s1 * p.input_scale);
     }
 }
@@ -1033,7 +1066,25 @@ void gemma4_ple_inputs(const Tensor& projection, const Tensor& table_rows, const
     const std::int64_t warps = p.tokens * p.slices;
     const std::int64_t blocks = (warps + kPleThreads / 32 - 1) / (kPleThreads / 32);
     if (blocks == 0) { return; }
-    gemma4_ple_inputs_kernel<<<static_cast<unsigned>(blocks), kPleThreads, 0, stream>>>(p);
+    const auto run = [&](auto kernel) {
+        kernel<<<static_cast<unsigned>(blocks), kPleThreads, 0, stream>>>(p);
+    };
+    switch (width) {
+    case 64:
+        run(ple_register_kernel<1>);
+        break;
+    case 128:
+        run(ple_register_kernel<2>);
+        break;
+    case 256:
+        run(ple_register_kernel<4>);
+        break;
+    case 512:
+        run(ple_register_kernel<8>);
+        break;
+    default:
+        run(gemma4_ple_inputs_kernel);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

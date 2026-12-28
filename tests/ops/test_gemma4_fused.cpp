@@ -940,6 +940,9 @@ int main() {
     failures += run_geglu_planes("geglu E4B per-layer slice decode", 256, 42, 41, 1);
     failures += run_ple_inputs("ple_inputs E2B", 256, 35, 3, 1536);
     failures += run_ple_inputs("ple_inputs E4B decode", 256, 42, 1, 2560);
+    failures += run_ple_inputs("ple_inputs 2 pairs", 128, 33, 8, 1536);
+    failures += run_ple_inputs("ple_inputs 1 pair", 64, 31, 9, 1536);
+    failures += run_ple_inputs("ple_inputs 8 pairs", 512, 35, 3, 2560);
     failures += run_ple_inputs("ple_inputs narrow", 18, 4, 7, 288);
     failures += run_scale("scale E2B embedding rows", 1536, 5);
     failures += run_scale("scale E4B embedding decode", 2560, 1);
