@@ -2271,3 +2271,54 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### NA03. Deinterleave split statistics and payloads in the Inkling attention join
+
+- Gap-map regime and counted law. Inkling 2 flash decode. A split has 130 floats. Its payload is two floats off a 16-byte boundary and stride-four scalar loads touch four sectors per eight lanes for each of four coordinates. Use successive split stripes per lane and expose the fixed maximum of 16 splits. Hold each payload's read path separate from its normalization chain, without changing sum order.
+- Prediction before timing. 1.12–2.20x speedup for D128, split counts 2–16 including odd tails, 24 query heads. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+At D128 each lane reads four unit-stride stripes of each 130-float record.
+Resolve the split count once at dispatch. The maximum stays bounded by the
+existing kAttnMaxSplit. Keep the old kernel for other widths and the sink
+and all split additions in the original order. Price is fifteen small join
+instances. No new temporary storage.
+
+The fixed fan-in alone allowed a multiply-add reordering in an early build.
+Explicit round-to-nearest FMAs restored exact BF16 results. Rejected partial
+unrolls gave at best 1.032× on the initial sweep. The stress sweep forces
+every split count from 2 through 16. The separate routed sweep computes the
+actual split count from the SM count, eight KV heads and the number of columns.
+The forced 12-split GV100 case misses the target. For that card with eight KV
+heads the runtime takes 16 splits at one column and 10 at two. Other geometries
+could still encounter that count. Public tests add short, ragged and paged calls.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 136 | 3.442 | 2.490 | 1.383× | 0.974× | 130 | 4 |
+| 2080ti | 130 | 2.528 | 1.576 | 1.604× | 1.335× | 130 | 0 |
+| 3090 | 138 | 2.471 | 1.649 | 1.498× | 1.231× | 138 | 0 |
+| 4060ti | 114 | 1.910 | 1.290 | 1.481× | 1.215× | 114 | 0 |
+| 4070tis | 130 | 1.969 | 1.318 | 1.494× | 1.212× | 130 | 0 |
+| 4070ti | 126 | 1.877 | 1.254 | 1.498× | 1.224× | 126 | 0 |
+| 4090 | 160 | 2.054 | 1.429 | 1.437× | 1.203× | 160 | 0 |
+| 5070ti | 132 | 1.882 | 1.152 | 1.634× | 1.294× | 132 | 0 |
+| 5090 | 182 | 1.921 | 1.182 | 1.626× | 1.297× | 182 | 0 |
+| All | 1248 | 2.179 | 1.436 | 1.517× | 0.974× | 1242 | 4 |
+| Routed, Hkv 8 | 366 | 2.001 | 1.360 | 1.471× | 1.208× | 366 | 0 |
+| Forced fan-in | 882 | 2.258 | 1.469 | 1.537× | 0.974× | 876 | 4 |

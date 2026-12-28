@@ -464,6 +464,33 @@ __global__ void attention_join_kernel(AttnParams p) {
     }
 }
 
+// These stripes coalesce the four channels even though the 130-float
+// record stride alternates its 16-byte alignment. S is set by the host.
+template <int S>
+__global__ void attention_join_wide_kernel(AttnParams p) {
+    const int h = blockIdx.x, col = blockIdx.y, lane = threadIdx.x, i = lane;
+    const std::int64_t qh = static_cast<std::int64_t>(col) * p.q_heads + h;
+    const float* part     = p.part + qh * p.splits * kAttnPart;
+    const float sink      = __bfloat162float(p.sink[qh]);
+    float mt              = sink;
+#pragma unroll
+    for (int s = 0; s < S; ++s) { mt = fmaxf(mt, part[s * kAttnPart]); }
+    float zt = expf(sink - mt), acc[4] = {0, 0, 0, 0};
+#pragma unroll
+    for (int s = 0; s < S; ++s) {
+        const float ms = part[s * kAttnPart];
+        const float c  = ms == -INFINITY ? 0.0F : expf(ms - mt);
+        zt             = __fmaf_rn(part[s * kAttnPart + 1], c, zt);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            acc[j] = __fmaf_rn(part[s * kAttnPart + 2 + i + 32 * j], c, acc[j]);
+        }
+    }
+    __nv_bfloat16* o = p.out + qh * p.d;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) { o[i + 32 * j] = __float2bfloat16(acc[j] / zt); }
+}
+
 // The key splits a call takes: enough blocks to cover the SMs twice, at most kAttnMaxSplit.
 // The current device's SMs, asked once a device (a host attribute query: graph-capture safe).
 int device_sms() {
@@ -687,7 +714,61 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
     }
     CUDA_CHECK(cudaGetLastError());
     if (p.splits > 1) {
-        attention_join_kernel<<<dim3(hq, columns), 32, 0, stream>>>(p);
+        if (d == 128) {
+            const auto launch = [&]<int S>() {
+                attention_join_wide_kernel<S><<<dim3(hq, columns), 32, 0, stream>>>(p);
+            };
+            static_assert(kAttnMaxSplit == 16);
+            switch (p.splits) {
+            case 2:
+                launch.template operator()<2>();
+                break;
+            case 3:
+                launch.template operator()<3>();
+                break;
+            case 4:
+                launch.template operator()<4>();
+                break;
+            case 5:
+                launch.template operator()<5>();
+                break;
+            case 6:
+                launch.template operator()<6>();
+                break;
+            case 7:
+                launch.template operator()<7>();
+                break;
+            case 8:
+                launch.template operator()<8>();
+                break;
+            case 9:
+                launch.template operator()<9>();
+                break;
+            case 10:
+                launch.template operator()<10>();
+                break;
+            case 11:
+                launch.template operator()<11>();
+                break;
+            case 12:
+                launch.template operator()<12>();
+                break;
+            case 13:
+                launch.template operator()<13>();
+                break;
+            case 14:
+                launch.template operator()<14>();
+                break;
+            case 15:
+                launch.template operator()<15>();
+                break;
+            case 16:
+                launch.template operator()<16>();
+                break;
+            }
+        } else {
+            attention_join_kernel<<<dim3(hq, columns), 32, 0, stream>>>(p);
+        }
         CUDA_CHECK(cudaGetLastError());
     }
 }
