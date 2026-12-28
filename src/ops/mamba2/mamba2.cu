@@ -68,7 +68,7 @@ conv_kernel(const __nv_bfloat16* x, std::int64_t ldx, const __nv_bfloat16* __res
         u1 = bf(x[(start + first - 2) * ldx + c]);
         u2 = bf(x[(start + first - 1) * ldx + c]);
     }
-    const int end = Tile ? min(first + Tile, row_tokens) : row_tokens;
+    const int end   = Tile ? min(first + Tile, row_tokens) : row_tokens;
     const auto step = [&](int j, __nv_bfloat16 raw) {
         const std::int64_t col = static_cast<std::int64_t>(b) * row_tokens + j;
         if (record != nullptr) record[col * channels + c] = raw;
@@ -223,7 +223,12 @@ __global__ void scan_one_kernel(ScanArgs a) {
 
 template <int EPT, class StateT>
 template <int EPT, class StateT, bool FoldOnly = false>
-enum class ScanPath { General, Replay, SingleTile, FullTiles };
+enum class ScanPath {
+    General,
+    Replay,
+    SingleTile,
+    FullTiles
+};
 
 template <int EPT, class StateT, ScanPath Path = ScanPath::General>
 __global__ void scan_kernel(ScanArgs a) {

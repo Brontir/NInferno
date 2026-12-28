@@ -286,9 +286,9 @@ __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* 
             } else {
                 out[i] = v;
             }
-            u0     = u1;
-            u1     = u2;
-            u2     = xt;
+            u0 = u1;
+            u1 = u2;
+            u2 = xt;
         }
         if (Tile || tokens - start <= kStep) { break; }
         start += kStep;
@@ -367,7 +367,6 @@ __global__ void conv_strip_kernel(ConvPlane key, ConvPlane value, int channels, 
     }
     if (r < 3) state[r] = carry;
 }
-
 
 template <int Step, bool Dynamic>
 __global__ void conv_pair_kernel(ConvPlane key, ConvPlane value, int channels, int tokens,
@@ -866,9 +865,9 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
     const int channels = x.ne[0], tokens = x.ne[1], batch = x.ne[2];
     const bool dynamic = taps.data != nullptr;
     const float scale = 1.0F / std::sqrt(4.0F * (dynamic ? 2.0F : 1.0F) + 1.0F);
-    const auto launch = [&](auto kernel, int tiles = 1) {
+    const auto launch  = [&](auto kernel, int tiles = 1) {
         kernel<<<dim3((channels + kConvThreads - 1) / kConvThreads, batch, tiles), kConvThreads, 0,
-                 stream>>>(
+                  stream>>>(
             static_cast<const __nv_bfloat16*>(x.data), static_cast<const float*>(weight.data),
             dynamic ? static_cast<const __nv_bfloat16*>(taps.data) : nullptr, dynamic ? heads : 1,
             state, static_cast<__nv_bfloat16*>(out.data), channels, tokens, scale,

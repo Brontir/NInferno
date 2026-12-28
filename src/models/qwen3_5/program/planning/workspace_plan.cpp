@@ -115,10 +115,10 @@ std::size_t qwen4_mix_bytes(const TextConfig& config, const execution::Qwen4HcMi
 }
 
 // The call's roots (TextContext::qwen4_forward): the residual pair, the injects, the mixer's
-// output, the block output and, where a DFlash drafter captures (`tapped`), the streams' mean for
-// the whole call, the head mixer's output, every attention layer's raw indexer keys, the PLE
-// contexts, a prompt chunk's state slot and committed rows.
-void qwen4_trunk_roots(WorkspaceLayoutBuilder& layout, const TextConfig& config, std::int32_t last) {
+// output and the block output for the whole call, the head mixer's output, every attention layer's
+// raw indexer keys, the PLE contexts, a prompt chunk's state slot and committed rows.
+void qwen4_trunk_roots(WorkspaceLayoutBuilder& layout, const TextConfig& config,
+                       std::int32_t last) {
     const auto h       = dimension(config.hidden_size);
     const auto hc      = dimension(config.qwen4->hc.residual_width(config.hidden_size));
     const auto streams = dimension(config.qwen4->hc.count);
