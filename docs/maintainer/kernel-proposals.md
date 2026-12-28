@@ -2271,3 +2271,24 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3F12. Rotate Nemotron MTP hidden scratch buffers by parity
+- **Regime and cost law.** A speculative chain stores its initial hidden in a carry buffer, then copies the output of each MTP pass back to the same fixed input. Start directly from the incoming hidden and alternate the two scratch roles. During catch-up orient the accepted-hidden selection so that the last output lands in AR storage without a trailing copy.
+- **Frozen prediction.** 1.2–2.5× for the hidden preparation or commit pair including a real neighboring residual or selection kernel and the redundant copy at H=2048–8192, extents 2–7. Preserve per-step inputs and the final hidden, including single-step and ragged cases.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.931× geometric mean over 1053 GPU and shape pairs. Minimum 1.324×. Two isolated boundary operations. K=0 labels the prompt seed plus the first MTP activation packing (07d8d76cc). K=2,4,6 labels the decode alignment selection (c8d55a07d) plus its parity correction copy. Intermediate network computation is excluded from both measurements, so these are costs of the affected GPU operations, not full chains. No speculative round work is attributed to the removed copies after prefill step one.
+- **Method.** CUDA Graph replays with 64 sequences per event. Single-column prefill and ragged selector batches, H=2048–8192 including the 2688-wide Nemotron 30B-A3B head. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H2688 seed in μs | H2688 B8 K4 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.780 → 2.504 | 2.956 → 1.624 | 1.761× | 1.324× |
+| RTX 2080 Ti | 3.030 → 1.855 | 2.435 → 1.151 | 2.017× | 1.450× |
+| RTX 3090 | 2.711 → 1.541 | 2.367 → 1.206 | 1.952× | 1.559× |
+| RTX 4060 Ti | 2.066 → 1.170 | 1.876 → 0.928 | 1.936× | 1.602× |
+| RTX 4070 Ti | 2.034 → 1.167 | 1.816 → 0.911 | 1.941× | 1.576× |
+| RTX 4070 Ti SUPER | 2.079 → 1.191 | 1.899 → 0.967 | 1.939× | 1.596× |
+| RTX 4090 | 2.240 → 1.256 | 2.087 → 1.047 | 1.958× | 1.608× |
+| RTX 5070 Ti | 1.964 → 1.116 | 1.762 → 0.892 | 1.941× | 1.516× |
+| RTX 5090 | 2.016 → 1.152 | 1.826 → 0.930 | 1.942× | 1.536× |
+
+- **Decision.** Apply across the MTP draft domain. Prompt entry averaged 1.627×. Decode boundaries averaged 1.959× for even K. Odd K has no correction copy and no measured claim.
