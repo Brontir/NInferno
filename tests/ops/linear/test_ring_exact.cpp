@@ -520,7 +520,8 @@ constexpr QType kFormats[] = {
     QType::GGML_Q4_K,  QType::GGML_Q5_K,    QType::GGML_Q6_K,   QType::GGML_Q3_K,
     QType::GGML_Q2_K,  QType::GGML_IQ4_XS,  QType::GGML_IQ4_NL, QType::GGML_IQ3_XXS,
     QType::GGML_IQ3_S, QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_S,
-    QType::GGML_IQ1_S, QType::GGML_IQ1_M,   QType::GGML_Q4_0,   QType::Q8_G32_FP16};
+    QType::GGML_IQ1_S, QType::GGML_IQ1_M,   QType::GGML_Q4_0,   QType::Q8_G32_FP16,
+    QType::NVFP4};
 
 // The bytes themselves, held from one release to the next: every format's values of a fixed weight
 // and activation, as one number. Another number is another arithmetic, and other answers of
