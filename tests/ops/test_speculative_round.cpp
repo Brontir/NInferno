@@ -1332,6 +1332,57 @@ int remap_case(int token_count) {
     return failures;
 }
 
+int mapped_verify_case(int k) {
+    constexpr int batch = 4;
+    const int width     = k + 1;
+    const std::vector<int> anchors{201, 202, 203, 204}, bases{0, 100, 200, 300};
+    const std::vector<int> extents{0, 1, k / 2, k};
+    // Only the first five rows are live in this drafter's shared map.
+    const std::vector<int> map{47, 3, 92, 0, 14, 88, 123};
+    std::vector<int> local(k * batch), expected(k * batch);
+    for (int i = 0; i < k * batch; ++i) {
+        local[i]    = i % 7 - 1;
+        expected[i] = local[i] >= 0 && local[i] < 5 ? map[local[i]] : local[i];
+    }
+    auto da = to_device(anchors), db = to_device(bases), de = to_device(extents),
+         dm = to_device(map);
+    GuardedDeviceBuffer dd(k * batch * sizeof(int)), di(width * batch * sizeof(int)),
+        dp(di.bytes());
+    Tensor a(da.p, DType::I32, {batch}), b(db.p, DType::I32, {batch}), e(de.p, DType::I32, {batch});
+    Tensor table(dm.p, DType::I32, {7}), d(dd.data(), DType::I32, {k, batch});
+    Tensor ids(di.data(), DType::I32, {width, batch}), pos(dp.data(), DType::I32, {width, batch});
+    DeviceContext context;
+    cuda_synchronize();
+    DecodeGraphDefinition definition;
+    DecodeGraphExecutable graph;
+    definition.capture(context.stream, [&] {
+        ops::speculative_prepare_mapped_verify_inputs(a, d, table.slice(0, 0, 5), b, e, ids, pos,
+                                                      context.stream);
+    });
+    graph.instantiate(definition);
+    int failures = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        CUDA_CHECK(cudaMemcpyAsync(dd.data(), local.data(), dd.bytes(), cudaMemcpyHostToDevice,
+                                   context.stream));
+        graph.launch(context.stream);
+        context.synchronize();
+        failures += verify_exact("mapped drafts", read<int>(dd, expected.size()), expected);
+        std::vector<int> tokens(width * batch), positions(width * batch);
+        for (int row = 0; row < batch; ++row) {
+            for (int j = 0; j < width; ++j) {
+                tokens[row * width + j] =
+                    j && j <= extents[row] ? expected[row * k + j - 1] : anchors[row];
+                positions[row * width + j] = bases[row] + std::min(j, extents[row]);
+            }
+        }
+        failures += verify_exact("mapped IDs", read<int>(di, tokens.size()), tokens);
+        failures += verify_exact("mapped positions", read<int>(dp, positions.size()), positions);
+    }
+    failures += verify_exact("verify map", from_device<int>(dm, map.size()), map);
+    return failures + dd.verify_guards("mapped drafts") + di.verify_guards("mapped IDs") +
+           dp.verify_guards("mapped positions");
+}
+
 int transforms_conformance() {
     int failures = 0;
     for (int k = 1; k <= 15; ++k)
@@ -1342,6 +1393,7 @@ int transforms_conformance() {
     failures += select_hidden_case(5120, 6, 0);
     failures += select_hidden_case(5120, 6, 5);
     failures += select_hidden_case(2048, 16, 7);
+    for (int k : {1, 7, 31, 32, 33, 129}) failures += mapped_verify_case(k);
     failures += remap_case(1);
     failures += remap_case(15);
     failures += remap_case(120);

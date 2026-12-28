@@ -55,6 +55,17 @@ void speculative_prepare_verify_inputs(const Tensor& anchors, const Tensor& draf
                                        Tensor& verify_ids, Tensor& positions, cudaStream_t stream);
 
 /**
+ * Map every in-range row of the writable drafts tensor through a contiguous
+ * I32 vocabulary map [N], then prepare verification as above. Out-of-range
+ * values pass through unchanged. All K draft slots are updated, even past
+ * each current extent. Tensors must be disjoint. No workspace is needed.
+ */
+void speculative_prepare_mapped_verify_inputs(const Tensor& anchors, Tensor& drafts,
+                                              const Tensor& id_map, const Tensor& base_positions,
+                                              const Tensor& current_extents, Tensor& verify_ids,
+                                              Tensor& positions, cudaStream_t stream);
+
+/**
  * Prepare only the target verification ids when the caller already owns the matching position
  * matrix. Shapes and id semantics are identical to speculative_prepare_verify_inputs; the
  * existing positions remain untouched.
