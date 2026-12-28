@@ -10,6 +10,8 @@
 
 namespace ninferno::models::nemotron_h {
 
+// Same valid IDs as embedding. False leaves streams untouched for the two-step path.
+bool try_wide_embedding(const Tensor& ids, const Weight& table, Tensor& streams, cudaStream_t s);
 void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t stream);
 void relu2_inplace(Tensor& x, float clamp, cudaStream_t stream);
 void add_inplace(Tensor& x, const Tensor& y, cudaStream_t stream);

@@ -211,12 +211,15 @@ __global__ void __launch_bounds__(kTopkThreads)
 }
 
 // The embedding into every stream (FP32).
-__global__ void wide_init_pair_kernel(const __nv_bfloat162* __restrict__ e, int pairs, int streams,
+template <bool Lookup>
+__global__ void wide_init_pair_kernel(const std::int32_t* __restrict__ ids,
+                                      const __nv_bfloat162* __restrict__ e, int pairs, int streams,
                                       int tokens, float2* __restrict__ x) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= pairs) { return; }
     for (std::size_t t = blockIdx.y; t < tokens; t += gridDim.y) {
-        const float2 v = __bfloat1622float2(e[t * pairs + i]);
+        const std::size_t row = Lookup ? static_cast<std::size_t>(ids[t]) : t;
+        const float2 v        = __bfloat1622float2(e[row * pairs + i]);
 #pragma unroll
         for (int k = 0; k < kWideStreams; ++k) {
             if (k < streams) { x[(t * streams + k) * pairs + i] = v; }
@@ -399,6 +402,28 @@ void wide_step(Tensor& streams, const WidePort* port, const Tensor* u, float max
     }
 }
 
+bool try_wide_embedding(const Tensor& ids, const Weight& table, Tensor& streams, cudaStream_t s) {
+    const auto h = streams.ne[0], k = streams.ne[1], t = ids.ne[0];
+    if (table.qtype != QType::BF16 || table.layout != QuantLayout::Contiguous || table.ndim != 2 ||
+        table.shape[0] <= 0 || table.shape[1] != h || !table.qdata || table.qhigh ||
+        table.high_plane_bytes || h < 1536 || h > 5376 || h % 8 || t < 1 || t > 256 || k < 2 ||
+        k > kWideStreams ||
+        (table.payload_bytes && table.payload_bytes < std::uint64_t(table.shape[0]) * h * 2) ||
+        ids.dtype != DType::I32 || ids.ne[1] != 1 || ids.ne[2] != 1 || ids.ne[3] != 1 ||
+        streams.dtype != DType::FP32 || streams.ne[2] != t || streams.ne[3] != 1 || !ids.data ||
+        !streams.data || !streams.is_contiguous() || !ids.is_contiguous() ||
+        reinterpret_cast<std::uintptr_t>(ids.data) % 4 ||
+        reinterpret_cast<std::uintptr_t>(table.qdata) % 4 ||
+        reinterpret_cast<std::uintptr_t>(streams.data) % 8)
+        return false;
+    const dim3 grid((h / 2 + kThreads - 1) / kThreads, t);
+    wide_init_pair_kernel<true><<<grid, kThreads, 0, s>>>(
+        static_cast<const std::int32_t*>(ids.data), static_cast<const __nv_bfloat162*>(table.qdata),
+        h / 2, k, t, static_cast<float2*>(streams.data));
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
 void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t s) {
     const int h = static_cast<int>(embedded.ne[0]);
     const int t = static_cast<int>(embedded.ne[1]);
@@ -407,8 +432,8 @@ void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t s) {
         streams.ne[1] <= kWideStreams && reinterpret_cast<std::uintptr_t>(embedded.data) % 4 == 0 &&
         reinterpret_cast<std::uintptr_t>(streams.data) % 8 == 0) {
         const dim3 grid((h / 2 + kThreads - 1) / kThreads, std::min(t, 65535));
-        wide_init_pair_kernel<<<grid, kThreads, 0, s>>>(
-            static_cast<const __nv_bfloat162*>(embedded.data), h / 2,
+        wide_init_pair_kernel<false><<<grid, kThreads, 0, s>>>(
+            nullptr, static_cast<const __nv_bfloat162*>(embedded.data), h / 2,
             static_cast<int>(streams.ne[1]), t, static_cast<float2*>(streams.data));
         return;
     }
@@ -759,7 +784,7 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
     const std::int32_t t = static_cast<std::int32_t>(ids.ne[0]);
     const std::int32_t h = c.hidden_size;
     Tensor streams       = work.alloc(DType::FP32, {h, c.wide.streams, t});
-    {
+    if (!try_wide_embedding(ids, w.token_embedding, streams, s)) {
         auto es    = work.scope();
         Tensor emb = work.alloc(DType::BF16, {h, t});
         ops::embedding(ids, w.token_embedding, emb, s);

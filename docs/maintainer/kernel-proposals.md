@@ -2302,3 +2302,38 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 0.927 → 0.927 | 1.000× | 1.280 → 1.139 | 1.124× | 1.000× |
 
 - **Decision.** The token is a grid coordinate. Read BF16 pairs once and write each converted pair to every active FP32 stream. Retain the scalar kernel for unaligned or odd-width rows and when the pair grid would exceed the original 4096-block cap. Checked exact host reconstruction of every output stream, odd widths, unaligned input and 1–4 streams.
+
+### WFN14. Read a token row once into the NemoChonk wide state
+- **Regime.** NemoChonk 95B-A7B text prelude, BF16 token table and one
+  FP32 activation plane per stream. The converted Q4, Q6 and Q8 recipes
+  leave the published BF16 token table intact.
+- **Law.** WFN01 broadcasts two BF16 values per lane after a separate
+  lookup. Indexing the table directly in the broadcast removes a launch,
+  a BF16 scratch tensor and 4 DT bytes of device traffic. One address
+  dependency remains and the wide FP32 writes can dominate large grids.
+- **Frozen prediction.** 1.3–1.8× for T=1–16 vs 68d44842a plus WFN01,
+  1.05–1.15× for T≥128. Check several widths and one to four streams.
+- **Acceptance.** Byte-exact FP32 streams for out-of-order and repeated
+  valid IDs. Require ≥1.05× on multiple generations for short calls.
+  Verify cold rows and avoid repeatable losses above 3% on larger ones.
+- **Observed.** 1.493× geometric mean over
+  1242 active cells, 1.652× at T≤16 and
+  1.411× over 567 displaced-row controls.
+  A uses the 68d44842a dense vector gather plus WFN01 packed FP32 broadcast. Two ABBA sweeps per cell. Each leg is the
+  median of nine CUDA Graph replays. The table shows medians of
+  leg-pair means across sweeps, with geometric mean and minimum
+  over each GPU's active cells.
+
+| GPU | D3072 S3 T1 cold (μs) | A/B | D3072 S3 T256 cold (μs) | A/B | Mean | Min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 3.120 → 1.960 | 1.592× | 24.320 → 21.632 | 1.124× | 1.514× | 1.057× |
+| RTX 2080 Ti | 2.863 → 1.508 | 1.898× | 27.690 → 24.054 | 1.151× | 1.585× | 1.041× |
+| RTX 3090 | 2.276 → 1.404 | 1.621× | 18.688 → 15.232 | 1.227× | 1.525× | 1.165× |
+| RTX 4060 Ti | 1.824 → 1.136 | 1.606× | 27.392 → 24.064 | 1.138× | 1.438× | 1.090× |
+| RTX 4070 Ti | 1.808 → 1.148 | 1.575× | 17.728 → 15.040 | 1.179× | 1.454× | 1.156× |
+| RTX 4070 Ti SUPER | 1.832 → 1.136 | 1.613× | 14.656 → 12.736 | 1.151× | 1.469× | 1.103× |
+| RTX 4090 | 1.936 → 1.184 | 1.635× | 11.264 → 9.472 | 1.189× | 1.496× | 1.124× |
+| RTX 5070 Ti | 2.048 → 1.301 | 1.574× | 12.248 → 10.752 | 1.139× | 1.465× | 1.101× |
+| RTX 5090 | 2.088 → 1.334 | 1.565× | 7.918 → 6.144 | 1.289× | 1.497× | 1.083× |
+
+- **Decision.** Keep the new path for two to four streams, widths 1,536–5,376 divisible by eight and up to 256 tokens. With a single stream there is no broadcast, and displaced rows at D5376 T256 fell to 0.94× on RTX 5090. That case and incompatible layouts use the original two operations.
