@@ -1139,6 +1139,10 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
         failures +=
             fixture.run(execution, tokens, index == 0 ? 1 : 0, profile.verify_graph_replay && index <= 1);
     }
+    if (profile.routed_down == QType::Q5_G64_FP16 || profile.routed_down == QType::Q6_G64_FP16) {
+        // Interior small-T width with several cycles of the sparse input fixture.
+        failures += fixture.run(execution, 17, 0, true);
+    }
     const std::size_t interval = ops::sparse_moe_workspace_capacity_bytes(
         profile.routed_gate_up, profile.routed_down, 1, profile.token_cases.back());
     if (interval != witness) {

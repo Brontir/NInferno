@@ -2480,6 +2480,62 @@ recurrence nor generation. Invariant routes bypass this kernel.
 | 16 QK / 32 V | 8.035 | 7.260 | 1.107× | 0.975× | 241/252 |
 | 16 QK / 48 V | 9.534 | 8.529 | 1.118× | 0.997× | 245/252 |
 | Transfer, 8 QK / 8 or 24 V | 7.334 | 6.609 | 1.110× | 1.006× | 102/108 |
+### W3L006. Sparse D4 high-plane expansion and dot launch
+
+The Q5/Q6 sparse small-T down projection has nine warps
+per block. Eight routed warps extract high bits in two
+separate shifts for each half of a pair. Try one packed
+alignment of the high plane before the unrolled pair
+loop, followed by paired masks. Also try overlapping
+the residual and rank loads with the two K512 passes.
+Check the latter separately so a neutral unpack change
+does not survive. Predict 1.05–1.15× with repeated
+experts and less with streaming weights. Retain the
+order of all FP32 products, reductions and rank adds.
+Measure against shipped Rows4 and Rows1/2 challengers,
+with exact bytes and guards, ≥1.05× geometric mean
+and no repeated loss over 2%.
+
+The first five-board pilot gained 5–14% with both
+preloads and high alignment on Q5 except 5090 (1%).
+Q6 reached 2–7%. Eight-row blocks on Q6 gained more
+on concentrated jobs but lost over 2% on 3090 with
+dispersed routes. Keep Rows4. Test merging the final
+four row reductions across lanes. The first butterfly
+moves opposite row pairs to each half warp. The second
+moves odd rows to the odd octets. Three 8-lane steps
+complete the same reduction tree using six shuffles
+rather than twenty. Compare independently and combined
+with aligned highs and preloads. Same gates.
+
+Aligning the high plane and reducing by octets without
+the speculative loads improved both Q5 and Q6 on all
+five pilot GPUs (1.052–1.157× by board and format).
+The same reduction alone lost on Q8. Apply this only to
+nonadaptive Q5/Q6 Rows4, leaving adaptive, Q8, NVFP4,
+other row widths and single-token PDL untouched. Retest
+all small-T widths, clustered and spread probes, and
+the legal Rows1/Rows2 comparators at edge widths.
+
+Transfer found a Volta loss (0.887×) and parity on
+Turing (1.008×), so keep the previous implementation
+on the pre-Ampere builds. Recheck both control builds
+and the native-BF16 builds with the exact guard. The
+boundary is empirical, not a claim that the butterfly
+needs a new instruction or an individual GPU ID.
+
+Final decision: retain aligned high pairs and the
+octet reduction together. Over all T2–46 and clustered
+and spread probes the seven SM86+ boards gave 1.077×
+geometric mean against shipped Rows4 (826 pairs, worst
+0.990×), with two paired ABBA runs of nine warmed graph
+event samples per leg. Pre-Ampere controls averaged
+1.000× across 236 pairs. At six widths the 504 active
+comparisons to Rows1 and Rows2 gave 1.309×, worst
+1.018×. All 1710 active and control pairs matched
+every output byte and end guard. The public oracle
+including both T17 graph checks passed on 3090.
+These numbers cover D4 alone with synthetic inputs.
 
 ### T. NVFP4 on Volta's HMMA kernel, the `HNV4` decoder (#1165, #1210): built before its entry
 - **Process breach, stated first.** The decoder was built before this entry existed (codex
