@@ -20,24 +20,43 @@ __global__ void spec_accept(const std::int32_t* draft_ids, const std::int32_t* t
                             std::int32_t k, const __nv_bfloat16* hidden, std::int32_t width,
                             __nv_bfloat16* carry, std::int32_t* token, std::int32_t* position,
                             std::int32_t* out, std::int32_t* step, long long* stats) {
-    __shared__ std::int32_t accepted;
-    if (threadIdx.x == 0) {
-        std::int32_t n = 0;
-        while (n < k && draft_ids[n + 1] == target_ids[n]) { ++n; }
-        accepted             = n;
-        const std::int32_t s = *step;
-        for (std::int32_t i = 0; i < n; ++i) { out[s + i] = draft_ids[i + 1]; }
-        out[s + n] = target_ids[n];
-        *step      = s + n + 1;
-        *token     = target_ids[n];
-        *position += n + 1;
-        stats[0] += 1;
-        stats[1] += k;
-        stats[2] += n;
+    constexpr unsigned mask = 0xffffffffu;
+    const int tid           = static_cast<int>(threadIdx.x);
+    const int lane          = tid & 31;
+    const int start         = __shfl_sync(mask, tid == 0 ? *step : 0, 0);
+    const int pos           = tid == 0 ? *position : 0;
+    const long long count   = tid < 3 ? stats[lane] : 0;
+    // Each warp can identify its carry column independently. Only the first warp
+    // emits tokens, updates the pending state and accumulates the three counters.
+    int n = 0;
+    for (int base = 0;; base += 32) {
+        const int i         = base + lane;
+        const int id        = i <= k ? target_ids[i] : 0;
+        const unsigned stop = __ballot_sync(mask, i >= k || draft_ids[i + 1] != id);
+        const int last      = stop ? __ffs(stop) - 1 : 31;
+        if (tid <= last) { out[start + i] = id; }
+        if (stop) {
+            n = base + last;
+            if (tid == last) { *token = id; }
+            if (tid == 0) {
+                *step     = start + n + 1;
+                *position = pos + n + 1;
+            }
+            if (tid < 3) { stats[lane] = count + (lane == 0 ? 1 : lane == 1 ? k : n); }
+            break;
+        }
     }
-    __syncthreads();
-    const __nv_bfloat16* column = hidden + static_cast<std::int64_t>(accepted) * width;
-    for (std::int32_t i = threadIdx.x; i < width; i += blockDim.x) { carry[i] = column[i]; }
+    if (!width) { return; }
+    const __nv_bfloat16* column = hidden + static_cast<std::int64_t>(n) * width;
+    const auto addresses =
+        reinterpret_cast<std::uintptr_t>(column) | reinterpret_cast<std::uintptr_t>(carry);
+    if (width % 8 == 0 && addresses % alignof(uint4) == 0) {
+        for (int i = threadIdx.x; i < width / 8; i += blockDim.x) {
+            reinterpret_cast<uint4*>(carry)[i] = reinterpret_cast<const uint4*>(column)[i];
+        }
+    } else {
+        for (int i = threadIdx.x; i < width; i += blockDim.x) { carry[i] = column[i]; }
+    }
 }
 
 } // namespace
@@ -95,12 +114,11 @@ void Decoder::round(bool accept, std::int32_t k) {
     // before it attends, so no round reads them as context.
     if (tap) { round_.commit(*tap, pos); }
     const Tensor carry = round_.carry();
-    spec_accept<<<1, 256, 0, s>>>(
+    spec_accept<<<1, carry.data != nullptr ? 256 : 32, 0, s>>>(
         static_cast<const std::int32_t*>(ids.data), static_cast<const std::int32_t*>(target_ids_.p),
-        k, static_cast<const __nv_bfloat16*>(normed.data),
-        carry.data != nullptr ? hidden_size_ : 0, static_cast<__nv_bfloat16*>(carry.data),
-        state_.token, state_.position, state_.out_tokens, state_.step,
-        static_cast<long long*>(stats_.p));
+        k, static_cast<const __nv_bfloat16*>(normed.data), carry.data != nullptr ? hidden_size_ : 0,
+        static_cast<__nv_bfloat16*>(carry.data), state_.token, state_.position, state_.out_tokens,
+        state_.step, static_cast<long long*>(stats_.p));
     CUDA_CHECK(cudaGetLastError());
     mark(4);
 }

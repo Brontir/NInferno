@@ -13316,3 +13316,38 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 2.517 → 1.090 | 2.309× | 3.268 → 1.541 | 2.121× | 2.454× | 1.996× |
 
 - **Decision.** Enable on pair-aligned contiguous BF16 inputs of even width 1024–8192 and T=1–1024 with fresh packed output. Other layouts keep both normalizations and the original pack. The scratch traffic disappears on hits. The workspace plan stays conservative for fallback and the measurements exclude any allocator change.
+
+### W3S01 (2026-12-28) — single-sequence speculative acceptance
+
+- **Regime.** Decoder round tail, one sequence, depths 1–64, with and without hidden carry.
+- **Counted law.** On a matching prefix of length P, one thread currently serializes P+1
+  dependent comparisons and P+1 token stores, then the CTA copies H scalar BF16 values.
+  A warp can compare up to 32 pairs and emit the target prefix together. A 16-byte aligned
+  carry moves eight values per lane. Neither operation changes the selected column.
+- **Frozen gate.** Against be4cf0f8b expect at least 1.10x median at depths 4 and up with
+  partial/full acceptance. Keep above 1.05x there across GPU families, with no repeatable
+  >2% slowdown on short, mismatch-first or odd-width controls. Require exact oracle tokens,
+  canaries, next position, carried bits and cumulative counts.
+- **Measured.** CUDA graph ABBA, two repetitions, nine GPUs from GV100 through RTX 5090,
+  width 0/2816/4096/5376/8191/8192, depths 1–65. Matching and half-matching prefixes at
+  depth >=4 gave 2.827x median (1.019–5.022x, 1077/1080 at >=1.05x). All 1890 cells gave
+  2.281x median, 1766 at >=1.05x. Two controls below parity, worst 0.978x for immediate
+  rejection without carry at depth 4 on RTX 5070 Ti (0.955x and 1.002x). None repeatedly
+  below 0.98x. Exact host comparison passed, including every rejection point across warp
+  boundaries, repeated replay and misaligned carry. Isolated kernel times only.
+- **Second freeze.** Compare against an independently developed one-warp-per-output-slice
+  implementation (W3F07) which avoids the shared prefix by repeating the ballot in each
+  warp. For <=32 drafts and aligned vectors predict a further 1.10x from removing the
+  block barrier. Require exact oracle state and no repeated >2% losses against the
+  initial version before replacing any regime. Count both experiments as one operation.
+- **Third freeze.** The 128-thread replicated ballot gained 1.088x at width 2816, but
+  5376/8192 medians fell to 0.920/0.871x against the first proposal. Keep a 256-thread
+  copy CTA for aligned and scalar carries and replicate the prefix test in each warp.
+  Use only one warp without carry. Expect a further 1.05x at nonzero width and depth
+  <=32. Preserve the earlier controls and avoid duplicating long prefix walks.
+- **Final measurement.** The 256-thread replicated ballot and one-warp no-carry launch
+  added 1.095x median over the initial version with carry at depths <=32. One no-carry
+  control at depth 64 on RTX 5070 Ti initially lost 3.0% against that version. Two more
+  ABBA passes reduced the four-pass loss to 1.4%. Against be4cf0f8b, 1080/1080 target
+  cells now reached >=1.05x, median 3.083x. All 1890 cells were faster (1.009–5.454x,
+  median 2.513x, 1884 at >=1.05x). The same exact oracle passed throughout.
