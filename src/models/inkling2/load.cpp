@@ -221,7 +221,15 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
             for (std::size_t j = 0; j < 4; ++j) {
                 layer.control[j] = {prepare.projection(l.control[j].down),
                                     prepare.projection(l.control[j].gain),
-                                    prepare.projection(l.control[j].forget)};
+                                    prepare.projection(l.control[j].forget), std::nullopt};
+                auto& ctrl       = layer.control[j];
+                if (ctrl.gain.weight.qtype == QType::BF16 &&
+                    ctrl.forget.weight.qtype == QType::BF16 &&
+                    ctrl.gain.policy == ops::LinearPolicy::A16Only &&
+                    ctrl.forget.policy == ops::LinearPolicy::A16Only) {
+                    const std::array ids{l.control[j].gain, l.control[j].forget};
+                    ctrl.packed = prepare.packed(ids);
+                }
             }
         }
     }

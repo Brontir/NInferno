@@ -4,7 +4,9 @@
 // per token column; the oracles in tests/ops/test_inkling2_*.cpp evaluate it in FP64 from the
 // represented inputs. n(x) = x / sqrt(mean(x^2) + 1e-6) over a column.
 
+#include "core/arena.h"
 #include "core/tensor.h"
+#include "core/weight.h"
 #include "ninferno/ops/gemma4_attention.h"
 
 #include <cuda_runtime.h>
@@ -106,6 +108,13 @@ void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& ga
  * a, b contiguous BF16 [H, T]; out contiguous BF16 [2H, T].
  */
 void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStream_t stream);
+
+// Combine two A16 gain/forget projections only when they cover one BF16
+// weight parent and use the same register MMA schedule. Returns false when
+// the caller should issue the two ordinary projections instead.
+[[nodiscard]] bool try_inkling2_control_pair(const Tensor& x, const Weight& a, const Weight& b,
+                                             const Weight& pair, Tensor& gain, Tensor& forget,
+                                             DeviceArena& work, cudaStream_t stream);
 
 // A rounded controller update followed by an ordinary weighted RMSNorm.
 // Each output must be fresh. Returns false without launching if the geometry,

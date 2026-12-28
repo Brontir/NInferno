@@ -109,8 +109,12 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                              const Tensor& pair, const Tensor& weight) {
         Tensor z = tmp(c_.gate_rank), gain = tmp(H), forget = tmp(H);
         project(pair, ctrl.down, z, work, s);
-        project(z, ctrl.gain, gain, work, s);
-        project(z, ctrl.forget, forget, work, s);
+        if (!ctrl.packed ||
+            !ops::try_inkling2_control_pair(z, ctrl.gain.weight, ctrl.forget.weight,
+                                            ctrl.packed->weight, gain, forget, work, s)) {
+            project(z, ctrl.gain, gain, work, s);
+            project(z, ctrl.forget, forget, work, s);
+        }
         return ops::Inkling2ControlInput{cur, msg, gain, forget, weight};
     };
     const auto rounded = [&](const ops::Inkling2ControlInput& c) {

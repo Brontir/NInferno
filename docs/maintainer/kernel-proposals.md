@@ -15176,3 +15176,24 @@ smoke prompts. This does not resolve the distribution shift.
 | RTX 5090 | 3.398 → 2.187 | 3.659 → 2.324 | 1.516× | 1.051× |
 
 - **Decision.** Use the fused epilogue for three controls at aligned even widths 1024–4096. Use it for one FFN control through width 3072 from two rows per SM. The remaining one-control cases averaged 1.065× with a 0.743× minimum and keep both existing launches.
+
+### W3F36. Reuse the paired gain and forget controller activation
+- **Regime and cost law.** Both low-rank projections read the same BF16 row and produce distinct H-wide gain and forget planes. Scheduling the two outputs in a single grid and sharing reads can reduce launch cost and make short rank projections wider without touching the model selector.
+- **Frozen prediction.** 1.2× for BF16 rank 32–128 decode. Compare with the real projection route. Reject if a combined projection path already supersedes it.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.652× geometric mean over 2772 GPU and shape pairs. Minimum 1.030×. Before is two ordinary ops::linear calls on the same BF16 planes with A16Only policy. After uses the public controller pair. H2304 K64 averages 1.637×. Widths of 1–16 tokens average 1.735×.
+- **Method.** CUDA Graph replays use 32 sequences below T64 and 12 at T64. Each call computes the full gain and forget matrices. Timings exclude loading and host-side route selection. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | H2304 K64 T1 in μs | H2304 K64 T16 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.928 → 3.360 | 8.544 → 5.088 | 1.612× | 1.030× |
+| RTX 2080 Ti | 3.975 → 2.131 | 5.356 → 3.062 | 1.630× | 1.157× |
+| RTX 3090 | 3.551 → 1.990 | 4.822 → 2.782 | 1.705× | 1.197× |
+| RTX 4060 Ti | 2.780 → 1.664 | 3.518 → 2.400 | 1.527× | 1.042× |
+| RTX 4070 Ti | 2.624 → 1.472 | 3.187 → 1.908 | 1.641× | 1.031× |
+| RTX 4070 Ti SUPER | 2.720 → 1.531 | 3.319 → 1.920 | 1.664× | 1.111× |
+| RTX 4090 | 2.900 → 1.504 | 3.838 → 2.048 | 1.749× | 1.252× |
+| RTX 5070 Ti | 1.778 → 1.010 | 2.372 → 1.273 | 1.623× | 1.040× |
+| RTX 5090 | 1.994 → 1.068 | 2.569 → 1.403 | 1.724× | 1.164× |
+
+- **Decision.** Combine only unregistered BF16 controller projections at H1024–4096 in steps of 128, K32–128 in steps of 32 and 1–64 columns, with a matching register-MMA route. Unpacked checkpoints, other formats and unmatched schedules keep both linear calls.
