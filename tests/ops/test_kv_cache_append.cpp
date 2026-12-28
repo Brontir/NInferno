@@ -1641,6 +1641,10 @@ int main(int argc, char** argv) {
         failures += full_append_case(kv_heads, KvCacheStorage::Nvfp4Group16);
         failures += full_append_case(kv_heads, KvCacheStorage::Fp8KeyNvfp4Value);
     }
+    for (const int tokens : {1, 16, 33, 65}) {
+        failures += full_append_case(4, KvCacheStorage::Nvfp4Group16, tokens);
+        failures += full_append_case(4, KvCacheStorage::Fp8KeyNvfp4Value, tokens);
+    }
     failures += full_append_case(2, KvCacheStorage::Int8Group64, 129);
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 129);
     failures += full_append_case(2, KvCacheStorage::Nvfp4Group16, 129);
