@@ -398,7 +398,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // widens its own copy there, which the wide rows pay for (RTX 5090, T=2048 at 32K: 26B full
     // 21.2 -> 19.5 ms, 31B full 39.9 -> 37.2, sliding 272 -> 262 us), while D = 64 (gpt-oss)
     // lost 6 % and keeps the shared-memory widening.
-    constexpr bool KDirect = Fp8 && kGemma4Fp8Hardware && D >= 256;
+    constexpr bool KDirect =
+        Fp8 && kGemma4Fp8Hardware && (D >= 256 || (Partial && WR == 1 && D == 128));
     // A single warp row reuses no V expansion across rows of warps.
     // Decode its D128 and D256 operands in registers as well. Keep the
     // old shared allocation and offset so launch plans remain identical.
@@ -548,14 +549,14 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         const bool valid         = row >= 0 && row < row_end;
         const int token          = group.token(row);
         const int head           = kv_head * G + group.member(row);
-        // FP8 K tiles reach the MMA as each lane's four consecutive head dims 4 * tig .. + 3 of a
-        // 16-dim step (one 32-bit word of codes), so the contraction runs over the step's dims in
-        // the order (4t, 4t+1 | 4t+2, 4t+3) instead of (2t, 2t+1 | 2t+8, 2t+9): Q takes the same
-        // order, and every product of the dot product is the same.
+        // Direct FP8 K tiles at D >= 256 reach the MMA as each lane's four consecutive head dims 4
+        // * tig .. + 3 of a 16-dim step (one 32-bit word of codes), so the contraction runs over
+        // the step's dims in the order (4t, 4t+1 | 4t+2, 4t+3) instead of (2t, 2t+1 | 2t+8, 2t+9):
+        // Q takes the same order, and every product of the dot product is the same.
         const __nv_bfloat16* src = row_.q +
                                    (static_cast<std::int64_t>(token) * args.q_heads + head) * D +
-                                   wc * Geo::Slice + (KDirect ? 4 : 2) * tig;
-        constexpr int kHi = KDirect ? 2 : 8;
+                                   wc * Geo::Slice + (KDirect && D >= 256 ? 4 : 2) * tig;
+        constexpr int kHi = KDirect && D >= 256 ? 2 : 8;
 #pragma unroll
         for (int ks = 0; ks < KS; ++ks) {
             qf[ks][r] =
@@ -927,6 +928,22 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                         ldmatrix_x4(w0, w1, w2, w3,
                                     code_lane + static_cast<unsigned>(key * D +
                                                                       code_swizzle(key, col) * 16));
+                        // D128 formerly widened K in shared memory. Keep the
+                        // original dimension order inside each MMA, including
+                        // its reduction tree. Each four-lane group has words
+                        // [0..3], [4..7], [8..11], [12..15]. Lane t needs
+                        // pairs starting at 2t and 8+2t.
+                        if constexpr (D == 128) {
+                            const auto recode = [&](unsigned q) {
+                                const unsigned a = __shfl_sync(0xffffffffu, q, tig >> 1, 4);
+                                const unsigned b = __shfl_sync(0xffffffffu, q, 2 + (tig >> 1), 4);
+                                return __byte_perm(a, b, (tig & 1) ? 0x7632 : 0x5410);
+                            };
+                            w0 = recode(w0);
+                            w1 = recode(w1);
+                            w2 = recode(w2);
+                            w3 = recode(w3);
+                        }
                         const uint2 a = detail::gemma4_fp8x4_to_bf16(w0, kscale[2 * nt2]);
                         const uint2 b = detail::gemma4_fp8x4_to_bf16(w1, kscale[2 * nt2 + 1]);
                         const uint2 c = detail::gemma4_fp8x4_to_bf16(w2, kscale[2 * nt2]);
