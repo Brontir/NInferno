@@ -121,4 +121,15 @@ void prefill_positions(Tensor& positions, Tensor* rope, Tensor* next, Tensor* ne
     detail::prefill_positions_launch(positions, rope, next, next_rope, start, delta, stream);
 }
 
+void offset_i32_immediate(const Tensor& source, int delta, Tensor& destination,
+                          cudaStream_t stream) {
+    require_i32_vector(source, "offset_i32_immediate source");
+    require_i32_vector(destination, "offset_i32_immediate destination");
+    if (source.ne[0] != destination.ne[0] ||
+        (source.data != destination.data && overlaps(source, destination)))
+        throw std::invalid_argument(
+            "offset_i32_immediate requires equal or disjoint vectors of the same length");
+    detail::offset_i32_immediate_launch(source, delta, destination, stream);
+}
+
 } // namespace ninferno::ops

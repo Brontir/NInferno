@@ -90,4 +90,10 @@ void mtp_seed_positions(int first, const Tensor& delta, Tensor& positions, Tenso
 void prefill_positions(Tensor& positions, Tensor* rope, Tensor* next, Tensor* next_rope, int start,
                        int delta, cudaStream_t stream);
 
+
+// Add a host-known I32 offset to a contiguous vector. Disjoint output
+// or the same vector in place. All sums must be representable by I32.
+void offset_i32_immediate(const Tensor& source, int delta, Tensor& destination,
+                          cudaStream_t stream);
+
 } // namespace ninferno::ops

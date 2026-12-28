@@ -23,4 +23,7 @@ void mtp_seed_positions_launch(int first, const Tensor& delta, Tensor& positions
 void prefill_positions_launch(Tensor& positions, Tensor* rope, Tensor* next, Tensor* next_rope,
                               int start, int delta, cudaStream_t stream);
 
+void offset_i32_immediate_launch(const Tensor& source, int delta, Tensor& destination,
+                                 cudaStream_t stream);
+
 } // namespace ninferno::ops::detail

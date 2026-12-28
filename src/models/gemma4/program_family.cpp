@@ -689,9 +689,7 @@ private:
             // now its anchor) at its new frontier, and the target state that predicted it.
             auto scope             = core.work.scope();
             Tensor key_positions   = core.work.alloc(DType::I32, {b});
-            Tensor minus_one       = core.work.alloc(DType::I32, {1});
-            ops::set_i32_scalar(minus_one, -1, s);
-            ops::offset_i32_positions(fb.base_frontiers, minus_one, key_positions, s);
+            ops::offset_i32_immediate(fb.base_frontiers, -1, key_positions, s);
             const ops::Gemma4AttentionEnvelope envelope{envelopes.target_verify.max_visible_keys,
                                                         1};
             for (std::uint32_t step = 0; step < depth; ++step) {

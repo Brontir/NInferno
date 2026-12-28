@@ -2309,3 +2309,22 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 2.588 → 0.869 | 3.632 → 0.927 | 2.761× | 1.834× |
 
 - **Decision.** Preserve the single-vector route when no extra output is required. Intermediate chunks never change the bonus-token scalars. The sole extra non-final case generates a shifted rotary strip.
+
+### W3F03. Form Gemma 4 assistant key frontiers with an immediate offset
+- **Regime and cost law.** Gemma 4 MTP draft after verification. The key base equals each active row frontier minus one, including rows with different acceptance lengths. A scalar upload kernel plus a 256-thread vector kernel currently precede drafting. Pass the fixed offset by value and cover 1–8 lanes with one warp.
+- **Frozen prediction.** 1.5–2.2× for B=1–8. Preserve source and apply the offset once to every active row, including zeros.
+- **Acceptance.** Exact outputs against independent references. Require ≥1.05× geometric mean on a GPU group in the target regime and report all measured controls. Retain the established route for any unsupported inputs or reproducible regression above 3%.
+- **Observed.** 1.779× geometric mean over 56 GPU and shape pairs. Minimum 1.687×. The prior path issues a separate scalar setter and a 256-thread add. All eight supported batch counts are included.
+- **Method.** Captured graph replays. Use 64 repetitions below 64 columns, 20 below 256 and 8 otherwise. Two ABBA sweeps per cell. Each leg is the median of nine CUDA-event samples. The table shows median leg-pair means across sweeps in microseconds per sequence.
+
+| GPU | B1 in μs | B8 in μs | Mean speedup | Minimum |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 3090 | 1.680 → 0.928 | 1.683 → 0.931 | 1.806× | 1.800× |
+| RTX 4060 Ti | 1.312 → 0.728 | 1.264 → 0.704 | 1.798× | 1.795× |
+| RTX 4070 Ti | 1.304 → 0.712 | 1.299 → 0.724 | 1.810× | 1.794× |
+| RTX 4070 Ti SUPER | 1.232 → 0.688 | 1.232 → 0.688 | 1.790× | 1.782× |
+| RTX 4090 | 1.392 → 0.768 | 1.392 → 0.773 | 1.810× | 1.801× |
+| RTX 5070 Ti | 1.177 → 0.697 | 1.177 → 0.697 | 1.688× | 1.687× |
+| RTX 5090 | 1.187 → 0.677 | 1.188 → 0.677 | 1.755× | 1.754× |
+
+- **Decision.** Use the immediate offset on the Gemma 4 assistant key frontier. Keep the existing device-delta operator for changing rotary positions.

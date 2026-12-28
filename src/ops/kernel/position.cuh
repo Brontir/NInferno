@@ -52,4 +52,10 @@ __global__ void prefill_positions_kernel(int* positions, int* rope, int* next, i
     }
 }
 
+__global__ void offset_i32_immediate_kernel(const int* source, int delta, int* destination,
+                                            int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) destination[i] = source[i] + delta;
+}
+
 } // namespace ninferno::ops
