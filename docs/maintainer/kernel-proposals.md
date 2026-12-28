@@ -2277,6 +2277,55 @@ router are unchanged. Timings exclude producer overlap.
 | All active | 2.384 | 1.449 | 1.646× | 1.094× | 540/540 |
 | Forced SmallT at one token | 2.321 | 1.188 | 1.954× | 1.839× | 36/36 |
 | Rejected above 16 | 4.081 | 3.748 | 1.089× | 0.881× | 75/180 |
+### WL16 and WL17. Issue both columns of a Q8 verification pair
+
+- **Gap.** A registered Q8A16 GEMV with V8 and two columns of capacity
+  admits a partial tile. The generic loop guards the second activation
+  read on every visit. A prefetch of up to 64 code bytes per lane can
+  overlap a producer only with a programmatic dependent launch. For a
+  full pair without that dependency let the two activation reads issue
+  alongside the actual code requests. Preserve each dot's FMA order,
+  warp sum and split sum.
+- **Discovery, frozen 27 Dec 2026.** Predicted 0.85–0.97 times current
+  latency for dropping the prefetch (WL16) when reusing one matrix,
+  0.95–1.02 cycling weights. Predicted 0.75–0.95 and 0.88–1.00 for
+  compiling out dead token tests on full tiles (WL17). Rejected both
+  broad changes. On the RTX 4070 Ti the first lost 8% on a V8 W8 pair
+  and the second lost 6% on a four-column K10752 tile with rotating
+  weights. Combining them for all full tiles still gave 0.899× on a
+  V16 K32256 pair on the RTX 2080 Ti.
+- **Confirmation, frozen before two fresh runs.** One specialization for
+  a static K, V8, full row tiles and exactly two columns of two, without
+  PDL. This lets the compiler unroll two independent accumulators without
+  carrying the larger V16 operand set. Retain the original kernel for
+  partial tiles and on PDL devices. Cost is an additional instantiation.
+  Predicted 1.10× repeating one matrix and 1.07× cycling code planes.
+  Require at least 1.05× in aggregate, no repeatable loss beyond 2%
+  and matching output bytes. This retests the discovery fleet.
+- **Measured.** The 15 matching registered shapes per non-PDL board
+  gave **1.1106×** on 105 repeated-matrix cases and **1.0750×** on
+  105 cases cycling at least 128 MiB of codes. The minimum paired
+  result was 0.9851×. The 330 unchanged controls, including partial
+  pairs and the RTX 5070 Ti and 5090 schedules, gave 1.0010×. All BF16
+  bytes and guards matched. Gemma 4 assistant N1024 K16384 with rotating
+  weights took 37.82 to 27.09 us on the RTX 3090 and 22.98 to 21.07 us
+  on the RTX 4090.
+- **Protocol.** Isolated projections against `be4cf0f8b`, same compiler
+  per board, CUDA graph ABBA with ten event samples per arm, one untimed
+  replay before each sample. Average each arm's two medians then take
+  the geometric mean of paired ratios over runs and cases. Repeating one
+  matrix does not imply L2 residency. The independent full FP64 check
+  including graph replay is `ninferno_linear_q8_pair_test`.
+
+| GPU | Repeated | Rotating |
+| --- | ---: | ---: |
+| GV100 | 1.116× | 1.120× |
+| RTX 2080 Ti | 1.186× | 1.192× |
+| RTX 3090 | 1.140× | 1.140× |
+| RTX 4060 Ti | 1.086× | 1.016× |
+| RTX 4070 Ti | 1.078× | 1.017× |
+| RTX 4070 Ti SUPER | 1.089× | 1.031× |
+| RTX 4090 | 1.084× | 1.024× |
 
 ### W. W4A4 128 x 128 tile: two K tiles a stage, token-fast grid (#1262, PR #1269): built before its entry
 - **Process breach, stated first.** The variant was built and timed before this entry existed
