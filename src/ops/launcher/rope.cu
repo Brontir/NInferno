@@ -257,4 +257,30 @@ void rope_scaled_launch(const Tensor& positions, int rotary_dim, const Tensor& i
     CUDA_CHECK(cudaGetLastError());
 }
 
+void vision_bias_rope_launch(const Tensor& positions, const Tensor& bias, int d, Tensor& packed,
+                             cudaStream_t stream) {
+    const int t    = packed.ne[1];
+    const auto run = [&](auto kernel, int block) {
+        kernel<<<t, block, 0, stream>>>(static_cast<const std::int32_t*>(positions.data),
+                                        static_cast<const __nv_bfloat162*>(bias.data),
+                                        static_cast<__nv_bfloat162*>(packed.data), t,
+                                        packed.ne[0] / 6, 10000.f);
+    };
+    switch (d) {
+    case 64:
+        run(vision_bias_rope_kernel<64>, 256);
+        break;
+    case 72:
+        run(vision_bias_rope_kernel<72>, 192);
+        break;
+    case 96:
+        run(vision_bias_rope_kernel<96>, 256);
+        break;
+    case 128:
+        run(vision_bias_rope_kernel<128>, 256);
+        break;
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail

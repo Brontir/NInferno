@@ -317,4 +317,50 @@ rope_generic_kernel(const std::int32_t* positions, std::int32_t axes, __nv_bfloa
     }
 }
 
+// One item handles two consecutive Q/K rotary pairs and one V pair.
+// The intermediate BF16 rounding matches separate bias and RoPE calls.
+template <int D>
+__global__ void vision_bias_rope_kernel(const std::int32_t* positions, const __nv_bfloat162* bias,
+                                        __nv_bfloat162* packed, int t, int pairs, float theta) {
+    constexpr int half = D / 2, quarter = D / 4;
+    const int token = blockIdx.x;
+    __shared__ float ss[half], cc[half];
+    if (threadIdx.x < half) {
+        const int i = threadIdx.x;
+        if constexpr (D == 72) {
+            fixed_sincos<RopeKernelMode::Vision2D>(positions, t, token, i, ss + i, cc + i);
+        } else {
+            int axis;
+            float exponent;
+            generic_axis_frequency(2, D, D, i, &axis, &exponent);
+            const float freq = powf(theta, exponent);
+            const float pos  = float(positions[std::int64_t(axis) * t + token]);
+            sincosf(pos * freq, ss + i, cc + i);
+        }
+    }
+    __syncthreads();
+    auto* row      = packed + std::int64_t(token) * pairs * 3;
+    const auto add = [&](int i) {
+        const auto a = __bfloat1622float2(row[i]), b = __bfloat1622float2(bias[i]);
+        return __floats2bfloat162_rn(a.x + b.x, a.y + b.y);
+    };
+    for (int item = threadIdx.x; item < pairs; item += blockDim.x) {
+        const int head = item / quarter, lane = item % quarter;
+        const int i    = head * half + lane;
+        const auto a   = __bfloat1622float2(add(i));
+        const auto b   = __bfloat1622float2(add(i + quarter));
+        const auto v   = add(2 * pairs + item);
+        const float c0 = cc[2 * lane], c1 = cc[2 * lane + 1], s0 = ss[2 * lane],
+                    s1 = ss[2 * lane + 1];
+        row[i]         = __floats2bfloat162_rn(a.x * c0 - b.x * s0, a.y * c1 - b.y * s1);
+        if constexpr (D == 72)
+            row[i + quarter] = __floats2bfloat162_rn(__fmaf_rn(a.x, s0, __fmul_rn(b.x, c0)),
+                                                     __fmaf_rn(a.y, s1, __fmul_rn(b.y, c1)));
+        else
+            row[i + quarter] = __floats2bfloat162_rn(__fmaf_rn(b.x, c0, __fmul_rn(a.x, s0)),
+                                                     __fmaf_rn(b.y, c1, __fmul_rn(a.y, s1)));
+        row[2 * pairs + item] = v;
+    }
+}
+
 } // namespace ninferno::ops

@@ -20,4 +20,7 @@ void rope_single_launch(const Tensor& positions, int rotary_dim, float theta, Te
 void rope_scaled_launch(const Tensor& positions, int rotary_dim, const Tensor& inverse_frequencies,
                         float attention_scale, Tensor* q, Tensor* k, cudaStream_t stream);
 
+void vision_bias_rope_launch(const Tensor& positions, const Tensor& bias, int d, Tensor& packed,
+                             cudaStream_t stream);
+
 } // namespace ninferno::ops::detail

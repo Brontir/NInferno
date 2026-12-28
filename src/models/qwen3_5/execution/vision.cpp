@@ -325,7 +325,6 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
                     ops::layer_norm(x, block.norm1.weight, block.norm1.bias, 1.0e-6F, h, stream);
                     project(h, block.qkv, qkv, layout.qkv_scratch);
                 }
-                ops::add_bias(block.qkv_bias, qkv, stream);
                 const std::int32_t plane      = dimension(config_.hidden_size);
                 const std::size_t plane_bytes = static_cast<std::size_t>(plane) * 2;
                 Tensor q(qkv.data, DType::BF16,
@@ -340,8 +339,12 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
                 q.nb[2] = qkv.nb[1];
                 k.nb[2] = qkv.nb[1];
                 v.nb[2] = qkv.nb[1];
-                ops::rope(position_ids, dimension(config_.hidden_size / config_.num_heads),
-                          10'000.0F, q, k, ctx_.execution_view().on_stream(stream));
+                if (!ops::try_vision_bias_rope(position_ids, block.qkv_bias, q.ne[0], qkv,
+                                               stream)) {
+                    ops::add_bias(block.qkv_bias, qkv, stream);
+                    ops::rope(position_ids, dimension(config_.hidden_size / config_.num_heads),
+                              10'000.0F, q, k, ctx_.execution_view().on_stream(stream));
+                }
                 Tensor attended_heads =
                     attended.view({dimension(config_.hidden_size / config_.num_heads),
                                    dimension(config_.num_heads), patches});

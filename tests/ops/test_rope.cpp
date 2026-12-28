@@ -1,4 +1,5 @@
 #include "core/device.h"
+#include "ninferno/ops/add_bias.h"
 #include "ninferno/ops/rope.h"
 #include "ops/op_tester.h"
 
@@ -458,6 +459,23 @@ int run_vision_packed_case(DeviceExecutionView execution, int kHeadDim, int kHea
     }
     failures += verify_exact("vision packed positions",
                              from_device<int>(position_device.data(), positions.size()), positions);
+    const auto bias_bits = to_bf16_bits(make_bf16_input(kStride, 0x4010U));
+    GuardedDeviceBuffer bias_device(kStride * 2), fused_device(packed.size() * 2);
+    bias_device.copy_from_host(bias_bits.data(), bias_bits.size() * 2);
+    fused_device.copy_from_host(packed.data(), packed.size() * 2);
+    packed_device.copy_from_host(packed.data(), packed.size() * 2);
+    Tensor bias(bias_device.data(), DType::BF16, {kStride});
+    Tensor raw(packed_device.data(), DType::BF16, {kStride, kTokens});
+    Tensor fused(fused_device.data(), DType::BF16, {kStride, kTokens});
+    ops::add_bias(bias, raw, execution.stream);
+    ops::rope(position_tensor, kHeadDim, kVisionTheta, q_tensor, k_tensor, execution);
+    if (!ops::try_vision_bias_rope(position_tensor, bias, kHeadDim, fused, execution.stream))
+        return 1;
+    cuda_synchronize();
+    if (from_device<std::uint16_t>(fused.data, packed.size()) !=
+        from_device<std::uint16_t>(raw.data, packed.size()))
+        return 1;
+    failures += fused_device.verify_guards("vision fused qkv guards");
     failures += packed_device.verify_guards("vision packed qkv guards");
     failures += position_device.verify_guards("vision packed position guards");
     return failures;

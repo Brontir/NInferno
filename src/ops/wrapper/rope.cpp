@@ -191,4 +191,23 @@ void rope_scaled(const Tensor& positions, int rotary_dim, const Tensor& inverse_
                                nullptr, execution.stream);
 }
 
+bool try_vision_bias_rope(const Tensor& positions, const Tensor& bias, int head_dim, Tensor& packed,
+                          cudaStream_t stream) {
+    const int rows = packed.ne[0], t = packed.ne[1];
+    if ((head_dim != 64 && head_dim != 72 && head_dim != 96 && head_dim != 128) || rows <= 0 ||
+        rows % (3 * head_dim) != 0 || t <= 0 || (head_dim == 72 && rows != 3 * 72 * 16))
+        return false;
+    const auto valid = [](const Tensor& x, DType dtype, int d, int n) {
+        return x.ne[0] == d && x.ne[1] == n && x.ne[2] == 1 && x.ne[3] == 1 && x.dtype == dtype &&
+               x.is_contiguous() && x.data != nullptr &&
+               (reinterpret_cast<std::uintptr_t>(x.data) & 3U) == 0;
+    };
+    if (!valid(packed, DType::BF16, rows, t) || !valid(bias, DType::BF16, rows, 1) ||
+        !valid(positions, DType::I32, t, 2) || overlaps(packed, bias) ||
+        overlaps(packed, positions))
+        return false;
+    detail::vision_bias_rope_launch(positions, bias, head_dim, packed, stream);
+    return true;
+}
+
 } // namespace ninferno::ops
