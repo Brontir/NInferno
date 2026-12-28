@@ -2315,3 +2315,42 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 5.367 → 3.548 | 1.513× | 8.448 → 7.415 | 1.139× | 1.088× |
 
 - **Decision.** Produce the next LayerNorm after adding the rounded biased branch. Keep a warp per 1152-wide row, loading BF16 pairs. A CTA handles 768 and 1024 features. Both routes preserve the original Welford merge order, BF16 branch and BF16 residual rounding. The previous call chain handles unsupported shapes, 1152-wide rows below 64 patches and overlapping scratch intervals. The model still owns identical workspace regions. The benchmark includes disjoint layouts only. At 1152 channels on RTX 5070 Ti the slowest case regresses by 2.5% at 2304 patches. Checked byte equality of every updated BF16 residual and every normalized output across patch counts and aligned row widths.
+
+### WFQ03. Fold interpolated vision positions into the first LayerNorm
+- **Regime.** The Qwen vision tower's patch projection receives a
+  rounded BF16 bias, a four-corner interpolated position and the
+  first layer's affine LayerNorm. Both the updated patch residual
+  and normalized features remain live.
+- **Law.** Use the exact pre-existing Welford lane layout. Consume
+  each rounded patch value in registers for the statistics, emit
+  both destinations, avoid the second patch read and one launch.
+  Preserve corner summation order and both BF16 boundaries.
+- **Frozen prediction.** 1.08–1.40× over the existing fused
+  bias/position stage in 37ef88e3e followed by cc4403641 LayerNorm
+  at 576–2304 patches. Four extra corner inputs may constrain
+  occupancy on the 1152-channel single-warp reduction.
+- **Acceptance.** Exact residual and affine output on all active
+  widths; require 1.05× on multiple generations without reliable
+  losses exceeding 3%.
+- **Observed.** Qwen image patch residual and first affine LayerNorm. The summary compares with the already fused bias/position stage.
+  All active cells across both sweeps have a geometric mean of 1.437× against the stronger two-stage sequence.
+  The same scope gave 2.042× against separate bias, position update and LayerNorm.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is the 37ef88e3e fused bias/position kernel followed by cc4403641 LayerNorm. Last column
+  is the minimum ratio across all 38 active fused-baseline comparisons for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | D1152 T576 (μs) | A/B | D1152 T2304 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 26.784 → 26.369 | 1.016× | 57.600 → 55.808 | 1.032× | 1.005× |
+| RTX 2080 Ti | 25.679 → 24.578 | 1.045× | 63.199 → 55.006 | 1.149× | 1.027× |
+| RTX 3090 | 18.592 → 17.504 | 1.062× | 35.328 → 29.600 | 1.194× | 1.062× |
+| RTX 4060 Ti | 11.776 → 8.064 | 1.460× | 33.312 → 18.871 | 1.765× | 1.211× |
+| RTX 4070 Ti | 9.920 → 7.296 | 1.360× | 19.680 → 17.504 | 1.124× | 1.124× |
+| RTX 4070 Ti SUPER | 9.856 → 7.296 | 1.351× | 18.718 → 11.520 | 1.625× | 1.199× |
+| RTX 4090 | 9.344 → 7.347 | 1.272× | 14.264 → 9.248 | 1.542× | 1.197× |
+| RTX 5070 Ti | 9.451 → 7.404 | 1.276× | 17.280 → 15.616 | 1.107× | 1.107× |
+| RTX 5090 | 8.942 → 7.671 | 1.166× | 13.057 → 9.189 | 1.421× | 1.096× |
+
+- **Decision.** The patch source is rounded with its bias, then with the four-corner interpolation, and consumed immediately by the existing Welford reduction. Store both the BF16 residual and the normalized features. The two read-only controls need to stay live across patch stores. The first implementation reloaded them and regressed to 0.771× locally at D1152 T1. A separate delayed-store schedule still lost at T2304. Marking only the controls non-aliasing improved these cases. Below 256 patches the long pairwise warp chain at D1152 lost up to 14.8% on Quadro GV100. Keep the existing path there, on overlapping buffers, unsupported layouts and towers with no layers. Checked all updated residuals and normalized outputs byte for byte, using the 2×2 patch merge order and bilinear control formulas from vision_control.cpp on a 48×48 position grid. The public test covers disjoint outputs, alias refusal and irregular interpolation coefficients.

@@ -1,6 +1,7 @@
 #include "ninferno/ops/layer_norm.h"
 #include "ninferno/ops/add_bias.h"
 #include "ninferno/ops/residual_add.h"
+#include "ninferno/ops/vision_pos_embed.h"
 #include "ops/norm_test_common.h"
 
 #include <algorithm>
@@ -126,6 +127,46 @@ int check_update(int d, int rows) {
     return y.verify_guards("vision normalized output") + norm::verify_preserved("projection", p);
 }
 
+int check_patch(int d, int rows) {
+    constexpr int table_rows = 25;
+    const auto n             = std::size_t(d) * rows;
+    const auto make          = [](int count, int seed) {
+        std::vector<float> v(count);
+        fill_uniform(v, seed, -2.f, 2.f);
+        return norm::make_input(v, false);
+    };
+    auto x = make(n, 201), ref = make(n, 201), table = make(d * table_rows, 202), b = make(d, 203),
+         w = make(d, 204), z = make(d, 205);
+    std::vector<int> idx(4 * rows);
+    std::vector<float> coeff(4 * rows);
+    fill_uniform(coeff, 206, -.25f, 1.f);
+    for (int i = 0; i < 4 * rows; ++i) idx[i] = (i * 7) % table_rows;
+    auto indices = to_device_i32(idx), weights = to_device_f32(coeff);
+    GuardedDeviceBuffer y(n * 2), o(n * 2);
+    Tensor tx(x.data, DType::BF16, {d, rows}), tr(ref.data, DType::BF16, {d, rows});
+    Tensor tab(table.data, DType::BF16, {d, table_rows}), ids(indices.p, DType::I32, {4, rows}),
+        cf(weights.p, DType::FP32, {4, rows});
+    Tensor tb(b.data, DType::BF16, {d}), tw(w.data, DType::BF16, {d}), tz(z.data, DType::BF16, {d});
+    Tensor ty(y.data(), DType::BF16, {d, rows}), to(o.data(), DType::BF16, {d, rows});
+    if (ops::try_patch_position_layer_norm(tx, tab, ids, cf, tb, tw, tz, kEps, tx, nullptr))
+        return 1;
+    const bool joined =
+        ops::try_patch_position_layer_norm(tx, tab, ids, cf, tb, tw, tz, kEps, ty, nullptr);
+    if (d == 1152 && rows < 256) return joined ? 1 : 0;
+    if (!joined) return 1;
+    ops::add_bias(tb, tr, nullptr);
+    ops::vision_pos_embed_add(tab, ids, cf, tr, nullptr);
+    ops::layer_norm(tr, tw, tz, kEps, to, nullptr);
+    cuda_synchronize();
+    if (from_device<std::uint16_t>(tx.data, n) != from_device<std::uint16_t>(tr.data, n) ||
+        from_device<std::uint16_t>(ty.data, n) != from_device<std::uint16_t>(to.data, n)) {
+        std::cerr << "vision patch update and norm mismatch at " << d << " x " << rows << '\n';
+        return 1;
+    }
+    return y.verify_guards("vision patch normalized output") +
+           norm::verify_preserved("table", table);
+}
+
 } // namespace
 
 int main() {
@@ -137,6 +178,8 @@ int main() {
     int failures = 0;
     for (int d : {768, 1024, 1152})
         for (int rows : {11, 64, 259}) failures += check_update(d, rows);
+    for (int d : {768, 1024, 1152, 1280})
+        for (int rows : {11, 255, 256, 576}) failures += check_patch(d, rows);
     failures += run_case("layer_norm vision [1152,1]", 1, 3101U);
     failures += run_case("layer_norm vision [1152,256]", 256, 3102U);
     failures += run_case("layer_norm vision [1152,4096]", 4096, 3103U);

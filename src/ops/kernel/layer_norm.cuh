@@ -134,12 +134,13 @@ __global__ void layer_norm_kernel(const __nv_bfloat16* x, const __nv_bfloat16* w
 // Preserve the existing Welford tree. The 1152-wide route visits
 // adjacent pairs in a warp. The other widths visit one element per
 // lane per pass and merge 256 equally populated subtrees.
-template <int D, int Block>
-__global__ void bias_residual_layer_norm_kernel(__nv_bfloat16* x, const __nv_bfloat16* projected,
-                                                const __nv_bfloat16* branch_bias,
-                                                const __nv_bfloat16* weight,
-                                                const __nv_bfloat16* bias, float eps,
-                                                __nv_bfloat16* out, int tokens) {
+template <int D, int Block, bool Interpolate = false>
+__global__ void
+bias_residual_layer_norm_kernel(__nv_bfloat16* x, const __nv_bfloat16* projected,
+                                const __nv_bfloat16* branch_bias, const __nv_bfloat16* weight,
+                                const __nv_bfloat16* bias, float eps, __nv_bfloat16* out,
+                                int tokens, const std::int32_t* __restrict__ indices = nullptr,
+                                const float* __restrict__ weights = nullptr) {
     constexpr bool warp = D == 1152;
     constexpr int lanes = warp ? 32 : Block;
     constexpr int per   = warp ? 2 : 1;
@@ -156,9 +157,21 @@ __global__ void bias_residual_layer_norm_kernel(__nv_bfloat16* x, const __nv_bfl
 #pragma unroll
         for (int j = 0; j < count / 2; ++j) {
             const int i  = lane + 32 * j;
-            const auto a = __bfloat1622float2(pair(projected)[base / 2 + i]);
+            const auto a = __bfloat1622float2(pair(Interpolate ? x : projected)[base / 2 + i]);
             const auto b = __bfloat1622float2(pair(branch_bias)[i]);
-            const auto r = __bfloat1622float2(pair(x)[base / 2 + i]);
+            float2 r{};
+            if constexpr (Interpolate) {
+#pragma unroll
+                for (int corner = 0; corner < 4; ++corner) {
+                    const auto c      = 4 * row + corner;
+                    const auto offset = std::int64_t(indices[c]) * (D / 2) + i;
+                    const float2 v    = __bfloat1622float2(pair(projected)[offset]);
+                    r.x               = fmaf(v.x, weights[c], r.x);
+                    r.y               = fmaf(v.y, weights[c], r.y);
+                }
+            } else {
+                r = __bfloat1622float2(pair(x)[base / 2 + i]);
+            }
             const auto u = __bfloat1622float2(__floats2bfloat162_rn(a.x + b.x, a.y + b.y));
             pairs[j]     = __floats2bfloat162_rn(r.x + u.x, r.y + u.y);
             reinterpret_cast<__nv_bfloat162*>(x)[base / 2 + i] = pairs[j];
@@ -170,10 +183,21 @@ __global__ void bias_residual_layer_norm_kernel(__nv_bfloat16* x, const __nv_bfl
 #pragma unroll
         for (int j = 0; j < count; ++j) {
             const int i       = (lane + lanes * (j / per)) * per + j % per;
-            const auto branch = __float2bfloat16_rn(__bfloat162float(projected[base + i]) +
-                                                    __bfloat162float(branch_bias[i]));
-            values[j] =
-                __float2bfloat16_rn(__bfloat162float(x[base + i]) + __bfloat162float(branch));
+            const auto branch =
+                __float2bfloat16_rn(__bfloat162float((Interpolate ? x : projected)[base + i]) +
+                                    __bfloat162float(branch_bias[i]));
+            float r = 0.0F;
+            if constexpr (Interpolate) {
+#pragma unroll
+                for (int corner = 0; corner < 4; ++corner) {
+                    const auto c      = 4 * row + corner;
+                    const auto offset = std::int64_t(indices[c]) * D + i;
+                    r                 = fmaf(__bfloat162float(projected[offset]), weights[c], r);
+                }
+            } else {
+                r = __bfloat162float(x[base + i]);
+            }
+            values[j]   = __float2bfloat16_rn(r + __bfloat162float(branch));
             x[base + i] = values[j];
             layer_norm_update(local, __bfloat162float(values[j]));
         }

@@ -88,4 +88,31 @@ bool try_bias_residual_layer_norm(Tensor& x, const Tensor& projected, const Tens
     return true;
 }
 
+bool try_patch_position_layer_norm(Tensor& x, const Tensor& table, const Tensor& indices,
+                                   const Tensor& coefficients, const Tensor& patch_bias,
+                                   const Tensor& weight, const Tensor& bias, float eps, Tensor& out,
+                                   cudaStream_t stream) {
+    const int d = x.ne[0], t = x.ne[1];
+    // The pairwise warp carries all four interpolation rows through the
+    // long Welford chain. Small patch grids do better as two stages.
+    if (d == 1152 && t < 256) return false;
+    if ((d != 768 && d != 1024 && d != 1152 && d != 1280) || t <= 0 || table.ne[1] <= 0 ||
+        !std::isfinite(eps) || eps <= 0)
+        return false;
+    const auto valid = [](const Tensor& a, int width, int rows, DType dtype = DType::BF16) {
+        return a.ne[0] == width && a.ne[1] == rows && a.ne[2] == 1 && a.ne[3] == 1 &&
+               a.dtype == dtype && a.is_contiguous() && a.data &&
+               (reinterpret_cast<std::uintptr_t>(a.data) & 3U) == 0;
+    };
+    if (!valid(x, d, t) || !valid(out, d, t) || !valid(table, d, table.ne[1]) ||
+        !valid(indices, 4, t, DType::I32) || !valid(coefficients, 4, t, DType::FP32) ||
+        !valid(patch_bias, d, 1) || !valid(weight, d, 1) || !valid(bias, d, 1) || overlaps(x, out))
+        return false;
+    for (const auto* input : {&table, &indices, &coefficients, &patch_bias, &weight, &bias})
+        if (overlaps(x, *input) || overlaps(out, *input)) return false;
+    detail::patch_position_layer_norm_launch(x, table, indices, coefficients, patch_bias, weight,
+                                             bias, eps, out, stream);
+    return true;
+}
+
 } // namespace ninferno::ops

@@ -294,13 +294,13 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
     Tensor patch_bf16   = layout.patch_bf16.bind(backing);
     Tensor pos_indices  = layout.pos_indices.bind(backing);
     Tensor pos_weights  = layout.pos_weights.bind(backing);
+    bool first_normalized = false;
     {
         nvtx::ScopedRange patch_range(nvtx::Name::VisionPatchEmbedding, nvtx::Category::Vision,
                                       static_cast<std::uint64_t>(patches64));
         copy_from_host(control.position_ids.data(), position_ids, stream);
         copy_from_host(item.patches.data(), patch_bf16, stream);
         project(patch_bf16, parameters_.patch_embedding, x, layout.patch_scratch);
-        ops::add_bias(parameters_.patch_embedding_bias, x, stream);
         // The artifact records the source table shape [rows,hidden], while Tensor's
         // contiguous matrix convention is [inner,columns]. The payload is already
         // row-major, so this is a zero-copy [hidden,rows] view, not a transpose.
@@ -308,7 +308,17 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
         copy_from_host(control.position_table_weights.data(), pos_weights, stream);
         Tensor position_table = parameters_.position_embedding.reshape(
             {dimension(config_.hidden_size), dimension(config_.num_position_embeddings)});
-        ops::vision_pos_embed_add(position_table, pos_indices, pos_weights, x, stream);
+        if (!parameters_.layers.empty()) {
+            const auto& norm  = parameters_.layers.front().norm1;
+            Tensor normalized = layout.attention_norm.bind(backing);
+            first_normalized  = ops::try_patch_position_layer_norm(
+                x, position_table, pos_indices, pos_weights, parameters_.patch_embedding_bias,
+                norm.weight, norm.bias, 1.0e-6F, normalized, stream);
+        }
+        if (!first_normalized) {
+            ops::add_bias(parameters_.patch_embedding_bias, x, stream);
+            ops::vision_pos_embed_add(position_table, pos_indices, pos_weights, x, stream);
+        }
     }
     const auto normalize = [&](const auto& norm, Tensor out) {
         ops::layer_norm(x, norm.weight, norm.bias, 1.0e-6F, out, stream);
@@ -324,7 +334,7 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
             normalize(norm, out);
         }
     };
-    if (!parameters_.layers.empty())
+    if (!first_normalized && !parameters_.layers.empty())
         normalize(parameters_.layers.front().norm1, layout.attention_norm.bind(backing));
     for (std::size_t layer = 0; layer < parameters_.layers.size(); ++layer) {
         nvtx::ScopedRange layer_range(nvtx::Name::VisionLayer, nvtx::Category::Vision,

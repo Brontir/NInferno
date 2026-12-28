@@ -31,4 +31,13 @@ void layer_norm(const Tensor& x, const Tensor& weight, const Tensor& bias, float
                                                 const Tensor& bias, float eps, Tensor& out,
                                                 cudaStream_t stream);
 
+/// Round patch bias and the four-corner position update into x before LayerNorm.
+/// Table is BF16 [D, R]. Indices are I32 [4, T] in [0, R), coefficients FP32
+/// [4, T]. Return false without launching if this layout is not supported.
+[[nodiscard]] bool try_patch_position_layer_norm(Tensor& x, const Tensor& table,
+                                                 const Tensor& indices, const Tensor& coefficients,
+                                                 const Tensor& patch_bias, const Tensor& weight,
+                                                 const Tensor& bias, float eps, Tensor& out,
+                                                 cudaStream_t stream);
+
 } // namespace ninferno::ops

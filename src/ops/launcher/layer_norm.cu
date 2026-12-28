@@ -68,4 +68,37 @@ void bias_residual_layer_norm_launch(Tensor& x, const Tensor& projected, const T
     CUDA_CHECK(cudaGetLastError());
 }
 
+void patch_position_layer_norm_launch(Tensor& x, const Tensor& table, const Tensor& indices,
+                                      const Tensor& coefficients, const Tensor& patch_bias,
+                                      const Tensor& weight, const Tensor& bias, float eps,
+                                      Tensor& out, cudaStream_t stream) {
+    const auto run = [&]<int D, int Block>() {
+        constexpr int per = D == 1152 ? Block / 32 : 1;
+        const int rows    = x.ne[1];
+        const auto input  = [](const Tensor& t) {
+            return static_cast<const __nv_bfloat16*>(t.data);
+        };
+        bias_residual_layer_norm_kernel<D, Block, true><<<1 + (rows - 1) / per, Block, 0, stream>>>(
+            static_cast<__nv_bfloat16*>(x.data), input(table), input(patch_bias), input(weight),
+            input(bias), eps, static_cast<__nv_bfloat16*>(out.data), rows,
+            static_cast<const std::int32_t*>(indices.data),
+            static_cast<const float*>(coefficients.data));
+    };
+    switch (x.ne[0]) {
+    case 768:
+        run.template operator()<768, 256>();
+        break;
+    case 1024:
+        run.template operator()<1024, 256>();
+        break;
+    case 1152:
+        run.template operator()<1152, 64>();
+        break;
+    case 1280:
+        run.template operator()<1280, 256>();
+        break;
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail
