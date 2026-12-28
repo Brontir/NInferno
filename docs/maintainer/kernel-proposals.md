@@ -2302,7 +2302,7 @@ Blackwell showed smaller gains and some individual regressions.
 
 #### Measurements
 
-Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA24 parent.
 Two ABBA passes with different seeds. Each leg uses the median of seven
 warm CUDA event times with reused buffers. Compute the ratio of the two leg
 means per comparison, then geometric means across comparisons. The minimum
@@ -2326,3 +2326,56 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | D128 group 8 | 13824 | 12.651 | 11.580 | 1.092× | 0.799× | 10546 | 431 |
 | G64 INT8 | 6912 | 29.264 | 27.517 | 1.063× | 0.834× | 3863 | 449 |
 | Long window | 10368 | 35.388 | 33.888 | 1.044× | 0.881× | 4196 | 792 |
+
+### NA25. Exploit the DFlash query tail's sixteen-key bound
+
+- Gap-map regime and counted law. The query tile contains at most sixteen keys while the common path transfers and scores 32 or 64. Use the same first MMA fragment and bound zero padding, while keeping the score reduction order.
+- Prediction before timing. 1.05–1.3x speedup for query-containing context partials. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+A sliding-window query block can never contain more than sixteen keys.
+In direct D128 attention this is a substantial fraction of the work.
+Retain full context K/V tiles but stage only the first sixteen rows on
+the final query iteration. The score mask, probability fragment and
+value multiply skip every omitted row. Stop the speculative value load
+at the same boundary. No causal-mask, normalization or ring format change.
+
+The candidate is confined to direct D128 ring calls. NA24 is split only.
+Test widths from 1 to 16 including both 32- and 64-row key tiles, 2048
+and 4096 windows, 0 to 96 context keys, causal, symmetric and mixed
+queries, BF16 and supported INT8 rings. Compare every output byte.
+Wider four-head groups and coded rings may only break even.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against the NA24 parent.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 5376 | 73.417 | 59.166 | 1.241× | 1.030× | 5328 | 0 |
+| 2080ti | 5376 | 29.775 | 27.263 | 1.092× | 0.965× | 3507 | 265 |
+| 3090 | 5376 | 11.925 | 10.828 | 1.101× | 0.995× | 3629 | 34 |
+| 4060ti | 5376 | 8.682 | 7.902 | 1.099× | 0.935× | 3535 | 76 |
+| 4070tis | 5376 | 8.786 | 8.011 | 1.097× | 0.993× | 3464 | 60 |
+| 4070ti | 5376 | 8.727 | 7.943 | 1.099× | 0.939× | 3546 | 85 |
+| 4090 | 5376 | 8.828 | 8.045 | 1.097× | 0.994× | 3489 | 51 |
+| 5070ti | 5376 | 6.541 | 5.856 | 1.117× | 1.010× | 4551 | 0 |
+| 5090 | 5376 | 6.587 | 5.909 | 1.115× | 1.008× | 4566 | 0 |
+| All | 48384 | 12.333 | 11.045 | 1.117× | 0.935× | 35615 | 571 |
+| Group 8 | 24192 | 13.150 | 11.413 | 1.152× | 0.966× | 19215 | 199 |
+| Group 4 | 24192 | 11.567 | 10.688 | 1.082× | 0.935× | 16400 | 372 |
+| 64-row context tile | 6912 | 22.997 | 17.382 | 1.323× | 1.026× | 6816 | 0 |
+| Empty context | 6048 | 8.050 | 6.527 | 1.233× | 0.977× | 6047 | 1 |
