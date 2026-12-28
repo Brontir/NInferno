@@ -574,4 +574,79 @@ __global__ void __launch_bounds__(128)
     }
 }
 
+// Only the maximum plane is defined for empty splits. Read gate groups
+// while the live map resolves, then consume the selected partials in order.
+template <int Group>
+__global__ void __launch_bounds__(128)
+    qsa_live_row_merge_kernel(RowPartials partials, RowsView rows, int count, float scale_l2,
+                              const __nv_bfloat16* __restrict__ gate,
+                              __nv_bfloat16* __restrict__ out) {
+    constexpr int kQueryHeads = Group * kRowKvHeads, kAhead = 4;
+    const int lane = threadIdx.x & 31, index = blockIdx.x * 4 + (threadIdx.x >> 5);
+    const int row = index / kQueryHeads, head = index % kQueryHeads;
+    if (row >= count) return;
+    const auto at = [&](int split) {
+        return (static_cast<std::int64_t>(row) * kRowSplits + split) * kQueryHeads + head;
+    };
+    const float maxima = lane < kRowSplits ? partials.maximum[at(lane)] : -CUDART_INF_F;
+    static_assert(kRowSplits <= 32);
+    // Only maximum is defined for empty splits. Avoid loading their sums and
+    // value planes. The producer emits an occupied prefix for every live row.
+    const unsigned live = __ballot_sync(0xffffffffU, maxima != -CUDART_INF_F);
+
+    const float sums = maxima != -CUDART_INF_F ? partials.sum[at(lane)] : 0.0F;
+    float values[8]{};
+    const auto base =
+        (static_cast<std::int64_t>(rows.first_group + row) * kQueryHeads + head) * kRowDim +
+        4 * lane;
+    __align__(8) __nv_bfloat16 gates[8];
+    if (gate) {
+#pragma unroll
+        for (int i = 0; i < 8; i += 4) {
+            const auto idx = base + (i / 4) * 128;
+            if ((reinterpret_cast<std::uintptr_t>(gate) & 7u) == 0) {
+                store_vec(gates + i, load_vec<uint2>(gate + idx));
+            } else {
+#pragma unroll
+                for (int j = 0; j < 4; j++) gates[i + j] = gate[idx + j];
+            }
+        }
+    }
+    RowFold fold;
+#pragma unroll
+    for (int from = 0; from < kRowSplits; from += kAhead) {
+        float4 parts[kAhead][2];
+#pragma unroll
+        for (int j = 0; j < kAhead; j++) {
+            if (from + j >= kRowSplits || !(live & (1u << (from + j)))) continue;
+            const auto* src = partials.acc + at(from + j) * kRowDim + 4 * lane;
+            parts[j][0]     = load_vec<float4>(src);
+            parts[j][1]     = load_vec<float4>(src + 128);
+        }
+#pragma unroll
+        for (int j = 0; j < kAhead; j++) {
+            if (from + j >= kRowSplits || !(live & (1u << (from + j)))) continue;
+            const float m = __shfl_sync(0xffffffffU, maxima, from + j);
+            const float l = __shfl_sync(0xffffffffU, sums, from + j);
+            const auto w  = fold.take(m, l, scale_l2);
+#pragma unroll
+            for (int i = 0; i < 2; i++) {
+                const auto v      = parts[j][i];
+                values[i * 4]     = w(values[i * 4], v.x);
+                values[i * 4 + 1] = w(values[i * 4 + 1], v.y);
+                values[i * 4 + 2] = w(values[i * 4 + 2], v.z);
+                values[i * 4 + 3] = w(values[i * 4 + 3], v.w);
+            }
+        }
+    }
+    const float inverse = fold.sum > 0.0F ? 1.0F / fold.sum : 0.0F;
+
+#pragma unroll
+    for (int i = 0; i < 8; i += 2) {
+        const auto o = base + (i / 4) * 128 + (i % 4);
+        const auto y = row_output(values[i], values[i + 1], inverse, gate ? gates + i : nullptr);
+        store_vec(out + o, load_vec<unsigned>(&y));
+    }
+}
+
 } // namespace ninferno::ops::detail::qsa

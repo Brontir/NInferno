@@ -73,8 +73,13 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
                      stream>>>(q, view, rows, row_blocks, words, partials, scale_l2, gate, out);
             CUDA_CHECK(cudaGetLastError());
             if constexpr (!Whole) {
-                qsa_row_merge_kernel<Group><<<(count * heads + 3) / 4, 128, 0, stream>>>(
-                    partials, rows, count, scale_l2, gate, out);
+                // Each word selects at most one split of 32 pools.
+                if (gate || words <= 8)
+                    qsa_live_row_merge_kernel<Group><<<(count * heads + 3) / 4, 128, 0, stream>>>(
+                        partials, rows, count, scale_l2, gate, out);
+                else
+                    qsa_row_merge_kernel<Group><<<(count * heads + 3) / 4, 128, 0, stream>>>(
+                        partials, rows, count, scale_l2, gate, out);
                 CUDA_CHECK(cudaGetLastError());
             }
         }
