@@ -2443,3 +2443,34 @@ times. No model-level timing is inferred.
   Short NVFP4 measured 1.022x (minimum 0.981x). The unchanged asymmetric
   schedule measured 1.000x across 522 controls, minimum 0.975x. No cell
   repeated below 0.98x. Exact code and scale bytes on all nine devices.
+
+### W3S38 (2026-12-28) — amortize exact packet normalization
+
+- **Regime.** G16 cache packet quantization for K8V4 values and both NVFP4
+  planes after W3S36. This is separate from row-wide FP8 key normalization.
+- **Counted law.** Every lane performs eight round-to-nearest FP32 divisions
+  by one positive decoded E4M3 scale. Share its reciprocal, use an FMA
+  residual correction to avoid the known midpoint errors of multiplication
+  alone, or compare scaled exact midpoints on software converters.
+- **Frozen gate.** Expect 1.15x on larger software-conversion prefill, require
+  >=1.05x group median and no repeated control loss beyond 2%. Check original
+  FP4 words for all positive finite E4M3 scales near every rounding boundary,
+  both signs, subnormals, infinities, NaNs, signed zeros and saturation, and
+  compare full cache bytes with the current kernel on every measured GPU.
+- Guarding the entire normal range was slower. A branch for infinities alone
+  won on the native converter but missed eight software subnormal cases.
+  Compare a half-minimum threshold in units of the input's smallest subnormal,
+  then FMA-correct only the normal quotient. Verify signed zero separately.
+- Correcting the subnormal comparison removed the numerical mismatch but
+  cost 2.3% median on one software board. For software, compare the input
+  directly to scale times the seven E2M1 midpoints. Keep the original division
+  for the huge-magnitude distance tie. For hardware, retain the shared
+  reciprocal and FMA residual with explicit sign restoration. Re-run the
+  complete production code and a per-scale packed-word oracle on every GPU.
+- **Measured.** Incremental across 1044 cells, median 1.089x, range
+  0.992–1.180x, 811 at >=1.05x and eight below parity. NVFP4 1.103x
+  (508/522), K8V4 1.057x (303/522). Native hardware 1.082x and software
+  1.093x, with wider software calls at 1.090x, below the 1.15x estimate.
+  No repeated >2% loss. All packed-word and full-plane checks passed.
+  The initial arithmetic screen gave 1.074–1.107x on seven boards and
+  1.058–1.063x on Turing and Ampere, with no repeatable losses.
