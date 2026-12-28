@@ -777,7 +777,7 @@ int route_tune_main(int argc, char** argv) {
             }
             // And the 16-bit tile's at every width this run times it at.
             const generic::Route exact{generic::Family::RingMma, generic::kRingExact};
-            const bool exact_ring = p.compute == generic::ComputeClass::A16 && !measure_only &&
+            const bool exact_ring = p.compute != generic::ComputeClass::A8 && !measure_only &&
                                     generic::ring_supports(p.qtype) && generic::ring_k(p.k) &&
                                     generic::ring_on_device();
             const auto exact_most =
