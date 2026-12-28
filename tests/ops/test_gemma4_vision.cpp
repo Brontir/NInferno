@@ -286,6 +286,13 @@ int main() {
     failures += run_qkv("qkv D64 4 heads", 64, 4, 130, 13, 1.0f);
     failures += run_pool("pool 31B 1152 12x9", 1152, 12, 9, 3);
     failures += run_pool("pool 1152 48x48", 1152, 48, 48, 3);
+    failures += run_pool("pool final lane 769", 769, 15, 12, 3);
+    failures += run_pool("pool four full stripes", 1024, 15, 12, 3);
+    failures += run_pool("pool final lane 1025", 1025, 24, 12, 3);
+    failures += run_pool("pool final lane 1281", 1281, 36, 12, 3);
+    failures += run_pool("pool six full stripes", 1536, 36, 12, 3);
+    failures += run_pool("pool wider fallback", 1537, 15, 12, 3);
+    failures += run_pool("pool window fallback", 1152, 16, 12, 2);
     failures += run_pool("pool odd width 33x6 k3", 72, 33, 6, 3);
     failures += run_pool("pool k2", 1152, 18, 12, 2);
     failures += run_pool("pool k1", 64, 4, 2, 1);

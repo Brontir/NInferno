@@ -8021,3 +8021,41 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | RTX 5090 | 3.813 → 2.285 | 1.669× | 7.169 → 5.636 | 1.272× | 1.407× | 1.048× |
 
 - **Decision.** Use the new route for 768–1,536 features in multiples of 128 and at most 3 Mi values. Larger planes repeatedly lost in the fully displaced 1,536×2,304 control and fell to 0.77× warm at 1,536×5,184 on RTX 4060 Ti. The initial coordinate writer lost about 5% cold on some smaller cases, so the final kernel stages axis rows and writes each coordinate as an int2. The displaced control can be close to parity even where warm inputs gain 40%.
+
+### WFG07. Hold the standardized Gemma 4 vision pool in registers
+- **Regime.** The 3×3 soft-token reduction at four to six 256-lane
+  feature stripes, including 1152 hidden channels in the 31B tower.
+- **Law.** GV02 already unrolls the spatial cells and interleaves four
+  stripes. Resolve the number of stripes for the normalization epilogue,
+  retain BF16-rounded FP32 values in registers through the warp reduction
+  and remove both shared-memory transfers of H floats. Keep partial
+  features and both BF16 boundaries in the original order.
+- **Frozen prediction.** 1.07–1.3× over the prior GV02 implementation
+  (53b0e2023), most visible at 64–256 output tokens and channel counts
+  that exceed a four-stripe chunk. Measure the non-unrolled master
+  control separately.
+- **Acceptance.** Byte-exact outputs across all controls and the public
+  FP64 checks. Require 1.05× on multiple generations versus both
+  baselines, with no reliable active loss over 3%.
+- **Observed.** Gemma 4 vision tower, 3×3 soft-token reduction. The table compares to the stronger GV02 kernel.
+  All active cells across both sweeps have a geometric mean of 1.198× against GV02.
+  The same scope gave 2.333× against the dynamic 3×3 pool from be4cf0f8b.
+  Two A/B/B/A sweeps per GPU.
+  Each leg uses the median of nine CUDA Graph replays. A and B in μs are
+  medians across sweeps of the two-leg means. A is GV02 (53b0e2023), with four feature tiles interleaved at K=3. Last column
+  is the minimum ratio across all 36 active GV02 comparisons for that GPU.
+  Repeated buffers, isolated kernels and generated inputs.
+
+| GPU | H1152 T64 (μs) | A/B | H1152 T256 (μs) | A/B | Lowest A/B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.774 → 4.390 | 1.087× | 7.872 → 7.008 | 1.123× | 1.000× |
+| RTX 2080 Ti | 3.097 → 2.919 | 1.061× | 6.952 → 6.795 | 1.023× | 0.983× |
+| RTX 3090 | 3.720 → 2.810 | 1.324× | 5.757 → 4.704 | 1.224× | 0.995× |
+| RTX 4060 Ti | 2.690 → 2.211 | 1.216× | 6.464 → 6.492 | 0.996× | 0.976× |
+| RTX 4070 Ti | 2.567 → 1.953 | 1.314× | 5.189 → 3.574 | 1.452× | 1.057× |
+| RTX 4070 Ti SUPER | 2.662 → 2.026 | 1.314× | 4.183 → 3.504 | 1.194× | 1.155× |
+| RTX 4090 | 2.713 → 2.031 | 1.336× | 3.637 → 3.072 | 1.184× | 1.125× |
+| RTX 5070 Ti | 2.538 → 2.222 | 1.142× | 3.539 → 3.245 | 1.091× | 0.999× |
+| RTX 5090 | 2.605 → 2.284 | 1.140× | 3.611 → 3.364 | 1.073× | 0.992× |
+
+- **Decision.** GV02 in 53b0e2023 already unrolls the spatial reduction and interleaves four feature stripes. Its speedup is excluded from these gains. The new path carries four to six standardized feature values per thread in registers through the RMS reduction, with a 2-D CTA grid, bounded 32-bit addresses and only a final stripe predicate. All other shapes use the shared-row path. The first register-only version dropped to 0.702× on Quadro GV100. 2-D indexing helped Blackwell but six stripes still dropped to 0.821× on Volta. Bounding addresses and leaving prior stripes unconditional recovered the long register schedule. There are small losses in individual cells, including H=1408 T=256, despite the overall win. Checked all output and guard bytes against both prior implementations, including partial stripes with just one extra channel. Additional correctness controls exercise H=1 through 8192 and windows 1, 2 and 3.
