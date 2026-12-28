@@ -316,6 +316,10 @@ __device__ __forceinline__ void context_query_split_partial_body(
     constexpr float Log2E       = 1.4426950408889634074f;
     constexpr unsigned FullMask = 0xffffffffu;
 
+    // A one- or two-warp split can read its own A fragments while the
+    // initial K copy is in flight. No other warp consumes those Q rows.
+    constexpr bool RegisterQ =
+        !DirectOutput && Wc <= 2 && requires { ContextPolicy::kRegisterSplitQ; };
     static_assert(RowCount <= Br);
     static_assert(Br <= 2 * KeyBlock);
     const int kv_head = static_cast<int>(blockIdx.x);
@@ -366,10 +370,18 @@ __device__ __forceinline__ void context_query_split_partial_body(
     const int active_splits = context_tiles > 0 ? min(context_tiles, split_capacity) : 1;
     if (split >= active_splits) { return; }
 
-    const int tile_begin =
-        static_cast<int>((static_cast<std::int64_t>(context_tiles) * split) / active_splits);
-    const int tile_end =
-        static_cast<int>((static_cast<std::int64_t>(context_tiles) * (split + 1)) / active_splits);
+    const auto boundary = [&](int i) {
+        if constexpr (RegisterQ) {
+            if (context_tiles <= split_capacity) return min(i, context_tiles);
+            // At most ceil(INT_MAX/KeyBlock) tiles and KeyBlock splits
+            // keep the product within an unsigned word.
+            if (split_capacity <= KeyBlock)
+                return static_cast<int>((static_cast<unsigned>(context_tiles) * i) /
+                                        static_cast<unsigned>(split_capacity));
+        }
+        return static_cast<int>((static_cast<std::int64_t>(context_tiles) * i) / active_splits);
+    };
+    const int tile_begin = boundary(split), tile_end = boundary(split + 1);
     const bool owns_query =
         context_policy_query_keys<ContextPolicy>() && split == active_splits - 1;
     const int context_tile_count = tile_end - tile_begin;
@@ -387,65 +399,6 @@ __device__ __forceinline__ void context_query_split_partial_body(
     std::int8_t* v_raw  = k_raw + KeyBlock * D;
     __half* k_raw_scale = reinterpret_cast<__half*>(v_raw + KeyBlock * D);
     __half* v_raw_scale = k_raw_scale + 2 * KeyBlock;
-
-    // The two K/V buffers together hold at least Br rows. Use them once as Q staging, then retain
-    // all Q MMA fragments in registers for the complete split.
-    for (int chunk = tid; chunk < Br * (D / 8); chunk += Threads) {
-        const int row = chunk / (D / 8);
-        const int d   = (chunk - row * (D / 8)) * 8;
-        int q_head = 0, token = 0;
-        context_query_row_to_qt<Geo>(row, kv_head, q_head, token);
-        const bool live = row < RowCount && token < valid;
-        const __nv_bfloat16* src =
-            q + context_query_q_index<Geo>(live ? q_head : 0, d, live ? token : 0);
-        __nv_bfloat16* dst = &shared[row * D + context_query_swz(row, d)];
-        cp_async_zfill<16, Cache::cg>(dst, src, live ? 16 : 0);
-    }
-    cp_commit();
-    cp_wait<0>();
-    __syncthreads();
-
-    const int gid = lane >> 2;
-    const int lid = lane & 3;
-
-    const int a_mat    = lane >> 3;
-    const int a_rin    = lane & 7;
-    const int a_rowoff = a_rin + ((a_mat & 1) << 3);
-    const int a_coloff = (a_mat >> 1) << 3;
-    const int b_rin    = lane & 7;
-    const int b_koff   = ((lane >> 3) & 1) << 3;
-
-    const int warp_row0   = warp * 16;
-    const int row0        = warp_row0 + gid;
-    const int row1        = row0 + 8;
-    const int q_position0 = policy.query_position(row0 < RowCount ? row0 / Geo::Group : 0);
-    const int q_position1 = policy.query_position(row1 < RowCount ? row1 / Geo::Group : 0);
-    unsigned af_q[QKKs][4];
-#pragma unroll
-    for (int ks = 0; ks < QKKs; ++ks) {
-        const int row = warp_row0 + a_rowoff;
-        const int col = ks * 16 + a_coloff;
-        ldmatrix_x4(af_q[ks][0], af_q[ks][1], af_q[ks][2], af_q[ks][3],
-                    smem_addr(&shared[row * D + context_query_swz(row, col)]));
-    }
-    __syncthreads();
-
-    float acc[PVNt][4];
-#pragma unroll
-    for (int n = 0; n < PVNt; ++n) {
-#pragma unroll
-        for (int item = 0; item < 4; ++item) { acc[n][item] = 0.0f; }
-    }
-    float m0 = -CUDART_INF_F;
-    float m1 = -CUDART_INF_F;
-    float l0 = 0.0f;
-    float l1 = 0.0f;
-
-    const unsigned v_sbase     = smem_addr(v_s);
-    const unsigned v_lane_base = v_sbase + static_cast<unsigned>(((lane >> 3) & 1) * 8 * RowBytes) +
-                                 static_cast<unsigned>(b_rin * RowBytes);
-    const unsigned v_as = static_cast<unsigned>((lane >> 4) << 4);
-    const unsigned v_r  = static_cast<unsigned>(b_rin << 4);
 
     auto tile_metadata = [&](int iteration, bool& is_query, int& key0, int& valid_keys) {
         is_query = iteration >= context_tile_count;
@@ -466,11 +419,90 @@ __device__ __forceinline__ void context_query_split_partial_body(
         current_page =
             current_is_query ? 0 : policy.template page<Tokens>(current_key0, lane, FullMask);
     }
-    context_query_stage_tile<ContextPolicy, KeyBlock, Threads>(
-        k_s, context_k, query_k, current_key0, current_valid, current_is_query, kv_head,
-        current_page, policy, tid, k_raw, k_raw_scale);
-    cp_commit();
+    const auto first_key = [&]() {
+        context_query_stage_tile<ContextPolicy, KeyBlock, Threads>(
+            k_s, context_k, query_k, current_key0, current_valid, current_is_query, kv_head,
+            current_page, policy, tid, k_raw, k_raw_scale);
+        cp_commit();
+    };
+    if constexpr (RegisterQ) {
+        first_key();
+    } else {
+        // The two K/V buffers together hold at least Br rows. Use them once as Q staging, then
+        // retain all Q MMA fragments in registers for the complete split.
+        for (int chunk = tid; chunk < Br * (D / 8); chunk += Threads) {
+            const int row = chunk / (D / 8);
+            const int d   = (chunk - row * (D / 8)) * 8;
+            int q_head = 0, token = 0;
+            context_query_row_to_qt<Geo>(row, kv_head, q_head, token);
+            const bool live = row < RowCount && token < valid;
+            const __nv_bfloat16* src =
+                q + context_query_q_index<Geo>(live ? q_head : 0, d, live ? token : 0);
+            __nv_bfloat16* dst = &shared[row * D + context_query_swz(row, d)];
+            cp_async_zfill<16, Cache::cg>(dst, src, live ? 16 : 0);
+        }
+        cp_commit();
+        cp_wait<0>();
+        __syncthreads();
+    }
+    const int gid = lane >> 2;
+    const int lid = lane & 3;
 
+    const int b_rin    = lane & 7;
+    const int b_koff   = ((lane >> 3) & 1) << 3;
+
+    const int warp_row0   = warp * 16;
+    const int row0        = warp_row0 + gid;
+    const int row1        = row0 + 8;
+    const int q_position0 = policy.query_position(row0 < RowCount ? row0 / Geo::Group : 0);
+    const int q_position1 = policy.query_position(row1 < RowCount ? row1 / Geo::Group : 0);
+    unsigned af_q[QKKs][4];
+    if constexpr (RegisterQ) {
+#pragma unroll
+        for (int r = 0; r < 2; ++r) {
+            const int row = warp_row0 + gid + 8 * r;
+            int qhead = 0, tok = 0;
+            context_query_row_to_qt<Geo>(row, kv_head, qhead, tok);
+            const bool live = row < RowCount && tok < valid;
+#pragma unroll
+            for (int i = 0; i < 2 * QKKs; ++i) {
+                const auto idx = context_query_q_index<Geo>(qhead, i * 8 + 2 * lid, tok);
+                af_q[i >> 1][2 * (i & 1) + r] = live ? load_vec<unsigned>(q + idx) : 0u;
+            }
+        }
+
+    } else {
+        const int a_mat    = lane >> 3;
+        const int a_rin    = lane & 7;
+        const int a_rowoff = a_rin + ((a_mat & 1) << 3);
+        const int a_coloff = (a_mat >> 1) << 3;
+#pragma unroll
+    for (int ks = 0; ks < QKKs; ++ks) {
+        const int row = warp_row0 + a_rowoff;
+        const int col = ks * 16 + a_coloff;
+        ldmatrix_x4(af_q[ks][0], af_q[ks][1], af_q[ks][2], af_q[ks][3],
+                    smem_addr(&shared[row * D + context_query_swz(row, col)]));
+    }
+    __syncthreads();
+    }
+    float acc[PVNt][4];
+#pragma unroll
+    for (int n = 0; n < PVNt; ++n) {
+#pragma unroll
+        for (int item = 0; item < 4; ++item) { acc[n][item] = 0.0f; }
+    }
+    float m0 = -CUDART_INF_F;
+    float m1 = -CUDART_INF_F;
+    float l0 = 0.0f;
+    float l1 = 0.0f;
+
+    const unsigned v_sbase     = smem_addr(v_s);
+    const unsigned v_lane_base = v_sbase + static_cast<unsigned>(((lane >> 3) & 1) * 8 * RowBytes) +
+                                 static_cast<unsigned>(b_rin * RowBytes);
+    const unsigned v_as = static_cast<unsigned>((lane >> 4) << 4);
+    const unsigned v_r  = static_cast<unsigned>(b_rin << 4);
+
+    if constexpr (!RegisterQ) first_key();
     for (int iteration = 0; iteration < iterations; ++iteration) {
         cp_wait<0>();
         __syncthreads();
