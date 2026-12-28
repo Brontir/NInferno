@@ -1168,10 +1168,10 @@ int main() {
     constexpr std::array<std::int32_t, 5> kQ4Q6Tokens{{1, 2, 46, 47, 768}};
     // 4097 ends on a one-token slice, which is the only way a profile whose prefill starts at
     // twenty reaches the route's small-token branch.
-    constexpr std::array<std::int32_t, 6> kQ8Q8Tokens{{1, 2, 19, 20, 768, 4097}};
+    constexpr std::array<std::int32_t, 8> kQ8Q8Tokens{{1, 2, 5, 6, 19, 20, 768, 4097}};
     // NVFP4 walks both frontiers: its Small-T edge and first prefill T, where the activation stops
     // being represented, and then the prefill tile boundary and the internal slice.
-    constexpr std::array<std::int32_t, 7> kNvfp4Tokens{{1, 2, 12, 13, 64, 768, 4097}};
+    constexpr std::array<std::int32_t, 8> kNvfp4Tokens{{1, 2, 3, 12, 13, 64, 768, 4097}};
     const std::array<CodecProfile, 4> profiles{{
         {"sparse_moe q4+q5 a16", QType::Q4_G64_FP16, QType::Q5_G64_FP16, QType::Q8_G32_FP16,
          &kSparseMoeA16Tolerance, 0, kQ4Q5Tokens, true},

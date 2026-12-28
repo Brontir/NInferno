@@ -43,16 +43,10 @@ SparseMoeSmallTPlan measured_plan(std::int32_t tokens, QType routed_gate_up, QTy
 
     SparseMoeSmallTPlan plan{tokens, sparse_moe_small_t_workspace_bytes(tokens)};
     if (nvfp4_profile) {
-        // Swept over the whole [2,46] window against all nine pairs, cold, with the prefill
-        // frontier held open; the figures below are that sweep's, and the frontier comment in
-        // sparse_moe_prefill.h quotes a later one, so the two differ in the third digit. One path
-        // per warp and two output rows per block win everywhere NVFP4 keeps the window: 34.8 us at
-        // T=2 and 79.9 at T=8, against 38.4 and 90.1 for the three-path, one-row pair. Rows4
-        // overtakes Rows2 somewhere between T=16 and T=32, which is beyond the frontier this
-        // profile stops at, so it has no interval of its own. Swept again with the current kernels
-        // (RTX 5090, cold, graph), Rows4 wins from T = 3: 32.8 / 65.5 / 90.1 us at
-        // T = 3 / 8 / 12 against 34.8 / 67.5 / 94.3 for Rows2.
-        plan.d3_schedule = SparseMoeSmallTD3Schedule::Paths9;
+        // A single expert per CTA keeps all four output rows on the same
+        // PDL dependency and avoids staging the input through shared memory.
+        // The down projection retains its independently measured four rows.
+        plan.d3_schedule = SparseMoeSmallTD3Schedule::Paths1;
         plan.d4_schedule = SparseMoeSmallTD4Schedule::Rows4;
         return plan;
     }
