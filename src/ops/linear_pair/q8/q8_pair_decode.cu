@@ -26,11 +26,6 @@ __global__ __launch_bounds__(RowsPerCta * 32, 2) void q8_pair_k2048_decode_kerne
     const std::uint8_t* __restrict__ first_scales, const std::uint8_t* __restrict__ second_codes,
     const std::uint8_t* __restrict__ second_scales, __nv_bfloat16* __restrict__ first_out,
     __nv_bfloat16* __restrict__ second_out) {
-    constexpr int kValuesPerPhase = 32 * kValuesPerLane;
-    constexpr int kGroupsPerPhase = kValuesPerPhase / 32;
-    constexpr int kPhases         = kHidden / kValuesPerPhase;
-    constexpr unsigned kMask      = 0xffffffffu;
-
     const int lane       = static_cast<int>(threadIdx.x) & 31;
     const int warp       = static_cast<int>(threadIdx.x) >> 5;
     const int row        = static_cast<int>(blockIdx.x) * RowsPerCta + warp;
@@ -39,57 +34,44 @@ __global__ __launch_bounds__(RowsPerCta * 32, 2) void q8_pair_k2048_decode_kerne
     const auto* scales_a = first_scales + static_cast<std::int64_t>(row) * kGroupsPerRow * 2;
     const auto* scales_b = second_scales + static_cast<std::int64_t>(row) * kGroupsPerRow * 2;
 
-    float acc_a = 0.0f;
-    float acc_b = 0.0f;
+    float first  = 0.0f;
+    float second = 0.0f;
 #pragma unroll
-    for (int phase = 0; phase < kPhases; ++phase) {
-        unsigned scale_bits_a = 0;
-        unsigned scale_bits_b = 0;
-        if (lane < kGroupsPerPhase) {
-            const std::int64_t offset =
-                static_cast<std::int64_t>(phase * kGroupsPerPhase + lane) * 2;
-            scale_bits_a = *reinterpret_cast<const std::uint16_t*>(scales_a + offset);
-            scale_bits_b = *reinterpret_cast<const std::uint16_t*>(scales_b + offset);
-        }
-        scale_bits_a        = __shfl_sync(kMask, scale_bits_a, lane >> 2);
-        scale_bits_b        = __shfl_sync(kMask, scale_bits_b, lane >> 2);
-        const float scale_a = __half2float(__ushort_as_half(scale_bits_a));
-        const float scale_b = __half2float(__ushort_as_half(scale_bits_b));
-
-        const int phase_k      = phase * kValuesPerPhase + lane * kValuesPerLane;
-        const uint2 qa         = load_vec<uint2>(code_a + phase_k);
-        const uint2 qb         = load_vec<uint2>(code_b + phase_k);
-        const uint4 xv         = load_vec<uint4>(x + phase_k);
-        const float2 values[4] = {
-            bf16x2_bits_to_float2(xv.x),
-            bf16x2_bits_to_float2(xv.y),
-            bf16x2_bits_to_float2(xv.z),
-            bf16x2_bits_to_float2(xv.w),
-        };
+    for (int phase = 0; phase < kHidden / (32 * kValuesPerLane); ++phase) {
+        const int offset = (phase * 32 + lane) * kValuesPerLane;
+        // Four adjacent lanes share the same scale address.
+        const int scale_offset        = (phase * 8 + lane / 4) * 2;
+        const auto scale_a            = __half2float(load_vec<__half>(scales_a + scale_offset));
+        const auto scale_b            = __half2float(load_vec<__half>(scales_b + scale_offset));
+        const uint2 a                 = load_vec<uint2>(code_a + offset);
+        const uint2 b                 = load_vec<uint2>(code_b + offset);
+        const uint4 xv                = load_vec<uint4>(x + offset);
+        const unsigned activations[4] = {xv.x, xv.y, xv.z, xv.w};
 #pragma unroll
-        for (int word_index = 0; word_index < 2; ++word_index) {
-            const std::uint32_t word_a = (&qa.x)[word_index];
-            const std::uint32_t word_b = (&qb.x)[word_index];
-#pragma unroll
-            for (int byte = 0; byte < 4; ++byte) {
-                const int shift              = byte * 8;
-                const float2 activation_pair = values[word_index * 2 + (byte >> 1)];
-                const float activation = (byte & 1) == 0 ? activation_pair.x : activation_pair.y;
-                const float weight_a =
-                    static_cast<float>(static_cast<std::int8_t>(word_a >> shift)) * scale_a;
-                const float weight_b =
-                    static_cast<float>(static_cast<std::int8_t>(word_b >> shift)) * scale_b;
-                acc_a = fmaf(weight_a, activation, acc_a);
-                acc_b = fmaf(weight_b, activation, acc_b);
-            }
+        for (int p = 0; p < 4; ++p) {
+            auto decode = [&](uint2 q) {
+                // At 1152, FP16 has unit spacing. Flip the sign bit of
+                // each byte in the mantissa and subtract 1152 exactly.
+                constexpr unsigned bias = 0x64806480u;
+                const unsigned v        = (p < 2 ? q.x : q.y) >> (16 * (p & 1));
+                const auto bits         = bias ^ __byte_perm(v, 0, 0x4140);
+                return __hsub2(half2_from_bits(bits), half2_from_bits(bias));
+            };
+            const auto codes_a = decode(a);
+            const auto codes_b = decode(b);
+            const auto values  = bf16x2_bits_to_float2(activations[p]);
+            first              = fmaf(__low2float(codes_a) * scale_a, values.x, first);
+            second             = fmaf(__low2float(codes_b) * scale_b, values.x, second);
+            first              = fmaf(__high2float(codes_a) * scale_a, values.y, first);
+            second             = fmaf(__high2float(codes_b) * scale_b, values.y, second);
         }
     }
 
-    acc_a = warp_reduce_sum(acc_a);
-    acc_b = warp_reduce_sum(acc_b);
+    first  = warp_reduce_sum(first);
+    second = warp_reduce_sum(second);
     if (lane == 0) {
-        first_out[row]  = __float2bfloat16_rn(acc_a);
-        second_out[row] = __float2bfloat16_rn(acc_b);
+        first_out[row]  = __float2bfloat16_rn(first);
+        second_out[row] = __float2bfloat16_rn(second);
     }
 }
 

@@ -2711,6 +2711,91 @@ times. No model-level timing is inferred.
 | RTX 4090 | 1.347× | 1.364× |
 | RTX 5070 Ti | 1.312× | 1.256× |
 | RTX 5090 | 1.281× | 1.233× |
+### W3L009. Dual Q8 pair projection scale transpose
+
+The live pair decode owns two independent 1024×2048
+Q8 matrices. Each warp visits eight K256 phases. The
+first eight lanes separately fetch two 16-byte slices
+of scales at each phase, then issue two shuffles. Try
+one full 128-byte read of each scale row with each
+lane owning two adjacent groups. Shuffle the packed
+values and unpack according to the low bit of each
+four-lane subgroup. Also try a direct all-lane read
+and exact signed-pair conversion through biased half
+lanes. Preserve each FP32 product and accumulation.
+Predict 1.10–1.25× hot and at least 1.05× on rotating
+weights. Compare Rows4, 8 and 16 and the strongest
+separate GEMV if compatible. Require byte equality
+and ≥1.05× against the best incumbent at the same
+residency, no repeated loss over 2%.
+
+The K2048 DFlash pair contract requires adjacent K/V
+row views, but outputs are separate. A warp currently
+does both outputs. Assign independent warps to K and V
+via a second grid dimension to double the warp supply
+without changing columns per dot, reduction order or
+launch count. Test separately and with the scale
+transpose, including 64 weight pairs (272 MiB).
+
+The pilot gave 1.187× for four rows per CTA, split
+K/V grids and packed-half conversion, and 1.201× for
+two rows. Compare both against all dual decode widths
+and two separate Q8 R8T4 SIMT launches from the exact
+linear schedule. Keep the four-row contract if it is
+within the noise of the narrower grid. Check equality
+on every matrix of the rotating pool and vary the
+working set from one to 64.
+
+On nine boards, four split rows reached 1.187× versus
+the active Rows4 launcher and 1.086× geometric mean
+against the strongest of all four incumbent schedules
+per working set. Two split rows were within 1% at
+1.090× against that stronger baseline. Retain four rows.
+Retest the production implementation on all nine,
+including all 64 K/V pairs and the R8 and R16 schedules.
+The two-call alternative uses the separate R8T4 SIMT
+schedule and lost on every GPU.
+
+Production split Rows4 gained 1.184× against stock
+over 81 board/working-set cases. The best comparator
+on Turing at two K/V pairs was Rows16, which beat
+split Rows4 by 3.4% in both runs. The split Rows16
+candidate also lost 2.4% there. Rerun a single-warp
+dual dot with packed scales, and direct scale loads,
+against both incumbents at all working sets before
+deciding. Avoid any split-by-board rule.
+
+Keeping K and V in one warp, broadcasting each FP16
+scale directly to four adjacent lanes and expanding
+signed byte pairs hit 1.188× over Rows4 and 1.104×
+over Rows16 with neither repeated loss. The very same
+two-row dot exists in K2048 SwiGLU decode. Extend the
+experiment there before adopting either implementation.
+Treat both callers as one optimization if retained.
+Leave forced schedules unchanged unless they also
+clear the guard.
+
+The SwiGLU extension was marginal (1.04975× against
+the fastest comparator), so it is excluded. The KV
+pair reached 1.180× over the default and 1.079× over
+the strongest alternate per working set. Retest the
+production direct-scale code in place with all three
+legal warp counts. No new queue or grid dimension.
+
+Final decision: retain direct scale broadcasts and
+signed byte pairs with the original dual projection.
+Rows4 gained 1.179× over stock across nine boards and
+nine working sets (1 to 64 K/V pairs), worst 1.063×.
+Taking the smallest paired ratio against stock Rows4,
+Rows8, Rows16 and two separate R8T4 calls per case
+still gave 1.078×, worst 0.996×. The forced Rows8 and
+Rows16 variants together averaged 1.106× against their
+respective baselines, worst 0.987×. Two paired ABBA
+runs of nine warmed graph samples per leg, synthetic
+inputs. All 486 comparisons matched every byte and
+the guard. The separate 64-pair check passed across
+the fleet and the public linear pair oracle with a
+second independent decode seed passed on 3090.
 
 ### U. The Inkling 2 family's own kernels (`src/ops/inkling2/inkling2.cu`, PR #1226): built before its entry
 - **Process breach, stated first.** The family's kernels were built and timed before this entry
