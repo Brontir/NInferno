@@ -223,6 +223,35 @@ void check_mailbox(DeviceContext& device, int tokens, int top_k) {
     }
 }
 
+// A real mapped mailbox, including the no-work path and the first tail
+// after a complete grid. Keep guard values after the actual BF16 output.
+void check_response(DeviceContext& device, int count) {
+    using Box = ops::host_moe::Mailbox;
+    PinnedHostBuffer box(sizeof(Box) + count * sizeof(float));
+    auto* header = static_cast<Box*>(box.data());
+    auto* sums   = reinterpret_cast<float*>(header + 1);
+    void* mapped = nullptr;
+    CUDA_CHECK(cudaHostGetDevicePointer(&mapped, box.data(), 0));
+    std::vector<std::uint16_t> input(count + 3, 0xbeef), expected(input);
+    for (int i = 0; i < count; ++i) {
+        input[i]    = f32_to_bf16(static_cast<float>(i % 71 - 35) / 16);
+        sums[i]     = static_cast<float>(i % 83 - 41) / 1024;
+        expected[i] = f32_to_bf16(bf16_to_f32(input[i]) + sums[i]);
+    }
+    for (unsigned seq : {0U, 7U}) {
+        header->done        = seq;
+        DeviceBuffer output = to_device(input);
+        DeviceBuffer state  = to_device(std::vector<unsigned>{7U, seq});
+        cuda_synchronize();
+        moe::launch_cpu_merge(mapped, sizeof(Box), static_cast<unsigned*>(state.p),
+                              static_cast<std::uint16_t*>(output.p), 1, count, device.stream);
+        device.synchronize();
+        if (from_device<std::uint16_t>(output, input.size()) != (seq ? expected : input)) {
+            throw std::runtime_error("incorrect mapped expert response");
+        }
+    }
+}
+
 // Three slots, one routed hit, and two more misses than can fit. Each unsuccessful
 // search still advances the hand once around the CLOCK plus one slot modulo its size.
 void check_clock(DeviceContext& device) {
@@ -289,6 +318,7 @@ int main() {
     try {
         if (cuda_unavailable()) { return 77; }
         DeviceContext device;
+        for (int n : {1023, 1024, 1025, 8192, 8193, 32768}) check_response(device, n);
         check_clock(device);
         check_mailbox(device, 1, 8);
         check_mailbox(device, 5, 8);

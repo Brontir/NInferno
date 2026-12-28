@@ -14520,3 +14520,41 @@ smoke prompts. This does not resolve the distribution shift.
   from 1.653x to 2.230x. All IDs, draft tails, positions and map checks
   matched on repeated graph calls. These figures exclude argmax and
   target verification itself.
+### W3S43 (2026-12-28) — overlap the GPU offload merge with PCIe reads
+
+- **Regime.** The CUDA kernel adding routed CPU expert results from a
+  mapped pinned FP32 mailbox into BF16 output. Test a completed response,
+  a no-work notification and a delayed response at short decode widths.
+- **Counted law.** Every CTA polls the same host completion word. A capped
+  grid then revisits the host plane in a serial loop. Test a vector read
+  per lane, fewer polling groups, and an independent prefetch of the GPU
+  result without touching the host data before its system fence.
+- **Frozen gate.** Expect 1.15x at a ready notification. Require >=1.05x
+  median across several GPUs in the target range, exact BF16 sums, timeout
+  and fence semantics preserved and no repeated control loss beyond 2%.
+- Larger CTAs and vector reads scaled alike at equal CTA counts. Expanding
+  the grid to prefetch the GPU vector lost up to 85%. Check whether simply
+  capping the number of independent PCIe pollers achieves the gain. Compare
+  2, 4 and 8 polling CTAs using the original 256 threads and read loop.
+- Two and four polling CTAs serialized the reads at larger counts. Keep
+  the original cap of 8192 active lanes, concentrating them into groups
+  of 1024 so one PCIe notification and one system fence serve four times
+  as many adds. Check ceil-divided and unaligned tails, no-work and
+  delayed cases on all boards. Preserve the kernel body and arithmetic.
+- Ready calls improved on Volta and Blackwell, but the no-work control
+  lost 2–4% on Blackwell when 1024 threads read the sequence number.
+  Leave the 256-thread launch intact. Share each poll across four values
+  per lane by loading four independent 256-value stripes in one iteration,
+  keeping the same control and active polling CTA cap.
+- Four aligned volatile FP32 reads in one vector beat four scalar stripes
+  and gave a flat idle control on the failed screen. Check the exact kernel
+  on all nine devices, preserving a scalar path for partial groups and
+  unaligned mailbox views. Compare the same 32 versus 8 poller groups
+  with the original 256 threads.
+- **Measured.** The GPU merge on nine boards with a ready pinned response
+  reached 2.054x (1.218–2.713x), 495/495 above 1.05x. One token reached
+  1.967x and sixteen tokens 1.672x. Idle controls reached 1.025x (0.994–
+  1.073x), fourteen below parity. Every BF16 value and guard matched.
+  A two-block cap alone dropped to 0.257x and a 1024-thread CTA hit the
+  idle regression gate. Four scalar stripes reached 1.819–1.838x on the
+  final screen against 1.966–2.155x for packet loads. No CPU work timed.
