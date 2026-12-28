@@ -309,6 +309,21 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
         ops::vision_pos_embed_add_bias(position_table, pos_indices, pos_weights,
                                        parameters_.patch_embedding_bias, x, stream);
     }
+    const auto normalize = [&](const auto& norm, Tensor out) {
+        ops::layer_norm(x, norm.weight, norm.bias, 1.0e-6F, out, stream);
+    };
+    const auto update = [&](const Tensor& branch_bias, Tensor branch, const auto& norm,
+                            Tensor out) {
+        // Scratch regions of successive projections may partially overlap.
+        // Consume the branch first if the combined op cannot use them.
+        if (!ops::try_bias_residual_layer_norm(x, branch, branch_bias, norm.weight, norm.bias,
+                                               1.0e-6F, out, stream)) {
+            ops::add_bias_residual(branch_bias, branch, x, stream);
+            normalize(norm, out);
+        }
+    };
+    if (!parameters_.layers.empty())
+        normalize(parameters_.layers.front().norm1, layout.attention_norm.bind(backing));
     for (std::size_t layer = 0; layer < parameters_.layers.size(); ++layer) {
         nvtx::ScopedRange layer_range(nvtx::Name::VisionLayer, nvtx::Category::Vision,
                                       static_cast<std::uint64_t>(layer));
@@ -322,7 +337,6 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
                 Tensor qkv = layout.qkv.bind(backing);
                 {
                     Tensor h = layout.attention_norm.bind(backing);
-                    ops::layer_norm(x, block.norm1.weight, block.norm1.bias, 1.0e-6F, h, stream);
                     project(h, block.qkv, qkv, layout.qkv_scratch);
                 }
                 const std::int32_t plane      = dimension(config_.hidden_size);
@@ -358,7 +372,7 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
             }
             Tensor projected = layout.projected.bind(backing);
             project(attended, block.output, projected, layout.projection_scratch);
-            ops::add_bias_residual(block.output_bias, projected, x, stream);
+            update(block.output_bias, projected, block.norm2, layout.mlp_norm.bind(backing));
         }
         {
             nvtx::ScopedRange mlp_range(nvtx::Name::VisionMlp, nvtx::Category::PostMixer,
@@ -367,12 +381,17 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
             Tensor up   = layout.mlp_up.bind(backing);
             {
                 Tensor h = layout.mlp_norm.bind(backing);
-                ops::layer_norm(x, block.norm2.weight, block.norm2.bias, 1.0e-6F, h, stream);
                 project(h, block.fc1, up, layout.up_scratch);
             }
             ops::add_bias_gelu(block.fc1_bias, up, ops::GeluMode::Tanh, stream);
             project(up, block.fc2, down, layout.down_scratch);
-            ops::add_bias_residual(block.fc2_bias, down, x, stream);
+            if (layer + 1 < parameters_.layers.size()) {
+                update(block.fc2_bias, down, parameters_.layers[layer + 1].norm1,
+                       layout.attention_norm.bind(backing));
+            } else {
+                update(block.fc2_bias, down, parameters_.merger_norm,
+                       layout.normalized.bind(backing));
+            }
         }
     }
 
@@ -380,8 +399,7 @@ void VisionContext::encode(const VisionItemView& item, Tensor& output, DeviceSpa
         nvtx::ScopedRange merge_range(nvtx::Name::VisionMerge, nvtx::Category::Vision,
                                       static_cast<std::uint64_t>(tokens64));
         Tensor normalized = layout.normalized.bind(backing);
-        ops::layer_norm(x, parameters_.merger_norm.weight, parameters_.merger_norm.bias, 1.0e-6F,
-                        normalized, stream);
+        if (parameters_.layers.empty()) normalize(parameters_.merger_norm, normalized);
         Tensor merged = normalized.view({dimension(config_.merger_width()), tokens});
         Tensor hidden = layout.merger_hidden.bind(backing);
         project(merged, parameters_.merger_fc1, hidden, layout.merger_first_scratch);

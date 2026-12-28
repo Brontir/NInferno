@@ -1,4 +1,6 @@
 #include "ninferno/ops/layer_norm.h"
+#include "ninferno/ops/add_bias.h"
+#include "ninferno/ops/residual_add.h"
 #include "ops/norm_test_common.h"
 
 #include <algorithm>
@@ -143,6 +145,36 @@ int test_unshifted(int width, int rows) {
            norm::verify_preserved("unshifted weight", dw);
 }
 
+int check_update(int d, int rows) {
+    const auto n    = std::size_t(d) * rows;
+    const auto make = [](int count, int seed) {
+        std::vector<float> v(count);
+        fill_uniform(v, seed, -2.f, 2.f);
+        round_to_bf16(v);
+        return norm::make_input(v, false);
+    };
+    auto x = make(n, 1001), ref = make(n, 1001), p = make(n, 1002), q = make(n, 1002);
+    auto b = make(d, 1003), w = make(d, 1004), z = make(d, 1005);
+    GuardedDeviceBuffer y(n * 2), o(n * 2);
+    Tensor tx(x.data, DType::BF16, {d, rows}), tr(ref.data, DType::BF16, {d, rows});
+    Tensor tp(p.data, DType::BF16, {d, rows}), tq(q.data, DType::BF16, {d, rows});
+    Tensor tb(b.data, DType::BF16, {d}), tw(w.data, DType::BF16, {d}), tz(z.data, DType::BF16, {d});
+    Tensor ty(y.data(), DType::BF16, {d, rows}), to(o.data(), DType::BF16, {d, rows});
+    if (ops::try_bias_residual_layer_norm(tx, tp, tb, tw, tz, kEps, tp, nullptr)) return 1;
+    const bool joined = ops::try_bias_residual_layer_norm(tx, tp, tb, tw, tz, kEps, ty, nullptr);
+    if (!joined) return d == 1152 && rows < 64 ? 0 : 1;
+    ops::add_bias(tb, tq, nullptr);
+    ops::residual_add(tq, tr, nullptr);
+    ops::layer_norm(tr, tw, tz, kEps, to, nullptr);
+    cuda_synchronize();
+    if (from_device<std::uint16_t>(tx.data, n) != from_device<std::uint16_t>(tr.data, n) ||
+        from_device<std::uint16_t>(ty.data, n) != from_device<std::uint16_t>(to.data, n)) {
+        std::cerr << "vision bias residual norm mismatch at " << d << " x " << rows << '\n';
+        return 1;
+    }
+    return y.verify_guards("vision normalized output") + norm::verify_preserved("projection", p);
+}
+
 } // namespace
 
 int main() {
@@ -156,6 +188,8 @@ int main() {
         for (const int rows : {1, 7, 17}) { failures += test_unshifted(width, rows); }
     }
 
+    for (int d : {768, 1024, 1152})
+        for (int rows : {11, 64, 259}) failures += check_update(d, rows);
     failures += run_case("layer_norm vision [1152,1]", 1, 3101U);
     failures += run_case("layer_norm vision [1152,256]", 256, 3102U);
     failures += run_case("layer_norm vision [1152,4096]", 4096, 3103U);
