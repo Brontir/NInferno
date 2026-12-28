@@ -117,6 +117,25 @@ conv_kernel(const __nv_bfloat16* x, std::int64_t ldx, const __nv_bfloat16* __res
 inline constexpr int kScanTile   = 8;
 inline constexpr int kScanStaged = 4;
 
+__device__ __forceinline__ void commit_window(const __nv_bfloat16* record, __nv_bfloat16* states,
+                                              int channels, int width, Mamba2FoldRow row, int b,
+                                              int c) {
+    if (c >= channels) return;
+    const __nv_bfloat16* src =
+        states + static_cast<std::int64_t>(row.source_slot) * 3 * channels + c;
+    const auto* rec = record + static_cast<std::int64_t>(b) * width * channels + c;
+    // The last three columns of (old ++ committed). Read before storing even in place.
+    const auto tap = [&](int i) {
+        const auto j = std::int64_t(row.commit) + i;
+        return j < 3 ? src[j * channels] : rec[(j - 3) * channels];
+    };
+    const __nv_bfloat16 u0 = tap(0), u1 = tap(1), u2 = tap(2);
+    __nv_bfloat16* dst = states + static_cast<std::int64_t>(row.dest_slot) * 3 * channels + c;
+    dst[0]             = u0;
+    dst[channels]      = u1;
+    dst[2 * channels]  = u2;
+}
+
 struct ScanArgs {
     const __nv_bfloat16* xbc;
     std::int64_t ldxbc; // elements between columns of xbc
@@ -140,6 +159,8 @@ struct ScanArgs {
     // tail, and the wait comes before the first read of xbc or dt.
     int pdl;
     Mamba2FoldRow rows[kMamba2FoldMaxRows];
+    const __nv_bfloat16* conv_record;
+    __nv_bfloat16* conv_states;
 };
 
 // One CTA per (head, run of `rows` p values, row of the batch): a group of tpp = N / EPT lanes owns
@@ -235,6 +256,16 @@ __global__ void scan_kernel(ScanArgs a) {
     float r[EPT];
 #pragma unroll
     for (int e = 0; e < EPT; ++e) r[e] = load_state(s + e * tpp);
+    // The convolution window uses a separate pool. Reuse the same grid
+    // while the recurrent state is loading instead of adding another wave.
+    if constexpr (FoldOnly) {
+        const auto tile   = blockIdx.x + blockIdx.y * gridDim.x;
+        const auto stride = static_cast<std::int64_t>(gridDim.x) * gridDim.y * blockDim.x;
+        for (std::int64_t c = static_cast<std::int64_t>(tile) * blockDim.x + threadIdx.x;
+             c < a.ldxbc; c += stride)
+            commit_window(a.conv_record, a.conv_states, static_cast<int>(a.ldxbc), a.row_stride,
+                          a.rows[b], b, static_cast<int>(c));
+    }
     const float A   = -__expf(a.a_log[h]);
     const float D   = a.d[h];
     const float dtb = a.dt_bias[h];
@@ -301,7 +332,7 @@ __global__ void scan_kernel(ScanArgs a) {
                 const float dt = steps[2 * j], decay = steps[2 * j + 1];
                 const float dx = dt * xs[j * rows + pr];
                 const float* bj = bs + j * state;
-                const float* cj = cs + j * state;
+                const float* cj = FoldOnly ? nullptr : cs + j * state;
 #pragma unroll
                 for (int e = 0; e < EPT; ++e) {
                     r[e]   = fmaf(r[e], decay, dx * bj[q + e * tpp]);
@@ -346,21 +377,7 @@ struct ConvFoldArgs {
 __global__ void conv_fold_kernel(ConvFoldArgs a) {
     const int c = static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x;
     const int b = static_cast<int>(blockIdx.y);
-    if (c >= a.channels) return;
-    const Mamba2FoldRow row = a.rows[b];
-    const __nv_bfloat16* src =
-        a.states + static_cast<std::int64_t>(row.source_slot) * 3 * a.channels + c;
-    const auto* rec = a.record + static_cast<std::int64_t>(b) * a.width * a.channels + c;
-    // The last three columns of (old ++ committed). Read before storing even in place.
-    const auto tap = [&](int i) {
-        const auto j = std::int64_t(row.commit) + i;
-        return j < 3 ? src[j * a.channels] : rec[(j - 3) * a.channels];
-    };
-    const __nv_bfloat16 u0 = tap(0), u1 = tap(1), u2 = tap(2);
-    __nv_bfloat16* dst = a.states + static_cast<std::int64_t>(row.dest_slot) * 3 * a.channels + c;
-    dst[0]              = u0;
-    dst[a.channels]     = u1;
-    dst[2 * a.channels] = u2;
+    commit_window(a.record, a.states, a.channels, a.width, a.rows[b], b, c);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -718,8 +735,14 @@ void mamba2_verify_fold(const Tensor& input_record, const Tensor& xbc_record,
     cf.states   = static_cast<__nv_bfloat16*>(conv_states.data);
     cf.channels = channels;
     cf.width    = width;
-    conv_fold_kernel<<<dim3((channels + 127) / 128, static_cast<unsigned>(batch)), 128, 0, stream>>>(cf);
-    CUDA_CHECK(cudaGetLastError());
+    if (g.state == 128) {
+        a.conv_record = cf.record;
+        a.conv_states = cf.states;
+    } else {
+        conv_fold_kernel<<<dim3((channels + 127) / 128, static_cast<unsigned>(batch)), 128, 0,
+                           stream>>>(cf);
+        CUDA_CHECK(cudaGetLastError());
+    }
     a.xbc        = static_cast<const __nv_bfloat16*>(xbc_record.data);
     a.ldxbc      = channels;
     a.dt         = static_cast<const __nv_bfloat16*>(dt_record.data);
