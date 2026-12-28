@@ -543,12 +543,22 @@ constexpr QType kFormats[] = {
 // and activation, as one number. Another number is another arithmetic, and other answers of
 // --activations exact: a change to be made knowingly.
 constexpr std::uint64_t kPromised = 0xD09FEDCAB21C7A4DU;
+// NVFP4's, and those of the formats before it.
+constexpr std::uint64_t kPromisedNvfp4 = 0x41E1DDB9E08EECA3U;
 
 void check_promise() {
     constexpr int kTokens = 4, kRows = 48, kWidth = 5 * kStage;
     std::uint64_t digest = 14695981039346656037U; // FNV-1a, a value at a time
     std::mt19937 rng(20261224U);
+    const auto held = [&](std::uint64_t promised) {
+        if (digest == promised) return;
+        std::ostringstream text;
+        text << "the arithmetic's values are 0x" << std::hex << digest << ", not the promised 0x"
+             << promised;
+        fail(text.str());
+    };
     for (const QType q : kFormats) {
+        if (q == QType::NVFP4) held(kPromised);
         Bits x(static_cast<std::size_t>(kTokens) * kWidth);
         for (std::uint16_t& v : x) {
             const unsigned exponent = 120U + rng() % 11U;
@@ -560,12 +570,7 @@ void check_promise() {
             digest = (digest ^ qw::detail::float_bits(v)) * 1099511628211U;
         }
     }
-    if (digest != kPromised) {
-        std::ostringstream text;
-        text << "the arithmetic's values are 0x" << std::hex << digest << ", not the promised 0x"
-             << kPromised;
-        fail(text.str());
-    }
+    held(kPromisedNvfp4);
 }
 
 } // namespace
@@ -597,7 +602,7 @@ int main() {
     for (const QType q : kFormats) {
         if (!generic::ring_supports(q)) continue;
         const std::string name(format_facts(q).name);
-        check_resident(name, qw::make_patterned_weight(q, 64, 2 * kStage, 1U));
+        check_resident(name, weight_of(q, 64, 2 * kStage, 1U));
         constexpr int kTokens = 72;
         for (const int least : {3, 4, 11}) { // odd, even, odd; one tile of rows first
             const int k              = (least + 2 * pick(rng, 0, 4)) * kStage;
