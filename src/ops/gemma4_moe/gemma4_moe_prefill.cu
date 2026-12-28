@@ -197,29 +197,9 @@ __global__ __launch_bounds__(kRouteTile * 32) void select_count_kernel(
     __syncthreads();
     const int token = static_cast<int>(blockIdx.x) * kRouteTile + warp;
     if (token < tokens) {
-        float logit[4];
-        load_token_logits<kPrefillRouterSplits>(router, token, eps, logit);
-        const Top8 top = select_top8(logit);
-        // The prefill router always produces kPrefillRouterSplits partials. Every lane
-        // has all eight winners. Keep the sum in rank order but publish one rank per lane.
-        if (lane < kTopK) {
-            int id            = 0;
-            float selected    = 0.0F;
-            float denominator = 0.0F;
-#pragma unroll
-            for (int rank = 0; rank < kTopK; ++rank) {
-                denominator += expf(top.logit[rank] - top.logit[0]);
-                if (rank == lane) {
-                    id       = top.id[rank];
-                    selected = top.logit[rank];
-                }
-            }
-            const int assignment = token * kTopK + lane;
-            ids[assignment]      = id;
-            route_weights[assignment] =
-                expf(selected - top.logit[0]) / denominator * expert_scale[id];
-            local_rank[assignment] = atomicAdd(&counts[id], 1);
-        }
+        const int id = publish_group_rank<kPrefillRouterSplits>(router, token, eps, expert_scale,
+                                                                ids, route_weights);
+        if (lane < kTopK) local_rank[token * kTopK + lane] = atomicAdd(&counts[id], 1);
     }
     __syncthreads();
     if (tid < kExperts) {

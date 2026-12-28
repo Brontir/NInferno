@@ -463,18 +463,11 @@ __global__ __launch_bounds__(kGroupThreads) void small_t_group_kernel(
     pdl::wait_for_dependencies();
     __syncthreads();
     for (int token = warp; token < tokens; token += kGroupThreads / 32) {
-        float logit[4];
-        load_token_logits<1>(router, token, eps, logit);
-        const Top8 top = select_top8(logit);
-        if (lane == 0) {
-#pragma unroll
-            for (int k = 0; k < kTopK; ++k) {
-                const int assignment       = token * kTopK + k;
-                ids[assignment]            = top.id[k];
-                route_weights[assignment]  = top8_weight(top, k, expert_scale);
-                selected[assignment]       = top.id[k];
-                rank_in_expert[assignment] = atomicAdd(&count[top.id[k]], 1);
-            }
+        const int id = publish_group_rank<1>(router, token, eps, expert_scale, ids, route_weights);
+        if (lane < kTopK) {
+            const int assignment       = token * kTopK + lane;
+            selected[assignment]       = id;
+            rank_in_expert[assignment] = atomicAdd(&count[id], 1);
         }
     }
     __syncthreads();

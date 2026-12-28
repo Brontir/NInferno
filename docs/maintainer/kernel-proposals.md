@@ -2289,3 +2289,34 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   1.081x and 1.155x in exploratory 17–4096 sweeps. Host IDs, normalization, counts and
   rank bijection passed. IDs and FP32 weights also matched the old kernel bit for bit.
   Pre-Ampere runs exercise this kernel in isolation only. No grouped GEMMs timed.
+
+### W3S31 (2026-12-28) — resolve small Gemma group metadata in one CTA
+
+- **Regime.** Gemma 4's small-token grouping stage (2–16 routed tokens, up to 128
+  tokens supported internally).
+- **Counted law.** Every call allocates 32 warps and two shared arrays for 1024
+  assignments. At 16 tokens, half the CTA is idle and each warp can retain its
+  assignments until the group offset handoff. Test lane-local inverse maps with
+  one live warp per token and a compact block scan for touched experts. Use the
+  existing prefill parallel publication as a separate comparator.
+- **Frozen gate.** Expect 1.25x over the existing grouping stage through 16 tokens.
+  Require >=1.05x over parallel-only publication, stable IDs, weights, unique
+  experts and an exact inverse permutation (slot order within an expert is free).
+  Preserve wider groups and the dependency protocol.
+- Lane-local map handoff and a smaller CTA failed to beat parallel assignment.
+  Try contiguous four-expert ownership instead. For each rank, compare the
+  surviving local maxima, then elect the first tied lane by ballot. Contiguous
+  ownership makes lane order equal expert order. Preserve original raw logits
+  for the softmax, including ties and signed zeros. Check against both published
+  code and the stronger parallel-only comparator across 1–128 tokens.
+- The four-expert ownership screen beat parallel-only publication in Small-T.
+  Test a shared helper on the two-split prefill path relative to W3S03. Include
+  raw tie, NaN and signed-zero controls. Keep the separately benchmarked decode
+  block-ranker unchanged because its selection and expert projection form one
+  different launch.
+- **Measured.** Two ABBA runs on nine GPUs. Small-T at 2–16 tokens reached
+  1.540x (450/450 at 1.05x), or 1.386x against parallel-only assignment
+  (427/450, minimum 0.998x). The prefill kernel against W3S03 measured 1.427x,
+  all 810 at 1.05x. Restricting to the public token ranges, 1080/1080 reached
+  1.05x with a 1.441x median. Exact IDs, weights and map invariants including
+  tied and nonfinite scores. No repeatable loss below 0.98x.
