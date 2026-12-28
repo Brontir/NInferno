@@ -202,4 +202,37 @@ void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_
     CUDA_CHECK(cudaGetLastError());
 }
 
+void rmsnorm_transform_launch(RmsTransform mode, const Tensor& x, const Tensor& weight,
+                              const Tensor* other, const Tensor* gain, Tensor& out, Tensor* second,
+                              float eps, cudaStream_t stream) {
+    const dim3 grid(x.ne[1], mode == RmsTransform::Concat ? 2 : 1);
+    const int d      = x.ne[0];
+    const auto pairs = [](const Tensor* t) {
+        return t == nullptr ? nullptr : static_cast<const __nv_bfloat162*>(t->data);
+    };
+    const auto run = [&](auto kernel, int threads) {
+        kernel<<<grid, threads, 0, stream>>>(
+            pairs(&x), pairs(&weight), pairs(other), pairs(gain),
+            static_cast<__nv_bfloat162*>(out.data),
+            second == nullptr ? nullptr : static_cast<__nv_bfloat162*>(second->data), d, eps);
+    };
+    const auto dispatch = [&]<RmsTransform Kind>() {
+        if (d == 2048) {
+            run(rmsnorm_transform_kernel<Kind, 512, 2, true>, 512);
+        } else if (d <= 3072) {
+            run(rmsnorm_transform_kernel<Kind, 256, 6>, 256);
+        } else if (d == 5120) {
+            run(rmsnorm_transform_kernel<Kind, 256, 10>, 256);
+        } else {
+            run(rmsnorm_transform_kernel<Kind, 512, 8>, 512);
+        }
+    };
+    switch (mode) {
+    case RmsTransform::Concat:
+        dispatch.template operator()<RmsTransform::Concat>();
+        break;
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail

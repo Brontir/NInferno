@@ -6,6 +6,7 @@
 #include "ops/launcher/rmsnorm.h" // detail::rmsnorm_launch
 
 #include <cmath>
+#include <initializer_list>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -120,6 +121,38 @@ void gated_rmsnorm_regrouped(const Tensor& x, const Tensor& weight, const Tensor
     }
     rmsnorm_impl(x, weight, eps, false, &z, out, execution.multiprocessor_count, execution.stream,
                  groups, gate == GateActivation::Sigmoid);
+}
+
+namespace {
+bool fused_operand(const Tensor& x, int d, int t = 1) {
+    return x.dtype == DType::BF16 && x.ne[0] == d && x.ne[1] == t && x.ne[2] == 1 && x.ne[3] == 1 &&
+           x.data != nullptr && x.is_contiguous() &&
+           (reinterpret_cast<std::uintptr_t>(x.data) & 3U) == 0;
+}
+
+bool fused_row(const Tensor& x, const Tensor& weight, float eps) {
+    const int d = x.ne[0];
+    return d >= 512 && d <= 8192 && d % 2 == 0 && x.ne[1] > 0 && std::isfinite(eps) && eps > 0 &&
+           fused_operand(x, d, x.ne[1]) && fused_operand(weight, d);
+}
+
+bool apart(const Tensor& out, std::initializer_list<const Tensor*> reads) {
+    for (const Tensor* x : reads) {
+        if (overlaps(out.data, out.bytes(), x->data, x->bytes())) return false;
+    }
+    return true;
+}
+} // namespace
+
+bool try_rmsnorm_concat(const Tensor& a, const Tensor& wa, const Tensor& b, const Tensor& wb,
+                        float eps, Tensor& out, cudaStream_t stream) {
+    const int d = a.ne[0], t = a.ne[1];
+    if (!fused_row(a, wa, eps) || !fused_operand(b, d, t) || !fused_operand(wb, d) ||
+        !fused_operand(out, 2 * d, t) || !apart(out, {&a, &b, &wa, &wb}))
+        return false;
+    detail::rmsnorm_transform_launch(detail::RmsTransform::Concat, a, wa, &b, &wb, out, nullptr,
+                                     eps, stream);
+    return true;
 }
 
 } // namespace ninferno::ops

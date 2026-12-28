@@ -327,4 +327,54 @@ __launch_bounds__(256) __global__
     }
 }
 
+// Preserve the plain RMSNorm row geometry and accumulation order, including
+// the four-term reduction for 2048. One CTA owns one source row.
+template <auto Mode, int Block, int Passes, bool FourTerms = false>
+__global__ void rmsnorm_transform_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
+                                         const __nv_bfloat162* other, const __nv_bfloat162* gain,
+                                         __nv_bfloat162* out, __nv_bfloat162* second, int d,
+                                         float eps) {
+    constexpr bool concat   = Mode == decltype(Mode)::Concat;
+    const int pairs         = d / 2;
+    const std::int64_t row  = blockIdx.x;
+    const std::int64_t base = row * pairs;
+    const std::int64_t dst  = concat ? (2 * row + blockIdx.y) * pairs : base;
+    if constexpr (concat) {
+        if (blockIdx.y != 0) {
+            x      = other;
+            weight = gain;
+        }
+    }
+    __nv_bfloat162 values[Passes], weights[Passes];
+    float sum = 0;
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + j * Block;
+        if (i < pairs) {
+            values[j]      = x[base + i];
+            weights[j]     = weight[i];
+            const float2 v = __bfloat1622float2(values[j]);
+            if constexpr (FourTerms) {
+                sum = sum + v.x * v.x + v.y * v.y;
+            } else {
+                sum += v.x * v.x + v.y * v.y;
+            }
+        }
+    }
+    __shared__ float warp_sums[Block / kWarpSize];
+    __shared__ float inv;
+    const float total = block_reduce_sum<Block>(sum, warp_sums);
+    if (threadIdx.x == 0) { inv = rsqrtf(total / static_cast<float>(d) + eps); }
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + j * Block;
+        if (i < pairs) {
+            const float2 v = __bfloat1622float2(values[j]);
+            const float2 w = __bfloat1622float2(weights[j]);
+            out[dst + i]   = __floats2bfloat162_rn(v.x * inv * w.x, v.y * inv * w.y);
+        }
+    }
+}
+
 } // namespace ninferno::ops
