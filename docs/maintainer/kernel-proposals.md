@@ -7274,6 +7274,10 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 
 - Gap-map regime and counted law. Every output warp can keep half of its own accumulators and write only the half the other warp needs. Reduce each owned output from one local and one remote FP32 contribution in ascending split order.
 - Prediction before timing. 1.05–1.2x speedup for GroupedDecode BF16, relative to NA81 if selected. Compare with
+### NA87. Read cosine and sine as a full bank pair per rotation
+
+- Gap-map regime and counted law. Use paired floats in the half-warp's matrix of angles and address each pair by the feature's major row. Two values per lane cover all 32 banks without conflicts or extra pitch.
+- Prediction before timing. 1.05–1.2x speedup for Gemma 4 text QKV vs #1975. Compare with
   be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
   where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
   initial checks. The bounds estimate issue and latency savings on the full kernel.
@@ -7355,6 +7359,32 @@ two-D-warp production schedule independently.
 #### Measurements
 
 Synthetic CUDA Graph kernel timing on the listed GPUs against the NA82 parent.
+Stacked on #1975. Keep its gain loads. This change addresses a different
+cost inside the text QKV kernel. A half warp reads column j of sixteen
+rows of angles. At D512 each array has a 16-float stride so those reads
+hit just two banks. Pair cosine and sine and permute the column by its
+row on write and read. All 16 distinct float2 addresses now use disjoint
+banks. Neither the angle calculation nor the rotation arithmetic changes.
+
+Use only the D512 layout. The 5070 Ti lost 4% at D256 with paired angles
+in the screen, and a swizzle with separate arrays lost up to 20% on some
+D512 calls. The final implementation leaves D128 and D256 on the original
+source. Across 360 control comparisons those paths measured 1.000×.
+Keep the same grid, PDL wait, KV mapping, cache encoders and synchronization.
+
+## Verification
+
+Exercise one to 512 tokens, 16 and 32 query heads, one to four KV heads,
+Q-only and KV-only calls, padded outputs, shifted gain, tied and separate
+K/V input, BF16 and FP8 cache writes, turn and unturned layouts, and long
+positions distinct from placement. Compare complete Q, K, V, code and
+scale buffers bit for bit including the guards. The public FP64 reference
+test adds seven rotary widths on and around row boundaries. Timings below
+are the D512 group including both aligned and shifted gains.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against #1975 (f9b9e9b40).
 Two ABBA passes with different seeds. Each leg uses the median of seven
 warm CUDA event times with reused buffers. Compute the ratio of the two leg
 means per comparison, then geometric means across comparisons. The minimum
@@ -7745,3 +7775,17 @@ Some measurements ran alongside CPU compilation, with serialized GPU work.
 | Append | 1188 | 14.487 | 13.686 | 1.059× | 0.940× | 664 | 137 |
 | Read-only | 3168 | 13.638 | 12.912 | 1.056× | 0.932× | 1415 | 116 |
 | Ragged | 396 | 17.653 | 16.603 | 1.063× | 0.986× | 216 | 14 |
+| gv100 | 270 | 12.600 | 11.222 | 1.123× | 0.996× | 244 | 1 |
+| 2080ti | 270 | 12.421 | 9.209 | 1.349× | 1.087× | 270 | 0 |
+| 3090 | 270 | 8.006 | 6.727 | 1.190× | 1.033× | 265 | 0 |
+| 4060ti | 270 | 8.183 | 6.318 | 1.295× | 0.999× | 251 | 1 |
+| 4070tis | 270 | 5.923 | 4.847 | 1.222× | 1.023× | 253 | 0 |
+| 4070ti | 270 | 6.474 | 5.085 | 1.273× | 1.029× | 253 | 0 |
+| 4090 | 270 | 4.798 | 4.152 | 1.155× | 1.021× | 243 | 0 |
+| 5070ti | 270 | 4.992 | 4.506 | 1.108× | 0.980× | 197 | 7 |
+| 5090 | 270 | 4.169 | 3.883 | 1.074× | 0.985× | 160 | 10 |
+| All | 2430 | 6.979 | 5.837 | 1.196× | 0.980× | 2136 | 19 |
+| Q-only | 324 | 6.037 | 4.964 | 1.216× | 1.020× | 302 | 0 |
+| FP8 store | 324 | 6.956 | 5.998 | 1.160× | 0.985× | 218 | 13 |
+| Shifted | 324 | 7.752 | 6.281 | 1.234× | 1.005× | 307 | 0 |
+| T=1 | 270 | 3.541 | 3.217 | 1.101× | 0.985× | 210 | 7 |

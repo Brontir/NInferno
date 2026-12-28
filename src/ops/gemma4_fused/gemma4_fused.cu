@@ -126,10 +126,20 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
     __shared__ float cosines[D / 2];
     __shared__ float sines[D / 2];
 
+    // D512 keeps sixteen angles per lane. The original arrays make
+    // sixteen different addresses contend for two banks per component.
+    // XOR the row into its column on both sides of the barrier. A row is
+    // sixteen float2 entries, so each low/high pair shares one address
+    // and the sixteen different addresses span all thirty-two banks.
+    __shared__ float2 angles[D / 2];
     const int t      = blockIdx.x;
     const double pos = static_cast<double>(p.places[t]);
     for (int i = threadIdx.x; i < D / 2; i += kQkvThreads) {
-        if (i < p.rotary_pairs) {
+        if constexpr (D == 512) {
+            float2 a = make_float2(1.0f, 0.0f);
+            if (i < p.rotary_pairs) { rope_angle_sincos(pos * p.inverse_frequency[i], &a.y, &a.x); }
+            angles[i ^ (i / E)] = a;
+        } else if (i < p.rotary_pairs) {
             rope_angle_sincos(pos * p.inverse_frequency[i], &sines[i], &cosines[i]);
         } else {
             cosines[i] = 1.0f;
@@ -211,8 +221,15 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
             for (int j = 0; j < E; ++j) {
                 const float partner = __shfl_xor_sync(kFullWarpMask, x[j], 16);
                 const int pair      = (lane & 15) * E + j;
-                const float c       = cosines[pair];
-                const float s       = sines[pair];
+                float c, s;
+                if constexpr (D == 512) {
+                    const float2 a = angles[pair ^ (lane & 15)];
+                    c              = a.x;
+                    s              = a.y;
+                } else {
+                    c = cosines[pair];
+                    s = sines[pair];
+                }
                 x[j] = high ? fmaf(x[j], c, partner * s) : fmaf(x[j], c, -partner * s);
             }
             if (p.turned) { detail::gemma4_turn_row<E>(x, lane); }
