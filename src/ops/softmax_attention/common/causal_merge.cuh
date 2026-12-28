@@ -46,7 +46,7 @@ __device__ __forceinline__ float causal_merge_natural_statistics(float stored_m,
 // sums, the gate and the first two stages of partials (CausalMergeColumns), so a call waits on
 // about two L2 round trips before its split loop, not five.
 template <class Geometry, int DChunk, bool MultiBatch, bool Masked, bool InverseRotation,
-          bool Aligned = false>
+          bool Aligned = false, bool ShortStats = false>
 __launch_bounds__(256) __global__
     void causal_natural_merge_kernel(const float* partial_acc, const float* partial_m,
                                      const float* partial_l, const std::int32_t* positions,
@@ -112,8 +112,11 @@ __launch_bounds__(256) __global__
     Columns columns(partial_acc, q_head, d_start, token, tokens, active_splits);
     __shared__ float weights[256], warp_sums[8], scalars[2];
     __shared__ __align__(16) float stage[Columns::kStageFloats];
-    const float head_l = causal_merge_natural_statistics(stored_m, stored_l, active_splits, weights,
-                                                         warp_sums, scalars);
+    const float head_l =
+        ShortStats
+            ? causal_merge_one_warp_stats<true>(stored_m, stored_l, active_splits, weights, scalars)
+            : causal_merge_natural_statistics(stored_m, stored_l, active_splits, weights, warp_sums,
+                                              scalars);
     const float numerator = columns.numerator(weights, stage);
     if (!owner) return;
 
@@ -233,8 +236,12 @@ void launch_causal_natural_merge(const CausalAttentionOperands& p,
                                              partition.capacity, device_class().sms);
     const auto launch = [&]<bool Aligned, int DChunk>() {
         const dim3 grid(G::QHeads, div_up(G::kHeadDim, DChunk), columns);
-        causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked, InverseRotation, Aligned>
-            <<<grid, S::kThreads, 0, stream>>>(partial.acc, partial.maximum, partial.sum,
+        const auto fold = partition.capacity <= 16
+                              ? causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked,
+                                                            InverseRotation, Aligned, true>
+                              : causal_natural_merge_kernel<G, DChunk, MultiBatch, Masked,
+                                                            InverseRotation, Aligned, false>;
+        fold<<<grid, S::kThreads, 0, stream>>>(partial.acc, partial.maximum, partial.sum,
                                                p.positions, valid_columns, p.width, p.batch,
                                                partition, p.out, p.gate);
         CUDA_CHECK(cudaGetLastError());
