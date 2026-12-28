@@ -542,7 +542,7 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
     }
 }
 
-template <bool SparseProposal>
+template <bool SparseProposal, bool ByColumn = false>
 __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group_finalize_kernel(
     const std::int32_t* target_tokens, const std::int32_t* drafts,
     const std::int32_t* candidate_ids, const float* proposal_q, const std::int32_t* current_extents,
@@ -551,9 +551,9 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     std::int32_t token_domain, std::int32_t cols, std::int32_t partial_blocks,
     std::int32_t group_count, SamplingWorkspace workspace, std::size_t workspace_row_stride,
     const SpeculativeSides sides) {
-    const int row   = static_cast<int>(blockIdx.z);
+    const int row   = static_cast<int>(ByColumn ? blockIdx.y : blockIdx.z);
     const int group = static_cast<int>(blockIdx.x);
-    const int col   = static_cast<int>(blockIdx.y);
+    const int col   = static_cast<int>(ByColumn ? blockIdx.z : blockIdx.y);
     const int tid   = threadIdx.x;
     const int k     = cols - 1;
     int extent      = current_extents[row];
