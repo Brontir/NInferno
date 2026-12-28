@@ -58,19 +58,31 @@ bool prefix_item_count(const std::vector<VisionItem>& items, std::size_t tokens,
 using DigestPair = std::array<std::uint64_t, 2>;
 
 constexpr DigestPair kDigestOffset{fnv::kOffset, 7809847782465536322ULL};
-constexpr DigestPair kDigestPrime{fnv::kPrime, 14029467366897019727ULL};
-constexpr std::uint64_t kTokenDigestDomain   = 0x6e696e6665722d74ULL;
 constexpr std::uint64_t kRewriteDigestDomain = 0x6e696e6665722d72ULL;
 constexpr std::uint64_t kVisionDigestDomain  = 0x6e696e6665722d76ULL;
 
+// A lane's factors, all odd: what each word it takes is multiplied by, and a token's three words.
+struct DigestFactors {
+    std::uint64_t lane, token, place, third;
+};
+
+constexpr std::array<DigestFactors, 2> kDigestFactors{{
+    {0xff51afd7ed558ccdULL, 0x9e3779b97f4a7c15ULL, 0xbf58476d1ce4e5b9ULL, 0x94d049bb133111ebULL},
+    {0xc4ceb9fe1a85ec53ULL, 0xc2b2ae3d27d4eb4fULL, 0x165667b19e3779f9ULL, 0xd6e8feb86659fd93ULL},
+}};
+
+// Takes a whole word into a lane. A prompt is digested on the engine's worker, token by token and
+// each behind the one before, so what counts is the products in a row: one here, where a byte at a
+// time took eight a value and 48 a token.
+[[nodiscard]] constexpr std::uint64_t mixed(std::uint64_t lane, std::uint64_t word,
+                                            const DigestFactors& factors) noexcept {
+    lane = (lane ^ word) * factors.lane;
+    return lane ^ (lane >> 32U);
+}
+
 void mix_digest(DigestPair& digest, std::uint64_t value) noexcept {
     for (std::size_t lane = 0; lane < digest.size(); ++lane) {
-        const std::uint64_t lane_value =
-            lane == 0 ? value : std::rotl(value ^ 0x9e3779b97f4a7c15ULL, 29);
-        for (std::uint32_t byte = 0; byte < 8; ++byte) {
-            digest[lane] ^= static_cast<std::uint8_t>(lane_value >> (8U * byte));
-            digest[lane] *= kDigestPrime[lane];
-        }
+        digest[lane] = mixed(digest[lane], value, kDigestFactors[lane]);
     }
 }
 
@@ -94,17 +106,23 @@ void mix_vision_item(DigestPair& digest, const VisionItem& item) noexcept {
     }
 }
 
-void append_digest(std::vector<DigestPair>& digests, TokenId token, std::uint8_t token_type,
-                   const std::array<std::int32_t, 3>& positions,
-                   std::span<const std::uint32_t> rewrite_frontiers, std::size_t& next_rewrite) {
-    DigestPair digest = digests.back();
-    mix_digest(digest, kTokenDigestDomain);
-    mix_digest(digest, static_cast<std::uint32_t>(token));
-    mix_digest(digest, token_type);
-    for (const std::int32_t position : positions) {
-        mix_digest(digest, static_cast<std::uint32_t>(position));
+// Takes one more token into `digest`, which then covers `frontier` of them, and the execution
+// boundaries that lie there.
+void mix_token(DigestPair& digest, TokenId token, std::uint8_t token_type,
+               const std::array<std::int32_t, 3>& positions, std::size_t frontier,
+               std::span<const std::uint32_t> rewrite_frontiers, std::size_t& next_rewrite) {
+    const auto pair = [](std::uint64_t high, std::int32_t low) {
+        return high << 32U | static_cast<std::uint32_t>(low);
+    };
+    const std::uint64_t what  = pair(token_type, token);
+    const std::uint64_t place = pair(static_cast<std::uint32_t>(positions[1]), positions[0]);
+    const std::uint64_t third = static_cast<std::uint32_t>(positions[2]);
+    for (std::size_t lane = 0; lane < digest.size(); ++lane) {
+        const DigestFactors& by = kDigestFactors[lane];
+        // The token's words wait neither for the lane nor for one another.
+        digest[lane] =
+            mixed(digest[lane], what * by.token + place * by.place + third * by.third, by);
     }
-    const std::size_t frontier = digests.size();
     while (next_rewrite < rewrite_frontiers.size() && rewrite_frontiers[next_rewrite] == frontier) {
         mix_digest(digest, kRewriteDigestDomain);
         mix_digest(digest, rewrite_frontiers[next_rewrite]);
@@ -113,7 +131,6 @@ void append_digest(std::vector<DigestPair>& digests, TokenId token, std::uint8_t
     for (std::uint64_t& lane : digest) {
         if (lane == 0) { lane = 1; }
     }
-    digests.push_back(digest);
 }
 
 std::size_t checked_vision_end(const VisionItem& item, std::size_t prompt_tokens) {
@@ -318,7 +335,8 @@ void PrefixShortlistDigests::assign(const PreparedPromptData& prompt) {
     }
     digests_.clear();
     reserve(tokens);
-    digests_.push_back(kDigestOffset);
+    DigestPair digest = kDigestOffset;
+    digests_.push_back(digest);
     std::size_t next_rewrite = 0;
     std::size_t next_vision  = 0;
     std::size_t next_vision_end =
@@ -327,11 +345,11 @@ void PrefixShortlistDigests::assign(const PreparedPromptData& prompt) {
         const std::array<std::int32_t, 3> positions{prompt.positions[index],
                                                     prompt.positions[tokens + index],
                                                     prompt.positions[2U * tokens + index]};
-        append_digest(digests_, prompt.token_ids[index], prompt.token_types[index], positions,
-                      prompt.identity.rewrite_execution_frontiers, next_rewrite);
         const std::size_t frontier = index + 1U;
+        mix_token(digest, prompt.token_ids[index], prompt.token_types[index], positions, frontier,
+                  prompt.identity.rewrite_execution_frontiers, next_rewrite);
         while (next_vision < prompt.vision_items.size() && next_vision_end == frontier) {
-            mix_vision_item(digests_.back(), prompt.vision_items[next_vision]);
+            mix_vision_item(digest, prompt.vision_items[next_vision]);
             ++next_vision;
             if (next_vision < prompt.vision_items.size()) {
                 next_vision_end = checked_vision_end(prompt.vision_items[next_vision], tokens);
@@ -340,6 +358,7 @@ void PrefixShortlistDigests::assign(const PreparedPromptData& prompt) {
                 }
             }
         }
+        digests_.push_back(digest);
     }
     if (next_rewrite != prompt.identity.rewrite_execution_frontiers.size()) {
         throw std::invalid_argument("rewrite execution frontier exceeds the prompt");
@@ -374,6 +393,7 @@ void PrefixShortlistDigests::append_generated(std::span<const TokenId> tokens,
         rewrite_frontiers     = execution_frontier;
     }
     std::size_t next_rewrite = 0;
+    DigestPair digest        = digests_.back();
     for (std::size_t offset = 0; offset < tokens.size(); ++offset) {
         const std::size_t index = begin + offset;
         if (index > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
@@ -385,8 +405,9 @@ void PrefixShortlistDigests::append_generated(std::span<const TokenId> tokens,
             throw std::overflow_error("generated shortlist MRoPE position exceeds int32");
         }
         const std::int32_t value = static_cast<std::int32_t>(position);
-        append_digest(digests_, tokens[offset], 0, {value, value, value}, rewrite_frontiers,
-                      next_rewrite);
+        mix_token(digest, tokens[offset], 0, {value, value, value}, index + 1U, rewrite_frontiers,
+                  next_rewrite);
+        digests_.push_back(digest);
     }
     if (next_rewrite != rewrite_frontiers.size()) {
         throw std::logic_error("generated shortlist did not commit its execution split");
