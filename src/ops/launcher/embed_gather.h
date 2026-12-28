@@ -15,6 +15,9 @@ enum class Q8EmbedRoute {
     Row,
 };
 
+bool embedding_norm_launch(const Tensor& ids, const Weight& table, float scale,
+                           const Tensor& weight, float eps, Tensor& x, Tensor& out,
+                           cudaStream_t stream);
 void embed_gather_dense_launch(const Tensor& ids, const Tensor& table, Tensor& out,
                                cudaStream_t stream);
 void embed_gather_q6_launch(const Tensor& ids, const Weight& table, Tensor& out,

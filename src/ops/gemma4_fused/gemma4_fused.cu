@@ -8,6 +8,7 @@
 #include "ops/common/dflash_rope.cuh"
 #include "ops/common/qkv_blocks.h"
 #include "ops/common/warp.cuh"
+#include "ops/launcher/embed_gather.h"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
@@ -717,6 +718,59 @@ __device__ __forceinline__ void rounded_output(const __nv_bfloat162 (&values)[Pa
     }
 }
 
+template <int Block, int Passes, bool FourTerms, bool Quantized, bool Scaled = false>
+__global__ void token_norm_kernel(const std::int32_t* __restrict__ ids,
+                                  const void* __restrict__ table, const __half* __restrict__ scales,
+                                  float scale, const __nv_bfloat162* __restrict__ weight, float eps,
+                                  __nv_bfloat162* __restrict__ x, __nv_bfloat162* __restrict__ out,
+                                  int input_d) {
+    // rounded_dispatch reserves ten passes for the fixed 5120-wide row.
+    const int d    = Passes == 10 ? 5120 : input_d;
+    const auto src = std::int64_t(ids[blockIdx.x]) * (d / 2);
+    const auto dst = std::int64_t(blockIdx.x) * (d / 2);
+    __nv_bfloat162 values[Passes], w[Passes];
+    // Fetch every full stripe before decoding. Only the last one
+    // can be partial. Separate loads hide the scale-plane latency.
+    char2 codes[Passes];
+    __half gains[Passes];
+#pragma unroll
+    for (int j = 0; j < Passes; j++) {
+        const int i = threadIdx.x + Block * j;
+        if ((j + 1 < Passes || i < d / 2) && Quantized) {
+            codes[j] = static_cast<const char2*>(table)[src + i];
+            gains[j] = scales[(src + i) / 16];
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < Passes; ++j) {
+        const int i = threadIdx.x + Block * j;
+        if (j + 1 < Passes || i < d / 2) {
+            w[j] = weight[i];
+            if constexpr (Quantized) {
+                const auto code = codes[j];
+                const float f   = __half2float(gains[j]);
+                // Match the BF16 table gather even when a preserved
+                // table needs a second rounding for the embedding scale.
+                auto pair = __floats2bfloat162_rn(float(code.x) * f, float(code.y) * f);
+                if constexpr (Scaled) {
+                    const auto v = __bfloat1622float2(pair);
+                    pair         = __floats2bfloat162_rn(v.x * scale, v.y * scale);
+                }
+                values[j] = pair;
+            } else {
+                values[j] = static_cast<const __nv_bfloat162*>(table)[src + i];
+            }
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < Passes; j++) {
+        const int i = threadIdx.x + Block * j;
+        if (j + 1 < Passes || i < d / 2) x[dst + i] = values[j];
+    }
+    rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps);
+}
+
+
 template <int Block, int Passes, bool FourTerms>
 __global__ void scale_norm_kernel(__nv_bfloat162* x, float scale, const __nv_bfloat162* weight,
                                   float eps, __nv_bfloat162* out, int d) {
@@ -1216,6 +1270,46 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
         gemma4_residual_norm_kernel<false><<<tokens, kResidualThreads, smem, stream>>>(p);
     }
     CUDA_CHECK(cudaGetLastError());
+}
+
+bool detail::embedding_norm_launch(const Tensor& ids, const Weight& table, float scale,
+                                   const Tensor& weight, float eps, Tensor& x, Tensor& out,
+                                   cudaStream_t stream) {
+    const int d = x.ne[0], t = x.ne[1];
+    if (!rounded_operand(x, d, t) || !rounded_operand(weight, d) || !rounded_operand(out, d, t) ||
+        !std::isfinite(scale) || !std::isfinite(eps) || eps <= 0 || extents_overlap(x, weight) ||
+        extents_overlap(out, x) || extents_overlap(out, weight) || extents_overlap(ids, x) ||
+        extents_overlap(ids, out))
+        return false;
+    rounded_dispatch(d, [&]<int Block, int MaxPasses, bool FourTerms>() {
+        const auto launch = [&]<int Passes>() {
+            const auto run = [&](auto kernel) {
+                kernel<<<t, Block, 0, stream>>>(static_cast<const std::int32_t*>(ids.data),
+                                                table.qdata,
+                                                static_cast<const __half*>(table.scales), scale,
+                                                static_cast<const __nv_bfloat162*>(weight.data),
+                                                eps, static_cast<__nv_bfloat162*>(x.data),
+                                                static_cast<__nv_bfloat162*>(out.data), d);
+            };
+            if (table.qtype == QType::BF16)
+                run(token_norm_kernel<Block, Passes, FourTerms, false>);
+            else if (scale == 1.f)
+                run(token_norm_kernel<Block, Passes, FourTerms, true>);
+            else
+                run(token_norm_kernel<Block, Passes, FourTerms, true, true>);
+        };
+        if constexpr (MaxPasses == 6) {
+            if (d <= 8 * Block)
+                launch.template operator()<4>();
+            else if (d <= 10 * Block)
+                launch.template operator()<5>();
+            else
+                launch.template operator()<6>();
+        } else
+            launch.template operator()<MaxPasses>();
+    });
+    CUDA_CHECK(cudaGetLastError());
+    return true;
 }
 
 bool try_gemma4_scale_norm(Tensor& x, float scale, const Tensor& weight, float eps, Tensor& out,

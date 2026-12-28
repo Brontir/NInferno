@@ -140,8 +140,11 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     {
         auto scope = work.scope();
         Tensor raw = tmp(H);
-        ops::embedding(tokens, W.token_embedding.weight, raw, s);
-        ops::rmsnorm(raw, W.embedding_norm, c_.rms_norm_eps, false, cur, s);
+        if (!ops::try_embedding_norm(tokens, W.token_embedding.weight, 1.f, W.embedding_norm,
+                                     c_.rms_norm_eps, raw, cur, s)) {
+            ops::embedding(tokens, W.token_embedding.weight, raw, s);
+            ops::rmsnorm(raw, W.embedding_norm, c_.rms_norm_eps, false, cur, s);
+        }
     }
     see("node_12", cur);
 

@@ -1,4 +1,5 @@
 #include "core/device.h"
+#include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gemma4_fused.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
@@ -895,6 +896,62 @@ int run_residual_norm(const std::string& label, int width, int tokens, bool two_
     return failures;
 }
 
+int check_token_norm(int d, bool q8, bool scaled) {
+    constexpr int vocab = 19, tokens = 4;
+    const auto n = std::size_t(d) * tokens;
+    const std::vector<std::int32_t> ids{18, 1, 0, 18};
+    auto ids_dev      = upload(ids);
+    const auto dense  = random_bf16_values(d * vocab, 340, -1.f, 1.f);
+    const auto weight = random_bf16_values(d, 123, .25f, 1.5f);
+    auto dense_dev = upload(bits(dense)), weight_dev = upload(bits(weight));
+    std::vector<std::int8_t> codes(d * vocab);
+    std::vector<std::uint16_t> scales(codes.size() / 32);
+    for (std::size_t i = 0; i < codes.size(); ++i) codes[i] = int((i * 93 + 17) % 251) - 125;
+    for (std::size_t i = 0; i < scales.size(); ++i) scales[i] = (i % 2 ? 0x1c01 : 0x1800);
+    auto code_dev = upload(codes), scale_dev = upload(scales);
+    Weight table{};
+    table.ndim     = 2;
+    table.shape[0] = table.padded_shape[0] = vocab;
+    table.shape[1] = table.padded_shape[1] = d;
+    table.qtype                            = q8 ? QType::Q8_G32_FP16 : QType::BF16;
+    table.layout                           = q8 ? QuantLayout::RowSplit : QuantLayout::Contiguous;
+    table.qdata                            = q8 ? code_dev.data() : dense_dev.data();
+    if (q8) {
+        table.group = table.group_size = 32;
+        table.scale_dtype              = DType::FP16;
+        table.scales                   = scale_dev.data();
+    }
+    GuardedDeviceBuffer x(n * 2), y(n * 2);
+    Tensor tx(x.data(), DType::BF16, {d, tokens}), ty(y.data(), DType::BF16, {d, tokens});
+    Tensor tid(ids_dev.data(), DType::I32, {tokens}), tw(weight_dev.data(), DType::BF16, {d});
+    constexpr float eps = 1.e-6f;
+    const auto scale    = scaled ? bf16_to_f32(f32_to_bf16(std::sqrt(float(d)))) : 1.f;
+    if (ops::try_embedding_norm(tid, table, scale, tw, eps, tx, tx, nullptr) ||
+        !ops::try_embedding_norm(tid, table, scale, tw, eps, tx, ty, nullptr))
+        return 1;
+    cuda_synchronize();
+    std::vector<double> residual(n), norm(n);
+    for (int t = 0; t < tokens; ++t) {
+        double sum = 0;
+        for (int i = 0; i < d; ++i) {
+            const int k = ids[t] * d + i;
+            // Decode the two binary16 words exactly and round the gather
+            // separately from the optional multiplier.
+            const double f      = scales[k / 32] == 0x1c01 ? 1025. / 262144 : 1. / 512;
+            const double v      = q8 ? round_bf16(codes[k] * f) : dense[k];
+            const double r      = round_bf16(v * scale);
+            residual[t * d + i] = r;
+            sum += r * r;
+        }
+        const double inv = 1. / std::sqrt(sum / d + eps);
+        for (int i = 0; i < d; ++i) norm[t * d + i] = residual[t * d + i] * inv * weight[i];
+    }
+    if (download_bf16(x, n) != residual) return 1;
+    return verify_pointwise("token norm", download_bf16(y, n), norm, kCriterion) +
+           x.verify_guards("token residual") + y.verify_guards("token norm");
+}
+
+
 int check_scale_norm(int d, int tokens) {
     const auto n    = std::size_t(d) * tokens;
     const auto seed = bits(random_bf16_values(n, 241 + d, -3.f, 3.f));
@@ -929,6 +986,11 @@ int main() {
     int failures = 0;
     for (int d : {514, 1536, 2048, 2560, 2816, 4096, 5120, 5376, 8192})
         failures += check_scale_norm(d, 5);
+    for (int d : {1536, 1664, 2048, 2560, 2816, 4096, 4608, 5120, 5376}) {
+        failures += check_token_norm(d, false, false);
+        failures += check_token_norm(d, true, false);
+        failures += check_token_norm(d, true, true);
+    }
     // The four shipped geometries: 26B sliding/full, 31B sliding/full.
     failures += run_qkv({"26B sliding D256 16/8", 256, 16, 8, 5, 0, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B full D512 16/2 k=v", 512, 16, 2, 5, 3000, 1.0e6, 64, true}, true);

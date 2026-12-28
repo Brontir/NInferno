@@ -262,4 +262,33 @@ void embedding(const Tensor& ids, const Weight& table, Tensor& out, cudaStream_t
     }
 }
 
+bool try_embedding_norm(const Tensor& ids, const Weight& table, float scale, const Tensor& weight,
+                        float eps, Tensor& x, Tensor& out, cudaStream_t stream) {
+    const auto d     = x.ne[0];
+    const auto t     = ids.ne[0];
+    const bool dense = table.qtype == QType::BF16;
+    if ((dense ? scale != 1.f : table.qtype != QType::Q8_G32_FP16) || d < 1536 || d > 6144 ||
+        d % 128 || t < 1 || t > 1024)
+        return false;
+    // A dense lookup reads a full activation plane and writes two.
+    // Once this traffic dominates launch cost, the separate vector
+    // gather wins some displaced-row cases.
+    if (dense && std::int64_t(d) * t > (1 << 20)) return false;
+    require_ids_shape(ids);
+    require_out_shape(ids, x);
+    require_non_empty_tensors(ids, x);
+    if (ids.dtype != DType::I32 || !table.qdata) {
+        throw std::invalid_argument("embedding_norm: expected I32 ids and a non-null table");
+    }
+    if (dense)
+        require_dense_metadata(table, x);
+    else
+        require_q8_metadata(table, x);
+    if (reinterpret_cast<std::uintptr_t>(ids.data) % 4 ||
+        reinterpret_cast<std::uintptr_t>(table.qdata) % (dense ? 4 : 2) ||
+        (!dense && reinterpret_cast<std::uintptr_t>(table.scales) % 2))
+        return false;
+    return detail::embedding_norm_launch(ids, table, scale, weight, eps, x, out, stream);
+}
+
 } // namespace ninferno::ops

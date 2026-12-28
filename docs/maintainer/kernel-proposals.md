@@ -2319,3 +2319,43 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 | RTX 5090 | 1.936 → 1.663 | 1.164× | 2.765 → 2.249 | 1.229× | 1.106× |
 
 - **Decision.** Fuse the scaling pass needed for a preserved, unscaled token table with the first norm. The scaled BF16 residual is still available for the per-layer embedding path. Input embeddings and models with folded scales keep their original path. The scaled BF16 values are the input to the reduction. Retain the original kernels where L2 cannot fit both written planes and a third plane of intervening traffic. The initial 1.3–1.8× short-grid estimate was optimistic for the 2816-wide case. At T=1 the gain was only 1.3% on GV100, 2.4% on RTX 2080 Ti and 11–16% on newer devices. At T=128 every measured GPU gained at least 17%. Checked byte equality of both the scaled residual and normalized output, plus untimed width controls including 514, 3074, 5120 and 8192.
+
+### WFG10. Normalize directly from the first text embedding
+- **Regime.** Gemma 4 text prelude, without precomputed soft tokens.
+  BF16 token tables and Q8 G32 FP16 rows already carrying the embedding
+  scale need an RMSNorm after the gather. Preserved Q8_0 rows use a
+  separate embedding scale and WFG03's rounded normalization.
+- **Law.** Read the token row, dequantize and round once, apply the
+  optional scale with the second BF16 boundary, and keep each rounded
+  pair through the original normalization reduction. A single CTA can
+  write both activation planes without an intermediate gather launch
+  or a second global load of the token embedding.
+- **Frozen prediction.** 1.15–1.5× for T=1–16 vs 68d44842a plus the
+  respective production RMSNorm or WFG03. Larger grids should improve
+  by 5–20% only when the extra table work does not cost occupancy.
+- **Acceptance.** Byte-exact residual and normalized activations and
+  an independent numerical oracle. Compare hot and rotating token
+  rows over several widths on multiple generations. Retain the prior
+  composition outside regimes with ≥1.05× and no repeatable losses
+  above 3%.
+- **Observed.** 1.558× geometric mean over
+  2934 active cells, 1.569× at T≤16 and
+  1.486× over 1071 displaced-row controls.
+  A uses the 68d44842a gather plus plain RMSNorm or the WFG03 rounded scale/norm route including its fallback. Two ABBA sweeps per cell. Each leg is the
+  median of nine CUDA Graph replays. The table shows medians of
+  leg-pair means across sweeps, with geometric mean and minimum
+  over each GPU's active cells.
+
+| GPU | D2816 Q8 T1 cold (μs) | A/B | D5376 scaled Q8 T256 (μs) | A/B | Mean | Min |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quadro GV100 | 4.300 → 3.392 | 1.268× | 23.552 → 15.488 | 1.521× | 1.439× | 1.039× |
+| RTX 2080 Ti | 3.844 → 2.820 | 1.363× | 21.328 → 15.863 | 1.345× | 1.474× | 0.994× |
+| RTX 3090 | 2.796 → 1.904 | 1.468× | 15.276 → 8.704 | 1.755× | 1.617× | 1.170× |
+| RTX 4060 Ti | 2.208 → 1.504 | 1.468× | 11.390 → 6.822 | 1.670× | 1.557× | 1.027× |
+| RTX 4070 Ti | 2.176 → 1.496 | 1.455× | 8.493 → 5.192 | 1.636× | 1.554× | 1.061× |
+| RTX 4070 Ti SUPER | 2.192 → 1.472 | 1.489× | 8.632 → 4.992 | 1.729× | 1.591× | 1.105× |
+| RTX 4090 | 2.336 → 1.568 | 1.490× | 6.528 → 3.712 | 1.759× | 1.615× | 1.178× |
+| RTX 5070 Ti | 2.304 → 1.623 | 1.420× | 8.648 → 4.818 | 1.795× | 1.576× | 1.217× |
+| RTX 5090 | 2.336 → 1.632 | 1.431× | 5.904 → 3.257 | 1.813× | 1.607× | 1.250× |
+
+- **Decision.** The initial cold Q8 trial on SM120 lost 6% at D2816. Unconditional reads into inactive lanes made it worse, down to 0.69×. Selecting the number of stripes at launch and guarding only the tail removed that dependency. Restrict D to 1,536–6,144 in multiples of 128 and T to 1,024. The dense table path stops at 1,048,576 values because a wider displaced-table grid lost 8% on RTX 4060 Ti, and 15% with warm rows. The same guard excludes the D6144 T256 dense crossover on RTX 2080 Ti. The Q8 case keeps the larger tested envelope.
