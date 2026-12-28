@@ -537,6 +537,12 @@ int main() {
     int failures = 0;
     try {
         for (const Geometry& g : kGeometries) {
+            // History on both sides of the 256-row plane crossover.
+            if (g.kv_heads > 1) {
+                const int edge = 256 / g.kv_heads;
+                failures += run(g, {1, edge, Call::Short});
+                failures += run(g, {1, edge + 1, Call::Uneven});
+            }
             for (const Call& c : kCalls) {
                 if (c.block && (g.head_dim != 256 || g.window == 0)) { continue; }
                 failures += run(g, c);

@@ -2271,3 +2271,56 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### NA29. Split K and V warps for single-byte KV encoding
+
+- Gap-map regime and counted law. A warp encodes two independent D64–512 planes serially with dependent normalization and a register-heavy codec. A plane per warp exposes twice as many rows and halves state on narrow grids.
+- Prediction before timing. 1.05–1.4x speedup for short FP8 or signed-byte Gemma and Inkling appends. Compare with
+  be4cf0f8b unless a stronger parent is named below. Use Volta through Blackwell
+  where the op is supported, including RTX 4090, 4070 Ti SUPER and GV100 as
+  initial checks. The bounds estimate issue and latency savings on the full kernel.
+- Gate. Exact bytes, including skipped destinations. Require >=1.05x geometric
+  mean in the affected regime on a group of at least two GPUs. Reject repeatable
+  losses exceeding 2% on fallback paths. Record misses and restricted variants.
+
+## Scope
+
+Assign one byte-coded plane to each warp of a four-warp CTA when
+tokens times batches times KV heads is at most 256. K and V have
+independent absolute maxima, scales and rounding. The two-plane loop
+remains for larger grids. No change to BF16 appends, the row codec or
+cache layout. Block coordinates carry the plane, not any model property.
+
+Time both slot and paged layouts, D64/128/256/512, reordered bindings,
+wrap and stored-column masks. Compare every code and scale including
+untouched sentinels. Both E4M3 and signed-byte builds participate.
+Forcing separate warps on saturated grids lost badly. Even in the next
+bucket (257–512), one device averaged under 5% and some samples lost.
+Here the table covers the enabled interval only. The public test crosses
+the 256-row boundary and checks the decoded rows against a CPU reference.
+
+#### Measurements
+
+Synthetic CUDA Graph kernel timing on the listed GPUs against be4cf0f8b.
+Two ABBA passes with different seeds. Each leg uses the median of seven
+warm CUDA event times with reused buffers. Compute the ratio of the two leg
+means per comparison, then geometric means across comparisons. The minimum
+is a single comparison. Host dispatch time and end-to-end effects are outside
+this measurement. The test compares candidate and reference bytes before timing.
+Some measurements ran alongside CPU compilation, with serialized GPU work.
+
+| GPU or domain | Comparisons | Before µs | After µs | Ratio | Lowest | ≥1.05× | <1× |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gv100 | 1280 | 4.704 | 3.171 | 1.484× | 1.161× | 1280 | 0 |
+| 2080ti | 1280 | 2.296 | 1.923 | 1.194× | 1.079× | 1280 | 0 |
+| 3090 | 1280 | 2.188 | 1.801 | 1.214× | 1.093× | 1280 | 0 |
+| 4060ti | 1280 | 1.601 | 1.368 | 1.170× | 1.014× | 1250 | 0 |
+| 4070tis | 1280 | 1.648 | 1.389 | 1.186× | 1.066× | 1280 | 0 |
+| 4070ti | 1280 | 1.603 | 1.337 | 1.199× | 1.081× | 1280 | 0 |
+| 4090 | 1280 | 1.701 | 1.433 | 1.187× | 1.052× | 1280 | 0 |
+| 5070ti | 1280 | 1.673 | 1.369 | 1.222× | 1.101× | 1280 | 0 |
+| 5090 | 1280 | 1.703 | 1.393 | 1.223× | 1.100× | 1280 | 0 |
+| All | 11520 | 1.988 | 1.619 | 1.228× | 1.014× | 11490 | 0 |
+| D64 and D128 | 5760 | 1.792 | 1.522 | 1.178× | 1.052× | 5760 | 0 |
+| D256 and D512 | 5760 | 2.205 | 1.722 | 1.281× | 1.014× | 5730 | 0 |
+| Paged | 5760 | 2.019 | 1.651 | 1.223× | 1.034× | 5747 | 0 |

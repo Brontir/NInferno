@@ -1541,7 +1541,7 @@ __launch_bounds__(256) __global__
 // FP8 planes: one warp per row (one column of one KV head), which quantizes it with the row codec
 // of fp8_row.cuh. Column c of the call belongs to batch row c / row_tokens; a column past the
 // row's stored count writes nothing.
-template <int D>
+template <int D, bool SeparatePlanes>
 __launch_bounds__(256) __global__
     void gemma4_kv_append_fp8_kernel(const __nv_bfloat16* __restrict__ k,
                                      const __nv_bfloat16* __restrict__ v,
@@ -1565,7 +1565,8 @@ __launch_bounds__(256) __global__
     const std::int64_t dst = detail::gemma4_kv_plane_offset(kv, binding) / D +
                              static_cast<std::int64_t>(head) * kv.capacity + slot; // row index
 #pragma unroll
-    for (int plane = 0; plane < 2; ++plane) {
+    for (int i = 0; i < (SeparatePlanes ? 1 : 2); ++i) {
+        const int plane          = SeparatePlanes ? static_cast<int>(blockIdx.y) : i;
         const __nv_bfloat16* src = (plane == 0 ? k : v) + row * D + lane * E;
         float x[E];
 #pragma unroll

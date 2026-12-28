@@ -812,17 +812,22 @@ void gemma4_kv_append_launch(const Tensor& k, const Tensor& v, const Tensor& pos
     const auto blocks           = static_cast<unsigned>(div_up<std::int64_t>(chunks, 256));
     const auto body             = [&]<int D>() {
         if (binding.fp8) {
-            // One warp per row.
+            // Up to 256 rows: expose independent K and V warps to fill
+            // a short grid. Keep the two-plane loop for throughput.
             const std::int64_t rows = columns * kv_heads;
-            gemma4_kv_append_fp8_kernel<D>
-                <<<static_cast<unsigned>(div_up<std::int64_t>(rows, 8)), 256, 0, stream>>>(
-                    static_cast<const __nv_bfloat16*>(k.data),
-                    static_cast<const __nv_bfloat16*>(v.data),
-                    static_cast<const std::int32_t*>(positions.data),
-                    static_cast<std::uint8_t*>(cache.k.data),
-                    static_cast<std::uint8_t*>(cache.v.data),
-                    static_cast<float*>(cache.k_scale.data), static_cast<float*>(cache.v_scale.data),
-                    static_cast<std::int32_t>(columns), kv_heads, tokens, binding.address);
+            const bool separate     = rows <= 256;
+            const auto encode       = separate ? gemma4_kv_append_fp8_kernel<D, true>
+                                               : gemma4_kv_append_fp8_kernel<D, false>;
+            const unsigned threads  = separate ? 128 : 256;
+            const dim3 grid(static_cast<unsigned>(div_up<std::int64_t>(rows, threads / 32)),
+                            separate ? 2 : 1);
+            encode<<<grid, threads, 0, stream>>>(
+                static_cast<const __nv_bfloat16*>(k.data),
+                static_cast<const __nv_bfloat16*>(v.data),
+                static_cast<const std::int32_t*>(positions.data),
+                static_cast<std::uint8_t*>(cache.k.data), static_cast<std::uint8_t*>(cache.v.data),
+                static_cast<float*>(cache.k_scale.data), static_cast<float*>(cache.v_scale.data),
+                static_cast<std::int32_t>(columns), kv_heads, tokens, binding.address);
         } else {
             gemma4_kv_append_kernel<D><<<blocks, 256, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(k.data),
