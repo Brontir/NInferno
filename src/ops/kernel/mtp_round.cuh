@@ -16,30 +16,23 @@ __global__ void mtp_prepare_next_round_kernel(
     std::int32_t depth, std::int32_t ar_step_stride, std::int32_t max_context) {
     const int row = static_cast<int>(blockIdx.y);
     const int T   = k + 1;
-    int a         = accepted[row];
-    a             = a < 0 ? 0 : (a > k ? k : a);
-    for (int j = static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x; j < T;
-         j += blockDim.x * gridDim.x) {
-        alignment_ids[row * T + j] = j < a ? verify_ids[row * T + j + 1] : next_anchors[row];
-    }
-    if (blockIdx.x == 0 && threadIdx.x == 0) {
-        const int licensed       = licensed_counts[row];
-        const int remaining      = remaining_budgets[row] - licensed;
-        const int budget_extent  = remaining > 1 ? remaining - 1 : 0;
-        const int context_extent = max_context - updated_frontiers[row] - 1;
-        int next                 = budget_extent < context_extent ? budget_extent : context_extent;
-        next                     = next < 0 ? 0 : (next > depth ? depth : next);
-        next_extents[row]        = next;
-        const int steps          = depth > 1 ? depth - 1 : 1;
-        for (int s = 0; s < steps; ++s) {
-            const int offset          = s * ar_step_stride + row;
-            // A step past the context still runs (the round's graph replays every step) and
-            // reads the keys up to its position, so it is clamped to the context's last slot.
-            const int position        = min(updated_frontiers[row] + s, max_context - 1);
-            ar_positions[offset]      = position;
-            ar_rope_positions[offset] = position + rope_deltas[row];
-            ar_valid_columns[offset]  = s + 1 < next ? 1 : 0;
-        }
+    const int j   = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (j >= T) return;
+    const int a                = min(k, max(0, accepted[row]));
+    const int frontier         = updated_frontiers[row];
+    const int remaining        = remaining_budgets[row] - licensed_counts[row];
+    const int delta            = rope_deltas[row];
+    const int anchor           = next_anchors[row];
+    const int next             = max(0, min(depth, min(max_context - frontier - 1, remaining - 1)));
+    alignment_ids[row * T + j] = j < a ? verify_ids[row * T + j + 1] : anchor;
+    if (j == 0) next_extents[row] = next;
+    if (j < max(depth - 1, 1)) {
+        const int offset = j * ar_step_stride + row;
+        // Invalid steps still execute on replay and must stay within the context.
+        const int position        = min(frontier + j, max_context - 1);
+        ar_positions[offset]      = position;
+        ar_rope_positions[offset] = position + delta;
+        ar_valid_columns[offset]  = j + 1 < next ? 1 : 0;
     }
 }
 
