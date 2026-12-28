@@ -1174,6 +1174,17 @@ int main(int argc, char** argv) {
                 h.seed    = seed++;
                 cases.push_back(h);
             }
+        // One active row per pool group and short query tiles with an unused row.
+        for (const int width : {2, 3, 4}) {
+            Case h;
+            h.name     = "short_score_grid_" + std::to_string(width);
+            h.width    = width;
+            h.contexts = {4099, 2801};
+            h.valid    = {width, width - 1};
+            h.heads    = 24;
+            h.seed     = 2050 + width;
+            cases.push_back(h);
+        }
         // Below the dense context (2051 keys) every block is selected: Flash-Next runs these
         // through the union-sparse kernel too (the dense causal kernels have no 24/2 instance).
         for (const int width : {1, 8, 45}) {

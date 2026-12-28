@@ -1764,6 +1764,47 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   cache has room for it (a fixed cache, or one already holding every expert), and layer-major
   prefill (one staging a layer a prompt).
 
+### CW41. Spread short Qwen4 QSA queries over more warps
+
+Frozen 2026-12-27. Assign a warp its own row for R4/8 and two each for R16. Keep all 64 staged
+keys. Double the warps with half as many serial FMA chains per lane, saving up to 8 float
+accumulators per lane. Predict 0.65–0.92 on R4/8, potentially a regression with 16 rows. Require
+exact results and at least 1.05× geometric speedup on two or more generations.
+
+Retain the 64-key staging layout and issue two warps of pools at two queries. For three or four
+queries distribute rows over four warps when there are at most 64 blocks. Each lane maintains
+only one row of dot products. The ordering of all FMAs stays unchanged. Two larger T4 grids
+regressed by 3% without this bound. Wider tiles performed worse on several boards and stay
+unchanged.
+
+Qwen4 QSA scores. Two paired CUDA graph ABBA sweeps per GPU against be4cf0f8b. Each letter is
+the median of seven replays after warmup. Speedup is (A1+A2)/(B1+B2) for the isolated scoring
+kernel, excluding host overhead. Per-board rows cover active calls. Geometric means include both
+sweeps. Minimum ratios are single comparisons. Compare every FP32 score and untouched padding
+byte to the original code. Generated FP32 queries, BF16 pooled keys and shuffled pages.
+513–32980 pools, 1, 2, 4 and 8 requests and 1–16 new tokens including invalid rows. Each replay
+uses 24 calls through 200000 pool-row pairs and six above.
+
+The combined build passed the extended ninferno_qwen4_qsa_test on nine GPUs, including FP64
+reference, partial commits and short score tiles. No inference speed claim.
+
+| GPU or regime | A µs | B µs | Geom. A/B | Lowest | ≥1.05× |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 10.602 | 8.050 | 1.317× | 1.179× | 220/220 |
+| RTX 2080 Ti | 8.006 | 6.335 | 1.264× | 1.110× | 220/220 |
+| RTX 3090 | 5.952 | 4.686 | 1.270× | 0.996× | 214/220 |
+| RTX 4060 Ti | 5.582 | 4.278 | 1.305× | 1.048× | 218/220 |
+| RTX 4070 Ti | 5.042 | 3.689 | 1.367× | 1.061× | 220/220 |
+| RTX 4070 Ti SUPER | 4.984 | 3.581 | 1.392× | 1.076× | 220/220 |
+| RTX 4090 | 4.759 | 3.299 | 1.442× | 1.085× | 220/220 |
+| RTX 5070 Ti | 6.418 | 4.339 | 1.479× | 1.216× | 220/220 |
+| RTX 5090 | 6.241 | 4.105 | 1.520× | 1.147× | 220/220 |
+| Active | 6.198 | 4.524 | 1.370× | 0.996× | 1972/1980 |
+| Control | 7.993 | 7.992 | 1.000× | 0.980× | 0/2916 |
+| Active T2 | 7.197 | 5.147 | 1.398× | 0.996× | 1110/1116 |
+| Active T3 | 5.016 | 3.794 | 1.322× | 1.048× | 430/432 |
+| Active T4 | 5.208 | 3.865 | 1.347× | 1.059× | 432/432 |
+
 ### AH. MoE expert offload: file-resident layers' misses fetched by host readers (#1574, PR #1586): built before its entry
 - **Regime.** Generic MoE under `--expert-offload` where the host cannot pin every routed layer's
   banks (RAM below the routed bytes plus the rest of the start's pinned memory): the last routed
