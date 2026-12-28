@@ -594,11 +594,15 @@ Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& p
     if (c_.ple()) {
         ple = work.alloc(DType::BF16, {c_.layers * c_.ple_width, t});
         project(x, w.ple_projection, ple, work, device_.stream, activations);
-        auto scope  = work.scope();
-        Tensor rows = work.alloc(DType::BF16, {c_.layers * c_.ple_width, t});
-        ops::embedding(ids, w.ple_table, rows, device_.stream);
-        ops::gemma4_ple_inputs(ple, rows, w.ple_norm, c_.rms_norm_eps, c_.ple_projection_scale,
-                               c_.ple_embedding_scale, c_.ple_input_scale, ple, device_.stream);
+        if (!ops::try_gemma4_ple_lookup(ids, w.ple_table, w.ple_norm, c_.rms_norm_eps,
+                                        c_.ple_projection_scale, c_.ple_embedding_scale,
+                                        c_.ple_input_scale, ple, device_.stream)) {
+            auto scope  = work.scope();
+            Tensor rows = work.alloc(DType::BF16, {c_.layers * c_.ple_width, t});
+            ops::embedding(ids, w.ple_table, rows, device_.stream);
+            ops::gemma4_ple_inputs(ple, rows, w.ple_norm, c_.rms_norm_eps, c_.ple_projection_scale,
+                                   c_.ple_embedding_scale, c_.ple_input_scale, ple, device_.stream);
+        }
     }
     ops::rmsnorm(x, w.layers.front().input_norm, c_.rms_norm_eps, false, h, device_.stream);
     layers(work, x, h, pos, kv, envelope, activations, tap, c_.ple() ? &ple : nullptr);

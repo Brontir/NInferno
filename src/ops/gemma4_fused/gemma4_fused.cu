@@ -8,6 +8,7 @@
 #include "ops/common/dflash_rope.cuh"
 #include "ops/common/qkv_blocks.h"
 #include "ops/common/warp.cuh"
+#include "ops/launcher/embed_gather.h"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
@@ -323,14 +324,47 @@ __global__ void __launch_bounds__(kPleThreads) gemma4_ple_inputs_kernel(PleParam
     }
 }
 
+enum class PleLookup { None, Dense, Q8 };
+
+struct PleTable {
+    const std::int32_t* ids = nullptr;
+    const __half* scales    = nullptr;
+};
+
 // A lane keeps the BF16-rounded projection through the reduction. Pair
 // order and each scale/round boundary match the variable-width path.
-template <int Pairs>
-__global__ void ple_register_kernel(PleParams p) {
-    const int lane  = threadIdx.x & 31;
-    const auto warp = std::int64_t(blockIdx.x) * (blockDim.x / 32) + threadIdx.x / 32;
-    if (warp >= p.tokens * p.slices) return;
+template <int Pairs, PleLookup Lookup = PleLookup::None>
+__global__ void ple_register_kernel(PleParams p, PleTable table) {
+    const int lane   = threadIdx.x & 31;
+    const auto slice = std::int64_t(blockIdx.x) * (blockDim.x / 32) + threadIdx.x / 32;
+    auto warp        = slice;
+    auto row         = slice;
+    if constexpr (Lookup == PleLookup::None) {
+        if (warp >= p.tokens * p.slices) return;
+    } else {
+        if (slice >= p.slices) return;
+        warp += std::int64_t(blockIdx.y) * p.slices;
+        row += std::int64_t(table.ids[blockIdx.y]) * p.slices;
+    }
     const auto base = warp * Pairs * 32 + lane;
+    const auto embed_base = row * Pairs * 32 + lane;
+    unsigned words[(Pairs + 1) / 2];
+    float q8_scale[Pairs];
+    if constexpr (Lookup == PleLookup::Q8) {
+        const auto scales = reinterpret_cast<const __half2*>(table.scales);
+        const auto values = reinterpret_cast<const unsigned*>(p.table_rows);
+#pragma unroll
+        for (int j = 0; j < Pairs; ++j) {
+            const auto group = row * Pairs + j;
+            const auto scale = scales[group];
+            q8_scale[j]      = __half2float(lane < 16 ? scale.x : scale.y);
+        }
+        // Each warp requests a contiguous 128-byte span of codes,
+        // then shuffles adjacent pairs back into projection lane order.
+        static_assert(Pairs >= 4);
+#pragma unroll
+        for (int j = 0; j < Pairs / 2; ++j) words[j] = values[row * Pairs * 16 + 32 * j + lane];
+    }
     __nv_bfloat162 scaled[Pairs], gain[Pairs], embed[Pairs];
     float sum = 0;
 #pragma unroll
@@ -340,7 +374,17 @@ __global__ void ple_register_kernel(PleParams p) {
         scaled[j]    = __floats2bfloat162_rn(v.x * p.projection_scale, v.y * p.projection_scale);
         const auto a = __bfloat1622float2(scaled[j]);
         sum += a.x * a.x + a.y * a.y;
-        embed[j] = reinterpret_cast<const __nv_bfloat162*>(p.table_rows)[i];
+        const auto k = embed_base + 32 * j;
+        if constexpr (Lookup == PleLookup::Q8) {
+            const auto word   = __shfl_sync(0xffffffffu, words[j / 2], 16 * (j & 1) + lane / 2);
+            const auto pair   = word >> (16 * (lane & 1));
+            const int x       = int((pair & 255u) ^ 128u) - 128;
+            const int y       = int(((pair >> 8) & 255u) ^ 128u) - 128;
+            const float scale = q8_scale[j];
+            embed[j]          = __floats2bfloat162_rn(float(x) * scale, float(y) * scale);
+        } else {
+            embed[j] = reinterpret_cast<const __nv_bfloat162*>(p.table_rows)[k];
+        }
         gain[j]  = reinterpret_cast<const __nv_bfloat162*>(p.weight)[lane + 32 * j];
     }
     const float inverse = rsqrtf(warp_sum(sum) / (Pairs * 64) + p.eps);
@@ -1032,6 +1076,58 @@ void scale_bf16(Tensor& x, float scale, cudaStream_t stream) {
     CUDA_CHECK(cudaGetLastError());
 }
 
+void detail::gemma4_ple_lookup_launch(const Tensor& ids, const Weight& table, const Tensor& weight,
+                                      float eps, float projection_scale, float embedding_scale,
+                                      float input_scale, Tensor& projection, cudaStream_t stream) {
+    constexpr const char* op = "gemma4_ple_lookup";
+    const auto width         = weight.ne[0];
+    const auto rows          = projection.ne[0];
+    const auto tokens        = ids.ne[0];
+    require_bf16_vector(weight, width, op, "weight");
+    require_bf16_matrix(projection, rows, tokens, op, "projection");
+    require(!extents_overlap(projection, ids) && !extents_overlap(projection, weight),
+            "gemma4_ple_lookup: projection overlaps ids or weight");
+    require(std::isfinite(eps) && eps > 0 && std::isfinite(projection_scale) &&
+                std::isfinite(embedding_scale) && std::isfinite(input_scale),
+            "gemma4_ple_lookup: eps must be positive and the scales finite");
+    auto* x = static_cast<__nv_bfloat16*>(projection.data);
+    PleParams p{x,
+                static_cast<const __nv_bfloat16*>(table.qdata),
+                static_cast<const __nv_bfloat16*>(weight.data),
+                x,
+                width,
+                rows / width,
+                tokens,
+                eps,
+                projection_scale,
+                embedding_scale,
+                input_scale};
+    PleTable lookup{static_cast<const std::int32_t*>(ids.data),
+                    static_cast<const __half*>(table.scales)};
+    const dim3 grid((p.slices + 1) / 2, tokens);
+    const auto run = [&]<int Pairs>() {
+        if (table.qtype == QType::BF16)
+            ple_register_kernel<Pairs, PleLookup::Dense><<<grid, 64, 0, stream>>>(p, lookup);
+        else if constexpr (Pairs >= 4)
+            ple_register_kernel<Pairs, PleLookup::Q8><<<grid, 64, 0, stream>>>(p, lookup);
+    };
+    switch (width) {
+    case 64:
+        run.template operator()<1>();
+        break;
+    case 128:
+        run.template operator()<2>();
+        break;
+    case 256:
+        run.template operator()<4>();
+        break;
+    case 512:
+        run.template operator()<8>();
+        break;
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void gemma4_ple_inputs(const Tensor& projection, const Tensor& table_rows, const Tensor& weight,
                        float eps, float projection_scale, float embedding_scale,
                        float input_scale, Tensor& out, cudaStream_t stream) {
@@ -1067,7 +1163,7 @@ void gemma4_ple_inputs(const Tensor& projection, const Tensor& table_rows, const
     const std::int64_t blocks = (warps + kPleThreads / 32 - 1) / (kPleThreads / 32);
     if (blocks == 0) { return; }
     const auto run = [&](auto kernel) {
-        kernel<<<static_cast<unsigned>(blocks), kPleThreads, 0, stream>>>(p);
+        kernel<<<static_cast<unsigned>(blocks), kPleThreads, 0, stream>>>(p, PleTable{});
     };
     switch (width) {
     case 64:
@@ -1083,7 +1179,7 @@ void gemma4_ple_inputs(const Tensor& projection, const Tensor& table_rows, const
         run(ple_register_kernel<8>);
         break;
     default:
-        run(gemma4_ple_inputs_kernel);
+        gemma4_ple_inputs_kernel<<<static_cast<unsigned>(blocks), kPleThreads, 0, stream>>>(p);
     }
     CUDA_CHECK(cudaGetLastError());
 }

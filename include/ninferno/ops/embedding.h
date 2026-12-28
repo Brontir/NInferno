@@ -7,6 +7,14 @@
 
 namespace ninferno::ops {
 
+/// Short in-place gemma4_ple_inputs with table_rows = embedding(ids, table).
+/// IDs and table follow embedding's contract. The projection is BF16 [L*P,T]
+/// and must not overlap any other argument. Returns false without launching
+/// when the caller must gather and combine in two steps.
+bool try_gemma4_ple_lookup(const Tensor& ids, const Weight& table, const Tensor& weight, float eps,
+                           float projection_scale, float embedding_scale, float input_scale,
+                           Tensor& projection, cudaStream_t stream);
+
 /**
  * Gathers one embedding row per token:
  *

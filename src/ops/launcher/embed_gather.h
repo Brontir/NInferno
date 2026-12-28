@@ -9,6 +9,10 @@
 
 namespace ninferno::ops::detail {
 
+void gemma4_ple_lookup_launch(const Tensor& ids, const Weight& table, const Tensor& weight,
+                              float eps, float projection_scale, float embedding_scale,
+                              float input_scale, Tensor& projection, cudaStream_t stream);
+
 enum class Q8EmbedRoute {
     Auto,
     Grouped,
