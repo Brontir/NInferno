@@ -11,8 +11,8 @@ namespace ninferno::ops::detail {
 void prepare_ragged_prefix_launch(const Tensor& source, const Tensor& lanes, const Tensor& starts,
                                   const Tensor& ends, Tensor& destination, Tensor& positions,
                                   Tensor& counts, cudaStream_t stream) {
-    const int vectors = destination.ne[0] / 8;
-    const int planes  = destination.ne[3];
+    const int vectors   = destination.ne[0] / 8;
+    const int planes    = destination.ne[3];
     const int tiles   = (vectors + kRaggedPrefixVectorsPerBlock - 1) / kRaggedPrefixVectorsPerBlock;
     const int per_plane = std::min(tiles, kMaxGridYZ / planes);
     // A tall plane loops over its remaining feature tiles within the same grid.
