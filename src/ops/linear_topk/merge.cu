@@ -35,11 +35,12 @@ __device__ __forceinline__ std::uint64_t merge_lists(const std::uint64_t* keys, 
     return top16::reduce<16>(v, scratch);
 }
 
-template <bool Finalize>
+template <bool Finalize, bool Remap = false>
 __global__ __launch_bounds__(kMergeThreads, 2) void linear_topk_merge_kernel(
     const std::uint64_t* __restrict__ input_keys, std::uint64_t* __restrict__ output_keys,
     std::int32_t* __restrict__ candidate_ids, float* __restrict__ candidate_scores,
-    std::int32_t input_groups, bool sorted) {
+    std::int32_t input_groups, bool sorted, const std::int32_t* __restrict__ id_map = nullptr,
+    std::int32_t rows = 0) {
     static_assert(kLinearTopK == 16 && kLinearTopKMergeFanIn == 32);
     const std::int64_t column = blockIdx.y;
     const int first           = blockIdx.x * kLinearTopKMergeFanIn;
@@ -52,7 +53,13 @@ __global__ __launch_bounds__(kMergeThreads, 2) void linear_topk_merge_kernel(
     if (tid >= kLinearTopK) return;
     if constexpr (Finalize) {
         const auto index        = column * kLinearTopK + tid;
-        candidate_ids[index]    = id_from_order_key(key);
+        auto id                 = id_from_order_key(key);
+        if constexpr (Remap) {
+            // Projected shortlist keys break ties by local row. Translate
+            // only the final winners, never an intermediate list.
+            if (id >= 0 && id < rows) id = id_map[id];
+        }
+        candidate_ids[index]    = id;
         candidate_scores[index] = score_from_order_key(key);
     } else {
         output_keys[(column * gridDim.x + blockIdx.x) * kLinearTopK + tid] = key;
@@ -62,7 +69,7 @@ __global__ __launch_bounds__(kMergeThreads, 2) void linear_topk_merge_kernel(
 } // namespace
 
 void linear_topk_merge_launch(const LinearTopKWorkspace& workspace, Tensor& candidate_ids,
-                              Tensor& candidate_scores, cudaStream_t stream) {
+                              Tensor& candidate_scores, cudaStream_t stream, const Tensor* id_map) {
     auto* input     = static_cast<std::uint64_t*>(workspace.partial_keys.data);
     auto* output    = static_cast<std::uint64_t*>(workspace.group_keys.data);
     auto* alternate = static_cast<std::uint64_t*>(workspace.secondary_keys.data);
@@ -83,9 +90,16 @@ void linear_topk_merge_launch(const LinearTopKWorkspace& workspace, Tensor& cand
         sorted    = true;
     }
     const dim3 grid(1, workspace.columns);
-    linear_topk_merge_kernel<true><<<grid, kMergeThreads, 0, stream>>>(
-        input, nullptr, static_cast<std::int32_t*>(candidate_ids.data),
-        static_cast<float*>(candidate_scores.data), groups, sorted);
+    auto* ids    = static_cast<std::int32_t*>(candidate_ids.data);
+    auto* scores = static_cast<float*>(candidate_scores.data);
+    if (id_map) {
+        linear_topk_merge_kernel<true, true><<<grid, kMergeThreads, 0, stream>>>(
+            input, nullptr, ids, scores, groups, sorted,
+            static_cast<const std::int32_t*>(id_map->data), id_map->ne[0]);
+    } else {
+        linear_topk_merge_kernel<true>
+            <<<grid, kMergeThreads, 0, stream>>>(input, nullptr, ids, scores, groups, sorted);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

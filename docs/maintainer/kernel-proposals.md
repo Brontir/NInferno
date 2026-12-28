@@ -2764,3 +2764,26 @@ and 128 columns including mapped Q4 IDs. No timings are taken at dispatch.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### W3S41 (2026-12-28) — resolve projected shortlist IDs at the merge root
+
+- **Regime.** DFlash2 indexed proposal heads using the generic projected
+  top-16 route. Preserve the specialized Q4 head, whose ties use vocabulary
+  IDs rather than local rows. Compare the group-shortlist merge plus its
+  one remap per call, including calls spanning multiple chunks.
+- **Counted law.** Every root merge writes sixteen local rows that the
+  remap rereads and overwrites. Defer the map lookup until the final key
+  is known and write global IDs once, eliminating a graph node and 128
+  bytes per column. A per-chunk lookup still needs to win on wide calls.
+- **Frozen gate.** Expect 1.25x on the merge and remap at 1–128 columns,
+  require >=1.05x median on multiple boards with bitwise identical IDs and
+  scores including tied and nonfinite logits and no repeated control loss
+  beyond 2%. Check multiple map permutations and crossing the 128-column
+  chunk. Projection and producer time are outside this timing.
+- **Measured.** Nine boards, 1399/1440 mapped cells at >=1.05x,
+  median 1.285x, range 1.007–1.803x. Single chunks reached 1.301x
+  (1080/1080 at >=1.05x). The 129- and 257-column calls reached
+  1.109x, with 41 misses. At 131072 projected rows median 1.242x.
+  Unmapped controls were 0.982–1.020x, median 1.000x. All ID, score,
+  replay and map checks passed. This measures the merge and ID conversion
+  only and does not include matrix multiplication or the producer.
