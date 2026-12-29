@@ -712,9 +712,16 @@ Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& p
     return h;
 }
 
-void TargetPass::head(DeviceArena& work, const Tensor& normed, Tensor& out) const {
+void TargetPass::head(DeviceArena& work, const Tensor& normed, Tensor& out,
+                      const ops::HeadReading* reading) const {
     const cudaStream_t s = device_.stream;
-    project(normed, model_.weights().output_head, out, work, s);
+    bool projected       = false;
+    if (reading != nullptr) {
+        ops::HeadReading capped = *reading;
+        capped.softcap          = c_.softcap.value_or(0.0F);
+        projected               = model_.verify_head()->project(normed, out, capped, work, s);
+    }
+    if (!projected) { project(normed, model_.weights().output_head, out, work, s); }
     if (c_.softcap) { ops::logit_softcap(out, *c_.softcap, s); }
 }
 

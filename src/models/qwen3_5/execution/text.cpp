@@ -906,7 +906,8 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
                                            const Tensor& linear_state_source_slots,
                                            ops::CausalAttentionExecutionEnvelope envelope,
                                            Tensor& hidden, Tensor& logits, Tensor& target_tokens,
-                                           Tap& tap, const ops::GdnSideColumns* sides) {
+                                           const ops::SamplingConfig* sampling, Tap& tap,
+                                           const ops::GdnSideColumns* sides) {
     const std::int32_t width = ids.ne[0];
     const std::int32_t batch = ids.ne[1];
     if (width <= 0 || batch <= 0 ||
@@ -959,6 +960,18 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
         Tensor flat_hidden = hidden.view({carried_hidden(), columns});
         Tensor flat_logits = logits.view({dimension(config_.vocab_size), columns});
         Tensor flat_tokens = target_tokens.view({columns});
+        const std::int32_t public_tokens =
+            dimension(parameters_.model.resources().public_token_count);
+        // The tokens below and the acceptance are all that reads these logits.
+        const auto project_read = [&](const Tensor& input) {
+            const ops::HeadReading reading{.token_domain = public_tokens,
+                                           .configs      = sampling,
+                                           .lane_columns = width,
+                                           .ids = static_cast<const std::int32_t*>(flat_ids.data)};
+            if (!parameters_.verify_head->project(input, flat_logits, reading, work_, stream)) {
+                project(input, *lm_head_, flat_logits, work_, stream);
+            }
+        };
         if (config_.qwen4) {
             // The round reads each sequence's PLE state at its source slot along the draft chain
             // and keeps its rows' QSA keys and PLE inputs for qwen4_commit_round.
@@ -969,17 +982,16 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
                 flat_ids, width, batch, linear_state_source_slots, /*keep_round=*/true);
             Tensor head = work_.alloc(DType::BF16, {dimension(config_.hidden_size), columns});
             qwen4_forward(x, Phase::Verify, tap, call, head, &flat_hidden, nullptr);
-            project(head, *lm_head_, flat_logits, work_, stream);
+            project_read(head);
         } else {
             run_layers(x, Phase::Verify, tap);
             ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, flat_hidden, stream);
-            project(flat_hidden, *lm_head_, flat_logits, work_, stream);
+            project_read(flat_hidden);
         }
         if constexpr (requires { tap.capture_positions(cache_positions, stream); }) {
             tap.capture_positions(cache_positions, stream);
         }
-        ops::argmax(flat_logits, flat_tokens,
-                    dimension(parameters_.model.resources().public_token_count), stream);
+        ops::argmax(flat_logits, flat_tokens, public_tokens, stream);
     }
     work_.reset();
 }
@@ -990,11 +1002,12 @@ void TextContext::target_verify_batch(const Tensor& ids, const Tensor& cache_pos
                                       const Tensor& linear_state_source_slots,
                                       ops::CausalAttentionExecutionEnvelope envelope,
                                       Tensor& hidden, Tensor& logits, Tensor& target_tokens,
+                                      const ops::SamplingConfig* sampling,
                                       const ops::GdnSideColumns* sides) {
     NullTap tap;
     target_verify_batch_impl(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
                              linear_state_source_slots, envelope, hidden, logits, target_tokens,
-                             tap, sides);
+                             sampling, tap, sides);
 }
 
 void TextContext::target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
@@ -1003,10 +1016,11 @@ void TextContext::target_verify_batch(const Tensor& ids, const Tensor& cache_pos
                                       const Tensor& linear_state_source_slots,
                                       ops::CausalAttentionExecutionEnvelope envelope,
                                       Tensor& hidden, Tensor& logits, Tensor& target_tokens,
-                                      DFlashFeatureSink& sink, const ops::GdnSideColumns* sides) {
+                                      const ops::SamplingConfig* sampling, DFlashFeatureSink& sink,
+                                      const ops::GdnSideColumns* sides) {
     target_verify_batch_impl(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
                              linear_state_source_slots, envelope, hidden, logits, target_tokens,
-                             sink, sides);
+                             sampling, sink, sides);
 }
 
 void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidden,

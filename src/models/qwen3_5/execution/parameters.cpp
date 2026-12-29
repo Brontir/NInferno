@@ -60,6 +60,7 @@ void Parameters::attach_expert_cache() {
 Parameters::Parameters(const Model& source)
     : PreparedParameters(prepare_parameters(source, true)), model(source) {
     attach_expert_cache();
+    verify_head = std::make_unique<VerifyHead>(text.output_head.weight);
     if (!qwen4) { return; }
     std::vector<Conversion> conversions;
     for (auto& block : text.layers) { collect(block, conversions); }

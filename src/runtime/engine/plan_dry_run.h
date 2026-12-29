@@ -809,7 +809,9 @@ struct DryRunPlan {
     // The target's (its MTP layers under MTP only, its own drafter under DFlash only), a separate
     // drafter's, the vision encoder's under --vision.
     std::uint64_t weight_bytes       = 0;
-    std::uint64_t free_after_weights = 0;
+    std::uint64_t free_after_weights = 0; // less head_bound_bytes
+    // What the start gives the output head's bound (LoadSummary::head_bound_bytes).
+    std::uint64_t head_bound_bytes = 0;
     // The model's host table (PlanModelFacts::host_table_bytes): "host" (pinned, read through its
     // device mapping; not in weight_bytes, its bytes in host_table_bytes), "device" only under
     // --host-table device or where the host cannot pin it (host_ram_short); "" without one.

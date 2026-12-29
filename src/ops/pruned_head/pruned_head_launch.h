@@ -1,0 +1,64 @@
+#pragma once
+
+#include "core/cuda_stream.h"
+#include "ninferno/ops/pruned_head.h"
+#include "ops/generic/generic_gemm.h"
+
+#include <cstdint>
+
+namespace ninferno::ops::detail {
+
+// A round whose bound held back too few rows cost more than the whole head. One such round is
+// passed over; after each more in a row the next 1, 3, 7, 15 and at last kRestRounds rounds compute
+// every row before one tries the bound again.
+inline constexpr std::int32_t kRestRounds = 31;
+
+// The order in which a register-MMA route sums a logit: its warps along K (1, 2, 4, 8 or 16) and
+// the blocks of its cluster.
+struct SumOrder {
+    int k_warps = 1;
+    int ranks   = 1;
+};
+
+// pruned_head() for a head summed in `order`.
+void pruned_head_in_order(const Tensor& hidden, const Weight& head, const HeadBound& bound,
+                          Tensor& logits, const HeadReading& reading, SumOrder order,
+                          cudaStream_t stream);
+
+// What the kernels of a pruned_head() call share.
+struct PrunedHeadCall {
+    generic::GemmArgs head;
+    generic::GemmArgs copy;
+    const float* errors = nullptr;
+    const void* hidden  = nullptr; // BF16 [k, columns]
+    void* logits        = nullptr; // BF16 [rows, columns]
+    std::int32_t rows = 0, k = 0, columns = 0;
+    HeadReading reading;
+    // The bound's scratch: the rounds still to sit out and those the next too wide round adds,
+    // which outlive the call; the count of the rows kept (below zero: all, unlisted) and their
+    // list; a column's |h| and bar; the best row of each turn of sixteen in each column.
+    std::int32_t* rest  = nullptr;
+    std::int32_t* pause = nullptr;
+    std::int32_t* count = nullptr;
+    std::int32_t* kept  = nullptr;
+    float* norms        = nullptr;
+    float* bars         = nullptr;
+    std::int32_t* best  = nullptr; // [turns, columns]
+    std::int32_t turns  = 0;       // whole 16-byte vectors
+};
+
+// The planes of a Q6_G64_FP16 copy and its rows' errors.
+struct HeadBoundPlanes {
+    std::uint8_t* codes  = nullptr;
+    std::uint8_t* high   = nullptr;
+    std::uint8_t* scales = nullptr;
+    float* errors        = nullptr;
+};
+
+void head_bound_launch(const void* head, std::int32_t rows, std::int32_t k,
+                       const HeadBoundPlanes& out, cudaStream_t stream);
+
+void pruned_head_launch(const PrunedHeadCall& call, SumOrder order, int sm_count,
+                        cudaStream_t stream);
+
+} // namespace ninferno::ops::detail

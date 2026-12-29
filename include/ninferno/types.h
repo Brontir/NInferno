@@ -2173,6 +2173,9 @@ struct LoadSummary {
     bool truncated_prefix_reuse          = false;
     std::uint64_t cpu_quota_us           = 0;
     std::uint64_t cpu_quota_period_us    = 0;
+    // What the bound beside the output head takes, which spares a speculative round most of the
+    // head's rows (ops/pruned_head.h). 0: none.
+    std::uint64_t head_bound_bytes     = 0;
     double load_seconds                = 0.0;
     double upload_seconds              = 0.0;
     std::uint64_t artifact_bytes_read  = 0;

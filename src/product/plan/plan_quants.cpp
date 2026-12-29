@@ -1572,24 +1572,25 @@ Json plan_json(const runtime::DryRunPlan& plan, bool ladder) {
                     {"bytes", bytes_json(r.bytes)},
                     {"needed_bytes", r.needed}};
     };
-    Json out                    = {{"planned", plan.planned},
-                                   {"fits", plan.fits},
-                                   {"estimate", true},
-                                   {"kv_dtype", std::string(kv_cache_storage_name(plan.kv_cache))},
-                                   {"state_dtype", plan.recurrent == RecurrentStateStorage::FP32 ? "fp32"
-                                                   : plan.recurrent == RecurrentStateStorage::BF16 ? "bf16"
-                                                                                                   : "f16"},
-                                   {"rungs", plan.ladder.size()},
-                                   {"weights_bytes", plan.weight_bytes},
-                                   {"free_bytes", plan.free_bytes},
-                                   {"free_after_weights_bytes", plan.free_after_weights},
-                                   {"class_reserve_bytes", plan.axes.class_reserve},
-                                   {"base_margin_bytes", plan.margins.base},
-                                   {"allowance_bytes", plan.margins.allowance},
-                                   {"context_ceiling", plan.axes.context_ceiling},
-                                   {"estimate_basis", plan.estimate_basis},
-                                   {"estimate_reason", plan.estimate_reason},
-                                   {"reason", plan.reason}};
+    Json out = {{"planned", plan.planned},
+                {"fits", plan.fits},
+                {"estimate", true},
+                {"kv_dtype", std::string(kv_cache_storage_name(plan.kv_cache))},
+                {"state_dtype", plan.recurrent == RecurrentStateStorage::FP32   ? "fp32"
+                                : plan.recurrent == RecurrentStateStorage::BF16 ? "bf16"
+                                                                                : "f16"},
+                {"rungs", plan.ladder.size()},
+                {"weights_bytes", plan.weight_bytes},
+                {"free_bytes", plan.free_bytes},
+                {"free_after_weights_bytes", plan.free_after_weights},
+                {"head_bound_bytes", plan.head_bound_bytes},
+                {"class_reserve_bytes", plan.axes.class_reserve},
+                {"base_margin_bytes", plan.margins.base},
+                {"allowance_bytes", plan.margins.allowance},
+                {"context_ceiling", plan.axes.context_ceiling},
+                {"estimate_basis", plan.estimate_basis},
+                {"estimate_reason", plan.estimate_reason},
+                {"reason", plan.reason}};
     if (!plan.host_table_placement.empty()) {
         out["host_table"] = {{"placement", plan.host_table_placement},
                              {"host_bytes", plan.host_table_bytes},

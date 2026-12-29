@@ -447,6 +447,7 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
             throw std::runtime_error("text/layers/" + std::to_string(i) + ": " + error.what());
         }
     }
+    model->verify_head_ = std::make_unique<VerifyHead>(w.output_head.weight);
     if (offload.mapped && c.moe()) {
         // The Device cache of the mapped experts (models/common/expert_cache.h), of the size the
         // plan chose; it points each layer's expert tables at a slot or at the mapped bank.

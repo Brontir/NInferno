@@ -2,6 +2,7 @@
 
 #include "core/device_class.h"
 #include "core/per_device.h"
+#include "models/common/verify_head.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 #include "runtime/engine/kv_capacity.h"
@@ -1205,6 +1206,19 @@ std::shared_ptr<const Ladder> ladder_of(const PlanModelFacts& model, const Engin
 
 namespace {
 
+// The bytes of the bound a start may put beside the output head (models/common/verify_head.h):
+// under speculation, in the families whose verify reads one.
+std::uint64_t head_bound_bytes_of(const PlanModelFacts& model, const EngineOptions& options) {
+    const models::StateFamily family = model.state.family;
+    if (options.speculative.backend == SpeculativeBackend::None || model.head_format != "bf16" ||
+        (family != models::StateFamily::Qwen35 && family != models::StateFamily::Qwen4 &&
+         family != models::StateFamily::Gemma4)) {
+        return 0;
+    }
+    return models::verify_head_bound_bytes(QType::BF16, static_cast<std::int32_t>(model.head_rows),
+                                           static_cast<std::int32_t>(model.hidden));
+}
+
 DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFacts& device,
                                EngineOptions options) {
     // The registered queries sizing the rungs read the device class: `device`'s (#829).
@@ -1307,6 +1321,22 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
         served = ladder_of(model, options,
                            plan_ladder_inputs(out.axes, out.axes.concurrency, true, chunk_pinned),
                            out.margins, graphs, true, !out.axes.kv_automatic, family_planner);
+        const std::uint64_t bound = head_bound_bytes_of(model, options);
+        if (bound != 0 && bound < out.free_after_weights) {
+            const auto rung_in = [&](std::uint64_t bytes) {
+                const auto picked = served->select(bytes);
+                return picked && picked->reserve != PlanReserve::WarmUp
+                           ? std::optional<PlanRung>(picked->rung.rung)
+                           : std::nullopt;
+            };
+            const auto without = rung_in(out.free_after_weights);
+            const auto with    = rung_in(out.free_after_weights - bound);
+            if (plan_gives(bound, out.free_after_weights, without ? &*without : nullptr,
+                           with ? &*with : nullptr)) {
+                out.head_bound_bytes = bound;
+                out.free_after_weights -= bound;
+            }
+        }
         if (probed) {
             if (auto rung = served->select(out.free_after_weights)) {
                 out.fits    = true;

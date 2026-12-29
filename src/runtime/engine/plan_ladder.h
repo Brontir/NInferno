@@ -273,6 +273,13 @@ struct PlanSelection {
 select_plan_rung(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost,
                  std::uint64_t free_bytes, const PlanMargins& margins, std::size_t from = 0);
 
+// Whether a plan gives `bytes` of its free memory to what makes a round faster and serves nothing
+// by itself (the verify head's bound, models/common/verify_head.h). `without` and `with`: the rungs
+// selected before and after, null where none fits with its allowance. The rung stays, or it steps
+// down for a sixteenth of the memory at most: an option the user set is pinned in every rung.
+[[nodiscard]] bool plan_gives(std::uint64_t bytes, std::uint64_t free_bytes,
+                              const PlanRung* without, const PlanRung* with) noexcept;
+
 // After the warm-up: the first rung from the chosen one down that fits the measured free memory
 // (the allowance taken: what it was for is now measured). The chosen rung keeps the tier it was
 // admitted at: a WarmUp rung (the last) needs its held bytes beside the base margin, no class

@@ -700,8 +700,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // Before anything runs the model. What is planned, captured or pinned until then goes ahead
     // beside the weights' upload.
     auto weights_on_their_way = std::move(loaded.finish_weights);
-    const auto finish_weights = [&] {
+    models::VerifyHead* unfilled_head = nullptr; // its bound is made from the weights
+    const auto finish_weights         = [&] {
         if (const auto finish = std::exchange(weights_on_their_way, nullptr)) { finish(summary); }
+        if (auto* head = std::exchange(unfilled_head, nullptr)) { head->fill_bound(device.stream); }
     };
     const models::qwen3_5::detail::ModelExecution& execution = *loaded.execution;
     StartupPhaseScope planning(options.startup_observer, StartupPhase::TargetFinalize);
@@ -1276,10 +1278,30 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // The one observation: the free Device memory after the weights (the target's and a separate
     // drafter's, both uploaded by the family load) picks the first rung that fits.
     if (dry_run != nullptr) { finish_weights(); } // a plan is no start without its weights
-    const std::size_t free_after_weights = current_free_device_bytes();
+    std::size_t free_after_weights       = current_free_device_bytes();
     const auto select_started            = Clock::now();
-    const std::optional<PlanSelection> selected =
-        select_plan_rung(served.rungs, cost_of(served, false, true), free_after_weights, margins);
+    const auto pick                      = [&](std::uint64_t free_bytes) {
+        return select_plan_rung(served.rungs, cost_of(served, false, true), free_bytes, margins);
+    };
+    std::optional<PlanSelection> selected = pick(free_after_weights);
+    // The verify head's bound (models/common/verify_head.h), before any graph is captured.
+    if (models::VerifyHead* head = execution.verify_head();
+        head != nullptr && resolved.speculative.backend != SpeculativeBackend::None) {
+        const std::size_t bytes = head->bound_bytes();
+        const auto rung_of      = [&](const std::optional<PlanSelection>& picked) {
+            return picked && picked->reserve != PlanReserve::WarmUp ? &served.rungs[picked->rung]
+                                                                         : nullptr;
+        };
+        if (bytes != 0 && bytes < free_after_weights &&
+            plan_gives(bytes, free_after_weights, rung_of(selected),
+                       rung_of(pick(free_after_weights - bytes)))) {
+            head->reserve_bound();
+            unfilled_head            = head;
+            summary.head_bound_bytes = bytes;
+            free_after_weights       = current_free_device_bytes();
+            selected                 = pick(free_after_weights);
+        }
+    }
     planning_time += Clock::now() - select_started;
     if (dry_run != nullptr) {
         if (!selected) {

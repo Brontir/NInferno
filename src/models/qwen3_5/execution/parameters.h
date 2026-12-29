@@ -2,6 +2,7 @@
 
 #include "core/arena.h"
 #include "models/common/expert_cache.h"
+#include "models/common/verify_head.h"
 #include "models/qwen3_5/execution/parameter_types.h"
 #include "models/qwen3_5/model.h"
 #include "ninferno/ops/weight_input.h"
@@ -27,6 +28,7 @@ public:
     // Expert offload (step 1a): the VRAM cache of the routed experts when they are held in mapped
     // host memory (EngineOptions::expert_offload, its size expert_cache_mib); null otherwise.
     std::unique_ptr<ExpertCache> expert_cache;
+    std::unique_ptr<VerifyHead> verify_head; // text.output_head, as a round's verify reads it
 
 private:
     void attach_expert_cache();

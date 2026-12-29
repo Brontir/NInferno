@@ -89,8 +89,11 @@ public:
                    Activations activations = Activations::Recorded, const FeatureTap* tap = nullptr,
                    const Tensor* embeddings = nullptr, const Tensor* final_output = nullptr) const;
 
-    // Soft-capped head over the columns of `normed`, which already carries final_norm.
-    void head(DeviceArena& work, const Tensor& normed, Tensor& out) const;
+    // Soft-capped head over the columns of `normed`, which already carries final_norm. `reading`:
+    // all that is read of the logits, less its softcap, which is the model's; rows it cannot come
+    // to are left out where the head has a bound (models/common/verify_head.h).
+    void head(DeviceArena& work, const Tensor& normed, Tensor& out,
+              const ops::HeadReading* reading = nullptr) const;
 
     // The head without its soft cap (see Target::uncapped_head).
     void uncapped_head(DeviceArena& work, const Tensor& normed, Tensor& out,

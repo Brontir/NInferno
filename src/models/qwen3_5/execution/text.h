@@ -168,6 +168,7 @@ public:
                                const Tensor& linear_state_destination_slots,
                                ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
                                Tensor& logits);
+    // `sampling`: the rows' on the device, the acceptance's; null: every row is greedy.
     // `sides`: columns beside the rows' chains (side drafts), their places counted as
     // cache_positions are.
     void target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
@@ -175,12 +176,14 @@ public:
                              const Tensor& kv_table_rows, const Tensor& linear_state_source_slots,
                              ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
                              Tensor& logits, Tensor& target_tokens,
+                             const ops::SamplingConfig* sampling,
                              const ops::GdnSideColumns* sides = nullptr);
     void target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
                              const Tensor& rope_positions, const Tensor& valid_columns,
                              const Tensor& kv_table_rows, const Tensor& linear_state_source_slots,
                              ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
-                             Tensor& logits, Tensor& target_tokens, DFlashFeatureSink& sink,
+                             Tensor& logits, Tensor& target_tokens,
+                             const ops::SamplingConfig* sampling, DFlashFeatureSink& sink,
                              const ops::GdnSideColumns* sides = nullptr);
     // Every attention layer's keys and values of batch row b from position from[b] to to[b]
     // (ops::causal_kv_move).
@@ -264,7 +267,8 @@ private:
                                   const Tensor& kv_table_rows,
                                   const Tensor& linear_state_source_slots,
                                   ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
-                                  Tensor& logits, Tensor& target_tokens, Tap& tap,
+                                  Tensor& logits, Tensor& target_tokens,
+                                  const ops::SamplingConfig* sampling, Tap& tap,
                                   const ops::GdnSideColumns* sides);
 
     void mtp_forward_stem(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,

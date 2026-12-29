@@ -1,0 +1,640 @@
+// ops::pruned_head against the whole head: every logit it computes has the bits of ops::linear's,
+// and the rows it leaves out are none that greedy or sampled tokens are taken from.
+#include "ninferno/ops/argmax.h"
+#include "ninferno/ops/linear.h"
+#include "ninferno/ops/logit_softcap.h"
+#include "ninferno/ops/pruned_head.h"
+#include "ninferno/ops/sampling.h"
+#include "ops/direct_bf16_weight.h"
+#include "ops/generic/generic_gemm.h"
+#include "ops/op_tester.h"
+#include "ops/pruned_head/pruned_head_launch.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <optional>
+#include <random>
+#include <string>
+#include <vector>
+
+using namespace ninferno;
+using namespace ninferno::test;
+namespace generic = ninferno::ops::detail::generic;
+
+namespace {
+
+using Bits = std::vector<std::uint16_t>;
+
+constexpr std::uint16_t kLeftOut = 0xff7f; // the lowest finite BF16
+constexpr int kRows              = 32840;  // no whole number of the kernels' tiles
+constexpr int kDomain            = 32771;  // rows above it are never read
+constexpr int kWidth             = 640;    // ten groups of 64: no whole turn of eight warps
+
+Bits normal_values(std::size_t count, std::uint32_t seed, float scale) {
+    std::mt19937 random(seed);
+    std::normal_distribution<float> normal(0.0F, scale);
+    Bits out(count);
+    for (auto& v : out) { v = f32_to_bf16(normal(random)); }
+    return out;
+}
+
+struct Head {
+    Bits bits;
+    DeviceBuffer device{static_cast<std::size_t>(kRows) * kWidth * 2};
+    DeviceBuffer storage{ops::head_bound_bytes(kRows, kWidth).total()};
+    Weight weight;
+    ops::HeadBound bound;
+
+    explicit Head(Bits values) : bits(std::move(values)) { make(); }
+
+    void make() {
+        device.copy_from_host(bits.data(), device.bytes);
+        direct_bf16_weight::HostWeight host{.n = kRows, .k = kWidth, .bits = bits};
+        weight = host.device_weight(device.p);
+        bound  = ops::head_bound_view(kRows, kWidth, {storage.p, storage.bytes});
+        ops::fill_head_bound(weight, bound, nullptr);
+        cuda_synchronize();
+    }
+
+    std::uint16_t* row(int r) { return bits.data() + static_cast<std::size_t>(r) * kWidth; }
+};
+
+Bits full_logits(const Head& head, const Bits& hidden, std::optional<generic::Route> route = {}) {
+    const int columns = static_cast<int>(hidden.size() / kWidth);
+    DeviceBuffer x    = to_device(hidden);
+    DeviceBuffer out(static_cast<std::size_t>(kRows) * columns * 2);
+    Tensor tx(x.p, DType::BF16, {kWidth, columns});
+    Tensor tout(out.p, DType::BF16, {kRows, columns});
+    WorkspaceArena workspace(1 << 20);
+    if (route) {
+        generic::Call call;
+        call.x               = &tx;
+        call.weight          = &head.weight;
+        call.rows            = kRows;
+        call.out[0]          = &tout;
+        call.segment_rows[0] = kRows;
+        generic::run_route(*route, call, &workspace, nullptr);
+    } else {
+        ops::linear(tx, head.weight, tout, ops::LinearPolicy::A16Only, workspace, nullptr);
+    }
+    cuda_synchronize();
+    return from_device<std::uint16_t>(out, static_cast<std::size_t>(kRows) * columns);
+}
+
+struct Reading {
+    std::vector<ops::SamplingConfig> lanes; // empty: greedy
+    int lane_columns = 1;
+    std::vector<int> ids;
+    float softcap = 0.0F;
+};
+
+Bits pruned_logits(const Head& head, const Bits& hidden, const Reading& reading,
+                   std::optional<ops::detail::SumOrder> order = {}, bool fresh = true) {
+    const int columns = static_cast<int>(hidden.size() / kWidth);
+    DeviceBuffer x    = to_device(hidden);
+    DeviceBuffer out(static_cast<std::size_t>(kRows) * columns * 2);
+    Tensor tx(x.p, DType::BF16, {kWidth, columns});
+    Tensor tout(out.p, DType::BF16, {kRows, columns});
+    std::vector<int> ids = reading.ids;
+    ids.resize(columns, -1);
+    DeviceBuffer device_ids = to_device_i32(ids);
+    DeviceBuffer lanes(std::max<std::size_t>(1, reading.lanes.size()) *
+                       sizeof(ops::SamplingConfig));
+    if (!reading.lanes.empty()) {
+        lanes.copy_from_host(reading.lanes.data(),
+                             reading.lanes.size() * sizeof(ops::SamplingConfig));
+    }
+    const ops::HeadReading read{.token_domain = kDomain,
+                                .configs      = reading.lanes.empty()
+                                                    ? nullptr
+                                                    : static_cast<const ops::SamplingConfig*>(lanes.p),
+                                .lane_columns = reading.lane_columns,
+                                .ids          = static_cast<const std::int32_t*>(device_ids.p),
+                                .softcap      = reading.softcap};
+    // The rounds to sit out are the bound's: a case starts with none.
+    if (fresh) {
+        cuda_check(cudaMemsetAsync(head.bound.scratch.data, 0, 2 * sizeof(std::int32_t), nullptr),
+                   "rest");
+    }
+    WorkspaceArena workspace(1 << 20);
+    if (order) {
+        ops::detail::pruned_head_in_order(tx, head.weight, head.bound, tout, read, *order, nullptr);
+    } else if (!ops::pruned_head(tx, head.weight, head.bound, tout, read, workspace, nullptr)) {
+        return {};
+    }
+    cuda_synchronize();
+    return from_device<std::uint16_t>(out, static_cast<std::size_t>(kRows) * columns);
+}
+
+// The rows of `logits` that hold a column's `count` largest `adjusted` values, ties by row.
+std::vector<int> best_rows(const std::vector<float>& adjusted, int count) {
+    std::vector<int> order(kDomain);
+    std::iota(order.begin(), order.end(), 0);
+    std::partial_sort(order.begin(), order.begin() + count, order.end(), [&](int a, int b) {
+        return adjusted[a] > adjusted[b] || (adjusted[a] == adjusted[b] && a < b);
+    });
+    order.resize(count);
+    return order;
+}
+
+struct Outcome {
+    int kept  = 0; // rows computed in column 0
+    int wrong = 0;
+};
+
+// Every computed logit has the whole head's bits, a row is left out of all columns or of none, and
+// of a column's best `count` rows, all of whose logits are numbers, none is left out.
+Outcome compare(const Bits& full, const Bits& pruned, int count) {
+    Outcome out;
+    if (pruned.size() != full.size()) { return {.kept = 0, .wrong = 1}; }
+    const int columns = static_cast<int>(full.size() / kRows);
+    for (int r = 0; r < kRows; ++r) {
+        const bool kept = pruned[r] != kLeftOut;
+        out.kept += kept;
+        for (int t = 0; t < columns; ++t) {
+            const std::size_t at = static_cast<std::size_t>(t) * kRows + r;
+            if (kept ? pruned[at] != full[at] : pruned[at] != kLeftOut) { ++out.wrong; }
+        }
+    }
+    for (int t = 0; t < columns; ++t) {
+        std::vector<float> logits(kDomain);
+        bool numbers = true;
+        for (int r = 0; r < kDomain; ++r) {
+            logits[r] = bf16_to_f32(full[static_cast<std::size_t>(t) * kRows + r]);
+            numbers   = numbers && !std::isnan(logits[r]);
+        }
+        if (!numbers) { continue; }
+        for (const int r : best_rows(logits, count)) {
+            out.wrong += pruned[static_cast<std::size_t>(t) * kRows + r] !=
+                         full[static_cast<std::size_t>(t) * kRows + r];
+        }
+    }
+    return out;
+}
+
+int report(const std::string& label, const Outcome& got, int least_kept, int most_kept) {
+    const bool ok = got.wrong == 0 && got.kept >= least_kept && got.kept <= most_kept;
+    if (!ok) {
+        std::cerr << label << ": " << got.wrong << " wrong, " << got.kept << " rows kept of "
+                  << least_kept << " to " << most_kept << '\n';
+    }
+    return ok ? 0 : 1;
+}
+
+// Columns near rows of the head, as hidden states are near their next token's. `alike`: they have
+// most of the rest in common, as a round's do, so that few rows are among the best 64 of any;
+// else every fifth is noise alone.
+Bits near_rows(const Head& head, int columns, std::uint32_t seed, bool alike = false) {
+    Bits out = normal_values(static_cast<std::size_t>(columns) * kWidth, seed, alike ? 0.2F : 1.0F);
+    const Bits common = normal_values(kWidth, seed + 1, alike ? 1.0F : 0.0F);
+    std::mt19937 random(seed);
+    for (int t = 0; t < columns; ++t) {
+        const int r       = static_cast<int>(random() % kDomain);
+        const float scale = alike || t % 5 != 4 ? 20.0F : 0.0F;
+        for (int i = 0; i < kWidth; ++i) {
+            const float w = bf16_to_f32(head.bits[static_cast<std::size_t>(r) * kWidth + i]);
+            auto& v       = out[static_cast<std::size_t>(t) * kWidth + i];
+            v             = f32_to_bf16(bf16_to_f32(v) + bf16_to_f32(common[i]) + scale * w);
+        }
+    }
+    return out;
+}
+
+ops::SamplingConfig lane(float temperature, int top_k) {
+    ops::SamplingConfig out;
+    out.temperature = temperature;
+    out.top_k       = top_k;
+    return out;
+}
+
+// Each order of sums a register-MMA schedule has, against that schedule itself.
+int orders(const Head& head) {
+    int failures = 0, tried = 0;
+    for (int index = 0; index < generic::rmma_schedule_count(); ++index) {
+        const generic::Route route{generic::Family::RegisterMma, static_cast<std::uint8_t>(index)};
+        if (!generic::rmma_schedule_launchable(index) ||
+            !generic::route_admits(route, head.weight, ops::LinearPolicy::A16Only)) {
+            continue;
+        }
+        const auto schedule = generic::rmma_schedule_info(index);
+        for (const int columns : {1, 7, 16, 31}) {
+            const Bits hidden = near_rows(head, columns, 100 + columns);
+            const Bits full   = full_logits(head, hidden, route);
+            const Bits pruned = pruned_logits(
+                head, hidden, {}, ops::detail::SumOrder{schedule.warps_k, schedule.cluster});
+            failures +=
+                report("order of " + generic::route_name(route) + " at " + std::to_string(columns),
+                       compare(full, pruned, 1), 1, kRows / 2);
+        }
+        ++tried;
+    }
+    if (tried < 4) {
+        std::cerr << "orders: only " << tried << " schedules\n";
+        ++failures;
+    }
+    return failures;
+}
+
+// The op as served: the route's own order, every width, greedy and sampled columns.
+int widths(const Head& head) {
+    constexpr int kFew = kRows / 8 * 3; // past them all rows are computed
+    int failures       = 0;
+    for (const int columns : {1, 2, 4, 5, 8, 9, 16, 17, 24, 32}) {
+        for (const bool alike : {false, true}) {
+            const Bits hidden = near_rows(head, columns, columns, alike);
+            const Bits full   = full_logits(head, hidden);
+            for (const int count : {1, 20, 64}) {
+                const Reading reading{.lanes = std::vector<ops::SamplingConfig>(
+                                          columns, lane(count == 1 ? 0.0F : 1.0F, count))};
+                const Bits pruned = pruned_logits(head, hidden, reading);
+                if (pruned.empty()) {
+                    std::cerr << "widths: no order for " << columns << " columns\n";
+                    ++failures;
+                    continue;
+                }
+                failures += report(std::to_string(columns) + (alike ? " alike" : "") +
+                                       " columns, best " + std::to_string(count),
+                                   compare(full, pruned, count), count, alike ? kFew : kRows);
+            }
+        }
+    }
+    const Bits wide = near_rows(head, ops::kPrunedHeadColumns + 1, 3);
+    if (!pruned_logits(head, wide, {}).empty()) {
+        std::cerr << "a call wider than kPrunedHeadColumns ran\n";
+        ++failures;
+    }
+    return failures;
+}
+
+// Rows built against the bound: equal rows, huge ones, one far above all, values that are no
+// number.
+int adversaries() {
+    int failures      = 0;
+    const Bits plain  = normal_values(static_cast<std::size_t>(kRows) * kWidth, 7, 0.02F);
+    const Bits hidden = [&] {
+        Bits out(static_cast<std::size_t>(4) * kWidth);
+        for (int t = 0; t < 4; ++t) {
+            std::copy_n(plain.begin() + static_cast<std::ptrdiff_t>(10 + t) * kWidth, kWidth,
+                        out.begin() + static_cast<std::ptrdiff_t>(t) * kWidth);
+        }
+        return out;
+    }();
+    const auto run = [&](const std::string& label, const Head& head, const Bits& x, int count,
+                         int least, int most) {
+        const Reading reading{.lanes = std::vector<ops::SamplingConfig>(
+                                  x.size() / kWidth, lane(count == 1 ? 0.0F : 1.0F, count))};
+        failures +=
+            report(label, compare(full_logits(head, x), pruned_logits(head, x, reading), count),
+                   least, most);
+    };
+    {
+        // A hundred rows equal to the best one, which come before and after it: all tie.
+        Head head(plain);
+        for (int i = 0; i < 100; ++i) {
+            std::copy_n(head.row(10), kWidth, head.row(1 + 41 * i == 10 ? 2 : 1 + 41 * i));
+        }
+        head.make();
+        run("equal rows", head, hidden, 1, 101, 140);
+        run("equal rows, best 64", head, hidden, 64, 101, kRows);
+    }
+    {
+        Head head(plain);
+        for (const int r : {0, 77, kDomain - 1}) {
+            for (int i = 0; i < kWidth; ++i) {
+                head.row(r)[i] = f32_to_bf16(bf16_to_f32(head.row(r)[i]) * 1.0e6F);
+            }
+        }
+        head.make();
+        run("huge rows", head, hidden, 1, 1, 40);
+        run("huge rows, best 20", head, hidden, 20, 20, kRows);
+    }
+    {
+        // One value of a row far above its others: the group's scale loses all of them.
+        Head head(plain);
+        for (int r = 0; r < kRows; r += 3) { head.row(r)[r % kWidth] = f32_to_bf16(5.0F); }
+        head.make();
+        run("outliers", head, hidden, 1, 1, kRows);
+    }
+    {
+        Head head(plain);
+        for (int i = 0; i < kWidth; ++i) {
+            head.row(500)[i] = f32_to_bf16(30.0F * bf16_to_f32(plain[10 * kWidth + i]));
+        }
+        head.make();
+        Bits x = hidden;
+        x.resize(kWidth);
+        run("a dominating row", head, x, 1, 1, 1);
+    }
+    {
+        Head head(plain);
+        head.row(900)[3] = 0x7fc0; // NaN
+        head.row(901)[3] = 0x7f80; // inf
+        head.make();
+        run("rows of no number", head, hidden, 1, 2, 40);
+        for (const std::uint16_t value : {0x7fc0, 0x7f80, 0xff80}) {
+            Head clean(plain);
+            Bits x        = hidden;
+            x[kWidth + 5] = value;
+            run("a column of no number", clean, x, 1, kRows, kRows);
+        }
+        Head clean(plain);
+        run("a column of zeros", clean, Bits(kWidth, 0), 1, kRows, kRows);
+    }
+    return failures;
+}
+
+// A column along a row's own quantization error, where the bound has nothing to spare: the row's
+// copy says about nothing of its logit |e| |h|. A row the copy holds well stands just below it.
+// With errors a tenth smaller the best row is lost, so the case does test the bound.
+int tight(std::uint32_t seed, float share, bool expect_loss) {
+    constexpr int kVictim = 100, kRival = 2000;
+    Head head(normal_values(static_cast<std::size_t>(kRows) * kWidth, seed, 0.0001F));
+    const Bits victim = normal_values(kWidth, seed + 1, 0.02F);
+    std::copy_n(victim.begin(), kWidth, head.row(kVictim));
+    head.make();
+    // The copy's values: its product with the unit columns.
+    Bits unit(static_cast<std::size_t>(kWidth) * kWidth, 0);
+    for (int i = 0; i < kWidth; ++i) {
+        unit[static_cast<std::size_t>(i) * kWidth + i] = f32_to_bf16(1.0F);
+    }
+    DeviceBuffer x = to_device(unit);
+    DeviceBuffer out(static_cast<std::size_t>(kRows) * kWidth * 2);
+    Tensor tx(x.p, DType::BF16, {kWidth, kWidth});
+    Tensor tout(out.p, DType::BF16, {kRows, kWidth});
+    WorkspaceArena workspace(64 << 20);
+    ops::linear(tx, head.bound.copy, tout, ops::LinearPolicy::A16Only, workspace, nullptr);
+    cuda_synchronize();
+    const Bits copy = from_device<std::uint16_t>(out, static_cast<std::size_t>(kRows) * kWidth);
+    // The error without its part along the copy, which would show in the copy's product.
+    std::vector<double> q(kWidth), e(kWidth);
+    double along = 0.0, square = 0.0;
+    for (int i = 0; i < kWidth; ++i) {
+        q[i] = bf16_to_f32(copy[static_cast<std::size_t>(i) * kRows + kVictim]);
+        e[i] = bf16_to_f32(victim[i]) - q[i];
+        along += q[i] * e[i];
+        square += q[i] * q[i];
+    }
+    double own = 0.0, reach = 0.0;
+    for (int i = 0; i < kWidth; ++i) {
+        e[i] -= along / square * q[i];
+        own += bf16_to_f32(victim[i]) * e[i];
+        reach += e[i] * e[i];
+    }
+    Bits hidden(kWidth);
+    for (int i = 0; i < kWidth; ++i) {
+        hidden[i]           = f32_to_bf16(static_cast<float>(e[i] * 1000.0));
+        head.row(kRival)[i] = f32_to_bf16(static_cast<float>(0.97 * own / reach * e[i]));
+    }
+    head.make();
+    std::vector<float> errors = from_device<float>(head.bound.errors.data, kRows);
+    for (float& error : errors) { error *= share; }
+    cuda_check(cudaMemcpyAsync(head.bound.errors.data, errors.data(), errors.size() * sizeof(float),
+                               cudaMemcpyHostToDevice, nullptr),
+               "errors");
+    cuda_synchronize();
+    const Outcome got = compare(full_logits(head, hidden), pruned_logits(head, hidden, {}), 1);
+    if ((got.wrong > 0) != expect_loss) {
+        std::cerr << "tight bound times " << share << ": " << got.wrong << " wrong, " << got.kept
+                  << " kept\n";
+        return 1;
+    }
+    return 0;
+}
+
+std::vector<int> greedy(const Bits& logits, float softcap) {
+    const int columns = static_cast<int>(logits.size() / kRows);
+    DeviceBuffer x    = to_device(logits);
+    DeviceBuffer out(static_cast<std::size_t>(columns) * sizeof(int));
+    Tensor tx(x.p, DType::BF16, {kRows, columns});
+    Tensor tout(out.p, DType::I32, {columns});
+    if (softcap > 0.0F) { ops::logit_softcap(tx, softcap, nullptr); }
+    ops::argmax(tx, tout, kDomain, nullptr);
+    cuda_synchronize();
+    return from_device_i32(out, columns);
+}
+
+// The cap makes one value of many logits near it, and the least row of them wins.
+int softcaps() {
+    constexpr float kCap = 30.0F;
+    int failures         = 0;
+    Head head(normal_values(static_cast<std::size_t>(kRows) * kWidth, 21, 0.02F));
+    // Rows that rise slowly along one direction: the best is the last, its rivals come before.
+    for (int r = 0; r < 200; ++r) {
+        for (int i = 0; i < kWidth; ++i) {
+            head.row(r)[i] = f32_to_bf16(bf16_to_f32(head.row(4000)[i]) *
+                                         (1.0F + 0.0025F * static_cast<float>(r)));
+        }
+    }
+    head.make();
+    for (const float reach : {5.0F, 25.0F, 60.0F, 90.0F, 130.0F, 400.0F}) {
+        Bits hidden(static_cast<std::size_t>(3) * kWidth);
+        double square = 0.0;
+        for (int i = 0; i < kWidth; ++i) {
+            const double w = bf16_to_f32(head.row(4000)[i]);
+            square += w * w;
+        }
+        for (int t = 0; t < 3; ++t) {
+            for (int i = 0; i < kWidth; ++i) {
+                hidden[static_cast<std::size_t>(t) * kWidth + i] = f32_to_bf16(static_cast<float>(
+                    bf16_to_f32(head.row(4000)[i]) * reach * (1.0 + 0.1 * t) / square));
+            }
+        }
+        const Bits full   = full_logits(head, hidden);
+        const Bits pruned = pruned_logits(head, hidden, {.softcap = kCap});
+        failures +=
+            report("softcap at " + std::to_string(reach), compare(full, pruned, 1), 1, kRows);
+        failures += verify_exact("softcapped tokens", greedy(pruned, kCap), greedy(full, kCap));
+    }
+    return failures;
+}
+
+// Penalties and biases move the best rows; a round's own drafts count from their column on.
+int adjusted(const Head& head) {
+    constexpr int kLanes = 4, kColumns = 4;
+    int failures      = 0;
+    const Bits hidden = near_rows(head, kLanes * kColumns, 55, true);
+    const Bits full   = full_logits(head, hidden);
+    // The best rows themselves carry the counts, the bans and the drafts.
+    std::vector<int> best(kLanes * kColumns);
+    std::vector<std::vector<int>> counts(kLanes, std::vector<int>(kDomain, 0));
+    std::vector<std::vector<float>> bias(kLanes, std::vector<float>(kDomain, 0.0F));
+    for (int t = 0; t < kLanes * kColumns; ++t) {
+        std::vector<float> logits(kDomain);
+        for (int r = 0; r < kDomain; ++r) {
+            logits[r] = bf16_to_f32(full[static_cast<std::size_t>(t) * kRows + r]);
+        }
+        const auto rows = best_rows(logits, 40);
+        best[t]         = rows[0];
+        for (int i = 0; i < 40; i += 2) { counts[t / kColumns][rows[i]] = 1 + i % 3; }
+        for (int i = 1; i < 40; i += 4) {
+            bias[t / kColumns][rows[i]] = i % 8 == 1 ? -100.0F : -1.5F;
+        }
+    }
+    std::vector<DeviceBuffer> held;
+    for (const int count : {1, 20, 64}) {
+        Reading reading{.lane_columns = kColumns, .ids = best};
+        for (int l = 0; l < kLanes; ++l) {
+            auto config = lane(count == 1 ? 0.0F : 0.8F, count);
+            if (l != 0) {
+                held.push_back(to_device_i32(counts[l]));
+                config.token_counts       = static_cast<std::int32_t*>(held.back().p);
+                config.repetition_penalty = l == 1 ? 1.3F : 1.0F;
+                config.presence_penalty   = l == 2 ? 2.0F : 0.0F;
+                config.frequency_penalty  = l == 3 ? 0.7F : 0.0F;
+            }
+            if (l % 2 == 0) {
+                held.push_back(to_device_f32(bias[l]));
+                config.logit_bias = static_cast<const float*>(held.back().p);
+            }
+            reading.lanes.push_back(config);
+        }
+        const Bits pruned = pruned_logits(head, hidden, reading);
+        failures += report("adjusted, best " + std::to_string(count), compare(full, pruned, 0),
+                           count, kRows / 8 * 3);
+        for (int t = 0; t < kLanes * kColumns; ++t) {
+            const auto& config = reading.lanes[t / kColumns];
+            std::vector<float> logits(kDomain);
+            for (int r = 0; r < kDomain; ++r) {
+                float v = bf16_to_f32(full[static_cast<std::size_t>(t) * kRows + r]);
+                if (config.logit_bias != nullptr) { v += bias[t / kColumns][r]; }
+                if (config.token_counts != nullptr) {
+                    int seen = counts[t / kColumns][r];
+                    for (int c = t - t % kColumns + 1; c <= t; ++c) { seen += best[c] == r; }
+                    if (seen > 0) {
+                        v = v > 0.0F ? v / config.repetition_penalty
+                                     : v * config.repetition_penalty;
+                        v -= config.presence_penalty +
+                             config.frequency_penalty * static_cast<float>(seen);
+                    }
+                }
+                logits[r] = v;
+            }
+            for (const int r : best_rows(logits, count)) {
+                if (pruned[static_cast<std::size_t>(t) * kRows + r] == kLeftOut) {
+                    std::cerr << "adjusted: column " << t << " lost row " << r << '\n';
+                    ++failures;
+                }
+            }
+        }
+    }
+    // What the bound does not hold for, or a reader of all rows: nothing is left out below the
+    // domain.
+    const std::vector<std::uint32_t> mask((kDomain + 255) / 256 * 8 * kColumns, ~0U);
+    held.push_back(to_device(mask));
+    const auto* device_mask = static_cast<const std::uint32_t*>(held.back().p);
+    std::vector<float> raised(kDomain, 0.0F);
+    raised[1234] = 0.5F;
+    held.push_back(to_device_f32(raised));
+    for (int which = 0; which < 6; ++which) {
+        auto config = lane(0.0F, 1);
+        if (which == 0) { config.logprobs = 0; }
+        if (which == 1) { config.token_mask = device_mask; }
+        if (which == 2) { config.logit_bias = static_cast<const float*>(held.back().p); }
+        if (which == 3) { config.repetition_penalty = 0.9F; }
+        if (which == 4) { config.presence_penalty = -0.5F; }
+        if (which == 5) { config.frequency_penalty = -0.5F; }
+        Reading reading{.lanes        = std::vector<ops::SamplingConfig>(kLanes, lane(0.0F, 1)),
+                        .lane_columns = kColumns,
+                        .ids          = best};
+        reading.lanes[2] = config;
+        failures += report("whole lane " + std::to_string(which),
+                           compare(full, pruned_logits(head, hidden, reading), 1), kRows, kRows);
+    }
+    return failures;
+}
+
+// The tokens ops::sample draws of the two are the same.
+int sampled(const Head& head) {
+    constexpr int kColumns = 16;
+    const Bits hidden      = near_rows(head, kColumns, 77, true);
+    Reading reading{.lanes = {}};
+    for (int t = 0; t < kColumns; ++t) {
+        auto config =
+            lane(t % 4 == 0 ? 0.0F : 0.5F * static_cast<float>(t % 4), t % 3 == 0 ? 64 : 20);
+        config.top_p = 0.98F;
+        config.seed  = 1000 + t;
+        reading.lanes.push_back(config);
+    }
+    const Bits full = full_logits(head, hidden), pruned = pruned_logits(head, hidden, reading);
+    if (pruned.empty()) { return 1; }
+    DeviceBuffer configs = to_device(reading.lanes);
+    int failures         = 0;
+    for (int draw = 0; draw < 8; ++draw) {
+        std::vector<int> tokens[2];
+        for (int which = 0; which < 2; ++which) {
+            DeviceBuffer logits    = to_device(which == 0 ? full : pruned);
+            DeviceBuffer positions = to_device_i32(std::vector<int>(kColumns, 50 + draw));
+            DeviceBuffer out(kColumns * sizeof(int));
+            Tensor tlogits(logits.p, DType::BF16, {kRows, kColumns});
+            Tensor tpositions(positions.p, DType::I32, {kColumns});
+            Tensor tout(out.p, DType::I32, {kColumns});
+            WorkspaceArena workspace(std::max<std::size_t>(
+                256, ops::sampling_workspace_capacity_bytes(kDomain, kColumns, kColumns)));
+            ops::sample(tlogits, tout, kDomain, static_cast<const ops::SamplingConfig*>(configs.p),
+                        tpositions, 0, workspace, nullptr);
+            cuda_synchronize();
+            tokens[which] = from_device_i32(out, kColumns);
+        }
+        failures += verify_exact("sampled tokens", tokens[1], tokens[0]);
+    }
+    return failures;
+}
+
+// Rounds in a row that keep nearly every row make ever more of the next ones compute all, up to
+// kRestRounds; then the bound is tried again, and one round it serves starts the count anew.
+int rests(const Head& head) {
+    const Bits peaked = near_rows(head, 4, 5), flat(static_cast<std::size_t>(4) * kWidth, 0);
+    const Bits full   = full_logits(head, peaked);
+    int failures      = 0;
+    const auto round  = [&](const Bits& hidden, bool fresh = false) {
+        return pruned_logits(head, hidden, {}, {}, fresh);
+    };
+    const auto served = [&](const std::string& label, bool fresh = false) {
+        failures += report(label, compare(full, round(peaked, fresh), 1), 1, kDomain / 2);
+    };
+    served("before a rest", true);
+    (void)round(flat);
+    served("after one wide round");
+    (void)round(flat);
+    for (int rest = 1; rest <= ops::detail::kRestRounds; rest = 2 * rest + 1) {
+        (void)round(flat);
+        for (int i = 0; i < rest; ++i) {
+            failures += verify_exact("a resting round", round(peaked), full);
+        }
+    }
+    (void)round(flat); // no longer than kRestRounds
+    for (int i = 0; i < ops::detail::kRestRounds; ++i) { (void)round(flat); }
+    served("after the longest rest");
+    (void)round(flat);
+    served("after a rest, one wide round");
+    return failures;
+}
+
+} // namespace
+
+int main() {
+    if (cuda_unavailable()) { return 0; }
+    if (!ops::head_bound_supports(QType::BF16, kRows, kWidth)) {
+        std::cout << "pruned_head: no BF16 tensor cores here\n";
+        return 0;
+    }
+    const Head head(normal_values(static_cast<std::size_t>(kRows) * kWidth, 1, 0.02F));
+    int failures = 0;
+    failures += orders(head);
+    failures += widths(head);
+    failures += adversaries();
+    for (const std::uint32_t seed : {31U, 41U, 51U, 61U}) {
+        failures += tight(seed, 1.0F, false);
+        failures += tight(seed, 0.9F, true);
+    }
+    failures += softcaps();
+    failures += adjusted(head);
+    failures += sampled(head);
+    failures += rests(head);
+    if (failures == 0) { std::cout << "pruned_head: PASS\n"; }
+    return failures == 0 ? 0 : 1;
+}
