@@ -1010,10 +1010,12 @@ See also [error codes](#error-codes-summary).
 
 This applies across Chat Completions, Responses, and Anthropic Messages.
 
-- A direct top-level tool-parameter `type`, or an `anyOf`/`oneOf` composed entirely of explicit
-  primitive types, guides conversion of Qwen's untyped parameter text. It does not decide whether
+- A direct top-level tool-parameter `type`, the values of an `enum` or `const` without one, the types
+  an `allOf` shares, or an `anyOf`/`oneOf` composed entirely of explicit primitive types, guides
+  conversion of Qwen's untyped parameter text; a local `$ref` is followed. It does not decide whether
   structurally complete markup is a tool call.
-- String-admitting values remain strings, including the empty string. An empty block for a declared
+- String-admitting values remain strings, including the empty string; only `null` for a parameter
+  that may also be null is null. An empty block for a declared
   non-string parameter is omitted.
 - Admitted JSON values retain their JSON type. Case-insensitive boolean text is normalized to `true`
   or `false`.
@@ -1030,21 +1032,28 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
 
 - **Nested markers.** String parameters preserve function/tool-call markers and balanced nested
   `<parameter=...>...</parameter>` text as value bytes. The Qwen wire format has no delimiter
-  escape. A standalone `</parameter>` that is not followed, after whitespace, by `<parameter=` or
-  `</function>` is value text. A string value therefore cannot contain `</parameter>` followed by
-  whitespace and then `<parameter=` or `</function>`, nor an unmatched nested parameter opener.
-  Either causes the complete tool-call region to fall back to ordinary content.
+  escape, so what follows decides where a value ends. A `</parameter>` that is not followed, after
+  whitespace, by `<parameter=` or `</function>` is value text. So is one that looks like the call's
+  end while another closing `</parameter>` is left over behind it: a written file that holds
+  `</parameter></function></tool_call>` keeps its rest. When the tag left over could close either of
+  two calls, the output falls back to ordinary content.
+- **Missing `</parameter>`.** A value without its closing tag ends at a line that opens another
+  parameter the tool declares and the call does not have yet, or at a `</function></tool_call>` that
+  ends the output or comes right before the next call (counted in `closed_calls`). Any other tag of
+  the call at the start of a line before that leaves the output text.
 - **Repeated parameter.** A parameter repeated within one call keeps its last value, as a repeated
   JSON key does.
 - **Quoted opener.** When text quotes the tool-call opener before the real call, the region
   starting at that quote does not parse. If that first opener does not begin a complete call, the
   parser tries the last four later openers, earliest first. The first one that parses completely
   supplies the tool calls, and the text before it is returned as ordinary content. If none parses,
-  the whole output falls back to content with the first opener's fallback reason.
+  the whole output falls back to content with the first opener's fallback reason. An opener behind a
+  value that a declared tool's call never closed is not tried: it may be the value's text.
 - **Trailing text.** A complete first call followed by text is not a quote. The calls are kept and
   that text is returned as content after the text before them (vLLM keeps both too), counted in
-  `trailing_content_bytes`. When the text after the calls opens another call, the whole output
-  falls back as `trailing_content`.
+  `trailing_content_bytes`. A remark between two calls keeps both. When what follows the remark is
+  no complete call of a declared tool, or the remark quotes it in backticks, the whole output falls
+  back as `trailing_content`.
 - **Bare blocks and unclosed calls.** A Qwen 3.x model now and then writes its calls as bare
   `<function=NAME>...</function>` blocks without `<tool_call>`, or ends its turn with the stop token
   after a call's last `</parameter>`, before `</function>`. As vLLM does, bare blocks are calls when

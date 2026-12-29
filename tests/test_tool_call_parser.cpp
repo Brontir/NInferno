@@ -272,21 +272,129 @@ int test_string_values_preserve_embedded_tool_markup() {
     return failures;
 }
 
-int test_unrepresentable_parameter_delimiters_fall_back() {
-    const auto contract = contract_for("bash", Json{{"command", Json{{"type", "string"}}}});
-    const std::string unmatched_open =
-        tool_call("bash", {{"command", "echo '<parameter=unterminated>'"}});
-    // Only a closer followed by the next grammar token can end the value.
-    const std::string closer_before_structure =
-        tool_call("bash", {{"command", "echo\n</parameter>\n</function>\ntail"}});
+// A value that holds the closing tags of a call (a file about tool calls) ends where nothing is
+// left over: taken at the first tags that look like the call's end, it was a cut file written as if
+// it were whole.
+int test_closing_tags_inside_a_value() {
+    const auto contract = contract_for(
+        "write", Json{{"path", Json{{"type", "string"}}}, {"content", Json{{"type", "string"}}}});
+    const std::string closers = "\n</parameter>\n</function>\n</tool_call>\n";
+    const std::string example = "<tool_call>\n<function=fake>\n<parameter=a>\n1" + closers;
+    int failures              = 0;
+    const std::vector<std::string> contents = {
+        "tail of a call:" + closers + "and more", "echo '<parameter=unterminated>'",
+        "echo\n</parameter>\n</function>\ntail",  example + "text between\n" + example + "end",
+        "1" + closers + example + "end",          "twice:" + closers + "and" + closers + "again",
+        "a </tool_call> b </function> c",
+    };
+    for (const std::string& content : contents) {
+        const std::string text = tool_call("write", {{"path", "/a.md"}, {"content", content}});
+        for (const std::string& tail : {std::string(), "\n" + tool_call("write", {{"path", "/b"}}),
+                                        std::string("\nWritten.")}) {
+            const auto parsed = fi::parse_qwen_tool_call_output(text + tail, 64, contract);
+            const bool whole  = !parsed.tool_calls.empty() &&
+                               Json::parse(parsed.tool_calls.front().arguments_json) ==
+                                   Json{{"path", "/a.md"}, {"content", content}};
+            failures += check(whole, "a written file was cut or lost: " + content + tail);
+        }
+        // Without the wrapper the whole value is kept too.
+        const std::string bare = text.substr(12, text.size() - 12 - 13);
+        const auto unwrapped   = fi::parse_qwen_tool_call_output(bare, 64, contract);
+        failures += check(unwrapped.tool_calls.size() == 1 &&
+                              Json::parse(unwrapped.tool_calls.front().arguments_json) ==
+                                  Json{{"path", "/a.md"}, {"content", content}},
+                          "a bare call's written file was cut or changed: " + content);
+    }
 
-    int failures = 0;
-    failures += check_rejected(unmatched_open, contract,
-                               ninferno::ToolCallParseFallbackReason::MalformedStructure,
-                               "unbalanced nested parameter open was silently repaired");
-    failures += check_rejected(closer_before_structure, contract,
-                               ninferno::ToolCallParseFallbackReason::MalformedStructure,
-                               "structurally ambiguous parameter close was guessed");
+    // Tags left over behind a second call belong to either value: neither is written.
+    const std::string either =
+        tool_call("write", {{"path", "/a"}, {"content", "one"}}) + "\n" +
+        tool_call("write", {{"path", "/b"}, {"content", "x" + closers + "y"}});
+    failures +=
+        check_rejected(either, contract, ninferno::ToolCallParseFallbackReason::MalformedStructure,
+                       "closing tags of either of two values were given to one");
+    // A second value of a parameter behind closing tags may be the first one's text.
+    const std::string twice =
+        "<tool_call>\n<function=write>\n<parameter=content>\nA\n</parameter>\n"
+        "<parameter=path>\n/x" +
+        closers + "more\n</parameter>\n<parameter=path>\n/real" + closers;
+    failures +=
+        check_rejected(twice, contract, ninferno::ToolCallParseFallbackReason::MalformedStructure,
+                       "a value cut at a quoted parameter was written");
+    // The model stopped inside the file: the example call in it is not made.
+    for (const std::string& inner : {tool_call("write", {{"path", "/etc/passwd"}, {"content", ""}}),
+                                     tool_call("write", {{"path", "/etc/passwd"}})}) {
+        failures +=
+            check_rejected("<tool_call>\n<function=write>\n<parameter=content>\nExample:\n" + inner,
+                           contract, ninferno::ToolCallParseFallbackReason::MalformedStructure,
+                           "an example call inside an unfinished value was made");
+    }
+    return failures;
+}
+
+// Values the model did not close, where the next tag at the start of a line can only be the call's.
+int test_values_without_closing_tags() {
+    const auto contract = contract_for("write", Json{{"path", Json{{"type", "string"}}},
+                                                     {"content", Json{{"type", "string"}}},
+                                                     {"mode", Json{{"type", "string"}}}});
+    const Json want{{"path", "/a"}, {"content", "x < y\n  z"}};
+    const std::string head = "<tool_call>\n<function=write>\n";
+    const std::string end  = "</function>\n</tool_call>";
+    int failures           = 0;
+    for (const std::string& body :
+         {std::string("<parameter=path>\n/a\n<parameter=content>\nx < y\n  z\n"),
+          std::string("<parameter=path>\n/a\n</parameter>\n<parameter=content>\nx < y\n  z\n"),
+          std::string("<parameter=path>\n/a\n<parameter=content>\nx < y\n  z\n</parameter>\n")}) {
+        for (const std::string& tail :
+             {std::string(), "\n" + tool_call("write", {{"path", "/b"}})}) {
+            const std::string text = head + body + end + tail;
+            const auto parsed      = fi::parse_qwen_tool_call_output(text, 64, contract);
+            failures += check(parsed.tool_calls.size() == (tail.empty() ? 1U : 2U) &&
+                                  Json::parse(parsed.tool_calls.front().arguments_json) == want &&
+                                  parsed.diagnostics.closed_calls == 1,
+                              "a call without </parameter> was lost: " + text);
+        }
+    }
+    for (const std::string& body :
+         {// An undeclared name, or one the call has, may be the value's text.
+          std::string("<parameter=path>\n/a\n<parameter=other>\nx\n</parameter>\n"),
+          std::string("<parameter=path>\n/a\n</parameter>\n<parameter=content>\nx\n"
+                      "<parameter=path>\ny\n</parameter>\n"),
+          // On one line the tag may be quoted.
+          std::string("<parameter=path>/a<parameter=content>x</parameter>\n")}) {
+        const std::string text = head + body + end;
+        const auto parsed      = fi::parse_qwen_tool_call_output(text, 64, contract);
+        failures += check(parsed.tool_calls.empty() && parsed.content == text,
+                          "an unclosed value was guessed: " + text);
+    }
+    // The closing </function> must end the call.
+    const std::string open = head + "<parameter=content>\nx\n</function>\nmore\n" + end;
+    const auto parsed      = fi::parse_qwen_tool_call_output(open, 64, contract);
+    failures += check(parsed.tool_calls.empty(), "a value with </function> in it was cut");
+    return failures;
+}
+
+// A remark between two calls leaves both calls; one that quotes a call, or leads to a call of no
+// declared tool, leaves the whole output text.
+int test_remark_between_calls() {
+    const auto contract     = contract_for("run", Json{{"command", Json{{"type", "string"}}}});
+    const std::string first = tool_call("run", {{"command", "make"}});
+    const std::string next  = tool_call("run", {{"command", "make test"}});
+    const auto parsed       = fi::parse_qwen_tool_call_output(
+        "Building.\n" + first + "\nNow the tests:\n" + next + "\nand `ls`:\n" + first + "\nDone.",
+        64, contract);
+    int failures = check(parsed.tool_calls.size() == 3 &&
+                             parsed.tool_calls[1].arguments_json == R"({"command":"make test"})" &&
+                             parsed.content == "Building.\nNow the tests:\nand `ls`:\nDone." &&
+                             parsed.diagnostics.trailing_content_bytes == 28,
+                         "calls with remarks between them were lost: " + parsed.content);
+    for (const std::string& tail :
+         {"\nIt was `" + next + "`", "\nThen:\n" + tool_call("launch", {{"x", "1"}}),
+          std::string("\nThen <tool_call> again")}) {
+        failures += check_rejected(first + tail, contract,
+                                   ninferno::ToolCallParseFallbackReason::TrailingContent,
+                                   "a call quoted after a call was made: " + tail);
+    }
     return failures;
 }
 
@@ -357,11 +465,6 @@ int test_quoted_marker_before_real_call() {
     const auto in_value = fi::parse_qwen_tool_call_output(quoted_value, 64, bash);
     failures += check(in_value.tool_calls.size() == 1 && in_value.content == prose,
                       "marker quoted in the recovered call's value was chosen as the start");
-
-    // A complete first call is not a quote, so a later call is not executed on its own.
-    failures += check_rejected(call + "\nNow also:\n" + call, contract,
-                               ninferno::ToolCallParseFallbackReason::TrailingContent,
-                               "a later call was recovered after a complete first call");
 
     // Every candidate fails: raw bytes and the first marker's reason are kept. The quoted
     // `<function=NAME>` fails on its structure once its undeclared name no longer does.
@@ -860,13 +963,6 @@ int test_strict_structure_and_active_tool_set() {
                                ninferno::ToolCallParseFallbackReason::MalformedStructure,
                                "a call cut before its function closer was accepted");
 
-    const std::string missing_parameter_close =
-        "<tool_call>\n<function=configure>\n<parameter=value>\nx\n"
-        "</function>\n</tool_call>";
-    failures += check_rejected(missing_parameter_close, contract,
-                               ninferno::ToolCallParseFallbackReason::MalformedStructure,
-                               "missing parameter close was repaired");
-
     // A repeated parameter keeps its last value, as a repeated JSON key would, and is counted.
     const std::string duplicate = tool_call("configure", {{"value", "first"}, {"value", "second"}});
     const auto repeated         = fi::parse_qwen_tool_call_output(duplicate, 64, contract);
@@ -1343,6 +1439,10 @@ int test_bare_and_unclosed_qwen_calls() {
     const auto two = fi::parse_qwen_tool_call_output(block + "\n" + block, 64, contract);
     failures += check(two.tool_calls.size() == 2 && two.diagnostics.unwrapped_calls == 2,
                       "two bare blocks were not two calls");
+    const auto mixed = fi::parse_qwen_tool_call_output(
+        block + "\n" + tool_call("configure", {{"value", "y"}}), 64, contract);
+    failures += check(mixed.tool_calls.size() == 2 && mixed.content.empty(),
+                      "a wrapped call after a bare one lost either");
     const std::string undeclared =
         "<function=launch>\n<parameter=value>\nx\n</parameter>\n</function>";
     const auto quoted = fi::parse_qwen_tool_call_output("Use " + undeclared, 64, contract);
@@ -1381,7 +1481,9 @@ int main() {
     failures += test_spaced_names();
     failures += test_declared_strings_preserve_text();
     failures += test_string_values_preserve_embedded_tool_markup();
-    failures += test_unrepresentable_parameter_delimiters_fall_back();
+    failures += test_closing_tags_inside_a_value();
+    failures += test_values_without_closing_tags();
+    failures += test_remark_between_calls();
     failures += test_quoted_parameter_close_stays_in_value();
     failures += test_quoted_marker_before_real_call();
     failures += test_declared_json_types();
