@@ -21,15 +21,7 @@
 86 d2191984660175816dba0b939089a71ed5f1ad4e945270e54ad52c42d54a7a51  IQ1_S half trits (#2181). The SM75-only specialization is inactive here. Only the common source identity changes.
 89 e80a0482a7590f3c14326b2df987d05468dfd6b925ec6398ead3f147493e2ab8  IQ1_S half trits (#2181). The SM75-only specialization is inactive here. Only the common source identity changes.
 120 bfe46889ae0bcb22eafe68d2e052c473f4bcd11a397d2e2d2e5dda70b440c00c  IQ1_S half trits (#2181). The SM75-only specialization is inactive here. Only the common source identity changes.
-75 b616bb1fcd3b81bb70af8f3be062e3060994f1b17235405d2f39a114911da8f1  FP8 row-F32 Add packet finish (kernel-proposals.md): no packet kernel in this build. No change to its projection kernels.
-86 6a1083e82352d88be10d627d53837d513f66a746b7baf0a0bc76b22526e86f21  FP8 row-F32 Add packet finish, T 17-32 (kernel-proposals.md): raced on RTX 3060/3090. Repeat full relative races and refit before release.
-89 43567d6ffcb04695254932ddc8dd75cdbf603c99d39e0e50f951bead4e9f811b  FP8 row-F32 Add packet finish (kernel-proposals.md): no packet kernel in this build. No change to its projection kernels.
-120 eb0ac108fdc101d74a5744e5d6cca0484812e58f8da7e7549dde940245ee9ebd  FP8 row-F32 Add packet finish (kernel-proposals.md): no packet kernel in this build. No change to its projection kernels.
-75 4f31e020198be0c318835046eea82786832974f501002870034e05f46284c3d5  FP8 row-F32 three-tile Store, T 17-24 (kernel-proposals.md): the three-tile kernel is absent from this build.
-86 17612d0f537125ba5d498a507d3d71d164a8b9726c3d46956604744ea7bc99ad  FP8 row-F32 three-tile Store, T 17-24 (kernel-proposals.md): raced on RTX 3060/3090. Repeat full relative races and refit before release.
-89 bc6e9fd5441512eda59d4ae5b622f4804894f4d77e06dc567f485d58fbf294d4  FP8 row-F32 three-tile Store, T 17-24 (kernel-proposals.md): the three-tile kernel is absent from this build.
-120 78c240f1da7d7ac512503a107f1fd3cfc3d7ffb06c3ca7bcc19bb85b84692906  FP8 row-F32 three-tile Store, T 17-24 (kernel-proposals.md): the three-tile kernel is absent from this build.
-75 daf0c579e72daee9af613155f1aaed8622909d25e2e6f711a942bd8c66eaeae9  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.
-86 c54a836351e61853808649e3dc12881e4275fa8f8747c005c06d7db04e8f0c92  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.
-89 805c1b51064de2789bb938be36519a107d6334e485b90b59d61990e5210a70c8  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.
-120 46ac851baed70122c15ddbae922f6f57beff52ea35ca414a6e7fc544226da1d4  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.
+75 14cb10d473603d78d1164efa390173bcf55b9eae2b76727dc90d5149d1614408  Q4_K / Q5_K compact Store and the FP8 row-F32 packet Add and three-tile Store (#2190, #2149, #2151): none of them is in this build, the sources alone changed
+86 31316ee47c3d528150e6b06d5825908201fe0e210bfe6f163e3729206db06f05  Q4_K / Q5_K compact Store at T 1-4 (#2190), FP8 row-F32 packet Add at T 17-32 (#2149) and three-tile Store at T 17-24 (#2151): the ranking keeps the schedules it was fitted on; race the new kernels before a refit
+89 abd84be89e9eef6236086d5f27780319771d44a5b9f2288e80db4fbbe8aebe53  Q4_K / Q5_K compact Store and the FP8 row-F32 packet Add and three-tile Store (#2190, #2149, #2151): none of them is in this build, the sources alone changed
+120 4c547fa19e0fb3aeb935af4bd97cd5e336949427a8e91e8e4db7ede05d9b643c  Q4_K / Q5_K compact Store at T 1-4 (#2190): the ranking keeps the schedules it was fitted on; race the new kernels before a refit
