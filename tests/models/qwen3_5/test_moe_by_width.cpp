@@ -1,8 +1,8 @@
-// A MoE layer both paths read, by phase (execution::GenericMoeParameters::prompt): on one set of
-// NVFP4 banks a call under the prefill route profile gives SparseMoe's bytes and every other call
-// the generic moe Op's, each in the workspace the planner reserves for that phase, eagerly and
-// replayed from a graph; a layer pinned to SparseMoe runs there in both phases. The two paths read
-// the same stored rows: their outputs agree within what their activations' bits leave.
+// A MoE layer both paths read, by the width of the call (execution::GenericMoeParameters::wide): on
+// one set of NVFP4 banks a prompt's call and a round SparseMoe's prompt kernels take give
+// SparseMoe's bytes, a narrower round the generic moe Op's, each in the workspace the planner
+// reserves for it, eagerly and replayed from a graph. The two paths read the same stored rows:
+// their outputs agree within what their activations' bits leave.
 
 #include "core/arena.h"
 #include "core/device.h"
@@ -166,21 +166,33 @@ void run(DeviceContext& context) {
     config.renormalize    = true;
     config.activation     = ops::MoeActivation::SwiGlu;
     config.gate_up_layout = ops::MoeGateUpLayout::Concatenated;
-    check(ops::sparse_moe_prompts_only(generic), "the NVFP4 layer is not one taken by phase");
+    check(ops::sparse_moe_wide_only(generic), "the NVFP4 layer is not one taken by width");
 
-    const ex::FfnParameters by_phase = ex::GenericMoeParameters{generic, config, sparse};
-    const ex::FfnParameters rounds   = ex::GenericMoeParameters{generic, config, std::nullopt};
+    const ex::FfnParameters by_width = ex::GenericMoeParameters{generic, config, sparse};
+    const ex::FfnParameters narrow   = ex::GenericMoeParameters{generic, config, std::nullopt};
     const ex::FfnParameters fused    = sparse;
 
     const auto execution      = context.execution_view();
     const cudaStream_t stream = execution.stream;
     for (const bool prefill : {true, false}) {
         const ops::ScopedPrefillRoutes phase(prefill);
-        const ex::FfnParameters& path = prefill ? fused : rounds;
-        check(ex::ffn_workspace_bytes(by_phase, 1, 1024) == ex::ffn_workspace_bytes(path, 1, 1024),
-              std::string(prefill ? "a prompt's" : "a round's") +
-                  " workspace is not its own path's");
-        for (const std::int32_t tokens : {1, 2, 3, 8, 16, 17, 40, 64, 300}) {
+        const std::int32_t from = ops::sparse_moe_prompt_kernels_from(QType::NVFP4, QType::NVFP4);
+        check(prefill ? from == 1 : from > 8, "the first width of SparseMoe's prompt kernels");
+        const auto bytes = [](const ex::FfnParameters& p, std::int32_t first, std::int32_t last) {
+            return ex::ffn_workspace_bytes(p, first, last);
+        };
+        check(bytes(by_width, from, 1024) == bytes(fused, from, 1024),
+              "the wide calls' workspace is not SparseMoe's");
+        if (!prefill) {
+            check(bytes(by_width, 1, from - 1) == bytes(narrow, 1, from - 1),
+                  "the narrow calls' workspace is not the generic Op's");
+            check(bytes(by_width, 1, 1024) ==
+                      std::max(bytes(narrow, 1, from - 1), bytes(fused, from, 1024)),
+                  "the workspace of all widths is not the larger of the two paths'");
+        }
+        for (const std::int32_t tokens : {1, 2, 3, 8, 12, 13, 16, 17, 40, 64, 300}) {
+            const bool sparse             = tokens >= from;
+            const ex::FfnParameters& path = sparse ? fused : narrow;
             const std::string label =
                 std::string(prefill ? "prompt" : "round") + " T=" + std::to_string(tokens);
             const auto values   = static_cast<std::size_t>(tokens) * kHidden;
@@ -215,13 +227,12 @@ void run(DeviceContext& context) {
             };
             for (const bool store : {false, true}) {
                 const auto want = call(path, store, false);
-                check(call(by_phase, store, false) == want,
+                check(call(by_width, store, false) == want,
                       label + ": the call's bytes are not its path's");
-                check(call(by_phase, store, true) == want,
+                check(call(by_width, store, true) == want,
                       label + ": a graph's replay differs from the eager call");
                 if (!store) { continue; }
-                const double apart =
-                    relative_l2(call(prefill ? rounds : fused, store, false), want);
+                const double apart = relative_l2(call(sparse ? narrow : fused, store, false), want);
                 std::printf("  %s: the paths are %.4f apart\n", label.c_str(), apart);
                 check(apart < 0.35, label + ": the two paths do not read the same rows");
             }
@@ -248,6 +259,6 @@ int main() {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;
     }
-    std::cout << (failures == 0 ? "OK" : "FAIL") << " moe by phase\n";
+    std::cout << (failures == 0 ? "OK" : "FAIL") << " moe by width\n";
     return failures == 0 ? 0 : 1;
 }

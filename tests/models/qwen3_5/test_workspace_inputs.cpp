@@ -218,14 +218,14 @@ public:
         const auto shared_down = d_.one(f_.shared.value_or(f_.linear), h, s);
         auto generic = ops::prepare_moe_weights(router, score, gate_up, down, shared[0], shared[1],
                                                 shared_down);
-        // --moe-path auto: SparseMoe where it runs the layer, for the prompt alone where the
-        // rounds stay on the generic Op (Prepare::ffn).
-        std::optional<ops::SparseMoeWeights> prompt;
+        // --moe-path auto: SparseMoe where it runs the layer, for its wide calls alone where
+        // the narrow rounds stay on the generic Op (Prepare::ffn).
+        std::optional<ops::SparseMoeWeights> wide;
         if (m.num_experts_per_tok == 8 && ops::sparse_moe_admits(generic)) {
             auto fused = ops::prepare_sparse_moe_weights(router, score, gate_up, down, shared[0],
                                                          shared[1], shared_down);
-            if (!ops::sparse_moe_prompts_only(generic)) { return fused; }
-            prompt = std::move(fused);
+            if (!ops::sparse_moe_wide_only(generic)) { return fused; }
+            wide = std::move(fused);
         }
         ops::MoeConfig config;
         config.top_k          = static_cast<std::int32_t>(m.num_experts_per_tok);
@@ -233,7 +233,7 @@ public:
         config.renormalize    = true;
         config.activation     = ops::MoeActivation::SwiGlu;
         config.gate_up_layout = ops::MoeGateUpLayout::Concatenated;
-        return ex::GenericMoeParameters{std::move(generic), config, std::move(prompt)};
+        return ex::GenericMoeParameters{std::move(generic), config, std::move(wide)};
     }
 
     ex::BlockParameters block(qwen::MixerKind kind) {
@@ -866,7 +866,7 @@ std::string forms(const ex::TextParameters& text) {
     const auto& ffn     = text.layers.front().ffn;
     const auto* generic = std::get_if<ex::GenericMoeParameters>(&ffn);
     const char* f       = std::holds_alternative<ops::SparseMoeWeights>(ffn) ? "sparse moe"
-                          : generic != nullptr && generic->prompt            ? "moe by phase"
+                          : generic != nullptr && generic->wide              ? "moe by width"
                           : generic != nullptr                               ? "generic moe"
                           : std::get<ex::DenseParameters>(ffn).split_gate_up ? "dense split"
                                                                              : "dense";
@@ -1711,22 +1711,22 @@ void qwen4(const DeviceClass& device, const Layout& layout, const std::string& n
     }
 }
 
-// Qwen's NVFP4 experts by phase (GenericMoeParameters::prompt): a prompt's arena is SparseMoe's
-// alone, a round's the generic Op's, and the start takes no more than the wider of the two paths.
-void moe_by_phase(const DeviceClass& device, const Layout& layout) {
+// Qwen's NVFP4 experts by the width of the call (GenericMoeParameters::wide): a prompt's arena is
+// SparseMoe's alone, and the start takes no more than the wider of the two paths.
+void moe_by_width(const DeviceClass& device, const Layout& layout) {
     const ScopedDeviceClass substitute(device);
     const qwen::Config config      = qwen36_35b_a3b();
     constexpr std::int32_t kTokens = 240000;
     Forms forms_of(config, layout, std::uintptr_t{1} << 40);
     const ex::TextParameters text = forms_of.text();
     const ex::MtpParameters mtp   = forms_of.mtp();
-    const std::string want        = ops::detail::kNativeNvfp4 ? "moe by phase" : "generic moe";
+    const std::string want        = ops::detail::kNativeNvfp4 ? "moe by width" : "generic moe";
     check(forms(text) == "single/single/single/" + want, "NVFP4 experts: " + forms(text));
     if (!ops::detail::kNativeNvfp4) { return; }
     const auto on_one_path = [](const ex::FfnParameters& ffn, bool fused) -> ex::FfnParameters {
         auto form = std::get<ex::GenericMoeParameters>(ffn);
-        if (fused) { return *form.prompt; }
-        form.prompt.reset();
+        if (fused) { return *form.wide; }
+        form.wide.reset();
         return form;
     };
     for (const std::uint32_t streams : {1U, 4U, 8U}) {
@@ -1747,9 +1747,9 @@ void moe_by_phase(const DeviceClass& device, const Layout& layout) {
                                                  .proposal      = nullptr},
                                                 plan);
         };
-        const auto by_phase = arenas(std::nullopt), sparse = arenas(true), generic = arenas(false);
+        const auto by_width = arenas(std::nullopt), sparse = arenas(true), generic = arenas(false);
         const std::string name = "NVFP4 experts, " + std::to_string(streams) + " streams";
-        std::cout << name << "\n  by phase: " << bytes(by_phase)
+        std::cout << name << "\n  by width: " << bytes(by_width)
                   << "\n  SparseMoe: " << bytes(sparse) << "\n  generic: " << bytes(generic)
                   << '\n';
         const auto moe_region = [](const detail::WorkspacePlan& p) {
@@ -1759,16 +1759,15 @@ void moe_by_phase(const DeviceClass& device, const Layout& layout) {
             }
             return widest;
         };
-        std::cout << "  a prompt's MoE region: " << moe_region(by_phase) << ", SparseMoe "
+        std::cout << "  a prompt's MoE region: " << moe_region(by_width) << ", SparseMoe "
                   << moe_region(sparse) << ", generic " << moe_region(generic) << '\n';
-        check(moe_region(by_phase) == moe_region(sparse) &&
-                  moe_region(by_phase) != moe_region(generic) &&
-                  by_phase.text_prefill == sparse.text_prefill,
+        check(moe_region(by_width) == moe_region(sparse) &&
+                  moe_region(by_width) != moe_region(generic) &&
+                  by_width.text_prefill == sparse.text_prefill,
               name + ": a prompt's arena is not SparseMoe's");
-        check(by_phase.ordinary_round == generic.ordinary_round &&
-                  by_phase.mtp_round == generic.mtp_round,
-              name + ": the rounds' arenas are not the generic Op's");
-        check(by_phase.capacity <= std::max(sparse.capacity, generic.capacity),
+        check(by_width.ordinary_round == generic.ordinary_round,
+              name + ": the plain steps' arena is not the generic Op's");
+        check(by_width.capacity <= std::max(sparse.capacity, generic.capacity),
               name + ": two paths take more than the wider one");
     }
 }
@@ -1835,7 +1834,7 @@ int main() {
         };
         for (const Case& k : cases) { run(k); }
         every_board(cases);
-        moe_by_phase(rtx5090, nvfp4_experts);
+        moe_by_width(rtx5090, nvfp4_experts);
         // Qwen4-35B-A3B on the RTX 4090 of #1386's measurement (128 SMs, 72 MiB L2): a
         // converter's Q8 packing (SparseMoe) and a GGUF's (one tensor a parent, K-quant experts).
         const DeviceClass rtx4090 = board(0x2684, 8, 9, 128, 72);

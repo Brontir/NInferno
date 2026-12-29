@@ -41,13 +41,13 @@ struct DenseParameters {
 };
 
 // A MoE layer on the generic moe Op: one SparseMoe does not admit (a GGUF's K-/i-quant expert
-// banks, another geometry), or one that both read, by phase.
+// banks, another geometry), or one that both read, by the width of the call.
 struct GenericMoeParameters {
     ops::MoeWeights weights;
     ops::MoeConfig config;
-    // The same stored banks as SparseMoe takes them (views, no second copy): a prompt's calls (the
-    // prefill route profile) run there, the rounds on the generic Op.
-    std::optional<ops::SparseMoeWeights> prompt;
+    // The same stored banks as SparseMoe takes them (views, no second copy), for the calls its
+    // prompt's kernels take (ops::sparse_moe_prompt_kernels_from).
+    std::optional<ops::SparseMoeWeights> wide;
 };
 
 using FfnParameters = std::variant<DenseParameters, ops::SparseMoeWeights, GenericMoeParameters>;
