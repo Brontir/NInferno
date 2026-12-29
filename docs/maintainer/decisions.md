@@ -11904,3 +11904,30 @@ An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 reques
 **What the audit of early launches found.** The compact Q4_K and Q5_K Store (#2190) reads the token count for the address of x before it waits: a host argument, listed in `tools/pdl_prewait_loads.txt` now.
 
 **What would reverse it.** A served model that loses more than 1 % with one of them: each has its own dispatch condition, which can go alone.
+
+## 280. Inkling 2 drafts with a DFlash2 drafter: 1.9x at one request, 1.4 to 1.5x at eight (29.12, two boards)
+
+**Question.** Inkling-2-Mini ran without drafts: its layers keep convolution histories, and a round whose drafts are refused has to have the history as it was behind the last accepted token. Basalt drafts for it with `incoai/Inkling-2-Mini-DFlash2`.
+
+**Decision.**
+
+- *The history is a ring by absolute position*, as wide as the widest verify and three more (16 rows at seven drafts), in BF16 for FP32. A call at position p reads p - 3 .. p - 1 and leaves its own inputs behind, so nothing is undone after a round: the next one begins behind the accepted tokens and writes over the refused ones.
+- *The rounds are Muse Glimmer 1.5's.* What was the dense family's (`dense/dflash.cpp`) is `speculation::BlockRounds`, and a family gives its side of a round as a `speculation::BlockTarget`.
+- *The drafter's features* are the inputs of visits 5, 23 and 41 and the final-normed hidden, as SGLang's Inkling 2 captures them. The converter, the plan and the loader count a looped model's visits, not its layers.
+- *The selector's soft cap* of 30 lies over a candidate's corrected score (`selector_softcap_mode: after_correction`), a field of the drafter's config here.
+- The sparse acceptance step takes any vocabulary; it had a list of two.
+
+**Measured.** Forty ordinary questions, tokens a second a request, UD-Q4_K_M, seven drafts, the plain servers before and after:
+
+| board | requests | plain | drafted | |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 1 | 186.3 | 352.6 | 1.89x |
+| RTX 5090 | 4 | 116.8 | 179.4 | 1.54x |
+| RTX 5090 | 8 | 86.1 | 120.8 | 1.40x |
+| RTX 4090 | 1 | 131.9 | 250.2 | 1.90x |
+| RTX 4090 | 4 | 78.6 | 118.6 | 1.51x |
+| RTX 4090 | 8 | 56.5 | 84.1 | 1.49x |
+
+A round gives 3.56 tokens: mathematics 2.8 times the plain speed, code 1.9, prose 1.6. The author reports 3.9 to 5.0 tokens a round on benchmark prompts. The drafter costs 17,000 to 30,000 tokens of the automatic context.
+
+**What would reverse it.** A quantization of Inkling whose drafts are refused more often: the watchdog's floor (1.83 tokens a round on an RTX 5090) then ends the drafting by itself.
