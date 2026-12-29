@@ -1639,19 +1639,31 @@ private:
         }
         setup.finish();
         // Beside running answers a chunk is as short as keeps them going.
-        std::uint32_t widest = 0;
-        if (answer_share_ != 0 && request->admitted_begin &&
-            !scheduler_.build_round_membership(slots_, max_concurrency_).empty()) {
-            widest = beside_chunk_tokens(resources_.cost_model(),
-                                         request->admitted_begin->reused_prompt_tokens +
-                                             request->computed_prompt_tokens,
-                                         instance_.program->prefill_chunk());
-        }
+        const bool beside = answer_share_ != 0 && !scheduler_.concurrent_prefill() &&
+                            !scheduler_.build_round_membership(slots_, max_concurrency_).empty();
+        const std::uint32_t widest =
+            beside ? beside_chunk_tokens(instance_.program->prefill_chunk(), prompt_token_ns_) : 0;
+        const auto unit_started = std::chrono::steady_clock::now();
         ProgramCallScope program_call(*this);
         const std::array<std::uint32_t, 1> prefill_lanes{lane};
         UnitMasks masks(*this, prefill_lanes);
         auto progress = instance_.program->advance_prefill(
             *request->sequence, &program_call.failed_timing(), masks.source(), widest);
+        const auto unit_ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
+                                                                 unit_started)
+                .count());
+        if (progress.work.tokens >= kBesideChunkTokens && progress.work.vision_items == 0) {
+            prompt_token_ns_ = unit_ns / progress.work.tokens;
+        }
+        // Nothing is owed after a prompt's last chunk: its request decodes with the rest.
+        answers_owed_ns_ = 0;
+        if (beside) {
+            request->beside_answers_ns += unit_ns;
+            if (!progress.complete && request->beside_answers_ns > kPromptHeadStartNs) {
+                answers_owed_ns_ = answer_share_credit(unit_ns, answer_share_);
+            }
+        }
         program_call.finish(progress.timing);
         vision_handoff_lane_ =
             progress.holds_vision_handoff ? std::optional<std::uint32_t>(lane) : std::nullopt;
@@ -2672,29 +2684,23 @@ private:
                 }
                 const ExecutionAction action = scheduler_.choose_execution(
                     !membership.empty(), prefill_runnable, previous_unit_was_decode,
-                    decode_credit > 0);
+                    scheduler_.concurrent_prefill() ? decode_credit > 0 : answers_owed_ns_ > 0);
                 if (action == ExecutionAction::Prefill) {
                     set_host_work_class(HostWorkClass::Prefill);
                     finish_engine_phase(boundary, EngineHostPhase::Boundary);
                     const PrefillWork processed = run_prefill_step(cancelled_at_unit_start);
-                    std::uint32_t prefilling = 0;
-                    for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
-                        prefilling += scheduler_.owns_prefill_lane(lane) ? 1U : 0U;
-                    }
-                    const std::uint64_t unit_ns =
-                        prefill_unit_ns(resources_.cost_model(), processed);
                     if (scheduler_.concurrent_prefill()) {
+                        std::uint32_t prefilling = 0;
+                        for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
+                            prefilling += scheduler_.owns_prefill_lane(lane) ? 1U : 0U;
+                        }
                         decode_credit = fair_decode_credit(
-                            unit_ns,
+                            prefill_unit_ns(resources_.cost_model(), processed),
                             static_cast<std::uint32_t>(
                                 scheduler_.build_round_membership(slots_, max_concurrency_)
                                     .lane_span()
                                     .size()),
                             std::max(prefilling, 1U));
-                    } else {
-                        // Nothing after a prompt's last chunk: its request decodes with the rest.
-                        decode_credit =
-                            prefilling != 0 ? answer_share_credit(unit_ns, answer_share_) : 0;
                     }
                     previous_unit_was_decode = false;
                     continue;
@@ -2718,8 +2724,14 @@ private:
                         1, decode_round_ns(resources_.cost_model().prefill,
                                            instance_.decode_round_shape,
                                            std::span<const std::uint64_t>(contexts.data(), lanes)));
+                    const auto round_started = std::chrono::steady_clock::now();
                     run_decode_round(membership, cancelled_at_unit_start);
                     decode_credit -= std::min(decode_credit, round_ns);
+                    const auto took = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - round_started)
+                            .count());
+                    answers_owed_ns_ -= std::min(answers_owed_ns_, took);
                     previous_unit_was_decode = true;
                     continue;
                 }
@@ -2821,6 +2833,8 @@ private:
     const std::uint32_t max_context_;
     const std::uint32_t max_concurrency_;
     const std::uint32_t answer_share_; // percent of the GPU beside a prompt (EngineOptions)
+    std::uint64_t prompt_token_ns_ = 0; // of the last wide prefill unit, as timed
+    std::uint64_t answers_owed_ns_ = 0; // decode owed before the prompt's next chunk
     const std::size_t max_outstanding_;
     const std::chrono::milliseconds pending_timeout_;
     const bool kv_lease_;

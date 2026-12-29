@@ -167,20 +167,19 @@ int main() {
               answer_share_credit(80'000'000, 0) == 0 &&
               answer_share_credit(1'000, 100) == answer_share_credit(1'000, kMaximumAnswerShare),
           "the answers' share of a chunk changed");
-    const auto unit_ns = [&](std::uint64_t start, std::uint32_t tokens) {
-        return prefill_unit_ns(model, make_prefill_work(start, tokens, 0, 0, tokens));
-    };
     for (const std::uint32_t chunk : {128U, 1024U, 1408U, 2048U, 4096U, 8192U}) {
-        for (const std::uint64_t start : {0ULL, 4096ULL, 262'144ULL}) {
-            const std::uint32_t beside = beside_chunk_tokens(model, start, chunk);
+        for (const std::uint64_t token_ns : {0ULL, 31'000ULL, 64'000ULL, 1'000'000ULL}) {
+            const std::uint32_t beside = beside_chunk_tokens(chunk, token_ns);
             check(beside % 128 == 0 && beside <= chunk &&
                       beside >= std::min(chunk, kBesideChunkTokens) &&
-                      (unit_ns(start, beside) <= kBesideChunkNs || beside / 2 < kBesideChunkTokens),
+                      (beside * token_ns <= kBesideChunkNs || beside / 2 < kBesideChunkTokens),
                   "a chunk beside answers has the wrong width");
-            check(beside == chunk || unit_ns(start, 2 * beside) > kBesideChunkNs,
+            check(beside == chunk || 2 * beside * token_ns > kBesideChunkNs,
                   "a chunk beside answers is narrower than it has to be");
         }
     }
+    check(beside_chunk_tokens(4096, 31'000) == 4096 && beside_chunk_tokens(4096, 64'000) == 2048,
+          "the chunk of an RTX 5090 or 4090 beside answers changed");
 
     std::cout << (failures ? "FAIL" : "OK") << " interleave_cost\n";
     return failures ? 1 : 0;
