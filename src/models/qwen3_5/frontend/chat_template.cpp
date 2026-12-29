@@ -513,6 +513,7 @@ RenderedChat CompiledChatTemplate::render_once(const std::vector<ChatMessage>& m
     std::vector<std::string> control_variables;
     for (const auto& item : special_tokens_.items()) control_variables.push_back(item.key());
     text::TemplateRenderOptions execution{
+        .timestamp         = options.timestamp,
         .checkpoint        = [&] { check_preparation_control(control, "chat template"); },
         .regions           = regions,
         .control_variables = control_variables,

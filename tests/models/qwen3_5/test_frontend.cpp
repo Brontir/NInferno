@@ -5,6 +5,7 @@
 #include "models/qwen3_5/frontend/resources.h"
 
 #include "models/qwen3_5/frontend/chat_template.h"
+#include "models/qwen3_5/frontend/conversation_dates.h"
 #include "models/qwen3_5/frontend/digest.h"
 #include "models/qwen3_5/frontend/media_cache.h"
 #include "models/qwen3_5/frontend/processor.h"
@@ -2870,6 +2871,34 @@ int test_harmony_analysis_ending_in_a_quotation() {
                  "an analysis ending in a quotation kept the answer");
 }
 
+// A template's date is the day the conversation began: past midnight the prompt keeps its prefix.
+int test_conversation_dates() {
+    constexpr std::time_t kDay = 24 * 60 * 60;
+    const auto clock           = fi::CompiledChatTemplate::resolve(
+        "Today is {{ strftime_now('%Y-%m-%d') }}."
+                  "{%- for m in messages -%}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n"
+                  "{%- endfor -%}{%- if add_generation_prompt -%}<|im_start|>assistant\n{%- endif -%}");
+    fi::ConversationDates dates;
+    const auto rendered = [&](const std::vector<fi::ChatMessage>& messages, std::time_t now) {
+        return clock.render(messages, {.timestamp = dates.began(messages, now)}).text;
+    };
+    std::vector<fi::ChatMessage> talk{chat_message(ninferno::ChatRole::System, "be brief"),
+                                      chat_message(ninferno::ChatRole::User, "hi")};
+    const std::vector<fi::ChatMessage> opening = talk;
+    const std::string first                    = rendered(talk, 10 * kDay);
+    talk.push_back(chat_message(ninferno::ChatRole::Assistant, "hello"));
+    talk.push_back(chat_message(ninferno::ChatRole::User, "more"));
+    int failures = check(rendered(talk, 11 * kDay).starts_with(first),
+                         "the date changed inside a conversation");
+    failures += check(!rendered(opening, 12 * kDay).starts_with(first),
+                      "a new conversation got the date of an older one");
+    talk[1] = chat_message(ninferno::ChatRole::User, "another");
+    failures += check(dates.began(talk, 13 * kDay) == 13 * kDay &&
+                          dates.began(talk, 14 * kDay) == 13 * kDay,
+                      "a conversation first seen in its middle has no date of its own");
+    return failures;
+}
+
 // Muse Glimmer 1.5 addresses what it tells the user between its calls "to=commentary" and its
 // answer "to=user", a message each: the text reaches the client without their headers, and the
 // calls between them stay calls.
@@ -4644,6 +4673,7 @@ int main() {
     failures += test_steering_after_tool_result_keeps_the_prefix();
     failures += test_none_gemma_channel_head_token();
     failures += test_commentary_messages();
+    failures += test_conversation_dates();
     failures += test_harmony_analysis_ending_in_a_quotation();
     failures += test_none_harmony_header_steer();
     failures += test_explicit_leading_instruction_cache_boundary();
