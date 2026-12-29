@@ -54,7 +54,8 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void fp8_a16_sl
     };
 
     static_assert(sizeof(SharedStorage) == Schedule::kSharedBytes);
-    auto& shared = *reinterpret_cast<SharedStorage*>(fp8_shared_storage<Schedule::kSharedBytes>());
+    auto& shared =
+        *reinterpret_cast<SharedStorage*>(fp8_shared_storage<Schedule::kSharedBytes, Scale>());
     auto& code_shared = shared.staging.codes;
     auto& x_shared    = shared.staging.activations;
 

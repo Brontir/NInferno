@@ -41,7 +41,7 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
     constexpr int BK        = Schedule::kBlockK;
     constexpr int S         = Schedule::kStages;
     constexpr int THREADS   = Schedule::kThreads;
-    auto* shared_raw        = fp8_shared_storage<fp8_mma_shared_bytes<Schedule, Epilogue>>();
+    auto* shared_raw        = fp8_shared_storage<fp8_mma_shared_bytes<Schedule, Epilogue>, Scale>();
     auto* activation_shared = reinterpret_cast<std::uint8_t*>(shared_raw);
     auto* weight_shared     = activation_shared + S * BM * BK;
 
