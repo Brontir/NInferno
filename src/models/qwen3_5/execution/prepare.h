@@ -144,19 +144,28 @@ public:
                  std::any_of(down.begin(), down.end(), held) ||
                  held(model_.input(moe.shared.gate)) || held(model_.input(moe.shared.up)) ||
                  held(model_.input(moe.shared.down)));
-            // --moe-path (ops/route_pins.h): auto takes SparseMoe where it runs the layer, generic
-            // never, fused refuses a layer it cannot run.
+            // --moe-path (ops/route_pins.h): auto takes SparseMoe where it runs the layer, for the
+            // prompt and the wide rounds alone where the generic Op runs the narrow ones faster;
+            // generic never; fused for every call, and refuses a layer it cannot run.
             const bool fused_ready = top_k == 8 && !a4_held && ops::sparse_moe_admits(generic);
             const std::string why_not =
                 top_k != 8 ? "top-k " + std::to_string(top_k) + ", SparseMoe takes 8"
                 : a4_held  ? "the NVFP4 experts are held above four-bit activations "
                              "(--activations int8 or exact), SparseMoe encodes its prefill in four"
                            : "SparseMoe does not read these experts' format or shape";
+            std::optional<ops::SparseMoeWeights> wide;
             if (ops::moe_takes_fused(fused_ready, why_not, note_)) {
-                return ops::prepare_sparse_moe_weights(
+                auto fused = ops::prepare_sparse_moe_weights(
                     model_.input(moe.router), model_.input(moe.shared_score), gate_up, down,
                     model_.input(moe.shared.gate), model_.input(moe.shared.up),
                     model_.input(moe.shared.down));
+                // Experts in host memory (--expert-offload) stay on one path: the generic Op reads
+                // them through its cache, which holds no NVFP4 bank (ops::moe_expert_plane_bytes).
+                const bool by_width = ops::route_pins().moe == MoePath::Auto &&
+                                      ops::sparse_moe_wide_only(generic) &&
+                                      !model_.options().experts_mapped;
+                if (!by_width) { return fused; }
+                wide = std::move(fused);
             }
             // Qwen3.5-MoE routing: softmax over every expert, top-k renormalized, SwiGLU experts
             // with gate rows before up rows, the shared expert behind sigmoid(shared_score . x).
@@ -166,7 +175,7 @@ public:
             config.renormalize    = true;
             config.activation     = ops::MoeActivation::SwiGlu;
             config.gate_up_layout = ops::MoeGateUpLayout::Concatenated;
-            return GenericMoeParameters{std::move(generic), config};
+            return GenericMoeParameters{std::move(generic), config, std::move(wide)};
         });
     }
 

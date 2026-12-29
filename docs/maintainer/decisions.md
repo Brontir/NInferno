@@ -11883,6 +11883,16 @@ Against the MTP of an automatic start, forty ordinary questions, one request, to
 
 Qwen3.5-9B on the RTX 4070 Ti Super stays where it was (231.5): its floor ends the chains where the fixed depth does.
 
+**Side drafts fill the verify.** A window as deep as its chain left them no column, and Gemma 4 26B lost by it: with fixed chains of five a prose answer had nine rounds mended by a side draft, with chains that stop one, at any floor. A chain stops where the drafter is in doubt, which is where its next choices are worth a column, and up to eight columns a verify runs on the same tiles. So where the family has side drafts the verify of a chain that stopped holds eight columns (`kNarrowColumns`). RTX 4090, one request, forty questions, tokens a second:
+
+| model | fixed chains | stopping | stopping, filled |
+|---|---:|---:|---:|
+| gemma-4-26B-A4B UD-Q4_K_XL | 459.3 | 451.1 | 459.8 |
+| gemma-4-26B-A4B UD-IQ3_XXS | 575.9 | 560.8 | 572.8 |
+| gemma-4-12B Q4_K_M (RTX 4070 Ti Super) | 264.3 | 265.7 | 266.2 |
+
+Ten columns (450.4 on the first) lose again: past eight the calls change their tiles. Qwen4 has no side drafts and keeps its windows.
+
 **The trap.** At four requests, where no chain stops itself, Qwen4 lost 2 % on the RTX 3090, 4090 and 5090. The graphs of one-row launches hold conditional parts. When a launch skips a part that has not run since its graph was instantiated or updated, the driver stays in the slow state of an upload that is not launched: a small kernel, anywhere in the process, takes 1.13 us instead of 0.86 until the part runs once. The round of 995 kernels took 11.97 ms instead of 11.77. So the first launch after either runs every part, and the chains end where they would have (`DecodeGraphExecutable::parts_unrun`). The RTX 3090 then ran four requests at 168.7 with `auto` and 169.0 with `off`.
 
 **What would reverse it.** A drafter whose probabilities do not say how often it is right: its chains would stop in the wrong places, and a fixed depth would win on the forty questions.
@@ -12232,3 +12242,27 @@ It doubles on the RTX 4090, more than the quarter the proposal allowed. The like
 **Left.** Thirteen of the file's 208 FP8 matrices have multipliers that are BF16 values, and the converter stores those as `row_bf16`. Nine layers so hold both words among their input projections, are no single parent, and stay on the generic path: 12 % of the busy time of a prompt now. A converter that widens a lone word to its siblings' would lose nothing by it.
 
 **What would reverse it.** A generic register MMA with E4M3 activations that matches these kernels, a model whose code drafts measurably shorter chains on Ada after a prompt with E4M3 activations, or a judgement that a third more prompt speed there is not worth twice the divergence.
+
+## 286. An NVFP4 MoE layer of Qwen takes its path by the width of the call (#2136) (29.12, one board live, two in the op bench)
+
+**Question.** An automatic start ran Qwen4-35B-A3B NVFP4 on SparseMoe, the generic MoE decoded 5 to 9 % faster, and SparseMoe read a prompt 28 % faster. Both read the same stored banks, so a choice by the call costs no weight memory. By phase it is not right: on today's master the generic path is ahead at one request (559.6 against 519.0 tokens a second) and behind at four (275.1 against 283.7).
+
+**Decision.** A layer both paths read holds two views of its banks (`GenericMoeParameters::wide`). SparseMoe runs the calls its prompt's kernels take, those with four-bit activations: every call of a prompt, and a round from 13 columns on (`sparse_moe_prompt_kernels_from`, its own frontier, no new number). The generic Op runs the narrower rounds, on 16-bit activations as SparseMoe did there. Only the NVFP4 profile (`sparse_moe_wide_only`). `--moe-path fused` and `generic` pin one path for every call.
+
+**Measured.** RTX 5090, `kenwaylabs/Qwen4-35B-A3B-NVFP4`, one binary, SparseMoe alone -> by width, two servers each in turn, forty ordinary questions, tokens a second a request:
+
+| requests | all | thinking | code | mathematics | prose |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 532.4 -> 561.1 (+5.4 %) | +0.7 % | +3.9 % | +5.9 % | +6.5 % |
+| 2 | 388.5 -> 423.3 (+8.9 %) | +9.4 % | +8.6 % | +8.5 % | +9.1 % |
+| 3 | 306.5 -> 330.7 (+7.9 %) | +8.3 % | +6.6 % | +4.2 % | +9.8 % |
+| 4 | 278.9 -> 281.7 (+1.0 %) | +3.3 % | +0.4 % | 0.0 % | +1.5 % |
+| 8 | 188.4 -> 188.5 (+0.1 %) | -2.5 % | +0.6 % | 0.0 % | 0.0 % |
+
+"Thinking" is two questions; at eight requests SparseMoe's own two runs of them lie 5 % apart. The first token at 327 to 37,230 tokens of prompt is the same within 0.5 % (28.1K tokens a second at 16.7K). The start's context is the same: 741,440 tokens at one request, 710,016 at eight.
+
+Without speculation: +1.5 % at one row, -0.2 % at two, -1.1 % at three. An automatic start of this model runs no plain step at three rows.
+
+**The other formats stay.** In the op bench (`ninferno_sparse_moe_bench --path generic`, RTX 5090 and 5070 Ti) Q4/Q5, Q4/Q6 and Q8 banks lie the other way: SparseMoe is level or ahead in the narrowest rounds, and the generic Op, with eight-bit activations, takes 6 to 43 % less time at 24 to 64 columns and 5 to 36 % less in a prompt. Its activations are narrower than SparseMoe's there, and Ada, Ampere and Turing run these banks too: a question of its own. A GGUF's blocks and FP8 have the generic Op alone, Gemma 4 its own fused MoE. Experts in host memory stay on one path.
+
+**What would reverse it.** A served cell of an NVFP4 Qwen MoE that loses 1 % against `--moe-path fused`, twice, in the paired protocol.

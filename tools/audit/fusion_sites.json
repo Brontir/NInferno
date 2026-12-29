@@ -902,7 +902,7 @@
                         "function": "moe_takes_fused"
                     },
                     "rule_today":
-                        "moe_takes_fused(fused_ready, why_not): Auto takes the fused kernels when the layer is ready for them; --moe-path generic or fused pins either (fused on a layer that cannot run it throws). Callers: qwen3_5 parameters.cpp, gemma4 load_target.cpp.",
+                        "moe_takes_fused(fused_ready, why_not): Auto takes the fused kernels when the layer is ready for them; --moe-path generic or fused pins either (fused on a layer that cannot run it throws). Callers: qwen3_5 prepare.h, gemma4 load_target.cpp. Under Auto qwen3_5 runs an NVFP4 layer by the width of the call (sparse_moe_wide_only): a prompt and the rounds SparseMoe's prompt kernels take on the fused kernels, the narrower rounds on the generic MoE.",
                     "alternatives": [
                         "sparse/fused MoE kernels",
                         "generic MoE"

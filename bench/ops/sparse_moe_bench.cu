@@ -2,9 +2,11 @@
 //
 // The benchmark deliberately knows nothing about decode, small-T, prefill,
 // private plans, or kernel candidates. Production dispatch remains entirely
-// behind ninferno::ops::sparse_moe().
+// behind ninferno::ops::sparse_moe(). --path generic times the same layer, routing and inputs on
+// the generic MoE Op (ninferno::ops::moe()), which reads the same stored banks.
 
 #include "core/weight.h"
+#include "ninferno/ops/moe.h"
 #include "ninferno/ops/sparse_moe.h"
 
 #include "core/device.h"
@@ -82,6 +84,7 @@ struct Options {
     int warmup                      = 5;
     int repeat                      = 50;
     std::uint64_t flush_bytes       = kDefaultFlushBytes;
+    bool generic                    = false;
     std::string csv_out;
 };
 
@@ -309,6 +312,7 @@ void usage(const char* argv0) {
                  "  --tokens T                       Exact token extent (default 1).\n"
                  "  --sweep START:END[:STEP]         Public token-extent sweep.\n"
                  "  --distribution trace-like|independent|same\n"
+                 "  --path fused|generic             SparseMoe (default) or the generic MoE Op.\n"
                  "  --seed N                         Fixture seed.\n\n"
                  "Measurement:\n"
                  "  --execution graph|eager|both     Default graph.\n"
@@ -362,6 +366,12 @@ Options parse_options(int argc, char** argv) {
                 throw std::invalid_argument("flush-mib is out of range");
             }
             options.flush_bytes = mib << 20;
+        } else if (argument == "--path") {
+            const std::string_view path = next("path");
+            if (path != "fused" && path != "generic") {
+                throw std::invalid_argument("--path must be fused or generic");
+            }
+            options.generic = path == "generic";
         } else if (argument == "--csv-out") {
             options.csv_out = next("CSV output path");
         } else if (argument == "--help" || argument == "-h") {
@@ -569,10 +579,32 @@ public:
             shared_gate_.weight,
             shared_down_.weight,
         };
+        // The same banks as the generic Op takes them (Qwen's routing: softmax over every expert,
+        // the top 8 renormalized).
+        generic_.router         = dense_weight(router_.p, kExperts, kHidden);
+        generic_.shared_gate    = dense_weight(static_cast<std::uint8_t*>(router_.p) +
+                                                   static_cast<std::size_t>(kExperts) * kHidden * 2,
+                                               1, kHidden);
+        generic_.gate_up        = routed_gate_.weight;
+        generic_.down           = routed_down_.weight;
+        generic_.shared_gate_up = shared_gate_.weight;
+        generic_.shared_down    = shared_down_.weight;
+        generic_.expert_policy = generic_.shared_policy = profile == CodecProfile::Nvfp4
+                                                              ? ops::LinearPolicy::AllowA4
+                                                              : ops::LinearPolicy::AllowA8;
+        config_.top_k                                   = kTopK;
+        config_.scoring                                 = ops::MoeScoring::Softmax;
+        config_.renormalize                             = true;
+        config_.activation                              = ops::MoeActivation::SwiGlu;
+        config_.gate_up_layout                          = ops::MoeGateUpLayout::Concatenated;
         CUDA_CHECK(cudaDeviceSynchronize());
     }
 
     [[nodiscard]] const ops::SparseMoeWeights& weights() const noexcept { return weights_; }
+
+    [[nodiscard]] const ops::MoeWeights& generic() const noexcept { return generic_; }
+
+    [[nodiscard]] const ops::MoeConfig& config() const noexcept { return config_; }
 
     void flush(cudaStream_t stream) { bench::flush_l2(flush_, stream); }
 
@@ -584,20 +616,24 @@ private:
     bench::PackedQuantizedWeight shared_down_;
     bench::L2FlushBuffer flush_;
     ops::SparseMoeWeights weights_{};
+    ops::MoeWeights generic_{};
+    ops::MoeConfig config_{};
 };
 
 class BenchmarkState {
 public:
     BenchmarkState(BenchmarkWeights& fixture, CodecProfile profile, std::int32_t tokens,
                    ExpertDistribution distribution, std::uint32_t seed,
-                   DeviceExecutionView execution)
-        : fixture_(fixture), execution_(execution),
+                   DeviceExecutionView execution, bool generic)
+        : fixture_(fixture), execution_(execution), generic_(generic),
           route_pattern_(make_route_pattern(tokens, distribution, seed)),
           input_(static_cast<std::size_t>(tokens) * kHidden * 2),
           residual_(static_cast<std::size_t>(tokens) * kHidden * 2),
           destination_(static_cast<std::size_t>(tokens) * kHidden * 2),
-          workspace_bytes_(ops::sparse_moe_workspace_capacity_bytes(
-              gate_codec(profile), down_codec(profile), tokens, tokens)),
+          workspace_bytes_(generic ? ops::moe_workspace_bytes(fixture.generic(), fixture.config(),
+                                                              tokens, tokens)
+                                   : ops::sparse_moe_workspace_capacity_bytes(
+                                         gate_codec(profile), down_codec(profile), tokens, tokens)),
           workspace_(workspace_bytes_) {
         std::vector<std::uint16_t> input(static_cast<std::size_t>(tokens) * kHidden);
         std::vector<std::uint16_t> residual(static_cast<std::size_t>(tokens) * kHidden);
@@ -642,6 +678,11 @@ public:
     }
 
     void launch(cudaStream_t stream) {
+        if (generic_) {
+            ops::moe(x_, fixture_.generic(), fixture_.config(), ops::MoeEpilogue::AddResidual,
+                     destination_tensor_, workspace_, stream);
+            return;
+        }
         ops::sparse_moe(x_, fixture_.weights(), ops::SparseMoeEpilogue::AddResidual,
                         destination_tensor_, workspace_, execution_.on_stream(stream));
     }
@@ -649,6 +690,7 @@ public:
 private:
     BenchmarkWeights& fixture_;
     DeviceExecutionView execution_;
+    bool generic_;
     RoutePattern route_pattern_;
     DeviceBuffer input_;
     DeviceBuffer residual_;
@@ -772,7 +814,7 @@ std::vector<Result> run_point(BenchmarkWeights& fixture, CodecProfile profile, s
                               const Options& options, DeviceExecutionView device_execution) {
     const cudaStream_t stream = device_execution.stream;
     BenchmarkState state(fixture, profile, tokens, options.distribution, options.seed,
-                         device_execution);
+                         device_execution, options.generic);
 
     // Match the production graph lifecycle: materialize eagerly, capture from a
     // reset state, instantiate, then prime one replay before configured warmup.
