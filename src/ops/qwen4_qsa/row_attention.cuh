@@ -50,10 +50,10 @@ struct RowPartials {
     float* sum;
 };
 
-template <int Group>
+template <int Group, bool Whole>
 struct RowShared {
     static constexpr int kHeads  = Group > 8 ? 16 : 8;
-    static constexpr int kBlocks = kRowSplitTiles * kRowTileBlocks;
+    static constexpr int kBlocks = (Whole ? kRowMaxTiles : kRowSplitTiles) * kRowTileBlocks;
 
     union {
         std::int8_t query[kHeads * kRowDim];
@@ -352,6 +352,52 @@ struct RowSums {
     }
 };
 
+// A row's splits in one CTA: each warp folds the sums of its dimensions.
+template <class Sums>
+struct RowState {
+    float acc[Sums::kChunks][Sums::kHt][4]{};
+    RowFold folds[Sums::kHt][2];
+
+    __device__ __forceinline__ void take(Sums& sums, float scale_l2) {
+#pragma unroll
+        for (int h = 0; h < Sums::kHt; ++h)
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                const auto weights = folds[h][i].take(
+                    sums.top[h][i], row_over_keys<false>(sums.sum[h][i]), scale_l2);
+#pragma unroll
+                for (int d = 0; d < Sums::kChunks; ++d)
+#pragma unroll
+                    for (int e = i; e < 4; e += 2)
+                        acc[d][h][e] = weights(acc[d][h][e], sums.acc[d][h][e]);
+                sums.clear(h, i);
+            }
+    }
+
+    // gate and out: the row's values for this KV head.
+    template <int Group>
+    __device__ __forceinline__ void store(const Sums& sums, const __nv_bfloat16* gate,
+                                          __nv_bfloat16* out) const {
+        const int gid = sums.lane >> 2, lid = sums.lane & 3;
+#pragma unroll
+        for (int h = 0; h < Sums::kHt; ++h)
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                const int head = h * 8 + 2 * lid + i;
+                if (head >= Group) continue;
+                const float total   = folds[h][i].sum;
+                const float inverse = total > 0.0F ? 1.0F / total : 0.0F;
+#pragma unroll
+                for (int d = 0; d < Sums::kChunks; ++d) {
+                    const int o = head * kRowDim + (sums.part * Sums::kChunks + d) * 16 + 2 * gid;
+                    const __nv_bfloat162 y = row_output(acc[d][h][i], acc[d][h][2 + i], inverse,
+                                                        gate ? gate + o : nullptr);
+                    store_vec(out + o, load_vec<unsigned>(&y));
+                }
+            }
+    }
+};
+
 // A warp's heads [from, from + Own) of a row, rotated into the cache's basis and encoded as its
 // rows are.
 template <int Own>
@@ -386,17 +432,20 @@ __device__ __forceinline__ void row_pad_query(int thread, int threads, std::int8
     }
 }
 
-// Grid (KV heads, splits, rows): a CTA a split of a row.
-inline constexpr int kRowSplitWarps = 4;
+// Grid (KV heads, splits, rows); Whole: (KV heads, 1, rows), a CTA a row's every split. Four warps
+// lose less time to one tile's loads, two hold a Whole CTA's state in registers.
+template <bool Whole>
+inline constexpr int kRowWarps = Whole ? 2 : 4;
 
-template <int Group, int WordsPerLane = 0>
-__global__ void __launch_bounds__(kRowSplitWarps * 32, 4)
+template <int Group, bool Whole, int WordsPerLane = 0>
+__global__ void __launch_bounds__(kRowWarps<Whole> * 32, 4)
     qsa_row_kernel(const __nv_bfloat16* __restrict__ q, RowCache cache, RowsView rows,
                    const std::uint32_t* __restrict__ row_blocks, int words, RowPartials partials,
-                   float scale_l2) {
-    constexpr int Warps    = kRowSplitWarps;
+                   float scale_l2, const __nv_bfloat16* __restrict__ gate,
+                   __nv_bfloat16* __restrict__ out) {
+    constexpr int Warps    = kRowWarps<Whole>;
     constexpr int kThreads = Warps * 32, kQueryHeads = Group * kRowKvHeads;
-    using Shared = RowShared<Group>;
+    using Shared = RowShared<Group, Whole>;
     using Sums   = RowSums<Group, Warps>;
     extern __shared__ __align__(16) unsigned char row_smem[];
     Shared& s = *reinterpret_cast<Shared*>(row_smem);
@@ -425,7 +474,7 @@ __global__ void __launch_bounds__(kRowSplitWarps * 32, 4)
     if constexpr (WarpMap) {
         // A lane owns one word or two adjacent words. Scan their combined
         // counts to locate the owning lane of each selected pool.
-        static_assert(Shared::kBlocks == 32);
+        static_assert(!Whole && Shared::kBlocks == 32);
         const int word0  = lane * WordsPerLane;
         const unsigned x = word0 < words ? __ldg(bits + word0) : 0U;
         const unsigned y = WordsPerLane == 2 && word0 + 1 < words ? __ldg(bits + word0 + 1) : 0U;
@@ -516,10 +565,15 @@ __global__ void __launch_bounds__(kRowSplitWarps * 32, 4)
         place -= own;
 
         const int tiles = (count + kRowTileBlocks - 1) / kRowTileBlocks;
-        first           = min(tiles, split * kRowSplitTiles);
-        last            = min(tiles, first + kRowSplitTiles);
+        first           = Whole ? 0 : min(tiles, split * kRowSplitTiles);
+        last            = Whole ? tiles : min(tiles, first + kRowSplitTiles);
         if (first >= last) {
-            if (tid < Group) partials.maximum[partial + tid] = -CUDART_INF_F;
+            if constexpr (Whole) {
+                for (int e = tid; e < Group * kRowDim / 2; e += kThreads)
+                    reinterpret_cast<unsigned*>(out + output)[e] = 0U;
+            } else if (tid < Group) {
+                partials.maximum[partial + tid] = -CUDART_INF_F;
+            }
             return;
         }
         // The numbers of the range's blocks, then their places in the cache. The last tile is
@@ -594,6 +648,7 @@ __global__ void __launch_bounds__(kRowSplitWarps * 32, 4)
     __syncthreads();
     Sums sums(lane, warp);
     sums.read_query(s.query, s.query_scale);
+    RowState<Sums> state; // Whole's
 
 #pragma unroll 1
     for (int tile = first; tile < last; ++tile) {
@@ -618,6 +673,12 @@ __global__ void __launch_bounds__(kRowSplitWarps * 32, 4)
             issue.template operator()<false>(tile + 1);
         else
             cp_commit();
+        if constexpr (Whole)
+            if ((tile + 1) % kRowSplitTiles == 0 || !more) state.take(sums, scale_l2);
+    }
+    if constexpr (Whole) {
+        state.template store<Group>(sums, gate ? gate + output : nullptr, out + output);
+        return;
     }
 #pragma unroll
     for (int h = 0; h < Sums::kHt; ++h)
@@ -943,8 +1004,7 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
     __syncthreads();
     Sums sums(lane, part);
     sums.read_query(s.query[mine], s.query_scale[mine]);
-    float state[Sums::kChunks][Sums::kHt][4]{};
-    RowFold folds[Sums::kHt][2];
+    RowState<Sums> state;
 
     uint2 slots = __ldg(plan.tile(mine, 0)), scored{};
     int tile    = 0;
@@ -967,21 +1027,7 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
             const int left = keys - (tile - 1) * kRowTileKeys;
             sums.weigh(s.logits[mine][(tile - 1) & 1], left, scale_l2);
             sums.add_values(RowTileInSlots{to_add}, s.values, s.value_scale);
-            if (tile % kRowSplitTiles == 0 || left <= kRowTileKeys) {
-#pragma unroll
-                for (int h = 0; h < Sums::kHt; ++h)
-#pragma unroll
-                    for (int i = 0; i < 2; ++i) {
-                        const auto weights = folds[h][i].take(
-                            sums.top[h][i], row_over_keys<false>(sums.sum[h][i]), scale_l2);
-#pragma unroll
-                        for (int d = 0; d < Sums::kChunks; ++d)
-#pragma unroll
-                            for (int e = i; e < 4; e += 2)
-                                state[d][h][e] = weights(state[d][h][e], sums.acc[d][h][e]);
-                        sums.clear(h, i);
-                    }
-            }
+            if (tile % kRowSplitTiles == 0 || left <= kRowTileKeys) state.take(sums, scale_l2);
         }
         behind = ahead;
         tile += ahead;
@@ -992,27 +1038,11 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
         cp_commit();
         last = now;
     }
-    if (column >= rows.width) return;
-#pragma unroll
-    for (int h = 0; h < Sums::kHt; ++h)
-#pragma unroll
-        for (int i = 0; i < 2; ++i) {
-            const int head = h * 8 + 2 * lid + i;
-            if (head >= Group) continue;
-            const float total   = folds[h][i].sum;
-            const float inverse = total > 0.0F ? 1.0F / total : 0.0F;
-#pragma unroll
-            for (int d = 0; d < Sums::kChunks; ++d) {
-                const std::int64_t o =
-                    output + head * kRowDim + (part * Sums::kChunks + d) * 16 + 2 * gid;
-                const __nv_bfloat162 y = row_output(state[d][h][i], state[d][h][2 + i], inverse,
-                                                    gate ? gate + o : nullptr);
-                store_vec(out + o, load_vec<unsigned>(&y));
-            }
-        }
+    if (column < rows.width)
+        state.template store<Group>(sums, gate ? gate + output : nullptr, out + output);
 }
 
-// The splits of a launch's rows, in order, as a group's CTA folds them: a warp a (row, head), grid
+// The splits of a launch's rows, in order, as a Whole CTA folds them: a warp a (row, head), grid
 // (heads x rows / 4).
 template <int Group>
 __global__ void __launch_bounds__(128)
