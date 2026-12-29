@@ -2450,6 +2450,13 @@ FetchResult fetch_model(const std::string& spec, const FetchOptions& options) {
         std::ofstream(repo_dir / "refs" / revision) << listing.commit;
     }
     out.model = model_of(out.snapshot, files);
+    if (gguf_model) {
+        const auto group  = gguf_group(out.model.lexically_relative(out.snapshot).generic_string());
+        const auto models = gguf_models(listing.files, repo);
+        const auto of     = std::find_if(models.begin(), models.end(),
+                                         [&](const GgufModel& m) { return m.group == group; });
+        out.by_name       = of != models.end() && !of->offered;
+    }
     return out;
 }
 

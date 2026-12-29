@@ -117,9 +117,11 @@ public:
     // Compiles a constrained-decoding specification against this Engine's tokenizer. Thread-safe
     // and independent of the execution worker; identical specifications share one compiled
     // constraint. Throws OutputConstraintError for an invalid, unsupported, oversized or
-    // too-slow-to-compile specification. The result is passed in RequestOptions::constraint.
+    // too-slow-to-compile specification, and RequestError (Cancelled) once `cancellation` gives the
+    // wait up. The result is passed in RequestOptions::constraint.
     [[nodiscard]] std::shared_ptr<const OutputConstraint>
-    compile_output_constraint(const OutputConstraintSpec& spec) const;
+    compile_output_constraint(const OutputConstraintSpec& spec,
+                              const CancellationView& cancellation = {}) const;
 
     // Establishes queue membership synchronously with a fixed output consumer mode. Destroying an
     // unconsumed handle cancels its request; wait() owns result consumption and may run

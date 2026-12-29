@@ -4,8 +4,12 @@
 #include <bit>
 #include <cstdint>
 #include <future>
+#include <initializer_list>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -472,6 +476,57 @@ int a_search_ends_with_its_find() {
                           {.checkpoint = [&] { ++looks; }});
     return check(looks < 60, "a loop went on although nothing could happen in it any more");
 }
+
+// A template without end, or one that nests without measure, is refused; it used to end the process
+// with a stack overflow (#1782).
+int bottomless_templates() {
+    const auto times = [](std::string_view what, std::size_t n) {
+        std::string out;
+        for (std::size_t i = 0; i < n; ++i) { out += what; }
+        return out;
+    };
+    const auto refused = [](const std::string& source) {
+        try {
+            (void)JinjaTemplate(source, "deep-test").render({{"x", 1}});
+        } catch (const std::invalid_argument& error) {
+            return std::string_view(error.what()).starts_with("deep-test: ");
+        }
+        return false;
+    };
+    constexpr std::size_t kMany = 100'000;
+    int failures                = 0;
+    for (const auto& [source, what] : std::initializer_list<std::pair<std::string, const char*>>{
+             {"{% macro f(a) %}{{ f(a) }}{% endmacro %}{{ f(1) }}", "a macro that calls itself"},
+             {"{{ " + times("(", kMany) + "1" + times(")", kMany) + " }}", "parentheses"},
+             {"{{ " + times("[", kMany) + times("]", kMany) + " }}", "lists"},
+             {"{{ " + times("not ", kMany) + "x }}", "negations"},
+             {"{{ " + times("- ", kMany) + "x }}", "signs"},
+             {"{{ x" + times(" + x", kMany) + " }}", "a sum"},
+             {"{{ x" + times("|abs", kMany) + " }}", "filters"},
+             {"{{ x" + times("()", kMany) + " }}", "calls"},
+             {"{{ " + times("x if x else ", kMany) + "x }}", "conditions"},
+             {times("{% if x %}", kMany) + times("{% endif %}", kMany), "blocks"},
+             {"{% if x %}" + times("{% elif x %}", kMany) + "{% endif %}", "elif branches"}}) {
+        const bool stopped = refused(source);
+        failures += check(stopped, what);
+        if (!stopped) std::cerr << "  was not refused without end\n";
+    }
+    // What a template may need stays: a schema of 200 levels read by a macro, a long sum.
+    Json schema = {{"type", "string"}};
+    for (int i = 0; i < 200; ++i) { schema = Json{{"type", "array"}, {"items", schema}}; }
+    const JinjaTemplate walk("{% macro t(s) %}{% if s.type == 'array' %}{% for k in [1] %}"
+                             "[{{ t(s['items']) }}]{% endfor %}{% else %}{{ s.type }}{% endif %}"
+                             "{% endmacro %}{{ t(schema) }}",
+                             "deep-test");
+    failures += check(walk.render({{"schema", schema}}).text ==
+                          times("[", 200) + "string" + times("]", 200),
+                      "a schema of 200 levels was not read");
+    failures += check(
+        JinjaTemplate("{{ x" + times(" + x", 1'000) + " }}", "deep-test").render({{"x", 1}}).text ==
+            "1001",
+        "a sum of a thousand terms was refused");
+    return failures;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -494,7 +549,7 @@ int main(int argc, char** argv) {
     }
     try {
         return language_semantics() + origins_and_requests() + literal_content() + python_floats() +
-                           a_search_ends_with_its_find() ==
+                           a_search_ends_with_its_find() + bottomless_templates() ==
                        0
                    ? 0
                    : 1;
