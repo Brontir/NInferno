@@ -281,6 +281,47 @@ int expect_pair_refused(int query_heads, int key_heads) {
     return 1;
 }
 
+// Compare the active K warps in a full and a partial pair CTA against a single-K launch.
+// The gains are signed and different for Q and K. The integer positions straddle 2^24.
+int check_d128_key_groups() {
+    constexpr int width = 7, batch = 3, tokens = width * batch;
+    constexpr int row = kHeadDim * kKeyHeads;
+    const auto keys   = bf16_bits(make_bf16_values(tokens * row, 0x1251U, -3.F, 3.F));
+    auto k_gain       = to_device(bf16_bits(make_bf16_values(kHeadDim, 0x1252U, -2.F, 2.F)));
+    auto q_gain       = to_device(bf16_bits(make_bf16_values(kHeadDim, 0x1253U, -2.F, 2.F)));
+    auto pos          = to_device(make_positions(tokens, (1 << 24) - width));
+    auto ref          = to_device(keys);
+    Tensor single(ref.p, DType::BF16, {kHeadDim, kKeyHeads, tokens});
+    const Tensor k_weight(k_gain.p, DType::BF16, {kHeadDim});
+    const Tensor q_weight(q_gain.p, DType::BF16, {kHeadDim});
+    ops::rmsnorm_rope(Tensor(pos.p, DType::I32, {tokens}), k_weight, single, nullptr);
+    cuda_synchronize();
+    const auto expected = from_device<std::uint16_t>(ref, keys.size());
+
+    const Tensor positions(pos.p, DType::I32, {width, batch});
+    int failures = 0;
+    for (const auto& [qh, kh] : {std::pair{16, 2}, std::pair{32, 8}}) {
+        const int live = kh * kHeadDim;
+        std::vector<std::uint16_t> input(tokens * live), target(tokens * live);
+        for (int t = 0; t < tokens; ++t) {
+            std::copy_n(keys.data() + t * row, live, input.data() + t * live);
+            std::copy_n(expected.data() + t * row, live, target.data() + t * live);
+        }
+        GuardedDeviceBuffer k_buf(input.size() * sizeof(std::uint16_t));
+        k_buf.copy_from_host(input.data(), k_buf.bytes());
+        auto q_buf =
+            to_device(bf16_bits(make_bf16_values(tokens * qh * kHeadDim, 0x1254U, -1.F, 1.F)));
+        Tensor q(q_buf.p, DType::BF16, {kHeadDim, qh, width, batch});
+        Tensor k(k_buf.data(), DType::BF16, {kHeadDim, kh, width, batch});
+        ops::rmsnorm_rope(positions, q_weight, k_weight, q, k, nullptr);
+        cuda_synchronize();
+        failures += verify_exact("D128 paired K versus single K",
+                                 from_device<std::uint16_t>(k_buf.data(), target.size()), target);
+        failures += k_buf.verify_guards("D128 K guards");
+    }
+    return failures;
+}
+
 int run_single_case(int tokens, int first_position, std::uint32_t seed, bool graph = false) {
     const std::size_t count     = static_cast<std::size_t>(kHeadDim) * kKeyHeads * tokens;
     const auto input            = make_bf16_values(count, seed, -4.0F, 4.0F);
@@ -538,6 +579,7 @@ int main() {
                                       0x1100U + width * 8 + batch, false, 16, 2);
     failures += run_pair_case(3, 3, 0, 0x1101U, true, 16, 2);
     failures += run_pair_case(16, 8, 262000, 0x1102U, true, 16, 2);
+    failures += check_d128_key_groups();
     failures += expect_pair_refused(16, 8);
     failures += expect_pair_refused(32, 2);
     failures += expect_pair_refused(24, 4);

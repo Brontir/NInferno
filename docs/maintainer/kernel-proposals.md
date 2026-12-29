@@ -2355,6 +2355,50 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept, under the prefill profile, for BF16 and Q8_0 rows.
 - **Open.** NVFP4 and FP8 rows keep the four launches, 19 us at 27 tokens on an RTX 4090 for this kernel's 5.
 
+### Let phase producers overlap D128 draft head normalization in place
+
+At 32Q/8K, five in-place D128 RMSNorm-RoPE calls per Qwen3.8 27B
+graph currently compute angles and stage all weights, wait, then
+start reading the heads. Try independent warp-local gain and head
+loads, move the barrier after the RMS work, and let two extra warps
+own the 64 phases while the eight head warps normalize. Also measure
+two or four heads per CTA. Evaluate the original frequency table and
+coalesced reads separately. The main question is whether eliminating
+the serial load and reduction latency repays the extra CTA pressure.
+
+Expect 8–20% at 8–32 tokens, less at T≥128 if more registers reduce
+occupancy. Keep single-rounding D128 semantics, original FP64 angle
+reduction and full in-place behavior. Check null queries, partial
+16Q/2K key CTAs, 32Q/8K, 0Q/8K, guards and long positions. Restore
+each input before timing a graph so every arm sees the same data.
+This path has neither the D256 lane sharing of #1796 nor any prefix
+cache publication. Keep the 40-head grid independent of model names.
+
+Initial twelve-way screen on 9 GPUs. On public shapes, moving loads earlier and skipping
+shared gains gave 1.080×. Moving the barrier after warp-local normalization and using an
+all-lane sum gave 1.085×. Two separate producer warps reached 1.212×. Coalescing frequency
+loads too gave 1.306×. Having both producers stage the gains too reached 1.335×, 396/405
+≥1.05×. The screen also forced out-of-contract pair widths (4.984 → 4.311 µs, 1.129× paired,
+82/108 ≥1.05×, minimum 0.9386×). Exclude those stress cases from the production comparison.
+
+Direct comparison against 2206ee76a on 9 GPUs, 18 mirrored rounds. At T≤32, 1.792 → 1.279 µs,
+1.435× paired, 468/468 ≥1.05×, minimum 1.1600×. Across 86 legal shapes per GPU at T1–2048,
+2.005 → 1.451 µs, 1.370× paired, 759/774 ≥1.05×, minimum 0.9646×. Every BF16 word of Q and K
+and every guard matched, including 27 additional direct controls per GPU. Ratios below one
+were 5070 Ti 32Q/8K T64 P87 0.9808×, 5070 Ti 32Q/8K T64 P240000 0.9646×. The prediction
+underestimated the short-grid benefit. The two extra warps can still cost occupancy on longer
+grids.
+
+Qwen3.8 27B model groups, 10.704 → 7.968 µs, 1.381× paired, 20/20 ≥1.05×, minimum 1.1073×.
+722/734 candidate replays matched across four runs and 722/722 belonged to groups reaching
+1.05×. 8 graph signatures failed the full match. All 8 unprofiled Qwen3.8 27B checks matched
+hashes and counters. These measurements do not establish an end-to-end speedup.
+
+On the 5090, Qwen4 35B A3B NVFP4 used the separate D256 path. All 12 traces bypassed D128. The
+untouched D256 calls took 18.304 → 18.128 µs, 1.007× paired over 7 matched signatures (232/232
+candidate replays). The minimum was 0.9426×. The 5090 timing run is also a bypass
+control. Both of its output checks matched. All D128 model results exclude this board.
+
 ### AP. Qwen4's hyper-connection mix on int8 tiles in two passes (DECISIONS 162)
 - **Regime.** The mix of a prompt's call, 1 to 4 096 tokens, and since DECISIONS 194 of a round's under
   `fast`, `qwen4_hc_mix` of rank 256, down in Q8_0 and up in an integer format, boards whose tensor cores
