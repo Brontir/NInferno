@@ -54,6 +54,7 @@ template <int Group, bool Whole>
 struct RowShared {
     static constexpr int kHeads  = Group > 8 ? 16 : 8;
     static constexpr int kBlocks = (Whole ? kRowMaxTiles : kRowSplitTiles) * kRowTileBlocks;
+
     union {
         std::int8_t query[kHeads * kRowDim];
         float4 logits[kHeads / 8][2][32];
