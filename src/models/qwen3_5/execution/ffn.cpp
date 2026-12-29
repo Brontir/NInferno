@@ -8,22 +8,55 @@
 #include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/silu_mul.h"
+#include "ninferno/ops/sparse_moe.h"
 
+#include <algorithm>
 #include <array>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 
 namespace ninferno::models::qwen3_5::execution {
 
+namespace {
+
+// The first width a layer runs on SparseMoe: every one of a layer on that path alone, none on the
+// generic Op's, and of a layer of both paths those SparseMoe takes its prompt's kernels for.
+std::int32_t sparse_from(const FfnParameters& parameters) {
+    const auto* moe = std::get_if<GenericMoeParameters>(&parameters);
+    if (moe == nullptr) { return 1; }
+    if (!moe->wide) { return std::numeric_limits<std::int32_t>::max(); }
+    return ops::sparse_moe_prompt_kernels_from(moe->wide->routed_gate_up.qtype,
+                                               moe->wide->routed_down.qtype);
+}
+
+// SparseMoe's weights where a call of `columns` runs there.
+const ops::SparseMoeWeights* sparse_form(const FfnParameters& parameters, std::int32_t columns) {
+    if (columns < sparse_from(parameters)) { return nullptr; }
+    const auto* moe = std::get_if<GenericMoeParameters>(&parameters);
+    return moe != nullptr ? &*moe->wide : std::get_if<ops::SparseMoeWeights>(&parameters);
+}
+
+} // namespace
+
 std::size_t ffn_workspace_bytes(const FfnParameters& parameters, std::int32_t first,
                                 std::int32_t last, bool mtp) {
     if (first <= 0 || last < first) { throw std::invalid_argument("FFN: invalid column interval"); }
-    if (const auto* moe = std::get_if<ops::SparseMoeWeights>(&parameters)) {
-        return ops::sparse_moe_workspace_capacity_bytes(moe->routed_gate_up.qtype,
-                                                        moe->routed_down.qtype, first, last);
+    // A MoE layer of both paths: each is sized for the widths it runs.
+    std::size_t moe_bytes = 0;
+    if (const auto* sparse = sparse_form(parameters, last)) {
+        moe_bytes = ops::sparse_moe_workspace_capacity_bytes(
+            sparse->routed_gate_up.qtype, sparse->routed_down.qtype,
+            std::max(first, sparse_from(parameters)), last);
     }
     if (const auto* moe = std::get_if<GenericMoeParameters>(&parameters)) {
-        return ops::moe_workspace_bytes(moe->weights, moe->config, first, last);
+        const std::int32_t narrow = std::min(last, sparse_from(parameters) - 1);
+        if (first <= narrow) {
+            moe_bytes = std::max(
+                moe_bytes, ops::moe_workspace_bytes(moe->weights, moe->config, first, narrow));
+        }
     }
+    if (!std::holds_alternative<DenseParameters>(parameters)) { return moe_bytes; }
     const auto& p    = std::get<DenseParameters>(parameters);
     const auto& gu   = p.gate_up.weight;
     const auto& down = p.down.weight;
@@ -79,7 +112,8 @@ void ffn(const Tensor& hidden, const FfnParameters& parameters, Tensor& residual
     const auto stream  = execution.stream;
     auto scope         = workspace.scope();
     const auto columns = hidden.ne[1];
-    if (store && std::holds_alternative<GenericMoeParameters>(parameters)) {
+    if (store && std::holds_alternative<GenericMoeParameters>(parameters) &&
+        sparse_form(parameters, columns) == nullptr) {
         const auto& moe = std::get<GenericMoeParameters>(parameters);
         const auto storage =
             workspace.alloc_bytes(ffn_workspace_bytes(parameters, columns, columns));
@@ -90,7 +124,7 @@ void ffn(const Tensor& hidden, const FfnParameters& parameters, Tensor& residual
     }
     // The other forms add into the residual: a stored output starts from zero.
     if (store) { CUDA_CHECK(cudaMemsetAsync(residual.data, 0, residual.bytes(), stream)); }
-    if (const auto* moe = std::get_if<ops::SparseMoeWeights>(&parameters)) {
+    if (const auto* moe = sparse_form(parameters, columns)) {
         const auto storage =
             workspace.alloc_bytes(ffn_workspace_bytes(parameters, columns, columns));
         WorkspaceArena scratch(storage);
