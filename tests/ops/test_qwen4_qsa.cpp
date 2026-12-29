@@ -1657,6 +1657,17 @@ int main(int argc, char** argv) {
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
             failures += run_case(c, execution) ? 1 : 0;
+    // Short splits cross the 33- and 65-word boundaries. The long call also
+    // checks the result against the unchanged large-grid path.
+    if (ops::prefill_attention_ignores_width(KvCacheStorage::Int8Group64, NINFERNO_BUILD_ARCH) &&
+        (only.empty() || only == "row_pairs"))
+        for (const int heads : {16, 24})
+            for (const int L : {4223, 8191})
+                failures +=
+                    run_width_case(L, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
+                        ? 1
+                        : 0;
+
     // 2040: the first rows see every key, the last ones a selection.
     if (only.empty() || std::string("exact_widths").find(only) != std::string::npos)
         for (const auto storage : {KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256})

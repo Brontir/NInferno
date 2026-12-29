@@ -132,7 +132,7 @@ __device__ __forceinline__ float row_over_keys(float x) {
 
 // Grid (KV heads, splits, rows); Whole: (KV heads, 1, rows), a CTA a row's every split. Each warp
 // takes 256 / Warps dimensions, and the probabilities of all of them.
-template <int Group, bool Whole, int Warps, bool WarpMap = false>
+template <int Group, bool Whole, int Warps, int WordsPerLane = 0>
 __global__ void __launch_bounds__(Warps * 32, 4)
     qsa_row_kernel(const __nv_bfloat16* __restrict__ q, RowCache cache, RowsView rows,
                    const std::uint32_t* __restrict__ row_blocks, int words, RowPartials partials,
@@ -166,12 +166,16 @@ __global__ void __launch_bounds__(Warps * 32, 4)
     constexpr int kOwnQuery = Group / Warps;
     __nv_bfloat16 early[kOwnQuery][8];
     int first, last, n_keys;
+    static_assert(WordsPerLane >= 0 && WordsPerLane <= 2);
+    constexpr bool WarpMap = WordsPerLane != 0;
     if constexpr (WarpMap) {
-        // Every warp can independently locate its assigned split. The short
-        // envelope fits in a warp, with exactly 32 pool slots per split.
+        // A lane owns one word or two adjacent words. Scan their combined
+        // counts to locate the owning lane of each selected pool.
         static_assert(!Whole && Shared::kBlocks == 32);
-        const unsigned x = lane < words ? __ldg(bits + lane) : 0U;
-        int ends         = __popc(x);
+        const int word0  = lane * WordsPerLane;
+        const unsigned x = word0 < words ? __ldg(bits + word0) : 0U;
+        const unsigned y = WordsPerLane == 2 && word0 + 1 < words ? __ldg(bits + word0 + 1) : 0U;
+        int ends         = __popc(x) + __popc(y);
 #pragma unroll
         for (int step = 1; step <= 16; step *= 2) {
             const int before = __shfl_up_sync(0xffffffffU, ends, step);
@@ -195,7 +199,7 @@ __global__ void __launch_bounds__(Warps * 32, 4)
         const int ordinal = lo + (lane < held ? lane : 0);
         int pool;
         {
-            // Locate the word containing ordinal, then select the remaining set bit.
+            // Find the owner, then select the set bit within its word or pair.
             int w = 0, before = 0;
 #pragma unroll
             for (int step = 16; step; step /= 2) {
@@ -205,8 +209,19 @@ __global__ void __launch_bounds__(Warps * 32, 4)
                     before = end;
                 }
             }
-            const unsigned word = __shfl_sync(0xffffffffU, x, w);
-            pool                = w * 32 + __fns(word, 0, ordinal - before + 1);
+            const unsigned low = __shfl_sync(0xffffffffU, x, w);
+            const int order    = ordinal - before;
+            if constexpr (WordsPerLane == 2) {
+                // Both shuffles need every lane even when destinations
+                // choose different halves of their source pairs.
+                const unsigned high = __shfl_sync(0xffffffffU, y, w);
+                const int border    = __popc(low);
+                const bool second   = order >= border;
+                pool                = w * 64 + (second ? 32 : 0) +
+                       __fns(second ? high : low, 0, (second ? order - border : order) + 1);
+            } else {
+                pool = w * 32 + __fns(low, 0, order + 1);
+            }
         }
         const int last_pool = __shfl_sync(0xffffffffU, pool, held - 1);
         n_keys = held * kPool - (last_pool == rank / kPool ? kPool - 1 - rank % kPool : 0);
