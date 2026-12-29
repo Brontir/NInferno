@@ -60,11 +60,13 @@ void draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* 
  * `done`. Otherwise sets `next` (DecodeGraphDefinition::part). A row whose extents[b] <= done has
  * ended before.
  *
+ * Where run_all[0] is not 0, `next` is set in any case and the chains end as they would.
+ *
  * probabilities is draft_choices' FP32 [kDraftChoices,B] of the last step; held FP32 and extents
- * I32 are contiguous [B]. Deterministic.
+ * I32 are contiguous [B], run_all I32 [1]. Deterministic.
  */
 void draft_chain_continue(const Tensor& probabilities, std::int32_t done, float floor,
-                          float row_floor, Tensor& held, Tensor& extents,
+                          float row_floor, const Tensor& run_all, Tensor& held, Tensor& extents,
                           cudaGraphConditionalHandle next, cudaStream_t stream);
 
 } // namespace ninferno::ops

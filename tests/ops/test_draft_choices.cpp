@@ -203,8 +203,8 @@ int rejections() {
 }
 
 // Chains of `chances` ([step][row], a draft's probability) that stop themselves at `floor` and
-// `row_floor`: from a graph each ends where the host's does and the steps past the last one's end do
-// not run; eager, every step runs and no chain ends.
+// `row_floor`: from a graph each ends where the host's does and the steps past the last one's end
+// do not run; eager, every step runs and no chain ends.
 int run_chain(const std::string& label, const std::vector<std::vector<float>>& chances, float floor,
               float row_floor) {
     const int steps = static_cast<int>(chances.size());
@@ -247,6 +247,8 @@ int run_chain(const std::string& label, const std::vector<std::vector<float>>& c
     const Tensor probabilities(d_step.data(), DType::FP32, {kBest, batch});
     Tensor t_held(d_held.data(), DType::FP32, {batch});
     Tensor t_extents(d_extents.data(), DType::I32, {batch});
+    GuardedDeviceBuffer d_all(4);
+    const Tensor t_all(d_all.data(), DType::I32, {1});
     const std::function<void(int)> from = [&](int step) {
         // A step leaves its rows' probabilities and its number.
         CUDA_CHECK(cudaMemcpyAsync(d_step.data(),
@@ -260,7 +262,7 @@ int run_chain(const std::string& label, const std::vector<std::vector<float>>& c
         DecodeGraphDefinition::part(
             context.stream,
             [&](cudaGraphConditionalHandle next) {
-                ops::draft_chain_continue(probabilities, step + 1, floor, row_floor, t_held,
+                ops::draft_chain_continue(probabilities, step + 1, floor, row_floor, t_all, t_held,
                                           t_extents, next, context.stream);
             },
             [&] { from(step + 1); });
@@ -270,8 +272,11 @@ int run_chain(const std::string& label, const std::vector<std::vector<float>>& c
     definition.capture(context.stream, [&] { from(0); });
     graph.instantiate(definition);
     int failures = 0;
+    // Eager, then a replay that runs every step, then one that stops where the chains do.
     for (int pass = 0; pass < 3; ++pass) {
         const std::vector<std::int32_t> all(batch, steps);
+        const std::int32_t run_all = pass == 1 ? 1 : 0;
+        d_all.copy_from_host(&run_all, sizeof(run_all));
         d_extents.copy_from_host(all.data(), d_extents.bytes());
         d_held.fill(0xff);
         if (pass == 0) {
@@ -281,10 +286,11 @@ int run_chain(const std::string& label, const std::vector<std::vector<float>>& c
         }
         context.synchronize();
         failures += verify_exact((label + " extents").c_str(),
-                                 from_device<std::int32_t>(d_extents.data(), batch), pass == 0 ? all : want);
+                                 from_device<std::int32_t>(d_extents.data(), batch),
+                                 pass == 0 ? all : want);
         failures +=
             verify_exact((label + " steps").c_str(), from_device<std::int32_t>(d_ran.data(), 1),
-                         std::vector<std::int32_t>{pass == 0 ? steps : ran});
+                         std::vector<std::int32_t>{pass < 2 ? steps : ran});
         for (GuardedDeviceBuffer* buffer : {&d_step, &d_held, &d_extents, &d_ran}) {
             failures += buffer->verify_guards(label);
         }

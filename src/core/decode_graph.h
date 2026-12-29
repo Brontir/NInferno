@@ -53,7 +53,8 @@ public:
     // just runs: `body` is called and nobody asks the condition.
     //
     // A part costs a replay about 5 us on an RTX 3060 and 9 us on an RTX 5090, its condition
-    // kernel's launch among them, run or skipped.
+    // kernel's launch among them, run or skipped. The first replay should run every part:
+    // DecodeGraphExecutable::parts_unrun.
     static void part(cudaStream_t stream,
                      const std::function<void(cudaGraphConditionalHandle)>& condition,
                      const std::function<void()>& body);
@@ -86,6 +87,7 @@ private:
     std::vector<Part> parts_;
     std::uint64_t trace_id_     = 0;
     std::uint32_t kernel_nodes_ = 0;
+    bool conditional_           = false; // holds a part()
 };
 
 class DecodeGraphExecutable {
@@ -116,6 +118,14 @@ public:
     // uploads.
     void upload(cudaStream_t stream);
     void launch(cudaStream_t stream);
+
+    // Whether the installed definition has parts (DecodeGraphDefinition::part) and no launch yet:
+    // its conditions should let the first one run them all. A launch that skips a part it has not
+    // run since the instantiation or the last update leaves the driver in the slow state of an
+    // upload (above): every kernel of the process takes 1.13 us instead of 0.86 on an RTX 3090
+    // until that part runs once, and four requests of Qwen4 with an MTP chain lost 2 % for it on
+    // an RTX 3090, a 4090 and a 5090.
+    [[nodiscard]] bool parts_unrun() const noexcept { return parts_unrun_; }
     [[nodiscard]] bool ready() const noexcept;
     void reset() noexcept;
 
@@ -133,6 +143,7 @@ private:
     std::uint64_t trace_id_     = 0;
     std::uint32_t kernel_nodes_ = 0;     // the installed definition's
     bool uploaded_              = false; // since the last launch
+    bool parts_unrun_           = false;
 };
 
 // Only while a recorded graph body is being captured. Zero elsewhere, including

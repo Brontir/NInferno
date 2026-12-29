@@ -309,6 +309,9 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
         }
         if (io.mtp_decode) {
             *mtp_host_ingress          = {};
+            // A replay for its time runs a chain to its end: the inputs say nothing about where a
+            // served one stops.
+            mtp_host_ingress->run_all_steps = 1;
             *mtp_host_egress           = {};
             const std::uint32_t extent = std::min(drafts, capacity - frontier - 1U);
             const std::uint32_t width  = drafts + 1U;

@@ -1,7 +1,7 @@
-// DecodeGraphDefinition::part (core/decode_graph.h): the device runs or skips the parts of a captured graph at each
-// replay. A chain of steps, each but the first a part inside the one before, stops where a value on
-// the device says so. Every step changes a buffer in a way that shows a step lost, doubled or out
-// of order, and the work behind the chain must find all of it done.
+// DecodeGraphDefinition::part (core/decode_graph.h): the device runs or skips the parts of a
+// captured graph at each replay. A chain of steps, each but the first a part inside the one before,
+// stops where a value on the device says so. Every step changes a buffer in a way that shows a step
+// lost, doubled or out of order, and the work behind the chain must find all of it done.
 
 #include "core/arena.h"
 #include "core/decode_graph.h"
@@ -122,10 +122,21 @@ int main() {
             std::cerr << "kernel nodes: " << first.kernel_nodes() << '\n';
             ++failures;
         }
+        const auto expect_unrun = [&](const ninferno::DecodeGraphExecutable& of, bool unrun,
+                                      const char* when) {
+            if (of.parts_unrun() != unrun) {
+                std::cerr << "parts " << (unrun ? "taken as run " : "not taken as run ") << when
+                          << '\n';
+                ++failures;
+            }
+        };
         ninferno::DecodeGraphExecutable graph;
         graph.instantiate(first);
+        expect_unrun(graph, true, "before the first launch");
         graph.upload(device.stream);
+        expect_unrun(graph, true, "after an upload");
         replay(graph, 5, "first definition");
+        expect_unrun(graph, false, "after a launch");
 
         ninferno::DecodeGraphDefinition second;
         define(second, 11);
@@ -133,9 +144,15 @@ int main() {
             std::cerr << "a definition of the same parts was rejected\n";
             ++failures;
         }
+        expect_unrun(graph, true, "after an update");
         first.reset();
         second.reset();
         replay(graph, 11, "updated in place");
+        ninferno::DecodeGraphDefinition plain;
+        plain.capture(device.stream, [&] { launch_change(device.stream, values, kLast); });
+        ninferno::DecodeGraphExecutable whole;
+        whole.instantiate(plain);
+        expect_unrun(whole, false, "in a graph without any");
 
         // A part that throws leaves nothing captured, and the stream usable.
         ninferno::DecodeGraphDefinition thrown;

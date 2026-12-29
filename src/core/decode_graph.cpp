@@ -170,7 +170,8 @@ DecodeGraphDefinition::~DecodeGraphDefinition() { reset(); }
 
 DecodeGraphDefinition::DecodeGraphDefinition(DecodeGraphDefinition&& other) noexcept
     : parts_(std::exchange(other.parts_, {})), trace_id_(std::exchange(other.trace_id_, 0)),
-      kernel_nodes_(std::exchange(other.kernel_nodes_, 0)) {}
+      kernel_nodes_(std::exchange(other.kernel_nodes_, 0)),
+      conditional_(std::exchange(other.conditional_, false)) {}
 
 DecodeGraphDefinition& DecodeGraphDefinition::operator=(DecodeGraphDefinition&& other) noexcept {
     if (this == &other) { return *this; }
@@ -179,6 +180,7 @@ DecodeGraphDefinition& DecodeGraphDefinition::operator=(DecodeGraphDefinition&& 
     parts_        = std::exchange(other.parts_, {});
     trace_id_     = std::exchange(other.trace_id_, 0);
     kernel_nodes_ = std::exchange(other.kernel_nodes_, 0);
+    conditional_  = std::exchange(other.conditional_, false);
     return *this;
 }
 
@@ -269,6 +271,7 @@ void DecodeGraphDefinition::part(cudaStream_t stream,
     CUDA_CHECK(error);
     CUDA_CHECK(resumed);
     capture->into.kernel_nodes_ += count_kernel_nodes(part_graph);
+    capture->into.conditional_ = true;
 }
 
 bool DecodeGraphDefinition::ready() const noexcept { return !parts_.empty(); }
@@ -278,6 +281,7 @@ void DecodeGraphDefinition::reset() noexcept {
     parts_.clear();
     trace_id_     = 0;
     kernel_nodes_ = 0;
+    conditional_  = false;
 }
 
 DecodeGraphExecutable::~DecodeGraphExecutable() { reset(); }
@@ -285,7 +289,8 @@ DecodeGraphExecutable::~DecodeGraphExecutable() { reset(); }
 DecodeGraphExecutable::DecodeGraphExecutable(DecodeGraphExecutable&& other) noexcept
     : parts_(std::exchange(other.parts_, {})), trace_id_(std::exchange(other.trace_id_, 0)),
       kernel_nodes_(std::exchange(other.kernel_nodes_, 0)),
-      uploaded_(std::exchange(other.uploaded_, false)) {}
+      uploaded_(std::exchange(other.uploaded_, false)),
+      parts_unrun_(std::exchange(other.parts_unrun_, false)) {}
 
 DecodeGraphExecutable& DecodeGraphExecutable::operator=(DecodeGraphExecutable&& other) noexcept {
     if (this == &other) { return *this; }
@@ -295,6 +300,7 @@ DecodeGraphExecutable& DecodeGraphExecutable::operator=(DecodeGraphExecutable&& 
     trace_id_     = std::exchange(other.trace_id_, 0);
     kernel_nodes_ = std::exchange(other.kernel_nodes_, 0);
     uploaded_     = std::exchange(other.uploaded_, false);
+    parts_unrun_  = std::exchange(other.parts_unrun_, false);
     return *this;
 }
 
@@ -399,6 +405,7 @@ void DecodeGraphExecutable::install(const DecodeGraphDefinition& definition) {
     }
     trace_id_     = definition.trace_id_;
     kernel_nodes_ = definition.kernel_nodes_;
+    parts_unrun_  = definition.conditional_;
 }
 
 void DecodeGraphExecutable::upload(cudaStream_t stream) {
@@ -419,6 +426,7 @@ void DecodeGraphExecutable::launch(cudaStream_t stream) {
         CUDA_CHECK(cudaGraphLaunch(exec, stream));
         if (companion.plan != nullptr) { companion.walk->launched(*companion.plan, stream); }
     }
+    parts_unrun_ = false;
     if (std::exchange(uploaded_, false)) {
         g_graph_uploads_unlaunched.fetch_sub(1, std::memory_order_relaxed);
     }
@@ -447,6 +455,7 @@ void DecodeGraphExecutable::reset() noexcept {
     trace_id_     = 0;
     kernel_nodes_ = 0;
     uploaded_     = false; // an upload never launched stays counted
+    parts_unrun_  = false;
 }
 
 } // namespace ninferno

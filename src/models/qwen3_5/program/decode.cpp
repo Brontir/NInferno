@@ -1190,8 +1190,9 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         DecodeGraphProfile& profile =
             select_graph_profile(window.graphs, batch, maximum_frontier, "MTP batch");
         executable = &install_graph_profile(window.graphs, profile, "MTP batch");
-        envelopes  = mtp_causal_attention_envelopes(profile.max_execution_frontier, k,
-                                                    drafting.depth, capacity);
+        mtp_host_ingress->run_all_steps = executable->parts_unrun() ? 1 : 0;
+        envelopes = mtp_causal_attention_envelopes(profile.max_execution_frontier, k,
+                                                   drafting.depth, capacity);
     }
 
     for (std::size_t row = 0; row < part.size; ++row) {
