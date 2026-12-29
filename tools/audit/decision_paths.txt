@@ -90,6 +90,8 @@ src/ops/common/route_probe.h
 src/ops/common/shape_routes.*
 src/ops/route_pins.*
 src/ops/generic/ggml_mmq/ggml_mmq.h
+src/ops/linear/fp8/fp8_format.h
+src/ops/linear/fp8/fp8_policy.h
 src/ops/linear/nvfp4/nvfp4_a4_plan.h
 src/ops/linear/nvfp4/nvfp4_geometry.h
 src/ops/linear/nvfp4/nvfp4_layout.h

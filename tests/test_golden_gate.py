@@ -195,6 +195,7 @@ NOT_DECIDING = {
     "src/ops/common/e2m1.cuh", "src/ops/common/fp8_e4m3.cuh", "src/ops/common/memory.cuh",
     "src/ops/common/mma.cuh", "src/ops/generic/generic_gemm.cuh", "src/ops/generic/ggml_iq_tables.cuh",
     "src/ops/linear/fp8/fp8_a16_codec.cuh",
+    "src/ops/linear/fp8/fp8_format.cpp",  # checks a weight's planes
     # per-op API headers and helpers pulled in beside the selector: they decide nothing
     "include/ninferno/ops/gated_delta_net.h",
     "include/ninferno/ops/gemma4_attention.h", "include/ninferno/ops/gemma4_fused.h",
@@ -252,6 +253,7 @@ NOT_DECIDING = {
     "src/ops/gdn_input_proj/nvfp4/nvfp4_gdn_input_plan.cpp",
     "src/ops/linear_add/nvfp4/nvfp4_linear_add_plan.cpp",
     "src/ops/linear_swiglu/nvfp4/nvfp4_linear_swiglu_plan.cpp",
+    "src/ops/linear_swiglu/fp8/fp8_linear_swiglu_plan.cpp",
     "src/ops/linear/fp8/fp8_dispatch.cpp", "src/ops/linear/nvfp4/nvfp4_dispatch.cpp",  # dispatch
     "src/ops/moe/moe.cpp", "src/ops/wrapper/attn_input_proj.cpp",  # op wrappers
     "src/ops/wrapper/candidate_selector.cpp", "src/ops/wrapper/embedding.cpp",
