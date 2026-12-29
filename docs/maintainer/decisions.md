@@ -11883,6 +11883,16 @@ Against the MTP of an automatic start, forty ordinary questions, one request, to
 
 Qwen3.5-9B on the RTX 4070 Ti Super stays where it was (231.5): its floor ends the chains where the fixed depth does.
 
+**Side drafts fill the verify.** A window as deep as its chain left them no column, and Gemma 4 26B lost by it: with fixed chains of five a prose answer had nine rounds mended by a side draft, with chains that stop one, at any floor. A chain stops where the drafter is in doubt, which is where its next choices are worth a column, and up to eight columns a verify runs on the same tiles. So where the family has side drafts the verify of a chain that stopped holds eight columns (`kNarrowColumns`). RTX 4090, one request, forty questions, tokens a second:
+
+| model | fixed chains | stopping | stopping, filled |
+|---|---:|---:|---:|
+| gemma-4-26B-A4B UD-Q4_K_XL | 459.3 | 451.1 | 459.8 |
+| gemma-4-26B-A4B UD-IQ3_XXS | 575.9 | 560.8 | 572.8 |
+| gemma-4-12B Q4_K_M (RTX 4070 Ti Super) | 264.3 | 265.7 | 266.2 |
+
+Ten columns (450.4 on the first) lose again: past eight the calls change their tiles. Qwen4 has no side drafts and keeps its windows.
+
 **The trap.** At four requests, where no chain stops itself, Qwen4 lost 2 % on the RTX 3090, 4090 and 5090. The graphs of one-row launches hold conditional parts. When a launch skips a part that has not run since its graph was instantiated or updated, the driver stays in the slow state of an upload that is not launched: a small kernel, anywhere in the process, takes 1.13 us instead of 0.86 until the part runs once. The round of 995 kernels took 11.97 ms instead of 11.77. So the first launch after either runs every part, and the chains end where they would have (`DecodeGraphExecutable::parts_unrun`). The RTX 3090 then ran four requests at 168.7 with `auto` and 169.0 with `off`.
 
 **What would reverse it.** A drafter whose probabilities do not say how often it is right: its chains would stop in the wrong places, and a fixed depth would win on the forty questions.
