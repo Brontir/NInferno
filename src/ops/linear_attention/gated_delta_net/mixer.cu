@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <type_traits>
 
 namespace ninferno::ops::detail::gated_delta_net {
 namespace {
@@ -87,6 +88,17 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
             kernel = gdn_mix_record_kernel<Gate, true, StateT, 1>;
         else
             kernel = gdn_mix_record_kernel<Gate, true, StateT, 2>;
+    }
+    // A packed CTA trades registers for more independent loads. A warp can
+    // stage one token in this layout. Above four tokens the second trip
+    // needs enough work to keep two waves of eight packed blocks busy.
+    if constexpr (std::is_same_v<StateT, __half>) {
+        const int blocks_per_sm = c.width <= mixer::kWarps ? 12 : 16;
+        const auto tiles        = std::int64_t{mixer::kTiles} * c.heads.H_v * c.batches;
+        if (c.width < 12 && tiles > blocks_per_sm * device_class().sms) {
+            kernel = r.sides != nullptr ? gdn_mix_packed_kernel<Gate, true>
+                                        : gdn_mix_packed_kernel<Gate, false>;
+        }
     }
     CUDA_CHECK(pdl::launch(config, early, false, kernel, c));
 }

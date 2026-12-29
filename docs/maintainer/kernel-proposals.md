@@ -3521,3 +3521,40 @@ Adding it to the relocatable group changed the device-link partitions
 and exposed an existing shared-memory link overflow in unrelated
 Gemma and FP8 objects on SM86 and SM89. The original partitions
 remain intact. This does not resolve that independent build issue.
+## Select the history tap before loading on multi-wave GDN grids
+
+- **Regime.** Mixed convolution, recurrence and output gate in one verify
+  launch. FP16 state, width below the existing mask boundary. Qwen4 35B uses
+  32 value heads with a sigmoid gate. Qwen3.8 27B uses 48 with SiLU and side
+  tokens. Both spend about 5% of a representative eight-stream graph here.
+- **Law.** A convolution output needs four packets. Choosing a source for
+  each causal tap before its load avoids a second history load path. Group
+  four adjacent value packets by token. Preserve each thread's ordered four
+  FP32 FMAs. Only the record's owner writes the gate. Empty rows do not
+  read their 32 KiB of state per value head, and still participate in the
+  global ticket and the final reduction.
+- **Prediction.** A 128-thread CTA at 96 registers permits five resident
+  blocks with 65536 registers per SM. Ask for eight on grids with more
+  than two such waves of value tiles. Expect 5 to 18% on dense batches,
+  with higher gains on padded ones. Check register spills and the cost of
+  the new predicate. Small grids, non-half state and masked trees retain
+  their launch. Compare causal and side calls against both the existing
+  mixer and the independent eager operations.
+- **Prior experiments.** Consolidating ticket updates and moving the head
+  fence alone had little effect. The address rewrite in isolation increased
+  a Blackwell side kernel from 96 to 120 registers and lost up to 15%.
+  Bounding registers without changing the tap loads was also insufficient.
+  A rotating-state test exposed a regression hidden by warm replays when
+  sequences were empty. Check padded and dense rows separately.
+- **Small grid control.** The first production version requested a
+  minimum of one block per SM on the reference path. That annotation
+  alone raised the original Turing side path from 72 to 96 registers
+  and lost 15% for one batch at width 4. Keep separate kernel entry
+  points and compare the old path independently.
+- **Transfer check.** At 170 SMs the initial two-wave approximation
+  also admitted a partially empty batch of six 36-head sequences. In
+  a fresh sweep this lost as much as 6% at widths 5 through 11. Use
+  two six-block waves for up to four tokens, where each warp stages
+  at most one token. Above that, require two complete waves at the
+  new eight-block limit. Test the boundaries and the short-call
+  fallback on a separate random seed before accepting the change.
