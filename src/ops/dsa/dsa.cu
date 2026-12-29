@@ -6,6 +6,7 @@
 #include "ops/common/memory.cuh"
 #include "ops/common/mma.cuh"
 #include "ops/common/warp.cuh"
+#include "ops/dsa/select_split.h"
 #include "ops/kernel/layer_norm.cuh"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
@@ -23,7 +24,7 @@ namespace detail::dsa {
 namespace {
 
 constexpr int kDim            = kDsaIndexDim;
-constexpr int kSelectThreads  = 1024;
+constexpr int kSelectThreads  = kDsaChunkStep;
 constexpr int kAttnDim        = 256;
 constexpr int kAttnThreads    = 128;           // four warps: a quarter of the keys, then of D
 constexpr int kAttnMaxHeads   = 16;            // the query heads: one m16 tile
@@ -381,6 +382,65 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     }
 }
 
+// One warp: the digit (at `shift`) of the *need-th largest key under `prefix`, from the 256 counts
+// of that digit. *prefix takes the digit, *need the rank among the keys that share it.
+__device__ __forceinline__ void take_digit(const int* hist, int shift, std::uint32_t prefix,
+                                           std::uint32_t* s_prefix, int* s_need) {
+    // Lane zero owns the largest eight bins. Count an entire
+    // lane before selecting the unique lane containing the rank.
+    const int lane = threadIdx.x & 31;
+    int local[8];
+    int count = 0;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        local[j] = hist[255 - 8 * lane - j];
+        count += local[j];
+    }
+    int through = count;
+#pragma unroll
+    for (int offset = 1; offset < 32; offset <<= 1) {
+        const int prev = __shfl_up_sync(0xffffffffU, through, offset);
+        if (lane >= offset) through += prev;
+    }
+    const int rank = *s_need;
+    __syncwarp();
+    if (rank > through - count && rank <= through) {
+        int need = rank - (through - count);
+        int bin  = 255 - 8 * lane;
+#pragma unroll
+        for (int j = 0; j < 7; ++j) {
+            if (need <= local[j]) break;
+            need -= local[j];
+            --bin;
+        }
+        *s_need   = need;
+        *s_prefix = prefix | (static_cast<std::uint32_t>(bin) << shift);
+    }
+}
+
+// One tile of the set in increasing position, a key a thread: every key above the threshold, and
+// the first `ties` equal to it. *written and *ties_seen: the set's size and the equal keys before
+// the tile, then after it.
+__device__ __forceinline__ void emit_tile(int s, bool valid, std::uint32_t k,
+                                          std::uint32_t threshold, int ties, std::int32_t* out,
+                                          int* warp_sums, int* written, int* ties_seen) {
+    const bool above = valid && k > threshold;
+    const bool equal = valid && k == threshold;
+    // Count both predicates at once. A tile has at most 1024 keys,
+    // so neither field can carry or reach the sign bit. The first
+    // remaining ties are the only equal keys admitted into this tile.
+    static_assert(kSelectThreads < (1 << 15));
+    const int flags  = (int(above) << 16) | int(equal);
+    int total        = 0;
+    const int before = block_exclusive_scan(flags, warp_sums, &total);
+    const int left   = max(0, ties - *ties_seen);
+    const int prior  = before & 0xffff;
+    const int slot   = (before >> 16) + min(prior, left);
+    if (above || (equal && prior < left)) out[*written + slot] = s;
+    *written += (total >> 16) + min(total & 0xffff, left);
+    *ties_seen += total & 0xffff;
+}
+
 // One column a block: the exact top_k of its scores by an 8-bit radix select over the order keys
 // (most significant byte first), then the set in increasing key position.
 template <int Tiles>
@@ -434,60 +494,15 @@ __device__ __forceinline__ void select_row(const std::int32_t* positions, int co
             }
         }
         __syncthreads();
-        if (tid < 32) {
-            // Lane zero owns the largest eight bins. Count an entire
-            // lane before selecting the unique lane containing the rank.
-            int local[8];
-            int count = 0;
-#pragma unroll
-            for (int j = 0; j < 8; ++j) {
-                local[j] = hist[255 - 8 * tid - j];
-                count += local[j];
-            }
-            int through = count;
-#pragma unroll
-            for (int offset = 1; offset < 32; offset <<= 1) {
-                const int prev = __shfl_up_sync(0xffffffffU, through, offset);
-                if (tid >= offset) through += prev;
-            }
-            const int rank = s_need;
-            __syncwarp();
-            if (rank > through - count && rank <= through) {
-                int need = rank - (through - count);
-                int bin  = 255 - 8 * tid;
-#pragma unroll
-                for (int j = 0; j < 7; ++j) {
-                    if (need <= local[j]) break;
-                    need -= local[j];
-                    --bin;
-                }
-                s_need   = need;
-                s_prefix = prefix | (static_cast<std::uint32_t>(bin) << shift);
-            }
-        }
+        if (tid < 32) take_digit(hist, shift, prefix, &s_prefix, &s_need);
         mask |= 255U << shift;
         __syncthreads();
     }
     const std::uint32_t threshold = s_prefix;
     const int ties                = s_need; // keys equal to the threshold to take, lowest first
-    // The set in increasing position: every key above the threshold, and the first `ties` equal.
     int written = 0, ties_seen = 0;
     const auto emit = [&](int s, std::uint32_t k) {
-        const bool above      = s < n && k > threshold;
-        const bool equal      = s < n && k == threshold;
-        // Count both predicates at once. A tile has at most 1024 keys,
-        // so neither field can carry or reach the sign bit. The first
-        // remaining ties are the only equal keys admitted into this tile.
-        static_assert(kSelectThreads < (1 << 15));
-        const int flags  = (int(above) << 16) | int(equal);
-        int total        = 0;
-        const int before = block_exclusive_scan(flags, warp_sums, &total);
-        const int left   = max(0, ties - ties_seen);
-        const int prior  = before & 0xffff;
-        const int slot   = (before >> 16) + min(prior, left);
-        if (above || (equal && prior < left)) out[written + slot] = s;
-        written += (total >> 16) + min(total & 0xffff, left);
-        ties_seen += total & 0xffff;
+        emit_tile(s, s < n, k, threshold, ties, out, warp_sums, &written, &ties_seen);
     };
     if constexpr (Tiles == 0) {
         for (int base = 0; base < n; base += kSelectThreads) {
@@ -521,6 +536,115 @@ __launch_bounds__(kSelectThreads) void select_kernel(const std::int32_t* positio
     } else {
         select_row<0>(positions, column0, top_k, scores, stride, indices, counts);
     }
+}
+
+// The same set by many blocks a column: grid (chunks, columns), `chunk` scores a block
+// (dsa_select_split), kDsaSplitPasses launches. Launch `pass` adds up the column's counts of the
+// digit before (each chunk left its own), takes that digit, and counts the next one in its chunk.
+// The last launch knows the threshold and how many keys the chunks before its own put into the set,
+// and writes its part. The grid covers the most keys a column may have: a chunk past the column's
+// end leaves at once.
+struct SplitChunk {
+    // Two launches' counts in turn: bin b at (b % 32) * 8 + b / 32, eight bins a lane.
+    int hist[2][256];
+    std::uint32_t prefix; // the threshold's digits so far
+    int need;             // the rank among the keys that share them
+    int before;           // the keys above them in the chunks before this one
+    int unused;
+};
+
+static_assert(sizeof(SplitChunk) % 16 == 0);
+
+__global__ __launch_bounds__(kSelectThreads) void select_split_kernel(
+    const std::int32_t* positions, int column0, int top_k, const float* scores, int stride,
+    SplitChunk* table, int chunk, int pass, std::int32_t* indices, std::int32_t* counts) {
+    __shared__ int hist[256];
+    __shared__ int ahead[256]; // the part of hist from the chunks before this one
+    __shared__ int warp_sums[32];
+    __shared__ std::uint32_t s_prefix;
+    __shared__ int s_need, s_before;
+    const int t = column0 + blockIdx.y, c = blockIdx.x;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int n       = positions[t] + 1;
+    const bool last   = pass == kDsaSplitPasses - 1;
+    std::int32_t* out = indices + static_cast<std::int64_t>(t) * top_k;
+    if (n <= top_k) {
+        if (!last || c != 0) return;
+        for (int i = tid; i < top_k; i += kSelectThreads) out[i] = i < n ? i : -1;
+        if (tid == 0) counts[t] = n;
+        return;
+    }
+    const int base = c * chunk, end = min(n, base + chunk);
+    if (base >= n) return;
+    const float* row_scores = scores + static_cast<std::int64_t>(blockIdx.y) * stride;
+    SplitChunk* row         = table + static_cast<std::int64_t>(blockIdx.y) * gridDim.x;
+    std::uint32_t prefix = 0, mask = 0;
+    int need = top_k, before = 0, ties_before = 0;
+    if (pass > 0) {
+        const int shift  = 32 - 8 * pass;
+        const int chunks = (n - 1) / chunk + 1;
+        prefix           = row[c].prefix;
+        if (tid < 256) hist[tid] = ahead[tid] = 0;
+        if (tid == 0) {
+            s_need   = row[c].need;
+            s_before = row[c].before;
+        }
+        __syncthreads();
+        int all[8] = {}, own[8] = {};
+        for (int i = warp; i < chunks; i += kSelectThreads / 32) {
+            const int* counted = row[i].hist[(pass - 1) & 1] + lane * 8;
+            const int4 lo = load_vec<int4>(counted), hi = load_vec<int4>(counted + 4);
+            const int v[8] = {lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w};
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                all[j] += v[j];
+                if (i < c) own[j] += v[j];
+            }
+        }
+        if (warp < chunks) {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) atomicAdd(&hist[j * 32 + lane], all[j]);
+        }
+        if (warp < c) {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) atomicAdd(&ahead[j * 32 + lane], own[j]);
+        }
+        __syncthreads();
+        if (warp == 0) take_digit(hist, shift, prefix, &s_prefix, &s_need);
+        __syncthreads();
+        prefix          = s_prefix;
+        need            = s_need;
+        mask            = ~0U << shift;
+        const int digit = (prefix >> shift) & 255U;
+        ties_before     = ahead[digit];
+        if (tid < 256 && tid > digit) atomicAdd(&s_before, ahead[tid]);
+        __syncthreads();
+        before = s_before;
+    }
+    if (!last) {
+        const int shift = 24 - 8 * pass;
+        if (tid < 256) hist[tid] = 0;
+        __syncthreads();
+        for (int s = base + tid; s < end; s += kSelectThreads) {
+            const std::uint32_t k = order_key(row_scores[s]);
+            if ((k & mask) == prefix) atomicAdd(&hist[(k >> shift) & 255U], 1);
+        }
+        __syncthreads();
+        if (tid < 256) row[c].hist[pass & 1][lane * 8 + warp] = hist[tid];
+        if (tid == 0) {
+            row[c].prefix = prefix;
+            row[c].need   = need;
+            row[c].before = before;
+        }
+        return;
+    }
+    int written = before + min(ties_before, need), ties_seen = ties_before;
+    for (int first = base; first < end; first += kSelectThreads) {
+        const int s = first + tid;
+        emit_tile(s, s < end, s < end ? order_key(row_scores[s]) : 0U, prefix, need, out, warp_sums,
+                  &written, &ties_seen);
+    }
+    if (c == 0 && tid == 0) counts[t] = top_k;
 }
 
 // ---- attention --------------------------------------------------------------------------------
@@ -805,15 +929,24 @@ std::int32_t columns_per_tile(std::int32_t max_keys, std::int32_t tokens) {
         std::clamp<std::size_t>(kBudget / per, 1, static_cast<std::size_t>(std::max(tokens, 1))));
 }
 
+int device_sms() {
+    int device = 0, sms = 0;
+    CUDA_CHECK(cudaGetDevice(&device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+    return sms;
+}
+
+// The chunks of any split selection: dsa_select_split gives an SM kDsaSplitMaxWaves at most.
+std::size_t split_bytes() {
+    return static_cast<std::size_t>(device_sms()) * kDsaSplitMaxWaves * sizeof(SplitChunk);
+}
+
 constexpr int kMaxSplits = 16;
 
 // The parts a column's attention takes: enough blocks for two waves of the device's SMs.
 int attention_splits(std::int32_t tokens) {
-    int device = 0, sms = 0;
-    CUDA_CHECK(cudaGetDevice(&device));
-    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
     const int t = std::max(tokens, 1);
-    return std::clamp((2 * sms + t - 1) / t, 1, kMaxSplits);
+    return std::clamp((2 * device_sms() + t - 1) / t, 1, kMaxSplits);
 }
 
 void require_bf16(const Tensor& x, const char* op, const char* name) {
@@ -907,7 +1040,7 @@ std::size_t dsa_select_workspace_bytes(std::int32_t max_keys, std::int32_t token
     using namespace detail::dsa;
     return static_cast<std::size_t>(columns_per_tile(max_keys, tokens)) *
                static_cast<std::size_t>(std::max(max_keys, 1)) * sizeof(float) +
-           256;
+           split_bytes() + 512;
 }
 
 void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
@@ -950,6 +1083,27 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
         (top_k >= 2 * kSelectThreads && max_keys > top_k && max_keys <= 8 * kSelectThreads)
             ? select_kernel<true>
             : select_kernel<false>;
+    auto* const table = static_cast<SplitChunk*>(workspace.alloc_bytes(split_bytes()).data);
+    const int sms     = device_sms();
+    // The sets of `columns` columns, whose scores are in the tile.
+    const auto choose = [&](std::int32_t column0, std::int32_t columns) {
+        const auto* pos   = static_cast<const std::int32_t*>(positions.data);
+        const auto* tiled = static_cast<const float*>(scores.data);
+        auto* set         = static_cast<std::int32_t*>(indices.data);
+        auto* size        = static_cast<std::int32_t*>(counts.data);
+        const auto split  = dsa_select_split(max_keys, columns, sms);
+        if (split.chunks == 1) {
+            select<<<columns, kSelectThreads, 0, stream>>>(pos, column0, top_k, tiled, max_keys,
+                                                           set, size);
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
+        for (int pass = 0; pass < kDsaSplitPasses; ++pass) {
+            select_split_kernel<<<dim3(split.chunks, columns), kSelectThreads, 0, stream>>>(
+                pos, column0, top_k, tiled, max_keys, table, split.keys, pass, set, size);
+            CUDA_CHECK(cudaGetLastError());
+        }
+    };
     const auto launch = [&](std::int32_t column0, std::int32_t rows, std::int32_t row_columns) {
         if (mma) {
             const int per    = kMmaRows / heads;
@@ -981,11 +1135,7 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
                 groups, binding.address, static_cast<const __nv_bfloat16*>(cache.keys.data), top_k,
                 static_cast<float*>(scores.data), max_keys);
             CUDA_CHECK(cudaGetLastError());
-            select<<<rows * row_columns, kSelectThreads, 0, stream>>>(
-                static_cast<const std::int32_t*>(positions.data), column0, top_k,
-                static_cast<const float*>(scores.data), max_keys,
-                static_cast<std::int32_t*>(indices.data), static_cast<std::int32_t*>(counts.data));
-            CUDA_CHECK(cudaGetLastError());
+            choose(column0, rows * row_columns);
             return;
         }
         const int groups = (row_columns + kScoreColumns - 1) / kScoreColumns;
@@ -997,11 +1147,7 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
             binding.address, static_cast<const __nv_bfloat16*>(cache.keys.data), top_k,
             static_cast<float*>(scores.data), max_keys);
         CUDA_CHECK(cudaGetLastError());
-        select<<<rows * row_columns, kSelectThreads, 0, stream>>>(
-            static_cast<const std::int32_t*>(positions.data), column0, top_k,
-            static_cast<const float*>(scores.data), max_keys,
-            static_cast<std::int32_t*>(indices.data), static_cast<std::int32_t*>(counts.data));
-        CUDA_CHECK(cudaGetLastError());
+        choose(column0, rows * row_columns);
     };
     if (width <= tile) {
         for (std::int32_t r0 = 0; r0 < batch; r0 += rows_per_tile) {

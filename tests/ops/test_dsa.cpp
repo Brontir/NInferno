@@ -5,6 +5,7 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "ninferno/ops/dsa.h"
+#include "ops/dsa/select_split.h"
 #include "ops/op_tester.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
@@ -288,7 +289,150 @@ void test_paired_index() {
     }
 }
 
-// The mean time of a CUDA Graph of fn's launches (as a round runs them), the first `skip` of them
+// The law of select_split.h: a short history or as many columns as SMs keep a block a column, a
+// chunk is whole tiles, the chunks cover the promise, and an SM is given kDsaSplitMaxWaves at most.
+void test_split_law() {
+    for (const int sms : {5, 20, 28, 70, 128, 170}) {
+        for (const int columns : {1, 2, 4, 7, 16, 32, 139}) {
+            for (int keys = 1; keys <= 1 << 20; keys = keys * 3 / 2 + 1) {
+                const auto s = ops::dsa_select_split(keys, columns, sms);
+                check(s.chunks == 1 || keys > ops::kDsaSplitLaunchKeys, "a short split", keys, sms);
+                check(ops::dsa_select_launches(keys, columns, sms) == (s.chunks == 1 ? 2 : 6),
+                      "launches", keys, columns);
+                if (s.chunks == 1) continue;
+                check(s.keys % ops::kDsaChunkStep == 0 && s.keys >= ops::kDsaMinChunkKeys &&
+                          std::int64_t{s.keys} * s.chunks >= keys &&
+                          std::int64_t{s.keys} * (s.chunks - 1) < keys,
+                      "chunks", keys, columns);
+                check(s.chunks * columns <= sms * ops::kDsaSplitMaxWaves, "waves", keys, columns);
+            }
+        }
+    }
+    check(ops::dsa_select_split(66000, 1, 28).chunks == 17, "a chunk of the least keys");
+    check(ops::dsa_select_split(240000, 4, 28).chunks == 7, "a block an SM");
+    check(ops::dsa_select_split(16384, 16, 28).chunks == 1, "a short history of many columns");
+    check(ops::dsa_select_split(240000, 28, 28).chunks == 1, "a column an SM");
+}
+
+enum class Scores { Spread, Few, Flat, Rising, Falling };
+
+// Exact sets under a promise of `promise` keys: keys whose scores are exact in FP32, so the set is
+// known on the host with its ties. One captured call of `batch` rows of `width` columns, replayed
+// with the rows' ends moved over the borders of top_k and of the chunks.
+void exact_case(int promise, int batch, int width, int top_k, Scores kind, int sms) {
+    constexpr int kHeads = 2;
+    const int t          = batch * width;
+    const auto split     = ops::dsa_select_split(promise, t, sms);
+    // Head 0 reads channel 0, head 1 channel 1 with a weight of 2^-8: sixteen bits of score.
+    std::vector<float> keys(std::size_t(kIx) * promise * batch);
+    std::mt19937 rng(77);
+    for (int b = 0; b < batch; ++b) {
+        for (int p = 0; p < promise; ++p) {
+            const int bits = kind == Scores::Spread ? int(rng() & 0xffff)
+                             : kind == Scores::Few  ? int(rng() % 3) << 8
+                             : kind == Scores::Flat ? 0x0101
+                             : kind == Scores::Rising
+                                 ? int(std::int64_t{p} * 0xffff / promise)
+                                 : 0xffff - int(std::int64_t{p} * 0xffff / promise);
+            float* key     = keys.data() + (std::size_t(b) * promise + p) * kIx;
+            key[0]         = float(bits >> 8);
+            key[1]         = float(bits & 0xff);
+        }
+    }
+    std::vector<float> q(std::size_t(kIx) * kHeads * t), hw(std::size_t(kHeads) * t);
+    for (int c = 0; c < t; ++c) {
+        q[(std::size_t(c) * kHeads + 0) * kIx + 0] = 1.0F;
+        q[(std::size_t(c) * kHeads + 1) * kIx + 1] = 1.0F;
+        // Every third column's scores are negative, the order turned.
+        hw[std::size_t(c) * kHeads]     = c % 3 == 2 ? -1.0F : 1.0F;
+        hw[std::size_t(c) * kHeads + 1] = c % 3 == 2 ? -0.00390625F : 0.00390625F;
+    }
+    std::vector<int> bind(batch);
+    for (int b = 0; b < batch; ++b) bind[b] = b;
+    DeviceBuffer d_keys = to_device_bf16(keys), d_rows = to_device_i32(bind);
+    DeviceBuffer d_q = to_device_bf16(q), d_hw = to_device_bf16(hw);
+    DeviceBuffer d_pos(std::size_t(t) * 4), d_idx(std::size_t(top_k) * t * 4),
+        d_cnt(std::size_t(t) * 4);
+    ops::DsaIndexCache cache;
+    cache.keys = Tensor(d_keys.p, DType::BF16, {kIx, promise, 1, batch});
+    cache.rows = Tensor(d_rows.p, DType::I32, {batch});
+    Tensor idx(d_idx.p, DType::I32, {top_k, t}), cnt(d_cnt.p, DType::I32, {t});
+    DeviceArena arena(ops::dsa_select_workspace_bytes(promise, t));
+    cudaStream_t stream;
+    cudaGraph_t graph;
+    cudaGraphExec_t exec;
+    cuda_check(cudaStreamCreate(&stream), "stream");
+    cuda_check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed), "capture");
+    ops::dsa_select(Tensor(d_q.p, DType::BF16, {kIx, kHeads, t}),
+                    Tensor(d_hw.p, DType::BF16, {kHeads, t}), 1.0F,
+                    Tensor(d_pos.p, DType::I32, {t}), batch, cache, top_k, promise, arena, idx, cnt,
+                    stream);
+    cuda_check(cudaStreamEndCapture(stream, &graph), "end capture");
+    std::size_t nodes = 0;
+    cuda_check(cudaGraphGetNodes(graph, nullptr, &nodes), "nodes");
+    check(int(nodes) == ops::dsa_select_launches(promise, t, sms), "captured kernels", t,
+          int(nodes));
+    cuda_check(cudaGraphInstantiate(&exec, graph, 0), "instantiate");
+
+    const int before = failures;
+    const int chunk  = split.keys;
+    const std::vector<int> ends{promise,   top_k,         top_k + 1, chunk,       chunk + 1,
+                                chunk - 1, 2 * chunk + 1, 5,         promise - 1, top_k - 1};
+    for (std::size_t round = 0; round < ends.size(); round += batch == 1 ? 1 : 3) {
+        std::vector<int> pos(t);
+        for (int c = 0; c < t; ++c) {
+            const int end = std::clamp(ends[(round + c / width) % ends.size()], width, promise);
+            pos[c]        = end - width + c % width;
+        }
+        cuda_check(cudaMemcpy(d_pos.p, pos.data(), d_pos.bytes, cudaMemcpyHostToDevice), "ends");
+        cuda_check(cudaMemset(d_idx.p, 0x55, d_idx.bytes), "guard");
+        cuda_check(cudaGraphLaunch(exec, stream), "replay");
+        cuda_synchronize(stream);
+        const auto got  = from_device_i32(d_idx, std::size_t(top_k) * t);
+        const auto size = from_device_i32(d_cnt, t);
+        for (int c = 0; c < t; ++c) {
+            const int n      = pos[c] + 1;
+            const float* row = keys.data() + std::size_t(c / width) * promise * kIx;
+            const float sign = c % 3 == 2 ? -1.0F : 1.0F;
+            const auto score = [&](int p) {
+                return sign * (row[std::size_t(p) * kIx] * 256.0F + row[std::size_t(p) * kIx + 1]);
+            };
+            std::vector<int> want(n);
+            for (int p = 0; p < n; ++p) want[p] = p;
+            std::stable_sort(want.begin(), want.end(),
+                             [&](int a, int b) { return score(a) > score(b); });
+            want.resize(std::min(n, top_k));
+            std::sort(want.begin(), want.end());
+            check(size[c] == int(want.size()), "exact count", c, size[c]);
+            want.resize(top_k, -1);
+            check(std::equal(want.begin(), want.end(), got.begin() + std::size_t(c) * top_k),
+                  "exact set", c, n);
+        }
+    }
+    cudaGraphExecDestroy(exec);
+    cudaGraphDestroy(graph);
+    cudaStreamDestroy(stream);
+    std::printf("dsa exact sets promise %d batch %d width %d top_k %d scores %d, %d chunks: %s\n",
+                promise, batch, width, top_k, int(kind), split.chunks,
+                failures == before ? "ok" : "FAILED");
+}
+
+void test_exact_sets() {
+    int device = 0, sms = 0;
+    cuda_check(cudaGetDevice(&device), "device");
+    cuda_check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device), "SMs");
+    for (const Scores kind :
+         {Scores::Spread, Scores::Few, Scores::Flat, Scores::Rising, Scores::Falling}) {
+        exact_case(40000, 1, 1, 2048, kind, sms);
+        exact_case(70001, 4, 4, 2048, kind, sms); // rows of unequal length, several blocks an SM
+        exact_case(6000, 3, 1, 2048, kind, sms);  // a block a column
+    }
+    exact_case(30000, 2, 3, 100, Scores::Few, sms);
+    exact_case(150000, 1, 2, 2048, Scores::Spread, sms); // more chunks than warps on a large card
+    exact_case(40000, 8, 5, 2048, Scores::Spread, sms);
+}
+
+// The median time of a CUDA Graph of fn's launches (as a round runs them), the first `skip` of them
 // disabled. Every run starts with a cold L2, as between two attention layers of a step.
 template <typename F>
 float graph_us(F&& fn, int skip = 0) {
@@ -340,7 +484,7 @@ float graph_us(F&& fn, int skip = 0) {
 // (keys, selection, attention) for the last `width` columns of a sequence of `keys` positions under
 // a promise of `promise` keys.
 void bench_case(int keys, int width, int promise) {
-    constexpr int kTopK = 2048;
+    constexpr int kTopK    = 2048;
     const std::size_t rows = promise;
     const auto fill        = [](DeviceBuffer& b, std::uint32_t seed) {
         // A repeated random block: the reads and the spread of the scores are what is timed.
@@ -418,6 +562,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     test_paired_index();
+    test_split_law();
+    test_exact_sets();
     run_case(40, 3, 64, 11U);       // every column sees at most top_k keys: all of them
     run_case(65, 1, 64, 13U);       // one key beyond the selection threshold
     run_case(4097, 2, 2049, 29U, false, kHq, true); // ties spanning five tiles
@@ -426,6 +572,7 @@ int main(int argc, char** argv) {
     run_case(4096, 3, 2048, 151U);
     run_case(8192, 2, 2048, 157U);
     run_case(8193, 2, 2048, 163U, false, kHq, true);
+    run_case(24000, 2, 2048, 33U);  // a column's scores over several blocks
     run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
     run_case(3000, 2, 2048, 51U, true); // --kv-dtype fp8: the build's one-byte row codes
