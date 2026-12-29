@@ -3508,6 +3508,28 @@ int main(int argc, char** argv) {
                 failures += check_expert_policy();
                 failures += check_bank_refusals();
             }
+            // IQ2 down. A packed IQ2 gate/up and the streaming register MMA
+            // down stage. Full jobs, tail jobs and expert bias.
+            for (const auto& [q, width] : {std::pair{QType::GGML_IQ2_XS, 256},
+                                           {QType::GGML_IQ2_XS, 512},
+                                           {QType::GGML_IQ2_XS, 768},
+                                           {QType::GGML_IQ2_S, 256},
+                                           {QType::GGML_IQ2_S, 512},
+                                           {QType::GGML_IQ2_S, 768}}) {
+                Case c{};
+                c.label        = std::string("IQ2 down ") + qname(q) + " F" + std::to_string(width);
+                c.hidden       = 2048;
+                c.inter        = width;
+                c.experts      = 16;
+                c.top_k        = 8;
+                c.config.top_k = 8;
+                c.gate_up      = QType::GGML_IQ2_XXS;
+                c.down         = q;
+                c.expert_policy = ops::LinearPolicy::AllowA8;
+                c.expert_bias   = width != 512;
+                c.epilogue      = ops::MoeEpilogue::Store;
+                failures += check_case(c, 619U, {1, 4, 8, 12, 24});
+            }
             // 2d. The grouped W4A8 of a wide prefill call (MoePlan::w4a8), one layer per codec
             // family:
             //     MXFP4 with H 2880 (K of whole 32-value blocks only: the padded tail) and clamped
