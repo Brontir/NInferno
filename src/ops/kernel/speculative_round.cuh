@@ -607,6 +607,19 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
             keys[item] =
                 v < token_domain ? sampling_bf16_tile_sort_key(logits[base + v], tile_index) : 0u;
         }
+        // One stochastic candidate needs only the greatest ordered key.
+        // Reuse the adjusted reduction and its scratch. Widening a tile key
+        // preserves its order and avoids a second shuffle path on older targets.
+        // Leave the speculative draw and its counters to the usual finalizer.
+        if (cap == 1) {
+            const unsigned int best = static_cast<unsigned int>(sampling_tile_max(
+                static_cast<unsigned long long>(max(keys[0], keys[1])), greedy_warp_keys));
+            if (threadIdx.x == 0) {
+                const int off               = sampling_partial_offset(workspace, col, partial, 0);
+                workspace.partial_keys[off] = sampling_expand_bf16_tile_sort_key(best, tile_start);
+            }
+            return;
+        }
         sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.bf16);
         return;
     }
@@ -628,7 +641,7 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
             ? SamplingRoundPrefix{row_drafts, col}
             : SamplingRoundPrefix{row_drafts, sides.parent(row, cols, col), row_drafts[col - 1]};
     sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys, prefix);
-    if (greedy) {
+    if (cap == 1) {
         unsigned long long best = keys[0];
 #pragma unroll
         for (int item = 1; item < kSamplerItemsPerThread; ++item) {
@@ -726,21 +739,34 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     int group_partials    = partial_blocks - group_begin;
     if (group_partials < 0) { group_partials = 0; }
     if (group_partials > kSamplerPartialsPerGroup) { group_partials = kSamplerPartialsPerGroup; }
-    sampling_merge_group<true>(workspace, col, group_begin, group_partials, cap, sort_storage,
-                               keys);
-    sampling_store_group_topk(keys, cap, workspace, col, partial_blocks + group);
-    __syncthreads();
+    if (cap == 1) {
+        // The partial launch has already published every rank-zero key. One
+        // CTA can finish the column without a group ticket. Busy grids launch
+        // only 512 threads, so the largest vocabulary needs a second read.
+        if (group != 0) { return; }
+        unsigned long long best = 0ull;
+        for (int p = tid; p < partial_blocks; p += blockDim.x) {
+            best = max(best, workspace.partial_keys[sampling_partial_offset(workspace, col, p, 0)]);
+        }
+        keys[0] = sampling_block_max_key(best, sort_storage.keys);
+        keys[1] = 0ull;
+    } else {
+        sampling_merge_group<true>(workspace, col, group_begin, group_partials, cap, sort_storage,
+                                   keys);
+        sampling_store_group_topk(keys, cap, workspace, col, partial_blocks + group);
+        __syncthreads();
 
-    if (tid == 0) {
-        __threadfence();
-        const int done = atomicAdd(&workspace.group_done[col], 1) + 1;
-        is_last_group  = (done == group_count) ? 1 : 0;
+        if (tid == 0) {
+            __threadfence();
+            const int done = atomicAdd(&workspace.group_done[col], 1) + 1;
+            is_last_group  = (done == group_count) ? 1 : 0;
+        }
+        __syncthreads();
+        if (!is_last_group) { return; }
+
+        sampling_merge_group<true>(workspace, col, partial_blocks, group_count, cap, sort_storage,
+                                   keys);
     }
-    __syncthreads();
-    if (!is_last_group) { return; }
-
-    sampling_merge_group<true>(workspace, col, partial_blocks, group_count, cap, sort_storage,
-                               keys);
 #pragma unroll
     for (int item = 0; item < kSamplerGroupItemsPerThread; ++item) {
         const int rank = tid + 32 * item;

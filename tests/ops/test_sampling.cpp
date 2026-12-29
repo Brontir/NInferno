@@ -639,7 +639,7 @@ int tied_shortlist_contract() {
     column[vocab - 1] = 1.0f;
     column[vocab]     = 99.0f;
     int failures      = 0;
-    for (int cap : {8, 9, 20, 31, 32, 33, kMaximumTopK}) {
+    for (int cap : {1, 8, 9, 20, 31, 32, 33, kMaximumTopK}) {
         ops::SamplingConfig config;
         config.temperature = 1.0f;
         config.top_k       = cap;

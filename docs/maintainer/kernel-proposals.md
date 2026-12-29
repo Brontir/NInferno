@@ -2001,6 +2001,28 @@ round ratios ranged from 0.9971x to 1.0016x. A separate singleton
 experiment is deliberately excluded. Combining it without further
 work harmed small adjusted supports on the oldest device.
 
+### Singleton stochastic supports within a partial tile
+
+Prediction. A nonzero temperature still routes a one-key support
+through the sampling pipeline. One maximum per 512-token tile can
+replace both the 64-key sorting network and the adjusted path's
+warp merge followed by a ballot. The ordered key already includes
+the token tie break. Preserve the existing conversion of BF16 scores
+and the entire downstream probability, correction and emission code.
+
+Compare the short-tile partial kernel at top-k one with and without
+penalties or a token mask. Expect at least 1.3x at one candidate
+and no systematic gain on wider lists. Check masking at a partial
+tail, counters, stochastic decisions under fixed seeds and graph
+replay. Count ordinary sampling and speculative acceptance together.
+
+A speculative column with a one-key support can also finish in a
+single CTA. Its inputs are already complete at the preceding launch
+boundary. Read one key per partial and avoid the group buffer and
+completion ticket. Reuse the column acceptance path for both adjusted
+greedy and stochastic rows. Expect shorter group times and check
+the last tile, incomplete chains, and bypasses with larger supports.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
