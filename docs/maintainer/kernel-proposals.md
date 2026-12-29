@@ -4232,6 +4232,75 @@ ratios were 0.9999×, 1.0008×.
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
 
+## Reuse probability fragments across INT8 grouped PV columns
+
+- **Regime.** Qwen3.8 27B and Qwen4 35B trace, D256 grouped INT8, 24
+  query heads with four KV heads in a cached side-draft tile and sixteen
+  with two KV heads in append tiles. The cached schedule maps six warps
+  to three sets of sixteen query rows with thirty-two keys in each tile.
+  At batch one the profiled 4070 Ti spends about 257 us in 16 calls.
+- **Law.** The current PV loop reloads the same 16x16 probability fragment
+  through volatile LDMATRIX.X4 for each 8-column output fragment. With two
+  consumer warps per row tile that is 16 loads per K half. Move K outside
+  the output loop to reuse the probability fragment across columns. Each
+  output still consumes K in original order. This takes 32 volatile x4
+  loads to two at the six-warp geometry and eight to two for four-output
+  decode tiles. These savings may increase scheduling pressure on registers.
+- **Alternatives.** B interchanges the PV loops. C uses the fact that
+  issue_kv_tile zero-fills both the V code and its scale for every invalid
+  key. Consume the full rectangular V tile in eight-value packets with
+  exact pairwise widening and multiplication, with no second key predicate.
+  D combines these changes. E keeps the scalar code conversions and
+  removes the second key predicate alone. This is separate from the
+  context-query and prompt decoders in #2077 and the FP8 and K8V4
+  grouped schedules of #2099 and #2106.
+- **Prediction before timing.** B saves 4–12% on the sixteen-fragment
+  schedule, C 4–18% where V producers are scarce, D 6–24%, E 0–3%.
+  The short append geometry may see little change or regress from register
+  pressure. Reject systematic loss above 1% in served branches. Require
+  at least 5% on multiple boards with bitwise cache and partial agreement.
+- **Correctness.** Exercise append and read-only views, valid and padded
+  rows, paged tails, mixed side positions and both head counts. Check
+  every represented byte of the cache and all FP32 partials. Test paired
+  half arithmetic over all signed bytes and scales before accepting C/D.
+
+- **Second pass, before timing.** Cached PVNtPerWarp=16 had inconsistent
+  latency after the loop interchange. Keep that register-heavy path intact.
+  D reached 8–15% on H16 decode at 579 / 3019 keys but 3–4% at 111 keys.
+  Next test the dense grouped decode schedule across one to three row
+  tiles, including H24. Two QK producer warps split the keys of a row tile.
+  Both warps publish their partial denominators, run a named barrier,
+  reload both halves and both update the same sum. Only the first warp
+  writes the result. Consume those two halves exactly once in the first
+  warp after the already required CTA barrier, using the original alpha.
+  This removes one named barrier per key tile with no new dependence or
+  change in floating-point order. Also test a packed pair of probability
+  stores, since neither swizzle changes the low bit of adjacent columns.
+  F combines D with deferred denominator reads, G combines D and packed
+  probability stores, H combines both, I uses the deferred reads alone.
+  Expect 2–7% incremental savings over D, potentially erased by pressure
+  in the PV phase. Compare each to the original and D before retention.
+
+- **Confirmatory design before timing.** Retain D on decode tiles with
+  32 keys where the V conversion needs more than four packets per loader
+  thread on average (1024 packets to 192 lanes across six loader warps).
+  At twelve loader warps each lane has less than three packets and the
+  exploratory pass showed regressions. The four-packet cutoff separates
+  the two issued schedules. Keep the 64-key tiles and prompts intact.
+  Predict 8–20% on one row tile and 0–10% on three, allowing for register
+  pressure. Check both kinds of input, masks, the four compiled head
+  mappings and non-power-of-two splits. Include an unchanged two-row
+  control and the delayed-sum/packed-store alternative to diagnose
+  interactions. Defer the extra changes unless gains are reproducible.
+
+- **Final confirmation before timing.** H had the best worst-case gain
+  in direct replay and higher coverage on three row tiles. Keep H for
+  grouped 32-key decode with two QK producers per row tile and over
+  four V packets per loader. Keep parallel queries, including side
+  drafts, out of this specialization. Compare the final implementation
+  alone to master. Expect 5–12% on live one-token captures. The stronger
+  D and F controls from the first experiments remain in the report.
+
 ### BJ. Retain the single BF16 row of a register-MMA projection
 
 - **Regime.** The Qwen4 35B shared expert uses a one-row BF16 projection
