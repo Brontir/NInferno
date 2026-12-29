@@ -11904,3 +11904,27 @@ An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 reques
 **What the audit of early launches found.** The compact Q4_K and Q5_K Store (#2190) reads the token count for the address of x before it waits: a host argument, listed in `tools/pdl_prewait_loads.txt` now.
 
 **What would reverse it.** A served model that loses more than 1 % with one of them: each has its own dispatch condition, which can go alone.
+
+## 278. An NVFP4 MoE layer of Qwen takes its path by the width of the call (#2136) (29.12, one board live, two in the op bench)
+
+**Question.** An automatic start ran Qwen4-35B-A3B NVFP4 on SparseMoe, the generic MoE decoded 5 to 9 % faster, and SparseMoe read a prompt 28 % faster. Both read the same stored banks, so a choice by the call costs no weight memory. By phase it is not right: on today's master the generic path is ahead at one request (559.6 against 519.0 tokens a second) and behind at four (275.1 against 283.7).
+
+**Decision.** A layer both paths read holds two views of its banks (`GenericMoeParameters::wide`). SparseMoe runs the calls its prompt's kernels take, those with four-bit activations: every call of a prompt, and a round from 13 columns on (`sparse_moe_prompt_kernels_from`, its own frontier, no new number). The generic Op runs the narrower rounds, on 16-bit activations as SparseMoe did there. Only the NVFP4 profile (`sparse_moe_wide_only`). `--moe-path fused` and `generic` pin one path for every call.
+
+**Measured.** RTX 5090, `kenwaylabs/Qwen4-35B-A3B-NVFP4`, one binary, SparseMoe alone -> by width, two servers each in turn, forty ordinary questions, tokens a second a request:
+
+| requests | all | thinking | code | mathematics | prose |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 532.4 -> 561.1 (+5.4 %) | +0.7 % | +3.9 % | +5.9 % | +6.5 % |
+| 2 | 388.5 -> 423.3 (+8.9 %) | +9.4 % | +8.6 % | +8.5 % | +9.1 % |
+| 3 | 306.5 -> 330.7 (+7.9 %) | +8.3 % | +6.6 % | +4.2 % | +9.8 % |
+| 4 | 278.9 -> 281.7 (+1.0 %) | +3.3 % | +0.4 % | 0.0 % | +1.5 % |
+| 8 | 188.4 -> 188.5 (+0.1 %) | -2.5 % | +0.6 % | 0.0 % | 0.0 % |
+
+"Thinking" is two questions; at eight requests SparseMoe's own two runs of them lie 5 % apart. The first token at 327 to 37,230 tokens of prompt is the same within 0.5 % (28.1K tokens a second at 16.7K). The start's context is the same: 741,440 tokens at one request, 710,016 at eight.
+
+Without speculation: +1.5 % at one row, -0.2 % at two, -1.1 % at three. An automatic start of this model runs no plain step at three rows.
+
+**The other formats stay.** In the op bench (`ninferno_sparse_moe_bench --path generic`, RTX 5090 and 5070 Ti) Q4/Q5, Q4/Q6 and Q8 banks lie the other way: SparseMoe is level or ahead in the narrowest rounds, and the generic Op, with eight-bit activations, takes 6 to 43 % less time at 24 to 64 columns and 5 to 36 % less in a prompt. Its activations are narrower than SparseMoe's there, and Ada, Ampere and Turing run these banks too: a question of its own. A GGUF's blocks and FP8 have the generic Op alone, Gemma 4 its own fused MoE. Experts in host memory stay on one path.
+
+**What would reverse it.** A served cell of an NVFP4 Qwen MoE that loses 1 % against `--moe-path fused`, twice, in the paired protocol.
