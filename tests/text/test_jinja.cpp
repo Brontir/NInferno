@@ -4,8 +4,12 @@
 #include <bit>
 #include <cstdint>
 #include <future>
+#include <initializer_list>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -503,7 +507,9 @@ int bottomless_templates() {
              {"{{ " + times("x if x else ", kMany) + "x }}", "conditions"},
              {times("{% if x %}", kMany) + times("{% endif %}", kMany), "blocks"},
              {"{% if x %}" + times("{% elif x %}", kMany) + "{% endif %}", "elif branches"}}) {
-        failures += check(refused(source), std::string("not refused without end: ") + what);
+        const bool stopped = refused(source);
+        failures += check(stopped, what);
+        if (!stopped) std::cerr << "  was not refused without end\n";
     }
     // What a template may need stays: a schema of 200 levels read by a macro, a long sum.
     Json schema = {{"type", "string"}};
