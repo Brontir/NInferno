@@ -63,6 +63,164 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Resolve wide INT8 QSA bitmaps without serial bit enumeration
+
+- **Regime.** A live Qwen3.8-Flash-Next Q2_0 graph at width one and batch
+  one uses 33 bitmap words despite only 3008 visible tokens. #2047 only
+  handles 2 to 32 words. Larger bitmaps still use a CTA scan and then
+  clear each selected bit serially to publish logical pool numbers.
+  Do not assume unused capacity is always empty or infer density from rank.
+- **Law.** A split needs 32 consecutive set bits. In 33–64 words the CTA
+  path still pays four barriers, and threads containing all selected bits
+  in their word execute up to 32 serial clears. Pack two distinct 32-word
+  prefix scans into one unsigned register, one unsigned 16-bit field per
+  slab. No carry can cross since each sum is at most 1024. The destination
+  ordinal picks its own half, even when a split straddles the boundary.
+  Resolve both source words before selecting the right one. Publish physical
+  addresses directly, leaving one CTA barrier and the existing Q overlap.
+- **Alternatives.** P uses packed halfword prefix sums. C pairs adjacent
+  words per lane and resolves a second local rank after one prefix search.
+  R obtains one warp reduction per 32-word slab and only resolves the slabs
+  overlapping its split. This can scale to longer contexts, but long
+  dependency chains could erase its gains. J lets the four CTA warps own
+  one slab each using CTA totals, relying on a second synchronization.
+- **Prediction before timing.** Use E+L itself as the stronger control.
+  P or C saves 6–15% at 33 to 64 words and one through four rows, R 2–10%
+  and J 3–10%. Expect diminishing returns at larger batches. Reject variants
+  below 5% against the fastest alternative on multiple real-input devices
+  or consistently losing over 1% in their served regime.
+- **Check.** Exact scratch and output bytes on poisoned rows, noncontiguous
+  selected sets, split tails, invalid suffixes, launch offsets, both head
+  counts, sets crossing words 31/32 and 63, all-live and sparse selections.
+  Never modify narrow, one-word or whole-row fallback paths.
+
+- **Replication on master.** Separate the rank lookup from the shared
+  logits and early Q loads in #2142. Expect 5–15% at width one and 33 words.
+  The control is the production producer from 2206ee76a, rebuilt for the
+  same architecture. Always require identical A/B workspace and outputs.
+  Check the capture output separately, since replay on a different GPU
+  may itself differ from the capture running the unmodified producer.
+
+- **Narrower replication, registered before new measurements.** On
+  2206ee76a the first wide launch lost 2.3–2.6% in two 24-head cases on
+  RTX 5070 Ti at 64 words. That refutes a switch for every split grid.
+  The warp lookup repeats the same prefix operation in all four warps.
+  It saves barriers when latency is exposed. When many CTAs are available,
+  their independent execution hides part of the wait. Keep the paired
+  path only at up to one wave, using the existing four-resident-CTA
+  budget. In the first screen the 206 cases at or below one wave had
+  a 1.116x median and 1.004x minimum. A further 94 cases had a 1.034x
+  median with two regressions over 1%. Verify one row below the boundary,
+  at it and one beyond it, with new positions. Predict 5–15% at width one
+  and 1–10% near the boundary and no loss over 1%. Keep the original CTA
+  path above the boundary and report the two failed cells again.
+
+- **Half-wave replication, registered before confirmation.** The full-wave
+  guard still lost 1.06–1.68% at 19 and 20 rows, 24 query heads and
+  64 words on RTX 5090. Across all eight GPUs it passed 1.05x in
+  145/176 affected cases, including 80/80 single-query cases. Remove
+  the saturated region. Dispatch only up to half of the same four CTA
+  budget. Expect 5–15% at width one and 2–12% at this new boundary.
+  Measure the same original full-wave failures as unchanged controls.
+  Add the same half-wave conditions to a build with #2142 to separate
+  the gains from overlap with other changes. Reject if a retained
+  shape consistently loses more than 1%.
+
+#### Paired-word scan confirmation
+
+Measure 2206ee76a before and after the patch in separate shared objects,
+then repeat on #2142 and its three-way merge with this patch. The
+confirmation keeps two CTAs per SM or fewer. Use actual production
+CUDA translation units. Isolate producer launches for one timing pass
+and replay with merge for another. Report medians of paired ratios of
+the two leg means in alternating ABBA/BAAB CUDA event rounds. Compare
+poisoned output and all workspace bytes before timing.
+
+An unrestricted screen cleared 1.05x in 201/300 cases (median 1.093x)
+but lost on RTX 5070 Ti at 24 heads, batch eight and 64 words. With
+a one-wave limit it passed 145/176 cases on eight GPUs, but two new
+cases at 24 heads and 64 words lost over 1% on RTX 5090. At 19 rows
+21.106 us became 21.326 us, at 20 rows 22.046 us became 22.410 us.
+These grids now stay on the original CTA scan.
+
+Fresh sparse masks, incomplete words, 16 and 24 heads, the 32-
+and 65-word controls and all four previously losing cells. Include
+one query and counts near the half-wave boundary. Sixteen producer
+rounds, twelve with merge. Count thresholds on the unrounded ratios.
+The 24-head, two-row, 64-word case on #2142 and RTX 4070 Ti Super
+displayed 1.050x but measured 1.049999963x and did not pass. Do not
+count repetitions as separate cells.
+
+| Producer | Cases | ≥1.05x | Median | Minimum | >1% slower |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2206ee76a | 170 | 159 | 1.127x | 1.016x | 0 |
+| RTX 3060 | 16 | 15 | 1.096x | 1.047x | 0 |
+| RTX 3090 | 22 | 21 | 1.118x | 1.046x | 0 |
+| RTX 4060 Ti | 22 | 22 | 1.143x | 1.085x | 0 |
+| RTX 4070 Ti | 22 | 22 | 1.145x | 1.098x | 0 |
+| RTX 4070 Ti Super | 22 | 22 | 1.141x | 1.076x | 0 |
+| RTX 4090 | 22 | 22 | 1.132x | 1.059x | 0 |
+| RTX 5070 Ti | 22 | 18 | 1.114x | 1.016x | 0 |
+| RTX 5090 | 22 | 17 | 1.116x | 1.021x | 0 |
+| One query | 92 | 91 | 1.144x | 1.047x | 0 |
+| Changed with merge | 170 | 152 | 1.095x | 1.014x | 0 |
+| Unchanged controls | 144 | 0 | 1.000x | 0.995x | 0 |
+| #2142 | 170 | 169 | 1.165x | 1.050x | 0 |
+| RTX 3060 | 16 | 16 | 1.174x | 1.082x | 0 |
+| RTX 3090 | 22 | 22 | 1.160x | 1.072x | 0 |
+| RTX 4060 Ti | 22 | 22 | 1.176x | 1.057x | 0 |
+| RTX 4070 Ti | 22 | 22 | 1.152x | 1.053x | 0 |
+| RTX 4070 Ti Super | 22 | 21 | 1.146x | 1.050x | 0 |
+| RTX 4090 | 22 | 22 | 1.145x | 1.073x | 0 |
+| RTX 5070 Ti | 22 | 22 | 1.178x | 1.124x | 0 |
+| RTX 5090 | 22 | 22 | 1.196x | 1.131x | 0 |
+| One query | 92 | 92 | 1.173x | 1.082x | 0 |
+| Changed with merge | 170 | 166 | 1.109x | 1.029x | 0 |
+| Unchanged controls | 144 | 0 | 1.000x | 0.996x | 0 |
+
+The two former RTX 5070 Ti losses measured 1.0001x and 1.0000x.
+The two former RTX 5090 losses measured 1.0001x and 0.9998x.
+
+Twelve captured Qwen3.8-Flash-Next Q2_0 layers at rank 3007, 24
+heads, one query, 33 words. Reuse page numbers, selection bits,
+Q and gate vectors, K/V bytes and their scales from RTX 4070 Ti
+Super. Five separate allocations, two graph repetitions per set,
+24 rounds. Times in microseconds per producer. The same producer
+kernel applies on this capture under both guards.
+
+| Baseline | RTX | Before | After | Speedup | Lowest round | ≥1.05x | With merge |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2206ee76a | 3060 | 20.474 | 17.572 | 1.165x | 1.163x | 24/24 | 1.137x |
+| 2206ee76a | 4070 Ti | 13.675 | 11.593 | 1.180x | 1.178x | 24/24 | 1.150x |
+| 2206ee76a | 4070 Ti Super | 13.248 | 11.076 | 1.196x | 1.194x | 24/24 | 1.153x |
+| 2206ee76a | 4090 | 12.706 | 10.624 | 1.196x | 1.195x | 24/24 | 1.155x |
+| 2206ee76a | 5090 | 13.338 | 12.271 | 1.087x | 1.085x | 24/24 | 1.079x |
+| #2142 | 3060 | 15.748 | 13.152 | 1.198x | 1.194x | 24/24 | 1.151x |
+| #2142 | 4070 Ti | 10.752 | 8.721 | 1.233x | 1.231x | 24/24 | 1.179x |
+| #2142 | 4070 Ti Super | 9.982 | 8.290 | 1.204x | 1.203x | 24/24 | 1.154x |
+| #2142 | 4090 | 9.428 | 7.983 | 1.181x | 1.178x | 24/24 | 1.129x |
+| #2142 | 5090 | 10.260 | 8.290 | 1.237x | 1.236x | 24/24 | 1.174x |
+
+- **Other checks.** The unmodified RTX 5090 kernel itself differed
+  from the RTX 4070 Ti Super capture on 55/368640 BF16 values across
+  five repeated sets, maximum raw code difference four. Same-device
+  A/B bytes agree. The unguarded screen passed the row_pairs test on
+  eight boards. Its Qwen4 35B width-four 32-word captures and ABBA
+  runs on RTX 4060 Ti and 5090 at one, four and eight streams were
+  unchanged controls.
+- **Other candidates and misses.** The first C implementation built
+  upon #2142, which shares logits and issues Q early. Against that
+  control C cleared 1.05x in 226/300 changed cases with median 1.128x.
+  Variant J lost with 24 query heads at 64 words and P tracked C in
+  narrow batches. The standalone version keeps the original query
+  timing and logits. Gains exceeded the forecast on several single
+  queries and fell short near saturation.
+- **Decision.** Extend the split warp search from #2047 to adjacent
+  words. All lanes shuffle before selecting either half. Preserve
+  the launch and arithmetic outside 33–64 words, above half a wave
+  and in whole rows. No workspace, route or summation class changes.
+  Producer-only gains do not predict token rate.
+
 ### A. Pre-summed activation groups for the min-term formats (#619 steps 5-6, #709)
 - Regime: the register MMA on the min-term formats, T >= 17; Gemma heads and SwiGLU. The formats
   are those codec_traits marks `min` (Q4_K, Q5_K, Q4_1, Q5_1) or `half_min` (Q2_K).
