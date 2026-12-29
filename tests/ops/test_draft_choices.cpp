@@ -62,6 +62,35 @@ std::vector<std::uint16_t> make_logits(int rows, int batch, Fill fill, std::uint
     return logits;
 }
 
+std::uint64_t splitmix64(std::uint64_t x) {
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+
+// The noise the target draws with for `token` at a place (sampling.h).
+double noise_of(std::uint64_t seed, int place, int token) {
+    std::uint64_t key =
+        splitmix64(seed ^ (static_cast<std::uint32_t>(place) * 0xD1B54A32D192ED03ull));
+    key = splitmix64(key ^ (static_cast<std::uint64_t>(ops::kSamplePurposeDecode) << 21) ^
+                     (static_cast<std::uint32_t>(token) * 0x2545F4914F6CDD1Dull));
+    return -std::log1p(-(static_cast<double>(key >> 32) + 0.5) / 4294967296.0);
+}
+
+constexpr float kWeight     = 0.6F;
+constexpr std::int32_t kOff = 3; // DraftNoise::offset
+
+// Rows of every kind: a greedy one, then sampled ones.
+std::vector<ops::SamplingConfig> make_configs(int batch, std::uint32_t seed) {
+    std::vector<ops::SamplingConfig> configs(static_cast<std::size_t>(batch));
+    for (int b = 0; b < batch; ++b) {
+        configs[b].temperature = b % 3 == 0 && batch > 1 ? 0.0F : 0.7F + 0.3F * (b % 2);
+        configs[b].seed        = 0x9E3779B97F4A7C15ull * (seed + b);
+    }
+    return configs;
+}
+
 struct Expected {
     std::vector<std::int32_t> tokens;  // [batch][8]
     std::vector<double> probabilities; // [batch][8]
@@ -91,15 +120,41 @@ Expected oracle(const std::vector<std::uint16_t>& logits, const std::vector<std:
     return out;
 }
 
+// The same choices weighed with the noise of the target's draws.
+void weigh(Expected& expected, const std::vector<ops::SamplingConfig>& configs,
+           const std::vector<std::int32_t>& places) {
+    for (std::size_t b = 0; b < configs.size(); ++b) {
+        if (!(configs[b].temperature > 0.0F)) { continue; }
+        auto* tokens = expected.tokens.data() + b * kBest;
+        auto* p      = expected.probabilities.data() + b * kBest;
+        std::vector<std::pair<double, std::int32_t>> weighed;
+        double before = 0.0, after = 0.0;
+        for (int r = 0; r < kBest; ++r) {
+            const double noise = noise_of(configs[b].seed, places[b] + kOff, tokens[r]);
+            weighed.emplace_back(p[r] * std::pow(noise, -double(kWeight) * configs[b].temperature),
+                                 tokens[r]);
+            before += p[r];
+            after += weighed.back().first;
+        }
+        std::stable_sort(weighed.begin(), weighed.end(),
+                         [](const auto& l, const auto& r) { return l.first > r.first; });
+        for (int r = 0; r < kBest; ++r) {
+            tokens[r] = weighed[r].second;
+            p[r]      = weighed[r].first * before / after;
+        }
+    }
+}
+
 // `beyond`: rows of the logits past those a draft may have, all above every other.
-int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, int beyond = 0) {
+int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, int beyond = 0,
+             bool noised = false) {
     const int stride        = rows + beyond;
     const std::string label = "rows " + std::to_string(rows) + " of " + std::to_string(stride) +
                               " batch " + std::to_string(batch) +
                               (fill == Fill::Ties      ? " ties"
                                : fill == Fill::Special ? " special"
                                                        : "") +
-                              (mapped ? " mapped" : "");
+                              (mapped ? " mapped" : "") + (noised ? " noised" : "");
     std::vector<std::int32_t> map;
     for (int v = 0; mapped && v < rows; ++v) { map.push_back(300000 - 2 * v); }
     DeviceContext context;
@@ -118,6 +173,14 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
                               .probabilities =
                                   Tensor(d_probabilities.data(), DType::FP32, {kBest, batch}),
                               .arrived = Tensor(d_arrived.data(), DType::I32, {8})};
+    const std::vector<ops::SamplingConfig> configs = make_configs(batch, seed);
+    std::vector<std::int32_t> places;
+    for (int b = 0; b < batch; ++b) { places.push_back(1000 * b + 17); }
+    DeviceBuffer d_configs = to_device(configs), d_places = to_device(places);
+    if (noised) {
+        choices.noise = {static_cast<const ops::SamplingConfig*>(d_configs.p),
+                         Tensor(d_places.p, DType::I32, {batch}), kOff, kWeight};
+    }
     Tensor argmax(d_argmax.data(), DType::I32, {batch});
     WorkspaceArena workspace(DeviceSpan{d_workspace.data(), d_workspace.bytes()});
     const auto launch = [&] {
@@ -147,13 +210,15 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
         ops::argmax(logits, argmax, rows, context.stream);
         if (mapped) { ops::proposal_remap_token_ids(argmax, ids, rows, context.stream); }
         context.synchronize();
-        const Expected want = oracle(host, map, rows, batch);
+        Expected want = oracle(host, map, rows, batch);
+        if (noised) { weigh(want, configs, places); }
         const auto got      = from_device<std::int32_t>(d_tokens.data(), want.tokens.size());
         const auto p        = from_device<float>(d_probabilities.data(), want.tokens.size());
         const auto got_next = from_device<std::int32_t>(d_next.data(), batch);
         failures += verify_exact((label + " tokens").c_str(), got, want.tokens);
-        failures += verify_exact((label + " next").c_str(), got_next,
-                                 from_device<std::int32_t>(d_argmax.data(), batch));
+        auto first = from_device<std::int32_t>(d_argmax.data(), batch);
+        for (int b = 0; noised && b < batch; ++b) { first[b] = want.tokens[b * kBest]; }
+        failures += verify_exact((label + " next").c_str(), got_next, first);
         for (std::size_t i = 0; i < p.size(); ++i) {
             if (!(std::abs(p[i] - want.probabilities[i]) <= 1e-5 * want.probabilities[i] + 1e-30)) {
                 std::cerr << label << ": probability " << i << " is " << p[i] << ", not "
@@ -225,6 +290,12 @@ int main() {
     for (const auto& [rows, beyond] : {std::pair{248077, 243}, {4096, 1}, {4099, 4}}) {
         failures += run_case(rows, 3, Fill::Normal, false, seed, beyond);
         seed += 20;
+    }
+    for (const int rows : {131072, 248077, 4099, 40}) {
+        for (const int batch : {1, 4, 8}) {
+            failures += run_case(rows, batch, Fill::Normal, rows == 131072, seed, 0, true);
+            seed += 20;
+        }
     }
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " draft_choices (" << failures
               << " failures)\n";
