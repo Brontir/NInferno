@@ -728,10 +728,11 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
 }
 
 runtime::PrefillStepResult
-ProgramImpl::advance_prefill_raw(std::uint32_t lane, runtime::ExecutionTiming* failed_timing) {
+ProgramImpl::advance_prefill_raw(std::uint32_t lane, std::uint32_t chunk,
+                                 runtime::ExecutionTiming* failed_timing) {
     if (lane >= max_concurrency) { throw std::out_of_range("request lane is out of range"); }
     round_after_other_work = true;
-    return advance_prefill(active_sequence(lane), requests[lane], failed_timing);
+    return advance_prefill(active_sequence(lane), requests[lane], chunk, failed_timing);
 }
 
 runtime::ExecutionTiming ProgramImpl::resolve_prefill_raw(std::uint32_t lane, bool terminal,
@@ -1127,6 +1128,7 @@ void ProgramImpl::append_ahead_context(const SequenceState& sequence, std::uint3
 
 runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                                                         RequestControl& request,
+                                                        std::uint32_t chunk,
                                                         runtime::ExecutionTiming* failed_timing) {
     runtime::ExecutionTimingRecorder timing(runtime::ExecutionTimingPhase::Submit, failed_timing);
     if (request.lifecycle != Lifecycle::Prefilling || !request.prefill) {
@@ -1435,7 +1437,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             }
             const std::span<const std::uint32_t> captures(frontiers.data(), known);
             const runtime_support::JoinedPrefillCall joined =
-                passes ? runtime_support::joined_prefill_call(prefill_chunk, staged.cursor,
+                passes ? runtime_support::joined_prefill_call(chunk, staged.cursor,
                                                               staged.prompt_tokens, captures)
                        : runtime_support::JoinedPrefillCall{
                              .end = runtime_support::staged_prefill_unit_end(
@@ -1446,9 +1448,9 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             schedule_state.passed_states =
                 !passed.empty() && prefill_ahead->recurrent ? &*prefill_ahead->recurrent : nullptr;
             std::uint32_t nominal =
-                joins ? model.joined_call_tokens(prefill_chunk, staged.cursor, joined.end,
+                joins ? model.joined_call_tokens(chunk, staged.cursor, joined.end,
                                                  staged.prompt.identity.rewrite_execution_frontiers)
-                      : model.prefill_call_tokens(prefill_chunk, staged.cursor, joined.end);
+                      : model.prefill_call_tokens(chunk, staged.cursor, joined.end);
             if (staged.vision) {
                 nominal = staged.vision->unit_end(staged.cursor, staged.cursor + nominal) -
                           staged.cursor;

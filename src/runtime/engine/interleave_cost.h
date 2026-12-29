@@ -108,6 +108,34 @@ inline constexpr std::uint64_t kSaturated = std::numeric_limits<std::uint64_t>::
     return interleave_detail::mul(prefill_ns / prefilling, decoding);
 }
 
+// The share of the GPU, in percent, that the decoding requests keep beside a prompt read in several
+// chunks: a chunk predicted to take `prefill_ns` owes them this much decode (--answer-share).
+inline constexpr std::uint32_t kMaximumAnswerShare = 90;
+
+[[nodiscard]] constexpr std::uint64_t answer_share_credit(std::uint64_t prefill_ns,
+                                                          std::uint32_t percent) noexcept {
+    const std::uint32_t share = std::min(percent, kMaximumAnswerShare);
+    return interleave_detail::mul(prefill_ns / (100U - share), share);
+}
+
+// The longest a prompt's chunk keeps the decoding requests waiting, where a narrower one can help,
+// and the narrowest chunk taken for it: on an RTX 4090 a 55K-token prompt of Qwen4 35B reads 2 %
+// slower in 2048-token chunks than in 4096-token ones and 6 % slower in 1024-token ones.
+inline constexpr std::uint64_t kBesideChunkNs     = 80'000'000;
+inline constexpr std::uint32_t kBesideChunkTokens = 1024;
+
+// The widest chunk for a prompt read beside decoding requests from its token `start`: `chunk`
+// halved until its predicted time is within kBesideChunkNs.
+[[nodiscard]] inline std::uint32_t beside_chunk_tokens(const ContextMachineCostModel& model,
+                                                       std::uint64_t start,
+                                                       std::uint32_t chunk) noexcept {
+    while (chunk / 2 >= kBesideChunkTokens &&
+           model.prefill_ns(make_prefill_work(start, chunk, 0, 0, chunk)) > kBesideChunkNs) {
+        chunk = chunk / 2 / 128 * 128; // --prefill-chunk is a multiple of 128
+    }
+    return chunk;
+}
+
 // Predicted device nanoseconds of a prefill unit of this work.
 [[nodiscard]] inline std::uint64_t prefill_unit_ns(const ContextMachineCostModel& model,
                                                    const PrefillWork& work) noexcept {

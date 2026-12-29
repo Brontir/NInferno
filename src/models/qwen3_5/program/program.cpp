@@ -348,9 +348,11 @@ bool Program::has_unsettled_state_fork() const noexcept {
 
 PrefillProgress Program::advance_prefill(SequenceHandle sequence,
                                          runtime::ExecutionTiming* failed_timing,
-                                         runtime::TokenMaskSource* masks) {
-    return impl_->advance_prefill(sequence, failed_timing, masks);
+                                         runtime::TokenMaskSource* masks, std::uint32_t widest) {
+    return impl_->advance_prefill(sequence, failed_timing, masks, widest);
 }
+
+std::uint32_t Program::prefill_chunk() const noexcept { return impl_->prefill_chunk; }
 
 CaptureAssessment
 Program::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,

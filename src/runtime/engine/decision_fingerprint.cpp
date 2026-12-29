@@ -401,6 +401,7 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
         number(static_cast<std::uint64_t>(o.kv_capacity.automatic_headroom_bytes));
     out["max_concurrency"]           = number(o.max_concurrency);
     out["concurrent_prefill"]        = flag(o.concurrent_prefill);
+    out["answer_share"]              = number(o.answer_share);
     out["prefill_chunk"]             = number(o.prefill_chunk);
     out["prefill_chunk_automatic"]   = flag(o.prefill_chunk_automatic);
     // Only where false (the choice's chunk): the fingerprints of every other start stay as they

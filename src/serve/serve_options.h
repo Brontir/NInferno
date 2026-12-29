@@ -197,6 +197,7 @@ struct ServeOptions {
     bool use_cuda_graph     = true;
     bool allow_prefix_reuse = true;
     bool concurrent_prefill = false; // --concurrent-prefill
+    std::uint32_t answer_share = ninferno::EngineOptions{}.answer_share; // --answer-share, percent
     // OpenAI requests: a shared-prefix candidate at the end of the leading system/developer run.
     bool auto_system_shared_prefix = true;
     // --trust-cache-hints: read a router's x-ninferno-cache-hint (serve/cache_hint.h). Off: any

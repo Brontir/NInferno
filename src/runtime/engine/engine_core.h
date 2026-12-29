@@ -84,7 +84,7 @@ public:
     EngineCore(Instance& instance, DeviceContext& device, const EngineOptions& options,
                ContextMachineCostModel context_cost)
         : instance_(instance), device_(device), max_context_(options.max_context),
-          max_concurrency_(options.max_concurrency),
+          max_concurrency_(options.max_concurrency), answer_share_(options.answer_share),
           max_outstanding_(static_cast<std::size_t>(options.max_concurrency) +
                            options.max_pending_requests),
           pending_timeout_(std::chrono::milliseconds(options.pending_timeout_ms)),
@@ -1562,7 +1562,9 @@ private:
         ++cumulative_stats_.host_work.prefill_units;
         ++request->host_timing.prefill_units;
         cumulative_stats_.computed_prefill_tokens += progress.processed_prompt_tokens;
-        Scheduling::consume_service_work(*request, 1);
+        if (progress.service_units != 0) {
+            Scheduling::consume_service_work(*request, progress.service_units);
+        }
         if (!request->admitted_begin) {
             throw std::logic_error("prefill progress has no committed admission summary");
         }
@@ -1636,11 +1638,20 @@ private:
             throw std::logic_error("prefill request has no sequence handle");
         }
         setup.finish();
+        // Beside running answers a chunk is as short as keeps them going.
+        std::uint32_t widest = 0;
+        if (answer_share_ != 0 && request->admitted_begin &&
+            !scheduler_.build_round_membership(slots_, max_concurrency_).empty()) {
+            widest = beside_chunk_tokens(resources_.cost_model(),
+                                         request->admitted_begin->reused_prompt_tokens +
+                                             request->computed_prompt_tokens,
+                                         instance_.program->prefill_chunk());
+        }
         ProgramCallScope program_call(*this);
         const std::array<std::uint32_t, 1> prefill_lanes{lane};
         UnitMasks masks(*this, prefill_lanes);
         auto progress = instance_.program->advance_prefill(
-            *request->sequence, &program_call.failed_timing(), masks.source());
+            *request->sequence, &program_call.failed_timing(), masks.source(), widest);
         program_call.finish(progress.timing);
         vision_handoff_lane_ =
             progress.holds_vision_handoff ? std::optional<std::uint32_t>(lane) : std::nullopt;
@@ -2661,23 +2672,29 @@ private:
                 }
                 const ExecutionAction action = scheduler_.choose_execution(
                     !membership.empty(), prefill_runnable, previous_unit_was_decode,
-                    scheduler_.concurrent_prefill() && decode_credit > 0);
+                    decode_credit > 0);
                 if (action == ExecutionAction::Prefill) {
                     set_host_work_class(HostWorkClass::Prefill);
                     finish_engine_phase(boundary, EngineHostPhase::Boundary);
                     const PrefillWork processed = run_prefill_step(cancelled_at_unit_start);
+                    std::uint32_t prefilling = 0;
+                    for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
+                        prefilling += scheduler_.owns_prefill_lane(lane) ? 1U : 0U;
+                    }
+                    const std::uint64_t unit_ns =
+                        prefill_unit_ns(resources_.cost_model(), processed);
                     if (scheduler_.concurrent_prefill()) {
-                        std::uint32_t prefilling = 0;
-                        for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
-                            prefilling += scheduler_.owns_prefill_lane(lane) ? 1U : 0U;
-                        }
                         decode_credit = fair_decode_credit(
-                            prefill_unit_ns(resources_.cost_model(), processed),
+                            unit_ns,
                             static_cast<std::uint32_t>(
                                 scheduler_.build_round_membership(slots_, max_concurrency_)
                                     .lane_span()
                                     .size()),
                             std::max(prefilling, 1U));
+                    } else {
+                        // Nothing after a prompt's last chunk: its request decodes with the rest.
+                        decode_credit =
+                            prefilling != 0 ? answer_share_credit(unit_ns, answer_share_) : 0;
                     }
                     previous_unit_was_decode = false;
                     continue;
@@ -2803,6 +2820,7 @@ private:
     DeviceContext& device_;
     const std::uint32_t max_context_;
     const std::uint32_t max_concurrency_;
+    const std::uint32_t answer_share_; // percent of the GPU beside a prompt (EngineOptions)
     const std::size_t max_outstanding_;
     const std::chrono::milliseconds pending_timeout_;
     const bool kv_lease_;

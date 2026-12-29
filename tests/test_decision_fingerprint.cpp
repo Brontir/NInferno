@@ -166,6 +166,7 @@ int options_reach_their_section() {
         {"kv_capacity.tokens", [](EngineOptions& o) { o.kv_capacity.explicit_tokens = 4096; }},
         {"max_concurrency", [](EngineOptions& o) { o.max_concurrency = 4; }},
         {"concurrent_prefill", [](EngineOptions& o) { o.concurrent_prefill = true; }},
+        {"answer_share", [](EngineOptions& o) { o.answer_share = 50; }},
         {"prefill_chunk", [](EngineOptions& o) { o.prefill_chunk = 512; }},
         {"prefill_chunk_automatic", [](EngineOptions& o) { o.prefill_chunk_automatic = true; }},
         {"prefill_chunk_widens", [](EngineOptions& o) { o.prefill_chunk_widens = false; }},
