@@ -3224,31 +3224,49 @@ __device__ __forceinline__ float generic_gate(const GemmArgs& a, float v) {
     return a.gelu_gate != 0 ? generic_gelu_tanh(v) : generic_silu(v);
 }
 
-template <Epilogue E>
-__device__ __forceinline__ void store_output(const GemmArgs& a, int row, int token, float value) {
+// Where local row `row` of a token goes, and the last local row of its segment.
+struct OutputSlot {
+    __nv_bfloat16* at;
+    int end;
+};
+
+__device__ __forceinline__ OutputSlot output_slot(const GemmArgs& a, int row, int token) {
     int s = 0;
 #pragma unroll
     for (int i = 0; i < kMaxSegments - 1; ++i) {
         s += (i + 1 < a.segments && row >= a.segment_end[i]) ? 1 : 0;
     }
     const int begin = s == 0 ? 0 : a.segment_end[s - 1];
-    auto* p         = static_cast<__nv_bfloat16*>(a.out[s]) +
-              static_cast<std::int64_t>(token) * a.ld[s] + (row - begin);
-    // An explicit round-to-nearest add, never contracted with a scaling product in front of it:
-    // whether nvcc fuses the two into an FMA differs between the full-tile and the predicated
-    // instantiations of one kernel, and a token's bytes must not depend on its call's width.
-    if constexpr (E == Epilogue::AddResidual) { value = __fadd_rn(value, __bfloat162float(*p)); }
+    return {static_cast<__nv_bfloat16*>(a.out[s]) + static_cast<std::int64_t>(token) * a.ld[s] +
+                (row - begin),
+            s + 1 < a.segments ? a.segment_end[s] : a.rows};
+}
+
+// The value a one-matrix epilogue stores, before its rounding. An explicit round-to-nearest add,
+// never contracted with a scaling product in front of it: whether nvcc fuses the two into an FMA
+// differs between the full-tile and the predicated instantiations of one kernel, and a token's
+// bytes must not depend on its call's width.
+__device__ __forceinline__ float add_residual(float value, __nv_bfloat16 residual) {
+    return __fadd_rn(value, __bfloat162float(residual));
+}
+
+__device__ __forceinline__ float relu2(float value) {
+    const float r = fmaxf(value, 0.0F);
+    return r * r;
+}
+
+template <Epilogue E>
+__device__ __forceinline__ void store_output(const GemmArgs& a, int row, int token, float value) {
+    auto* at = output_slot(a, row, token).at;
+    if constexpr (E == Epilogue::AddResidual) value = add_residual(value, *at);
     if constexpr (E == Epilogue::Store) {
-        if (a.relu2 != 0) {
-            const float r = fmaxf(value, 0.0F);
-            value         = r * r;
-        }
+        if (a.relu2 != 0) value = relu2(value);
     }
-    *p = __float2bfloat16_rn(value);
+    *at = __float2bfloat16_rn(value);
 }
 
 // Local output row of tile row `tile_row` in row block `block_row` for the shared-memory tile
-// kernels (W4A4, tiled A16): with SwiGLU, gate and up rows interleave in groups of eight, so a
+// kernels (I8, tiled A16): with SwiGLU, gate and up rows interleave in groups of eight, so a
 // block of BlockN tile rows makes BlockN / 2 outputs.
 template <bool SwiGlu, int BlockN>
 __device__ __forceinline__ int w4a4_local_row(int block_row, int tile_row) {

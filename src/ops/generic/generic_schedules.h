@@ -31,12 +31,10 @@
     X(18, 1, 8, 1, 1, 2)                                                                           \
     X(19, 1, 16, 1, 1, 1)
 
-// W4A4 (generic_w4a4.cu): index, block_m, block_n, warps_m, warps_n, stages.
+// W4A4 (generic_w4a4.cu): index, block_m (tokens), block_n (rows), K tiles in flight.
 #define NINFERNO_GENERIC_W4A4_SCHEDULES(X)                                                         \
-    X(0, 32, 64, 2, 2, 4)                                                                          \
-    X(1, 32, 128, 2, 4, 4)                                                                         \
-    X(2, 64, 128, 4, 2, 4)                                                                         \
-    X(3, 128, 128, 4, 2, 3) /* stages: 2 of kKSteps K tiles (generic_w4a4.cuh) */
+    X(0, 128, 128, 4)                                                                              \
+    X(1, 256, 128, 3)
 
 // W4A8 (generic_w4a8.cuh): index, block_m (tokens), block_n (rows), warps_m, warps_n, producer
 // warps (0: every warp loads and multiplies).

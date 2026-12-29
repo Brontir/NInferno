@@ -22,6 +22,14 @@
 
 namespace ninferno::ops::detail {
 
+// The rows of the weight plane a call multiplies: `count` from `first`, and for a paired call as
+// many up rows `up_offset` below them.
+struct Nvfp4A4RowSpan {
+    int first;
+    int count;
+    int up_offset;
+};
+
 struct NINFERNO_PARAM_ALIGN(128) Nvfp4A4TmaDescriptors {
     CUtensorMap a_codes;
     CUtensorMap b_codes;
@@ -37,21 +45,21 @@ inline void nvfp4_check_driver(CUresult status, const char* operation) {
                              (name != nullptr ? name : "CUDA error"));
 }
 
-inline CUtensorMap
-nvfp4_make_tma_2d(void* address, CUtensorMapDataType data_type, std::uint64_t columns,
-                  std::uint64_t rows, std::uint64_t row_stride_bytes, std::uint32_t box_columns,
-                  std::uint32_t box_rows, CUtensorMapSwizzle swizzle, const char* operation,
-                  CUtensorMapL2promotion l2_promotion = CU_TENSOR_MAP_L2_PROMOTION_NONE) {
+inline CUtensorMap nvfp4_make_tma_2d(void* address, CUtensorMapDataType data_type,
+                                     std::uint64_t columns, std::uint64_t rows,
+                                     std::uint64_t row_stride_bytes, std::uint32_t box_columns,
+                                     std::uint32_t box_rows, CUtensorMapSwizzle swizzle,
+                                     const char* operation) {
     CUtensorMap map{};
     const std::uint64_t global_dim[]     = {columns, rows};
     const std::uint64_t global_stride[]  = {row_stride_bytes};
     const std::uint32_t box_dim[]        = {box_columns, box_rows};
     const std::uint32_t element_stride[] = {1, 1};
-    nvfp4_check_driver(cuTensorMapEncodeTiled(&map, data_type, 2, address, global_dim,
-                                              global_stride, box_dim, element_stride,
-                                              CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle, l2_promotion,
-                                              CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE),
-                       operation);
+    nvfp4_check_driver(
+        cuTensorMapEncodeTiled(&map, data_type, 2, address, global_dim, global_stride, box_dim,
+                               element_stride, CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle,
+                               CU_TENSOR_MAP_L2_PROMOTION_NONE, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE),
+        operation);
     return map;
 }
 
@@ -63,21 +71,20 @@ Nvfp4A4TmaDescriptors make_nvfp4_a4_tma_descriptors(const Nvfp4A4Operands& p) {
     d.a_codes = nvfp4_make_tma_2d(const_cast<std::uint8_t*>(p.x), CU_TENSOR_MAP_DATA_TYPE_UINT8,
                                   p.k / 2, p.tokens, p.k / 2, 64, tile, CU_TENSOR_MAP_SWIZZLE_64B,
                                   "encode activation codes TMA");
-    d.b_codes =
-        nvfp4_make_tma_2d(const_cast<std::uint8_t*>(p.codes), CU_TENSOR_MAP_DATA_TYPE_UINT8,
-                          p.k / 2, p.rows, p.k / 2, 64, code_rows, CU_TENSOR_MAP_SWIZZLE_64B,
-                          "encode weight codes TMA", Schedule::kWeightCodePromotion);
+    d.b_codes = nvfp4_make_tma_2d(const_cast<std::uint8_t*>(p.codes), CU_TENSOR_MAP_DATA_TYPE_UINT8,
+                                  p.k / 2, p.rows, p.k / 2, 64, code_rows,
+                                  CU_TENSOR_MAP_SWIZZLE_64B, "encode weight codes TMA");
     // The quantizer and descriptor agree on both token and group tile dimensions.
     d.a_scales = nvfp4_make_tma_2d(
         const_cast<std::uint8_t*>(p.x_scales), CU_TENSOR_MAP_DATA_TYPE_UINT8, tile,
         static_cast<std::uint64_t>(nvfp4_a4_padded_tokens(p.tokens, Schedule::kScaleLayout) /
                                    tile) *
-            (p.k / 256) * 16,
+            div_up(p.k, kNvfp4ScaleTileValues) * 16,
         tile, tile, 16, CU_TENSOR_MAP_SWIZZLE_NONE, "encode activation scales TMA");
     d.b_scales =
         nvfp4_make_tma_2d(const_cast<std::uint8_t*>(p.scales), CU_TENSOR_MAP_DATA_TYPE_UINT8, 16,
-                          static_cast<std::uint64_t>(p.rows) * p.k / 256, 16, 16, 64,
-                          CU_TENSOR_MAP_SWIZZLE_NONE, "encode weight scales TMA");
+                          static_cast<std::uint64_t>(div_up(p.rows, 128)) * (p.k / 64) * 32, 16, 16,
+                          64, CU_TENSOR_MAP_SWIZZLE_NONE, "encode weight scales TMA");
     return d;
 }
 
@@ -89,8 +96,9 @@ struct Nvfp4A4TmaTensorStorage {
         std::uint8_t b_codes[Schedule::kStages][Schedule::kBlockRows * Schedule::kCodeRowBytes];
     alignas(16) std::uint32_t
         a_scale4[Schedule::kScaleSlots][Schedule::kBlockTokens * Schedule::kScaleWordsPerRow];
-    alignas(16) std::uint8_t b_scales[Schedule::kStages][Rows::kPaired ? 2 : 1]
-                                     [Schedule::kBlockRows * Schedule::kK64PerStage * 4];
+    // Two boxes a branch: rows that start off a 128-row scale tile end in the next one.
+    static constexpr int kScaleBoxBytes = 128 * Schedule::kK64PerStage * 4;
+    alignas(16) std::uint8_t b_scales[Schedule::kStages][Rows::kPaired ? 2 : 1][2 * kScaleBoxBytes];
 };
 
 template <class Schedule, class Rows, class Epilogue>
@@ -140,15 +148,21 @@ __device__ __forceinline__ void nvfp4_tma_load_2d(void* destination, const CUten
                  : "memory");
 }
 
+// The consumer warps alone: the producer thread has left the CTA.
+template <class Schedule>
+__device__ __forceinline__ void nvfp4_tma_consumer_barrier() {
+    asm volatile("bar.sync 1, %0;" ::"r"(Schedule::kConsumerThreads) : "memory");
+}
+
 template <class Schedule, class Epilogue, class OutputPolicy, class Rows>
 __global__
 __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_tma_kernel(
     const __grid_constant__ Nvfp4A4TmaDescriptors descriptors, float alpha,
     const __grid_constant__ Epilogue epilogue, const __grid_constant__ OutputPolicy output,
-    int token_count, int output_rows, int input_rows, int token_offset) {
-    const int K               = Schedule::kStaticK ? Schedule::kStaticK : input_rows;
+    int token_count, int output_rows, int K, const Nvfp4A4RowSpan span, int token_offset) {
     constexpr int branches    = Rows::kPaired ? 2 : 1;
     constexpr int loaded_rows = Schedule::kBlockRows / branches;
+    using Storage             = Nvfp4A4TmaTensorStorage<Schedule, Rows>;
     static_assert(Schedule::kStages >= 2, "the activation-scale buffer needs two slots");
 
     extern __shared__ __align__(128) unsigned char shared_bytes[];
@@ -159,6 +173,10 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_t
     nvfp4_tma_raster_blocks(block_x, block_y);
     const int token_begin = token_offset + block_y * Schedule::kBlockTokens;
     const int row_begin   = block_x * loaded_rows;
+    // The plane's row a branch starts at.
+    const auto branch_row = [&](int branch) {
+        return span.first + row_begin + branch * span.up_offset;
+    };
 
     if (threadIdx.x == 0) {
 #pragma unroll
@@ -170,13 +188,19 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_t
     }
     __syncthreads();
 
-    const int kKTiles = K / Schedule::kBlockK;
+    // A last tile past K reads zeroes: the engine fills what lies outside a plane.
+    const int kKTiles = div_up(K, Schedule::kBlockK);
 
     if (threadIdx.x < Schedule::kProducerThreads) {
         if constexpr (Schedule::kProducerThreads == 128) {
             asm volatile("setmaxnreg.dec.sync.aligned.u32 40;" : : : "memory");
         }
         if (threadIdx.x == 0) {
+            auto& tensors     = shared.scratch.tensors;
+            const auto spills = [&](int branch) {
+                return (branch_row(branch) & 127) + loaded_rows > 128;
+            };
+            const int next_boxes = spills(0) + (branches == 2 && spills(1));
 #pragma unroll 1
             for (int k_tile = 0; k_tile < kKTiles; ++k_tile) {
                 const int stage                 = k_tile % Schedule::kStages;
@@ -187,16 +211,15 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_t
                 constexpr std::uint32_t kTransactionBytes =
                     Schedule::kBlockTokens * Schedule::kCodeRowBytes +
                     Schedule::kBlockRows * Schedule::kCodeRowBytes + kScaleBytes +
-                    branches * Schedule::kBlockRows * Schedule::kK64PerStage * 4;
+                    branches * Storage::kScaleBoxBytes;
                 // A scale tile covers kNvfp4ScaleTileGroups groups, which is two K tiles, so the
                 // box is fetched on the even tile only and the odd tile expects that many bytes
                 // fewer.
                 const bool load_scales = (k_tile & 1) == 0;
-                cta_mbarrier_arrive_expect_tx(&shared.full[stage],
-                                              load_scales ? kTransactionBytes
-                                                          : kTransactionBytes - kScaleBytes);
+                cta_mbarrier_arrive_expect_tx(
+                    &shared.full[stage], kTransactionBytes + next_boxes * Storage::kScaleBoxBytes -
+                                             (load_scales ? 0 : kScaleBytes));
 
-                auto& tensors = shared.scratch.tensors;
                 nvfp4_tma_load_2d(tensors.a_codes[stage], &descriptors.a_codes,
                                   k_tile * Schedule::kCodeRowBytes, token_begin,
                                   &shared.full[stage]);
@@ -205,11 +228,11 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_t
                     nvfp4_tma_load_2d(tensors.b_codes[stage] +
                                           branch * loaded_rows * Schedule::kCodeRowBytes,
                                       &descriptors.b_codes, k_tile * Schedule::kCodeRowBytes,
-                                      row_begin + branch * (output_rows / 2), &shared.full[stage]);
+                                      branch_row(branch), &shared.full[stage]);
                 if (load_scales) {
                     // The box is tile-contiguous, so its address is a tile index rather than a
                     // (byte column, token row) pair. Scale slots cover both consumers of each pair.
-                    const int kScaleTilesPerPlane = K / 256;
+                    const int kScaleTilesPerPlane = div_up(K, kNvfp4ScaleTileValues);
                     const int scale_tile =
                         (token_begin / Schedule::kBlockTokens) * kScaleTilesPerPlane + k_tile / 2;
                     nvfp4_tma_load_2d(tensors.a_scale4[(k_tile / 2) % Schedule::kScaleSlots],
@@ -218,12 +241,16 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_t
                 }
 #pragma unroll
                 for (int branch = 0; branch < branches; ++branch) {
-                    const int scale_row =
-                        (((row_begin + branch * (output_rows / 2)) / 128) * (K / 64) +
-                         k_tile * Schedule::kK64PerStage) *
-                        32;
-                    nvfp4_tma_load_2d(tensors.b_scales[stage][branch], &descriptors.b_scales, 0,
-                                      scale_row, &shared.full[stage]);
+                    const int row_tile = branch_row(branch) / 128;
+#pragma unroll
+                    for (int box = 0; box < 2; ++box) {
+                        if (box == 1 && !spills(branch)) break;
+                        nvfp4_tma_load_2d(
+                            tensors.b_scales[stage][branch] + box * Storage::kScaleBoxBytes,
+                            &descriptors.b_scales, 0,
+                            ((row_tile + box) * (K / 64) + k_tile * Schedule::kK64PerStage) * 32,
+                            &shared.full[stage]);
+                    }
                 }
             }
         }
@@ -249,10 +276,12 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_t
     const int sfb_row       = lane >> 2;
 
     float accumulators[Schedule::kMmaTokens][Schedule::kMmaRows][4] = {};
+    // The stage and its phase are carried, not taken from k_tile: from that the compiler steps
+    // every shared address of the stage on its own, half as many instructions again.
+    int stage                = 0;
+    std::uint32_t full_phase = 0;
 #pragma unroll 1
     for (int k_tile = 0; k_tile < kKTiles; ++k_tile) {
-        const int stage                = k_tile % Schedule::kStages;
-        const std::uint32_t full_phase = (k_tile / Schedule::kStages) & 1U;
         cta_mbarrier_wait(&shared.full[stage], full_phase);
 
 #pragma unroll
@@ -291,10 +320,10 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_t
                 const auto* address =
                     tensors.b_codes[stage] + row * Schedule::kCodeRowBytes + physical_byte;
                 ldmatrix_x2(b_fragments[mma_n][0], b_fragments[mma_n][1], smem_addr(address));
-                const int scale_row = (row_begin & 127) + pair_row + sfb_row;
-                b_scales[mma_n]     = load_vec<unsigned>(tensors.b_scales[stage][branch] +
-                                                         (local_k64 * 32 + (scale_row & 31)) * 16 +
-                                                         (scale_row >> 5) * 4);
+                const int scale_row = (branch_row(branch) & 127) + pair_row + sfb_row;
+                b_scales[mma_n]     = load_vec<unsigned>(
+                    tensors.b_scales[stage][branch] + (scale_row >> 7) * Storage::kScaleBoxBytes +
+                    (local_k64 * 32 + (scale_row & 31)) * 16 + ((scale_row >> 5) & 3) * 4);
             }
 
 #pragma unroll
@@ -315,11 +344,15 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_t
         cta_fence_reads_before_async_refill();
         __syncwarp();
         if (lane == 0) { cta_mbarrier_arrive(&shared.empty[stage]); }
+        if (++stage == Schedule::kStages) {
+            stage = 0;
+            full_phase ^= 1U;
+        }
     }
 
     // The epilogue reuses the tensor pipeline's shared-memory storage. All consumer
     // warps must finish their final tensor reads before any warp starts overwriting it.
-    asm volatile("bar.sync 1, %0;" : : "r"(Schedule::kConsumerThreads) : "memory");
+    nvfp4_tma_consumer_barrier<Schedule>();
 
     constexpr bool collective = requires {
         epilogue.template finish_tile<Schedule, false>(
@@ -361,7 +394,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_t
                     __floats2bfloat162_rn(c, d);
             }
         }
-        asm volatile("bar.sync 1, %0;" ::"r"(Schedule::kConsumerThreads) : "memory");
+        nvfp4_tma_consumer_barrier<Schedule>();
         for (int item = consumer_thread; item < Schedule::kBlockTokens * (Schedule::kBlockRows / 8);
              item += Schedule::kConsumerThreads) {
             const int t = item / (Schedule::kBlockRows / 8),
@@ -373,10 +406,10 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_t
     }
 }
 
-template <class Schedule, class Output, class Epilogue, class Rows = Nvfp4IdentityRows>
-void launch_nvfp4_a4_tma_mma(const Nvfp4A4Operands& p, Output output, Epilogue epilogue,
-                             cudaStream_t stream, Rows = {}) {
-    validate_nvfp4_operands<Schedule>(p);
+// The tile over rows of any plane with K in whole 64s. The engine reads zeroes past the last row
+// and the last K tile; an epilogue whose rows end inside a tile stores none past them.
+template <class Schedule, class Output, class Epilogue, class Rows>
+struct Nvfp4A4TmaTile {
     static_assert(
         Rows::kContiguous ||
             [] {
@@ -386,24 +419,40 @@ void launch_nvfp4_a4_tma_mma(const Nvfp4A4Operands& p, Output output, Epilogue e
                     return false;
             }(),
         "TMA supports contiguous rows or warp-paired branches");
-    if (p.rows % Schedule::kBlockRows || p.k % 256 || (Rows::kPaired && p.rows % 256) ||
-        p.scale_layout != Schedule::kScaleLayout)
-        throw std::invalid_argument(
-            "NVFP4 TMA operands do not match row/K tiles or activation-scale layout");
-    const auto aligned = [](const void* v) {
-        return reinterpret_cast<std::uintptr_t>(v) % 16 == 0;
-    };
-    if (!aligned(p.x) || !aligned(p.codes) || !aligned(p.scales) || !aligned(p.x_scales))
-        throw std::invalid_argument("NVFP4 TMA operands require 16-byte alignment");
-    const auto descriptors = make_nvfp4_a4_tma_descriptors<Schedule, Rows>(p);
-    constexpr int bytes    = sizeof(Nvfp4A4TmaSharedStorage<Schedule, Rows, Epilogue>);
-    static constexpr auto kernel = nvfp4_a4_tma_kernel<Schedule, Epilogue, Output, Rows>;
-    (void)nvfp4_prepare_shared<bytes, kernel, true>();
-    for_each_token_slice(p.tokens, Schedule::kBlockTokens, [&](int offset, int count) {
-        const dim3 grid(p.rows / Schedule::kBlockRows, div_up(count, Schedule::kBlockTokens));
-        kernel<<<grid, Schedule::kThreads, bytes, stream>>>(descriptors, p.alpha, epilogue, output,
-                                                            offset + count, p.rows, p.k, offset);
-        CUDA_CHECK(cudaGetLastError());
-    });
+    static constexpr auto kKernel     = nvfp4_a4_tma_kernel<Schedule, Epilogue, Output, Rows>;
+    static constexpr int kSharedBytes = sizeof(Nvfp4A4TmaSharedStorage<Schedule, Rows, Epilogue>);
+
+    static dim3 grid(int rows, int tokens) {
+        return dim3(div_up(rows, Schedule::kBlockRows / (Rows::kPaired ? 2 : 1)),
+                    div_up(tokens, Schedule::kBlockTokens));
+    }
+
+    static void launch(const Nvfp4A4Operands& p, Nvfp4A4RowSpan span, Output output,
+                       Epilogue epilogue, cudaStream_t stream) {
+        if (p.k % 64 || p.scale_layout != Schedule::kScaleLayout)
+            throw std::invalid_argument(
+                "NVFP4 TMA operands do not match K tiles or activation-scale layout");
+        if (!aligned_to(p.x, 16) || !aligned_to(p.codes, 16) || !aligned_to(p.scales, 16) ||
+            !aligned_to(p.x_scales, 16))
+            throw std::invalid_argument("NVFP4 TMA operands require 16-byte alignment");
+        const auto descriptors = make_nvfp4_a4_tma_descriptors<Schedule, Rows>(p);
+        (void)nvfp4_prepare_shared<kSharedBytes, kKernel, true>();
+        for_each_token_slice(p.tokens, Schedule::kBlockTokens, [&](int offset, int count) {
+            kKernel<<<grid(span.count, count), Schedule::kThreads, kSharedBytes, stream>>>(
+                descriptors, p.alpha, epilogue, output, offset + count, p.rows, p.k, span, offset);
+            CUDA_CHECK(cudaGetLastError());
+        });
+    }
+};
+
+template <class Schedule, class Output, class Epilogue, class Rows = Nvfp4IdentityRows>
+void launch_nvfp4_a4_tma_mma(const Nvfp4A4Operands& p, Output output, Epilogue epilogue,
+                             cudaStream_t stream, Rows = {}) {
+    validate_nvfp4_operands<Schedule>(p);
+    if (Rows::kPaired && p.rows % 256)
+        throw std::invalid_argument("NVFP4 TMA pairs need whole row tiles");
+    const int up_offset = Rows::kPaired ? p.rows / 2 : 0;
+    Nvfp4A4TmaTile<Schedule, Output, Epilogue, Rows>::launch(p, {0, p.rows - up_offset, up_offset},
+                                                             output, epilogue, stream);
 }
 } // namespace ninferno::ops::detail

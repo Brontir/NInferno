@@ -123,7 +123,10 @@ std::optional<Epilogue> parse_epilogue(const std::string& s) {
 
 Route require_route(const Json& value, const std::string& where) {
     const auto name = value.get<std::string>();
-    const auto r    = detail::generic::parse_route(name);
+    // A table says where 4-bit activations start; which tile runs them is the rule's
+    // (route_authorities.cpp), so a tile this build no longer has is no error.
+    if (name.starts_with("w4a4.")) return {detail::generic::Family::W4a4Mma, 0};
+    const auto r = detail::generic::parse_route(name);
     if (!r) refuse("unknown route '" + name + "'", where);
     return *r;
 }

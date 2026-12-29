@@ -85,8 +85,8 @@ std::optional<RouteAnswer> route_probe(const Ask& ask, const Problem& problem,
     if (forced < 0) return std::nullopt;
     const bool prefill_band = ask.prefill_band();
     if (forced == 1 && allows_w4a4(weight, problem.policy)) {
-        const Route r{Family::W4a4Mma, static_cast<std::uint8_t>(
-                                           heuristic_w4a4(problem.n, ask.tokens, prefill_band))};
+        const Route r{Family::W4a4Mma,
+                      static_cast<std::uint8_t>(heuristic_w4a4(problem, ask.tokens))};
         if (route_admits(r, weight, problem.policy)) return by_pin(r, "route-probe");
     }
     // The block-scaled FP8 tile where the rule would take it (fp8_block_rule): a sweep forcing
@@ -343,7 +343,9 @@ std::optional<RouteAnswer> route_table_entry(const Ask& ask, const Problem& prob
     // T 9-32 bands that answered the T 17-32 int8 calls are gone (#1229: routes/pick read
     // nowhere, end to end no worse on the five boards measured).
     if (a8_call(ask, problem, weight)) return std::nullopt;
-    const std::optional<TableAnswer> hit = table_route_answer(problem, ask.tokens, ask.prefill());
+    std::optional<TableAnswer> hit = table_route_answer(problem, ask.tokens, ask.prefill());
+    if (hit && hit->route.family == Family::W4a4Mma)
+        hit->route.schedule = static_cast<std::uint8_t>(heuristic_w4a4(problem, ask.tokens));
     if (!admitted(hit)) return std::nullopt;
     Evidence e;
     e.ranker   = Evidence::Ranker::None;
@@ -407,8 +409,7 @@ std::optional<RouteAnswer> w4a4_rule(const Ask& ask, const Problem& problem, con
     if (ask.lanes != 0) return std::nullopt;
     if (ask.tokens < kPrefillBandMinTokens || !allows_w4a4(weight, problem.policy))
         return std::nullopt;
-    const Route r{Family::W4a4Mma, static_cast<std::uint8_t>(
-                                       heuristic_w4a4(problem.n, ask.tokens, ask.prefill_band()))};
+    const Route r{Family::W4a4Mma, static_cast<std::uint8_t>(heuristic_w4a4(problem, ask.tokens))};
     if (route_admits(r, weight, problem.policy)) return by_rule(r, "w4a4-rule");
     return std::nullopt;
 }

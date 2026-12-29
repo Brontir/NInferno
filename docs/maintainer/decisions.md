@@ -12183,3 +12183,46 @@ Decode and verify calls, the exact mode and Volta keep the vector kernel.
 **The exact mode.** `--activations exact` promises a token the same bytes in a call of any width, and Inkling did not keep it: the vector kernel splits a column's keys over as many blocks as the GPU has room for, so the order of the sums followed the number of columns. One and four requests at once gave five of ten texts alike. Inside the invariant profile it takes sixteen splits at every width now, 64 columns a launch: ten of ten, with drafts and without. Its prompts read 6 % slower.
 
 **Left.** The experts are 43 % of a prompt now (NVFP4 without calibrated activations, on the register MMA, 45 % of what the RTX 4090 can do). Eight-bit activations did not help there: 2.56 ms a stage against 2.33.
+
+## 285. Every NVFP4 shape runs on the W4A4 tile of the listed ones, in two depths (29.12, a call's time on two boards, three real models on one)
+
+**Question.** Seventeen NVFP4 shapes have a file of their own, and in prompts they ran mostly at 1,050 to 1,400 TFLOP/s on an RTX 5090. Every other shape took the generic W4A4 tile and had 300 to 870: the feed-forward of Muse Glimmer 1.5, the gate/up of Gemma 4 31B, every dense projection of Qwen4 (K = 2048). Why, and does the reason hold for any N and K?
+
+**Why the listed ones were faster.** From about 512 tokens they run `nvfp4_a4_tma_kernel`: 256 tokens by 128 rows, one thread that loads both planes by TMA, eight warps that only multiply. The generic tile was 128 by 128, and its eight warps copied the planes sixteen bytes a thread between the products. The other half is the end of the tile. The generic epilogue looked for the output segment, the row's divisor, the bounds and the activation again for each of 32,768 values: 16,000 to 27,000 instructions, where the listed shapes have 800. On 14336 x 5120 at 1,024 tokens a listed call took 129 us, and the same TMA tile with the generic epilogue 180. With that epilogue rewritten (a divisor once a row, the activation once a tile, eight outputs a store) the kernel takes 118.9 us, the listed one 118.0.
+
+**Decision.** One tile for all. `nvfp4_a4_tma_kernel` takes N, K and the first row at run time. The TMA engine fills what lies outside a plane with zeroes, so a last tile may be ragged in rows, tokens and K; rows that start inside a 128-row tile of weight scales load the next tile too. The generic path calls it with its own epilogue. Gone are its copying kernel with four tiles, an instance for each listed K, a quantizer for each K, and the L2 promotion chosen by shape (no difference on any shape measured).
+
+K at run time made the listed shapes 2 to 4 % slower at first: the compiler stepped each shared address from the number of the K tile on its own, 225 instructions a stage for 162. The loop carries the stage now, 145 instructions, and they are as fast as before.
+
+**Which depth.** A CTA fills an SM, so a call takes as many turns as its grid has times the SMs. The rule prices a turn of 256 tokens at 5/3 turns of 128 (`heuristic_w4a4`; measured 1.25 to 1.61 where the call is one turn, 1.61 to 1.79 over many). Over 103 calls of ten shapes on both boards the depth it names is 0.07 % slower than the better one on average and 4.6 % at most; 256 always would be 17 % slower on average, 128 always 6 %. At an exact tie the RTX 5090 wants 256 (3 to 10 %) and the RTX 5070 Ti 128 (0 to 4 %): the tie goes to 256, the smaller loss. A route table still says from how many tokens a shape takes 4-bit activations, and no longer which tile.
+
+**A call**, before -> now, us (`ninferno_linear_bench`, quantizer included):
+
+| N x K | tokens | RTX 5090 | RTX 5070 Ti |
+|---|---:|---:|---:|
+| 12288 x 2048 | 256 | 41 -> 23 | 68 -> 35 |
+| | 1,024 | 119 -> 61 | 219 -> 109 |
+| | 4,096 | 406 -> 195 (2.1x) | 793 -> 393 (2.0x) |
+| 8192 x 2048 | 4,096 | 274 -> 139 (2.0x) | 518 -> 272 (1.9x) |
+| 2048 x 4096 | 4,096 | 135 -> 86 (1.6x) | 266 -> 166 (1.6x) |
+| 2048 x 512 | 4,096 | 57 -> 25 (2.3x) | 104 -> 41 (2.5x) |
+| 6656 x 19968 | 4,096 | 1,255 -> 827 (1.5x) | 2,653 -> 1,780 (1.5x) |
+| 39936 x 6656 | 4,096 | 2,511 -> 1,561 (1.6x) | 5,101 -> 3,258 (1.6x) |
+
+Twelve listed shapes at 1,024 and 4,096 tokens: 0.97 to 1.02 of the speed before on both boards. A few short calls are slower, all by one or two steps of the bench's 2 us clock but the last: 1024 x 2048 to 256 tokens (12 -> 14 us), 2048 x 4096 at 64 and 128 (18 -> 20), 6656 x 19968 at 64 on the RTX 5070 Ti (127 -> 145) and 39936 x 6656 at 64 on the RTX 5090 (111 -> 127). Outside a prompt the old path had tiles of 32 and 64 tokens for such calls.
+
+**Prompts**, RTX 5090, automatic starts from the same fresh state, tokens a second, before -> now:
+
+| model (NVFP4) | about 1,300 tokens | about 8,000 to 10,000 | about 30,000 to 40,000 |
+|---|---:|---:|---:|
+| Qwen4-35B-A3B | 23,375 -> 25,449 (+9 %) | 32,833 -> 35,696 (+9 %) | 32,169 -> 34,917 (+9 %) |
+| Muse Glimmer 1.5 30B | 5,354 -> 5,819 (+9 %) | 5,453 -> 5,900 (+8 %) | 4,968 -> 5,348 (+8 %) |
+| Gemma 4 31B | 10,378 -> 11,250 (+8 %) | 11,728 -> 13,388 (+14 %) | 9,416 -> 10,430 (+11 %) |
+
+Rounds are as before: forty questions to Qwen4, tokens a second a request, two runs a side: 570 -> 571 at one request, 309 -> 311 at four, 210 -> 214 at eight.
+
+**The bytes.** Each output is one sum over K in order at either depth, as in the copying tile, so nothing moves: Qwen4's divergence from its exact mode is the same number to the last printed digit (mean KL 0.082677, top-1 88.86 %, 261,161 tokens). The answers after the prompts above are the same texts but one of Gemma's, and there master too gives either text from one start to the next.
+
+**Left.** Two boards fitted the price of a turn and no third checked it; the side of the tie was chosen on the same calls it is scored on. The kernels are sm_120a only.
+
+**What would reverse it.** A served shape whose prompts the copying tile read faster, or a board where the depth the rule names loses more than the 5 % seen here.

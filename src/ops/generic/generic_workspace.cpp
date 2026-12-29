@@ -17,6 +17,7 @@
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/generic_wide.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
+#include "ops/linear/nvfp4/nvfp4_layout.h"
 #include "ops/route_pins.h"
 
 #include <algorithm>
@@ -57,7 +58,7 @@ ActivationPlanes activation_planes(Route route, std::int32_t k, std::int32_t tok
     }
     case Family::W4a4Mma: {
         const auto t = static_cast<std::size_t>(tokens);
-        return {t * static_cast<std::size_t>(k / 2), t * static_cast<std::size_t>(k / 16), 0};
+        return {t * static_cast<std::size_t>(k / 2), nvfp4_a4_scale_bytes(tokens, k), 0};
     }
     case Family::Fp8BlockMma: { // an E4M3 code a value, an FP32 scale a 128 (generic_fp8_block.cu)
         const auto t = static_cast<std::size_t>(tokens);
