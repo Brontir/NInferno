@@ -11859,7 +11859,7 @@ Against the MTP of an automatic start, forty ordinary questions, one request, to
 
 **What would reverse it.** A drafter for Qwen4 trained on another feature: its config would have to say so.
 
-## 277. A Gemma 4 prompt computes no output nobody reads: E4B reads prompts 1.4 to 1.8x as fast (29.12, two boards)
+## 277. A Gemma 4 prompt computes no output nobody reads: E2B and E4B read prompts 1.4 to 2.2x as fast (29.12, three boards)
 
 **Question.** After a prompt's call the Program reads the output of its last token, to draw the first one, and of the tokens before the captures the call runs over. The other outputs were computed and dropped. How much of the call is that?
 
@@ -11871,6 +11871,7 @@ Against the MTP of an automatic start, forty ordinary questions, one request, to
 
 | board, model | about 140 tokens | 470 | 900 | 3,560 | 14,100 | 42,300 |
 |---|---:|---:|---:|---:|---:|---:|
+| RTX 5090, E2B Q4_K_M | 6.2 -> 4.6 ms | 11.0 -> 6.9 ms | | 71 -> 36 ms | 299 -> 141 ms | 1.09 -> 0.50 s |
 | RTX 3060, E4B Q4_K_M | 46.8 -> 32.8 ms | 110 -> 69 ms | 213 -> 126 ms | 814 -> 483 ms | 3.38 -> 1.99 s | |
 | RTX 4090, E4B Q4_K_M | | | | 155 -> 108 ms | 638 -> 418 ms | 2.20 -> 1.37 s |
 | RTX 4090, 26B-A4B NVFP4 | | | 64.7 -> 64.9 ms | 210 -> 210 ms | 876 -> 859 ms | 3.01 -> 2.95 s |
