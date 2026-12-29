@@ -25,3 +25,7 @@
 86 2084fa1ecbbb1e17967625e235db7905cb678cdc7e8c9b90e70937b3b09961d5  Every async copy asks the L2 for whole lines (DECISIONS 278): the hint in each tile family alike, no schedule changes; the refit races them (#2122)
 89 4932cc6197fb0100b6e18c8da783f1a4fc89ecf8390b5bba5e8184671af0315b  Every async copy asks the L2 for whole lines (DECISIONS 278): the hint in each tile family alike, no schedule changes; the refit races them (#2122)
 120 0ba45546bad08d7336c25d197e31bc22142f0528d0243e5942277f1766b8080f  Every async copy asks the L2 for whole lines (DECISIONS 278): the hint in each tile family alike, no schedule changes; the refit races them (#2122)
+75 670d2c5e2de91411ff38f9d505077f6d6775ec1c3b20674f3eae1d176927f307  The W4A4 tile alone changed (DECISIONS 285), which no race holds and the ranking does not score
+86 3c4fd2462a923dbe2e68815c8af33e5e86d78ea78bcd01bc13a6b6d2dcfc3cc3  The W4A4 tile alone changed (DECISIONS 285), which no race holds and the ranking does not score
+89 0ca1d84cb0dc999e9b48179a61b29b686e586cfd520366e9a07f9a05e428b47a  The W4A4 tile alone changed (DECISIONS 285), which no race holds and the ranking does not score
+120 f6d9cb8bd4c4c61edb98afb983fc8e584fe4ca5fb801e945e572312656aa818f  The W4A4 tile alone changed (DECISIONS 285), which no race holds and the ranking does not score

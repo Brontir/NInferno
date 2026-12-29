@@ -683,6 +683,12 @@ inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
          "route_rules.h at kSpeedFill; generic_gemm.h")},
     {kRouteRules, "heuristic_rmma: speed rule token tiles", h_speed_rule_edge},
     {kRouteRules, "heuristic_rmma: sixteen warps from 72 K steps", h_speed_rule_edge},
+    {kRouteRules, "heuristic_w4a4: turns of a 256-token tile",
+     Holdout::none("103 calls of ten NVFP4 shapes, 64 to 4096 tokens, at both depths on the RTX "
+                   "5090 and the RTX 5070 Ti",
+                   "both boards are its fit: none left out; the tile it names costs 0.07 % more "
+                   "than the better one on average, 4.6 % at most",
+                   "docs/maintainer/decisions.md, decision 285")},
     {kRouteRules, "heuristic_rmma: Q4_K tall tile", h_speed_rule_edge},
     {kRouteRules, "heuristic_rmma: token tile ladder", h_speed_rule_edge},
     {kRouteRules, "heuristic_rmma: stream regime tiles", h_speed_rule_edge},

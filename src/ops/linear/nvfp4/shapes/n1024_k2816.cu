@@ -27,7 +27,7 @@ Nvfp4Launch select_a16(std::int32_t tokens) {
 Nvfp4A4Route select_a4(std::int32_t tokens) {
     if (tokens <= 1024) return nvfp4_a4_mma_route<Geometry, T32R128>();
     if (tokens <= 2560) return nvfp4_a4_mma_route<Geometry, T128R128Pipelined>();
-    return nvfp4_a4_tma_route<Nvfp4GeometryId::N1024K2816>();
+    return nvfp4_a4_tma_route<>();
 }
 
 // A16 up to the widest decode or verify call (T=16), W4A4 above it. One A16 chunk of up to 32

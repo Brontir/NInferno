@@ -13,7 +13,7 @@
 // keeps this TU for its K/IQ-quant expert routes and refuses NVFP4 banks at the wrapper.
 #ifndef NINFERNO_WITHOUT_NVFP4
 #    include "ops/linear/nvfp4/nvfp4_a4_mma.cuh"
-#    include "ops/linear/nvfp4/nvfp4_a4_quantize.cuh"
+#    include "ops/linear/nvfp4/nvfp4_a4_plan.h"
 #    include "ops/linear/nvfp4/nvfp4_geometry.h"
 #    include "ops/linear/nvfp4/nvfp4_layout.h"
 #endif
@@ -1606,7 +1606,6 @@ using Nvfp4RoutedGateUpGeometry = Nvfp4Geometry<kExperts * 2 * kIntermediate, kH
 using Nvfp4RoutedDownGeometry   = Nvfp4Geometry<kExperts * kHidden, kIntermediate>;
 using Nvfp4SharedGateUpGeometry = Nvfp4Geometry<2 * kIntermediate, kHidden>;
 using Nvfp4SharedDownGeometry   = Nvfp4Geometry<kHidden, kIntermediate>;
-using Nvfp4InputGeometry        = Nvfp4ActivationGeometry<kHidden>;
 
 union alignas(16) SparseMoeBf16x8 {
     uint4 raw;
@@ -2092,13 +2091,11 @@ void launch_sparse_moe_prefill_nvfp4(const __nv_bfloat16* input, const SparseMoe
     // small-token threshold the router has already produced it on its way out, except under
     // --activations exact, where every width takes the MMA router.
     if (tokens > kRouterSimtMaxTokens || invariant_routes_active()) {
-        constexpr int kThreads = 256;
-        const int groups       = tokens * (kHidden / 16);
-        nvfp4_a4_quantize_kernel<Nvfp4InputGeometry, kThreads, Nvfp4ScaleLayout::RowMajor>
-            <<<(groups + kThreads - 1) / kThreads, kThreads, 0, stream>>>(
-                input, planes.input_codes, planes.input_scales, tokens, tokens,
-                weights.routed_gate_up.input_scale_divisor);
-        CUDA_CHECK(cudaGetLastError());
+        launch_nvfp4_a4_quantize(input, kHidden, kHidden, tokens,
+                                 weights.routed_gate_up.input_scale_divisor,
+                                 {planes.input_codes, planes.input_scales,
+                                  static_cast<std::size_t>(tokens) * (kHidden / 16)},
+                                 Nvfp4ScaleLayout::RowMajor, stream);
     }
 
     const Nvfp4A4Plane chunk{planes.input_codes, planes.input_scales};
