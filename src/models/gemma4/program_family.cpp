@@ -851,15 +851,20 @@ program::PrefillChunkResult Gemma4Execution::run_prefill_call(
     ops::set_i32_scalar(core.io.rope_delta, 0, s);
 
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
+    // The Program reads a prompt call's last output; scoring, and a call over captures
+    // (passed_frontiers), others too.
+    const bool last_alone =
+        purpose_ != EnginePurpose::CausalScoring && state.passed_frontiers.empty();
+    const Tensor read = last_alone ? hidden.slice(1, t - 1, 1) : hidden;
     {
         auto scope          = core.work.scope();
         const Tensor normed = pass_.forward(
             core.work, device_ids, positions,
-            {.layers = layers, .image_block = embeddings != nullptr},
+            {.layers = layers, .image_block = embeddings != nullptr, .last_output = last_alone},
             {.max_visible_keys = base + len, .max_tokens = t}, Activations::Recorded, nullptr,
             embeddings);
-        CUDA_CHECK(cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(),
-                                   cudaMemcpyDeviceToDevice, s));
+        CUDA_CHECK(
+            cudaMemcpyAsync(read.data, normed.data, read.bytes(), cudaMemcpyDeviceToDevice, s));
     }
     const Tensor last = hidden.slice(1, t - 1, 1);
     program::finish_prefill_text(

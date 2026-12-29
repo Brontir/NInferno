@@ -261,12 +261,12 @@ std::size_t Target::workspace_bytes(const Model& model, std::int32_t max_context
 // `h` enters holding input_norm(x) of layer 0 and leaves holding final_norm(x): each layer's
 // closing residual update writes the next reader's normalized input in the same launch.
 // FUSION-SITE: gemma4_target_geglu
-void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& pos, KvBindings kv,
+void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, KvBindings kv,
                         ops::Gemma4AttentionEnvelope envelope, Activations activations,
                         const FeatureTap* tap, const Tensor* ple,
                         const Tensor* final_output) const {
     const cudaStream_t s     = device_.stream;
-    const std::int32_t t     = x.ne[1];
+    std::int32_t t           = x.ne[1];
     const std::int32_t batch = kv.batch;
     if (static_cast<std::int32_t>(kv.layers.size()) != c_.layers || batch < 1 || t % batch != 0) {
         throw std::invalid_argument("Gemma 4 forward: KV bindings do not match the layers or T");
@@ -299,6 +299,18 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
         p0 = first;
         dump_tensor(h, t, p0, 0, "in");
     }
+    // Behind the attention of the last layer with keys and values of its own nothing of a token but
+    // its output is left to compute, so a call whose caller reads the last output alone goes on
+    // with that token. The layers behind it that read another's keys (E2B: 20 of 35) then run for
+    // one token, and the feed-forward of that one.
+    std::int32_t last_owner = c_.layers - 1;
+    while (last_owner > 0 && !c_.owns_kv(last_owner)) { --last_owner; }
+    const bool narrows = kv.last_output && t > 1 && !dump;
+    if (narrows && (batch != 1 || tap != nullptr || final_output != nullptr || places != nullptr)) {
+        throw std::invalid_argument("Gemma 4 forward: only a prompt's call reads its last output "
+                                    "alone, and taps no layer");
+    }
+    Tensor ple_rows = ple != nullptr ? *ple : Tensor{};
     for (std::int32_t i = 0; i < c_.layers; ++i) {
         const auto& layer       = model_.weights().layers[i];
         const auto& g           = c_.geometry(layer.kind);
@@ -423,6 +435,16 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                     }
                 }
                 if (apart) { ops::gemma4_kv_copy(rows, kv.layers[i], pos, s); }
+            }
+            if (narrows && i == last_owner) {
+                const std::int32_t last = t - 1;
+                context                 = context.slice(2, last, 1);
+                x                       = x.slice(1, last, 1);
+                h                       = h.slice(1, last, 1);
+                pos                     = pos.slice(0, last, 1);
+                if (ple != nullptr) { ple_rows = ple_rows.slice(1, last, 1); }
+                envelope.max_tokens = 1;
+                t                   = 1;
             }
             if (dump) {
                 dump_tensor(q, t, p0, i, "q");
@@ -556,7 +578,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 Tensor gate           = work_.alloc(DType::BF16, {pw, t});
                 Tensor gated          = work_.alloc(DType::BF16, {pw, t});
                 project(x, layer.ple_gate, gate, work_, s, activations);
-                ops::gelu_tanh_mul(gate, ple->slice(0, i * pw, pw), gated, s);
+                ops::gelu_tanh_mul(gate, ple_rows.slice(0, i * pw, pw), gated, s);
                 project(gated, layer.ple_output, branch, work_, s, activations);
                 ops::gemma4_residual_norm(x, {branch}, layer.post_ple_norm, eps, layer.output_scale,
                                           {{next_norm, h}}, s, false, destination);
