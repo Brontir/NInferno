@@ -1060,6 +1060,13 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
   every block names a declared tool (counted in `unwrapped_calls`), and such a last call is closed
   (`closed_calls`). A call the output limit cut off is not closed, since more of its parameters may
   have followed. Neither applies to a call recovered from a thinking span the stop token left open.
+- **Mistral.** One `]` missing from a call's arguments is put back where only it can be missing, when
+  the object then ends the call (`closed_calls`).
+- **Muse Glimmer.** The message header names the tool, so a call whose opening tags are missing is
+  still a call, and so is one whose closing tags are missing where the model ended the message after a
+  closed parameter or a whole list or object (`closed_calls`). An argument that may be a string and has
+  no closing tag may be unfinished: that output stays text. A message without a body is a call without
+  arguments when the tool requires none, and a tool's name written twice (`run.run`) is that tool.
 - **Undeclared names.** See [Responses function tools](#function-tools) and `undeclared_calls` in
   [the request log](#tool-call-diagnostics).
 

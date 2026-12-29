@@ -50,7 +50,8 @@ struct ToolCallOutputContract {
     struct Tool {
         std::string name;
         std::vector<Parameter> parameters;
-        bool unambiguous = true;
+        bool unambiguous        = true;
+        bool requires_arguments = false; // the schema names a required parameter
     };
 
     std::vector<Tool> tools;
@@ -104,7 +105,15 @@ public:
     // Whether `held` (bytes the streaming decoder has not published) begins this syntax's call
     // region. The default: whitespace, an optional lead() and whitespace, then open(). A syntax
     // whose region opens with a header that names the function overrides it.
-    [[nodiscard]] virtual ToolCallStart match_start(std::string_view held) const;
+    [[nodiscard]] virtual ToolCallStart match_start(std::string_view held,
+                                                    const ToolCallOutputContract& contract) const;
+
+    // The region (or the held start of one) completed where the model ended its turn before the
+    // last call's closing tags, for parse() to judge; nothing when it ends elsewhere.
+    [[nodiscard]] virtual std::optional<std::string>
+    ended_region(std::string_view /*region*/) const {
+        return std::nullopt;
+    }
 
     // The header a call of this syntax begins with right after its open marker ({"name": " for
     // JSON calls, call: for Gemma 4's), followed by a declared tool's name. A model kept from the
@@ -235,7 +244,7 @@ private:
     std::optional<Terminal> finish_bare_region();
     std::optional<Terminal> finish_bare_name_cut();
     std::optional<Terminal> finish_parsed_calls(RegionParse& region);
-    std::optional<Terminal> finish_qwen_after_parameter(RegionParse& region);
+    std::optional<Terminal> finish_ended_call(RegionParse& region);
     std::optional<Terminal> finish_stop_swallowed_close(RegionParse& region);
     std::optional<Terminal> finish_cut_last_call(RegionParse& region);
     std::optional<Terminal> finish_forced_stop(RegionParse& region);
