@@ -17,6 +17,38 @@
 
 namespace ninferno::ops::detail::generic {
 
+// Where local row `row` of a token goes, and the last local row of its segment (store_output's rule,
+// apart from it: a change of that function moves the code of every dense kernel).
+struct OutputSlot {
+    __nv_bfloat16* at;
+    int end;
+};
+
+__device__ __forceinline__ OutputSlot output_slot(const GemmArgs& a, int row, int token) {
+    int s = 0;
+#pragma unroll
+    for (int i = 0; i < kMaxSegments - 1; ++i) {
+        s += (i + 1 < a.segments && row >= a.segment_end[i]) ? 1 : 0;
+    }
+    const int begin = s == 0 ? 0 : a.segment_end[s - 1];
+    return {static_cast<__nv_bfloat16*>(a.out[s]) + static_cast<std::int64_t>(token) * a.ld[s] +
+                (row - begin),
+            s + 1 < a.segments ? a.segment_end[s] : a.rows};
+}
+
+// The value a one-matrix epilogue stores, before its rounding. An explicit round-to-nearest add,
+// never contracted with a scaling product in front of it: whether nvcc fuses the two into an FMA
+// differs between the full-tile and the predicated instantiations of one kernel, and a token's
+// bytes must not depend on its call's width.
+__device__ __forceinline__ float add_residual(float value, __nv_bfloat16 residual) {
+    return __fadd_rn(value, __bfloat162float(residual));
+}
+
+__device__ __forceinline__ float relu2(float value) {
+    const float r = fmaxf(value, 0.0F);
+    return r * r;
+}
+
 // The epilogues of a generic call over the TMA tile (nvfp4_a4_tma.cuh). A tile holds 32768 sums, so
 // what a value needs is found once: a row's divisor before its tokens, the activation before the
 // tile, where a value goes for eight at a time. The lanes round their sums into shared memory (the
