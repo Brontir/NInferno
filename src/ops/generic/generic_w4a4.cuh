@@ -17,8 +17,8 @@
 
 namespace ninferno::ops::detail::generic {
 
-// Where local row `row` of a token goes, and the last local row of its segment (store_output's rule,
-// apart from it: a change of that function moves the code of every dense kernel).
+// Where local row `row` of a token goes, and the last local row of its segment (store_output's
+// rule, apart from it: a change of that function moves the code of every dense kernel).
 struct OutputSlot {
     __nv_bfloat16* at;
     int end;
