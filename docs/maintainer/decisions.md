@@ -11922,7 +11922,7 @@ An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 reques
 | JSON, a value changed everywhere | 14.5 | 25.1 | 30.9 | 30.9 | 29.0 |
 | search-and-replace blocks out of a listing | 5.1 | 5.2 | 5.1 | 8.2 | 8.2 |
 | an explanation | 2.65 | 2.64 | 2.64 | 2.64 | 2.64 |
-| chats | 2.95 | 2.95 | 2.95 | 2.95 | 2.95 |
+| chats | 2.98 | 2.98 | 2.98 | 2.98 | 2.98 |
 
 The same of Gemma 4 12B (NVFP4, its assistant), before and with all of it: 31.1 -> 43.7, 41.5 -> 42.7, 33.3 -> 33.3, 5.6 -> 37.7, 5.7 -> 43.7, 6.9 -> 29.7, 13.9 -> 29.7, 14.6 -> 19.8, 3.25 -> 3.25, and 3.65 -> 3.65 in chats.
 
@@ -11935,7 +11935,7 @@ The same of Gemma 4 12B (NVFP4, its assistant), before and with all of it: 31.1 
 - *A prompt's listings are encoded once more without their numbers* (`frontend/copy_hints.h`): the tokens at the start of a line are others behind a tab. A listing is three lines or more whose numbers go up by one, before a tab, an arrow, a bar or a colon.
 - The laws that say how far a copy is believed and which window it takes are 173's and 175's, unchanged. So is the verify: copies only propose.
 
-**What it costs.** A round at 200,000 tokens of context: 1 to 2 us in a copy, 35 to 50 us where there is none and the prompt is all listings, 15 to 20 us without a listing; the search before took 45 to 80 us, and now goes by blocks of 32 tokens. A prompt of 226,000 tokens, all of it listings, is prepared 4 ms longer the first time (32 ms for the prompt itself) and 0.7 ms at every later turn, one without a listing 0.2 ms.
+**What it costs.** A round at 200,000 tokens of context, on the host of an RTX 4060 Ti: 1 to 2 us where a copy goes on, 15 to 20 us where one is looked for, 35 to 45 us where the prompt is all listings, which are a second text to look through; the search before took 45 to 80 us, and now goes by blocks of 32 tokens. A prompt of 226,000 tokens, all of it listings, is prepared 4 ms longer the first time (32 ms for the prompt itself) and 0.7 ms at every later turn, one without a listing 0.2 ms.
 
 **Measured, served.** RTX 4070 Ti SUPER, greedy, tokens a second a request, before -> now, each a pair in the order A B B A whose runs differ by 1.5 % at most:
 
