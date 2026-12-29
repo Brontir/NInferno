@@ -6,6 +6,7 @@
 #include "core/startup.h"
 #include "models/inkling2/model.h"
 #include "models/inkling2/program_family.h"
+#include "models/speculation/dflash.h"
 
 #include <memory>
 #include <stdexcept>
@@ -15,10 +16,12 @@
 namespace ninferno::runtime {
 namespace {
 
-// The loaded model and the frontend resources its tokenizer and chat template were built from.
+// The loaded model, its DFlash2 drafter (an artifact of its own) and the frontend resources its
+// tokenizer and chat template were built from.
 class Inkling2LoadedModel final : public LoadedModel {
 public:
     std::unique_ptr<models::inkling2::Model> model;
+    std::unique_ptr<models::speculation::DFlashDrafter> drafter;
     HfTextFiles text;
 };
 
@@ -27,9 +30,16 @@ public:
 FamilyLoad load_inkling2(const EngineOptions& options, DeviceContext& device) {
     refuse_qwen_only_options(options, "Inkling 2");
     // Before the weights load (validate_options repeats it after).
-    if (options.speculative.backend != SpeculativeBackend::None) {
-        throw std::invalid_argument("Inkling 2 runs no speculative backend (--spec off)");
+    const bool drafts = options.speculative.backend != SpeculativeBackend::None;
+    if (drafts && options.speculative.backend != SpeculativeBackend::DFlash2) {
+        throw std::invalid_argument("Inkling 2 speculates with a DFlash2 drafter only (--spec "
+                                    "dflash2 --drafter)");
     }
+    if (drafts && options.speculative.drafter.empty()) {
+        throw std::invalid_argument("Inkling 2 speculation needs its drafter artifact: --drafter, "
+                                    "or the drafter named in the model's speculation profile");
+    }
+    std::string drafter_note;
     auto loaded = std::make_unique<Inkling2LoadedModel>();
     {
         StartupPhaseScope inspect(options.startup_observer, StartupPhase::ArtifactInspect);
@@ -39,6 +49,23 @@ FamilyLoad load_inkling2(const EngineOptions& options, DeviceContext& device) {
     {
         StartupPhaseScope binding(options.startup_observer, StartupPhase::TargetPlan);
         loaded->model = models::inkling2::Model::load(options.artifact_path, device);
+        if (drafts) {
+            const auto& c   = loaded->model->config();
+            loaded->drafter = models::speculation::DFlashDrafter::load(
+                options.speculative.drafter, device,
+                models::speculation::TargetShape{.hidden_size = c.hidden_size,
+                                                 .vocab_size  = c.vocab_rows,
+                                                 .layers      = c.visits(),
+                                                 .places      = c.visits() + 1});
+            if (!loaded->drafter->config().dflash2) {
+                throw std::invalid_argument("this drafter is a DFlash (not DFlash2) drafter");
+            }
+            // As load_dense: prefill sums the feature projection tap by tap.
+            std::string why;
+            drafter_note = loaded->drafter->split_feature_projection(device, &why)
+                               ? std::string("DFlash2 feature projection split by tap")
+                               : "DFlash2 feature projection whole (" + why + ")";
+        }
         device.synchronize();
         binding.complete();
     }
@@ -53,8 +80,8 @@ FamilyLoad load_inkling2(const EngineOptions& options, DeviceContext& device) {
     out.experts_per_token         = experts.per_token;
     const std::int32_t vocabulary = attach_hf_text_frontend(
         out, loaded->text, options, static_cast<std::size_t>(config.vocab_size), "inkling2");
-    out.execution = models::inkling2::make_program_execution(model, device, vocabulary,
-                                                             options.activations, options.purpose);
+    out.execution = models::inkling2::make_program_execution(
+        model, loaded->drafter.get(), device, vocabulary, options.activations, options.purpose);
     frontend.complete();
 
     LoadSummary& summary         = out.summary;
@@ -62,10 +89,12 @@ FamilyLoad load_inkling2(const EngineOptions& options, DeviceContext& device) {
     summary.model_name           = options.artifact_path.stem().string();
     summary.upload_seconds       = model.upload_seconds();
     summary.host_to_device_bytes = model.host_to_device_bytes();
+    if (loaded->drafter) { summary.host_to_device_bytes += loaded->drafter->device_bytes(); }
     summary.prefill_signature    = "inkling2-prefill-1:" + std::to_string(config.visits()) + "x" +
                                 std::to_string(config.hidden_size) + ":" +
                                 std::to_string(config.vocab_size);
-    out.model = std::move(loaded);
+    summary.drafter = std::move(drafter_note);
+    out.model       = std::move(loaded);
     return out;
 }
 

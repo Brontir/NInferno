@@ -144,9 +144,11 @@ void round_codes(std::vector<double>& v, double largest) {
     }
 }
 
+double to_bf16(double v) { return bf16_to_f32(f32_to_bf16(static_cast<float>(v))); }
+
 // `apart`: inject rows stored apart from down (FP32 [S, K]), or empty. The rank is up's columns.
 // `int8`: the projections' inputs rounded as the int8 form rounds them, down's to an int8, up's to
-// two.
+// two, and either to BF16 against BF16 weights.
 Expected oracle(Qwen4HcEntry kind, const Inputs& in, const TestWeight& down, const TestWeight& up,
                 const std::vector<float>& apart, int tokens, bool int8 = false) {
     const int rank = up.k;
@@ -185,7 +187,11 @@ Expected oracle(Qwen4HcEntry kind, const Inputs& in, const TestWeight& down, con
         }
         for (int k = 0; k < K; ++k) { xn[k] = r[k] * rstd[k / H] * in.gamma[k]; }
         std::vector<double> x = xn;
-        if (int8) { round_codes(x, 127.0); }
+        if (int8 && down.weight.qtype == QType::BF16) { // rounded before its stream's norm
+            for (int k = 0; k < K; ++k) { x[k] = to_bf16(r[k] * in.gamma[k]) * rstd[k / H]; }
+        } else if (int8) {
+            round_codes(x, 127.0);
+        }
         for (int n = 0; n < down.n; ++n) {
             const double* w = down.dense.data() + std::size_t(n) * K;
             double y        = 0;
@@ -202,7 +208,11 @@ Expected oracle(Qwen4HcEntry kind, const Inputs& in, const TestWeight& down, con
             for (int k = 0; k < K; ++k) { y += double(apart[std::size_t(r) * K + k]) * xn[k]; }
             e.inject[t * S + r] = y / S;
         }
-        if (int8) { round_codes(lo, 127.0 * 256.0 + 127.0); }
+        if (int8 && up.weight.qtype == QType::BF16) {
+            for (double& v : lo) { v = to_bf16(v); }
+        } else if (int8) {
+            round_codes(lo, 127.0 * 256.0 + 127.0);
+        }
         for (int k = 0; k < K; ++k) {
             const double* w = up.dense.data() + std::size_t(k) * rank;
             double g        = 0;

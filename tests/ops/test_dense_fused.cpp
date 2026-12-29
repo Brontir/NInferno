@@ -68,6 +68,9 @@ struct QkvCase {
     // Zero keys and values in the source (no bias): rows whose absolute maximum is 0, a scale of
     // 0 the codec must not divide by.
     bool zero_kv = false;
+    // The last tokens stand beside the chain of the others (DenseQkvPrepare::places): the i-th
+    // after its token i, whatever slot its keys and values take.
+    int beside = 0;
 };
 
 // One code of the build's one-byte row codec, unscaled.
@@ -178,7 +181,10 @@ int run_qkv(const QkvCase& c) {
     const int capacity = t_count + 3;
     std::vector<std::int32_t> positions(t_count);
     for (int t = 0; t < t_count; ++t) { positions[t] = c.base_position + t; }
+    std::vector<std::int32_t> places = positions;
+    for (int i = 0; i < c.beside; ++i) { places[t_count - c.beside + i] = c.base_position + i + 1; }
 
+    auto d_places     = upload(places);
     auto d_source    = upload(bits(source));
     auto d_bq        = upload(bits(bq));
     auto d_bk        = upload(bits(bk));
@@ -238,6 +244,7 @@ int run_qkv(const QkvCase& c) {
     a.query_beta   = c.query_beta;
     a.query_period = c.query_period;
     a.positions    = Tensor(d_positions.data(), DType::I32, {t_count});
+    if (c.beside != 0) { a.places = Tensor(d_places.data(), DType::I32, {t_count}); }
     if (!c.no_queries) { a.q_out = Tensor(d_q.data(), DType::BF16, {d, c.q_heads, t_count}); }
     if (c.columns) {
         a.k_out = Tensor(d_k_out.data(), DType::BF16, {d, c.kv_heads, t_count});
@@ -263,10 +270,10 @@ int run_qkv(const QkvCase& c) {
     }
     for (int t = 0; t < t_count; ++t) {
         const float* row = source.data() + std::size_t(t) * stride;
-        const auto r = reference_token(c, row, bq, bk, bv, wq, wk, inv_freq, positions[t],
-                                       Partner::RotaryHalf);
-        const auto w = reference_token(c, row, bq, bk, bv, wq, wk, inv_freq, positions[t],
-                                       Partner::HeadHalf);
+        const auto r =
+            reference_token(c, row, bq, bk, bv, wq, wk, inv_freq, places[t], Partner::RotaryHalf);
+        const auto w =
+            reference_token(c, row, bq, bk, bv, wq, wk, inv_freq, places[t], Partner::HeadHalf);
         ref_q.insert(ref_q.end(), r.q.begin(), r.q.end());
         wrong_q.insert(wrong_q.end(), w.q.begin(), w.q.end());
         const int slot = positions[t] % capacity;
@@ -793,6 +800,43 @@ int main() {
         muse.no_queries = true;
         muse.label      = "dflash D128 full rotary context columns";
         failures += run_qkv(muse);
+    }
+    // Muse Glimmer 1.5's verify with side drafts: tokens rotated at another place than their
+    // slot's, with the full rotation, a partial one, and over one-byte rows.
+    {
+        QkvCase sides{"Glimmer D128 32/2 side columns",
+                      128,
+                      32,
+                      2,
+                      12,
+                      5000,
+                      ops::QkNorm::Head,
+                      128,
+                      5e5,
+                      1.0f,
+                      false,
+                      0.0f,
+                      0};
+        sides.beside = 5;
+        failures += run_qkv(sides);
+        sides.rows  = true;
+        sides.label = "Glimmer D128 32/2 side columns, rows";
+        failures += run_qkv(sides);
+        sides        = {"partial rotary side columns",
+                        128,
+                        8,
+                        2,
+                        7,
+                        700,
+                        ops::QkNorm::None,
+                        32,
+                        1e4,
+                        1.0f,
+                        false,
+                        0.1f,
+                        4};
+        sides.beside = 3;
+        failures += run_qkv(sides);
     }
     // Gemma 3: per-head q/k norm with the unit-offset gain, D256, one KV head (1B) and two (4B).
     {

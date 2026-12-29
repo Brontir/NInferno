@@ -115,8 +115,10 @@ DFlashConfig parse_dflash_config(const artifact::Json& c) {
     const auto& draft = c.at("dflash_config");
     const auto& taps  = draft.at("target_layer_ids");
     // Without a recorded depth the taps are bounded here by the largest (distinct, in range of a
-    // layer index), and by the target's depth in load().
+    // layer index), and by the target's places in load() (a DFlash2 drafter may read the final
+    // norm's output, one place past the layers).
     std::uint32_t bound = static_cast<std::uint32_t>(out.target_layers);
+    if (bound != 0 && draft.contains("selector_rank")) { ++bound; }
     if (bound == 0 && taps.is_array()) {
         for (const auto& tap : taps) {
             const auto index = json_u32(tap, "target_layer_ids", false);
@@ -137,6 +139,9 @@ DFlashConfig parse_dflash_config(const artifact::Json& c) {
         extra.conv_group_size  = positive(draft, "conv_group_size");
         extra.selector_rank    = positive(draft, "selector_rank");
         extra.selector_top_k   = positive(draft, "selector_top_k");
+        if (draft.contains("selector_softcap")) {
+            extra.selector_softcap = json_positive_float(draft, "selector_softcap");
+        }
         if (out.hidden_size % extra.conv_group_size != 0) {
             throw artifact::ArtifactError("dflash config: hidden width must divide by "
                                           "conv_group_size");
@@ -320,8 +325,9 @@ std::unique_ptr<DFlashDrafter> DFlashDrafter::load(const std::filesystem::path& 
         c.target_layers != target.layers) {
         throw artifact::ArtifactError("dflash: does not pair with this target");
     }
+    const std::int32_t places = target.places != 0 ? target.places : target.layers;
     for (const auto tap : c.taps) {
-        if (tap < 0 || tap >= target.layers) {
+        if (tap < 0 || tap >= places) {
             throw artifact::ArtifactError("dflash: tapped layer outside the target");
         }
     }

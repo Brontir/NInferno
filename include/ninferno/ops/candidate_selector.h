@@ -34,6 +34,8 @@ namespace ninferno::ops {
  *                   * projected_hidden[r,i,b]
  *                   * successor_codebook[r,candidate_ids[c,i,b]].
  *
+ * With a softcap s > 0 (0: none) every edge[c] is s * tanh(edge[c] / s) from here on.
+ *
  * A row with configs[b].temperature<=0, and every row without configs, selects the lowest candidate
  * rank attaining max(edge) and writes the FP32 softmax of edge: what the drafter thinks of each
  * candidate, not a distribution its draft was drawn from. A positive-temperature row
@@ -52,7 +54,7 @@ void candidate_selector_path(const Tensor& candidate_ids, const Tensor& unary_sc
                              const Tensor& predecessor_codebook, const Tensor& successor_codebook,
                              const Tensor& base_positions, const SamplingConfig* configs,
                              Tensor& drafts, Tensor& proposal_q, WorkspaceArena& workspace,
-                             cudaStream_t stream);
+                             cudaStream_t stream, float softcap = 0.0F);
 
 /**
  * The same Op over codebooks given as Weights of logical shape [V,256] (token rows, rank
@@ -66,6 +68,6 @@ void candidate_selector_path(const Tensor& candidate_ids, const Tensor& unary_sc
                              const Weight& predecessor_codebook, const Weight& successor_codebook,
                              const Tensor& base_positions, const SamplingConfig* configs,
                              Tensor& drafts, Tensor& proposal_q, WorkspaceArena& workspace,
-                             cudaStream_t stream);
+                             cudaStream_t stream, float softcap = 0.0F);
 
 } // namespace ninferno::ops

@@ -3691,6 +3691,28 @@ agreed across four starts each. Decode step ratios span 0.9961–1.0014×.
   - a union kernel only if the gathers come to dominate. On 30k-121k prompts the union of 16
     neighbouring columns' sets is 4.1-4.8 x 2048 keys.
 
+- **Update: the selection in chunks (2026-12-29).** One block a column walked the whole history:
+  168 µs of a 281 µs step at 240,000 keys on an RTX 5070 Ti, 372 of 622 µs on an RTX 3060.
+  - `dsa_select_split` (`src/ops/dsa/select_split.h`) cuts a column into chunks where that shortens
+    the longest walk an SM is given, by keys, columns and SMs alone. Five launches: four digits of
+    the radix select, whose counts every chunk leaves for the next launch, and the set.
+  - The indexer scores five to eight columns in panels of 32 query rows. They took the panel of 64
+    with half of it empty.
+  - The sets are the same bytes in every cell below, and `ninferno_dsa_test` holds them to a host
+    oracle with ties over the chunks' borders. `ninferno_dsa_test --bench` times a cell: a CUDA
+    Graph after a cold L2, the median of 60, in A B B A order. No model was run.
+  - Index key, selection with its scores and sparse attention of one layer, µs before → after:
+
+    | keys | T | RTX 5070 Ti | RTX 3060 |
+    |---|---|---|---|
+    | 16,384 | 1 | 64 → 64 | 92 → 82 |
+    | 66,000 | 1 | 107 → 72 | 220 → 132 |
+    | 66,000 | 8 | 141 → 100 | 380 → 219 |
+    | 130,000 | 1 | 162 → 88 | 365 → 184 |
+    | 130,000 | 8 | 242 → 156 | 707 → 372 |
+    | 240,000 | 1 | 281 → 139 | 622 → 282 |
+    | 240,000 | 8 | 426 → 221 | 1212 → 569 |
+    | 240,000 | 16 | 454 → 348 | 1333 → 1128 |
 ### Short K partitions in BF16 register MMA
 
 RTX 4090, Gemma 4 E4B Q4_K_M T1. The 42 PLE gate projections [256,2560] take 163 µs

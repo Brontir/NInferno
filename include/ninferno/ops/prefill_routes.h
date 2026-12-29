@@ -122,6 +122,7 @@ private:
  *     CausalKvPartition::aligned_to_positions) and merged in split order: a decode step, a verify
  *     pass, a batch neighbour, a prompt cut or the KV capacity a session sized from free memory
  *     leaves a token's bytes unchanged;
+ *   - inkling2_attention: sixteen splits of the keys a token sees at every width;
  *   - gated_delta_net: every call takes the token-serial recurrent kernel (the one decode and
  *     verify run) instead of the 16-token chunked scan, so a prompt cut or a cache restore at any
  *     position, a KV-lease re-prefill and the decode steps give a token and the state the same

@@ -796,7 +796,8 @@ DeviceClass board(std::uint32_t pci, int major, int minor, int sms, std::size_t 
 detail::SequencePlanImpl plan_of(const qwen::Config& config, const EngineOptions& options,
                                  std::int32_t sms) {
     detail::validate_program_options(options, config.text.max_position_embeddings,
-                                     qwen::kMaximumMtpDraftTokens, true);
+                                     qwen::kMaximumMtpDraftTokens,
+                                     detail::family_copy_rounds(models::StateFamily::Qwen35));
     const detail::SequencePlanningInputs inputs = detail::sequence_planning_inputs(
         options, detail::family_copy_rounds(models::StateFamily::Qwen35), sms, false);
     const auto range = detail::sequence_page_range(inputs.capacity, inputs.max_concurrency);

@@ -27,7 +27,13 @@ struct DeviceArgs {
     std::int32_t* drafts;
     float* q;
     int steps;
+    float softcap; // 0: none
 };
+
+// A candidate's score behind the soft cap; the padding lanes' stays -infinity.
+__device__ __forceinline__ float capped(const DeviceArgs& a, float edge) {
+    return a.softcap > 0.0F && edge != -CUDART_INF_F ? a.softcap * tanhf(edge / a.softcap) : edge;
+}
 
 // BF16 codebooks stage successor rows as stored; generic ones as their FP32 values.
 template <bool Generic> struct alignas(16) SelectorShared {
@@ -160,7 +166,7 @@ __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
         const int column = batch * a.steps + step;
         score_row<Generic, Fixed>(a, column, shared);
         if (warp == 0) {
-            const float edge   = lane < kCandidates ? shared.edge[lane] : -CUDART_INF_F;
+            const float edge   = capped(a, lane < kCandidates ? shared.edge[lane] : -CUDART_INF_F);
             const int selected = draw_rank(edge, shared.temperature, shared.seed,
                                            shared.base_position + step, a.q + column * kCandidates);
             if (lane == 0) {
@@ -222,7 +228,7 @@ __global__ __launch_bounds__(512) void selector_prepared_walk_kernel(DeviceArgs 
         __syncthreads();
         if (warp == 0) {
             const int column = col0 + step;
-            const float edge = lane < kCandidates ? edges[lane] : -CUDART_INF_F;
+            const float edge = capped(a, lane < kCandidates ? edges[lane] : -CUDART_INF_F);
             int rank         = draw_rank<prepare>(edge, config.temperature, config.seed,
                                           prepare ? step : position + step,
                                                   a.q + column * kCandidates, draw);
@@ -239,7 +245,7 @@ __device__ __forceinline__ void write_transition(const DeviceArgs& a, float* edg
                                                  const float* scores, int batch, int step, int p,
                                                  int column, int lane) {
     const auto config = row_config(a, batch);
-    const float edge  = lane < kCandidates ? scores[lane] : -CUDART_INF_F;
+    const float edge  = capped(a, lane < kCandidates ? scores[lane] : -CUDART_INF_F);
     // The counter depends on step, not on earlier decisions. Only
     // the realized path will expose this distribution and choice.
     const int selected = draw_rank(edge, config.temperature, config.seed, a.positions[batch] + step,
@@ -352,15 +358,12 @@ __global__ __launch_bounds__(32) void selector_lattice_walk_kernel(DeviceArgs a,
 
 } // namespace
 
-void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate_ids,
-                                    const Tensor& unary_scores, const Tensor& projected_hidden,
-                                    const Tensor& anchors,
-                                    const SelectorCodebook& predecessor_codebook,
-                                    const SelectorCodebook& successor_codebook,
-                                    const Tensor& base_positions,
-                                    const SamplingConfig* configs, Tensor& drafts,
-                                    Tensor& proposal_q, const SelectorWorkspace& workspace,
-                                    cudaStream_t stream) {
+void candidate_selector_path_launch(
+    SelectorRoute route, const Tensor& candidate_ids, const Tensor& unary_scores,
+    const Tensor& projected_hidden, const Tensor& anchors,
+    const SelectorCodebook& predecessor_codebook, const SelectorCodebook& successor_codebook,
+    const Tensor& base_positions, const SamplingConfig* configs, Tensor& drafts, Tensor& proposal_q,
+    const SelectorWorkspace& workspace, float softcap, cudaStream_t stream) {
     if (predecessor_codebook.generic != successor_codebook.generic) {
         throw std::invalid_argument("candidate_selector_path: codebooks of one kind expected");
     }
@@ -380,6 +383,7 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
     args.drafts            = static_cast<std::int32_t*>(drafts.data);
     args.q                 = static_cast<float*>(proposal_q.data);
     args.steps             = candidate_ids.ne[1];
+    args.softcap           = softcap;
     const int batch        = candidate_ids.ne[2];
     const auto launch      = [&]<bool Generic, Codec Fixed = Codec::Bf16>() {
         if (route == SelectorRoute::Direct) {

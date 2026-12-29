@@ -17,6 +17,11 @@ ninferno_add_test(ninferno_qwen3_5_frontend_test LABELS host
   NEEDS_SOURCE_DIR
   LIBRARIES ninferno_engine ninferno_core ninferno::json)
 
+# The copies of a request's own context, and the listings of its prompt without their numbers.
+ninferno_add_test(ninferno_qwen3_5_copy_finder_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_copy_finder.cpp"
+  LIBRARIES ninferno_engine)
+
 # Output presentation is invariant to how generated tokens are cut into rounds.
 ninferno_add_test(ninferno_qwen3_5_output_slicing_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_output_slicing.cpp"

@@ -41,6 +41,9 @@ enum class QkNorm : std::uint8_t {
  *                         is multiplied by 1 + query_beta * ln(1 + floor(p / query_period))
  *                         (Llama 4 / Mistral 3); query_period 0 disables it
  *   positions             contiguous device I32 [T], nonnegative
+ *   places                optional, as positions: token t is rotated (and its query's temperature
+ *                         taken) at places[t], and its rows land at positions[t]
+ *                         (gemma4_attention's columns beside the chain)
  *   q_out                 contiguous BF16 [D, Hq, T]; empty (with q_src) for a call that
  *                         prepares keys and values only
  *   cache                 the layer's K/V planes (Gemma4KvLayer layout, BF16 or FP8 with row
@@ -70,6 +73,7 @@ struct DenseQkvPrepare {
     float query_beta          = 0;
     std::int32_t query_period = 0;
     Tensor positions;
+    Tensor places;
     Tensor q_out;
     Gemma4KvLayer cache;
     Tensor k_out, v_out;
@@ -78,7 +82,8 @@ struct DenseQkvPrepare {
 /**
  * Op: dense_qkv_prepare
  *
- * Math / indexing, for token t at position p = positions[t], query head h, key/value head g,
+ * Math / indexing, for token t at position p = positions[t] (rotated at places[t] where given),
+ * query head h, key/value head g,
  * D = head_dim, R = rotary_dim, and x_hat_S(x) = x / sqrt(mean_S(x^2) + eps) over the set S:
  *
  *   q0 = q_src[:,h,t] + q_bias[h]    k0 = k_src[:,g,t] + k_bias[g]    v0 = v_src[:,g,t] + v_bias[g]
