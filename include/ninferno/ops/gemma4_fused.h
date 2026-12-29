@@ -55,8 +55,9 @@ void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& 
  *
  * join_previous: the kernel before on the stream is the last projection of q/k/v and its launch
  * released this one (ops::linear_release_next returned true). On a device with programmatic
- * dependent launch the angle table is then built under the projection's tail and the sources are
- * read after the wait. The bytes are the same either way.
+ * dependent launch the angle table is then built under the projection's tail. On short D256
+ * grids, the immutable Q and K gains can load alongside it if neither overlaps any projection
+ * output. All three projected sources are read after the wait. The bytes are the same either way.
  *
  * places (optional, I32 [T]): token t is rotated at places[t] and its rows land at positions[t]
  * (gemma4_attention's columns beside the chain).

@@ -2907,6 +2907,56 @@ configuration. Decode step ratios span 0.9989–1.0053×. No request speedup cla
   - an ABBA against the two-pass form, to price the step in the decode law;
   - a T 9-64 cell, for verify widths at C>1.
 
+### Gemma 4 text D256 QKV row scheduling
+
+Forecast from 2206ee76a before code. The RTX 5090 Gemma 4 26B-A4B graph executes 25 D256
+QKV calls per pass, up to 2% of a decode group. The launch forms 128 angles using a block of
+256 threads. Every warp operates on one row at a time. V-only CTAs still generate angles.
+At short widths where every warp owns one row, compare the ordinary multi-row loop with:
+
+* A 128-thread CTA, one thread per angle. Compare doubling CTAs and doubling rows per warp.
+  Issue two independent rows together. Consume all source activations after the PDL wait.
+* Treat one K/V pair as a warp's work item. Compute the cache destination, binding and store
+  predicate once, retaining the original normalization and codec for each row. Overlap the two
+  vectors. Contrast the unchanged layout with a single pass and no redundant V-only angles.
+* Keep the role and gain load approaches of #1975 and the D512 angle layout of #2115 out of
+  the claim. Check isolated and PDL launches against current master. Preserve exact BF16 and
+  coded outputs, scales and untouched rows. Test tied K/V, unrotated V, paged addresses,
+  query-only, inactive cache rows and asymmetric positions. Expect 5–20% on small D256 FP8
+  calls, with risks of more live registers and a longer dependent path through the K/V warp.
+
+### Single-pass coded rows for Gemma 4 QKV preparation
+
+The first screen rejected grouping K and V into one warp. A 128-thread CTA, one thread per
+angle, won some short coded D256 cases when every row had its own warp, but not larger
+grids. That screen forced turned rows in coded mode. Repeat under the actual engine policy
+for each build and use turned rows only where the engine would. Include the first screen's
+unmodified 128-thread schedule and the published code as references.
+
+Try one pass with no row loop. Preserve the separate D256 cosine and sine arrays. For each
+angle offset i, XOR the warp index i/32 into i. Each producer warp still writes one
+permutation of a full 32-word row. A consumer reads one angle per lane pair, and all 16
+addresses then land on distinct banks instead of four. No change to D512. Compare packed
+and scalar gains, plus immutable gain preloads before the projection wait. Keep mutable
+bindings, positions and row data after the wait. Reject reliably slower widths. Expect
+5–15% in grids fitting one wave of CTA slots. Keep every gain, cache and codec byte.
+
+**Result against 2206ee76a.** Keep four warps and one row per warp when each role fills
+original blocks, both gains allow 16-byte loads and the complete grid fits one CTA per SM. No
+angle permutation. Keep mixed-role blocks on the original schedule after a 0.982× low. The
+first screen forced turned rows and rejected packing K/V into one warp. The repeat used the
+build's actual policy.
+
+In isolated tests on 10 GPUs with 16 mirrored rounds, changed cells reached 2.679 → 2.476 µs,
+paired 1.076×, 240/296 ≥1.05×, minimum 1.0013×. Unchanged controls reached median 1.000× and
+minimum 0.9863×. All byte checks passed, including untouched cache rows and guard regions. The
+two immutable gain offsets were added to the PDL audit for this specialization only. A source
+overlap disables early reads. The combined object passed the SM90, SM100a and SM120a audit.
+
+Full Gemma 4 graph groups using the new route reached 7/8 ≥1.05× (1.0490–1.1216×). 42
+unchanged D256 and D512 groups span 0.9914–1.1662×. All 6 prompt hashes and non-time counters
+agreed across four starts each. Decode step ratios span 0.9961–1.0014×.
+
 ### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
   start capped the context at 2048). Per attention layer and query column, as Mistral 5 runs it:

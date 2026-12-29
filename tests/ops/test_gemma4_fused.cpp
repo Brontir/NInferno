@@ -1164,6 +1164,11 @@ int main() {
         failures += run_qkv(
             {"D512 RoPE bank boundaries", 512, 16, 2, 7, 229351, 1.0e6, pairs, false}, false);
     }
+    for (int pairs : {31, 32, 127, 128}) {
+        failures +=
+            run_qkv({"D256 complete head groups", 256, 8, 8, 1, 200719, 1.0e4, pairs, true}, true);
+    }
+    failures += run_qkv({"D256 mixed rows", 256, 16, 4, 1, 203859, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B sliding D256 16/8", 256, 16, 8, 5, 0, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B full D512 16/2 k=v", 512, 16, 2, 5, 3000, 1.0e6, 64, true}, true);
     failures +=
