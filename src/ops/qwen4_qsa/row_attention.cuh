@@ -1021,13 +1021,21 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
         if (ahead) {
             scored = slots;
             if (keys > (tile + 1) * kRowTileKeys) slots = __ldg(plan.tile(mine, tile + 1));
-            sums.score(RowTileInSlots{to_score}, s.keys, s.key_scale, s.logits[mine][tile & 1]);
         }
-        if (behind) {
-            const int left = keys - (tile - 1) * kRowTileKeys;
-            sums.weigh(s.logits[mine][(tile - 1) & 1], left, scale_l2);
-            sums.add_values(RowTileInSlots{to_add}, s.values, s.value_scale);
-            if (tile % kRowSplitTiles == 0 || left <= kRowTileKeys) state.take(sums, scale_l2);
+        // Half the rows make their sums first, so that the tensor cores have work while the other
+        // half weighs its keys.
+#pragma unroll 1
+        for (int turn = 0; turn < 2; ++turn) {
+            if (turn == mine >> 1) {
+                if (ahead)
+                    sums.score(RowTileInSlots{to_score}, s.keys, s.key_scale,
+                               s.logits[mine][tile & 1]);
+            } else if (behind) {
+                const int left = keys - (tile - 1) * kRowTileKeys;
+                sums.weigh(s.logits[mine][(tile - 1) & 1], left, scale_l2);
+                sums.add_values(RowTileInSlots{to_add}, s.values, s.value_scale);
+                if (tile % kRowSplitTiles == 0 || left <= kRowTileKeys) state.take(sums, scale_l2);
+            }
         }
         behind = ahead;
         tile += ahead;
