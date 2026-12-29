@@ -3546,6 +3546,48 @@ model and short prompts only.
   Q8_0 on an RTX 4060 Ti loses up to 14 % to ggml's kernel. A ring tile of 96 columns is the kernel for
   them.
 
+### Narrow GDN split control, CTA publication and readout
+
+Forecast on 2206ee76a before code. The segmented Q8 control profile on 4070 Ti shows 48 calls
+with 80 splits and up to 144 CTAs. A split or norm CTA publishes writes through a group of
+thread fences and a counter. A readout CTA polls, then pays another fence and two barriers
+before it begins reading. No write of that CTA precedes its ticket.
+
+* Test one release increment after a producer barrier and one acquire observation per consumer
+  CTA. The last consumer alone wraps the ticket. Also test keeping producer publication intact
+  while folding the consumer ticket into the waiting thread before its CTA barrier. Expect 5–20%
+  if publication, not operand traffic, is the bottleneck. Use no weaker memory scope. Only narrow
+  calls qualify. Keep the wide producer and all separate-fold launches unchanged.
+* Separately issue the per-head log and bias loads before waiting for the split dots. Check
+  whether a token-tile index bounded to four can remove runtime divisions without extra kernel
+  forms. Test skipping invalid gain and weight rows in the narrow operand loader.
+* Preserve grid order, weight representation, exact MMA operations, norm, summation order,
+  partial storage and dependent launch. Compare every defined byte on BF16 and Q8, widths 1–32,
+  whole and ragged control lines, shortest and longest supported K, poisoned scratch, zero
+  counters before and after repeated graph launches. Keep all data local. Test under the real
+  board policy before publication. No claim for watchdog or model speed.
+
+Follow-up. In the first six-board matrix the early loads with an acquire poll, consumer-only
+increment and a release producer reached 1.05× in 98/102 large Q8 cases above seven columns.
+Token-tile arithmetic gave a higher median but more misses. Compare each step against the
+unchanged producer publication. In particular evaluate early loads only, early loads plus the
+single consumer barrier, and a single CTA fence. Include the same untouched mixed-precision
+and wide control domains. The simplest passing form is preferred.
+
+**Decision.** A narrow split or norm CTA publishes once through its leader after the
+CTA barrier. Fold leaders issue an acquire poll followed by a single increment before their
+barrier. Issue independent log and bias reads ahead of the poll. Leave arithmetic and wide
+calls unchanged. The existing CTA start-order assumption remains.
+
+**Confirmation.** Against 2206ee76a, 22 mirrored graph rounds per cell, BF16 and Q8.
+4.150 → 3.776 µs, 1.094× paired, 405/441 ≥1.05×, minimum 1.0152×.
+Outputs, partial bytes and ticket reset agree on all 9 boards.
+5 matched 4070 Ti Qwen3.8 27B IQ2_XXS groups reached 1.0513–1.1024×.
+Replay on 9 boards reached 1.05× in 44/54 cases, median 1.100×, minimum 0.9951×.
+A T24 replay on RTX 5070 Ti reached 0.9951×. The original FP32 gates
+can vary between GPU families. Compare every candidate with the baseline on the same board.
+The gdn_gating_proj correctness test passed on 4070 Ti, 4070 Ti Super, 4090, Quadro GV100.
+
 ### AO. A Gated DeltaNet's control over a prompt's call: K split among CTAs (DECISIONS 152): built before its entry
 - **Regime.** The norm, two matrices of a row a head (32 x 4096, 48 x 5120, BF16 or Q8_0) and the two
   gates over a prompt's call of up to 4 096 tokens, every board.
