@@ -25,10 +25,29 @@ namespace {
 
 constexpr int kStageThreads = 256;
 
+// One part is the whole-slot protocol. Divide before multiplying so
+// that even a pathologically large stride cannot overflow the budget.
+__host__ __device__ constexpr int fetch_parts(std::size_t stride, int misses) {
+    if (misses <= 0 || stride < 2 * host_moe::kFetchRange) return 1;
+    const auto ranges = (stride - 1) / host_moe::kFetchRange + 1;
+    return ranges <= static_cast<std::size_t>(host_moe::kFetchTickets / misses)
+               ? static_cast<int>(ranges)
+               : 1;
+}
+
+static_assert(fetch_parts(2 * host_moe::kFetchRange, 0) == 1);
+static_assert(fetch_parts(2 * host_moe::kFetchRange - 16, 1) == 1);
+static_assert(fetch_parts(2 * host_moe::kFetchRange, host_moe::kMaxFetches) == 2);
+static_assert(fetch_parts(2 * host_moe::kFetchRange + 16, host_moe::kMaxFetches) == 1);
+static_assert(fetch_parts(3 * host_moe::kFetchRange, host_moe::kFetchTickets / 3) == 3);
+static_assert(fetch_parts(3 * host_moe::kFetchRange, host_moe::kFetchTickets / 3 + 1) == 1);
+static_assert(fetch_parts(static_cast<std::size_t>(-1), 1) == 1);
+
 // The copies a call's plan hands the copy kernel (StageArgs::plan, device scratch).
 struct StagePlan {
     int count;
-    int pad[3];
+    int parts;
+    int pad[2];
     const std::uint8_t* src[kStageMaxExperts][6];
     std::uint8_t* dst[kStageMaxExperts];
 };
@@ -330,14 +349,24 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             auto* box   = static_cast<host_moe::FetchBox*>(a.fetch);
             const int m = plan->count;
             if (m > 0) {
+                const int parts = fetch_parts(a.slot_bytes, m);
                 box->layer = a.layer;
                 box->count = m;
+                box->parts      = parts;
+                unsigned seq    = a.fetch_state[0] + 1;
+                if (seq == 0) {
+                    // Zero means no fetch. Discard old, potentially dormant
+                    // ticket stamps before reusing a sequence number.
+                    for (int i = 0; i < host_moe::kFetchTickets; ++i) box->ready[i].seq = 0;
+                    seq = 1;
+                }
                 __threadfence_system();
-                const unsigned seq = a.fetch_state[0] + 1;
                 a.fetch_state[0]   = seq;
                 a.fetch_state[1]   = seq;
                 box->seq           = seq;
                 __threadfence_system();
+                // Mailboxes with only a done-word responder keep that protocol.
+                plan->parts = parts > 1 && box->progressive ? parts : 1;
             } else {
                 a.fetch_state[1] = 0;
             }
@@ -464,32 +493,21 @@ __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs 
     if (tid == kStageThreads - 1) plan->count = min(prefix, a.staging_slots);
 }
 
-// The plan's copies, 16 bytes a thread over the whole grid.
-__global__ __launch_bounds__(kStageThreads) void stage_copy_kernel(StageArgs a) {
-    pdl::trigger_dependents();
-    pdl::wait_for_dependencies(); // the plan
-    const auto* plan = static_cast<const StagePlan*>(a.plan);
-    // A file-resident layer: its bounce slots are filled once the readers answer this call
-    // (fetch_state[1]; 0: nothing fetched). Every CTA waits; ~10 s without an answer traps.
-    if (a.fetch != nullptr) {
-        const unsigned seq = a.fetch_state[1];
-        if (seq != 0) {
-            if (threadIdx.x == 0) {
-                const auto* box    = static_cast<const host_moe::FetchBox*>(a.fetch);
-                const long long t0 = clock64();
-                unsigned spins     = 0;
-                while (box->done != seq) {
-                    __nanosleep(200);
-                    if ((++spins & 0xFFFFU) == 0 && clock64() - t0 > 20'000'000'000LL) {
-                        printf("moe: the expert readers did not answer call %u\n", seq);
-                        __trap();
-                    }
-                }
-                __threadfence_system();
-            }
-            __syncthreads();
+__device__ __forceinline__ void wait_fetch(const volatile unsigned* word, unsigned seq) {
+    const long long t0 = clock64();
+    unsigned spins     = 0;
+    while (*word != seq) {
+        __nanosleep(200);
+        if ((++spins & 0xFFFFU) == 0 && clock64() - t0 > 20'000'000'000LL) {
+            printf("moe: the expert readers did not answer call %u\n", seq);
+            __trap();
         }
     }
+    __threadfence_system();
+}
+
+// The plan's copies, 16 bytes a thread over the whole grid.
+__device__ __forceinline__ void copy_plan(const StageArgs& a, const StagePlan* plan) {
     const std::int64_t per   = a.chunks_per_expert;
     const std::int64_t total = per * plan->count;
     for (std::int64_t c = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -505,6 +523,65 @@ __global__ __launch_bounds__(kStageThreads) void stage_copy_kernel(StageArgs a) 
         auto* dst       = reinterpret_cast<uint4*>(plan->dst[m] + a.at[q]) + r;
         *dst            = *src;
     }
+}
+
+__global__ __launch_bounds__(kStageThreads) void stage_copy_kernel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    copy_plan(a, static_cast<const StagePlan*>(a.plan));
+}
+
+// The file-backed path only. Up to eight groups share the original
+// grid's 128 KiB of in-flight reads. Each consumes a fixed stripe of
+// the completion queue. No CTA waits for work from another CTA.
+__global__ __launch_bounds__(kStageThreads) void stage_fetch_kernel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const unsigned seq = a.fetch_state[1];
+    if (seq == 0) return;
+    const auto* plan = static_cast<const StagePlan*>(a.plan);
+    const auto* box  = static_cast<const host_moe::FetchBox*>(a.fetch);
+    const int parts  = plan->parts;
+    if (parts == 1) {
+        if (threadIdx.x == 0) wait_fetch(&box->done, seq);
+        __syncthreads();
+        copy_plan(a, plan);
+        return;
+    }
+    const int jobs   = parts * plan->count;
+    const int groups = min(static_cast<int>(gridDim.x), min(jobs, 8));
+    const int group  = blockIdx.x % groups;
+    const int blocks = (static_cast<int>(gridDim.x) - group + groups - 1) / groups;
+    const int stride = blocks * kStageThreads;
+    const int start  = (blockIdx.x / groups) * kStageThreads + threadIdx.x;
+    __shared__ int ticket;
+    for (int j = group; j < jobs; j += groups) {
+        if (threadIdx.x == 0) {
+            wait_fetch(&box->ready[j].seq, seq);
+            ticket = box->ready[j].index;
+        }
+        __syncthreads();
+        const int work = ticket;
+        __syncthreads(); // no overwrite until the whole CTA took this ticket
+        const int m             = work / parts;
+        const std::int64_t base = (work % parts) * host_moe::kFetchRange;
+        for (int q = 0; q < 6; ++q) {
+            // Plane boundaries and offsets are multiples of 16 bytes.
+            const auto begin = base - static_cast<std::int64_t>(a.at[q]);
+            const auto end   = begin + host_moe::kFetchRange;
+            if (end <= 0) continue;
+            const auto first = start + (begin > 0 ? begin / 16 : 0);
+            const auto limit = end / 16 < a.chunks[q] ? end / 16 : a.chunks[q];
+            if (first >= limit) continue;
+            const auto* src = reinterpret_cast<const uint4*>(plan->src[m][q]);
+            auto* dst       = reinterpret_cast<uint4*>(plan->dst[m] + a.at[q]);
+            for (auto r = first; r < limit; r += stride) dst[r] = src[r];
+        }
+    }
+    // A following plan may reuse the mailbox only after all readers
+    // have finished this request, including the final publication.
+    if (threadIdx.x == 0) wait_fetch(&box->done, seq);
+    __syncthreads();
 }
 
 constexpr int kMergeThreads = 256;
@@ -593,7 +670,7 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
                                    : stage_plan_kernel<false, false>;
     CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false, plan, args));
     CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
-                           stage_copy_kernel, args));
+                           args.fetch ? stage_fetch_kernel : stage_copy_kernel, args));
 }
 
 void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream) {

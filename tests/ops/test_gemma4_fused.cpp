@@ -1,10 +1,14 @@
 #include "core/device.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/gemma4_ple_gate.h"
+#include "ninferno/ops/gemma4_ple_output.h"
 #include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/embedding.h"
+#include "ops/gemma4_fused/vec_input.h"
 #include "ops/op_tester.h"
+#include "ops/quantized_weight.h"
 #include "ops/oracle.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
@@ -704,6 +708,61 @@ int run_geglu_planes(const std::string& label, int width, int slices, int slice,
 
 double round_bf16(double value) { return bf16_to_f32(f32_to_bf16(static_cast<float>(value))); }
 
+int run_ple_gate(int k, int tokens) {
+    constexpr int n = 256, pitch = 3 * n + 12;
+    const auto input   = random_bf16_values(k * tokens, 315, -0.25f, 0.25f);
+    const auto weights = random_bf16_values(k * n, 316, -0.25f, 0.25f);
+    const auto wide    = random_bf16_values(pitch * tokens, 317, -1.f, 1.f);
+    auto dx = upload(bits(input)), dw = upload(bits(weights)), du = upload(bits(wide));
+    GuardedDeviceBuffer tmp(2 * n * tokens), result(2 * n * tokens), reference(2 * n * tokens);
+    Tensor x(dx.data(), DType::BF16, {k, tokens});
+    Tensor plane(du.data(), DType::BF16, {pitch, tokens});
+    auto up = plane.slice(0, n, n);
+    Tensor gate(tmp.data(), DType::BF16, {n, tokens});
+    Tensor out(result.data(), DType::BF16, {n, tokens});
+    Tensor ref(reference.data(), DType::BF16, {n, tokens});
+    Weight w{};
+    w.qtype  = QType::BF16;
+    w.layout = QuantLayout::Contiguous;
+    w.qdata = w.payload = dw.data();
+    w.payload_bytes     = dw.bytes();
+    w.n = w.shape[0] = w.padded_shape[0] = n;
+    w.k = w.shape[1] = w.padded_shape[1] = k;
+    w.ndim                               = 2;
+    DeviceArena work(4U << 20);
+    constexpr auto policy = ops::LinearPolicy::A16Only;
+    ops::linear(x, w, gate, policy, work, nullptr);
+    ops::gelu_tanh_mul(gate, up, ref, nullptr);
+    if (ops::try_gemma4_ple_gate(x, w, up, up, policy, work, nullptr)) return 1;
+    auto bad_stride = up;
+    bad_stride.nb[1] += 2;
+    if (ops::try_gemma4_ple_gate(x, w, bad_stride, out, policy, work, nullptr)) return 1;
+    const bool fused = ops::try_gemma4_ple_gate(x, w, up, out, policy, work, nullptr);
+    if ((tokens > 64 || k % 512) && fused) return 1;
+    cuda_synchronize();
+    const auto label = "ple_gate K" + std::to_string(k) + " T" + std::to_string(tokens) +
+                       (fused ? " fused" : " fallback");
+    const auto got = download_bf16(fused ? result : reference, n * tokens);
+    std::cout << label << "\n";
+    int failures = 0;
+    if (fused && from_device<std::uint16_t>(result.data(), n * tokens) !=
+                     from_device<std::uint16_t>(reference.data(), n * tokens)) {
+        std::cerr << label << " differs from the selected projection\n";
+        ++failures;
+    }
+    std::vector<double> oracle(n * tokens);
+    for (int t = 0; t < tokens; ++t) {
+        for (int r = 0; r < n; ++r) {
+            double v = 0;
+            for (int j = 0; j < k; ++j) v += double(weights[r * k + j]) * input[t * k + j];
+            oracle[t * n + r] = gelu_tanh_oracle(round_bf16(v)) * wide[t * pitch + n + r];
+        }
+    }
+    failures += verify_pointwise(label, got, oracle, kCriterion);
+    failures += result.verify_guards(label + " guards");
+    return failures;
+}
+
 // The embedding normalizer on gathered rows: bf16(x * s) for a BF16 s is one correctly rounded
 // product (both factors have 8-bit significands, so the FP32 product is exact), bit for bit.
 int run_scale(const std::string& label, int width, int tokens) {
@@ -729,6 +788,54 @@ int run_scale(const std::string& label, int width, int tokens) {
     std::cout << label << ": scale " << root << ", " << x.size() << " values, " << failures
               << " mismatches\n";
     return failures ? 1 : 0;
+}
+
+int run_ple_output(int n, int tokens) {
+    constexpr int k    = 256;
+    const auto input   = random_bf16_values(k * tokens, 411, -0.25f, 0.25f);
+    const auto weights = random_bf16_values(k * n, 412, -0.25f, 0.25f);
+    auto dx = upload(bits(input)), dw = upload(bits(weights));
+    GuardedDeviceBuffer result(2 * n * tokens), reference(2 * n * tokens);
+    Tensor x(dx.data(), DType::BF16, {k, tokens});
+    Tensor out(result.data(), DType::BF16, {n, tokens});
+    Tensor ref(reference.data(), DType::BF16, {n, tokens});
+    Weight w{};
+    w.qtype  = QType::BF16;
+    w.layout = QuantLayout::Contiguous;
+    w.qdata = w.payload = dw.data();
+    w.payload_bytes     = dw.bytes();
+    w.n = w.shape[0] = w.padded_shape[0] = n;
+    w.k = w.shape[1] = w.padded_shape[1] = k;
+    w.ndim                               = 2;
+    DeviceArena work(4U << 20);
+    constexpr auto policy = ops::LinearPolicy::A16Only;
+    ops::linear(x, w, ref, policy, work, nullptr);
+    if (ops::try_gemma4_ple_output(x, w, x, policy, work, nullptr)) return 1;
+    Tensor weight_alias(dw.data(), DType::BF16, {k, tokens});
+    if (ops::try_gemma4_ple_output(weight_alias, w, out, policy, work, nullptr)) return 1;
+    const bool used = ops::try_gemma4_ple_output(x, w, out, policy, work, nullptr);
+    if ((n % 32 || tokens > 64) && used) return 1;
+    cuda_synchronize();
+    auto label = "ple_return N" + std::to_string(n) + " T" + std::to_string(tokens) +
+                 (used ? " split" : " fallback");
+    std::cout << label << "\n";
+    const auto got = download_bf16(used ? result : reference, n * tokens);
+    int failures   = 0;
+    if (used && from_device<std::uint16_t>(result.data(), n * tokens) !=
+                    from_device<std::uint16_t>(reference.data(), n * tokens)) {
+        std::cerr << label << " differs from the selected projection\n";
+        ++failures;
+    }
+    std::vector<double> oracle(n * tokens);
+    for (int t = 0; t < tokens; ++t)
+        for (int r = 0; r < n; ++r) {
+            double v = 0;
+            for (int j = 0; j < k; ++j) v += double(weights[r * k + j]) * input[t * k + j];
+            oracle[t * n + r] = v;
+        }
+    failures += verify_pointwise(label, got, oracle, kCriterion);
+    failures += result.verify_guards(label + " guards");
+    return failures;
 }
 
 int run_ple_inputs(const std::string& label, int width, int slices, int tokens, int hidden,
@@ -826,6 +933,32 @@ std::vector<double> normed(const float* x, const float* w, int width, double eps
     return rms_normalize(x, width, eps, w);
 }
 
+// Independent planar q8_1 reference from the stored, rounded BF16 input.
+std::vector<std::uint8_t> vec_input_reference(const std::vector<std::uint16_t>& input) {
+    std::vector<std::uint8_t> bytes(input.size() + input.size() / 8);
+    auto cursor = input.size();
+    auto half   = [&](float f) {
+        const auto h    = quantized_weight::detail::f32_to_f16(f);
+        bytes[cursor++] = static_cast<std::uint8_t>(h);
+        bytes[cursor++] = static_cast<std::uint8_t>(h >> 8);
+    };
+    for (std::size_t i = 0; i < input.size(); i += 32) {
+        float peak = 0.f;
+        for (int j = 0; j < 32; ++j) peak = std::max(peak, std::abs(bf16_to_f32(input[i + j])));
+        const float inv = peak > 0.f ? 127.f / peak : 0.f;
+        int sum         = 0;
+        for (int j = 0; j < 32; ++j) {
+            const int q  = static_cast<int>(std::round(bf16_to_f32(input[i + j]) * inv));
+            bytes[i + j] = static_cast<std::uint8_t>(q);
+            sum += q;
+        }
+        const float scale = peak / 127.f;
+        half(std::min(scale, 65504.f));
+        half(std::clamp(scale * static_cast<float>(sum), -65504.f, 65504.f));
+    }
+    return bytes;
+}
+
 int run_residual_norm(const std::string& label, int width, int tokens, bool two_branches,
                       float scale, bool two_outputs, bool update_only = false,
                       bool three_outputs = false) {
@@ -880,6 +1013,47 @@ int run_residual_norm(const std::string& label, int width, int tokens, bool two_
     ops::gemma4_residual_norm(tjx, branch, twp, float(eps), scale, std::span(joined_outputs, used),
                               nullptr, true, used == 1 ? &tap : nullptr);
     cuda_synchronize();
+
+    if (used == 1 && !two_branches && scale == 1.f && width % 32 == 0) {
+        const std::size_t count = std::size_t(width) * tokens;
+        const auto bytes        = count + count / 8;
+        const bool eligible     = width % 256 == 0 && width <= 3072 && tokens <= 8;
+        for (bool join : {false, true}) {
+            auto ax = upload(bits(x));
+            GuardedDeviceBuffer norm(2 * count), packed(bytes);
+            Tensor residual(ax.data(), DType::BF16, {width, tokens});
+            Tensor input(norm.data(), DType::BF16, {width, tokens});
+            const auto issue = [&](void* data, std::size_t size) {
+                return ops::detail::try_gemma4_vec_input(residual, ta, twp, float(eps),
+                                                         {tw1, input}, {data, size}, nullptr, join);
+            };
+            if (issue(packed.data(), bytes - 1) || issue(input.data, bytes) ||
+                issue(static_cast<std::uint8_t*>(packed.data()) + 1, bytes)) {
+                std::cerr << label << " accepted invalid q8_1 span\n";
+                ++failures;
+                continue;
+            }
+            const auto ok = issue(packed.data(), bytes);
+            cuda_synchronize();
+            if (ok != eligible) {
+                std::cerr << label << " wrong q8_1 guard\n";
+                ++failures;
+            }
+            failures += verify_exact((label + " q8_1 residual").c_str(),
+                                     from_device<std::uint16_t>(ax.data(), count),
+                                     ok ? from_device<std::uint16_t>(d_x.data(), count) : bits(x));
+            if (ok) {
+                const auto ref = from_device<std::uint16_t>(d_o1.data(), count);
+                failures += verify_exact((label + " q8_1 input").c_str(),
+                                         from_device<std::uint16_t>(norm.data(), count), ref);
+                failures += verify_exact((label + " q8_1 bytes").c_str(),
+                                         from_device<std::uint8_t>(packed.data(), bytes),
+                                         vec_input_reference(ref));
+            }
+            failures += packed.verify_guards(label + " q8_1 guards");
+            failures += norm.verify_guards(label + " q8_1 input guards");
+        }
+    }
 
     if (used == 1) {
         std::vector<std::uint16_t> expected(features, 0x5555);
@@ -1101,7 +1275,9 @@ int main() {
     int failures = 0;
     for (int d : {514, 768, 1024, 1152, 1536, 2048, 2816, 5120, 5376})
         for (bool last : {false, true}) failures += check_vision_norm(d, 9, last);
-    for (int d : {514, 1536, 2048, 2560, 2816, 4096, 5120, 5376, 8192})
+    // Every whole-stripe width plus partial rows in the adjacent dispatch classes.
+    for (int d : {512,  514,  1024, 1026, 1536, 1538, 2048, 2050, 2558, 2560, 2562, 2816,
+                  3072, 3074, 4096, 4098, 5120, 5376, 6144, 6146, 7168, 7170, 8192})
         failures += check_scale_norm(d, 5);
     for (int d : {1536, 1664, 2048, 2560, 2816, 4096, 4608, 5120, 5376}) {
         failures += check_token_norm(d, false, false);
@@ -1115,6 +1291,11 @@ int main() {
         failures += run_qkv(
             {"D512 RoPE bank boundaries", 512, 16, 2, 7, 229351, 1.0e6, pairs, false}, false);
     }
+    for (int pairs : {31, 32, 127, 128}) {
+        failures +=
+            run_qkv({"D256 complete head groups", 256, 8, 8, 1, 200719, 1.0e4, pairs, true}, true);
+    }
+    failures += run_qkv({"D256 mixed rows", 256, 16, 4, 1, 203859, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B sliding D256 16/8", 256, 16, 8, 5, 0, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B full D512 16/2 k=v", 512, 16, 2, 5, 3000, 1.0e6, 64, true}, true);
     failures +=
@@ -1135,6 +1316,23 @@ int main() {
     failures += run_geglu_planes("geglu narrow slice", 384, 3, 1, 257);
     failures += run_geglu_planes("geglu pair-aligned slice", 514, 3, 1, 23);
     failures += run_geglu_planes("geglu packed slice", 1024, 3, 1, 23);
+    for (const int width : {2048, 2056, 3072, 3080}) {
+        failures +=
+            run_residual_norm("residual_norm short update", width, 3, false, .5f, false, true);
+        failures += run_residual_norm("residual_norm short output", width, 1, false, .5f, false);
+        failures += run_residual_norm("residual_norm short pair", width, 8, false, 1.f, true);
+        failures += run_residual_norm("residual_norm short triple", width, 5, false, 1.f, true,
+                                      false, true);
+    }
+    for (int width : {256, 1536, 2048, 2304, 2560, 3072, 3104}) {
+        for (int tokens : {1, 4, 8}) {
+            failures += run_residual_norm("residual_norm q8_1 " + std::to_string(width) + " x " +
+                                              std::to_string(tokens),
+                                          width, tokens, false, 1.f, false);
+        }
+    }
+    failures += run_residual_norm("residual_norm q8_1 outside width", 3328, 4, false, 1.f, false);
+    failures += run_residual_norm("residual_norm q8_1 outside tokens", 2560, 9, false, 1.f, false);
     failures += run_residual_norm("residual_norm full single-vector boundary", 4096, 8, false, 1.f,
                                   true, false, true);
     failures +=
@@ -1160,6 +1358,11 @@ int main() {
                                   true);
     failures += run_residual_norm("residual_norm update only scalar width", 1540, 2, false, 1.0f,
                                   false, true);
+    for (int k : {1024, 1536, 2048, 2560, 3072}) {
+        for (int t : {1, 3, 8, 9, 16, 23, 33, 64}) failures += run_ple_gate(k, t);
+    }
+    failures += run_ple_gate(1792, 1);
+    failures += run_ple_gate(1536, 65);
     failures += run_geglu_planes("geglu E2B per-layer slice", 256, 35, 17, 5);
     failures += run_geglu_planes("geglu E4B per-layer slice decode", 256, 42, 41, 1);
     failures += run_ple_inputs("ple_inputs dense lookup", 256, 35, 3, 1536, true);
@@ -1170,6 +1373,13 @@ int main() {
     failures += run_ple_inputs("ple_inputs 1 pair", 64, 31, 9, 1536);
     failures += run_ple_inputs("ple_inputs 8 pairs", 512, 35, 3, 2560);
     failures += run_ple_inputs("ple_inputs narrow", 18, 4, 7, 288);
+    for (int n : {256, 1536, 2560, 3072}) {
+        for (int t : {1, 3, 7, 8, 9, 15, 16, 17, 23, 32, 33, 63, 64}) {
+            failures += run_ple_output(n, t);
+        }
+    }
+    failures += run_ple_output(240, 1);
+    failures += run_ple_output(256, 65);
     failures += run_scale("scale E2B embedding rows", 1536, 5);
     failures += run_scale("scale E4B embedding decode", 2560, 1);
 

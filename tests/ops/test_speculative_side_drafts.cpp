@@ -54,7 +54,7 @@ struct Case {
     }
 };
 
-Case make_case(int domain, int k, int batch, std::uint32_t seed) {
+Case make_case(int domain, int k, int batch, std::uint32_t seed, int top_k) {
     std::mt19937 rng(seed);
     std::normal_distribution<float> noise(0.0F, 1.5F);
     std::uniform_int_distribution<int> any(0, domain - 1);
@@ -107,7 +107,7 @@ Case make_case(int domain, int k, int batch, std::uint32_t seed) {
         }
         if (mode >= 2) {
             config.temperature = 0.9F;
-            config.top_k       = 16;
+            config.top_k       = top_k;
             config.top_p       = 0.98F;
             config.seed        = 77 + seed * 31 + row;
         }
@@ -251,10 +251,10 @@ Expected oracle(const Case& c, bool with_sides) {
 
 int g_mended = 0;
 
-int run_case(int domain, int k, int batch, std::uint32_t seed) {
+int run_case(int domain, int k, int batch, std::uint32_t seed, int top_k = 16) {
     const std::string label = "domain " + std::to_string(domain) + " K " + std::to_string(k) +
                               " batch " + std::to_string(batch) + " seed " + std::to_string(seed);
-    const Case c          = make_case(domain, k, batch, seed);
+    const Case c          = make_case(domain, k, batch, seed, top_k);
     const int columns     = k + 1;
     DeviceBuffer d_logits = to_device(c.logits), d_targets = to_device(c.targets),
                  d_drafts = to_device(c.drafts), d_places = to_device(c.places),
@@ -451,6 +451,11 @@ int main() {
     // Chain plus terminal fills a warp at k=31. The next size needs the wide path.
     for (int k : {30, 31, 32}) { failures += run_case(4099, k, 4, seed++); }
     failures += run_case(262144, 15, 4, seed++);
+    // Both halves of the correction distribution and both group layouts.
+    for (int cap : {1, 2, 31, 32, 33, 40, 63, 64}) {
+        failures += run_case(4099, 15, 8, 32001 + cap, cap);
+    }
+    failures += run_case(114689, 7, 4, 32101, 64);
     // Four requests and eight columns. One extra token introduces group eight and
     // reaches the 256-block launch boundary, including the side-column replays.
     failures += run_case(114688, 7, 4, seed++);
