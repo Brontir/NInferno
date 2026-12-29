@@ -11904,3 +11904,68 @@ An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 reques
 **What the audit of early launches found.** The compact Q4_K and Q5_K Store (#2190) reads the token count for the address of x before it waits: a host argument, listed in `tools/pdl_prewait_loads.txt` now.
 
 **What would reverse it.** A served model that loses more than 1 % with one of them: each has its own dispatch condition, which can go alone.
+
+## 277. A copy keeps its place: it goes on behind an edit after two equal tokens, makes the edits it has seen, and leaves out or moves a listing's line numbers (29.12, answers of two models replayed, live pairs on an RTX 4070 Ti SUPER)
+
+**Question.** A copy (173, 175) was looked up anew each round: the last place where the text's last three to 32 tokens stood before. It broke at every occurrence of a renamed variable, needed several equal tokens again behind it, and often took them up at another place. A file read out of a listing with line numbers, as coding agents show files to a model, broke at every line.
+
+**Measured first.** The answers of Qwen3.5 9B to thirty requests that repeat a file of some 280 lines, with the choices its MTP drafter had at every token, and forty chats, put through the proposer, the laws of a round (`choose_draft_columns`, `copy_window_pays`, `copy_alone_pays`) and the verify. Tokens a round, the parts added one after another:
+
+| Request | before | goes on near its place | + edits | + listings without numbers | + numbers that move |
+|---|---:|---:|---:|---:|---:|
+| a variable renamed | 30.6 | 32.9 | 49.4 | 49.4 | 49.4 |
+| three scattered edits | 41.1 | 42.4 | 42.6 | 42.6 | 42.6 |
+| a function put in | 5.9 | 6.0 | 5.9 | 5.9 | 5.9 |
+| renamed, out of a listing | 4.6 | 5.1 | 5.1 | 46.9 | 46.9 |
+| three edits, out of a listing | 5.0 | 5.8 | 5.8 | 41.7 | 41.7 |
+| a listing with its numbers moved | 6.1 | 6.2 | 10.7 | 10.7 | 35.9 |
+| JSON, a value changed everywhere | 14.5 | 25.1 | 30.9 | 30.9 | 29.0 |
+| search-and-replace blocks out of a listing | 5.1 | 5.2 | 5.1 | 8.2 | 8.2 |
+| an explanation | 2.65 | 2.64 | 2.64 | 2.64 | 2.64 |
+| chats | 2.95 | 2.95 | 2.95 | 2.95 | 2.95 |
+
+The same of Gemma 4 12B (NVFP4, its assistant), before and with all of it: 31.1 -> 43.7, 41.5 -> 42.7, 33.3 -> 33.3, 5.6 -> 37.7, 5.7 -> 43.7, 6.9 -> 29.7, 13.9 -> 29.7, 14.6 -> 19.8, 3.25 -> 3.25, and 3.65 -> 3.65 in chats.
+
+**Decision.** `CopyFinder` (`program/planning/copy_finder.h`) keeps a request's place in its source over the rounds.
+
+- *Unbroken, it goes on*, without a search once it has held for 32 tokens, and counts up to 64 of them as equal tokens behind it.
+- *Broken, it looks near its place first*: from 8 tokens before it to 64 past it and past what the text has written since. Two equal tokens are enough there, and each counts for three of the search's. A copy that another one displaced keeps its place too and may come back.
+- *What the text wrote for the source's tokens*, eight at most on either side, is made at the next places as well, from the first time on, and no more once it has missed as often as it held. The newest sixteen are kept.
+- *A number that counts lines* (the one before it behind the same token is one less) moves with the answer's, once two have moved alike, also where the answer leaves out the spaces before it.
+- *A prompt's listings are encoded once more without their numbers* (`frontend/copy_hints.h`): the tokens at the start of a line are others behind a tab. A listing is three lines or more whose numbers go up by one, before a tab, an arrow, a bar or a colon.
+- The laws that say how far a copy is believed and which window it takes are 173's and 175's, unchanged. So is the verify: copies only propose.
+
+**What it costs.** A round at 200,000 tokens of context: 1 to 2 us in a copy, 35 to 50 us where there is none and the prompt is all listings, 15 to 20 us without a listing; the search before took 45 to 80 us, and now goes by blocks of 32 tokens. A prompt of 226,000 tokens, all of it listings, is prepared 4 ms longer the first time (32 ms for the prompt itself) and 0.7 ms at every later turn, one without a listing 0.2 ms.
+
+**Measured, served.** RTX 4070 Ti SUPER, greedy, tokens a second a request, before -> now, each a pair in the order A B B A whose runs differ by 1.5 % at most:
+
+| Request | Gemma 4 12B NVFP4, assistant, five drafts | Qwen3.5 9B Q4_K_M, MTP, three |
+|---|---:|---:|
+| a variable renamed | 1,116 -> 1,446 | 1,595 -> 2,882 |
+| three scattered edits | 1,542 -> 1,565 | 2,763 -> 2,916 |
+| a function put in | 1,345 -> 1,349 | 1,202 -> 1,317 |
+| JSON, a value changed everywhere | 747 -> 1,438 | 1,087 -> 2,235 |
+| renamed, out of a listing | 360 -> 1,467 | 417 -> 2,847 |
+| three edits, out of a listing | 335 -> 1,604 | 403 -> 2,566 |
+| a listing with its numbers moved | 414 -> 1,391 | 367 -> 1,984 |
+| search-and-replace blocks out of a listing | 433 -> 411 | 454 -> 727 |
+| an explanation | 204 -> 206 | 243 -> 242 |
+
+The blocks are two answers a model, and one of each parted from the other arm's at a near tie; the ones that are the same went from 305 to 344 and from 477 to 969. Five of Qwen's requests, four at once: 11.2 -> 5.9 s for all of them. Under `--activations exact` the same five gave the same texts in both arms, 1.1 to 6.9 times as fast.
+
+Forty ordinary questions, 256 tokens each, the same order of runs:
+
+| Requests at once | Gemma 4 12B | Qwen3.5 9B |
+|---:|---:|---:|
+| 1 | 230.9 -> 230.8 | 278.0 -> 278.4 |
+| 4 | 176.7 -> 177.0 | 230.2 -> 232.2 |
+| 8 | 136.0 -> 136.0 | 192.2 -> 192.9 |
+
+**Tried and left out.**
+
+- *Four equal tokens near the place, or one:* 1.6 % fewer tokens a unit of time over all the requests that repeat a file, either way.
+- *An edit made only once it was seen twice:* 1.5 % fewer.
+- *A displaced copy forgotten:* 8 % fewer.
+- *Every changed number moves the next ones:* JSON fell to 22.5 tokens a round.
+
+**What would reverse it.** A served cell of chats that loses 1 % or more against the lookup alone, twice, in the paired protocol.
