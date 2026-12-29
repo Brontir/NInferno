@@ -152,6 +152,10 @@ gemma4_attention_combine_kernel< 40,80
 # be prefetched before the producing kernel finishes.
 ple_return_kernel< 0
 
+# Gemma 4 PLE gate. Before the wait each warp reads only the immutable BF16
+# projection weights (0). The residual and layer slice follow the wait.
+gemma4_ple_gate_kernel< 0
+
 # Gemma 4 residual norm (vector schedule) joined to the output projection: before the wait it
 # loads only the norm weights - a_weight (16), b_weight (32), post_weight (40), out_weight1 (48),
 # out_weight2 (64), out_weight3 (80); '?' is the same weight address selected by the null tests.

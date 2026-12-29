@@ -7,6 +7,7 @@
 #include "models/common/layer_dump.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/gemma4_ple_gate.h"
 #include "ninferno/ops/gemma4_ple_output.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/logit_softcap.h"
@@ -556,14 +557,20 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 const std::int32_t pw = c_.ple_width;
                 Tensor gate           = work_.alloc(DType::BF16, {pw, t});
                 Tensor gated          = work_.alloc(DType::BF16, {pw, t});
-                project(x, layer.ple_gate, gate, work_, s, activations);
-                ops::gelu_tanh_mul(gate, ple->slice(0, i * pw, pw), gated, s);
-                const auto& output       = layer.ple_output;
-                const auto output_policy = activations == Activations::Verify
-                                               ? ops::verify_linear_policy(output.policy)
-                                               : output.policy;
-                if (!ops::try_gemma4_ple_output(gated, output.weight, branch, output_policy, work_,
-                                                s)) {
+                const auto up         = ple->slice(0, i * pw, pw);
+                const auto policy_of  = [&](const auto& projection) {
+                    return activations == Activations::Verify
+                               ? ops::verify_linear_policy(projection.policy)
+                               : projection.policy;
+                };
+                if (!ops::try_gemma4_ple_gate(x, layer.ple_gate.weight, up, gated,
+                                              policy_of(layer.ple_gate), work_, s)) {
+                    project(x, layer.ple_gate, gate, work_, s, activations);
+                    ops::gelu_tanh_mul(gate, up, gated, s);
+                }
+                const auto& output = layer.ple_output;
+                if (!ops::try_gemma4_ple_output(gated, output.weight, branch, policy_of(output),
+                                                work_, s)) {
                     project(gated, output, branch, work_, s, activations);
                 }
                 ops::gemma4_residual_norm(x, {branch}, layer.post_ple_norm, eps, layer.output_scale,
