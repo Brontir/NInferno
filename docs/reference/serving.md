@@ -1775,8 +1775,9 @@ and Anthropic SSE.
 - Consecutive User or Assistant messages are joined without adding separators. Mid-conversation
   System messages retain their input position.
 - A final text-only Assistant message is an Assistant prefill: generation continues its existing
-  text instead of opening another turn. Assistant prefill cannot contain media, Thinking, or tool
-  calls and cannot start with Thinking enabled.
+  text instead of opening another turn, from exactly the text sent: white space at its ends counts,
+  also where the chat template trims a message. Assistant prefill cannot contain media, Thinking, or
+  tool calls and cannot start with Thinking enabled.
 - **Claude Code billing header.** Claude Code may place its attribution metadata in the first block
   of a top-level System array. If that block is a text block beginning exactly with
   `x-anthropic-billing-header:`, NInferno consumes the whole block before token counting, prompt

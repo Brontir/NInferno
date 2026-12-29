@@ -557,15 +557,34 @@ RenderedChat CompiledChatTemplate::render_once(const std::vector<ChatMessage>& m
             throw std::invalid_argument(
                 "chat template cannot continue the final assistant content unambiguously");
         }
-        output.text.resize(content->end);
-        std::erase_if(output.regions,
-                      [&](const auto& region) { return region.begin > output.text.size(); });
-        for (auto& region : output.regions) region.end = std::min(region.end, output.text.size());
-        std::erase_if(output.literal_spans,
-                      [&](auto span) { return span.begin >= output.text.size(); });
-        if (!output.literal_spans.empty())
-            output.literal_spans.back().end =
-                std::min(output.literal_spans.back().end, output.text.size());
+        const auto cut = [&](std::size_t size) {
+            output.text.resize(size);
+            std::erase_if(output.regions, [&](const auto& region) { return region.begin > size; });
+            for (auto& region : output.regions) region.end = std::min(region.end, size);
+            std::erase_if(output.literal_spans, [&](auto span) { return span.begin >= size; });
+            if (!output.literal_spans.empty())
+                output.literal_spans.back().end = std::min(output.literal_spans.back().end, size);
+        };
+        cut(content->end);
+        // Templates trim a message's text, and the model goes on from exactly the client's: a
+        // prefill that ends inside an indentation keeps it. Where the template did more than trim,
+        // its text stands.
+        std::string given;
+        for (const auto& part : messages.back().parts) given += part.text;
+        if (trim_unicode_whitespace(given) ==
+            trim_unicode_whitespace(std::string_view(output.text).substr(content->begin))) {
+            cut(content->begin);
+            output.text += given;
+            for (auto& region : output.regions) {
+                if (region.tag != sources.back().tag) continue;
+                region.end           = output.text.size();
+                region.source_offset = 0;
+            }
+            if (!output.literal_spans.empty() && output.literal_spans.back().end == content->begin)
+                output.literal_spans.back().end = output.text.size();
+            else
+                output.literal_spans.push_back({content->begin, output.text.size()});
+        }
         layout = inspect_prompt_layout(output, media, conventions_);
     }
     RenderedChat result;
