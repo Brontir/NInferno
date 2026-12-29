@@ -63,6 +63,57 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Use idle lanes in the ring's signal initialization grid
+
+- **Regime.** Before the one-plane RingMma tile, the grid sets one
+  uint4 signal per part and quantizes BF16 activations. On Qwen3.8 27B
+  at eight streams a 4070 Ti graph has 283 quantizers of 120 CTAs
+  taking 463 us and another 64 of 272 CTAs taking 163 us. The tile
+  that quantizes its own activation and the two-plane schedule are
+  separate paths.
+- **Prediction.** Load a packet of eight BF16 values per lane before
+  initializing the signals. Four lanes cover each 32-value block. At
+  one uint4 signal per input value the signal grid needs at least twice
+  that many threads. Expect 5 to 20% if the work fits in that half and
+  the early loads overlap the stores. Keep the same grid, workspace
+  layout, dependent launches, quantization rounding and sum split.
+  The two word orders of the ring codecs require different exchanges.
+- **Earlier screens.** A balanced maximum alone lost on Ampere and
+  Ada. Moving loads earlier helped but did not recover the gap at one
+  lane per block. Eight lanes doubled the live grid relative to four
+  and lost up to 10% when most threads had both jobs. Two lanes helped
+  less. Four lanes without the headroom condition could lose on large
+  K. An unrolled fill and a different assignment of signals to warps
+  did not fix that boundary. Check the half-grid rule on a new set of
+  widths, odd signal counts and shifted rows against the actual scalar
+  implementation. Compare every byte, including the unwritten columns
+  and the guard after the last signal. Also check the consuming
+  projection and graph launches for changes in overlap.
+
+- **Dense follow-up.** The first screen improved the Qwen4 graph but
+  missed Qwen3.8 27B. Its 5120 by 32 quantizer has 30720 signals,
+  too few idle lanes. With adjacent pairs, natural word order, no
+  sums and stride K, a lane's input address and both output words
+  follow directly from the lane index. Test four warps per CTA so
+  the four-lane read does not quadruple the CTA count. Initial
+  4070 Ti and 4070 Ti Super screens gave 1.24x and 1.22x geometric
+  means. Expect at least 1.05x in the graph on both shapes (K=5120
+  and 17408) and compare with the original on unseen devices. Reject
+  the expansion on repeatable regressions. Use no GPU or model IDs.
+
+- **Resource bound after the cross-device test.** A fixed 128 threads
+  lost up to 11% on the 4090 for the dense layout as the input grew.
+  Two-lane loads and paired BF16 maxima did not recover all shapes.
+  Varying the CTA size showed a different crossover on each board.
+  Bound the input to a CTA per SM, choosing four, eight or twelve
+  warps (at most one quarter of the SM's thread limit). For the
+  general layout retain two warps per CTA and require at most two
+  CTAs of input per SM. In both paths, the remaining CTAs only set
+  signals. Leave bigger inputs on the scalar kernel. Test fresh
+  widths and grids on either side of the bounds before acceptance.
+  The original goal for the 17408 by 32 projection was missed on
+  some shapes. Recheck the whole group including unchanged launches.
+
 ### A. Pre-summed activation groups for the min-term formats (#619 steps 5-6, #709)
 - Regime: the register MMA on the min-term formats, T >= 17; Gemma heads and SwiGLU. The formats
   are those codec_traits marks `min` (Q4_K, Q5_K, Q4_1, Q5_1) or `half_min` (Q2_K).
