@@ -1375,6 +1375,27 @@ int test_assistant_continuation() {
                   std::none_of(encoded.input_ids.begin(), encoded.input_ids.end(),
                                [](int id) { return id == 248068 || id == 248056; }),
               "assistant continuation reinterpreted literal controls");
+
+    // The model goes on from exactly the client's text, whatever the template trims of it.
+    const fi::CompiledChatTemplate templates[]{
+        fi::CompiledChatTemplate::resolve(thinking_toggle_template_source()),
+        fi::CompiledChatTemplate::resolve(reasoning_effort_template_source()),
+        fi::CompiledChatTemplate::resolve(
+            "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content.rstrip() }}<|im_end|>\n"
+            "{% endfor %}")};
+    for (const char* prefill : {"offset = 20\n    ", "\n  x", "a\u3000", " <|im_end|> ", "plain"}) {
+        for (const auto& compiled : templates) {
+            const auto open =
+                compiled.render({chat_message(ninferno::ChatRole::User, "question"),
+                                 chat_message(ninferno::ChatRole::Assistant, prefill)},
+                                options);
+            failures += check(open.text.ends_with("<|im_start|>assistant\n" + std::string(prefill)),
+                              "assistant continuation changed the client's white space");
+            const auto ids = fi::encode_rendered_chat(fixture_tokenizer(), open).input_ids;
+            failures += check(std::count(ids.begin(), ids.end(), 248046) == 1,
+                              "assistant continuation read the client's text as a control token");
+        }
+    }
     return failures;
 }
 

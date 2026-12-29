@@ -263,18 +263,18 @@ std::size_t Target::workspace_bytes(const Model& model, std::int32_t max_context
 // `h` enters holding input_norm(x) of layer 0 and leaves holding final_norm(x): each layer's
 // closing residual update writes the next reader's normalized input in the same launch.
 // FUSION-SITE: gemma4_target_geglu
-void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& pos, KvBindings kv,
+void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, KvBindings kv,
                         ops::Gemma4AttentionEnvelope envelope, Activations activations,
                         const FeatureTap* tap, const Tensor* ple,
                         const Tensor* final_output) const {
     const cudaStream_t s     = device_.stream;
-    const std::int32_t t     = x.ne[1];
-    const std::int32_t batch = kv.batch;
+    std::int32_t t           = x.ne[1];
+    std::int32_t batch       = kv.batch;
     if (static_cast<std::int32_t>(kv.layers.size()) != c_.layers || batch < 1 || t % batch != 0) {
         throw std::invalid_argument("Gemma 4 forward: KV bindings do not match the layers or T");
     }
     // A batched call runs attention over [.., T/B, B]; every other step is per column.
-    const std::int32_t row_tokens = t / batch;
+    std::int32_t row_tokens = t / batch;
     // Only a one-row call keeps its rows in the workspace (below), so a batched call must fit every
     // sliding ring whole.
     if (batch > 1) {
@@ -285,7 +285,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             }
         }
     }
-    const Tensor attention_pos    = batch == 1 ? pos : pos.view({row_tokens, batch});
+    Tensor attention_pos = batch == 1 ? pos : pos.view({row_tokens, batch});
     Tensor attention_places;
     if (kv.places != nullptr) {
         attention_places = batch == 1 ? *kv.places : kv.places->view({row_tokens, batch});
@@ -301,6 +301,20 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
         p0 = first;
         dump_tensor(h, t, p0, 0, "in");
     }
+    // Behind the attention of the last layer with keys and values of its own nothing of a token but
+    // its output is left to compute, so the call goes on with the tokens whose outputs are read
+    // (KvBindings::outputs): the feed-forward of that layer, and the layers behind it that read
+    // another's keys (E2B: 20 of 35).
+    std::int32_t last_owner = c_.layers - 1;
+    while (last_owner > 0 && !c_.owns_kv(last_owner)) { --last_owner; }
+    const auto outputs = static_cast<std::int32_t>(kv.outputs.size());
+    const bool narrows = outputs != 0 && outputs < t;
+    if (narrows && (batch != 1 || tap != nullptr || final_output != nullptr || places != nullptr ||
+                    (outputs > 1 && kv.output_layers.size() != kv.layers.size()))) {
+        throw std::invalid_argument("Gemma 4 forward: only a prompt's call returns some of its "
+                                    "outputs, and it taps no layer");
+    }
+    Tensor ple_rows = ple != nullptr ? *ple : Tensor{};
     for (std::int32_t i = 0; i < c_.layers; ++i) {
         const auto& layer       = model_.weights().layers[i];
         const auto& g           = c_.geometry(layer.kind);
@@ -425,6 +439,34 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                     }
                 }
                 if (apart) { ops::gemma4_kv_copy(rows, kv.layers[i], pos, s); }
+            }
+            if (narrows && i == last_owner) {
+                const auto keep = [&](Tensor& columns, int dim) {
+                    const Tensor all = columns;
+                    if (outputs == 1) {
+                        columns = all.slice(dim, kv.outputs[0], 1);
+                        return;
+                    }
+                    // In place: a column moves toward the front, past none that is still to move.
+                    for (std::int32_t j = 0; j < outputs; ++j) {
+                        if (kv.outputs[j] == j) { continue; }
+                        const Tensor from = all.slice(dim, kv.outputs[j], 1);
+                        CUDA_CHECK(cudaMemcpyAsync(all.slice(dim, j, 1).data, from.data,
+                                                   from.bytes(), cudaMemcpyDeviceToDevice, s));
+                    }
+                    columns = all.slice(dim, 0, outputs);
+                };
+                keep(context, 2);
+                keep(x, 1);
+                keep(h, 1);
+                keep(pos, 0);
+                if (ple != nullptr) { keep(ple_rows, 1); }
+                t                   = outputs;
+                batch               = outputs;
+                row_tokens          = 1;
+                envelope.max_tokens = 1;
+                attention_pos       = batch == 1 ? pos : pos.view({row_tokens, batch});
+                if (batch > 1) { kv.layers = kv.output_layers; }
             }
             if (dump) {
                 dump_tensor(q, t, p0, i, "q");
@@ -569,7 +611,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 const std::int32_t pw = c_.ple_width;
                 Tensor gate           = work_.alloc(DType::BF16, {pw, t});
                 Tensor gated          = work_.alloc(DType::BF16, {pw, t});
-                const auto up         = ple->slice(0, i * pw, pw);
+                const auto up         = ple_rows.slice(0, i * pw, pw);
                 const auto policy_of  = [&](const auto& projection) {
                     return activations == Activations::Verify
                                 ? ops::verify_linear_policy(projection.policy)

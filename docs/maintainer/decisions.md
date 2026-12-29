@@ -11905,7 +11905,31 @@ An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 reques
 
 **What would reverse it.** A served model that loses more than 1 % with one of them: each has its own dispatch condition, which can go alone.
 
-## 277. A copy keeps its place: it goes on behind an edit after two equal tokens, makes the edits it has seen, and leaves out or moves a listing's line numbers (29.12, answers of two models replayed, live pairs on an RTX 4070 Ti SUPER)
+## 277. A Gemma 4 prompt computes no output nobody reads: E2B and E4B read prompts 1.4 to 2.2x as fast (29.12, three boards)
+
+**Question.** After a prompt's call the Program reads the output of its last token, to draw the first one, and of the tokens before the captures the call runs over. The other outputs were computed and dropped. How much of the call is that?
+
+**What it is.** The keys and values are all a later token needs of an earlier one. In layers without keys of their own (E2B: the last 20 of 35, E4B: the last 18 of 42) nothing of a token is needed but its output. In the last layer that has them, or the last of all where every layer does, the same is true of the feed-forward.
+
+**Decision.** Behind that layer's attention the call keeps the tokens whose outputs are read (`KvBindings::outputs`) and drops the rest. Several of them go on as a batch of one-token rows over the same sequence. Scoring reads every output and drops none.
+
+**Measured.** Time to the first token, one request, fresh prompts, master -> this:
+
+| board, model | about 140 tokens | 470 | 900 | 3,560 | 14,100 | 42,300 |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 5090, E2B Q4_K_M | 6.2 -> 4.6 ms | 11.0 -> 6.9 ms | | 71 -> 36 ms | 299 -> 141 ms | 1.09 -> 0.50 s |
+| RTX 3060, E4B Q4_K_M | 46.8 -> 32.8 ms | 110 -> 69 ms | 213 -> 126 ms | 814 -> 483 ms | 3.38 -> 1.99 s | |
+| RTX 4090, E4B Q4_K_M | | | | 155 -> 108 ms | 638 -> 418 ms | 2.20 -> 1.37 s |
+| RTX 4090, 26B-A4B NVFP4 | | | 64.7 -> 64.9 ms | 210 -> 210 ms | 876 -> 859 ms | 3.01 -> 2.95 s |
+| RTX 4090, 12B NVFP4 | | | 161 -> 161 ms | 605 -> 596 ms | 2.47 -> 2.44 s | 8.03 -> 7.93 s |
+
+Under `--activations exact` the 24 answers of six conversations (first turn, the same again, second turn, the same again) are master's byte for byte, in calls of 1024 and of 256 tokens.
+
+**Not for Qwen.** Its MTP block and DFlash drafters read the hidden state of every prompt token.
+
+**What would reverse it.** A drafter for Gemma 4 that reads the outputs of earlier prompt tokens: its call would name them all.
+
+## 278. A copy keeps its place: it goes on behind an edit after two equal tokens, makes the edits it has seen, and leaves out or moves a listing's line numbers (29.12, answers of two models replayed, live pairs on an RTX 4070 Ti SUPER)
 
 **Question.** A copy (173, 175) was looked up anew each round: the last place where the text's last three to 32 tokens stood before. It broke at every occurrence of a renamed variable, needed several equal tokens again behind it, and often took them up at another place. A file read out of a listing with line numbers, as coding agents show files to a model, broke at every line.
 
