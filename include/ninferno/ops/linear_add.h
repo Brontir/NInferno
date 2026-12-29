@@ -41,8 +41,8 @@ namespace ninferno::ops {
  *   [5120,6144], Q5_G64_FP16 RowSplit [5120,17408] or [5120,6144], Q8_G32_FP16 RowSplit
  *   [2048,4096], [2048,6144], [5120,6144] or [5120,17408], NVFP4
  *   BlockScaleK16M128x4 [5120,6144] or [5120,17408], row-scaled
- *   FP8_E4M3FN_ROW_BF16 [5120,6144] or [5120,17408], or BF16 Contiguous [5120,6144]. T may
- *   be any positive value.
+ *   FP8_E4M3FN_ROW_BF16 or FP8_E4M3FN_ROW_F32 [5120,6144] or [5120,17408], or BF16 Contiguous
+ *   [5120,6144]. T may be any positive value.
  *
  * Numeric:
  *   The oracle reads a registered BF16 weight directly or exact-decodes a registered packed

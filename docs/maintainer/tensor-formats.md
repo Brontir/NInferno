@@ -89,8 +89,8 @@ The registry keeps the following concerns separate.
 
 A **persistent numeric format** defines the logical words needed to recover a numeric tensor from
 an artifact. The closed registry contains direct scalar formats, grouped signed-integer formats,
-the block-scaled `nvfp4` format, and the row-scaled `fp8_e4m3fn_row_bf16` format. It does not
-identify a tensor's model role, physical byte layout, or supported consumer.
+the block-scaled `nvfp4` format, and the row-scaled `fp8_e4m3fn_row_bf16` and `fp8_e4m3fn_row_f32`
+formats. It does not identify a tensor's model role, physical byte layout, or supported consumer.
 
 ### 2.2 Direct scalar format
 
@@ -382,6 +382,12 @@ rows by 128 K values (the DeepSeek/Qwen block-quantized FP8 checkpoints, whose B
 w_hat[n,k] = binary32(exact_e4m3(c[n,k]) * s[n])                       (row_f32)
 w_hat[n,k] = binary32(exact_e4m3(c[n,k]) * s[floor(n/128), floor(k/128)])  (b128_f32)
 ```
+
+The FP8 kernels of a registered shape read `row_f32` as they read `row_bf16`, activations quantized
+to E4M3 included: the multiplier enters once a row, in binary32, behind the sum over K, so either
+word is exact there. The word is a template parameter of the kernels. What reads only `row_bf16` is
+the embedding lookup and the fused top-16 of the vocabulary head, which computes the logits of a
+`row_f32` head with Linear.
 
 A block spans 128 rows, so a row range of a `b128_f32` plane is not itself a plane; consumers read
 a packed parent whole (with a row offset into it), as they do NVFP4 and row-scaled FP8. A converter
