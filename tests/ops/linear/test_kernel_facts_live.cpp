@@ -53,7 +53,8 @@ int report(const std::string& where, const generic::LiveCheckResult& r) {
 generic::LiveCheckResult host_device_check() {
     constexpr QType kFormats[] = {QType::GGML_Q4_K,      QType::GGML_Q6_K, QType::GGML_Q2_K,
                                   QType::GGML_IQ2_S,     QType::BF16,      QType::Q4_G64_FP16,
-                                  QType::U4_G32_ZP_FP16, QType::GGML_Q4_0, QType::GGML_IQ1_S};
+                                  QType::U4_G32_ZP_FP16, QType::GGML_Q4_0, QType::GGML_Q3_K,
+                                  QType::GGML_IQ1_S};
     void* const payload        = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
     kf::LiveCheckSink reads;
     {
@@ -79,6 +80,7 @@ generic::LiveCheckResult host_device_check() {
     generic::LiveCheckResult r;
     r.checked     = reads.size();
     unsigned seen = 0;
+    int full      = 0;
     for (const auto& read : reads) {
         if (!read.agrees()) r.mismatches.push_back(read);
         const auto& k = read.key;
@@ -89,10 +91,22 @@ generic::LiveCheckResult host_device_check() {
             const unsigned wide = k.warps_k == 8;
             seen |= 1u << (4 * gate + 2 * wide + static_cast<unsigned>(k.latency));
         }
+        if (read.key.decoder == generic::kQ3StoreFullName) {
+            if (k.epilogue != static_cast<int>(generic::Epilogue::Store) || k.warps_m != 1 ||
+                k.warps_k != 4 || k.m_tiles != 2 || k.n_tiles != 1 || k.cluster != 1 || k.latency ||
+                k.sums != 0) {
+                throw std::runtime_error("kernel facts live: unexpected Q3_K full Store key");
+            }
+            ++full;
+        }
     }
     // Both old and half packets must be reached for both K partitions and epilogues.
     if (generic::rmma_iq1_half_arch(NINFERNO_BUILD_ARCH) && seen != 0xffu) {
         throw std::runtime_error("kernel facts live: missing IQ1_S latency or plain schedule");
+    }
+    // A single w1x4 Store launch each at T=1 and 8. T=32 is not a full tile.
+    if (full != (NINFERNO_BUILD_ARCH == 75 ? 2 : 0)) {
+        throw std::runtime_error("kernel facts live: missing or extra Q3_K full Store");
     }
     return r;
 }
