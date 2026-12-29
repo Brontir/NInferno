@@ -99,15 +99,13 @@ struct SpeculativeSideDrafts {
  *   Independently for each row b, greedy mode accepts the longest available draft prefix matching
  *   the per-column penalty-adjusted argmax and commits that argmax at the first mismatch (or the
  *   bonus column). With both penalties disabled, target_tokens is the exact raw-logit fast path.
- *   Sampling mode applies configs[b] to each valid verification column, accepts draft i with
- *   target probability p_i(draft_i), samples from the residual distribution on first rejection,
- *   and samples a bonus from column Pcur[b] when every available draft is accepted. The draft
- *   proposal distribution is one-hot at each greedy draft token.
- *   RNG domains are the speculative accept/correction/bonus SamplePurpose values and logical
- *   positions derived from the old length.
+ *   Sampling mode does the same with each column's draw: sample()'s of column i with configs[b]
+ *   at the logical position lengths[b]+i (the old length) and the purpose decode, the token a
+ *   single decode step draws there. So the tokens do not depend on the drafts, however those were
+ *   chosen.
  *   With `sides`, a row that accepted A < Pcur[b] drafts and whose correction token t is the side
  *   draft of a column c with parent A also takes the token after t: column c's penalty-adjusted
- *   argmax, or a draw from its distribution (purpose bonus, at that token's logical position). The
+ *   argmax, or its draw at the logical position lengths[b]+A+1. The
  *   penalties count the tokens before a side draft's column, its own among them. Such a row's t is
  *   its last accepted draft (A is one more below) and the token after t its correction token. A row
  *   with a token mask has no side drafts.
@@ -242,8 +240,9 @@ struct SpeculativeCopies {
  *   chain's draft first, then the lower rank. So the chain's are its first E drafts, every other
  *   stands beside one of them, and those m are its side drafts, likeliest first:
  *   chain_extents[b]=E, chain_columns[b]=E+1. A row with whole_chains[b]!=0, or without any chance,
- *   verifies its chain alone, E the least of its extent, T-1 and room[b]. The drafts must be the
- *   drafter's own choice (its likeliest), not a draw: which of them is verified depends on them.
+ *   verifies its chain alone, E the least of its extent, T-1 and room[b]. Which drafts are verified
+ *   depends on what they are, so an accept that corrects for a proposal distribution
+ *   (speculative_accept_sparse_drafts) cannot follow.
  *
  *   With `copies`, row b has a second chain, copies.tokens[:,b]. Let F be the first place where the
  *   two name different tokens. Before it, with h=copies.misses[i,b] and t the chance of the draft,

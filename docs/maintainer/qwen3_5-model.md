@@ -296,7 +296,8 @@ state is this family's:
   accepted side draft's id and hidden take the column of their place
   (`ops::speculative_place_side_drafts`), and the rest of the round is one without side drafts. Each
   of its steps returns its eight likeliest tokens with their probabilities (`ops::draft_choices`),
-  over the ranked proposal head or the full one.
+  over the ranked proposal head or the full one, a sampled row's weighed with the noise of the
+  target's draw (DECISIONS 277).
 - **The DFlash2 drafter's context** takes the features of the accepted tokens in the next round. A
   side draft's column takes the place it stands for in every tapped layer
   (`ops::speculative_place_side_columns`).

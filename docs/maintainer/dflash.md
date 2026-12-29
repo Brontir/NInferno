@@ -229,7 +229,12 @@ mask and configured penalties/temperature/filters, with accepted proposal histor
 scan advances. Greedy verification accepts the matching target-argmax prefix. At the first
 mismatch it emits the target correction; all-accept emits the bonus from p_P.
 
-For positive-temperature target sampling, use the actual proposal distribution:
+A positive-temperature column draws the token a single decode step would draw there, a pure function
+of p_i, the seed and the place (`ops::sample`), and a draft is accepted where it names that token.
+So the text is plain decoding's, and what the drafter proposed, and how, changes only the speed.
+
+The dense family's DFlash2 rounds draw their drafts from q instead and correct for it
+(`ops::speculative_accept_sparse_drafts`), the same distribution in another text:
 
 ```text
 accept d_(i+1) with probability min(1, p_i[d_(i+1)] / q_i[d_(i+1)])
@@ -238,9 +243,8 @@ on rejection: r_i(v) = max(p_i(v) - q_i(v), 0)
 on all accept: bonus ~ p_P
 ```
 
-DFlash q is one-hot; DFlash2 q is the retained conditional distribution. This preserves the
-processed target distribution for the verify path. Different draft formats, shortlist heads or
-block widths can change acceptance and throughput; their logits need not match one another.
+Different draft formats, shortlist heads or block widths can change acceptance and throughput; their
+logits need not match one another.
 
 ### The columns a DFlash2 round verifies
 
@@ -249,22 +253,18 @@ of its chain and beside it (DECISIONS 156): `[a, d_1..d_p, s_1..s_m]` with `p<=K
 `s` is another candidate for a place of the chain. The drafter's pass is in the same graph as the target's, so the choice is a launch
 between them, `ops::speculative_prepare_draft_columns`:
 
-- Every row's walk takes the likeliest candidate, whatever its temperature, and `q_i` is the
-  softmax of `E_i` at temperature 1: it ranks the places and corrects nothing.
+- A greedy row's walk takes the likeliest candidate, and `q_i` is the softmax of `E_i` at
+  temperature 1. A sampled row's adds the noise of the target's draw to `E_i` first, at half its
+  temperature: `-0.5 T log(e_i[c])` (DECISIONS 277). `q` ranks the places and corrects nothing.
 - Candidate `c` holds at a place the round reaches with the chance
   `0.93 q_i[c]^0.7 / sum_j q_i[j]^0.7`, and a place is reached with the product of the chain's chances
   before it. The largest products get the row's columns.
-- The drafts are functions of the text so far, not draws. So the correction is that of a one-hot
-  `q`: `accept d_(i+1) with probability p_i[d_(i+1)]`, and where the chain breaks at column `n` the
-  token is drawn from `p_n` without the refused draft. If a side draft of parent `n` holds it, the
-  round goes on from its column (`ops::speculative_accept_greedy_drafts`).
-
-Drawn drafts give up more than they win here. At temperature 0.7 Qwen3.8 27B took 3.019 tokens a
-round of seven drawn drafts and 3.004 of seven likeliest ones, and 3.229 with the same seven columns
-chosen. A choice among drawn drafts by their chance would also bias the answer.
+- Each column draws the token a single step would draw there (`ops::sample`), and a draft holds
+  where it names it. Where the chain breaks and a side draft of that place holds the drawn token,
+  the round goes on from its column (`ops::speculative_accept_greedy_drafts`).
 
 A row under a token mask, or at a depth its request names, verifies its chain. So does every row
-under `--side-drafts off` and `--activations exact`, whose drafts are drawn as above.
+under `--side-drafts off` and `--activations exact`, drafted and accepted by the same rule.
 
 ### Live widths
 

@@ -227,6 +227,7 @@ on from it and yields the token after it too: it is mended.
 - **Which places.** A drafter step returns its eight likeliest tokens with their probabilities `p` in
   the launch that takes its argmax (`ops::draft_choices`). A choice `c` holds at a place the round
   reaches with the chance `0.93 p_c^0.7 / sum of p_j^0.7`, one law for every drafter (DECISIONS 156),
+  a sampled row's `p` weighed with the noise of the target's draw first (DECISIONS 277),
   and the round reaches a place with the product of the chain's chances before it. The columns go to
   the largest products, a draft of the chain and a side draft alike, so an unlikely tail of the
   chain gives its columns to the second choices of its first places
