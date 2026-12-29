@@ -44,6 +44,10 @@ __global__ __launch_bounds__(256) void rmsnorm_rope_d128_kernel(
     data[base + lane + 32] = out.second;
 }
 
+// Every warp reads all 32 distinct text frequencies. Read one aligned 128-byte span
+// with coalesced loads. Standalone kernels keep the existing constant-space table.
+static __device__ __align__(128) const TextRopeFrequencies kFusedTextFrequencies = kTextRopeTable;
+
 // Text form: D=256 heads, rotary width 64, out of place. One warp owns one head; HeadsPerBlock
 // warps share a block. The Q and K heads of one token are laid out as one combined range so a
 // single grid covers both tensors and no head group is left half empty.
@@ -83,7 +87,8 @@ __global__ __launch_bounds__(HeadsPerBlock * 32) void rmsnorm_rope_d256_text_ker
     const bool low = lane < kHalfPair;
     const int pair = (lane & (kHalfPair - 1)) * 2 + (low ? 0 : 1);
     float s, c;
-    fixed_sincos<RopeKernelMode::Text1D>(positions, tokens, token, pair, &s, &c);
+    const float frequency = __ldg(kFusedTextFrequencies.values + pair);
+    sincosf(static_cast<float>(positions[token]) * frequency, &s, &c);
     const float other_s = __shfl_xor_sync(kFullWarpMask, s, kHalfPair);
     const float other_c = __shfl_xor_sync(kFullWarpMask, c, kHalfPair);
     output[base + lane] =
