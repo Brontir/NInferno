@@ -23,9 +23,10 @@
 
 namespace ninferno::ops::detail {
 
-template <class Schedule, bool FullTokens, class Epilogue, class Output, class RowPolicy>
+template <class Schedule, bool FullTokens, class Epilogue, class Output, class RowPolicy,
+          class Scale>
 __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void fp8_a8_mma_kernel(
-    Fp8A8Operands operands, Output output, Epilogue epilogue, RowPolicy row_policy,
+    Fp8A8Operands<Scale> operands, Output output, Epilogue epilogue, RowPolicy row_policy,
     int token_offset, int count) {
     constexpr bool PairRows                    = RowPolicy::kPaired;
     const auto* __restrict__ activation_codes  = operands.x;
@@ -40,7 +41,7 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
     constexpr int BK        = Schedule::kBlockK;
     constexpr int S         = Schedule::kStages;
     constexpr int THREADS   = Schedule::kThreads;
-    auto* shared_raw        = fp8_shared_storage<fp8_mma_shared_bytes<Schedule, Epilogue>>();
+    auto* shared_raw        = fp8_shared_storage<fp8_mma_shared_bytes<Schedule, Epilogue>, Scale>();
     auto* activation_shared = reinterpret_cast<std::uint8_t*>(shared_raw);
     auto* weight_shared     = activation_shared + S * BM * BK;
 

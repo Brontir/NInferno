@@ -533,8 +533,14 @@ inline PackedWeight make_patterned_weight(QType qtype, std::int32_t n, std::int3
         packed.weight.ndim          = 2;
         packed.weight.shape[0] = packed.weight.padded_shape[0] = n;
         packed.weight.shape[1] = packed.weight.padded_shape[1] = k;
-        packed.weight.n        = n;
-        packed.weight.k        = k;
+        packed.weight.scale_ne[0]                              = block ? k_blocks : n;
+        packed.weight.scale_ne[1]                              = block ? row_blocks : 1;
+        packed.weight.scale_nb[0]                              = 4;
+        packed.weight.scale_nb[1] = std::int64_t{packed.weight.scale_ne[0]} * 4;
+        packed.weight.scale_nb[2] = packed.weight.scale_nb[3] =
+            packed.weight.scale_nb[1] * packed.weight.scale_ne[1];
+        packed.weight.n = n;
+        packed.weight.k = k;
         return packed;
     }
     if (is_ggml_block(qtype)) {

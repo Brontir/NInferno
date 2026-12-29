@@ -2,6 +2,7 @@
 
 #include "core/weight.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_gemm.h"
 #include "ops/linear/fp8/fp8_policy.h"
 
 #include "ops/linear/fp8/fp8_a8_plan.h"
@@ -37,6 +38,10 @@ Fp8LinearSwiGluRoute resolve_route(LinearPolicy policy, std::int32_t tokens) {
 }
 
 void launch_a16(const Tensor& x, const Weight& weight, Tensor& out, cudaStream_t stream) {
+    if (fp8_narrow_generic(weight.qtype, weight.k, x.ne[1])) {
+        return generic::run(generic::swiglu_call(x, weight, out), LinearPolicy::A16Only, nullptr,
+                            stream);
+    }
     if (x.ne[1] == 1) return fp8_linear_swiglu_decode_launch(x, weight, out, stream);
     if (x.ne[1] <= 4) return fp8_linear_swiglu_small_t_launch(x, weight, out, stream);
     fp8_linear_swiglu_matrix_launch(x, weight, out, stream);

@@ -7261,3 +7261,16 @@ counters. One-stream wall time was 51.8765 → 50.9790 ms (1.0176×).
 Two streams measured 68.1160 → 68.0970 ms and four 91.0560 → 91.0370 ms.
 Peak temperature was 73 °C in profiling and 74 °C in live checks.
 The five-percent test applies to the kernel only.
+
+## FP32 row multipliers on the registered FP8 kernels
+
+- Regime: `fp8_e4m3fn_row_f32` at the registered FP8 shapes, linear, linear_add, linear_swiglu and the fused attention and GDN inputs, every width, all boards. NVIDIA's `Qwen3.8-27B-NVFP4` stores its attention and GDN projections this way.
+- Weight: 60 % of the busy time of a 16K prompt of that model on an RTX 5090 (rmma of `Fp8RowF32Decoder`: 44.3 % store, 15.6 % add).
+- Law: the generic register MMA multiplies BF16 activations, 209.5 TFLOP/s on that board, and the FP8 A8 kernels of the same shapes E4M3 ones, 838. Neither depends on the word of the multiplier, which enters once a row, behind the K loop. Measured before the change at 1,024 tokens: `[14336,5120]` 770 us against 231 with BF16 multipliers, `[5120,6144]` 371 against 94.
+- Variant: the scale's type is a template parameter of the six FP8 kernels, BF16 or FP32. The launchers pick it from the weight.
+- Prediction (frozen 2026-12-29): FP32 multipliers run in the time of BF16 ones, within 3 %, at every width. A 16K prompt of the model goes from 6.6K to 12.5K to 13.5K tokens a second on an RTX 5090. The RTX 3090 has no E4M3 MMA: only the choice among its BF16 kernels changes there.
+- Prototype: `ninferno_linear_bench --qtype fp8r32 --policy a8` at the two shapes.
+- Cost: a second instance of each FP8 kernel in the binary.
+- Acceptance / refutation (frozen): at least 10K tokens a second at 16K; refuted below 8.5K. The kernels of BF16 multipliers within 1 % of themselves before. No served group of 1, 4 or 8 requests more than 1 % slower. The mean KLD of a prompt against `--activations exact` at most a quarter higher than before.
+- A/B (29.12, `ninferno_linear_bench`, automatic starts of the model in ABBA on an RTX 5090 and an RTX 4090): FP32 multipliers run in the time of BF16 ones on the RTX 5090. The 16K prompt went from 6.6K to 11.4K tokens a second: accepted, and below the 12.5K predicted, because nine layers hold both words and stay on the generic path, 12 % of the busy time. The kernels of BF16 multipliers kept their machine code. Mean KLD of a prompt: +3 % on the RTX 5090; on the RTX 4090 0.00103 -> 0.00221, which fails the bound of a quarter (decision 284 says why it is kept). Not predicted: the generic path is the faster one on an RTX 3090, and on an RTX 4090 at 2 to 16 tokens, so both keep it there. One served group failed the 1 % bound, code at one request on the RTX 4090, -4.2 %: a round takes the same time and the 14 texts are other ones; 98 new texts gave -0.2 % with a standard error of 0.6.
+- Decision: decisions.md 284.

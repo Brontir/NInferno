@@ -64,7 +64,7 @@ void gdn_input_proj(const Tensor& x, const Weight& qk_weight, const Weight& valu
  *
  * - Q8_G32_FP16 RowSplit [12288,2048], with stored row counts [2048,2048,4096,4096];
  * - NVFP4 BlockScaleK16M128x4 [16384,5120], with stored row counts [2048,2048,6144,6144].
- * - FP8_E4M3FN_ROW_BF16 RowScale [16384,5120], with stored row counts
+ * - FP8_E4M3FN_ROW_BF16 or FP8_E4M3FN_ROW_F32 RowScale [16384,5120], with stored row counts
  *   [2048,2048,6144,6144].
  *
  * The first three ranges are written contiguously to qkv and the final range is written to z.
@@ -160,14 +160,14 @@ void gdn_input_proj_conv_snapshot(const Tensor& x, const Weight& qk_weight,
 
 /**
  * Single-parent form of gdn_input_proj_conv_snapshot. Registered parents are Q8_G32_FP16 RowSplit
- * [12288,2048], NVFP4 BlockScaleK16M128x4 [16384,5120], and FP8_E4M3FN_ROW_BF16 RowScale
- * [16384,5120], all in q/k/value/z row order. Q8 projects as gdn_input_proj does under the same
- * policy where the projection runs apart from the convolution (B=2..8, and B=1 from W=17), and in
- * A16 inside the fused kernels of the other widths. NVFP4 uses A16 under A16Only, and under AllowA8
- * except a prefill call of 17 tokens or more, whose projection runs on the generic int8 W4A8
- * (gdn_input_proj); AllowA4 may use A4. FP8 may use A8 under AllowA8/AllowA4. B=1 accepts every
- * positive W for FP8; the batched domain is B=2..8 and W=1..16. Tensor operands, the complete FP8
- * parent, and live workspace must be mutually non-overlapping, except that the read-only
+ * [12288,2048], NVFP4 BlockScaleK16M128x4 [16384,5120], and FP8_E4M3FN_ROW_BF16 or _ROW_F32
+ * RowScale [16384,5120], all in q/k/value/z row order. Q8 projects as gdn_input_proj does under the
+ * same policy where the projection runs apart from the convolution (B=2..8, and B=1 from W=17), and
+ * in A16 inside the fused kernels of the other widths. NVFP4 uses A16 under A16Only, and under
+ * AllowA8 except a prefill call of 17 tokens or more, whose projection runs on the generic int8
+ * W4A8 (gdn_input_proj); AllowA4 may use A4. FP8 may use A8 under AllowA8/AllowA4. B=1 accepts
+ * every positive W for FP8; the batched domain is B=2..8 and W=1..16. Tensor operands, the complete
+ * FP8 parent, and live workspace must be mutually non-overlapping, except that the read-only
  * initial_state_slots and snapshot_base_slots selectors may alias each other; same-row state-slot
  * overlap remains governed by the snapshot state contract.
  */

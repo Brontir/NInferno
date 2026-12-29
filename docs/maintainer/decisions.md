@@ -12194,6 +12194,55 @@ Decode and verify calls, the exact mode and Volta keep the vector kernel.
 
 **Left.** The experts are 43 % of a prompt now (NVFP4 without calibrated activations, on the register MMA, 45 % of what the RTX 4090 can do). Eight-bit activations did not help there: 2.56 ms a stage against 2.33.
 
+## 284. FP8 weights with FP32 row scales run on the FP8 kernels: Qwen3.8-27B NVFP4 reads prompts 1.7x as fast on an RTX 5090, 1.3x on an RTX 4090 (29.12, a call's time on four boards, a real model on two)
+
+**Question.** NVIDIA's NVFP4 file of Qwen3.8-27B keeps its attention and GDN projections in FP8 with one FP32 multiplier a row. The FP8 kernels read BF16 multipliers only, so these weights went to the generic register MMA with BF16 activations: 60 % of the busy time of a prompt of 16,000 tokens on an RTX 5090.
+
+**Decision.** The multiplier's type is a template parameter of the FP8 kernels. It enters once a row, in FP32, behind the sum over K, so nothing is rounded and the file's weights stay as they are. `fp8_shape_kernels` and `fp8_narrow_generic` say where such a weight does not take them:
+
+- Boards without the E4M3 MMA (before sm_89) keep the generic path. Both paths multiply BF16 activations there, and the generic one is the faster at most widths from 16 tokens on (RTX 3090, `[5120,6144]`, 17 tokens: 45 us against 83).
+- Ada keeps it for calls of 2 to 16 tokens at K = 5,120 (RTX 4090, `[16384,5120]`, 8 tokens: 94 us against 104).
+- The embedding lookup and the fused top-16 of the vocabulary head read BF16 multipliers only, as before.
+
+**A call** (`ninferno_linear_bench --qtype fp8r32 --policy a8`), us, before -> now:
+
+| | tokens | RTX 5090 | RTX 4090 |
+|---|---:|---:|---:|
+| `[14336,5120]` | 1,024 | 770 -> 229 | 1,927 -> 638 |
+| | 2,048 | 1,405 -> 421 | 4,208 -> 1,025 |
+| `[16384,5120]` | 1,024 | 875 -> 252 | 2,312 -> 589 |
+| | 2,048 | 1,640 -> 474 | 4,986 -> 1,168 |
+| `[5120,6144]` | 1,024 | 372 -> 94 | 647 -> 374 |
+| | 2,048 | 600 -> 192 | 867 -> 560 |
+
+On the RTX 5090 that is the time of BF16 multipliers at every width. On the RTX 4090 `[5120,6144]` loses at 17 and 32 tokens: 39 -> 44 and 41 -> 43. The machine code of the kernels for BF16 multipliers did not change by a byte on sm_120a, sm_89 and sm_86.
+
+**Qwen3.8-27B NVFP4**, automatic starts with empty caches, ABBA, tokens a second, before -> now:
+
+| | RTX 5090 | RTX 4090 |
+|---|---:|---:|
+| prompt of 1,334 tokens | 6,728 -> 11,576 | 2,181 -> 2,892 |
+| 8,035 | 6,894 -> 12,199 | 2,213 -> 2,949 |
+| 16,009 | 6,632 -> 11,378 | 2,179 -> 2,890 |
+| 32,104 | 6,190 -> 10,104 | 2,107 -> 2,767 |
+| 1 request | 277.4 -> 287.2 | 182.8 -> 183.0 |
+| 4 requests | 205.2 -> 218.5 | 135.2 -> 135.8 |
+| 8 requests | 139.6 -> 152.9 | 87.0 -> 86.7 |
+
+Every kind of text gained on the RTX 5090, 3 to 10 %. On the RTX 4090 a round takes the same time as before, within 0.3 %. The texts are other ones, since the prompt's activations are E4M3 now, and two cells fell by more than 1 %: code at one request by 4.2 % (5.84 -> 5.59 tokens a round over 14 texts) and the two thinking texts at four by 1.6 %. The code questions in seven new wordings, 98 texts, gave -0.2 % tokens a round with a standard error of 0.6.
+
+**Quality.** Mean KL divergence from the exact mode, before -> now. The exact mode itself did not change.
+
+| | RTX 5090, 261,167 tokens | RTX 4090, 130,202 tokens |
+|---|---:|---:|
+| a prompt's calls | 0.01368 -> 0.01410 | 0.00103 -> 0.00221 |
+
+It doubles on the RTX 4090, more than the quarter the proposal allowed. The likely cause, read from the code and not separated by a measurement: the RTX 5090 multiplies the file's NVFP4 weights by 4-bit activations, whose error covers the step of these layers from BF16 to E4M3, and Ada has no instruction for those. What the RTX 4090 computes now is still six times as near to the exact mode as the RTX 5090. The step is kept there because the file declares 8-bit float activations for these very layers, and the same weights with BF16 multipliers take it. `fp8_shape_kernels` is the one place to take it back.
+
+**Left.** Thirteen of the file's 208 FP8 matrices have multipliers that are BF16 values, and the converter stores those as `row_bf16`. Nine layers so hold both words among their input projections, are no single parent, and stay on the generic path: 12 % of the busy time of a prompt now. A converter that widens a lone word to its siblings' would lose nothing by it.
+
+**What would reverse it.** A generic register MMA with E4M3 activations that matches these kernels, a model whose code drafts measurably shorter chains on Ada after a prompt with E4M3 activations, or a judgement that a third more prompt speed there is not worth twice the divergence.
+
 ## 286. An NVFP4 MoE layer of Qwen takes its path by the width of the call (#2136) (29.12, one board live, two in the op bench)
 
 **Question.** An automatic start ran Qwen4-35B-A3B NVFP4 on SparseMoe, the generic MoE decoded 5 to 9 % faster, and SparseMoe read a prompt 28 % faster. Both read the same stored banks, so a choice by the call costs no weight memory. By phase it is not right: on today's master the generic path is ahead at one request (559.6 against 519.0 tokens a second) and behind at four (275.1 against 283.7).

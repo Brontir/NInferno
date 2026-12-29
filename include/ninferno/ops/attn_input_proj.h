@@ -79,8 +79,8 @@ void attn_input_proj(const Tensor& x, const Weight& query_key_weight,
  *   BF16 `[5120,T]`, q/gate are BF16 `[6144,T]`, and k/v are BF16 `[1024,T]`.
  * - NVFP4 BlockScaleK16M128x4 `[14336,5120]`, with the same logical row and tensor shapes as
  *   BF16.
- * - FP8_E4M3FN_ROW_BF16 RowScale `[14336,5120]`, with the same logical row and tensor shapes as
- *   BF16.
+ * - FP8_E4M3FN_ROW_BF16 or FP8_E4M3FN_ROW_F32 RowScale `[14336,5120]`, with the same logical row
+ *   and tensor shapes as BF16.
  *
  * `T` is the positive token extent of the Op contract. All three policies permit the BF16
  * and Q8_G32_FP16 A16 implementations. NVFP4 uses A16 under A16Only. Under AllowA8 (A8 without
