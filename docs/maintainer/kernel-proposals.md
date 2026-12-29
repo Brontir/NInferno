@@ -2980,6 +2980,64 @@ shapes per board plus 100 correctness cases.
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
 
+## QSA top-512 selection with word ranks and an exhausted-bin cutoff
+
+- **Regime.** Qwen4 selection after the four rectified head scores. One CTA per row,
+  1024 threads. Keep the 1/2/16-key register tiles, streaming path, shared allocation
+  and dispatch. No device or model labels enter the choice.
+- **Law.** With fewer than 512 positive scores, take all positives and fill in pool
+  order from zero. At exactly 512, every positive wins, even a subnormal. Otherwise
+  the first digit ignores only exact zeros. Subsequent digits can include zeros
+  again because at least 512 keys are strictly larger. If the remaining rank fills
+  its bin, that bin's lower bound already separates winners from losers.
+- **Law.** A split tie previously read scores twice at stride ceil(n/1024). Store
+  the strict-winner and equality ballots in output scratch and the finished radix
+  histogram. Scan up to 1024 equality popcounts, clipping at most one word. Carry
+  the remaining rank to the next 32768 keys. Keys held in registers need no reload.
+  A streamed tie needs one coalesced read. Each visible word has one writer, so the
+  final copy can add the pending pool and zero padding without first clearing bits.
+- **Variant.** Scan adjacent bins with vector loads. Each warp scans the same 32
+  warp totals after a single barrier. One warp handles the 256-bin final digit.
+  Load four streaming stripes before casting their dependent votes.
+- **Prediction before timing, 2026-12-28.** Stopping at a complete bin (B) should
+  cut distinct selection time by 10–26%. Omitting zero votes (C) should cut 18–45%
+  when zeros fill the last places. Against the fastest A/B/C, the combined scan and
+  bitmap prototype (D) should take 0.45–0.85 of time on ties from 8192 pools.
+  Removing redundant barriers (G) should cut 5–12% on short rows relative to D.
+  Reading four stripes (H) should save 12–30% on streaming rows. The last-digit
+  specialization (I) had no separate numerical estimate.
+- **Misses.** B and C both lost over 1% in some cells, notably on Turing. Matching
+  duplicate votes per warp (F) cost too much on smooth rows. G saved about 3%
+  on short rows, below the predicted 5–12%. With H the streaming gains were substantial.
+  At 16384 pools, 1 row, scores in a single narrow bin, I reached only 1.041x on
+  RTX 2080 Ti and 1.047x on Quadro GV100 relative to A.
+- **Prototype.** Compare against master and every shortcut alone. Check all words
+  against a stable CPU ordering and run the index Op on masked tiles. The synthetic
+  screen requires 1.05x in the target regime and no production loss above 1%.
+  Establish the real-model incidence and live impact separately.
+- **A/B.** The ranks2 synthetic selector screen used the same A as 2206ee76a. One
+  tile, batch 1, 13 pool counts between 513 and 65536, T = 1/4/8/16/32, ten score
+  fixtures, 14 balanced timing rounds of 64 CUDA Graph calls. Ten boards from Quadro GV100
+  and 2080 Ti through 3060/3090, 4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti
+  and 5090. Exclude the 512-pool bypass. Of 6500 cells, 6498 reached 1.05x over
+  A by ratio of medians. The median of those ratios was 1.718x. Against the fastest
+  of A/B/C per cell, 4975 reached 1.05x and 145 lost over 1%, all on 2049–16384
+  pools. Worst case, RTX 3090, 16384 pools, T=1, boundary fixture, A/B/I took
+  8.303/5.200/5.360 us. Median over all cells against the fastest A/B/C was 1.148x.
+  These synthetic cells are equally weighted, independent of model frequencies.
+- **Object check.** Two real index.cu translation units from 2206ee76a before and
+  after the change, wrapped only for direct launch. On the same ten boards, 12 pool
+  counts from 513 to 65536, 1/8/32 rows, five synthetic score generators. Each timing
+  round replays 64 selector calls on the same inputs. Over 16 alternating rounds the
+  median of 1800 ratios was 1.664x. 1799 reached 1.05x by ratio of medians and 1797
+  did so in all eight reversed-order pairs. The exception was an RTX 4090, 16384
+  pools and 8 rows of random high-cardinality scores, 6.496 to 6.207 us (1.047x).
+  For the sum of four rectified Gaussian scores the median was 1.331x, with all
+  360 cells above 1.05x in every pair. On that input, 8192 pools and 8 rows, time
+  fell from 8.293 to 6.657 us on RTX 2080 Ti and 4.899 to 4.099 us on RTX 5090.
+  Each selector matched a stable CPU sort before and after graph capture.
+- **Decision.** Candidate I for review. The screen does not measure a whole round.
+
 ## Short routed NVFP4 tiles with one descriptor per active expert
 
 - **Regime.** SparseMoe prefill with a 256-expert top-eight NVFP4 bank. Each token picks

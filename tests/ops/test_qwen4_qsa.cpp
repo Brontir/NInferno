@@ -1122,6 +1122,68 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
     return {t_prepare, t_select, t_sparse, t_chain, t_masked, t_dense};
 }
 
+// The score of a one-hot query against a key is proportional to the chosen coordinate.
+// Use this to place the 512th score exactly, including ties across equality chunks.
+// The three-row score buffer forces reuse with a nonzero row offset and a masked last row.
+void selection_chunks(cudaStream_t stream) {
+    constexpr int width = 8, tile = 3, live = width - 1;
+    std::vector<float> q(width * 512);
+    for (int i = 0; i < width; ++i) q[i * 512 + i] = 1.0F;
+    auto query = to_device_f32(q);
+    auto valid = to_device_i32({live}), table_row = to_device_i32({0});
+    DeviceBuffer tail(128 * 4 * sizeof(std::uint16_t)), tail_pos(sizeof(int));
+    for (int pools : {513, 1025, 2049, 16385, 33337, 66067}) {
+        const int max_keys = 4 * pools + 3;
+        const int pages = (pools + 16) / 16, words = (pools + 32) / 32;
+        std::vector<int> positions(width), table(pages), order(pools);
+        std::iota(positions.begin(), positions.end(), max_keys - width);
+        std::iota(table.begin(), table.end(), 0);
+        std::vector<std::uint16_t> keys(std::size_t(pages) * 16 * 128);
+        std::vector<std::uint32_t> expected(width * words);
+        for (int i = 0; i < live; ++i) {
+            const int end = positions[i] + 1, n = end / 4;
+            const auto value = [&](int j) {
+                if (i == 0) return 0;
+                if (i <= 3) return int(j >= n - (510 + i));
+                if (i == 4) return int(j >= 32768 - 178);
+                if (i == 5) return int(j >= 65536 - 129);
+                return j % 3;
+            };
+            for (int j = 0; j < n; ++j) {
+                const int v       = value(j);
+                keys[j * 128 + i] = v == 0 ? 0 : v == 1 ? 0x3f80 : 0x4000;
+            }
+            std::iota(order.begin(), order.end(), 0);
+            std::partial_sort(
+                order.begin(), order.begin() + 512, order.begin() + n,
+                [&](int a, int b) { return value(a) == value(b) ? a < b : value(a) > value(b); });
+            const auto take = [&](int j) { expected[i * words + j / 32] |= 1U << (j & 31); };
+            for (int j = 0; j < 512; ++j) take(order[j]);
+            if (end % 4 != 0) take(n);
+        }
+        auto pos = to_device_i32(positions), tables = to_device_i32(table),
+             pooled = to_device(keys);
+        DeviceBuffer scores(std::size_t(tile) * pools * 4), bits(expected.size() * 4);
+        bits.fill(0x55);
+        const Tensor ranks(pos.p, DType::I32, {width, 1});
+        const ops::Qwen4QsaRows rows{ranks, ranks, Tensor(valid.p, DType::I32, {1}),
+                                     Tensor(table_row.p, DType::I32, {1})};
+        const ops::Qwen4QsaIndexCache cache{Tensor(pooled.p, DType::BF16, {128, 16, pages}),
+                                            Tensor(tables.p, DType::I32, {pages, 1}),
+                                            Tensor(tail.p, DType::BF16, {128, 4, 1}),
+                                            Tensor(tail_pos.p, DType::I32, {1, 1})};
+        const ops::Qwen4QsaSelection selection{Tensor(scores.p, DType::FP32, {pools, tile, 1}),
+                                               Tensor(bits.p, DType::I32, {words, width, 1}),
+                                               max_keys};
+        ops::qwen4_qsa_index_select(Tensor(query.p, DType::FP32, {128, 4, width, 1}), rows, cache,
+                                    selection, stream);
+        cuda_check(cudaStreamSynchronize(stream), "selection chunks");
+        if (from_device<std::uint32_t>(bits.p, expected.size()) != expected)
+            throw std::runtime_error("incorrect QSA selection with " + std::to_string(pools) +
+                                     " pools");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1132,6 +1194,14 @@ int main(int argc, char** argv) {
     cuda_check(cudaStreamCreate(&stream), "stream");
     const DeviceExecutionView execution{stream, sms};
     const std::string only = argc > 1 ? argv[1] : "";
+    if (only.empty() || only == "selection_chunks") {
+        selection_chunks(stream);
+        if (!only.empty()) {
+            std::cout << "PASS selection_chunks\n";
+            cuda_check(cudaStreamDestroy(stream), "stream destroy");
+            return 0;
+        }
+    }
     if (only == "--bench-prefill" && argc >= 5) {
         // A prompt of `total` tokens in chunks of `chunk` rows: per-layer attention time summed.
         const int total = std::atoi(argv[2]), chunk = std::atoi(argv[3]);
