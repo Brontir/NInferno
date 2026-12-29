@@ -17,7 +17,7 @@
 86 98157bfad6d296e83db201ff1e1f3e593ac48f039823f38aff20a6338a435c92  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing
 89 a60d163f4e305ead559f344878c41f4b9de145bc45dd292c36013e118590b565  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing
 120 91cb42c5021523dc43a5cdefbf237de5f6fb1e88e492e0122362651c889440fa  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing
-75 cb133ac348c2eb6230db252a2c1f9b8434621ecb0ad6faf35b1b0893cc13a9dc  IQ1_S packet (#2129): features retain the original one-tile schedule. The four SM75 latency instances need new release races before refitting.
-86 27e8f08cf6ab84e9642bf570ab8cc02b5bffd7fa7f1c19afc9f2c206ae7d372c  IQ1_S packet (#2129): features retain the original one-tile schedule. The four SM75 latency instances need new release races before refitting.
-89 84e4628b6d7585cab3cbbfbea5649309b15eaec0ff58f742f189080d7d1e614a  IQ1_S packet (#2129): features retain the original one-tile schedule. The four SM75 latency instances need new release races before refitting.
-120 52f64b2aab8b33faf20300e34f743d96f517ad144ac72afdf0aee24512e28058  IQ1_S packet (#2129): features retain the original one-tile schedule. The four SM75 latency instances need new release races before refitting.
+75 5739493a1c44e4013449a111758d78c55ac173519c00c783d5fea682f97f1f06  IQ1_S half trits (#2181). Only the four latency instances change. Schedule replay matches. Re-race them before a release refit.
+86 d2191984660175816dba0b939089a71ed5f1ad4e945270e54ad52c42d54a7a51  IQ1_S half trits (#2181). The SM75-only specialization is inactive here. Only the common source identity changes.
+89 e80a0482a7590f3c14326b2df987d05468dfd6b925ec6398ead3f147493e2ab8  IQ1_S half trits (#2181). The SM75-only specialization is inactive here. Only the common source identity changes.
+120 b3691e249dc670cd3f898ef8c8b892cae5ca0c025a7aa53ae224e88cbdbe8a1f  IQ1_S half trits (#2181). The SM75-only specialization is inactive here. Only the common source identity changes.
