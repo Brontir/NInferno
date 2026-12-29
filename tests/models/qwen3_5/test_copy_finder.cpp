@@ -88,6 +88,35 @@ V number(int value) {
     return out;
 }
 
+// The search by blocks finds what a search place by place does.
+void test_search() {
+    std::uint32_t x   = 17;
+    const auto random = [&](std::uint32_t below) {
+        x = x * 1664525U + 1013904223U;
+        return static_cast<TokenId>((x >> 16U) % below);
+    };
+    int wrong = 0, found = 0;
+    for (int round = 0; round < 3000; ++round) {
+        V text(static_cast<std::size_t>(1 + random(150)));
+        const std::uint32_t names = 2 + static_cast<std::uint32_t>(random(6));
+        for (TokenId& token : text) { token = random(40) == 0 ? -1 : random(names); }
+        const auto min_match   = static_cast<std::size_t>(1 + random(5));
+        const std::size_t last = text.size() - 1;
+        q35::detail::CopyPlace want;
+        for (std::size_t next = last; next >= min_match; --next) {
+            const std::size_t n = q35::detail::copy_match(text, next, text);
+            if (n >= min_match && n > want.match && text[next] >= 0) {
+                want = {.next = next, .match = n};
+            }
+        }
+        const auto got = q35::detail::copy_place(text, last, text, min_match);
+        found += want.match != 0 ? 1 : 0;
+        wrong += got.match != want.match || (want.match != 0 && got.next != want.next) ? 1 : 0;
+    }
+    check(wrong == 0 && found > 1000, "the search by blocks (" + std::to_string(wrong) + " of " +
+                                          std::to_string(found) + " wrong)");
+}
+
 void test_places() {
     const V file = source_text(600, 7);
     const CopyHints none;
@@ -246,6 +275,7 @@ void test_price() {
 } // namespace
 
 int main() {
+    test_search();
     test_places();
     test_edits();
     test_numbers();

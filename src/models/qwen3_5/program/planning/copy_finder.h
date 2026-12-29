@@ -6,8 +6,9 @@
 // same name. CopyFinder keeps the place, goes on near it, and writes the edits it has seen into
 // what it proposes. Host-only, so CPU tests check it.
 //
-// Tokens a round, copy_proposal's and these (DECISIONS 274): a file with a name changed 31 -> 49, one
-// out of a numbered listing 4.6 -> 47, JSON with a value changed everywhere 15 -> 29, chats alike.
+// Tokens a round, copy_proposal's and these (DECISIONS 274): a file with a name changed 31 -> 49,
+// one out of a numbered listing 4.6 -> 47, JSON with a value changed everywhere 15 -> 29, chats
+// alike.
 
 #include "models/qwen3_5/frontend/copy_hints.h"
 #include "models/qwen3_5/program/planning/copy_proposal.h"
