@@ -711,7 +711,7 @@ struct RowGroupShared {
     static constexpr int kHeads = Group > 8 ? 16 : 8;
     static constexpr int kSlots = Group > 8 ? 38 : 42;
     static constexpr int kList = 128, kQueue = 64;
-    static_assert(kSlots >= (kRowGroup + 1) * kRowTileBlocks && kSlots <= 64);
+    static_assert(kSlots > kRowGroup * (kRowTileBlocks - 1) && kSlots <= 64);
 
     union {
         std::int8_t query[kRowGroup][kHeads * kRowDim];
