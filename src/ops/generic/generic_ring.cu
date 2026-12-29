@@ -3,6 +3,7 @@
 // quantizes the activation before them.
 
 #include "core/device.h"
+#include "core/device_class.h"
 #include "core/pdl.cuh"
 #include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm_internal.h"
@@ -24,10 +25,9 @@ void launch_ring_quantizer(const GemmArgs& a, const RingLaunch& l,
                            const ring::ActivationLayout& layout, const ring::Activation& x,
                            cudaStream_t stream) {
     const auto parts = static_cast<int>(ring_planes(l, a.k).parts / sizeof(uint4));
-    const dim3 grid(ring_quantizer_ctas(a.k, a.tokens, parts));
-    const auto kernel =
-        l.tile.planes == 1 ? ring::ring_quantize_kernel<> : ring::ring_quantize_exact_kernel<>;
-    CUDA_CHECK(pdl::launch_dependent({grid, dim3(kRingQuantizeThreads), 0, stream}, kernel,
+    const auto q =
+        ring::quantizer(l.tile.planes, a.ldx, a.k, a.tokens, parts, layout, device_class().sms);
+    CUDA_CHECK(pdl::launch_dependent({dim3(q.ctas), dim3(q.threads), 0, stream}, q.kernel,
                                      static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens,
                                      l.tile.columns, layout, x, parts));
 }
