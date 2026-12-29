@@ -3999,6 +3999,41 @@ control. Both of its output checks matched. All D128 model results exclude this 
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
 
+
+### D256 G64 signed append on short and batched rows (29.12)
+
+- **Gap.** One warp per head, 1..32 columns. Each warp issues sixteen BF16 reads and
+  sixteen byte stores in addition to the 40 XOR shuffles of the exact K transform. Eight
+  warps share one CTA, so 2..8 useful warps may serialize on just one SM.
+- **Law.** Own adjacent pairs instead. The stride-one butterfly becomes local, strides
+  2..32 run on the lane bits and 64/128 stay local. Keep every FP32 rounding boundary.
+  Sixteen memory instructions disappear. Also measure 1/2/4/8 warps per CTA independently
+  with both layouts to separate issue savings from better short-grid distribution.
+- **Prediction.** 5..12% less isolated append time for the combined variant at 4..8
+  columns. On a single row launch latency can dominate. Page tiles, prefix writers,
+  the codec and the long-grid policy remain untouched.
+- **Acceptance.** Byte equality of codes, represented scales, guards and masked rows.
+  Compare to the fastest applicable shipped path. Require at least 1.05x at the kernel on
+  multiple GPUs, check real captures and disclose neutral and negative subgroups.
+- **First measurement.** The 2-warp scalar arm retained nearly all pair speed at
+  4/8 tokens. Discard vector casts and their extra alignment contract. The first dynamic
+  build up to four CTAs per SM lost on the 4060 Ti at four requests. In the first six GPU
+  screens the scalar kernel took a speedup around 1.09..1.11x on batches up to one CTA per SM,
+  versus 1.01..1.04x beyond two. Freeze a conservative one-wave ceiling (one 2-warp CTA
+  per SM and at least eight rows per batch member) before the next model replay. Keep the
+  full original matrix and report both policies, including every bypass.
+- **Validation.** Repeat with 16 rotating buffers, a fresh seed, offset 11/57
+  and batches of one, three and seven. Two or four heads, T=1..511, 154 cases on
+  each of ten GPUs. Compare median graph time with the faster original flat or
+  applicable page schedule. The changed 746 cases averaged 2.479 to 2.250 us
+  geometrically (1.102x), 738 cleared 1.05x, minimum 1.042x. The other 794 cases
+  kept eight warps (1.001x vs flat, minimum 0.958x). All bytes matched. This uses
+  scalar accesses, no pair or input alignment requirement.
+- **Model.** Qwen3.8 27B and Qwen4 35B, ABBA profiles on four GPUs. Of eleven
+  matched groups using 64 threads, five exceeded 1.05x in both pairs, all on the
+  4070 Ti and 4090. Smallest gain 1.012x on 5090. Six groups retained 256 threads.
+  Independent BAAB generation steps ranged from 0.997 to 1.001x.
+
 ## Emit a verified q8_1 plane while writing a Gemma 4 FFN input
 
 The 5090 Gemma 4 E4B-it Q4_K_M T4 replay spends 4.7 percent of
