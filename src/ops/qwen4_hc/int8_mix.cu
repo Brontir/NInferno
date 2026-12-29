@@ -276,9 +276,9 @@ struct DownStage {
 
 // Whether a CTA asks for all its weights before it waits for its input, not for four chunks more as
 // it computes. Without the early launch the input would come behind them, and a CTA that takes
-// slices in turn has no registers for it, nor one of BF16 weights.
-template <Fmt D, int Warps>
-constexpr bool kWholeSlice = kEarly && Warps < kWarps && !kPlainBf16<D>;
+// slices in turn has no registers for it.
+template <int Warps>
+constexpr bool kWholeSlice = kEarly && Warps < kWarps;
 
 // Warps: all of a tile's rows', or of a band of a half or a quarter of them, whose threads stage
 // more pieces each.
@@ -286,8 +286,8 @@ template <Fmt D, int NT, Qwen4HcEntry E, int Warps>
 __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
     constexpr int kBytes = kValueBytes<D>, kStepRuns = kRuns<D>;
     constexpr int NB = 8 * NT, kPieces = kStep / kPart, kPitch = kBytes * kStep + 16;
-    constexpr bool kWhole = kWholeSlice<D, Warps>;
-    constexpr int kHeld   = kWhole ? kSlice / 32 : kStepRuns + 4; // runs of weights in registers
+    constexpr bool kWhole = kWholeSlice<Warps>;
+    constexpr int kHeld   = kWhole ? kBytes * kSlice / 32 : kStepRuns + 4; // runs of weights in registers
     constexpr int kOwn   = (NB * kPieces + 32 * Warps - 1) / (32 * Warps); // a thread's pieces
     constexpr int kApart = 2 * Warps; // columns from one of them to the next
     extern __shared__ __align__(16) char shared[];
