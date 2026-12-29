@@ -428,6 +428,12 @@ int main() {
             failures += check_a8(c, seed + 50);
             failures += check_w4a8(c, seed + 70);
         }
+        // Every expert receives every token. Widths 5..8 must consume
+        // the tail slots and the last width exercises all eight.
+        // check_a8 compares fragment order to the published-byte path.
+        failures += check_a8({"iq2s all slots H3072 F256", QType::GGML_IQ2_S, QType::GGML_IQ3_XXS,
+                              8, 8, 3072, 256, A::SwiGlu},
+                             seed + 2);
         failures += check_linear_refuses(seed + 1);
     } catch (const std::exception& e) {
         std::cerr << "moe frag test: unexpected exception: " << e.what() << '\n';
