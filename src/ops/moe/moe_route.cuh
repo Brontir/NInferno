@@ -94,6 +94,13 @@ __device__ __forceinline__ unsigned long long warp_max64(unsigned long long v) {
 #endif
 }
 
+// Keep the two scratch pointers out of standalone instantiations. Even unused
+// default parameters changed the standalone selector's instruction schedule.
+struct WideScratch {
+    int* words    = nullptr;
+    unsigned* row = nullptr;
+};
+
 inline constexpr int kWideExperts = 512;
 
 __device__ __forceinline__ unsigned wide_max(const unsigned (&keys)[16]) {
@@ -194,10 +201,14 @@ __device__ __forceinline__ bool pick_wide_window(const unsigned (&key)[16], int 
 // the warp's sum, the picked scores summed in pick order. The wide fused plan looks up
 // only its winners' scales and uses one score row in shared memory per selecting warp.
 // Other routes issue every load (logits, selection bias, expert scale) up front.
-template <int PerLane, bool Standalone = false, bool Wide = false, bool SigmoidWindow = false>
+template <int PerLane, bool Standalone = false, bool Wide = false, bool SigmoidWindow = false,
+          typename... Scratch>
 __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int token, int lane,
-                                                   int* words = nullptr, unsigned* row = nullptr) {
+                                                   Scratch... scratch) {
     static_assert(!Wide || PerLane == 16);
+    static_assert(sizeof...(Scratch) == (Wide ? 2 : 0));
+    const auto [words, row] = WideScratch{scratch...};
+
     const float* logits = a.logits + static_cast<std::int64_t>(token) * a.experts;
     const float NegInf  = -CUDART_INF_F;
     float l[PerLane], bias[PerLane], escale[PerLane];

@@ -1975,6 +1975,62 @@ An earlier sigmoid score store avoided the SM89 spill, but achieved only 1.001×
 ≥1.05×, minimum 0.9669× relative to the faster of baseline and the selected implementation
 across 4 devices. Retain the later store.
 
+### Keep the original standalone selector's compiled schedule
+
+The fused route shares select_token_lanes with standalone selection.
+Even with identical register counts, four standalone entry points
+differ on SM89 after adding the wide path. The E1024 K32 T17
+sigmoid guard lost 2–4% in two rounds on Ampere and Ada. Try moving
+the wide kernel definition below the original dispatch so the same
+entry points instantiate in their original order. Check whether a
+separate translation unit is necessary to isolate the wide code.
+Do not change any policy or generated arithmetic for the guard.
+Predict identical machine code without a performance tradeoff if
+the relative instantiation order is the cause. Check disassembly
+on SM89 and SM120a before spending any GPU time on this control.
+
+#### Restoring the original separate selection code
+
+The earlier combined version reached 5.754 → 4.384 µs, 1.292× paired, 2437/2448 ≥1.05×,
+minimum 0.9855× over 8 boards. Adding two default pointer arguments to select_token_lanes
+changed four standalone kernel instruction streams on SM89. The separate E1024 K32 T17 sigmoid
+with bias and scales reached 3060 0.9572×, 4060 Ti 0.9765×, 4070 Ti 0.9877×, 4070 Ti Super
+0.9795×, 4090 0.9625×, 5070 Ti 1.0000×, 5090 1.0003×, Quadro GV100 1.0009×. A second seed
+confirmed losses on 3060 0.9584×, 4060 Ti 0.9748×, 4090 0.9669×.
+
+Moving the wide kernel definition did not restore the standalone machine code. A variadic
+parameter list keeps the original parameter count for every old instantiation. The
+compile-time assertion requires exactly two pointers for the new path and none for existing
+callers. With CUDA 13.2, cuobjdump -sass gave the same instruction lines for all 14 original
+kernels as master and all four added kernels as the earlier combined version, each on SM75,
+SM86, SM89, SM90a and SM120a. This check compares each entry point separately and does not
+guarantee identity with another compiler.
+
+After the correction, the same separate E1024 K32 T17 case measured 3060 1.0006×, 4060 Ti
+0.9986×, 4070 Ti 1.0015×, 4090 1.0022×, 5070 Ti 0.9999×, 5090 0.9998×, Quadro GV100 1.0000×.
+
+Direct comparison with 2206ee76a, 7 GPUs, 5.760 → 4.441 µs, 1.286× paired, 2132/2142 ≥1.05×,
+minimum 0.9879× over 306 active shapes per device. Softmax 1.329×, 879/882 ≥1.05×, minimum
+1.0278×. Sigmoid 1.255×, 1253/1260 ≥1.05×, minimum 0.9879×. 10 active cases missed 1.05×, 1
+below parity. 5070 Ti K1 flags=0 input=0, 5070 Ti K10 flags=4 input=10, 5090 K1 flags=0
+input=0, 5090 K10 flags=4 input=10, Quadro GV100 K10 flags=4 input=10. The slowest was 5090,
+E512 T8 K10 flags=4 input=10, 4.809 → 4.867 µs.
+
+Ten unchanged shapes per device took 8.045 → 8.048 µs, 1.000× paired, 0/70 ≥1.05×, minimum
+0.9977×. Separate selection T17/32/128 on 7 boards took 3.466 → 3.466 µs, 1.000× paired,
+0/1386 ≥1.05×, minimum 0.9889×. These controls measure possible regressions, and do not count
+as wins.
+
+Plain E512 K10 softmax across all tested distributions and batch sizes gave 4.752 → 3.722 µs,
+1.367× paired, 294/294 ≥1.05×, minimum 1.1599×. Input 0 is bounded uniform, input 10 assigns
++40 to K−1 experts and −40 to all others. Flag 0 is normalized softmax and flag 4 normalized
+sigmoid, both without auxiliary arrays.
+
+Timing protocol remains the same. This seven-device rerun used seed 64775 and compared the
+retained translation unit directly with 2206ee76a. The real Qwen and earlier capture checks
+above exercised the same softmax machine instructions. The separate control covers 198 timed
+shapes per board plus 100 correctness cases.
+
 ### AG. MoE expert offload: prefill prestaging beside the next layer's attention (#1578, PR #1580)
 - **Regime.** Generic MoE under `--expert-offload`, a prefill-width call (at least 8 assignments an
   expert: nearly every routed expert) whose layer misses a large share of its experts (cache well
